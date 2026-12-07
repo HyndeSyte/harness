@@ -927,7 +927,9 @@ class Outbox:
             # Harness 0.27.1: an edit says what the card is now, so the link rewrites what it keeps (Cain 0.27.5);
             # one whose role can't be read goes exactly as before, and the link then keeps none (round 2 of review).
             role = self._role(buttons, edit=True)
-            self.api.edit_reply_markup(row["chat_id"], int(row["text"]), buttons, **({"role": role} if role else {}))
+            ordinary = self._ordinary(buttons) if buttons else None
+            self.api.edit_reply_markup(row["chat_id"], int(row["text"]), buttons, **({"role": role} if role else {}),
+                                       **({"ordinary": ordinary} if ordinary is not None else {}))
         except ChatError as e:
             self._failed(row, e)
             return False
@@ -991,6 +993,17 @@ class Outbox:
             log.warning("couldn't read what a card is (%s): it goes without a role", type(e).__name__)
             return None
 
+    def _ordinary(self, buttons) -> list[str]:
+        """Cain 0.28.0 review round 2: the buttons an answer from his site may press without his passkey
+        (choices.ordinary_ids), empty when none are or they can't be read: the link then counts every one strong.
+        Review round 3: always a list, even empty, on a card with buttons. Its presence is how the link knows this
+        specialist takes presses from his site (an older one never sends it), so it offers the card there only then."""
+        try:
+            return list(choices.ordinary_ids(self.ledger.db, buttons))
+        except Exception as e:           # noqa: BLE001: the card goes with every choice strong
+            log.warning("couldn't read which choices are ordinary (%s): every one stays strong", type(e).__name__)
+            return []
+
     def _deliver(self, chat_id: int, text: str, buttons, kind: str | None = None,
                  expires: str | None = None, op: str | None = None, after=None) -> int:
         lapse = {"expires": expires} if expires else {}
@@ -999,6 +1012,8 @@ class Outbox:
         role = self._role(buttons)
         if role:
             lapse["role"] = role
+        if buttons:
+            lapse["ordinary"] = self._ordinary(buttons)   # always on a card with buttons (review round 3)
         if op:
             lapse["op"] = op
         if after is not None:
