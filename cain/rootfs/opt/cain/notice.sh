@@ -192,6 +192,7 @@ group_of() {
     surface-setup) echo surfacesetup ;;
     surface-ready) echo surfaceready ;;
     surface-dryrun) echo surfacedry ;;
+    surface-card) echo surfacedry ;;
     surface-stopped) echo surfacewd ;;
     self-off) echo watchdog ;;
     self-refused|self-loops) echo selfrestart ;;
@@ -329,8 +330,10 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
         # turn a dry run on is in the documentation (Your site, step 6), keyed by the id said here.
         local x=""
         [ "${r[6]}" = 0 ] && [ "${r[7]}" = 0 ] || x=" Of those going up, ${r[6]} pass only because of the large word list and ${r[7]} only through your allow list."
-        M="Your site is paused for a new filter: of ${r[2]} rows, ${r[5]} would go up and $(( 10#${r[3]} + 10#${r[4]} )) stay home (${r[3]} for a private term, ${r[4]} for an unknown or name-like word).${x} It stays paused until this filter (${r[1]}) is turned on.${a}"
+        M="Your site is paused for a new filter: of ${r[2]} rows, ${r[5]} would go up and $(( 10#${r[3]} + 10#${r[4]} )) stay home (${r[3]} for a private term, ${r[4]} for an unknown or name-like word).${x} It stays paused until you turn it on from its card in Discord.${a}"
       else M="Site dry run ${2:-failed}. Nothing is uploaded; the App runs it again when its filter changes."; fi ;;
+    surface-card) T="Your site's filter card didn't get through"   # (0.27.6) raised once per request, in the dry run's group
+      M="Cain's App couldn't post the card for your site's new filter run in Discord, or couldn't tell you what your tap on it did${c}. The card shows any answer it kept; until a run is turned on your site stays paused. The App's documentation, under The surface feed, The filter card, has the way to turn it on at the Pi. $DETAILS" ;;
     *) return 1 ;;
   esac
 }

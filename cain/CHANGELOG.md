@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.27.6
+
+- When your site pauses for a new filter run, a card comes to your Discord DM: "Your site is paused: turn the new filter run on?", with the counts in plain words and Turn on and Keep off. No command at your computer is needed any more.
+- A tap changes something only once Discord has taken it. If Discord shows your tap failed, nothing changed: tap again. Every tap gets a private reply saying what happened, and the card shows the answer.
+- A run is either turned on or kept off, never both, and your answer only ever counts for that exact run under the filter it was made with. A newer run gets its own card, which replaces the old one.
+- If the card can't be posted, or a reply to your tap can't be sent, an alarm says so, and the App's documentation has the one command for the Pi that does the same as Turn on.
+- A filter run that was already waiting when you install this is checked once more, and the new run comes to you as a card.
+
 ## 0.27.5
 
 - Needs you on your site lists only what asks you to choose. A calendar card that tells you something was already done, with only Undo on it, an alert whose only button is Stop, and a card whose choice is already stored no longer count. Cain's own questions and Ship cards, and calendar cards with a real choice such as Approve or Decline, still do.

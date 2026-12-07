@@ -83,6 +83,7 @@ import { attestFlow, rotationNeeded } from "./rotation";
 import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "./drill";
 import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
+import { commit as feedCommit, decidedFor, FEED_DIR, readPending } from "../feed/switch.ts";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
@@ -331,6 +332,10 @@ const link = new Link({
   armDrill: shipPriv ? (mode, version) => armFlag(drillStore, mode, version, Date.now(), (data) => edSign(null, data, shipPriv)) : undefined,
   // Keeper 0.1.15 item 8: his Clear tap on a refused-drill page
   clearDrill: () => { try { const was = drillStore.clearRefused(); if (was) console.log("[cain] link: the owner cleared the refused drill intent: installs go as usual again"); return was; } catch { return false; } },
+  // Cain 0.27.6: the site filter's switch (feed/switch.ts)
+  feedPending: () => readPending(FEED_DIR),
+  feedCommit: (which, gen) => feedCommit(FEED_DIR, which, gen),
+  feedDecided: (gen) => decidedFor(FEED_DIR, gen),
   report: (r) => { void appendGate({ at: Date.now(), ...r }, GATE_LOG, GATE_LOG_MAX, (line) => console.log(`[cain] link: ${line}`)); },
   transcripts: (since) => readTranscripts(TRANSCRIPTS, since),
   writeReplay: (r) => writeReplayReport(r),
@@ -375,6 +380,8 @@ async function askKeeper(): Promise<void> {
 }
 void askKeeper();
 setInterval(() => { void askKeeper(); }, 60_000);
+// Cain 0.27.6: what filter cards still owe, tried again
+setInterval(() => { void link.feedDryConfirmOwed().catch((e) => console.log(`[cain] link: couldn't settle a filter card: ${String(e).slice(0, 80)}`)); }, 60_000);
 // Keeper 0.1.15 item 21: keeper cards held by the quiet hours go at 07:00
 setInterval(() => { void link.quietFlush().catch((e) => console.log(`[cain] link: couldn't send the cards held by the quiet hours: ${String(e).slice(0, 80)}`)); }, 60_000);
 

@@ -81,9 +81,36 @@ describe("each caller opens only its own routes", () => {
   });
 
   test("root's socket opens only what the broker needs", () => {
-    expect([...ROOT_ROUTES].sort()).toEqual(["/cards", "/check", "/decision", "/guard-hold", "/pc-notice", "/reuse", "/sent"]);   // the PC job keeper's two, the review runner's decision card and the guard's hold (0.16.0), root's
+    expect([...ROOT_ROUTES].sort()).toEqual(["/cards", "/check", "/decision", "/feed-dry", "/guard-hold", "/pc-notice", "/reuse", "/sent"]);   // the PC job keeper's two, the review runner's decision card and the guard's hold (0.16.0), root's
     expect(routeAllowed("root", "/card")).toBe(false);
     expect(routeAllowed("root", "/ship")).toBe(false);
+  });
+
+  test("/feed-dry (0.27.6, the site filter's card) is root's alone: refused for Cain and the specialist", () => {
+    expect(ROOT_ROUTES.has("/feed-dry")).toBe(true);
+    expect(CAIN_ROUTES.has("/feed-dry")).toBe(false);
+    expect(SPECIALIST_ROUTES.has("/feed-dry")).toBe(false);
+    for (const c of ["cain", "specialist", "none"] as const) expect(routeAllowed(c, "/feed-dry")).toBe(false);
+    expect(routeAllowed("root", "/feed-dry")).toBe(true);
+  });
+
+  test("/feed-dry on root's socket: a bad id, generation or case is refused, and a card goes only to the request pending names", async () => {
+    const { rig } = await import("./link-rig");
+    const { rootFetch } = await import("../rootfs/opt/cain/link/http");
+    const r = rig();
+    const f = rootFetch({ link: r.link, toHarness: async () => true });
+    const id = "0123456789abcdef", gen = "00112233445566ff";
+    r.feed.pending = gen; r.feed.id = id;
+    for (const body of [{ id: "xyz", gen }, { id }, { gen }, { id, gen: "nope" }, { id, gen, why: "later" }, { id: "fedcba9876543210", gen },
+      { id, gen: "ffeeddccbbaa0099" }]) {
+      const res = await f(new Request("http://link/feed-dry", { method: "POST", body: JSON.stringify(body) }));
+      expect(res.status).toBe(400);
+    }
+    expect(r.posts()).toBe(0);
+    // Counts in the request are ignored: the card's counts are pending's own.
+    const ok = await f(new Request("http://link/feed-dry", { method: "POST", body: JSON.stringify({ id, gen, counts: { rowsIn: 999 } }) }));
+    expect((await ok.json()).status).toBe("posted");
+    expect(Object.values(r.posted).some((m: any) => m.content.includes("999"))).toBe(false);
   });
 
   test("an unknown caller opens nothing", () => {

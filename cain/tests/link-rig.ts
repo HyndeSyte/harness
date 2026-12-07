@@ -65,6 +65,16 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   const reviews = { list: [] as Reviewed[] | null };
   const landWaiting: (() => void)[] = [];
   const stop = { stopped: false, at: null as number | null, broken: false };
+  // The site filter's switch (Cain 0.27.6, feed/switch.ts): the request pending names (its generation and run), and what his taps
+  // committed, as commit answers: busy (the answers lock held), bad (pending unreadable), answersBad (an answer file unreadable),
+  // fail (the write failed), uncertain (renamed, its folder's sync failed, not read back), already, decided, none, other or done.
+  // throws: the commit itself throws; hold: the commit waits until released (a tap in flight).
+  const feed = { pending: null as string | null, id: "0123456789abcdef", bad: false, answersBad: false, busy: false, fail: false, uncertain: false,
+    enabled: [] as string[], declined: [] as string[], commits: 0, throws: false,
+    counts: { rowsIn: 1, term: 0, word: 0, other: 0, up: 1, vocab: 0, allow: 0 } };
+  // The link's records fail to save: the n-th save from now throws (0: none fails).
+  const saveFail = { in: 0 };
+  const alarms: string[] = [];                        // the App's alarms the link raised (kind: cause)
   const harnessDown = { down: false };                // the calendar specialist doesn't take taps
   const relayFail = { n: 0 };                         // Cain's next n lines fail to queue (a disk error)
   const t = { now: opts.now ?? NOV11_8AM };
@@ -158,7 +168,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
     return null;
   };
   const deps = {
-    rest, load: () => copy(state), save: (s: State) => { state = copy(s); }, now: () => t.now,
+    rest, load: () => copy(state), save: (s: State) => { if (saveFail.in > 0 && --saveFail.in === 0) throw new Error("disk full"); state = copy(s); }, now: () => t.now,
     relay: (x: string) => { if (relayFail.n > 0) { relayFail.n--; throw new Error("relay queue: EIO"); } relayed.push(x); }, toHarness: async (p: string, b: unknown) => { harness.push([p, b]); return !harnessDown.down; },
     paired: () => opts.paired ?? OWNER, log: (l: string) => { logs.push(l); },
     record: () => ({ ...files }), pull: async (pr: string) => pulls[pr] ?? null, tz: "America/New_York",
@@ -187,6 +197,26 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
     ...(opts.onlyMain ? { onlyMain: async (pr: string, reviewed: string, head: string) => { github.asked.push(`only main ${reviewed} ${head}`); return copy(github.onlyMain); } } : {}),
     reviewed: () => (reviews.list ? copy(reviews.list) : null),
     keyKnown: opts.keyCheck ? async () => { github.keyAsked++; return github.key; } : undefined,
+    feedPending: () => (feed.bad ? { state: "bad" as const, why: "it isn't JSON" } : feed.pending
+      ? { state: "ok" as const, rec: { gen: feed.pending, id: feed.id, owner: "1".repeat(16), exporter: "2".repeat(16), at: 1, counts: feed.counts } } : { state: "none" as const }),
+    feedCommit: async (which: "enabled" | "declined", gen: string) => {
+      feed.commits++;
+      if (feed.throws) throw new Error("EIO");
+      if (feed.answersBad) return { status: "unreadable" as const, why: "an answer can't be read: enabled isn't one decision" };
+      if (feed.busy) return { status: "busy" as const, why: "the site's feed is running" };
+      if (feed[which].includes(gen)) return { status: "already" as const, id: feed.id };
+      const other = which === "enabled" ? "declined" : "enabled";
+      if (feed[other].includes(gen)) return { status: "decided" as const, id: feed.id, was: other };
+      if (feed.bad) return { status: "unreadable" as const, why: "the waiting run can't be read: it isn't JSON" };
+      if (!feed.pending) return { status: "none" as const, why: "no filter run waits" };
+      if (feed.pending !== gen) return { status: "other" as const, why: "another filter run waits" };
+      if (feed.fail) return { status: "failed" as const, why: "disk full" };
+      if (feed.uncertain) return { status: "uncertain" as const, why: "the site's enabled file may not be kept (EIO)" };
+      feed[which].push(gen); feed.pending = null;
+      return { status: "done" as const, id: feed.id };
+    },
+    feedDecided: (gen: string) => { if (feed.answersBad) throw new Error("enabled isn't one decision"); return feed.enabled.includes(gen) ? "enabled" as const : feed.declined.includes(gen) ? "declined" as const : null; },
+    alarm: (kind: string, cause: string) => { alarms.push(`${kind}: ${cause}`); },
     report: (x: any) => { reports.push(copy(x)); },
     transcripts: () => sent,
     writeReplay: (x: any) => { replays.push(copy(x)); return "/data/work/gate-replay.json"; },
@@ -208,7 +238,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   const r = {
     get link() { return link; },
     calls, relayed, harness, posted, logs, files, pulls, failing, refusing, limited, lose, hang, gate, beyond, t, tap, his, snowflake, stop, harnessDown, github, relayFail,
-    reports, replays, sent, discord, limitN, spy, reviews, refuseFlag,
+    reports, replays, sent, discord, limitN, spy, reviews, refuseFlag, feed, saveFail, alarms,
     release: () => { gate.posts = false; gate.history = false; gate.identity = false; for (const ok of waiting.splice(0)) ok(); },
     go: () => { github.hold = false; for (const ok of landWaiting.splice(0)) ok(); },
     reads: () => calls.filter((c) => c.method === "GET" && c.path.startsWith(`/channels/${DM}/messages?`)).length,
