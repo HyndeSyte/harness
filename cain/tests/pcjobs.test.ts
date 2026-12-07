@@ -107,6 +107,7 @@ function group(d: Group, name: string, fn: () => void) {
 // The wrappers forward Bun's skip, only, todo, if and skipIf. Nothing else is forwarded (each, concurrent,
 // serial, failing and the rest): a call to one finds no such function and the file fails to load, on Linux
 // too, so add it here first, through group (describe) or inGroup (test), never around them.
+// Each modifier is looked up only when it is called: in CI, Bun throws the moment .only is read.
 const describe = Object.assign((name: string, fn: () => void) => group(bunDescribe, name, fn), {
   skip: ((name, fn) => group(bunDescribe.skip, name, fn)) as Group,
   only: ((name, fn) => group(bunDescribe.only, name, fn)) as Group,
@@ -118,15 +119,15 @@ type TestArgs = Parameters<typeof bunTest>;
 function inGroup(name: string) {
   if (depth === 0) throw new Error(`this test is outside every describe, so no one shard of the pcjobs-windows job owns it: ${name}`);
 }
-const wrapTest = (t: (...a: TestArgs) => unknown) => (...a: TestArgs) => {
+const wrapTest = (t: () => (...a: TestArgs) => unknown) => (...a: TestArgs) => {
   inGroup(a[0]);
   if (NAMES) appendFileSync(NAMES, JSON.stringify([...path, a[0]]) + "\n");
-  return LIST_ONLY ? undefined : t(...a);
+  return LIST_ONLY ? undefined : t()(...a);
 };
-const test = Object.assign(wrapTest(bunTest), {
-  skip: wrapTest(bunTest.skip), only: wrapTest(bunTest.only), todo: wrapTest(bunTest.todo as (...a: TestArgs) => unknown),
-  if: (c: boolean) => wrapTest(bunTest.if(c)),
-  skipIf: (c: boolean) => wrapTest(bunTest.skipIf(c)),
+const test = Object.assign(wrapTest(() => bunTest), {
+  skip: wrapTest(() => bunTest.skip), only: wrapTest(() => bunTest.only), todo: wrapTest(() => bunTest.todo as (...a: TestArgs) => unknown),
+  if: (c: boolean) => wrapTest(() => bunTest.if(c)),
+  skipIf: (c: boolean) => wrapTest(() => bunTest.skipIf(c)),
 });
 
 const OPT = resolve(import.meta.dir, "../rootfs/opt/cain");
