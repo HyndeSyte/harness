@@ -62,5 +62,7 @@ describe("Cain 0.27.6: every row reads as what it asks", () => {
   test("a question held only for a name goes with the name replaced; anything else the rules hold stays held", () => {
     expect(waitingText("Call Morgan about the fence?", policy)).toMatchObject({ text: "Call someone about the fence?", held: false });
     expect(waitingText("Call Morgan about the $120 invoice?", policy)).toMatchObject({ held: true });
+    // A name that opened the line: the line still starts with a capital.
+    expect(waitingText("Robin, is the packet filed?", policy)).toMatchObject({ text: "You, is the packet filed?", held: false });
   });
 });

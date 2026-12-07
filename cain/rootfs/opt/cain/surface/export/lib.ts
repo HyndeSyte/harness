@@ -2189,7 +2189,9 @@ export function waitingText(text: string | null, policy: Policy, title?: "first-
   if (FIXED_LINES.has(text)) return { text, held: false };
   const full = liveTextProblem(text, policy);
   if (full && NAME_ONLY.has(full)) {
-    const named = liveGate(replaceNames(strip(normalise(text)), policy), policy).text;
+    const gated = liveGate(replaceNames(strip(normalise(text)), policy), policy).text;
+    // A name that opened the line leaves its stand-in in lower case ("you, is it filed?"): start the line as he wrote it.
+    const named = /^\p{Lu}/u.test(text.trimStart()) ? gated.replace(/^\p{Ll}/u, (c) => c.toUpperCase()) : gated;
     if (liveTextProblem(named, policy) === null) {
       const t = liveExcerpt(named, title);
       if (isLine(t, WAITING_TEXT_MAX) && normalise(t) === t && liveTextProblem(t, policy) === null) return { text: t, held: false, named: true, ...cut(named) };

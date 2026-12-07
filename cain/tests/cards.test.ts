@@ -273,17 +273,17 @@ describe("the sweep takes buttons off cards that stopped mattering", () => {
     expect(r.relayed[0]).not.toContain("laptop:s1");
   });
 
-  test("a card is never forgotten with its buttons on: a day before, they come off", async () => {
+  test("a card is never forgotten with its buttons on: they come off at its 7-day life (Cain 0.27.6), long before", async () => {
     const r = rig();
     const card = await r.link.addCard({ text: "Moved it.", rows: undoRows });
     const id = await r.link.show(card, { item: "none" });
-    r.later(33 * DAY);
+    r.later(6 * DAY);
     await r.link.sweep();
     expect(r.buttons(id).length).toBe(2);
     r.later(1 * DAY + MIN);
     await r.link.sweep();
     expect(r.buttons(id)).toEqual([]);
-    r.later(2 * DAY);
+    r.later(29 * DAY);
     await ask(r, "none", "");                                          // remembering anything prunes
     expect(r.state().messages[id]).toBeUndefined();
   });
