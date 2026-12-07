@@ -156,7 +156,7 @@ def link_knowing(m, known_by_try):
     real = m.link.card
     tried = []
 
-    def card(text, rows, kind, expires=None, op=None, role=None):
+    def card(text, rows, kind, expires=None, op=None, role=None, ordinary=None):
         known = known_by_try[min(len(tried), len(known_by_try) - 1)]
         tried.append(text)
         carried = [c["label"] for r in rows or [] for c in r.get("components", [])]

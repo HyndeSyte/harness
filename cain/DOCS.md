@@ -262,21 +262,35 @@ upload due. (surface/README.md, Answering from the site.)
 **Answering from your site (0.28.0).** A question of Cain's, a Ship card and a calendar card that asks you to
 choose can be answered from your site, on a device you added. Never Stop or Turn back on, and never Cain's own
 notices. Adding a device: your site sends its keys, and a card in Discord asks "Add Safari on iPhone so you can
-answer from your site?" with a six digit code your site shows too. Only your Add it tap adds it; one device
-waits at a time, and the card closes after 30 minutes. A device unused for 120 days is dropped.
+answer from your site? Tap Add it only if your site shows code 123 456." Your site shows the code of the device
+waiting from what the link sends it, so tap Add it only when the two match. Only your Add it tap adds it; one
+device waits at a time, and the card closes after 30 minutes. A device unused for 120 days is dropped. To remove
+one, ask Cain ("forget my iPad"): he lists the devices added and removes the one you name.
 The link reads your site's answers every 5 seconds while something waits on you (every minute otherwise),
 with the feed's own Access token, and checks each one before anything happens: the device and its signature,
 its time within 10 minutes, that it was never sent before, that the card is still open and unchanged since your
-site showed it, that the button is on it, and that no Stop or Turn back on came after you sent it. Ship and a
-calendar card's choices need Face ID or Windows Hello, unless the card marks a choice as an ordinary one. Then it goes the same way as your tap in Discord, under the same lock, so the first of
-the two wins. The card says "Answered on your site: ..." with no new ping. A Ship from your site lands in main
-only after 30 seconds, and a Stop in that time cancels it. Each answer's outcome (applied, refused or expired,
-with a short reason: Too late, Answered in Discord first, The question changed or Not applied) goes back to your site; one refused on a card still up also gets one quiet line under it in
-Discord. A forged or unknown device's answer is only logged. The link keeps its files in `/data/link`, root's
-and readable by root only: `site-key` (made once, so a card's tag on your site can't be guessed from its words),
-`devices.json` (the devices you added, with their public keys), `site.json` (what goes to your site: open
-choices, the last 50 outcomes, and each device's name, never a key) and `site-state.json`. The link's
-`/health` shows whether the reading works (`site`).
+site showed it, that the button is on it, and that no Stop or Turn back on came after you sent it (an answer's time
+is never taken as later than when it reached home, so a device clock running ahead changes nothing). Ship needs
+Face ID or Windows Hello, and so do a calendar card's choices that reach past your calendar (settings, rules,
+letting changes through without a card, opening a calendar without its check, and moving or restoring the
+specialist's records); its Approve, Decline and other choices don't. Then it goes the same way as your tap in
+Discord, under the same lock, so the first of the two wins; a tap in Discord that comes meanwhile waits its turn
+without timing out. The card says "Answered on your site: ..." with no new ping. A Ship from your site first shows on
+its card and comes to you as a new message that notifies you, with Stop on it: "You tapped Ship on your site: it
+lands in 30 seconds unless you tap Stop." Only then do the 30 seconds start, and a Stop in that time cancels it. If
+Discord won't show it, it doesn't land, the card stays as it was, and your site says Not applied. A calendar card's
+answer counts only once the specialist says how it went: when it's busy, the answer waits for its word (the card
+offers nothing on your site meanwhile), and after 2 minutes without one the card is offered again and nothing is
+recorded. Each answer's outcome (applied, refused or expired, with a short reason: Too late, Answered in Discord
+first, The question changed or Not applied) goes back to your site; one refused on a card still up also gets one
+quiet line under it in Discord. A forged or unknown device's answer is only logged. If the link can't read your
+site's answers for 10 minutes, one alarm reaches your phone, and it clears once reading works again; meanwhile it
+tries less often, up to every 5 minutes. The link keeps its files in `/data/link`, root's and readable by root
+only: `site-key` (made once, so a card's tag on your site can't be guessed from its words), `devices.json` (the
+devices you added, with their public keys), `site.json` (what goes to your site: open choices, the last 50
+outcomes, each device's name, never a key, and the device waiting to be added with its code) and
+`site-state.json` (where the reading is, and how far your site has been told it was read). The link's `/health`
+shows whether the reading works (`site`).
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
 key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and

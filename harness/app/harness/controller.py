@@ -608,6 +608,8 @@ class Controller:
             return
         if self.handovers is not None and self.handovers.answer is None:
             self.handovers.answer = lambda callback, text: self.api.answer_callback(callback, text)
+        if self.handovers is not None and self.handovers.site_result is None and hasattr(self.api, "site_result"):
+            self.handovers.site_result = lambda callback, press: self.api.site_result(callback, press)
         if self.ledger.fenced or migrate.restore_staged(self.ledger.path):
             self._fence()
             self._fenced_tick()
@@ -881,7 +883,12 @@ class Controller:
             age = None if stalled else self._tap_age(row)
             if age is not None and age <= self.TAP_REPLAY_S:
                 log.warning("a tap the last run didn't finish is taken now")
-                self.handovers.give_back([handover.Handover(kind="press", press=p, journaled=True)])
+                again = handover.Handover(kind="press", press=p, journaled=True)
+                if p.get("app") == handover.SITE_APP:
+                    # Cain 0.28.0 review round 2: its reply was lost with the last run, so its result goes to the
+                    # link by itself once it has one.
+                    again.late, again.on_late = True, self.handovers.site_late
+                self.handovers.give_back([again])
             else:
                 late.append(p)
                 clock_tap = clock_tap or (stalled and self._choice_kind(p) == "migration_clock")

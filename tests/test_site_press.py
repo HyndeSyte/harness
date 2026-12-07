@@ -105,3 +105,104 @@ def test_a_note_with_no_token_goes_through_the_links_site_branch(tmp_path):
     # A Discord press with no token still says nothing (as before).
     assert not inbox.tell(Handover(kind="press", press={"id": "1", "token": "", "app": "999", "custom_id": "hx:1",
                                                          "message_id": "5"}), "x")
+
+
+# -- review round 2 ------------------------------------------------------------------------------------------------
+
+@pytest.mark.card_only
+def test_his_cards_tell_the_link_which_choices_his_site_may_answer_without_his_passkey(m):
+    dentist_card(m)
+    card = max(m.link.cards)
+    ids = [c["custom_id"] for r in m.link.cards[card]["rows"] for c in r["components"]]
+    labels = {c["custom_id"]: c["label"] for r in m.link.cards[card]["rows"] for c in r["components"]}
+    # Approve and Decline of a calendar change are ordinary; Stop is never listed.
+    assert sorted(labels[i] for i in m.link.cards[card]["ordinary"]) == ["Approve", "Decline"]
+    assert all(i in ids and i.startswith("k:") for i in m.link.cards[card]["ordinary"])
+
+
+def test_choices_with_effects_past_the_calendar_stay_strong(ledger):
+    from harness import choices
+    strong = choices.callback_data(choices.mint(ledger, kind="settings_approve", target="{}", chat_id=1, ttl_s=600))
+    plain = choices.callback_data(choices.mint(ledger, kind="place_skip", target="{}", chat_id=1, ttl_s=600))
+    rows = [[("Apply", strong), ("Skip it", plain)], [("Approve", "a:n1"), ("Decline", "d:n1")], [("Odd", "zz:1")]]
+    assert choices.ordinary_ids(ledger.db, rows) == ["k:" + plain, "k:a:n1", "k:d:n1"]
+    # A choice the ledger can't place stays strong.
+    assert choices.ordinary_ids(ledger.db, [[("Gone", "c:" + "0" * 20)]]) == []
+    assert {"settings_approve", "rule_approve", "rule_keep_new", "family_add_enable", "family_add_loosen",
+            "calendar_change_fast_on", "calendar_change_gate_open", "migration_override", "migration_restore",
+            "migration_clock"} == choices.STRONG_KINDS
+    assert choices.STRONG_KINDS <= choices.KINDS
+
+
+@pytest.mark.card_only
+def test_a_late_site_press_sends_its_own_result_once_it_has_one(m):
+    dentist_card(m)
+    got = []
+    m.c.handovers.site_result = lambda callback, press: got.append((callback, press))
+    first = site_press(m, "Approve")
+    h = Handover(kind="press", press=first)
+    h.on_late = m.c.handovers.site_late
+    assert h.mark_late()
+    assert m.send(h)["press"] == "ok"
+    assert got == [(f"site:{SITE_ID}", "ok")]
+    # A second press on the same card, late too: its refusal goes, never "ok".
+    again = Handover(kind="press", press={**first, "id": str(SITE_ID + 1)})
+    again.on_late = m.c.handovers.site_late
+    assert again.mark_late()
+    m.send(again)
+    assert got[-1][0] == f"site:{SITE_ID + 1}" and got[-1][1] not in ("", "ok")
+
+
+def test_a_press_that_isnt_late_sends_nothing_and_an_unknown_outcome_never_goes(tmp_path):
+    got = []
+    inbox = handover.Inbox.for_tests(lambda: TOKEN, site_result=lambda callback, press: got.append((callback, press)))
+    press = {"id": str(SITE_ID), "token": "", "app": "site", "custom_id": "hx:1", "message_id": "5"}
+    on_time = Handover(kind="press", press=press, on_late=inbox.site_late)
+    on_time.finish("ok", "", press="ok")
+    assert got == [] and not on_time.mark_late()      # finished first: the reply carries it
+    unknown = Handover(kind="press", press=press, on_late=inbox.site_late)
+    assert unknown.mark_late()
+    unknown.finish("error", "can't tell yet", outcome="unknown")
+    kept = Handover(kind="press", press=press, on_late=inbox.site_late)
+    assert kept.mark_late()
+    kept.finish("working", "Harness is stopping.")
+    assert got == []
+    refused = Handover(kind="press", press=press, on_late=inbox.site_late)
+    assert refused.mark_late()
+    refused.finish("refused", "Not taken: Harness is stopping. Nothing changed.")
+    assert got == [(f"site:{SITE_ID}", "refused")]
+
+
+def test_the_202_marks_a_site_press_late_and_its_outcome_follows(tmp_path, monkeypatch):
+    allow_loopback(monkeypatch)
+    monkeypatch.setattr(handover, "PRESS_WAIT_S", 0.05)
+    got = []
+    inbox = handover.Inbox.for_tests(lambda: TOKEN, site_result=lambda callback, press: got.append((callback, press)))
+    srv = handover.serve(inbox, port=0, host="127.0.0.1", wait_s=30)
+    try:
+        status, body = post(srv.server_address[1], "/press", {"id": str(SITE_ID), "token": "", "app": "site",
+                                                              "custom_id": "hx:1", "message_id": "5"})
+    finally:
+        srv.shutdown()
+    assert status == 202 and body["status"] == "working"
+    [h] = inbox.take()
+    assert h.late
+    h.finish("ok", "", press="stale")
+    assert got == [(f"site:{SITE_ID}", "stale")]
+
+
+def test_the_links_answer_route_carries_the_press_result():
+    from harness import discord_chat
+
+    class Link:
+        def __init__(self):
+            self.calls = []
+
+        def answer(self, callback, text, press=None):
+            self.calls.append((callback, text, press))
+
+    link = Link()
+    chat = discord_chat.LinkChat(link)
+    chat.site_result(f"site:{SITE_ID}", "ok")
+    chat.site_result("999:tok", "ok")                 # never for a Discord tap
+    assert link.calls == [(f"site:{SITE_ID}", "", "ok")]

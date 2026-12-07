@@ -347,6 +347,8 @@ const link = new Link({
     } catch { return null; }
   },
   siteEnroll: (id, yes) => site ? site.enrollAnswer(id, yes) : { ok: false, why: "home can't keep devices right now" },
+  // Review round 2: a site answer pressed earlier, settled by the specialist's own word on it (site.ts settled).
+  siteSettled: (x) => site?.settled(x),
 });
 
 // 0.28.0: answers from his site (site.ts). The queue is read with the feed's own Access service token and
@@ -361,8 +363,12 @@ function siteTokens(): SiteTokens | null {
   const t = { id: s("surface_access_client_id"), secret: s("surface_access_client_secret"), token: s("surface_publisher_token") };
   return t.id && t.secret && t.token ? t : null;
 }
+// Review round 2: a poll failing over 10 minutes raises one alarm through the App's own path (notice.sh, as the link's
+// other alarms: kind site-answers, group siteanswers), cleared once a poll works again.
 const site: SiteAnswers = new SiteAnswers({ link, load, store: new SiteStore(DIR), now: Date.now, fetch, tokens: siteTokens,
-  log: (line) => console.log(line) });
+  log: (line) => console.log(line),
+  alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
+  clearAlarm: () => clearAlarm(capLog, "siteanswers") });
 siteWrite = () => site.soon();
 site.start();
 
@@ -510,7 +516,8 @@ const shipPassDeps: PassDeps = {
 };
 // Keeper 0.1.15 items 3 and 6: a pass a crash or restart left open is refused and its attempts cancelled; a passed one is read
 void reconcilePasses(shipPassDeps).catch((e) => console.log(`[cain] link: the reconcile at start failed: ${String(e).slice(0, 80)}`));
-const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, shipPass: (b: any) => shipPass(shipPassDeps, b) };
+const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, shipPass: (b: any) => shipPass(shipPassDeps, b),
+  site: { list: () => site.list(), forget: (who: unknown) => site.forget(who) } };
 const route = linkRoutes(routeDeps);
 
 // The specialist's signed requests: each id handled once (SignedOps, auth.ts), its answer kept
