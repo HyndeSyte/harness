@@ -262,7 +262,8 @@ notices. Adding a device: your site sends its keys, and a card in Discord asks "
 answer from your site? Tap Add it only if your site shows code 123 456." Your site shows the code of the device
 waiting from what the link sends it, so tap Add it only when the two match. Only your Add it tap adds it; one
 device waits at a time, and the card closes after 30 minutes. A device unused for 120 days is dropped. To remove
-one, ask Cain ("forget my iPad"): he lists the devices added and removes the one you name.
+one, ask Cain ("forget my iPad"): he finds the one you name, and a card in Discord asks "Remove Safari on iPad so
+it can't answer your cards from your site any more?" Only your Remove it tap there removes it, once.
 The link reads your site's answers every 5 seconds while something waits on you (every minute otherwise),
 with the feed's own Access token, and checks each one before anything happens: the device and its signature,
 its time within 10 minutes, that it was never sent before, that the card is still open and unchanged since your

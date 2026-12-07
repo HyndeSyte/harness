@@ -16,8 +16,8 @@ export interface RouteDeps {
   toHarness: (path: string, body: unknown) => Promise<boolean>;
   tz?: string;
   shipPass?: (body: any) => Promise<PassAnswer>; // (0.19.0) the hook's one Ship run per token (ship-pass.ts; async since Keeper 0.1.5: the claim)
-  // (0.28.0 review round 2) the devices that may answer from his site, and "forget my iPad" (site.ts list, forget)
-  site?: { list: () => { id: string; label: string }[]; forget: (who: unknown) => { status: string; said: string; devices?: { id: string; label: string }[] } };
+  // (0.28.0 review round 2) the devices that may answer from his site, and "forget my iPad" (site.ts list, find)
+  site?: { list: () => { id: string; label: string }[]; find: (who: unknown) => { status: string; said: string; device?: { id: string; label: string }; devices?: { id: string; label: string }[] } };
 }
 
 // One request, from a caller already proven: refused unless the route is the caller's.
@@ -66,8 +66,11 @@ export function linkRoutes(d: RouteDeps) {
         case "/site-devices": return json(d.site ? { status: "ok", devices: d.site.list() } : { status: "refused", said: "answering from his site isn't running" });
         case "/site-forget": {
           if (!d.site) return json({ status: "refused", said: "answering from his site isn't running" });
-          const r = d.site.forget(b.device);
-          return json(r, r.status === "removed" ? 200 : 400);
+          // Review round 3: it only asks. The card names the device; only his Remove it tap there removes it.
+          const r = d.site.find(b.device);
+          if (r.status !== "found" || !r.device) return json(r, 400);
+          await link.forgetCard(r.device);
+          return json({ status: "asked", said: `A card asking him to remove ${r.device.label} went to him. It goes only on his Remove it tap there.` });
         }
         case "/stopped": {
           const st = link.stopped();

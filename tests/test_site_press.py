@@ -133,18 +133,98 @@ def test_a_card_whose_choices_cant_be_read_still_tells_the_link_it_takes_site_pr
     assert m.link.cards[max(m.link.cards)]["ordinary"] == []
 
 
+def calendar_change_approval(ledger, effect_type="calendar_change"):
+    import uuid
+    from harness import approvals
+    from harness.ledger import iso
+    job = str(uuid.uuid4())
+    with ledger.tx() as db:
+        db.execute("INSERT INTO jobs(id, bot_id, chat_id, message_id, kind, state, text_hash, created_at, updated_at)"
+                   " VALUES(?,?,?,?,?,?,?,?,?)", (job, ledger.bot_id(), 1, 100 + len(db.execute(
+                       "SELECT id FROM jobs").fetchall()), "message", "answered", "h", iso(ledger.now()),
+                       iso(ledger.now())))
+    pid = approvals.create_proposal(ledger, job_id=job, effect_type=effect_type, params={"x": 1},
+                                    policy_version="p1", ttl_s=600)
+    return approvals.mint(ledger, proposal_id=pid, owner_user_id=1, ttl_s=600)
+
+
 def test_choices_with_effects_past_the_calendar_stay_strong(ledger):
     from harness import choices
     strong = choices.callback_data(choices.mint(ledger, kind="settings_approve", target="{}", chat_id=1, ttl_s=600))
     plain = choices.callback_data(choices.mint(ledger, kind="place_skip", target="{}", chat_id=1, ttl_s=600))
-    rows = [[("Apply", strong), ("Skip it", plain)], [("Approve", "a:n1"), ("Decline", "d:n1")], [("Odd", "zz:1")]]
-    assert choices.ordinary_ids(ledger.db, rows) == ["k:" + plain, "k:a:n1", "k:d:n1"]
+    n = calendar_change_approval(ledger)
+    rows = [[("Apply", strong), ("Skip it", plain)], [("Approve", f"a:{n}"), ("Decline", f"d:{n}")], [("Odd", "zz:1")]]
+    assert choices.ordinary_ids(ledger.db, rows) == ["k:" + plain, f"k:a:{n}", f"k:d:{n}"]
     # A choice the ledger can't place stays strong.
     assert choices.ordinary_ids(ledger.db, [[("Gone", "c:" + "0" * 20)]]) == []
     assert {"settings_approve", "rule_approve", "rule_keep_new", "family_add_enable", "family_add_loosen",
             "calendar_change_fast_on", "calendar_change_gate_open", "migration_override", "migration_restore",
             "migration_clock"} == choices.STRONG_KINDS
-    assert choices.STRONG_KINDS <= choices.KINDS
+
+
+# -- review round 3 ------------------------------------------------------------------------------------------------
+
+def test_an_approve_or_decline_with_no_matching_calendar_change_comes_out_strong(ledger):
+    from harness import choices
+    family = calendar_change_approval(ledger, effect_type="family_event_add")
+    rows = [[("Approve", "a:n1"), ("Decline", "d:n1")],              # no such approval in the ledger
+            [("Approve", f"a:{family}"), ("Decline", f"d:{family}")],  # an approval, but not of a calendar change
+            [("Approve", "a:"), ("Odd", "a")]]
+    assert choices.ordinary_ids(ledger.db, rows) == []
+
+
+def test_every_kind_is_either_ordinary_or_strong_and_an_unknown_kind_is_strong(ledger):
+    from harness import choices
+    for kind in choices.KINDS:
+        assert (kind in choices.ORDINARY_KINDS) != (kind in choices.STRONG_KINDS), kind
+    assert choices.ORDINARY_KINDS | choices.STRONG_KINDS == choices.KINDS
+    # A kind in neither set (one added later and not yet sorted) is strong.
+    odd = choices.callback_data(choices.mint(ledger, kind="place_skip", target="{}", chat_id=1, ttl_s=600))
+    ledger.db.execute("UPDATE choices SET kind='some_new_kind' WHERE nonce=?", (choices.parse(odd),))
+    assert choices.ordinary_ids(ledger.db, [[("New", odd)]]) == []
+
+
+@pytest.mark.card_only
+def test_a_site_press_that_says_nothing_reports_nothing_after_one_that_said_something(m):
+    dentist_card(m)
+    first = site_press(m, "Approve")
+    assert m.send(Handover(kind="press", press=first))["press"] == "ok"
+    refused = m.send(Handover(kind="press", press={**first, "id": str(SITE_ID + 1)}))
+    assert refused["press"] != "ok" and refused["said"]
+    out = m.tells("add the vet 3 to 4 today",
+                  ask(change("gmail", "add", "Vet", dates="", start=at(17).isoformat(), end=at(18).isoformat())))
+    assert out["status"] == "waiting for his tap", out
+    m.c.outbox.flush()
+    second = m.send(Handover(kind="press", press=site_press(m, "Approve", uid=SITE_ID + 2)))
+    assert second["press"] == "ok" and second["said"] == "", second
+
+
+def test_a_site_answer_says_only_its_own_words_each_call():
+    from types import SimpleNamespace
+    from harness.callbacks import Callbacks
+    cb = Callbacks.__new__(Callbacks)
+    cb.site_said = ""
+    site = SimpleNamespace(callback_id=f"site:{SITE_ID}")
+    cb._answer(site, "Not valid.")
+    assert cb.site_said == "Not valid."
+    cb._answer(site, None)
+    assert cb.site_said == ""
+
+
+def test_the_ordinary_list_reaches_the_links_card_body_empty_or_not():
+    from harness import cain_relay, discord_chat
+    link = cain_relay.CainLink(lambda: "token")
+    sent = []
+    link._call = lambda method, path, body=None, **kw: sent.append((path, body)) or {"id": 7}
+    chat = discord_chat.LinkChat(link)
+    rows = [[("Approve", "a:n1"), ("Decline", "d:n1")]]
+    chat.send_message(1, "Dentist?", rows, ordinary=["k:a:n1", "k:d:n1"])
+    chat.send_message(1, "Dentist?", rows, ordinary=[])
+    chat.send_message(1, "Hello", None)
+    assert [p for p, _ in sent] == ["/card"] * 3
+    assert sent[0][1]["ordinary"] == ["k:a:n1", "k:d:n1"]
+    assert "ordinary" in sent[1][1] and sent[1][1]["ordinary"] == []
+    assert "ordinary" not in sent[2][1]
 
 
 @pytest.mark.card_only

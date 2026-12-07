@@ -224,16 +224,22 @@ export class SiteAnswers {
   list(): DeviceRow[] { return this.rows(); }
   // "Forget my iPad", from Cain (keeper.sh site-forget, the link's /site-forget): by its id, or by its label when only
   // one device has it ("Safari on iPad", any case). Never a guess: none or more than one by that label is refused,
-  // with the devices named.
-  forget(whoIn: unknown): { status: "removed" | "refused"; said: string; devices?: DeviceRow[] } {
+  // with the devices named. Review round 3: this only finds the device; the route posts him the card naming it, and
+  // only his Remove it tap there removes it (forgetAnswer).
+  find(whoIn: unknown): { status: "found" | "refused"; said: string; device?: DeviceRow; devices?: DeviceRow[] } {
     const who = String(whoIn ?? "").trim();
     const all = this.rows();
     if (!who) return { status: "refused", said: "name the device by its id or its label", devices: all };
     const hit = /^[0-9a-f]{16}$/.test(who) ? all.filter((x) => x.id === who) : all.filter((x) => x.label.toLowerCase() === who.toLowerCase());
     if (hit.length === 0) return { status: "refused", said: all.length ? "no device by that id or label: these are the ones added" : "no device is added", devices: all };
     if (hit.length > 1) return { status: "refused", said: "more than one device has that label: forget it by its id", devices: hit };
-    this.remove(hit[0].id);
-    return { status: "removed", said: `${hit[0].label} can't answer from his site any more; its next try asks him again in Discord.`, devices: this.rows() };
+    return { status: "found", said: "", device: hit[0] };
+  }
+  // Review round 3: his Remove it tap on the card forgetCard posted, for that card's device id (core.ts forgetTap).
+  forgetAnswer(id: string): { ok: boolean; label?: string; why?: string } {
+    const dev = this.d.store.devices().find((x) => x.id === id);
+    if (!dev) return { ok: false, why: "that device isn't added any more" };
+    return this.remove(id) ? { ok: true, label: dev.label } : { ok: false, why: "that device isn't added any more" };
   }
   // His Add it or No on the enrollment card (core.ts enrollTap, through Deps.siteEnroll). Only Add it pins a device.
   enrollAnswer(id: string, yes: boolean): { ok: boolean; label?: string; why?: string } {

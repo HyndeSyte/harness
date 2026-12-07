@@ -178,7 +178,8 @@ class Callbacks:
 
     def _answer(self, inc, text: str | None) -> None:
         if str(inc.callback_id).startswith("site:"):
-            self.site_said = text or self.site_said      # an answer from his site has no interaction to answer
+            # An answer from his site has no interaction to answer. Review round 3: each call says only its own words.
+            self.site_said = text or ""
             return
         try:
             self.api.answer_callback(inc.callback_id, text)

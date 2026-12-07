@@ -88,6 +88,7 @@ function worker() {
 async function setup(o: { extra?: Record<string, unknown>; facts?: boolean; noTokens?: boolean } = {}) {
   const hold: { site: SiteAnswers | null } = { site: null };
   const r = rig({ extra: { siteEnroll: (id: string, yes: boolean) => hold.site!.enrollAnswer(id, yes),
+    siteForget: (id: string) => hold.site!.forgetAnswer(id),
     siteSettled: (x: any) => hold.site!.settled(x), siteRetryMs: 1, ...(o.extra ?? {}) } });
   const dir = mkdtempSync(join(tmpdir(), "cain-site-"));
   const store = new SiteStore(dir);
@@ -850,13 +851,13 @@ describe("Cain 0.28.0 review round 2: a Discord tap behind an answer from his si
 });
 
 describe("Cain 0.28.0 review round 2: forget a device from Cain", () => {
-  test("/site-devices lists ids and labels; /site-forget removes one by id or a label only one has", async () => {
+  test("/site-devices lists ids and labels; /site-forget finds one by id or a label only one has, and only asks", async () => {
     const t = await setup();
     const a = await device(), b = await device(), c = await device();
     t.pin(a);
     const base = t.store.devices()[0];
     t.store.saveDevices([base, { ...base, id: b.id, label: "Chrome on Windows" }, { ...base, id: c.id, label: "Chrome on Windows" }]);
-    const routes = linkRoutes({ link: t.r.link, toHarness: async () => true, site: { list: () => t.site.list(), forget: (w) => t.site.forget(w) } });
+    const routes = linkRoutes({ link: t.r.link, toHarness: async () => true, site: { list: () => t.site.list(), find: (w) => t.site.find(w) } });
     const call = async (path: string, body: unknown, caller: any = "cain") => {
       const res = await routes(new Request(`http://127.0.0.1${path}`, { method: "POST" }), new URL(`http://127.0.0.1${path}`), caller, JSON.stringify(body));
       return { status: res.status, body: await res.json() as any };
@@ -864,15 +865,74 @@ describe("Cain 0.28.0 review round 2: forget a device from Cain", () => {
     const listed = await call("/site-devices", {});
     expect(listed.body.devices).toEqual([{ id: a.id, label: "Safari on iPhone" }, { id: b.id, label: "Chrome on Windows" }, { id: c.id, label: "Chrome on Windows" }]);
     expect(JSON.stringify(listed.body)).not.toContain(a.b64);
-    expect((await call("/site-forget", { device: "safari on iphone" })).body.status).toBe("removed");
+    expect((await call("/site-forget", { device: "safari on iphone" })).body.status).toBe("asked");
     const shared = await call("/site-forget", { device: "Chrome on Windows" });
     expect(shared.status).toBe(400);
     expect(shared.body.said).toContain("by its id");
-    expect((await call("/site-forget", { device: c.id })).body.status).toBe("removed");
-    expect(t.store.devices().map((x) => x.id)).toEqual([b.id]);
-    expect(t.store.site().devices).toEqual([{ id: b.id, label: "Chrome on Windows" }]);
+    expect((await call("/site-forget", { device: c.id })).body.status).toBe("asked");
+    // Asked twice, removed nothing.
+    expect(t.store.devices().map((x) => x.id)).toEqual([a.id, b.id, c.id]);
     expect((await call("/site-forget", { device: "iPad" })).status).toBe(400);
     expect((await call("/site-forget", { device: b.id }, "specialist")).status).toBe(403);
+  });
+});
+
+describe("Cain 0.28.0 review round 3: a device goes only on his tap", () => {
+  async function forgetSetup() {
+    const t = await setup();
+    const a = await device(), b = await device();
+    t.pin(a);
+    const base = t.store.devices()[0];
+    t.store.saveDevices([base, { ...base, id: b.id, label: "Chrome on Windows" }]);
+    const routes = linkRoutes({ link: t.r.link, toHarness: async () => true, site: { list: () => t.site.list(), find: (w) => t.site.find(w) } });
+    const forget = async (who: string) => {
+      const res = await routes(new Request("http://127.0.0.1/site-forget", { method: "POST" }), new URL("http://127.0.0.1/site-forget"), "cain", JSON.stringify({ device: who }));
+      return { status: res.status, body: await res.json() as any };
+    };
+    return { t, a, b, forget };
+  }
+  test("the route alone removes nothing: it posts him a card naming the device", async () => {
+    const { t, a, b, forget } = await forgetSetup();
+    const posts = t.r.posts();
+    const out = await forget(a.id);
+    expect(out.body.status).toBe("asked");
+    expect(t.r.posts()).toBe(posts + 1);
+    const card = t.r.last();
+    expect(card.content).toBe("Remove Safari on iPhone so it can't answer your cards from your site any more?");
+    expect(t.r.buttons(card.id)).toEqual(["Remove it", "Keep it"]);
+    expect(t.store.devices().map((x) => x.id)).toEqual([a.id, b.id]);
+    // Never offered to the site itself.
+    expect(t.store.site().offers[card.id]).toBeUndefined();
+  });
+  test("his Remove it removes that device once; Keep it removes nothing", async () => {
+    const { t, a, b, forget } = await forgetSetup();
+    await forget(a.id);
+    const card = t.r.last();
+    expect(await t.r.tap(snap(card), t.r.ids(card.id)[0])).toBe("device removed");
+    expect(t.store.devices().map((x) => x.id)).toEqual([b.id]);
+    expect(t.store.site().devices).toEqual([{ id: b.id, label: "Chrome on Windows" }]);
+    expect(t.r.msg(card.id).content).toContain("Removed: Safari on iPhone can't answer from your site any more.");
+    await forget(b.id);
+    const kept = t.r.last();
+    expect(await t.r.tap(snap(kept), t.r.ids(kept.id)[1])).toBe("device kept");
+    expect(t.store.devices().map((x) => x.id)).toEqual([b.id]);
+  });
+  test("a second tap on the card, or a tap for another id, removes nothing", async () => {
+    const { t, a, b, forget } = await forgetSetup();
+    await forget(a.id);
+    const card = t.r.last();
+    const tapped = snap(card);
+    expect(await t.r.tap(tapped, t.r.ids(card.id)[0])).toBe("device removed");
+    // He adds it again; the old card's button, tapped again, does nothing.
+    t.pin(a);
+    expect(await t.r.tap(tapped, t.r.ids(card.id)[0])).not.toBe("device removed");
+    expect(t.store.devices().map((x) => x.id).sort()).toEqual([a.id, b.id].sort());
+    // A fresh card for a (a moment later); a button naming b on it does nothing.
+    t.r.t.now += 1000;
+    await forget(a.id);
+    const card2 = t.r.last();
+    expect(await t.r.tap(snap(card2), `k:site:forget:${b.id}`)).toBe("refused: not this card's button");
+    expect(t.store.devices().map((x) => x.id).sort()).toEqual([a.id, b.id].sort());
   });
 });
 

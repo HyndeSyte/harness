@@ -109,7 +109,8 @@ class LinkChat:
         if role:
             more["role"] = role             # Harness 0.27.1: what the card is (choices.card_role), kept by the link
         if ordinary is not None:
-            more["ordinary"] = ordinary     # even empty (review round 3): the link offers the card to his site only then     # Cain 0.28.0: the choices his site may answer without his passkey
+            # Cain 0.28.0: the choices his site may answer without his passkey.
+            more["ordinary"] = ordinary     # Even empty (review round 3): the link offers the card to his site only then.
         try:
             return self.link.card(content, self._rows(buttons, kind),
                                   "alert" if kind in PLAIN_ALERTS else kind or "reply", expires=expires, op=op,
