@@ -12,7 +12,7 @@ import { Miniflare } from "miniflare";
 import { buildSnapshot, buildSnapshotV3, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../../export/lib";
 import { canonical, signedBytes, toBase64 } from "../../shared/canonical";
 import { snapshotId } from "../../shared/snapshot";
-import { REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
+import { DOWNGRADE_V6, REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
 import { keysLine, keysOfFile } from "../../check-keys";
 import { verifyVerdict } from "../../shared/snapshot";
 import { probeBody } from "../../../cain/rootfs/opt/cain/feed/side";
@@ -612,6 +612,111 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect(await send(HOST, "GET", null)).toEqual({ status: 403, error: "no Access assertion" });
     expect(await send(HOST, "GET", await jwt({ email: OWNER, aud: [INGEST_AUD] }))).toEqual({ status: 403, error: "an Access assertion for another application" });
     expect((await send(HOST, "GET", await jwt({ email: OWNER }))).status).toBe(200);
+  });
+
+  // Site answers (org/projects/surface/answer-on-site-spec.md): the site's posts on the app hostname, the
+  // Pi's read and ack on the ingest hostname, the queue in the real Durable Object, kept across a restart.
+  test("site answers: queued from the app hostname, read and acked from the ingest hostname, kept across a restart", async () => {
+    await fresh("answers", keys.publicEntry);
+    const APP_ANSWERS = "https://surface.example.com/answers";
+    const APP_DEVICES = "https://surface.example.com/devices";
+    const origin = new URL(HOST).origin;
+    const site = async (route: "answers" | "devices", over: Record<string, string> = {}) => ({
+      "cf-access-jwt-assertion": await jwt({ email: OWNER }),
+      origin,
+      "x-surface-reset": route,
+      "content-type": "application/json",
+      ...over,
+    });
+    const pi = async () => ({ "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER });
+    let n = 0;
+    const answer = () => ({
+      kind: "answer",
+      answer: { v: 1, purpose: "heycain-answer", card: "123456789012345678", rev: "fedcba9876543210", choice: 0, label: "Yes", at: new Date().toISOString(), nonce: (++n).toString(16).padStart(32, "0"), device: "0123456789abcdef" },
+      sig: "AAAA",
+    });
+    const enroll = () => ({
+      kind: "enroll",
+      enroll: {
+        v: 1,
+        purpose: "heycain-enroll",
+        device_key: toBase64(new Uint8Array(65).fill(4)),
+        passkey: { id: "cred-id_1", key: "AAAA", alg: -7 },
+        browser: "Safari",
+        system: "iPhone",
+        at: new Date().toISOString(),
+        nonce: (++n).toString(16).padStart(32, "0"),
+      },
+      sig: "AAAA",
+    });
+    const send = async (url: string, headers: Record<string, string>, body: unknown) =>
+      dispatch(url, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
+    const list = async (after = 0) => dispatch(`https://ingest.example.com/answers?after=${after}`, { headers: await pi() });
+
+    const a = answer();
+    const queued = await send(APP_ANSWERS, await site("answers"), a);
+    expect(queued.status).toBe(202);
+    expect(queued.headers.get("cache-control")).toBe("private, no-store");
+    const first = (await bodyOf(queued)).seq as number;
+    const e = enroll();
+    expect((await send(APP_DEVICES, await site("devices"), e)).status).toBe(202);
+    expect((await send(APP_DEVICES, await site("devices"), enroll())).status).toBe(409);
+    // Refused: another Origin, the wrong header value, not JSON, too big, the exporter's token on the app hostname.
+    expect((await send(APP_ANSWERS, await site("answers", { origin: "https://evil.example.com" }), answer())).status).toBe(403);
+    expect((await send(APP_ANSWERS, await site("answers", { "x-surface-reset": "devices" }), answer())).status).toBe(403);
+    expect((await send(APP_ANSWERS, await site("answers", { "content-type": "text/plain" }), answer())).status).toBe(415);
+    expect((await send(APP_ANSWERS, await site("answers"), JSON.stringify(answer()) + " ".repeat(16 * 1024))).status).toBe(413);
+    expect((await send(APP_ANSWERS, { ...(await pi()), origin, "x-surface-reset": "answers", "content-type": "application/json" }, answer())).status).toBe(403);
+    expect((await send("https://ingest.example.com/answers", await site("answers"), answer())).status).toBe(405);
+
+    // A restart over the same storage: the queue and its seq are kept.
+    await fresh("answers", keys.publicEntry);
+    const read = await list();
+    expect(read.status).toBe(200);
+    const entries = (await read.json()) as { seq: number; received: string; body: unknown }[];
+    expect(entries.map((x) => x.body)).toEqual([a, e]);
+    expect(entries[0].seq).toBe(first);
+    expect(entries[1].seq).toBeGreaterThan(first);
+    const acked = await dispatch("https://ingest.example.com/answers/ack", { method: "POST", headers: await pi(), body: JSON.stringify({ through: first }) });
+    expect(await acked.json()).toEqual({ acked: first, left: 1 });
+    expect(((await (await list()).json()) as unknown[]).length).toBe(1);
+    // The owner can't read the queue; the Pi can't post to it.
+    expect((await dispatch("https://surface.example.com/answers", { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } })).status).toBe(405);
+    const next = await send(APP_ANSWERS, await site("answers"), answer());
+    expect((await bodyOf(next)).seq as number).toBeGreaterThan(entries[1].seq);
+  });
+
+  test("site answers: the rate limit answers 429 past 30 answers a minute", async () => {
+    await fresh("answers-rate", keys.publicEntry);
+    const headers = async () => ({ "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin: new URL(HOST).origin, "x-surface-reset": "answers", "content-type": "application/json" });
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i++) {
+      const body = {
+        kind: "answer",
+        answer: { v: 1, purpose: "heycain-answer", card: "123456789012345678", rev: "fedcba9876543210", choice: 0, label: "Yes", at: new Date().toISOString(), nonce: (1000 + i).toString(16).padStart(32, "0"), device: "0123456789abcdef" },
+        sig: "AAAA",
+      };
+      statuses.push((await dispatch("https://surface.example.com/answers", { method: "POST", headers: await headers(), body: JSON.stringify(body) })).status);
+    }
+    expect(statuses.slice(0, 30).every((s) => s === 202)).toBe(true);
+    expect(statuses[30]).toBe(429);
+  });
+
+  test("snapshot version 6: replaces a version 5 at the same revision and policy, and a version 5 is then refused", async () => {
+    await fresh("v6-order", keys.publicEntry);
+    const rev = { seq: 60, commit: "6".repeat(40), policy: POLICY };
+    const v4: Record<string, unknown> = { ...signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(Date.now() - 60_000), rev).snapshot, privateKey(keys.privatePem), policy) };
+    const signRaw = (v: Record<string, unknown>) => {
+      const { sig: _s, ...rest } = v;
+      return { ...rest, sig: toBase64(new Uint8Array(sign(null, signedBytes(rest), privateKey(keys.privatePem)))) };
+    };
+    const v5 = signRaw({ ...v4, version: 5, waiting: [], waiting_more: 0, live: 4 });
+    const v6 = signRaw({ ...v4, version: 6, waiting: [], waiting_more: 0, live: 1, answers: [], devices: [], pending: null });
+    expect((await put(v5)).status).toBe(200);
+    expect((await put(v6)).status).toBe(200);
+    const back = await put(v5);
+    expect([back.status, (await bodyOf(back)).error]).toEqual([409, DOWNGRADE_V6]);
+    expect(await (await get()).json()).toEqual(v6);
   });
 });
 

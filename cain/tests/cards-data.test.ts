@@ -307,7 +307,8 @@ describe("the cards, published for the reply hook", () => {
 
   test("the link asks for a write after each save and each sweep, and answers /cards itself", () => {
     const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8") + readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/http.ts"), "utf8");   // its routes are in http.ts
-    expect(main).toContain("const stateStore = stateFile(STATE, () => cards.soon());");
+    // 0.28.0: site.json follows each save too.
+    expect(main).toContain("const stateStore = stateFile(STATE, () => { cards.soon(); siteWrite(); });");
     expect(main).toContain("function save(s: State): void { stateStore.save(s); }");
     expect(main).toContain("finally { cards.soon(); setTimeout(sweepLoop, SWEEP_MS); }");
     expect(main).toContain('url.pathname === "/cards") return json(await link.cardsFor())');
