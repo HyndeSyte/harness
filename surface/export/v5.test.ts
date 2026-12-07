@@ -3,7 +3,7 @@
 // shape every reader checks, the signer's run-time gate, the command line, and the Worker's order at one
 // record revision.
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { sign } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ import { canonical, READ_VERSIONS, SCHEMA_V5, signedBytes, toBase64, waitingMore
 import { keyList, snapshotId, verifySnapshot } from "../shared/snapshot";
 import { DOWNGRADE as V5_DOWNGRADE, NOTICE_LINES, REFUSED_409, REFUSED_DOWNGRADE, SIGNED_FIELDS_V5, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX } from "../shared/v5";
 import { compareAndWrite, DOWNGRADE, type Stored } from "../worker/src/worker";
-import { buildSnapshot, checkSigned, checkSignedV5, gateBuiltForSigning, gateForSigning, keyIdOfPrivate, liveExcerpt, liveTextProblem, makeKeyPair, namesReplaced, makePolicy, nonNameProblem, parseLinkNotices, parseWaiting, privateKey, RESERVED, signGated, signSnapshot, standInProblem, waitingText, type WaitingInput } from "./lib";
+import { buildSnapshot, checkSigned, checkSignedV5, gateBuiltForSigning, gateForSigning, keyIdOfPrivate, liveExcerpt, liveTextProblem, makeKeyPair, LIVE_RULES, linkNotices, namesReplaced, makePolicy, nonNameProblem, parseWaiting, privateKey, RESERVED, signGated, signSnapshot, standInProblem, waitingText, type WaitingInput } from "./lib";
 import { main, reportText, upload } from "./index";
 
 const FIX = join(import.meta.dir, "fixtures");
@@ -451,6 +451,19 @@ describe("Cain 0.27.6: names in a waiting row", () => {
   });
 });
 
+// Fix round of 0.27.6: the link's own records, as a file the way the link writes it (0600, this test's user standing in
+// for root), read by the exporter's reader of them.
+const OWNERS = new Set([process.getuid?.() ?? 0]);
+const recordsFile = (messages: Record<string, unknown>, o: { dm?: string | null; mode?: number } = {}) => {
+  const f = join(mkdtempSync(join(tmpdir(), "link-records-")), "state.json");
+  writeFileSync(f, JSON.stringify({ dm: o.dm === undefined ? DM : o.dm, saveGen: 1, cards: {}, messages }));
+  chmodSync(f, o.mode ?? 0o600);
+  return f;
+};
+const noticeRecords = (kinds: Record<string, string>) =>
+  Object.fromEntries(Object.entries(kinds).map(([id, k]) => [id, { kind: "notice", question: `${k}:x`, buttons: true, posted: 1, until: 9e15 }]));
+const recorded = (kinds: Record<string, string>, o: { dm?: string | null; mode?: number } = {}) => linkNotices(DM, recordsFile(noticeRecords(kinds), o), OWNERS);
+
 describe("Cain 0.27.6: the link's own notices", () => {
   const kid = keyIdOfPrivate(pk);
   // Rows as the feed hands them in, and apart from them the link's own record of the notice (message id and kind).
@@ -459,7 +472,7 @@ describe("Cain 0.27.6: the link's own notices", () => {
       { message: MSG(1), text: null, posted: NOW.getTime() - 3 * 3_600_000, item: null },
       { message: MSG(2), text: "Tidy the shed this weekend?", posted: NOW.getTime() - 4 * 3_600_000, item: null },
     ] }));
-    const b = buildSnapshot(PLAIN, p, NOW, null, undefined, null, w, parseLinkNotices(JSON.stringify({ [MSG(1)]: kind })));
+    const b = buildSnapshot(PLAIN, p, NOW, null, undefined, null, w, recorded({ [MSG(1)]: kind }));
     if (b.snapshot.version !== 5) throw new Error("not version 5");
     return b.snapshot;
   };
@@ -492,7 +505,7 @@ describe("Cain 0.27.6: the link's own notices", () => {
     }
     // The record is by message id: another message's record gives this row nothing.
     const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
-    const b = buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w, parseLinkNotices(JSON.stringify({ [MSG(9)]: "drill" })));
+    const b = buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w, recorded({ [MSG(9)]: "drill" }));
     if (b.snapshot.version !== 5) throw new Error("not version 5");
     expect(b.snapshot.waiting[0].text).toBe(WAITING_GENERIC);
   });
@@ -542,12 +555,52 @@ describe("Cain 0.27.6: the link's own notices", () => {
     }
   });
 
-  test("the link notices file is checked whole: by own key, only the four kinds, only Discord ids", () => {
-    for (const kind of ["constructor", "__proto__", "toString", "hasOwnProperty", "rotation:abc", ""])
-      expect(() => parseLinkNotices(JSON.stringify({ [MSG(1)]: kind }))).toThrow(/notice kinds/);
-    expect(() => parseLinkNotices(JSON.stringify({ x: "drill" }))).toThrow(/Discord id/);
-    expect(() => parseLinkNotices("[]")).toThrow(/not an object/);
-    expect(parseLinkNotices("{}").size).toBe(0);
+  test("the link's records give only the four kinds, by question prefix, bound to the waiting feed's DM", () => {
+    expect(recorded({ [MSG(1)]: "drill", [MSG(2)]: "drill-page", [MSG(3)]: "rotation", [MSG(4)]: "retry" })).toEqual(new Map([
+      [`https://discord.com/channels/@me/${DM}/${MSG(1)}`, "drill"], [`https://discord.com/channels/@me/${DM}/${MSG(2)}`, "drill-page"],
+      [`https://discord.com/channels/@me/${DM}/${MSG(3)}`, "rotation"], [`https://discord.com/channels/@me/${DM}/${MSG(4)}`, "retry"]]));
+    for (const kind of ["constructor", "__proto__", "toString", "stop", ""]) expect(recorded({ [MSG(1)]: kind })!.size).toBe(0);
+    // An ask whose question reads like a notice's is no notice.
+    expect(linkNotices(DM, recordsFile({ [MSG(1)]: { kind: "ask", question: "drill:x", buttons: true } }), OWNERS)!.size).toBe(0);
+    // Records for another DM give nothing; nor do records with none, or none at all.
+    expect(recorded({ [MSG(1)]: "drill" }, { dm: "100000000000000009" })).toBeNull();
+    expect(recorded({ [MSG(1)]: "drill" }, { dm: null })).toBeNull();
+    expect(linkNotices(DM, join(mkdtempSync(join(tmpdir(), "link-records-")), "state.json"), OWNERS)).toBeNull();
+  });
+
+  test("fix round: a waiting message id that the records don't list as a notice gets no fixed line", () => {
+    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [
+      { message: MSG(1), text: null, posted: NOW.getTime() - 3 * 3_600_000, item: null },
+      { message: MSG(2), text: null, posted: NOW.getTime() - 4 * 3_600_000, item: null },
+    ] }));
+    const f = recordsFile({ ...noticeRecords({ [MSG(1)]: "drill" }), [MSG(2)]: { kind: "ask", question: "retry:x", buttons: true, q: { q: "Tidy?" } } });
+    const b = buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w, linkNotices(DM, f, OWNERS));
+    if (b.snapshot.version !== 5) throw new Error("not version 5");
+    expect(b.snapshot.waiting.map((r) => r.text)).toEqual([NOTICE_LINES.get("drill"), WAITING_GENERIC]);
+  });
+
+  test("fix round: a records file with loose permissions, another owner, or a link to one gives no fixed lines", () => {
+    for (const mode of [0o620, 0o602, 0o660, 0o666]) expect(recorded({ [MSG(1)]: "drill" }, { mode })).toBeNull();
+    // Owned by someone the reader doesn't accept.
+    expect(linkNotices(DM, recordsFile(noticeRecords({ [MSG(1)]: "drill" })), new Set([4242424]))).toBeNull();
+    // A link to a good file is not the file.
+    const good = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
+    const linked = join(mkdtempSync(join(tmpdir(), "link-records-")), "state.json");
+    symlinkSync(good, linked);
+    expect(linkNotices(DM, good, OWNERS)!.size).toBe(1);
+    expect(linkNotices(DM, linked, OWNERS)).toBeNull();
+    // Its second copy loose: refused too.
+    const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
+    writeFileSync(`${f}.2`, readFileSync(f, "utf8"));
+    chmodSync(`${f}.2`, 0o622);
+    expect(linkNotices(DM, f, OWNERS)).toBeNull();
+    chmodSync(`${f}.2`, 0o644);
+    expect(linkNotices(DM, f, OWNERS)!.size).toBe(1);
+    // Built from loose records, the notice row is generic.
+    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
+    const b = buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w, recorded({ [MSG(1)]: "drill" }, { mode: 0o666 }));
+    if (b.snapshot.version !== 5) throw new Error("not version 5");
+    expect(b.snapshot.waiting[0].text).toBe(WAITING_GENERIC);
   });
 });
 
@@ -608,5 +661,49 @@ describe("review of 0.27.6: the name step", () => {
     expect(waitingText("The shed is done. Morgan asked about the fence?", policy)).toEqual(
       { text: "The shed is done. Someone asked about the fence?", held: false, named: true });
     expect(waitingText("Shed done!\nMorgan asked about the fence?", policy, "first-line")).toEqual({ text: "Shed done!", held: false, named: true });
+  });
+
+  test("fix round: a common-word part is replaced only inside an exact match for one configured full name", () => {
+    const p = makePolicy(readFileSync(TERMS, "utf8"), { ...JSON.parse(readFileSync(CONFIG, "utf8")), names: ["Will Smith", "Zach Jones"] });
+    expect(namesReplaced("Will Zach sign the packet?", p)).toBeNull();
+    expect(waitingText("Will Zach sign the packet?", p)).toMatchObject({ text: WAITING_GENERIC, held: true });
+    expect(waitingText("Ask Zach about the fence?", p)).toEqual({ text: "Ask someone about the fence?", held: false, named: true });
+    const q = makePolicy(readFileSync(TERMS, "utf8"), { ...JSON.parse(readFileSync(CONFIG, "utf8")), names: ["Morgan Rose", "Zach Jones"] });
+    expect(waitingText("Ask Morgan Rose about the fence?", q)).toEqual({ text: "Ask someone about the fence?", held: false, named: true });
+    for (const text of ["Ask Zach Rose about the fence?", "Ask Rose Morgan about the fence?", "Ask Rose about the fence?"])
+      expect(namesReplaced(text, q)).toBeNull();
+  });
+
+  test("fix round: a vocative that opens a later sentence keeps the row generic", () => {
+    expect(standInProblem("Done. Someone, is it filed?")).toBe("a stand-in opens a sentence as a vocative");
+    for (const text of ["Done. Morgan, is it filed?", "Done! Morgan - is it filed?", "Is the shed done? Morgan: is it filed?"])
+      expect(waitingText(text, policy)).toMatchObject({ text: WAITING_GENERIC, held: true, why: "a stand-in opens a sentence as a vocative" });
+    expect(waitingText("The shed is done. Morgan asked about the fence?", policy)).toMatchObject({ held: false, named: true });
+  });
+
+  test("fix round: a name run starts and extends only on capitalised tokens; lower-case will or may beside a name doesn't make the row generic", () => {
+    const c = JSON.parse(readFileSync(CONFIG, "utf8"));
+    const p = makePolicy(readFileSync(TERMS, "utf8"), { ...c, allow_words: [...c.allow_words, "will", "may"] });
+    expect(waitingText("Morgan will sign the packet?", p)).toEqual({ text: "Someone will sign the packet?", held: false, named: true });
+    expect(waitingText("Ask Morgan if the shed will be done?", p)).toEqual({ text: "Ask someone if the shed will be done?", held: false, named: true });
+    // "may" is a month word too, which the unchanged gate judges on its own; the name step itself still replaces the name.
+    expect(namesReplaced("Morgan may sign the packet?", p)).toBe("Someone may sign the packet?");
+    expect(waitingText("Will Morgan sign the packet?", p)).toEqual({ text: "Will someone sign the packet?", held: false, named: true });
+    expect(waitingText("Ask morgan will sign the packet?", p)).toMatchObject({ text: WAITING_GENERIC, held: true });
+  });
+
+  test("fix round: the original-text check is liveTextProblem's rule list without its name rules, so a rule added there applies to the original", () => {
+    const text = "Ask Morgan about the fence?";
+    expect(waitingText(text, policy)).toEqual({ text: "Ask someone about the fence?", held: false, named: true });
+    const rule = { why: "a test rule", test: (t: string) => /Morgan/.test(t) };
+    LIVE_RULES.push(rule);
+    try {
+      expect(liveTextProblem("Morgan", policy)).toBe("a configured name");
+      expect(nonNameProblem(text, policy)).toBe("a test rule");
+      expect(waitingText(text, policy)).toEqual({ text: WAITING_GENERIC, held: true, why: "a test rule" });
+    } finally {
+      LIVE_RULES.splice(LIVE_RULES.indexOf(rule), 1);
+    }
+    expect(waitingText(text, policy)).toMatchObject({ held: false });
   });
 });

@@ -151,7 +151,7 @@ function rig() {
 import { generateKeyPairSync, createHash } from "node:crypto";
 const a = process.argv.slice(2), at = (f) => a[a.indexOf(f) + 1];
 const c = existsSync(${JSON.stringify(ctl)}) ? JSON.parse(readFileSync(${JSON.stringify(ctl)}, "utf8")) : {};
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null, n: a.includes("--link-notices") ? readFileSync(at("--link-notices"), "utf8") : null }) + "\\n");
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null }) + "\\n");
 if (a.includes("--keygen")) {
   const k = generateKeyPairSync("ed25519"), raw = k.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
   writeFileSync(at("--keygen") + "/surface.key", k.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
@@ -1214,8 +1214,8 @@ describe("0.27.0: what waits on his tap", () => {
   const NOW = Date.parse("2026-12-01T12:00:00Z");
   const state = (messages: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ dm: DM, next: 1, cards: { "4": { text: "Move the dentist to Friday?\nFrom your message." } }, messages, ...extra });
   // A message record as the link writes one (link/core.ts Shown): digest and until always, then its own fields.
-  const rec = (o: Record<string, unknown>) => ({ digest: "d", until: NOW + C.DAY, ...o });
-  const ask = (o: Record<string, unknown> = {}) => ({ digest: "d", until: NOW + C.DAY, kind: "ask", buttons: true, posted: NOW - C.HOUR, expires: NOW + C.HOUR, item: "P8", question: "Q2", q: { q: "Is the packet filed?", options: ["Filed"], used: false }, ...o });
+  const rec = (o: Record<string, unknown>) => ({ digest: "d", until: NOW + 2 * C.DAY, ...o });
+  const ask = (o: Record<string, unknown> = {}) => ({ digest: "d", until: NOW + 2 * C.DAY, kind: "ask", buttons: true, posted: NOW - C.HOUR, expires: NOW + C.HOUR, item: "P8", question: "Q2", q: { q: "Is the packet filed?", options: ["Filed"], used: false }, ...o });
 
   test("an open ask is a row with its question, its item and its time; answered, expired, replaced, gone or button-less ones are not", () => {
     const w = C.waitingOf(state({
@@ -1424,7 +1424,7 @@ describe("0.27.0: what waits on his tap", () => {
     expect(await r.tick()).toBe("up to date");
   });
 
-  test("review of 0.27.6: a notice's kind goes apart from the rows, by message id, as the link recorded it", async () => {
+  test("fix round of 0.27.6: a notice row goes with no text and no kind, and no notices file: the exporter reads the link's records itself", async () => {
     const r = await enabled();
     mkdirSync(join(r.e.link, ".."), { recursive: true });
     const t0 = Date.parse("2026-12-01T00:00:00Z");
@@ -1434,12 +1434,11 @@ describe("0.27.0: what waits on his tap", () => {
     })));
     expect(await r.tick()).toBe("uploaded");
     const put = r.puts().at(-1);
-    expect(put.a[put.a.indexOf("--link-notices") + 1]).toBe(join(r.e.feed, "run", "link-notices.json"));
+    expect(put.a).not.toContain("--link-notices");
     expect(JSON.parse(put.w).rows).toEqual([
       { message: id(1), text: "Is the packet filed?", posted: t0 + 2, item: "P8" },
       { message: id(2), text: null, posted: t0 + 1, item: null },
     ]);
-    expect(JSON.parse(put.n)).toEqual({ [id(2)]: "rotation" });
     expect(existsSync(join(r.e.feed, "run", "link-notices.json"))).toBe(false);
   });
 

@@ -40,7 +40,8 @@ import {
   NAME_WORDS,
   parseRowSeen,
   parseWaiting,
-  parseLinkNotices,
+  linkNotices as readLinkNotices,
+  LINK_RECORDS,
   type WaitingInput,
   privateKey,
   rawPublicKey,
@@ -116,7 +117,6 @@ const USAGE = `usage:
   bun run surface/export ... --unattended (with --dry-run --key --report, or --put --approved --approve)
       [--added-terms <file>] [--history-reset]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
       [--waiting <file>]   (Cain's App's feed: what waits on his tap in Discord; builds version 5; README, Needs you)
-      [--link-notices <file>]   (with --waiting: the link's own records of its notices, for their fixed lines)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
   bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
   bun run surface/export --keygen <dir>`;
@@ -131,6 +131,9 @@ export interface IO {
   // Called once the revision is resolved, before the record's files are read (a test edits the
   // checkout here, to show what is signed is the resolved commit's tree).
   afterRevision?: () => void;
+  // The link's records and the owners they may have (tests only; lib.ts linkNotices: LINK_RECORDS, root).
+  linkRecords?: string;
+  linkOwners?: ReadonlySet<number>;
 }
 
 // An approval is good for this long after its made_at (the Worker refuses an older made_at anyway).
@@ -493,8 +496,6 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // Cain 0.27.0: the link's open asks and cards, as the feed hands them in (lib.ts parseWaiting): read once,
   // refused whole when malformed; with it the snapshot is version 5.
   const waitingFile = flagValue(args, "--waiting");
-  // Review of 0.27.6: the only source of a fixed notice line (lib.ts parseLinkNotices).
-  const noticesFile = flagValue(args, "--link-notices");
   const putUrl = arg(args, "--put");
   const dryRun = args.includes("--dry-run");
   const reportFlag = flagValue(args, "--report");
@@ -609,15 +610,9 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       return (console.error(`${e instanceof Error && /waiting/.test(e.message) ? e.message : "the waiting file could not be read"}; nothing written.`), 2);
     }
   }
-  let linkNotices: RecordedNotices | null = null;
-  if (noticesFile !== undefined) {
-    try {
-      if (!noticesFile || !waiting) throw new Error("--link-notices needs a file and --waiting");
-      linkNotices = parseLinkNotices(readFileSync(noticesFile, "utf8"));
-    } catch (e) {
-      return (console.error(`${e instanceof Error && /notice/.test(e.message) ? e.message : "the link notices file could not be read"}; nothing written.`), 2);
-    }
-  }
+  // Fix round of 0.27.6: the only source of a fixed notice line, the link's own records at their fixed path (lib.ts
+  // linkNotices; never a flag). Refused (null: no fixed line on any row) unless they pass its owner and mode checks.
+  const linkNotices: RecordedNotices | null = waiting ? readLinkNotices(waiting.dm, io.linkRecords ?? LINK_RECORDS, io.linkOwners) : null;
   let signingKey;
   if (key) {
     try {

@@ -374,16 +374,23 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   the configured name rules call a name (a part of `owner_names` or `names`, or a word only name-words.txt
   `[names]` holds) becomes "someone" ("Someone" at the start of a line or a sentence, never "you"); any other
   capitalised word the gate catches, a configured part that is also a common word (common-words.txt or
-  name-words.txt `[common]`) unless written out with a part that isn't, or a text left with only stand-ins, keeps
-  the row generic. Before any name is replaced the original text meets every rule but the name ones
-  (`nonNameProblem`); the unchanged gate then runs on the result and on its excerpt. Round 2 of review: what the stand-ins leave is judged on the excerpt the row will
+  name-words.txt `[common]`) outside an exact match for one configured full name that has a part that isn't
+  ("Will Zach sign the packet?" stays generic with "Will Smith" and "Zach Jones" configured), or a text left with
+  only stand-ins, keeps the row generic. A name run starts or extends only on a token capitalised as written in
+  the original, so a lower-case "will" or "may" beside a name is never part of one. Before any name is replaced the
+  original text meets every rule but the name ones (`nonNameProblem`: `LIVE_RULES`, the rule list
+  `liveTextProblem` itself runs, without the rules marked as name rules, so a rule added there applies here); the
+  unchanged gate then runs on the result and on its excerpt. Round 2 of review: what the stand-ins leave is judged on the excerpt the row will
   actually show (`standInProblem`), never on the whole text, and the row stays generic when a stand-in opens that
-  excerpt as a vocative ("Someone, is the packet filed?", or set off by a dash, "Someone - is it filed?"), is set
+  excerpt or a later sentence as a vocative ("Someone, is the packet filed?", "Done. Someone, is it filed?", or set off by a dash, "Someone - is it filed?"), is set
   off on both sides or ends a sentence after a comma ("Thanks, someone - is it filed?", "Is it filed, someone?"),
-  or when the stand-ins are more than one or more than a third of its words. A row whose message id the link's own
-  records name as one of its notice kinds (rotation, drill, drill page, retry; root's feed copies them apart from
-  the rows, `--link-notices`, lib.ts `parseLinkNotices`) sends that kind's fixed line (`NOTICE_LINES`, a Map in
-  shared/v5.ts); a `notice` field in the waiting file is ignored. The four lines are reserved: a text that reads
+  or when the stand-ins are more than one or more than a third of its words. A row whose DM and message id the
+  link's own records name as one of its notice kinds (rotation, drill, drill page, retry) sends that kind's fixed
+  line (`NOTICE_LINES`, a Map in shared/v5.ts). The exporter reads those records itself at their fixed path
+  (lib.ts `linkNotices`, `LINK_RECORDS`, `/data/link/state.json` and its second copy; no flag names them) and uses
+  them only when each copy is a plain file owned by the link's user or root and not writable by group or others, and
+  names the waiting file's DM; otherwise no row gets a fixed line (on Cain's App the exporter runs as the uploader,
+  which can't read the link's folder, so for now no row gets one there). A `notice` field in the waiting file is ignored. The four lines are reserved: a text that reads
   exactly like one is sent as the generic line, and the signing gate refuses one on any row but the one the link
   recorded as that very kind. The kinds never travel inside the snapshot
   (a signed row keeps exactly its four fields) nor through the public signing API: `buildSnapshot` keeps them against
