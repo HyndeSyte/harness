@@ -48,12 +48,12 @@ export const decisionText = (p: Binding) => `${p.id} ${p.gen} ${p.owner} ${p.exp
 export const bound = (d: Partial<Decision>, k: Partial<Binding>) =>
   d.id === k.id && d.gen === k.gen && d.owner === k.owner && d.exporter === k.exporter;
 export const isBinding = (b: any): b is Binding => !!b && ["id", "gen", "owner", "exporter"].every((k) => HEX16.test(String(b[k])));
-// Which answer is bound to this request; throws when either can't be read.
-export function decidedFor(dir: string, b: Binding): "enabled" | "declined" | null {
+// Which answer is bound to this request; throws when either can't be read, or the folder can't be synced before one is confirmed.
+export function decidedFor(dir: string, b: Binding, sync: typeof syncFolder = syncFolder): "enabled" | "declined" | null {
   for (const n of ["enabled", "declined"] as const) {
     const r = readDecision(dir, n);
     if (r.state === "bad") throw new Error(r.why);
-    if (r.state === "ok" && bound(r.rec, b)) return n;
+    if (r.state === "ok" && bound(r.rec, b)) { sync(dir); return n; }   // review round 2, item 5: confirmed only once synced
   }
   return null;
 }
@@ -108,6 +108,8 @@ export async function commit(dir: string, which: "enabled" | "declined", b: Bind
     const kept = en.state === "ok" && bound(en.rec, b) ? en : de.state === "ok" && bound(de.rec, b) ? de : null;
     if (kept?.state === "ok") {
       const was = kept === en ? "enabled" : "declined";
+      // Review round 2, item 5: an answer already there is confirmed only once the folder is synced.
+      try { (o.sync ?? syncFolder)(dir); } catch (e) { return { status: "uncertain", why: `the site's folder couldn't be synced (${String((e as Error)?.message ?? e).slice(0, 60)})` }; }
       consume();
       return was === which ? { status: "already", id: kept.rec.id } : { status: "decided", id: kept.rec.id, was };
     }

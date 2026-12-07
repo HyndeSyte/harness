@@ -133,6 +133,9 @@ export const FEED_NONE = "No filter run is waiting now, so nothing changed.";
 export const FEED_UNSAVED = "I couldn't keep your answer, so nothing changed. Tap again.";
 export const FEED_UNCERTAIN = "I couldn't confirm your answer was kept. Tap again: the card then shows what was kept.";
 export const FEED_LOST = "Your last tap on this card didn't finish, so nothing changed. Tap again.";
+export const FEED_SUPERSEDED = "A newer filter run replaced this card before your tap was settled, so it changed nothing. Use the newer card.";
+// "3:42 PM", in the check-ins' zone: when a tap was made, as an alarm names it.
+const clockWords = (at: number, tz: string) => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(at);
 export const feedAlready = (was: "enabled" | "declined") => `This run was already ${was === "enabled" ? "turned on" : "kept off"}, so that tap changed nothing.`;
 export type FeedWhy = "again" | "vocab";
 const rowsWord = (n: number) => `${n} ${n === 1 ? "row" : "rows"}`;
@@ -847,7 +850,7 @@ export interface Deps {
   // cause; a group cleared); and the cap's own work at each sweep (the self-check again, the decisions
   // file's moved-aside copy).
   hasHold?: (tag: string, what: string) => boolean;
-  alarm?: (kind: string, cause: string) => void | boolean;
+  alarm?: (kind: string, cause: string) => boolean;   // true only when notice.sh took it (review round 2 of 0.27.6)
   clearAlarm?: (group: string) => void;
   capSweep?: () => void;
   keyKnown?: () => Promise<"known" | "refused" | "host key" | null>;   // does GitHub still know the deploy key; null: no answer
@@ -1989,13 +1992,24 @@ export class Link {
   async feedDryCard(k: FeedBinding, why?: FeedWhy): Promise<{ status: "posted" | "open" | "done"; message?: string; said: string }> {
     const { id, gen } = k;
     const mine = Object.entries(this.d.load().messages).filter(([, m]) => m.feedDry?.gen === gen);
-    const same = mine.find(([, m]) => !m.outcome || m.outcome === "answered");
-    if (same?.[1].outcome) return { status: "done", message: same[0], said: "" };
+    // Review round 2, item 4: a card counts as this request's only when its stored binding matches all four fields and (while
+    // open) its buttons are there, in the record and in Discord; any other card of this generation is retired below.
+    const whole = ([, m]: [string, Shown]) => isBinding(m.feedDry) && feedBound(m.feedDry, k);
+    const done = mine.find((x) => whole(x) && x[1].outcome === "answered");
+    if (done) return { status: "done", message: done[0], said: "" };
+    const same = mine.find((x) => whole(x) && !x[1].outcome && x[1].buttons === true);
     if (same) {
-      try { const { dm } = await this.identity(); await this.rest("GET", `/channels/${dm}/messages/${same[0]}`); return { status: "open", message: same[0], said: "" }; }
+      let seen: any;
+      try { const { dm } = await this.identity(); seen = await this.rest("GET", `/channels/${dm}/messages/${same[0]}`); }
       catch (e) { if (!/discord 404/.test(String(e))) throw e; }
+      const ids = new Set<string>();
+      const walk = (x: any): void => { if (Array.isArray(x)) x.forEach(walk); else if (x && typeof x === "object") { if (typeof x.custom_id === "string") ids.add(x.custom_id); walk(x.components); } };
+      walk(seen?.components);
+      if (seen && ids.has(`${FEED_ON}${id}:${gen}`) && ids.has(`${FEED_OFF}${id}:${gen}`)) return { status: "open", message: same[0], said: "" };
       const s = this.d.load();
-      Object.assign(s.messages[same[0]], { outcome: "expired", buttons: false }); this.d.save(s);
+      // Deleted: nothing to edit. There, but without both its buttons: retired (its edit by strip, retried by the sweep).
+      Object.assign(s.messages[same[0]], seen ? { outcome: "replaced", why: FEED_REPLACED } : { outcome: "expired", buttons: false }); this.d.save(s);
+      if (seen) await this.strip(same[0]);
     }
     const p = this.d.feedPending?.() ?? { state: "none" as const };
     if (p.state === "bad") throw new Refusal(`the waiting filter run can't be read (${p.why}); ask again`);
@@ -2057,17 +2071,20 @@ export class Link {
     return kept ? (r.status === "decided" ? `refused: already ${kept}` : `filter ${kept}`) : r.status === "other" ? "dead: not the waiting filter run" : `refused: ${r.status}`;
   }
   // An intent with no outcome is settled from the answer on disk; then the card's edit (strip) and each follow-up (past its window:
-  // the alarm, once). True once no tap is owed.
+  // the alarm, once). True once no tap is owed. Review round 2: the alarm is its own (surface-reply), told only when notice.sh took
+  // it, and only the link clears it: once a reply owed after it is delivered or its record settled, and no other stands told. An
+  // intent on a card a newer request replaced is settled as that, never from the disk.
   private async feedDryOwed(msgId: string): Promise<boolean> {
     const rec = this.d.load().messages[msgId];
     if (Object.values(rec?.feedDry?.taps ?? {}).some((x) => x.say === undefined)) {
-      let was: "enabled" | "declined" | null | undefined;
-      try { was = this.d.feedDecided ? this.d.feedDecided(rec!.feedDry!) : null; }
-      catch (e) { this.log(`his filter tap waits: the site's answer can't be read (${String(e).slice(0, 80)})`); }
+      let was: "enabled" | "declined" | null | "gone" | undefined;
+      if (this.feedSuperseded(msgId)) was = "gone";
+      else try { was = this.d.feedDecided ? this.d.feedDecided(rec!.feedDry!) : null; }
+      catch (e) { this.log(`his filter tap waits: the site's answer can't be read or kept (${String(e).slice(0, 80)})`); }
       if (was !== undefined) {
         const t = this.d.load(), m = t.messages[msgId];
-        for (const x of Object.values(m?.feedDry?.taps ?? {})) x.say ??= was ? (was === x.which ? feedLine(was) : feedAlready(was)) : FEED_LOST;
-        if (m && was && !m.outcome) feedAnswered(m, was);
+        for (const x of Object.values(m?.feedDry?.taps ?? {})) x.say ??= was === "gone" ? FEED_SUPERSEDED : was ? (was === x.which ? feedLine(was) : feedAlready(was)) : FEED_LOST;
+        if (m && was && was !== "gone" && !m.outcome) feedAnswered(m, was);
         this.d.save(t);
       }
     }
@@ -2076,17 +2093,28 @@ export class Link {
       const t = this.d.load(), d = t.messages[msgId]?.feedDry;
       if (d?.taps) { f(d.taps); if (!Object.keys(d.taps).length) delete d.taps; this.d.save(t); }
     };
+    let settled = false;
     for (const [k, x] of Object.entries(this.d.load().messages[msgId]?.feedDry?.taps ?? {})) {
       const tok = this.feedTokens.get(k), fresh = this.d.now() - x.at < 14 * 60_000;   // a follow-up address is good for 15 minutes
-      if (x.say !== undefined && fresh && tok && (await this.ephemeral({ application_id: tok.app, token: tok.token }, x.say))) { keep(k, (t) => delete t[k]); this.feedTokens.delete(k); continue; }
-      let told = !!x.told;
+      const before = !!x.told;
+      if (x.say !== undefined && fresh && tok && (await this.ephemeral({ application_id: tok.app, token: tok.token }, x.say))) { keep(k, (t) => delete t[k]); this.feedTokens.delete(k); settled ||= before; continue; }
+      let told = before;
       if (!told && (!fresh || !tok)) {
-        try { told = this.d.alarm?.("surface-card", "a reply to your tap on its card couldn't be sent") !== false; } catch { /* tried again at the next sweep */ }
+        try { told = this.d.alarm?.("surface-reply", `a reply to your tap at ${clockWords(x.at, this.d.tz ?? "America/New_York")} couldn't be sent`) === true; } catch { /* tried again at the next sweep */ }
         if (told) keep(k, (t) => { t[k].told = true; });
       }
-      if (told && x.say !== undefined) { keep(k, (t) => delete t[k]); this.feedTokens.delete(k); }
+      if (told && x.say !== undefined) { keep(k, (t) => delete t[k]); this.feedTokens.delete(k); settled ||= before; }
     }
+    if (settled && !Object.values(this.d.load().messages).some((m) => Object.values(m.feedDry?.taps ?? {}).some((x) => x.told)))
+      try { this.d.clearAlarm?.("surfacereply"); } catch (e) { this.log(`couldn't clear the filter reply's alarm: ${String(e).slice(0, 80)}`); }
     return !this.d.load().messages[msgId]?.feedDry?.taps;
+  }
+  // A newer filter card, for another request, was posted after this one: this card's request was replaced.
+  private feedSuperseded(msgId: string): boolean {
+    const all = this.d.load().messages, m = all[msgId];
+    if (!m?.feedDry) return false;
+    const later = (id: string) => { try { return BigInt(id) > BigInt(msgId); } catch { return false; } };   // Discord ids grow with time
+    return Object.entries(all).some(([id, o]) => !!o.feedDry && later(id) && !feedBound(o.feedDry, m.feedDry!));
   }
   async feedDryConfirmOwed(): Promise<number> {
     let n = 0;

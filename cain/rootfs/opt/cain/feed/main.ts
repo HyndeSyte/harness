@@ -145,7 +145,7 @@ export interface State {
   // Since when the link's records have been unusable (neither copy usable) once a live list was started.
   linkBad?: { since: number };
   // Cain 0.27.6: gen and exporter, the binding of the request a passing run was last made into.
-  wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number; gen?: string; exporter?: string }>;
+  wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number; gen?: string; exporter?: string; gone?: true }>;
   raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
   // Review round 1 of 0.27.1: a notice notice.sh didn't take (a refusal, a gate hold, its lock), per kind, tried again
   // on the retry backoff while uploads stay held, apart from the upload wait.
@@ -436,42 +436,68 @@ export function makeFeed(e: Env) {
   }
   // `again`: the same filter run again because the approved dry run predates row digests (Cain 0.24.0).
   // Cain 0.27.6: a passing run is a new request (a new generation), kept before the alarm; a failed run ends the one before it.
-  // Pending written at once; no request unless owner and exporter (now, as at the start) are 16 hex.
-  async function dryLine(c: ReturnType<typeof check>, d: { owner: string; exporter: string }, now: number, again = false, vocab = false) {
+  // No request unless owner and exporter (now, as at the start) are 16 hex. Review round 2, item 3: the replacement (or the
+  // retirement) is one answers-lock step with pending, and the new card is saved only once pending matches it; a request it
+  // replaced while unanswered is marked gone, so an answer to it never counts. "busy": the lock wasn't free, nothing changed.
+  async function dryLine(c: ReturnType<typeof check>, d: { owner: string; exporter: string }, now: number, again = false, vocab = false): Promise<boolean | "busy"> {
     const owner = d.owner, code = treeHash(e.surface)?.slice(0, 16), fit = S.HEX16.test(owner) && !!code && code === d.exporter;
     const pass = fit && c.code === 0 && !!c.counts && !!c.approval && !!c.prints && c.counts.rowsIn > 0 && c.counts.up > 0;
-    st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now };
+    const n = c.counts, gen = pass && n ? S.newGen() : undefined;
+    const card: FeedCard | undefined = gen && n ? { gen, id: c.id, owner, exporter: code!, made: now, counts: n, ...(again ? { why: "again" as const } : vocab ? { why: "vocab" as const } : {}), state: "owed", at: 0, n: 0 } : undefined;
+    const kept = () => { st.dry[c.id] = { owner, pass, left: n ? C.leftOf(n) : 0, vocab: n?.vocab ?? 0, prints: c.prints ?? undefined, at: now, ...(gen ? { gen, exporter: code! } : {}) }; };
+    try { if (!(await replaceCard(card, kept))) { said.push("the dry run's request wasn't made: the site's answers were being written; it runs again"); return "busy"; } }
+    catch (x) { said.push(`the dry run's request wasn't made: ${(x as Error).message}`); return "busy"; }
     writeAtomic(p("dry-run", `${c.id}.txt`), c.text.toString("utf8"));
-    const n = c.counts;
-    const gen = pass && n ? Object.assign(st.dry[c.id], { gen: S.newGen(), exporter: code! }).gen : undefined;
-    endCard();
-    if (gen && n) { st.card = { gen, id: c.id, owner, exporter: code!, made: now, counts: n, ...(again ? { why: "again" as const } : vocab ? { why: "vocab" as const } : {}), state: "owed", at: 0, n: 0 }; st.legacyDone = true; }
-    save();
-    try { await reconcile(); } catch (x) { said.push(`the waiting run couldn't be written yet: ${(x as Error).message}`); }
     raise("surface-dryrun", pass && n ? `${c.id} ${n.rowsIn} ${n.term} ${n.word + n.other} ${n.up} ${n.vocab} ${n.allow}${again ? " again" : ""}`
       : `failed ${!fit ? "the exporter's code changed or can't be read" : c.code !== 0 ? `exit ${c.code}` : !n ? "no counts" : !c.prints && c.approval ? "no row digests" : "nothing to upload"}`);
     return pass;
+  }
+  // Under the answers lock: pending made to name `card` (or removed), then the card state set and saved. False: the lock was
+  // busy and nothing changed. Throws (a write failed) with the card state as it was.
+  async function replaceCard(card: FeedCard | undefined, kept: () => void): Promise<boolean> {
+    const fd = await S.answersLock(F);
+    if (fd === null) return false;
+    try {
+      if (card) {
+        try { S.writeSynced(p("pending"), S.pendingText({ gen: card.gen, id: card.id, owner: card.owner, exporter: card.exporter, at: card.made, counts: card.counts })); }
+        catch (x) { if (!(x instanceof S.Renamed)) throw x; }   // in place; the card step's reconcile writes it again if it was lost
+      } else S.removeSynced(p("pending"));
+      // The request it replaces: answered already (its answer read here), it moves on as reconcile would; unanswered, it is gone.
+      const old = st.card, a = open(old) ? answers(false) : null;
+      if (open(old) && a) {
+        const moved = a.en.state === "ok" && bound(a.en.rec, old) ? "on" : a.de.state === "ok" && bound(a.de.rec, old) ? "declined" : null;
+        if (moved) old.state = moved;
+        else if (st.dry[old.id]?.gen === old.gen) st.dry[old.id].gone = true;
+      }
+      endCard();
+      kept();
+      st.card = card;
+      if (card) st.legacyDone = true;
+      save();
+    } finally { closeSync(fd); }
+    return true;
   }
   function endCard() {
     if (open(st.card)) st.endOwed = { at: 0, n: 0 };
     st.card = undefined;
   }
-  // Both answers; one unreadable raises surface-answer (cleared once both read).
-  function answers() {
+  // Both answers. Review round 2, item 7: surface-answer is raised or cleared by answerAlarm, never under the answers lock.
+  function answers(alarm = true) {
     const en = S.readDecision(F, "enabled"), de = S.readDecision(F, "declined"), bad = en.state === "bad" ? en : de.state === "bad" ? de : null;
-    if (bad) raise("surface-answer", bad.why);
-    else clear("surface-answer");
+    if (alarm) answerAlarm(bad?.why);
     return { en, de, bad: bad?.why };
   }
+  const answerAlarm = (bad?: string) => (bad ? raise("surface-answer", bad) : clear("surface-answer"));
   // Under the answers lock, local work only: a bound answer moves the request on; pending is made to match. Throws, writing nothing.
   async function reconcile(): Promise<void> {
     const fd = await S.answersLock(F);
     if (fd === null) throw new Error("the answers' lock is busy");
-    let moved: "on" | "declined" | null = null;
+    let moved: "on" | "declined" | null = null, bad: string | undefined;
     try {
-      const { en, de, bad } = answers();
+      const a = answers(false);
+      bad = a.bad;
       if (bad) throw new Error(`an answer can't be read (${bad})`);
-      const k = st.card;
+      const { en, de } = a, k = st.card;
       if (open(k)) moved = en.state === "ok" && bound(en.rec, k) ? "on" : de.state === "ok" && bound(de.rec, k) ? "declined" : null;
       if (k && moved) k.state = moved;
       const d = open(k) ? digests() : null;
@@ -480,7 +506,7 @@ export function makeFeed(e: Env) {
       if (want && !(pr.state === "ok" && bound(pr.rec, want))) {
         S.writeSynced(p("pending"), S.pendingText({ gen: want.gen, id: want.id, owner: want.owner, exporter: want.exporter, at: want.made, counts: want.counts }));
       } else if (!want && pr.state !== "none") S.removeSynced(p("pending"));
-    } finally { closeSync(fd); }
+    } finally { closeSync(fd); answerAlarm(bad); }
     if (moved) log(`the owner's answer to the filter run: ${moved}`);
   }
 
@@ -576,7 +602,7 @@ export function makeFeed(e: Env) {
     if (!due) return "up to date";
     const flag = st.dry[enabled];
     // Cain 0.27.6: all four of the feed's own record of the run's request, under this exporter; an id alone only for a run with none.
-    const genOk = !!flag && !!en && (en.gen ? bound(en, { ...flag, id: enabled }) && flag.exporter === treeHash(e.surface)?.slice(0, 16) : !flag.gen);
+    const genOk = !!flag && !flag.gone && !!en && (en.gen ? bound(en, { ...flag, id: enabled }) && flag.exporter === treeHash(e.surface)?.slice(0, 16) : !flag.gen);
     // Cain 0.24.0: an approval from before row digests (0.21.0: none, or no vocabulary count either) runs the
     // dry run once again, for the owner to turn on.
     const stale = genOk && flag.pass && flag.owner === d2.owner && !flag.prints;
@@ -608,8 +634,9 @@ export function makeFeed(e: Env) {
     // Round 2 of review: the texts root held, with their rule, in root's own report (never the uploader's).
     if (live.held.length) c.text = Buffer.concat([c.text, Buffer.from(`\nlive texts held by the feed (each sent only as the generic line, with its link):\n${live.held.join("\n")}\n`)]);
     if (!enabledOk) {
-      if (await dryLine(c, d2, now, stale)) st.dryFail = undefined;
-      else st.dryFail = { key: dk, at: now, n: st.dryFail?.key === dk ? st.dryFail.n + 1 : 1 };
+      const ok = await dryLine(c, d2, now, stale);
+      if (ok === true) st.dryFail = undefined;
+      else if (ok === false) st.dryFail = { key: dk, at: now, n: st.dryFail?.key === dk ? st.dryFail.n + 1 : 1 };
       if (stale) said.push("the approved dry run predates row digests: it ran again");
       return "dry run sent";
     }
@@ -640,8 +667,8 @@ export function makeFeed(e: Env) {
       // A passing run from before 0.27.6 skips the gap once.
       const legacy = !st.legacyDone && Object.values(st.dry).some((x) => x.pass && !x.gen && x.at > (last?.at ?? 0));
       if (gt === "vocab" && !legacy && now - (st.asked ?? 0) < C.ASK_GAP) return "held: many new rows up only through a word list; asked already today";
-      if (gt !== "empty") await dryLine(c, d2, now, false, gt === "vocab");
-      if (gt === "vocab") st.asked = now;
+      const made = gt !== "empty" ? await dryLine(c, d2, now, false, gt === "vocab") : false;
+      if (gt === "vocab" && made !== "busy") st.asked = now;
       return gt === "jump" ? "held: rows left out jumped" : gt === "vocab" ? "held: many new rows up only through a word list" : "held: the list is empty";
     }
     // Point 10 and 1: one active key, the feed's own; the policy unchanged since it was pinned.
@@ -733,13 +760,15 @@ export async function feedCli(args: string[], dir: string, uid: number): Promise
   }
   if (cmd === "enable" && gen !== undefined && extra === undefined) {
     const w = S.readPending(dir), b = [w, S.readDecision(dir, "enabled"), S.readDecision(dir, "declined")].map((x) => x.state === "ok" && x.rec).find((x) => x && x.gen === gen);
-    const r = S.isBinding(b) ? await S.commit(dir, "enabled", b) : { status: w.state === "bad" ? "unreadable" : w.state === "ok" ? "other" : "none" };
+    // Review round 2, item 6: an unreadable pending says why.
+    const r: { status: string; why?: string } = S.isBinding(b) ? await S.commit(dir, "enabled", b)
+      : w.state === "bad" ? { status: "unreadable", why: `the waiting run can't be read (${w.why})` } : { status: w.state === "ok" ? "other" : "none" };
     const say: Record<string, string> = { done: "turned on: your site uploads within a few minutes", already: "already turned on",
       decided: "nothing changed: this run was kept off", busy: "nothing changed: busy; run this again in a minute",
       none: "nothing changed: no filter run waits", other: `nothing changed: another run waits (${CLI} waiting)`,
       uncertain: "it isn't certain this was kept; run it again: it says what is kept",
       blocked: "nothing changed: an answer file can't be read; its alarm says how to clear it" };
-    return { code: r.status === "done" || r.status === "already" ? 0 : r.status === "busy" ? 75 : 1, out: say[r.status] ?? `nothing changed: ${"why" in r ? r.why : ""}` };
+    return { code: r.status === "done" || r.status === "already" ? 0 : r.status === "busy" ? 75 : 1, out: say[r.status] ?? `nothing changed: ${r.why ?? r.status}` };
   }
   return { code: 2, out: `usage: ${CLI} waiting | ${CLI} enable <generation>` };
 }

@@ -9,7 +9,8 @@
 - A filter run that was already waiting when you install this is checked once more, and the new run comes to you as a card.
 - Since its first outside review: after an update of the App's site filter code, a run waiting for your tap is retired with its card and a fresh one comes to you; a card you deleted in Discord comes back within the hour; a card that ends without your answer loses its buttons.
 - If the file that keeps your answer can't be read, your site stays paused, your tap says your answer can't be saved right now, and an alarm names the file and the one command for the Pi that clears it. It clears by itself once the file reads again.
-- A reply to your tap that can't reach you, even after a restart of the App, raises the card's alarm once. That alarm now has its own place and clears once the card gets through or its run ends.
+- A reply to your tap that can't reach you, even after a restart of the App, raises its own alarm once, naming the time of your tap. The card getting through or its run ending no longer takes it down: only a settled tap does.
+- Since its second outside review: a newer filter run replaces the older one in one step, so a tap on the older card can never turn on a run that was already replaced. A card missing its buttons is replaced by a fresh one, and an answer is only confirmed once it is safely on disk.
 
 ## 0.27.5
 

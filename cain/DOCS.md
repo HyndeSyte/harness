@@ -339,9 +339,22 @@ outcome is recorded, the card edited (a failed edit is tried again by the link's
 again) and a private reply sent. Each tap's reply is kept on its own and never replaced by a later
 tap's; if the link stops partway, it settles the tap within a minute from the answer on disk. Discord's reply address for a tap
 is kept in memory only (the link's records keep the tap's id). A reply that can't be sent within its 15 minutes, or at all after
-the link restarted, raises "Your site's filter card didn't get through"; the tap is kept until that alarm is taken, and marked so
-it isn't raised again. The folder's sync after a write is tried three times; if it still fails the answer is reported as not
-certain, never as kept.
+the link restarted, raises its own alarm, "Your tap on your site's filter card wasn't answered" (naming the tap's time); the tap is
+kept until notice.sh has taken that alarm (its exit 0, which an alarm already standing also gives; anything else isn't told), and
+marked so it isn't raised again. That alarm is apart from the card's own ("Your site's filter card didn't get through"): the card
+posting, the feed's checks and a request ending never clear it. Only the link clears it, once a tap it was raised for while its
+answer was still owed is settled or its reply delivered, and no other tap stands told. The folder's sync after a write is tried
+three times; if it still fails the answer is reported as not certain, never as kept.
+
+Review round 2 (0.27.6). A dry run's new request (or the end of one) is one step under the answers lock: `pending` is written or
+removed first, then the feed's card state is saved, so a tap or the shell command can never commit a request the feed has already
+replaced. If that lock is busy no request is made and the dry run runs again the next minute, with no failure counted. A request
+replaced while it waited unanswered is marked gone in the feed's own record, so an answer to it, however it got there, never turns
+uploads on; a tap still owed on a card a newer request replaced is settled as that ("A newer filter run replaced this card"). The
+link reuses a card only when its record carries all four fields of the request and its two buttons are there, in its record and in
+Discord; any other card is retired and a new one posted. An answer already on disk for a retried tap, a recovered tap or the shell
+command is confirmed only after the folder syncs; if it doesn't, the answer stays not certain. The answer-file alarm is raised or
+cleared after the answers lock is let go, never while it is held. The shell command names why an unreadable `pending` can't be read.
 
 If `enabled` or `declined` can't be read (damaged, or not a file), nothing is uploaded, every tap answers that your answer
 can't be saved right now, and "Your site's filter answer can't be read" names the file and the command that clears it, at the Pi:

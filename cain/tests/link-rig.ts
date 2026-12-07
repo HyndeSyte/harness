@@ -76,6 +76,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   const saveFail = { in: 0 };
   const alarms: string[] = [];                        // the App's alarms the link raised (kind: cause)
   const alarmRefuse = { n: 0 };                       // notice.sh doesn't take the next n alarms
+  const cleared: string[] = [];                       // the alarm groups the link cleared
   const harnessDown = { down: false };                // the calendar specialist doesn't take taps
   const relayFail = { n: 0 };                         // Cain's next n lines fail to queue (a disk error)
   const t = { now: opts.now ?? NOV11_8AM };
@@ -220,6 +221,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
     },
     feedDecided: ({ gen }: { gen: string }) => { if (feed.answersBad) throw new Error("enabled isn't one decision"); return feed.enabled.includes(gen) ? "enabled" as const : feed.declined.includes(gen) ? "declined" as const : null; },
     alarm: (kind: string, cause: string) => { if (alarmRefuse.n > 0) { alarmRefuse.n--; return false; } alarms.push(`${kind}: ${cause}`); return true; },
+    clearAlarm: (group: string) => { cleared.push(group); },
     report: (x: any) => { reports.push(copy(x)); },
     transcripts: () => sent,
     writeReplay: (x: any) => { replays.push(copy(x)); return "/data/work/gate-replay.json"; },
@@ -241,7 +243,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   const r = {
     get link() { return link; },
     calls, relayed, harness, posted, logs, files, pulls, failing, refusing, limited, lose, hang, gate, beyond, t, tap, his, snowflake, stop, harnessDown, github, relayFail,
-    reports, replays, sent, discord, limitN, spy, reviews, refuseFlag, feed, saveFail, alarms, alarmRefuse,
+    reports, replays, sent, discord, limitN, spy, reviews, refuseFlag, feed, saveFail, alarms, alarmRefuse, cleared,
     release: () => { gate.posts = false; gate.history = false; gate.identity = false; for (const ok of waiting.splice(0)) ok(); },
     go: () => { github.hold = false; for (const ok of landWaiting.splice(0)) ok(); },
     reads: () => calls.filter((c) => c.method === "GET" && c.path.startsWith(`/channels/${DM}/messages?`)).length,

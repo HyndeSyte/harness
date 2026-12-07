@@ -2008,7 +2008,11 @@ describe("0.27.6: the filter card, the feed's side", () => {
     expect(await r.tick()).toBe("dry run sent");
     expect(existsSync(join(r.e.feed, "pending"))).toBe(false);
     expect(status(r)).toContain("the filter card's step stopped: the answers' lock is busy");
-    expect(stOf(r).card.state).toBe("owed");
+    // Review round 2, item 3: no request is made without pending, and no failure is counted: it runs again next minute.
+    expect(status(r)).toContain("the dry run's request wasn't made");
+    expect(stOf(r).card).toBeUndefined();
+    expect(stOf(r).dryFail).toBeUndefined();
+    expect(r.notices().some((n) => n.startsWith("tell surface-dryrun"))).toBe(false);
     closeSync(held);
     writeFileSync(join(r.e.feed, "declined"), "not an answer\n");
     // Review round 1, item 4: either answer unreadable holds uploads and raises its alarm, naming the file; it clears once readable.
@@ -2017,7 +2021,7 @@ describe("0.27.6: the filter card, the feed's side", () => {
     expect(status(r)).toContain("an answer can't be read");
     expect(r.notices().filter((n) => n.startsWith("tell surface-answer"))).toEqual(["tell surface-answer declined isn't one decision"]);
     rmSync(join(r.e.feed, "declined"));
-    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(await r.tick()).toBe("dry run sent");
     expect(waitingRec(r).gen).toBe(stOf(r).card.gen);
     expect(stOf(r).card.state).toBe("posted");
     expect(r.notices()).toContain("clear surfaceanswer");
@@ -2217,6 +2221,57 @@ describe("0.27.6: the filter card, the feed's side", () => {
     expect(stOf(r).dryFail).toMatchObject({ n: 1 });
     expect(r.notices()).toContain("tell surface-dryrun failed the exporter's code changed or can't be read");
     expect(l.calls).toEqual([]);
+  });
+
+  // Review round 2 of 0.27.6.
+  test("round 2, item 3: replacing a request is one answers-lock step; held, nothing is replaced; once made, the old request is refused and its answer never counts", async () => {
+    const r = await rotated();
+    const l = withLink(r);
+    expect(await r.tick()).toBe("dry run sent");
+    const w1 = waitingRec(r);
+    writeFileSync(join(r.e.policy, "private-terms.txt"), "Juniper\nOther\n");
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P1 |\n| P2 |\n| P3 |\n");
+    r.ctl({ words: "another run" });   // another report: another run id
+    const held = takeLock(join(r.e.feed, ".answers.lock"))!;
+    expect(await r.tick()).toBe("dry run sent");
+    expect(status(r)).toContain("the dry run's request wasn't made");
+    expect(waitingRec(r)).toEqual(w1);
+    expect(stOf(r).card.gen).toBe(w1.gen);
+    expect(stOf(r).dry[w1.id].gone).toBeUndefined();
+    closeSync(held);
+    expect(await r.tick()).toBe("dry run sent");
+    const w2 = waitingRec(r), st = stOf(r);
+    expect(w2.gen).not.toBe(w1.gen);
+    expect(w2.id).not.toBe(w1.id);
+    expect(st.card.gen).toBe(w2.gen);
+    expect(st.dry[w1.id].gone).toBe(true);
+    expect((await commit(r.e.feed, "enabled", w1)).status).toBe("other");
+    expect((await feedCli(["enable", w1.gen], r.e.feed, 0)).out).toContain("another run waits");
+    expect(openCards(l)).toEqual([w2.gen]);
+    // An answer to the replaced request, however it got on disk, turns nothing on, even once the filter is back as it was then.
+    writeFileSync(join(r.e.feed, "enabled"), `${w1.id} ${w1.gen} ${w1.owner} ${w1.exporter}\n`);
+    writeFileSync(join(r.e.policy, "private-terms.txt"), "Juniper\n");
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(r.puts().length).toBe(0);
+    expect(r.notices().some((n) => n.includes("surfacereply") || n.includes("surface-reply"))).toBe(false);   // round 2, item 1: never the feed's
+  });
+
+  test("round 2, item 7: surface-answer is raised and cleared after the answers lock is let go", async () => {
+    const r = await rotated();
+    withLink(r);
+    expect(await r.tick()).toBe("dry run sent");
+    const log = join(r.R, "seen"), lock = join(r.e.feed, ".answers.lock");
+    writeFileSync(join(r.R, "notice2"), `#!/bin/sh\ncase "$2" in surface-answer|surfaceanswer) if flock -n ${lock} true; then echo "$1 free" >> ${log}; else echo "$1 held" >> ${log}; fi ;; esac\nexec ${r.e.notice[0]} "$@"\n`, { mode: 0o755 });
+    r.e.notice = [join(r.R, "notice2")];
+    writeFileSync(join(r.e.feed, "declined"), "not an answer\n");
+    await r.tick();
+    rmSync(join(r.e.feed, "declined"));
+    await r.tick();
+    const seen = readFileSync(log, "utf8").split("\n").filter(Boolean);
+    expect(seen).toContain("tell free");
+    expect(seen).toContain("clear free");
+    expect(seen).not.toContain("tell held");
+    expect(seen).not.toContain("clear held");
   });
 
   test("item 7: dryLine writes pending at once, before its alarm, and removes it at once when the run fails", async () => {

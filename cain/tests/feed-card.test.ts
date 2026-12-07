@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rig, MIN } from "./link-rig";
 import { EXPIRED_TAP, FEED_BUSY, FEED_LOST, FEED_NONE, FEED_OFF, FEED_OFF_LINE, FEED_ON, FEED_ON_LINE, FEED_REPLACED, FEED_TITLE, FEED_UNCERTAIN,
-  FEED_UNREADABLE, FEED_UNSAVED, FEED_BLOCKED, FEED_ENDED, digest, feedAlready } from "../rootfs/opt/cain/link/core";
-import { commit, pendingText, readDecision, Renamed, writeSynced } from "../rootfs/opt/cain/feed/switch.ts";
+  FEED_UNREADABLE, FEED_UNSAVED, FEED_BLOCKED, FEED_ENDED, FEED_SUPERSEDED, digest, feedAlready } from "../rootfs/opt/cain/link/core";
+import { commit, decidedFor, pendingText, readDecision, Renamed, writeSynced } from "../rootfs/opt/cain/feed/switch.ts";
+import { raiseAlarm } from "../rootfs/opt/cain/capfiles";
 import { feedCli, takeLock } from "../rootfs/opt/cain/feed/main.ts";
 
 const RUN_A = "0123456789abcdef";
@@ -24,6 +25,8 @@ async function feedCard(r: ReturnType<typeof rig>, id = RUN_A, gen = GEN_1, extr
 }
 const on = (id = RUN_A, gen = GEN_1) => `${FEED_ON}${id}:${gen}`;
 const off = (id = RUN_A, gen = GEN_1) => `${FEED_OFF}${id}:${gen}`;
+// Review round 2, item 1: the reply's own alarm, naming the tap's time.
+const REPLY_ALARM = expect.stringMatching(/^surface-reply: a reply to your tap at \d{1,2}:\d\d [AP]M couldn't be sent$/);
 const texts = (r: ReturnType<typeof rig>) => r.ephemerals().map((b: any) => b.content);
 
 describe("the site filter's card (Cain 0.27.6)", () => {
@@ -165,7 +168,7 @@ describe("design 2: a tap changes nothing unless Discord confirmed the acknowled
     await r.link.feedDryConfirmOwed();
     await r.link.feedDryConfirmOwed();
     expect(texts(r)).toEqual([]);
-    expect(r.alarms).toEqual(["surface-card: a reply to your tap on its card couldn't be sent"]);
+    expect(r.alarms).toEqual([REPLY_ALARM]);
     expect(r.state().messages[m.id].feedDry!.taps).toBeUndefined();
     expect(r.state().messages[m.id].outcome).toBeUndefined();
     expect(r.buttons(m.id)).toEqual(["Turn on", "Keep off"]);
@@ -182,7 +185,7 @@ describe("design 2: a tap changes nothing unless Discord confirmed the acknowled
     r.t.now += 15 * MIN;
     await r.link.feedDryConfirmOwed();
     await r.link.feedDryConfirmOwed();
-    expect(r.alarms).toEqual(["surface-card: a reply to your tap on its card couldn't be sent"]);
+    expect(r.alarms).toEqual([REPLY_ALARM]);
     const tap = Object.values(r.state().messages[m.id].feedDry!.taps!)[0];
     expect([tap.told, tap.say]).toEqual([true, undefined]);
     r.feed.answersBad = false;
@@ -191,6 +194,8 @@ describe("design 2: a tap changes nothing unless Discord confirmed the acknowled
     expect(r.msg(m.id).content.endsWith(FEED_ON_LINE)).toBe(true);
     expect(texts(r)).toEqual([]);
     expect(r.alarms.length).toBe(1);
+    // Review round 2, item 1: the record it was raised for is settled, so the link clears it.
+    expect(r.cleared).toEqual(["surfacereply"]);
   });
 
   test("item 4: an answer file that can't be read blocks the tap: he's told it can't be saved and he's been alerted, never to tap again", async () => {
@@ -304,7 +309,7 @@ describe("design 2: a tap changes nothing unless Discord confirmed the acknowled
     r.t.now += 15 * MIN;
     await r.link.feedDryConfirmOwed();
     await r.link.feedDryConfirmOwed();
-    expect(r.alarms).toEqual(["surface-card: a reply to your tap on its card couldn't be sent"]);
+    expect(r.alarms).toEqual([REPLY_ALARM]);
     expect(r.state().messages[m.id].feedDry!.taps).toBeUndefined();
   });
 
@@ -443,5 +448,124 @@ describe("design 5: the shell fallback, root only, through the same commit", () 
     writeFileSync(join(dir, "pending"), pendingText({ gen: GEN_2, id: RUN_A, owner: OWNER, exporter: EXP, at: 1, counts: C0 }));
     expect((await feedCli(["enable", GEN_2], dir, 0)).code).toBe(75);
     closeSync(held);
+  });
+});
+
+describe("review round 2 of 0.27.6", () => {
+  test("item 1: a committed tap whose reply fails raises surface-reply; a card check and the request ending never clear it", async () => {
+    const r = rig();
+    const m = await feedCard(r);
+    r.failing.add("/webhooks/");
+    expect(await r.tap(m, on())).toBe("filter enabled");
+    r.t.now += 15 * MIN;
+    await r.link.feedDryConfirmOwed();
+    expect(r.alarms).toEqual([REPLY_ALARM]);
+    expect(r.alarms[0]).not.toContain("surface-card");
+    // The feed's card check succeeds (the card is answered: done) and its request ends: neither clears the reply's alarm.
+    expect((await r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP })).status).toBe("done");
+    expect(await r.link.feedDry({ end: true })).toEqual({ status: "ended", said: "" });
+    await r.link.feedDryConfirmOwed();
+    expect(r.cleared).toEqual([]);
+    expect(r.alarms).toEqual([REPLY_ALARM]);
+  });
+
+  test("item 1: notice.sh keeps surface-reply in its own group: clearing the card's group leaves it standing", () => {
+    const src = readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "notice.sh"), "utf8");
+    expect(src).toContain("surface-reply) echo surfacereply ;;");
+    const d = mkdtempSync(join(tmpdir(), "reply-alarm-"));
+    mkdirSync(join(d, "opt"));
+    writeFileSync(join(d, "opt", "alert.sh"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+    const env = { ...process.env, NOTICE_OPT: join(d, "opt"), NOTICE_DATA: d, NOTICE_OPTIONS: join(d, "none.json"), NOTICE_PROBED: join(d, "probed") };
+    const run = (...a: string[]) => Bun.spawnSync(["bash", join(import.meta.dir, "..", "rootfs", "opt", "cain", "notice.sh"), ...a], { env, stdout: "pipe", stderr: "pipe" });
+    expect(run("tell", "surface-reply", "a reply to your tap at 3:42 PM couldn't be sent").exitCode).toBe(0);
+    expect(run("tell", "surface-card", "tried 5 times").exitCode).toBe(0);
+    expect(run("clear", "surfacecard").exitCode).toBe(0);
+    const state = (g: string) => readFileSync(join(d, "c1", "notice.d", g), "utf8");
+    expect(existsSync(join(d, "c1", "notice.d", "surfacecard"))).toBe(false);
+    expect(state("surfacereply")).toContain("surface-reply");
+    expect(run("clear", "surfacereply").exitCode).toBe(0);
+    expect(existsSync(join(d, "c1", "notice.d", "surfacereply"))).toBe(false);
+  });
+
+  test("item 2: told means notice.sh exit 0; any other code, or an alarm that answers nothing, isn't told", async () => {
+    const d = mkdtempSync(join(tmpdir(), "raise-"));
+    const stub = (code: number) => { const f = join(d, `n${code}`); writeFileSync(f, `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 }); return f; };
+    const quiet = () => {};
+    expect(raiseAlarm("x", quiet, "surface-reply", stub(0))).toBe(true);
+    for (const c of [1, 2, 5, 75]) expect([c, raiseAlarm("x", quiet, "surface-reply", stub(c))]).toEqual([c, false]);
+    expect(raiseAlarm("x", quiet, "surface-reply", join(d, "missing"))).toBe(false);
+    expect(readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "link", "main.ts"), "utf8")).toContain("alarm: (kind, cause) => raiseAlarm(cause, capLog, kind),");
+    const r = rig();
+    const m = await feedCard(r);
+    r.failing.add("/webhooks/");
+    (r.link as any).d.alarm = () => undefined;
+    expect(await r.tap(m, on())).toBe("filter enabled");
+    r.t.now += 15 * MIN;
+    await r.link.feedDryConfirmOwed();
+    const tap = Object.values(r.state().messages[m.id].feedDry!.taps!)[0];
+    expect(tap.told).toBeUndefined();
+  });
+
+  test("item 3: a tap still owed on a card a newer request replaced is settled as that, never from the answer on disk", async () => {
+    const r = rig();
+    const m = await feedCard(r, RUN_A, GEN_1);
+    const s = r.state();
+    s.messages[m.id].feedDry!.taps = { "77": { which: "enabled", at: r.t.now, bind: { id: RUN_A, gen: GEN_1, ...OWN_EXP } } };
+    (r.link as any).d.save(s);
+    r.feed.enabled.push(GEN_1);   // an answer on disk for the old request, kept before the feed replaced it
+    await feedCard(r, RUN_A, GEN_2);
+    await r.link.feedDryConfirmOwed();
+    expect(r.state().messages[m.id].outcome).toBe("replaced");
+    expect(r.state().messages[m.id].feedDry!.taps).toBeUndefined();
+    expect(texts(r)).toEqual([]);
+    expect(r.alarms).toEqual([REPLY_ALARM]);
+    expect(FEED_SUPERSEDED).toContain("changed nothing");
+  });
+
+  test("item 4: a card is reused only with all four fields and both its buttons; otherwise it is retired and a new one posted", async () => {
+    const r = rig();
+    const a = await feedCard(r);
+    const s = r.state();
+    s.messages[a.id].feedDry!.owner = "3".repeat(16);   // a record of this generation under another binding
+    (r.link as any).d.save(s);
+    const b = await r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP });
+    expect(b.status).toBe("posted");
+    expect(r.state().messages[a.id].outcome).toBe("replaced");
+    expect(r.msg(a.id).components).toEqual([]);
+    // There in Discord, but its buttons aren't: retired, a new card posted.
+    r.posted[b.message!].components = [];
+    const c = await r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP });
+    expect(c.status).toBe("posted");
+    expect(c.message).not.toBe(b.message);
+    expect(r.state().messages[b.message!]).toMatchObject({ outcome: "replaced", buttons: false });
+    expect(r.posts()).toBe(3);
+    expect((await r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP })).status).toBe("open");
+    // Its record without buttons isn't reused either.
+    const t = r.state();
+    t.messages[c.message!].buttons = false;
+    (r.link as any).d.save(t);
+    expect((await r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP })).status).toBe("posted");
+  });
+
+  test("item 5: an answer already on disk is confirmed only once the folder syncs; otherwise it stays uncertain", async () => {
+    const dir = folder();
+    expect((await commit(dir, "enabled", B(GEN_1))).status).toBe("done");
+    let n = 0;
+    const r = await commit(dir, "enabled", B(GEN_1), { sync: () => { n++; throw new Error("EIO"); } });
+    expect(r.status).toBe("uncertain");
+    expect(n).toBe(1);
+    expect((await commit(dir, "declined", B(GEN_1), { sync: () => { throw new Error("EIO"); } })).status).toBe("uncertain");
+    expect(await commit(dir, "enabled", B(GEN_1), { sync: () => {} })).toEqual({ status: "already", id: RUN_A });
+    // The owed tap's recovery reads through decidedFor: a failed sync throws, so the tap waits (never confirmed).
+    expect(() => decidedFor(dir, B(GEN_1), () => { throw new Error("EIO"); })).toThrow("EIO");
+    expect(decidedFor(dir, B(GEN_1), () => {})).toBe("enabled");
+    expect(decidedFor(dir, B(GEN_2), () => { throw new Error("EIO"); })).toBeNull();
+  });
+
+  test("item 6: the shell enable with an unreadable pending says why", async () => {
+    const dir = folder();
+    writeFileSync(join(dir, "pending"), "{");
+    const r = await feedCli(["enable", GEN_1], dir, 0);
+    expect(r).toEqual({ code: 1, out: "nothing changed: the waiting run can't be read (pending isn't JSON)" });
   });
 });
