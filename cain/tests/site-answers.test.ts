@@ -790,7 +790,7 @@ describe("Cain 0.28.0 review round 2: the poll loop", () => {
     await t.site.tick();
     await t.site.tick();
     expect(t.alarms.raised.length).toBe(1);
-    expect(t.alarms.raised[0]).not.toMatch(/—|card/);
+    expect(t.alarms.raised[0]).not.toMatch(new RegExp(String.fromCharCode(0x2014) + "|card"));
     t.q.w.down = false;
     await t.site.tick();
     expect(t.alarms.cleared).toBe(1);
