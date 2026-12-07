@@ -22,7 +22,7 @@ import { createPublicKey, randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
 import { isIsoTime, isRevision, signedBytes } from "../shared/canonical";
 import { keyList, verifyVerdict, type KeyEntry } from "../shared/snapshot";
-import { DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE, type RecordedNotices } from "../shared/v5";
+import { DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE } from "../shared/v5";
 import {
   buildSnapshot,
   configProblem,
@@ -31,7 +31,7 @@ import {
   isAncestor,
   treeSource,
   fold,
-  gateBuiltForSigning,
+  gateForSigning,
   keyId,
   keyIdOfPrivate,
   leftoverPlace,
@@ -40,8 +40,6 @@ import {
   NAME_WORDS,
   parseRowSeen,
   parseWaiting,
-  linkNotices as readLinkNotices,
-  LINK_RECORDS,
   type WaitingInput,
   privateKey,
   rawPublicKey,
@@ -131,9 +129,6 @@ export interface IO {
   // Called once the revision is resolved, before the record's files are read (a test edits the
   // checkout here, to show what is signed is the resolved commit's tree).
   afterRevision?: () => void;
-  // The link's records and the owners they may have (tests only; lib.ts linkNotices: LINK_RECORDS, root).
-  linkRecords?: string;
-  linkOwners?: ReadonlySet<number>;
 }
 
 // An approval is good for this long after its made_at (the Worker refuses an older made_at anyway).
@@ -610,9 +605,6 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       return (console.error(`${e instanceof Error && /waiting/.test(e.message) ? e.message : "the waiting file could not be read"}; nothing written.`), 2);
     }
   }
-  // Fix round of 0.27.6: the only source of a fixed notice line, the link's own records at their fixed path (lib.ts
-  // linkNotices; never a flag). Refused (null: no fixed line on any row) unless they pass its owner and mode checks.
-  const linkNotices: RecordedNotices | null = waiting ? readLinkNotices(waiting.dm, io.linkRecords ?? LINK_RECORDS, io.linkOwners) : null;
   let signingKey;
   if (key) {
     try {
@@ -654,7 +646,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     try {
       seenText = key ? readFileSync(rowSeenFile(key), "utf8") : undefined;
     } catch {}
-    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null, waiting, linkNotices);
+    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null, waiting);
   } catch (e) {
     // Never the record's text: only our own message about its shape, or that it couldn't be read.
     const msg = e instanceof Error ? e.message : String(e);
@@ -694,12 +686,10 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // The run-time gate, without signing: the plain copy with the key id (a placeholder without --key),
   // checked as signing checks it. Its refusal names the path only.
   const kid = signingKey ? keyIdOfPrivate(signingKey) : "0".repeat(16);
-  let gated: ReturnType<typeof gateBuiltForSigning> | null = null;
+  let gated: ReturnType<typeof gateForSigning> | null = null;
   let gateRefusal: string | null = null;
   try {
-    // Cain 0.27.6: the trusted path, so a fixed notice line passes only for the row buildSnapshot itself recorded as
-    // that kind (lib.ts gateBuiltForSigning).
-    gated = gateBuiltForSigning(s, kid, policy);
+    gated = gateForSigning(s, kid, policy);
   } catch (e) {
     gateRefusal = e instanceof Error ? e.message : String(e);
   }

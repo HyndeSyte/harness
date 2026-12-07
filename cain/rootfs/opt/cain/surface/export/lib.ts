@@ -4,7 +4,7 @@
 
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import {
   APP_ID,
@@ -24,7 +24,7 @@ import {
   toBase64,
   waitingProblem,
 } from "../shared/canonical";
-import { discordLink, FIXED_LINES, isSnowflake, noticeLine, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type RecordedNotices, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
+import { discordLink, isSnowflake, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
 import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
 import {
   AREAS,
@@ -1912,7 +1912,6 @@ export interface BuiltV4 {
 // buttons its message id, the full text he was shown (or null when the link keeps none), when it was posted
 // (ms), the record code it is about (or null) and, for a card, `title: "first-line"` (its title is the
 // first line of the text; an ask's is the whole text). Nothing else is read from it.
-// Review of 0.27.6: a row carries no notice kind; one there is ignored, never proof (linkNotices reads them).
 export interface WaitingRowIn { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
 export interface WaitingInput {
   live: number;
@@ -1949,47 +1948,6 @@ export function parseWaiting(text: string): WaitingInput {
     out.push({ message, text: full, posted, item: item as string | null, ...(title ? { title } : {}) });
   }
   return { live, dm, rows: out };
-}
-
-// Fix round of 0.27.6: the link's own records of its notices, read here from the link's state at its fixed path
-// (LINK_RECORDS and its second copy), never from a file named on the command line. Each copy must be a plain file owned
-// by the link's user or root and not writable by group or others; the newer one (saveGen) is used. Each notice is bound
-// to the waiting feed's DM and its message id (keyed by its row's link). Null, so no fixed line on any row, when a copy
-// fails those checks, can't be read or parsed, or names another DM.
-export const LINK_RECORDS = "/data/link/state.json";
-const NOTICE_Q = /^(rotation|drill|drill-page|retry):/;
-export function linkNotices(dm: string, path = LINK_RECORDS, owners: ReadonlySet<number> = new Set([0])): RecordedNotices | null {
-  const copies: Record<string, unknown>[] = [];
-  for (const p of [path, `${path}.2`]) {
-    let fd: number;
-    try {
-      fd = openSync(p, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
-    } catch (e) {
-      if ((e as { code?: string }).code === "ENOENT") continue;
-      return null;
-    }
-    try {
-      const st = fstatSync(fd);
-      if (!st.isFile() || !owners.has(st.uid) || (st.mode & 0o022) !== 0) return null;
-      const v = JSON.parse(readFileSync(fd, "utf8"));
-      if (!isPlainObject(v) || !isPlainObject(v.messages)) return null;
-      copies.push(v);
-    } catch {
-      return null;
-    } finally {
-      closeSync(fd);
-    }
-  }
-  if (!copies.length) return null;
-  const best = copies.reduce((a, b) => (Number(b.saveGen ?? 0) > Number(a.saveGen ?? 0) ? b : a));
-  if (best.dm !== dm || !isSnowflake(dm)) return null;
-  const out = new Map<string, string>();
-  for (const [id, m] of Object.entries(best.messages as Record<string, unknown>)) {
-    if (!isSnowflake(id) || !isPlainObject(m) || m.kind !== "notice" || typeof m.question !== "string") continue;
-    const kind = NOTICE_Q.exec(m.question)?.[1];
-    if (kind && noticeLine(kind) !== null) out.set(discordLink(dm, id), kind);
-  }
-  return out;
 }
 
 // Why a live text (the full text or the excerpt sent) must stay home, or null. Round 1 of review: the same
@@ -2120,10 +2078,8 @@ export function standInProblem(excerpt: string): string | null {
 // report only.
 // Cain 0.27.6: a text held only for a name goes with the names replaced when the unchanged gate passes the result and
 // its excerpt and standInProblem finds nothing. Review of 0.27.6: the original text first meets every rule but the name
-// ones (nonNameProblem), and the four notice lines are reserved: only waitingRows gives one, for a row the link's
-// records name (RecordedNotices); a text that reads exactly like one is generic.
+// ones (nonNameProblem).
 const NAME_ONLY: ReadonlySet<string> = new Set(LIVE_RULES.filter((r) => r.name).map((r) => r.why));
-export const RESERVED = "a reserved notice line";
 export function nonNameProblem(text: string, policy: Policy): string | null {
   // A token wholly made of configured name parts is the name step's; any other meets the word rules here.
   const configured = partsOf([...policy.ownerNames, ...policy.names]);
@@ -2142,7 +2098,6 @@ export function waitingText(text: string | null, policy: Policy, title?: "first-
       const t = liveExcerpt(named, title);
       const left = standInProblem(t);
       if (left) return held(left);
-      if (FIXED_LINES.has(t)) return held(RESERVED);
       if (isLine(t, WAITING_TEXT_MAX) && normalise(t) === t && liveTextProblem(t, policy) === null) return { text: t, held: false, named: true };
     }
     return held(full);
@@ -2150,7 +2105,6 @@ export function waitingText(text: string | null, policy: Policy, title?: "first-
   if (full) return held(full);
   const t = liveExcerpt(text, title);
   if (!isLine(t, WAITING_TEXT_MAX) || normalise(t) !== t) return held("not one line in the normal form");
-  if (FIXED_LINES.has(t)) return held(RESERVED);
   const ex = liveTextProblem(t, policy);
   if (ex) return held(`the excerpt: ${ex}`);
   return { text: t, held: false };
@@ -2164,15 +2118,12 @@ export function waitingRows(
   input: WaitingInput,
   policy: Policy,
   items: readonly Item[],
-  recorded: RecordedNotices | null = null,
-): { rows: ExportWaiting[]; held: number; more: number; heldRows: { message: string; why: string; text: string | null }[]; notices: Map<string, string> } {
+): { rows: ExportWaiting[]; held: number; more: number; heldRows: { message: string; why: string; text: string | null }[] } {
   const ids = new Map(items.map((i) => [i.id.toUpperCase(), i.id]));
   const seen = new Set<string>();
   const sorted = [...input.rows].sort((a, b) => b.posted - a.posted || (a.message < b.message ? -1 : 1));
   const rows: ExportWaiting[] = [];
   const heldRows: { message: string; why: string; text: string | null }[] = [];
-  // Cain 0.27.6: each fixed-line row's recorded kind, by its link (RecordedNotices); never in the snapshot.
-  const notices = new Map<string, string>();
   let more = 0;
   for (const r of sorted) {
     if (seen.has(r.message)) continue;
@@ -2181,20 +2132,16 @@ export function waitingRows(
       more++;
       continue;
     }
-    const link = discordLink(input.dm, r.message);
-    const kind = recorded?.get(link);
-    const line = noticeLine(kind);
-    const t: { text: string; held: boolean; why?: string } = line !== null ? { text: line, held: false } : waitingText(r.text, policy, r.title);
+    const t = waitingText(r.text, policy, r.title);
     if (t.held) heldRows.push({ message: r.message, why: t.why ?? "held", text: r.text });
-    if (line !== null) notices.set(link, kind!);
     rows.push({
       text: mark(t.text),
-      link: mark(link),
+      link: mark(discordLink(input.dm, r.message)),
       posted: gateTime(r.posted),
       item: r.item ? (ids.get(r.item.trim().toUpperCase()) ?? null) : null,
     });
   }
-  return { rows, held: heldRows.length, more, heldRows, notices };
+  return { rows, held: heldRows.length, more, heldRows };
 }
 
 // The version 4 snapshot from the record: the open table (state/PENDING.md), the holds, the notes and
@@ -2209,7 +2156,6 @@ export function buildSnapshot(
   source: RecordSource = diskSource(record),
   seen: RowSeen | null = null,
   waitingIn: WaitingInput | null = null,
-  linkNotices: RecordedNotices | null = null,
 ): BuiltV4 {
   const path = join(record, "state", "PENDING.md");
   const pending = source.read("state/PENDING.md");
@@ -2282,12 +2228,9 @@ export function buildSnapshot(
     unwritten_rows: unwritten,
   };
   // Version 5 (Cain 0.27.0): with the link's open asks and cards handed in, what waits on his tap.
-  const w = waitingIn ? waitingRows(waitingIn, policy, items, linkNotices) : null;
-  const v5 = w && waitingIn ? { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, waiting_more: w.more, live: waitingIn.live } : null;
-  // Cain 0.27.6: the notice kinds go only into the exporter's own record of this snapshot object (BUILT_NOTICES).
-  if (v5 && w!.notices.size) BUILT_NOTICES.set(v5, new Map(w!.notices));
+  const w = waitingIn ? waitingRows(waitingIn, policy, items) : null;
   return {
-    snapshot: v5 ?? v4,
+    snapshot: w && waitingIn ? { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, waiting_more: w.more, live: waitingIn.live } : v4,
     waitingHeld: w?.held ?? 0,
     waitingHeldRows: w?.heldRows ?? [],
     warnings,
@@ -2448,12 +2391,8 @@ export function plainSignedCopy(s: unknown, keyIdHex: string): Signed | SignedV4
   return version === SNAPSHOT_VERSION_4 ? plainSignedCopyV4(s, keyIdHex) : plainSignedCopyV3(s, keyIdHex);
 }
 export function checkSigned(value: unknown, policy: Policy): void {
-  checkSignedAs(value, policy);
-}
-// Module-private: only gateBuiltForSigning and signGated pass kinds (see BUILT_NOTICES).
-function checkSignedAs(value: unknown, policy: Policy, notices?: RecordedNotices): void {
   const version = isPlainObject(value) ? Object.getOwnPropertyDescriptor(value, "version")?.value : undefined;
-  if (version === SNAPSHOT_VERSION_5) return checkV5(value, policy, notices);
+  if (version === SNAPSHOT_VERSION_5) return checkSignedV5(value, policy);
   return version === SNAPSHOT_VERSION_4 ? checkSignedV4(value, policy) : checkSignedV3(value, policy);
 }
 
@@ -2499,9 +2438,6 @@ export function plainSignedCopyV5(s: unknown, keyIdHex: string): SignedV5 {
 // snapshot's or null, no message twice, newest first), waiting_more and live counts, and the privacy rules
 // again on each row's text itself (liveTextProblem). Throws, naming the path and the rule, never the value.
 export function checkSignedV5(value: unknown, policy: Policy): void {
-  checkV5(value, policy);
-}
-function checkV5(value: unknown, policy: Policy, notices?: RecordedNotices): void {
   const s = closed(value, SIGNED_FIELDS_V5, "snapshot");
   if (s.version !== SNAPSHOT_VERSION_5) throw new Error("snapshot.version: not the version this exporter signs");
   checkSignedV4(v4Part(s), policy);
@@ -2515,15 +2451,9 @@ function checkV5(value: unknown, policy: Policy, notices?: RecordedNotices): voi
   // Round 1 of review: the same rules as the exporter's (liveTextProblem: the unattended vocabulary rule,
   // every stem, the proper-noun gate, configured names, the private marker), whatever built the snapshot.
   threadItems(s.waiting, "snapshot.waiting").forEach((raw, i) => {
-    const row = raw as { text: string; link: string };
-    // Cain 0.27.6: constant lines carry nothing of his; a notice line passes only for the row recorded as that kind.
-    // Review of 0.27.6: the four are reserved, so any other row holding one is refused, whatever the policy allows.
-    if (row.text === WAITING_GENERIC) return;
-    if (FIXED_LINES.has(row.text)) {
-      if (notices && noticeLine(notices.get(row.link)) === row.text) return;
-      throw new Error(`snapshot.waiting[${i}]: ${RESERVED} without the link's record of that notice`);
-    }
-    const p = liveTextProblem(row.text, policy);
+    const text = (raw as { text: string }).text;
+    if (text === WAITING_GENERIC) return;
+    const p = liveTextProblem(text, policy);
     if (p) throw new Error(`snapshot.waiting[${i}]: ${p}`);
   });
 }
@@ -2628,27 +2558,12 @@ export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Si
   return copy;
 }
 
-// Cain 0.27.6: notice provenance never crosses the public signing API. buildSnapshot records the notice kinds of the
-// rows it gave a fixed line in BUILT_NOTICES, keyed by the very snapshot object it returned; gateBuiltForSigning (the
-// exporter's own feed-to-signing path, index.ts) reads them only from there, checks the frozen copy with them, and
-// records them in GATED_NOTICES against that copy, which signGated alone reads. gateForSigning, signSnapshot,
-// checkSigned and checkSignedV5 take no kinds: every fixed line through them meets the ordinary rules.
-const BUILT_NOTICES = new WeakMap<object, RecordedNotices>();
-const GATED_NOTICES = new WeakMap<object, RecordedNotices>();
-export function gateBuiltForSigning(s: unknown, keyIdHex: string, policy: Policy): Signed | SignedV4 | SignedV5 {
-  const notices = typeof s === "object" && s !== null ? BUILT_NOTICES.get(s) : undefined;
-  const copy = plainSignedCopy(s, keyIdHex);
-  checkSignedAs(copy, policy, notices);
-  if (notices) GATED_NOTICES.set(copy, notices);
-  return copy;
-}
-
 // Signs an object gateForSigning returned: the gate runs again on it (it is frozen, so it is the same
 // object checked), and its key id must be this key's. The signature covers exactly its signed bytes.
 export function signGated(gated: Signed | SignedV4 | SignedV5, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 | SnapshotV5 {
   if (!Object.isFrozen(gated)) throw new Error("snapshot: not an object the gate returned");
   if (gated.key_id !== keyIdOfPrivate(key)) throw new Error("snapshot.key_id: not this key's id");
-  checkSignedAs(gated, policy, GATED_NOTICES.get(gated));
+  checkSigned(gated, policy);
   const sig = sign(null, signedBytes(gated), key);
   // The caller gets its own plain (unfrozen) copy of exactly what was signed.
   return structuredClone({ ...gated, sig: toBase64(new Uint8Array(sig)) });

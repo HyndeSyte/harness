@@ -1233,7 +1233,7 @@ describe("0.27.0: what waits on his tap", () => {
     ] });
   });
 
-  test("a specialist's card shows its first line; the link's own tap cards show no text, only their notice kind (0.27.6); Stop, the morning message and plain replies are never rows", () => {
+  test("a specialist's card shows its first line; the link's own tap cards show no text; Stop, the morning message and plain replies are never rows", () => {
     const w = C.waitingOf(state({
       [id(1)]: rec({ kind: "card", card: 4, buttons: true, expires: null, item: "none", question: "", posted: NOW - 3 }),
       [id(2)]: rec({ kind: "notice", item: "none", question: "rotation:abc", buttons: true, expires: null, posted: NOW - 2 }),
@@ -1246,7 +1246,7 @@ describe("0.27.0: what waits on his tap", () => {
     // Round 1 of review: the card's whole text goes to the exporter, its title (the first line) taken there
     // only after the privacy rules ran on all of it.
     expect(w.rows).toEqual([
-      { message: id(2), text: null, posted: NOW - 2, item: null, notice: "rotation" },
+      { message: id(2), text: null, posted: NOW - 2, item: null },
       { message: id(1), text: "Move the dentist to Friday?\nFrom your message.", posted: NOW - 3, item: null, title: "first-line" },
     ]);
   });
@@ -1424,7 +1424,7 @@ describe("0.27.0: what waits on his tap", () => {
     expect(await r.tick()).toBe("up to date");
   });
 
-  test("fix round of 0.27.6: a notice row goes with no text and no kind, and no notices file: the exporter reads the link's records itself", async () => {
+  test("fix round of 0.27.6: a notice row goes with no text and no kind, and no notices file", async () => {
     const r = await enabled();
     mkdirSync(join(r.e.link, ".."), { recursive: true });
     const t0 = Date.parse("2026-12-01T00:00:00Z");

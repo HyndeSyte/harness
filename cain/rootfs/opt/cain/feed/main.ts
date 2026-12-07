@@ -408,9 +408,7 @@ export function makeFeed(e: Env) {
     st.live.gen = Math.max(st.live.gen ?? 0, r.gen);
     const check = filterText(d);
     const held: string[] = [];
-    // A notice row goes with no text and no kind: the exporter reads its kind from the link's own records (fix round of 0.27.6).
     const rows = w.rows.map((x) => {
-      if (x.notice) return { message: x.message, text: null, posted: x.posted, item: x.item };
       const t = check(x.text, x.title);
       if (t.held) held.push(`message ${x.message}: ${t.why ?? "held"}: ${x.text === null ? "(no text)" : JSON.stringify(x.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
       return { message: x.message, text: t.held ? null : t.text, posted: x.posted, item: x.item };

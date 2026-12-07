@@ -3,15 +3,15 @@
 // shape every reader checks, the signer's run-time gate, the command line, and the Worker's order at one
 // record revision.
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { sign } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonical, READ_VERSIONS, SCHEMA_V5, signedBytes, toBase64, waitingMoreOf, wellFormed } from "../shared/canonical";
 import { keyList, snapshotId, verifySnapshot } from "../shared/snapshot";
-import { DOWNGRADE as V5_DOWNGRADE, NOTICE_LINES, REFUSED_409, REFUSED_DOWNGRADE, SIGNED_FIELDS_V5, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX } from "../shared/v5";
+import { DOWNGRADE as V5_DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE, SIGNED_FIELDS_V5, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX } from "../shared/v5";
 import { compareAndWrite, DOWNGRADE, type Stored } from "../worker/src/worker";
-import { buildSnapshot, checkSigned, checkSignedV5, gateBuiltForSigning, gateForSigning, keyIdOfPrivate, liveExcerpt, liveTextProblem, makeKeyPair, LIVE_RULES, linkNotices, namesReplaced, makePolicy, nonNameProblem, parseWaiting, privateKey, RESERVED, signGated, signSnapshot, standInProblem, waitingText, type WaitingInput } from "./lib";
+import { buildSnapshot, checkSigned, gateForSigning, keyIdOfPrivate, liveExcerpt, liveTextProblem, makeKeyPair, LIVE_RULES, namesReplaced, makePolicy, nonNameProblem, parseWaiting, privateKey, signGated, signSnapshot, standInProblem, waitingText, type WaitingInput } from "./lib";
 import { main, reportText, upload } from "./index";
 
 const FIX = join(import.meta.dir, "fixtures");
@@ -351,7 +351,7 @@ describe("round 2, fix 6: the Worker's 409 in a fixed form", () => {
 });
 
 // Cain 0.27.6: the gate is main's, unwidened; names are replaced only in a separate step that builds a
-// waiting row's text, and only where the configured name rules call a token a name. Notice lines go by record kind.
+// waiting row's text, and only where the configured name rules call a token a name.
 describe("Cain 0.27.6: names in a waiting row", () => {
   const signedWith = (text: string) => {
     const b = build(input([{ message: MSG(1), text: "Tidy the shed this weekend?", posted: at("2026-12-03T09:00:00Z"), item: null }]));
@@ -453,154 +453,43 @@ describe("Cain 0.27.6: names in a waiting row", () => {
 
 // Fix round of 0.27.6: the link's own records, as a file the way the link writes it (0600, this test's user standing in
 // for root), read by the exporter's reader of them.
-const OWNERS = new Set([process.getuid?.() ?? 0]);
 const recordsFile = (messages: Record<string, unknown>, o: { dm?: string | null; mode?: number } = {}) => {
   const f = join(mkdtempSync(join(tmpdir(), "link-records-")), "state.json");
   writeFileSync(f, JSON.stringify({ dm: o.dm === undefined ? DM : o.dm, saveGen: 1, cards: {}, messages }));
   chmodSync(f, o.mode ?? 0o600);
   return f;
 };
-const noticeRecords = (kinds: Record<string, string>) =>
-  Object.fromEntries(Object.entries(kinds).map(([id, k]) => [id, { kind: "notice", question: `${k}:x`, buttons: true, posted: 1, until: 9e15 }]));
-const recorded = (kinds: Record<string, string>, o: { dm?: string | null; mode?: number } = {}) => linkNotices(DM, recordsFile(noticeRecords(kinds), o), OWNERS);
 
 describe("Cain 0.27.6: the link's own notices", () => {
   const kid = keyIdOfPrivate(pk);
-  // Rows as the feed hands them in, and apart from them the link's own record of the notice (message id and kind).
-  const built = (kind: string, p = policy) => {
+  // Rows as the feed hands them in: a notice row has no text.
+  const built = (p = policy) => {
     const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [
       { message: MSG(1), text: null, posted: NOW.getTime() - 3 * 3_600_000, item: null },
       { message: MSG(2), text: "Tidy the shed this weekend?", posted: NOW.getTime() - 4 * 3_600_000, item: null },
     ] }));
-    const b = buildSnapshot(PLAIN, p, NOW, null, undefined, null, w, recorded({ [MSG(1)]: kind }));
+    const b = buildSnapshot(PLAIN, p, NOW, null, undefined, null, w);
     if (b.snapshot.version !== 5) throw new Error("not version 5");
     return b.snapshot;
   };
-  // Review of 0.27.6: a policy that allows every word of the four lines (and no stems: "card" is one), so only the
-  // reservation holds them.
-  const loose = { ...makePolicy(readFileSync(TERMS, "utf8"), (() => {
-    const c = JSON.parse(readFileSync(CONFIG, "utf8"));
-    c.allow_words.push("An", "Arm", "Clear", "Ship", "backups", "key", "page", "to", "see", "card");
-    return c;
-  })()), stems: /(?!)/ };
 
-  test("round trip: a row the link's records name is built, gated and signed on the exporter's own path", async () => {
-    for (const [kind, line] of NOTICE_LINES) {
-      const s = built(kind);
-      expect(s.waiting[0].text).toBe(line);
-      expect(Object.keys(s.waiting[0]).sort()).toEqual(["item", "link", "posted", "text"]);
-      const signed = signGated(gateBuiltForSigning(s, kid, policy), pk, policy);
-      expect(await verifySnapshot(signed, await keyList(key.publicEntry))).toBe(true);
-      expect((signed as typeof s).waiting[0].text).toBe(line);
-    }
+  test("round trip: a notice row is built, gated and signed with the generic line", async () => {
+    const s = built();
+    expect(s.waiting[0].text).toBe(WAITING_GENERIC);
+    expect(Object.keys(s.waiting[0]).sort()).toEqual(["item", "link", "posted", "text"]);
+    const signed = signGated(gateForSigning(s, kid, policy), pk, policy);
+    expect(await verifySnapshot(signed, await keyList(key.publicEntry))).toBe(true);
+    expect((signed as typeof s).waiting[0].text).toBe(WAITING_GENERIC);
   });
 
-  test("a notice field in the waiting input is never proof: the row stays generic", () => {
-    for (const kind of NOTICE_LINES.keys()) {
-      const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: MSG(1), text: null, posted: 1, item: null, notice: kind }] }));
-      expect(w.rows[0]).toEqual({ message: MSG(1), text: null, posted: 1, item: null });
-      const b = build(w);
-      if (b.snapshot.version !== 5) throw new Error("not version 5");
-      expect(b.snapshot.waiting[0].text).toBe(WAITING_GENERIC);
-    }
-    // The record is by message id: another message's record gives this row nothing.
-    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
-    const b = buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w, recorded({ [MSG(9)]: "drill" }));
-    if (b.snapshot.version !== 5) throw new Error("not version 5");
-    expect(b.snapshot.waiting[0].text).toBe(WAITING_GENERIC);
-  });
-
-  test("the four lines are reserved: under a policy that allows their words, a text matching one exactly is generic at export and refused at signing", () => {
-    for (const line of NOTICE_LINES.values()) {
-      expect(liveTextProblem(line, loose)).toBeNull();
-      expect(waitingText(line, loose)).toEqual({ text: WAITING_GENERIC, held: true, why: RESERVED });
-      const b = buildSnapshot(PLAIN, loose, NOW, null, undefined, null, input([{ message: MSG(1), text: line, posted: NOW.getTime() - 3 * 3_600_000, item: null }]));
-      if (b.snapshot.version !== 5) throw new Error("not version 5");
-      expect(b.snapshot.waiting[0].text).toBe(WAITING_GENERIC);
-      // Put back by hand, every signing path refuses it.
-      const forged = structuredClone(b.snapshot);
-      forged.waiting[0].text = line;
-      expect(() => signSnapshot(forged, pk, loose)).toThrow(/snapshot\.waiting\[0\]: a reserved notice line/);
-      expect(() => gateForSigning(forged, kid, loose)).toThrow(/a reserved notice line/);
-      expect(() => gateBuiltForSigning(forged, kid, loose)).toThrow(/a reserved notice line/);
-      const json = JSON.parse(JSON.stringify(forged));
-      json.key_id = kid;
-      expect(() => checkSigned(json, loose)).toThrow(/a reserved notice line/);
-    }
-  });
-
-  test("a recorded line passes only on its own row, through the exporter's own path, as its own kind", () => {
-    for (const [kind, line] of NOTICE_LINES) {
-      const s = built(kind, loose);
-      // Every public entry point refuses it, even on the very snapshot the exporter built.
-      expect(() => signSnapshot(s, pk, loose)).toThrow(/snapshot\.waiting\[0\]: a reserved notice line/);
-      expect(() => gateForSigning(s, kid, loose)).toThrow(/snapshot\.waiting\[0\]: /);
-      const json = JSON.parse(JSON.stringify(signGated(gateBuiltForSigning(s, kid, loose), pk, loose)));
-      delete json.sig;
-      expect(() => checkSigned(json, loose)).toThrow(/snapshot\.waiting\[0\]: /);
-      expect(() => checkSignedV5(json, loose)).toThrow(/snapshot\.waiting\[0\]: /);
-      // A copy of the built snapshot is not the object the exporter recorded: no provenance.
-      expect(() => gateBuiltForSigning(structuredClone(s), kid, loose)).toThrow(/snapshot\.waiting\[0\]: /);
-      // The other row given the line: only the recorded row's link carries the kind.
-      const other = built(kind, loose);
-      other.waiting[1] = { ...other.waiting[1], text: line };
-      expect(() => gateBuiltForSigning(other, kid, loose)).toThrow(/snapshot\.waiting\[1\]: a reserved notice line/);
-      // Another kind's line on the recorded row passes nothing either.
-      for (const [k, l] of NOTICE_LINES) {
-        if (k === kind) continue;
-        const swapped = built(kind, loose);
-        swapped.waiting[0] = { ...swapped.waiting[0], text: l };
-        expect(() => gateBuiltForSigning(swapped, kid, loose)).toThrow(/snapshot\.waiting\[0\]: a reserved notice line/);
-      }
-    }
-  });
-
-  test("the link's records give only the four kinds, by question prefix, bound to the waiting feed's DM", () => {
-    expect(recorded({ [MSG(1)]: "drill", [MSG(2)]: "drill-page", [MSG(3)]: "rotation", [MSG(4)]: "retry" })).toEqual(new Map([
-      [`https://discord.com/channels/@me/${DM}/${MSG(1)}`, "drill"], [`https://discord.com/channels/@me/${DM}/${MSG(2)}`, "drill-page"],
-      [`https://discord.com/channels/@me/${DM}/${MSG(3)}`, "rotation"], [`https://discord.com/channels/@me/${DM}/${MSG(4)}`, "retry"]]));
-    for (const kind of ["constructor", "__proto__", "toString", "stop", ""]) expect(recorded({ [MSG(1)]: kind })!.size).toBe(0);
-    // An ask whose question reads like a notice's is no notice.
-    expect(linkNotices(DM, recordsFile({ [MSG(1)]: { kind: "ask", question: "drill:x", buttons: true } }), OWNERS)!.size).toBe(0);
-    // Records for another DM give nothing; nor do records with none, or none at all.
-    expect(recorded({ [MSG(1)]: "drill" }, { dm: "100000000000000009" })).toBeNull();
-    expect(recorded({ [MSG(1)]: "drill" }, { dm: null })).toBeNull();
-    expect(linkNotices(DM, join(mkdtempSync(join(tmpdir(), "link-records-")), "state.json"), OWNERS)).toBeNull();
-  });
-
-  test("fix round: a waiting message id that the records don't list as a notice gets no fixed line", () => {
+  test("notice rows with no text are generic", () => {
     const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [
       { message: MSG(1), text: null, posted: NOW.getTime() - 3 * 3_600_000, item: null },
       { message: MSG(2), text: null, posted: NOW.getTime() - 4 * 3_600_000, item: null },
     ] }));
-    const f = recordsFile({ ...noticeRecords({ [MSG(1)]: "drill" }), [MSG(2)]: { kind: "ask", question: "retry:x", buttons: true, q: { q: "Tidy?" } } });
-    const b = buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w, linkNotices(DM, f, OWNERS));
+    const b = buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w);
     if (b.snapshot.version !== 5) throw new Error("not version 5");
-    expect(b.snapshot.waiting.map((r) => r.text)).toEqual([NOTICE_LINES.get("drill"), WAITING_GENERIC]);
-  });
-
-  test("fix round: a records file with loose permissions, another owner, or a link to one gives no fixed lines", () => {
-    for (const mode of [0o620, 0o602, 0o660, 0o666]) expect(recorded({ [MSG(1)]: "drill" }, { mode })).toBeNull();
-    // Owned by someone the reader doesn't accept.
-    expect(linkNotices(DM, recordsFile(noticeRecords({ [MSG(1)]: "drill" })), new Set([4242424]))).toBeNull();
-    // A link to a good file is not the file.
-    const good = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
-    const linked = join(mkdtempSync(join(tmpdir(), "link-records-")), "state.json");
-    symlinkSync(good, linked);
-    expect(linkNotices(DM, good, OWNERS)!.size).toBe(1);
-    expect(linkNotices(DM, linked, OWNERS)).toBeNull();
-    // Its second copy loose: refused too.
-    const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
-    writeFileSync(`${f}.2`, readFileSync(f, "utf8"));
-    chmodSync(`${f}.2`, 0o622);
-    expect(linkNotices(DM, f, OWNERS)).toBeNull();
-    chmodSync(`${f}.2`, 0o644);
-    expect(linkNotices(DM, f, OWNERS)!.size).toBe(1);
-    // Built from loose records, the notice row is generic.
-    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
-    const b = buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w, recorded({ [MSG(1)]: "drill" }, { mode: 0o666 }));
-    if (b.snapshot.version !== 5) throw new Error("not version 5");
-    expect(b.snapshot.waiting[0].text).toBe(WAITING_GENERIC);
+    expect(b.snapshot.waiting.map((r) => r.text)).toEqual([WAITING_GENERIC, WAITING_GENERIC]);
   });
 });
 
