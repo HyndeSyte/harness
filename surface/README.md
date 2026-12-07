@@ -374,10 +374,15 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   the configured name rules call a name (a part of `owner_names` or `names`, or a word only name-words.txt
   `[names]` holds) becomes "someone" ("Someone" at the start of a line, never "you"); any other capitalised word
   the gate catches, or a text left with only stand-ins, keeps the row generic. The unchanged gate then runs on
-  the result and on its excerpt. A row the feed marks with one of the link's notice kinds (`notice`: rotation,
+  the result and on its excerpt. Round 2 of review: what the stand-ins leave is judged on the excerpt the row will
+  actually show (`standInProblem`), never on the whole text, and the row stays generic when a stand-in opens that
+  excerpt as a vocative ("Someone, is the packet filed?") or when the stand-ins are more than one or more than a third
+  of its words. A row the feed marks with one of the link's notice kinds (`notice`: rotation,
   drill, drill page, retry) sends that kind's fixed line (`NOTICE_LINES`, a Map in shared/v5.ts); a text that
-  only reads like one is checked like any other. The signing gate takes the generic line and those four
-  constant lines as written. Then the excerpt (cut at a word, with "...") is checked again, and its form (one
+  only reads like one is checked like any other. The signing gate takes the generic line as written, and one of those
+  four constant lines only for the row the link recorded as that very kind: the kinds travel beside the snapshot
+  (`RecordedNotices`, by the row's link, from the exporter's own build), never inside it, since a signed row keeps
+  exactly its four fields; any other row holding that text goes through the ordinary rules. Then the excerpt (cut at a word, with "...") is checked again, and its form (one
   line, the normal form). Each held text is listed in the private report (the feed's root-only
   `left-out.txt`) with its message and rule. The signer's run-time gate (`checkSignedV5`) checks every row
   again, whatever built the snapshot: the closed shape (`waitingProblem`: the fields, a line, a link to one

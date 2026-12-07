@@ -228,8 +228,9 @@ shows only as "A question waits in Discord" with its link: the filter reads the 
 off the word lists or a money or health word holds it too. Since 0.27.6 a question held only for a name shows with
 each name on your names lists (yours included) replaced by "someone", when what is left passes the filter whole; a
 capitalised word the lists can't tell is a name keeps it generic. Cain's own notices (a key rotation, a drill, a drill
-page, a retry) show a fixed line saying what they ask. A drill or retry notice closes after two days (since 0.27.6);
-nothing else closes for its age. Only the question's words and the link leave
+page, a retry) show a fixed line saying what they ask. A practice failure or try again notice closes itself once its
+button has nothing left to do (a newer notice of its kind took its place, or the Ship card it offers is back up), never
+for its age. Only the question's words and the link leave
 the Pi. Past 50 open questions the newest 50 show, with how many more wait and a link to your conversation.
 The filter runs as root: the uploader is handed only the words that passed, never a question's whole text.
 The filter is the exporter's own, on the same policy files and environment the exporter runs with.

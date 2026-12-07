@@ -38,6 +38,12 @@ export const NOTICE_LINES: ReadonlyMap<string, string> = new Map<NoticeKind, str
 ]);
 export const noticeLine = (kind: unknown): string | null => (typeof kind === "string" && NOTICE_LINES.has(kind) ? NOTICE_LINES.get(kind)! : null);
 export const FIXED_LINES: ReadonlySet<string> = new Set(NOTICE_LINES.values());
+// Cain 0.27.6, review round 2: the notice kind the link recorded for a row that carries a fixed line, by that row's
+// link, as the exporter builds the rows. It travels beside the snapshot, never inside it: a signed waiting row keeps
+// exactly WAITING_FIELDS, which the Worker and the app check as an exact set. The signing gate (checkSignedV5) takes
+// a fixed line as written only for the row whose recorded kind is that very line's; every other row carrying that
+// text, and every row when no kinds are given, goes through the ordinary gate (liveTextProblem).
+export type RecordedNotices = ReadonlyMap<string, string>;
 export const WAITING_TEXT_MAX = LINE_MAX;
 // The Worker's refusal of an older snapshot version at the stored version 5 snapshot's own record revision
 // (worker.ts order), word for word in its 409 body. Round 2 of review: here, so the exporter can name it.

@@ -2,9 +2,9 @@
 
 ## 0.27.6
 
-- More questions on your site's Needs you say what they ask. One that showed only as "A question waits in Discord" because it named someone on your names list, or you, now shows with that name replaced by "someone" ("Ask someone about the fence?"). A capitalised word the lists can't tell is a name, like Mark, Will or Rose, still keeps the row generic, as does a money or health word.
+- More questions on your site's Needs you say what they ask. One that showed only as "A question waits in Discord" because it named someone on your names list, or you, now shows with that name replaced by "someone" ("Ask someone about the fence?"). A capitalised word the lists can't tell is a name, like Mark, Will or Rose, still keeps the row generic, as does a money or health word, and so does a line that would be left saying little but that someone was named ("Someone, is the packet filed?").
 - Cain's own notices (an old alert key to revoke, a practice failure to arm or clear, an install to try again) show a plain line saying what each one asks.
-- A practice failure or try-again notice closes itself after two days: its button comes off in Discord and it leaves Needs you. Nothing else closes for its age: calendar cards, Cain's questions, Ship cards, Undo buttons, your Stop card and a key you still need to revoke stay as before.
+- A practice failure or try again notice no longer closes two days after it went out. It closes once its button has nothing left to do: a newer notice of the same kind took its place, or the Ship card it offers is back up. Then its button comes off in Discord and it leaves Needs you. Calendar cards, Cain's questions, Ship cards, Undo buttons, your Stop card and a key you still need to revoke are unchanged.
 
 ## 0.27.5
 

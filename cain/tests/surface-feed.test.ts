@@ -663,6 +663,7 @@ test("root's live filter and the real exporter hold the same texts for the pinne
     ["Call Morgan Vale about the shed?", undefined], ["Pay $40 for the shed?", undefined], ["Ask Zebulon about the shed?", undefined],
     ["Ask the lawyer about the shed?", undefined], ["Is the packet with Pemberton?", undefined], ["Robin, is the packet filed?", undefined],
     ["Tidy the shed this weekend?\nFrom your message.", "first-line"], ["Tidy the shed?\nJuniper asked.", "first-line"], [null, undefined],
+    ["Ask Morgan about the fence?", undefined],
   ];
   const DM = "100000000000000001", msg = (n: number) => String(200000000000000000n + BigInt(n));
   const at = Date.parse("2026-12-01T00:00:00Z");
@@ -676,10 +677,11 @@ test("root's live filter and the real exporter hold the same texts for the pinne
   const exporterHeld = report.split("\n").map((l) => /^message (\d+): /.exec(l)?.[1]).filter(Boolean).sort();
   expect(report).toContain("live texts held");
   expect(exporterHeld).toEqual(rootHeld);
-  // Both hold every text but the three clean ones and the one held only for the owner's own name (Cain 0.27.6: it goes
-  // up as "Someone, is the packet filed?"), and pass those. "Call Morgan Vale" stays held: "Call" is a name word too.
+  // Both hold every text but the three clean ones and the one held only for a name on his lists (Cain 0.27.6: it goes
+  // up as "Ask someone about the fence?"), and pass those. "Call Morgan Vale" stays held: "Call" is a name word too,
+  // and "Robin, is the packet filed?" stays held because a stand-in would open the line (round 2 of review).
   expect(rootHeld.length).toBe(texts.length - 4);
-  for (const i of [0, 1, 8, 9]) expect(rootHeld).not.toContain(msg(i + 1));
+  for (const i of [0, 1, 9, 12]) expect(rootHeld).not.toContain(msg(i + 1));
   // The environment is part of the policy: a stem given only there is held by a filter made with it.
   const withEnv = liveFilter(d, { SURFACE_EXCLUDE_STEMS: "shed" }), plain = liveFilter(d, {});
   expect([withEnv("Tidy the shed this weekend?").held, plain("Tidy the shed this weekend?").held]).toEqual([true, false]);
@@ -1840,7 +1842,7 @@ describe("0.27.0: what waits on his tap", () => {
     expect(JSON.parse(p.stdout.toString().trim().split("\n").pop()!).code).toBe(0);
     const exporterHeld = readFileSync(report, "utf8").split("\n").map((l) => /^message (\d+): /.exec(l)?.[1]).filter(Boolean).sort();
     expect(exporterHeld).toEqual(rootHeld);
-    expect(rootHeld).toEqual([msg(2), msg(3)]); // "Robin, is the packet filed?" goes up as "Someone, is the packet filed?" (Cain 0.27.6)
+    expect(rootHeld).toEqual([msg(2), msg(3), msg(4)]);
   }, 30_000);
 
   test("point 8: an upload fails and the rows return to an earlier set: a higher live number, version 5, no waiting.json", async () => {
