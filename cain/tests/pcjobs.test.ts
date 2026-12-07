@@ -1,7 +1,7 @@
 // The PC job queue (rootfs/opt/cain/pcjobs/): the format, Cain's keeper on a real git
 // repo standing in for GitHub, the PC worker against the same repo, and pcjobs.sh.
 // Runs on Linux and on Windows (the pcjobs-windows job in tests.yml).
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe as bunDescribe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, createHmac, generateKeyPairSync } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -64,6 +64,30 @@ import { outsideTestBuild, TEST_BUILD_MARK } from "./pcworker-testbuild.ts";
 
 // Each test drives real git repos; git on a Windows runner is slow, so give them time.
 setDefaultTimeout(120_000);
+
+// Shards (Dec 7): run one after another, these tests take 32 minutes on Windows, mostly waiting on
+// processes, so the pcjobs-windows job runs four processes at once, each with PCJOBS_SHARD=<k>/4. A
+// shard keeps every fourth top-level group, counted in file order; nested groups go with their parent.
+// Unset (Linux, and by hand), every group runs. The variable is taken out of the environment at once,
+// so no process a test starts sees it.
+const SHARD = ((v) => {
+  delete process.env.PCJOBS_SHARD;
+  if (v === undefined) return null;
+  const m = /^([1-9]\d*)\/([1-9]\d*)$/.exec(v);
+  if (!m || +m[1] > +m[2]) throw new Error(`PCJOBS_SHARD must be <k>/<n>, 1 <= k <= n: ${v}`);
+  return { k: +m[1], n: +m[2] };
+})(process.env.PCJOBS_SHARD);
+let depth = 0;
+let groups = 0;
+function group(d: (name: string, fn: () => void) => void, name: string, fn: () => void) {
+  if (depth > 0) return d(name, fn);
+  const i = groups++;
+  if (SHARD && i % SHARD.n !== SHARD.k - 1) return;
+  d(name, () => { depth++; try { fn(); } finally { depth--; } });
+}
+const describe = Object.assign((name: string, fn: () => void) => group(bunDescribe, name, fn), {
+  skipIf: (c: boolean) => (name: string, fn: () => void) => group(bunDescribe.skipIf(c), name, fn),
+}) as unknown as typeof bunDescribe;
 
 const OPT = resolve(import.meta.dir, "../rootfs/opt/cain");
 const REPO = resolve(import.meta.dir, "../..");

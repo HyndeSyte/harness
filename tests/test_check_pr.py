@@ -321,8 +321,9 @@ def test_the_windows_job_the_ship_card_reads_keeps_its_name_and_always_runs():
         assert check_pr.check_workflows(w) == [
             f"{tests}: job pcjobs-windows has `{key.split(':')[0]}`; the Ship card reads it, so it must always run and report."]
     w = _workflows()
-    w[tests] = w[tests].replace("      - run: bun test cain/tests/pcjobs.test.ts",
-                                "      - run: bun test cain/tests/pcjobs.test.ts\n        continue-on-error: true")
+    step = "      - name: bun test cain/tests/pcjobs.test.ts, in four shards at once\n"
+    assert w[tests].count(step) == 1
+    w[tests] = w[tests].replace(step, step + "        continue-on-error: true\n")
     assert check_pr.check_workflows(w) == [f"{tests}: job pcjobs-windows step 3 has `continue-on-error`."]
 
 
