@@ -3195,7 +3195,7 @@ class Controller:
         owner = self.config.owner_user_id
         cid = str(p.get("custom_id", ""))
         site = p.get("app") == handover.SITE_APP
-        self.callbacks.site_said = ""          # review round 3: cleared at the start of each press, nothing carried over
+        self.callbacks.site_said = ""          # review round 4: cleared at the start of each press, nothing carried over
         if not cid.startswith(DISCORD_PREFIX):
             return None, ""
         if site and cid in (STOP, RESUME):

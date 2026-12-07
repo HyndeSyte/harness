@@ -877,7 +877,7 @@ describe("Cain 0.28.0 review round 2: forget a device from Cain", () => {
   });
 });
 
-describe("Cain 0.28.0 review round 3: a device goes only on his tap", () => {
+describe("Cain 0.28.0 review round 4: a device goes only on his tap", () => {
   async function forgetSetup() {
     const t = await setup();
     const a = await device(), b = await device();

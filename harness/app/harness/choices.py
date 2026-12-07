@@ -100,7 +100,7 @@ def card_role(db, buttons, *, edit: bool = False) -> str:
 STRONG_KINDS = frozenset({"settings_approve", "rule_approve", "rule_keep_new", "family_add_enable", "family_add_loosen",
                           "calendar_change_fast_on", "calendar_change_gate_open", "migration_override",
                           "migration_restore", "migration_clock"})
-# Review round 3: the decision reads this allowlist, never STRONG_KINDS, so a kind added later is strong until it is
+# Review round 4: the decision reads this allowlist, never STRONG_KINDS, so a kind added later is strong until it is
 # listed here on purpose. Every kind in KINDS is in exactly one of the two (tests/test_site_press.py).
 ORDINARY_KINDS = frozenset({"cain_question", "calendar_change_add_anyway", "calendar_change_conform_again",
                             "calendar_change_fast_keep", "calendar_change_fast_off", "calendar_change_propose_again",
@@ -115,7 +115,7 @@ LINK_PREFIX = "k:"                       # what Cain's link sees of a button's d
 
 
 def _calendar_change_approval(db, data: str) -> bool:
-    """Review round 3: an a: or d: button's nonce names an approval in the ledger whose proposal is a calendar
+    """Review round 4: an a: or d: button's nonce names an approval in the ledger whose proposal is a calendar
     change. Anything else (no such approval, no proposal, another effect) is False, so the button stays strong."""
     prefix, _, nonce = data.partition(":")
     if prefix not in ("a", "d") or not nonce:

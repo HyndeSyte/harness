@@ -211,7 +211,7 @@ const SITE_SHOW_TRIES = 3;                // a site Ship's card edit and its lin
 export const siteLine = (label: string) => `Answered on your site: ${label}`;
 export const ENROLL_PREFIX = "k:site:";
 export const ENROLL_LIFE_MS = 30 * 60_000;
-// Review round 3: "forget my iPad" from Cain only asks. The card names the device, and only his Remove it tap, on that
+// Review round 4: "forget my iPad" from Cain only asks. The card names the device, and only his Remove it tap, on that
 // card, for that device id, once, takes it off (site.ts forgetAnswer).
 export const FORGET_PREFIX = "k:site:forget:";
 export const KEEP_PREFIX = "k:site:keep:";
@@ -479,7 +479,7 @@ export interface Shown {
   // note settles it, or SITE_PENDING_MS passes (then nothing is recorded: it can't be told whether it applied).
   sitePending?: { nonce: string; at: number };
   enroll?: { id: string };           // 0.28.0: the link's card asking whether a new device may answer from his site
-  forget?: { id: string };           // review round 3: the link's card asking whether to remove a device (forgetCard)
+  forget?: { id: string };           // review round 4: the link's card asking whether to remove a device (forgetCard)
 }
 // The values an ask quotes, in straight double quotes, as the link posts it: what a "Use it"
 // tap on it can approve for reuse in a PC job (reuseProof). Each one line of 4 to 300
@@ -838,7 +838,7 @@ export interface Deps {
   press?: (body: unknown) => Promise<{ status: number; body: any } | null>;
   // 0.28.0: his Add it or No on the card asking whether a device may answer from his site (site.ts enrollAnswer).
   siteEnroll?: (id: string, yes: boolean) => { ok: boolean; label?: string; why?: string };
-  // Review round 3: his Remove it on the card asking whether to remove a device (site.ts forgetAnswer).
+  // Review round 4: his Remove it on the card asking whether to remove a device (site.ts forgetAnswer).
   siteForget?: (id: string) => { ok: boolean; label?: string; why?: string };
   siteHoldMs?: number;                                             // a Ship from his site waits this long before it lands (tests)
   // 0.28.0 review round 2: a site answer pressed earlier whose outcome the specialist's note gives now (site.ts settled).
@@ -4313,7 +4313,7 @@ export class Link {
     return yes && r.ok ? "device added" : "device not added";
   }
 
-  // Review round 3: the card asking whether to remove a device from his site, posted when Cain asks (the link's
+  // Review round 4: the card asking whether to remove a device from his site, posted when Cain asks (the link's
   // /site-forget). It names the device by its label; nothing is removed until his Remove it tap on it.
   async forgetCard(e: { id: string; label: string }): Promise<string> {
     const text = `Remove ${e.label} so it can't answer your cards from your site any more?`;
