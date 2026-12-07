@@ -22,7 +22,7 @@ import { createPublicKey, randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
 import { isIsoTime, isRevision, signedBytes } from "../shared/canonical";
 import { keyList, verifyVerdict, type KeyEntry } from "../shared/snapshot";
-import { DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE } from "../shared/v5";
+import { DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE, type RecordedNotices } from "../shared/v5";
 import { DOWNGRADE_V6 } from "../shared/v6";
 import {
   buildSnapshot,
@@ -41,6 +41,7 @@ import {
   NAME_WORDS,
   parseRowSeen,
   parseWaiting,
+  parseLinkNotices,
   type WaitingInput,
   privateKey,
   rawPublicKey,
@@ -117,6 +118,7 @@ const USAGE = `usage:
       [--added-terms <file>] [--history-reset]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
       [--waiting <file>]   (Cain's App's feed: what waits on his tap in Discord; builds version 5, or version 6
       when the file carries the link's site file as its "site" field; README, Needs you)
+      [--link-notices <file>]   (with --waiting: the link's own records of its notices, for their fixed lines)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
   bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
   bun run surface/export --keygen <dir>`;
@@ -494,6 +496,8 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // refused whole when malformed; with it the snapshot is version 5. Cain 0.28.0: with a "site" field in it too
   // (the link's site file, lib.ts parseSite), version 6, with the enrollment waiting on his tap signed in it.
   const waitingFile = flagValue(args, "--waiting");
+  // Review of 0.27.6: the only source of a fixed notice line (lib.ts parseLinkNotices).
+  const noticesFile = flagValue(args, "--link-notices");
   const putUrl = arg(args, "--put");
   const dryRun = args.includes("--dry-run");
   const reportFlag = flagValue(args, "--report");
@@ -608,6 +612,15 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       return (console.error(`${e instanceof Error && /waiting/.test(e.message) ? e.message : "the waiting file could not be read"}; nothing written.`), 2);
     }
   }
+  let linkNotices: RecordedNotices | null = null;
+  if (noticesFile !== undefined) {
+    try {
+      if (!noticesFile || !waiting) throw new Error("--link-notices needs a file and --waiting");
+      linkNotices = parseLinkNotices(readFileSync(noticesFile, "utf8"));
+    } catch (e) {
+      return (console.error(`${e instanceof Error && /notice/.test(e.message) ? e.message : "the link notices file could not be read"}; nothing written.`), 2);
+    }
+  }
   let signingKey;
   if (key) {
     try {
@@ -649,7 +662,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     try {
       seenText = key ? readFileSync(rowSeenFile(key), "utf8") : undefined;
     } catch {}
-    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null, waiting);
+    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null, waiting, linkNotices);
   } catch (e) {
     // Never the record's text: only our own message about its shape, or that it couldn't be read.
     const msg = e instanceof Error ? e.message : String(e);

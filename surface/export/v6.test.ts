@@ -51,10 +51,11 @@ const DEV = (n: number) => n.toString(16).padStart(16, "0");
 const choices = (...labels: string[]) => labels.map((label, i) => ({ label, strong: i === 0 }));
 const site = (offers: SiteFile["offers"], o: Partial<SiteFile> = {}): SiteFile => ({ v: 1, seq: 3, offers, answers: [], devices: [], pending: null, ...o });
 const input = (rows: WaitingInput["rows"], s?: SiteFile, live = 7): WaitingInput => ({ live, dm: DM, rows, ...(s ? { site: s } : {}) });
-const build = (w: WaitingInput | null) => buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w);
+// The link's records of its notices (the exporter's --link-notices), by message id.
+const build = (w: WaitingInput | null, notices: ReadonlyMap<string, string> | null = null) => buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w, notices);
 const row = (n: number, text: string | null, posted = "2026-12-03T09:00:00Z", extra: Partial<WaitingInput["rows"][number]> = {}) => ({ message: MSG(n), text, posted: at(posted), item: null, ...extra });
-const v6 = (w: WaitingInput) => {
-  const s = build(w).snapshot;
+const v6 = (w: WaitingInput, notices: ReadonlyMap<string, string> | null = null) => {
+  const s = build(w, notices).snapshot;
   if (s.version !== 6) throw new Error("not version 6");
   return s;
 };
@@ -94,11 +95,11 @@ describe("version 6: answering from the site", () => {
     const b = build(input([
       row(1, "Ask Juniper about the dock?", "2026-12-03T09:06:00Z"),
       row(2, null, "2026-12-03T09:05:00Z"),
-      row(3, null, "2026-12-03T09:04:00Z", { notice: "retry" }),
+      row(3, null, "2026-12-03T09:04:00Z"),
       row(4, long, "2026-12-03T09:03:00Z"),
       row(5, "Is the packet filed...", "2026-12-03T09:02:00Z"),
       row(6, "Tidy the shed this weekend?", "2026-12-03T09:01:00Z"),
-    ], site(offers)));
+    ], site(offers)), new Map([[MSG(3), "retry"]]));
     if (b.snapshot.version !== 6) throw new Error("not version 6");
     expect(b.snapshot.waiting.map((w) => [w.text === WAITING_GENERIC, w.offer === null])).toEqual([
       [true, true], [true, true], [false, true], [false, true], [false, true], [false, false],
@@ -231,7 +232,7 @@ describe("version 6: answering from the site", () => {
     // A notice line is let through only on the row the link recorded it for (the exporter's own build, Cain 0.27.6);
     // an offer on that row is refused there. Anywhere else the line meets the ordinary rules, and fails them.
     expect(tweak((c) => ((c.waiting[1].text = NOTICE_LINES.get("drill")!), (c.waiting[1].offer = offer)))).toThrow(/snapshot\.waiting\[1\]: /);
-    const noticed = v6(input([row(1, null, "2026-12-03T10:00:00Z", { notice: "drill" })], site({})));
+    const noticed = v6(input([row(1, null, "2026-12-03T10:00:00Z")], site({})), new Map([[MSG(1), "drill"]]));
     expect(() => gateBuiltForSigning(noticed, keyIdOfPrivate(pk), policy)).not.toThrow();
     noticed.waiting[0] = { ...noticed.waiting[0], offer: { card: MSG(1), rev: REV, choices: choices("Done") } };
     expect(() => gateBuiltForSigning(noticed, keyIdOfPrivate(pk), policy)).toThrow(/waiting\[0\]\.offer: an offer on a notice line/);

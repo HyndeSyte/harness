@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { noticeOver, noticeThing } from "../rootfs/opt/cain/link/core";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
-import { makePolicy, waitingText } from "../rootfs/opt/cain/surface/export/lib.ts";
+import { buildSnapshot, makePolicy, parseLinkNotices, parseWaiting, waitingText } from "../rootfs/opt/cain/surface/export/lib.ts";
 import { DAY, MIN, rig } from "./link-rig";
 
 const FIX = join(import.meta.dir, "..", "..", "surface", "export", "fixtures");
@@ -72,6 +72,25 @@ describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do"
     await r.link.sweep();
     expect(r.state().messages[second].outcome).toBeUndefined();
     expect(r.state().messages[other].outcome).toBeUndefined();
+  });
+
+  test("review of 0.27.6: a gone replacer, or one the same sweep closes, leaves the old notice open", async () => {
+    for (const how of ["gone", "forgetting"] as const) {
+      const r = rig();
+      const first = (await r.link.retryCard("ship-41-harness-12345678", "claim")).message!;
+      r.later(MIN);
+      const second = (await r.link.retryCard("ship-41-harness-12345678", "cancel")).message!;
+      const s = r.state();
+      if (how === "gone") s.messages[second].gone = true;
+      else s.messages[second].until = r.t.now + 2 * DAY;
+      r.setState(s);
+      r.later(3 * DAY);
+      await r.link.sweep();
+      const after = r.state().messages;
+      expect(after[first].outcome).toBeUndefined();
+      expect(r.buttons(first)).toEqual(["Try again"]);
+      if (how === "forgetting") expect(after[second]).toMatchObject({ outcome: "expired", why: "forgetting" });
+    }
   });
 
   test("a Ship card never closes a retry notice: not one with no buttons, not a closed one, not another repository's", async () => {
@@ -156,6 +175,12 @@ describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do"
       const all = { ...beside, [id(22)]: rec({ ...retry, posted: NOW - DAY, ...o }) };
       expect(noticeOver(id(2), retry, all, NOW)).toBeNull();
     }
+    // Review of 0.27.6: a replacer gone from Discord, or closing in the same sweep, supersedes nothing.
+    const gone = { ...beside, [id(23)]: rec({ ...retry, posted: NOW - DAY, gone: true }) };
+    expect(noticeOver(id(2), retry, gone, NOW)).toBeNull();
+    const closing = { ...beside, [id(24)]: rec({ ...retry, posted: NOW - DAY }) };
+    expect(noticeOver(id(2), retry, closing, NOW, new Set([id(24)]))).toBeNull();
+    expect(noticeOver(id(2), retry, closing, NOW, new Set())).toEqual({ outcome: "replaced", why: "replaced by a newer retry card" });
     // A notice written with an expiry of its own keeps it: this rule leaves it alone.
     const own = { ...newerRetry, [id(2)]: rec({ ...retry, expires: NOW + DAY }) };
     expect(noticeOver(id(2), own[id(2)], own, NOW)).toBeNull();
@@ -168,10 +193,14 @@ describe("Cain 0.27.6: every row reads as what it asks", () => {
   const rec = (o: Record<string, unknown>) => ({ digest: "d", until: at + 30 * DAY, item: "none", buttons: true, expires: null, posted: at - 1, ...o });
 
   test("a notice the link recorded carries its kind, no text, and the exporter writes that kind's fixed line", () => {
+    const record = join(FIX, "plain");
     for (const kind of ["rotation", "drill", "drill-page", "retry"] as const) {
       const w = C.waitingOf({ dm: DM, next: 1, cards: {}, messages: { "200000000000000001": rec({ kind: "notice", question: `${kind}:abc` }) } }, at)!;
       expect(w.rows).toEqual([{ message: "200000000000000001", text: null, posted: at - 1, item: null, notice: kind }]);
-      expect(waitingText(w.rows[0].text, policy, undefined, w.rows[0].notice)).toEqual({ text: C.NOTICE_LINES.get(kind)!, held: false, notice: kind });
+      // As feed/main.ts hands them over: the row without its kind, the kind apart by message id.
+      const rows = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: "200000000000000001", text: null, posted: at - 1, item: null }] }));
+      const b = buildSnapshot(record, policy, new Date(at), null, undefined, null, rows, parseLinkNotices(JSON.stringify({ "200000000000000001": kind })));
+      expect(b.snapshot.version === 5 && b.snapshot.waiting[0].text).toBe(C.NOTICE_LINES.get(kind)!);
     }
   });
 
@@ -179,7 +208,8 @@ describe("Cain 0.27.6: every row reads as what it asks", () => {
     const line = C.NOTICE_LINES.get("retry")!;
     const w = C.waitingOf({ dm: DM, next: 1, cards: {}, messages: { "200000000000000002": rec({ kind: "ask", item: "P8", question: "Q2", expires: at + DAY, q: { q: line, options: ["Filed"], used: false } }) } }, at)!;
     expect(w.rows[0]).toEqual({ message: "200000000000000002", text: line, posted: at - 1, item: "P8" });
-    expect(waitingText(w.rows[0].text, policy, undefined, w.rows[0].notice)).toMatchObject({ text: "A question waits in Discord", held: true });
+    expect(w.rows[0].notice).toBeUndefined();
+    expect(waitingText(w.rows[0].text, policy)).toMatchObject({ text: "A question waits in Discord", held: true });
     // A question prefix that only looks like a kind, on a record that isn't a notice, is no notice either.
     const x = C.waitingOf({ dm: DM, next: 1, cards: {}, messages: { "200000000000000003": rec({ kind: "ask", item: "P8", question: "retry:abc", expires: at + DAY, q: { q: "Is the packet filed?", options: ["Filed"], used: false } }) } }, at)!;
     expect(x.rows[0].notice).toBeUndefined();
@@ -188,7 +218,7 @@ describe("Cain 0.27.6: every row reads as what it asks", () => {
   test("a question held only for a name goes with the name replaced by someone, never you; any other hold stays", () => {
     expect(waitingText("Ask Morgan about the fence?", policy)).toMatchObject({ text: "Ask someone about the fence?", held: false });
     // Round 2: the excerpt that will be shown is what is judged, so a stand-in opening the line keeps the row generic.
-    expect(waitingText("Robin, is the packet filed?", policy)).toMatchObject({ text: "A question waits in Discord", held: true });
+    expect(waitingText("Morgan, is the packet filed?", policy)).toMatchObject({ text: "A question waits in Discord", held: true });
     expect(waitingText("Ask Morgan whether Harry filed it?", policy)).toMatchObject({ text: "A question waits in Discord", held: true });
     expect(waitingText("Robin?", policy)).toMatchObject({ text: "A question waits in Discord", held: true });
     expect(waitingText("Mark called about the fence?", policy)).toMatchObject({ text: "A question waits in Discord", held: true });
