@@ -547,7 +547,7 @@ describe("snapshot version 6 in the store's order", () => {
     return { ...rest, sig: toBase64(new Uint8Array(sign(null, signedBytes(rest), privateKey(keys.privatePem)))) };
   };
   const v5 = (live: number, policyDigest = POLICY) => signRaw({ ...v4(policyDigest), version: 5, waiting: [], waiting_more: 0, live });
-  const v6 = (live: number, policyDigest = POLICY) => signRaw({ ...v4(policyDigest), version: 6, waiting: [], waiting_more: 0, live, answers: [], devices: [] });
+  const v6 = (live: number, policyDigest = POLICY) => signRaw({ ...v4(policyDigest), version: 6, waiting: [], waiting_more: 0, live, answers: [], devices: [], pending: null });
   const put = async (e: Env, s: unknown) =>
     worker.fetch(new Request(`${INGEST}/snapshot`, { method: "PUT", headers: await piHeaders(), body: JSON.stringify(s) }), e);
   const held = (e: Env & { store: ReturnType<typeof memoryStore> }) => (e.store.raw().get("latest") as { snapshot: { version: number; live?: number } }).snapshot;

@@ -407,18 +407,22 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
 ### Answering from the site: the exporter and the feed (snapshot version 6)
 
 The link keeps `/data/link/site.json` (the shared `SiteFile` shape in `shared/v6.ts`: `v`, `seq`,
-`offers`, `answers`, `devices`). The feed reads it each minute as root (`feed/main.ts` `readSite`). A
-missing or malformed file means no site data: the feed logs why once, uploads version 5 as before, and
-never stops for it.
+`offers`, `answers`, `devices`, `pending`). The feed reads it each minute as root (`feed/main.ts` `readSite`).
+A missing or malformed file means no site data: the feed logs why once, still uploads version 6, with an empty
+`site` (`feed/core.ts` `EMPTY_SITE`: no offers, answers or devices, nothing pending, so every row is a link to
+Discord meanwhile), and never stops for it. It never falls back to version 5: once a version 6 is stored, the
+Worker refuses an older version at the same record revision (`DOWNGRADE_V6`) until the next record commit, so
+a fallback would hold every live change until then.
 
 - **How the exporter gets it.** Inside the waiting file, as its optional `"site"` field, shaped exactly
   like `SiteFile`: `{"live": ..., "dm": ..., "rows": [...], "site": {"v": 1, "seq": ..., "offers": {...},
-  "answers": [...], "devices": [...]}}`. There is no new flag: one pinned file, one lifetime, and version 6
+  "answers": [...], "devices": [...], "pending": null}}`. The feed always sends it with the rows. There is no
+  new flag: one pinned file, one lifetime, and version 6
   needs the rows anyway. `parseSite` (in `export/lib.ts`) reads it strictly and whole, in the feed and again
   in the exporter; a bad `site` refuses the whole waiting file ("the waiting file's site: ...").
 - **What gets built.** With `site`, the exporter builds version 6: the version 5 fields plus an `offer` on
-  every waiting row, and `answers` and `devices`. Without it, version 5 exactly as before; without
-  `--waiting`, version 4.
+  every waiting row, and `answers`, `devices` and `pending`. Without it, version 5 exactly as before (the feed
+  no longer hands in a waiting file without it); without `--waiting`, version 4.
 - **The offer.** A row's offer is `site.offers[<the message id at the end of its link>]`, or null. It is
   null for a held row, a notice line, a row whose text was cut short (its source was longer than the row
   allows, or ends in "..."), and when any choice label fails: not one line in the normal form, Stop or
@@ -428,11 +432,20 @@ never stops for it.
   fails the filter becomes "Not applied". A device label must pass the filter, or be a fixed
   "<browser> on <system>" label made of the shared words (`shared/answer.ts` `BROWSERS`, `SYSTEMS`), such as "Safari on iPhone", or the device is left out and counted in
   the dry run and the feed's log.
+- **The pending enrollment (review round 2).** `pending` is null, or the one device the Pi holds waiting
+  for his Add it tap in Discord: exactly `{"id": <its device id, 16 hex digits>, "code": <the six digits its
+  card shows, as "123 456">}` (`shared/v6.ts` `Pending`, checked by `pendingProblem`). The link writes it on
+  every write of the site file (a file without the field is malformed), the feed and the exporter copy it as
+  written (it holds nothing he wrote, so it never goes through the word rules), and the signature covers it.
+  Why it is signed: a compromised Worker could swap his posted enrollment for one with its own keys and grind
+  its own passkey id until the six-digit code matched his screen; with `pending` signed, the site sees whose
+  enrollment the Pi actually holds, and shows the code only when it is this very device's.
 - **The signing gate.** `checkSignedV6` refuses an offer on a held row, a notice line or a cut row, any
-  choice label, answer reason or device label that would not pass, and anything off the closed shape.
+  choice label, answer reason or device label that would not pass, a `pending` off its shape, and anything
+  off the closed shape.
 - **When an upload is due.** The feed's due key and live counter include the site file's `seq` and a
-  digest of its answers and devices (`feed/core.ts` `siteKey`, `liveKey`), so a settled answer, a new
-  device or a new `seq` makes an upload due.
+  digest of its answers, devices and `pending` (`feed/core.ts` `siteKey`, `liveKey`), so a settled answer, a
+  new device, an enrollment waiting (or gone) or a new `seq` makes an upload due.
 
 ### Answering from the site: the app (snapshot version 6, Cain 0.28.0)
 
@@ -444,9 +457,14 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
 - **Set-up, once per device.** When a row offers buttons and this device is not in the snapshot's devices,
   Needs you shows Answer from here. One tap asks for a passkey (Face ID or Windows Hello, on `RP_ID`, ES256
   only, no attestation), makes the device key (WebCrypto P-256, not extractable, kept in IndexedDB), signs the
-  enrollment with it and posts it to `POST /devices`. The screen then shows a six-digit code and says "Check
-  Discord: tap Add it on the card showing this same code." The buttons appear once the next snapshot lists
-  this device. On iPhone or iPad in Safari it says once that adding the site to the Home Screen keeps the key.
+  enrollment with it and posts it to `POST /devices`. What it shows next comes only from the signed snapshot's
+  `pending` (`app/src/answers.ts` `enrollmentOf`): while it is null, "Waiting for home to send the card to
+  Discord"; once it holds this device's id and the code this device worked out, the six-digit code and "Check
+  Discord: tap Add it on the card showing this same code."; when it holds another id, or this id with another
+  code, "Another device is waiting for your OK in Discord. Tap No on that card, then start over here.", with
+  Start over; and once this device's own enrollment has left `pending` without being added (his No), or its 30
+  minutes have passed, "This set-up ended without your OK in Discord. Start over to try again." The buttons
+  appear once the next snapshot lists this device. On iPhone or iPad in Safari it says once that adding the site to the Home Screen keeps the key.
   If the key is gone (Safari can clear it) or the device was removed, it offers set-up again.
 - **A tap.** An ordinary choice is signed by the device key with no prompt; a strong one asks for Face ID or
   Windows Hello inside the tap itself (Safari needs that), its challenge the answer's own hash. Each goes to
@@ -909,7 +927,9 @@ code) pass; the upload owed after recovery survives a failed try and a restart; 
 Worker's 409 DOWNGRADE reaches the alarm by name through the real exporter's stderr.
 
 **Answering from the site** (`app/__tests__/answers.test.ts`, `app/__tests__/answer-screens.test.tsx`): a
-signed version 6 loads with its offers, answers and devices, and a changed or malformed one is refused; a
+signed version 6 loads with its offers, answers, devices and pending enrollment, and a changed or malformed one
+(another device's id in `pending` included) is refused; set-up shows its code only while the signed `pending`
+holds this very device, says so when it holds another, waits while it is empty, and ends after his No; a
 version 5 row has no offer; the user agent maps onto the fixed browser and system words; an answer and a batch
 verify under the device key and pass the Worker's shape check; a strong answer's passkey request carries the
 answer's own challenge and is made before the tap's handler returns; Clear these covers only an ordinary label
@@ -1227,6 +1247,11 @@ Scripts: Edit, Cloudflare Pages: Edit and Workers Routes: Edit on the zone.
 
 **Order: the Worker first, then the app**, then the live check. (The Worker accepts the app's current
 and new builds alike; an app deployed before its Worker could ask for something the old Worker lacks.)
+
+**Snapshot version 6 with `pending` (Cain 0.28.0): the whole order.** Regenerate the Worker's deploy file
+with `deploy-config.ts` (step 3), deploy the Worker, then the site (step 4), and only then install Cain 0.28.0.
+An older Worker refuses version 6 (or a version 6 with `pending`), and an older site can't read it, so a Cain
+that uploads version 6 before both are live leaves the site on the last snapshot they could take.
 
 1. A clean checkout of the `main` commit, in a new folder:
 

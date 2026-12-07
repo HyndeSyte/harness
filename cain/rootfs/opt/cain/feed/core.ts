@@ -345,11 +345,19 @@ export const LINK_BEHIND = "the link's only usable copy is older than one alread
 export const waitingKey = (w: Waiting | null) =>
   w ? createHash("sha256").update(JSON.stringify([w.dm, w.rows.map((r) => [r.message, r.text, r.item, r.title ?? null])])).digest("hex") : "none";
 // Cain 0.28.0: what lets him answer from the site (the link's /data/link/site.json, shared/v6.ts SiteFile) joins
-// that key: its seq (which the link grows on every write) and a digest of its settled answers and enrolled
-// devices, so a settled answer or a new device uploads on the next tick. With no site file the key is
-// waitingKey's alone, as before; with no rows (no DM known) it stays "none", as nothing is sent.
+// that key: its seq (which the link grows on every write) and a digest of its settled answers, enrolled devices
+// and the enrollment waiting on his tap (review round 2), so a settled answer, a new device or a new enrollment
+// uploads on the next tick, even under the same seq. With no site file the key is waitingKey's alone (the
+// snapshot then goes with EMPTY_SITE); with no rows (no DM known) it stays "none", as nothing is sent.
 export const siteKey = (s: SiteFile) =>
-  `${s.seq}:${createHash("sha256").update(JSON.stringify([s.answers.map((a) => [a.nonce, a.state, a.why]), s.devices.map((d) => [d.id, d.label])])).digest("hex").slice(0, 16)}`;
+  `${s.seq}:${createHash("sha256").update(JSON.stringify([s.answers.map((a) => [a.nonce, a.state, a.why]), s.devices.map((d) => [d.id, d.label]),
+    s.pending ? [s.pending.id, s.pending.code] : null])).digest("hex").slice(0, 16)}`;
+// Review round 2: what goes as the waiting file's `site` field when the link's site file is missing or malformed
+// (or no policy could be made): no offers, no answers, no devices, nothing pending. The snapshot stays version 6
+// whenever rows go up, never falling back to version 5: once a version 6 is stored, the Worker refuses an older
+// version at the same record revision (DOWNGRADE_V6) until the next record commit, so a fallback would hold
+// every live change until then. The site shows every row as a link to Discord meanwhile.
+export const EMPTY_SITE: Readonly<SiteFile> = Object.freeze({ v: 1, seq: 0, offers: {}, answers: [], devices: [], pending: null });
 export const liveKey = (w: Waiting | null, s: SiteFile | null) =>
   !w ? "none" : s ? createHash("sha256").update(`${waitingKey(w)}\0${siteKey(s)}`).digest("hex") : waitingKey(w);
 // The live number the snapshot carries (shared/v5.ts): seconds since the epoch when the rows last changed,

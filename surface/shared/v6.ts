@@ -10,6 +10,8 @@
 //   {nonce, state, why}. The site shows an answer's result only from here (signed by the exporter).
 // - `devices`: the enrolled devices, {id, label}; never a key. The site reads it to know whether this
 //   device may answer.
+// - `pending` (review round 2): the one enrollment the Pi holds waiting for his Add it tap, {id, code}, or
+//   null (Pending below).
 import { LINE_MAX } from "./v4";
 import { SIGNED_FIELDS_V5, WAITING_FIELDS } from "./v5";
 
@@ -72,8 +74,10 @@ export const isDeviceId = (v: unknown): v is string => typeof v === "string" && 
 
 // What the Cain App's link writes for the feed, at /data/link/site.json (root, 0600), never inside its
 // state.json. The feed adds each offer to the waiting row whose link names that card (only when the row's
-// text was sent as written and every choice label passes the same privacy filter), and copies answers and
-// devices as they are. `seq` grows on every write, so the feed's due key sees a change at once.
+// text was sent as written and every choice label passes the same privacy filter), and copies answers,
+// devices and pending as they are. `seq` grows on every write, so the feed's due key sees a change at once.
+// The link must write `pending` on every write: null when no enrollment waits, else the waiting one's device id
+// and the very code its Discord card shows.
 export interface SiteFile {
   v: 1;
   seq: number;

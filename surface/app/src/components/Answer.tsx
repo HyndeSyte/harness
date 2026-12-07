@@ -2,7 +2,7 @@
 // its answer's line, "Clear these" for a choice several rows offer, and the lines of answers whose rows have
 // left. Plain words only; every control is at least 44 points tall (Press).
 import { StyleSheet, View } from "react-native";
-import { batchGroups, gone, rowStatus, statusOf, type Group } from "../answers";
+import { batchGroups, gone, rowStatus, statusOf, type Enrollment, type Group } from "../answers";
 import { useAnswering, type Answering } from "../answering";
 import type { AnswerResult, Row } from "../snapshot";
 import { RADIUS, useTheme, type Theme } from "../theme";
@@ -12,20 +12,37 @@ import { T } from "./Text";
 const shadow = (theme: Theme) => ({ shadowColor: "#000", shadowOpacity: theme.dark ? 0.3 : 0.06, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 1 });
 const offered = (rows: readonly Row[]) => rows.some((r) => !!r.offer);
 
+// What set-up says while it waits on Discord, by whose enrollment the signed snapshot shows waiting (answers.ts
+// enrollmentOf). The code shows only for "yours".
+const WAITING_LINES: Record<Exclude<Enrollment, "yours">, string> = {
+  home: "Waiting for home to send the card to Discord.",
+  another: "Another device is waiting for your OK in Discord. Tap No on that card, then start over here.",
+  ended: "This set-up ended without your OK in Discord. Start over to try again.",
+};
+
 // Shown above the rows while this device isn't set up to answer and some row could be answered here.
 export function SetupCard({ rows }: { rows: readonly Row[] }) {
   const theme = useTheme();
   const a = useAnswering();
-  if (a.phase === "waiting" && a.code) {
+  if (a.phase === "waiting" && a.enrollment) {
+    const yours = a.enrollment === "yours" && !!a.code;
     return (
       <View role="group" aria-label="Finish setting up this device" testID="answer-setup" style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}>
-        <T variant="headline">Check Discord: tap Add it on the card showing this same code.</T>
-        <T variant="title" style={styles.code} testID="answer-code">
-          {a.code}
-        </T>
-        <T variant="subhead" color={theme.muted}>
-          Once you tap Add it, you can answer here.
-        </T>
+        {yours ? (
+          <>
+            <T variant="headline">Check Discord: tap Add it on the card showing this same code.</T>
+            <T variant="title" style={styles.code} testID="answer-code">
+              {a.code}
+            </T>
+            <T variant="subhead" color={theme.muted}>
+              Once you tap Add it, you can answer here.
+            </T>
+          </>
+        ) : (
+          <T variant="callout" role="status" aria-live="polite" accessibilityLiveRegion="polite" testID="answer-setup-line">
+            {WAITING_LINES[a.enrollment === "yours" ? "home" : a.enrollment]}
+          </T>
+        )}
         {a.homeTip ? <HomeTip /> : null}
         <View style={styles.acts}>
           <Press onPress={a.startOver} label="Start set-up over" testID="answer-start-over" style={[styles.btn, { backgroundColor: theme.soft }]}>
@@ -220,7 +237,7 @@ export function AnswerBlock({
 }) {
   const a = useAnswering();
   if (a.phase === "off" || a.phase === "loading") return null;
-  const setup = (a.phase === "waiting" && !!a.code) || ((a.phase === "none" || a.phase === "busy") && offered(rows));
+  const setup = (a.phase === "waiting" && !!a.enrollment) || ((a.phase === "none" || a.phase === "busy") && offered(rows));
   const notes = gone(rows, a.pending, now).length > 0;
   const clearable = !!clear && a.phase === "ready" && clearGroups(rows, a.pending, results, now).length > 0;
   if (!setup && !notes && !clearable) return null;

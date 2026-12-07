@@ -492,7 +492,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   const configFile = arg(args, "--config");
   // Cain 0.27.0: the link's open asks and cards, as the feed hands them in (lib.ts parseWaiting): read once,
   // refused whole when malformed; with it the snapshot is version 5. Cain 0.28.0: with a "site" field in it too
-  // (the link's site file, lib.ts parseSite), version 6.
+  // (the link's site file, lib.ts parseSite), version 6, with the enrollment waiting on his tap signed in it.
   const waitingFile = flagValue(args, "--waiting");
   const putUrl = arg(args, "--put");
   const dryRun = args.includes("--dry-run");
@@ -706,7 +706,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     if (s.version === 5 || s.version === 6) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} shown only as "a question waits", ${s.waiting_more} more counted only.`);
     if (s.version === 6 && built.site)
       console.error(
-        `Dry run: ${built.site.offers} answerable from the site, ${built.site.offersHeld.length} offers left off; ${s.answers.length} settled answers (${built.site.whysHeld} with the reason held); ${s.devices.length} devices (${built.site.devicesHeld} left out for their label).`,
+        `Dry run: ${built.site.offers} answerable from the site, ${built.site.offersHeld.length} offers left off; ${s.answers.length} settled answers (${built.site.whysHeld} with the reason held); ${s.devices.length} devices (${built.site.devicesHeld} left out for their label). ${s.pending ? "One enrollment" : "No enrollment"} waiting on his tap.`,
       );
     if (gateRefusal) console.error(`Dry run: the gate would refuse to sign: ${gateRefusal}.`);
     // The approval: the signed-bytes file and the SHA-256 of exactly those canonical signed bytes, only

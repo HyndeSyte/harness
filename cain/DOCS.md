@@ -246,13 +246,17 @@ Things on your list marked for you follow, as things to do.
 
 **Answering from the site: what the feed sends.** The feed also reads the link's `/data/link/site.json` each minute
 (beside `state.json`), as root. It holds the buttons the site may offer on each question, the answers the site
-settled and the devices you enrolled. When it is there and reads well, the feed hands it to the exporter inside
-the same pinned waiting file and the snapshot becomes version 6: each question carries its buttons, or none.
+settled, the devices you enrolled and the one device waiting for your Add it tap (its id and the six digit code
+its card shows, or none). When it is there and reads well, the feed hands it to the exporter inside the same
+pinned waiting file and the snapshot is version 6: each question carries its buttons, or none, and the waiting
+device is signed in it, so your site shows its code only on the device it belongs to.
 A question shows no buttons when its words are held, it is a fixed notice line, its words were cut short, or any
 button's label would not pass your filter (Stop and Turn back on are never offered on the site). An answer's
 reason that would not pass shows as "Not applied", and a device whose name would not pass is left out and counted
-in the log. When the file is missing or malformed, the site shows Needs you as before (version 5), and the log says
-why once, not every minute; nothing stops. A settled answer, a new device or a new count in the file makes an
+in the log. When the file is missing or malformed, the snapshot is still version 6, with no buttons, answers or
+devices in it, so every question is a link to Discord meanwhile (never version 5: once a version 6 is up, the
+Worker refuses an older version until the next record change), and the log says why once, not every minute;
+nothing stops. A settled answer, a new device, a device waiting for your tap or a new count in the file makes an
 upload due. (surface/README.md, Answering from the site.)
 
 **Answering from your site (0.28.0).** A question of Cain's, a Ship card and a calendar card that asks you to

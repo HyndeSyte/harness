@@ -1843,7 +1843,7 @@ describe("0.27.0: what waits on his tap", () => {
     expect(rootHeld).toEqual([msg(2), msg(3)]); // "Robin, is the packet filed?" goes up as "You, is the packet filed?" (Cain 0.27.6)
   }, 30_000);
 
-  test("point 8: an upload fails and the rows return to an earlier set: a higher live number, version 5, no waiting.json", async () => {
+  test("point 8: an upload fails and the rows return to an earlier set: a higher live number, the rows handed in, no waiting.json", async () => {
     const r = await enabled();
     copies(r, state({ [id(1)]: open1() }), null);
     expect(await r.tick()).toBe("uploaded");
@@ -1865,7 +1865,7 @@ describe("0.27.0: what waits on his tap", () => {
     expect(existsSync(pinFile(r))).toBe(false);
   });
 
-  test("point 8: the link's copy loses its dm after a live list started: still version 5 under the DM seen, same live number", async () => {
+  test("point 8: the link's copy loses its dm after a live list started: still the rows under the DM seen, same live number", async () => {
     const r = await enabled();
     copies(r, state({ [id(1)]: open1() }), null);
     expect(await r.tick()).toBe("uploaded");
@@ -1880,7 +1880,7 @@ describe("0.27.0: what waits on his tap", () => {
     expect(existsSync(pinFile(r))).toBe(false);
   });
 
-  test("point 8: tick() throws after the rows were pinned: no waiting.json, and the next upload carries the same live number as version 5", async () => {
+  test("point 8: tick() throws after the rows were pinned: no waiting.json, and the next upload carries the same live number", async () => {
     const r = await enabled();
     copies(r, state({ [id(1)]: open1() }), null);
     // left-out.txt as a folder with something in it: its write, after the pin and the check, throws.
@@ -1904,8 +1904,9 @@ describe("0.27.0: what waits on his tap", () => {
 });
 
 // Cain 0.28.0: the link's site file (/data/link/site.json, beside its records) handed to the exporter as the
-// waiting file's `site` field, filtered by root; its seq, answers and devices make an upload due. Its pure parts
-// are in surface-feed-site.test.ts.
+// waiting file's `site` field, filtered by root; its seq, answers, devices and pending enrollment make an upload
+// due. Review round 2: with no usable site file the field still goes, empty, so the snapshot never falls back to
+// version 5. Its pure parts are in surface-feed-site.test.ts.
 describe("0.28.0: answering from the site", () => {
   const DM = "100000000000000001";
   const id = (n: number) => String(200000000000000000n + BigInt(n));
@@ -1921,7 +1922,7 @@ describe("0.28.0: answering from the site", () => {
   };
   const siteFile = (r: R) => join(r.e.link, "..", "site.json");
   const writeSite = (r: R, o: Record<string, unknown> = {}) => writeFileSync(siteFile(r), JSON.stringify({
-    v: 1, seq: 1, answers: [], devices: [DEV1],
+    v: 1, seq: 1, answers: [], devices: [DEV1], pending: null,
     offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }] }, [id(2)]: { rev: REV, choices: [{ label: "Filed", strong: false }] } }, ...o,
   }));
   const handed = (r: R) => JSON.parse(r.puts().at(-1).w);
@@ -1932,14 +1933,14 @@ describe("0.28.0: answering from the site", () => {
     return out;
   };
 
-  test("the site file goes with the rows, filtered by root; a settled answer, a new device or a new seq uploads at the next tick", async () => {
+  test("the site file goes with the rows, filtered by root; a settled answer, a new device, an enrollment waiting or a new seq uploads at the next tick", async () => {
     const r = await enabled();
     links(r);
     writeSite(r);
     expect(await r.tick()).toBe("uploaded");
     const first = handed(r);
     // The held row's offer stays with root; root's report says so.
-    expect(first.site).toEqual({ v: 1, seq: 1, offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }] } }, answers: [], devices: [DEV1] });
+    expect(first.site).toEqual({ v: 1, seq: 1, offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }] } }, answers: [], devices: [DEV1], pending: null });
     expect(JSON.stringify(first)).not.toContain("Juniper");
     expect(readFileSync(join(r.e.feed, "left-out.txt"), "utf8")).toContain(`message ${id(2)}: offer left off: the row's text is held`);
     expect(existsSync(join(r.e.feed, "run", "waiting.json"))).toBe(false);
@@ -1959,9 +1960,15 @@ describe("0.28.0: answering from the site", () => {
     writeSite(r, { seq: 4, answers: settled, devices: [DEV1, DEV2] });
     expect(await r.tick()).toBe("uploaded");
     expect(await r.tick()).toBe("up to date");
+    // Review round 2: an enrollment waiting on his tap goes as the link wrote it, due even under the same seq.
+    const waiting = { id: "00000000000000a3", code: "123 456" };
+    writeSite(r, { seq: 4, answers: settled, devices: [DEV1, DEV2], pending: waiting });
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).site.pending).toEqual(waiting);
+    expect(await r.tick()).toBe("up to date");
   });
 
-  test("a missing or malformed site file is no site file: the rows go as version 5, never a crash, and its trouble is logged once", async () => {
+  test("a missing or malformed site file is no site file: the rows go as version 6 with an empty site field (never version 5), never a crash, and its trouble is logged once", async () => {
     let r: R | undefined;
     // No site file from the first tick that reads the link (the dry run before enabling): logged then, once.
     let lines = await logged(async () => {
@@ -1970,7 +1977,7 @@ describe("0.28.0: answering from the site", () => {
       expect(await r.tick()).toBe("uploaded");
     });
     if (!r) throw new Error("no rig");
-    expect(handed(r).site).toBeUndefined();
+    expect(handed(r).site).toEqual(C.EMPTY_SITE);
     expect(handed(r).rows.length).toBe(2);
     expect(lines.filter((l) => l.includes("no answer offers on the site: site.json is missing or a link")).length).toBe(1);
     lines = await logged(async () => expect(await r.tick()).toBe("up to date"));
@@ -1978,7 +1985,7 @@ describe("0.28.0: answering from the site", () => {
     // Malformed: logged once with why; the rows' key is unchanged, so nothing is due.
     writeFileSync(siteFile(r), JSON.stringify({ v: 1, seq: 1 }));
     lines = await logged(async () => expect(await r.tick()).toBe("up to date"));
-    expect(lines.filter((l) => l.includes("no answer offers on the site: site.json: not exactly v, seq, offers, answers and devices")).length).toBe(1);
+    expect(lines.filter((l) => l.includes("no answer offers on the site: site.json: not exactly v, seq, offers, answers, devices and pending")).length).toBe(1);
     writeFileSync(siteFile(r), "{");
     lines = await logged(async () => expect(await r.tick()).toBe("up to date"));
     expect(lines.filter((l) => l.includes("site.json is not JSON")).length).toBe(1);
@@ -1987,6 +1994,11 @@ describe("0.28.0: answering from the site", () => {
     lines = await logged(async () => expect(await r.tick()).toBe("uploaded"));
     expect(lines.some((l) => l.includes("the link's site file is read again"))).toBe(true);
     expect(handed(r).site.seq).toBe(1);
+    // Gone again after a version 6 went up: the next upload is version 6 again, empty, never a version 5 the
+    // Worker would refuse at the stored version 6's revision (DOWNGRADE_V6).
+    rmSync(siteFile(r));
+    lines = await logged(async () => expect(await r.tick()).toBe("uploaded"));
+    expect(handed(r).site).toEqual(C.EMPTY_SITE);
   });
 });
 
@@ -2007,9 +2019,9 @@ test("0.28.0: the real exporter takes the site field the feed pins: version 6 ch
   const offer = { rev: "0123456789abcdef", choices: [{ label: "Filed", strong: false }] };
   // Handed unfiltered (root would have left the second offer off already): the exporter's own rules do it again.
   feed.pinWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: msg(1), text: "Is the packet filed?", posted: at + 2, item: null }, { message: msg(2), text: "Is the packet filed for Juniper?", posted: at + 1, item: null }],
-    site: { v: 1, seq: 1, offers: { [msg(1)]: offer, [msg(2)]: offer }, answers: [], devices: [{ id: "00000000000000a1", label: "Safari on iPhone" }] } }));
+    site: { v: 1, seq: 1, offers: { [msg(1)]: offer, [msg(2)]: offer }, answers: [], devices: [{ id: "00000000000000a1", label: "Safari on iPhone" }], pending: { id: "00000000000000a2", code: "123 456" } } }));
   const c = feed.check();
   expect(c.code).toBe(0);
-  expect(c.err).toContain("Dry run: 1 answerable from the site, 1 offers left off; 0 settled answers (0 with the reason held); 1 devices (0 left out for their label).");
+  expect(c.err).toContain("Dry run: 1 answerable from the site, 1 offers left off; 0 settled answers (0 with the reason held); 1 devices (0 left out for their label). One enrollment waiting on his tap.");
   expect(c.text.toString("utf8")).toContain(`message ${msg(2)}: the row's text is held`);
 }, 30_000);

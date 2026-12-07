@@ -100,13 +100,31 @@ describe("as drawn", () => {
     expect(text("answer-setup-error")).toBe("Set-up was cancelled. Tap Answer from here to try again.");
   });
 
-  test("waiting on Discord: the six-digit code and what to tap", () => {
-    const a = answering({ phase: "waiting", code: "123 456" });
+  test("waiting on Discord: the six-digit code and what to tap, only when the signed snapshot holds this very device", () => {
+    const a = answering({ phase: "waiting", enrollment: "yours", code: "123 456" });
     showWith(a, <Home />);
     expect(text("answer-setup")).toContain("Check Discord: tap Add it on the card showing this same code.");
     expect(text("answer-code")).toBe("123 456");
     fireEvent.click(screen.getByTestId("answer-start-over"));
     expect(a.startOver).toHaveBeenCalled();
+  });
+
+  test("waiting on home, another device waiting, or set-up ended: no code, plain words, and Start over", () => {
+    for (const [enrollment, line] of [
+      ["home", "Waiting for home to send the card to Discord."],
+      ["another", "Another device is waiting for your OK in Discord. Tap No on that card, then start over here."],
+      ["ended", "This set-up ended without your OK in Discord. Start over to try again."],
+    ] as const) {
+      const a = answering({ phase: "waiting", enrollment });
+      const { unmount } = showWith(a, <NeedsYou />);
+      expect(text("answer-setup-line")).toBe(line);
+      expect(screen.queryByTestId("answer-code")).toBeNull();
+      expect(text("answer-setup")).not.toContain("Add it");
+      expect(getComputedStyle(screen.getByTestId("answer-start-over")).minHeight).toBe("44px");
+      fireEvent.click(screen.getByTestId("answer-start-over"));
+      expect(a.startOver).toHaveBeenCalled();
+      unmount();
+    }
   });
 
   test("set up: each row's choices as buttons, in order, and one tap answers; Open in Discord steps back", () => {
@@ -333,7 +351,7 @@ describe("the real provider", () => {
     expect(text(`wait-${card(2)}-status`)).toMatch(/^Not needed · Sent, waiting for home/);
   });
 
-  test("set-up: the passkey is asked for inside the tap, then the code; once the snapshot lists this device, the buttons", async () => {
+  test("set-up: the passkey is asked for inside the tap; the code once the signed snapshot holds this device; once it lists this device, the buttons", async () => {
     const pk = (await crypto.subtle.generateKey(P256, true, ["sign"])) as CryptoKeyPair;
     const spki = await crypto.subtle.exportKey("spki", pk.publicKey);
     const create = jest.fn(async () => like<Credential>({ rawId: new Uint8Array([9, 9, 9]).buffer, response: { getPublicKey: () => spki } }));
@@ -357,10 +375,21 @@ describe("the real provider", () => {
     expect(posts().map(([u]) => u)).toEqual(["/devices"]);
     expect((posts()[0][1].headers as Record<string, string>)[WRITE_HEADER]).toBe("devices");
     expect(saved).not.toBeNull();
-    expect(text("answer-code")).toBe(saved!.code);
+    // Nothing pending in the snapshot yet: no code, home hasn't sent the card.
+    expect(text("answer-setup-line")).toBe("Waiting for home to send the card to Discord.");
+    expect(screen.queryByTestId("answer-code")).toBeNull();
     expect(screen.queryByTestId("answer-home-tip")).toBeNull();
     expect(screen.queryAllByTestId(/choice/).length).toBe(0);
-    const enrolled = boardOf({ devices: [{ id: saved!.id, label: "Safari on iPhone" }] });
+    // The signed snapshot holds this very device: its code and what to tap.
+    const held = boardOf({ enrolling: { id: saved!.id, code: saved!.code } });
+    await act(async () => {
+      set(held);
+      client.setQueryData(BOARD_KEY, held);
+    });
+    await flush();
+    expect(text("answer-code")).toBe(saved!.code);
+    expect(text("answer-setup")).toContain("Check Discord: tap Add it on the card showing this same code.");
+    const enrolled = boardOf({ devices: [{ id: saved!.id, label: "Safari on iPhone" }], enrolling: null });
     await act(async () => {
       set(enrolled);
       client.setQueryData(BOARD_KEY, enrolled);
@@ -368,6 +397,37 @@ describe("the real provider", () => {
     await flush();
     expect(screen.queryByTestId("answer-setup")).toBeNull();
     expect(screen.getByTestId(`wait-${card(1)}-choice-0`)).toBeTruthy();
+  });
+
+  test("set up here, but the signed snapshot holds another device (or this id with another code): tap No there, start over here; his No on this one ends it", async () => {
+    const d = await storedDevice();
+    const clear = jest.fn(async () => {});
+    const other = boardOf({ enrolling: { id: "fedcba9876543210", code: d.code } });
+    const { client } = live({ store: { load: async () => d, save: async () => {}, clear } }, other);
+    await flush();
+    expect(text("answer-setup-line")).toBe("Another device is waiting for your OK in Discord. Tap No on that card, then start over here.");
+    expect(screen.queryByTestId("answer-code")).toBeNull();
+    const swapped = boardOf({ enrolling: { id: d.id, code: "999 999" } });
+    await act(async () => {
+      set(swapped);
+      client.setQueryData(BOARD_KEY, swapped);
+    });
+    await flush();
+    expect(text("answer-setup-line")).toBe("Another device is waiting for your OK in Discord. Tap No on that card, then start over here.");
+    expect(screen.queryByTestId("answer-code")).toBeNull();
+    // This very device held, then gone without being added (his No): ended.
+    for (const b of [boardOf({ enrolling: { id: d.id, code: d.code } }), boardOf({ enrolling: null })]) {
+      await act(async () => {
+        set(b);
+        client.setQueryData(BOARD_KEY, b);
+      });
+      await flush();
+    }
+    expect(text("answer-setup-line")).toBe("This set-up ended without your OK in Discord. Start over to try again.");
+    fireEvent.click(screen.getByTestId("answer-start-over"));
+    await flush();
+    expect(clear).toHaveBeenCalled();
+    expect(text("answer-setup-line")).toBe("Answer these here instead of in Discord. Set this device up once.");
   });
 
   test("set-up while another device waits for his OK (409) says so, and keeps nothing", async () => {

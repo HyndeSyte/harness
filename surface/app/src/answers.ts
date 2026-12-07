@@ -22,7 +22,7 @@ import {
   type Envelope,
 } from "../../shared/answer";
 import { hex, toBase64 } from "../../shared/canonical";
-import type { AnswerResult, Offer } from "../../shared/v6";
+import type { AnswerResult, Offer, Pending as Enrolling } from "../../shared/v6";
 import type { Row } from "./snapshot";
 import { clock } from "./time";
 
@@ -202,6 +202,29 @@ export interface Pending {
 export const WAIT_ALARM_MS = 3 * 60_000; // past this, "Home hasn't picked this up"
 export const FAST_FOR_MS = 10 * 60_000; // the snapshot is read every few seconds this long after a tap
 export const NOTE_FOR_MS = 30 * 60_000; // an answer whose row has left shows its line this long
+
+// --- set-up, waiting on his Add it tap ----------------------------------------------------------
+
+// How long the Pi keeps an enrollment waiting for his tap before its card closes (cain link/core.ts
+// ENROLL_LIFE_MS).
+export const ENROLL_OPEN_MS = 30 * 60_000;
+
+// Where a set-up that was posted stands, read only from the signed snapshot's pending enrollment (review round
+// 2): yours, the Pi holds this very device (its id and the code it showed), so the code and "tap Add it" show;
+// another, the Pi holds some other device, or this id with another code (a compromised Worker could swap in
+// its own keys and grind a code to match, but not the signed id), so he is told to tap No; home, none yet (the
+// card isn't in Discord yet); ended, none any more though this one was held, or the card's time has passed (he
+// tapped No, or it ran out), so set-up starts over.
+export type Enrollment = "yours" | "another" | "home" | "ended";
+export function enrollmentOf(
+  device: { id: string; code: string; made: string },
+  enrolling: Enrolling | null | undefined,
+  seenOwn: boolean,
+  now: Date,
+): Enrollment {
+  if (enrolling) return enrolling.id === device.id && enrolling.code === device.code ? "yours" : "another";
+  return seenOwn || now.getTime() - Date.parse(device.made) >= ENROLL_OPEN_MS ? "ended" : "home";
+}
 
 export interface Status {
   text: string;

@@ -17,6 +17,7 @@ import {
   isRevision,
   offerProblem,
   parseKeyEntries,
+  pendingProblem,
   PURPOSE_SNAPSHOT,
   signedFieldsOf,
   v5Fields,
@@ -38,11 +39,11 @@ import {
   type ThemeCount,
 } from "../../shared/v4";
 import { dmLinkOf, isDiscordLink, SNAPSHOT_VERSION_5, WAITING_MAX, type Waiting } from "../../shared/v5";
-import { ANSWER_STATES, isDeviceId, isNonce, SNAPSHOT_VERSION_6, type AnswerResult, type DeviceRow, type Offer } from "../../shared/v6";
+import { ANSWER_STATES, isDeviceId, isEnrollCode, isNonce, SNAPSHOT_VERSION_6, type AnswerResult, type DeviceRow, type Offer, type Pending as Enrolling } from "../../shared/v6";
 
 ed.hashes.sha512 = sha512;
 
-export type { AnswerResult, Area, DeviceRow, Item, Move, Offer, ThemeCount, Waiting };
+export type { AnswerResult, Area, DeviceRow, Enrolling, Item, Move, Offer, ThemeCount, Waiting };
 
 // A waiting row as the app keeps it: version 6 may add an offer, the buttons he can press from the site.
 // A row without one (version 5, or a version 6 row the Pi gave none) stays a link to Discord.
@@ -68,6 +69,10 @@ export interface Board {
   // that may answer. The site shows an answer's result only from here. Versions 4 and 5 carry neither.
   answers?: AnswerResult[];
   devices?: DeviceRow[];
+  // Version 6, review round 2: the snapshot's `pending`, the one device the Pi holds waiting for his Add it tap
+  // in Discord (its id and the code its card shows), or null for none. Signed by the exporter, so set-up shows
+  // its code only when this is its own device. Versions 4 and 5 carry none (absent).
+  enrolling?: Enrolling | null;
   // Round 1 of review: how many more wait past the rows sent (waiting_more), and a link to his DM in Discord
   // where they are, from the rows' own links (null without one).
   waitingMore?: number;
@@ -104,8 +109,8 @@ const hasExactly = (o: Record<string, unknown>, fields: readonly string[]) => {
 // envelope, a 16-hex key id, an exact ISO made_at, a revision or null, items and themes each with exactly
 // their fields, and three counts.
 // Version 5 is version 4 plus its waiting rows and live (shared/v5.ts), checked the same way. Version 6
-// (shared/v6.ts) is version 5 plus each row's offer, the settled answers and the devices, each checked by
-// the shared shape checks.
+// (shared/v6.ts) is version 5 plus each row's offer, the settled answers, the devices and the pending
+// enrollment, each checked by the shared shape checks.
 export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
   if (!isPlainObject(s) || !supported(s)) return false;
   // waiting_more may be absent from a version 5 (signed without it), and then reads as 0; present, it must
@@ -117,7 +122,7 @@ export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
     if (!isCount(s.live) || more === null || !Array.isArray(s.items)) return false;
     if (more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
     if (waitingProblem(s.waiting, s.items.map((i) => (isPlainObject(i) ? String(i.id) : "")), s.version) !== null) return false;
-    if (s.version === SNAPSHOT_VERSION_6 && (answersProblem(s.answers) !== null || devicesProblem(s.devices) !== null)) return false;
+    if (s.version === SNAPSHOT_VERSION_6 && (answersProblem(s.answers) !== null || devicesProblem(s.devices) !== null || pendingProblem(s.pending) !== null)) return false;
   }
   if (typeof s.sig !== "string" || typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) return false;
   if (!isIsoTime(s.made_at) || (s.revision !== null && !isRevision(s.revision))) return false;
@@ -167,6 +172,7 @@ export function toBoard(raw: {
   waiting_more?: unknown;
   answers?: unknown;
   devices?: unknown;
+  pending?: unknown;
 }): Board {
   const items: Item[] = [];
   let dropped = 0;
@@ -223,10 +229,14 @@ export function toBoard(raw: {
     const r = (d && typeof d === "object" ? d : {}) as Record<string, unknown>;
     if (isDeviceId(r.id) && str(r.label)) devices.push({ id: r.id, label: r.label });
   }
+  // The pending enrollment: kept only whole (a device id and six digits); anything else reads as none.
+  const p = (raw.pending && typeof raw.pending === "object" ? raw.pending : {}) as Record<string, unknown>;
+  const enrolling: Enrolling | null = isDeviceId(p.id) && isEnrollCode(p.code) ? { id: p.id, code: p.code } : null;
   return {
     waiting,
     ...(Array.isArray(raw.answers) ? { answers } : {}),
     ...(Array.isArray(raw.devices) ? { devices } : {}),
+    ...("pending" in raw ? { enrolling } : {}),
     waitingMore: isCount(raw.waiting_more) ? raw.waiting_more : 0,
     dmLink: waiting.length ? dmLinkOf(waiting[0].link) : null,
     madeAt: raw.made_at,

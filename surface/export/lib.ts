@@ -25,6 +25,7 @@ import {
   answersProblem,
   devicesProblem,
   offerProblem,
+  pendingProblem,
   waitingProblem,
 } from "../shared/canonical";
 import { discordLink, FIXED_LINES, isSnowflake, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
@@ -54,6 +55,7 @@ import {
   ANSWER_RESULT_FIELDS,
   LABEL_MAX,
   OFFER_FIELDS,
+  PENDING_FIELDS,
   SIGNED_FIELDS_V6,
   SNAPSHOT_VERSION_6,
   WAITING_FIELDS_V6,
@@ -62,6 +64,7 @@ import {
   type Choice,
   type DeviceRow,
   type Offer,
+  type Pending,
   type SiteFile,
 } from "../shared/v6";
 
@@ -1757,7 +1760,8 @@ export interface ExportSignedV5 extends Omit<ExportSignedV4, "version"> {
   waiting_more: number;
   live: number;
 }
-// Version 6 (shared/v6.ts): version 5 with each row's offer, the settled answers and the enrolled devices.
+// Version 6 (shared/v6.ts): version 5 with each row's offer, the settled answers, the enrolled devices and the
+// one enrollment waiting on his Add it tap (or null).
 export interface WaitingV6 extends Waiting {
   offer: Offer | null;
 }
@@ -1766,6 +1770,7 @@ export interface SignedV6 extends Omit<SignedV5, "version" | "waiting"> {
   waiting: WaitingV6[];
   answers: AnswerResult[];
   devices: DeviceRow[];
+  pending: Pending | null;
 }
 export interface SnapshotV6 extends SignedV6 {
   sig: string;
@@ -1783,6 +1788,7 @@ export interface ExportSignedV6 extends Omit<ExportSignedV5, "version" | "waitin
   waiting: ExportWaitingV6[];
   answers: AnswerResult[];
   devices: DeviceRow[];
+  pending: Pending | null;
 }
 export interface ExportThemeCount extends ThemeCount {
   theme: Theme & GatedText;
@@ -2016,17 +2022,18 @@ export const NEVER_CHOICES: readonly string[] = ["Stop", "Turn back on"];
 // The why a settled answer carries when its own words would not pass the filter: a fixed line, taken by
 // the signing gate as WAITING_GENERIC is (the answer's state still shows; Discord has the rest).
 export const WHY_HELD = "Not applied";
-const SITE_FIELDS = ["v", "seq", "offers", "answers", "devices"] as const;
+const SITE_FIELDS = ["v", "seq", "offers", "answers", "devices", "pending"] as const;
 
-// The link's site file (shared/v6.ts SiteFile), checked strictly and whole: exactly its five fields, v 1, seq
+// The link's site file (shared/v6.ts SiteFile), checked strictly and whole: exactly its six fields, v 1, seq
 // a count, each offer keyed by a Discord message id and exactly {rev, choices} in the shape a snapshot's offer
-// takes (offerProblem), the answers and devices in theirs (answersProblem, devicesProblem). Anything else is
+// takes (offerProblem), the answers, devices and pending enrollment in theirs (answersProblem, devicesProblem,
+// pendingProblem: null or exactly {id, code}, a device id and six digits as 123 456). Anything else is
 // refused whole, never half read, with a message naming the field only. A fresh plain copy is returned. Root's
 // feed reads /data/link/site.json with it, and the exporter its `site` field.
 export function parseSite(v: unknown): SiteFile {
   if (!isPlainObject(v)) throw new Error("not an object");
   const keys = Object.keys(v);
-  if (keys.length !== SITE_FIELDS.length || !SITE_FIELDS.every((k) => keys.includes(k))) throw new Error("not exactly v, seq, offers, answers and devices");
+  if (keys.length !== SITE_FIELDS.length || !SITE_FIELDS.every((k) => keys.includes(k))) throw new Error("not exactly v, seq, offers, answers, devices and pending");
   if (v.v !== 1) throw new Error("v is not 1");
   if (typeof v.seq !== "number" || !Number.isSafeInteger(v.seq) || v.seq < 0) throw new Error("seq is not a count");
   if (!isPlainObject(v.offers)) throw new Error("offers are not an object");
@@ -2042,12 +2049,16 @@ export function parseSite(v: unknown): SiteFile {
   if (ap) throw new Error(`answers${ap.startsWith("[") ? "" : ": "}${ap}`);
   const dp = devicesProblem(v.devices);
   if (dp) throw new Error(`devices${dp.startsWith("[") ? "" : ": "}${dp}`);
+  const pp = pendingProblem(v.pending);
+  if (pp) throw new Error(`pending: ${pp}`);
+  const pending = v.pending as Pending | null;
   return {
     v: 1,
     seq: v.seq,
     offers,
     answers: (v.answers as AnswerResult[]).map((a) => ({ nonce: a.nonce, state: a.state, why: a.why })),
     devices: (v.devices as DeviceRow[]).map((d) => ({ id: d.id, label: d.label })),
+    pending: pending === null ? null : { id: pending.id, code: pending.code },
   };
 }
 
@@ -2346,8 +2357,9 @@ export function buildSnapshot(
   let site: BuiltV4["site"];
   if (w && waitingIn) {
     snapshot = { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, waiting_more: w.more, live: waitingIn.live };
-    // Version 6 (Cain 0.28.0): with the link's site file handed in too, each row's offer, the settled answers
-    // and the enrolled devices.
+    // Version 6 (Cain 0.28.0): with the link's site file handed in too, each row's offer, the settled answers,
+    // the enrolled devices and the enrollment waiting on his tap. The pending one is a device id and six digits
+    // in a fixed shape, nothing he wrote, so it goes as the link wrote it (parseSite checked it).
     if (waitingIn.site) {
       const answers = waitingIn.site.answers.map((a) => ({ a, w: answerWhy(a.why, policy) }));
       const devices = waitingIn.site.devices.filter((d) => deviceLabelOk(d.label, policy));
@@ -2359,6 +2371,7 @@ export function buildSnapshot(
         live: waitingIn.live,
         answers: answers.map(({ a, w: x }) => ({ nonce: a.nonce, state: a.state, why: x.why })),
         devices: devices.map((d) => ({ id: d.id, label: d.label })),
+        pending: waitingIn.site.pending ? { id: waitingIn.site.pending.id, code: waitingIn.site.pending.code } : null,
       };
       site = {
         offers: w.offers.filter((o) => o !== null).length,
@@ -2539,8 +2552,8 @@ export function checkSigned(value: unknown, policy: Policy): void {
 }
 
 // Version 5's and 6's fields apart from version 4's: the version 4 part, read as version 4 (its own copy and
-// gate run on it unchanged), and the waiting rows, live, and version 6's answers and devices.
-const LIVE_FIELDS: readonly string[] = ["waiting", "waiting_more", "live", "answers", "devices"];
+// gate run on it unchanged), and the waiting rows, live, and version 6's answers, devices and pending.
+const LIVE_FIELDS: readonly string[] = ["waiting", "waiting_more", "live", "answers", "devices", "pending"];
 function v4Part(src: Record<string, unknown>): Record<string, unknown> {
   const o: Record<string, unknown> = {};
   for (const k of Object.getOwnPropertyNames(src)) if (!LIVE_FIELDS.includes(k)) o[k] = dataValue(src, k, `snapshot.${k}`);
@@ -2597,7 +2610,8 @@ export function plainSignedCopyV5(s: unknown, keyIdHex: string): SignedV5 {
 }
 
 // The copy signing uses for version 6: version 5's (with each row's offer), then each settled answer's nonce,
-// state and why, and each device's id and label, each read once from a plain data field.
+// state and why, each device's id and label, and the pending enrollment (null, or its id and code), each read
+// once from a plain data field.
 export function plainSignedCopyV6(s: unknown, keyIdHex: string): SignedV6 {
   const src = closed(s, SIGNED_FIELDS_V6.filter((k) => k !== "key_id"), "snapshot");
   if (dataValue(src, "version", "snapshot.version") !== SNAPSHOT_VERSION_6) throw new Error("snapshot.version: not the version this exporter signs");
@@ -2620,7 +2634,12 @@ export function plainSignedCopyV6(s: unknown, keyIdHex: string): SignedV6 {
   });
   Object.freeze(answers);
   Object.freeze(devices);
-  const out: SignedV6 = { ...base, version: SNAPSHOT_VERSION_6, waiting: waiting as WaitingV6[], waiting_more: more, live, answers, devices };
+  const rawPending = dataValue(src, "pending", "snapshot.pending");
+  const pending = rawPending === null ? null : (() => {
+    const o = closed(rawPending, PENDING_FIELDS, "snapshot.pending");
+    return Object.freeze({ id: str(o, "id", "snapshot.pending"), code: str(o, "code", "snapshot.pending") });
+  })();
+  const out: SignedV6 = { ...base, version: SNAPSHOT_VERSION_6, waiting: waiting as WaitingV6[], waiting_more: more, live, answers, devices, pending };
   return Object.freeze(out);
 }
 
@@ -2660,7 +2679,9 @@ export function checkSignedV5(value: unknown, policy: Policy): void {
 // text cut short), every choice label through labelProblem (one line in the normal form, never Stop or Turn
 // back on, the privacy rules); the settled answers and devices in their closed shapes (answersProblem,
 // devicesProblem), every string in the normal form, each why (but WHY_HELD) and each device label through the
-// privacy rules. Throws, naming the path and the rule, never the value.
+// privacy rules; the pending enrollment null or exactly a device id and six digits (pendingProblem), never run
+// through the word rules (its code is digits by design, and neither field is anything he wrote). Throws, naming
+// the path and the rule, never the value.
 export function checkSignedV6(value: unknown, policy: Policy): void {
   const s = closed(value, SIGNED_FIELDS_V6, "snapshot");
   if (s.version !== SNAPSHOT_VERSION_6) throw new Error("snapshot.version: not the version this exporter signs");
@@ -2698,6 +2719,8 @@ export function checkSignedV6(value: unknown, policy: Policy): void {
     const p = isFixedDeviceLabel(label) ? null : liveTextProblem(label, policy);
     if (p) throw new Error(`snapshot.devices[${i}].label: ${p}`);
   });
+  const pp = pendingProblem(s.pending);
+  if (pp) throw new Error(`snapshot.pending: ${pp}`);
 }
 
 // --- keys and signatures ------------------------------------------------------------------
@@ -2745,6 +2768,7 @@ export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5 | Ex
       live: v.live,
       answers: v.answers,
       devices: v.devices,
+      pending: v.pending,
     };
   }
   if (s.version === SNAPSHOT_VERSION_5) {

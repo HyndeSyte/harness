@@ -24,6 +24,8 @@ import {
   browserOf,
   buildAnswer,
   challengeNow,
+  ENROLL_OPEN_MS,
+  enrollmentOf,
   gone,
   hurry,
   newNonce,
@@ -80,7 +82,7 @@ describe("version 6: the snapshot reader", () => {
   const devices = [{ id: "0123456789abcdef", label: "Safari on iPhone" }];
   function v6(over: Record<string, unknown> = {}) {
     const { sig: _s, mark: _m, ...base } = makeFixture(now);
-    const s: Record<string, unknown> = { ...base, version: 6, key_id: keyId, waiting, waiting_more: 0, live: 3, answers, devices, ...over };
+    const s: Record<string, unknown> = { ...base, version: 6, key_id: keyId, waiting, waiting_more: 0, live: 3, answers, devices, pending: null, ...over };
     s.sig = toBase64(ed.sign(signedBytesV4(s), key));
     return s;
   }
@@ -92,6 +94,10 @@ describe("version 6: the snapshot reader", () => {
     expect("offer" in r.board.waiting![1]).toBe(false);
     expect(r.board.answers).toEqual(answers);
     expect(r.board.devices).toEqual(devices);
+    expect(r.board.enrolling).toBeNull();
+    const w = check(v6({ pending: { id: "fedcba9876543210", code: "123 456" } }), pub);
+    if (!w.ok) throw new Error(`did not load: ${w.reason}`);
+    expect(w.board.enrolling).toEqual({ id: "fedcba9876543210", code: "123 456" });
   });
 
   test("a changed offer, answer or device no longer verifies", () => {
@@ -102,7 +108,10 @@ describe("version 6: the snapshot reader", () => {
     b.answers[1].why = "Done";
     const c = JSON.parse(JSON.stringify(s));
     c.devices = [];
-    for (const bad of [a, b, c]) expect(check(bad, pub)).toEqual({ ok: false, reason: "unverified" });
+    // Review round 2: nor does another device's id in the pending enrollment, the swap a compromised Worker would try.
+    const d = JSON.parse(JSON.stringify(v6({ pending: { id: "fedcba9876543210", code: "123 456" } })));
+    d.pending.id = "0000000000000bad";
+    for (const bad of [a, b, c, d]) expect(check(bad, pub)).toEqual({ ok: false, reason: "unverified" });
   });
 
   test("malformed version 6 shapes are refused even when signed: an offer for another card, an applied answer with a why, a device twice, a missing list", () => {
@@ -113,9 +122,13 @@ describe("version 6: the snapshot reader", () => {
       v6({ devices: [devices[0], devices[0]] }),
       v6({ waiting: [{ ...waiting[0], offer: { ...waiting[0].offer!, choices: [] } }] }),
       v6({ answers: undefined }),
+      v6({ pending: undefined }),
+      v6({ pending: { id: "fedcba9876543210", code: "123456" } }),
+      v6({ pending: { id: "fedcba9876543210", code: "123 456", key: "x" } }),
     ];
     for (const s of bads) {
       if (s.answers === undefined) delete s.answers;
+      if (s.pending === undefined) delete s.pending;
       expect(wellFormedV4(s)).toBe(false);
       expect(check(s, pub).ok).toBe(false);
     }
@@ -126,6 +139,21 @@ describe("version 6: the snapshot reader", () => {
     expect(b.waiting).toEqual([{ text: "Q?", link: link(3), posted: now.toISOString(), item: null }]);
     expect(b.answers).toBeUndefined();
     expect(b.devices).toBeUndefined();
+    expect(b.enrolling).toBeUndefined();
+  });
+
+  test("set-up waiting on his tap: the code only for this very device, another device's or another code says so, none yet or none any more", () => {
+    const d = { id: "0123456789abcdef", code: "123 456", made: now.toISOString() };
+    const soon = new Date(now.getTime() + 60_000);
+    expect(enrollmentOf(d, { id: d.id, code: d.code }, false, soon)).toBe("yours");
+    expect(enrollmentOf(d, { id: "fedcba9876543210", code: d.code }, false, soon)).toBe("another");
+    expect(enrollmentOf(d, { id: d.id, code: "654 321" }, false, soon)).toBe("another");
+    expect(enrollmentOf(d, { id: "fedcba9876543210", code: d.code }, true, soon)).toBe("another");
+    expect(enrollmentOf(d, null, false, soon)).toBe("home");
+    expect(enrollmentOf(d, undefined, false, soon)).toBe("home");
+    // His No (it was shown as his, and is gone), or the card's time past: ended.
+    expect(enrollmentOf(d, null, true, soon)).toBe("ended");
+    expect(enrollmentOf(d, null, false, new Date(now.getTime() + ENROLL_OPEN_MS))).toBe("ended");
   });
 
   test("toBoard drops an offer that doesn't fit, never its row", () => {

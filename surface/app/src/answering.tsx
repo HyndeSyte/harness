@@ -11,6 +11,7 @@ import {
   batchEnvelope,
   batchOf,
   buildAnswer,
+  enrollmentOf,
   FAST_FOR_MS,
   hurry,
   isAppleTouch,
@@ -18,6 +19,7 @@ import {
   readPending,
   strongEnvelope,
   writePending,
+  type Enrollment,
   type Failure,
   type Group,
   type Pending,
@@ -29,12 +31,16 @@ import type { Board, Row } from "./snapshot";
 
 // off: this browser can't answer here (or it isn't the web). loading: reading this device's key. none: not
 // set up (note says why it is offered again). busy: set-up running. waiting: set up here, waiting for his
-// Add it tap in Discord. ready: this device is in the signed snapshot's devices.
+// Add it tap in Discord (enrollment says whose enrollment the Pi holds). ready: this device is in the signed
+// snapshot's devices.
 export type Phase = "off" | "loading" | "none" | "busy" | "waiting" | "ready";
 
 export interface Answering {
   phase: Phase;
   note: "lost" | "removed" | null;
+  // While waiting: where this device's set-up stands, from the signed snapshot (answers.ts enrollmentOf); null
+  // otherwise. The code is this device's own, and only while the Pi holds this very device ("yours").
+  enrollment: Enrollment | null;
   code: string | null;
   homeTip: boolean;
   error: string | null;
@@ -46,7 +52,19 @@ export interface Answering {
 }
 
 const noop = () => {};
-export const ANSWERING_OFF: Answering = { phase: "off", note: null, code: null, homeTip: false, error: null, pending: [], setUp: noop, startOver: noop, choose: noop, clear: noop };
+export const ANSWERING_OFF: Answering = {
+  phase: "off",
+  note: null,
+  enrollment: null,
+  code: null,
+  homeTip: false,
+  error: null,
+  pending: [],
+  setUp: noop,
+  startOver: noop,
+  choose: noop,
+  clear: noop,
+};
 export const AnsweringContext = createContext<Answering>(ANSWERING_OFF);
 export const useAnswering = () => useContext(AnsweringContext);
 
@@ -128,6 +146,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending[]>(() => readPending(env.ls, new Date()));
   const [flags, setFlags] = useState(() => ({ had: get(env.ls, HAD), seen: get(env.ls, SEEN), tip: get(env.ls, TIP) }));
+  // The device id whose own enrollment the signed snapshot has shown as waiting, so its going (his No, or its
+  // time running out) reads as ended, not as not sent yet.
+  const [ownSeen, setOwnSeen] = useState<string | null>(null);
   // The tap reads the device from here: already in memory, never an IndexedDB read in between.
   const deviceRef = useRef<StoredDevice | null>(null);
   deviceRef.current = device;
@@ -165,6 +186,10 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const removed = !!device && !enrolled && !!devices && flags.seen === device.id;
   const phase: Phase = !loaded ? "loading" : busy ? "busy" : !device || removed ? "none" : enrolled ? "ready" : "waiting";
   const note = phase !== "none" ? null : removed ? "removed" : flags.had ? "lost" : null;
+  const enrollment = phase === "waiting" && device ? enrollmentOf(device, board?.enrolling, ownSeen === device.id, now) : null;
+  useEffect(() => {
+    if (enrollment === "yours" && device && ownSeen !== device.id) setOwnSeen(device.id);
+  }, [enrollment, device, ownSeen]);
   const fast = hurry(pending, board?.answers, now) || (phase === "waiting" && !!device && now.getTime() - Date.parse(device.made) < FAST_FOR_MS);
   useEffect(() => {
     if (!fast) return;
@@ -204,6 +229,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const startOver = useCallback(() => {
     setDevice(null);
     setError(null);
+    setOwnSeen(null);
     flag(HAD, null);
     flag(SEEN, null);
     void env.store.clear();
@@ -270,6 +296,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   );
 
   const homeTip = phase !== "ready" && isAppleTouch(env.ua, env.touchPoints) && !env.standalone && flags.tip !== "shown";
-  const value: Answering = { phase, note, code: device && phase === "waiting" ? device.code : null, homeTip, error, pending, setUp, startOver, choose, clear };
+  const code = device && enrollment === "yours" ? device.code : null;
+  const value: Answering = { phase, note, enrollment, code, homeTip, error, pending, setUp, startOver, choose, clear };
   return <AnsweringContext.Provider value={value}>{children}</AnsweringContext.Provider>;
 }

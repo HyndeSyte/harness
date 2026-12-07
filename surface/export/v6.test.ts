@@ -1,8 +1,8 @@
 // Snapshot version 6 (shared/v6.ts; org/projects/surface/answer-on-site-spec.md): version 5 plus what lets him
 // answer from the site, as the Cain App's feed hands it in (the --waiting file's "site" field, the link's site
 // file). Each row's offer and the cases that leave it off, the choice labels through the privacy filter, the
-// settled answers and enrolled devices, the signer's run-time gate, the command line, and version 5 unchanged
-// without the site file.
+// settled answers and enrolled devices, the enrollment waiting on his tap (signed, so the site can tell whose it
+// is), the signer's run-time gate, the command line, and version 5 unchanged without the site file.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,7 +45,7 @@ const REV = "0123456789abcdef";
 const NONCE = (n: number) => n.toString(16).padStart(32, "0");
 const DEV = (n: number) => n.toString(16).padStart(16, "0");
 const choices = (...labels: string[]) => labels.map((label, i) => ({ label, strong: i === 0 }));
-const site = (offers: SiteFile["offers"], o: Partial<SiteFile> = {}): SiteFile => ({ v: 1, seq: 3, offers, answers: [], devices: [], ...o });
+const site = (offers: SiteFile["offers"], o: Partial<SiteFile> = {}): SiteFile => ({ v: 1, seq: 3, offers, answers: [], devices: [], pending: null, ...o });
 const input = (rows: WaitingInput["rows"], s?: SiteFile, live = 7): WaitingInput => ({ live, dm: DM, rows, ...(s ? { site: s } : {}) });
 const build = (w: WaitingInput | null) => buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w);
 const row = (n: number, text: string | null, posted = "2026-12-03T09:00:00Z", extra: Partial<WaitingInput["rows"][number]> = {}) => ({ message: MSG(n), text, posted: at(posted), item: null, ...extra });
@@ -76,6 +76,7 @@ describe("version 6: answering from the site", () => {
     ]);
     expect(s.answers).toEqual([{ nonce: NONCE(1), state: "applied", why: null }, { nonce: NONCE(2), state: "refused", why: "Answered in Discord first" }]);
     expect(s.devices).toEqual([{ id: DEV(1), label: "Chrome on Windows" }]);
+    expect(s.pending).toBeNull();
     expect(Object.keys(s).sort()).toEqual(SIGNED_FIELDS_V6.filter((k) => k !== "key_id").sort());
     const signed = signSnapshot(s, pk, policy);
     expect(wellFormed(signed)).toBe(true);
@@ -180,6 +181,20 @@ describe("version 6: answering from the site", () => {
     expect(deviceLabelOk("Juniper on iPhone", policy)).toBe(false);
   });
 
+  test("the enrollment waiting on his tap goes as the link wrote it, signed: its id and six digits, never through the word rules", async () => {
+    const pending = { id: DEV(7), code: "042 917" };
+    const b = build(input([row(1, "Is the packet filed?")], site({}, { pending })));
+    if (b.snapshot.version !== 6) throw new Error("not version 6");
+    expect(b.snapshot.pending).toEqual(pending);
+    const signed = signSnapshot(b.snapshot, pk, policy);
+    expect(signed.pending).toEqual(pending);
+    expect(wellFormed(signed)).toBe(true);
+    expect(await verifySnapshot(signed, await keyList(key.publicEntry))).toBe(true);
+    // The signature covers it: another device's id in its place, or none, no longer verifies.
+    expect(await verifySnapshot({ ...signed, pending: { id: DEV(8), code: "042 917" } }, await keyList(key.publicEntry))).toBe(false);
+    expect(await verifySnapshot({ ...signed, pending: null }, await keyList(key.publicEntry))).toBe(false);
+  });
+
   test("the run-time gate refuses an offer on a held, notice or cut row, a label or why or device label the filter holds, and any shape outside the schema", () => {
     const base = v6(input(
       [row(1, "Is the packet filed?", "2026-12-03T10:00:00Z"), row(2, "Tidy the shed this weekend?", "2026-12-03T09:00:00Z")],
@@ -220,6 +235,12 @@ describe("version 6: answering from the site", () => {
     expect(tweak((c) => (c.devices[1].id = DEV(1)))).toThrow(/id/);
     expect(tweak((c) => (c.devices[0].key = "x"))).toThrow();
     expect(tweak((c) => delete c.devices)).toThrow(/devices/);
+    expect(tweak((c) => (c.pending = { id: DEV(3), code: "123 456" }))).not.toThrow();
+    expect(tweak((c) => (c.pending = { id: DEV(3), code: "123456" }))).toThrow(/snapshot\.pending: code/);
+    expect(tweak((c) => (c.pending = { id: "x", code: "123 456" }))).toThrow(/snapshot\.pending: id/);
+    expect(tweak((c) => (c.pending = { id: DEV(3), code: "123 456", key: "x" }))).toThrow(/pending/);
+    expect(tweak((c) => (c.pending = "123 456"))).toThrow(/pending/);
+    expect(tweak((c) => delete c.pending)).toThrow(/pending/);
     expect(tweak((c) => (c.version = 5))).toThrow();
   });
 
@@ -230,6 +251,7 @@ describe("version 6: answering from the site", () => {
     if (five.version !== 5) throw new Error("not version 5");
     expect(five.waiting).toEqual([{ text: "Is the packet filed?", link: `https://discord.com/channels/@me/${DM}/${MSG(1)}`, posted: "2026-12-03T09:00:00.000Z", item: null }]);
     expect(Object.keys(five)).not.toContain("answers");
+    expect(Object.keys(five)).not.toContain("pending");
     expect(build(input(rows)).site).toBeUndefined();
     // Version 6's row is version 5's row plus its offer, nothing else changed.
     const six = v6(input(rows, site({})));
@@ -243,6 +265,8 @@ describe("version 6: answering from the site", () => {
   test("the site file is read strictly and whole: a malformed one refuses the waiting file", () => {
     const good = site({ [MSG(1)]: { rev: REV, choices: choices("Filed") } }, { answers: [{ nonce: NONCE(1), state: "applied", why: null }], devices: [{ id: DEV(1), label: "Chrome on Windows" }] });
     expect(parseSite(JSON.parse(JSON.stringify(good)))).toEqual(good);
+    const waits = { ...good, pending: { id: DEV(2), code: "123 456" } };
+    expect(parseSite(JSON.parse(JSON.stringify(waits)))).toEqual(waits);
     expect(parseWaiting(JSON.stringify(input([], good))).site).toEqual(good);
     expect(parseWaiting(JSON.stringify(input([]))).site).toBeUndefined();
     for (const [bad, why] of [
@@ -260,6 +284,10 @@ describe("version 6: answering from the site", () => {
       [{ ...good, answers: [{ nonce: NONCE(1), state: "applied", why: null }, { nonce: NONCE(1), state: "applied", why: null }] }, /nonce/],
       [{ ...good, devices: [{ id: "x", label: "Chrome on Windows" }] }, /devices\[0\]\.id/],
       [{ ...good, devices: Array.from({ length: 11 }, (_, i) => ({ id: DEV(i + 1), label: "Chrome on Windows" })) }, /devices/],
+      [(({ pending: _p, ...r }) => r)(good), /not exactly/],
+      [{ ...good, pending: { id: DEV(2), code: "123456" } }, /pending: code/],
+      [{ ...good, pending: { id: "x", code: "123 456" } }, /pending: id/],
+      [{ ...good, pending: { id: DEV(2), code: "123 456", key: "x" } }, /pending: not null or exactly/],
     ] as const) {
       expect(() => parseSite(bad)).toThrow(why);
       expect(() => parseWaiting(JSON.stringify({ ...input([]), site: bad }))).toThrow(/^the waiting file's site: /);
@@ -269,9 +297,9 @@ describe("version 6: answering from the site", () => {
   test("version 6's schema is the one pinned for it", async () => {
     const fp = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical({
       signed: SCHEMA_V6.signed, item: SCHEMA_V6.item, theme: SCHEMA_V6.theme, revision: SCHEMA_V6.revision, waiting: SCHEMA_V6.waiting,
-      offer: SCHEMA_V6.offer, choice: SCHEMA_V6.choice, answer: SCHEMA_V6.answer, device: SCHEMA_V6.device,
+      offer: SCHEMA_V6.offer, choice: SCHEMA_V6.choice, answer: SCHEMA_V6.answer, device: SCHEMA_V6.device, pending: SCHEMA_V6.pending,
     }))));
-    expect([SCHEMA_V6.version, Array.from(fp, (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16)]).toEqual([6, "ad8c94d17f43c02b"]);
+    expect([SCHEMA_V6.version, Array.from(fp, (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16)]).toEqual([6, "cb720689a0813c5b"]);
   });
 });
 
@@ -309,7 +337,7 @@ describe("version 6: the command line", () => {
     writeFileSync(join(dir, "w6.json"), JSON.stringify(input(rows, s)));
     const dry = await capture(["--record", PLAIN, "--private-terms", TERMS, "--config", CONFIG, "--dry-run", "--waiting", join(dir, "w6.json")]);
     expect(dry.code).toBe(0);
-    expect(dry.err).toContain("Dry run: 1 answerable from the site, 0 offers left off; 0 settled answers (0 with the reason held); 1 devices (0 left out for their label).");
+    expect(dry.err).toContain("Dry run: 1 answerable from the site, 0 offers left off; 0 settled answers (0 with the reason held); 1 devices (0 left out for their label). No enrollment waiting on his tap.");
     writeFileSync(join(dir, "bad.json"), JSON.stringify({ ...input(rows), site: { ...s, v: 2 } }));
     const r = await capture([...common, "--out", join(dir, "never.json"), "--waiting", join(dir, "bad.json")]);
     expect(r.code).toBe(2);

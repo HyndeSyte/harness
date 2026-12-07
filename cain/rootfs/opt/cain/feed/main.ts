@@ -190,7 +190,8 @@ export function liveFilter(d: { terms: Buffer; config: Buffer; added: Buffer }, 
 
 // Cain 0.28.0: the link's site file (/data/link/site.json, shared/v6.ts SiteFile) as root reads it: through one
 // descriptor, no link followed, checked strictly and whole (export/lib.ts parseSite). Missing, unreadable or
-// malformed is no site file (the snapshot stays version 5), with why; it never stops a tick.
+// malformed is no site file, with why (the snapshot still goes as version 6, with C.EMPTY_SITE); it never stops
+// a tick.
 export function readSite(path: string): { site: SiteFile | null; why: string | null } {
   const b = readNoFollow(path, 1 << 20);
   if (typeof b === "string") return { site: null, why: `site.json is ${b}` };
@@ -199,8 +200,10 @@ export function readSite(path: string): { site: SiteFile | null; why: string | n
 }
 // What root hands the uploader of the site file (the waiting file's `site` field), filtered here as the row texts
 // are, by the exporter's own rules (which the exporter runs again): an offer only on a row sent whole with every
-// choice label passing (offerFor), each settled answer's why kept or WHY_HELD (answerWhy), and only the devices
-// whose label passes (deviceLabelOk). `held` names each offer left off and how many devices, for root's report.
+// choice label passing (offerFor), each settled answer's why kept or WHY_HELD (answerWhy), only the devices
+// whose label passes (deviceLabelOk), and the pending enrollment as the link wrote it (a device id and six digits,
+// nothing he wrote; parseSite checked its shape). `held` names each offer left off and how many devices, for
+// root's report.
 export function siteInput(site: SiteFile, rows: { message: string; t: { text: string; held: boolean; cut?: true } }[], policy: Policy):
   { site: SiteFile; held: string[]; devicesHeld: number } {
   const offers: SiteFile["offers"] = {}, held: string[] = [];
@@ -211,7 +214,10 @@ export function siteInput(site: SiteFile, rows: { message: string; t: { text: st
   }
   const devices = site.devices.filter((x) => deviceLabelOk(x.label, policy));
   return {
-    site: { v: 1, seq: site.seq, offers, answers: site.answers.map((a) => ({ ...a, why: answerWhy(a.why, policy).why })), devices },
+    site: {
+      v: 1, seq: site.seq, offers, answers: site.answers.map((a) => ({ ...a, why: answerWhy(a.why, policy).why })), devices,
+      pending: site.pending ? { id: site.pending.id, code: site.pending.code } : null,
+    },
     held, devicesHeld: site.devices.length - devices.length,
   };
 }
@@ -432,7 +438,10 @@ export function makeFeed(e: Env) {
   // passed, or null for the generic line, goes in the file the uploader reads; `held` lists the rest for root's
   // own report. Cain 0.28.0: the link's site file goes in that file too (its `site` field), filtered here the
   // same way (siteInput); `offersHeld` lists each offer left off, for root's report. Its seq and a digest of its
-  // answers and devices are in the key (C.liveKey), so a settled answer or a new device makes an upload due.
+  // answers, devices and pending enrollment are in the key (C.liveKey), so a settled answer, a new device or a
+  // new enrollment makes an upload due. Review round 2: the `site` field always goes, C.EMPTY_SITE when the
+  // site file is missing or malformed, so the snapshot is version 6 whenever rows go up and never falls back to
+  // a version 5 the Worker would refuse at a stored version 6's revision.
   function waiting(now: number, d: Digests): { key: string; file: string | null; bad?: string; older?: string; held: string[]; offersHeld?: string[] } {
     const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
     const r = C.linkRead(rd(e.link), rd(`${e.link}.2`));
@@ -457,8 +466,9 @@ export function makeFeed(e: Env) {
       if (t.held) held.push(`message ${x.message}: ${t.why ?? "held"}: ${x.text === null ? "(no text)" : JSON.stringify(x.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
       return { message: x.message, text: t.held ? null : t.text, posted: x.posted, item: x.item };
     });
-    // With no policy every text is held, so nothing of the site file goes either: the snapshot stays version 5.
-    let site: SiteFile | undefined, offersHeld: string[] = [];
+    // With no policy every text is held, so nothing of the site file goes either but the pending enrollment
+    // (no words in it): still version 6.
+    let site: SiteFile = { ...C.EMPTY_SITE, pending: sr.site?.pending ?? null }, offersHeld: string[] = [];
     if (sr.site && policy) {
       const s = siteInput(sr.site, checked.map(({ x, t }) => ({ message: x.message, t })), policy);
       site = s.site;
@@ -466,7 +476,7 @@ export function makeFeed(e: Env) {
       if (s.devicesHeld !== (st.devicesHeld ?? 0)) log(`${s.devicesHeld} enrolled device(s) left off the site for their label`);
       st.devicesHeld = s.devicesHeld;
     }
-    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows, ...(site ? { site } : {}) }), held, offersHeld, ...(older ? { older } : {}) };
+    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows, site }), held, offersHeld, ...(older ? { older } : {}) };
   }
   // The exporter's rules for live text, on the policy root pinned for this run and the exporter run's own
   // environment (liveFilter).

@@ -711,7 +711,7 @@ describe("the Worker under workerd, with a real Durable Object", () => {
       return { ...rest, sig: toBase64(new Uint8Array(sign(null, signedBytes(rest), privateKey(keys.privatePem)))) };
     };
     const v5 = signRaw({ ...v4, version: 5, waiting: [], waiting_more: 0, live: 4 });
-    const v6 = signRaw({ ...v4, version: 6, waiting: [], waiting_more: 0, live: 1, answers: [], devices: [] });
+    const v6 = signRaw({ ...v4, version: 6, waiting: [], waiting_more: 0, live: 1, answers: [], devices: [], pending: null });
     expect((await put(v5)).status).toBe(200);
     expect((await put(v6)).status).toBe(200);
     const back = await put(v5);
