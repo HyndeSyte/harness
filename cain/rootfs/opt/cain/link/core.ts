@@ -211,6 +211,11 @@ const SITE_SHOW_TRIES = 3;                // a site Ship's card edit and its lin
 export const siteLine = (label: string) => `Answered on your site: ${label}`;
 export const ENROLL_PREFIX = "k:site:";
 export const ENROLL_LIFE_MS = 30 * 60_000;
+// Review round 3: "forget my iPad" from Cain only asks. The card names the device, and only his Remove it tap, on that
+// card, for that device id, once, takes it off (site.ts forgetAnswer).
+export const FORGET_PREFIX = "k:site:forget:";
+export const KEEP_PREFIX = "k:site:keep:";
+export const FORGET_LIFE_MS = 24 * 3_600_000;
 const HOUR = 3_600_000;
 const FACTS_MS = 6_000;                  // how long a Ship card waits for GitHub (its facts and checks, asked at once) before it says it couldn't read them
 // 0.12.2: the card's wait for the gate's head read ran out (an abort at its time limit), named as the gate's state unknown.
@@ -474,6 +479,7 @@ export interface Shown {
   // note settles it, or SITE_PENDING_MS passes (then nothing is recorded: it can't be told whether it applied).
   sitePending?: { nonce: string; at: number };
   enroll?: { id: string };           // 0.28.0: the link's card asking whether a new device may answer from his site
+  forget?: { id: string };           // review round 3: the link's card asking whether to remove a device (forgetCard)
 }
 // The values an ask quotes, in straight double quotes, as the link posts it: what a "Use it"
 // tap on it can approve for reuse in a PC job (reuseProof). Each one line of 4 to 300
@@ -859,6 +865,8 @@ export interface Deps {
   press?: (body: unknown) => Promise<{ status: number; body: any } | null>;
   // 0.28.0: his Add it or No on the card asking whether a device may answer from his site (site.ts enrollAnswer).
   siteEnroll?: (id: string, yes: boolean) => { ok: boolean; label?: string; why?: string };
+  // Review round 3: his Remove it on the card asking whether to remove a device (site.ts forgetAnswer).
+  siteForget?: (id: string) => { ok: boolean; label?: string; why?: string };
   siteHoldMs?: number;                                             // a Ship from his site waits this long before it lands (tests)
   // 0.28.0 review round 2: a site answer pressed earlier whose outcome the specialist's note gives now (site.ts settled).
   siteSettled?: (x: { nonce: string; card: string; label: string; state: SiteVerdict["state"]; why: string | null; open?: boolean }) => Promise<void> | void;
@@ -3229,6 +3237,7 @@ export class Link {
     }
     // 0.28.0: his Add it or No on the card asking whether a device may answer from his site; never the specialist's.
     if (rec.enroll) return this.enrollTap(it, cid, msgId);
+    if (rec.forget) return this.forgetTap(it, cid, msgId);
     if (cid.startsWith("q:")) return this.onQuestion(it, cid, msgId);
     if (cid === RESUME) { this.setStop(false); return this.stopTap(it, cid, msgId); }
     return this.toSpecialist(it, cid, msgId);
@@ -4329,6 +4338,45 @@ export class Link {
     if (s3.messages[msgId]) { s3.messages[msgId].buttons = !ok; if (ok) s3.messages[msgId].off = this.d.now(); this.d.save(s3); }
     if (r.ok && yes) this.d.relay(`Dane added ${r.label ?? "a device"} as one that can answer his cards from his site. Nothing to tell him.`);
     return yes && r.ok ? "device added" : "device not added";
+  }
+
+  // Review round 3: the card asking whether to remove a device from his site, posted when Cain asks (the link's
+  // /site-forget). It names the device by its label; nothing is removed until his Remove it tap on it.
+  async forgetCard(e: { id: string; label: string }): Promise<string> {
+    const text = `Remove ${e.label} so it can't answer your cards from your site any more?`;
+    const msg = await this.post(text, rows([[["Remove it", `${FORGET_PREFIX}${e.id}`], ["Keep it", `${KEEP_PREFIX}${e.id}`]]], FORGET_PREFIX),
+      { nonce: stableNonce("forget", e.id, String(this.d.now())) });
+    const s = this.d.load();
+    this.remember(s, msg, { kind: "notice", item: "none", question: `forget:${e.id}`, posted: this.d.now(),
+      expires: this.d.now() + FORGET_LIFE_MS, buttons: true, labels: ["Remove it", "Keep it"], forget: { id: e.id } });
+    this.d.save(s);
+    this.log("a card asking to remove a device from his site went to him");
+    return String(msg.id);
+  }
+
+  // His Remove it or Keep it, under the card's own key (tapLocked: once, then the card is answered). Only the button
+  // for the id this card was posted for counts; a tap from his site never does.
+  private async forgetTap(it: any, cid: string, msgId: string): Promise<string> {
+    const rec = this.d.load().messages[msgId];
+    const id = rec?.forget?.id ?? "";
+    const yes = !!id && cid === `${FORGET_PREFIX}${id}`;
+    if (it?.site || !rec || !id || (!yes && cid !== `${KEEP_PREFIX}${id}`)) { await this.answer(it, ACK); return "refused: not this card's button"; }
+    let r: { ok: boolean; label?: string; why?: string } = { ok: true };
+    if (yes) {
+      try { r = this.d.siteForget ? this.d.siteForget(id) : { ok: false, why: "home can't change its devices right now" }; }
+      catch (e) { r = { ok: false, why: "home couldn't save it" }; this.log(`couldn't remove a device on his tap: ${reason(e)}`); }
+    }
+    const line = !yes ? "Kept." : r.ok ? `Removed: ${r.label ?? "that device"} can't answer from your site any more.` : `Not removed: ${r.why ?? "it isn't added"}.`;
+    const content = withLine(String(it.message?.content ?? ""), line);
+    const s2 = this.d.load();
+    const m = s2.messages[msgId];
+    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = yes ? "Remove it" : "Keep it"; m.digest = digest(content, []); }
+    this.d.save(s2);
+    const ok = await this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } });
+    const s3 = this.d.load();
+    if (s3.messages[msgId]) { s3.messages[msgId].buttons = !ok; if (ok) s3.messages[msgId].off = this.d.now(); this.d.save(s3); }
+    if (yes && r.ok) this.d.relay(`Dane removed ${r.label ?? "a device"}: it can no longer answer his cards from his site. Nothing to tell him.`);
+    return yes && r.ok ? "device removed" : yes ? "device not removed" : "device kept";
   }
 
   // press (review round 2): on a site press's note, the press's own result, sent when its reply came before the outcome

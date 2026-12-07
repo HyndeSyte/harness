@@ -1056,7 +1056,9 @@ and each failing by name (another build id, a route served without Access or wit
 `workers.dev` answering as the Worker, a second application on a hostname or one on a path, a wildcard
 over both, a policy with another action, a wider or second include, any exclude, require or extra rule, or
 a second policy, a `pages.dev` host or alias answering without Access, a blank or mismatched Worker
-hostname setting, Pages answering the owner's digest); every request a GET, the read-only API token sent
+hostname setting, Pages answering the owner's digest, an answer route taking an anonymous POST without
+Access's refusal or without `no-store`); every request a GET but the three anonymous POSTs with the inert
+body (`/answers` and `/devices` on the app hostname, `/answers/ack` on the ingest hostname), the read-only API token sent
 only to the API, the owner's Access token only to the build id and the owner's digest, and nothing of the
 exporter's credentials anywhere.
 
@@ -1323,8 +1325,10 @@ preview deployment (Pages previews, below).
 
 ### After a deploy: the live check
 
-`surface/check-live.ts` is read-only: it makes only GET requests, writes nothing, and never reads or
-sends the exporter's credentials. Run it after every deploy:
+`surface/check-live.ts` is read-only: it makes only GET requests, apart from three anonymous POSTs whose
+body no route accepts (`/answers` and `/devices` on the app hostname, `/answers/ack` on the ingest hostname,
+each of which must get Access's refusal with `no-store`), writes nothing, and never reads or sends the
+exporter's credentials. Run it after every deploy:
 
 ```sh
 # once per shell, from the operator's own records (none of these is a secret of the exporter's):

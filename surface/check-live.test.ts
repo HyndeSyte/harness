@@ -1,6 +1,6 @@
 // The after-deploy check's decisions (surface/check-live.ts), against a made-up Cloudflare in memory.
 import { describe, expect, test } from "bun:test";
-import { checkLive, coverageProblem, digestProblem, hostSettingsProblems, INGEST_LOGIN, pagesProblem, PREVIEW_PROBE, ownerPolicyProblem, refusalProblem, report, ROLLBACK, servicePolicyProblem, settingsFromEnv, type App, type Fetch, type Settings } from "./check-live";
+import { checkLive, coverageProblem, digestProblem, hostSettingsProblems, INERT_BODY, INGEST_LOGIN, pagesProblem, PREVIEW_PROBE, ownerPolicyProblem, refusalProblem, report, ROLLBACK, servicePolicyProblem, settingsFromEnv, type App, type Fetch, type Settings } from "./check-live";
 
 // Made-up values only.
 const TEAM = "https://example-team.cloudflareaccess.com";
@@ -44,9 +44,16 @@ const serviceRefusal = () => new Response("Forbidden", { status: 403, headers: {
 
 // A Cloudflare that passes every check; `over` replaces one answer by URL. Every request is recorded.
 function cloudflare(over: Record<string, () => Response> = {}, apps: App[] = APPS) {
-  const seen: { url: string; method: string; headers: Record<string, string> }[] = [];
+  const seen: { url: string; method: string; headers: Record<string, string>; body?: unknown }[] = [];
   const f: Fetch = async (url, init) => {
-    seen.push({ url, method: init?.method ?? "GET", headers: Object.fromEntries(new Headers(init?.headers).entries()) });
+    seen.push({ url, method: init?.method ?? "GET", headers: Object.fromEntries(new Headers(init?.headers).entries()), body: init?.body });
+    // A POST is overridden by "POST <url>", never by its GET's override.
+    if (init?.method === "POST") {
+      if (over[`POST ${url}`]) return over[`POST ${url}`]();
+      if (url.startsWith("https://surface.example.com/")) return challenge();
+      if (url.startsWith("https://ingest.example.com/")) return serviceRefusal();
+      return new Response("unexpected", { status: 599 });
+    }
     // The owner's digest (the owner's Access token) is overridden by "owner <url>", apart from the anonymous asks.
     if (url === "https://surface.example.com/snapshot/digest" && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
       return over[`owner ${url}`] ? over[`owner ${url}`]() : workerDigest();
@@ -76,16 +83,21 @@ describe("the after-deploy check", () => {
   test("everything as it should be passes, one line per check", async () => {
     const lines = await checkLive(S, cloudflare().f, noWait);
     expect(lines.every((l) => l.ok)).toBe(true);
-    expect(lines).toHaveLength(19);
+    expect(lines).toHaveLength(22);
     const r = report(lines);
     expect(r.code).toBe(0);
-    expect(r.text).toHaveLength(20);
+    expect(r.text).toHaveLength(23);
   });
 
-  test("it never writes: every request is a GET; the API token goes only to the API, the owner's Access token only to the build id and the digest", async () => {
+  test("it never writes: every request is a GET but the three anonymous inert POSTs; the API token goes only to the API, the owner's Access token only to the build id and the digest", async () => {
     const { f, seen } = cloudflare();
     await checkLive(S, f, noWait);
-    expect(seen.every((r) => r.method === "GET")).toBe(true);
+    const posts = seen.filter((r) => r.method !== "GET");
+    expect(posts.map((r) => [r.method, r.url])).toEqual([["POST", "https://surface.example.com/answers"], ["POST", "https://surface.example.com/devices"], ["POST", "https://ingest.example.com/answers/ack"]]);
+    for (const r of posts) {
+      expect(r.body).toBe(INERT_BODY);
+      expect(Object.keys(r.headers).sort()).toEqual(["content-type", "user-agent"]);
+    }
     for (const r of seen) {
       expect([r.url, "authorization" in r.headers]).toEqual([r.url, r.url.startsWith("https://api.cloudflare.com/")]);
       if ("cf-access-token" in r.headers) expect(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest"]).toContain(r.url);
@@ -96,7 +108,8 @@ describe("the after-deploy check", () => {
     expect(seen.filter((r) => "cf-access-token" in r.headers).map((r) => r.url)).toEqual(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest"]);
     const src = await Bun.file(new URL("./check-live.ts", import.meta.url)).text();
     for (const name of ["SURFACE_ACCESS_CLIENT_ID", "SURFACE_ACCESS_CLIENT_SECRET", "SURFACE_PUBLISHER_TOKEN", "CLOUDFLARE_API_TOKEN"]) expect(src).not.toContain(name);
-    expect(src).not.toMatch(/method:\s*"(PUT|POST|DELETE|PATCH)"/);
+    expect(src).not.toMatch(/method:\s*"(PUT|DELETE|PATCH)"/);
+    expect(src.match(/method:\s*"POST"/g)).toHaveLength(1);            // poke's, and nothing else
   });
 
   test("any failure exits non-zero and names the dashboard rollback", async () => {
@@ -120,6 +133,17 @@ describe("the after-deploy check", () => {
     }
     for (const url of ["https://surface.example.com/snapshot", "https://surface.example.com/snapshot?x", "https://surface.example.com/snapshot/digest"])
       expect(await failures({ [url]: () => new Response(null, { status: 302, headers: { location: `${TEAM}/cdn-cgi/access/login/x` } }) })).toEqual([`GET ${url} has no Cache-Control no-store`]);
+  });
+
+  test("Cain 0.28.0 review round 3: each answer route, POSTed anonymously with the inert body, must be Access's refusal with no-store", async () => {
+    for (const url of ["https://surface.example.com/answers", "https://surface.example.com/devices", "https://ingest.example.com/answers/ack"]) {
+      expect(await failures({ [`POST ${url}`]: () => Response.json({ error: "x" }, { status: 403 }) })).toEqual([`POST ${url} without credentials was not refused by Access: 403, but not from Access`]);
+      expect((await failures({ [`POST ${url}`]: () => Response.json({ ok: true }) }))[0]).toMatch(/^POST .* served without Access/);
+      expect((await failures({ [`POST ${url}`]: () => new Response("Forbidden", { status: 403, headers: { "cf-access-domain": "example-team.cloudflareaccess.com" } }) })))
+        .toEqual([`POST ${url} has no Cache-Control no-store`]);
+    }
+    // On the ingest hostname a sign-in redirect is wrong for a POST too.
+    expect((await failures({ "POST https://ingest.example.com/answers/ack": () => challenge() }))[0]).toContain(INGEST_LOGIN);
   });
 
   test("round 1 of pull request 109, item 3: on the ingest hostname a 302 to a login page is wrong (the policy must be Service Auth, not Allow)", async () => {

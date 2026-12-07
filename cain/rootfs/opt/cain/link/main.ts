@@ -347,6 +347,7 @@ const link = new Link({
     } catch { return null; }
   },
   siteEnroll: (id, yes) => site ? site.enrollAnswer(id, yes) : { ok: false, why: "home can't keep devices right now" },
+  siteForget: (id) => site ? site.forgetAnswer(id) : { ok: false, why: "home can't change its devices right now" },
   // Review round 2: a site answer pressed earlier, settled by the specialist's own word on it (site.ts settled).
   siteSettled: (x) => site?.settled(x),
 });
@@ -517,7 +518,7 @@ const shipPassDeps: PassDeps = {
 // Keeper 0.1.15 items 3 and 6: a pass a crash or restart left open is refused and its attempts cancelled; a passed one is read
 void reconcilePasses(shipPassDeps).catch((e) => console.log(`[cain] link: the reconcile at start failed: ${String(e).slice(0, 80)}`));
 const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, shipPass: (b: any) => shipPass(shipPassDeps, b),
-  site: { list: () => site.list(), forget: (who: unknown) => site.forget(who) } };
+  site: { list: () => site.list(), find: (who: unknown) => site.find(who) } };
 const route = linkRoutes(routeDeps);
 
 // The specialist's signed requests: each id handled once (SignedOps, auth.ts), its answer kept

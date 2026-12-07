@@ -3195,6 +3195,7 @@ class Controller:
         owner = self.config.owner_user_id
         cid = str(p.get("custom_id", ""))
         site = p.get("app") == handover.SITE_APP
+        self.callbacks.site_said = ""          # review round 3: cleared at the start of each press, nothing carried over
         if not cid.startswith(DISCORD_PREFIX):
             return None, ""
         if site and cid in (STOP, RESUME):
@@ -3220,7 +3221,6 @@ class Controller:
                 (self.ledger.bot_id(), inc.update_id)).fetchone():
             return "already taken", ""         # a journaled tap the last run already took: not taken twice
         self.ledger.ingest([Decision(inc, True, None, None)])
-        self.callbacks.site_said = ""
         got = self.callbacks.handle(inc)
         return str(got or ""), (self.callbacks.site_said if site else "")
 

@@ -21,6 +21,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from . import effects
 from .ledger import Ledger, iso
 
 KINDS = frozenset({"rule_undo", "rule_keep_new", "rule_keep_old",
@@ -95,18 +96,41 @@ def card_role(db, buttons, *, edit: bool = False) -> str:
 # Cain 0.28.0 review round 2 (answering from his site): the choices whose effect lasts beyond his calendar, so an answer
 # from his site needs his passkey (Face ID or Windows Hello) for them: they change settings or rules, turn on or loosen
 # what goes through without a card, open a calendar without its version check, or move, restore or re-clock the
-# specialist's records. Every other choice, and every Approve and Decline of a calendar change, is ordinary.
+# specialist's records.
 STRONG_KINDS = frozenset({"settings_approve", "rule_approve", "rule_keep_new", "family_add_enable", "family_add_loosen",
                           "calendar_change_fast_on", "calendar_change_gate_open", "migration_override",
                           "migration_restore", "migration_clock"})
+# Review round 3: the decision reads this allowlist, never STRONG_KINDS, so a kind added later is strong until it is
+# listed here on purpose. Every kind in KINDS is in exactly one of the two (tests/test_site_press.py).
+ORDINARY_KINDS = frozenset({"cain_question", "calendar_change_add_anyway", "calendar_change_conform_again",
+                            "calendar_change_fast_keep", "calendar_change_fast_off", "calendar_change_propose_again",
+                            "calendar_change_restart", "calendar_change_smoke_clear", "calendar_change_step_start",
+                            "calendar_change_try_again", "calendar_change_undo", "calendar_change_which", "drive_keep",
+                            "drive_remove", "drive_skip", "drive_undo", "family_add_keep", "family_add_undo",
+                            "mail_dates_family", "mail_dates_gmail", "mail_dates_skip", "mail_dates_undo",
+                            "meaning_answer", "meaning_undo", "migration_check", "place_skip", "rule_decline",
+                            "rule_keep_old", "rule_undo", "school_runs_rule", "settings_decline", "stopped_drop",
+                            "stopped_redo", "tap_reconfirm"})
 LINK_PREFIX = "k:"                       # what Cain's link sees of a button's data (discord_chat.PREFIX)
+
+
+def _calendar_change_approval(db, data: str) -> bool:
+    """Review round 3: an a: or d: button's nonce names an approval in the ledger whose proposal is a calendar
+    change. Anything else (no such approval, no proposal, another effect) is False, so the button stays strong."""
+    prefix, _, nonce = data.partition(":")
+    if prefix not in ("a", "d") or not nonce:
+        return False
+    got = db.execute("SELECT p.effect_type FROM approvals a JOIN proposals p ON p.id=a.proposal_id"
+                     " WHERE a.nonce=?", (nonce,)).fetchone()
+    return got is not None and got["effect_type"] == effects.CALENDAR_CHANGE
 
 
 def ordinary_ids(db, buttons) -> list[str]:
     """Cain 0.28.0 review round 2: the custom ids (as Cain's link sees them, "k:" + data) of a card's buttons that an
-    answer from his site may make without his passkey: an approval's Approve or Decline (a, d), and a choice whose
-    kind isn't in STRONG_KINDS. A button the ledger can't place stays strong, as does any other kind of button; the
-    link counts every choice strong when none is listed."""
+    answer from his site may make without his passkey: an Approve or Decline (a, d) whose nonce resolves to a calendar
+    change's approval in the ledger, and a choice whose kind is in ORDINARY_KINDS. Everything else stays strong (fails
+    closed: a button the ledger can't place, an unknown kind, any other shape); the link counts every choice strong
+    when none is listed."""
     out = []
     for row in (buttons or []):
         for b in row:
@@ -115,11 +139,11 @@ def ordinary_ids(db, buttons) -> list[str]:
             data = str(b[1])
             nonce = parse(data)
             if nonce is None:
-                if data.split(":", 1)[0] in ("a", "d"):
+                if _calendar_change_approval(db, data):
                     out.append(LINK_PREFIX + data)
                 continue
             got = db.execute("SELECT kind FROM choices WHERE nonce=?", (nonce,)).fetchone()
-            if got is not None and got["kind"] in KINDS and got["kind"] not in STRONG_KINDS:
+            if got is not None and got["kind"] in ORDINARY_KINDS:
                 out.append(LINK_PREFIX + data)
     return out
 
