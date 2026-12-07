@@ -5,16 +5,18 @@
 // writes nothing under the assistant's tree, and reads there only as the assistant (side.ts read).
 import { chmodSync, chownSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { dlopen, FFIType, read } from "bun:ffi";
 import * as C from "./core.ts";
 import { exporterEnv, keyIdOf, probe, readNoFollow, type Tokens } from "./side.ts";
 // The exporter's own privacy rules for live text, run here as root (liveFilter).
-import { configProblem, makePolicy, waitingText, type ExporterConfig } from "../surface/export/lib.ts";
+import { answerWhy, configProblem, deviceLabelOk, makePolicy, offerFor, parseSite, waitingText, type ExporterConfig, type Policy } from "../surface/export/lib.ts";
+import type { SiteFile } from "../surface/shared/v6.ts";
 
 export interface Env {
   feed: string; policy: string; options: string; surface: string; exporter: string; side: string; askpass: string; remote: string;
   link: string; // the link's own records (Cain 0.27.0): read only, for what waits on his tap
+  site?: string; // the link's site file (Cain 0.28.0): read only; beside the records (site.json) when not given
   oldKey: { path: string; id: string }; pending: string; probeNew?: (t: Tokens) => Promise<C.Answer>;
   asSurface: string[]; asCain: string[]; notice: string[]; rootUid: number; surfaceIds: [number, number];
   gitExtra: string[]; now: () => number; fetch: typeof fetch;
@@ -24,7 +26,7 @@ export const defaults = (): Env => ({
   feed: "/data/surface-feed", policy: "/data/surface-policy", options: "/data/options.json", surface: "/opt/cain/surface",
   exporter: "/opt/cain/surface/export/index.ts", oldKey: { path: C.OLD_KEY_PATH, id: C.OLD_KEY_ID }, pending: "/data/cain/surface/pending-terms.txt",
   side: "/opt/cain/feed/side.ts", askpass: "/opt/cain/feed/askpass", remote: "https://github.com/HyndeSyte/org.git",
-  link: "/data/link/state.json",
+  link: "/data/link/state.json", site: "/data/link/site.json",
   asSurface: ["/opt/cain/as-surface"], asCain: ["/opt/cain/as-cain"], notice: ["/opt/cain/notice.sh"], rootUid: 0,
   surfaceIds: [id("surface", "-u"), id("surface", "-g")], gitExtra: [], now: Date.now, fetch,
 });
@@ -151,6 +153,9 @@ export interface State {
   // Cain 0.27.0: what waits on his tap, as last read (its key), the live number for it, and his DM's id.
   // Round 2 of review, point 2: gen, the highest saveGen of the link's records used; a copy below it is never used.
   live?: { key: string; n: number; dm?: string; gen?: number };
+  // Cain 0.28.0: why the link's site file was last unusable (missing, unreadable or malformed), so it is logged
+  // once, not every tick; and the last count of devices left out for their label, logged when it changes.
+  siteWhy?: string; devicesHeld?: number;
   // Since when the link's records have been unusable (neither copy usable) once a live list was started.
   linkBad?: { since: number };
   wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
@@ -169,14 +174,52 @@ const lockTold = new Map<string, string>();
 // run copy carries: --private-terms, --config, --added-terms) and the exporter run's environment (side.ts
 // exporterEnv), the config checked the same way (configProblem). A policy that can't be made holds every text
 // (the generic line). The exporter runs the same rules again on what it is handed.
-export function liveFilter(d: { terms: Buffer; config: Buffer; added: Buffer }, env: Record<string, string | undefined>):
-  (text: string | null, title?: "first-line") => { text: string; held: boolean; why?: string } {
+export function livePolicy(d: { terms: Buffer; config: Buffer; added: Buffer }, env: Record<string, string | undefined>): Policy | null {
   try {
     const config = JSON.parse(d.config.toString("utf8")) as unknown;
     if (configProblem(config, env)) throw new Error("config");
-    const policy = makePolicy(d.terms.toString("utf8"), config as ExporterConfig, env, d.added.toString("utf8"));
-    return (text, title) => waitingText(text, policy, title);
-  } catch { return () => ({ text: "", held: true, why: "the filter couldn't be made from the policy" }); }
+    return makePolicy(d.terms.toString("utf8"), config as ExporterConfig, env, d.added.toString("utf8"));
+  } catch { return null; }
+}
+export function liveFilter(d: { terms: Buffer; config: Buffer; added: Buffer }, env: Record<string, string | undefined>):
+  (text: string | null, title?: "first-line") => { text: string; held: boolean; why?: string; cut?: true } {
+  const policy = livePolicy(d, env);
+  if (!policy) return () => ({ text: "", held: true, why: "the filter couldn't be made from the policy" });
+  return (text, title) => waitingText(text, policy, title);
+}
+
+// Cain 0.28.0: the link's site file (/data/link/site.json, shared/v6.ts SiteFile) as root reads it: through one
+// descriptor, no link followed, checked strictly and whole (export/lib.ts parseSite). Missing, unreadable or
+// malformed is no site file, with why (the snapshot still goes as version 6, with C.EMPTY_SITE); it never stops
+// a tick.
+export function readSite(path: string): { site: SiteFile | null; why: string | null } {
+  const b = readNoFollow(path, 1 << 20);
+  if (typeof b === "string") return { site: null, why: `site.json is ${b}` };
+  try { return { site: parseSite(JSON.parse(b.toString("utf8"))), why: null }; }
+  catch (x) { return { site: null, why: x instanceof SyntaxError ? "site.json is not JSON" : `site.json: ${(x as Error).message}` }; }
+}
+// What root hands the uploader of the site file (the waiting file's `site` field), filtered here as the row texts
+// are, by the exporter's own rules (which the exporter runs again): an offer only on a row sent whole with every
+// choice label passing (offerFor), each settled answer's why kept or WHY_HELD (answerWhy), only the devices
+// whose label passes (deviceLabelOk), and the pending enrollment as the link wrote it (a device id and six digits,
+// nothing he wrote; parseSite checked its shape). `held` names each offer left off and how many devices, for
+// root's report.
+export function siteInput(site: SiteFile, rows: { message: string; t: { text: string; held: boolean; cut?: true } }[], policy: Policy):
+  { site: SiteFile; held: string[]; devicesHeld: number } {
+  const offers: SiteFile["offers"] = {}, held: string[] = [];
+  for (const r of rows) {
+    const o = offerFor(r.t, Object.hasOwn(site.offers, r.message) ? site.offers[r.message] : undefined, policy);
+    if (o.offer) offers[r.message] = o.offer;
+    else if (o.why) held.push(`message ${r.message}: offer left off: ${o.why}`);
+  }
+  const devices = site.devices.filter((x) => deviceLabelOk(x.label, policy));
+  return {
+    site: {
+      v: 1, seq: site.seq, offers, answers: site.answers.map((a) => ({ ...a, why: answerWhy(a.why, policy).why })), devices,
+      pending: site.pending ? { id: site.pending.id, code: site.pending.code } : null,
+    },
+    held, devicesHeld: site.devices.length - devices.length,
+  };
 }
 
 export function makeFeed(e: Env) {
@@ -393,8 +436,13 @@ export function makeFeed(e: Env) {
   // brings back rows the page already moved past. `older` says the other copy was set aside though it looked
   // newer. The full texts never leave root: each is filtered here (filterText) and only the excerpt that
   // passed, or null for the generic line, goes in the file the uploader reads; `held` lists the rest for root's
-  // own report.
-  function waiting(now: number, d: Digests): { key: string; file: string | null; bad?: string; older?: string; held: string[] } {
+  // own report. Cain 0.28.0: the link's site file goes in that file too (its `site` field), filtered here the
+  // same way (siteInput); `offersHeld` lists each offer left off, for root's report. Its seq and a digest of its
+  // answers, devices and pending enrollment are in the key (C.liveKey), so a settled answer, a new device or a
+  // new enrollment makes an upload due. Review round 2: the `site` field always goes, C.EMPTY_SITE when the
+  // site file is missing or malformed, so the snapshot is version 6 whenever rows go up and never falls back to
+  // a version 5 the Worker would refuse at a stored version 6's revision.
+  function waiting(now: number, d: Digests): { key: string; file: string | null; bad?: string; older?: string; held: string[]; offersHeld?: string[] } {
     const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
     const r = C.linkRead(rd(e.link), rd(`${e.link}.2`));
     const hold = (why: string) => ({ key: st.live?.key ?? "none", file: null, bad: why, held: [] });
@@ -402,22 +450,42 @@ export function makeFeed(e: Env) {
     if (st.live?.gen !== undefined && r.gen < st.live.gen) return hold(`${C.LINK_UNREADABLE}: ${C.LINK_BEHIND} (save ${r.gen}, ${st.live.gen} used${r.older ? `; ${r.older}` : ""})`);
     const older = r.older ? `the link's newer copy was set aside (${r.older}), so its other copy (save ${r.gen}) was used` : undefined;
     const w = C.waitingOf(r.state, now, st.live?.dm);
-    const key = C.waitingKey(w);
+    // Cain 0.28.0: the link's site file, when there is a usable one (readSite); its trouble is logged once.
+    const sr = readSite(e.site ?? join(dirname(e.link), "site.json"));
+    // Review round 3: version 6 only once the link has seen the Worker take answers (its site-live file). Before
+    // that the Worker may be the one before it, which refuses version 6, and nothing of version 6 is stored, so
+    // version 5 is safe. From then on, always version 6 (C.EMPTY_SITE when the site file is missing or malformed).
+    const live = existsSync(join(dirname(e.site ?? join(dirname(e.link), "site.json")), "site-live"));
+    if (sr.why !== (st.siteWhy ?? null)) { if (sr.why) log(`no answer offers on the site: ${sr.why}`); else log("the link's site file is read again"); }
+    st.siteWhy = sr.why ?? undefined;
+    const key = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null);
     if (!w) return { key, file: null, held: [], ...(older ? { older } : {}) };
     if (st.live?.key !== key || st.live.dm !== w.dm) st.live = { key, n: C.nextLive(st.live?.n, now), dm: w.dm, gen: st.live?.gen };
     st.live.gen = Math.max(st.live.gen ?? 0, r.gen);
-    const check = filterText(d);
+    const policy = livePolicy(d, filterEnv());
+    const check = policy ? (text: string | null, title?: "first-line") => waitingText(text, policy, title) : liveFilter(d, filterEnv());
     const held: string[] = [];
-    const rows = w.rows.map((x) => {
-      const t = check(x.text, x.title);
+    const checked = w.rows.map((x) => ({ x, t: check(x.text, x.title) }));
+    const rows = checked.map(({ x, t }) => {
       if (t.held) held.push(`message ${x.message}: ${t.why ?? "held"}: ${x.text === null ? "(no text)" : JSON.stringify(x.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
       return { message: x.message, text: t.held ? null : t.text, posted: x.posted, item: x.item };
     });
-    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows }), held, ...(older ? { older } : {}) };
+    // With no policy every text is held, so nothing of the site file goes either but the pending enrollment
+    // (no words in it): still version 6.
+    let site: SiteFile = { ...C.EMPTY_SITE, pending: sr.site?.pending ?? null }, offersHeld: string[] = [];
+    if (sr.site && policy) {
+      const s = siteInput(sr.site, checked.map(({ x, t }) => ({ message: x.message, t })), policy);
+      site = s.site;
+      offersHeld = s.held;
+      if (s.devicesHeld !== (st.devicesHeld ?? 0)) log(`${s.devicesHeld} enrolled device(s) left off the site for their label`);
+      st.devicesHeld = s.devicesHeld;
+    }
+    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows, ...(live ? { site } : {}) }), held, offersHeld: live ? offersHeld : [], ...(older ? { older } : {}) };
   }
   // The exporter's rules for live text, on the policy root pinned for this run and the exporter run's own
   // environment (liveFilter).
-  const filterText = (d: Digests) => liveFilter(d, exporterEnv(undefined, join(e.feed, "uploader")));
+  const filterEnv = () => exporterEnv(undefined, join(e.feed, "uploader"));
+  const filterText = (d: Digests) => liveFilter(d, filterEnv());
   // The uploader's input of live rows lasts one tick: removed before the tick and after it, whatever it
   // ended in (an upload, a failure, a skip), so no copy outlives the run that read it.
   const unpinWaiting = () => { waitingPinned = false; rmSync(join(run, "waiting.json"), { force: true }); };
@@ -540,6 +608,7 @@ export function makeFeed(e: Env) {
     const c = check(gone);
     // Round 2 of review: the texts root held, with their rule, in root's own report (never the uploader's).
     if (live.held.length) c.text = Buffer.concat([c.text, Buffer.from(`\nlive texts held by the feed (each sent only as the generic line, with its link):\n${live.held.join("\n")}\n`)]);
+    if (live.offersHeld?.length) c.text = Buffer.concat([c.text, Buffer.from(`\nanswer offers left off by the feed (each row shown without its buttons):\n${live.offersHeld.join("\n")}\n`)]);
     if (!enabledOk) {
       if (dryLine(c, d2.owner, now, stale)) st.dryFail = undefined;
       else st.dryFail = { key: dk, at: now, n: st.dryFail?.key === dk ? st.dryFail.n + 1 : 1 };

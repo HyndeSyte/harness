@@ -608,6 +608,8 @@ class Controller:
             return
         if self.handovers is not None and self.handovers.answer is None:
             self.handovers.answer = lambda callback, text: self.api.answer_callback(callback, text)
+        if self.handovers is not None and self.handovers.site_result is None and hasattr(self.api, "site_result"):
+            self.handovers.site_result = lambda callback, press: self.api.site_result(callback, press)
         if self.ledger.fenced or migrate.restore_staged(self.ledger.path):
             self._fence()
             self._fenced_tick()
@@ -881,7 +883,12 @@ class Controller:
             age = None if stalled else self._tap_age(row)
             if age is not None and age <= self.TAP_REPLAY_S:
                 log.warning("a tap the last run didn't finish is taken now")
-                self.handovers.give_back([handover.Handover(kind="press", press=p, journaled=True)])
+                again = handover.Handover(kind="press", press=p, journaled=True)
+                if p.get("app") == handover.SITE_APP:
+                    # Cain 0.28.0 review round 2: its reply was lost with the last run, so its result goes to the
+                    # link by itself once it has one.
+                    again.late, again.on_late = True, self.handovers.site_late
+                self.handovers.give_back([again])
             else:
                 late.append(p)
                 clock_tap = clock_tap or (stalled and self._choice_kind(p) == "migration_clock")
@@ -3161,16 +3168,20 @@ class Controller:
             self._refuse_tap(h, handover.UNRECORDED_TAP, journaled=False)
             return
         h.intent = journaled                   # seventeenth round: from here an exception leaves it unknown
-        self._press_inner(h, p)
+        # Cain 0.28.0: the press's result goes back in the reply ("press": "ok", or the refusal's reason), with what
+        # the card would have said to him alone, so an answer from his site is applied only on that yes.
+        out = self._press_inner(h, p)
+        got, said = out if isinstance(out, tuple) else (None, "")
+        got = got or "not taken"
         # Fourteenth round: answered (and struck off the tap journal) only once what it did is committed.
         # Fifteenth round: the commit is written in the journal itself first, so a replay never acts twice, even
         # after the ledger is put back from a backup that predates it. Sixteenth round: its result is checked.
         if journaled and not self.handovers.journal_commit(p):
             log.error("a tap was carried out but its outcome couldn't be written to the tap journal")
             told = self.handovers.tell(h, self.COMMIT_UNRECORDED)
-            h.finish("ok", self.COMMIT_UNRECORDED, journal_commit=False, told=told)
+            h.finish("ok", self.COMMIT_UNRECORDED, journal_commit=False, told=told, press=got)
             return                             # kept: the next start settles it by the records and the calendar
-        h.finish("ok")
+        h.finish("ok", said, press=got)
         if self.handovers is not None:
             self.handovers.journal_done(p)
 
@@ -3178,11 +3189,17 @@ class Controller:
                          "records are ever put back from a backup, it reads your calendar before doing anything with "
                          "this tap again.")
 
-    def _press_inner(self, h, p) -> None:
+    def _press_inner(self, h, p) -> tuple[str | None, str]:
+        """What the press did: ("ok", "") once the card took it, the card's refusal reason with what it would have
+        said to him alone, or None when nothing was taken."""
         owner = self.config.owner_user_id
         cid = str(p.get("custom_id", ""))
+        site = p.get("app") == handover.SITE_APP
+        self.callbacks.site_said = ""          # review round 4: cleared at the start of each press, nothing carried over
         if not cid.startswith(DISCORD_PREFIX):
-            return
+            return None, ""
+        if site and cid in (STOP, RESUME):
+            return "refused", "Stop and Turn back on are tapped in Discord only."
         if cid in (STOP, RESUME):
             text = self.commands._stop("") if cid == STOP else self.commands._resume("")
             with self.ledger.tx() as db:
@@ -3190,7 +3207,7 @@ class Controller:
                                     text=text, db=db)
                 if cid == RESUME and not commands.is_paused(self.ledger):
                     commands.card_stopped(self.ledger, owner, db)   # what he asked meanwhile
-            return
+            return "ok", ""
         try:
             inc = Incoming(update_id=int(p["id"]), kind="callback", user_id=owner,
                            chat_id=owner, chat_type="private",
@@ -3198,13 +3215,14 @@ class Controller:
                            callback_id=f"{p.get('app', '')}:{p.get('token', '')}",
                            callback_data=cid[len(DISCORD_PREFIX):])
         except (KeyError, ValueError, TypeError):
-            return
+            return None, ""
         if h.journaled and self.ledger.db.execute(
                 "SELECT 1 FROM updates WHERE bot_id=? AND update_id=? AND kind='callback'",
                 (self.ledger.bot_id(), inc.update_id)).fetchone():
-            return                             # a journaled tap the last run already took: not taken twice
+            return "already taken", ""         # a journaled tap the last run already took: not taken twice
         self.ledger.ingest([Decision(inc, True, None, None)])
-        self.callbacks.handle(inc)
+        got = self.callbacks.handle(inc)
+        return str(got or ""), (self.callbacks.site_said if site else "")
 
     def _handover(self, h) -> None:
         """Cain says he asked for a calendar change. Read the DM and act on his own words, never

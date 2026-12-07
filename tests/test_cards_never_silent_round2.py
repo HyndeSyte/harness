@@ -37,7 +37,7 @@ from fake_caldav import no_network  # noqa: F401  (autouse)
 class SizedLink(Link):
     """The link, refusing (400, for good) a message over Discord's 2000 characters, as Discord does."""
 
-    def card(self, text, rows, kind, expires=None, op=None, after=None, role=None):
+    def card(self, text, rows, kind, expires=None, op=None, after=None, role=None, ordinary=None):
         if render.units(text) > render.DISCORD_LIMIT:
             self.calls.append(op)
             raise LinkError(400, "Discord refused it: too long")

@@ -23,6 +23,7 @@ import { createHash } from "node:crypto";
 import { isIsoTime, isRevision, signedBytes } from "../shared/canonical";
 import { keyList, verifyVerdict, type KeyEntry } from "../shared/snapshot";
 import { DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE } from "../shared/v5";
+import { DOWNGRADE_V6 } from "../shared/v6";
 import {
   buildSnapshot,
   configProblem,
@@ -114,7 +115,8 @@ const USAGE = `usage:
       file, ~/${DEFAULT_REPORT}; without --report, counts only)
   bun run surface/export ... --unattended (with --dry-run --key --report, or --put --approved --approve)
       [--added-terms <file>] [--history-reset]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
-      [--waiting <file>]   (Cain's App's feed: what waits on his tap in Discord; builds version 5; README, Needs you)
+      [--waiting <file>]   (Cain's App's feed: what waits on his tap in Discord; builds version 5, or version 6
+      when the file carries the link's site file as its "site" field; README, Needs you)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
   bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
   bun run surface/export --keygen <dir>`;
@@ -369,8 +371,8 @@ export async function upload(url: string, body: string, id: string, io: IO, fail
     if (out.kind === "rejected") {
       console.error(`${where}: ${out.status}${out.message ? " " + out.message : ""}`);
       // Round 2 of review: a 409 in a fixed form the Cain App's feed reads (shared/v5.ts): the Worker's
-      // DOWNGRADE by name, any other with the Worker's own words (one line, cut at MESSAGE_MAX).
-      if (out.status === 409) console.error(out.message === oneLine(DOWNGRADE) ? REFUSED_DOWNGRADE : `${REFUSED_409}${out.message || "(no reason given)"}`);
+      // DOWNGRADE (or its version 6 twin) by name, any other with the Worker's own words (one line, cut at MESSAGE_MAX).
+      if (out.status === 409) console.error(out.message === oneLine(DOWNGRADE) || out.message === oneLine(DOWNGRADE_V6) ? REFUSED_DOWNGRADE : `${REFUSED_409}${out.message || "(no reason given)"}`);
       if (unresolved) return settle(url, id, io, `the first attempt's outcome is unresolved, a later try was refused (${out.status})`);
       console.error(`upload: server rejection; nothing stored.`);
       return out;
@@ -489,7 +491,8 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   const addedFile = flagValue(args, "--added-terms");
   const configFile = arg(args, "--config");
   // Cain 0.27.0: the link's open asks and cards, as the feed hands them in (lib.ts parseWaiting): read once,
-  // refused whole when malformed; with it the snapshot is version 5.
+  // refused whole when malformed; with it the snapshot is version 5. Cain 0.28.0: with a "site" field in it too
+  // (the link's site file, lib.ts parseSite), version 6, with the enrollment waiting on his tap signed in it.
   const waitingFile = flagValue(args, "--waiting");
   const putUrl = arg(args, "--put");
   const dryRun = args.includes("--dry-run");
@@ -700,7 +703,11 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       `Dry run: ${s.items.length} items (${built.stale} stale), ${built.themed} counted by theme, ${s.excluded_rows} rows left out, ${s.skipped_rows} skipped, ${s.unwritten_rows} with no line in state/surface.md yet. Nothing written.`,
     );
     console.error(`Dry run, items per area: ${areaLine(built)}.`);
-    if (s.version === 5) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} shown only as "a question waits", ${s.waiting_more} more counted only.`);
+    if (s.version === 5 || s.version === 6) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} shown only as "a question waits", ${s.waiting_more} more counted only.`);
+    if (s.version === 6 && built.site)
+      console.error(
+        `Dry run: ${built.site.offers} answerable from the site, ${built.site.offersHeld.length} offers left off; ${s.answers.length} settled answers (${built.site.whysHeld} with the reason held); ${s.devices.length} devices (${built.site.devicesHeld} left out for their label). ${s.pending ? "One enrollment" : "No enrollment"} waiting on his tap.`,
+      );
     if (gateRefusal) console.error(`Dry run: the gate would refuse to sign: ${gateRefusal}.`);
     // The approval: the signed-bytes file and the SHA-256 of exactly those canonical signed bytes, only
     // when they can be uploaded (a key, a record revision, the gate passes, nothing fails --strict,
@@ -955,7 +962,7 @@ export function suggestion(l: LeftoverAt, capitalised: boolean): string {
 // The dry run's private report: the warning line, the approval flags, then every strict failure with
 // its place, field and word and a suggested line, then the name-like words.
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
-export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
+export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows" | "site">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
   const lines = [PRIVATE_REPORT, ""];
   lines.push(
     approval
@@ -980,6 +987,11 @@ export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" |
     lines.push("", "live texts held (each shown on the site only as the generic line, with its link):");
     for (const h of b.waitingHeldRows)
       lines.push(`message ${h.message}: ${h.why}: ${h.text === null ? "(no text)" : JSON.stringify(h.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
+  }
+  // Version 6: each answer offer left off its row (the row shows, without buttons), with why.
+  if (b.site?.offersHeld.length) {
+    lines.push("", "answer offers left off (each row shown without its buttons):");
+    for (const h of b.site.offersHeld) lines.push(`message ${h.message}: ${h.why}`);
   }
   // Unattended (Cain 0.24.0): the digests of the rows up only through the large word list or the allow list.
   if (prints) lines.push("", `${ROW_PRINTS}${prints.join(" ")}`);
