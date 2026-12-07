@@ -686,6 +686,9 @@ or the signing key, and never try. A term of his that must stay home goes in wit
 Build job whose pull request adds exactly the status's key-list line to surface/public-keys.txt and marks
 the old key `:retired` (`bun surface/check-keys.ts --rotation <main's file> <that line>` must pass); the
 rest of the rotation is his, at his laptop (DOCS, The surface feed). Never put a row or a snapshot anywhere.
+- A new filter run reaches him from the App itself as a card, "Your site is paused: turn the new filter run on?", with Turn
+  on and Keep off. Leave the tap to him and show nothing of your own for it: you can't turn a filter on, and the App says
+  on the card what happened.
 - Needs you on his site (0.27.0) comes first from what waits on his tap in Discord: each open ask, Ship card
   or card with buttons, in the words he saw, its age and a link to that message. The App reads it from the
   link's records by itself; it leaves the site once answered, expired or its buttons come off. Don't copy an

@@ -243,7 +243,8 @@ Things on your list marked for you follow, as things to do.
 
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
 key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and
-time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled`, `old/` (the old key,
+time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled`, `pending` and `declined` (0.27.6: see The filter
+card), `old/` (the old key,
 read once as Cain), `mirror` (root's own clone of the record from GitHub, read with `github_token`, never
 pushed), `key/` (the fresh key, the uploader's alone) and `uploader/` (the uploader's own HOME and TMPDIR,
 0700). `/data/surface-policy` holds your
@@ -293,9 +294,81 @@ variables that script reads.
    line and retires the old key. After its Ship, from that main: the key list pipe and `wrangler pages deploy`
    (surface/README.md, Deploy by hand), then the live check.
 6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line,
-   "Your site is paused for a new filter", with the counts and the filter's id. To turn that filter on, at the Pi
-   (0.27.2: the command is here, not in the message, which is read on a phone):
-   `echo <id> | sudo docker exec -i $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'`.
+   "Your site is paused for a new filter", with the counts. Since 0.27.6 the run also comes as a card in your Discord DM,
+   "Your site is paused: turn the new filter run on?", with Turn on and Keep off (The filter card, below). Only if the card
+   can't be posted ("Your site's filter card didn't get through" reaches you), at the Pi, with the SSH App:
+   1. `sudo docker exec $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) bun /opt/cain/feed/main.ts waiting`
+      prints the waiting run's counts, as the card would say them, its generation (16 letters and digits) and the command
+      that turns it on. Check the counts are the run you mean.
+   2. Run the command it printed:
+      `sudo docker exec $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) bun /opt/cain/feed/main.ts enable <generation>`.
+      It turns exactly that run on, through the same check as Turn on. It answers "turned on", "already turned on", or why
+      nothing changed (busy: run it again in a minute; another run waits: back to step 1; none waits; the run was kept off; an
+      answer file can't be read: see below).
+      If it says it isn't certain the answer was kept (a disk error), run it again: it says what is kept.
+   3. Within a few minutes the site uploads.
+
+**The filter card (0.27.6).** A dry run that passes becomes one request with its own generation (16 random hex characters,
+never made twice), bound to the run's id, the filter's digest and the exporter's code, which the feed keeps in its own state.
+Since the first review round: no request is made unless the filter digest and the exporter's code, computed again then and the same
+as at the run's start, are 16 lowercase hex (otherwise it counts as a failed dry run, with its alarm). `pending` is written or removed
+at once, under the answers lock, when a run makes or ends a request, and that whole binding (run id, generation, filter digest,
+exporter) is compared everywhere an answer or `pending` is kept, consumed or read back, by the link's card and your tap's intent
+too. A request made under another filter digest or exporter (an App update) is retired with its `pending` and its card, and the
+dry run runs again for a fresh card. A request that ends without an answer has its card's buttons taken off ("This filter run ended
+without an answer").
+The feed writes `pending` (root's 0600, with the counts) to name that request and hands the run's id and generation to the link
+on its root socket (`POST /feed-dry`, a route only root opens). The link posts the card only for the request `pending` names,
+built from `pending`'s own counts. A newer request's card replaces the older one. A failed dry run ends the request waiting
+before it. While the card is up the feed asks again hourly; the link then reads the card in Discord and posts it again only when
+Discord says it was deleted. A read that can't tell counts as a failed try.
+
+Two locks keep the switch safe. The feed's minute holds `/data/surface-feed/.lock` for its whole run, so no second run starts;
+it never lets it go partway. The answers (`pending`, `enabled`, `declined`) have their own `.answers.lock`, taken briefly, for
+local reads and writes only, by your tap, the shell command and the feed's own writes of `pending`. A tap never waits on the
+feed's minute. If either lock can't be taken the feed writes none of those files and says so in its status.
+
+Your tap is checked as every tap is (you, in your DM, on a card unchanged and not answered), then its button. Then the link
+asks Discord to acknowledge the tap. If Discord doesn't confirm it, nothing changes and nothing is kept: Discord shows the tap
+failed, and you tap again. Once confirmed, your intent is kept in the link's records, then the switch is committed under the
+answers lock: both answers are read first (one that can't be read refuses, never counts as none), the opposite answer already
+kept for this run refuses yours (you're told which one stands), and `pending` must name exactly this generation. Then `enabled`
+(Turn on) or `declined` (Keep off) is written whole as `<run id> <generation> <filter digest> <exporter>` and `pending` removed.
+A disk error after the rename is read back: done if the answer is there, otherwise you're told it couldn't be confirmed. The
+outcome is recorded, the card edited (a failed edit is tried again by the link's usual sweep, never by writing the switch
+again) and a private reply sent. Each tap's reply is kept on its own and never replaced by a later
+tap's; if the link stops partway, it settles the tap within a minute from the answer on disk. Discord's reply address for a tap
+is kept in memory only (the link's records keep the tap's id). A reply that can't be sent within its 15 minutes, or at all after
+the link restarted, raises its own alarm, "Your tap on your site's filter card wasn't answered" (naming the tap's time); the tap is
+kept until notice.sh has taken that alarm (its exit 0, which an alarm already standing also gives; anything else isn't told), and
+marked so it isn't raised again. That alarm is apart from the card's own ("Your site's filter card didn't get through"): the card
+posting, the feed's checks and a request ending never clear it. Only the link clears it, once a tap it was raised for while its
+answer was still owed is settled or its reply delivered, and no other tap stands told. The folder's sync after a write is tried
+three times; if it still fails the answer is reported as not certain, never as kept.
+
+Review round 2 (0.27.6). A dry run's new request (or the end of one) is one step under the answers lock: `pending` is written or
+removed first, then the feed's card state is saved, so a tap or the shell command can never commit a request the feed has already
+replaced. If that lock is busy no request is made and the dry run runs again the next minute, with no failure counted. A request
+replaced while it waited unanswered is marked gone in the feed's own record, so an answer to it, however it got there, never turns
+uploads on; a tap still owed on a card a newer request replaced is settled as that ("A newer filter run replaced this card"). The
+link reuses a card only when its record carries all four fields of the request and its two buttons are there, in its record and in
+Discord; any other card is retired and a new one posted. An answer already on disk for a retried tap, a recovered tap or the shell
+command is confirmed only after the folder syncs; if it doesn't, the answer stays not certain. The answer-file alarm is raised or
+cleared after the answers lock is let go, never while it is held. The shell command names why an unreadable `pending` can't be read.
+
+If `enabled` or `declined` can't be read (damaged, or not a file), nothing is uploaded, every tap answers that your answer
+can't be saved right now, and "Your site's filter answer can't be read" names the file and the command that clears it, at the Pi:
+`sudo docker exec $(sudo docker ps -q -f name=0fcc2575_cain) rm -rf /data/surface-feed/<that file>`; then tap the card again.
+It clears by itself once both files read.
+
+The feed uploads only when `enabled` carries all four of the run id, generation, filter digest and exporter of its own record
+of that run's newest request, under the filter and exporter in force; the jump and word-list holds still run first. An
+`enabled` holding a run id alone (written by hand before 0.27.6) counts only for a run never made into a request. Keep off holds
+the site until the filter changes. A run waiting from before 0.27.6 (it has no generation) no longer holds: after installing
+the dry run runs again and that new run gets its card on the first tick, even if a word-list ask already went that day. If the link doesn't take the card, the feed tries again after 5, 10, 20
+and 40 minutes, then hourly, and the fifth failed try in a row (asks for a card already posted included) raises the alarm above,
+once for that request. That alarm has its own group and clears once a try takes or the request ends. Cain can't
+turn a filter on: he isn't root and none of his routes reaches the tap.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
@@ -307,8 +380,9 @@ again), "Your site's record isn't fresh" (no fetch for a day; it clears once the
 matches GitHub), "Your site held an upload" or "...an empty list", "Your site's keys need you" (options
 unset or the old key unchecked a day after the first start, the rotation unproven a day, failing after
 uploads began, any probe answered 200, or the token 30 days from expiring), "Your site's feed is waiting on
-its setup" (the key list, the record or your filter files still missing a day on; it clears by itself) and
-"Your site's dry run". Setup's day of grace runs from the first blocked minute until every prerequisite is met,
+its setup" (the key list, the record or your filter files still missing a day on; it clears by itself),
+"Your site's dry run", and (0.27.6) "Your site's filter card didn't get through" and "Your site's filter answer can't be read"
+(The filter card, above; each clears by itself). Setup's day of grace runs from the first blocked minute until every prerequisite is met,
 whatever stood in the way meanwhile; the setup alarm comes again when the reason changes. A good upload always
 clears the first, the lock one, the two held ones and the keys one.
 

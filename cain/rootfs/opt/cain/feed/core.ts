@@ -105,7 +105,7 @@ export function gate(c: Counts, base: number, prints: string[], known: string[],
 export const GROUPS: Record<string, string> = {
   "surface-off": "surfaceoff", "surface-dropped": "surfacedrop", "surface-empty": "surfaceempty", "surface-rotation": "surfacerot",
   "surface-lock": "surfacelock", "surface-stale": "surfacestale", "surface-setup": "surfacesetup", "surface-ready": "surfaceready",
-  "surface-dryrun": "surfacedry", "surface-stopped": "surfacewd",
+  "surface-dryrun": "surfacedry", "surface-stopped": "surfacewd", "surface-card": "surfacecard", "surface-answer": "surfaceanswer",
 };
 export const FAILURES = ["surface-off", "surface-dropped", "surface-empty", "surface-rotation", "surface-lock"];
 // At most one dry run ask a day because of the word-list gate.
