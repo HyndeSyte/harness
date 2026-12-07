@@ -1983,14 +1983,10 @@ export function liveExcerpt(text: string, title?: "first-line"): string {
   return (sp > 0 ? cut.slice(0, sp) : cut).replace(/[\s,;:.-]+$/, "") + "...";
 }
 
-// Cain 0.27.6, review round 1: the name step, used only to build a waiting row's text (never by the gate: liveTextProblem
-// and checkSignedV5 keep properNounGate on the allow list as before). Only a token the configured name rules positively
-// call a name is replaced: a part of a configured name (owner_names or names, the owner's own included) and a word only
-// the name lists hold (name-words.txt [names], not a month or weekday). Each becomes "someone" ("someone's"), never
-// "you", at the start of a line too ("Someone ..."). A capitalised word they can't classify (a word that is also an
-// ordinary word, name-words.txt [common], like "Mark", "Will" or "Rose"; an initial; a month; a word on no list, like
-// "Bartholomew") makes it null: the row then stays generic. What the stand-ins leave of the line is judged on the
-// excerpt the row will show, by standInProblem below (round 2 of review), not on the whole text.
+// Cain 0.27.6: the name step, only for building a waiting row's text (the gate is unchanged). Only a token the
+// configured name rules call a name (a part of owner_names or names, or a word only name-words.txt [names] holds)
+// becomes "someone" ("Someone" at a line's start), never "you". Any other capitalised word the gate catches ("Mark",
+// "Will", "Rose", "Bartholomew") makes it null, so the row stays generic.
 const STAND_INS = new Set(["someone", "someone's"]);
 export function namesReplaced(text: string, policy: Pick<Policy, "ownerNames" | "names" | "allowWords">): string | null {
   const everyone = [...policy.ownerNames, ...policy.names];
@@ -2004,11 +2000,8 @@ export function namesReplaced(text: string, policy: Pick<Policy, "ownerNames" | 
   return g.text.replace(/^(\s*)someone/, "$1Someone");
 }
 
-// Cain 0.27.6, review round 2: what the stand-ins leave of the excerpt that will actually be shown (only the excerpt
-// is sent, so only the excerpt is judged), or null when it can go. A stand-in that opens the line as a vocative
-// ("Someone, is the packet filed?", or set off by a dash: "Someone - is it filed?") says a name was there and little else, and a line that is mostly stand-ins says
-// the same: so the row stays generic when a stand-in opens the excerpt, and when the stand-ins are more than one or
-// more than a third of the excerpt's content words (the words TOKEN counts).
+// Cain 0.27.6: judged on the excerpt the row will show. Generic when a stand-in opens it as a vocative (set off by a
+// comma, colon or dash), or the stand-ins are more than one or more than a third of its words.
 export function standInProblem(excerpt: string): string | null {
   const words = excerpt.match(TOKEN) ?? [];
   const stand = words.filter((w) => STAND_INS.has(fold(w))).length;
@@ -2024,12 +2017,8 @@ export function standInProblem(excerpt: string): string | null {
 // line, the normal form). A text held at either step, or none (the link keeps none, or it was too long to
 // check), is WAITING_GENERIC: the row then carries only its link. `why` names the rule, for the private
 // report only.
-// A text held only for a name (a configured one, or a capitalised word off the lists) goes with each name replaced
-// (namesReplaced) when the full, unchanged gate then passes on what is left and on its excerpt, and the excerpt the
-// row will show still says something of its own (standInProblem, round 2 of review); otherwise, and for any
-// other hit (a private term, a stem, an amount, the marker, an unknown word), the row stays generic. A row the feed
-// marked as one of the link's own notices (`notice`, the kind the link recorded) shows that kind's fixed line, and
-// the result carries that kind, for the signing gate; a text that only reads like one is checked like any other.
+// Cain 0.27.6: a text held only for a name goes with the names replaced when the unchanged gate passes the result and
+// its excerpt and standInProblem finds nothing. A row the feed marked with a notice kind shows that kind's fixed line.
 const NAME_ONLY = new Set(["a configured name", "a capitalised word off the lists"]);
 export function waitingText(text: string | null, policy: Policy, title?: "first-line", notice?: string): { text: string; held: boolean; why?: string; named?: true; notice?: string } {
   const held = (why: string) => ({ text: WAITING_GENERIC, held: true, why });
@@ -2069,8 +2058,7 @@ export function waitingRows(
   const sorted = [...input.rows].sort((a, b) => b.posted - a.posted || (a.message < b.message ? -1 : 1));
   const rows: ExportWaiting[] = [];
   const heldRows: { message: string; why: string; text: string | null }[] = [];
-  // Cain 0.27.6, review round 2: the notice kind the link recorded for each row that carries a fixed line, by that
-  // row's link, for the signing gate (RecordedNotices). It never goes into the snapshot.
+  // Cain 0.27.6: each fixed-line row's recorded kind, by its link (RecordedNotices); never in the snapshot.
   const notices = new Map<string, string>();
   let more = 0;
   for (const r of sorted) {
@@ -2346,8 +2334,7 @@ export function plainSignedCopy(s: unknown, keyIdHex: string): Signed | SignedV4
 export function checkSigned(value: unknown, policy: Policy): void {
   checkSignedAs(value, policy);
 }
-// The gate with the notice kinds of a snapshot the trusted path built (gateBuiltForSigning); module-private, so no
-// caller can hand kinds in. Without them (every public entry point) a fixed notice line goes through the ordinary rules.
+// Module-private: only gateBuiltForSigning and signGated pass kinds (see BUILT_NOTICES).
 function checkSignedAs(value: unknown, policy: Policy, notices?: RecordedNotices): void {
   const version = isPlainObject(value) ? Object.getOwnPropertyDescriptor(value, "version")?.value : undefined;
   if (version === SNAPSHOT_VERSION_5) return checkV5(value, policy, notices);
@@ -2413,10 +2400,7 @@ function checkV5(value: unknown, policy: Policy, notices?: RecordedNotices): voi
   // every stem, the proper-noun gate, configured names, the private marker), whatever built the snapshot.
   threadItems(s.waiting, "snapshot.waiting").forEach((raw, i) => {
     const row = raw as { text: string; link: string };
-    // Cain 0.27.6: the generic line is a constant written in code, so it carries nothing of his. So is each of the
-    // link's four notice lines, but only for the row buildSnapshot recorded as that very kind (`notices`, by the row's
-    // link, reaching here only through gateBuiltForSigning). Any other row holding that text, and every row on the
-    // public entry points, goes through the rules below.
+    // Cain 0.27.6: constant lines carry nothing of his; a notice line passes only for the row recorded as that kind.
     if (row.text === WAITING_GENERIC) return;
     if (FIXED_LINES.has(row.text) && notices && noticeLine(notices.get(row.link)) === row.text) return;
     const p = liveTextProblem(row.text, policy);
