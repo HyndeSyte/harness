@@ -2,7 +2,7 @@
 // on a local stand-in record, a stand-in exporter that logs each call (a put is the only network) and a
 // stand-in Worker. The real exporter's unattended mode is tested in surface/export/unattended.test.ts, and
 // the probes against the real Worker in surface/worker/workerd/suite.workerd.ts. Invented values only.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, chmodSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -13,6 +13,10 @@ import { liveFilter, makeFeed, readOptions, resetLockLib, spawnAs, takeLock, tre
 import { UP_HOME } from "../rootfs/opt/cain/feed/side.ts";
 import { signedBytes, wellFormed } from "../rootfs/opt/cain/surface/shared/canonical.ts";
 import { EXIT_DRY_REFUSED } from "../rootfs/opt/cain/surface/export/index.ts";
+
+// These tests run real git and child processes; since the image test builds beside them in CI, a busy runner can take
+// one past bun's 5-second default (one took 5.2 s that takes 3 s alone). 30 seconds is room, not a wait.
+setDefaultTimeout(30_000);
 
 const OPT = join(import.meta.dir, "..", "rootfs", "opt", "cain");
 const sh = (cwd: string, ...a: string[]) => {
