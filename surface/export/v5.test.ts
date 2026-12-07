@@ -502,7 +502,7 @@ const recorded = (kinds: Record<string, string>, o: { dm?: string | null; mode?:
 // Fix round 3 of 0.27.6: the signing path accepts the link's records only when root owns them and every folder above
 // them, so the seam's copy is made root's: directly when this runs as root, otherwise through passwordless sudo (the CI
 // runner has it; without it these tests fail, never skip). The copy keeps the file's mode, plus read for all, so this
-// test's own user can read it; its folder is a fresh one under /opt, root's and writable by no one else.
+// test's own user can read it; its folder is a fresh one in a system folder only root can write, root's and writable by no one else.
 const asRoot = (args: string[]) => {
   const r = Bun.spawnSync(process.getuid?.() === 0 ? args : ["sudo", "-n", ...args]);
   if (r.exitCode !== 0) throw new Error(`as root: ${args.join(" ")}: ${r.stderr.toString().trim()}`);
@@ -513,7 +513,14 @@ let copies = 0;
 afterAll(() => { if (rootBase) asRoot(["rm", "-rf", rootBase]); });
 function rootCopy(file: string, owner = 0): string {
   if (!rootBase) {
-    rootBase = asRoot(["mktemp", "-d", "/opt/link-records-test-XXXXXX"]);
+    // The first system folder that root alone owns and can write, every folder above it too (a CI runner's /opt is 0777).
+    const rootOnly = (dir: string): boolean => {
+      const st = lstatSync(dir);
+      return !st.isSymbolicLink() && st.uid === 0 && !(st.mode & 0o022) && (dirname(dir) === dir || rootOnly(dirname(dir)));
+    };
+    const base = ["/var/lib", "/usr/local", "/opt", "/srv"].find((d) => { try { return rootOnly(d); } catch { return false; } });
+    if (!base) throw new Error("no system folder only root can write");
+    rootBase = asRoot(["mktemp", "-d", `${base}/link-records-test-XXXXXX`]);
     asRoot(["chmod", "755", rootBase]);
   }
   const d = join(rootBase, String(++copies));
