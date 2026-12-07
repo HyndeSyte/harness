@@ -1248,13 +1248,16 @@ Scripts: Edit, Cloudflare Pages: Edit and Workers Routes: Edit on the zone.
 **Order: the Worker first, then the app**, then the live check. (The Worker accepts the app's current
 and new builds alike; an app deployed before its Worker could ask for something the old Worker lacks.)
 
-**Snapshot version 6 with `pending` (Cain 0.28.0): the whole order.** Regenerate the Worker's deploy file
-with `deploy-config.ts` (step 3), deploy the Worker, then the site (step 4), one straight after the other.
-Cain 0.28.0 may be installed before or after them (a Ship installs it as soon as it lands): until its link sees
-the Worker take answers (the first 200 from `GET /answers` on the ingest host, kept as `/data/link/site-live`),
-its feed keeps uploading version 5 and its link stays quiet on the Worker's 404. The first upload after that is
-version 6, so deploy the site right after the Worker: an older site can't read version 6. Rolling the Worker
-back once a version 6 is stored leaves the site on its last snapshot (version 5 is refused at that revision).
+**Snapshot version 6 with `pending` (Cain 0.28.0): the whole order, site first this once.** Deploy the site
+(step 4) first, then regenerate the Worker's deploy file with `deploy-config.ts` (step 3) and deploy the Worker.
+The new site reads version 5 as before and shows no set-up and no answer buttons (so it posts nothing to the
+Worker) until a version 6 snapshot carries offers, and only the new Worker takes one. Cain 0.28.0 may be
+installed before or after either (a Ship installs it as soon as it lands): until its link sees the Worker take
+answers (the first 200 from `GET /answers` on the ingest host, kept as `/data/link/site-live`), its feed keeps
+uploading version 5 and its link stays quiet on the Worker's 404. The Worker going live is what switches the
+feed to version 6, so the site must already be the new one: an older site can't read version 6. Rolling the
+Worker back once a version 6 is stored leaves the site on its last snapshot (version 5 is refused at that
+revision).
 
 1. A clean checkout of the `main` commit, in a new folder:
 
