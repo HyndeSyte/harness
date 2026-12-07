@@ -676,9 +676,10 @@ test("root's live filter and the real exporter hold the same texts for the pinne
   const exporterHeld = report.split("\n").map((l) => /^message (\d+): /.exec(l)?.[1]).filter(Boolean).sort();
   expect(report).toContain("live texts held");
   expect(exporterHeld).toEqual(rootHeld);
-  // Both hold every text but the three clean ones, and pass those.
-  expect(rootHeld.length).toBe(texts.length - 3);
-  for (const i of [0, 1, 9]) expect(rootHeld).not.toContain(msg(i + 1));
+  // Both hold every text but the three clean ones and the three held only for a name (Cain 0.27.6: those go up
+  // with the name replaced), and pass those.
+  expect(rootHeld.length).toBe(texts.length - 6);
+  for (const i of [0, 1, 3, 5, 8, 9]) expect(rootHeld).not.toContain(msg(i + 1));
   // The environment is part of the policy: a stem given only there is held by a filter made with it.
   const withEnv = liveFilter(d, { SURFACE_EXCLUDE_STEMS: "shed" }), plain = liveFilter(d, {});
   expect([withEnv("Tidy the shed this weekend?").held, plain("Tidy the shed this weekend?").held]).toEqual([true, false]);
@@ -1839,7 +1840,7 @@ describe("0.27.0: what waits on his tap", () => {
     expect(JSON.parse(p.stdout.toString().trim().split("\n").pop()!).code).toBe(0);
     const exporterHeld = readFileSync(report, "utf8").split("\n").map((l) => /^message (\d+): /.exec(l)?.[1]).filter(Boolean).sort();
     expect(exporterHeld).toEqual(rootHeld);
-    expect(rootHeld).toEqual([msg(2), msg(3), msg(4)]);
+    expect(rootHeld).toEqual([msg(2), msg(3)]); // "Robin, is the packet filed?" goes up as "You, is the packet filed?" (Cain 0.27.6)
   }, 30_000);
 
   test("point 8: an upload fails and the rows return to an earlier set: a higher live number, version 5, no waiting.json", async () => {
