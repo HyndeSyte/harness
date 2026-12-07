@@ -22,9 +22,14 @@ import {
   themesProblem,
   THREAD_FIELDS,
   toBase64,
+  answersProblem,
+  devicesProblem,
+  offerProblem,
+  pendingProblem,
   waitingProblem,
 } from "../shared/canonical";
 import { discordLink, isSnowflake, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
+import { BROWSERS, SYSTEMS } from "../shared/answer";
 import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
 import {
   AREAS,
@@ -44,6 +49,24 @@ import {
   type Theme,
   type ThemeCount,
 } from "../shared/v4";
+import {
+  CHOICE_FIELDS,
+  DEVICE_FIELDS,
+  ANSWER_RESULT_FIELDS,
+  LABEL_MAX,
+  OFFER_FIELDS,
+  PENDING_FIELDS,
+  SIGNED_FIELDS_V6,
+  SNAPSHOT_VERSION_6,
+  WAITING_FIELDS_V6,
+  WHY_MAX,
+  type AnswerResult,
+  type Choice,
+  type DeviceRow,
+  type Offer,
+  type Pending,
+  type SiteFile,
+} from "../shared/v6";
 
 // The version the exporter builds (main): 4, the plain lines (state/surface.md). The version 3 pipeline
 // below (threadOf, buildSnapshotV3, sanitise and the word lists) is no longer run by main; it stays,
@@ -1737,6 +1760,36 @@ export interface ExportSignedV5 extends Omit<ExportSignedV4, "version"> {
   waiting_more: number;
   live: number;
 }
+// Version 6 (shared/v6.ts): version 5 with each row's offer, the settled answers, the enrolled devices and the
+// one enrollment waiting on his Add it tap (or null).
+export interface WaitingV6 extends Waiting {
+  offer: Offer | null;
+}
+export interface SignedV6 extends Omit<SignedV5, "version" | "waiting"> {
+  version: typeof SNAPSHOT_VERSION_6;
+  waiting: WaitingV6[];
+  answers: AnswerResult[];
+  devices: DeviceRow[];
+  pending: Pending | null;
+}
+export interface SnapshotV6 extends SignedV6 {
+  sig: string;
+}
+export interface ExportOffer extends Offer {
+  card: GatedText;
+  rev: GatedText;
+  choices: { label: GatedText; strong: boolean }[];
+}
+export interface ExportWaitingV6 extends ExportWaiting {
+  offer: ExportOffer | null;
+}
+export interface ExportSignedV6 extends Omit<ExportSignedV5, "version" | "waiting"> {
+  version: typeof SNAPSHOT_VERSION_6;
+  waiting: ExportWaitingV6[];
+  answers: AnswerResult[];
+  devices: DeviceRow[];
+  pending: Pending | null;
+}
 export interface ExportThemeCount extends ThemeCount {
   theme: Theme & GatedText;
 }
@@ -1877,7 +1930,7 @@ export function itemOrder(a: Item, b: Item): number {
 }
 
 export interface BuiltV4 {
-  snapshot: ExportSignedV4 | ExportSignedV5;
+  snapshot: ExportSignedV4 | ExportSignedV5 | ExportSignedV6;
   // One line per malformed or oversized row: path and row number, never the row's text.
   warnings: string[];
   // Version 3's word reports: always empty here (the plain lines skip the word lists), kept so the
@@ -1903,6 +1956,9 @@ export interface BuiltV4 {
   // each one's message, rule and text, for the private report alone.
   waitingHeld?: number;
   waitingHeldRows?: { message: string; why: string; text: string | null }[];
+  // Version 6: how many rows carry an offer; each offer left off a row, with why (the private report only);
+  // how many settled answers' whys went as WHY_HELD; how many devices were left out for their label.
+  site?: { offers: number; offersHeld: { message: string; why: string }[]; whysHeld: number; devicesHeld: number };
 }
 
 // --- version 5: what waits on his tap in Discord (shared/v5.ts) ---------------------------------
@@ -1917,6 +1973,10 @@ export interface WaitingInput {
   live: number;
   dm: string;
   rows: WaitingRowIn[];
+  // Version 6 (Cain 0.28.0): what lets him answer from the site, as the link wrote it for the feed
+  // (/data/link/site.json, shared/v6.ts SiteFile), handed in beside the rows as the file's `site` field. With
+  // it the snapshot is version 6; without it, version 5 as before.
+  site?: SiteFile;
 }
 
 // The file's text, checked: a malformed file is refused whole (exit 2 in index.ts), never half read. Its
@@ -1947,8 +2007,135 @@ export function parseWaiting(text: string): WaitingInput {
     const full = typeof t === "string" && !oversize(t) ? t : null;
     out.push({ message, text: full, posted, item: item as string | null, ...(title ? { title } : {}) });
   }
-  return { live, dm, rows: out };
+  if (v.site === undefined) return { live, dm, rows: out };
+  try {
+    return { live, dm, rows: out, site: parseSite(v.site) };
+  } catch (e) {
+    throw new Error(`the waiting file's site: ${(e as Error).message}`);
+  }
 }
+
+// --- version 6: answering from the site (shared/v6.ts) --------------------------------------------
+
+// Stop and Turn back on are never offered (the spec: the Pi refuses them), whatever the link wrote.
+export const NEVER_CHOICES: readonly string[] = ["Stop", "Turn back on"];
+// The why a settled answer carries when its own words would not pass the filter: a fixed line, taken by
+// the signing gate as WAITING_GENERIC is (the answer's state still shows; Discord has the rest).
+export const WHY_HELD = "Not applied";
+const SITE_FIELDS = ["v", "seq", "offers", "answers", "devices", "pending"] as const;
+
+// The link's site file (shared/v6.ts SiteFile), checked strictly and whole: exactly its six fields, v 1, seq
+// a count, each offer keyed by a Discord message id and exactly {rev, choices} in the shape a snapshot's offer
+// takes (offerProblem), the answers, devices and pending enrollment in theirs (answersProblem, devicesProblem,
+// pendingProblem: null or exactly {id, code}, a device id and six digits as 123 456). Anything else is
+// refused whole, never half read, with a message naming the field only. A fresh plain copy is returned. Root's
+// feed reads /data/link/site.json with it, and the exporter its `site` field.
+export function parseSite(v: unknown): SiteFile {
+  if (!isPlainObject(v)) throw new Error("not an object");
+  const keys = Object.keys(v);
+  if (keys.length !== SITE_FIELDS.length || !SITE_FIELDS.every((k) => keys.includes(k))) throw new Error("not exactly v, seq, offers, answers, devices and pending");
+  if (v.v !== 1) throw new Error("v is not 1");
+  if (typeof v.seq !== "number" || !Number.isSafeInteger(v.seq) || v.seq < 0) throw new Error("seq is not a count");
+  if (!isPlainObject(v.offers)) throw new Error("offers are not an object");
+  const offers: SiteFile["offers"] = {};
+  for (const [card, o] of Object.entries(v.offers)) {
+    if (!isSnowflake(card)) throw new Error("offers: a key that is not a Discord message id");
+    if (!isPlainObject(o) || Object.keys(o).length !== 2 || !Object.hasOwn(o, "rev") || !Object.hasOwn(o, "choices")) throw new Error(`offers[${card}]: not exactly rev and choices`);
+    const p = offerProblem({ card, rev: o.rev, choices: o.choices }, "/" + card);
+    if (p) throw new Error(`offers[${card}].${p}`);
+    offers[card] = { rev: o.rev as string, choices: (o.choices as Choice[]).map((c) => ({ label: c.label, strong: c.strong })) };
+  }
+  const ap = answersProblem(v.answers);
+  if (ap) throw new Error(`answers${ap.startsWith("[") ? "" : ": "}${ap}`);
+  const dp = devicesProblem(v.devices);
+  if (dp) throw new Error(`devices${dp.startsWith("[") ? "" : ": "}${dp}`);
+  const pp = pendingProblem(v.pending);
+  if (pp) throw new Error(`pending: ${pp}`);
+  const pending = v.pending as Pending | null;
+  return {
+    v: 1,
+    seq: v.seq,
+    offers,
+    answers: (v.answers as AnswerResult[]).map((a) => ({ nonce: a.nonce, state: a.state, why: a.why })),
+    devices: (v.devices as DeviceRow[]).map((d) => ({ id: d.id, label: d.label })),
+    pending: pending === null ? null : { id: pending.id, code: pending.code },
+  };
+}
+
+// The site's own words' proper-noun gate (ordinaryGate): a choice label, a settled answer's why and a device
+// label. Each is a few words the Pi or a card wrote, capitalised by their style ("Filed", "Not sure", "Answered
+// in Discord first"), so a capitalised word passes when the allow list knows it, or when it is an ordinary word:
+// the vocabulary knows its lower-case form and no name list holds it (NAME_WORDS). The first word may also be an
+// ordinary word that is a name too (name-words.txt [common]: "Do", "Call"), read as the ordinary word there, as
+// a button starts with a verb ("Do it"). Every other capitalised word fails, a name-list word past the first
+// included, and a configured name fails before this gate runs. The rows' gate (liveTextProblem's default) is
+// not widened by this: it serves only these few words the site shows beside a row.
+const ORDINARY_ALLOW = new WeakMap<Policy, Set<string>>();
+function ordinaryAllow(policy: Policy): Set<string> {
+  let a = ORDINARY_ALLOW.get(policy);
+  if (!a) {
+    a = new Set(policy.allowWords);
+    for (const w of policy.vocabulary) if (!NAME_WORDS.has(w)) a.add(w);
+    ORDINARY_ALLOW.set(policy, a);
+  }
+  return a;
+}
+export function ordinaryGate(text: string, policy: Policy): { words: string[] } {
+  const first = /^\p{Lu}\p{Ll}*(?=[\s,.;:!?]|$)/u.exec(text);
+  const t = first && NAME_WORDS_COMMON.has(first[0].toLowerCase()) ? first[0].toLowerCase() + text.slice(first[0].length) : text;
+  return properNounGate(t, ordinaryAllow(policy));
+}
+
+// Why a choice label may not go on the site, or null: one line in the normal form, at most LABEL_MAX
+// characters, never Stop or Turn back on, and the same privacy rules as a row's text (liveTextProblem), with
+// the site's own words' proper-noun gate (ordinaryGate). A label is never rewritten: one that fails takes its whole offer
+// off the row.
+export function labelProblem(label: string, policy: Policy): string | null {
+  if (!isLine(label, LABEL_MAX) || normalise(label) !== label) return "not one line in the normal form";
+  if (NEVER_CHOICES.includes(label)) return "Stop or Turn back on";
+  return liveTextProblem(label, policy, (n) => ordinaryGate(n, policy));
+}
+
+// The offer a row carries, or null with why (the private report's words; none when the link offered nothing).
+// Only a row whose text went as written (waitingText: not held), and not cut short
+// (liveExcerptCut), with every label passing labelProblem.
+export function offerFor(
+  t: { text: string; held: boolean; cut?: true },
+  offer: SiteFile["offers"][string] | undefined,
+  policy: Policy,
+): { offer: SiteFile["offers"][string] | null; why?: string } {
+  if (!offer) return { offer: null };
+  if (t.held) return { offer: null, why: "the row's text is held" };
+  if (t.cut) return { offer: null, why: "the row's text was cut short" };
+  for (let i = 0; i < offer.choices.length; i++) {
+    const p = labelProblem(offer.choices[i].label, policy);
+    if (p) return { offer: null, why: `choice ${i + 1}: ${p}` };
+  }
+  return { offer };
+}
+
+// A settled answer's why as the snapshot carries it: kept when it passes the same rules as a row's text, else
+// WHY_HELD (the answer itself is never dropped: the site shows its state from here alone).
+export function answerWhy(why: string | null, policy: Policy): { why: string | null; held: boolean } {
+  if (why === null || why === WHY_HELD) return { why, held: false };
+  return normalise(why) === why && liveTextProblem(why, policy, (n) => ordinaryGate(n, policy)) === null ? { why, held: false } : { why: WHY_HELD, held: true };
+}
+// The Pi builds a device's label from fixed words only (the spec's round 1: browser and system), "<browser> on
+// <system>". Those words are product names, nothing of his, but several are off the word lists ("iPhone",
+// "Mac", "Firefox"), so a label made exactly of them is taken as written; any other label
+// passes the same rules as a row's text.
+// The words are the shared ones (shared/answer.ts BROWSERS and SYSTEMS), the same lists the site and the Pi use.
+export const DEVICE_BROWSERS: readonly string[] = BROWSERS;
+export const DEVICE_SYSTEMS: readonly string[] = SYSTEMS;
+export const isFixedDeviceLabel = (label: string) => {
+  const at = label.indexOf(" on ");
+  return at > 0 && DEVICE_BROWSERS.includes(label.slice(0, at)) && DEVICE_SYSTEMS.includes(label.slice(at + 4));
+};
+// Whether an enrolled device's label may go on the site: one made of the fixed words (isFixedDeviceLabel), or one
+// that passes the same rules as a row's text. A device whose label fails is left out of the snapshot (counted),
+// never rewritten.
+export const deviceLabelOk = (label: string, policy: Policy) =>
+  normalise(label) === label && (isFixedDeviceLabel(label) || liveTextProblem(label, policy, (n) => ordinaryGate(n, policy)) === null);
 
 // Why a live text (the full text or the excerpt sent) must stay home, or null. Round 1 of review: the same
 // strictness as the unattended rows, whatever made the text, since no one reads it first:
@@ -1959,12 +2146,17 @@ export function parseWaiting(text: string): WaitingInput {
 // - a capitalised word off the allow list (the proper-noun gate: a name no list holds);
 // - a lower-case or uncased word off the common, name or vocabulary lists (wordCheck's unknown words);
 // - a name-like word (name-words.txt [common]) off the allow list.
-export function liveTextProblem(text: string, policy: Policy): string | null {
+// `gate` is the proper-noun gate: the allow list's for a row's text, ordinaryGate for the site's own words.
+export function liveTextProblem(
+  text: string,
+  policy: Policy,
+  gate: (n: string) => { words: string[] } = (n) => properNounGate(n, policy.allowWords),
+): string | null {
   const n = normalise(text);
   if (PRIVATE_TAG.test(text) || PRIVATE_TAG.test(n)) return "the private marker";
   if (isExcluded(policy, text)) return "a number, an amount, an account shape, a stem or a private term";
   if (namesConfigured(policy, n)) return "a configured name";
-  if (properNounGate(n, policy.allowWords).words.length) return "a capitalised word off the lists";
+  if (gate(n).words.length) return "a capitalised word off the lists";
   const w = wordCheck(n, policy.vocabulary);
   if (w.unknown.length) return "a word off the lists";
   if (w.nameLike.some((x) => !OUTPUT_WORDS.includes(fold(x)) && !policy.allowWords.has(fold(x)))) return "a name-like word";
@@ -1973,9 +2165,20 @@ export function liveTextProblem(text: string, policy: Policy): string | null {
 
 // The excerpt a row sends: a card's first line or an ask's whole text, collapsed to one line in the normal
 // form, cut at a word to at most WAITING_TEXT_MAX characters with "..." when longer.
-export function liveExcerpt(text: string, title?: "first-line"): string {
+const excerptSource = (text: string, title?: "first-line") => {
   const src = title === "first-line" ? (text.split("\n").map((l) => l.trim()).find((l) => l) ?? "") : text;
-  const t = normalise(src.replace(/\s+/g, " ").trim()).replace(/\s+/g, " ").trim();
+  return normalise(src.replace(/\s+/g, " ").trim()).replace(/\s+/g, " ").trim();
+};
+// Version 6: whether the row's text is cut short, so its row gets no offer. A card's title (its first line) is
+// its whole title, not a cut; the excerpt is cut when the line it is taken from is longer than WAITING_TEXT_MAX,
+// or when it ends "..." (a text the feed already cut, or one that trails off: either way not a question he can
+// read whole).
+export function liveExcerptCut(text: string, title?: "first-line"): boolean {
+  const t = excerptSource(text, title);
+  return [...t].length > WAITING_TEXT_MAX || t.endsWith("...");
+}
+export function liveExcerpt(text: string, title?: "first-line"): string {
+  const t = excerptSource(text, title);
   if ([...t].length <= WAITING_TEXT_MAX) return t;
   const cut = cutCodePoints(t, WAITING_TEXT_MAX - 3);
   const sp = cut.lastIndexOf(" ");
@@ -1987,8 +2190,10 @@ export function liveExcerpt(text: string, title?: "first-line"): string {
 // line, the normal form). A text held at either step, or none (the link keeps none, or it was too long to
 // check), is WAITING_GENERIC: the row then carries only its link. `why` names the rule, for the private
 // report only.
-export function waitingText(text: string | null, policy: Policy, title?: "first-line"): { text: string; held: boolean; why?: string } {
+// Version 6: `cut` marks a text sent cut short (liveExcerptCut), so its row gets no offer.
+export function waitingText(text: string | null, policy: Policy, title?: "first-line"): { text: string; held: boolean; why?: string; cut?: true } {
   const held = (why: string) => ({ text: WAITING_GENERIC, held: true, why });
+  const cut = (src: string) => (liveExcerptCut(src, title) ? { cut: true as const } : {});
   if (text === null) return held("no text to check");
   const full = liveTextProblem(text, policy);
   if (full) return held(full);
@@ -1996,23 +2201,35 @@ export function waitingText(text: string | null, policy: Policy, title?: "first-
   if (!isLine(t, WAITING_TEXT_MAX) || normalise(t) !== t) return held("not one line in the normal form");
   const ex = liveTextProblem(t, policy);
   if (ex) return held(`the excerpt: ${ex}`);
-  return { text: t, held: false };
+  return { text: t, held: false, ...cut(text) };
 }
 
 // The rows, newest first, one per message: the newest WAITING_MAX are sent, and how many more wait is
 // counted (`more`, signed as waiting_more), never a refusal. `item` is kept only when it names one of
 // this snapshot's own items, as that item's id; the item then shows once, as this row. `heldRows` lists
 // each held row's message, rule and text, for the private report only (left-out.txt on the Pi).
+// Version 6 (input.site given): `offers` is each sent row's offer, in the rows' order (offerFor: the link's
+// offer for that very message, only on a row sent whole with every label passing), and `offersHeld` each offer
+// left off, with why, for the private report only.
 export function waitingRows(
   input: WaitingInput,
   policy: Policy,
   items: readonly Item[],
-): { rows: ExportWaiting[]; held: number; more: number; heldRows: { message: string; why: string; text: string | null }[] } {
+): {
+  rows: ExportWaiting[];
+  held: number;
+  more: number;
+  heldRows: { message: string; why: string; text: string | null }[];
+  offers: (ExportOffer | null)[];
+  offersHeld: { message: string; why: string }[];
+} {
   const ids = new Map(items.map((i) => [i.id.toUpperCase(), i.id]));
   const seen = new Set<string>();
   const sorted = [...input.rows].sort((a, b) => b.posted - a.posted || (a.message < b.message ? -1 : 1));
   const rows: ExportWaiting[] = [];
   const heldRows: { message: string; why: string; text: string | null }[] = [];
+  const offers: (ExportOffer | null)[] = [];
+  const offersHeld: { message: string; why: string }[] = [];
   let more = 0;
   for (const r of sorted) {
     if (seen.has(r.message)) continue;
@@ -2029,8 +2246,13 @@ export function waitingRows(
       posted: gateTime(r.posted),
       item: r.item ? (ids.get(r.item.trim().toUpperCase()) ?? null) : null,
     });
+    if (input.site) {
+      const o = offerFor(t, Object.hasOwn(input.site.offers, r.message) ? input.site.offers[r.message] : undefined, policy);
+      if (o.why) offersHeld.push({ message: r.message, why: o.why });
+      offers.push(o.offer ? { card: mark(r.message), rev: mark(o.offer.rev), choices: o.offer.choices.map((c) => ({ label: mark(c.label), strong: c.strong })) } : null);
+    }
   }
-  return { rows, held: heldRows.length, more, heldRows };
+  return { rows, held: heldRows.length, more, heldRows, offers, offersHeld };
 }
 
 // The version 4 snapshot from the record: the open table (state/PENDING.md), the holds, the notes and
@@ -2118,10 +2340,39 @@ export function buildSnapshot(
   };
   // Version 5 (Cain 0.27.0): with the link's open asks and cards handed in, what waits on his tap.
   const w = waitingIn ? waitingRows(waitingIn, policy, items) : null;
+  let snapshot: ExportSignedV4 | ExportSignedV5 | ExportSignedV6 = v4;
+  let site: BuiltV4["site"];
+  if (w && waitingIn) {
+    snapshot = { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, waiting_more: w.more, live: waitingIn.live };
+    // Version 6 (Cain 0.28.0): with the link's site file handed in too, each row's offer, the settled answers,
+    // the enrolled devices and the enrollment waiting on his tap. The pending one is a device id and six digits
+    // in a fixed shape, nothing he wrote, so it goes as the link wrote it (parseSite checked it).
+    if (waitingIn.site) {
+      const answers = waitingIn.site.answers.map((a) => ({ a, w: answerWhy(a.why, policy) }));
+      const devices = waitingIn.site.devices.filter((d) => deviceLabelOk(d.label, policy));
+      snapshot = {
+        ...v4,
+        version: SNAPSHOT_VERSION_6,
+        waiting: w.rows.map((r, i) => ({ ...r, offer: w.offers[i] })),
+        waiting_more: w.more,
+        live: waitingIn.live,
+        answers: answers.map(({ a, w: x }) => ({ nonce: a.nonce, state: a.state, why: x.why })),
+        devices: devices.map((d) => ({ id: d.id, label: d.label })),
+        pending: waitingIn.site.pending ? { id: waitingIn.site.pending.id, code: waitingIn.site.pending.code } : null,
+      };
+      site = {
+        offers: w.offers.filter((o) => o !== null).length,
+        offersHeld: w.offersHeld,
+        whysHeld: answers.filter((x) => x.w.held).length,
+        devicesHeld: waitingIn.site.devices.length - devices.length,
+      };
+    }
+  }
   return {
-    snapshot: w && waitingIn ? { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, waiting_more: w.more, live: waitingIn.live } : v4,
+    snapshot,
     waitingHeld: w?.held ?? 0,
     waitingHeldRows: w?.heldRows ?? [],
+    ...(site ? { site } : {}),
     warnings,
     leftovers: [],
     unknowns: [],
@@ -2274,68 +2525,122 @@ export function checkSignedV4(value: unknown, policy: Policy): void {
 // The plain copy and the run-time gate of the snapshot's own version: version 4 (what main builds), or
 // version 3 (the earlier pipeline, still signed for its tests until it goes). Any other version is
 // refused by the version 3 path's own check.
-export function plainSignedCopy(s: unknown, keyIdHex: string): Signed | SignedV4 | SignedV5 {
+export function plainSignedCopy(s: unknown, keyIdHex: string): Signed | SignedV4 | SignedV5 | SignedV6 {
   const version = isPlainObject(s) ? Object.getOwnPropertyDescriptor(s, "version")?.value : undefined;
+  if (version === SNAPSHOT_VERSION_6) return plainSignedCopyV6(s, keyIdHex);
   if (version === SNAPSHOT_VERSION_5) return plainSignedCopyV5(s, keyIdHex);
   return version === SNAPSHOT_VERSION_4 ? plainSignedCopyV4(s, keyIdHex) : plainSignedCopyV3(s, keyIdHex);
 }
 export function checkSigned(value: unknown, policy: Policy): void {
   const version = isPlainObject(value) ? Object.getOwnPropertyDescriptor(value, "version")?.value : undefined;
+  if (version === SNAPSHOT_VERSION_6) return checkSignedV6(value, policy);
   if (version === SNAPSHOT_VERSION_5) return checkSignedV5(value, policy);
   return version === SNAPSHOT_VERSION_4 ? checkSignedV4(value, policy) : checkSignedV3(value, policy);
 }
 
-// Version 5's fields apart from version 4's: the version 4 part, read as version 4 (its own copy and
-// gate run on it unchanged), and the waiting rows and live.
+// Version 5's and 6's fields apart from version 4's: the version 4 part, read as version 4 (its own copy and
+// gate run on it unchanged), and the waiting rows, live, and version 6's answers, devices and pending.
+const LIVE_FIELDS: readonly string[] = ["waiting", "waiting_more", "live", "answers", "devices", "pending"];
 function v4Part(src: Record<string, unknown>): Record<string, unknown> {
   const o: Record<string, unknown> = {};
-  for (const k of Object.getOwnPropertyNames(src)) if (k !== "waiting" && k !== "waiting_more" && k !== "live") o[k] = dataValue(src, k, `snapshot.${k}`);
+  for (const k of Object.getOwnPropertyNames(src)) if (!LIVE_FIELDS.includes(k)) o[k] = dataValue(src, k, `snapshot.${k}`);
   o.version = SNAPSHOT_VERSION_4;
   return o;
 }
 
-// The copy signing uses for version 5: version 4's copy of the rest (plainSignedCopyV4), then each waiting
-// row's four strings (or null item) and live, each read once from a plain data field.
-export function plainSignedCopyV5(s: unknown, keyIdHex: string): SignedV5 {
-  const src = closed(s, SIGNED_FIELDS_V5.filter((k) => k !== "key_id"), "snapshot");
-  if (dataValue(src, "version", "snapshot.version") !== SNAPSHOT_VERSION_5) throw new Error("snapshot.version: not the version this exporter signs");
-  const base = plainSignedCopyV4(v4Part(src), keyIdHex);
+// The live part of a version 5 or 6 copy: live, waiting_more and each waiting row's four strings (or null
+// item), and in version 6 its offer (null, or its card, rev and each choice's label and strong flag), each read
+// once from a plain data field.
+function liveCopy(src: Record<string, unknown>, version: typeof SNAPSHOT_VERSION_5 | typeof SNAPSHOT_VERSION_6) {
   const live = dataValue(src, "live", "snapshot.live");
   if (typeof live !== "number" || !Number.isSafeInteger(live) || live < 0) throw new Error("snapshot.live: not a count");
   const more = dataValue(src, "waiting_more", "snapshot.waiting_more");
   if (typeof more !== "number" || !Number.isSafeInteger(more) || more < 0) throw new Error("snapshot.waiting_more: not a count");
+  const strOf = (o: object, k: string, path: string) => {
+    const x = primitive(dataValue(o, k, `${path}.${k}`), `${path}.${k}`);
+    if (typeof x !== "string") throw new Error(`${path}.${k}: not a string`);
+    return x;
+  };
   const waiting = threadItems(dataValue(src, "waiting", "snapshot.waiting"), "snapshot.waiting").map((raw, i) => {
     const path = `snapshot.waiting[${i}]`;
-    const o = closed(raw, WAITING_FIELDS, path);
-    const v = (k: string) => primitive(dataValue(o, k, `${path}.${k}`), `${path}.${k}`);
-    const str = (k: string) => {
-      const x = v(k);
-      if (typeof x !== "string") throw new Error(`${path}.${k}: not a string`);
-      return x;
-    };
-    const item = v("item");
+    const o = closed(raw, version === SNAPSHOT_VERSION_6 ? WAITING_FIELDS_V6 : WAITING_FIELDS, path);
+    const item = primitive(dataValue(o, "item", `${path}.item`), `${path}.item`);
     if (item !== null && typeof item !== "string") throw new Error(`${path}.item: not null or a string`);
-    return Object.freeze({ text: str("text"), link: str("link"), posted: str("posted"), item });
+    const row = { text: strOf(o, "text", path), link: strOf(o, "link", path), posted: strOf(o, "posted", path), item };
+    if (version !== SNAPSHOT_VERSION_6) return Object.freeze(row);
+    const rawOffer = dataValue(o, "offer", `${path}.offer`);
+    if (rawOffer === null) return Object.freeze({ ...row, offer: null });
+    const op = `${path}.offer`;
+    const offer = closed(rawOffer, OFFER_FIELDS, op);
+    const choices = threadItems(dataValue(offer, "choices", `${op}.choices`), `${op}.choices`).map((c, j) => {
+      const cp = `${op}.choices[${j}]`;
+      const co = closed(c, CHOICE_FIELDS, cp);
+      const strong = dataValue(co, "strong", `${cp}.strong`);
+      if (typeof strong !== "boolean") throw new Error(`${cp}.strong: not true or false`);
+      return Object.freeze({ label: strOf(co, "label", cp), strong });
+    });
+    return Object.freeze({ ...row, offer: Object.freeze({ card: strOf(offer, "card", op), rev: strOf(offer, "rev", op), choices: Object.freeze(choices) as Choice[] }) });
   });
   Object.freeze(waiting);
-  const out: SignedV5 = { ...base, version: SNAPSHOT_VERSION_5, waiting, waiting_more: more, live };
+  return { live, more, waiting };
+}
+
+// The copy signing uses for version 5: version 4's copy of the rest (plainSignedCopyV4), then the live part
+// (liveCopy).
+export function plainSignedCopyV5(s: unknown, keyIdHex: string): SignedV5 {
+  const src = closed(s, SIGNED_FIELDS_V5.filter((k) => k !== "key_id"), "snapshot");
+  if (dataValue(src, "version", "snapshot.version") !== SNAPSHOT_VERSION_5) throw new Error("snapshot.version: not the version this exporter signs");
+  const base = plainSignedCopyV4(v4Part(src), keyIdHex);
+  const { live, more, waiting } = liveCopy(src, SNAPSHOT_VERSION_5);
+  const out: SignedV5 = { ...base, version: SNAPSHOT_VERSION_5, waiting: waiting as Waiting[], waiting_more: more, live };
   return Object.freeze(out);
 }
 
-// The run-time gate for version 5: version 4's gate on the rest (checkSignedV4), then the waiting rows'
-// closed shape (waitingProblem: fields, a line, a link to one message in his DM, a time, an item of this
-// snapshot's or null, no message twice, newest first), waiting_more and live counts, and the privacy rules
-// again on each row's text itself (liveTextProblem). Throws, naming the path and the rule, never the value.
-export function checkSignedV5(value: unknown, policy: Policy): void {
-  const s = closed(value, SIGNED_FIELDS_V5, "snapshot");
-  if (s.version !== SNAPSHOT_VERSION_5) throw new Error("snapshot.version: not the version this exporter signs");
-  checkSignedV4(v4Part(s), policy);
+// The copy signing uses for version 6: version 5's (with each row's offer), then each settled answer's nonce,
+// state and why, each device's id and label, and the pending enrollment (null, or its id and code), each read
+// once from a plain data field.
+export function plainSignedCopyV6(s: unknown, keyIdHex: string): SignedV6 {
+  const src = closed(s, SIGNED_FIELDS_V6.filter((k) => k !== "key_id"), "snapshot");
+  if (dataValue(src, "version", "snapshot.version") !== SNAPSHOT_VERSION_6) throw new Error("snapshot.version: not the version this exporter signs");
+  const base = plainSignedCopyV4(v4Part(src), keyIdHex);
+  const { live, more, waiting } = liveCopy(src, SNAPSHOT_VERSION_6);
+  const str = (o: object, k: string, path: string, nullable = false) => {
+    const x = primitive(dataValue(o, k, `${path}.${k}`), `${path}.${k}`);
+    if (typeof x !== "string" && !(nullable && x === null)) throw new Error(`${path}.${k}: not a string`);
+    return x as string;
+  };
+  const answers = threadItems(dataValue(src, "answers", "snapshot.answers"), "snapshot.answers").map((raw, i) => {
+    const path = `snapshot.answers[${i}]`;
+    const o = closed(raw, ANSWER_RESULT_FIELDS, path);
+    return Object.freeze({ nonce: str(o, "nonce", path), state: str(o, "state", path) as AnswerResult["state"], why: str(o, "why", path, true) as string | null });
+  });
+  const devices = threadItems(dataValue(src, "devices", "snapshot.devices"), "snapshot.devices").map((raw, i) => {
+    const path = `snapshot.devices[${i}]`;
+    const o = closed(raw, DEVICE_FIELDS, path);
+    return Object.freeze({ id: str(o, "id", path), label: str(o, "label", path) });
+  });
+  Object.freeze(answers);
+  Object.freeze(devices);
+  const rawPending = dataValue(src, "pending", "snapshot.pending");
+  const pending = rawPending === null ? null : (() => {
+    const o = closed(rawPending, PENDING_FIELDS, "snapshot.pending");
+    return Object.freeze({ id: str(o, "id", "snapshot.pending"), code: str(o, "code", "snapshot.pending") });
+  })();
+  const out: SignedV6 = { ...base, version: SNAPSHOT_VERSION_6, waiting: waiting as WaitingV6[], waiting_more: more, live, answers, devices, pending };
+  return Object.freeze(out);
+}
+
+// The live part of the gate for version 5 and 6: the waiting rows' closed shape (waitingProblem: fields, a
+// line, a link to one message in his DM, a time, an item of this snapshot's or null, no message twice, newest
+// first; in version 6 each offer's shape too, offerProblem), waiting_more and live counts, and the privacy
+// rules again on each row's text itself (liveTextProblem).
+function checkLive(s: Record<string, unknown>, policy: Policy, version: typeof SNAPSHOT_VERSION_5 | typeof SNAPSHOT_VERSION_6): void {
   everyStringNormal(s.waiting, "snapshot.waiting");
   if (typeof s.live !== "number" || !Number.isSafeInteger(s.live) || s.live < 0) throw new Error("snapshot.live: not a count");
   if (typeof s.waiting_more !== "number" || !Number.isSafeInteger(s.waiting_more) || s.waiting_more < 0) throw new Error("snapshot.waiting_more: not a count");
   if (s.waiting_more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) throw new Error("snapshot.waiting_more: a count past a list that isn't full");
   const ids = threadItems(s.items, "snapshot.items").map((t) => String((t as { id: unknown }).id));
-  const wp = waitingProblem(s.waiting, ids);
+  const wp = waitingProblem(s.waiting, ids, version);
   if (wp) throw new Error(`snapshot.waiting${wp.startsWith("[") ? "" : ": "}${wp}`);
   // Round 1 of review: the same rules as the exporter's (liveTextProblem: the unattended vocabulary rule,
   // every stem, the proper-noun gate, configured names, the private marker), whatever built the snapshot.
@@ -2345,6 +2650,63 @@ export function checkSignedV5(value: unknown, policy: Policy): void {
     const p = liveTextProblem(text, policy);
     if (p) throw new Error(`snapshot.waiting[${i}]: ${p}`);
   });
+}
+
+// The run-time gate for version 5: version 4's gate on the rest (checkSignedV4), then the live part
+// (checkLive). Throws, naming the path and the rule, never the value.
+export function checkSignedV5(value: unknown, policy: Policy): void {
+  const s = closed(value, SIGNED_FIELDS_V5, "snapshot");
+  if (s.version !== SNAPSHOT_VERSION_5) throw new Error("snapshot.version: not the version this exporter signs");
+  checkSignedV4(v4Part(s), policy);
+  checkLive(s, policy, SNAPSHOT_VERSION_5);
+}
+
+// The run-time gate for version 6: version 5's (each offer's shape included), then what the build promised,
+// whatever built the snapshot: an offer only on a row sent whole (never the generic line or a text cut
+// short), every choice label through labelProblem (one line in the normal form, never Stop or Turn
+// back on, the privacy rules); the settled answers and devices in their closed shapes (answersProblem,
+// devicesProblem), every string in the normal form, each why (but WHY_HELD) and each device label through the
+// privacy rules; the pending enrollment null or exactly a device id and six digits (pendingProblem), never run
+// through the word rules (its code is digits by design, and neither field is anything he wrote). Throws, naming
+// the path and the rule, never the value.
+export function checkSignedV6(value: unknown, policy: Policy): void {
+  const s = closed(value, SIGNED_FIELDS_V6, "snapshot");
+  if (s.version !== SNAPSHOT_VERSION_6) throw new Error("snapshot.version: not the version this exporter signs");
+  checkSignedV4(v4Part(s), policy);
+  checkLive(s, policy, SNAPSHOT_VERSION_6);
+  threadItems(s.waiting, "snapshot.waiting").forEach((raw, i) => {
+    const path = `snapshot.waiting[${i}]`;
+    const row = closed(raw, WAITING_FIELDS_V6, path);
+    if (row.offer === null) return;
+    const offer = closed(row.offer, OFFER_FIELDS, `${path}.offer`);
+    const text = row.text as string;
+    if (text === WAITING_GENERIC) throw new Error(`${path}.offer: an offer on a held row`);
+    if (liveExcerptCut(text)) throw new Error(`${path}.offer: an offer on a row cut short`);
+    threadItems(offer.choices, `${path}.offer.choices`).forEach((c, j) => {
+      const cp = `${path}.offer.choices[${j}]`;
+      const p = labelProblem(String(closed(c, CHOICE_FIELDS, cp).label), policy);
+      if (p) throw new Error(`${cp}: ${p}`);
+    });
+  });
+  everyStringNormal(s.answers, "snapshot.answers");
+  const ap = answersProblem(s.answers);
+  if (ap) throw new Error(`snapshot.answers${ap.startsWith("[") ? "" : ": "}${ap}`);
+  threadItems(s.answers, "snapshot.answers").forEach((raw, i) => {
+    const why = closed(raw, ANSWER_RESULT_FIELDS, `snapshot.answers[${i}]`).why;
+    if (why === null || why === WHY_HELD) return;
+    const p = liveTextProblem(String(why), policy, (n) => ordinaryGate(n, policy));
+    if (p) throw new Error(`snapshot.answers[${i}].why: ${p}`);
+  });
+  everyStringNormal(s.devices, "snapshot.devices");
+  const dp = devicesProblem(s.devices);
+  if (dp) throw new Error(`snapshot.devices${dp.startsWith("[") ? "" : ": "}${dp}`);
+  threadItems(s.devices, "snapshot.devices").forEach((raw, i) => {
+    const label = String(closed(raw, DEVICE_FIELDS, `snapshot.devices[${i}]`).label);
+    const p = isFixedDeviceLabel(label) ? null : liveTextProblem(label, policy, (n) => ordinaryGate(n, policy));
+    if (p) throw new Error(`snapshot.devices[${i}].label: ${p}`);
+  });
+  const pp = pendingProblem(s.pending);
+  if (pp) throw new Error(`snapshot.pending: ${pp}`);
 }
 
 // --- keys and signatures ------------------------------------------------------------------
@@ -2370,8 +2732,31 @@ export function keyId(raw: Uint8Array): string {
 export function withKeyId(s: ExportSigned, keyIdHex: string): Signed;
 export function withKeyId(s: ExportSignedV4, keyIdHex: string): SignedV4;
 export function withKeyId(s: ExportSignedV5, keyIdHex: string): SignedV5;
-export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5, keyIdHex: string): Signed | SignedV4 | SignedV5;
-export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5, keyIdHex: string): Signed | SignedV4 | SignedV5 {
+export function withKeyId(s: ExportSignedV6, keyIdHex: string): SignedV6;
+export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5 | ExportSignedV6, keyIdHex: string): Signed | SignedV4 | SignedV5 | SignedV6;
+export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5 | ExportSignedV6, keyIdHex: string): Signed | SignedV4 | SignedV5 | SignedV6 {
+  if (s.version === SNAPSHOT_VERSION_6) {
+    const v = s;
+    return {
+      version: v.version,
+      app: v.app,
+      purpose: v.purpose,
+      key_id: keyIdHex,
+      made_at: v.made_at,
+      revision: v.revision,
+      items: v.items,
+      themes: v.themes,
+      excluded_rows: v.excluded_rows,
+      skipped_rows: v.skipped_rows,
+      unwritten_rows: v.unwritten_rows,
+      waiting: v.waiting,
+      waiting_more: v.waiting_more,
+      live: v.live,
+      answers: v.answers,
+      devices: v.devices,
+      pending: v.pending,
+    };
+  }
   if (s.version === SNAPSHOT_VERSION_5) {
     const v = s;
     return {
@@ -2424,7 +2809,7 @@ export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5, key
 // The snapshot's identity (the same as shared/snapshot.ts snapshotId): the SHA-256 of its signed
 // bytes, in hex. It is also the approval digest: the dry run prints it, and --put signs only bytes
 // with this digest (--approve).
-export function snapshotIdOf(s: Signed | SignedV4 | SignedV5): string {
+export function snapshotIdOf(s: Signed | SignedV4 | SignedV5 | SignedV6): string {
   return createHash("sha256").update(signedBytes(s)).digest("hex");
 }
 
@@ -2441,7 +2826,7 @@ export function keyIdOfPrivate(key: KeyObject): string {
 // The object signing would sign, checked without signing: the plain copy (plainSignedCopy) with the key
 // id, through the run-time gate (checkSigned). The dry run calls it to report the gate's verdict and
 // to compute the approval digest; --put calls it, compares the digest, and signs this same object.
-export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Signed | SignedV4 | SignedV5 {
+export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Signed | SignedV4 | SignedV5 | SignedV6 {
   const copy = plainSignedCopy(s, keyIdHex);
   checkSigned(copy, policy);
   return copy;
@@ -2449,7 +2834,7 @@ export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Si
 
 // Signs an object gateForSigning returned: the gate runs again on it (it is frozen, so it is the same
 // object checked), and its key id must be this key's. The signature covers exactly its signed bytes.
-export function signGated(gated: Signed | SignedV4 | SignedV5, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 | SnapshotV5 {
+export function signGated(gated: Signed | SignedV4 | SignedV5 | SignedV6, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 | SnapshotV5 | SnapshotV6 {
   if (!Object.isFrozen(gated)) throw new Error("snapshot: not an object the gate returned");
   if (gated.key_id !== keyIdOfPrivate(key)) throw new Error("snapshot.key_id: not this key's id");
   checkSigned(gated, policy);
@@ -2461,7 +2846,7 @@ export function signGated(gated: Signed | SignedV4 | SignedV5, key: KeyObject, p
 // Signs only what passes the run-time gate, and only a plain copy built from validated values, never
 // the caller's object: the input's shape is checked before the key id is added, the array's index
 // descriptors before any value is read, and the copy is what checkSigned walks and what is signed.
-export function signSnapshot(s: ExportSigned | ExportSignedV4 | ExportSignedV5, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 | SnapshotV5 {
+export function signSnapshot(s: ExportSigned | ExportSignedV4 | ExportSignedV5 | ExportSignedV6, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 | SnapshotV5 | SnapshotV6 {
   return signGated(gateForSigning(s, keyIdOfPrivate(key), policy), key, policy);
 }
 

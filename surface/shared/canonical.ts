@@ -5,6 +5,27 @@
 
 import { AREAS, ITEM_FIELDS, LINE_MAX, MOVES, SIGNED_FIELDS_V4, SNAPSHOT_VERSION_4, THEME_FIELDS, THEMES, TITLE_MAX } from "./v4";
 import { isDiscordLink, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_MAX, WAITING_TEXT_MAX } from "./v5";
+import {
+  ANSWER_RESULT_FIELDS,
+  ANSWER_STATES,
+  ANSWERS_MAX,
+  CHOICE_FIELDS,
+  CHOICES_MAX,
+  DEVICE_FIELDS,
+  DEVICE_LABEL_MAX,
+  DEVICES_MAX,
+  isDeviceId,
+  isEnrollCode,
+  isNonce,
+  isRev,
+  LABEL_MAX,
+  OFFER_FIELDS,
+  PENDING_FIELDS,
+  SIGNED_FIELDS_V6,
+  SNAPSHOT_VERSION_6,
+  WAITING_FIELDS_V6,
+  WHY_MAX,
+} from "./v6";
 
 // Sorted keys at every level, no whitespace. JSON.stringify writes strings and numbers.
 export function canonical(value: unknown): string {
@@ -31,8 +52,9 @@ export function canonical(value: unknown): string {
 // builds it only when handed those rows (the Cain App's feed), so SNAPSHOT_VERSION stays the version
 // built without them. Version 5 has its own schema below (SCHEMA_V5).
 export const SNAPSHOT_VERSION = SNAPSHOT_VERSION_4;
-// Every version a reader (the Worker, the app) takes: version 3, the one before 4, and 5.
-export const READ_VERSIONS: readonly number[] = [3, SNAPSHOT_VERSION_4, SNAPSHOT_VERSION_5];
+// Every version a reader (the Worker, the app) takes: version 3, the one before 4, 5, and 6 (shared/v6.ts,
+// Cain 0.28.0: version 5 plus answer offers, settled answers and enrolled devices).
+export const READ_VERSIONS: readonly number[] = [3, SNAPSHOT_VERSION_4, SNAPSHOT_VERSION_5, SNAPSHOT_VERSION_6];
 // Fixed identifiers inside the signed bytes: which app the bytes are for and what they are for. A
 // later command envelope gets its own purpose (and its own key), so a snapshot's signature can never
 // be replayed as a command, nor a command's as a snapshot.
@@ -49,7 +71,7 @@ export const SIGNED_FIELDS_V3 = ["version", "app", "purpose", "key_id", "made_at
 // The signed fields of a version, or null for one no reader takes. The version is itself signed, so the
 // same values under another version are other bytes.
 export function signedFieldsOf(version: unknown): readonly string[] | null {
-  return version === SNAPSHOT_VERSION_5 ? SIGNED_FIELDS_V5 : version === SNAPSHOT_VERSION_4 ? SIGNED_FIELDS_V4 : version === 3 ? SIGNED_FIELDS_V3 : null;
+  return version === SNAPSHOT_VERSION_6 ? SIGNED_FIELDS_V6 : version === SNAPSHOT_VERSION_5 ? SIGNED_FIELDS_V5 : version === SNAPSHOT_VERSION_4 ? SIGNED_FIELDS_V4 : version === 3 ? SIGNED_FIELDS_V3 : null;
 }
 // A version 3 thread's fields, every one of them signed. `phase` is one fixed word: "in motion",
 // "next" or "later" (surface/README.md, The roadmap).
@@ -63,6 +85,20 @@ export const REVISION_FIELDS = ["seq", "commit", "policy"] as const;
 export const SCHEMA = { version: SNAPSHOT_VERSION, signed: SIGNED_FIELDS_V4, item: ITEM_FIELDS, theme: THEME_FIELDS, revision: REVISION_FIELDS } as const;
 // Version 5's: version 4's with a waiting row's fields.
 export const SCHEMA_V5 = { version: SNAPSHOT_VERSION_5, signed: SIGNED_FIELDS_V5, item: ITEM_FIELDS, theme: THEME_FIELDS, revision: REVISION_FIELDS, waiting: WAITING_FIELDS } as const;
+// Version 6's: version 5's with a waiting row's offer, a settled answer's and a device's fields.
+export const SCHEMA_V6 = {
+  version: SNAPSHOT_VERSION_6,
+  signed: SIGNED_FIELDS_V6,
+  item: ITEM_FIELDS,
+  theme: THEME_FIELDS,
+  revision: REVISION_FIELDS,
+  waiting: WAITING_FIELDS_V6,
+  offer: OFFER_FIELDS,
+  choice: CHOICE_FIELDS,
+  answer: ANSWER_RESULT_FIELDS,
+  device: DEVICE_FIELDS,
+  pending: PENDING_FIELDS,
+} as const;
 
 // The version and the two identifiers, checked before a signature is: an unknown version is
 // refused whatever it carries, since its signed fields may not be these.
@@ -151,12 +187,13 @@ export function itemProblem(t: unknown): string | null {
 // Version 5's waiting rows' problem, or null (shared/v5.ts): at most WAITING_MAX rows, each exactly
 // WAITING_FIELDS: a line of text, a link to one Discord message in his DM, a time, and null or the record
 // code of one of the snapshot's own items (itemIds); no message twice; newest posted first.
-export function waitingProblem(v: unknown, itemIds: readonly string[]): string | null {
+export function waitingProblem(v: unknown, itemIds: readonly string[], version: number = SNAPSHOT_VERSION_5): string | null {
+  const fields = version === SNAPSHOT_VERSION_6 ? WAITING_FIELDS_V6 : WAITING_FIELDS;
   if (!Array.isArray(v) || v.length > WAITING_MAX) return `not a list of at most ${WAITING_MAX} rows`;
   const links = new Set<string>();
   for (let i = 0; i < v.length; i++) {
     const w = v[i];
-    if (!isPlainObject(w) || !hasExactly(w, WAITING_FIELDS)) return `[${i}]: not exactly a waiting row's fields`;
+    if (!isPlainObject(w) || !hasExactly(w, fields)) return `[${i}]: not exactly a waiting row's fields`;
     if (!isLine(w.text, WAITING_TEXT_MAX)) return `[${i}].text: not a line of at most ${WAITING_TEXT_MAX} characters`;
     if (!isDiscordLink(w.link)) return `[${i}].link: not a link to a message in his Discord DM`;
     if (links.has(w.link)) return `[${i}].link: a message given twice`;
@@ -164,6 +201,65 @@ export function waitingProblem(v: unknown, itemIds: readonly string[]): string |
     if (!isIsoTime(w.posted)) return `[${i}].posted: not a time`;
     if (w.item !== null && !(typeof w.item === "string" && itemIds.includes(w.item))) return `[${i}].item: not null or one of the snapshot's items`;
     if (i > 0 && Date.parse(w.posted) > Date.parse((v[i - 1] as { posted: string }).posted)) return `[${i}]: not newest first`;
+    if (version === SNAPSHOT_VERSION_6 && w.offer !== null) {
+      const p = offerProblem(w.offer, w.link as string);
+      if (p) return `[${i}].offer: ${p}`;
+    }
+  }
+  return null;
+}
+
+// Version 6's offer on a waiting row, or its problem: exactly {card, rev, choices}; card the very message the
+// row's link opens; rev 16 hex digits; 1 to CHOICES_MAX choices, each exactly {label, strong}, no label twice.
+export function offerProblem(o: unknown, link: string): string | null {
+  if (!isPlainObject(o) || !hasExactly(o, OFFER_FIELDS)) return "not exactly an offer's fields";
+  if (typeof o.card !== "string" || !link.endsWith("/" + o.card)) return "card: not the row's own message";
+  if (!isRev(o.rev)) return "rev: not 16 hex digits";
+  if (!Array.isArray(o.choices) || o.choices.length < 1 || o.choices.length > CHOICES_MAX) return `choices: not 1 to ${CHOICES_MAX}`;
+  const labels = new Set<string>();
+  for (const c of o.choices) {
+    if (!isPlainObject(c) || !hasExactly(c, CHOICE_FIELDS)) return "choices: not exactly a choice's fields";
+    if (!isLine(c.label, LABEL_MAX) || typeof c.strong !== "boolean") return "choices: not a label and a strong flag";
+    if (labels.has(c.label)) return "choices: a label twice";
+    labels.add(c.label);
+  }
+  return null;
+}
+
+// Version 6's settled answers, or their problem: at most ANSWERS_MAX, each exactly {nonce, state, why}, no
+// nonce twice; why is null when applied and a line otherwise.
+export function answersProblem(v: unknown): string | null {
+  if (!Array.isArray(v) || v.length > ANSWERS_MAX) return `not a list of at most ${ANSWERS_MAX} answers`;
+  const nonces = new Set<string>();
+  for (let i = 0; i < v.length; i++) {
+    const a = v[i];
+    if (!isPlainObject(a) || !hasExactly(a, ANSWER_RESULT_FIELDS)) return `[${i}]: not exactly an answer result's fields`;
+    if (!isNonce(a.nonce) || nonces.has(a.nonce)) return `[${i}].nonce: not a fresh nonce`;
+    nonces.add(a.nonce);
+    if (!(ANSWER_STATES as readonly unknown[]).includes(a.state)) return `[${i}].state: not applied, refused or expired`;
+    if (a.state === "applied" ? a.why !== null : !isLine(a.why, WHY_MAX)) return `[${i}].why: not null when applied and a line otherwise`;
+  }
+  return null;
+}
+
+// Version 6's pending enrollment, or its problem: null, or exactly {id, code}.
+export function pendingProblem(v: unknown): string | null {
+  if (v === null) return null;
+  if (!isPlainObject(v) || !hasExactly(v, PENDING_FIELDS)) return "not null or exactly a pending enrollment's fields";
+  if (!isDeviceId(v.id)) return "id: not a device id";
+  return isEnrollCode(v.code) ? null : "code: not six digits as 123 456";
+}
+
+// Version 6's devices, or their problem: at most DEVICES_MAX, each exactly {id, label}, no id twice.
+export function devicesProblem(v: unknown): string | null {
+  if (!Array.isArray(v) || v.length > DEVICES_MAX) return `not a list of at most ${DEVICES_MAX} devices`;
+  const ids = new Set<string>();
+  for (let i = 0; i < v.length; i++) {
+    const d = v[i];
+    if (!isPlainObject(d) || !hasExactly(d, DEVICE_FIELDS)) return `[${i}]: not exactly a device's fields`;
+    if (!isDeviceId(d.id) || ids.has(d.id)) return `[${i}].id: not a fresh device id`;
+    ids.add(d.id);
+    if (!isLine(d.label, DEVICE_LABEL_MAX)) return `[${i}].label: not a line of at most ${DEVICE_LABEL_MAX} characters`;
   }
   return null;
 }
@@ -218,12 +314,13 @@ export function wellFormed(s: unknown): s is WellFormed {
   if (s.version === 3) return Array.isArray(s.threads) && s.threads.every((t) => isPlainObject(t) && hasExactly(t, THREAD_FIELDS));
   if (!Array.isArray(s.items) || !s.items.every((t) => itemProblem(t) === null)) return false;
   if (themesProblem(s.themes) !== null || !isCount(s.unwritten_rows)) return false;
-  if (s.version !== SNAPSHOT_VERSION_5) return true;
+  if (s.version !== SNAPSHOT_VERSION_5 && s.version !== SNAPSHOT_VERSION_6) return true;
   const more = waitingMoreOf(s);
   if (!isCount(s.live) || more === null) return false;
   // Rows past WAITING_MAX are only counted, so a count comes only with a full list.
   if (more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
-  return waitingProblem(s.waiting, (s.items as { id: string }[]).map((t) => t.id)) === null;
+  if (waitingProblem(s.waiting, (s.items as { id: string }[]).map((t) => t.id), s.version) !== null) return false;
+  return s.version !== SNAPSHOT_VERSION_6 || (answersProblem(s.answers) === null && devicesProblem(s.devices) === null && pendingProblem(s.pending) === null);
 }
 
 // --- the key lists ------------------------------------------------------------------------------

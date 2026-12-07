@@ -1,4 +1,4 @@
-// The privacy pass (Cain 0.27.6): a log scan. Each changed path that writes Cain's App log is driven
+// The privacy pass (Cain 0.28.1): a log scan. Each changed path that writes Cain's App log is driven
 // with a fixture full of invented family names and event titles, and every log line written is
 // scanned: none may carry one. Also the retention limits on the lasting files that hold such text.
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
