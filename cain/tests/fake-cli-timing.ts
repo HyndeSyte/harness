@@ -10,6 +10,10 @@
 //                        handled that call's event (pcjobs.test.ts, observedLaunch): the hook starts only
 //                        after it, so a loaded runner can't start the hook before the event is timed and
 //                        leave the gap unmeasured. The CLI's timeout still runs from the call's printing.
+//                        It polls for the ack every 10 to 20 ms, records each call's wait from its print
+//                        to its ack, and reports the worst in its result event (fake_ack_wait_max_ms, null
+//                        without FAKE_ACK_DIR): a slow reader shows there, though the gate holds the hook
+//                        back until after it (review round 2).
 // A hook that exits 2 refuses the call (its standard error is the call's error result). One that
 // answers nothing in time is left out: the permission layer then decides, refusing a navigation
 // (dontAsk, not in the allow list) and running the reading tools it allows.
@@ -26,7 +30,7 @@ const CH = "mcp__claude-in-chrome__";
 out({ type: "system", subtype: "init", tools: [`${CH}tabs_context_mcp`, `${CH}navigate`], mcp_servers: [{ name: "claude-in-chrome", status: "connected" }], claude_code_version: "2.1.0", session_id: "s" });
 const calls: [string, Record<string, unknown>][] = prompt.includes("stalled on purpose") ? [[`${CH}navigate`, { url: "about:blank" }]] : [[`${CH}tabs_context_mcp`, {}]];
 const denials: { tool_name: string; tool_use_id: string }[] = [];
-let n = 0;
+let n = 0, ackMax: number | null = null;
 for (const [name, input] of calls) {
   const id = `toolu_${++n}`;
   out({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
@@ -35,8 +39,9 @@ for (const [name, input] of calls) {
     const ack = join(env.FAKE_ACK_DIR, `ack-${id}`);
     while (!existsSync(ack)) {
       if (Date.now() - start > 20_000) { process.stderr.write(`fake CLI: no ack for ${id}\n`); process.exit(3); }
-      await new Promise((r) => setTimeout(r, 2));
+      await new Promise((r) => setTimeout(r, 10 + Math.random() * 10));
     }
+    ackMax = Math.max(ackMax ?? 0, Date.now() - start);
   }
   if (delay > 0) await new Promise((r) => setTimeout(r, delay));
   const hook = await new Promise<{ code: number | null; out: string; err: string; timedOut: boolean }>((done) => {
@@ -57,4 +62,4 @@ for (const [name, input] of calls) {
   }
   out(res(id, false, "ran"));
 }
-out({ type: "result", subtype: "success", result: "done", permission_denials: denials });
+out({ type: "result", subtype: "success", result: "done", permission_denials: denials, fake_ack_wait_max_ms: ackMax });

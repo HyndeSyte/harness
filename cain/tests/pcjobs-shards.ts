@@ -3,7 +3,8 @@
 // name to PCJOBS_NAMES (one JSON array a line); PCJOBS_LIST_ONLY=1 only lists.
 //   bun cain/tests/pcjobs-shards.ts <n>                       lists the whole file and each of n shards, and compares
 //   bun cain/tests/pcjobs-shards.ts <n> <names 1> ... <names n>  compares the names the real shard runs wrote
-// It prints each shard's count and the total, and exits 1 with what differs.
+// It prints each shard's count and the total, and exits 1 with what differs. A test's key is its name array
+// as JSON (review round 2), so two paths whose " > "-joined names collide stay apart; the join is for messages.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +16,7 @@ export function readNames(file: string): string[] {
   return readFileSync(file, "utf8").split("\n").filter((l) => l.trim()).map((l) => {
     const v = JSON.parse(l);
     if (!Array.isArray(v) || !v.length || !v.every((x) => typeof x === "string")) throw new Error(`not a test name: ${l}`);
-    return v.join(" > ");
+    return JSON.stringify(v);
   });
 }
 
@@ -33,6 +34,12 @@ export function listNames(shard: string | null): string[] {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
+// A key (a JSON name array) as messages show it; anything else as it is.
+export function shown(key: string): string {
+  try { const v = JSON.parse(key); if (Array.isArray(v)) return v.join(" > "); } catch {}
+  return key;
+}
+
 const count = (xs: string[]) => { const m = new Map<string, number>(); for (const x of xs) m.set(x, (m.get(x) ?? 0) + 1); return m; };
 
 // What differs between the whole set and the shards: a name in two shards, a name the shards ran more or
@@ -44,9 +51,10 @@ export function compareShards(full: string[], shards: string[][]): string[] {
   const want = count(full), per = shards.map(count), got = count(shards.flat());
   for (const name of new Set([...want.keys(), ...got.keys()])) {
     const owners = per.map((m, i) => (m.has(name) ? i + 1 : 0)).filter(Boolean);
-    if (owners.length > 1) problems.push(`in shards ${owners.join(" and ")}: ${name}`);
+    const s = shown(name);
+    if (owners.length > 1) problems.push(`in shards ${owners.join(" and ")}: ${s}`);
     const w = want.get(name) ?? 0, g = got.get(name) ?? 0;
-    if (g !== w) problems.push(w === 0 ? `in a shard, not in the unsharded set: ${name}` : g === 0 ? `in no shard: ${name}` : `${g} times in the shards, ${w} unsharded: ${name}`);
+    if (g !== w) problems.push(w === 0 ? `in a shard, not in the unsharded set: ${s}` : g === 0 ? `in no shard: ${s}` : `${g} times in the shards, ${w} unsharded: ${s}`);
   }
   return problems;
 }

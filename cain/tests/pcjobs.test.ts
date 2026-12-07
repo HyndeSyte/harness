@@ -6935,14 +6935,16 @@ describe("eighteenth review: the hook's margin measured on the PC, a strict pars
   // listener has returned for a chunk holding a call, Session.useAt has that call, so ack-<id> is written
   // in ackDir. The stand-in CLI starts the call's hook only after it (FAKE_ACK_DIR), so a hook can never
   // start before its event was timed: the gap is always measured, and a loaded runner can only make it
-  // longer, never unmeasured. acks counts the calls acknowledged.
-  const observedLaunch = (argv: string[], cwd: string, timeoutMs: number, env: Record<string, string>, ackDir: string, acks: { n: number }) => {
+  // longer, never unmeasured. acks counts the calls acknowledged. readerDelayMs (a fixture only, review round
+  // 2): a chunk holding a call reaches the worker's reader that much late, so the reader times the call late
+  // and its measured gap stays small; only the CLI's ack wait (ackCheck, below) shows it.
+  const observedLaunch = (argv: string[], cwd: string, timeoutMs: number, env: Record<string, string>, ackDir: string, acks: { n: number }, readerDelayMs = 0) => {
     const on = Readable.prototype.on;
     let wrapped = 0;
     Readable.prototype.on = function (this: Readable, ev: string | symbol, fn: (...a: any[]) => void) {
       if (ev !== "data" || wrapped++) return on.call(this, ev, fn);
       let buf = "";
-      return on.call(this, ev, (d: unknown) => {
+      const handle = (d: unknown) => {
         fn(d);
         buf += String(d);
         for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
@@ -6951,7 +6953,19 @@ describe("eighteenth review: the hook's margin measured on the PC, a strict pars
           if (!/"tool_use"/.test(line)) continue;
           try { for (const c of JSON.parse(line)?.message?.content ?? []) if (c?.type === "tool_use") { writeFileSync(join(ackDir, `ack-${c.id}`), ""); acks.n++; } } catch { /* not one event */ }
         }
-      });
+      };
+      // Only a chunk holding a call is delayed, and nothing passes it: a chunk that comes while one waits is
+      // handled after it. The CLI waits on the ack, so normally none does, and the rest is handled at once
+      // (before the process's close, which ends the session).
+      let waiting: unknown[] | null = null;
+      return on.call(this, ev, readerDelayMs > 0
+        ? (d: unknown) => {
+          if (waiting) { waiting.push(d); return; }
+          if (!/"tool_use"/.test(String(d))) return handle(d);
+          waiting = [d];
+          setTimeout(() => { const ds = waiting!; waiting = null; for (const x of ds) handle(x); }, readerDelayMs);
+        }
+        : handle);
     } as typeof on;
     try { return realLaunch(argv, cwd, timeoutMs, env); } finally {
       Readable.prototype.on = on;
@@ -6959,22 +6973,36 @@ describe("eighteenth review: the hook's margin measured on the PC, a strict pars
     }
   };
   // The step's four sessions, each a real session process (the stand-in CLI) running the real nav-guard.
-  const timingWorld = (fake: Record<string, string>, uptime: () => number | null = () => 60) => {
+  // ackWaits: each session's worst ack wait, as the stand-in CLI reported it in its result event.
+  const timingWorld = (fake: Record<string, string>, uptime: () => number | null = () => 60, readerDelayMs = 0) => {
     const dir = mkdtempSync(join(tmpdir(), "hook-timing-"));
     const capture = join(dir, "capture");
     mkdirSync(capture);
     const acks = { n: 0 };
+    const ackWaits: (number | null)[] = [];
     let k = 0;
     // Each session its own ack folder: every session's first call is toolu_1.
-    const run = (prompt: string, env: Record<string, string>) => {
+    const run = async (prompt: string, env: Record<string, string>) => {
       const ackDir = join(dir, `acks-${++k}`);
       mkdirSync(ackDir);
-      return observedLaunch([process.execPath, FAKE_CLI, prompt], dir, 30_000, {
+      const s = await observedLaunch([process.execPath, FAKE_CLI, prompt], dir, 30_000, {
         PATH: process.env.PATH ?? "", ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}), ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
         FAKE_WORKER: WORKER_FILE, FAKE_TIMEOUT_MS: String(LIM.timeout), PCW_HOOK_BUDGET_MS: String(LIM.budget), PCW_NAV_ALLOW: "[]", FAKE_ACK_DIR: ackDir,
-        PCW_NAV_LOG: join(dir, `nav-${k}.jsonl`), PCW_ABORT_FILE: join(dir, `abort-${k}`), ...fake, ...env }, ackDir, acks);
+        PCW_NAV_LOG: join(dir, `nav-${k}.jsonl`), PCW_ABORT_FILE: join(dir, `abort-${k}`), ...fake, ...env }, ackDir, acks, readerDelayMs);
+      let wait: number | null = null;
+      for (const l of s.out.split("\n")) { try { const e = JSON.parse(l); if (e?.type === "result") wait = typeof e.fake_ack_wait_max_ms === "number" ? e.fake_ack_wait_max_ms : null; } catch { /* not one event */ } }
+      ackWaits.push(wait);
+      return s;
     };
-    return { dir, capture, acks, step: () => hookTimingStep(run, join(dir, "timing.jsonl"), capture, LIM, undefined, uptime) };
+    return { dir, capture, acks, ackWaits, step: () => hookTimingStep(run, join(dir, "timing.jsonl"), capture, LIM, undefined, uptime) };
+  };
+
+  // The late-reader check (review round 2): the ack gate holds each hook until the worker's reader has timed
+  // its call, so a slow reader adds to the CLI's wait, not to the measured gap. Every session must have
+  // reported an ack wait, and the worst one plus the cold gap must stay within the hook's margin.
+  const ackCheck = (waits: (number | null)[], coldGap: number | null, margin: number) => {
+    const worst = waits.length && waits.every((x) => x !== null) ? Math.max(...(waits as number[])) : null;
+    return { worst, passed: worst !== null && coldGap !== null && worst + coldGap <= margin };
   };
 
   test("hook_timing with a fake CLI: a small gap passes, the held hook's deny reaches the CLI, the overrun navigation is refused; the captured payloads replay clean", async () => {
@@ -6988,6 +7016,11 @@ describe("eighteenth review: the hook's margin measured on the PC, a strict pars
     expect(line.cold_gap_ms).not.toBeNull();
     expect(line.warm_gaps_ms.length).toBeGreaterThan(0);
     expect(line.max_gap_ms! + LIM.budget + LIM.margin).toBeLessThanOrEqual(LIM.timeout);
+    // The reader kept up: the worst ack wait (from each call's print to its ack) plus the cold gap is within
+    // the margin.
+    expect(w.ackWaits.length).toBe(2 + WARM_SAMPLES);
+    const ack = ackCheck(w.ackWaits, line.cold_gap_ms, LIM.margin);
+    expect([ack.passed, ack.worst, line.cold_gap_ms]).toEqual([true, ack.worst, line.cold_gap_ms]);
     // The held hook answered at its hard stop, near the budget's end, inside it.
     expect(line.full_budget.answered_ms!).toBeGreaterThanOrEqual(LIM.budget - 400);
     expect(line.full_budget.answered_ms!).toBeLessThan(LIM.budget + 200);
@@ -6995,6 +7028,23 @@ describe("eighteenth review: the hook's margin measured on the PC, a strict pars
     expect(readdirSync(w.capture).length).toBe(1 + WARM_SAMPLES);
     expect(payloadReplay(w.capture)).toEqual({ captured: 1 + WARM_SAMPLES, parsed: 1 + WARM_SAMPLES, agreed: 1 + WARM_SAMPLES, failures: [], passed: true });
     expect(existsSync(w.capture)).toBe(false);                                // replayed, then deleted
+  }, 90_000);
+
+  test("hook_timing with a fake CLI: a reader delayed past the margin fails the ack check, though the gate hides it from the gap", async () => {
+    const delay = LIM.margin + 300;
+    const w = timingWorld({}, () => 60, delay);
+    const line = await w.step();
+    expect(w.ackWaits.length).toBe(2 + WARM_SAMPLES);
+    const ack = ackCheck(w.ackWaits, line.cold_gap_ms, LIM.margin);
+    expect(ack.worst!).toBeGreaterThanOrEqual(delay);
+    expect(ack.passed).toBe(false);
+    expect(line.cold_gap_ms!).toBeLessThan(delay);                           // the gap alone doesn't show it
+    // The check fails closed on a session that reported no ack wait, and passes a reader that kept up.
+    expect(ackCheck([10, null], 10, LIM.margin).passed).toBe(false);
+    expect(ackCheck([], 10, LIM.margin).passed).toBe(false);
+    expect(ackCheck([10, 20], null, LIM.margin).passed).toBe(false);
+    expect(ackCheck([10, 20], 100, LIM.margin)).toEqual({ worst: 20, passed: true });
+    expect(ackCheck([10, LIM.margin], 1, LIM.margin).passed).toBe(false);
   }, 90_000);
 
   test("hook_timing with a fake CLI: a cold start that eats the margin fails the step", async () => {

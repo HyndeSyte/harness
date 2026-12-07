@@ -2,9 +2,10 @@
 // are checked to be exactly its unsharded set, and a test outside every describe fails the file.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compareShards, listNames } from "./pcjobs-shards.ts";
+import { compareShards, listNames, readNames, shown } from "./pcjobs-shards.ts";
 
 describe("the pcjobs-windows shards", () => {
   test("two shards (the job's), and three and four, are each exactly the unsharded set, no test in two", () => {
@@ -23,6 +24,24 @@ describe("the pcjobs-windows shards", () => {
     expect(compareShards(["a", "b"], [["a"], []])).toEqual(["shard 2 of 2 has no tests", "in no shard: b"]);
     expect(compareShards(["a"], [["a"], ["z"]])).toEqual(["in a shard, not in the unsharded set: z"]);
     expect(compareShards([], [[], []])).toEqual(["the unsharded set has no tests", "shard 1 of 2 has no tests", "shard 2 of 2 has no tests"]);
+  });
+
+  test("two paths whose joined names collide are still told apart (keys are the JSON name arrays)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pcjobs-keys-"));
+    try {
+      const file = join(dir, "names.txt");
+      writeFileSync(file, JSON.stringify(["a > b", "c"]) + "\n" + JSON.stringify(["a", "b > c"]) + "\n");
+      const keys = readNames(file);
+      expect(keys.length).toBe(2);
+      expect(new Set(keys).size).toBe(2);
+      expect(keys.map(shown)).toEqual(["a > b > c", "a > b > c"]);
+      // Each shard runs one of the two: they agree. Both in one shard and none in the other: two problems,
+      // shown joined.
+      expect(compareShards(keys, [[keys[0]], [keys[1]]])).toEqual([]);
+      expect(compareShards(keys, [[keys[0], keys[0]], [keys[0]]])).toEqual([
+        "in shards 1 and 2: a > b > c", "3 times in the shards, 1 unsharded: a > b > c", "in no shard: a > b > c",
+      ]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   test("a test outside every describe fails the file unsharded, as on Linux", () => {
