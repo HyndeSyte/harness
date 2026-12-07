@@ -1,0 +1,501 @@
+// Cain 0.28.0: answering his cards from his site, the link's side (link/site.ts and the site seam in link/core.ts).
+// A fake Worker queue, fake device keys and passkeys, and the link rig; no real token or key is read.
+import { describe, expect, test } from "bun:test";
+import { createHmac, randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  type Answer, bytesOf, challengeOf, DEVICE_LAPSE_MS, deviceIdOf, enrollCode, type Enroll, RP_ID, signWithDevice, SITE_ORIGIN, toBase64url,
+} from "../rootfs/opt/cain/surface/shared/answer";
+import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
+import { SITE_SHIP_LINE, STOP } from "../rootfs/opt/cain/link/core";
+import { offersOf, revOf, SITE_ID_MAX, SITE_ID_MIN, SiteAnswers, siteIdOf, SiteStore } from "../rootfs/opt/cain/link/site";
+import { DM, MIN, PR, rig, SHA1 } from "./link-rig";
+
+const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
+const snap = (m: any) => JSON.parse(JSON.stringify(m));
+const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+const nonce = () => randomBytes(16).toString("hex");
+
+interface Dev { id: string; key: CryptoKey; raw: Uint8Array; b64: string; passkey: { id: string; key: string; priv: CryptoKey }; count: number }
+async function device(): Promise<Dev> {
+  const k = await crypto.subtle.generateKey(P256, true, ["sign", "verify"]);
+  const p = await crypto.subtle.generateKey(P256, true, ["sign", "verify"]);
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", k.publicKey));
+  const spki = new Uint8Array(await crypto.subtle.exportKey("spki", p.publicKey));
+  return { id: await deviceIdOf(raw), key: k.privateKey, raw, b64: toBase64(raw), count: 0,
+    passkey: { id: toBase64url(randomBytes(16)), key: toBase64(spki), priv: p.privateKey } };
+}
+// WebCrypto signs r||s; WebAuthn sends DER.
+function der(p1363: Uint8Array): Uint8Array {
+  const int = (v: Uint8Array) => { let i = 0; while (i < v.length - 1 && v[i] === 0) i++; let x = v.slice(i); if (x[0] & 0x80) x = new Uint8Array([0, ...x]); return [0x02, x.length, ...x]; };
+  const body = [...int(p1363.slice(0, 32)), ...int(p1363.slice(32))];
+  return new Uint8Array([0x30, body.length, ...body]);
+}
+const sha = async (b: Uint8Array) => new Uint8Array(await crypto.subtle.digest("SHA-256", b));
+async function assertion(d: Dev, a: Answer) {
+  d.count++;
+  const client = new TextEncoder().encode(JSON.stringify({ type: "webauthn.get", challenge: toBase64url(await challengeOf(a)), origin: SITE_ORIGIN }));
+  const auth = new Uint8Array(37);
+  auth.set(await sha(new TextEncoder().encode(RP_ID)), 0);
+  auth[32] = 0x05;
+  new DataView(auth.buffer).setUint32(33, d.count);
+  const signed = new Uint8Array([...auth, ...(await sha(client))]);
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, d.passkey.priv, signed));
+  return { credential: d.passkey.id, authenticator_data: toBase64(auth), client_data: toBase64(client), signature: toBase64(der(sig)) };
+}
+
+// The Worker's queue, as the Pi reads it: entries after a cursor, acked through a seq.
+function worker() {
+  const w = { entries: [] as any[], acks: [] as number[], down: false, seq: 0, clock: 1_700_000_000_000, asked: [] as string[], headers: [] as Record<string, string>[] };
+  const fetch = async (url: any, init: any) => {
+    const u = new URL(String(url));
+    w.asked.push(`${init?.method} ${u.pathname}${u.search}`);
+    w.headers.push(init?.headers ?? {});
+    if (w.down) throw new Error("offline");
+    // The Worker's rules: exactly one whole-number after; QueueEntry[] oldest first.
+    if (u.pathname === "/answers") {
+      const after = u.searchParams.getAll("after");
+      if (after.length !== 1 || !/^\d+$/.test(after[0])) return new Response("bad", { status: 400 });
+      return Response.json(w.entries.filter((e) => e.seq > Number(after[0])));
+    }
+    if (u.pathname === "/answers/ack") {
+      const b = JSON.parse(init.body);
+      // Exactly {"through": n}, n no higher than a seq it handed out.
+      if (Object.keys(b).join() !== "through" || typeof b.through !== "number" || b.through > w.seq) return new Response("bad", { status: 400 });
+      w.acks.push(b.through);
+      w.entries = w.entries.filter((e) => e.seq > b.through);
+      return Response.json({ ok: true });
+    }
+    return new Response("no", { status: 404 });
+  };
+  // Seqs aren't contiguous: a new one is max(last + 1, the Worker's clock in ms).
+  const push = (body: unknown) => {
+    w.seq = Math.max(w.seq + 1, w.clock);
+    w.clock += 7;
+    w.entries.push({ seq: w.seq, received: new Date().toISOString(), body });
+    return w.seq;
+  };
+  return { w, fetch, push };
+}
+
+async function setup(o: { extra?: Record<string, unknown>; facts?: boolean } = {}) {
+  const hold: { site: SiteAnswers | null } = { site: null };
+  const r = rig({ extra: { siteEnroll: (id: string, yes: boolean) => hold.site!.enrollAnswer(id, yes), ...(o.extra ?? {}) } });
+  const dir = mkdtempSync(join(tmpdir(), "cain-site-"));
+  const store = new SiteStore(dir);
+  const q = worker();
+  const logs: string[] = [];
+  const site = new SiteAnswers({
+    link: { siteTap: (a) => r.link.siteTap(a), siteNote: (c, t) => r.link.siteNote(c, t), enrollCard: (e) => r.link.enrollCard(e) },
+    load: () => r.state(), store, now: () => r.t.now, fetch: q.fetch as any,
+    tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: (l) => { logs.push(l); },
+  });
+  hold.site = site;
+  const pin = (d: Dev, over: Record<string, unknown> = {}) => {
+    store.saveDevices([...store.devices(), { id: d.id, label: "Safari on iPhone", device_key: d.b64, passkey: { id: d.passkey.id, key: d.passkey.key },
+      count: 0, added: r.t.now, last_used: r.t.now, ...over }]);
+  };
+  const rev = (card: string) => revOf(store.key()!, r.state().messages[card].digest);
+  const ans = (d: Dev, card: string, choice: number, label: string, over: Partial<Answer> = {}): Answer => ({
+    v: 1, purpose: "heycain-answer", card, rev: rev(card), choice, label, at: new Date(r.t.now).toISOString(), nonce: nonce(), device: d.id, ...over } as Answer);
+  const plain = async (d: Dev, a: Answer) => ({ kind: "answer", answer: a, sig: await signWithDevice(d.key, bytesOf(a)) });
+  const strong = async (d: Dev, a: Answer) => ({ kind: "strong", answer: a, assertion: await assertion(d, a) });
+  const ask = async (options = ["Yes", "Not now"]) => ((await r.link.ask({ text: "Book the plumber for Tuesday?", options, item: "none" })) as any).message as string;
+  const ship = async () => ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message as string;
+  const answers = () => store.site().answers;
+  return { r, store, q, site, logs, pin, rev, ans, plain, strong, ask, ship, answers, dir };
+}
+
+describe("Cain 0.28.0: the keyed rev and the site's ids", () => {
+  test("rev is the first 16 hex of an HMAC of the card's digest under the Pi's own key, made once", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cain-site-"));
+    const k = new SiteStore(dir).key()!;
+    expect(k.length).toBe(32);
+    expect(new SiteStore(dir).key()).toEqual(k);
+    expect(revOf(k, "abc")).toBe(createHmac("sha256", k).update("abc").digest("hex").slice(0, 16));
+    expect(revOf(k, "abc")).toMatch(/^[0-9a-f]{16}$/);
+    expect(revOf(new SiteStore(mkdtempSync(join(tmpdir(), "cain-site-"))).key()!, "abc")).not.toBe(revOf(k, "abc"));
+  });
+  test("a site press id sits in [2^52, 2^53): above any Discord id of its time, never negative like a replay's", () => {
+    expect(siteIdOf("0".repeat(32))).toBe(SITE_ID_MIN);
+    expect(siteIdOf("f".repeat(32))).toBeLessThan(SITE_ID_MAX);
+    expect(Number.isSafeInteger(siteIdOf("f".repeat(32)))).toBe(true);
+  });
+});
+
+describe("Cain 0.28.0: site.json", () => {
+  test("offers by message id with the keyed rev; Ship's choices strong; seq grows only on a change; devices without keys", async () => {
+    const t = await setup();
+    const a = await t.ask();
+    t.site.refresh();
+    let f = t.store.site();
+    expect(f.seq).toBe(1);
+    // Exactly the five fields the feed takes (any other, or one missing, and it counts the file as absent).
+    expect(Object.keys(JSON.parse(readFileSync(t.store.sitePath, "utf8"))).sort()).toEqual(["answers", "devices", "offers", "seq", "v"]);
+    expect(f.offers[a]).toEqual({ rev: t.rev(a), choices: [{ label: "Yes", strong: false }, { label: "Not now", strong: false }] });
+    t.site.refresh();
+    expect(t.store.site().seq).toBe(1);
+    const s = await t.ship();
+    t.site.refresh();
+    f = t.store.site();
+    expect(f.seq).toBe(2);
+    expect(f.offers[s].choices).toEqual([{ label: "Ship", strong: true }, { label: "Not now", strong: true }]);
+    const d = await device();
+    t.pin(d);
+    t.site.refresh();
+    expect(t.store.site().devices).toEqual([{ id: d.id, label: "Safari on iPhone" }]);
+    expect(readFileSync(t.store.sitePath, "utf8")).not.toContain(d.b64);
+    // Answers: newest first, at most 50.
+    for (let i = 0; i < 55; i++) (t.site as any).record({ nonce: i.toString(16).padStart(32, "0"), state: "refused", why: `why ${i}` });
+    const list = t.answers();
+    expect(list.length).toBe(50);
+    expect(list[0]).toEqual({ nonce: (54).toString(16).padStart(32, "0"), state: "refused", why: "Not applied" });
+  });
+
+  test("a specialist's card offers its own choices, never Stop; a card with a toggle only offers nothing", async () => {
+    const t = await setup();
+    const rows = [{ type: 1, components: [{ type: 2, style: 3, label: "Approve", custom_id: "k:c:a1" }, { type: 2, style: 4, label: "Decline", custom_id: "k:c:d1" }] },
+      { type: 1, components: [{ type: 2, style: 4, label: "Stop", custom_id: STOP }] }];
+    const card = await t.r.link.addCard({ text: "Move the dentist to 3 PM?", rows, kind: "card", ordinary: ["k:c:d1"] });
+    const id = await t.r.link.show(card, { item: "none" });
+    const o = offersOf(t.r.state(), t.store.key(), t.r.t.now)[id];
+    expect(o.choices).toEqual([{ label: "Approve", strong: true }, { label: "Decline", strong: false }]);
+    const only = await t.r.link.show(await t.r.link.addCard({ text: "Everything is stopped.", rows: [rows[1]], kind: "card" }), { item: "none" });
+    expect(offersOf(t.r.state(), t.store.key(), t.r.t.now)[only]).toBeUndefined();
+  });
+});
+
+describe("Cain 0.28.0: an answer from his site on Cain's ask", () => {
+  test("it goes through his tap's path: the card says so, Cain hears it came from the site, it's acked and recorded", async () => {
+    const t = await setup();
+    const id = await t.ask();
+    const d = await device();
+    t.pin(d);
+    const a = t.ans(d, id, 0, "Yes");
+    const seq = t.q.push(await t.plain(d, a));
+    expect(await t.site.tick()).toBe(1);
+    expect(t.r.msg(id).content).toBe("Book the plumber for Tuesday?\n\nAnswered on your site: Yes");
+    expect(t.r.msg(id).components).toEqual([]);
+    expect(t.r.relayed.at(-1)).toContain("from his site");
+    expect(t.answers()[0]).toEqual({ nonce: a.nonce, state: "applied", why: null });
+    // Its seq is the Worker's (not 1, 2, 3): the cursor is the last seq seen, and the ack names it.
+    expect(t.q.w.acks).toEqual([seq]);
+    expect(t.store.state().cursor).toBe(seq);
+    expect(t.q.w.asked).toContain("GET /answers?after=0");
+    expect(t.q.w.asked.at(-1)).toBe("POST /answers/ack");
+    // The next poll asks after that seq, and there's nothing to ack again.
+    await t.site.tick();
+    expect(t.q.w.asked.at(-1)).toBe(`GET /answers?after=${seq}`);
+    expect(t.q.w.acks).toEqual([seq]);
+    expect(t.store.site().offers[id]).toBeUndefined();
+    // No interaction token: nothing answered through Discord's interaction path; the edit is a REST PATCH.
+    expect(t.r.answers()).toEqual([]);
+    expect(t.r.calls.some((c) => c.method === "PATCH" && c.path === `/channels/${DM}/messages/${id}`)).toBe(true);
+    // The feed's headers, never anything else.
+    expect(Object.keys(t.q.w.headers[0]).sort()).toEqual(["CF-Access-Client-Id", "CF-Access-Client-Secret", "x-surface-publisher"]);
+  });
+
+  test("a malformed entry, an unknown device and a bad signature are logged only, and acked", async () => {
+    const t = await setup();
+    const id = await t.ask();
+    const d = await device(), other = await device();
+    t.pin(d);
+    const s1 = t.q.push({ kind: "answer", answer: t.ans(d, id, 0, "Yes") });                       // no sig
+    const s2 = t.q.push(await t.plain(other, t.ans(other, id, 0, "Yes")));                        // not added
+    const a = t.ans(d, id, 0, "Yes");
+    const s3 = t.q.push({ kind: "answer", answer: a, sig: await signWithDevice(other.key, bytesOf(a)) });   // another key's signature
+    expect(await t.site.tick()).toBe(3);
+    expect(t.answers()).toEqual([]);
+    expect(t.logs.join("\n")).toContain("isn't a well-formed answer");
+    expect(t.logs.join("\n")).toContain("a device that isn't added");
+    expect(t.logs.join("\n")).toContain("signature doesn't verify");
+    expect(t.r.state().messages[id].outcome).toBeUndefined();
+    expect(t.q.w.acks).toEqual([s1, s2, s3]);
+  });
+
+  test("a lapsed device is dropped and removed", async () => {
+    const t = await setup();
+    const id = await t.ask();
+    const d = await device();
+    t.pin(d, { last_used: t.r.t.now - DEVICE_LAPSE_MS - 1 });
+    t.q.push(await t.plain(d, t.ans(d, id, 0, "Yes")));
+    await t.site.tick();
+    expect(t.store.devices()).toEqual([]);
+    expect(t.r.state().messages[id].outcome).toBeUndefined();
+  });
+
+  test("its time must be within 10 minutes; a nonce counts once", async () => {
+    const t = await setup();
+    const id = await t.ask();
+    const d = await device();
+    t.pin(d);
+    const old = t.ans(d, id, 0, "Yes", { at: new Date(t.r.t.now - 11 * MIN).toISOString() });
+    const ahead = t.ans(d, id, 0, "Yes", { at: new Date(t.r.t.now + 11 * MIN).toISOString() });
+    t.q.push(await t.plain(d, old));
+    t.q.push(await t.plain(d, ahead));
+    await t.site.tick();
+    expect(t.answers()).toEqual([
+      { nonce: ahead.nonce, state: "refused", why: "Not applied" },
+      { nonce: old.nonce, state: "expired", why: "Too late" },
+    ]);
+    expect(t.logs.join("\n")).toContain("this device's clock is more than 10 minutes off");
+    const a = t.ans(d, id, 0, "Yes");
+    const env = await t.plain(d, a);
+    t.q.push(env);
+    t.q.push(env);
+    await t.site.tick();
+    expect(t.answers()[0]).toEqual({ nonce: a.nonce, state: "applied", why: null });
+    expect(t.answers().filter((x) => x.nonce === a.nonce).length).toBe(1);
+    expect(t.r.relayed.filter((x) => x.includes("from his site")).length).toBe(1);
+  });
+
+  test("an unknown card, a stale rev, a wrong label, and a Stop since are refused with a plain why", async () => {
+    const t = await setup();
+    const id = await t.ask();
+    const d = await device();
+    t.pin(d);
+    const unknown = t.ans(d, id, 0, "Yes", { card: "1300000000000000000", rev: "0".repeat(16) });
+    const stale = t.ans(d, id, 0, "Yes", { rev: "0".repeat(16) });
+    const label = t.ans(d, id, 0, "Not now");
+    for (const a of [unknown, stale, label]) t.q.push(await t.plain(d, a));
+    await t.site.tick();
+    const by = Object.fromEntries(t.answers().map((x) => [x.nonce, x]));
+    expect(by[unknown.nonce]).toEqual({ nonce: unknown.nonce, state: "expired", why: "Too late" });
+    expect(by[stale.nonce]).toEqual({ nonce: stale.nonce, state: "refused", why: "The question changed" });
+    expect(by[label.nonce]).toEqual({ nonce: label.nonce, state: "refused", why: "The question changed" });
+    expect(t.logs.join("\n")).toContain("home doesn't know that card");
+    // A refusal on a card still up gets one quiet line under it.
+    const note = Object.values(t.r.posted).find((m: any) => m.message_reference?.message_id === id && /wasn't used: the card changed/.test(m.content)) as any;
+    expect(note).toBeTruthy();
+    expect(note.flags & 4096).toBe(4096);
+    // His Stop after the answer was made.
+    const made = t.ans(d, id, 0, "Yes", { at: new Date(t.r.t.now - MIN).toISOString() });
+    t.r.stop.at = t.r.t.now;
+    t.q.push(await t.plain(d, made));
+    await t.site.tick();
+    expect(t.answers()[0]).toEqual({ nonce: made.nonce, state: "refused", why: "Not applied" });
+    expect(t.logs.at(-1)).toContain("you tapped Stop or Turn back on after you sent it");
+    expect(t.r.state().messages[id].outcome).toBeUndefined();
+  });
+
+  test("Ship needs his passkey: an ordinary answer or a batch carrying it is refused", async () => {
+    const t = await setup();
+    const s = await t.ship();
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.plain(d, t.ans(d, s, 0, "Ship")));
+    const b1 = t.ans(d, s, 0, "Ship"), b2 = t.ans(d, s, 1, "Not now");
+    const batch = { v: 1, purpose: "heycain-answers", device: d.id, answers: [b1, b2] } as any;
+    t.q.push({ kind: "batch", batch, sig: await signWithDevice(d.key, bytesOf(batch)) });
+    await t.site.tick();
+    expect(t.answers().map((x) => x.why)).toEqual(["Not applied", "Not applied", "Not applied"]);
+    expect(t.logs.filter((l) => l.includes("that answer needs Face ID or Windows Hello")).length).toBe(3);
+    expect(t.r.github.main).toEqual([]);
+  });
+});
+
+describe("Cain 0.28.0: the first answer wins, from Discord or the site", () => {
+  test("his Discord tap first: the site's answer comes back already answered", async () => {
+    const t = await setup();
+    const id = await t.ask();
+    const d = await device();
+    t.pin(d);
+    const a = t.ans(d, id, 1, "Not now");
+    await t.r.tap(snap(t.r.msg(id)), t.r.ids(id)[0]);
+    t.q.push(await t.plain(d, a));
+    await t.site.tick();
+    expect(t.answers()[0]).toEqual({ nonce: a.nonce, state: "expired", why: "Answered in Discord first" });
+    expect(t.r.state().messages[id].label).toBe("Yes");
+  });
+  test("the site first: his Discord tap after finds it answered", async () => {
+    const t = await setup();
+    const id = await t.ask();
+    const before = snap(t.r.msg(id));
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.plain(d, t.ans(d, id, 1, "Not now")));
+    await t.site.tick();
+    expect(await t.r.tap(before, t.r.ids(id)[0] ?? before.components[0].components[0].custom_id)).toMatch(/^dead: /);
+    expect(t.r.state().messages[id].label).toBe("Not now");
+  });
+  test("both at once: one key, so only one goes through", async () => {
+    const t = await setup();
+    const id = await t.ask();
+    const before = snap(t.r.msg(id));
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.plain(d, t.ans(d, id, 1, "Not now")));
+    const [, tap] = await Promise.all([t.site.tick(), t.r.tap(before, before.components[0].components[0].custom_id)]);
+    const site = t.answers()[0];
+    expect([site.state === "applied", tap === "to Cain"].filter(Boolean).length).toBe(1);
+    expect(t.r.relayed.filter((x) => /answered|tapped/.test(x)).length).toBe(1);
+  });
+});
+
+describe("Cain 0.28.0: a specialist's card from the site", () => {
+  const rows = [{ type: 1, components: [{ type: 2, style: 3, label: "Approve", custom_id: "k:c:a1" }, { type: 2, style: 4, label: "Decline", custom_id: "k:c:d1" }] }];
+  test("pressed with app site and an id from its nonce; applied only on the specialist's yes, with a quiet line under it", async () => {
+    const pressed: any[] = [];
+    const t = await setup({ extra: { press: async (b: any) => { pressed.push(b); return { status: 200, body: { status: "ok", press: "ok" } }; } } });
+    const card = await t.r.link.addCard({ text: "Move the dentist to 3 PM?", rows, kind: "card", ordinary: ["k:c:a1", "k:c:d1"] });
+    const id = await t.r.link.show(card, { item: "none" });
+    const d = await device();
+    t.pin(d);
+    const a = t.ans(d, id, 0, "Approve");
+    t.q.push(await t.plain(d, a));
+    await t.site.tick();
+    expect(pressed).toEqual([{ id: String(siteIdOf(a.nonce)), token: "", app: "site", custom_id: "k:c:a1", message_id: card }]);
+    expect(t.answers()[0]).toEqual({ nonce: a.nonce, state: "applied", why: null });
+    expect(t.r.state().messages[id].sitePending).toBeUndefined();
+    const line = Object.values(t.r.posted).find((m: any) => m.message_reference?.message_id === id) as any;
+    expect(line.content).toBe("Answered on your site: Approve");
+    expect(line.flags & 4096).toBe(4096);
+    // The specialist's own note, with no interaction token, goes out as a plain line.
+    await t.r.link.followup(`site:${siteIdOf(a.nonce)}`, "Moved.");
+    expect(t.r.last().content).toContain("Moved.");
+  });
+
+  test("refused by the specialist: the card is offered again and the answer recorded refused", async () => {
+    const t = await setup({ extra: { press: async () => ({ status: 200, body: { status: "ok", press: "stale", said: "That event changed since the card." } }) } });
+    const card = await t.r.link.addCard({ text: "Move the dentist to 3 PM?", rows, kind: "card", ordinary: ["k:c:a1"] });
+    const id = await t.r.link.show(card, { item: "none" });
+    const d = await device();
+    t.pin(d);
+    const a = t.ans(d, id, 0, "Approve");
+    t.q.push(await t.plain(d, a));
+    await t.site.tick();
+    expect(t.answers()[0]).toEqual({ nonce: a.nonce, state: "refused", why: "Not applied" });
+    expect(t.logs.join("\n")).toContain("the calendar specialist said: That event changed since the card");
+    t.site.refresh();
+    expect(t.store.site().offers[id]).toBeTruthy();
+  });
+
+  test("a choice the specialist didn't mark ordinary needs his passkey", async () => {
+    const pressed: any[] = [];
+    const t = await setup({ extra: { press: async (b: any) => { pressed.push(b); return { status: 200, body: { status: "ok", press: "ok" } }; } } });
+    const id = await t.r.link.show(await t.r.link.addCard({ text: "Remove the dentist?", rows, kind: "card" }), { item: "none" });
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.plain(d, t.ans(d, id, 0, "Approve")));
+    await t.site.tick();
+    expect(t.answers()[0].why).toBe("Not applied");
+    t.q.push(await t.strong(d, t.ans(d, id, 0, "Approve")));
+    await t.site.tick();
+    expect(t.answers()[0].state).toBe("applied");
+    expect(pressed.length).toBe(1);
+    expect(t.store.devices()[0].count).toBe(1);
+  });
+});
+
+describe("Cain 0.28.0: Ship from the site", () => {
+  test("its line goes on the card first; it lands only after the hold", async () => {
+    const t = await setup({ extra: { siteHoldMs: 60 } });
+    const s = await t.ship();
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.strong(d, t.ans(d, s, 0, "Ship")));
+    await t.site.tick();
+    expect(t.answers()[0].state).toBe("applied");
+    expect(t.r.msg(s).content).toContain(SITE_SHIP_LINE);
+    expect(t.r.github.main).toEqual([]);
+    await sleep(200);
+    expect(t.r.github.main).toEqual([SHA1]);
+    expect(t.r.relayed.at(-1)).toContain("from his site");
+  });
+
+  test("a Stop during the hold voids it", async () => {
+    const t = await setup({ extra: { siteHoldMs: 60 } });
+    const s = await t.ship();
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.strong(d, t.ans(d, s, 0, "Ship")));
+    await t.site.tick();
+    t.r.stop.stopped = true;
+    t.r.stop.at = t.r.t.now + 1;
+    await sleep(200);
+    expect(t.r.github.main).toEqual([]);
+    expect(t.r.github.landings).toEqual([]);
+  });
+});
+
+describe("Cain 0.28.0: adding a device", () => {
+  async function enroll(d: Dev, at: number) {
+    const e: Enroll = { v: 1, purpose: "heycain-enroll", device_key: d.b64, passkey: { id: d.passkey.id, key: d.passkey.key, alg: -7 },
+      browser: "Safari", system: "iPhone", at: new Date(at).toISOString(), nonce: nonce() } as Enroll;
+    return { e, body: { kind: "enroll", enroll: e, sig: await signWithDevice(d.key, bytesOf(e)) } };
+  }
+  test("a card with its code; only Add it pins it; one waits at a time; No adds nothing; remove takes it off", async () => {
+    const t = await setup();
+    const d = await device(), other = await device();
+    const first = await enroll(d, t.r.t.now);
+    t.q.push(first.body);
+    await t.site.tick();
+    const card = t.r.last();
+    expect(card.content).toBe(`Add Safari on iPhone so you can answer from your site? Code ${await enrollCode(first.e)}`);
+    expect(t.r.buttons(card.id)).toEqual(["Add it", "No"]);
+    expect(t.store.devices()).toEqual([]);
+    // Another while it waits.
+    const second = await enroll(other, t.r.t.now);
+    t.q.push(second.body);
+    await t.site.tick();
+    expect(t.answers()[0]).toEqual({ nonce: second.e.nonce, state: "refused", why: "Not applied" });
+    // No.
+    await t.r.tap(snap(card), t.r.ids(card.id)[1]);
+    expect(t.store.devices()).toEqual([]);
+    expect(t.r.msg(card.id).content).toContain("Not added.");
+    expect(t.answers()[0]).toEqual({ nonce: first.e.nonce, state: "refused", why: "Not applied" });
+    // Again, and Add it.
+    const third = await enroll(d, t.r.t.now);
+    t.q.push(third.body);
+    await t.site.tick();
+    const card2 = t.r.last();
+    await t.r.tap(snap(card2), t.r.ids(card2.id)[0]);
+    expect(t.store.devices()).toMatchObject([{ id: d.id, label: "Safari on iPhone", device_key: d.b64, passkey: { id: d.passkey.id, key: d.passkey.key }, count: 0 }]);
+    expect(t.store.site().devices).toEqual([{ id: d.id, label: "Safari on iPhone" }]);
+    expect(t.answers()[0]).toEqual({ nonce: third.e.nonce, state: "applied", why: null });
+    expect(t.r.msg(card2.id).content).toContain("Added: Safari on iPhone can answer from your site.");
+    // The enrollment card is never offered to the site itself.
+    expect(t.store.site().offers[card2.id]).toBeUndefined();
+    expect(t.site.remove(d.id)).toBe(true);
+    expect(t.store.devices()).toEqual([]);
+    expect(t.store.site().devices).toEqual([]);
+  });
+  test("an enrollment signed by another key is dropped", async () => {
+    const t = await setup();
+    const d = await device(), other = await device();
+    const { e } = await enroll(d, t.r.t.now);
+    t.q.push({ kind: "enroll", enroll: e, sig: await signWithDevice(other.key, bytesOf(e)) });
+    const posts = t.r.posts();
+    await t.site.tick();
+    expect(t.r.posts()).toBe(posts);
+    expect(t.logs.join("\n")).toContain("enrollment's signature doesn't verify");
+  });
+});
+
+describe("Cain 0.28.0: the whys his site shows", () => {
+  test("only a few fixed phrases, none with a word his filter holds", async () => {
+    const { SITE_WHYS, siteWhy } = await import("../rootfs/opt/cain/link/site");
+    for (const w of Object.values(SITE_WHYS)) expect(w).not.toMatch(/card/i);
+    expect(siteWhy("applied", null)).toBeNull();
+    expect(siteWhy("expired", "that card is gone from Discord")).toBe("Too late");
+    expect(siteWhy("refused", "the calendar specialist said: anything at all")).toBe("Not applied");
+  });
+});
+
+describe("Cain 0.28.0: the poll", () => {
+  test("every 5 seconds while an offer is open, 60 otherwise; failures show in its health", async () => {
+    const t = await setup();
+    expect(t.site.interval()).toBe(60_000);
+    await t.ask();
+    t.site.refresh();
+    expect(t.site.interval()).toBe(5_000);
+    t.q.w.down = true;
+    await t.site.tick();
+    expect(t.site.health()).toMatchObject({ ok: false, failing_since: t.r.t.now });
+    t.q.w.down = false;
+    await t.site.tick();
+    expect(t.site.health()).toMatchObject({ ok: true, failing_since: null, last_ok: t.r.t.now });
+  });
+});
