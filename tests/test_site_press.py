@@ -199,7 +199,7 @@ def test_a_site_press_that_says_nothing_reports_nothing_after_one_that_said_some
     assert second["press"] == "ok" and second["said"] == "", second
 
 
-def test_a_site_answer_says_only_its_own_words_each_call():
+def test_a_site_answer_keeps_its_reason_within_a_press_when_a_later_call_says_nothing():
     from types import SimpleNamespace
     from harness.callbacks import Callbacks
     cb = Callbacks.__new__(Callbacks)
@@ -208,7 +208,31 @@ def test_a_site_answer_says_only_its_own_words_each_call():
     cb._answer(site, "Not valid.")
     assert cb.site_said == "Not valid."
     cb._answer(site, None)
-    assert cb.site_said == ""
+    assert cb.site_said == "Not valid."
+    cb._answer(site, "")
+    assert cb.site_said == "Not valid."
+    cb._answer(site, "That change still waits.")
+    assert cb.site_said == "That change still waits."
+
+
+@pytest.mark.card_only
+def test_a_handler_that_answers_a_reason_then_nothing_reports_the_reason_and_the_next_press_starts_clear(m, monkeypatch):
+    dentist_card(m)
+    cb = m.c.callbacks
+    real = cb.handle
+
+    def reason_then_nothing(inc):
+        cb._answer(inc, "That change still waits.")
+        cb._answer(inc, None)
+        return "expired"
+
+    monkeypatch.setattr(cb, "handle", reason_then_nothing)
+    first = site_press(m, "Approve")
+    out = m.send(Handover(kind="press", press=first))
+    assert out["press"] == "expired" and out["said"] == "That change still waits.", out
+    monkeypatch.setattr(cb, "handle", real)
+    second = m.send(Handover(kind="press", press={**first, "id": str(SITE_ID + 1)}))
+    assert second["press"] == "ok" and second["said"] == "", second
 
 
 def test_the_ordinary_list_reaches_the_links_card_body_empty_or_not():

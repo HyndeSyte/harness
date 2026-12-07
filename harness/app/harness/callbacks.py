@@ -178,8 +178,11 @@ class Callbacks:
 
     def _answer(self, inc, text: str | None) -> None:
         if str(inc.callback_id).startswith("site:"):
-            # An answer from his site has no interaction to answer. Review round 4: each call says only its own words.
-            self.site_said = text or ""
+            # An answer from his site has no interaction to answer. Fix-only round 3: within one press a later call
+            # with no words keeps the reason an earlier call gave (the controller clears it at the start of each
+            # press, so nothing carries over from one press to the next); a later call with words says its own.
+            if text:
+                self.site_said = text
             return
         try:
             self.api.answer_callback(inc.callback_id, text)
