@@ -394,11 +394,42 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   history, the feed's `--history-reset` run). Since 0.27.0 an edit to `state/surface.md` also makes an
   upload due.
 - **The app.** Needs you shows the live rows first, each with its question, "In Discord · asked today"
-  and one button, Open in Discord, which opens that message (nothing on the site acts on it), then a line
+  and one button, Open in Discord, which opens that message (in version 5 nothing on the site acts on it;
+  version 6 adds answering here, below), then a line
   with how many more wait past the rows sent and Open in Discord for the conversation, then the hand-kept
   `you` items, each marked "To do". An item that also has a live row shows once, as the row. The count in
   the state line and on Needs you is all of them together.
 - **Without `--waiting`** the exporter builds version 4 as before; the Worker and the app read 3, 4 and 5.
+
+### Answering from the site (snapshot version 6, Cain 0.28.0)
+
+The build spec is `org/projects/surface/answer-on-site-spec.md`; the shapes and bytes are `shared/answer.ts` and
+`shared/v6.ts`. The app reads version 6 as well as 4 and 5 (`app/src/snapshot.ts`): a waiting row may carry an
+offer (its buttons), and the snapshot lists the answers the Pi has settled and the devices that may answer. A
+row with no offer, and every row in a version 5 snapshot, stays a link to Discord as before.
+
+- **Set-up, once per device.** When a row offers buttons and this device is not in the snapshot's devices,
+  Needs you shows Answer from here. One tap asks for a passkey (Face ID or Windows Hello, on `RP_ID`, ES256
+  only, no attestation), makes the device key (WebCrypto P-256, not extractable, kept in IndexedDB), signs the
+  enrollment with it and posts it to `POST /devices`. The screen then shows a six-digit code and says "Check
+  Discord: tap Add it on the card showing this same code." The buttons appear once the next snapshot lists
+  this device. On iPhone or iPad in Safari it says once that adding the site to the Home Screen keeps the key.
+  If the key is gone (Safari can clear it) or the device was removed, it offers set-up again.
+- **A tap.** An ordinary choice is signed by the device key with no prompt; a strong one asks for Face ID or
+  Windows Hello inside the tap itself (Safari needs that), its challenge the answer's own hash. Each goes to
+  `POST /answers` from the app's own origin, as JSON with the `x-surface-answer: 1` header (the browser adds
+  the Origin). The row shows Sent at once, then "Sent, waiting for home" with the time, then Done, or the Pi's
+  own plain reason, once a signed snapshot lists the answer; after 3 minutes with nothing it says "Home hasn't
+  picked this up". A full queue (507), too many at once (429) and any other refusal each say so. The snapshot
+  is read every 10 seconds while an answer or a set-up waits. Sent answers are kept in localStorage, so a
+  reload keeps their lines; an answer whose row has left shows under Answered here for half an hour.
+- **Clear these.** On the Needs you screen, when two or more rows offer the same ordinary choice (for example
+  Not needed), one tap answers all of them (at most 20) with one signature, each answer with its own nonce. A
+  choice that needs Face ID is never in one.
+- **Where it lives.** `app/src/answers.ts` (the device's words, the answer and its envelopes, Clear these, the
+  posts, each answer's line), `app/src/device.ts` (the keys and set-up), `app/src/answering.tsx` (held once for
+  the app) and `app/src/components/Answer.tsx` (what he sees). A browser without passkeys or IndexedDB, and the
+  native app, see the rows as before.
 
 ### Privacy: it fails closed
 
@@ -841,6 +872,15 @@ with one malformed record loses to a valid backup, and the link's own fresh and 
 code) pass; the upload owed after recovery survives a failed try and a restart; a version 5 signed without
 `waiting_more` verifies; record changes go up with the last good rows while the records can't be read; the
 Worker's 409 DOWNGRADE reaches the alarm by name through the real exporter's stderr.
+
+**Answering from the site** (`app/__tests__/answers.test.ts`, `app/__tests__/answer-screens.test.tsx`): a
+signed version 6 loads with its offers, answers and devices, and a changed or malformed one is refused; a
+version 5 row has no offer; the user agent maps onto the fixed browser and system words; an answer and a batch
+verify under the device key and pass the Worker's shape check; a strong answer's passkey request carries the
+answer's own challenge and is made before the tap's handler returns; Clear these covers only an ordinary label
+two or more rows share; the posts' header and every refusal's words; Sent, "Sent, waiting for home", the
+3-minute line, Done and the Pi's reason; set-up's passkey options, its signed enrollment and its code; a lost
+key offers set-up again; every new control is at least 44 points tall.
 
 **The roadmap** (`export/roadmap.test.ts`, `app/__tests__/roadmap.test.tsx`): each rule of the phase
 and its order, every fixture row's phase, threads in the open table's order, a private or skipped row

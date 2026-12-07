@@ -169,8 +169,12 @@ export function envelopeProblem(b: unknown): string | null {
 
 export const bytesOf = (v: Answer | Batch | Enroll): Uint8Array => new TextEncoder().encode(canonical(v));
 
+// WebCrypto takes bytes over a plain ArrayBuffer (TypeScript 5.7 and later say so in the DOM types the app
+// checks against); a copy is one, whatever the caller's bytes sit on. Nothing signed or checked changes.
+const own = (bytes: Uint8Array) => new Uint8Array(bytes);
+
 async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", own(bytes)));
 }
 
 export async function deviceIdOf(rawDeviceKey: Uint8Array): Promise<string> {
@@ -205,13 +209,13 @@ const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
 const SIGN = { name: "ECDSA", hash: "SHA-256" } as const;
 
 export async function signWithDevice(key: CryptoKey, bytes: Uint8Array): Promise<string> {
-  return toBase64(new Uint8Array(await crypto.subtle.sign(SIGN, key, bytes)));
+  return toBase64(new Uint8Array(await crypto.subtle.sign(SIGN, key, own(bytes))));
 }
 
 export async function verifyDeviceSig(rawDeviceKey: Uint8Array, bytes: Uint8Array, sigB64: string): Promise<boolean> {
   try {
-    const key = await crypto.subtle.importKey("raw", rawDeviceKey, P256, false, ["verify"]);
-    return await crypto.subtle.verify(SIGN, key, fromBase64(sigB64), bytes);
+    const key = await crypto.subtle.importKey("raw", own(rawDeviceKey), P256, false, ["verify"]);
+    return await crypto.subtle.verify(SIGN, key, own(fromBase64(sigB64)), own(bytes));
   } catch {
     return false;
   }
@@ -276,8 +280,8 @@ export async function verifyAssertion(
     const signed = new Uint8Array(auth.length + 32);
     signed.set(auth, 0);
     signed.set(await sha256(clientBytes), auth.length);
-    const key = await crypto.subtle.importKey("spki", fromBase64(passkey.key), P256, false, ["verify"]);
-    if (!(await crypto.subtle.verify(SIGN, key, sig, signed))) return { ok: false, why: "a signature that does not verify" };
+    const key = await crypto.subtle.importKey("spki", own(fromBase64(passkey.key)), P256, false, ["verify"]);
+    if (!(await crypto.subtle.verify(SIGN, key, own(sig), signed))) return { ok: false, why: "a signature that does not verify" };
     return { ok: true, count };
   } catch {
     return { ok: false, why: "a malformed assertion" };
