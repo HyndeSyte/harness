@@ -244,6 +244,17 @@ has saved as many times again; the message says how far behind it is. Held texts
 Things on your list marked for you follow, as things to do.
 (surface/README.md, Needs you, live.)
 
+**Answering from the site (not on yet).** The feed also reads the link's `/data/link/site.json` each minute
+(beside `state.json`), as root. It holds the buttons the site may offer on each question, the answers the site
+settled and the devices you enrolled. When it is there and reads well, the feed hands it to the exporter inside
+the same pinned waiting file and the snapshot becomes version 6: each question carries its buttons, or none.
+A question shows no buttons when its words are held, it is a fixed notice line, its words were cut short, or any
+button's label would not pass your filter (Stop and Turn back on are never offered on the site). An answer's
+reason that would not pass shows as "Not applied", and a device whose name would not pass is left out and counted
+in the log. When the file is missing or malformed, the site shows Needs you as before (version 5), and the log says
+why once, not every minute; nothing stops. A settled answer, a new device or a new count in the file makes an
+upload due. (surface/README.md, Answering from the site.)
+
 **What it keeps.** `/data/surface-feed` is root's (0711): `status.txt` (one line Cain may read: counts, the
 key-list line, the rotation, the last upload), `state.json`, `rotation.json` (each probe's real answer and
 time), `dry-run/`, `left-out.txt` (the words of rows left out: root's alone), `enabled`, `old/` (the old key,

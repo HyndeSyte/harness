@@ -3,6 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { NOTICE_LINES, REFUSED_409, REFUSED_DOWNGRADE } from "../surface/shared/v5.ts";
+import type { SiteFile } from "../surface/shared/v6.ts";
 export { NOTICE_LINES };
 import { isIsoTime } from "../surface/shared/canonical.ts";
 export const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -343,6 +344,14 @@ export const LINK_BEHIND = "the link's only usable copy is older than one alread
 // doesn't change), so an edit anywhere in a text counts, not only in what the site shows.
 export const waitingKey = (w: Waiting | null) =>
   w ? createHash("sha256").update(JSON.stringify([w.dm, w.rows.map((r) => [r.message, r.text, r.item, r.title ?? null])])).digest("hex") : "none";
+// Cain 0.28.0: what lets him answer from the site (the link's /data/link/site.json, shared/v6.ts SiteFile) joins
+// that key: its seq (which the link grows on every write) and a digest of its settled answers and enrolled
+// devices, so a settled answer or a new device uploads on the next tick. With no site file the key is
+// waitingKey's alone, as before; with no rows (no DM known) it stays "none", as nothing is sent.
+export const siteKey = (s: SiteFile) =>
+  `${s.seq}:${createHash("sha256").update(JSON.stringify([s.answers.map((a) => [a.nonce, a.state, a.why]), s.devices.map((d) => [d.id, d.label])])).digest("hex").slice(0, 16)}`;
+export const liveKey = (w: Waiting | null, s: SiteFile | null) =>
+  !w ? "none" : s ? createHash("sha256").update(`${waitingKey(w)}\0${siteKey(s)}`).digest("hex") : waitingKey(w);
 // The live number the snapshot carries (shared/v5.ts): seconds since the epoch when the rows last changed,
 // and always above the last one used, so the Worker takes the newer rows at the same record revision.
 export const nextLive = (last: number | undefined, now: number) => Math.max((last ?? 0) + 1, Math.floor(now / 1000));

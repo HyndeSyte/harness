@@ -400,6 +400,36 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   the state line and on Needs you is all of them together.
 - **Without `--waiting`** the exporter builds version 4 as before; the Worker and the app read 3, 4 and 5.
 
+### Answering from the site (snapshot version 6)
+
+The link keeps `/data/link/site.json` (the shared `SiteFile` shape in `shared/v6.ts`: `v`, `seq`,
+`offers`, `answers`, `devices`). The feed reads it each minute as root (`feed/main.ts` `readSite`). A
+missing or malformed file means no site data: the feed logs why once, uploads version 5 as before, and
+never stops for it.
+
+- **How the exporter gets it.** Inside the waiting file, as its optional `"site"` field, shaped exactly
+  like `SiteFile`: `{"live": ..., "dm": ..., "rows": [...], "site": {"v": 1, "seq": ..., "offers": {...},
+  "answers": [...], "devices": [...]}}`. There is no new flag: one pinned file, one lifetime, and version 6
+  needs the rows anyway. `parseSite` (in `export/lib.ts`) reads it strictly and whole, in the feed and again
+  in the exporter; a bad `site` refuses the whole waiting file ("the waiting file's site: ...").
+- **What gets built.** With `site`, the exporter builds version 6: the version 5 fields plus an `offer` on
+  every waiting row, and `answers` and `devices`. Without it, version 5 exactly as before; without
+  `--waiting`, version 4.
+- **The offer.** A row's offer is `site.offers[<the message id at the end of its link>]`, or null. It is
+  null for a held row, a notice line, a row whose text was cut short (its source was longer than the row
+  allows, or ends in "..."), and when any choice label fails: not one line in the normal form, Stop or
+  Turn back on, or the live text filter (`liveTextProblem`). Labels are never rewritten. Each row left
+  without its buttons is named, with why, in the private report.
+- **Answers and devices.** Copied after `answersProblem` and `devicesProblem`. An answer's reason that
+  fails the filter becomes "Not applied". A device label must pass the filter, or be a fixed
+  "<browser> on <system>" label (such as "Safari on iPhone"), or the device is left out and counted in
+  the dry run and the feed's log.
+- **The signing gate.** `checkSignedV6` refuses an offer on a held row, a notice line or a cut row, any
+  choice label, answer reason or device label that would not pass, and anything off the closed shape.
+- **When an upload is due.** The feed's due key and live counter include the site file's `seq` and a
+  digest of its answers and devices (`feed/core.ts` `siteKey`, `liveKey`), so a settled answer, a new
+  device or a new `seq` makes an upload due.
+
 ### Privacy: it fails closed
 
 - **Version 4: the plain cells skip the rewrite and the topic gate, never a gate on what the text says**
