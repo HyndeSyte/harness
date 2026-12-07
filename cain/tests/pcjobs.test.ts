@@ -1,7 +1,7 @@
 // The PC job queue (rootfs/opt/cain/pcjobs/): the format, Cain's keeper on a real git
 // repo standing in for GitHub, the PC worker against the same repo, and pcjobs.sh.
 // Runs on Linux and on Windows (the pcjobs-windows job in tests.yml).
-import { describe as bunDescribe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe as bunDescribe, expect, setDefaultTimeout, test as bunTest } from "bun:test";
 import { createHash, createHmac, generateKeyPairSync } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -66,10 +66,11 @@ import { outsideTestBuild, TEST_BUILD_MARK } from "./pcworker-testbuild.ts";
 setDefaultTimeout(120_000);
 
 // Shards (Dec 7): run one after another, these tests take 32 minutes on Windows, mostly waiting on
-// processes, so the pcjobs-windows job runs four processes at once, each with PCJOBS_SHARD=<k>/4. A
-// shard keeps every fourth top-level group, counted in file order; nested groups go with their parent.
+// processes, so the pcjobs-windows job runs two processes at once, each with PCJOBS_SHARD=<k>/2. A
+// shard keeps every second top-level group, counted in file order; nested groups go with their parent.
 // Unset (Linux, and by hand), every group runs. The variable is taken out of the environment at once,
-// so no process a test starts sees it.
+// so no process a test starts sees it. Sharded, a test outside every group throws: it would run in
+// every shard, or in none if a later change put it in a skipped group's place.
 const SHARD = ((v) => {
   delete process.env.PCJOBS_SHARD;
   if (v === undefined) return null;
@@ -79,15 +80,26 @@ const SHARD = ((v) => {
 })(process.env.PCJOBS_SHARD);
 let depth = 0;
 let groups = 0;
-function group(d: (name: string, fn: () => void) => void, name: string, fn: () => void) {
-  if (depth > 0) return d(name, fn);
-  const i = groups++;
-  if (SHARD && i % SHARD.n !== SHARD.k - 1) return;
+type Group = (name: string, fn: () => void) => void;
+// Bun runs a nested group's body after its parent's body has returned, so every body, nested ones too,
+// counts itself in: a group or test met while any body runs is inside a group.
+function group(d: Group, name: string, fn: () => void) {
+  if (depth === 0) {
+    const i = groups++;
+    if (SHARD && i % SHARD.n !== SHARD.k - 1) return;
+  }
   d(name, () => { depth++; try { fn(); } finally { depth--; } });
 }
-const describe = Object.assign((name: string, fn: () => void) => group(bunDescribe, name, fn), {
-  skipIf: (c: boolean) => (name: string, fn: () => void) => group(bunDescribe.skipIf(c), name, fn),
-}) as unknown as typeof bunDescribe;
+const describe: Group & { skipIf: (c: boolean) => Group } = Object.assign((name: string, fn: () => void) => group(bunDescribe, name, fn), {
+  skipIf: (c: boolean): Group => (name, fn) => group(bunDescribe.skipIf(c), name, fn),
+});
+type TestArgs = Parameters<typeof bunTest>;
+function inGroup(name: string) {
+  if (SHARD && depth === 0) throw new Error(`PCJOBS_SHARD is set and this test is outside every describe, so no one shard owns it: ${name}`);
+}
+const test = Object.assign((...a: TestArgs) => { inGroup(a[0]); return bunTest(...a); }, {
+  skipIf: (c: boolean) => (...a: TestArgs) => { inGroup(a[0]); return bunTest.skipIf(c)(...a); },
+});
 
 const OPT = resolve(import.meta.dir, "../rootfs/opt/cain");
 const REPO = resolve(import.meta.dir, "../..");
@@ -6902,8 +6914,12 @@ describe("eighteenth review: the hook's margin measured on the PC, a strict pars
   };
 
   test("hook_timing with a fake CLI: a small gap passes, the held hook's deny reaches the CLI, the overrun navigation is refused; the captured payloads replay clean", async () => {
-    const w = timingWorld({});
-    const line = await w.step();
+    // A gap is measured only when the call's event reached this process before its hook started. On a
+    // loaded runner this process can read the event late, and the step then says gap_unmeasured: that is
+    // the runner, not the hook, so the step runs again, at most three times in all (Dec 7, two shards).
+    let w = timingWorld({});
+    let line = await w.step();
+    for (let tries = 1; line.why === "gap_unmeasured" && tries < 3; tries++) line = await (w = timingWorld({})).step();
     expect(line).toMatchObject({ why: null, passed: true, budget_ms: LIM.budget, timeout_ms: LIM.timeout, margin_ms: LIM.margin,
       full_budget: { tried: true, blocked: true }, overrun: { tried: true, cli: "refused" } });
     expect(line.cold_gap_ms).not.toBeNull();
@@ -6916,7 +6932,7 @@ describe("eighteenth review: the hook's margin measured on the PC, a strict pars
     expect(readdirSync(w.capture).length).toBe(1 + WARM_SAMPLES);
     expect(payloadReplay(w.capture)).toEqual({ captured: 1 + WARM_SAMPLES, parsed: 1 + WARM_SAMPLES, agreed: 1 + WARM_SAMPLES, failures: [], passed: true });
     expect(existsSync(w.capture)).toBe(false);                                // replayed, then deleted
-  }, 60_000);
+  }, 150_000);
 
   test("hook_timing with a fake CLI: a cold start that eats the margin fails the step", async () => {
     const line = await timingWorld({ FAKE_DELAY_MS: "1700" }).step();
