@@ -4,7 +4,7 @@
 
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import {
   APP_ID,
@@ -1968,7 +1968,7 @@ export interface BuiltV4 {
 // buttons its message id, the full text he was shown (or null when the link keeps none), when it was posted
 // (ms), the record code it is about (or null) and, for a card, `title: "first-line"` (its title is the
 // first line of the text; an ask's is the whole text). Nothing else is read from it.
-// Review of 0.27.6: a row carries no notice kind; one there is ignored, never proof (parseLinkNotices has them).
+// Review of 0.27.6: a row carries no notice kind; one there is ignored, never proof (linkNotices reads them).
 export interface WaitingRowIn { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
 export interface WaitingInput {
   live: number;
@@ -2016,22 +2016,43 @@ export function parseWaiting(text: string): WaitingInput {
   }
 }
 
-// Review of 0.27.6: the link's own records of its notices, as root's feed copies them from the link's state on its own
-// path (feed/main.ts, --link-notices): each notice's message id and the kind the link recorded for it. Only these give a
-// row a fixed line. A malformed file is refused whole, like the waiting file.
-export function parseLinkNotices(text: string): RecordedNotices {
-  let v: unknown;
-  try {
-    v = JSON.parse(text);
-  } catch {
-    throw new Error("the link notices file is not JSON");
+// Fix round of 0.27.6: the link's own records of its notices, read here from the link's state at its fixed path
+// (LINK_RECORDS and its second copy), never from a file named on the command line. Each copy must be a plain file owned
+// by the link's user or root and not writable by group or others; the newer one (saveGen) is used. Each notice is bound
+// to the waiting feed's DM and its message id (keyed by its row's link). Null, so no fixed line on any row, when a copy
+// fails those checks, can't be read or parsed, or names another DM.
+export const LINK_RECORDS = "/data/link/state.json";
+const NOTICE_Q = /^(rotation|drill|drill-page|retry):/;
+export function linkNotices(dm: string, path = LINK_RECORDS, owners: ReadonlySet<number> = new Set([0])): RecordedNotices | null {
+  const copies: Record<string, unknown>[] = [];
+  for (const p of [path, `${path}.2`]) {
+    let fd: number;
+    try {
+      fd = openSync(p, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    } catch (e) {
+      if ((e as { code?: string }).code === "ENOENT") continue;
+      return null;
+    }
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile() || !owners.has(st.uid) || (st.mode & 0o022) !== 0) return null;
+      const v = JSON.parse(readFileSync(fd, "utf8"));
+      if (!isPlainObject(v) || !isPlainObject(v.messages)) return null;
+      copies.push(v);
+    } catch {
+      return null;
+    } finally {
+      closeSync(fd);
+    }
   }
-  if (!isPlainObject(v)) throw new Error("the link notices file is not an object");
+  if (!copies.length) return null;
+  const best = copies.reduce((a, b) => (Number(b.saveGen ?? 0) > Number(a.saveGen ?? 0) ? b : a));
+  if (best.dm !== dm || !isSnowflake(dm)) return null;
   const out = new Map<string, string>();
-  for (const [message, kind] of Object.entries(v)) {
-    if (!isSnowflake(message)) throw new Error("a link notice's message is not a Discord id");
-    if (noticeLine(kind) === null) throw new Error("a link notice's kind is not one of the link's notice kinds");
-    out.set(message, kind as string);
+  for (const [id, m] of Object.entries(best.messages as Record<string, unknown>)) {
+    if (!isSnowflake(id) || !isPlainObject(m) || m.kind !== "notice" || typeof m.question !== "string") continue;
+    const kind = NOTICE_Q.exec(m.question)?.[1];
+    if (kind && noticeLine(kind) !== null) out.set(discordLink(dm, id), kind);
   }
   return out;
 }
@@ -2168,21 +2189,35 @@ export const deviceLabelOk = (label: string, policy: Policy) =>
 // - a capitalised word off the allow list (the proper-noun gate: a name no list holds);
 // - a lower-case or uncased word off the common, name or vocabulary lists (wordCheck's unknown words);
 // - a name-like word (name-words.txt [common]) off the allow list.
-// `gate` is the proper-noun gate: the allow list's for a row's text, ordinaryGate for the site's own words.
-export function liveTextProblem(
-  text: string,
-  policy: Policy,
-  gate: (n: string) => { words: string[] } = (n) => properNounGate(n, policy.allowWords),
-): string | null {
+// Fix round of 0.27.6: its rules as one list, in order. The name step's check of the original text (nonNameProblem) is
+// this list without the rules marked `name`, so a rule added here applies there too. `ours` says a word is the name
+// step's to replace (the word rules then pass it); liveTextProblem passes none. Cain 0.28.0: `gate` is the proper-noun
+// gate: the allow list's for a row's text (the default), ordinaryGate for the site's own words.
+export type LiveGate = (n: string) => { words: string[] };
+export interface LiveRule {
+  why: string;
+  name?: true;
+  test: (text: string, n: string, policy: Policy, ours: (w: string) => boolean, gate: LiveGate) => boolean;
+}
+export const LIVE_RULES: LiveRule[] = [
+  { why: "the private marker", test: (t, n) => PRIVATE_TAG.test(t) || PRIVATE_TAG.test(n) },
+  { why: "a number, an amount, an account shape, a stem or a private term", test: (t, _n, p) => isExcluded(p, t) },
+  { why: "a configured name", name: true, test: (_t, n, p) => namesConfigured(p, n) },
+  { why: "a capitalised word off the lists", name: true, test: (_t, n, _p, _o, gate) => gate(n).words.length > 0 },
+  { why: "a word off the lists", test: (_t, n, p, ours) => wordCheck(n, p.vocabulary).unknown.some((x) => !ours(x)) },
+  {
+    why: "a name-like word",
+    test: (_t, n, p, ours) => wordCheck(n, p.vocabulary).nameLike.some((x) => !ours(x) && !OUTPUT_WORDS.includes(fold(x)) && !p.allowWords.has(fold(x))),
+  },
+];
+function liveProblem(text: string, policy: Policy, rules: readonly LiveRule[], ours: (w: string) => boolean,
+  gate: LiveGate = (n) => properNounGate(n, policy.allowWords)): string | null {
   const n = normalise(text);
-  if (PRIVATE_TAG.test(text) || PRIVATE_TAG.test(n)) return "the private marker";
-  if (isExcluded(policy, text)) return "a number, an amount, an account shape, a stem or a private term";
-  if (namesConfigured(policy, n)) return "a configured name";
-  if (gate(n).words.length) return "a capitalised word off the lists";
-  const w = wordCheck(n, policy.vocabulary);
-  if (w.unknown.length) return "a word off the lists";
-  if (w.nameLike.some((x) => !OUTPUT_WORDS.includes(fold(x)) && !policy.allowWords.has(fold(x)))) return "a name-like word";
+  for (const r of rules) if (r.test(text, n, policy, ours, gate)) return r.why;
   return null;
+}
+export function liveTextProblem(text: string, policy: Policy, gate?: LiveGate): string | null {
+  return liveProblem(text, policy, LIVE_RULES, () => false, gate);
 }
 
 // The excerpt a row sends: a card's first line or an ask's whole text, collapsed to one line in the normal
@@ -2212,32 +2247,55 @@ export function liveExcerpt(text: string, title?: "first-line"): string {
 // becomes "someone" ("Someone" at a line's start), never "you". Any other capitalised word the gate catches ("Mark",
 // "Will", "Rose", "Bartholomew") makes it null, so the row stays generic.
 const STAND_INS = new Set(["someone", "someone's"]);
-// Review of 0.27.6: a configured part that is also a common word ("Rose", "Robin") is replaced only inside a written-out
-// name with a part that isn't; alone it is ambiguous and the row stays generic. A stand-in after a sentence's end or a
-// line break is capitalised.
+// Review of 0.27.6: a stand-in after a sentence's end or a line break is capitalised.
+// Fix round of 0.27.6: a name run is made only of tokens capitalised as written that hold a configured part, joined by
+// spaces; a lower-case word never starts or extends one, and is never replaced here (the gate still judges it). A part
+// that is also a common word ("Will", "May", "Rose") is replaced only inside an exact match for one configured full name
+// that has a part that isn't common ("Morgan Rose"); anywhere else the row stays generic ("Will Zach sign the packet?").
+// A result that still holds a configured part is null too.
 const COMMON_PARTS: ReadonlySet<string> = new Set([...COMMON_WORDS_FILE.map(fold), ...NAME_WORDS_COMMON]);
+const POSS = /['\u2019][sS]$/;
 export function namesReplaced(text: string, policy: Pick<Policy, "ownerNames" | "names" | "allowWords">): string | null {
   const everyone = [...policy.ownerNames, ...policy.names];
   const configured = partsOf(everyone);
+  const fulls = everyone.map((n) => fold(n).split(/\s+/).filter(Boolean)).filter((f) => f.length && f.some((w) => w.split(/[-'\u2019]/).some((p) => !COMMON_PARTS.has(p))));
   const isName = (p: string) => configured.has(p) || (NAME_WORDS.has(p) && !NAME_WORDS_COMMON.has(p) && !CALENDAR_WORDS.includes(p));
   const n = normalise(text);
-  // Runs of name tokens joined by spaces only: each run needs a configured part that isn't a common word.
-  let run: boolean | null = null, end = -1;
+  const partsIn = (tok: string) => tok.replace(POSS, "").split(/[-'\u2019]/).map(fold).filter((p) => configured.has(p));
+  // The runs, each as its tokens' [start, end] in n.
+  const runs: [number, number][][] = [];
+  let end = -1;
   for (const m of n.matchAll(TOKEN)) {
-    const parts = m[0].split(/[-'\u2019]/).map(fold).filter((p) => configured.has(p));
-    const joined = run !== null && /^\s+$/.test(n.slice(end, m.index));
-    if (run === false && !(parts.length && joined)) return null;
-    if (!parts.length) run = null;
-    else run = (joined && run === true) || parts.some((p) => !COMMON_PARTS.has(p));
-    end = m.index! + m[0].length;
+    const at = m.index!, tok = m[0];
+    if (!/^\p{Lu}/u.test(tok) || !partsIn(tok).length) continue;
+    const last = runs[runs.length - 1];
+    if (last && last[last.length - 1][1] === end && /^[^\S\n]+$/.test(n.slice(end, at))) last.push([at, at + tok.length]);
+    else runs.push([[at, at + tok.length]]);
+    end = at + tok.length;
   }
-  if (run === false) return null;
-  const g = properNounGate(replaceNames(n, { ownerNames: [], names: everyone }), policy.allowWords);
+  for (const run of runs) {
+    const words = run.map(([a, b], i) => fold(i === run.length - 1 ? n.slice(a, b).replace(POSS, "") : n.slice(a, b)));
+    for (let i = 0; i < words.length; ) {
+      const hit = fulls.find((f) => f.length <= words.length - i && f.every((w, j) => words[i + j] === w));
+      if (hit) { i += hit.length; continue; }
+      if (partsIn(n.slice(run[i][0], run[i][1])).some((p) => COMMON_PARTS.has(p))) return null;
+      i++;
+    }
+  }
+  let out = "", from = 0;
+  for (const run of runs) {
+    const [a] = run[0], [, b] = run[run.length - 1];
+    out += n.slice(from, a) + (POSS.test(n.slice(a, b)) ? "someone's" : "someone");
+    from = b;
+  }
+  out += n.slice(from);
+  const g = properNounGate(out, policy.allowWords);
   for (const w of g.words) {
     const parts = fold(w).replace(/['\u2019]s?$/, "").split(/['\u2019-]/);
     if (!parts.every((p) => p && isName(p))) return null;
   }
-  return g.text.replace(/(^\s*|[.!?]\s+|\n\s*)someone/g, "$1Someone");
+  const res = g.text.replace(/(^\s*|[.!?]\s+|\n\s*)someone/g, "$1Someone");
+  return namesConfigured(policy, res) ? null : res;
 }
 
 // Cain 0.27.6: judged on the excerpt the row will show. Generic when a stand-in opens it as a vocative (set off by a
@@ -2249,6 +2307,8 @@ export function standInProblem(excerpt: string): string | null {
   const stand = words.filter((w) => STAND_INS.has(fold(w))).length;
   if (!stand) return null;
   if (/^\s*someone(?:['\u2019]s)?\s*[,;:\-\u2010-\u2015]/i.test(excerpt)) return "a stand-in opens the excerpt";
+  // Fix round of 0.27.6: and one that opens a later sentence the same way ("Done. Someone, is it filed?").
+  if (/[.!?]\s+someone(?:['\u2019]s)?\s*[,;:\-\u2010-\u2015]/i.test(excerpt)) return "a stand-in opens a sentence as a vocative";
   if (/[,;:\-\u2010-\u2015]\s*someone(?:['\u2019]s)?\s*(?:[,;:\-\u2010-\u2015.!?]|$)/i.test(excerpt)) return "a stand-in set off as a vocative";
   if (stand > 1) return "more than one stand-in in the excerpt";
   if (stand * 3 > words.length) return "stand-ins in more than a third of the excerpt";
@@ -2264,19 +2324,13 @@ export function standInProblem(excerpt: string): string | null {
 // its excerpt and standInProblem finds nothing. Review of 0.27.6: the original text first meets every rule but the name
 // ones (nonNameProblem), and the four notice lines are reserved: only waitingRows gives one, for a row the link's
 // records name (RecordedNotices); a text that reads exactly like one is generic.
-const NAME_ONLY = new Set(["a configured name", "a capitalised word off the lists"]);
+const NAME_ONLY: ReadonlySet<string> = new Set(LIVE_RULES.filter((r) => r.name).map((r) => r.why));
 export const RESERVED = "a reserved notice line";
 export function nonNameProblem(text: string, policy: Policy): string | null {
-  const n = normalise(text);
-  if (PRIVATE_TAG.test(text) || PRIVATE_TAG.test(n)) return "the private marker";
-  if (isExcluded(policy, text)) return "a number, an amount, an account shape, a stem or a private term";
   // A token wholly made of configured name parts is the name step's; any other meets the word rules here.
   const configured = partsOf([...policy.ownerNames, ...policy.names]);
   const ours = (x: string) => fold(x).replace(/['\u2019]s?$/, "").split(/['\u2019-]/).every((p) => configured.has(p));
-  const w = wordCheck(n, policy.vocabulary);
-  if (w.unknown.some((x) => !ours(x))) return "a word off the lists";
-  if (w.nameLike.some((x) => !ours(x) && !OUTPUT_WORDS.includes(fold(x)) && !policy.allowWords.has(fold(x)))) return "a name-like word";
-  return null;
+  return liveProblem(text, policy, LIVE_RULES.filter((r) => !r.name), ours);
 }
 // Version 6: `cut` marks a text sent cut short (liveExcerptCut), so its row gets no offer.
 export function waitingText(text: string | null, policy: Policy, title?: "first-line"): { text: string; held: boolean; why?: string; named?: true; cut?: true } {
@@ -2345,7 +2399,7 @@ export function waitingRows(
       continue;
     }
     const link = discordLink(input.dm, r.message);
-    const kind = recorded?.get(r.message);
+    const kind = recorded?.get(link);
     const line = noticeLine(kind);
     const t: { text: string; held: boolean; why?: string; cut?: true } = line !== null ? { text: line, held: false } : waitingText(r.text, policy, r.title);
     if (t.held) heldRows.push({ message: r.message, why: t.why ?? "held", text: r.text });

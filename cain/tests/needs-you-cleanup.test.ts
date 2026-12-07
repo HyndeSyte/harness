@@ -4,11 +4,12 @@
 // expiry, and a drill page, a key rotation and his Stop card stay until done. The link's own notices show a fixed line
 // by their recorded kind; a question held only for a name goes with the name replaced by "someone".
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { noticeOver, noticeThing } from "../rootfs/opt/cain/link/core";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
-import { buildSnapshot, makePolicy, parseLinkNotices, parseWaiting, waitingText } from "../rootfs/opt/cain/surface/export/lib.ts";
+import { buildSnapshot, linkNotices, makePolicy, parseWaiting, waitingText } from "../rootfs/opt/cain/surface/export/lib.ts";
 import { DAY, MIN, rig } from "./link-rig";
 
 const FIX = join(import.meta.dir, "..", "..", "surface", "export", "fixtures");
@@ -91,6 +92,27 @@ describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do"
       expect(r.buttons(first)).toEqual(["Try again"]);
       if (how === "forgetting") expect(after[second]).toMatchObject({ outcome: "expired", why: "forgetting" });
     }
+  });
+
+  test("fix round of 0.27.6: an older notice with no expiry and a newer one that expires stays open, and is still listed after the newer one expires", async () => {
+    const r = rig();
+    const first = (await r.link.retryCard("ship-41-harness-12345678", "claim")).message!;
+    r.later(MIN);
+    const second = (await r.link.retryCard("ship-41-harness-12345678", "cancel")).message!;
+    const s = r.state();
+    expect(s.messages[first].expires).toBeNull();
+    s.messages[second].expires = r.t.now + DAY;
+    r.setState(s);
+    await r.link.sweep();
+    expect(r.state().messages[first].outcome).toBeUndefined();
+    r.later(2 * DAY);
+    await r.link.sweep();
+    const after = r.state();
+    expect(after.messages[second]).toMatchObject({ outcome: "expired", why: "expired" });
+    expect(after.messages[first].outcome).toBeUndefined();
+    expect(r.buttons(first)).toEqual(["Try again"]);
+    expect(C.listedInNeedsYou(after.messages[first], r.t.now)).toBe(true);
+    expect(C.waitingOf({ ...after, dm: "100000000000000001" }, r.t.now)!.rows.map((x) => x.message)).toEqual([first]);
   });
 
   test("a Ship card never closes a retry notice: not one with no buttons, not a closed one, not another repository's", async () => {
@@ -181,9 +203,27 @@ describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do"
     const closing = { ...beside, [id(24)]: rec({ ...retry, posted: NOW - DAY }) };
     expect(noticeOver(id(2), retry, closing, NOW, new Set([id(24)]))).toBeNull();
     expect(noticeOver(id(2), retry, closing, NOW, new Set())).toEqual({ outcome: "replaced", why: "replaced by a newer retry card" });
-    // A notice written with an expiry of its own keeps it: this rule leaves it alone.
+    // Fix round of 0.27.6: a replacement never leaves him with less. An older notice with an expiry of its own is retired
+    // by a newer one with none, or one no sooner; a newer one that expires sooner retires nothing.
     const own = { ...newerRetry, [id(2)]: rec({ ...retry, expires: NOW + DAY }) };
-    expect(noticeOver(id(2), own[id(2)], own, NOW)).toBeNull();
+    expect(noticeOver(id(2), own[id(2)], own, NOW)).toEqual({ outcome: "replaced", why: "replaced by a newer retry card" });
+    for (const [x, out] of [[NOW + DAY, true], [NOW + 2 * DAY, true], [NOW + DAY - 1, false]] as const) {
+      const all = { ...own, [id(21)]: { ...own[id(21)], expires: x } };
+      expect(noticeOver(id(2), all[id(2)], all, NOW) !== null).toBe(out);
+    }
+    // An older one with no expiry is never retired by one that expires.
+    const timed = { ...newerRetry, [id(21)]: { ...newerRetry[id(21)], expires: NOW + 30 * DAY } };
+    expect(noticeOver(id(2), retry, timed, NOW)).toBeNull();
+    // Fix round: the replacer must be listed in Needs you (feed/core.ts listedInNeedsYou): one with no kind, or one due to
+    // be forgotten, replaces nothing, and the site doesn't list it either.
+    for (const x of [(() => { const { kind: _k, ...rest } = newerRetry[id(21)]; return rest; })(), { ...newerRetry[id(21)], until: NOW + DAY }]) {
+      const all = { ...newerRetry, [id(21)]: x };
+      expect(C.listedInNeedsYou(x, NOW)).toBe(false);
+      expect(noticeOver(id(2), retry, all, NOW)).toBeNull();
+    }
+    expect(C.listedInNeedsYou(newerRetry[id(21)], NOW)).toBe(true);
+    const forgotten = C.waitingOf({ dm: "100000000000000001", cards: {}, messages: { [id(21)]: { ...newerRetry[id(21)], until: NOW + DAY } } }, NOW)!;
+    expect(forgotten.rows).toEqual([]);
   });
 });
 
@@ -195,11 +235,16 @@ describe("Cain 0.27.6: every row reads as what it asks", () => {
   test("a notice the link recorded carries its kind, no text, and the exporter writes that kind's fixed line", () => {
     const record = join(FIX, "plain");
     for (const kind of ["rotation", "drill", "drill-page", "retry"] as const) {
-      const w = C.waitingOf({ dm: DM, next: 1, cards: {}, messages: { "200000000000000001": rec({ kind: "notice", question: `${kind}:abc` }) } }, at)!;
+      const state = { dm: DM, next: 1, cards: {}, messages: { "200000000000000001": rec({ kind: "notice", question: `${kind}:abc` }) } };
+      const w = C.waitingOf(state, at)!;
       expect(w.rows).toEqual([{ message: "200000000000000001", text: null, posted: at - 1, item: null, notice: kind }]);
-      // As feed/main.ts hands them over: the row without its kind, the kind apart by message id.
+      // As feed/main.ts hands them over: the row without its kind. The exporter reads the kind from the link's own
+      // records (fix round of 0.27.6), here a copy written as the link writes it, owned by this test's user.
       const rows = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: "200000000000000001", text: null, posted: at - 1, item: null }] }));
-      const b = buildSnapshot(record, policy, new Date(at), null, undefined, null, rows, parseLinkNotices(JSON.stringify({ "200000000000000001": kind })));
+      const f = join(mkdtempSync(join(tmpdir(), "link-records-")), "state.json");
+      writeFileSync(f, JSON.stringify(state));
+      chmodSync(f, 0o600);
+      const b = buildSnapshot(record, policy, new Date(at), null, undefined, null, rows, linkNotices(DM, f, new Set([process.getuid?.() ?? 0])));
       expect(b.snapshot.version === 5 && b.snapshot.waiting[0].text).toBe(C.NOTICE_LINES.get(kind)!);
     }
   });

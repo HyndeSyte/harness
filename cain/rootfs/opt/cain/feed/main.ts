@@ -425,7 +425,7 @@ export function makeFeed(e: Env) {
   let waitingPinned = false;
   const base = (reset = false) => ["--record", join(run, "record"), "--private-terms", join(run, "policy", "private-terms.txt"),
     "--added-terms", join(run, "policy", "added-terms.txt"), "--config", join(run, "policy", "exporter.json"), "--key", keyFile, "--unattended",
-    ...(reset ? ["--history-reset"] : []), ...(waitingPinned ? ["--waiting", join(run, "waiting.json"), "--link-notices", join(run, "link-notices.json")] : [])];
+    ...(reset ? ["--history-reset"] : []), ...(waitingPinned ? ["--waiting", join(run, "waiting.json")] : [])];
 
   // What waits on his tap (Cain 0.27.0): the link's open asks and cards with buttons, from its own records,
   // read only (feed/core.ts waitingOf, each copy checked strictly and whole by linkRead). A usable read with no
@@ -443,7 +443,7 @@ export function makeFeed(e: Env) {
   // new enrollment makes an upload due. Review round 2: the `site` field always goes, C.EMPTY_SITE when the
   // site file is missing or malformed, so the snapshot is version 6 whenever rows go up and never falls back to
   // a version 5 the Worker would refuse at a stored version 6's revision.
-  function waiting(now: number, d: Digests): { key: string; file: string | null; notices?: string; bad?: string; older?: string; held: string[]; offersHeld?: string[] } {
+  function waiting(now: number, d: Digests): { key: string; file: string | null; bad?: string; older?: string; held: string[]; offersHeld?: string[] } {
     const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
     const r = C.linkRead(rd(e.link), rd(`${e.link}.2`));
     const hold = (why: string) => ({ key: st.live?.key ?? "none", file: null, bad: why, held: [] });
@@ -466,13 +466,12 @@ export function makeFeed(e: Env) {
     const policy = livePolicy(d, filterEnv());
     const check = policy ? (text: string | null, title?: "first-line") => waitingText(text, policy, title) : liveFilter(d, filterEnv());
     const held: string[] = [];
-    // Review of 0.27.6: a notice row goes with no text and no kind; its message id and the kind the link recorded go
-    // apart, in link-notices.json (the exporter's --link-notices), the only source of its fixed line. Cain 0.28.0: for
-    // the site file it counts as its fixed line, so it never carries an offer (offerFor: a notice line).
-    const notices: Record<string, string> = {};
+    // A notice row goes with no text and no kind: the exporter reads its kind from the link's own records (fix round of
+    // 0.27.6). Cain 0.28.0: for the site file it counts as its fixed line, so it never carries an offer (offerFor: a
+    // notice line).
     const checked = w.rows.map((x) => ({
       x,
-      t: x.notice ? (notices[x.message] = x.notice, { text: noticeLine(x.notice) ?? WAITING_GENERIC, held: false }) : check(x.text, x.title),
+      t: x.notice ? { text: noticeLine(x.notice) ?? WAITING_GENERIC, held: false } : check(x.text, x.title),
     }));
     const rows = checked.map(({ x, t }) => {
       if (x.notice) return { message: x.message, text: null, posted: x.posted, item: x.item };
@@ -489,7 +488,7 @@ export function makeFeed(e: Env) {
       if (s.devicesHeld !== (st.devicesHeld ?? 0)) log(`${s.devicesHeld} enrolled device(s) left off the site for their label`);
       st.devicesHeld = s.devicesHeld;
     }
-    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows, ...(live ? { site } : {}) }), notices: JSON.stringify(notices), held, offersHeld: live ? offersHeld : [], ...(older ? { older } : {}) };
+    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows, ...(live ? { site } : {}) }), held, offersHeld: live ? offersHeld : [], ...(older ? { older } : {}) };
   }
   // The exporter's rules for live text, on the policy root pinned for this run and the exporter run's own
   // environment (liveFilter).
@@ -497,9 +496,8 @@ export function makeFeed(e: Env) {
   const filterText = (d: Digests) => liveFilter(d, filterEnv());
   // The uploader's input of live rows lasts one tick: removed before the tick and after it, whatever it
   // ended in (an upload, a failure, a skip), so no copy outlives the run that read it.
-  const unpinWaiting = () => { waitingPinned = false; for (const f of ["waiting.json", "link-notices.json"]) rmSync(join(run, f), { force: true }); };
-  const pinWaiting = (file: string, notices = "{}") => {
-    writeAtomic(join(run, "waiting.json"), file, 0o640, SG); writeAtomic(join(run, "link-notices.json"), notices, 0o640, SG); waitingPinned = true; };
+  const unpinWaiting = () => { waitingPinned = false; rmSync(join(run, "waiting.json"), { force: true }); };
+  const pinWaiting = (file: string) => { writeAtomic(join(run, "waiting.json"), file, 0o640, SG); waitingPinned = true; };
   // The check (the dry run): counts, the approval of the exact bytes, and the report root keeps. Point 5:
   // the same reset flag as the put that follows, so the bytes approved are the bytes put.
   function check(reset = false) {
@@ -613,7 +611,7 @@ export function makeFeed(e: Env) {
       pin(tip, d2);
       unpinWaiting();
       // Nothing to pin leaves no waiting.json behind; what is pinned is filtered rows only.
-      if (live.file !== null) pinWaiting(live.file, live.notices);
+      if (live.file !== null) pinWaiting(live.file);
     } catch (x) { raise("surface-off", `${(x as Error).message}; ${C.SOON}`, C.RETRYING); retry(); return "the run copy failed"; }
     const c = check(gone);
     // Round 2 of review: the texts root held, with their rule, in root's own report (never the uploader's).

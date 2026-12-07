@@ -97,7 +97,7 @@ import { ROTATION_ID } from "./rotation";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
-import { asksChoice } from "../feed/core";
+import { asksChoice, listedInNeedsYou } from "../feed/core";
 import { isLine } from "../surface/shared/canonical";
 
 export const STOP = "k:stop";
@@ -777,14 +777,15 @@ export function noticeThing(m: Shown): string | null {
   const attempt = m.retry?.attempt;
   return typeof attempt === "string" && RETRY_ATTEMPT.test(attempt) && m.question === `retry:${attempt}` ? `retry\n${attempt}` : null;
 }
-// Review of 0.27.6: judged after every other close reason, against the survivors only. A replacer is present (not
-// gone), still asks (buttons, no outcome, not expired), so listed in Needs you, and not closing in this sweep.
-const listed = (m: Shown, now: number) => m.buttons === true && !m.outcome && m.gone !== true && !(m.expires != null && m.expires <= now);
+// Review of 0.27.6: judged after every other close reason, against the survivors only. A replacer is listed in Needs you
+// (feed/core.ts listedInNeedsYou, the one test the site uses) and not closing in this sweep. Fix round: and it never
+// leaves him with less: it has no expiry of its own, or one no sooner than the older notice's.
 export function noticeOver(id: string, m: Shown, all: Record<string, Shown>, now: number, closing: ReadonlySet<string> = new Set()): { outcome: "replaced"; why: string } | null {
   const thing = noticeThing(m);
-  if (!thing || m.expires != null) return null;
+  if (!thing) return null;
+  const lasts = (x: Shown) => x.expires == null || (m.expires != null && x.expires >= m.expires);
   for (const [other, x] of Object.entries(all))
-    if (other !== id && !closing.has(other) && listed(x, now) && noticeThing(x) === thing && isNewer(x, other, m, id))
+    if (other !== id && !closing.has(other) && listedInNeedsYou(x, now) && lasts(x) && noticeThing(x) === thing && isNewer(x, other, m, id))
       return { outcome: "replaced", why: `replaced by a newer ${thing.startsWith("drill") ? "drill" : "retry"} card` };
   return null;
 }

@@ -51,7 +51,7 @@ const DEV = (n: number) => n.toString(16).padStart(16, "0");
 const choices = (...labels: string[]) => labels.map((label, i) => ({ label, strong: i === 0 }));
 const site = (offers: SiteFile["offers"], o: Partial<SiteFile> = {}): SiteFile => ({ v: 1, seq: 3, offers, answers: [], devices: [], pending: null, ...o });
 const input = (rows: WaitingInput["rows"], s?: SiteFile, live = 7): WaitingInput => ({ live, dm: DM, rows, ...(s ? { site: s } : {}) });
-// The link's records of its notices (the exporter's --link-notices), by message id.
+// The link's records of its notices (lib.ts linkNotices, read from the link's own records), by message id.
 const build = (w: WaitingInput | null, notices: ReadonlyMap<string, string> | null = null) => buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w, notices);
 const row = (n: number, text: string | null, posted = "2026-12-03T09:00:00Z", extra: Partial<WaitingInput["rows"][number]> = {}) => ({ message: MSG(n), text, posted: at(posted), item: null, ...extra });
 const v6 = (w: WaitingInput, notices: ReadonlyMap<string, string> | null = null) => {
