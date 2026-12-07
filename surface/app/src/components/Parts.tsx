@@ -4,8 +4,9 @@ import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import type { Area } from "../../../shared/v4";
 import { MOVE_LABEL, areaName, moreLine, tile, tileLabel, toDoLine, waitLine } from "../model";
-import type { Ask, Board, Item, Move, Waiting } from "../snapshot";
+import type { AnswerResult, Ask, Board, Item, Move, Row } from "../snapshot";
 import { RADIUS, useTheme, type Theme } from "../theme";
+import { RowAnswer, useAnswerable } from "./Answer";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { T } from "./Text";
@@ -181,11 +182,23 @@ export function NeedCard({
 }
 
 // What waits on his tap in Discord now (Cain 0.27.0): the question as he was shown it, how long ago it was
-// asked, and one button that opens that very message in Discord, where he taps his answer. Nothing on the
-// site acts on it.
-export function WaitCard({ wait, now, open = (u) => Linking.openURL(u) }: { wait: Waiting; now: Date; open?: (url: string) => Promise<unknown> }) {
+// asked, and one button that opens that very message in Discord, where he taps his answer. Version 6: a row
+// with an offer, on a device set up to answer here, also shows its choices as buttons and its answer's line
+// (components/Answer.tsx); Open in Discord then steps back to a quiet button.
+export function WaitCard({
+  wait,
+  now,
+  results,
+  open = (u) => Linking.openURL(u),
+}: {
+  wait: Row;
+  now: Date;
+  results?: readonly AnswerResult[];
+  open?: (url: string) => Promise<unknown>;
+}) {
   const theme = useTheme();
   const id = wait.link.split("/").pop();
+  const answerable = useAnswerable(wait, results, now);
   return (
     <View
       role="group"
@@ -197,15 +210,16 @@ export function WaitCard({ wait, now, open = (u) => Linking.openURL(u) }: { wait
         {waitLine(wait.posted, now)}
       </T>
       <T variant="headline">{wait.text}</T>
+      <RowAnswer row={wait} results={results} now={now} />
       <View style={styles.acts}>
         <Press
           onPress={() => void open(wait.link).catch(() => undefined)}
           label={`Open in Discord: ${wait.text}`}
           hint="Opens the message in Discord, where you tap your answer"
           testID={`wait-${id}-open`}
-          style={[styles.btn, { backgroundColor: theme.accent }]}
+          style={[styles.btn, { backgroundColor: answerable ? theme.soft : theme.accent }]}
         >
-          <T variant="subheadStrong" color={theme.onAccent}>
+          <T variant="subheadStrong" color={answerable ? theme.ink : theme.onAccent}>
             Open in Discord
           </T>
         </Press>

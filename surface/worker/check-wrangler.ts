@@ -1,9 +1,10 @@
 // CI: the Worker must have no workers.dev host and no preview URLs, so it answers only on its
 // route behind Access. Fails if workers_dev or preview_urls is missing, or anything but false. The
 // store must be the Durable Object: the STORE binding to SnapshotStore with its migration, and no
-// KV namespace. Round 2 of pull request 109, item 2: its routes are exactly the two data paths on the
-// app hostname and the whole ingest hostname, and its two hostname settings name the same hostnames
-// (placeholders in the template, the operator's in the deploy file deploy-config.ts writes).
+// KV namespace. Round 2 of pull request 109, item 2: its routes are exactly routesFor (the two data
+// paths and the two answer posts on the app hostname, and the whole ingest hostname), and its two
+// hostname settings name the same hostnames (placeholders in the template, the operator's in the deploy
+// file deploy-config.ts writes).
 // Run: bun surface/worker/check-wrangler.ts [path to wrangler.toml]
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,8 +12,10 @@ import { join } from "node:path";
 // The template's placeholder hostnames (.invalid never resolves, so the template can't deploy as it is).
 export const APP_PLACEHOLDER = "app-hostname.invalid";
 export const INGEST_PLACEHOLDER = "ingest-hostname.invalid";
-// The only routes the Worker is bound to.
-export const routesFor = (app: string, ingest: string) => [`${app}/snapshot`, `${app}/snapshot/digest`, `${ingest}/*`];
+// The only routes the Worker is bound to: the snapshot's two paths and the site's two answer posts
+// (/answers, /devices) on the app hostname, and the whole ingest hostname (the Pi's GET /answers and
+// POST /answers/ack included).
+export const routesFor = (app: string, ingest: string) => [`${app}/snapshot`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${ingest}/*`];
 
 // What is wrong with a parsed config's routes and hostname settings for these two hostnames.
 export function routesProblems(config: Record<string, unknown>, app: string, ingest: string): string[] {
@@ -66,5 +69,5 @@ if (import.meta.main) {
     for (const p of problems) console.error(`wrangler check: ${file}: ${p}`);
     process.exit(1);
   }
-  console.log(`wrangler check: ${file}: workers_dev and preview_urls are false; the store is the Durable Object; the routes are the two data paths and the ingest hostname`);
+  console.log(`wrangler check: ${file}: workers_dev and preview_urls are false; the store is the Durable Object; the routes are the data paths and answer posts on the app hostname and the whole ingest hostname`);
 }

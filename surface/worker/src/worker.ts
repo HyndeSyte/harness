@@ -1,7 +1,9 @@
 // The surface's Worker, everything but its entry (src/index.ts, which workerd loads and which may
 // export only the handler and the Durable Object class). PUT /snapshot stores a signed snapshot, GET /snapshot returns the latest,
 // GET /snapshot/digest returns only the latest's digest, revision and key id, and DELETE /snapshot (the
-// owner only, tenth round) empties the store.
+// owner only, tenth round) empties the store. Site answers (org/projects/surface/answer-on-site-spec.md):
+// POST /answers and POST /devices queue the owner's signed answers and enrollments, and GET /answers and
+// POST /answers/ack let the Pi read and drop them (the answer queue, below).
 // It serves two hostnames, each behind exactly one Cloudflare Access application (surface/README.md,
 // Access): the app's own Pages hostname, as a route, for the owner, and a separate ingest hostname for
 // the exporter (hostRole), each with its own table of method and path pairs (ROUTES; 404 or 405 outside
@@ -14,6 +16,8 @@
 import { fromBase64, isIsoTime, isRevision, type Revision } from "../../shared/canonical";
 import { keyList, snapshotId, verifyVerdict, type Snapshot } from "../../shared/snapshot";
 import { DOWNGRADE } from "../../shared/v5";
+import { DOWNGRADE_V6 } from "../../shared/v6";
+import { BODY_MAX, envelopeProblem, type Envelope, type QueueEntry } from "../../shared/answer";
 
 // --- the store: one Durable Object --------------------------------------------------------------
 
@@ -60,8 +64,9 @@ export interface Stored {
 //   another commit is "conflict", a higher seq is written, and the same commit with other bytes is
 //   "conflict" too (ninth round: one snapshot per revision; different bytes there mean the export
 //   policy changed), except (Cain 0.27.0) at the same policy: a version 5 replaces a version 3 or 4 there
-//   and a version 3 or 4 never replaces a version 5 ("conflict", DOWNGRADE); between two version 5
-//   snapshots a higher `live` (what waits on his tap changed) is written, a lower one is "older";
+//   and a version 3 or 4 never replaces a version 5 ("conflict", DOWNGRADE); a version 6 replaces a
+//   version 3, 4 or 5 there and never the reverse ("conflict", DOWNGRADE_V6); between two version 5 (or two
+//   version 6) snapshots a higher `live` (what waits on his tap changed) is written, a lower one is "older";
 // - otherwise (the held snapshot has none) an older made_at is "older", and anything else is written
 //   (an equal made_at too).
 export type WriteResult =
@@ -114,10 +119,13 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
     // the lower and the lower is older; an equal live with other bytes is a conflict as before. Round 1 of
     // review: a version 5 replaces a version 3 or 4 at the same revision and policy (the upgrade), and a
     // version 3 or 4 never replaces a version 5 there (a rollback is a new revision: --history-reset).
+    // Snapshot version 6 (site answers) sits above version 5 the same way: a version 6 replaces a version
+    // 3, 4 or 5 at the same revision and policy, and none of those replaces a version 6 there
+    // (DOWNGRADE_V6). Between two version 6 snapshots `live` decides as between two version 5 ones.
     if (c.policy === h.policy) {
-      const hv = versionOf(held), cv = versionOf(candidate);
-      if (cv === 5 && (hv === 3 || hv === 4)) return null;
-      if (hv === 5 && cv !== 5) return { result: "conflict", why: DOWNGRADE };
+      const hr = rankOf(versionOf(held)), cr = rankOf(versionOf(candidate));
+      if (hr !== null && cr !== null && cr > hr) return null;
+      if (hr !== null && cr !== null && cr < hr) return { result: "conflict", why: hr === RANK_V6 ? DOWNGRADE_V6 : DOWNGRADE };
       const hl = liveOf(held), cl = liveOf(candidate);
       if (hl !== null && cl !== null && hl !== cl)
         return cl > hl ? null : { result: "older", why: "older live rows at the stored snapshot's record revision" };
@@ -138,9 +146,22 @@ function versionOf(x: Stored): unknown {
 // Round 1 of review: an older version at the stored version 5 snapshot's own revision (shared/v5.ts, so
 // the exporter names this very refusal: round 2 of review).
 export { DOWNGRADE };
-// A stored snapshot's `live` (version 5), or null when it carries none.
+// The same refusal at a stored version 6 snapshot's own revision (shared/v6.ts, so the exporter names it as it
+// names DOWNGRADE).
+export { DOWNGRADE_V6 };
+// A version's place in the upgrade order at one revision: 3 and 4 together (neither replaces the other
+// there), then 5, then 6. Null for any other version, which the order leaves to the rules below it.
+const RANK_V6 = 2;
+function rankOf(v: unknown): number | null {
+  if (v === 3 || v === 4) return 0;
+  if (v === 5) return 1;
+  if (v === 6) return RANK_V6;
+  return null;
+}
+// A stored snapshot's `live` (version 5 or 6), or null when it carries none.
 function liveOf(x: Stored): number | null {
-  const v = (x.snapshot as { version?: unknown; live?: unknown }).version === 5 ? (x.snapshot as { live?: unknown }).live : undefined;
+  const version = (x.snapshot as { version?: unknown }).version;
+  const v = version === 5 || version === 6 ? (x.snapshot as { live?: unknown }).live : undefined;
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
 }
 
@@ -198,12 +219,177 @@ export async function resetIf(state: DOState, expected: string): Promise<ResetRe
 // The identity the owner names to clear a stored value that doesn't parse (all zeros).
 export const UNREADABLE_ID = "0".repeat(64);
 
+// --- the answer queue: in the same Durable Object ----------------------------------------------
+
+// Answers and enrollments from the site (org/projects/surface/answer-on-site-spec.md), queued for the Pi.
+// They live in the same SnapshotStore object as the snapshot, under keys of their own, so no migration is
+// needed: an index (QUEUE_INDEX: the last seq issued and one small line per entry) and one key per entry
+// (QUEUE_ENTRY + seq), each written whole, so the index stays small however big the bodies are. The Worker
+// checks shapes and sizes only (envelopeProblem); the Pi is the only judge of an answer.
+// - append only: each entry gets a seq above every one issued before, persisted with the index. A new
+//   queue (a new STORE_NAME) starts from the clock, not from 1: seq is the larger of the last seq plus one
+//   and the Worker's clock in milliseconds, so a cursor the Pi kept from an old queue never hides a new
+//   entry. Seqs are not contiguous; the Pi reads the entries after the last seq it saw.
+// - at most QUEUE_MAX entries; entries older than QUEUE_KEEP_MS are dropped on every write and read; a
+//   full queue refuses ("full", 507);
+// - at most one enrollment waiting: a second is refused while one is in the queue ("pending", 409);
+// - a rate limit per route (RATE_LIMITS posts in any RATE_WINDOW_MS), counted on every post that reaches
+//   the queue, refused or not ("limited", 429).
+export const QUEUE_MAX = 200;
+export const QUEUE_KEEP_MS = 7 * 24 * 60 * 60_000;
+export const RATE_WINDOW_MS = 60_000;
+export type QueueRoute = "answers" | "devices";
+export const RATE_LIMITS: Readonly<Record<QueueRoute, number>> = { answers: 30, devices: 5 };
+// The kinds each app route takes.
+export const ROUTE_KINDS: Readonly<Record<QueueRoute, readonly Envelope["kind"][]>> = { answers: ["answer", "strong", "batch"], devices: ["enroll"] };
+const QUEUE_INDEX = "answers:index";
+const QUEUE_ENTRY = "answers:entry:";
+const RATE_KEY = "answers:rate:";
+
+interface QueueIndex {
+  last: number;
+  entries: { seq: number; at: number; kind: Envelope["kind"] }[];
+}
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const KINDS: readonly unknown[] = ["answer", "strong", "batch", "enroll"];
+function isIndex(v: unknown): v is QueueIndex {
+  if (!v || typeof v !== "object") return false;
+  const x = v as Partial<QueueIndex>;
+  if (!isCount(x.last) || !Array.isArray(x.entries)) return false;
+  const last = x.last;
+  return x.entries.every((e) => !!e && typeof e === "object" && isCount(e.seq) && e.seq <= last && isCount(e.at) && KINDS.includes(e.kind));
+}
+const isQueueEntry = (v: unknown): v is QueueEntry =>
+  !!v && typeof v === "object" && isCount((v as QueueEntry).seq) && isIsoTime((v as QueueEntry).received) && !!(v as QueueEntry).body;
+
+export type AppendResult =
+  | { result: "queued"; seq: number; received: string }
+  | { result: "limited" | "pending" | "full" | "unreadable" | "failed" };
+export type ListResult = { result: "entries"; entries: QueueEntry[] } | { result: "unreadable" | "failed" };
+export type AckResult = { result: "acked"; through: number; left: number } | { result: "ahead"; last: number } | { result: "unreadable" | "failed" };
+
+// The index as held, with every entry older than QUEUE_KEEP_MS dropped (and written back when any was).
+async function freshIndex(storage: DOStorage, nowMs: number): Promise<QueueIndex | "unreadable"> {
+  const held = await storage.get(QUEUE_INDEX);
+  if (held === undefined) return { last: 0, entries: [] };
+  if (!isIndex(held)) return "unreadable";
+  const cutoff = nowMs - QUEUE_KEEP_MS;
+  const keep = held.entries.filter((e) => e.at >= cutoff);
+  if (keep.length === held.entries.length) return held;
+  const index = { last: held.last, entries: keep };
+  await writeIndex(storage, index, held.entries.filter((e) => e.at < cutoff).map((e) => e.seq));
+  return index;
+}
+// Writes the index first, then deletes the dropped entries' bodies (a body a failed delete leaves behind
+// is never listed again: only the index names entries).
+async function writeIndex(storage: DOStorage, index: QueueIndex, dropped: number[]): Promise<void> {
+  await storage.put(QUEUE_INDEX, index);
+  for (const seq of dropped) await storage.delete(QUEUE_ENTRY + seq);
+}
+
+// One post from the site, under the object's lock: the rate limit, the one pending enrollment, the room
+// left, then the entry and the index (the entry first, so the index never names a missing body).
+export async function appendEntry(state: DOState, route: QueueRoute, body: Envelope, nowMs: number): Promise<AppendResult> {
+  return state.blockConcurrencyWhile(async () => {
+    try {
+      const index = await freshIndex(state.storage, nowMs);
+      if (index === "unreadable") return { result: "unreadable" } as const;
+      const held = await state.storage.get(RATE_KEY + route);
+      const recent = (Array.isArray(held) ? held : []).filter((t): t is number => isCount(t) && t > nowMs - RATE_WINDOW_MS && t <= nowMs);
+      const limited = recent.length >= RATE_LIMITS[route];
+      await state.storage.put(RATE_KEY + route, limited ? recent : [...recent, nowMs]);
+      if (limited) return { result: "limited" } as const;
+      if (body.kind === "enroll" && index.entries.some((e) => e.kind === "enroll")) return { result: "pending" } as const;
+      if (index.entries.length >= QUEUE_MAX) return { result: "full" } as const;
+      const seq = Math.max(index.last + 1, nowMs);
+      const received = new Date(nowMs).toISOString();
+      const entry: QueueEntry = { seq, received, body };
+      await state.storage.put(QUEUE_ENTRY + seq, entry);
+      await writeIndex(state.storage, { last: seq, entries: [...index.entries, { seq, at: nowMs, kind: body.kind }] }, []);
+      return { result: "queued", seq, received } as const;
+    } catch {
+      return { result: "failed" } as const;
+    }
+  });
+}
+
+// The entries after a seq, oldest first, under the lock (old ones dropped first).
+export async function listEntries(state: DOState, after: number, nowMs: number): Promise<ListResult> {
+  return state.blockConcurrencyWhile(async () => {
+    try {
+      const index = await freshIndex(state.storage, nowMs);
+      if (index === "unreadable") return { result: "unreadable" } as const;
+      const entries: QueueEntry[] = [];
+      for (const e of index.entries) {
+        if (e.seq <= after) continue;
+        const entry = await state.storage.get(QUEUE_ENTRY + e.seq);
+        if (!isQueueEntry(entry) || entry.seq !== e.seq) return { result: "unreadable" } as const;
+        entries.push(entry);
+      }
+      return { result: "entries", entries } as const;
+    } catch {
+      return { result: "failed" } as const;
+    }
+  });
+}
+
+// The Pi's ack: every entry up to and including `through` dropped. A `through` past the last seq issued is
+// refused ("ahead"): it would name entries that don't exist yet.
+export async function ackEntries(state: DOState, through: number, nowMs: number): Promise<AckResult> {
+  return state.blockConcurrencyWhile(async () => {
+    try {
+      const index = await freshIndex(state.storage, nowMs);
+      if (index === "unreadable") return { result: "unreadable" } as const;
+      if (through > index.last) return { result: "ahead", last: index.last } as const;
+      const keep = index.entries.filter((e) => e.seq > through);
+      const dropped = index.entries.filter((e) => e.seq <= through).map((e) => e.seq);
+      if (dropped.length) await writeIndex(state.storage, { last: index.last, entries: keep }, dropped);
+      return { result: "acked", through, left: keep.length } as const;
+    } catch {
+      return { result: "failed" } as const;
+    }
+  });
+}
+
+// The queue's requests from the Worker to the object (never reachable from outside: only the Worker
+// holds the binding), each a POST with a JSON body carrying the Worker's clock as `now`.
+async function queueFetch(state: DOState, path: string, request: Request): Promise<Response> {
+  let body: Record<string, unknown>;
+  try {
+    const v: unknown = await request.json();
+    if (!v || typeof v !== "object" || Array.isArray(v)) return Response.json({ result: "failed" });
+    body = v as Record<string, unknown>;
+  } catch {
+    return Response.json({ result: "failed" });
+  }
+  const now = body.now;
+  if (!isCount(now)) return Response.json({ result: "failed" });
+  if (path === "/answers/append") {
+    const route = body.route;
+    if (route !== "answers" && route !== "devices") return Response.json({ result: "failed" });
+    // The store checks the shape again, whatever the Worker did.
+    if (envelopeProblem(body.body) !== null || !ROUTE_KINDS[route].includes((body.body as Envelope).kind)) return Response.json({ result: "failed" });
+    return Response.json(await appendEntry(state, route, body.body as Envelope, now));
+  }
+  if (path === "/answers/list") {
+    if (!isCount(body.after)) return Response.json({ result: "failed" });
+    return Response.json(await listEntries(state, body.after, now));
+  }
+  if (path === "/answers/ack") {
+    if (!isCount(body.through)) return Response.json({ result: "failed" });
+    return Response.json(await ackEntries(state, body.through, now));
+  }
+  return new Response(null, { status: 404 });
+}
+
 // The Durable Object class (wrangler.toml binds it as STORE). Reached only through the Worker, which
 // has already checked Access, the publisher and the signature: GET reads what is held, PUT compares
-// and writes.
+// and writes, DELETE resets, and POST /answers/... runs the answer queue (queueFetch).
 export class SnapshotStore {
   constructor(private state: DOState) {}
   async fetch(request: Request): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    if (path.startsWith("/answers/")) return request.method === "POST" ? queueFetch(this.state, path, request) : new Response(null, { status: 405 });
     if (request.method === "GET") {
       let held: unknown;
       try {
@@ -529,16 +715,18 @@ export function publisherSecrets(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_T
 // own, so no Access path rule overlaps another, and each with its own table of the method and path pairs
 // it takes (ROUTES, round 2 of pull request 109, item 2):
 // - the app hostname (APP_ORIGIN's host; Access: the owner's email only) takes the owner's routes,
-//   GET /snapshot, GET /snapshot/digest and the reset (DELETE /snapshot);
+//   GET /snapshot, GET /snapshot/digest, the reset (DELETE /snapshot), and the site's answers and
+//   enrollments (POST /answers, POST /devices);
 // - the ingest hostname (INGEST_HOSTNAME; Access: the exporter's service token only) takes the exporter's
-//   routes, PUT /snapshot and its digest-only read-back GET /snapshot/digest;
+//   routes, PUT /snapshot and its digest-only read-back GET /snapshot/digest, and the Pi's side of the
+//   answer queue (GET /answers, POST /answers/ack), with the same service token and publisher header;
 // - a path outside a hostname's table is 404, a method outside it 405 (with Allow), before Access or the
 //   store is looked at;
 // - any other hostname (a workers.dev host, a preview or alias host) is a plain 404, checked first of all.
 export type HostRole = "app" | "ingest";
 export const ROUTES: Readonly<Record<HostRole, Readonly<Record<string, readonly string[]>>>> = {
-  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"] },
-  ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"] },
+  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"] },
+  ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"] },
 };
 // The table's answer for one request on a served hostname: null when the pair is in the table, else the
 // 404 or 405.
@@ -667,8 +855,11 @@ async function put(request: Request, env: Env, deps: Deps): Promise<Response> {
 // - except the exporter's publish route, PUT /snapshot, which takes only the exporter's service token by
 //   its common_name (no email), with the publisher header; its read-back, GET /snapshot/digest, takes
 //   the owner or the exporter the same way;
-// - the reset also needs the exact Origin and its own header, and no Access-Control-Allow-* header is
-//   ever sent (OPTIONS answers 405), so no other site's page can make or read one.
+// - the reset, and the site's POST /answers and POST /devices, also need the exact Origin and the custom
+//   header (ownerWriteRefusal), and no Access-Control-Allow-* header is ever sent (OPTIONS answers 405), so
+//   no other site's page can make or read one;
+// - the Pi's GET /answers and POST /answers/ack take the exporter's service token and publisher header,
+//   as PUT does.
 export const isServiceToken = (who: Identity) => typeof who.common_name === "string" && who.common_name !== "";
 export const isOwner = (who: Identity, env: Pick<Env, "OWNER_EMAIL">) =>
   !isServiceToken(who) && typeof who.email === "string" && who.email.trim() !== "" && who.email.trim().toLowerCase() === env.OWNER_EMAIL.trim().toLowerCase();
@@ -686,9 +877,19 @@ const isPublisher = (request: Request, who: Identity, env: Env, nowMs: number) =
 };
 
 // Who each data route takes, in one table.
-export type DataRoute = "GET /snapshot" | "DELETE /snapshot" | "PUT /snapshot" | "GET /snapshot/digest";
+// The answer queue: the site's two posts take only the owner (like the reset, with its Origin and header);
+// the Pi's read and ack take only the exporter's service token with the publisher header (like PUT).
+export type DataRoute =
+  | "GET /snapshot"
+  | "DELETE /snapshot"
+  | "PUT /snapshot"
+  | "GET /snapshot/digest"
+  | "POST /answers"
+  | "POST /devices"
+  | "GET /answers"
+  | "POST /answers/ack";
 export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env, nowMs: number): boolean {
-  if (route === "PUT /snapshot") return isPublisher(request, who, env, nowMs);
+  if (route === "PUT /snapshot" || route === "GET /answers" || route === "POST /answers/ack") return isPublisher(request, who, env, nowMs);
   // The digest: the owner on the app hostname, the exporter on the ingest hostname.
   if (route === "GET /snapshot/digest")
     return hostRole(new URL(request.url), env) === "ingest" ? isPublisher(request, who, env, nowMs) : isOwner(who, env);
@@ -740,15 +941,26 @@ export const DIGEST_PATH = "/snapshot/digest";
 // Origin check, beside Access; surface/README.md, Piece two's writes).
 export const RESET_HEADER = "x-surface-reset";
 
+// The owner's write routes (the reset, and the site's answers and enrollments) share one guard: Access's
+// assertion naming the owner's email (the exporter's credentials are refused), then an Origin header that
+// is exactly APP_ORIGIN. Each route then checks its own value of RESET_HEADER, the one custom header the
+// owner's writes carry (a cross-site page can't send it without a preflight, and OPTIONS is 405). Null
+// when the request may go on.
+async function ownerWriteRefusal(route: DataRoute, request: Request, env: Env, deps: Deps): Promise<Response | null> {
+  const who = await accessClaims(request, env, deps);
+  if (typeof who === "string") return json(403, { error: who });
+  if (!routeAllows(route, request, who, env, deps.now())) return json(403, { error: "not the owner" });
+  const appOrigin = (env.APP_ORIGIN ?? "").trim();
+  if (!/^https:\/\/[a-z0-9.-]+$/.test(appOrigin)) return json(503, { error: "the Worker's APP_ORIGIN is not set, so the owner's writes are off" });
+  if (request.headers.get("origin") !== appOrigin) return json(403, { error: "the Origin header is missing or not this host" });
+  return null;
+}
+
 // DELETE /snapshot: the owner only (Access's assertion naming the owner's email; the exporter's
 // credentials are refused), the custom header naming the identity to clear, and an exact Origin.
 async function reset(request: Request, env: Env, deps: Deps): Promise<Response> {
-  const who = await accessClaims(request, env, deps);
-  if (typeof who === "string") return json(403, { error: who });
-  if (!routeAllows("DELETE /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
-  const appOrigin = (env.APP_ORIGIN ?? "").trim();
-  if (!/^https:\/\/[a-z0-9.-]+$/.test(appOrigin)) return json(503, { error: "the Worker's APP_ORIGIN is not set, so the reset is off" });
-  if (request.headers.get("origin") !== appOrigin) return json(403, { error: "the Origin header is missing or not this host" });
+  const refused = await ownerWriteRefusal("DELETE /snapshot", request, env, deps);
+  if (refused) return refused;
   const expected = (request.headers.get(RESET_HEADER) ?? "").trim();
   if (!/^[0-9a-f]{64}$/.test(expected)) return json(400, { error: `the ${RESET_HEADER} header must name the held snapshot's identity` });
   let r: ResetResult | null;
@@ -763,6 +975,134 @@ async function reset(request: Request, env: Env, deps: Deps): Promise<Response> 
   if (r?.result === "moved") return json(409, { error: "the held snapshot is not the one named", id: r.id });
   if (r?.result === "unreadable") throw new Unavailable(`the stored snapshot is unreadable; name it as ${UNREADABLE_ID} to clear it`);
   throw new Unavailable("the store could not be reset");
+}
+
+// --- the answer queue's routes ------------------------------------------------------------------
+
+// The site's two posts (app hostname, the owner): POST /answers takes an answer, strong or batch envelope,
+// POST /devices an enrollment, each with RESET_HEADER set to the route's own name (WRITE_HEADER_VALUES),
+// Content-Type application/json, and at most BODY_MAX bytes (413 before more is read). The body is
+// queued as it parsed; the Worker never judges an answer, it checks the shape only (envelopeProblem).
+export const WRITE_HEADER_VALUES: Readonly<Record<QueueRoute, string>> = { answers: "answers", devices: "devices" };
+const JSON_TYPE = /^application\/json\s*(;.*)?$/i;
+export const QUEUE_FULL = "the answer queue is full: home has not picked up the answers waiting in it; try again once it has";
+export const ENROLL_PENDING = "a device is already waiting to be added: confirm or refuse it in Discord first";
+export const RATE_LIMITED = "too many at once: wait a minute and try again";
+const QUEUE_UNREADABLE = `the answer queue is unreadable; ${RECOVER}`;
+
+// The body's bytes, read no further than max: null when it is longer.
+async function readCapped(request: Request, max: number): Promise<Uint8Array | null> {
+  const length = Number(request.headers.get("content-length") || "0");
+  if (length > max) return null;
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(n);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.byteLength;
+  }
+  return out;
+}
+const parseJson = (bytes: Uint8Array): { value: unknown } | null => {
+  try {
+    return { value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) };
+  } catch {
+    return null;
+  }
+};
+
+async function askQueue(env: Env, path: string, body: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+  try {
+    const res = await storeOf(env).fetch(new Request(`https://store${path}`, { method: "POST", body: JSON.stringify(body) }));
+    return (await res.json()) as Record<string, unknown> | null;
+  } catch {
+    throw new Unavailable("the store could not be reached");
+  }
+}
+
+async function postQueue(route: QueueRoute, request: Request, env: Env, deps: Deps): Promise<Response> {
+  const refused = await ownerWriteRefusal(route === "answers" ? "POST /answers" : "POST /devices", request, env, deps);
+  if (refused) return refused;
+  if ((request.headers.get(RESET_HEADER) ?? "").trim() !== WRITE_HEADER_VALUES[route])
+    return json(403, { error: `the ${RESET_HEADER} header must be "${WRITE_HEADER_VALUES[route]}" on this route` });
+  if (!JSON_TYPE.test(request.headers.get("content-type") ?? "")) return json(415, { error: "the body must be JSON (Content-Type application/json)" });
+  const bytes = await readCapped(request, BODY_MAX);
+  if (!bytes) return json(413, { error: "too large" });
+  const parsed = parseJson(bytes);
+  if (!parsed) return json(400, { error: "not JSON" });
+  const problem = envelopeProblem(parsed.value);
+  if (problem) return json(400, { error: problem });
+  const body = parsed.value as Envelope;
+  if (!ROUTE_KINDS[route].includes(body.kind))
+    return json(400, { error: `POST /${route} takes ${route === "answers" ? "an answer, strong or batch envelope" : "an enroll envelope"}` });
+  const r = await askQueue(env, "/answers/append", { route, body, now: deps.now() });
+  if (r?.result === "queued") return json(202, { queued: true, seq: r.seq, received: r.received });
+  if (r?.result === "limited") {
+    const res = json(429, { error: RATE_LIMITED });
+    res.headers.set("retry-after", String(RATE_WINDOW_MS / 1000));
+    return res;
+  }
+  if (r?.result === "pending") return json(409, { error: ENROLL_PENDING });
+  if (r?.result === "full") return json(507, { error: QUEUE_FULL });
+  if (r?.result === "unreadable") throw new Unavailable(QUEUE_UNREADABLE);
+  throw new Unavailable("the answer queue could not be written");
+}
+
+// GET /answers?after=<seq> (ingest hostname, the exporter's service token with the publisher header): the
+// queue entries whose seq is above `after`, oldest first, as QueueEntry[] ({seq, received, body}).
+const SEQ = /^(0|[1-9]\d{0,15})$/;
+const seqOf = (v: unknown): number | null => {
+  if (typeof v === "number") return Number.isSafeInteger(v) && v >= 0 ? v : null;
+  if (typeof v !== "string" || !SEQ.test(v)) return null;
+  const n = Number(v);
+  return Number.isSafeInteger(n) ? n : null;
+};
+async function getAnswers(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const who = await accessClaims(request, env, deps);
+  if (typeof who === "string") return json(403, { error: who });
+  if (!routeAllows("GET /answers", request, who, env, deps.now())) return json(403, { error: "only the exporter's service token, with the publisher header, may read the answers" });
+  const params = new URL(request.url).searchParams;
+  const after = seqOf(params.get("after"));
+  if (after === null || [...params.keys()].some((k) => k !== "after") || params.getAll("after").length !== 1)
+    return json(400, { error: "the query must be exactly after=<seq>, a whole number (0 for everything)" });
+  const r = await askQueue(env, "/answers/list", { after, now: deps.now() });
+  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries);
+  if (r?.result === "unreadable") throw new Unavailable(QUEUE_UNREADABLE);
+  throw new Unavailable("the answer queue could not be read");
+}
+
+// POST /answers/ack {through} (ingest hostname, as GET /answers): drops every entry up to and including
+// `through`. A `through` past the last seq issued is 400 (it would name entries that don't exist yet).
+async function ackAnswers(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const who = await accessClaims(request, env, deps);
+  if (typeof who === "string") return json(403, { error: who });
+  if (!routeAllows("POST /answers/ack", request, who, env, deps.now())) return json(403, { error: "only the exporter's service token, with the publisher header, may ack the answers" });
+  const bytes = await readCapped(request, BODY_MAX);
+  if (!bytes) return json(413, { error: "too large" });
+  const parsed = parseJson(bytes);
+  if (!parsed) return json(400, { error: "not JSON" });
+  const v = parsed.value as { through?: unknown } | null;
+  const exact = !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 1 && typeof v.through === "number";
+  const through = exact ? seqOf(v!.through) : null;
+  if (through === null) return json(400, { error: "the body must be exactly {\"through\": <seq>}" });
+  const r = await askQueue(env, "/answers/ack", { through, now: deps.now() });
+  if (r?.result === "acked") return json(200, { acked: r.through, left: r.left });
+  if (r?.result === "ahead") return json(400, { error: "through is past the last entry queued", last: r.last });
+  if (r?.result === "unreadable") throw new Unavailable(QUEUE_UNREADABLE);
+  throw new Unavailable("the answer queue could not be written");
 }
 
 // The one Cache-Control wrapper: whatever the handler answers (any status, 304 and 401 included, any
@@ -816,6 +1156,12 @@ function innerWorker(deps: Deps) {
       if (unhealthy) return json(503, { error: unhealthy });
       try {
         if (digest) return await getDigest(request, env, deps);
+        // The answer queue: the site's posts on the app hostname, the Pi's read and ack on the ingest one
+        // (each pair is in its own hostname's table only, so the role and method name the route).
+        if (url.pathname === "/answers" && role === "app") return await postQueue("answers", request, env, deps);
+        if (url.pathname === "/devices") return await postQueue("devices", request, env, deps);
+        if (url.pathname === "/answers") return await getAnswers(request, env, deps);
+        if (url.pathname === "/answers/ack") return await ackAnswers(request, env, deps);
         if (request.method === "DELETE") return await reset(request, env, deps);
         return request.method === "PUT" ? await put(request, env, deps) : await get(request, env, deps);
       } catch (e) {

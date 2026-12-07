@@ -6,6 +6,9 @@ import { TextDecoder, TextEncoder } from "util";
 const g = globalThis as Record<string, unknown>;
 if (typeof g.TextEncoder === "undefined") g.TextEncoder = TextEncoder;
 if (typeof g.TextDecoder === "undefined") g.TextDecoder = TextDecoder;
+// jsdom's crypto has no subtle; every browser the site runs in has WebCrypto, and Node's stands in for it
+// (answering from the site signs with it: src/answers.ts, shared/answer.ts).
+if (!(g.crypto as Crypto | undefined)?.subtle) Object.defineProperty(globalThis, "crypto", { configurable: true, value: require("crypto").webcrypto });
 // jsdom has no matchMedia (react-native-web reads the colour scheme and reduced motion through it).
 if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
   window.matchMedia = (query: string): MediaQueryList => ({
