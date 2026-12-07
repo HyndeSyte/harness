@@ -8,7 +8,10 @@
 //     name, and never reads the file.
 // The restart itself, his real session started as the run script starts it, signed in and started
 // again, is the image test's (cain/tests/image/in.sh signin-restart).
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+// Room for a busy CI runner: these tests run real processes, and the image test builds beside them, so one that
+// takes 3 to 4.6 s alone can pass bun's 5 s default (one took 5.2 s). 30 seconds is room, not a wait.
+setDefaultTimeout(30_000);
 import { chmodSync, constants as FS, fstatSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

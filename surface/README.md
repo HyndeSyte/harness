@@ -369,7 +369,45 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   account shapes, long numbers, configured names, a capitalised word off the allow list (the proper-noun
   gate) and a lower-case word off the common, name and vocabulary lists, or a name-like word off the allow
   list. A text that fails any of them, or none at all, is sent as `A question waits in Discord`, with its
-  link and nothing else. Then the excerpt (cut at a word, with "...") is checked again, and its form (one
+  link and nothing else. Since Cain 0.27.6 a text held only for a name (a configured name, or a capitalised
+  word off the lists) goes through a separate name step (`namesReplaced`), never part of the gate: only a token
+  the configured name rules call a name (a part of `owner_names` or `names`, or a word only name-words.txt
+  `[names]` holds) becomes "someone" ("Someone" at the start of a line or a sentence, never "you"); any other
+  capitalised word the gate catches, a configured part that is also a common word (common-words.txt or
+  name-words.txt `[common]`) outside an exact match for one configured full name that has a part that isn't
+  ("Will Zach sign the packet?" stays generic with "Will Smith" and "Zach Jones" configured), or a text left with
+  only stand-ins, keeps the row generic. A name run starts or extends only on a token capitalised as written in
+  the original, so a lower-case "will" or "may" beside a name is never part of one. Before any name is replaced the
+  original text meets every rule but the name ones (`nonNameProblem`: `LIVE_RULES`, the rule list
+  `liveTextProblem` itself runs, without the rules marked as name rules, so a rule added there applies here); the
+  unchanged gate then runs on the result and on its excerpt. Round 2 of review: what the stand-ins leave is judged on the excerpt the row will
+  actually show (`standInProblem`), never on the whole text, and the row stays generic when a stand-in opens that
+  excerpt or a later sentence as a vocative ("Someone, is the packet filed?", "Done. Someone, is it filed?", or set off by a dash, "Someone - is it filed?"), is set
+  off on both sides or ends a sentence after a comma ("Thanks, someone - is it filed?", "Is it filed, someone?"),
+  or when the stand-ins are more than one or more than a third of its words, or (fix round 2) a stand-in ends the
+  excerpt ("Is it filed someone?", "Is the folder someone's?"). A row whose DM and message id the
+  link's own records name as one of its notice kinds (rotation, drill, drill page, retry), still listed in Needs you
+  (`listedInNeedsYou` in shared/v5.ts, the feed's and the sweep's own test, judged at the later of the snapshot's
+  made_at and the signing process's own clock, so a made_at in the past never keeps a closed notice's line; made_at
+  stays metadata only), sends that kind's
+  fixed line (`NOTICE_LINES`, a Map in shared/v5.ts). Only the signing path reads those records, itself, at their
+  fixed path (`buildSnapshotForSigning`, which calls lib.ts `linkNotices` with export/link-records.ts `LINK_RECORDS`,
+  `/data/link/state.json` and its second copy, and its own module-private check that the owner is uid 0, which nothing
+  exported holds or can widen; no flag, IO field or argument names them; only `linkNotices` itself, the standalone
+  reader, takes other owners), and
+  uses them only when each copy is a plain file with one link, owned by root, at most 8 MiB, not writable by group or
+  others, in folders all owned by root and not writable by group or others, and names the waiting file's DM;
+  otherwise no row gets a fixed line, and the private report says why (`linkNoticesKey`: the owner, the mode, a link,
+  hard links, a parent folder, the DM, a parse error, the size, or unreadable). The feed keys its uploads on the same
+  reading, so a repaired copy brings the lines back at the next upload. (On Cain's App the exporter runs as the
+  uploader, which can't read the link's folder, so for now no row gets one there.) A `notice` field in the waiting
+  file is ignored. The four lines are reserved: a text that reads exactly like one is sent as the generic line, and
+  the signing gate refuses one on any row but the one the link recorded as that very kind. The kinds never travel
+  inside the snapshot (a signed row keeps exactly its four fields) nor through the public API: `buildSnapshot` and
+  `waitingRows` take none, `buildSnapshotForSigning` keeps them against the snapshot object it returned, and only the
+  exporter's own path (`gateBuiltForSigning`, then `signGated`) reads them, bound to the frozen copy it checked.
+  `checkSigned`, `checkSignedV5`, `gateForSigning` and `signSnapshot` take
+  no kinds, so every fixed line through them, and any other row holding that text, goes through the ordinary rules. Then the excerpt (cut at a word, with "...") is checked again, and its form (one
   line, the normal form). Each held text is listed in the private report (the feed's root-only
   `left-out.txt`) with its message and rule. The signer's run-time gate (`checkSignedV5`) checks every row
   again, whatever built the snapshot: the closed shape (`waitingProblem`: the fields, a line, a link to one

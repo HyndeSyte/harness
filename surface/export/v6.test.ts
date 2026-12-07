@@ -118,17 +118,17 @@ describe("version 6: answering from the site", () => {
     expect(report).toContain(`message ${MSG(4)}: the row's text was cut short`);
   });
 
-  test("a card's title is its first line, not a cut; a row held for a name gets no offer", () => {
+  test("a card's title is its first line, not a cut; a row with a name replaced gets no offer", () => {
     expect(liveExcerptCut("Move the dentist to Friday?\nFrom your message.", "first-line")).toBe(false);
     expect(liveExcerptCut("x ".repeat(WAITING_TEXT_MAX))).toBe(true);
-    expect(waitingText("Ask Morgan about the fence?", policy)).toMatchObject({ text: WAITING_GENERIC, held: true });
+    expect(waitingText("Ask Morgan about the fence?", policy)).toMatchObject({ text: "Ask someone about the fence?", held: false, named: true });
     const s = v6(input(
       [row(1, "Tidy the shed this weekend?\nFrom your message.", "2026-12-03T09:02:00Z", { title: "first-line" }), row(2, "Ask Morgan about the fence?", "2026-12-03T09:01:00Z")],
       site({ [MSG(1)]: { rev: REV, choices: choices("Approve", "Decline") }, [MSG(2)]: { rev: REV, choices: choices("Called", "Not yet called") } }),
     ));
     expect(s.waiting.map((w) => [w.text, w.offer?.choices.map((c) => c.label) ?? null])).toEqual([
       ["Tidy the shed this weekend?", ["Approve", "Decline"]],
-      [WAITING_GENERIC, null],
+      ["Ask someone about the fence?", null],
     ]);
   });
 

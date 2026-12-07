@@ -10,7 +10,7 @@ import { dlopen, FFIType, read } from "bun:ffi";
 import * as C from "./core.ts";
 import { exporterEnv, keyIdOf, probe, readNoFollow, type Tokens } from "./side.ts";
 // The exporter's own privacy rules for live text, run here as root (liveFilter).
-import { answerWhy, configProblem, deviceLabelOk, makePolicy, offerFor, parseSite, waitingText, type ExporterConfig, type Policy } from "../surface/export/lib.ts";
+import { answerWhy, configProblem, deviceLabelOk, linkNotices, linkNoticesKey, makePolicy, offerFor, parseSite, waitingText, type ExporterConfig, type Policy } from "../surface/export/lib.ts";
 import type { SiteFile } from "../surface/shared/v6.ts";
 
 export interface Env {
@@ -458,7 +458,9 @@ export function makeFeed(e: Env) {
     const live = existsSync(join(dirname(e.site ?? join(dirname(e.link), "site.json")), "site-live"));
     if (sr.why !== (st.siteWhy ?? null)) { if (sr.why) log(`no answer offers on the site: ${sr.why}`); else log("the link's site file is read again"); }
     st.siteWhy = sr.why ?? undefined;
-    const key = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null);
+    // Fix round 2 of 0.27.6: the key holds what the exporter's reader gives for these records, read here the same way
+    // (root's owner, at the link's path), so a repaired copy uploads again with its fixed lines.
+    const key = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null, w ? linkNoticesKey(linkNotices(w.dm, e.link, new Set([e.rootUid]), now)) : undefined);
     if (!w) return { key, file: null, held: [], ...(older ? { older } : {}) };
     if (st.live?.key !== key || st.live.dm !== w.dm) st.live = { key, n: C.nextLive(st.live?.n, now), dm: w.dm, gen: st.live?.gen };
     st.live.gen = Math.max(st.live.gen ?? 0, r.gen);
@@ -466,7 +468,9 @@ export function makeFeed(e: Env) {
     const check = policy ? (text: string | null, title?: "first-line") => waitingText(text, policy, title) : liveFilter(d, filterEnv());
     const held: string[] = [];
     const checked = w.rows.map((x) => ({ x, t: check(x.text, x.title) }));
+    // A notice row goes with no text and no kind: the exporter reads its kind from the link's own records (fix round of 0.27.6).
     const rows = checked.map(({ x, t }) => {
+      if (x.notice) return { message: x.message, text: null, posted: x.posted, item: x.item };
       if (t.held) held.push(`message ${x.message}: ${t.why ?? "held"}: ${x.text === null ? "(no text)" : JSON.stringify(x.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
       return { message: x.message, text: t.held ? null : t.text, posted: x.posted, item: x.item };
     });
