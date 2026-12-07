@@ -247,7 +247,7 @@ describe("the real provider", () => {
     expect(posts().length).toBe(1);
     const [url, init] = posts()[0];
     expect(url).toBe("/answers");
-    expect((init.headers as Record<string, string>)[WRITE_HEADER]).toBe("1");
+    expect((init.headers as Record<string, string>)[WRITE_HEADER]).toBe("answers");
     const env = JSON.parse(init.body as string);
     expect(env.kind).toBe("answer");
     expect(env.answer).toMatchObject({ card: card(1), choice: 0, label: "Yes", device: d.id, rev: "0123456789abcdef" });
@@ -355,6 +355,7 @@ describe("the real provider", () => {
     expect(create).toHaveBeenCalledTimes(1);
     await flush();
     expect(posts().map(([u]) => u)).toEqual(["/devices"]);
+    expect((posts()[0][1].headers as Record<string, string>)[WRITE_HEADER]).toBe("devices");
     expect(saved).not.toBeNull();
     expect(text("answer-code")).toBe(saved!.code);
     expect(screen.queryByTestId("answer-home-tip")).toBeNull();
@@ -367,6 +368,21 @@ describe("the real provider", () => {
     await flush();
     expect(screen.queryByTestId("answer-setup")).toBeNull();
     expect(screen.getByTestId(`wait-${card(1)}-choice-0`)).toBeTruthy();
+  });
+
+  test("set-up while another device waits for his OK (409) says so, and keeps nothing", async () => {
+    const pk = (await crypto.subtle.generateKey(P256, true, ["sign"])) as CryptoKeyPair;
+    const spki = await crypto.subtle.exportKey("spki", pk.publicKey);
+    const create = jest.fn(async () => like<Credential>({ rawId: new Uint8Array([7]).buffer, response: { getPublicKey: () => spki } }));
+    const save = jest.fn(async () => {});
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false });
+    live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} } }, boardOf());
+    await flush();
+    fireEvent.click(screen.getByTestId("answer-setup-go"));
+    await flush();
+    expect(text("answer-setup-error")).toBe("A device is already waiting for your OK in Discord.");
+    expect(save).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("answer-code")).toBeNull();
   });
 
   test("a stored key that is gone (Safari evicted it) offers set-up again", async () => {

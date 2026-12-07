@@ -249,7 +249,7 @@ describe("Clear these", () => {
 describe("posting an envelope", () => {
   const env = { kind: "answer", answer: buildAnswer(offer(1, [["Yes", false]]), 0, "0123456789abcdef"), sig: "AAAA" } as Envelope;
   const reply = (status: number, over: Record<string, unknown> = {}) => jest.fn(async () => ({ ok: status >= 200 && status < 300, status, type: "basic", redirected: false, ...over }));
-  test("same origin, a POST of JSON with the write header, no redirect followed", async () => {
+  test("same origin, a POST of JSON to the bare path with the Worker's header naming the route, no redirect followed", async () => {
     const f = reply(202);
     expect(await postEnvelope("/answers", env, f)).toEqual({ ok: true });
     const [url, init] = like<[string, RequestInit]>(f.mock.calls[0]);
@@ -257,13 +257,25 @@ describe("posting an envelope", () => {
     expect(init.method).toBe("POST");
     expect(init.credentials).toBe("same-origin");
     expect(init.redirect).toBe("manual");
-    expect((init.headers as Record<string, string>)[WRITE_HEADER]).toBe("1");
+    expect(WRITE_HEADER).toBe("x-surface-reset");
+    expect((init.headers as Record<string, string>)[WRITE_HEADER]).toBe("answers");
     expect((init.headers as Record<string, string>)["content-type"]).toBe("application/json");
     expect(JSON.parse(init.body as string)).toEqual(env);
+    const g = reply(202);
+    await postEnvelope("/devices", env, g);
+    const [durl, dinit] = like<[string, RequestInit]>(g.mock.calls[0]);
+    expect(durl).toBe("/devices");
+    expect((dinit.headers as Record<string, string>)[WRITE_HEADER]).toBe("devices");
   });
-  test("507 is a full queue, 429 too many, a redirect or 401 a sign-in, no answer offline, anything else didn't send", async () => {
+  test("only the Worker's 202 is sent: a 200 is some other page answering", async () => {
+    expect(await postEnvelope("/answers", env, reply(200))).toEqual({ ok: false, failure: "other" });
+  });
+  test("507 is a full queue, 429 too many, 409 a device already waiting, 503 a fault, a redirect or 401 a sign-in, no answer offline, anything else didn't send", async () => {
     expect(await postEnvelope("/answers", env, reply(507))).toEqual({ ok: false, failure: "full" });
     expect(await postEnvelope("/answers", env, reply(429))).toEqual({ ok: false, failure: "busy" });
+    expect(await postEnvelope("/devices", env, reply(409))).toEqual({ ok: false, failure: "waiting" });
+    expect(await postEnvelope("/answers", env, reply(503))).toEqual({ ok: false, failure: "fault" });
+    for (const s of [400, 413, 415]) expect(await postEnvelope("/answers", env, reply(s))).toEqual({ ok: false, failure: "other" });
     expect(await postEnvelope("/answers", env, reply(0, { type: "opaqueredirect" }))).toEqual({ ok: false, failure: "signin" });
     expect(await postEnvelope("/answers", env, reply(401))).toEqual({ ok: false, failure: "signin" });
     expect(await postEnvelope("/answers", env, reply(403))).toEqual({ ok: false, failure: "other" });
@@ -301,6 +313,7 @@ describe("each answer's line, from the signed snapshot only", () => {
   test("a post that didn't go says why: a full queue, wait a minute, or it didn't send", () => {
     expect(statusOf(p({ state: "failed", failure: "full" }), [], at(0)).text).toMatch(/queue is full/);
     expect(statusOf(p({ state: "failed", failure: "busy" }), [], at(0)).text).toBe("Too many at once. Wait a minute, then try again.");
+    expect(statusOf(p({ state: "failed", failure: "fault" }), [], at(0))).toMatchObject({ text: "It didn't send. Try again.", open: true });
     expect(statusOf(p({ state: "failed", failure: "other" }), [], at(0))).toMatchObject({ text: "It didn't send. Try again, or answer in Discord.", open: true });
   });
   test("a row shows the newest answer this device sent for its card", () => {

@@ -65,6 +65,8 @@ const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
   nopasskey: "This browser can't make a passkey here. Answer in Discord instead.",
   full: "The queue is full right now, so set-up didn't send. Try again in a while.",
   busy: "Too many at once. Wait a minute, then try again.",
+  waiting: "A device is already waiting for your OK in Discord.",
+  fault: "Set-up didn't send. Try again.",
   signin: "Your sign-in ran out. Reload the page, then try again.",
   offline: "You're offline. Try again when you're back online.",
   other: "Set-up didn't go through. Try again.",

@@ -26,12 +26,13 @@ import type { AnswerResult, Offer } from "../../shared/v6";
 import type { Row } from "./snapshot";
 import { clock } from "./time";
 
-// Where the site posts, on its own origin (connect-src 'self'). The Worker takes them from the owner only,
-// with the exact Origin (the browser sends it on every POST) and this header, the same rule as the reset.
+// Where the site posts, on its own origin (connect-src 'self'), to the bare path. The Worker takes them from
+// the owner only, with the exact Origin (the browser sends it on every POST) and the reset's own header,
+// naming the route: "answers" or "devices" (surface/worker/src/worker.ts).
 export const ANSWERS_PATH = "/answers";
 export const DEVICES_PATH = "/devices";
-export const WRITE_HEADER = "x-surface-answer";
-export const WRITE_HEADER_VALUE = "1";
+export const WRITE_HEADER = "x-surface-reset";
+export const writeHeaderValue = (path: string) => (path === DEVICES_PATH ? "devices" : "answers");
 
 // --- the device's words -------------------------------------------------------------------------
 
@@ -151,15 +152,16 @@ export function batchGroups(rows: Row[]): Group[] {
 
 // --- posting ------------------------------------------------------------------------------------
 
-// Why a post didn't go: the queue is full (507), too many at once (429), the sign-in ran out, no network,
-// he cancelled Face ID or Windows Hello, or any other refusal.
-export type Failure = "full" | "busy" | "signin" | "offline" | "cancelled" | "other";
+// Why a post didn't go: the queue is full (507), too many at once (429), another device already waits for
+// his OK (409, set-up only), the Worker's store had a fault (503), the sign-in ran out, no network, he
+// cancelled Face ID or Windows Hello, or any other refusal (403, 413, 415, 400 and the rest).
+export type Failure = "full" | "busy" | "waiting" | "fault" | "signin" | "offline" | "cancelled" | "other";
 export type Posted = { ok: true } | { ok: false; failure: Failure };
 
 type FetchLike = (u: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; type?: string; redirected?: boolean }>;
 
 // One same-origin POST of one envelope. A redirect (Access sending an expired session to sign in) is never
-// followed.
+// followed. Only the Worker's 202 (queued) counts as sent: a 200 would be some other page answering.
 export async function postEnvelope(path: string, env: Envelope, fetchImpl: FetchLike = (u, init) => fetch(u, init)): Promise<Posted> {
   const body = JSON.stringify(env);
   if (new TextEncoder().encode(body).length > BODY_MAX) return { ok: false, failure: "other" };
@@ -170,7 +172,7 @@ export async function postEnvelope(path: string, env: Envelope, fetchImpl: Fetch
       credentials: "same-origin",
       redirect: "manual",
       cache: "no-store",
-      headers: { "content-type": "application/json", [WRITE_HEADER]: WRITE_HEADER_VALUE },
+      headers: { "content-type": "application/json", [WRITE_HEADER]: writeHeaderValue(path) },
       body,
     });
   } catch {
@@ -179,7 +181,9 @@ export async function postEnvelope(path: string, env: Envelope, fetchImpl: Fetch
   if (res.type === "opaqueredirect" || res.redirected || res.status === 401 || (res.status >= 300 && res.status < 400)) return { ok: false, failure: "signin" };
   if (res.status === 507) return { ok: false, failure: "full" };
   if (res.status === 429) return { ok: false, failure: "busy" };
-  return res.ok ? { ok: true } : { ok: false, failure: "other" };
+  if (res.status === 409) return { ok: false, failure: "waiting" };
+  if (res.status === 503) return { ok: false, failure: "fault" };
+  return res.status === 202 ? { ok: true } : { ok: false, failure: "other" };
 }
 
 // --- what each answer's line says ---------------------------------------------------------------
@@ -211,6 +215,8 @@ export interface Status {
 const FAILED: Record<Failure, string> = {
   full: "The answer queue is full, so it didn't send. Try again in a while.",
   busy: "Too many at once. Wait a minute, then try again.",
+  waiting: "A device is already waiting for your OK in Discord.",
+  fault: "It didn't send. Try again.",
   signin: "Your sign-in ran out, so it didn't send.",
   offline: "You're offline, so it didn't send.",
   cancelled: "Not sent.",

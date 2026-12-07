@@ -417,10 +417,12 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   If the key is gone (Safari can clear it) or the device was removed, it offers set-up again.
 - **A tap.** An ordinary choice is signed by the device key with no prompt; a strong one asks for Face ID or
   Windows Hello inside the tap itself (Safari needs that), its challenge the answer's own hash. Each goes to
-  `POST /answers` from the app's own origin, as JSON with the `x-surface-answer: 1` header (the browser adds
-  the Origin). The row shows Sent at once, then "Sent, waiting for home" with the time, then Done, or the Pi's
-  own plain reason, once a signed snapshot lists the answer; after 3 minutes with nothing it says "Home hasn't
-  picked this up". A full queue (507), too many at once (429) and any other refusal each say so. The snapshot
+  `POST /answers` from the app's own origin, as JSON with `X-Surface-Reset: answers` (set-up's post carries
+  `X-Surface-Reset: devices`; the browser adds the Origin). Only the Worker's 202 counts as sent. The row shows
+  Sent at once, then "Sent, waiting for home" with the time, then Done, or the Pi's own plain reason, once a
+  signed snapshot lists the answer; after 3 minutes with nothing it says "Home hasn't picked this up". A full
+  queue (507), too many at once (429), a store fault (503), a device already waiting for his OK (409, set-up)
+  and any other refusal each say so. The snapshot
   is read every 10 seconds while an answer or a set-up waits. Sent answers are kept in localStorage, so a
   reload keeps their lines; an answer whose row has left shows under Answered here for half an hour.
 - **Clear these.** On the Needs you screen, when two or more rows offer the same ordinary choice (for example
