@@ -663,6 +663,7 @@ test("root's live filter and the real exporter hold the same texts for the pinne
     ["Call Morgan Vale about the shed?", undefined], ["Pay $40 for the shed?", undefined], ["Ask Zebulon about the shed?", undefined],
     ["Ask the lawyer about the shed?", undefined], ["Is the packet with Pemberton?", undefined], ["Robin, is the packet filed?", undefined],
     ["Tidy the shed this weekend?\nFrom your message.", "first-line"], ["Tidy the shed?\nJuniper asked.", "first-line"], [null, undefined],
+    ["Ask Morgan about the fence?", undefined],
   ];
   const DM = "100000000000000001", msg = (n: number) => String(200000000000000000n + BigInt(n));
   const at = Date.parse("2026-12-01T00:00:00Z");
@@ -676,9 +677,12 @@ test("root's live filter and the real exporter hold the same texts for the pinne
   const exporterHeld = report.split("\n").map((l) => /^message (\d+): /.exec(l)?.[1]).filter(Boolean).sort();
   expect(report).toContain("live texts held");
   expect(exporterHeld).toEqual(rootHeld);
-  // Both hold every text but the three clean ones, and pass those.
-  expect(rootHeld.length).toBe(texts.length - 3);
-  for (const i of [0, 1, 9]) expect(rootHeld).not.toContain(msg(i + 1));
+  // Both hold every text but the three clean ones and the one held only for a name on his lists (Cain 0.27.6: it goes
+  // up as "Ask someone about the fence?"), and pass those. "Call Morgan Vale" stays held: "Call" is a name word too,
+  // and "Robin, is the packet filed?" stays held because a stand-in would open the line (round 2 of review) and
+  // "Robin" is a common word too (review of 0.27.6).
+  expect(rootHeld.length).toBe(texts.length - 4);
+  for (const i of [0, 1, 9, 12]) expect(rootHeld).not.toContain(msg(i + 1));
   // The environment is part of the policy: a stem given only there is held by a filter made with it.
   const withEnv = liveFilter(d, { SURFACE_EXCLUDE_STEMS: "shed" }), plain = liveFilter(d, {});
   expect([withEnv("Tidy the shed this weekend?").held, plain("Tidy the shed this weekend?").held]).toEqual([true, false]);
@@ -1210,8 +1214,8 @@ describe("0.27.0: what waits on his tap", () => {
   const NOW = Date.parse("2026-12-01T12:00:00Z");
   const state = (messages: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ dm: DM, next: 1, cards: { "4": { text: "Move the dentist to Friday?\nFrom your message." } }, messages, ...extra });
   // A message record as the link writes one (link/core.ts Shown): digest and until always, then its own fields.
-  const rec = (o: Record<string, unknown>) => ({ digest: "d", until: NOW + C.DAY, ...o });
-  const ask = (o: Record<string, unknown> = {}) => ({ digest: "d", until: NOW + C.DAY, kind: "ask", buttons: true, posted: NOW - C.HOUR, expires: NOW + C.HOUR, item: "P8", question: "Q2", q: { q: "Is the packet filed?", options: ["Filed"], used: false }, ...o });
+  const rec = (o: Record<string, unknown>) => ({ digest: "d", until: NOW + 2 * C.DAY, ...o });
+  const ask = (o: Record<string, unknown> = {}) => ({ digest: "d", until: NOW + 2 * C.DAY, kind: "ask", buttons: true, posted: NOW - C.HOUR, expires: NOW + C.HOUR, item: "P8", question: "Q2", q: { q: "Is the packet filed?", options: ["Filed"], used: false }, ...o });
 
   test("an open ask is a row with its question, its item and its time; answered, expired, replaced, gone or button-less ones are not", () => {
     const w = C.waitingOf(state({
@@ -1418,6 +1422,24 @@ describe("0.27.0: what waits on his tap", () => {
     expect(await r.tick()).toBe("uploaded");
     expect(handed(r).rows).toEqual([]);
     expect(await r.tick()).toBe("up to date");
+  });
+
+  test("fix round of 0.27.6: a notice row goes with no text and no kind, and no notices file", async () => {
+    const r = await enabled();
+    mkdirSync(join(r.e.link, ".."), { recursive: true });
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    writeFileSync(r.e.link, JSON.stringify(state({
+      [id(1)]: ask({ posted: t0 + 2, expires: t0 + 30 * C.DAY }),
+      [id(2)]: rec({ kind: "notice", item: "none", question: "rotation:abc", buttons: true, expires: null, posted: t0 + 1 }),
+    })));
+    expect(await r.tick()).toBe("uploaded");
+    const put = r.puts().at(-1);
+    expect(put.a).not.toContain("--link-notices");
+    expect(JSON.parse(put.w).rows).toEqual([
+      { message: id(1), text: "Is the packet filed?", posted: t0 + 2, item: "P8" },
+      { message: id(2), text: null, posted: t0 + 1, item: null },
+    ]);
+    expect(existsSync(join(r.e.feed, "run", "link-notices.json"))).toBe(false);
   });
 
   test("round 2 (fix 1): the full text stays with root: the uploader gets only an excerpt that passed, or no text; root's report names what it held", async () => {

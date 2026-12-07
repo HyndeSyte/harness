@@ -3,7 +3,7 @@
 // shape every reader checks, the signer's run-time gate, the command line, and the Worker's order at one
 // record revision.
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { sign } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ import { canonical, READ_VERSIONS, SCHEMA_V5, signedBytes, toBase64, waitingMore
 import { keyList, snapshotId, verifySnapshot } from "../shared/snapshot";
 import { DOWNGRADE as V5_DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE, SIGNED_FIELDS_V5, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX } from "../shared/v5";
 import { compareAndWrite, DOWNGRADE, type Stored } from "../worker/src/worker";
-import { buildSnapshot, checkSigned, liveExcerpt, makeKeyPair, makePolicy, parseWaiting, privateKey, signSnapshot, waitingText, type WaitingInput } from "./lib";
+import { buildSnapshot, checkSigned, gateForSigning, keyIdOfPrivate, liveExcerpt, liveTextProblem, makeKeyPair, LIVE_RULES, namesReplaced, makePolicy, nonNameProblem, parseWaiting, privateKey, signGated, signSnapshot, standInProblem, waitingText, type WaitingInput } from "./lib";
 import { main, reportText, upload } from "./index";
 
 const FIX = join(import.meta.dir, "fixtures");
@@ -347,5 +347,252 @@ describe("round 2, fix 6: the Worker's 409 in a fixed form", () => {
     const other = await run("another commit at the stored snapshot's record revision");
     expect(other).toContain(`${REFUSED_409}another commit at the stored snapshot's record revision`);
     expect(other).not.toContain(REFUSED_DOWNGRADE);
+  });
+});
+
+// Cain 0.27.6: the gate is main's, unwidened; names are replaced only in a separate step that builds a
+// waiting row's text, and only where the configured name rules call a token a name.
+describe("Cain 0.27.6: names in a waiting row", () => {
+  const signedWith = (text: string) => {
+    const b = build(input([{ message: MSG(1), text: "Tidy the shed this weekend?", posted: at("2026-12-03T09:00:00Z"), item: null }]));
+    if (b.snapshot.version !== 5) throw new Error("not version 5");
+    const c = JSON.parse(JSON.stringify(signSnapshot(b.snapshot, pk, policy)));
+    delete c.sig;
+    c.waiting[0].text = text;
+    return c;
+  };
+  const exported = (text: string) => {
+    const b = build(input([{ message: MSG(3), text, posted: at("2026-12-03T11:00:00Z"), item: null }]));
+    if (b.snapshot.version !== 5) throw new Error("not version 5");
+    return { row: b.snapshot.waiting[0].text, json: JSON.stringify(signSnapshot(b.snapshot, pk, policy)) };
+  };
+
+  test("a name the rules can't positively classify never reaches the site: the export path holds the row, the signing gate refuses it", () => {
+    const cases: [string, string][] = [
+      ["Mark called about the fence?", "Mark"],
+      ["Grace asked to move Friday?", "Grace"],
+      ["Will said the shed is done?", "Will"],
+      ["Ask Baker about the shed?", "Baker"],
+      ["Tidy the shed with Rose?", "Rose"],
+      ["Ask Bartholomew about the shed?", "Bartholomew"],
+    ];
+    for (const [text, name] of cases) {
+      expect(waitingText(text, policy)).toMatchObject({ text: WAITING_GENERIC, held: true });
+      expect(namesReplaced(text, policy)).toBeNull();
+      const e = exported(text);
+      expect(e.row).toBe(WAITING_GENERIC);
+      expect(e.json).not.toContain(name);
+      expect(() => checkSigned(signedWith(text), policy)).toThrow(/snapshot\.waiting\[0\]: a capitalised word off the lists/);
+    }
+  });
+
+  test("the gate is not widened: an ordinary word that is also a name, capitalised, still fails it", () => {
+    for (const text of ["Call someone about the fence?", "Mark called about the fence?", "Ask Bartholomew about the shed?"]) {
+      expect(liveTextProblem(text, policy)).toBe("a capitalised word off the lists");
+      expect(() => checkSigned(signedWith(text), policy)).toThrow(/a capitalised word off the lists/);
+    }
+    // "Call" is a name word too, so "Call Morgan" keeps the row generic rather than guessing.
+    expect(waitingText("Call Morgan about the fence?", policy)).toMatchObject({ text: WAITING_GENERIC, held: true });
+  });
+
+  test("a configured name or a word only the name lists hold becomes someone, at the start of a line too, never you", () => {
+    const cases: [string, string][] = [
+      ["Ask Morgan about the fence?", "Ask someone about the fence?"],
+      ["Morgan asked about the fence?", "Someone asked about the fence?"],
+      ["Ask Morgan Vale's crew about the fence?", "Ask someone's crew about the fence?"],
+      ["Ask Harry about the shed?", "Ask someone about the shed?"],
+    ];
+    for (const [text, out] of cases) {
+      expect(waitingText(text, policy)).toEqual({ text: out, held: false, named: true });
+      expect(out).not.toMatch(/\byou\b/i);
+      const e = exported(text);
+      expect(e.row).toBe(out);
+      for (const name of ["Morgan", "Vale", "Harry", "Robin", "robin"]) expect(e.json).not.toContain(name);
+      expect(() => checkSigned(signedWith(out), policy)).not.toThrow();
+    }
+  });
+
+  test("a row left with only stand-ins stays generic, and so does a name beside anything else the rules hold", () => {
+    for (const text of ["Robin?", "Morgan, Robin?", "Morgan Vale!", "Call Morgan about the $120 invoice?", "Ask Morgan about the zorblaxian shed?", "Ask Morgan about the therapist?"])
+      expect(waitingText(text, policy)).toMatchObject({ text: WAITING_GENERIC, held: true });
+  });
+
+  // The row shows its excerpt, so the excerpt is what is judged.
+  test("a stand-in that opens the line as a vocative keeps the row generic", () => {
+    for (const text of ["Morgan, is the packet filed?", "Morgan Vale, is the packet filed?", "Harry: is the packet filed?"]) {
+      expect(waitingText(text, policy)).toMatchObject({ text: WAITING_GENERIC, held: true, why: "a stand-in opens the excerpt" });
+      expect(standInProblem(namesReplaced(text, policy)!)).toBe("a stand-in opens the excerpt");
+    }
+  });
+
+  test("a stand-in set off by a dash at the start keeps the row generic; an ordinary subject still goes", () => {
+    for (const text of ["Someone - is the packet filed?", "Someone \u2014 is the packet filed?", "Someone\u2014is the packet filed?", "Someone \u2013 is the packet filed?", "Someone's - is it filed?"])
+      expect(standInProblem(text)).toBe("a stand-in opens the excerpt");
+    for (const text of ["Morgan - is the packet filed?", "Morgan \u2014 is the packet filed?"])
+      expect(waitingText(text, policy)).toMatchObject({ text: WAITING_GENERIC, held: true, why: "a stand-in opens the excerpt" });
+    expect(standInProblem("Someone left the gate open")).toBeNull();
+    expect(waitingText("Morgan left the gate open?", policy)).toEqual({ text: "Someone left the gate open?", held: false, named: true });
+  });
+
+  test("more than one stand-in, or stand-ins in more than a third of the excerpt, keeps the row generic", () => {
+    for (const text of ["Ask Morgan whether Harry filed the packet?", "Did Morgan ask Harry?"])
+      expect(waitingText(text, policy)).toMatchObject({ text: WAITING_GENERIC, held: true, why: "more than one stand-in in the excerpt" });
+    for (const text of ["Morgan filed?", "Ask Harry?"])
+      expect(waitingText(text, policy)).toMatchObject({ text: WAITING_GENERIC, held: true, why: "stand-ins in more than a third of the excerpt" });
+    // Exactly a third is not more than a third: three words with one stand-in still go.
+    expect(waitingText("Did Morgan file?", policy)).toEqual({ text: "Did someone file?", held: false, named: true });
+    // The excerpt it will show, not the whole text: a card's first line passes although the rest is mostly stand-ins.
+    expect(waitingText("Ask Morgan about the fence?\nMorgan asked Harry.", policy, "first-line")).toEqual(
+      { text: "Ask someone about the fence?", held: false, named: true });
+    // And the other way about: a first line that is mostly stand-ins keeps the row generic, whatever follows it.
+    expect(waitingText("Morgan filed?\nAsk about the fence by the shed this weekend.", policy, "first-line"))
+      .toMatchObject({ text: WAITING_GENERIC, held: true, why: "stand-ins in more than a third of the excerpt" });
+    expect(standInProblem("Is the packet filed?")).toBeNull();
+  });
+});
+
+// Fix round of 0.27.6: the link's own records, as a file the way the link writes it (0600, this test's user standing in
+// for root), read by the exporter's reader of them.
+const recordsFile = (messages: Record<string, unknown>, o: { dm?: string | null; mode?: number } = {}) => {
+  const f = join(mkdtempSync(join(tmpdir(), "link-records-")), "state.json");
+  writeFileSync(f, JSON.stringify({ dm: o.dm === undefined ? DM : o.dm, saveGen: 1, cards: {}, messages }));
+  chmodSync(f, o.mode ?? 0o600);
+  return f;
+};
+
+describe("Cain 0.27.6: the link's own notices", () => {
+  const kid = keyIdOfPrivate(pk);
+  // Rows as the feed hands them in: a notice row has no text.
+  const built = (p = policy) => {
+    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [
+      { message: MSG(1), text: null, posted: NOW.getTime() - 3 * 3_600_000, item: null },
+      { message: MSG(2), text: "Tidy the shed this weekend?", posted: NOW.getTime() - 4 * 3_600_000, item: null },
+    ] }));
+    const b = buildSnapshot(PLAIN, p, NOW, null, undefined, null, w);
+    if (b.snapshot.version !== 5) throw new Error("not version 5");
+    return b.snapshot;
+  };
+
+  test("round trip: a notice row is built, gated and signed with the generic line", async () => {
+    const s = built();
+    expect(s.waiting[0].text).toBe(WAITING_GENERIC);
+    expect(Object.keys(s.waiting[0]).sort()).toEqual(["item", "link", "posted", "text"]);
+    const signed = signGated(gateForSigning(s, kid, policy), pk, policy);
+    expect(await verifySnapshot(signed, await keyList(key.publicEntry))).toBe(true);
+    expect((signed as typeof s).waiting[0].text).toBe(WAITING_GENERIC);
+  });
+
+  test("notice rows with no text are generic", () => {
+    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [
+      { message: MSG(1), text: null, posted: NOW.getTime() - 3 * 3_600_000, item: null },
+      { message: MSG(2), text: null, posted: NOW.getTime() - 4 * 3_600_000, item: null },
+    ] }));
+    const b = buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w);
+    if (b.snapshot.version !== 5) throw new Error("not version 5");
+    expect(b.snapshot.waiting.map((r) => r.text)).toEqual([WAITING_GENERIC, WAITING_GENERIC]);
+  });
+});
+
+describe("review of 0.27.6: the name step", () => {
+  test("the original text meets every rule but the name ones before a name is replaced; both checks still run on the result", () => {
+    for (const text of [
+      "Ask Morgan about Juniper?",             // a private term beside a name
+      "Ask Morgan-Juniper about the shed?",    // a private term joined to a name: one token, gone whole by the name step
+      "Ask morgan-zorblax about the shed?",    // a word off the lists joined to a name
+      "Did Morgan pay the $120 invoice?",
+      "Ask Morgan about the lawyer?",
+      "Ask Morgan about it? #private",
+    ]) {
+      expect(nonNameProblem(text, policy)).not.toBeNull();
+      expect(waitingText(text, policy)).toMatchObject({ text: WAITING_GENERIC, held: true });
+    }
+    // An overlapping match: a private term that spans a name and the word after it.
+    const p = makePolicy("Juniper\nmorgan fence\n", JSON.parse(readFileSync(CONFIG, "utf8")));
+    expect(nonNameProblem("Ask Morgan Fence about the shed?", p)).not.toBeNull();
+    expect(waitingText("Ask Morgan Fence about the shed?", p)).toMatchObject({ text: WAITING_GENERIC, held: true });
+    expect(waitingText("Ask Morgan about the fence?", p)).toEqual({ text: "Ask someone about the fence?", held: false, named: true });
+    expect(nonNameProblem("Ask morgan about the fence?", policy)).toBeNull();
+  });
+
+  test("a stand-in set off as a vocative anywhere keeps the row generic", () => {
+    for (const text of ["Is the packet filed, Morgan?", "Thanks, Morgan - is it filed?", "Thanks, Morgan \u2014 is it filed?", "Is it filed, Morgan."]) {
+      expect(waitingText(text, policy)).toMatchObject({ text: WAITING_GENERIC, held: true, why: "a stand-in set off as a vocative" });
+    }
+    expect(standInProblem("Is the packet filed, someone?")).toBe("a stand-in set off as a vocative");
+    expect(standInProblem("Thanks, someone - is it filed?")).toBe("a stand-in set off as a vocative");
+    // A stand-in that is the subject or object stays.
+    expect(standInProblem("Did someone file the packet, or not?")).toBeNull();
+    expect(waitingText("When the shed is done, ask Morgan about the fence?", policy)).toEqual(
+      { text: "When the shed is done, ask someone about the fence?", held: false, named: true });
+  });
+
+  test("a configured part that is also a common word is not replaced on its own: the row stays generic", () => {
+    const p = makePolicy(readFileSync(TERMS, "utf8"), { ...JSON.parse(readFileSync(CONFIG, "utf8")), owner_names: ["Tamsin"], names: ["Morgan Rose"] });
+    for (const text of ["Tidy the shed with Rose?", "Ask Rose about the fence?", "Did rose file the packet?"]) {
+      expect(namesReplaced(text, p)).toBeNull();
+      expect(waitingText(text, p)).toMatchObject({ text: WAITING_GENERIC, held: true });
+    }
+    // Written out with a part that isn't common, it is the name.
+    expect(waitingText("Ask Morgan Rose about the fence?", p)).toEqual({ text: "Ask someone about the fence?", held: false, named: true });
+    expect(waitingText("Ask Morgan about the fence?", p)).toEqual({ text: "Ask someone about the fence?", held: false, named: true });
+    // The owner's own name: someone, never you.
+    expect(waitingText("Ask Tamsin about the fence?", p)).toEqual({ text: "Ask someone about the fence?", held: false, named: true });
+    // Robin (the fixture owner) is a common word too: alone, generic.
+    for (const text of ["Ask Robin about the fence?", "Ask robin about the fence?", "Robin, is the packet filed?"])
+      expect(waitingText(text, policy)).toMatchObject({ text: WAITING_GENERIC, held: true });
+  });
+
+  test("a stand-in after a sentence's end or a line break is capitalised, and the checks run again on that", () => {
+    expect(namesReplaced("The shed is done. Morgan asked about the fence?", policy)).toBe("The shed is done. Someone asked about the fence?");
+    expect(namesReplaced("Is the shed done? Morgan asked.", policy)).toBe("Is the shed done? Someone asked.");
+    expect(namesReplaced("Shed done!\nMorgan asked about the fence?", policy)).toBe("Shed done!\nSomeone asked about the fence?");
+    expect(namesReplaced("Ask Morgan about the fence?", policy)).toBe("Ask someone about the fence?");
+    expect(waitingText("The shed is done. Morgan asked about the fence?", policy)).toEqual(
+      { text: "The shed is done. Someone asked about the fence?", held: false, named: true });
+    expect(waitingText("Shed done!\nMorgan asked about the fence?", policy, "first-line")).toEqual({ text: "Shed done!", held: false, named: true });
+  });
+
+  test("fix round: a common-word part is replaced only inside an exact match for one configured full name", () => {
+    const p = makePolicy(readFileSync(TERMS, "utf8"), { ...JSON.parse(readFileSync(CONFIG, "utf8")), names: ["Will Smith", "Zach Jones"] });
+    expect(namesReplaced("Will Zach sign the packet?", p)).toBeNull();
+    expect(waitingText("Will Zach sign the packet?", p)).toMatchObject({ text: WAITING_GENERIC, held: true });
+    expect(waitingText("Ask Zach about the fence?", p)).toEqual({ text: "Ask someone about the fence?", held: false, named: true });
+    const q = makePolicy(readFileSync(TERMS, "utf8"), { ...JSON.parse(readFileSync(CONFIG, "utf8")), names: ["Morgan Rose", "Zach Jones"] });
+    expect(waitingText("Ask Morgan Rose about the fence?", q)).toEqual({ text: "Ask someone about the fence?", held: false, named: true });
+    for (const text of ["Ask Zach Rose about the fence?", "Ask Rose Morgan about the fence?", "Ask Rose about the fence?"])
+      expect(namesReplaced(text, q)).toBeNull();
+  });
+
+  test("fix round: a vocative that opens a later sentence keeps the row generic", () => {
+    expect(standInProblem("Done. Someone, is it filed?")).toBe("a stand-in opens a sentence as a vocative");
+    for (const text of ["Done. Morgan, is it filed?", "Done! Morgan - is it filed?", "Is the shed done? Morgan: is it filed?"])
+      expect(waitingText(text, policy)).toMatchObject({ text: WAITING_GENERIC, held: true, why: "a stand-in opens a sentence as a vocative" });
+    expect(waitingText("The shed is done. Morgan asked about the fence?", policy)).toMatchObject({ held: false, named: true });
+  });
+
+  test("fix round: a name run starts and extends only on capitalised tokens; lower-case will or may beside a name doesn't make the row generic", () => {
+    const c = JSON.parse(readFileSync(CONFIG, "utf8"));
+    const p = makePolicy(readFileSync(TERMS, "utf8"), { ...c, allow_words: [...c.allow_words, "will", "may"] });
+    expect(waitingText("Morgan will sign the packet?", p)).toEqual({ text: "Someone will sign the packet?", held: false, named: true });
+    expect(waitingText("Ask Morgan if the shed will be done?", p)).toEqual({ text: "Ask someone if the shed will be done?", held: false, named: true });
+    // "may" is a month word too, which the unchanged gate judges on its own; the name step itself still replaces the name.
+    expect(namesReplaced("Morgan may sign the packet?", p)).toBe("Someone may sign the packet?");
+    expect(waitingText("Will Morgan sign the packet?", p)).toEqual({ text: "Will someone sign the packet?", held: false, named: true });
+    expect(waitingText("Ask morgan will sign the packet?", p)).toMatchObject({ text: WAITING_GENERIC, held: true });
+  });
+
+  test("fix round: the original-text check is liveTextProblem's rule list without its name rules, so a rule added there applies to the original", () => {
+    const text = "Ask Morgan about the fence?";
+    expect(waitingText(text, policy)).toEqual({ text: "Ask someone about the fence?", held: false, named: true });
+    const rule = { why: "a test rule", test: (t: string) => /Morgan/.test(t) };
+    LIVE_RULES.push(rule);
+    try {
+      expect(liveTextProblem("Morgan", policy)).toBe("a configured name");
+      expect(nonNameProblem(text, policy)).toBe("a test rule");
+      expect(waitingText(text, policy)).toEqual({ text: WAITING_GENERIC, held: true, why: "a test rule" });
+    } finally {
+      LIVE_RULES.splice(LIVE_RULES.indexOf(rule), 1);
+    }
+    expect(waitingText(text, policy)).toMatchObject({ held: false });
   });
 });

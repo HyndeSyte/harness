@@ -282,6 +282,14 @@ export function linkProblem(v: unknown): string | null {
 export function usableLink(v: unknown): v is LinkCopy { return linkProblem(v) === null; }
 // The open rows of a usable copy (usableLink), with the DM to link them under: the copy's own, else the one
 // last seen (`dmSeen`). Null only when no DM is known yet (nothing to send; the snapshot stays version 4).
+// Fix round of 0.27.6: what Needs you lists: a record of some kind, with buttons, no outcome, not gone, not
+// past its own expiry, and not due to be forgotten (the link's own rule: a day before its until).
+export function listedInNeedsYou(m: unknown, now: number): boolean {
+  if (!isObj(m)) return false;
+  const r = m as { kind?: unknown; buttons?: unknown; outcome?: unknown; gone?: unknown; expires?: unknown; until?: unknown };
+  return typeof r.kind === "string" && r.kind !== "" && r.buttons === true && !r.outcome && r.gone !== true
+    && !(typeof r.expires === "number" && r.expires <= now) && !(typeof r.until === "number" && r.until - DAY <= now);
+}
 export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting | null {
   if (!usableLink(state)) return null;
   const dm = typeof state.dm === "string" ? state.dm : dmSeen;
@@ -292,8 +300,7 @@ export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting
     if (!SNOWFLAKE.test(id) || !isObj(raw)) continue;
     const m = raw as { kind?: unknown; buttons?: unknown; outcome?: unknown; expires?: unknown; gone?: unknown; question?: unknown;
       q?: { q?: unknown }; card?: unknown; item?: unknown; posted?: unknown; labels?: unknown; role?: unknown; roled?: unknown };
-    if (m.buttons !== true || m.outcome || m.gone === true) continue;
-    if (typeof m.expires === "number" && m.expires <= now) continue;
+    if (!listedInNeedsYou(m, now)) continue;
     let text: string | null, title: "first-line" | undefined;
     if (m.kind === "ask" || m.kind === "ship") text = full(isObj(m.q) ? m.q.q : undefined);
     else if (m.kind === "card" && typeof m.card === "number" && m.question !== "stop") {

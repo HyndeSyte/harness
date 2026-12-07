@@ -1959,16 +1959,32 @@ export function parseWaiting(text: string): WaitingInput {
 // - a capitalised word off the allow list (the proper-noun gate: a name no list holds);
 // - a lower-case or uncased word off the common, name or vocabulary lists (wordCheck's unknown words);
 // - a name-like word (name-words.txt [common]) off the allow list.
-export function liveTextProblem(text: string, policy: Policy): string | null {
+// Fix round of 0.27.6: its rules as one list, in order. The name step's check of the original text (nonNameProblem) is
+// this list without the rules marked `name`, so a rule added here applies there too. `ours` says a word is the name
+// step's to replace (the word rules then pass it); liveTextProblem passes none.
+export interface LiveRule {
+  why: string;
+  name?: true;
+  test: (text: string, n: string, policy: Policy, ours: (w: string) => boolean) => boolean;
+}
+export const LIVE_RULES: LiveRule[] = [
+  { why: "the private marker", test: (t, n) => PRIVATE_TAG.test(t) || PRIVATE_TAG.test(n) },
+  { why: "a number, an amount, an account shape, a stem or a private term", test: (t, _n, p) => isExcluded(p, t) },
+  { why: "a configured name", name: true, test: (_t, n, p) => namesConfigured(p, n) },
+  { why: "a capitalised word off the lists", name: true, test: (_t, n, p) => properNounGate(n, p.allowWords).words.length > 0 },
+  { why: "a word off the lists", test: (_t, n, p, ours) => wordCheck(n, p.vocabulary).unknown.some((x) => !ours(x)) },
+  {
+    why: "a name-like word",
+    test: (_t, n, p, ours) => wordCheck(n, p.vocabulary).nameLike.some((x) => !ours(x) && !OUTPUT_WORDS.includes(fold(x)) && !p.allowWords.has(fold(x))),
+  },
+];
+function liveProblem(text: string, policy: Policy, rules: readonly LiveRule[], ours: (w: string) => boolean): string | null {
   const n = normalise(text);
-  if (PRIVATE_TAG.test(text) || PRIVATE_TAG.test(n)) return "the private marker";
-  if (isExcluded(policy, text)) return "a number, an amount, an account shape, a stem or a private term";
-  if (namesConfigured(policy, n)) return "a configured name";
-  if (properNounGate(n, policy.allowWords).words.length) return "a capitalised word off the lists";
-  const w = wordCheck(n, policy.vocabulary);
-  if (w.unknown.length) return "a word off the lists";
-  if (w.nameLike.some((x) => !OUTPUT_WORDS.includes(fold(x)) && !policy.allowWords.has(fold(x)))) return "a name-like word";
+  for (const r of rules) if (r.test(text, n, policy, ours)) return r.why;
   return null;
+}
+export function liveTextProblem(text: string, policy: Policy): string | null {
+  return liveProblem(text, policy, LIVE_RULES, () => false);
 }
 
 // The excerpt a row sends: a card's first line or an ask's whole text, collapsed to one line in the normal
@@ -1982,15 +1998,110 @@ export function liveExcerpt(text: string, title?: "first-line"): string {
   return (sp > 0 ? cut.slice(0, sp) : cut).replace(/[\s,;:.-]+$/, "") + "...";
 }
 
+// Cain 0.27.6: the name step, only for building a waiting row's text (the gate is unchanged). Only a token the
+// configured name rules call a name (a part of owner_names or names, or a word only name-words.txt [names] holds)
+// becomes "someone" ("Someone" at a line's start), never "you". Any other capitalised word the gate catches ("Mark",
+// "Will", "Rose", "Bartholomew") makes it null, so the row stays generic.
+const STAND_INS = new Set(["someone", "someone's"]);
+// Review of 0.27.6: a stand-in after a sentence's end or a line break is capitalised.
+// Fix round of 0.27.6: a name run is made only of tokens capitalised as written that hold a configured part, joined by
+// spaces; a lower-case word never starts or extends one, and is never replaced here (the gate still judges it). A part
+// that is also a common word ("Will", "May", "Rose") is replaced only inside an exact match for one configured full name
+// that has a part that isn't common ("Morgan Rose"); anywhere else the row stays generic ("Will Zach sign the packet?").
+// A result that still holds a configured part is null too.
+const COMMON_PARTS: ReadonlySet<string> = new Set([...COMMON_WORDS_FILE.map(fold), ...NAME_WORDS_COMMON]);
+const POSS = /['\u2019][sS]$/;
+export function namesReplaced(text: string, policy: Pick<Policy, "ownerNames" | "names" | "allowWords">): string | null {
+  const everyone = [...policy.ownerNames, ...policy.names];
+  const configured = partsOf(everyone);
+  const fulls = everyone.map((n) => fold(n).split(/\s+/).filter(Boolean)).filter((f) => f.length && f.some((w) => w.split(/[-'\u2019]/).some((p) => !COMMON_PARTS.has(p))));
+  const isName = (p: string) => configured.has(p) || (NAME_WORDS.has(p) && !NAME_WORDS_COMMON.has(p) && !CALENDAR_WORDS.includes(p));
+  const n = normalise(text);
+  const partsIn = (tok: string) => tok.replace(POSS, "").split(/[-'\u2019]/).map(fold).filter((p) => configured.has(p));
+  // The runs, each as its tokens' [start, end] in n.
+  const runs: [number, number][][] = [];
+  let end = -1;
+  for (const m of n.matchAll(TOKEN)) {
+    const at = m.index!, tok = m[0];
+    if (!/^\p{Lu}/u.test(tok) || !partsIn(tok).length) continue;
+    const last = runs[runs.length - 1];
+    if (last && last[last.length - 1][1] === end && /^[^\S\n]+$/.test(n.slice(end, at))) last.push([at, at + tok.length]);
+    else runs.push([[at, at + tok.length]]);
+    end = at + tok.length;
+  }
+  for (const run of runs) {
+    const words = run.map(([a, b], i) => fold(i === run.length - 1 ? n.slice(a, b).replace(POSS, "") : n.slice(a, b)));
+    for (let i = 0; i < words.length; ) {
+      const hit = fulls.find((f) => f.length <= words.length - i && f.every((w, j) => words[i + j] === w));
+      if (hit) { i += hit.length; continue; }
+      if (partsIn(n.slice(run[i][0], run[i][1])).some((p) => COMMON_PARTS.has(p))) return null;
+      i++;
+    }
+  }
+  let out = "", from = 0;
+  for (const run of runs) {
+    const [a] = run[0], [, b] = run[run.length - 1];
+    out += n.slice(from, a) + (POSS.test(n.slice(a, b)) ? "someone's" : "someone");
+    from = b;
+  }
+  out += n.slice(from);
+  const g = properNounGate(out, policy.allowWords);
+  for (const w of g.words) {
+    const parts = fold(w).replace(/['\u2019]s?$/, "").split(/['\u2019-]/);
+    if (!parts.every((p) => p && isName(p))) return null;
+  }
+  const res = g.text.replace(/(^\s*|[.!?]\s+|\n\s*)someone/g, "$1Someone");
+  return namesConfigured(policy, res) ? null : res;
+}
+
+// Cain 0.27.6: judged on the excerpt the row will show. Generic when a stand-in opens it as a vocative (set off by a
+// comma, colon or dash), or the stand-ins are more than one or more than a third of its words. Review of 0.27.6: also
+// when one is set off on both sides ("Thanks, someone - is it filed?") or ends a sentence after a comma ("Is the
+// packet filed, someone?").
+export function standInProblem(excerpt: string): string | null {
+  const words = excerpt.match(TOKEN) ?? [];
+  const stand = words.filter((w) => STAND_INS.has(fold(w))).length;
+  if (!stand) return null;
+  if (/^\s*someone(?:['\u2019]s)?\s*[,;:\-\u2010-\u2015]/i.test(excerpt)) return "a stand-in opens the excerpt";
+  // Fix round of 0.27.6: and one that opens a later sentence the same way ("Done. Someone, is it filed?").
+  if (/[.!?]\s+someone(?:['\u2019]s)?\s*[,;:\-\u2010-\u2015]/i.test(excerpt)) return "a stand-in opens a sentence as a vocative";
+  if (/[,;:\-\u2010-\u2015]\s*someone(?:['\u2019]s)?\s*(?:[,;:\-\u2010-\u2015.!?]|$)/i.test(excerpt)) return "a stand-in set off as a vocative";
+  if (stand > 1) return "more than one stand-in in the excerpt";
+  if (stand * 3 > words.length) return "stand-ins in more than a third of the excerpt";
+  return null;
+}
+
 // The text as a row sends it (round 1 of review): the privacy rules run on the full text first, before
 // any title is taken or anything is cut; then the excerpt is taken and checked again, with its form (one
 // line, the normal form). A text held at either step, or none (the link keeps none, or it was too long to
 // check), is WAITING_GENERIC: the row then carries only its link. `why` names the rule, for the private
 // report only.
-export function waitingText(text: string | null, policy: Policy, title?: "first-line"): { text: string; held: boolean; why?: string } {
+// Cain 0.27.6: a text held only for a name goes with the names replaced when the unchanged gate passes the result and
+// its excerpt and standInProblem finds nothing. Review of 0.27.6: the original text first meets every rule but the name
+// ones (nonNameProblem).
+const NAME_ONLY: ReadonlySet<string> = new Set(LIVE_RULES.filter((r) => r.name).map((r) => r.why));
+export function nonNameProblem(text: string, policy: Policy): string | null {
+  // A token wholly made of configured name parts is the name step's; any other meets the word rules here.
+  const configured = partsOf([...policy.ownerNames, ...policy.names]);
+  const ours = (x: string) => fold(x).replace(/['\u2019]s?$/, "").split(/['\u2019-]/).every((p) => configured.has(p));
+  return liveProblem(text, policy, LIVE_RULES.filter((r) => !r.name), ours);
+}
+export function waitingText(text: string | null, policy: Policy, title?: "first-line"): { text: string; held: boolean; why?: string; named?: true } {
   const held = (why: string) => ({ text: WAITING_GENERIC, held: true, why });
   if (text === null) return held("no text to check");
   const full = liveTextProblem(text, policy);
+  if (full && NAME_ONLY.has(full)) {
+    const other = nonNameProblem(text, policy);
+    if (other) return held(other);
+    const named = namesReplaced(text, policy);
+    if (named !== null && liveTextProblem(named, policy) === null) {
+      const t = liveExcerpt(named, title);
+      const left = standInProblem(t);
+      if (left) return held(left);
+      if (isLine(t, WAITING_TEXT_MAX) && normalise(t) === t && liveTextProblem(t, policy) === null) return { text: t, held: false, named: true };
+    }
+    return held(full);
+  }
   if (full) return held(full);
   const t = liveExcerpt(text, title);
   if (!isLine(t, WAITING_TEXT_MAX) || normalise(t) !== t) return held("not one line in the normal form");

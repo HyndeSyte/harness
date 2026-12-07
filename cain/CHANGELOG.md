@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.6
+
+- More questions on your site's Needs you say what they ask. One that showed only as "A question waits in Discord" because it named someone on your names list, or you, now shows with that name replaced by "someone" ("Ask someone about the fence?"). A capitalised word the lists can't tell is a name, like Mark, Will or Rose, still keeps the row generic, and so does a name on your lists that is also an ordinary word (like Will, Rose or Robin) anywhere but inside one of your full names written out exactly, a money or health word anywhere in the question, and a line where "someone" would be the one spoken to ("Someone, is the packet filed?", "Done. Someone, is it filed?", "Is the packet filed, someone?" or "Thanks, someone - is it filed?"). Only words capitalised as written count as a name, so a lower-case "will" next to a name doesn't hide the row. A "Someone" that starts a sentence is capitalised.
+
 ## 0.27.5
 
 - Needs you on your site lists only what asks you to choose. A calendar card that tells you something was already done, with only Undo on it, an alert whose only button is Stop, and a card whose choice is already stored no longer count. Cain's own questions and Ship cards, and calendar cards with a real choice such as Approve or Decline, still do.
