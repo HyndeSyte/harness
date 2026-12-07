@@ -1912,7 +1912,8 @@ export interface BuiltV4 {
 // buttons its message id, the full text he was shown (or null when the link keeps none), when it was posted
 // (ms), the record code it is about (or null) and, for a card, `title: "first-line"` (its title is the
 // first line of the text; an ask's is the whole text). Nothing else is read from it.
-export interface WaitingRowIn { message: string; text: string | null; posted: number; item: string | null; title?: "first-line"; notice?: string }
+// Review of 0.27.6: a row carries no notice kind; one there is ignored, never proof (parseLinkNotices has them).
+export interface WaitingRowIn { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
 export interface WaitingInput {
   live: number;
   dm: string;
@@ -1938,17 +1939,36 @@ export function parseWaiting(text: string): WaitingInput {
   const out: WaitingInput["rows"] = [];
   for (const r of rows) {
     if (!isPlainObject(r)) throw new Error("a waiting row is not an object");
-    const { message, text: t, posted, item, title, notice } = r;
+    const { message, text: t, posted, item, title } = r;
     if (!isSnowflake(message)) throw new Error("a waiting row's message is not a Discord id");
     if (t !== null && typeof t !== "string") throw new Error("a waiting row's text is not null or a string");
     if (typeof posted !== "number" || !Number.isSafeInteger(posted) || posted <= 0) throw new Error("a waiting row's posted is not a time");
     if (item !== null && typeof item !== "string") throw new Error("a waiting row's item is not null or a string");
     if (title !== undefined && title !== "first-line") throw new Error("a waiting row's title is not first-line");
-    if (notice !== undefined && noticeLine(notice) === null) throw new Error("a waiting row's notice is not one of the link's notice kinds");
     const full = typeof t === "string" && !oversize(t) ? t : null;
-    out.push({ message, text: full, posted, item: item as string | null, ...(title ? { title } : {}), ...(notice !== undefined ? { notice: notice as string } : {}) });
+    out.push({ message, text: full, posted, item: item as string | null, ...(title ? { title } : {}) });
   }
   return { live, dm, rows: out };
+}
+
+// Review of 0.27.6: the link's own records of its notices, as root's feed copies them from the link's state on its own
+// path (feed/main.ts, --link-notices): each notice's message id and the kind the link recorded for it. Only these give a
+// row a fixed line. A malformed file is refused whole, like the waiting file.
+export function parseLinkNotices(text: string): RecordedNotices {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    throw new Error("the link notices file is not JSON");
+  }
+  if (!isPlainObject(v)) throw new Error("the link notices file is not an object");
+  const out = new Map<string, string>();
+  for (const [message, kind] of Object.entries(v)) {
+    if (!isSnowflake(message)) throw new Error("a link notice's message is not a Discord id");
+    if (noticeLine(kind) === null) throw new Error("a link notice's kind is not one of the link's notice kinds");
+    out.set(message, kind as string);
+  }
+  return out;
 }
 
 // Why a live text (the full text or the excerpt sent) must stay home, or null. Round 1 of review: the same
@@ -1988,25 +2008,44 @@ export function liveExcerpt(text: string, title?: "first-line"): string {
 // becomes "someone" ("Someone" at a line's start), never "you". Any other capitalised word the gate catches ("Mark",
 // "Will", "Rose", "Bartholomew") makes it null, so the row stays generic.
 const STAND_INS = new Set(["someone", "someone's"]);
+// Review of 0.27.6: a configured part that is also a common word ("Rose", "Robin") is replaced only inside a written-out
+// name with a part that isn't; alone it is ambiguous and the row stays generic. A stand-in after a sentence's end or a
+// line break is capitalised.
+const COMMON_PARTS: ReadonlySet<string> = new Set([...COMMON_WORDS_FILE.map(fold), ...NAME_WORDS_COMMON]);
 export function namesReplaced(text: string, policy: Pick<Policy, "ownerNames" | "names" | "allowWords">): string | null {
   const everyone = [...policy.ownerNames, ...policy.names];
   const configured = partsOf(everyone);
   const isName = (p: string) => configured.has(p) || (NAME_WORDS.has(p) && !NAME_WORDS_COMMON.has(p) && !CALENDAR_WORDS.includes(p));
-  const g = properNounGate(replaceNames(normalise(text), { ownerNames: [], names: everyone }), policy.allowWords);
+  const n = normalise(text);
+  // Runs of name tokens joined by spaces only: each run needs a configured part that isn't a common word.
+  let run: boolean | null = null, end = -1;
+  for (const m of n.matchAll(TOKEN)) {
+    const parts = m[0].split(/[-'\u2019]/).map(fold).filter((p) => configured.has(p));
+    const joined = run !== null && /^\s+$/.test(n.slice(end, m.index));
+    if (run === false && !(parts.length && joined)) return null;
+    if (!parts.length) run = null;
+    else run = (joined && run === true) || parts.some((p) => !COMMON_PARTS.has(p));
+    end = m.index! + m[0].length;
+  }
+  if (run === false) return null;
+  const g = properNounGate(replaceNames(n, { ownerNames: [], names: everyone }), policy.allowWords);
   for (const w of g.words) {
     const parts = fold(w).replace(/['\u2019]s?$/, "").split(/['\u2019-]/);
     if (!parts.every((p) => p && isName(p))) return null;
   }
-  return g.text.replace(/^(\s*)someone/, "$1Someone");
+  return g.text.replace(/(^\s*|[.!?]\s+|\n\s*)someone/g, "$1Someone");
 }
 
 // Cain 0.27.6: judged on the excerpt the row will show. Generic when a stand-in opens it as a vocative (set off by a
-// comma, colon or dash), or the stand-ins are more than one or more than a third of its words.
+// comma, colon or dash), or the stand-ins are more than one or more than a third of its words. Review of 0.27.6: also
+// when one is set off on both sides ("Thanks, someone - is it filed?") or ends a sentence after a comma ("Is the
+// packet filed, someone?").
 export function standInProblem(excerpt: string): string | null {
   const words = excerpt.match(TOKEN) ?? [];
   const stand = words.filter((w) => STAND_INS.has(fold(w))).length;
   if (!stand) return null;
   if (/^\s*someone(?:['\u2019]s)?\s*[,;:\-\u2010-\u2015]/i.test(excerpt)) return "a stand-in opens the excerpt";
+  if (/[,;:\-\u2010-\u2015]\s*someone(?:['\u2019]s)?\s*(?:[,;:\-\u2010-\u2015.!?]|$)/i.test(excerpt)) return "a stand-in set off as a vocative";
   if (stand > 1) return "more than one stand-in in the excerpt";
   if (stand * 3 > words.length) return "stand-ins in more than a third of the excerpt";
   return null;
@@ -2018,20 +2057,36 @@ export function standInProblem(excerpt: string): string | null {
 // check), is WAITING_GENERIC: the row then carries only its link. `why` names the rule, for the private
 // report only.
 // Cain 0.27.6: a text held only for a name goes with the names replaced when the unchanged gate passes the result and
-// its excerpt and standInProblem finds nothing. A row the feed marked with a notice kind shows that kind's fixed line.
+// its excerpt and standInProblem finds nothing. Review of 0.27.6: the original text first meets every rule but the name
+// ones (nonNameProblem), and the four notice lines are reserved: only waitingRows gives one, for a row the link's
+// records name (RecordedNotices); a text that reads exactly like one is generic.
 const NAME_ONLY = new Set(["a configured name", "a capitalised word off the lists"]);
-export function waitingText(text: string | null, policy: Policy, title?: "first-line", notice?: string): { text: string; held: boolean; why?: string; named?: true; notice?: string } {
+export const RESERVED = "a reserved notice line";
+export function nonNameProblem(text: string, policy: Policy): string | null {
+  const n = normalise(text);
+  if (PRIVATE_TAG.test(text) || PRIVATE_TAG.test(n)) return "the private marker";
+  if (isExcluded(policy, text)) return "a number, an amount, an account shape, a stem or a private term";
+  // A token wholly made of configured name parts is the name step's; any other meets the word rules here.
+  const configured = partsOf([...policy.ownerNames, ...policy.names]);
+  const ours = (x: string) => fold(x).replace(/['\u2019]s?$/, "").split(/['\u2019-]/).every((p) => configured.has(p));
+  const w = wordCheck(n, policy.vocabulary);
+  if (w.unknown.some((x) => !ours(x))) return "a word off the lists";
+  if (w.nameLike.some((x) => !ours(x) && !OUTPUT_WORDS.includes(fold(x)) && !policy.allowWords.has(fold(x)))) return "a name-like word";
+  return null;
+}
+export function waitingText(text: string | null, policy: Policy, title?: "first-line"): { text: string; held: boolean; why?: string; named?: true } {
   const held = (why: string) => ({ text: WAITING_GENERIC, held: true, why });
-  const line = notice === undefined ? null : noticeLine(notice);
-  if (line !== null) return { text: line, held: false, notice };
   if (text === null) return held("no text to check");
   const full = liveTextProblem(text, policy);
   if (full && NAME_ONLY.has(full)) {
+    const other = nonNameProblem(text, policy);
+    if (other) return held(other);
     const named = namesReplaced(text, policy);
     if (named !== null && liveTextProblem(named, policy) === null) {
       const t = liveExcerpt(named, title);
       const left = standInProblem(t);
       if (left) return held(left);
+      if (FIXED_LINES.has(t)) return held(RESERVED);
       if (isLine(t, WAITING_TEXT_MAX) && normalise(t) === t && liveTextProblem(t, policy) === null) return { text: t, held: false, named: true };
     }
     return held(full);
@@ -2039,6 +2094,7 @@ export function waitingText(text: string | null, policy: Policy, title?: "first-
   if (full) return held(full);
   const t = liveExcerpt(text, title);
   if (!isLine(t, WAITING_TEXT_MAX) || normalise(t) !== t) return held("not one line in the normal form");
+  if (FIXED_LINES.has(t)) return held(RESERVED);
   const ex = liveTextProblem(t, policy);
   if (ex) return held(`the excerpt: ${ex}`);
   return { text: t, held: false };
@@ -2052,6 +2108,7 @@ export function waitingRows(
   input: WaitingInput,
   policy: Policy,
   items: readonly Item[],
+  recorded: RecordedNotices | null = null,
 ): { rows: ExportWaiting[]; held: number; more: number; heldRows: { message: string; why: string; text: string | null }[]; notices: Map<string, string> } {
   const ids = new Map(items.map((i) => [i.id.toUpperCase(), i.id]));
   const seen = new Set<string>();
@@ -2068,10 +2125,12 @@ export function waitingRows(
       more++;
       continue;
     }
-    const t = waitingText(r.text, policy, r.title, r.notice);
-    if (t.held) heldRows.push({ message: r.message, why: t.why ?? "held", text: r.text });
     const link = discordLink(input.dm, r.message);
-    if (t.notice !== undefined) notices.set(link, t.notice);
+    const kind = recorded?.get(r.message);
+    const line = noticeLine(kind);
+    const t: { text: string; held: boolean; why?: string } = line !== null ? { text: line, held: false } : waitingText(r.text, policy, r.title);
+    if (t.held) heldRows.push({ message: r.message, why: t.why ?? "held", text: r.text });
+    if (line !== null) notices.set(link, kind!);
     rows.push({
       text: mark(t.text),
       link: mark(link),
@@ -2094,6 +2153,7 @@ export function buildSnapshot(
   source: RecordSource = diskSource(record),
   seen: RowSeen | null = null,
   waitingIn: WaitingInput | null = null,
+  linkNotices: RecordedNotices | null = null,
 ): BuiltV4 {
   const path = join(record, "state", "PENDING.md");
   const pending = source.read("state/PENDING.md");
@@ -2166,7 +2226,7 @@ export function buildSnapshot(
     unwritten_rows: unwritten,
   };
   // Version 5 (Cain 0.27.0): with the link's open asks and cards handed in, what waits on his tap.
-  const w = waitingIn ? waitingRows(waitingIn, policy, items) : null;
+  const w = waitingIn ? waitingRows(waitingIn, policy, items, linkNotices) : null;
   const v5 = w && waitingIn ? { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, waiting_more: w.more, live: waitingIn.live } : null;
   // Cain 0.27.6: the notice kinds go only into the exporter's own record of this snapshot object (BUILT_NOTICES).
   if (v5 && w!.notices.size) BUILT_NOTICES.set(v5, new Map(w!.notices));
@@ -2401,8 +2461,12 @@ function checkV5(value: unknown, policy: Policy, notices?: RecordedNotices): voi
   threadItems(s.waiting, "snapshot.waiting").forEach((raw, i) => {
     const row = raw as { text: string; link: string };
     // Cain 0.27.6: constant lines carry nothing of his; a notice line passes only for the row recorded as that kind.
+    // Review of 0.27.6: the four are reserved, so any other row holding one is refused, whatever the policy allows.
     if (row.text === WAITING_GENERIC) return;
-    if (FIXED_LINES.has(row.text) && notices && noticeLine(notices.get(row.link)) === row.text) return;
+    if (FIXED_LINES.has(row.text)) {
+      if (notices && noticeLine(notices.get(row.link)) === row.text) return;
+      throw new Error(`snapshot.waiting[${i}]: ${RESERVED} without the link's record of that notice`);
+    }
     const p = liveTextProblem(row.text, policy);
     if (p) throw new Error(`snapshot.waiting[${i}]: ${p}`);
   });

@@ -372,15 +372,20 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   link and nothing else. Since Cain 0.27.6 a text held only for a name (a configured name, or a capitalised
   word off the lists) goes through a separate name step (`namesReplaced`), never part of the gate: only a token
   the configured name rules call a name (a part of `owner_names` or `names`, or a word only name-words.txt
-  `[names]` holds) becomes "someone" ("Someone" at the start of a line, never "you"); any other capitalised word
-  the gate catches, or a text left with only stand-ins, keeps the row generic. The unchanged gate then runs on
-  the result and on its excerpt. Round 2 of review: what the stand-ins leave is judged on the excerpt the row will
+  `[names]` holds) becomes "someone" ("Someone" at the start of a line or a sentence, never "you"); any other
+  capitalised word the gate catches, a configured part that is also a common word (common-words.txt or
+  name-words.txt `[common]`) unless written out with a part that isn't, or a text left with only stand-ins, keeps
+  the row generic. Before any name is replaced the original text meets every rule but the name ones
+  (`nonNameProblem`); the unchanged gate then runs on the result and on its excerpt. Round 2 of review: what the stand-ins leave is judged on the excerpt the row will
   actually show (`standInProblem`), never on the whole text, and the row stays generic when a stand-in opens that
-  excerpt as a vocative ("Someone, is the packet filed?", or set off by a dash, "Someone - is it filed?") or when the stand-ins are more than one or more than a third
-  of its words. A row the feed marks with one of the link's notice kinds (`notice`: rotation,
-  drill, drill page, retry) sends that kind's fixed line (`NOTICE_LINES`, a Map in shared/v5.ts); a text that
-  only reads like one is checked like any other. The signing gate takes the generic line as written, and one of those
-  four constant lines only for the row the link recorded as that very kind. The kinds never travel inside the snapshot
+  excerpt as a vocative ("Someone, is the packet filed?", or set off by a dash, "Someone - is it filed?"), is set
+  off on both sides or ends a sentence after a comma ("Thanks, someone - is it filed?", "Is it filed, someone?"),
+  or when the stand-ins are more than one or more than a third of its words. A row whose message id the link's own
+  records name as one of its notice kinds (rotation, drill, drill page, retry; root's feed copies them apart from
+  the rows, `--link-notices`, lib.ts `parseLinkNotices`) sends that kind's fixed line (`NOTICE_LINES`, a Map in
+  shared/v5.ts); a `notice` field in the waiting file is ignored. The four lines are reserved: a text that reads
+  exactly like one is sent as the generic line, and the signing gate refuses one on any row but the one the link
+  recorded as that very kind. The kinds never travel inside the snapshot
   (a signed row keeps exactly its four fields) nor through the public signing API: `buildSnapshot` keeps them against
   the snapshot object it returned, and only the exporter's own path (`gateBuiltForSigning`, then `signGated`) reads
   them, bound to the frozen copy it checked. `checkSigned`, `checkSignedV5`, `gateForSigning` and `signSnapshot` take

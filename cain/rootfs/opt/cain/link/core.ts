@@ -694,11 +694,14 @@ export function noticeThing(m: Shown): string | null {
   const attempt = m.retry?.attempt;
   return typeof attempt === "string" && RETRY_ATTEMPT.test(attempt) && m.question === `retry:${attempt}` ? `retry\n${attempt}` : null;
 }
-export function noticeOver(id: string, m: Shown, all: Record<string, Shown>, now: number): { outcome: "replaced"; why: string } | null {
+// Review of 0.27.6: judged after every other close reason, against the survivors only. A replacer is present (not
+// gone), still asks (buttons, no outcome, not expired), so listed in Needs you, and not closing in this sweep.
+const listed = (m: Shown, now: number) => m.buttons === true && !m.outcome && m.gone !== true && !(m.expires != null && m.expires <= now);
+export function noticeOver(id: string, m: Shown, all: Record<string, Shown>, now: number, closing: ReadonlySet<string> = new Set()): { outcome: "replaced"; why: string } | null {
   const thing = noticeThing(m);
   if (!thing || m.expires != null) return null;
   for (const [other, x] of Object.entries(all))
-    if (other !== id && live(x, now) && noticeThing(x) === thing && isNewer(x, other, m, id))
+    if (other !== id && !closing.has(other) && listed(x, now) && noticeThing(x) === thing && isNewer(x, other, m, id))
       return { outcome: "replaced", why: `replaced by a newer ${thing.startsWith("drill") ? "drill" : "retry"} card` };
   return null;
 }
@@ -4313,21 +4316,30 @@ export class Link {
       if (!cur || (m.posted ?? 0) > (s.messages[cur].posted ?? 0)
           || ((m.posted ?? 0) === (s.messages[cur].posted ?? 0) && newerId(id, cur))) newest.set(k, id);
     }
-    const told: [string, Shown, string][] = [];
+    // Two passes (review of 0.27.6): every other close reason first, then a notice superseded by a survivor.
+    const closing = new Map<string, string>();
     for (const [id, m] of Object.entries(s.messages)) {
       if (!m.buttons || m.outcome || !m.kind) continue;
       const item = boundItem(m);
       let why = "";
-      let over: ReturnType<typeof noticeOver> = null;
       if (m.expires != null && m.expires <= now) why = "expired";
-      else if ((over = noticeOver(id, m, s.messages, now))) why = over.why;
       else if (m.until - DAY <= now) why = "forgetting";
       else if (pulls.has(id)) why = pulls.get(id)!;
       else if (item && closed.has(item.toUpperCase())) why = "item closed";
       else if (item && holds && heldElsewhere(holds, item)) why = "held elsewhere";
       else { const k = rivalKey(m); if (k && newest.get(k) !== id) why = "replaced"; }
-      if (!why) continue;
-      m.outcome = over || why === "replaced" ? "replaced" : "expired"; m.why = why;
+      if (why) closing.set(id, why);
+    }
+    const over = new Set<string>();
+    for (const [id, m] of Object.entries(s.messages)) {
+      if (!m.buttons || m.outcome || !m.kind || closing.has(id)) continue;
+      const o = noticeOver(id, m, s.messages, now, new Set(closing.keys()));
+      if (o) { closing.set(id, o.why); over.add(id); }
+    }
+    const told: [string, Shown, string][] = [];
+    for (const [id, why] of closing) {
+      const m = s.messages[id];
+      m.outcome = over.has(id) || why === "replaced" ? "replaced" : "expired"; m.why = why;
       told.push([id, m, why]);
     }
     if (!told.length) return;

@@ -170,12 +170,12 @@ const lockTold = new Map<string, string>();
 // exporterEnv), the config checked the same way (configProblem). A policy that can't be made holds every text
 // (the generic line). The exporter runs the same rules again on what it is handed.
 export function liveFilter(d: { terms: Buffer; config: Buffer; added: Buffer }, env: Record<string, string | undefined>):
-  (text: string | null, title?: "first-line", notice?: string) => { text: string; held: boolean; why?: string } {
+  (text: string | null, title?: "first-line") => { text: string; held: boolean; why?: string } {
   try {
     const config = JSON.parse(d.config.toString("utf8")) as unknown;
     if (configProblem(config, env)) throw new Error("config");
     const policy = makePolicy(d.terms.toString("utf8"), config as ExporterConfig, env, d.added.toString("utf8"));
-    return (text, title, notice) => waitingText(text, policy, title, notice);
+    return (text, title) => waitingText(text, policy, title);
   } catch { return () => ({ text: "", held: true, why: "the filter couldn't be made from the policy" }); }
 }
 
@@ -381,7 +381,7 @@ export function makeFeed(e: Env) {
   let waitingPinned = false;
   const base = (reset = false) => ["--record", join(run, "record"), "--private-terms", join(run, "policy", "private-terms.txt"),
     "--added-terms", join(run, "policy", "added-terms.txt"), "--config", join(run, "policy", "exporter.json"), "--key", keyFile, "--unattended",
-    ...(reset ? ["--history-reset"] : []), ...(waitingPinned ? ["--waiting", join(run, "waiting.json")] : [])];
+    ...(reset ? ["--history-reset"] : []), ...(waitingPinned ? ["--waiting", join(run, "waiting.json"), "--link-notices", join(run, "link-notices.json")] : [])];
 
   // What waits on his tap (Cain 0.27.0): the link's open asks and cards with buttons, from its own records,
   // read only (feed/core.ts waitingOf, each copy checked strictly and whole by linkRead). A usable read with no
@@ -394,7 +394,7 @@ export function makeFeed(e: Env) {
   // newer. The full texts never leave root: each is filtered here (filterText) and only the excerpt that
   // passed, or null for the generic line, goes in the file the uploader reads; `held` lists the rest for root's
   // own report.
-  function waiting(now: number, d: Digests): { key: string; file: string | null; bad?: string; older?: string; held: string[] } {
+  function waiting(now: number, d: Digests): { key: string; file: string | null; notices?: string; bad?: string; older?: string; held: string[] } {
     const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
     const r = C.linkRead(rd(e.link), rd(`${e.link}.2`));
     const hold = (why: string) => ({ key: st.live?.key ?? "none", file: null, bad: why, held: [] });
@@ -408,21 +408,25 @@ export function makeFeed(e: Env) {
     st.live.gen = Math.max(st.live.gen ?? 0, r.gen);
     const check = filterText(d);
     const held: string[] = [];
+    // Review of 0.27.6: a notice row goes with no text and no kind; its message id and the kind the link recorded go
+    // apart, in link-notices.json (the exporter's --link-notices), the only source of its fixed line.
+    const notices: Record<string, string> = {};
     const rows = w.rows.map((x) => {
-      const t = check(x.text, x.title, x.notice);
+      if (x.notice) return (notices[x.message] = x.notice, { message: x.message, text: null, posted: x.posted, item: x.item });
+      const t = check(x.text, x.title);
       if (t.held) held.push(`message ${x.message}: ${t.why ?? "held"}: ${x.text === null ? "(no text)" : JSON.stringify(x.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
-      // Cain 0.27.6: a notice goes as its kind, no text; the exporter writes its fixed line.
-      return { message: x.message, text: t.held || x.notice ? null : t.text, posted: x.posted, item: x.item, ...(x.notice ? { notice: x.notice } : {}) };
+      return { message: x.message, text: t.held ? null : t.text, posted: x.posted, item: x.item };
     });
-    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows }), held, ...(older ? { older } : {}) };
+    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows }), notices: JSON.stringify(notices), held, ...(older ? { older } : {}) };
   }
   // The exporter's rules for live text, on the policy root pinned for this run and the exporter run's own
   // environment (liveFilter).
   const filterText = (d: Digests) => liveFilter(d, exporterEnv(undefined, join(e.feed, "uploader")));
   // The uploader's input of live rows lasts one tick: removed before the tick and after it, whatever it
   // ended in (an upload, a failure, a skip), so no copy outlives the run that read it.
-  const unpinWaiting = () => { waitingPinned = false; rmSync(join(run, "waiting.json"), { force: true }); };
-  const pinWaiting = (file: string) => { writeAtomic(join(run, "waiting.json"), file, 0o640, SG); waitingPinned = true; };
+  const unpinWaiting = () => { waitingPinned = false; for (const f of ["waiting.json", "link-notices.json"]) rmSync(join(run, f), { force: true }); };
+  const pinWaiting = (file: string, notices = "{}") => {
+    writeAtomic(join(run, "waiting.json"), file, 0o640, SG); writeAtomic(join(run, "link-notices.json"), notices, 0o640, SG); waitingPinned = true; };
   // The check (the dry run): counts, the approval of the exact bytes, and the report root keeps. Point 5:
   // the same reset flag as the put that follows, so the bytes approved are the bytes put.
   function check(reset = false) {
@@ -536,7 +540,7 @@ export function makeFeed(e: Env) {
       pin(tip, d2);
       unpinWaiting();
       // Nothing to pin leaves no waiting.json behind; what is pinned is filtered rows only.
-      if (live.file !== null) pinWaiting(live.file);
+      if (live.file !== null) pinWaiting(live.file, live.notices);
     } catch (x) { raise("surface-off", `${(x as Error).message}; ${C.SOON}`, C.RETRYING); retry(); return "the run copy failed"; }
     const c = check(gone);
     // Round 2 of review: the texts root held, with their rule, in root's own report (never the uploader's).

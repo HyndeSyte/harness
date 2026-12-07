@@ -151,7 +151,7 @@ function rig() {
 import { generateKeyPairSync, createHash } from "node:crypto";
 const a = process.argv.slice(2), at = (f) => a[a.indexOf(f) + 1];
 const c = existsSync(${JSON.stringify(ctl)}) ? JSON.parse(readFileSync(${JSON.stringify(ctl)}, "utf8")) : {};
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null }) + "\\n");
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null, n: a.includes("--link-notices") ? readFileSync(at("--link-notices"), "utf8") : null }) + "\\n");
 if (a.includes("--keygen")) {
   const k = generateKeyPairSync("ed25519"), raw = k.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
   writeFileSync(at("--keygen") + "/surface.key", k.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
@@ -679,7 +679,8 @@ test("root's live filter and the real exporter hold the same texts for the pinne
   expect(exporterHeld).toEqual(rootHeld);
   // Both hold every text but the three clean ones and the one held only for a name on his lists (Cain 0.27.6: it goes
   // up as "Ask someone about the fence?"), and pass those. "Call Morgan Vale" stays held: "Call" is a name word too,
-  // and "Robin, is the packet filed?" stays held because a stand-in would open the line (round 2 of review).
+  // and "Robin, is the packet filed?" stays held because a stand-in would open the line (round 2 of review) and
+  // "Robin" is a common word too (review of 0.27.6).
   expect(rootHeld.length).toBe(texts.length - 4);
   for (const i of [0, 1, 9, 12]) expect(rootHeld).not.toContain(msg(i + 1));
   // The environment is part of the policy: a stem given only there is held by a filter made with it.
@@ -1421,6 +1422,25 @@ describe("0.27.0: what waits on his tap", () => {
     expect(await r.tick()).toBe("uploaded");
     expect(handed(r).rows).toEqual([]);
     expect(await r.tick()).toBe("up to date");
+  });
+
+  test("review of 0.27.6: a notice's kind goes apart from the rows, by message id, as the link recorded it", async () => {
+    const r = await enabled();
+    mkdirSync(join(r.e.link, ".."), { recursive: true });
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    writeFileSync(r.e.link, JSON.stringify(state({
+      [id(1)]: ask({ posted: t0 + 2, expires: t0 + 30 * C.DAY }),
+      [id(2)]: rec({ kind: "notice", item: "none", question: "rotation:abc", buttons: true, expires: null, posted: t0 + 1 }),
+    })));
+    expect(await r.tick()).toBe("uploaded");
+    const put = r.puts().at(-1);
+    expect(put.a[put.a.indexOf("--link-notices") + 1]).toBe(join(r.e.feed, "run", "link-notices.json"));
+    expect(JSON.parse(put.w).rows).toEqual([
+      { message: id(1), text: "Is the packet filed?", posted: t0 + 2, item: "P8" },
+      { message: id(2), text: null, posted: t0 + 1, item: null },
+    ]);
+    expect(JSON.parse(put.n)).toEqual({ [id(2)]: "rotation" });
+    expect(existsSync(join(r.e.feed, "run", "link-notices.json"))).toBe(false);
   });
 
   test("round 2 (fix 1): the full text stays with root: the uploader gets only an excerpt that passed, or no text; root's report names what it held", async () => {

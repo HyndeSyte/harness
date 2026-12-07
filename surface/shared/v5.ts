@@ -26,8 +26,9 @@ export const WAITING_MAX = 50; // rows at most: past it the newest 50 are sent a
 export const WAITING_GENERIC = "A question waits in Discord";
 // Cain 0.27.6: the line each of the link's own notices shows in place of the generic one, by the notice kind the link
 // recorded (its question's prefix). A Map, so only these four kinds have a line ("constructor" is no kind). The link writes
-// these cards' words itself, in code. The exporter sends a line only for a row the feed marked with that kind (never for
-// a text that merely reads the same), and the signing gate takes one only for the row recorded as that kind.
+// these cards' words itself, in code. The exporter sends a line only for a row the link's own records name as that kind
+// (root's feed copies them, export/lib.ts parseLinkNotices); the lines are reserved, so a text that merely reads the same
+// is generic at export and refused at signing (review of 0.27.6).
 export type NoticeKind = "rotation" | "drill" | "drill-page" | "retry";
 export const NOTICE_LINES: ReadonlyMap<string, string> = new Map<NoticeKind, string>([
   ["rotation", "An old alert key needs revoking before backups can arm"],
@@ -37,7 +38,7 @@ export const NOTICE_LINES: ReadonlyMap<string, string> = new Map<NoticeKind, str
 ]);
 export const noticeLine = (kind: unknown): string | null => (typeof kind === "string" && NOTICE_LINES.has(kind) ? NOTICE_LINES.get(kind)! : null);
 export const FIXED_LINES: ReadonlySet<string> = new Set(NOTICE_LINES.values());
-// Cain 0.27.6: the notice kind the link recorded for a row that carries a fixed line, by that row's link. It never
+// Cain 0.27.6: the notice kind the link recorded, by message id as the feed hands it in, and by the row's link once built. It never
 // travels inside the snapshot (a signed waiting row keeps exactly WAITING_FIELDS, which the Worker and the app check as
 // an exact set), and never through the public signing API: the exporter keeps it against the snapshot object it built
 // and only its own feed-to-signing path reads it (export/lib.ts gateBuiltForSigning). Without it the signing gate puts

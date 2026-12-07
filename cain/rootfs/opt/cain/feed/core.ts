@@ -185,6 +185,7 @@ export function rotationAlarm(s: Setup, now: number): string | null {
 // generic line), with its metadata. A text too long to check whole (past TEXT_MAX) is null.
 // Cain 0.27.6: `notice` is the kind the link recorded for one of its own notices (its question's prefix); the row then
 // carries no text, and the exporter shows that kind's fixed line (shared/v5.ts NOTICE_LINES). Only such a record has it.
+// Review of 0.27.6: it reaches the exporter only apart from the rows, by message id (feed/main.ts link-notices.json).
 export interface WaitRow { message: string; text: string | null; posted: number; item: string | null; title?: "first-line"; notice?: NoticeKind }
 export interface Waiting { dm: string; rows: WaitRow[] }
 export const TEXT_MAX = 4000; // the exporter's MATCH_SPAN
