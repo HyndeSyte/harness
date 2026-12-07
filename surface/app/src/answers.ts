@@ -10,6 +10,7 @@ import {
   BODY_MAX,
   BROWSERS,
   bytesOf,
+  CLOCK_SKEW_MS,
   NONCE_KEEP_MS,
   PURPOSE_ANSWER,
   PURPOSE_ANSWERS,
@@ -200,6 +201,9 @@ export interface Pending {
 }
 
 export const WAIT_ALARM_MS = 3 * 60_000; // past this, "Home hasn't picked this up"
+// Past this with no word (review round 3), the buttons come back: home takes no answer older than 10 minutes, so
+// one with no result by now never will get one (a press cut off by a restart, a device that lapsed).
+export const GIVE_BACK_MS = 15 * 60_000;
 export const FAST_FOR_MS = 10 * 60_000; // the snapshot is read every few seconds this long after a tap
 export const NOTE_FOR_MS = 30 * 60_000; // an answer whose row has left shows its line this long
 
@@ -214,7 +218,8 @@ export const ENROLL_OPEN_MS = 30 * 60_000;
 // another, the Pi holds some other device, or this id with another code (a compromised Worker could swap in
 // its own keys and grind a code to match, but not the signed id), so he is told to tap No; home, none yet (the
 // card isn't in Discord yet); ended, none any more though this one was held, or the card's time has passed (he
-// tapped No, or it ran out), so set-up starts over.
+// tapped No, or it ran out), so set-up starts over. A held own enrollment past the Pi's longest hold is an
+// old snapshot served again, so it counts as ended.
 export type Enrollment = "yours" | "another" | "home" | "ended";
 export function enrollmentOf(
   device: { id: string; code: string; made: string },
@@ -222,8 +227,14 @@ export function enrollmentOf(
   seenOwn: boolean,
   now: Date,
 ): Enrollment {
-  if (enrolling) return enrolling.id === device.id && enrolling.code === device.code ? "yours" : "another";
-  return seenOwn || now.getTime() - Date.parse(device.made) >= ENROLL_OPEN_MS ? "ended" : "home";
+  const age = now.getTime() - Date.parse(device.made);
+  if (enrolling) {
+    if (enrolling.id !== device.id || enrolling.code !== device.code) return "another";
+    // Past the longest the Pi could hold it (its card's life after an `at` up to 10 minutes old), a snapshot
+    // still naming it is an old one served again (review round 2): never "yours" then.
+    return age < ENROLL_OPEN_MS + CLOCK_SKEW_MS ? "yours" : "ended";
+  }
+  return seenOwn || age >= ENROLL_OPEN_MS ? "ended" : "home";
 }
 
 export interface Status {
@@ -248,14 +259,16 @@ const FAILED: Record<Failure, string> = {
 
 // One answer's line, from the signed snapshot's results only: Done when applied, the Pi's own plain words
 // when refused or expired. Until then: Sent at once, then "Sent, waiting for home" with the time, then
-// after three minutes that home hasn't picked it up.
+// after three minutes that home hasn't picked it up, and after fifteen the buttons again, pointing to Discord.
 export function statusOf(p: Pending, results: readonly AnswerResult[] | undefined, now: Date): Status {
   const r = results?.find((x) => x.nonce === p.nonce);
   if (r?.state === "applied") return { text: "Done", done: true, open: false, waiting: false };
   if (r) return { text: r.why ?? (r.state === "expired" ? "It ran out of time." : "It wasn't taken."), done: false, open: true, waiting: false };
   if (p.state === "failed") return { text: FAILED[p.failure ?? "other"], done: false, open: true, waiting: false };
   if (p.state === "sending") return { text: "Sent", done: false, open: false, waiting: true };
-  if (now.getTime() - Date.parse(p.sent) >= WAIT_ALARM_MS) return { text: `Home hasn't picked this up. Sent at ${clock(p.sent)}.`, done: false, open: false, waiting: true };
+  const age = now.getTime() - Date.parse(p.sent);
+  if (age >= GIVE_BACK_MS) return { text: "No word from home on it. Check Discord before you answer again.", done: false, open: true, waiting: false };
+  if (age >= WAIT_ALARM_MS) return { text: `Home hasn't picked this up. Sent at ${clock(p.sent)}.`, done: false, open: false, waiting: true };
   return { text: `Sent, waiting for home since ${clock(p.sent)}`, done: false, open: false, waiting: true };
 }
 

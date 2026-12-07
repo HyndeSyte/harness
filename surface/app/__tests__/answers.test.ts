@@ -154,6 +154,9 @@ describe("version 6: the snapshot reader", () => {
     // His No (it was shown as his, and is gone), or the card's time past: ended.
     expect(enrollmentOf(d, null, true, soon)).toBe("ended");
     expect(enrollmentOf(d, null, false, new Date(now.getTime() + ENROLL_OPEN_MS))).toBe("ended");
+    // An old snapshot still naming this device, served again past the Pi's longest hold: ended, never the code.
+    expect(enrollmentOf(d, { id: d.id, code: d.code }, false, new Date(now.getTime() + ENROLL_OPEN_MS + 9 * 60_000))).toBe("yours");
+    expect(enrollmentOf(d, { id: d.id, code: d.code }, false, new Date(now.getTime() + ENROLL_OPEN_MS + 10 * 60_000))).toBe("ended");
   });
 
   test("toBoard drops an offer that doesn't fit, never its row", () => {
@@ -331,6 +334,10 @@ describe("each answer's line, from the signed snapshot only", () => {
   test("after three minutes with no result: Home hasn't picked this up", () => {
     expect(statusOf(p(), [], at(2.9)).text).toBe("Sent, waiting for home since 2:02 PM");
     expect(statusOf(p(), [], at(3)).text).toBe("Home hasn't picked this up. Sent at 2:02 PM.");
+  });
+  test("fifteen minutes with no result: the buttons come back, pointing to Discord", () => {
+    expect(statusOf(p(), [], at(14.9))).toMatchObject({ open: false, waiting: true });
+    expect(statusOf(p(), [], at(15))).toMatchObject({ text: "No word from home on it. Check Discord before you answer again.", open: true, waiting: false });
   });
   test("Done when applied; the Pi's own words when refused or expired, and the buttons come back", () => {
     expect(statusOf(p(), [{ nonce: "d".repeat(32), state: "applied", why: null }], at(1))).toMatchObject({ text: "Done", done: true, open: false });

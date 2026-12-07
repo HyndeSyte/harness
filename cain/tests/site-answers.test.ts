@@ -11,7 +11,7 @@ import {
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { SITE_PENDING_MS, SITE_SHIP_LINE, STOP } from "../rootfs/opt/cain/link/core";
 import { linkRoutes } from "../rootfs/opt/cain/link/http";
-import { offersOf, revOf, SITE_ID_MAX, SITE_ID_MIN, SiteAnswers, siteIdOf, SiteStore } from "../rootfs/opt/cain/link/site";
+import { CODE_KEEP_MS, offersOf, revOf, SITE_ID_MAX, SITE_ID_MIN, SiteAnswers, siteIdOf, SiteStore } from "../rootfs/opt/cain/link/site";
 import { DM, MIN, PR, rig, SHA1 } from "./link-rig";
 
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
@@ -49,7 +49,7 @@ async function assertion(d: Dev, a: Answer) {
 
 // The Worker's queue, as the Pi reads it: entries after a cursor, acked through a seq.
 function worker() {
-  const w = { entries: [] as any[], acks: [] as number[], down: false, ackDown: false, seq: 0, clock: 1_700_000_000_000, asked: [] as string[], headers: [] as Record<string, string>[],
+  const w = { entries: [] as any[], acks: [] as number[], down: false, ackDown: false, old: false, seq: 0, clock: 1_700_000_000_000, asked: [] as string[], headers: [] as Record<string, string>[],
     onFetch: null as null | (() => void) };
   const fetch = async (url: any, init: any) => {
     const u = new URL(String(url));
@@ -57,6 +57,7 @@ function worker() {
     w.headers.push(init?.headers ?? {});
     w.onFetch?.();
     if (w.down) throw new Error("offline");
+    if (w.old && u.pathname.startsWith("/answers")) return Response.json({ error: "not found" }, { status: 404 });   // the Worker before 0.28.0
     if (w.ackDown && u.pathname === "/answers/ack") return new Response("busy", { status: 503 });
     // The Worker's rules: exactly one whole-number after; QueueEntry[] oldest first.
     if (u.pathname === "/answers") {
@@ -227,10 +228,16 @@ describe("Cain 0.28.0: an answer from his site on Cain's ask", () => {
     const id = await t.ask();
     const d = await device();
     t.pin(d, { last_used: t.r.t.now - DEVICE_LAPSE_MS - 1 });
-    t.q.push(await t.plain(d, t.ans(d, id, 0, "Yes")));
+    // Review round 3: not listed on the site even before it answers, so his site shows set-up, not buttons.
+    t.site.refresh();
+    expect(t.store.site().devices).toEqual([]);
+    const a = t.ans(d, id, 0, "Yes");
+    t.q.push(await t.plain(d, a));
     await t.site.tick();
     expect(t.store.devices()).toEqual([]);
     expect(t.r.state().messages[id].outcome).toBeUndefined();
+    // Said back on his site, so it never waits there for good.
+    expect(t.answers()[0]).toMatchObject({ nonce: a.nonce, state: "expired" });
   });
 
   test("its time must be within 10 minutes; a nonce counts once", async () => {
@@ -382,7 +389,8 @@ describe("Cain 0.28.0: a specialist's card from the site", () => {
   test("a choice the specialist didn't mark ordinary needs his passkey", async () => {
     const pressed: any[] = [];
     const t = await setup({ extra: { press: async (b: any) => { pressed.push(b); return { status: 200, body: { status: "ok", press: "ok" } }; } } });
-    const id = await t.r.link.show(await t.r.link.addCard({ text: "Remove the dentist?", rows, kind: "card" }), { item: "none" });
+    // Its list is empty: a specialist that takes site presses, with nothing marked ordinary.
+    const id = await t.r.link.show(await t.r.link.addCard({ text: "Remove the dentist?", rows, kind: "card", ordinary: [] }), { item: "none" });
     const d = await device();
     t.pin(d);
     t.q.push(await t.plain(d, t.ans(d, id, 0, "Approve")));
@@ -393,6 +401,19 @@ describe("Cain 0.28.0: a specialist's card from the site", () => {
     expect(t.answers()[0].state).toBe("applied");
     expect(pressed.length).toBe(1);
     expect(t.store.devices()[0].count).toBe(1);
+  });
+  test("review round 3: a card from a specialist that sent no ordinary list (an older one) isn't offered or pressed", async () => {
+    const pressed: any[] = [];
+    const t = await setup({ extra: { press: async (b: any) => { pressed.push(b); return { status: 200, body: { status: "ok" } }; } } });
+    const id = await t.r.link.show(await t.r.link.addCard({ text: "Remove the dentist?", rows, kind: "card" }), { item: "none" });
+    t.site.refresh();
+    expect(t.store.site().offers[id]).toBeUndefined();
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.strong(d, t.ans(d, id, 0, "Approve")));
+    await t.site.tick();
+    expect(t.answers()[0].state).not.toBe("applied");
+    expect(pressed.length).toBe(0);
   });
 });
 
@@ -852,5 +873,85 @@ describe("Cain 0.28.0 review round 2: forget a device from Cain", () => {
     expect(t.store.site().devices).toEqual([{ id: b.id, label: "Chrome on Windows" }]);
     expect((await call("/site-forget", { device: "iPad" })).status).toBe(400);
     expect((await call("/site-forget", { device: b.id }, "specialist")).status).toBe(403);
+  });
+});
+
+describe("Cain 0.28.0 review round 3", () => {
+  test("a set-up whose code a card showed for another device is refused: no card, recorded refused", async () => {
+    const t = await setup();
+    const d = await device();
+    const first = await enrollOf(d, t.r.t.now);
+    const code = await enrollCode(first.e);
+    const st = t.store.state();
+    t.store.saveState({ ...st, codes: { [code]: { id: "0000111122223333", at: t.r.t.now - 60 * MIN } } } as any);
+    const posts = t.r.posts();
+    t.q.push(first.body);
+    await t.site.tick();
+    expect(t.r.posts()).toBe(posts);
+    expect(t.answers()[0]).toEqual({ nonce: first.e.nonce, state: "refused", why: "Not applied" });
+    expect(t.store.site().pending).toBeNull();
+  });
+  test("its code is kept with its device; the same device again is fine; an old code lapses after 30 days", async () => {
+    const t = await setup();
+    const d = await device();
+    const first = await enrollOf(d, t.r.t.now);
+    const code = await enrollCode(first.e);
+    t.q.push(first.body);
+    await t.site.tick();
+    expect((t.store.state() as any).codes[code].id).toBe(d.id);
+    // A record of that code under another device past 30 days no longer counts.
+    const other = await device();
+    const t2 = await setup();
+    const e2 = await enrollOf(other, t2.r.t.now);
+    const c2 = await enrollCode(e2.e);
+    t2.store.saveState({ ...t2.store.state(), codes: { [c2]: { id: "0000111122223333", at: t2.r.t.now - CODE_KEEP_MS - 1 } } } as any);
+    const posts = t2.r.posts();
+    t2.q.push(e2.body);
+    await t2.site.tick();
+    expect(t2.r.posts()).toBe(posts + 1);
+  });
+  test("an entry numbered far past the clock is skipped; the cursor never moves to it, and real ones still settle", async () => {
+    const t = await setup();
+    const id = await t.ask();
+    const d = await device();
+    t.pin(d);
+    t.q.w.entries.push({ seq: t.r.t.now + 2 * 24 * 60 * MIN, received: new Date().toISOString(), body: { kind: "junk" } });
+    const a = t.ans(d, id, 0, "Yes");
+    const seq = t.q.push(await t.plain(d, a));
+    await t.site.tick();
+    expect(t.store.state().cursor).toBe(seq);
+    expect(t.answers()[0]).toEqual({ nonce: a.nonce, state: "applied", why: null });
+    expect(t.logs.join(" | ")).toContain("far past the clock");
+  });
+  test("its own answer seen again after a retry (spent, not listed) records nothing; the specialist's word still settles it", async () => {
+    const t = await setup();
+    const id = await t.ask();
+    const d = await device();
+    t.pin(d);
+    const a = t.ans(d, id, 0, "Yes");
+    const st = t.store.state();
+    t.store.saveState({ ...st, nonces: { ...st.nonces, [a.nonce]: t.r.t.now } });
+    t.q.push(await t.plain(d, a));
+    await t.site.tick();
+    expect(t.answers()).toEqual([]);
+    await t.site.settled({ nonce: a.nonce, card: id, label: "Yes", state: "applied", why: null });
+    expect(t.answers()[0]).toEqual({ nonce: a.nonce, state: "applied", why: null });
+  });
+  test("a Worker not deployed yet (404 on the queue) is quiet and not live; once it answers, live; a 404 after that fails", async () => {
+    const t = await setup();
+    t.q.w.old = true;
+    await t.site.tick();
+    t.r.later(11 * MIN);
+    await t.site.tick();
+    expect(t.alarms.raised).toEqual([]);
+    expect(t.site.health().ok).toBe(true);
+    expect(t.store.live()).toBe(false);
+    expect(t.logs.filter((l) => l.includes("not deployed")).length).toBe(1);
+    t.q.w.old = false;
+    await t.site.tick();
+    expect(t.store.live()).toBe(true);
+    t.q.w.old = true;
+    await t.site.tick();
+    expect(t.site.health().ok).toBe(false);
   });
 });

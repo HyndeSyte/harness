@@ -1249,9 +1249,12 @@ Scripts: Edit, Cloudflare Pages: Edit and Workers Routes: Edit on the zone.
 and new builds alike; an app deployed before its Worker could ask for something the old Worker lacks.)
 
 **Snapshot version 6 with `pending` (Cain 0.28.0): the whole order.** Regenerate the Worker's deploy file
-with `deploy-config.ts` (step 3), deploy the Worker, then the site (step 4), and only then install Cain 0.28.0.
-An older Worker refuses version 6 (or a version 6 with `pending`), and an older site can't read it, so a Cain
-that uploads version 6 before both are live leaves the site on the last snapshot they could take.
+with `deploy-config.ts` (step 3), deploy the Worker, then the site (step 4), one straight after the other.
+Cain 0.28.0 may be installed before or after them (a Ship installs it as soon as it lands): until its link sees
+the Worker take answers (the first 200 from `GET /answers` on the ingest host, kept as `/data/link/site-live`),
+its feed keeps uploading version 5 and its link stays quiet on the Worker's 404. The first upload after that is
+version 6, so deploy the site right after the Worker: an older site can't read version 6. Rolling the Worker
+back once a version 6 is stored leaves the site on its last snapshot (version 5 is refused at that revision).
 
 1. A clean checkout of the `main` commit, in a new folder:
 

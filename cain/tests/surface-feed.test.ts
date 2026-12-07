@@ -1916,8 +1916,11 @@ describe("0.28.0: answering from the site", () => {
   const DEV1 = { id: "00000000000000a1", label: "Safari on iPhone" }, DEV2 = { id: "00000000000000a2", label: "Chrome on Windows" };
   const ask = (q: string, posted: number) => ({ digest: "d", until: t0 + C.DAY, kind: "ask", buttons: true, posted, expires: t0 + 30 * C.DAY, item: "P8", question: "Q2", q: { q, options: ["Filed"], used: false } });
   type R = Awaited<ReturnType<typeof enabled>>;
-  const links = (r: R) => {
+  // live: the link has seen the Worker take answers (its site-live file), so version 6 goes (review round 3).
+  const links = (r: R, live = true) => {
     mkdirSync(join(r.e.link, ".."), { recursive: true });
+    if (live) writeFileSync(join(r.e.link, "..", "site-live"), "2026-12-01T00:00:00.000Z
+");
     writeFileSync(r.e.link, JSON.stringify({ dm: DM, next: 1, cards: {}, saveGen: 2, messages: { [id(1)]: ask("Is the packet filed?", t0 + 2), [id(2)]: ask("Is the packet filed for Juniper?", t0 + 1) } }));
   };
   const siteFile = (r: R) => join(r.e.link, "..", "site.json");
@@ -1999,6 +2002,22 @@ describe("0.28.0: answering from the site", () => {
     rmSync(siteFile(r));
     lines = await logged(async () => expect(await r.tick()).toBe("uploaded"));
     expect(handed(r).site).toEqual(C.EMPTY_SITE);
+  });
+
+  test("review round 3: until the link has seen the Worker take answers, version 5 goes (no site field); then version 6 at once", async () => {
+    const r = await enabled();
+    links(r, false);
+    writeSite(r);
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).site).toBeUndefined();
+    expect(handed(r).rows.length).toBe(2);
+    expect(await r.tick()).toBe("up to date");
+    // The Worker answered the link's poll: the next tick is due, as version 6.
+    writeFileSync(join(r.e.link, "..", "site-live"), "2026-12-01T00:00:00.000Z
+");
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).site.seq).toBe(1);
+    expect(await r.tick()).toBe("up to date");
   });
 });
 

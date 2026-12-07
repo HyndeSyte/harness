@@ -48,7 +48,12 @@ export interface Device {
 interface Pending { id: string; label: string; device_key: string; passkey: { id: string; key: string }; nonce: string; msg: string; expires: number; code?: string }
 // acked: the last seq the Worker took an ack for. Each good poll acks the cursor while it is ahead of that, so an
 // ack that didn't go is sent again at the next good poll, never left until the Worker drops the entry.
-interface SiteState { cursor: number; acked?: number; nonces: Record<string, number>; enroll?: Pending }
+// codes (review round 3): each set-up code a card showed, with its device and when, kept CODE_KEEP_MS. A new set-up
+// whose code one of them showed for another device is refused: an old snapshot served again can't vouch for it.
+interface SiteState { cursor: number; acked?: number; nonces: Record<string, number>; enroll?: Pending; codes?: Record<string, { id: string; at: number }> }
+export const CODE_KEEP_MS = 30 * 24 * 3600_000;
+// An entry's seq more than this past the Pi's clock is no real one (seq is the Worker's clock in milliseconds).
+export const SEQ_AHEAD_MS = 24 * 3600_000;
 export interface Tokens { id: string; secret: string; token: string }
 
 // -- files ---------------------------------------------------------------------------------------------------
@@ -67,6 +72,13 @@ export class SiteStore {
   get devicesPath() { return join(this.dir, "devices.json"); }
   get sitePath() { return join(this.dir, "site.json"); }
   get statePath() { return join(this.dir, "site-state.json"); }
+  // Review round 3: written once the Worker first answers the queue (it takes answers, so it takes snapshot version
+  // 6 too); the feed reads it (SITE_LIVE_FILE) and sends version 6 only from then on. Never removed: once a version 6
+  // is stored, a version 5 at its revision is refused.
+  get livePath() { return join(this.dir, "site-live"); }
+  live(): boolean { return existsSync(this.livePath); }
+  markLive(at: number): void { writeSecret(this.livePath, `${new Date(at).toISOString()}
+`); }
   private keyCache: Uint8Array | null = null;
   // The Pi-only key of every rev, made once. Null when it can't be read or made (then no card offers anything).
   key(): Uint8Array | null {
@@ -150,6 +162,7 @@ export class SiteAnswers {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private soonTimer: ReturnType<typeof setTimeout> | null = null;
   private running: Promise<void> | null = null;
+  private notYet = false;
   constructor(private d: SiteDeps) {}
   private log(line: string) { this.d.log(`[cain] link: site answers: ${line}`); }
 
@@ -169,7 +182,11 @@ export class SiteAnswers {
     if (this.soonTimer) return;
     this.soonTimer = setTimeout(() => { this.soonTimer = null; try { this.refresh(); } catch { /* the next save tries again */ } }, 500);
   }
-  private rows(): DeviceRow[] { return this.d.store.devices().slice(0, DEVICES_MAX).map((x) => ({ id: x.id, label: x.label })); }
+  // A device unused for 120 days isn't listed (review round 3): his site then shows it set-up again, not buttons.
+  private rows(): DeviceRow[] {
+    const now = this.d.now();
+    return this.d.store.devices().filter((x) => now - x.last_used <= DEVICE_LAPSE_MS).slice(0, DEVICES_MAX).map((x) => ({ id: x.id, label: x.label }));
+  }
   // The enrollment waiting on his Add it tap, as his site may show it: its device id and the code the card shows. Null
   // once it is answered, has run out, or (a record from before the code was kept) has no code to show.
   private pendingRow(): SiteFile["pending"] {
@@ -200,7 +217,7 @@ export class SiteAnswers {
     const left = all.filter((x) => x.id !== id);
     if (left.length === all.length) return false;
     this.d.store.saveDevices(left);
-    this.write({ devices: left.slice(0, DEVICES_MAX).map((x) => ({ id: x.id, label: x.label })) });
+    this.write({ devices: this.rows() });
     this.log("a device was removed");
     return true;
   }
@@ -232,7 +249,7 @@ export class SiteAnswers {
       devices.push({ id, label: p.label, device_key: p.device_key, passkey: p.passkey, count: 0, added: now, last_used: now });
       this.d.store.saveDevices(devices);
       this.d.store.saveState(st);
-      this.write({ devices: devices.map((x) => ({ id: x.id, label: x.label })) });
+      this.write({ devices: this.rows() });
       this.record({ nonce: p.nonce, state: "applied", why: null });
       this.log("a device was added on his tap");
       return { ok: true, label: p.label };
@@ -254,11 +271,7 @@ export class SiteAnswers {
     const devices = this.d.store.devices();
     const dev = devices.find((x) => x.id === deviceId);
     if (!dev) { this.log(`entry ${entry.seq} came from a device that isn't added; dropped`); return "done"; }
-    if (now - dev.last_used > DEVICE_LAPSE_MS) {
-      this.remove(dev.id);
-      this.log(`entry ${entry.seq} came from a device unused for 120 days; it lapsed and was removed`);
-      return "done";
-    }
+    const lapsed = now - dev.last_used > DEVICE_LAPSE_MS;
     let count: number | null = null;
     const raw = fromBase64(dev.device_key);
     if (b.kind === "answer") {
@@ -271,6 +284,20 @@ export class SiteAnswers {
       count = v.count;
     }
     const answers: Answer[] = b.kind === "batch" ? b.batch.answers : [b.answer];
+    if (lapsed) {
+      // Review round 3: signed by it, so said back on his site (it would otherwise wait there for good): too late,
+      // and the device goes; its next set-up asks him again in Discord.
+      const st = this.d.store.state();
+      for (const a of answers) {
+        if (st.nonces[a.nonce] !== undefined) continue;
+        st.nonces[a.nonce] = now;
+        this.record({ nonce: a.nonce, state: "expired", why: "this device wasn't used for 120 days: set it up again" });
+      }
+      this.d.store.saveState(st);
+      this.remove(dev.id);
+      this.log(`entry ${entry.seq} came from a device unused for 120 days; it lapsed and was removed`);
+      return "done";
+    }
     let used = false;
     for (const a of answers) {
       const r = await this.one(a, b.kind === "strong");
@@ -293,10 +320,10 @@ export class SiteAnswers {
     const listed = this.listed(a.nonce);
     const st = this.d.store.state();
     this.prune(st, now);
-    if (st.nonces[a.nonce] !== undefined) {
-      if (!listed) this.record({ nonce: a.nonce, state: "refused", why: "it was already sent once" });
-      return "done";
-    }
+    // Spent already: settled, or (not listed) this link's own entry seen again after a retry, its first answer
+    // pressed and waiting on the specialist's word (review round 3). The site makes a new nonce for every tap, so
+    // nothing is recorded: a refusal here would overwrite the specialist's later word with "Not applied".
+    if (st.nonces[a.nonce] !== undefined) return "done";
     if (!Number.isFinite(at) || Math.abs(now - at) > CLOCK_SKEW_MS) {
       st.nonces[a.nonce] = now;
       this.d.store.saveState(st);
@@ -367,10 +394,16 @@ export class SiteAnswers {
     if (this.d.store.devices().filter((x) => x.id !== id).length >= DEVICES_MAX) return refuse("refused", `${DEVICES_MAX} devices are already added`);
     const label = deviceLabel(e.browser, e.system);
     const code = await enrollCode(e);
+    const codes = Object.fromEntries(Object.entries(st.codes ?? {}).filter(([, c]) => now - c.at < CODE_KEEP_MS));
+    if (codes[code] && codes[code].id !== id) {
+      st.codes = codes;
+      return refuse("refused", "its code matches an earlier set-up's: start set-up again on that device");
+    }
     let msg: string;
     try { msg = await this.d.link.enrollCard({ id, label, code, nonce: e.nonce }); }
     catch (err) { this.log(`couldn't post the card to add a device: ${String(err).slice(0, 80)}`); return "retry"; }
     st.nonces[e.nonce] = now;
+    st.codes = { ...codes, [code]: { id, at: now } };
     st.enroll = { id, label, device_key: e.device_key, passkey: { id: e.passkey.id, key: e.passkey.key }, nonce: e.nonce, msg, expires: now + ENROLL_LIFE_MS, code };
     this.d.store.saveState(st);
     this.write();                                    // site.json names it (pending), so his site can show its code
@@ -400,16 +433,29 @@ export class SiteAnswers {
     try {
       const r = await this.d.fetch(`https://${SITE_HOST}/answers?after=${st0.cursor}`, { method: "GET", redirect: "manual",
         signal: AbortSignal.timeout(15_000), headers: this.headers(t) });
+      // Review round 3: a 404 before the Worker ever answered is a Worker not deployed yet (an install of this
+      // App ahead of it): answers can't come yet, so it is quiet, no alarm. Once it has answered, a 404 is a fault.
+      if (r.status === 404 && !this.d.store.live()) {
+        if (!this.notYet) this.log("the site's Worker doesn't take answers yet (not deployed); answering from his site waits for it");
+        this.notYet = true;
+        this.ok();
+        return 0;
+      }
       if (r.status !== 200) throw new Error(`status ${r.status}`);
+      if (!this.d.store.live()) { this.d.store.markLive(this.d.now()); this.notYet = false; this.log("the site's Worker takes answers; the snapshot goes as version 6 from now"); }
       const j: any = await r.json();
       const list = Array.isArray(j) ? j : j?.entries;
       if (!Array.isArray(list)) throw new Error("not a list of entries");
       entries = (list as QueueEntry[]).filter((e) => e && Number.isSafeInteger(e.seq)).sort((x, y) => x.seq - y.seq);
     } catch (e) { this.failed(String(e)); return 0; }
     let n = 0;
+    const far = this.d.now() + SEQ_AHEAD_MS;
     for (const entry of entries) {
       const cursor = this.d.store.state().cursor;
       if (entry.seq <= cursor) continue;           // settled already; the ack below covers it
+      // Review round 3: a seq far past the clock would carry the cursor past every real entry for good. It is
+      // skipped, never settled, and the cursor never moves to it (it leaves the queue when its 7 days run out).
+      if (entry.seq > far) { this.log(`entry ${entry.seq} is numbered far past the clock; skipped`); continue; }
       let r: "done" | "retry";
       try { r = await this.settle(entry); }
       catch (e) { this.log(`entry ${entry.seq} hit an error (${String(e).slice(0, 80)}); dropped`); r = "done"; }

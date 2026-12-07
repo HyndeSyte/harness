@@ -205,6 +205,8 @@ export function siteChoices(s: State, msgId: string, now: number): SiteOffer | n
   if (m.kind !== "card" || typeof m.card !== "number" || m.question === "stop") return null;
   const c = s.cards[String(m.card)];
   if (!c || c.shown !== msgId || !asksChoice(m.labels, m.role, m.roled)) return null;
+  // Review round 3: only a card from a specialist that takes presses from his site (it sent its ordinary list).
+  if (!Array.isArray(c.ordinary)) return null;
   const own = (c.rows ?? []).flatMap((r: any) => r?.components ?? []).filter((b: any) => !TOGGLE_IDS(b?.custom_id));
   // The buttons kept for the card must be the ones the message shows (its labels, the toggle row aside).
   const shown = (m.labels ?? []).filter((l) => l !== "Stop" && l !== "Turn back on");
@@ -574,12 +576,13 @@ export function excerpt(text: string, n = 150): string {
 }
 
 // 0.28.0: the custom ids a specialist marked ordinary (no passkey needed from his site), kept only for buttons its rows
-// carry, never the toggle row. Anything else, or nothing, leaves every button strong.
+// carry, never the toggle row. Anything else, or nothing, leaves every button strong. Review round 3: a list, even
+// empty, is kept as it is: a specialist that takes presses from his site always sends one (Harness 0.27.2), and only a
+// card that has it is offered there (siteChoices), so an older specialist's card never takes an answer it can't report.
 function ordinaryOf(v: unknown, comps: any[]): string[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const ids = new Set(buttonIds(comps));
-  const out = [...new Set(v.filter((x): x is string => typeof x === "string" && ids.has(x) && x !== STOP && x !== RESUME))];
-  return out.length ? out : undefined;
+  return [...new Set(v.filter((x): x is string => typeof x === "string" && ids.has(x) && x !== STOP && x !== RESUME))];
 }
 
 function buttonIds(components: any[] | undefined): string[] {

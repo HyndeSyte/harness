@@ -59,13 +59,13 @@ class FakeLink:
         self.cards[self._next] = {"text": text, "rows": rows, "kind": kind, "expires": expires}
         if after is not None:
             self.cards[self._next]["after"] = after
-        if ordinary:
+        if ordinary is not None:            # even empty: the specialist takes site presses (review round 3)
             self.cards[self._next]["ordinary"] = list(ordinary)
         return self._next
 
     def buttons(self, card, rows, role=None, ordinary=None):
         self.cards[card]["rows"] = rows
-        if ordinary:
+        if ordinary is not None:
             self.cards[card]["ordinary"] = list(ordinary)
         else:
             self.cards[card].pop("ordinary", None)

@@ -120,6 +120,19 @@ def test_his_cards_tell_the_link_which_choices_his_site_may_answer_without_his_p
     assert all(i in ids and i.startswith("k:") for i in m.link.cards[card]["ordinary"])
 
 
+@pytest.mark.card_only
+def test_a_card_whose_choices_cant_be_read_still_tells_the_link_it_takes_site_presses_all_strong(m, monkeypatch):
+    # Review round 3: the list goes even empty; its presence is how the link knows this specialist takes presses
+    # from his site (an older one never sends it, so its cards aren't offered there).
+    from harness import choices
+
+    def broken(db, buttons):
+        raise RuntimeError("unreadable")
+    monkeypatch.setattr(choices, "ordinary_ids", broken)
+    dentist_card(m)
+    assert m.link.cards[max(m.link.cards)]["ordinary"] == []
+
+
 def test_choices_with_effects_past_the_calendar_stay_strong(ledger):
     from harness import choices
     strong = choices.callback_data(choices.mint(ledger, kind="settings_approve", target="{}", chat_id=1, ttl_s=600))

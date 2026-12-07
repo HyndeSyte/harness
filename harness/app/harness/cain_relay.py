@@ -165,8 +165,8 @@ class CainLink:
             body["after"] = int(after)      # posted as a reply to that card's message (Cain 0.20.3)
         if role:
             body["role"] = role             # what the card is, kept per message by the link (Cain 0.27.5)
-        if ordinary:
-            body["ordinary"] = list(ordinary)
+        if ordinary is not None:
+            body["ordinary"] = list(ordinary)   # even empty: it marks a specialist that takes site presses
         out = self._call("POST", "/card", body, op=op, deadline=SEND_DEADLINE_S)
         if not isinstance(out.get("id"), int):
             raise LinkError(0, "no card id")
@@ -177,7 +177,7 @@ class CainLink:
         none clears what it kept, so an edit never leaves an old kind on a card (Cain 0.27.5). `ordinary` likewise
         (Cain 0.28.0): with none the link keeps none, and every choice on the card is strong."""
         self._call("POST", "/buttons", {"card": card, "rows": rows, **({"role": role} if role else {}),
-                                        **({"ordinary": list(ordinary)} if ordinary else {})})
+                                        **({"ordinary": list(ordinary)} if ordinary is not None else {})})
 
     def answer(self, callback: str, text: str, press: str | None = None) -> None:
         """`press` (Cain 0.28.0 review round 2): a site press's own result, for an answer whose reply went first."""
