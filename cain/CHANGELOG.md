@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.6
+## 0.28.1
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,14 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.28.0
+
+- You can answer from your site. A question of Cain's, a Ship card and a calendar card that asks you to choose now show their buttons on your site's Needs you, so you can answer in the same browser window without opening Discord. The first time on each device, one tap sets it up and Discord shows a card with a six digit code; your site shows the same code only when the device waiting in Discord really is this one, and your Add it tap is what lets it answer. A Ship, and a calendar choice that changes settings or rules, asks for Face ID or Windows Hello; Approve, Decline and other plain calendar choices are one tap. Each answer goes the same way as a tap in Discord, the first of the two wins, and the card in Discord says "Answered on your site". A Ship from your site lands only after Discord has shown it and sent you a line with Stop on it, and waits 30 seconds, so a Stop in that time cancels it. Your site shows Sent, then Done or a short reason. Stop and Turn back on stay in Discord only.
+- Several cards offering the same plain choice, such as Not needed, can be cleared with one tap.
+- Cain can forget a device when you ask ("forget my iPad"): a card in Discord names the device with a short tag, such as "device 3f9a0c12", the same tag Cain gives beside each device when he lists them, so two devices with the same name never look alike. Only your Remove it tap there removes it, once, and only within a day of the card. If your site's answers stop reaching home for 10 minutes, you get one alert, cleared when they flow again.
+- A device unused for 120 days is dropped and is set up again with one tap; an answer it sent first is shown as too late. Questions whose words are held from your site, or cut short, keep only the link to Discord.
+- An answer that has no word from home after 15 minutes gets its buttons back on your site, with a line to check Discord first. A calendar card from a calendar App too old to take answers from your site isn't offered there. Installing this before the site itself is updated is safe: your site keeps working as it does now until it is.
 
 ## 0.27.5
 

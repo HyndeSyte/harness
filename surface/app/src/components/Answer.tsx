@@ -1,0 +1,262 @@
+// Answering from the site, as drawn: the one-time set-up ("Answer from here"), a row's choice buttons and
+// its answer's line, "Clear these" for a choice several rows offer, and the lines of answers whose rows have
+// left. Plain words only; every control is at least 44 points tall (Press).
+import { StyleSheet, View } from "react-native";
+import { batchGroups, gone, rowStatus, statusOf, type Enrollment, type Group } from "../answers";
+import { useAnswering, type Answering } from "../answering";
+import type { AnswerResult, Row } from "../snapshot";
+import { RADIUS, useTheme, type Theme } from "../theme";
+import { Press } from "./Press";
+import { T } from "./Text";
+
+const shadow = (theme: Theme) => ({ shadowColor: "#000", shadowOpacity: theme.dark ? 0.3 : 0.06, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 1 });
+const offered = (rows: readonly Row[]) => rows.some((r) => !!r.offer);
+
+// What set-up says while it waits on Discord, by whose enrollment the signed snapshot shows waiting (answers.ts
+// enrollmentOf). The code shows only for "yours".
+const WAITING_LINES: Record<Exclude<Enrollment, "yours">, string> = {
+  home: "Waiting for home to send the card to Discord.",
+  another: "Another device is waiting for your OK in Discord. Tap No on that card, then start over here.",
+  ended: "This set-up ended without your OK in Discord. Start over to try again.",
+};
+
+// Shown above the rows while this device isn't set up to answer and some row could be answered here.
+export function SetupCard({ rows }: { rows: readonly Row[] }) {
+  const theme = useTheme();
+  const a = useAnswering();
+  if (a.phase === "waiting" && a.enrollment) {
+    const yours = a.enrollment === "yours" && !!a.code;
+    return (
+      <View role="group" aria-label="Finish setting up this device" testID="answer-setup" style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}>
+        {yours ? (
+          <>
+            <T variant="headline">Check Discord: tap Add it on the card showing this same code.</T>
+            <T variant="title" style={styles.code} testID="answer-code">
+              {a.code}
+            </T>
+            <T variant="subhead" color={theme.muted}>
+              Once you tap Add it, you can answer here.
+            </T>
+          </>
+        ) : (
+          <T variant="callout" role="status" aria-live="polite" accessibilityLiveRegion="polite" testID="answer-setup-line">
+            {WAITING_LINES[a.enrollment === "yours" ? "home" : a.enrollment]}
+          </T>
+        )}
+        {a.homeTip ? <HomeTip /> : null}
+        <View style={styles.acts}>
+          <Press onPress={a.startOver} label="Start set-up over" testID="answer-start-over" style={[styles.btn, { backgroundColor: theme.soft }]}>
+            <T variant="subheadStrong">Start over</T>
+          </Press>
+        </View>
+      </View>
+    );
+  }
+  if (!(a.phase === "none" || a.phase === "busy") || !offered(rows)) return null;
+  const line =
+    a.note === "lost"
+      ? "This device's answer key is gone. Set it up again to answer here."
+      : a.note === "removed"
+        ? "This device can't answer here any more. Set it up again to answer here."
+        : "Answer these here instead of in Discord. Set this device up once.";
+  return (
+    <View role="group" aria-label="Answer from here" testID="answer-setup" style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}>
+      <T variant="callout" testID="answer-setup-line">
+        {line}
+      </T>
+      {a.homeTip ? <HomeTip /> : null}
+      {a.error ? (
+        <T variant="subhead" color={theme.muted} role="alert" testID="answer-setup-error">
+          {a.error}
+        </T>
+      ) : null}
+      <View style={styles.acts}>
+        <Press
+          onPress={a.setUp}
+          disabled={a.phase === "busy"}
+          label="Answer from here"
+          hint="Sets this device up with Face ID or Windows Hello"
+          testID="answer-setup-go"
+          style={[styles.btn, { backgroundColor: theme.accent }]}
+        >
+          <T variant="subheadStrong" color={theme.onAccent}>
+            {a.phase === "busy" ? "Setting up…" : "Answer from here"}
+          </T>
+        </Press>
+      </View>
+    </View>
+  );
+}
+
+function HomeTip() {
+  const theme = useTheme();
+  return (
+    <T variant="subhead" color={theme.muted} testID="answer-home-tip">
+      Tip: add this site to your Home Screen (Share, then Add to Home Screen) so this device keeps its key.
+    </T>
+  );
+}
+
+// A row's buttons and its answer's line. Nothing at all for a row with no offer, or on a device that
+// can't answer here.
+export function RowAnswer({ row, results, now }: { row: Row; results?: readonly AnswerResult[]; now: Date }) {
+  const theme = useTheme();
+  const a = useAnswering();
+  const offer = row.offer;
+  if (!offer || a.phase === "off") return null;
+  const id = offer.card;
+  const st = rowStatus(row, a.pending, results, now);
+  const buttons = a.phase === "ready" && (!st || st.status.open);
+  return (
+    <>
+      {buttons ? (
+        <View style={styles.acts} testID={`wait-${id}-choices`}>
+          {offer.choices.map((c, i) => (
+            <Press
+              key={c.label}
+              onPress={() => a.choose(row, i)}
+              label={c.label}
+              hint={c.strong ? "Asks for Face ID or Windows Hello, then answers" : "Answers this"}
+              testID={`wait-${id}-choice-${i}`}
+              containerStyle={styles.wide}
+              style={[styles.btn, { backgroundColor: theme.accent }]}
+            >
+              <T variant="subheadStrong" color={theme.onAccent} style={styles.center}>
+                {c.label}
+              </T>
+            </Press>
+          ))}
+        </View>
+      ) : null}
+      {st ? (
+        <T
+          variant="subheadStrong"
+          color={st.status.done ? theme.ok : theme.muted}
+          role="status"
+          aria-live="polite"
+          accessibilityLiveRegion="polite"
+          testID={`wait-${id}-status`}
+        >
+          {`${st.pending.label} · ${st.status.text}`}
+        </T>
+      ) : null}
+    </>
+  );
+}
+
+// Whether a row shows its buttons (so its message link steps back).
+export function useAnswerable(row: Row, results: readonly AnswerResult[] | undefined, now: Date): boolean {
+  const a = useAnswering();
+  if (!row.offer || a.phase !== "ready") return false;
+  const st = rowStatus(row, a.pending, results, now);
+  return !st || st.status.open;
+}
+
+// The groups "Clear these" offers: only rows whose buttons show are counted.
+function clearGroups(rows: readonly Row[], pending: Answering["pending"], results: readonly AnswerResult[] | undefined, now: Date): Group[] {
+  return batchGroups(
+    rows.filter((r) => {
+      if (!r.offer) return false;
+      const st = rowStatus(r, pending, results, now);
+      return !st || st.status.open;
+    }),
+  );
+}
+
+// "Clear these": a choice two or more rows offer (an ordinary one, never one that needs Face ID), sent for
+// all of them with one tap. Only rows whose buttons show are counted.
+export function ClearCard({ rows, results, now }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date }) {
+  const theme = useTheme();
+  const a = useAnswering();
+  if (a.phase !== "ready") return null;
+  const groups = clearGroups(rows, a.pending, results, now);
+  if (!groups.length) return null;
+  return (
+    <View role="group" aria-label="Clear these" testID="answer-clear" style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.line }]}>
+      <T variant="headline">Clear these</T>
+      <View style={styles.acts}>
+        {groups.map((g, i) => (
+          <Press
+            key={g.label}
+            onPress={() => a.clear(g)}
+            label={`${g.label} on all ${g.members.length}`}
+            hint={`Answers ${g.label} on ${g.members.length} cards at once`}
+            testID={`answer-clear-${i}`}
+            containerStyle={styles.wide}
+            style={[styles.btn, { backgroundColor: theme.soft }]}
+          >
+            <T variant="subheadStrong" style={styles.center}>{`${g.label} on all ${g.members.length}`}</T>
+          </Press>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+// Answers sent from here whose rows have left (answered, or gone), each with its line, for a little while.
+export function AnsweredCard({ rows, results, now }: { rows: readonly Row[]; results?: readonly AnswerResult[]; now: Date }) {
+  const theme = useTheme();
+  const a = useAnswering();
+  if (a.phase === "off") return null;
+  const list = gone(rows, a.pending, now);
+  if (!list.length) return null;
+  return (
+    <View role="group" aria-label="Answered here" testID="answered-here" style={[styles.card, { backgroundColor: theme.soft, borderColor: theme.line }]}>
+      <T variant="footnote" color={theme.muted}>
+        Answered here
+      </T>
+      {list.map((p) => {
+        const s = statusOf(p, results, now);
+        return (
+          <View key={p.nonce} style={styles.note} testID={`answered-${p.card}`}>
+            <T variant="subhead" numberOfLines={2}>
+              {p.text}
+            </T>
+            <T variant="subheadStrong" color={s.done ? theme.ok : theme.muted} role="status">{`${p.label} · ${s.text}`}</T>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+// What comes before the rows: set-up, Clear these (only where every row it covers shows: the Needs you
+// screen) and the lines of answers whose rows have left. Nothing when none of them has anything to say.
+export function AnswerBlock({
+  rows,
+  results,
+  now,
+  clear,
+  gapBelow,
+}: {
+  rows: readonly Row[];
+  results?: readonly AnswerResult[];
+  now: Date;
+  clear?: boolean;
+  gapBelow?: boolean;
+}) {
+  const a = useAnswering();
+  if (a.phase === "off" || a.phase === "loading") return null;
+  const setup = (a.phase === "waiting" && !!a.enrollment) || ((a.phase === "none" || a.phase === "busy") && offered(rows));
+  const notes = gone(rows, a.pending, now).length > 0;
+  const clearable = !!clear && a.phase === "ready" && clearGroups(rows, a.pending, results, now).length > 0;
+  if (!setup && !notes && !clearable) return null;
+  return (
+    <View style={[styles.block, gapBelow ? { marginBottom: 10 } : null]} testID="answer-block">
+      <SetupCard rows={rows} />
+      {clear ? <ClearCard rows={rows} results={results} now={now} /> : null}
+      <AnsweredCard rows={rows} results={results} now={now} />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  card: { borderWidth: 1, borderRadius: RADIUS, padding: 16, gap: 10 },
+  acts: { flexDirection: "row", gap: 8, flexWrap: "wrap" },
+  btn: { borderRadius: 12, paddingVertical: 10, paddingHorizontal: 16, alignItems: "center", justifyContent: "center" },
+  wide: { maxWidth: "100%" },
+  center: { textAlign: "center" },
+  code: { fontVariant: ["tabular-nums"], letterSpacing: 2 },
+  note: { gap: 2 },
+  block: { gap: 10 },
+});

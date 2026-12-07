@@ -178,7 +178,7 @@ def test_a_tap_is_answered_only_after_the_controller_committed_it(m, clock, monk
         t.join(10)
     finally:
         srv.shutdown()
-    assert seen["answer"] == (200, {"status": "ok", "said": ""})
+    assert seen["answer"] == (200, {"status": "ok", "said": "", "press": "ok"})   # 0.28.0: the press result in the reply
     assert migrate.clock_stall(m.ledger) == {} and inbox.journaled() == []
 
 

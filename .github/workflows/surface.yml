@@ -29,7 +29,7 @@ jobs:
           bun-version: "1.4.4"
       # The exporter's tests include the strict-mode regression corpus (surface/export/corpus.test.ts):
       # every fixture row, alone, must come out under --strict as fixtures/strict-corpus.json says.
-      - run: bun test surface/export surface/worker surface/app/scripts surface/check-live.test.ts surface/no-deploy.test.ts
+      - run: bun test surface/shared surface/export surface/worker surface/app/scripts surface/check-live.test.ts surface/no-deploy.test.ts
       # No workers.dev host and no preview URLs for the Worker.
       - name: Worker config check
         run: bun surface/worker/check-wrangler.ts

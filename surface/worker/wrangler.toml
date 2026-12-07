@@ -9,14 +9,15 @@
 name = "surface-snapshot"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
-# No workers.dev host and no preview URLs: the Worker answers only on its two routes, behind Access. The
+# No workers.dev host and no preview URLs: the Worker answers only on its routes, behind Access. The
 # Worker itself serves only its two configured hostnames and answers any other Host with a plain 404.
 # CI (surface/worker/check-wrangler.ts) fails if either is missing or true.
 workers_dev = false
 preview_urls = false
 
 # Round 2 of pull request 109, item 2: the Worker's routes, here and nowhere else. On the app hostname,
-# exactly the two data paths the app and the owner use, /snapshot and /snapshot/digest (no wildcard:
+# exactly the data paths the app and the owner use, /snapshot and /snapshot/digest, and the site's two
+# answer posts, /answers and /devices (site answers, org/projects/surface/answer-on-site-spec.md) (no wildcard:
 # Cloudflare matches a route against the whole URL, query string included, so /snapshot?x and every other
 # path on the app hostname are served by Pages, behind the same Access application). A Worker route takes
 # precedence over the hostname's other origin for the paths it matches (surface/README.md, Access: two
@@ -26,6 +27,8 @@ preview_urls = false
 routes = [
   "app-hostname.invalid/snapshot",
   "app-hostname.invalid/snapshot/digest",
+  "app-hostname.invalid/answers",
+  "app-hostname.invalid/devices",
   "ingest-hostname.invalid/*",
 ]
 
