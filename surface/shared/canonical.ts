@@ -15,10 +15,12 @@ import {
   DEVICE_LABEL_MAX,
   DEVICES_MAX,
   isDeviceId,
+  isEnrollCode,
   isNonce,
   isRev,
   LABEL_MAX,
   OFFER_FIELDS,
+  PENDING_FIELDS,
   SIGNED_FIELDS_V6,
   SNAPSHOT_VERSION_6,
   WAITING_FIELDS_V6,
@@ -95,6 +97,7 @@ export const SCHEMA_V6 = {
   choice: CHOICE_FIELDS,
   answer: ANSWER_RESULT_FIELDS,
   device: DEVICE_FIELDS,
+  pending: PENDING_FIELDS,
 } as const;
 
 // The version and the two identifiers, checked before a signature is: an unknown version is
@@ -239,6 +242,14 @@ export function answersProblem(v: unknown): string | null {
   return null;
 }
 
+// Version 6's pending enrollment, or its problem: null, or exactly {id, code}.
+export function pendingProblem(v: unknown): string | null {
+  if (v === null) return null;
+  if (!isPlainObject(v) || !hasExactly(v, PENDING_FIELDS)) return "not null or exactly a pending enrollment's fields";
+  if (!isDeviceId(v.id)) return "id: not a device id";
+  return isEnrollCode(v.code) ? null : "code: not six digits as 123 456";
+}
+
 // Version 6's devices, or their problem: at most DEVICES_MAX, each exactly {id, label}, no id twice.
 export function devicesProblem(v: unknown): string | null {
   if (!Array.isArray(v) || v.length > DEVICES_MAX) return `not a list of at most ${DEVICES_MAX} devices`;
@@ -309,7 +320,7 @@ export function wellFormed(s: unknown): s is WellFormed {
   // Rows past WAITING_MAX are only counted, so a count comes only with a full list.
   if (more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
   if (waitingProblem(s.waiting, (s.items as { id: string }[]).map((t) => t.id), s.version) !== null) return false;
-  return s.version !== SNAPSHOT_VERSION_6 || (answersProblem(s.answers) === null && devicesProblem(s.devices) === null);
+  return s.version !== SNAPSHOT_VERSION_6 || (answersProblem(s.answers) === null && devicesProblem(s.devices) === null && pendingProblem(s.pending) === null);
 }
 
 // --- the key lists ------------------------------------------------------------------------------

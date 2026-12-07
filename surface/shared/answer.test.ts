@@ -17,7 +17,7 @@ import {
   verifyAssertion,
   verifyDeviceSig,
 } from "./answer";
-import { answersProblem, devicesProblem, offerProblem, READ_VERSIONS, toBase64, waitingProblem } from "./canonical";
+import { answersProblem, devicesProblem, offerProblem, pendingProblem, READ_VERSIONS, toBase64, waitingProblem } from "./canonical";
 
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
 const CARD = "1234567890123456789";
@@ -152,5 +152,9 @@ describe("snapshot version 6 shapes", () => {
     expect(answersProblem([{ nonce: "ab".repeat(16), state: "refused", why: null }])).not.toBeNull();
     expect(devicesProblem([{ id: "0123456789abcdef", label: "Chrome on Windows" }])).toBeNull();
     expect(devicesProblem([{ id: "0123456789abcdef", label: "Chrome on Windows", key: "x" }])).not.toBeNull();
+    expect(pendingProblem(null)).toBeNull();
+    expect(pendingProblem({ id: "0123456789abcdef", code: "123 456" })).toBeNull();
+    expect(pendingProblem({ id: "0123456789abcdef", code: "123456" })).not.toBeNull();
+    expect(pendingProblem({ id: "0123456789abcdef", code: "123 456", key: "x" })).not.toBeNull();
   });
 });

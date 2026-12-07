@@ -19,7 +19,8 @@ export const OFFER_FIELDS = ["card", "rev", "choices"] as const;
 export const CHOICE_FIELDS = ["label", "strong"] as const;
 export const ANSWER_RESULT_FIELDS = ["nonce", "state", "why"] as const;
 export const DEVICE_FIELDS = ["id", "label"] as const;
-export const SIGNED_FIELDS_V6 = [...SIGNED_FIELDS_V5, "answers", "devices"] as const;
+export const PENDING_FIELDS = ["id", "code"] as const;
+export const SIGNED_FIELDS_V6 = [...SIGNED_FIELDS_V5, "answers", "devices", "pending"] as const;
 
 export const CHOICES_MAX = 5;
 export const LABEL_MAX = 80; // Discord's own button label limit
@@ -44,6 +45,17 @@ export interface AnswerResult {
   state: AnswerState;
   why: string | null; // a plain phrase for refused or expired; null when applied
 }
+// Review round 2 (Dec 7): the one enrollment the Pi holds, waiting for his Add it tap in Discord, or null: its
+// device id and the six-digit code (answer.ts enrollCode) the Discord card shows. The site shows its code and
+// "tap Add it" only when this id is its own device's; for any other id it says another device is waiting and
+// to tap No. Signed by the exporter, so a compromised Worker cannot slip its own keys past him with a code it
+// ground to match: the site would see the other id. (Altered page code is outside this, as the spec says.)
+export interface Pending {
+  id: string;
+  code: string; // "123 456"
+}
+export const isEnrollCode = (v: unknown): v is string => typeof v === "string" && /^\d{3} \d{3}$/.test(v);
+
 export interface DeviceRow {
   id: string; // 16 lower-case hex digits: the device id (answer.ts deviceIdOf)
   label: string; // "Chrome on Windows", built by the Pi from fixed words
@@ -68,4 +80,5 @@ export interface SiteFile {
   offers: Record<string, { rev: string; choices: Choice[] }>; // keyed by the card's Discord message id
   answers: AnswerResult[]; // newest first, at most ANSWERS_MAX
   devices: DeviceRow[];
+  pending: Pending | null;
 }
