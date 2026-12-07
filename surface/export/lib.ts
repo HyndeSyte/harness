@@ -2097,7 +2097,7 @@ export function labelProblem(label: string, policy: Policy): string | null {
 }
 
 // The offer a row carries, or null with why (the private report's words; none when the link offered nothing).
-// Only a row whose text went as written or with names replaced (waitingText: not held), and not cut short
+// Only a row whose text went as written (waitingText: not held), and not cut short
 // (liveExcerptCut), with every label passing labelProblem.
 export function offerFor(
   t: { text: string; held: boolean; cut?: true },
