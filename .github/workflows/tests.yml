@@ -80,10 +80,12 @@ jobs:
       # It runs after the tests again (Dec 7): run beside them in the background, its containers took the
       # CPU the tests' timed checks need, and the surface feed's loop tests ran past their 5 second limit.
       - name: Build Cain's image
+        timeout-minutes: 20
         run: >-
           docker build -q -t cain-c1-test --build-arg BUILD_ARCH=amd64
           --build-arg BUILD_FROM="$(sed -n 's/^  amd64: //p' cain/build.yaml)" cain
       - name: The switch to his own user, in the image (cain/tests/image/c1.sh)
+        timeout-minutes: 40
         run: bash cain/tests/image/c1.sh cain-c1-test
 
   # The same image and switch on arm64, the Pi's own architecture (C1 review service, theme 7),
@@ -135,9 +137,10 @@ jobs:
           bun-version: "1.4.4"
       # Two shards at once (Dec 7): one after another these tests took 32 minutes, mostly waiting on
       # processes. Each shard is its own Bun process with PCJOBS_SHARD=<k>/2 (pcjobs.test.ts keeps every
-      # second top-level group) and its own TEMP and TMP folder; the step fails if any shard fails or doesn't
-      # report, and prints each log. Four at once on this runner's four cores starved the timed checks (the
-      # hook timing test measured nothing), and a failed attempt here costs the pull request a new head.
+      # second top-level group), its own TEMP and TMP folder and its own list of the tests it registered; the
+      # step fails if any shard fails or doesn't report, and prints each log. Four at once on this runner's
+      # four cores starved the timed checks (the hook timing test measured nothing), and a failed attempt
+      # here costs the pull request a new head.
       - name: bun test cain/tests/pcjobs.test.ts, in two shards at once
         shell: pwsh
         run: |
@@ -147,12 +150,13 @@ jobs:
             $t = Join-Path $env:RUNNER_TEMP "shard$k-tmp"
             New-Item -ItemType Directory -Force -Path $t | Out-Null
             $env:PCJOBS_SHARD = "$k/$n"; $env:TEMP = $t; $env:TMP = $t
+            $env:PCJOBS_NAMES = "$env:RUNNER_TEMP/shard$k.names"; Remove-Item -Force -ErrorAction SilentlyContinue $env:PCJOBS_NAMES
             $p = Start-Process -FilePath bun -ArgumentList 'test', 'cain/tests/pcjobs.test.ts' -NoNewWindow -PassThru `
               -RedirectStandardOutput "$env:RUNNER_TEMP/shard$k.out" -RedirectStandardError "$env:RUNNER_TEMP/shard$k.err"
             $null = $p.Handle
             $p
           }
-          Remove-Item Env:PCJOBS_SHARD
+          Remove-Item Env:PCJOBS_SHARD, Env:PCJOBS_NAMES
           $env:TEMP = $temp; $env:TMP = $tmp
           $failed = 0
           foreach ($k in 1..$n) {
@@ -165,6 +169,11 @@ jobs:
           }
           if ($failed) { exit 1 }
           Write-Output "all $n shards passed"
+      # Each shard wrote the full name of every test it registered (PCJOBS_NAMES): together they must be exactly
+      # the file's unsharded set, listed here without running (PCJOBS_LIST_ONLY), with no test in two shards.
+      - name: The two shards together ran exactly the unsharded set
+        shell: pwsh
+        run: bun cain/tests/pcjobs-shards.ts 2 "$env:RUNNER_TEMP/shard1.names" "$env:RUNNER_TEMP/shard2.names"
 
   # The security watch's checks on the repository (Cain 0.13.0). `secrets` is a check the pr
   # check requires to be here, intact (check_pr.py REQUIRED_JOBS); `audit` stays optional for

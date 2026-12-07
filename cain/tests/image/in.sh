@@ -455,9 +455,13 @@ alarm)
   "$OPT/notice.sh" probe >/dev/null 2>&1 || fail "the probe didn't go"
   grep -q "\"state\":\"test\",\"group\":\"probe\",\"alarm\":\"probe\"" /fp/hook.log && [ -s $D/c1/notice-probed ] || fail "the probe isn't in Home Assistant's log or on record"
   sleep 0.2; kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null; wait "$watch" 2>/dev/null
-  if grep -qFf <(printf '%s\n' "$hook") /fp/cmdlines; then
-    fail "the hook was on a command line: $(grep -oEf <(printf '.{0,160}%s.{0,40}\n' "$hook") /fp/cmdlines | head -n 3 | sed "s/$hook/<hook>/g")"
-  fi
+  # Fail closed: grep's 0 is a leak, 1 is clean, and any other status (a missing file, an error) fails too.
+  grep -qFf <(printf '%s\n' "$hook") /fp/cmdlines; scan=$?
+  case "$scan" in
+    1) ;;
+    0) fail "the hook was on a command line: $(grep -oEf <(printf '.{0,160}%s.{0,40}\n' "$hook") /fp/cmdlines | head -n 3 | sed "s/$hook/<hook>/g")" ;;
+    *) fail "the command lines couldn't be searched for the hook (grep exit $scan)" ;;
+  esac
   grep -q "18123" /fp/cmdlines || fail "the command lines weren't watched"
   # While it's set, the hook is a secret value like the App's keys: uid 1000 can read it nowhere,
   # by the start's own check (which counts it among them) and by a search of its own.

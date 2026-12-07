@@ -6,10 +6,16 @@
 //   FAKE_TIMEOUT_MS      the CLI's hook timeout (default 3500)
 //   FAKE_DELAY_MS        a wait between printing the call and starting the hook: a slow cold start
 //   FAKE_RUN_ON_TIMEOUT  1: a navigation whose hook timed out runs anyway (a CLI that fails open)
+//   FAKE_ACK_DIR         a folder where the test writes ack-<call id> once the worker's own reader has
+//                        handled that call's event (pcjobs.test.ts, observedLaunch): the hook starts only
+//                        after it, so a loaded runner can't start the hook before the event is timed and
+//                        leave the gap unmeasured. The CLI's timeout still runs from the call's printing.
 // A hook that exits 2 refuses the call (its standard error is the call's error result). One that
 // answers nothing in time is left out: the permission layer then decides, refusing a navigation
 // (dontAsk, not in the allow list) and running the reading tools it allows.
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 const prompt = process.argv[2] ?? "";
 const env = process.env;
@@ -25,6 +31,13 @@ for (const [name, input] of calls) {
   const id = `toolu_${++n}`;
   out({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
   const start = Date.now();
+  if (env.FAKE_ACK_DIR) {
+    const ack = join(env.FAKE_ACK_DIR, `ack-${id}`);
+    while (!existsSync(ack)) {
+      if (Date.now() - start > 20_000) { process.stderr.write(`fake CLI: no ack for ${id}\n`); process.exit(3); }
+      await new Promise((r) => setTimeout(r, 2));
+    }
+  }
   if (delay > 0) await new Promise((r) => setTimeout(r, delay));
   const hook = await new Promise<{ code: number | null; out: string; err: string; timedOut: boolean }>((done) => {
     const p = spawn(process.execPath, [env.FAKE_WORKER!, "nav-guard"], { env, stdio: ["pipe", "pipe", "pipe"] });
