@@ -1919,8 +1919,7 @@ describe("0.28.0: answering from the site", () => {
   // live: the link has seen the Worker take answers (its site-live file), so version 6 goes (review round 3).
   const links = (r: R, live = true) => {
     mkdirSync(join(r.e.link, ".."), { recursive: true });
-    if (live) writeFileSync(join(r.e.link, "..", "site-live"), "2026-12-01T00:00:00.000Z
-");
+    if (live) writeFileSync(join(r.e.link, "..", "site-live"), "2026-12-01T00:00:00.000Z");
     writeFileSync(r.e.link, JSON.stringify({ dm: DM, next: 1, cards: {}, saveGen: 2, messages: { [id(1)]: ask("Is the packet filed?", t0 + 2), [id(2)]: ask("Is the packet filed for Juniper?", t0 + 1) } }));
   };
   const siteFile = (r: R) => join(r.e.link, "..", "site.json");
@@ -2013,8 +2012,7 @@ describe("0.28.0: answering from the site", () => {
     expect(handed(r).rows.length).toBe(2);
     expect(await r.tick()).toBe("up to date");
     // The Worker answered the link's poll: the next tick is due, as version 6.
-    writeFileSync(join(r.e.link, "..", "site-live"), "2026-12-01T00:00:00.000Z
-");
+    writeFileSync(join(r.e.link, "..", "site-live"), "2026-12-01T00:00:00.000Z");
     expect(await r.tick()).toBe("uploaded");
     expect(handed(r).site.seq).toBe(1);
     expect(await r.tick()).toBe("up to date");

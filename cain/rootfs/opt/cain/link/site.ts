@@ -77,8 +77,7 @@ export class SiteStore {
   // is stored, a version 5 at its revision is refused.
   get livePath() { return join(this.dir, "site-live"); }
   live(): boolean { return existsSync(this.livePath); }
-  markLive(at: number): void { writeSecret(this.livePath, `${new Date(at).toISOString()}
-`); }
+  markLive(at: number): void { writeSecret(this.livePath, new Date(at).toISOString()); }
   private keyCache: Uint8Array | null = null;
   // The Pi-only key of every rev, made once. Null when it can't be read or made (then no card offers anything).
   key(): Uint8Array | null {
