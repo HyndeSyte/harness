@@ -224,7 +224,7 @@ export class SiteAnswers {
   list(): DeviceRow[] { return this.rows(); }
   // "Forget my iPad", from Cain (keeper.sh site-forget, the link's /site-forget): by its id, or by its label when only
   // one device has it ("Safari on iPad", any case). Never a guess: none or more than one by that label is refused,
-  // with the devices named. Review round 3: this only finds the device; the route posts him the card naming it, and
+  // with the devices named. Review round 4: this only finds the device; the route posts him the card naming it, and
   // only his Remove it tap there removes it (forgetAnswer).
   find(whoIn: unknown): { status: "found" | "refused"; said: string; device?: DeviceRow; devices?: DeviceRow[] } {
     const who = String(whoIn ?? "").trim();
@@ -235,7 +235,7 @@ export class SiteAnswers {
     if (hit.length > 1) return { status: "refused", said: "more than one device has that label: forget it by its id", devices: hit };
     return { status: "found", said: "", device: hit[0] };
   }
-  // Review round 3: his Remove it tap on the card forgetCard posted, for that card's device id (core.ts forgetTap).
+  // Review round 4: his Remove it tap on the card forgetCard posted, for that card's device id (core.ts forgetTap).
   forgetAnswer(id: string): { ok: boolean; label?: string; why?: string } {
     const dev = this.d.store.devices().find((x) => x.id === id);
     if (!dev) return { ok: false, why: "that device isn't added any more" };

@@ -15,7 +15,7 @@
 //   sign-in page (that would mean its policy is Allow, not Service Auth: round 1 of pull request 109, item 3);
 // - the answer routes that take a POST (/answers and /devices on the app hostname, /answers/ack on the ingest
 //   hostname), asked anonymously with an inert body no route accepts, are refused by Access the same way and
-//   carry Cache-Control no-store (Cain 0.28.0 review round 3);
+//   carry Cache-Control no-store (Cain 0.28.0 review round 4);
 // - the Worker's workers.dev host gives no Worker response;
 // - the Pages project's pages.dev hostnames (the production one, the main branch alias and a preview
 //   alias) are each refused by Access, never served (round 2 of pull request 109, item 1);
@@ -68,7 +68,7 @@ export async function ask(fetchFn: Fetch, url: string, headers: Record<string, s
   return null;
 }
 
-// The anonymous POST probes (Cain 0.28.0 review round 3): no credentials, and a body no route of the Worker takes
+// The anonymous POST probes (Cain 0.28.0 review round 4): no credentials, and a body no route of the Worker takes
 // (not an answer's envelope, not an enrollment, not {"through": n}), so even a Worker left open would change nothing.
 export const INERT_BODY = JSON.stringify({ check: "surface-check-live" });
 export async function poke(fetchFn: Fetch, url: string, tries = 4, wait = (ms: number) => Bun.sleep(ms)): Promise<Response | null> {

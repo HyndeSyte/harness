@@ -66,7 +66,7 @@ export function linkRoutes(d: RouteDeps) {
         case "/site-devices": return json(d.site ? { status: "ok", devices: d.site.list() } : { status: "refused", said: "answering from his site isn't running" });
         case "/site-forget": {
           if (!d.site) return json({ status: "refused", said: "answering from his site isn't running" });
-          // Review round 3: it only asks. The card names the device; only his Remove it tap there removes it.
+          // Review round 4: it only asks. The card names the device; only his Remove it tap there removes it.
           const r = d.site.find(b.device);
           if (r.status !== "found" || !r.device) return json(r, 400);
           await link.forgetCard(r.device);

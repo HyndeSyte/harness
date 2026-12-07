@@ -135,7 +135,7 @@ describe("the after-deploy check", () => {
       expect(await failures({ [url]: () => new Response(null, { status: 302, headers: { location: `${TEAM}/cdn-cgi/access/login/x` } }) })).toEqual([`GET ${url} has no Cache-Control no-store`]);
   });
 
-  test("Cain 0.28.0 review round 3: each answer route, POSTed anonymously with the inert body, must be Access's refusal with no-store", async () => {
+  test("Cain 0.28.0 review round 4: each answer route, POSTed anonymously with the inert body, must be Access's refusal with no-store", async () => {
     for (const url of ["https://surface.example.com/answers", "https://surface.example.com/devices", "https://ingest.example.com/answers/ack"]) {
       expect(await failures({ [`POST ${url}`]: () => Response.json({ error: "x" }, { status: 403 }) })).toEqual([`POST ${url} without credentials was not refused by Access: 403, but not from Access`]);
       expect((await failures({ [`POST ${url}`]: () => Response.json({ ok: true }) }))[0]).toMatch(/^POST .* served without Access/);

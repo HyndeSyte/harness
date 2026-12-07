@@ -162,7 +162,7 @@ def test_choices_with_effects_past_the_calendar_stay_strong(ledger):
             "migration_clock"} == choices.STRONG_KINDS
 
 
-# -- review round 3 ------------------------------------------------------------------------------------------------
+# -- review round 4 ------------------------------------------------------------------------------------------------
 
 def test_an_approve_or_decline_with_no_matching_calendar_change_comes_out_strong(ledger):
     from harness import choices

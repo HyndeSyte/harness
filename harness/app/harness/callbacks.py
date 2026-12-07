@@ -178,7 +178,7 @@ class Callbacks:
 
     def _answer(self, inc, text: str | None) -> None:
         if str(inc.callback_id).startswith("site:"):
-            # An answer from his site has no interaction to answer. Review round 3: each call says only its own words.
+            # An answer from his site has no interaction to answer. Review round 4: each call says only its own words.
             self.site_said = text or ""
             return
         try:
