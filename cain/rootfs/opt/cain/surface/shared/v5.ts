@@ -24,6 +24,38 @@ export const WAITING_FIELDS = ["text", "link", "posted", "item"] as const;
 export const SIGNED_FIELDS_V5 = [...SIGNED_FIELDS_V4, "waiting", "waiting_more", "live"] as const;
 export const WAITING_MAX = 50; // rows at most: past it the newest 50 are sent and the rest counted in waiting_more
 export const WAITING_GENERIC = "A question waits in Discord";
+// Cain 0.27.6: the line each of the link's own notices shows in place of the generic one, by the notice kind the link
+// recorded (its question's prefix). A Map, so only these four kinds have a line ("constructor" is no kind). The link writes
+// these cards' words itself, in code. Fix round 2 of 0.27.6: the exporter reads the kinds only from the link's records at
+// their fixed path (export/link-records.ts), through its reader (export/lib.ts linkNotices), inside its own signing path
+// (buildSnapshotForSigning); nothing a caller passes, the waiting file included, can name a kind. The lines are reserved,
+// so a text that merely reads the same is generic at export and refused at signing.
+export type NoticeKind = "rotation" | "drill" | "drill-page" | "retry";
+export const NOTICE_LINES: ReadonlyMap<string, string> = new Map<NoticeKind, string>([
+  ["rotation", "An old alert key needs revoking before backups can arm"],
+  ["drill", "Arm a practice failure for the next install"],
+  ["drill-page", "Clear the practice failure page"],
+  ["retry", "An install did not start: tap to see the Ship card again"],
+]);
+export const noticeLine = (kind: unknown): string | null => (typeof kind === "string" && NOTICE_LINES.has(kind) ? NOTICE_LINES.get(kind)! : null);
+export const FIXED_LINES: ReadonlySet<string> = new Set(NOTICE_LINES.values());
+// Cain 0.27.6: the notice kind the link recorded, by the row's link. It never travels inside the snapshot (a signed
+// waiting row keeps exactly WAITING_FIELDS, which the Worker and the app check as an exact set), and never through the
+// public API: the exporter makes it from its reader inside its signing path, keeps it against the snapshot object it
+// built, and only its own gate and signer read it (export/lib.ts gateBuiltForSigning). Without it the signing gate
+// refuses every fixed line.
+export type RecordedNotices = ReadonlyMap<string, string>;
+// Fix round of 0.27.6: what Needs you lists, one test for every reader: the feed (Cain's feed/core.ts waitingOf), the
+// link's sweep when a newer notice replaces an older one (link/core.ts noticeOver), and the exporter's reader of the
+// link's records (export/lib.ts linkNotices): a record of some kind, with buttons, no outcome, not gone, not past its own
+// expiry, and not due to be forgotten (the link's own rule: a day before its until).
+const DAY_MS = 24 * 60 * 60_000;
+export function listedInNeedsYou(m: unknown, now: number): boolean {
+  if (!m || typeof m !== "object" || Array.isArray(m)) return false;
+  const r = m as { kind?: unknown; buttons?: unknown; outcome?: unknown; gone?: unknown; expires?: unknown; until?: unknown };
+  return typeof r.kind === "string" && r.kind !== "" && r.buttons === true && !r.outcome && r.gone !== true
+    && !(typeof r.expires === "number" && r.expires <= now) && !(typeof r.until === "number" && r.until - DAY_MS <= now);
+}
 export const WAITING_TEXT_MAX = LINE_MAX;
 // The Worker's refusal of an older snapshot version at the stored version 5 snapshot's own record revision
 // (worker.ts order), word for word in its 409 body. Round 2 of review: here, so the exporter can name it.

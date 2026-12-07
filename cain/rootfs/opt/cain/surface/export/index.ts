@@ -25,14 +25,14 @@ import { keyList, verifyVerdict, type KeyEntry } from "../shared/snapshot";
 import { DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE } from "../shared/v5";
 import { DOWNGRADE_V6 } from "../shared/v6";
 import {
-  buildSnapshot,
+  buildSnapshotForSigning,
   configProblem,
   diskSource,
   fetchUpstream,
   isAncestor,
   treeSource,
   fold,
-  gateForSigning,
+  gateBuiltForSigning,
   keyId,
   keyIdOfPrivate,
   leftoverPlace,
@@ -649,7 +649,10 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     try {
       seenText = key ? readFileSync(rowSeenFile(key), "utf8") : undefined;
     } catch {}
-    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null, waiting);
+    // Fix round 2 of 0.27.6: the signing path's builder, the only source of a fixed notice line: it reads the link's own
+    // records at their fixed path, root's (lib.ts buildSnapshotForSigning, link-records.ts); no flag or IO field names
+    // them, and nothing here hands it a kind.
+    built = buildSnapshotForSigning(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null, waiting);
   } catch (e) {
     // Never the record's text: only our own message about its shape, or that it couldn't be read.
     const msg = e instanceof Error ? e.message : String(e);
@@ -689,10 +692,12 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // The run-time gate, without signing: the plain copy with the key id (a placeholder without --key),
   // checked as signing checks it. Its refusal names the path only.
   const kid = signingKey ? keyIdOfPrivate(signingKey) : "0".repeat(16);
-  let gated: ReturnType<typeof gateForSigning> | null = null;
+  let gated: ReturnType<typeof gateBuiltForSigning> | null = null;
   let gateRefusal: string | null = null;
   try {
-    gated = gateForSigning(s, kid, policy);
+    // Cain 0.27.6: the trusted path, so a fixed notice line passes only for the row buildSnapshotForSigning itself
+    // recorded as that kind (lib.ts gateBuiltForSigning).
+    gated = gateBuiltForSigning(s, kid, policy);
   } catch (e) {
     gateRefusal = e instanceof Error ? e.message : String(e);
   }
@@ -962,7 +967,7 @@ export function suggestion(l: LeftoverAt, capitalised: boolean): string {
 // The dry run's private report: the warning line, the approval flags, then every strict failure with
 // its place, field and word and a suggested line, then the name-like words.
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
-export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows" | "site">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
+export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows" | "linkRecords" | "site">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
   const lines = [PRIVATE_REPORT, ""];
   lines.push(
     approval
@@ -988,6 +993,9 @@ export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" |
     for (const h of b.waitingHeldRows)
       lines.push(`message ${h.message}: ${h.why}: ${h.text === null ? "(no text)" : JSON.stringify(h.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
   }
+  // Fix round 2 of 0.27.6: what the signing path's reader of the link's records gave: why it refused them (every notice
+  // row then shows the generic line), or the open notices it read.
+  if (b.linkRecords) lines.push("", `the link's records of its notices: ${b.linkRecords}`);
   // Version 6: each answer offer left off its row (the row shows, without buttons), with why.
   if (b.site?.offersHeld.length) {
     lines.push("", "answer offers left off (each row shown without its buttons):");
