@@ -602,6 +602,23 @@ describe("Cain 0.27.6: the link's own notices", () => {
     if (b.snapshot.version !== 5) throw new Error("not version 5");
     expect(b.snapshot.waiting[0].text).toBe(WAITING_GENERIC);
   });
+
+  test("rebuild: every copy present must name the waiting feed's DM, and an oversized copy is refused unread", () => {
+    // A second copy naming another DM refuses the records even when it is the older one (it loses on saveGen).
+    const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
+    const other = JSON.parse(readFileSync(f, "utf8"));
+    writeFileSync(`${f}.2`, JSON.stringify({ ...other, dm: "100000000000000009", saveGen: 0 }));
+    chmodSync(`${f}.2`, 0o644);
+    expect(linkNotices(DM, f, OWNERS)).toBeNull();
+    writeFileSync(`${f}.2`, JSON.stringify({ ...other, saveGen: 0 }));
+    expect(linkNotices(DM, f, OWNERS)!.size).toBe(1);
+    // Over 8 MiB: refused before it is parsed, even when it would parse.
+    const big = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
+    const v = JSON.parse(readFileSync(big, "utf8"));
+    writeFileSync(big, JSON.stringify({ ...v, pad: "x".repeat(8 << 20) }));
+    chmodSync(big, 0o644);
+    expect(linkNotices(DM, big, OWNERS)).toBeNull();
+  });
 });
 
 describe("review of 0.27.6: the name step", () => {
@@ -672,6 +689,10 @@ describe("review of 0.27.6: the name step", () => {
     expect(waitingText("Ask Morgan Rose about the fence?", q)).toEqual({ text: "Ask someone about the fence?", held: false, named: true });
     for (const text of ["Ask Zach Rose about the fence?", "Ask Rose Morgan about the fence?", "Ask Rose about the fence?"])
       expect(namesReplaced(text, q)).toBeNull();
+    // Rebuild: the limit the changelog states, pinned. A listed name that is also a common word, opening a sentence,
+    // is capitalised as written, so the row stays generic (it fails safe; the rule is not loosened).
+    for (const text of ["Will you ask the plumber?", "Done. Will you ask the plumber?"])
+      expect(waitingText(text, p)).toMatchObject({ text: WAITING_GENERIC, held: true });
   });
 
   test("fix round: a vocative that opens a later sentence keeps the row generic", () => {
@@ -679,6 +700,16 @@ describe("review of 0.27.6: the name step", () => {
     for (const text of ["Done. Morgan, is it filed?", "Done! Morgan - is it filed?", "Is the shed done? Morgan: is it filed?"])
       expect(waitingText(text, policy)).toMatchObject({ text: WAITING_GENERIC, held: true, why: "a stand-in opens a sentence as a vocative" });
     expect(waitingText("The shed is done. Morgan asked about the fence?", policy)).toMatchObject({ held: false, named: true });
+  });
+
+  test("rebuild: a vocative stand-in after a stop with no space, or after a line break, keeps the row generic", () => {
+    for (const ex of ["Done.Someone, is it filed?", "Done!Someone - is it filed?", "Done Someone, is it filed?", "Done Someone: is it filed?"])
+      expect(standInProblem(ex)).toBe("a stand-in opens a sentence as a vocative");
+    for (const text of ["Done.Morgan, is it filed?", "Done\nMorgan, is it filed?", "Is the shed done?\nMorgan - is it filed?"])
+      expect(waitingText(text, policy)).toMatchObject({ text: WAITING_GENERIC, held: true });
+    // A stand-in that isn't set off still reads as a person, and passes.
+    expect(standInProblem("Did someone file the packet?")).toBeNull();
+    expect(waitingText("Done.\nMorgan asked about the fence?", policy)).toMatchObject({ held: false, named: true });
   });
 
   test("fix round: a name run starts and extends only on capitalised tokens; lower-case will or may beside a name doesn't make the row generic", () => {

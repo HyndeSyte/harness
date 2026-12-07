@@ -211,9 +211,12 @@ describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do"
       const all = { ...own, [id(21)]: { ...own[id(21)], expires: x } };
       expect(noticeOver(id(2), all[id(2)], all, NOW) !== null).toBe(out);
     }
-    // An older one with no expiry is never retired by one that expires.
-    const timed = { ...newerRetry, [id(21)]: { ...newerRetry[id(21)], expires: NOW + 30 * DAY } };
+    // An older one with no expiry is listed until the day before its until: one that expires before then never retires
+    // it (rebuild: and one whose expiry falls after that point, so it is listed at least as long, does).
+    const timed = { ...newerRetry, [id(21)]: { ...newerRetry[id(21)], expires: NOW + 2 * DAY } };
     expect(noticeOver(id(2), retry, timed, NOW)).toBeNull();
+    const later = { ...newerRetry, [id(21)]: { ...newerRetry[id(21)], expires: NOW + 30 * DAY } };
+    expect(noticeOver(id(2), retry, later, NOW)).toEqual({ outcome: "replaced", why: "replaced by a newer retry card" });
     // Fix round: the replacer must be listed in Needs you (feed/core.ts listedInNeedsYou): one with no kind, or one due to
     // be forgotten, replaces nothing, and the site doesn't list it either.
     for (const x of [(() => { const { kind: _k, ...rest } = newerRetry[id(21)]; return rest; })(), { ...newerRetry[id(21)], until: NOW + DAY }]) {
@@ -224,6 +227,20 @@ describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do"
     expect(C.listedInNeedsYou(newerRetry[id(21)], NOW)).toBe(true);
     const forgotten = C.waitingOf({ dm: "100000000000000001", cards: {}, messages: { [id(21)]: { ...newerRetry[id(21)], until: NOW + DAY } } }, NOW)!;
     expect(forgotten.rows).toEqual([]);
+    // Rebuild: "as long" is the effective deadline, the earlier of the expiry and the day before the until. A newer
+    // notice with no expiry but an earlier until (the link forgets it sooner) keeps the older one open, while both
+    // are listed; one forgotten no sooner retires it.
+    const until = (n: number) => ({ ...newerRetry, [id(2)]: rec({ ...retry, until: NOW + 10 * DAY }), [id(21)]: { ...newerRetry[id(21)], until: NOW + n * DAY } });
+    for (const [n, out] of [[3, false], [9, false], [10, true], [12, true]] as const) {
+      const all = until(n);
+      expect(C.listedInNeedsYou(all[id(21)], NOW)).toBe(true);
+      expect(noticeOver(id(2), all[id(2)], all, NOW) !== null).toBe(out);
+    }
+    // An older notice that expires on its own: the replacer's until counts against that expiry, too.
+    const both = { ...newerRetry, [id(2)]: rec({ ...retry, expires: NOW + 4 * DAY, until: NOW + 10 * DAY }), [id(21)]: { ...newerRetry[id(21)], until: NOW + 4 * DAY } };
+    expect(noticeOver(id(2), both[id(2)], both, NOW)).toBeNull();
+    both[id(21)] = { ...both[id(21)], until: NOW + 5 * DAY };
+    expect(noticeOver(id(2), both[id(2)], both, NOW)).toEqual({ outcome: "replaced", why: "replaced by a newer retry card" });
   });
 });
 
@@ -268,5 +285,25 @@ describe("Cain 0.27.6: every row reads as what it asks", () => {
     expect(waitingText("Robin?", policy)).toMatchObject({ text: "A question waits in Discord", held: true });
     expect(waitingText("Mark called about the fence?", policy)).toMatchObject({ text: "A question waits in Discord", held: true });
     expect(waitingText("Call Morgan about the $120 invoice?", policy)).toMatchObject({ held: true });
+  });
+});
+
+describe("rebuild of the Needs you cleanup: the signing entry point reads only the link's own records", () => {
+  // Round 3's second serious finding: main() took a records path and owners from its IO, so a caller could feed it a
+  // made-up notice record and give an ordinary row a fixed line in a signed snapshot. Now the path and the owner are
+  // fixed in main itself; the reader's own checks are tested through linkNotices directly.
+  test("main reads LINK_RECORDS as root only, and its IO carries no records path or owner", () => {
+    for (const f of [join(import.meta.dir, "..", "rootfs", "opt", "cain", "surface", "export", "index.ts"),
+                     join(import.meta.dir, "..", "..", "surface", "export", "index.ts")]) {
+      const src = readFileSync(f, "utf8");
+      const io = src.slice(src.indexOf("export interface IO {"), src.indexOf("}", src.indexOf("export interface IO {")));
+      expect(io).not.toMatch(/link|owner|records/i);
+      const calls = [...src.matchAll(/readLinkNotices\(([^)]*)\)/g)].map((m) => m[1]);
+      expect(calls).toEqual(["waiting.dm, LINK_RECORDS, ROOT_ONLY"]);
+      expect(src).toMatch(/^const ROOT_ONLY: ReadonlySet<number> = new Set\(\[0\]\);$/m);
+      expect(src).toContain('linkNotices as readLinkNotices,');
+    }
+    expect(readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "surface", "export", "lib.ts"), "utf8"))
+      .toContain('export const LINK_RECORDS = "/data/link/state.json";');
   });
 });

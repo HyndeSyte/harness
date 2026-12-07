@@ -1953,9 +1953,12 @@ export function parseWaiting(text: string): WaitingInput {
 
 // Fix round of 0.27.6: the link's own records of its notices, read here from the link's state at its fixed path
 // (LINK_RECORDS and its second copy), never from a file named on the command line. Each copy must be a plain file owned
-// by the link's user or root and not writable by group or others; the newer one (saveGen) is used. Each notice is bound
-// to the waiting feed's DM and its message id (keyed by its row's link). Null, so no fixed line on any row, when a copy
-// fails those checks, can't be read or parsed, or names another DM.
+// by an owner in `owners` (root, in the entry point that signs) and not writable by group or others; the newer one
+// (saveGen) is used. Each notice is bound to the waiting feed's DM and its message id (keyed by its row's link). Null, so
+// no fixed line on any row, when a copy fails those checks, can't be read or parsed, or names another DM. Rebuild (P280):
+// every copy present must name the waiting feed's DM, not just the newer one, and a copy over 8 MiB (the feed's own cap
+// on the same file) is refused before it is read.
+const LINK_RECORDS_MAX = 8 << 20;
 export const LINK_RECORDS = "/data/link/state.json";
 const NOTICE_Q = /^(rotation|drill|drill-page|retry):/;
 export function linkNotices(dm: string, path = LINK_RECORDS, owners: ReadonlySet<number> = new Set([0])): RecordedNotices | null {
@@ -1970,9 +1973,9 @@ export function linkNotices(dm: string, path = LINK_RECORDS, owners: ReadonlySet
     }
     try {
       const st = fstatSync(fd);
-      if (!st.isFile() || !owners.has(st.uid) || (st.mode & 0o022) !== 0) return null;
+      if (!st.isFile() || !owners.has(st.uid) || (st.mode & 0o022) !== 0 || st.size > LINK_RECORDS_MAX) return null;
       const v = JSON.parse(readFileSync(fd, "utf8"));
-      if (!isPlainObject(v) || !isPlainObject(v.messages)) return null;
+      if (!isPlainObject(v) || !isPlainObject(v.messages) || v.dm !== dm) return null;
       copies.push(v);
     } catch {
       return null;
@@ -2106,7 +2109,10 @@ export function standInProblem(excerpt: string): string | null {
   if (!stand) return null;
   if (/^\s*someone(?:['\u2019]s)?\s*[,;:\-\u2010-\u2015]/i.test(excerpt)) return "a stand-in opens the excerpt";
   // Fix round of 0.27.6: and one that opens a later sentence the same way ("Done. Someone, is it filed?").
-  if (/[.!?]\s+someone(?:['\u2019]s)?\s*[,;:\-\u2010-\u2015]/i.test(excerpt)) return "a stand-in opens a sentence as a vocative";
+  // Rebuild (P280): with or without a space after the stop ("Done.Someone, is it filed?"), and a capitalised one
+  // mid-excerpt, which only a sentence or line start makes ("Done\nSomeone, is it filed?" reads as one line once excerpted).
+  if (/[.!?]\s*someone(?:['\u2019]s)?\s*[,;:\-\u2010-\u2015]/i.test(excerpt)) return "a stand-in opens a sentence as a vocative";
+  if (/\sSomeone(?:['\u2019]s)?\s*[,;:\-\u2010-\u2015]/.test(excerpt)) return "a stand-in opens a sentence as a vocative";
   if (/[,;:\-\u2010-\u2015]\s*someone(?:['\u2019]s)?\s*(?:[,;:\-\u2010-\u2015.!?]|$)/i.test(excerpt)) return "a stand-in set off as a vocative";
   if (stand > 1) return "more than one stand-in in the excerpt";
   if (stand * 3 > words.length) return "stand-ins in more than a third of the excerpt";

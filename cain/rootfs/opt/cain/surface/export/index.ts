@@ -131,9 +131,6 @@ export interface IO {
   // Called once the revision is resolved, before the record's files are read (a test edits the
   // checkout here, to show what is signed is the resolved commit's tree).
   afterRevision?: () => void;
-  // The link's records and the owners they may have (tests only; lib.ts linkNotices: LINK_RECORDS, root).
-  linkRecords?: string;
-  linkOwners?: ReadonlySet<number>;
 }
 
 // An approval is good for this long after its made_at (the Worker refuses an older made_at anyway).
@@ -142,6 +139,8 @@ export const APPROVAL_MAX_AGE_MS = 24 * 60 * 60_000;
 export const APPROVAL_MAX_AHEAD_MS = 5 * 60_000;
 // The trusted machine's record of the last upload stored: beside the private key.
 export const LAST_UPLOAD = "surface.last-upload.json";
+// The only owner the link's records may have when the signing entry point reads them (rebuild, P280).
+const ROOT_ONLY: ReadonlySet<number> = new Set([0]);
 export const lastUploadFile = (key: string) => join(dirname(resolve(key)), LAST_UPLOAD);
 
 const defaultIO: IO = { fetch: (url, init) => fetch(url, init), env: process.env, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
@@ -612,7 +611,10 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   }
   // Fix round of 0.27.6: the only source of a fixed notice line, the link's own records at their fixed path (lib.ts
   // linkNotices; never a flag). Refused (null: no fixed line on any row) unless they pass its owner and mode checks.
-  const linkNotices: RecordedNotices | null = waiting ? readLinkNotices(waiting.dm, io.linkRecords ?? LINK_RECORDS, io.linkOwners) : null;
+  // Rebuild (P280): the path and the owner are fixed here too, in the entry point that signs: LINK_RECORDS, owned by
+  // root. Nothing a caller passes (no IO field, no flag) can point it at another file or owner; tests exercise the
+  // reader itself (lib.ts linkNotices), never through this entry point.
+  const linkNotices: RecordedNotices | null = waiting ? readLinkNotices(waiting.dm, LINK_RECORDS, ROOT_ONLY) : null;
   let signingKey;
   if (key) {
     try {

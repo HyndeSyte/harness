@@ -697,11 +697,18 @@ export function noticeThing(m: Shown): string | null {
 }
 // Review of 0.27.6: judged after every other close reason, against the survivors only. A replacer is listed in Needs you
 // (feed/core.ts listedInNeedsYou, the one test the site uses) and not closing in this sweep. Fix round: and it never
-// leaves him with less: it has no expiry of its own, or one no sooner than the older notice's.
+// leaves him with less: it stays listed at least as long as the older notice would. Rebuild (P280): "as long" is the
+// effective deadline, the earlier of its own expiry and the day before its until (when the link forgets it), each
+// missing one unbounded; a replacer forgotten sooner than the older notice keeps the older one open.
+export function listedUntil(x: Shown): number {
+  const expires = typeof x.expires === "number" ? x.expires : Infinity;
+  const forgets = typeof x.until === "number" ? x.until - DAY : Infinity;
+  return Math.min(expires, forgets);
+}
 export function noticeOver(id: string, m: Shown, all: Record<string, Shown>, now: number, closing: ReadonlySet<string> = new Set()): { outcome: "replaced"; why: string } | null {
   const thing = noticeThing(m);
   if (!thing) return null;
-  const lasts = (x: Shown) => x.expires == null || (m.expires != null && x.expires >= m.expires);
+  const lasts = (x: Shown) => listedUntil(x) >= listedUntil(m);
   for (const [other, x] of Object.entries(all))
     if (other !== id && !closing.has(other) && listedInNeedsYou(x, now) && lasts(x) && noticeThing(x) === thing && isNewer(x, other, m, id))
       return { outcome: "replaced", why: `replaced by a newer ${thing.startsWith("drill") ? "drill" : "retry"} card` };
