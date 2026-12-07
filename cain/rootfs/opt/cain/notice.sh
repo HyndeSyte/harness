@@ -147,7 +147,7 @@ OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock"
+GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd surfacecard surfaceanswer stuck heals freshlock"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -192,7 +192,8 @@ group_of() {
     surface-setup) echo surfacesetup ;;
     surface-ready) echo surfaceready ;;
     surface-dryrun) echo surfacedry ;;
-    surface-card) echo surfacedry ;;
+    surface-card) echo surfacecard ;;
+    surface-answer) echo surfaceanswer ;;
     surface-stopped) echo surfacewd ;;
     self-off) echo watchdog ;;
     self-refused|self-loops) echo selfrestart ;;
@@ -332,8 +333,11 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
         [ "${r[6]}" = 0 ] && [ "${r[7]}" = 0 ] || x=" Of those going up, ${r[6]} pass only because of the large word list and ${r[7]} only through your allow list."
         M="Your site is paused for a new filter: of ${r[2]} rows, ${r[5]} would go up and $(( 10#${r[3]} + 10#${r[4]} )) stay home (${r[3]} for a private term, ${r[4]} for an unknown or name-like word).${x} It stays paused until you turn it on from its card in Discord.${a}"
       else M="Site dry run ${2:-failed}. Nothing is uploaded; the App runs it again when its filter changes."; fi ;;
-    surface-card) T="Your site's filter card didn't get through"   # (0.27.6) raised once per request, in the dry run's group
+    surface-card) T="Your site's filter card didn't get through"   # (0.27.6) its own group
       M="Cain's App couldn't post the card for your site's new filter run in Discord, or couldn't tell you what your tap on it did${c}. The card shows any answer it kept; until a run is turned on your site stays paused. The App's documentation, under The surface feed, The filter card, has the way to turn it on at the Pi. $DETAILS" ;;
+    surface-answer) T="Your site's filter answer can't be read"   # (0.27.6, review round 1) cause: the file's name, then why
+      local f=enabled; case "${2:-}" in declined*) f=declined ;; esac
+      M="Cain's App can't read /data/surface-feed/${f}, the file that keeps your answer to your site's filter card${c}. Your site stays paused and taps on the card change nothing until it can. The App's documentation (The surface feed, The filter card) has the command for the Pi that clears it; then tap again. $DETAILS" ;;
     *) return 1 ;;
   esac
 }
@@ -363,6 +367,8 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     surfacestale) CT="Your site's record is fresh again"; CM="Cain's App read your record from GitHub again." ;;
     surfacewd) CT="Your site's feed is running again"; CM="Cain's App's site feed is running again." ;;
     surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
+    surfaceanswer) CT="Your site's filter answer can be read again"; CM="Cain's App can read your answers to your site's filter card again." ;;
+    surfacecard) CT="Your site's filter card is through"; CM="Cain's App got your site's filter card to Discord, or the run it asked about ended." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
 # A cause, as it may go to him: one line, plain, short.
@@ -667,7 +673,7 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
-    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd) groups="$1" ;;
+    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|surfacecard|surfaceanswer) groups="$1" ;;
     *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup or surfacewd" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue

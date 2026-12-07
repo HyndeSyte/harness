@@ -3,15 +3,17 @@
 import { closeSync, constants, fsyncSync, lstatSync, openSync, renameSync, rmSync, unlinkSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
-import { takeLock } from "./main.ts";
+import { takeLock } from "./lock.ts";
 import { readNoFollow } from "./side.ts";
 
-export const FEED_DIR = process.env.CAIN_SURFACE_FEED ?? "/data/surface-feed";
-const HEX16 = /^[0-9a-f]{16}$/;
+// The one feed folder, for the feed and the link.
+export const FEED_DIR = "/data/surface-feed";
+export const HEX16 = /^[0-9a-f]{16}$/;
 export const newGen = () => randomBytes(8).toString("hex");
 export const COUNT_KEYS = ["rowsIn", "term", "word", "other", "up", "vocab", "allow"] as const;
 export type Counts = Record<(typeof COUNT_KEYS)[number], number>;
-export interface Pending { gen: string; id: string; owner: string; exporter: string; at: number; counts: Counts }
+export interface Binding { id: string; gen: string; owner: string; exporter: string }
+export interface Pending extends Binding { at: number; counts: Counts }
 export interface Decision { id: string; gen: string | null; owner: string | null; exporter: string | null }
 export type Read<T> = { state: "none" } | { state: "bad"; why: string } | { state: "ok"; rec: T };
 
@@ -41,20 +43,25 @@ export function readDecision(dir: string, name: "enabled" | "declined"): Read<De
   const m = /^([0-9a-f]{16})(?: ([0-9a-f]{16}) ([0-9a-f]{16}) ([0-9a-f]{16}))?$/.exec(r.rec.trim());
   return m ? { state: "ok", rec: { id: m[1], gen: m[2] ?? null, owner: m[3] ?? null, exporter: m[4] ?? null } } : { state: "bad", why: `${name} isn't one decision` };
 }
-export const decisionText = (p: Pending) => `${p.id} ${p.gen} ${p.owner} ${p.exporter}\n`;
-// Which answer names this generation; throws when either can't be read.
-export function decidedFor(dir: string, gen: string): "enabled" | "declined" | null {
+export const decisionText = (p: Binding) => `${p.id} ${p.gen} ${p.owner} ${p.exporter}\n`;
+// An answer or a pending bound to exactly this request: run id, generation, filter digest and exporter.
+export const bound = (d: Partial<Decision>, k: Partial<Binding>) =>
+  d.id === k.id && d.gen === k.gen && d.owner === k.owner && d.exporter === k.exporter;
+export const isBinding = (b: any): b is Binding => !!b && ["id", "gen", "owner", "exporter"].every((k) => HEX16.test(String(b[k])));
+// Which answer is bound to this request; throws when either can't be read.
+export function decidedFor(dir: string, b: Binding): "enabled" | "declined" | null {
   for (const n of ["enabled", "declined"] as const) {
     const r = readDecision(dir, n);
     if (r.state === "bad") throw new Error(r.why);
-    if (r.state === "ok" && r.rec.gen === gen) return n;
+    if (r.state === "ok" && bound(r.rec, b)) return n;
   }
   return null;
 }
 
-export function syncFolder(dir: string): void {
-  const fd = openSync(dir, constants.O_RDONLY);
-  try { fsyncSync(fd); } finally { closeSync(fd); }
+export function syncFolder(dir: string, tries = 3): void {
+  for (let i = 1; ; i++)
+    try { const fd = openSync(dir, constants.O_RDONLY); try { fsyncSync(fd); } finally { closeSync(fd); } return; }
+    catch (e) { if (i >= tries) throw e; }
 }
 // Written whole; an error after the rename is Renamed: the file may be in place.
 export class Renamed extends Error {}
@@ -84,21 +91,21 @@ export async function answersLock(dir: string, tries = 7): Promise<number | null
 export type Commit =
   | { status: "done" | "already"; id: string }
   | { status: "decided"; id: string; was: "enabled" | "declined" }
-  | { status: "busy" | "unreadable" | "none" | "other" | "failed" | "uncertain"; why: string };
+  | { status: "busy" | "unreadable" | "blocked" | "none" | "other" | "failed" | "uncertain"; why: string };
 // His answer, under the answers lock: both answers read first (either unreadable: refused; the opposite one naming this
 // generation: decided), then pending must name exactly it; the whole binding is written and pending consumed.
-export async function commit(dir: string, which: "enabled" | "declined", gen: string, o: { tries?: number; write?: typeof writeSynced } = {}): Promise<Commit> {
-  if (!HEX16.test(gen)) return { status: "failed", why: "that isn't a filter run's generation" };
+export async function commit(dir: string, which: "enabled" | "declined", b: Binding, o: { tries?: number; write?: typeof writeSynced; sync?: typeof syncFolder } = {}): Promise<Commit> {
+  if (!isBinding(b)) return { status: "failed", why: "that isn't a filter run's request" };
   let fd: number | null;
   try { fd = await answersLock(dir, o.tries); }
   catch (e) { return { status: "failed", why: `the site's lock couldn't be taken (${String((e as Error)?.message ?? e).slice(0, 60)})` }; }
   if (fd === null) return { status: "busy", why: "the site's answers are being written" };
   try {
     const en = readDecision(dir, "enabled"), de = readDecision(dir, "declined");
-    for (const r of [en, de]) if (r.state === "bad") return { status: "unreadable", why: `an answer can't be read: ${r.why}` };
-    const p = readPending(dir);
-    const consume = () => { if (p.state === "ok" && p.rec.gen === gen) try { removeSynced(join(dir, "pending")); } catch { /* the feed's step removes it */ } };
-    const kept = en.state === "ok" && en.rec.gen === gen ? en : de.state === "ok" && de.rec.gen === gen ? de : null;
+    for (const r of [en, de]) if (r.state === "bad") return { status: "blocked", why: `an answer can't be read: ${r.why}` };
+    const p = readPending(dir), mine = p.state === "ok" && bound(p.rec, b);
+    const consume = () => { if (mine) try { removeSynced(join(dir, "pending")); } catch { /* the feed's step removes it */ } };
+    const kept = en.state === "ok" && bound(en.rec, b) ? en : de.state === "ok" && bound(de.rec, b) ? de : null;
     if (kept?.state === "ok") {
       const was = kept === en ? "enabled" : "declined";
       consume();
@@ -106,14 +113,14 @@ export async function commit(dir: string, which: "enabled" | "declined", gen: st
     }
     if (p.state === "none") return { status: "none", why: "no filter run waits" };
     if (p.state === "bad") return { status: "unreadable", why: `the waiting run can't be read: ${p.why}` };
-    if (p.rec.gen !== gen) return { status: "other", why: "another filter run waits" };
+    if (!mine) return { status: "other", why: "another filter run waits" };
     try { (o.write ?? writeSynced)(join(dir, which), decisionText(p.rec)); }
     catch (e) {
       const why = String((e as Error)?.message ?? e).slice(0, 60);
       if (!(e instanceof Renamed)) return { status: "failed", why: `the site's ${which} file couldn't be written (${why})` };
       const back = readDecision(dir, which);
-      if (back.state !== "ok" || back.rec.gen !== gen) return { status: "uncertain", why: `the site's ${which} file may not be kept (${why})` };
-      try { syncFolder(dir); } catch { /* it reads back */ }
+      if (back.state !== "ok" || !bound(back.rec, b)) return { status: "uncertain", why: `the site's ${which} file may not be kept (${why})` };
+      try { (o.sync ?? syncFolder)(dir); } catch { return { status: "uncertain", why: `the site's folder couldn't be synced (${why})` }; }
     }
     consume();
     return { status: "done", id: p.rec.id };

@@ -93,11 +93,12 @@ export function clearAlarm(log: (m: string) => void = console.log, group = "revi
 }
 // kind (round 3): "review-files" (this check), "review-decisions" (his decisions file moved aside) or
 // "review-holds" (the guard-hold route's caps).
-export function raiseAlarm(cause: string, log: (m: string) => void = console.log, kind = "review-files"): void {
+export function raiseAlarm(cause: string, log: (m: string) => void = console.log, kind = "review-files"): boolean {
   try {
     const r = Bun.spawnSync(["timeout", "-k", "2", "40", NOTICE, "tell", kind, cause], { stdout: "inherit", stderr: "inherit" });
     if (r.exitCode !== 0) log(`the alarm (${kind}) didn't go yet (notice.sh ${r.exitCode}); raised again at the next change`);
-  } catch (e) { log(`couldn't raise the alarm (${kind}): ${String(e).slice(0, 80)}`); }
+    return r.exitCode === 0 || r.exitCode === 1;
+  } catch (e) { log(`couldn't raise the alarm (${kind}): ${String(e).slice(0, 80)}`); return false; }
 }
 
 // How Cain runs this start (the run script's /run/cain/mode): "own" (his own user), "old" (as root,

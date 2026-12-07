@@ -7,16 +7,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rig, MIN } from "./link-rig";
 import { EXPIRED_TAP, FEED_BUSY, FEED_LOST, FEED_NONE, FEED_OFF, FEED_OFF_LINE, FEED_ON, FEED_ON_LINE, FEED_REPLACED, FEED_TITLE, FEED_UNCERTAIN,
-  FEED_UNREADABLE, FEED_UNSAVED, digest, feedAlready } from "../rootfs/opt/cain/link/core";
+  FEED_UNREADABLE, FEED_UNSAVED, FEED_BLOCKED, FEED_ENDED, digest, feedAlready } from "../rootfs/opt/cain/link/core";
 import { commit, pendingText, readDecision, Renamed, writeSynced } from "../rootfs/opt/cain/feed/switch.ts";
 import { feedCli, takeLock } from "../rootfs/opt/cain/feed/main.ts";
 
 const RUN_A = "0123456789abcdef";
 const GEN_1 = "a1a1a1a1a1a1a1a1", GEN_2 = "b2b2b2b2b2b2b2b2";
 const COUNTS = { rowsIn: 12, up: 8, term: 1, word: 2, other: 1, vocab: 3, allow: 1 };
+// The rig's pending carries this filter digest and exporter; the feed asks with the whole binding (review round 1, item 6).
+const OWN_EXP = { owner: "1".repeat(16), exporter: "2".repeat(16) };
 async function feedCard(r: ReturnType<typeof rig>, id = RUN_A, gen = GEN_1, extra: object = {}) {
   r.feed.pending = gen; r.feed.id = id; r.feed.counts = COUNTS;
-  const a = await r.link.feedDry({ id, gen, ...extra });
+  const a = await r.link.feedDry({ id, gen, ...OWN_EXP, ...extra });
   expect(a.status).toBe("posted");
   return structuredClone(r.msg(a.message!));
 }
@@ -36,7 +38,7 @@ describe("the site filter's card (Cain 0.27.6)", () => {
     expect(m.content).not.toMatch(/docker|sudo|\/data\/|bun |enable/);
     expect(r.buttons(m.id)).toEqual(["Turn on", "Keep off"]);
     expect(r.ids(m.id)).toEqual([on(), off()]);
-    expect((await r.link.feedDry({ id: RUN_A, gen: GEN_1 })).status).toBe("open");
+    expect((await r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP })).status).toBe("open");
     expect(r.posts()).toBe(1);
     expect((await feedCard(rig(), RUN_A, GEN_1, { why: "again" })).content).toContain("This is your filter run again");
     expect((await feedCard(rig(), RUN_A, GEN_1, { why: "vocab" })).content).toContain("Many new rows would go up only through a word list");
@@ -55,16 +57,16 @@ describe("the site filter's card (Cain 0.27.6)", () => {
   test("a card goes only to the request pending names; another, none or an unreadable pending is refused; bad input too", async () => {
     const r = rig();
     r.feed.pending = GEN_2;
-    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1 })).rejects.toThrow("another filter run waits");
+    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP })).rejects.toThrow("another filter run waits");
     r.feed.pending = null;
-    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1 })).rejects.toThrow("no filter run waits");
+    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP })).rejects.toThrow("no filter run waits");
     r.feed.bad = true;
-    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1 })).rejects.toThrow("can't be read");
+    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP })).rejects.toThrow("can't be read");
     r.feed.bad = false; r.feed.pending = GEN_1;
-    await expect(r.link.feedDry({ id: "x", gen: GEN_1 })).rejects.toThrow("16 hex");
-    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1, why: "x" })).rejects.toThrow("again or vocab");
+    await expect(r.link.feedDry({ id: "x", gen: GEN_1, ...OWN_EXP })).rejects.toThrow("16 hex");
+    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP, why: "x" })).rejects.toThrow("again or vocab");
     r.feed.id = "f".repeat(16);
-    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1 })).rejects.toThrow("another filter run waits");
+    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP })).rejects.toThrow("another filter run waits");
     expect(r.posts()).toBe(0);
   });
 
@@ -108,11 +110,13 @@ describe("design 2: a tap changes nothing unless Discord confirmed the acknowled
     d.feedCommit = async (w: any, g: any) => { order.push("commit"); seen = r.state().messages[m.id].feedDry!.taps; return orig(w, g); };
     expect(await r.tap(m, on())).toBe("filter enabled");
     expect(order.filter(Boolean)).toEqual(["ack", "commit", "edit", "follow-up"]);
-    expect(Object.values(seen)).toEqual([{ which: "enabled", at: r.t.now, app: expect.any(String), token: "t" }]);
+    // The intent carries the request's whole binding; its token stays in memory only (review round 1, items 6 and 11).
+    expect(Object.values(seen)).toEqual([{ which: "enabled", at: r.t.now, bind: { id: RUN_A, gen: GEN_1, ...OWN_EXP } }]);
+    expect(JSON.stringify(r.state())).not.toContain('"token"');
     expect(r.msg(m.id).content.endsWith(`\n\n${FEED_ON_LINE}`)).toBe(true);
     expect(r.msg(m.id).components).toEqual([]);
     expect(texts(r)).toEqual([FEED_ON_LINE]);
-    expect(r.state().messages[m.id].feedDry).toEqual({ id: RUN_A, gen: GEN_1 });
+    expect(r.state().messages[m.id].feedDry).toEqual({ id: RUN_A, gen: GEN_1, ...OWN_EXP });
     expect(r.relayed).toEqual([]);   // nothing for Cain to say: the card says it
     expect(await r.tap(m, off())).toMatch(/^dead/);
     expect(r.feed.commits).toBe(1);
@@ -146,16 +150,96 @@ describe("design 2: a tap changes nothing unless Discord confirmed the acknowled
     expect(r.feed.commits).toBe(1);
   });
 
-  test("an intent whose commit never ran (the link stopped mid-tap) is settled as nothing changed", async () => {
+  test("item 11: an intent whose commit never ran (the link restarted mid-tap) is settled as nothing changed; with no token, the alarm tells him", async () => {
     const r = rig();
     const m = await feedCard(r);
     const s = r.state();
-    s.messages[m.id].feedDry!.taps = { "77": { which: "enabled", at: r.t.now, app: "999", token: "t7" } };
+    s.messages[m.id].feedDry!.taps = { "77": { which: "enabled", at: r.t.now, bind: { id: RUN_A, gen: GEN_1, ...OWN_EXP } } };
     (r.link as any).d.save(s);
+    r.alarmRefuse.n = 1;
     await r.link.feedDryConfirmOwed();
-    expect(texts(r)).toEqual([FEED_LOST]);
+    // notice.sh didn't take it: kept, settled, not told yet.
+    expect(r.alarms).toEqual([]);
+    expect(r.state().messages[m.id].feedDry!.taps!["77"]).toMatchObject({ say: FEED_LOST });
+    expect(r.state().messages[m.id].feedDry!.taps!["77"].told).toBeUndefined();
+    await r.link.feedDryConfirmOwed();
+    await r.link.feedDryConfirmOwed();
+    expect(texts(r)).toEqual([]);
+    expect(r.alarms).toEqual(["surface-card: a reply to your tap on its card couldn't be sent"]);
+    expect(r.state().messages[m.id].feedDry!.taps).toBeUndefined();
     expect(r.state().messages[m.id].outcome).toBeUndefined();
     expect(r.buttons(m.id)).toEqual(["Turn on", "Keep off"]);
+  });
+
+  test("item 2: an unresolved intent is checked against its deadline too: told once, kept until it settles, never told again", async () => {
+    const r = rig();
+    const m = await feedCard(r);
+    r.saveFail.in = 2;
+    expect(await r.tap(m, on())).toBe("done: settled later");
+    r.feed.answersBad = true;
+    await r.link.feedDryConfirmOwed();
+    expect(r.alarms).toEqual([]);
+    r.t.now += 15 * MIN;
+    await r.link.feedDryConfirmOwed();
+    await r.link.feedDryConfirmOwed();
+    expect(r.alarms).toEqual(["surface-card: a reply to your tap on its card couldn't be sent"]);
+    const tap = Object.values(r.state().messages[m.id].feedDry!.taps!)[0];
+    expect([tap.told, tap.say]).toEqual([true, undefined]);
+    r.feed.answersBad = false;
+    await r.link.feedDryConfirmOwed();
+    expect(r.state().messages[m.id].feedDry!.taps).toBeUndefined();
+    expect(r.msg(m.id).content.endsWith(FEED_ON_LINE)).toBe(true);
+    expect(texts(r)).toEqual([]);
+    expect(r.alarms.length).toBe(1);
+  });
+
+  test("item 4: an answer file that can't be read blocks the tap: he's told it can't be saved and he's been alerted, never to tap again", async () => {
+    const r = rig();
+    const m = await feedCard(r);
+    r.feed.blocked = true;
+    expect(await r.tap(m, on())).toBe("refused: blocked");
+    expect(texts(r)).toEqual([FEED_BLOCKED]);
+    expect(FEED_BLOCKED).not.toMatch(/tap again/i);
+    expect(r.buttons(m.id)).toEqual(["Turn on", "Keep off"]);
+  });
+
+  test("item 3: an open card is checked in Discord: posted again only once Discord says it was deleted; a check that can't tell fails the ask", async () => {
+    const r = rig();
+    const m = await feedCard(r);
+    expect((await r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP })).status).toBe("open");
+    r.failing.add(`GET /channels/`);
+    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP })).rejects.toThrow("discord 500");
+    r.failing.clear();
+    expect(r.posts()).toBe(1);
+    r.spy.onCall = (method, path) => { if (method === "GET" && path.endsWith(`/messages/${m.id}`)) throw new Error("discord 404: Unknown Message"); };
+    const again = await r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP });
+    r.spy.onCall = null;
+    expect(again.status).toBe("posted");
+    expect(again.message).not.toBe(m.id);
+    expect(r.posts()).toBe(2);
+    expect(r.state().messages[m.id]).toMatchObject({ outcome: "expired", buttons: false });
+    expect((await r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP })).status).toBe("open");
+  });
+
+  test("item 6: the card goes only for pending's whole binding: another filter digest or exporter is another run", async () => {
+    const r = rig();
+    r.feed.pending = GEN_1; r.feed.id = RUN_A;
+    for (const x of [{ owner: "3".repeat(16) }, { exporter: "3".repeat(16) }])
+      await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1, ...OWN_EXP, ...x })).rejects.toThrow("another filter run waits");
+    await expect(r.link.feedDry({ id: RUN_A, gen: GEN_1 })).rejects.toThrow("16 hex");
+    expect(r.posts()).toBe(0);
+  });
+
+  test("item 13: a request that ends without an answer has its card retired, the current one kept", async () => {
+    const r = rig();
+    const a = await feedCard(r, RUN_A, GEN_1);
+    expect(await r.link.feedDry({ end: true, keep: GEN_1 })).toEqual({ status: "ended", said: "" });
+    expect(r.buttons(a.id)).toEqual(["Turn on", "Keep off"]);
+    expect(await r.link.feedDry({ end: true })).toEqual({ status: "ended", said: "" });
+    expect(r.msg(a.id).content.endsWith(FEED_ENDED)).toBe(true);
+    expect(r.msg(a.id).components).toEqual([]);
+    expect(await r.tap(a, on())).toMatch(/^dead/);
+    expect(r.feed.commits).toBe(0);
   });
 
   test("every outcome that changed nothing is told as a follow-up, and the card stays up", async () => {
@@ -233,7 +317,7 @@ describe("design 2: a tap changes nothing unless Discord confirmed the acknowled
     r.failing.delete("PATCH");
     await (r.link as any).stripDue();
     expect(r.msg(m.id).content.endsWith(FEED_ON_LINE)).toBe(true);
-    expect(r.state().messages[m.id].feedDry).toEqual({ id: RUN_A, gen: GEN_1 });
+    expect(r.state().messages[m.id].feedDry).toEqual({ id: RUN_A, gen: GEN_1, ...OWN_EXP });
     expect(r.feed.commits).toBe(1);
   });
 });
@@ -241,6 +325,7 @@ describe("design 2: a tap changes nothing unless Discord confirmed the acknowled
 // The switch on disk: a temp feed folder, the real flock.
 const C0 = { rowsIn: 10, term: 1, word: 1, other: 0, up: 8, vocab: 0, allow: 0 };
 const OWNER = "1".repeat(16), EXP = "2".repeat(16);
+const B = (gen: string, more: object = {}) => ({ id: RUN_A, gen, owner: OWNER, exporter: EXP, ...more });
 function folder(gen = GEN_1) {
   const dir = mkdtempSync(join(tmpdir(), "feed-switch-"));
   writeFileSync(join(dir, "pending"), pendingText({ gen, id: RUN_A, owner: OWNER, exporter: EXP, at: Date.UTC(2026, 11, 1), counts: C0 }));
@@ -250,27 +335,27 @@ function folder(gen = GEN_1) {
 describe("design 3: one answer per run, exclusive (feed/switch.ts commit)", () => {
   test("done writes the whole binding and consumes pending; already; the opposite answer is refused", async () => {
     const dir = folder();
-    expect(await commit(dir, "enabled", GEN_1)).toEqual({ status: "done", id: RUN_A });
+    expect(await commit(dir, "enabled", B(GEN_1))).toEqual({ status: "done", id: RUN_A });
     expect(readFileSync(join(dir, "enabled"), "utf8")).toBe(`${RUN_A} ${GEN_1} ${OWNER} ${EXP}\n`);
     expect(existsSync(join(dir, "pending"))).toBe(false);
-    expect(await commit(dir, "enabled", GEN_1)).toEqual({ status: "already", id: RUN_A });
-    expect(await commit(dir, "declined", GEN_1)).toEqual({ status: "decided", id: RUN_A, was: "enabled" });
+    expect(await commit(dir, "enabled", B(GEN_1))).toEqual({ status: "already", id: RUN_A });
+    expect(await commit(dir, "declined", B(GEN_1))).toEqual({ status: "decided", id: RUN_A, was: "enabled" });
     expect(existsSync(join(dir, "declined"))).toBe(false);
     const d2 = folder();
-    expect((await commit(d2, "declined", GEN_1)).status).toBe("done");
+    expect((await commit(d2, "declined", B(GEN_1))).status).toBe("done");
     writeFileSync(join(d2, "pending"), pendingText({ gen: GEN_1, id: RUN_A, owner: OWNER, exporter: EXP, at: 1, counts: C0 }));
-    expect(await commit(d2, "enabled", GEN_1)).toEqual({ status: "decided", id: RUN_A, was: "declined" });
+    expect(await commit(d2, "enabled", B(GEN_1))).toEqual({ status: "decided", id: RUN_A, was: "declined" });
     expect(existsSync(join(d2, "enabled"))).toBe(false);
   });
 
   test("none, other, an unreadable pending, and a bad generation", async () => {
     const dir = folder(GEN_2);
-    expect((await commit(dir, "enabled", GEN_1)).status).toBe("other");
+    expect((await commit(dir, "enabled", B(GEN_1))).status).toBe("other");
     writeFileSync(join(dir, "pending"), "{");
-    expect((await commit(dir, "enabled", GEN_1)).status).toBe("unreadable");
+    expect((await commit(dir, "enabled", B(GEN_1))).status).toBe("unreadable");
     const none = mkdtempSync(join(tmpdir(), "feed-switch-"));
-    expect((await commit(none, "enabled", GEN_1)).status).toBe("none");
-    expect((await commit(none, "enabled", "zz")).status).toBe("failed");
+    expect((await commit(none, "enabled", B(GEN_1))).status).toBe("none");
+    expect((await commit(none, "enabled", B("zz"))).status).toBe("failed");
   });
 
   test("an unreadable or invalid answer file refuses, never treated as absent", async () => {
@@ -278,8 +363,8 @@ describe("design 3: one answer per run, exclusive (feed/switch.ts commit)", () =
       for (const name of ["enabled", "declined"]) {
         const dir = folder();
         if (bad === "dir") mkdirSync(join(dir, name)); else writeFileSync(join(dir, name), bad);
-        const r = await commit(dir, name === "enabled" ? "declined" : "enabled", GEN_1);
-        expect(r.status).toBe("unreadable");
+        const r = await commit(dir, name === "enabled" ? "declined" : "enabled", B(GEN_1));
+        expect(r.status).toBe("blocked");
         expect(existsSync(join(dir, "pending"))).toBe(true);
         expect(readDecision(dir, name).state).toBe("bad");
       }
@@ -288,14 +373,40 @@ describe("design 3: one answer per run, exclusive (feed/switch.ts commit)", () =
 
   test("a sync error after the rename is read back: done when the answer is on disk, uncertain when it isn't", async () => {
     const dir = folder();
-    const after = await commit(dir, "enabled", GEN_1, { write: (p, b) => { writeSynced(p, b); throw new Renamed("EIO"); } });
+    const after = await commit(dir, "enabled", B(GEN_1), { write: (p, b) => { writeSynced(p, b); throw new Renamed("EIO"); } });
     expect(after).toEqual({ status: "done", id: RUN_A });
     const d2 = folder();
-    const lost = await commit(d2, "enabled", GEN_1, { write: () => { throw new Renamed("EIO"); } });
+    const lost = await commit(d2, "enabled", B(GEN_1), { write: () => { throw new Renamed("EIO"); } });
     expect(lost.status).toBe("uncertain");
     expect(existsSync(join(d2, "pending"))).toBe(true);
     const d3 = folder();
-    expect((await commit(d3, "enabled", GEN_1, { write: () => { throw new Error("ENOSPC"); } })).status).toBe("failed");
+    expect((await commit(d3, "enabled", B(GEN_1), { write: () => { throw new Error("ENOSPC"); } })).status).toBe("failed");
+  });
+});
+
+describe("review round 1 of 0.27.6: the switch's binding and its sync", () => {
+  test("item 6: the whole binding is compared: pending with another filter digest or exporter is another run, and an answer for one is no answer for the other", async () => {
+    for (const x of [{ owner: "3".repeat(16) }, { exporter: "3".repeat(16) }, { id: "4".repeat(16) }]) {
+      const dir = folder();
+      expect((await commit(dir, "enabled", B(GEN_1, x))).status).toBe("other");
+      expect(existsSync(join(dir, "enabled"))).toBe(false);
+      expect(existsSync(join(dir, "pending"))).toBe(true);
+      // An answer kept for this generation under another binding: no answer for this request, and pending is kept.
+      writeFileSync(join(dir, "enabled"), `${RUN_A} ${GEN_1} ${OWNER} ${EXP}\n`);
+      writeFileSync(join(dir, "pending"), pendingText({ gen: GEN_1, id: RUN_A, owner: OWNER, exporter: EXP, at: 1, counts: C0, ...x }));
+      expect((await commit(dir, "declined", B(GEN_1, x))).status).toBe("done");
+    }
+  });
+
+  test("item 10: the folder's sync is tried again; if it still fails, the commit is uncertain even when the answer reads back", async () => {
+    const dir = folder();
+    let n = 0;
+    const r = await commit(dir, "enabled", B(GEN_1), { write: (p, b) => { writeSynced(p, b); throw new Renamed("EIO"); }, sync: () => { n++; throw new Error("EIO"); } });
+    expect(r.status).toBe("uncertain");
+    expect(n).toBe(1);
+    expect(existsSync(join(dir, "pending"))).toBe(true);
+    // A sync that takes after the failed one: done.
+    expect((await commit(folder(), "enabled", B(GEN_1), { write: (p, b) => { writeSynced(p, b); throw new Renamed("EIO"); }, sync: () => {} })).status).toBe("done");
   });
 });
 
@@ -306,11 +417,11 @@ describe("design 1: the answers lock is apart from the tick lock", () => {
     expect(tick).not.toBeNull();
     const held = takeLock(join(dir, ".answers.lock"))!;
     const t0 = Date.now();
-    expect((await commit(dir, "enabled", GEN_1, { tries: 3 })).status).toBe("busy");
+    expect((await commit(dir, "enabled", B(GEN_1), { tries: 3 })).status).toBe("busy");
     expect(Date.now() - t0).toBeGreaterThanOrEqual(450);
     expect(existsSync(join(dir, "enabled"))).toBe(false);
     closeSync(held);
-    expect((await commit(dir, "enabled", GEN_1)).status).toBe("done");
+    expect((await commit(dir, "enabled", B(GEN_1))).status).toBe("done");
     closeSync(tick);
   });
 });

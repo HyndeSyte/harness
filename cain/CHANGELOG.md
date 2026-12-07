@@ -7,6 +7,9 @@
 - A run is either turned on or kept off, never both, and your answer only ever counts for that exact run under the filter it was made with. A newer run gets its own card, which replaces the old one.
 - If the card can't be posted, or a reply to your tap can't be sent, an alarm says so, and the App's documentation has the one command for the Pi that does the same as Turn on.
 - A filter run that was already waiting when you install this is checked once more, and the new run comes to you as a card.
+- Since its first outside review: after an update of the App's site filter code, a run waiting for your tap is retired with its card and a fresh one comes to you; a card you deleted in Discord comes back within the hour; a card that ends without your answer loses its buttons.
+- If the file that keeps your answer can't be read, your site stays paused, your tap says your answer can't be saved right now, and an alarm names the file and the one command for the Pi that clears it. It clears by itself once the file reads again.
+- A reply to your tap that can't reach you, even after a restart of the App, raises the card's alarm once. That alarm now has its own place and clears once the card gets through or its run ends.
 
 ## 0.27.5
 

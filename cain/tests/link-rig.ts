@@ -70,11 +70,12 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   // fail (the write failed), uncertain (renamed, its folder's sync failed, not read back), already, decided, none, other or done.
   // throws: the commit itself throws; hold: the commit waits until released (a tap in flight).
   const feed = { pending: null as string | null, id: "0123456789abcdef", bad: false, answersBad: false, busy: false, fail: false, uncertain: false,
-    enabled: [] as string[], declined: [] as string[], commits: 0, throws: false,
+    enabled: [] as string[], declined: [] as string[], commits: 0, throws: false, blocked: false,
     counts: { rowsIn: 1, term: 0, word: 0, other: 0, up: 1, vocab: 0, allow: 0 } };
   // The link's records fail to save: the n-th save from now throws (0: none fails).
   const saveFail = { in: 0 };
   const alarms: string[] = [];                        // the App's alarms the link raised (kind: cause)
+  const alarmRefuse = { n: 0 };                       // notice.sh doesn't take the next n alarms
   const harnessDown = { down: false };                // the calendar specialist doesn't take taps
   const relayFail = { n: 0 };                         // Cain's next n lines fail to queue (a disk error)
   const t = { now: opts.now ?? NOV11_8AM };
@@ -199,8 +200,10 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
     keyKnown: opts.keyCheck ? async () => { github.keyAsked++; return github.key; } : undefined,
     feedPending: () => (feed.bad ? { state: "bad" as const, why: "it isn't JSON" } : feed.pending
       ? { state: "ok" as const, rec: { gen: feed.pending, id: feed.id, owner: "1".repeat(16), exporter: "2".repeat(16), at: 1, counts: feed.counts } } : { state: "none" as const }),
-    feedCommit: async (which: "enabled" | "declined", gen: string) => {
+    feedCommit: async (which: "enabled" | "declined", b: { gen: string }) => {
+      const gen = b.gen;
       feed.commits++;
+      if (feed.blocked) return { status: "blocked" as const, why: "an answer can't be read: declined isn't one decision" };
       if (feed.throws) throw new Error("EIO");
       if (feed.answersBad) return { status: "unreadable" as const, why: "an answer can't be read: enabled isn't one decision" };
       if (feed.busy) return { status: "busy" as const, why: "the site's feed is running" };
@@ -215,8 +218,8 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
       feed[which].push(gen); feed.pending = null;
       return { status: "done" as const, id: feed.id };
     },
-    feedDecided: (gen: string) => { if (feed.answersBad) throw new Error("enabled isn't one decision"); return feed.enabled.includes(gen) ? "enabled" as const : feed.declined.includes(gen) ? "declined" as const : null; },
-    alarm: (kind: string, cause: string) => { alarms.push(`${kind}: ${cause}`); },
+    feedDecided: ({ gen }: { gen: string }) => { if (feed.answersBad) throw new Error("enabled isn't one decision"); return feed.enabled.includes(gen) ? "enabled" as const : feed.declined.includes(gen) ? "declined" as const : null; },
+    alarm: (kind: string, cause: string) => { if (alarmRefuse.n > 0) { alarmRefuse.n--; return false; } alarms.push(`${kind}: ${cause}`); return true; },
     report: (x: any) => { reports.push(copy(x)); },
     transcripts: () => sent,
     writeReplay: (x: any) => { replays.push(copy(x)); return "/data/work/gate-replay.json"; },
@@ -238,7 +241,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   const r = {
     get link() { return link; },
     calls, relayed, harness, posted, logs, files, pulls, failing, refusing, limited, lose, hang, gate, beyond, t, tap, his, snowflake, stop, harnessDown, github, relayFail,
-    reports, replays, sent, discord, limitN, spy, reviews, refuseFlag, feed, saveFail, alarms,
+    reports, replays, sent, discord, limitN, spy, reviews, refuseFlag, feed, saveFail, alarms, alarmRefuse,
     release: () => { gate.posts = false; gate.history = false; gate.identity = false; for (const ok of waiting.splice(0)) ok(); },
     go: () => { github.hold = false; for (const ok of landWaiting.splice(0)) ok(); },
     reads: () => calls.filter((c) => c.method === "GET" && c.path.startsWith(`/channels/${DM}/messages?`)).length,

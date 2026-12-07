@@ -101,14 +101,16 @@ describe("each caller opens only its own routes", () => {
     const f = rootFetch({ link: r.link, toHarness: async () => true });
     const id = "0123456789abcdef", gen = "00112233445566ff";
     r.feed.pending = gen; r.feed.id = id;
+    // The whole binding (review round 1, item 6): the rig's pending carries this filter digest and exporter.
+    const oe = { owner: "1".repeat(16), exporter: "2".repeat(16) };
     for (const body of [{ id: "xyz", gen }, { id }, { gen }, { id, gen: "nope" }, { id, gen, why: "later" }, { id: "fedcba9876543210", gen },
-      { id, gen: "ffeeddccbbaa0099" }]) {
-      const res = await f(new Request("http://link/feed-dry", { method: "POST", body: JSON.stringify(body) }));
+      { id, gen: "ffeeddccbbaa0099" }, { id, gen, owner: null }, { id, gen, exporter: "3".repeat(16) }]) {
+      const res = await f(new Request("http://link/feed-dry", { method: "POST", body: JSON.stringify({ ...oe, ...body }) }));
       expect(res.status).toBe(400);
     }
     expect(r.posts()).toBe(0);
     // Counts in the request are ignored: the card's counts are pending's own.
-    const ok = await f(new Request("http://link/feed-dry", { method: "POST", body: JSON.stringify({ id, gen, counts: { rowsIn: 999 } }) }));
+    const ok = await f(new Request("http://link/feed-dry", { method: "POST", body: JSON.stringify({ id, gen, ...oe, counts: { rowsIn: 999 } }) }));
     expect((await ok.json()).status).toBe("posted");
     expect(Object.values(r.posted).some((m: any) => m.content.includes("999"))).toBe(false);
   });

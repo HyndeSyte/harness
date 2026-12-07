@@ -334,8 +334,8 @@ const link = new Link({
   clearDrill: () => { try { const was = drillStore.clearRefused(); if (was) console.log("[cain] link: the owner cleared the refused drill intent: installs go as usual again"); return was; } catch { return false; } },
   // Cain 0.27.6: the site filter's switch (feed/switch.ts)
   feedPending: () => readPending(FEED_DIR),
-  feedCommit: (which, gen) => feedCommit(FEED_DIR, which, gen),
-  feedDecided: (gen) => decidedFor(FEED_DIR, gen),
+  feedCommit: (which, b) => feedCommit(FEED_DIR, which, b),
+  feedDecided: (b) => decidedFor(FEED_DIR, b),
   report: (r) => { void appendGate({ at: Date.now(), ...r }, GATE_LOG, GATE_LOG_MAX, (line) => console.log(`[cain] link: ${line}`)); },
   transcripts: (since) => readTranscripts(TRANSCRIPTS, since),
   writeReplay: (r) => writeReplayReport(r),
