@@ -181,6 +181,9 @@
 #   keeper.sh connector --item P41 "what waits"
 #                                        the one notice that Claude's Home Assistant connector needs
 #                                        him to sign in again, with a button to its settings
+#   keeper.sh site-devices               the devices that may answer his cards from his site: id and label each
+#   keeper.sh site-forget <id or label>  takes that device off ("forget my iPad"), with its keys: by its id, or by its
+#                                        label when only one device has it. Adding a device is only ever his own tap
 #   keeper.sh review-grant ...         retired in 0.19.1: the link answers that grants are retired
 #   keeper.sh drill-arm <exit-on-start|verdict-fail> <version>
 #                                        (Keeper 0.1.13) posts Dane the drill card for the Keeper App: his tap on it,
@@ -231,6 +234,7 @@ case "$cmd" in
   fastpath) url="$harness/fastpath"; ctx=harness-handover-v1 ;;
   show|ask|ship|answered|replied|morning|stopped|check|reply|replay|connector|review-grant|drill-arm) url="$link/$cmd"; ctx=harness-relay-v1 ;;
   card) url="$link/look"; ctx=harness-relay-v1 ;;   # the link's /card is the specialist's
+  site-devices|site-forget) url="$link/$cmd"; ctx=harness-relay-v1 ;;
   key-expiry|key-ack) url="$link/key-note"; ctx=harness-relay-v1 ;;
   *) echo '{"status":"error","said":"unknown command"}'; exit 2 ;;
 esac
@@ -406,6 +410,10 @@ case "$cmd" in
   replay)   body=$(jq -nc --arg d "${1:-}" '{days: ($d | tonumber? // 14)}') ;;
   key-expiry|key-ack) body=$(jq -nc --arg c "$cmd" --arg n "${1:-}" --arg d "${2:-}" '{cmd: $c, name: $n, date: $d}') ;;
   connector) body=$(jq -nc --arg t "${1:-}" --arg it "$item" '{item: $it, text: $t}') ;;
+  site-devices) body='{}' ;;
+  site-forget)
+    [ -n "${1:-}" ] || { echo '{"status":"error","said":"site-forget takes the device: its id, or its label as site-devices lists it (\"Safari on iPad\")"}'; exit 2; }
+    body=$(jq -nc --arg d "$1" '{device: $d}') ;;
   drill-arm)
     case "${1:-}" in exit-on-start|verdict-fail) ;; *) echo '{"status":"error","said":"drill-arm takes exit-on-start or verdict-fail, then the Cain version"}'; exit 2 ;; esac
     [[ "${2:-}" =~ ^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}$ ]] || { echo '{"status":"error","said":"drill-arm takes the Cain version the drill release carries, like 0.19.1"}'; exit 2; }

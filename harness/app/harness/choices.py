@@ -92,6 +92,38 @@ def card_role(db, buttons, *, edit: bool = False) -> str:
     return "question"
 
 
+# Cain 0.28.0 review round 2 (answering from his site): the choices whose effect lasts beyond his calendar, so an answer
+# from his site needs his passkey (Face ID or Windows Hello) for them: they change settings or rules, turn on or loosen
+# what goes through without a card, open a calendar without its version check, or move, restore or re-clock the
+# specialist's records. Every other choice, and every Approve and Decline of a calendar change, is ordinary.
+STRONG_KINDS = frozenset({"settings_approve", "rule_approve", "rule_keep_new", "family_add_enable", "family_add_loosen",
+                          "calendar_change_fast_on", "calendar_change_gate_open", "migration_override",
+                          "migration_restore", "migration_clock"})
+LINK_PREFIX = "k:"                       # what Cain's link sees of a button's data (discord_chat.PREFIX)
+
+
+def ordinary_ids(db, buttons) -> list[str]:
+    """Cain 0.28.0 review round 2: the custom ids (as Cain's link sees them, "k:" + data) of a card's buttons that an
+    answer from his site may make without his passkey: an approval's Approve or Decline (a, d), and a choice whose
+    kind isn't in STRONG_KINDS. A button the ledger can't place stays strong, as does any other kind of button; the
+    link counts every choice strong when none is listed."""
+    out = []
+    for row in (buttons or []):
+        for b in row:
+            if len(b) < 2:
+                continue
+            data = str(b[1])
+            nonce = parse(data)
+            if nonce is None:
+                if data.split(":", 1)[0] in ("a", "d"):
+                    out.append(LINK_PREFIX + data)
+                continue
+            got = db.execute("SELECT kind FROM choices WHERE nonce=?", (nonce,)).fetchone()
+            if got is not None and got["kind"] in KINDS and got["kind"] not in STRONG_KINDS:
+                out.append(LINK_PREFIX + data)
+    return out
+
+
 @dataclass(frozen=True)
 class ChoiceVerdict:
     ok: bool

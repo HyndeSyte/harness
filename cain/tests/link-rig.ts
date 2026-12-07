@@ -145,6 +145,12 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
       if (body.content !== undefined || discord.marksButtonEdits) m.edited_timestamp = new Date(t.now).toISOString();
       return copy(m);
     }
+    // A deferred tap's update: the interaction's original response is the tapped message (0.28.0 review round 2).
+    if (method === "PATCH" && /^\/webhooks\/[^/]+\/[^/]+\/messages\/@original$/.test(path) && posted[tapped]) {
+      if (body?.content !== undefined) posted[tapped].content = body.content;
+      if (body?.components !== undefined) posted[tapped].components = body.components;
+      return copy(posted[tapped]);
+    }
     if (method === "POST" && path.startsWith("/interactions/")) {
       if (hang.interactions) return new Promise(() => {});
       if (refuseFlag.readOnly && body?.data?.flags !== undefined && (body.data.flags & ~(4 | 64 | 4096 | 32768))) throw new Error("discord 400: Invalid Form Body (fields: data.flags)");
