@@ -6,6 +6,7 @@ import { createHash, createHmac, generateKeyPairSync } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { Readable } from "node:stream";
 import { dirname, join, resolve, win32 as pathWin32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -69,8 +70,9 @@ setDefaultTimeout(120_000);
 // processes, so the pcjobs-windows job runs two processes at once, each with PCJOBS_SHARD=<k>/2. A
 // shard keeps every second top-level group, counted in file order; nested groups go with their parent.
 // Unset (Linux, and by hand), every group runs. The variable is taken out of the environment at once,
-// so no process a test starts sees it. Sharded, a test outside every group throws: it would run in
-// every shard, or in none if a later change put it in a skipped group's place.
+// so no process a test starts sees it. A test outside every group throws, sharded or not (so Linux, which
+// runs unsharded, catches it first): sharded it would run in every shard, or in none if a later change put
+// it in a skipped group's place.
 const SHARD = ((v) => {
   delete process.env.PCJOBS_SHARD;
   if (v === undefined) return null;
@@ -78,27 +80,53 @@ const SHARD = ((v) => {
   if (!m || +m[1] > +m[2]) throw new Error(`PCJOBS_SHARD must be <k>/<n>, 1 <= k <= n: ${v}`);
   return { k: +m[1], n: +m[2] };
 })(process.env.PCJOBS_SHARD);
+// The shard check (Dec 7, review round 1): with PCJOBS_NAMES=<file> every test this process registers
+// appends its full name (its groups' names, then its own, as one JSON array a line); with PCJOBS_LIST_ONLY=1
+// as well, nothing is registered but one placeholder, so the run only lists. pcjobs-shards.ts compares the
+// shards' lists with the unsharded one. Both are taken out of the environment at once, like PCJOBS_SHARD.
+const NAMES = process.env.PCJOBS_NAMES || null, LIST_ONLY = process.env.PCJOBS_LIST_ONLY === "1";
+delete process.env.PCJOBS_NAMES;
+delete process.env.PCJOBS_LIST_ONLY;
+if (LIST_ONLY && !NAMES) throw new Error("PCJOBS_LIST_ONLY needs PCJOBS_NAMES");
+if (LIST_ONLY) bunTest("listing the tests only (PCJOBS_LIST_ONLY)", () => {});
 let depth = 0;
 let groups = 0;
+let path: string[] = [];
 type Group = (name: string, fn: () => void) => void;
 // Bun runs a nested group's body after its parent's body has returned, so every body, nested ones too,
-// counts itself in: a group or test met while any body runs is inside a group.
+// counts itself in: a group or test met while any body runs is inside a group. Its path is taken when the
+// group is declared, inside its parent's body, for the same reason.
 function group(d: Group, name: string, fn: () => void) {
   if (depth === 0) {
     const i = groups++;
     if (SHARD && i % SHARD.n !== SHARD.k - 1) return;
   }
-  d(name, () => { depth++; try { fn(); } finally { depth--; } });
+  const mine = [...path, name];
+  d(name, () => { const was = path; path = mine; depth++; try { fn(); } finally { depth--; path = was; } });
 }
-const describe: Group & { skipIf: (c: boolean) => Group } = Object.assign((name: string, fn: () => void) => group(bunDescribe, name, fn), {
+// The wrappers forward Bun's skip, only, todo, if and skipIf. Nothing else is forwarded (each, concurrent,
+// serial, failing and the rest): a call to one finds no such function and the file fails to load, on Linux
+// too, so add it here first, through group (describe) or inGroup (test), never around them.
+const describe = Object.assign((name: string, fn: () => void) => group(bunDescribe, name, fn), {
+  skip: ((name, fn) => group(bunDescribe.skip, name, fn)) as Group,
+  only: ((name, fn) => group(bunDescribe.only, name, fn)) as Group,
+  todo: ((name, fn) => group(bunDescribe.todo, name, fn)) as Group,
+  if: (c: boolean): Group => (name, fn) => group(bunDescribe.if(c), name, fn),
   skipIf: (c: boolean): Group => (name, fn) => group(bunDescribe.skipIf(c), name, fn),
 });
 type TestArgs = Parameters<typeof bunTest>;
 function inGroup(name: string) {
-  if (SHARD && depth === 0) throw new Error(`PCJOBS_SHARD is set and this test is outside every describe, so no one shard owns it: ${name}`);
+  if (depth === 0) throw new Error(`this test is outside every describe, so no one shard of the pcjobs-windows job owns it: ${name}`);
 }
-const test = Object.assign((...a: TestArgs) => { inGroup(a[0]); return bunTest(...a); }, {
-  skipIf: (c: boolean) => (...a: TestArgs) => { inGroup(a[0]); return bunTest.skipIf(c)(...a); },
+const wrapTest = (t: (...a: TestArgs) => unknown) => (...a: TestArgs) => {
+  inGroup(a[0]);
+  if (NAMES) appendFileSync(NAMES, JSON.stringify([...path, a[0]]) + "\n");
+  return LIST_ONLY ? undefined : t(...a);
+};
+const test = Object.assign(wrapTest(bunTest), {
+  skip: wrapTest(bunTest.skip), only: wrapTest(bunTest.only), todo: wrapTest(bunTest.todo as (...a: TestArgs) => unknown),
+  if: (c: boolean) => wrapTest(bunTest.if(c)),
+  skipIf: (c: boolean) => wrapTest(bunTest.skipIf(c)),
 });
 
 const OPT = resolve(import.meta.dir, "../rootfs/opt/cain");
@@ -6900,26 +6928,60 @@ describe("eighteenth review: the hook's margin measured on the PC, a strict pars
     expect(POLICY_VERSION).toBe("21");
   });
 
+  // The real launcher, with the test told each time its own reader has handled a tool call's event (Dec 7,
+  // review round 1 of the pull request that made these checks reliable): the worker's stdout listener is
+  // wrapped as launchSession adds it (its executor runs at once, inside this call), and once the wrapped
+  // listener has returned for a chunk holding a call, Session.useAt has that call, so ack-<id> is written
+  // in ackDir. The stand-in CLI starts the call's hook only after it (FAKE_ACK_DIR), so a hook can never
+  // start before its event was timed: the gap is always measured, and a loaded runner can only make it
+  // longer, never unmeasured. acks counts the calls acknowledged.
+  const observedLaunch = (argv: string[], cwd: string, timeoutMs: number, env: Record<string, string>, ackDir: string, acks: { n: number }) => {
+    const on = Readable.prototype.on;
+    let wrapped = 0;
+    Readable.prototype.on = function (this: Readable, ev: string | symbol, fn: (...a: any[]) => void) {
+      if (ev !== "data" || wrapped++) return on.call(this, ev, fn);
+      let buf = "";
+      return on.call(this, ev, (d: unknown) => {
+        fn(d);
+        buf += String(d);
+        for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 1);
+          if (!/"tool_use"/.test(line)) continue;
+          try { for (const c of JSON.parse(line)?.message?.content ?? []) if (c?.type === "tool_use") { writeFileSync(join(ackDir, `ack-${c.id}`), ""); acks.n++; } } catch { /* not one event */ }
+        }
+      });
+    } as typeof on;
+    try { return realLaunch(argv, cwd, timeoutMs, env); } finally {
+      Readable.prototype.on = on;
+      if (wrapped !== 1) throw new Error(`the session's stdout listener wasn't wrapped once (${wrapped})`);
+    }
+  };
   // The step's four sessions, each a real session process (the stand-in CLI) running the real nav-guard.
   const timingWorld = (fake: Record<string, string>, uptime: () => number | null = () => 60) => {
     const dir = mkdtempSync(join(tmpdir(), "hook-timing-"));
     const capture = join(dir, "capture");
     mkdirSync(capture);
+    const acks = { n: 0 };
     let k = 0;
-    const run = (prompt: string, env: Record<string, string>) => realLaunch([process.execPath, FAKE_CLI, prompt], dir, 30_000, {
-      PATH: process.env.PATH ?? "", ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}), ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
-      FAKE_WORKER: WORKER_FILE, FAKE_TIMEOUT_MS: String(LIM.timeout), PCW_HOOK_BUDGET_MS: String(LIM.budget), PCW_NAV_ALLOW: "[]",
-      PCW_NAV_LOG: join(dir, `nav-${++k}.jsonl`), PCW_ABORT_FILE: join(dir, `abort-${k}`), ...fake, ...env });
-    return { dir, capture, step: () => hookTimingStep(run, join(dir, "timing.jsonl"), capture, LIM, undefined, uptime) };
+    // Each session its own ack folder: every session's first call is toolu_1.
+    const run = (prompt: string, env: Record<string, string>) => {
+      const ackDir = join(dir, `acks-${++k}`);
+      mkdirSync(ackDir);
+      return observedLaunch([process.execPath, FAKE_CLI, prompt], dir, 30_000, {
+        PATH: process.env.PATH ?? "", ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}), ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
+        FAKE_WORKER: WORKER_FILE, FAKE_TIMEOUT_MS: String(LIM.timeout), PCW_HOOK_BUDGET_MS: String(LIM.budget), PCW_NAV_ALLOW: "[]", FAKE_ACK_DIR: ackDir,
+        PCW_NAV_LOG: join(dir, `nav-${k}.jsonl`), PCW_ABORT_FILE: join(dir, `abort-${k}`), ...fake, ...env }, ackDir, acks);
+    };
+    return { dir, capture, acks, step: () => hookTimingStep(run, join(dir, "timing.jsonl"), capture, LIM, undefined, uptime) };
   };
 
   test("hook_timing with a fake CLI: a small gap passes, the held hook's deny reaches the CLI, the overrun navigation is refused; the captured payloads replay clean", async () => {
-    // A gap is measured only when the call's event reached this process before its hook started. On a
-    // loaded runner this process can read the event late, and the step then says gap_unmeasured: that is
-    // the runner, not the hook, so the step runs again, at most three times in all (Dec 7, two shards).
-    let w = timingWorld({});
-    let line = await w.step();
-    for (let tries = 1; line.why === "gap_unmeasured" && tries < 3; tries++) line = await (w = timingWorld({})).step();
+    // One step, one result: every hook starts only after its call's event was timed (observedLaunch), so
+    // a gap_unmeasured here is a real failure, never the runner.
+    const w = timingWorld({});
+    const line = await w.step();
+    expect(w.acks.n).toBe(2 + WARM_SAMPLES);                                  // the held call, the warm calls, the overrun navigation
     expect(line).toMatchObject({ why: null, passed: true, budget_ms: LIM.budget, timeout_ms: LIM.timeout, margin_ms: LIM.margin,
       full_budget: { tried: true, blocked: true }, overrun: { tried: true, cli: "refused" } });
     expect(line.cold_gap_ms).not.toBeNull();
@@ -6932,7 +6994,7 @@ describe("eighteenth review: the hook's margin measured on the PC, a strict pars
     expect(readdirSync(w.capture).length).toBe(1 + WARM_SAMPLES);
     expect(payloadReplay(w.capture)).toEqual({ captured: 1 + WARM_SAMPLES, parsed: 1 + WARM_SAMPLES, agreed: 1 + WARM_SAMPLES, failures: [], passed: true });
     expect(existsSync(w.capture)).toBe(false);                                // replayed, then deleted
-  }, 150_000);
+  }, 90_000);
 
   test("hook_timing with a fake CLI: a cold start that eats the margin fails the step", async () => {
     const line = await timingWorld({ FAKE_DELAY_MS: "1700" }).step();
