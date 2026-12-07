@@ -49,7 +49,7 @@ import {
   type Theme,
   type ThemeCount,
 } from "../shared/v4";
-import { LINK_OWNERS, LINK_RECORDS } from "./link-records";
+import { LINK_RECORDS } from "./link-records";
 import {
   CHOICE_FIELDS,
   DEVICE_FIELDS,
@@ -2030,11 +2030,15 @@ export function parseWaiting(text: string): WaitingInput {
 // Fix round 2: a refusal says why (for the private report only), and the result is the same for the same records, so
 // the feed can tell when it changes (its upload key holds linkNoticesKey).
 export type LinkRead = { notices: RecordedNotices; why: null } | { notices: null; why: string };
+// The owners a reader accepts: any set of uids (a ReadonlySet does). Fix round 3: the signing path passes only ROOT_ONLY.
+export interface Owners {
+  has(uid: number): boolean;
+}
 const LINK_RECORDS_MAX = 8 << 20;
 const NOTICE_Q = /^(rotation|drill|drill-page|retry):/;
 const refused = (why: string): LinkRead => ({ notices: null, why });
 const modeText = (m: number) => (m & 0o7777).toString(8).padStart(4, "0");
-function parentProblem(path: string, owners: ReadonlySet<number>): string | null {
+function parentProblem(path: string, owners: Owners): string | null {
   let dir = dirname(resolvePath(path));
   for (;;) {
     let st;
@@ -2052,7 +2056,7 @@ function parentProblem(path: string, owners: ReadonlySet<number>): string | null
     dir = up;
   }
 }
-export function linkNotices(dm: string, path: string, owners: ReadonlySet<number>, now: number): LinkRead {
+export function linkNotices(dm: string, path: string, owners: Owners, now: number): LinkRead {
   if (!isSnowflake(dm)) return refused("the waiting feed's DM is not an id");
   const parent = parentProblem(path, owners);
   if (parent) return refused(`a parent directory: ${parent}`);
@@ -2504,9 +2508,13 @@ export function buildSnapshot(
   return buildWith(record, policy, now, revision, source, seen, waitingIn, null);
 }
 // Fix round 2 of 0.27.6: the signing path's builder (index.ts main). The same as buildSnapshot, and with a waiting input
-// it reads the link's records itself, at their fixed path with their fixed owner (link-records.ts), through linkNotices
-// at the snapshot's own time. The kinds it reads are made and kept here: against the snapshot object it returns
-// (BUILT_NOTICES), which gateBuiltForSigning and signGated alone read. No argument names a path, an owner or a kind.
+// it reads the link's records itself, at their fixed path (link-records.ts), owned by root alone (ROOT_ONLY), through
+// linkNotices. The kinds it reads are made and kept here: against the snapshot object it returns (BUILT_NOTICES), which
+// gateBuiltForSigning and signGated alone read. No argument names a path, an owner or a kind.
+// Fix round 3: whether a notice is still open is judged at the later of the snapshot's time and this process's own clock,
+// so a caller's made-at in the past can't keep a closed notice's fixed line; made_at stays the snapshot's metadata only.
+// The owner rule is this module's own: uid 0, in a frozen object never exported, so no importer can widen it.
+const ROOT_ONLY: Owners = Object.freeze({ has: (uid: number) => uid === 0 });
 export function buildSnapshotForSigning(
   record: string,
   policy: Policy,
@@ -2516,7 +2524,7 @@ export function buildSnapshotForSigning(
   seen: RowSeen | null = null,
   waitingIn: WaitingInput | null = null,
 ): BuiltV4 {
-  const read = waitingIn ? linkNotices(waitingIn.dm, LINK_RECORDS, LINK_OWNERS, now.getTime()) : null;
+  const read = waitingIn ? linkNotices(waitingIn.dm, LINK_RECORDS, ROOT_ONLY, Math.max(now.getTime(), Date.now())) : null;
   const built = buildWith(record, policy, now, revision, source, seen, waitingIn, read);
   return read ? { ...built, linkRecords: linkNoticesKey(read) } : built;
 }

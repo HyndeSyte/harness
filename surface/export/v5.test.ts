@@ -497,11 +497,35 @@ const noticeRecords = (kinds: Record<string, string>, o: Record<string, unknown>
   Object.fromEntries(Object.entries(kinds).map(([id, k]) => [id, { kind: "notice", question: `${k}:x`, ...OPEN, ...o }]));
 const read = (f: string, owners = OWNERS) => linkNotices(DM, f, owners, NOW.getTime());
 const recorded = (kinds: Record<string, string>, o: { dm?: string | null; mode?: number } = {}) => read(recordsFile(noticeRecords(kinds), o));
-// The test-only seam (link-records.ts): the signing path's fixed path and owner, replaced for one call by bun:test's
+// The test-only seam (link-records.ts): the signing path's fixed path, replaced for one call by bun:test's
 // mock.module and put back after. Nothing a library caller can import changes them.
-const REAL = { LINK_RECORDS: SEAM.LINK_RECORDS, LINK_OWNERS: SEAM.LINK_OWNERS };
-async function atRecords<T>(file: string, f: () => T | Promise<T>): Promise<T> {
-  mock.module("./link-records", () => ({ LINK_RECORDS: file, LINK_OWNERS: OWNERS }));
+// Fix round 3 of 0.27.6: the signing path accepts the link's records only when root owns them and every folder above
+// them, so the seam's copy is made root's: directly when this runs as root, otherwise through passwordless sudo (the CI
+// runner has it; without it these tests fail, never skip). The copy keeps the file's mode, plus read for all, so this
+// test's own user can read it; its folder is a fresh one under /opt, root's and writable by no one else.
+const asRoot = (args: string[]) => {
+  const r = Bun.spawnSync(process.getuid?.() === 0 ? args : ["sudo", "-n", ...args]);
+  if (r.exitCode !== 0) throw new Error(`as root: ${args.join(" ")}: ${r.stderr.toString().trim()}`);
+  return r.stdout.toString().trim();
+};
+let rootBase: string | null = null;
+let copies = 0;
+afterAll(() => { if (rootBase) asRoot(["rm", "-rf", rootBase]); });
+function rootCopy(file: string, owner = 0): string {
+  if (!rootBase) {
+    rootBase = asRoot(["mktemp", "-d", "/opt/link-records-test-XXXXXX"]);
+    asRoot(["chmod", "755", rootBase]);
+  }
+  const d = join(rootBase, String(++copies));
+  asRoot(["mkdir", "-m", "755", d]);
+  const out = join(d, "state.json");
+  asRoot(["install", "-o", String(owner), "-g", "0", "-m", ((lstatSync(file).mode & 0o7777) | 0o044).toString(8), file, out]);
+  return out;
+}
+const REAL = { LINK_RECORDS: SEAM.LINK_RECORDS };
+async function atRecords<T>(file: string, f: () => T | Promise<T>, owner = 0): Promise<T> {
+  const copy = rootCopy(file, owner);
+  mock.module("./link-records", () => ({ LINK_RECORDS: copy }));
   try {
     return await f();
   } finally {
@@ -590,10 +614,13 @@ describe("Cain 0.27.6: the link's own notices", () => {
     expect(lib.match(/GATED_NOTICES\.set\(/g)!.length).toBe(1);
     expect(lib.match(/buildWith\(/g)!.length).toBe(3); // its definition, buildSnapshot (null) and buildSnapshotForSigning
     expect(lib).toContain("return buildWith(record, policy, now, revision, source, seen, waitingIn, null);");
-    expect(lib).toContain("const read = waitingIn ? linkNotices(waitingIn.dm, LINK_RECORDS, LINK_OWNERS, now.getTime()) : null;");
-    expect(readFileSync(join(import.meta.dir, "link-records.ts"), "utf8")).toMatch(
-      /^export const LINK_RECORDS = "\/data\/link\/state\.json";\nexport const LINK_OWNERS: ReadonlySet<number> = new Set\(\[0\]\);$/m);
-    expect([REAL.LINK_RECORDS, [...REAL.LINK_OWNERS]]).toEqual(["/data/link/state.json", [0]]);
+    expect(lib).toContain("const read = waitingIn ? linkNotices(waitingIn.dm, LINK_RECORDS, ROOT_ONLY, Math.max(now.getTime(), Date.now())) : null;");
+    expect(lib).toContain("const ROOT_ONLY: Owners = Object.freeze({ has: (uid: number) => uid === 0 });");
+    expect(lib).not.toMatch(/export[^\n]*ROOT_ONLY/);
+    const seam = readFileSync(join(import.meta.dir, "link-records.ts"), "utf8");
+    expect(seam).toMatch(/^export const LINK_RECORDS = "\/data\/link\/state\.json";$/m);
+    expect(seam.match(/^export /gm)!.length).toBe(1);
+    expect(REAL.LINK_RECORDS).toBe("/data/link/state.json");
   });
 
   test("fix round 2: end to end, the exporter's main signs a notice row with its fixed line (through the test-only seam)", async () => {
@@ -664,10 +691,60 @@ describe("Cain 0.27.6: the link's own notices", () => {
       expect(read(f).notices!.size).toBe(0);
       expect(v5(await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, w))).waiting[0].text).toBe(WAITING_GENERIC);
     }
-    // The same test as the feed's and the sweep's, at the snapshot's own time: open a moment before it expires.
-    const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }, { expires: at + 1 }));
-    expect(listedInNeedsYou(JSON.parse(readFileSync(f, "utf8")).messages[MSG(1)], at)).toBe(true);
+    // The same test as the feed's and the sweep's, at the signer's own clock (fix round 3): open an hour before it expires.
+    const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }, { expires: Date.now() + 3_600_000 }));
+    expect(listedInNeedsYou(JSON.parse(readFileSync(f, "utf8")).messages[MSG(1)], Date.now())).toBe(true);
     expect(v5(await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, w))).waiting[0].text).toBe(NOTICE_LINES.get("drill"));
+  });
+
+  test("fix round 3: openness is judged at the signer's own clock: a notice whose expiry falls between made-at and now gets no fixed line", async () => {
+    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
+    const madeAt = Date.now() - 3_600_000;
+    const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }, { expires: madeAt + 60_000 }));
+    // Open at made-at by the shared test, and by the standalone reader asked at that time.
+    expect(listedInNeedsYou(JSON.parse(readFileSync(f, "utf8")).messages[MSG(1)], madeAt)).toBe(true);
+    expect(linkNotices(DM, f, OWNERS, madeAt).notices!.size).toBe(1);
+    const b = await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, new Date(madeAt), null, undefined, null, w));
+    expect(v5(b).waiting[0].text).toBe(WAITING_GENERIC);
+    expect(b.linkRecords).toBe("read: no open notices");
+    // made_at stays the caller's: metadata only.
+    expect(b.snapshot.made_at).toBe(new Date(madeAt).toISOString());
+  });
+
+  test("fix round 3: nothing the signing modules export can make the signing path accept records root doesn't own", async () => {
+    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
+    const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
+    const uid = 65534;
+    // Root's own copy is read.
+    expect(v5(await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, w))).waiting[0].text).toBe(NOTICE_LINES.get("drill"));
+    // Every export of the signing modules: a rebinding throws, and every exported set or map gets the uid added.
+    const LIB = await import("./lib");
+    const INDEX = await import("./index");
+    const RECORDS = await import("./link-records");
+    for (const ns of [LIB, INDEX, RECORDS, SEAM] as Record<string, unknown>[]) {
+      for (const k of Object.keys(ns)) {
+        expect(() => { Reflect.set(ns, k, { has: () => true }) || (() => { throw new Error("read-only"); })(); }).toThrow();
+        const v = ns[k];
+        if (v instanceof Set) { try { v.add(uid); } catch {} }
+        if (v instanceof Map) { try { v.set(uid, uid); } catch {} }
+      }
+    }
+    // With those sets widened, a copy owned by another user is still refused, by its owner, and its row is generic.
+    const b = await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, w), uid);
+    expect(b.linkRecords).toBe(`refused: state.json: owner ${uid} not accepted`);
+    expect(v5(b).waiting[0].text).toBe(WAITING_GENERIC);
+    // Even with every Set in the process answering yes, the owner rule holds: it is no Set.
+    const has = Set.prototype.has;
+    Set.prototype.has = () => true;
+    let why: string | undefined;
+    try {
+      why = (await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, w), uid)).linkRecords;
+    } finally {
+      Set.prototype.has = has;
+    }
+    expect(why).toBe(`refused: state.json: owner ${uid} not accepted`);
+    for (const ns of [LIB, INDEX, RECORDS] as Record<string, unknown>[])
+      for (const v of Object.values(ns)) { if (v instanceof Set) v.delete(uid); if (v instanceof Map) v.delete(uid); }
   });
 
   test("the four lines are reserved: under a policy that allows their words, a text matching one exactly is generic at export and refused at signing", () => {

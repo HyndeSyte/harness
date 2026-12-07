@@ -387,10 +387,14 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   or when the stand-ins are more than one or more than a third of its words, or (fix round 2) a stand-in ends the
   excerpt ("Is it filed someone?", "Is the folder someone's?"). A row whose DM and message id the
   link's own records name as one of its notice kinds (rotation, drill, drill page, retry), still listed in Needs you
-  (`listedInNeedsYou` in shared/v5.ts, the feed's and the sweep's own test, at the snapshot's time), sends that kind's
+  (`listedInNeedsYou` in shared/v5.ts, the feed's and the sweep's own test, judged at the later of the snapshot's
+  made_at and the signing process's own clock, so a made_at in the past never keeps a closed notice's line; made_at
+  stays metadata only), sends that kind's
   fixed line (`NOTICE_LINES`, a Map in shared/v5.ts). Only the signing path reads those records, itself, at their
   fixed path (`buildSnapshotForSigning`, which calls lib.ts `linkNotices` with export/link-records.ts `LINK_RECORDS`,
-  `/data/link/state.json` and its second copy, and `LINK_OWNERS`, root; no flag, IO field or argument names them), and
+  `/data/link/state.json` and its second copy, and its own module-private check that the owner is uid 0, which nothing
+  exported holds or can widen; no flag, IO field or argument names them; only `linkNotices` itself, the standalone
+  reader, takes other owners), and
   uses them only when each copy is a plain file with one link, owned by root, at most 8 MiB, not writable by group or
   others, in folders all owned by root and not writable by group or others, and names the waiting file's DM;
   otherwise no row gets a fixed line, and the private report says why (`linkNoticesKey`: the owner, the mode, a link,

@@ -4842,7 +4842,9 @@ export class Link {
     // Two passes (review of 0.27.6): every other close reason first, then a notice superseded by a survivor.
     const closing = new Map<string, string>();
     for (const [id, m] of Object.entries(s.messages)) {
-      if (m.buttons !== true || m.outcome || !m.kind) continue;
+      // Fix round 3 of 0.27.6: any record with buttons still closes here (expiry, forgetting); only the noticeOver pass
+      // below wants buttons literally true.
+      if (!m.buttons || m.outcome || !m.kind) continue;
       const item = boundItem(m);
       let why = "";
       if (m.expires != null && m.expires <= now) why = "expired";

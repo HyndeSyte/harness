@@ -41,9 +41,33 @@ const secureTemp = () => {
   return d;
 };
 const SEAM_PATH = "../rootfs/opt/cain/surface/export/link-records.ts";
-const REAL = { LINK_RECORDS: SEAM.LINK_RECORDS, LINK_OWNERS: SEAM.LINK_OWNERS };
+// Fix round 3 of 0.27.6: the signing path accepts the link's records only when root owns them and every folder above
+// them, so the seam's copy is made root's: directly when this runs as root, otherwise through passwordless sudo (the CI
+// runner has it; without it these tests fail, never skip). The copy keeps the file's mode, plus read for all, so this
+// test's own user can read it; its folder is a fresh one under /opt, root's and writable by no one else.
+const asRoot = (args: string[]) => {
+  const r = Bun.spawnSync(process.getuid?.() === 0 ? args : ["sudo", "-n", ...args]);
+  if (r.exitCode !== 0) throw new Error(`as root: ${args.join(" ")}: ${r.stderr.toString().trim()}`);
+  return r.stdout.toString().trim();
+};
+let rootBase: string | null = null;
+let copies = 0;
+afterAll(() => { if (rootBase) asRoot(["rm", "-rf", rootBase]); });
+function rootCopy(file: string, owner = 0): string {
+  if (!rootBase) {
+    rootBase = asRoot(["mktemp", "-d", "/opt/link-records-test-XXXXXX"]);
+    asRoot(["chmod", "755", rootBase]);
+  }
+  const d = join(rootBase, String(++copies));
+  asRoot(["mkdir", "-m", "755", d]);
+  const out = join(d, "state.json");
+  asRoot(["install", "-o", String(owner), "-g", "0", "-m", ((lstatSync(file).mode & 0o7777) | 0o044).toString(8), file, out]);
+  return out;
+}
+const REAL = { LINK_RECORDS: SEAM.LINK_RECORDS };
 function atRecords<T>(file: string, f: () => T): T {
-  mock.module(SEAM_PATH, () => ({ LINK_RECORDS: file, LINK_OWNERS: OWNERS }));
+  const copy = rootCopy(file);
+  mock.module(SEAM_PATH, () => ({ LINK_RECORDS: copy }));
   try {
     return f();
   } finally {
@@ -377,6 +401,20 @@ describe("fix round 2 of 0.27.6: the sweep over chains, ties and short-lived rep
       expect(C.listedInNeedsYou(r2.state().messages[a], r2.t.now)).toBe(false);
     }
   });
+
+  test("fix round 3: a record whose buttons are truthy but not true still closes when it expires", async () => {
+    for (const buttons of [1, "true", {}] as const) {
+      const r = rig();
+      const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+      const st = r.state();
+      (st.messages[id] as any).buttons = buttons;
+      st.messages[id].expires = r.t.now + MIN;
+      r.setState(st);
+      r.later(2 * MIN);
+      await r.link.sweep();
+      expect(r.state().messages[id]).toMatchObject({ outcome: "expired", why: "expired" });
+    }
+  });
 });
 
 describe("Cain 0.27.6: every row reads as what it asks", () => {
@@ -440,12 +478,16 @@ describe("fix round 2 of 0.27.6: provenance is made and read only inside the sig
       expect(src.match(/buildSnapshotForSigning\(/g)!.length).toBe(1);
       expect(src).toContain("rev.revision, source, key ? parseRowSeen(seenText) : null, waiting);");
       const lib = readFileSync(join(root, "export", "lib.ts"), "utf8");
-      expect(lib).toContain('import { LINK_OWNERS, LINK_RECORDS } from "./link-records";');
-      expect(lib.match(/LINK_RECORDS, LINK_OWNERS/g)!.length).toBe(1);
-      expect(readFileSync(join(root, "export", "link-records.ts"), "utf8"))
-        .toContain('export const LINK_RECORDS = "/data/link/state.json";\nexport const LINK_OWNERS: ReadonlySet<number> = new Set([0]);');
+      expect(lib).toContain('import { LINK_RECORDS } from "./link-records";');
+      // Fix round 3: the signing path's owner rule is lib.ts's own, uid 0, never exported.
+      expect(lib.match(/LINK_RECORDS, ROOT_ONLY/g)!.length).toBe(1);
+      expect(lib).toContain("const ROOT_ONLY: Owners = Object.freeze({ has: (uid: number) => uid === 0 });");
+      expect(lib).not.toMatch(/LINK_OWNERS|export[^\n]*ROOT_ONLY/);
+      const seam = readFileSync(join(root, "export", "link-records.ts"), "utf8");
+      expect(seam).toContain('export const LINK_RECORDS = "/data/link/state.json";');
+      expect(seam.match(/^export /gm)!.length).toBe(1);
     }
-    expect([SEAM.LINK_RECORDS, [...SEAM.LINK_OWNERS]]).toEqual(["/data/link/state.json", [0]]);
+    expect(SEAM.LINK_RECORDS).toBe("/data/link/state.json");
   });
 
   test("the feed's upload key holds what the reader gives, so a repaired copy uploads again", () => {
@@ -460,7 +502,7 @@ describe("fix round 2 of 0.27.6: provenance is made and read only inside the sig
     expect(C.waitingKey(null, "refused: no copy")).toBe("none");
     // The feed reads the records the way the exporter does, as root, at the link's path.
     const feed = readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "feed", "main.ts"), "utf8");
-    expect(feed).toContain("const key = C.waitingKey(w, w ? linkNoticesKey(linkNotices(w.dm, e.link, new Set([e.rootUid]), now)) : undefined);");
+    expect(feed).toContain("const key = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null, w ? linkNoticesKey(linkNotices(w.dm, e.link, new Set([e.rootUid]), now)) : undefined);");
     // A copy repaired after a refusal reads differently, so the key moves.
     const f = join(secureTemp(), "state.json");
     writeFileSync(f, JSON.stringify({ dm: DM, saveGen: 1, cards: {}, messages: { "200000000000000001": { kind: "notice", question: "drill:x", buttons: true, posted: 1, until: 9e15 } } }));

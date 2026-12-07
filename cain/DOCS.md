@@ -231,8 +231,8 @@ capitalised word the lists can't tell is a name keeps it generic, and so does a 
 (Will, Rose, Robin) anywhere but inside one of your full names written out exactly, or a "someone" set off as the one
 spoken to, at the start, after a sentence ends or at the very end ("Is it filed someone?"). Only words capitalised as written count as a name. Cain's own notices (a key rotation, a drill, a drill
 page, a retry) show a fixed line saying what they ask, given only from the link's own records of them, which the
-exporter reads itself at their fixed place and uses only while they belong to root and no one else can write them,
-and only for a notice still open there; its private report says why it set them aside, if it did
+exporter reads itself at their fixed place and uses only while they belong to root (a check of its own that nothing
+else can widen) and no one else can write them, and only for a notice still open there by the exporter's own clock; its private report says why it set them aside, if it did
 (the exporter runs as the uploader, which can't read the link's folder, so on the Pi these rows show the generic line
 for now); any other text
 that reads exactly like one of those lines shows the generic line. A practice failure or try again notice has no time limit of its own
