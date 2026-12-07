@@ -101,11 +101,13 @@ class LinkChat:
 
     def send_message(self, chat_id: int, text: str, buttons=None, *, html: bool = True,
                      kind: str | None = None, expires: str | None = None, op: str | None = None,
-                     after: int | None = None) -> int:
+                     after: int | None = None, role: str | None = None) -> int:
         content = to_markdown(text) if html else escape(text)
         # Review round 2 of #115: `after`, the link's card of his words posted just above this one; the link posts
         # this one as a reply to it (Cain 0.20.3; an older link ignores it, and his words are still just above).
         more = {"after": int(after)} if after is not None else {}
+        if role:
+            more["role"] = role             # Harness 0.27.1: what the card is (choices.card_role), kept by the link
         try:
             return self.link.card(content, self._rows(buttons, kind),
                                   "alert" if kind in PLAIN_ALERTS else kind or "reply", expires=expires, op=op,
@@ -113,9 +115,9 @@ class LinkChat:
         except LinkError as e:
             raise _err(e) from None
 
-    def edit_reply_markup(self, chat_id: int, message_id: int, buttons) -> None:
+    def edit_reply_markup(self, chat_id: int, message_id: int, buttons, *, role: str | None = None) -> None:
         try:
-            self.link.buttons(int(message_id), self._rows(buttons, None) if buttons else [])
+            self.link.buttons(int(message_id), self._rows(buttons, None) if buttons else [], role=role)
         except LinkError as e:
             raise _err(e) from None
 

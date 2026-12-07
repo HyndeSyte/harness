@@ -318,7 +318,14 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   message whose buttons are up, with no outcome (answered, expired, replaced) and its own expiry not passed.
   Cain's asks and Ship cards give the question as posted; the calendar specialist's cards their whole text
   (the title is its first line); the link's own tap cards (the keeper's rotation, drill and retry cards) no
-  text. Stop, Turn back on, the morning message and his plain replies are never rows. The privacy filter
+  text. Stop, Turn back on, the morning message and his plain replies are never rows. Since Cain 0.27.5 a
+  specialist's card is a row only when it asks him to choose (`asksChoice`): the specialist says what each card
+  is (harness `choices.card_role`, from what its buttons do) and the link keeps it per message beside its
+  labels (`Shown.role`), rewritten or cleared on every edit of its buttons. A receipt or notice whose only
+  buttons are Undo or the toggle row, or an answered card showing its "Stored:" button, is left out. The role
+  is kept only for the exact buttons (labels and custom ids, the toggle row aside) it was given for. A record
+  the link posted or edited with no role counts; one from before roles (no `roled` mark) falls back on the
+  exact labels proven receipt-only by `tests/test_card_role.py`, and otherwise counts. The privacy filter
   below runs in the feed itself, as root (`feed/main.ts` `liveFilter`, the exporter's own `waitingText`), on
   a policy made exactly as the exporter run makes it: the pinned private terms, config and added terms (the
   same bytes the run copy hands the exporter as `--private-terms`, `--config` and `--added-terms`), the

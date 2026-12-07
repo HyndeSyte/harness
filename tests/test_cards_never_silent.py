@@ -99,7 +99,7 @@ def _link_with_memory(m, monkeypatch):
     real = m.link.card
     state = {"ops": {}, "down": True, "crash": None, "posted": 0, "lost": set()}
 
-    def card(text, rows, kind, expires=None, op=None, after=None):
+    def card(text, rows, kind, expires=None, op=None, after=None, role=None):
         if state["down"]:
             raise LinkError(0, "ConnectionRefusedError")
         if op in state["lost"]:
