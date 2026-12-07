@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.27.6
+
+- Every question on your site's Needs you now says what it asks. A question that used to show only as "A question waits in Discord" because it named someone now shows with the name replaced by "someone". One with a money or health word, or a word the lists don't know, is still held. Cain's own notices (an old alert key to revoke, a practice failure to arm or clear, an install to try again) show a plain line saying what each one asks.
+- Old cards close themselves. A card with buttons that has no expiry of its own now closes after a set time: a practice failure or try-again notice after two days, a calendar card after a week. Its buttons come off in Discord and it leaves Needs you. Your Stop card and a key you still need to revoke stay until done. Cards that already carry their own expiry, and Cain's questions and Ship cards, are unchanged.
+
 ## 0.27.5
 
 - Needs you on your site lists only what asks you to choose. A calendar card that tells you something was already done, with only Undo on it, an alert whose only button is Stop, and a card whose choice is already stored no longer count. Cain's own questions and Ship cards, and calendar cards with a real choice such as Approve or Decline, still do.

@@ -60,7 +60,7 @@ describe("version 5: what waits on his tap", () => {
   });
 
   test("a text the filter would hold shows only the generic line, with its link and nothing else", () => {
-    for (const held of ["Ask Juniper about the dock?", "Pay the $120 invoice now?", "Call Morgan about the fence?", "Is this the one? #private", "Card 4111 1111 1111 1111 ok?", "Ask the lawyer today?", null]) {
+    for (const held of ["Ask Juniper about the dock?", "Pay the $120 invoice now?", "Is this the one? #private", "Card 4111 1111 1111 1111 ok?", "Ask the lawyer today?", null]) {
       expect(waitingText(held, policy)).toMatchObject({ text: WAITING_GENERIC, held: true });
       const b = build(input([{ message: MSG(3), text: held, posted: at("2026-12-03T11:00:00Z"), item: "P204" }]));
       if (b.snapshot.version !== 5) throw new Error("not version 5");
@@ -69,6 +69,23 @@ describe("version 5: what waits on his tap", () => {
       if (held !== null) expect(JSON.stringify(signSnapshot(b.snapshot, pk, policy))).not.toContain(held);
     }
     expect(waitingText("Tidy the shed this weekend?", policy)).toEqual({ text: "Tidy the shed this weekend?", held: false });
+  });
+
+  test("Cain 0.27.6: a text held only for a name is sent with the name replaced, never the name itself", () => {
+    expect(waitingText("Call Morgan about the fence?", policy)).toEqual({ text: "Call someone about the fence?", held: false, named: true });
+    expect(waitingText("Ask Bartholomew about the shed?", policy)).toEqual({ text: "Ask someone about the shed?", held: false, named: true });
+    // A word the name lists hold stays gated past the first word; an ordinary word stays as written.
+    expect(waitingText("Move the fence with Will on Saturday?", policy)).toMatchObject({ held: false, text: "Move the fence with someone on Saturday?" });
+    // A name with anything else the rules hold (a private term, an amount, an unknown word) still holds the row.
+    for (const held of ["Call Morgan about the $120 invoice?", "Ask Juniper and Morgan?", "Call Morgan about the zorblaxian shed?", "Call Morgan about the therapist?"])
+      expect(waitingText(held, policy)).toMatchObject({ text: WAITING_GENERIC, held: true });
+    const b = build(input([{ message: MSG(3), text: "Call Morgan about the fence?", posted: at("2026-12-03T11:00:00Z"), item: null }]));
+    if (b.snapshot.version !== 5) throw new Error("not version 5");
+    expect(b.snapshot.waiting[0].text).toBe("Call someone about the fence?");
+    const signed = JSON.parse(JSON.stringify(signSnapshot(b.snapshot, pk, policy)));
+    expect(JSON.stringify(signed)).not.toContain("Morgan");
+    delete signed.sig;
+    expect(() => checkSigned(signed, policy)).not.toThrow();
   });
 
   test("a hand-kept row and a live ask for the same item: the row carries the item's code, so it shows once", () => {
@@ -131,7 +148,7 @@ describe("version 5: what waits on his tap", () => {
   });
 
   test("round 1, fix 2: live text gets the unattended vocabulary rule; the signing gate runs it again whatever built the snapshot", () => {
-    const cases = ["Tidy the zorblaxian shed?", "Ask Bartholomew about the shed?", "ask bartholomew about the shed?", "Book the therapist for Friday?", "Is the doctor visit still on?"];
+    const cases = ["Tidy the zorblaxian shed?", "ask bartholomew about the shed?", "Book the therapist for Friday?", "Is the doctor visit still on?"];
     for (const held of cases) {
       expect(waitingText(held, policy)).toMatchObject({ text: WAITING_GENERIC, held: true });
       const b = build(input([{ message: MSG(1), text: held, posted: at("2026-12-03T09:00:00Z"), item: null }]));
@@ -143,7 +160,7 @@ describe("version 5: what waits on his tap", () => {
     const signed = JSON.parse(JSON.stringify(signSnapshot(base, pk, policy)));
     delete signed.sig;
     expect(() => checkSigned(signed, policy)).not.toThrow();
-    for (const [text, why] of [[cases[0], /a word off the lists/], [cases[1], /a capitalised word off the lists/], [cases[2], /a word off the lists/], [cases[3], /stem/]] as const) {
+    for (const [text, why] of [[cases[0], /a word off the lists/], ["Ask Bartholomew about the shed?", /a capitalised word off the lists/], [cases[1], /a word off the lists/], [cases[2], /stem/]] as const) {
       const c = JSON.parse(JSON.stringify(signed));
       c.waiting[0].text = text;
       expect(() => checkSigned(c, policy)).toThrow(why);

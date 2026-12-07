@@ -369,7 +369,14 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   account shapes, long numbers, configured names, a capitalised word off the allow list (the proper-noun
   gate) and a lower-case word off the common, name and vocabulary lists, or a name-like word off the allow
   list. A text that fails any of them, or none at all, is sent as `A question waits in Discord`, with its
-  link and nothing else. Then the excerpt (cut at a word, with "...") is checked again, and its form (one
+  link and nothing else. Since Cain 0.27.6 a text held only for a name (a configured name, or a capitalised
+  word off the lists) is sent with each name replaced instead ("someone", "you"), when what is left passes
+  every rule on the full text and on the excerpt; any other hit still holds the whole row. For live rows the
+  proper-noun gate (`liveGate`) also keeps a capitalised word that is an ordinary word (the vocabulary knows
+  its lower-case form and no name list holds it), and lets a text's first word be an ordinary word that is a
+  name too ("Call someone about the fence?"). The link's own notices (key rotation, drill, drill page,
+  retry) send a fixed line each (`NOTICE_LINES`, shared/v5.ts), which the exporter and the signing gate
+  take as written, like the generic line. Then the excerpt (cut at a word, with "...") is checked again, and its form (one
   line, the normal form). Each held text is listed in the private report (the feed's root-only
   `left-out.txt`) with its message and rule. The signer's run-time gate (`checkSignedV5`) checks every row
   again, whatever built the snapshot: the closed shape (`waitingProblem`: the fields, a line, a link to one

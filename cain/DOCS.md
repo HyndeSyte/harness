@@ -225,7 +225,10 @@ calendar App says is a receipt or a notice whose only buttons are Undo or Stop, 
 stored (its used-up Stored: button showing), doesn't show; one posted or changed since without a kind counts, and one from before falls back on its buttons only when they are exactly Undo, Undo both, Undo these or Stop. Root reads them from the link's own records (read only) each minute; an answer, an
 expiry or buttons coming off take a row away at the next upload. A question whose words your filter would hold
 shows only as "A question waits in Discord" with its link: the filter reads the whole text first, and any word
-off the word lists, a name or a money or health word holds it too. Only the question's words and the link leave
+off the word lists or a money or health word holds it too. A question held only for a name shows with each name
+replaced by "someone" (since 0.27.6), and Cain's own notices (a key rotation, a drill, a retry) show a fixed line
+saying what they ask. A card with buttons and no expiry of its own closes after a set life (since 0.27.6): a drill or
+retry notice after two days, a calendar card after a week; your Stop card and a key rotation stay until done. Only the question's words and the link leave
 the Pi. Past 50 open questions the newest 50 show, with how many more wait and a link to your conversation.
 The filter runs as root: the uploader is handed only the words that passed, never a question's whole text.
 The filter is the exporter's own, on the same policy files and environment the exporter runs with.

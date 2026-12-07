@@ -24,6 +24,16 @@ export const WAITING_FIELDS = ["text", "link", "posted", "item"] as const;
 export const SIGNED_FIELDS_V5 = [...SIGNED_FIELDS_V4, "waiting", "waiting_more", "live"] as const;
 export const WAITING_MAX = 50; // rows at most: past it the newest 50 are sent and the rest counted in waiting_more
 export const WAITING_GENERIC = "A question waits in Discord";
+// Cain 0.27.6: the line each of the link's own notices shows in place of the generic one. The link writes these cards'
+// words itself, in code, so each is sent as written: the exporter and the signing gate take exactly these strings
+// (FIXED_LINES) without the word rules, as they take WAITING_GENERIC.
+export const NOTICE_LINES: Readonly<Record<string, string>> = {
+  rotation: "An old alert key needs revoking before backups can arm",
+  drill: "Arm a practice failure for the next install",
+  "drill-page": "Clear the practice failure page",
+  retry: "An install did not start: tap to see the Ship card again",
+};
+export const FIXED_LINES: ReadonlySet<string> = new Set(Object.values(NOTICE_LINES));
 export const WAITING_TEXT_MAX = LINE_MAX;
 // The Worker's refusal of an older snapshot version at the stored version 5 snapshot's own record revision
 // (worker.ts order), word for word in its 409 body. Round 2 of review: here, so the exporter can name it.

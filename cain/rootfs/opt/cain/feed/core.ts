@@ -2,7 +2,8 @@
 // network. feed/main.ts (root) runs them; cain/tests/surface-feed.test.ts tests them.
 
 import { createHash } from "node:crypto";
-import { REFUSED_409, REFUSED_DOWNGRADE } from "../surface/shared/v5.ts";
+import { NOTICE_LINES, REFUSED_409, REFUSED_DOWNGRADE } from "../surface/shared/v5.ts";
+export { NOTICE_LINES };
 import { isIsoTime } from "../surface/shared/canonical.ts";
 export const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 // The key listed active on main when this was built; its private half was in Cain's folder.
@@ -299,7 +300,7 @@ export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting
     else if (m.kind === "card" && typeof m.card === "number" && m.question !== "stop") {
       if (!asksChoice(m.labels, m.role, m.roled)) continue;
       text = full(cards[String(m.card)]?.text); title = "first-line"; }
-    else if (m.kind === "notice" && typeof m.question === "string" && ASKS_TAP.test(m.question)) text = null;
+    else if (m.kind === "notice" && typeof m.question === "string" && ASKS_TAP.test(m.question)) text = NOTICE_LINES[m.question.split(":")[0]] ?? null;
     else continue;
     const item = typeof m.item === "string" && /^[A-Za-z]{1,3}\d+$/.test(m.item) ? m.item.toUpperCase() : null;
     const posted = typeof m.posted === "number" && Number.isSafeInteger(m.posted) && m.posted > 0 ? m.posted : snowTime(id);

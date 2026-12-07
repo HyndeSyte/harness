@@ -1229,7 +1229,7 @@ describe("0.27.0: what waits on his tap", () => {
     ] });
   });
 
-  test("a specialist's card shows its first line; the link's own tap cards show no text; Stop, the morning message and plain replies are never rows", () => {
+  test("a specialist's card shows its first line; the link's own tap cards show a fixed line (0.27.6); Stop, the morning message and plain replies are never rows", () => {
     const w = C.waitingOf(state({
       [id(1)]: rec({ kind: "card", card: 4, buttons: true, expires: null, item: "none", question: "", posted: NOW - 3 }),
       [id(2)]: rec({ kind: "notice", item: "none", question: "rotation:abc", buttons: true, expires: null, posted: NOW - 2 }),
@@ -1242,7 +1242,7 @@ describe("0.27.0: what waits on his tap", () => {
     // Round 1 of review: the card's whole text goes to the exporter, its title (the first line) taken there
     // only after the privacy rules ran on all of it.
     expect(w.rows).toEqual([
-      { message: id(2), text: null, posted: NOW - 2, item: null },
+      { message: id(2), text: C.NOTICE_LINES.rotation, posted: NOW - 2, item: null },
       { message: id(1), text: "Move the dentist to Friday?\nFrom your message.", posted: NOW - 3, item: null, title: "first-line" },
     ]);
   });

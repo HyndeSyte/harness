@@ -24,7 +24,7 @@ import {
   toBase64,
   waitingProblem,
 } from "../shared/canonical";
-import { discordLink, isSnowflake, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
+import { discordLink, FIXED_LINES, isSnowflake, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
 import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
 import {
   AREAS,
@@ -1964,7 +1964,7 @@ export function liveTextProblem(text: string, policy: Policy): string | null {
   if (PRIVATE_TAG.test(text) || PRIVATE_TAG.test(n)) return "the private marker";
   if (isExcluded(policy, text)) return "a number, an amount, an account shape, a stem or a private term";
   if (namesConfigured(policy, n)) return "a configured name";
-  if (properNounGate(n, policy.allowWords).words.length) return "a capitalised word off the lists";
+  if (liveGate(n, policy).words.length) return "a capitalised word off the lists";
   const w = wordCheck(n, policy.vocabulary);
   if (w.unknown.length) return "a word off the lists";
   if (w.nameLike.some((x) => !OUTPUT_WORDS.includes(fold(x)) && !policy.allowWords.has(fold(x)))) return "a name-like word";
@@ -1987,10 +1987,50 @@ export function liveExcerpt(text: string, title?: "first-line"): string {
 // line, the normal form). A text held at either step, or none (the link keeps none, or it was too long to
 // check), is WAITING_GENERIC: the row then carries only its link. `why` names the rule, for the private
 // report only.
-export function waitingText(text: string | null, policy: Policy, title?: "first-line"): { text: string; held: boolean; why?: string } {
+// Cain 0.27.6: the live rows' proper-noun gate. A capitalised word stays when the allow list knows it (as
+// properNounGate), or when it is an ordinary word: the vocabulary knows its lower-case form and no name list
+// holds it (NAME_WORDS, the given names and surnames). Every other capitalised word, a month or weekday by the
+// gate's own rule, still becomes "someone". So "Call Morgan about the fence?" reads "Call someone about the
+// fence?" rather than "someone someone about the fence?", and a name the lists hold is never let through.
+const LIVE_ALLOW = new WeakMap<Policy, Set<string>>();
+function liveAllow(policy: Policy): Set<string> {
+  let a = LIVE_ALLOW.get(policy);
+  if (!a) {
+    a = new Set(policy.allowWords);
+    for (const w of policy.vocabulary) if (!NAME_WORDS.has(w)) a.add(w);
+    LIVE_ALLOW.set(policy, a);
+  }
+  return a;
+}
+// The first word of the text may also be an ordinary word that is a name too (name-words.txt [common]: "Call",
+// "Mark"), read as the ordinary word there: a question starts with a verb ("Call someone about the fence?").
+export function liveGate(text: string, policy: Policy): { text: string; words: string[] } {
+  const first = /^\p{Lu}[\p{Ll}]*(?=[\s,.;:!?]|$)/u.exec(text);
+  if (first && NAME_WORDS_COMMON.has(first[0].toLowerCase())) {
+    const g = properNounGate(first[0].toLowerCase() + text.slice(first[0].length), liveAllow(policy));
+    return { text: g.text.startsWith(first[0].toLowerCase()) ? first[0] + g.text.slice(first[0].length) : g.text, words: g.words };
+  }
+  return properNounGate(text, liveAllow(policy));
+}
+
+// Cain 0.27.6: a text held only for a name (a configured one, or a capitalised word off the lists) is sent
+// with each name replaced, the way the open list's own lines are (sanitise: "someone", "you"), when what is
+// left passes every rule on the full text and on the excerpt. Anything else (a private term, a stem, an
+// amount, the marker, an unknown word) still holds the whole row.
+const NAME_ONLY = new Set(["a configured name", "a capitalised word off the lists"]);
+export function waitingText(text: string | null, policy: Policy, title?: "first-line"): { text: string; held: boolean; why?: string; named?: true } {
   const held = (why: string) => ({ text: WAITING_GENERIC, held: true, why });
   if (text === null) return held("no text to check");
+  if (FIXED_LINES.has(text)) return { text, held: false };
   const full = liveTextProblem(text, policy);
+  if (full && NAME_ONLY.has(full)) {
+    const named = liveGate(replaceNames(strip(normalise(text)), policy), policy).text;
+    if (liveTextProblem(named, policy) === null) {
+      const t = liveExcerpt(named, title);
+      if (isLine(t, WAITING_TEXT_MAX) && normalise(t) === t && liveTextProblem(t, policy) === null) return { text: t, held: false, named: true };
+    }
+    return held(full);
+  }
   if (full) return held(full);
   const t = liveExcerpt(text, title);
   if (!isLine(t, WAITING_TEXT_MAX) || normalise(t) !== t) return held("not one line in the normal form");
@@ -2341,7 +2381,7 @@ export function checkSignedV5(value: unknown, policy: Policy): void {
   // every stem, the proper-noun gate, configured names, the private marker), whatever built the snapshot.
   threadItems(s.waiting, "snapshot.waiting").forEach((raw, i) => {
     const text = (raw as { text: string }).text;
-    if (text === WAITING_GENERIC) return;
+    if (text === WAITING_GENERIC || FIXED_LINES.has(text)) return;
     const p = liveTextProblem(text, policy);
     if (p) throw new Error(`snapshot.waiting[${i}]: ${p}`);
   });
