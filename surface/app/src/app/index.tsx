@@ -1,6 +1,7 @@
 import { useRouter } from "expo-router";
 import { useContext } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
+import { AnswerBlock } from "../components/Answer";
 import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile, WaitCard } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { FontScale } from "../components/Text";
@@ -35,10 +36,11 @@ export default function Home() {
         const needs = (
           <>
             <Section title="Needs you" need={total > 0} testID="sec-needs" />
+            <AnswerBlock rows={live} results={board.answers} now={state.now} gapBelow />
             {total ? (
               <View style={styles.cards}>
                 {liveShown.map((w) => (
-                  <WaitCard key={w.link} wait={w} now={state.now} />
+                  <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
                 ))}
                 {asks.slice(0, cardsShown - liveShown.length).map((i) => (
                   <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={openItem} onTalk={openTalk} />

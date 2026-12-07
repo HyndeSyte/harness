@@ -1,0 +1,125 @@
+// Cain 0.28.0: the surface feed's part in answering from the site. Root reads the link's site file
+// (/data/link/site.json, shared/v6.ts SiteFile) strictly and whole, filters it as it filters the row texts, and
+// hands it to the exporter as the waiting file's `site` field; its seq and a digest of its answers, devices and
+// pending enrollment join the key that makes an upload due. The pure parts here (no root, no rig); the loop itself is in
+// surface-feed.test.ts ("0.28.0: answering from the site"). Invented values only.
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as C from "../rootfs/opt/cain/feed/core.ts";
+import { livePolicy, readSite, siteInput } from "../rootfs/opt/cain/feed/main.ts";
+import { waitingText, WHY_HELD } from "../rootfs/opt/cain/surface/export/lib.ts";
+import type { SiteFile } from "../rootfs/opt/cain/surface/shared/v6.ts";
+
+const DM = "100000000000000001";
+const id = (n: number) => String(200000000000000000n + BigInt(n));
+const REV = "0123456789abcdef";
+const NONCE = (n: number) => n.toString(16).padStart(32, "0");
+const DEV = (n: number) => n.toString(16).padStart(16, "0");
+const site = (o: Partial<SiteFile> = {}): SiteFile => ({
+  v: 1, seq: 4, offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }, { label: "Not filed", strong: false }] } },
+  answers: [{ nonce: NONCE(1), state: "applied", why: null }], devices: [{ id: DEV(1), label: "Safari on iPhone" }], pending: null, ...o,
+});
+// The policy as root makes it (feed/main.ts livePolicy), from the same kind of files the rig pins.
+const policy = livePolicy({ terms: Buffer.from("Juniper\n"), config: Buffer.from('{"owner_names": ["Robin"], "names": []}\n'), added: Buffer.from("") }, {})!;
+
+describe("0.28.0: the link's site file", () => {
+  test("read strictly and whole: missing, a link, not JSON or the wrong shape is no site file, with why", () => {
+    const d = mkdtempSync(join(tmpdir(), "feed-site-"));
+    const f = join(d, "site.json");
+    expect(readSite(f)).toEqual({ site: null, why: "site.json is missing or a link" });
+    writeFileSync(f, "{");
+    expect(readSite(f)).toEqual({ site: null, why: "site.json is not JSON" });
+    for (const [bad, why] of [
+      [{ ...site(), v: 2 }, "site.json: v is not 1"],
+      [{ ...site(), seq: "4" }, "site.json: seq is not a count"],
+      [{ ...site(), offers: { "12": site().offers[id(1)] } }, "site.json: offers: a key that is not a Discord message id"],
+      [{ ...site(), answers: [{ nonce: "x", state: "applied", why: null }] }, "site.json: answers[0].nonce: not a fresh nonce"],
+      [{ ...site(), devices: [{ id: DEV(1), label: "" }] }, "site.json: devices[0].label: not a line of at most 40 characters"],
+      [{ ...site(), pending: { id: DEV(2), code: "123456" } }, "site.json: pending: code: not six digits as 123 456"],
+      [(({ pending: _p, ...r }) => r)(site()), "site.json: not exactly v, seq, offers, answers, devices and pending"],
+    ] as const) {
+      writeFileSync(f, JSON.stringify(bad));
+      expect(readSite(f)).toEqual({ site: null, why });
+    }
+    writeFileSync(f, JSON.stringify(site()));
+    expect(readSite(f)).toEqual({ site: site(), why: null });
+    writeFileSync(f, JSON.stringify(site({ pending: { id: DEV(2), code: "123 456" } })));
+    expect(readSite(f)).toEqual({ site: site({ pending: { id: DEV(2), code: "123 456" } }), why: null });
+    // Never through a link (one descriptor, O_NOFOLLOW), as the link's records are read.
+    if (process.platform !== "win32") {
+      symlinkSync(f, join(d, "other.json"));
+      expect(readSite(join(d, "other.json")).site).toBeNull();
+    }
+  });
+
+  test("filtered as the rows are: an offer only on a row sent whole with every label passing, whys held, devices whose label fails left out, pending as written", () => {
+    const t = (text: string | null, title?: "first-line") => waitingText(text, policy, title);
+    const s = site({
+      offers: {
+        [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }] },
+        [id(2)]: { rev: REV, choices: [{ label: "Filed", strong: false }] },
+        [id(3)]: { rev: REV, choices: [{ label: "Filed", strong: false }, { label: "Ask Juniper", strong: false }] },
+        [id(4)]: { rev: REV, choices: [{ label: "Done", strong: true }] },
+        [id(9)]: { rev: REV, choices: [{ label: "Done", strong: true }] },
+      },
+      answers: [{ nonce: NONCE(1), state: "refused", why: "Juniper tapped first" }, { nonce: NONCE(2), state: "expired", why: "Too late" }],
+      devices: [{ id: DEV(1), label: "Safari on iPhone" }, { id: DEV(2), label: "Juniper's phone" }],
+      pending: { id: DEV(3), code: "123 456" },
+    });
+    const rows = [
+      { message: id(1), t: t("Is the packet filed?") },
+      { message: id(2), t: t("Is the packet filed for Juniper?") },
+      { message: id(3), t: t("Is the packet filed?") },
+      { message: id(4), t: t("Is the packet filed? ".repeat(20)) },
+    ];
+    const out = siteInput(s, rows, policy);
+    expect(out.site).toEqual({
+      v: 1, seq: 4,
+      offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }] } },
+      answers: [{ nonce: NONCE(1), state: "refused", why: WHY_HELD }, { nonce: NONCE(2), state: "expired", why: "Too late" }],
+      devices: [{ id: DEV(1), label: "Safari on iPhone" }],
+      // A device id and six digits, nothing he wrote: never through the word rules (the code is digits by design).
+      pending: { id: DEV(3), code: "123 456" },
+    });
+    expect(out.held).toEqual([
+      `message ${id(2)}: offer left off: the row's text is held`,
+      `message ${id(3)}: offer left off: choice 2: a number, an amount, an account shape, a stem or a private term`,
+      `message ${id(4)}: offer left off: the row's text was cut short`,
+    ]);
+    expect(out.devicesHeld).toBe(1);
+    // Nothing the filter held reaches the uploader's file.
+    expect(JSON.stringify(out.site)).not.toContain("Juniper");
+  });
+
+  test("the due key: the rows' key alone with no site file; the site file's seq, answers, devices and pending each change it", () => {
+    const w: C.Waiting = { dm: DM, rows: [{ message: id(1), text: "Is the packet filed?", posted: 1, item: null }] };
+    expect(C.liveKey(null, site())).toBe("none");
+    expect(C.liveKey(w, null)).toBe(C.waitingKey(w));
+    const k = C.liveKey(w, site());
+    expect(k).not.toBe(C.waitingKey(w));
+    expect(C.liveKey(w, site())).toBe(k);
+    expect(C.liveKey(w, site({ seq: 5 }))).not.toBe(k);
+    expect(C.liveKey(w, site({ answers: [{ nonce: NONCE(1), state: "refused", why: "Too late" }] }))).not.toBe(k);
+    expect(C.liveKey(w, site({ answers: [] }))).not.toBe(k);
+    expect(C.liveKey(w, site({ devices: [] }))).not.toBe(k);
+    expect(C.liveKey(w, site({ devices: [{ id: DEV(2), label: "Safari on iPhone" }] }))).not.toBe(k);
+    // Review round 2: an enrollment waiting, or another one, is due even under the same seq.
+    const waits = C.liveKey(w, site({ pending: { id: DEV(2), code: "123 456" } }));
+    expect(waits).not.toBe(k);
+    expect(C.liveKey(w, site({ pending: { id: DEV(3), code: "123 456" } }))).not.toBe(waits);
+    expect(C.liveKey(w, site({ pending: { id: DEV(2), code: "654 321" } }))).not.toBe(waits);
+    expect(C.liveKey(w, site({ pending: { id: DEV(2), code: "123 456" } }))).toBe(waits);
+    // An offer changes only with a new seq (the link grows it on every write): the same seq is the same key.
+    expect(C.liveKey(w, site({ offers: {} }))).toBe(k);
+    expect(C.liveKey({ ...w, rows: [] }, site())).not.toBe(k);
+  });
+
+  test("review round 2: the empty site file the feed sends when the link's is missing or malformed is version 6's, with nothing in it", () => {
+    expect(C.EMPTY_SITE).toEqual({ v: 1, seq: 0, offers: {}, answers: [], devices: [], pending: null });
+    expect(Object.isFrozen(C.EMPTY_SITE)).toBe(true);
+    // It passes the exporter's own strict read, so the waiting file carrying it is never refused for it.
+    expect(siteInput({ ...C.EMPTY_SITE }, [], policy).site).toEqual(C.EMPTY_SITE);
+  });
+});

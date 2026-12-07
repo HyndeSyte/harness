@@ -160,7 +160,7 @@ def test_a_block_whose_removal_does_not_read_back_is_not_confirmed_and_the_rest_
 
 
 def test_runs_under_their_new_names_are_found_by_their_record(m):
-    """Harness 0.27.2 names the runs on Gmail "School drop-off" and "School pickup": a run is known by its record,
+    """Harness 0.27.3 names the runs on Gmail "School drop-off" and "School pickup": a run is known by its record,
     never by its words, so the rule still finds every one."""
     ids = _plant(m, 10)
     new = {DROP_TITLE: "School drop-off", PICK_TITLE: "School pickup"}

@@ -78,7 +78,7 @@ def like_the_link(m, extra_known=("Go ahead", "Add anyway")):
     real = m.link.card
     tried = []
 
-    def card(text, rows, kind, expires=None, op=None, role=None):
+    def card(text, rows, kind, expires=None, op=None, role=None, ordinary=None):
         tried.append(text)
         carried = [c["label"] for r in rows or [] for c in r.get("components", [])]
         spans = outbox.refused_spans(text, carried, extra_known)

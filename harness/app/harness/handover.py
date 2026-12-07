@@ -71,6 +71,32 @@ UNRECORDED_TAP = "Not taken: Harness couldn't write your tap down, so nothing ch
 # Fifteenth round: the no-ledger degraded start refuses taps at once, through the link's answer route.
 DEGRADED_TAP = ("Not taken: Harness started without its records, so it takes nothing until it starts normally. "
                 "Nothing changed.")
+# An answer from his site (Cain 0.28.0), pressed by Cain's link with app "site", no interaction token, and an id in
+# [2^52, 2^53) made from the answer's nonce: above any Discord id of the time, and never negative like a replay's.
+SITE_APP = "site"
+SITE_ID_MIN = 2 ** 52
+SITE_ID_MAX = 2 ** 53
+
+
+def site_press_problem(press: dict) -> str:
+    """Why a press can't be taken as it names itself, or "": a site press carries no token and a site id; any other
+    press never carries an id in the site range."""
+    try:
+        uid = int(str(press.get("id", "")))
+    except ValueError:
+        uid = None
+    in_range = uid is not None and SITE_ID_MIN <= uid < SITE_ID_MAX
+    if press.get("app") == SITE_APP:
+        if press.get("token"):
+            return "Not taken: a press from the site carries no token."
+        if not in_range:
+            return "Not taken: a press from the site needs a site id."
+        return ""
+    if in_range:
+        return "Not taken: that id belongs to presses from the site."
+    return ""
+
+
 ROUTES = ("/handover", "/digest", "/press", "/morning-posted", "/meanings", "/places", "/fastpath", "/waiting")
 BIG = ("/meanings", "/places")
 STUCK_S = 10 * 60
@@ -196,9 +222,17 @@ class Handover:
     journaled: bool = False              # /press: written to the tap journal (fourteenth round)
     told: bool = False                   # /press: he was told once that it waits (fourteenth round)
     intent: bool = False                 # /press: its execution intent is in the journal (seventeenth round)
+    # Cain 0.28.0 review round 2: a site press whose reply went before its outcome (202 after PRESS_WAIT_S) is "late";
+    # once it finishes, its result goes to the link by itself (on_late, Inbox.site_late), so the link settles that
+    # answer from what happened instead of guessing.
+    late: bool = False
+    on_late: Callable[["Handover"], None] | None = None
+    _mu: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def finish(self, status: str, said: str = "", **extra) -> None:
-        if not self.done.is_set():
+        with self._mu:
+            if self.done.is_set():
+                return
             self.result = {"status": status, "said": said, **extra}
             took = time.monotonic() - self.arrived
             # Outcome and timing only: never his words. The target is 20 s from his message.
@@ -206,6 +240,21 @@ class Handover:
                      f", {self.age + took:.0f}s after his message" if self.age is not None else "",
                      f", job {self.job}" if self.job else "")
             self.done.set()
+            late = self.late
+        if late and self.on_late is not None:
+            try:
+                self.on_late(self)
+            except Exception as e:             # noqa: BLE001: the link's own fallback stands; nothing else changes
+                log.info("a late site press's result couldn't be sent: %s", type(e).__name__)
+
+    def mark_late(self) -> bool:
+        """Review round 2: its reply goes now, before its outcome (the 202). True when it was marked late; False when
+        it finished meanwhile, so the reply carries the result after all."""
+        with self._mu:
+            if self.done.is_set():
+                return False
+            self.late = True
+            return True
 
 
 @contextlib.contextmanager
@@ -407,6 +456,7 @@ class Inbox:
     def __init__(self, token_fn: Callable[[], str], wake: threading.Event | None = None, *, journal: str,
                  staged: Callable[[], bool] | None = None,
                  answer: Callable[[str, str], None] | None = None, refusing: str = "",
+                 site_result: Callable[[str, str], None] | None = None,
                  _journal_less: bool = False):
         # Sixteenth round: the tap journal is a required argument. Only the no-ledger degraded start (which refuses
         # every tap at once and queues nothing) and tests (Inbox.for_tests) may go without one.
@@ -424,6 +474,9 @@ class Inbox:
         self.staged = staged or (lambda: False)   # a restore is staged: a tap is answered at once, not queued
         self.fenced = ""                          # the controller's fence reason, once it has seen the staged restore
         self.answer = answer                      # posts a short note to him on a tap (the link's /answer)
+        # Cain 0.28.0 review round 2: a late site press's result to the link, (callback, press) (the link's /answer
+        # with "press"); see site_late.
+        self.site_result = site_result
         # Fifteenth round: the no-ledger degraded start: every tap is refused at once with DEGRADED_TAP, and he
         # hears it through the link's answer route; never queued.
         self.refusing = refusing
@@ -1039,14 +1092,39 @@ class Inbox:
     def tell(self, h: Handover, text: str) -> bool:
         """A short note to him on that tap (the link's follow-up to its deferred answer). Whether it went."""
         p = h.press
-        if self.answer is None or not p.get("token"):
+        if self.answer is None:
             return False
+        # Cain 0.28.0: a press from his site has no token; its note goes through the link's site branch, a plain line.
+        if p.get("app") == SITE_APP:
+            callback = f"{SITE_APP}:{p.get('id', '')}"
+        elif not p.get("token"):
+            return False
+        else:
+            callback = f"{p.get('app', '')}:{p.get('token', '')}"
         try:
-            self.answer(f"{p.get('app', '')}:{p.get('token', '')}", text)
+            self.answer(callback, text)
             return True
         except Exception as e:                 # noqa: BLE001: a note that didn't go changes nothing
             log.info("a note on a tap couldn't be posted: %s", type(e).__name__)
             return False
+
+    def site_late(self, h: Handover) -> None:
+        """Cain 0.28.0 review round 2: a site press whose reply (202) went before its outcome. Once it has one, its
+        result goes to the link (callback site:<id>, "press": "ok" or the refusal's reason), which records the answer
+        from it. Nothing goes when the outcome can't be told (an unknown tap, or one kept across a stop): the link then
+        records nothing and offers the card again after its own wait."""
+        r = h.result or {}
+        if r.get("outcome") == "unknown" or r.get("status") == "working":
+            return
+        press = r.get("press")
+        if not (isinstance(press, str) and press):
+            if r.get("status") not in ("refused", "error"):
+                return
+            press = "refused"
+        if self.site_result is None:
+            log.info("a late site press's result has nowhere to go; the link's own wait stands")
+            return
+        self.site_result(f"{SITE_APP}:{h.press.get('id', '')}", press)
 
     def take(self) -> list[Handover]:
         with self._lock:
@@ -1147,7 +1225,14 @@ def _handler(inbox: Inbox, wait_s: float):
             Fifteenth round: a tap that couldn't be written down whole (a failed append, a short write, a failed
             fsync) is refused, never "working", and he's told nothing changed; in the no-ledger degraded start
             every tap is refused at once the same way. Once a tap is queued, the controller alone settles what he
-            hears about it (Inbox.notify, once), never this waiter."""
+            hears about it (Inbox.notify, once), never this waiter.
+
+            Cain 0.28.0: a press from his site (app "site") carries no token and a site id; a press naming itself
+            wrongly is refused at once and never queued. The reply carries the press's result ("press")."""
+            bad = site_press_problem(h.press)
+            if bad:
+                h.finish("refused", bad, press="refused")
+                return self._reply(400, h.result)
             refused = (DEGRADED_TAP if inbox.refusing else (inbox.fenced or FENCED_TAP)
                        if inbox.fenced or inbox.staged() else "")
             if refused:
@@ -1158,8 +1243,11 @@ def _handler(inbox: Inbox, wait_s: float):
                 h.finish("refused", UNRECORDED_TAP, journaled=False)
                 inbox.notify(h, UNRECORDED_TAP)
                 return self._reply(200, h.result)
+            # Review round 2: a site press answered before its outcome gets that outcome sent by itself once it has one.
+            if h.press.get("app") == SITE_APP:
+                h.on_late = inbox.site_late
             inbox.submit(h)
-            if not h.done.wait(min(wait_s, PRESS_WAIT_S)):
+            if not h.done.wait(min(wait_s, PRESS_WAIT_S)) and h.mark_late():
                 return self._reply(202, {"status": "working", "queued": True, "journaled": h.journaled})
             return self._reply(200, h.result)
 

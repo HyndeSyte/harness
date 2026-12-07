@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.2
+## 0.27.3
 
 - **Blocks on your Gmail from Family say what they are.** A Family event's block on Gmail now carries that event's own title and its place, so you don't have to open Family to know what it is. Watching the kids reads like "Watching kids (Swim lesson)", and the school runs read "School drop-off" and "School pickup".
 - **Drives are named for their event,** like "Drive to Swim lesson" and "Drive back from Swim lesson".
@@ -12,6 +12,10 @@
 - **Everything else stays private, as before:** appointments and dates from your mail, drives around your own Gmail appointments, and every block from a private or confidential Family event, its place included. A school run or drive that is held over or kept as it is stays private too.
 - **Blocks already there are switched where they are,** once each, never removed and added again. One you made private or public yourself stays as you set it.
 - **Taking off school runs by a rule still finds every one** under their new names.
+
+## 0.27.2
+
+- **A calendar card can be answered from your site.** When Cain's App passes on a tap you made on your site, Harness takes it like a tap in Discord and tells the App whether it went through, so your site can say Done or why not. Stop and Turn back on are never taken from your site. A note Harness would have shown only to you after a tap (that a change still waits, or what it did) goes to you as a quiet line under the card. Approve and Decline of a calendar change, and other plain choices, are marked as ones your site may send with a plain tap; a choice that changes settings or rules, lets changes through without a card, or moves or restores the records still asks for Face ID or Windows Hello, and so does any button Harness can't match to a calendar change or a known plain choice in its records. If Harness is busy when your site's tap arrives, it tells the App how it went once it is done, so your site never says "Not applied" for a change that then happens. Every card with buttons tells the App it can take taps from your site, so a card from an older Harness is never offered there. Nothing changes for a tap in Discord.
 
 ## 0.27.1
 
