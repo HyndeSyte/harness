@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.27.6
+
+- More questions on your site's Needs you say what they ask. One that showed only as "A question waits in Discord" because it named someone on your names list, or you, now shows with that name replaced by "someone" ("Ask someone about the fence?"). A capitalised word the lists can't tell is a name, like Mark, Will or Rose, still keeps the row generic, as does a money or health word, and so does a line that would be left saying little but that someone was named ("Someone, is the packet filed?" or "Someone - is the packet filed?").
+- Cain's own notices (an old alert key to revoke, a practice failure to arm or clear, an install to try again) show a plain line saying what each one asks.
+- A practice failure or try again notice never closes for its age, and never just because a Ship card exists. It closes only when a newer notice of the same kind for the same install takes its place: then its button comes off in Discord and it leaves Needs you. Calendar cards, Cain's questions, Ship cards, Undo buttons, your Stop card and a key you still need to revoke are unchanged.
+
 ## 0.27.5
 
 - Needs you on your site lists only what asks you to choose. A calendar card that tells you something was already done, with only Undo on it, an alert whose only button is Stop, and a card whose choice is already stored no longer count. Cain's own questions and Ship cards, and calendar cards with a real choice such as Approve or Decline, still do.

@@ -31,7 +31,7 @@ import {
   isAncestor,
   treeSource,
   fold,
-  gateForSigning,
+  gateBuiltForSigning,
   keyId,
   keyIdOfPrivate,
   leftoverPlace,
@@ -686,10 +686,12 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // The run-time gate, without signing: the plain copy with the key id (a placeholder without --key),
   // checked as signing checks it. Its refusal names the path only.
   const kid = signingKey ? keyIdOfPrivate(signingKey) : "0".repeat(16);
-  let gated: ReturnType<typeof gateForSigning> | null = null;
+  let gated: ReturnType<typeof gateBuiltForSigning> | null = null;
   let gateRefusal: string | null = null;
   try {
-    gated = gateForSigning(s, kid, policy);
+    // Cain 0.27.6: the trusted path, so a fixed notice line passes only for the row buildSnapshot itself recorded as
+    // that kind (lib.ts gateBuiltForSigning).
+    gated = gateBuiltForSigning(s, kid, policy);
   } catch (e) {
     gateRefusal = e instanceof Error ? e.message : String(e);
   }

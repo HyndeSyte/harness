@@ -225,7 +225,12 @@ calendar App says is a receipt or a notice whose only buttons are Undo or Stop, 
 stored (its used-up Stored: button showing), doesn't show; one posted or changed since without a kind counts, and one from before falls back on its buttons only when they are exactly Undo, Undo both, Undo these or Stop. Root reads them from the link's own records (read only) each minute; an answer, an
 expiry or buttons coming off take a row away at the next upload. A question whose words your filter would hold
 shows only as "A question waits in Discord" with its link: the filter reads the whole text first, and any word
-off the word lists, a name or a money or health word holds it too. Only the question's words and the link leave
+off the word lists or a money or health word holds it too. Since 0.27.6 a question held only for a name shows with
+each name on your names lists (yours included) replaced by "someone", when what is left passes the filter whole; a
+capitalised word the lists can't tell is a name keeps it generic. Cain's own notices (a key rotation, a drill, a drill
+page, a retry) show a fixed line saying what they ask. A practice failure or try again notice closes by itself only when a
+newer live notice of the same kind for the same install supersedes it (the same keeper attempt for a retry, the same Cain
+version for a drill), never for its age and never because a Ship card exists. Only the question's words and the link leave
 the Pi. Past 50 open questions the newest 50 show, with how many more wait and a link to your conversation.
 The filter runs as root: the uploader is handed only the words that passed, never a question's whole text.
 The filter is the exporter's own, on the same policy files and environment the exporter runs with.

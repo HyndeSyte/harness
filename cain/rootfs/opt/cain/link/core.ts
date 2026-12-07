@@ -678,6 +678,30 @@ const rivalKey = (m: Shown): string | null => {
   return k && m.kind === "card" ? `card\n${k}` : k;
 };
 const live = (m: Shown, now: number) => !!m.buttons && !m.outcome && !(m.expires != null && m.expires <= now);
+// Cain 0.27.6: a drill or retry notice never closes for its age, and never because some Ship card exists. The sweep
+// closes one only when a newer live notice of the same kind for the same install supersedes it: for a retry card,
+// the same keeper attempt (its full attempt id, which names the pull request, the App and that attempt); for a drill
+// card, the same Cain version it arms. His tap, a Stop, its own expiry and the sweep's usual rules close them as
+// before; a drill page, a key rotation and his Stop card are never closed by this rule.
+const NOTICE_SWEEP = /^(drill|retry):/;
+// What a notice is about, for the sweep: null for every record this rule never touches ("drill-page:" is not
+// "drill:"), and for one whose install can't be told from its own record, which then never closes by this rule.
+export function noticeThing(m: Shown): string | null {
+  if (m.kind !== "notice" || typeof m.question !== "string") return null;
+  const kind = NOTICE_SWEEP.exec(m.question)?.[1];
+  if (kind === "drill") return m.drill && typeof m.drill.version === "string" && DRILL_VERSION.test(m.drill.version) ? `drill\n${m.drill.version}` : null;
+  if (kind !== "retry") return null;
+  const attempt = m.retry?.attempt;
+  return typeof attempt === "string" && RETRY_ATTEMPT.test(attempt) && m.question === `retry:${attempt}` ? `retry\n${attempt}` : null;
+}
+export function noticeOver(id: string, m: Shown, all: Record<string, Shown>, now: number): { outcome: "replaced"; why: string } | null {
+  const thing = noticeThing(m);
+  if (!thing || m.expires != null) return null;
+  for (const [other, x] of Object.entries(all))
+    if (other !== id && live(x, now) && noticeThing(x) === thing && isNewer(x, other, m, id))
+      return { outcome: "replaced", why: `replaced by a newer ${thing.startsWith("drill") ? "drill" : "retry"} card` };
+  return null;
+}
 // The item whose closing, or move to another holder, ends this card: only Cain's own
 // asks and Ship cards have one. A specialist's card is the specialist talking to the
 // owner; the item Cain files it under is a label, for replacing and for the record, so "".
@@ -4294,14 +4318,16 @@ export class Link {
       if (!m.buttons || m.outcome || !m.kind) continue;
       const item = boundItem(m);
       let why = "";
+      let over: ReturnType<typeof noticeOver> = null;
       if (m.expires != null && m.expires <= now) why = "expired";
+      else if ((over = noticeOver(id, m, s.messages, now))) why = over.why;
       else if (m.until - DAY <= now) why = "forgetting";
       else if (pulls.has(id)) why = pulls.get(id)!;
       else if (item && closed.has(item.toUpperCase())) why = "item closed";
       else if (item && holds && heldElsewhere(holds, item)) why = "held elsewhere";
       else { const k = rivalKey(m); if (k && newest.get(k) !== id) why = "replaced"; }
       if (!why) continue;
-      m.outcome = why === "replaced" ? "replaced" : "expired"; m.why = why;
+      m.outcome = over || why === "replaced" ? "replaced" : "expired"; m.why = why;
       told.push([id, m, why]);
     }
     if (!told.length) return;
