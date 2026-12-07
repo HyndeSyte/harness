@@ -29,7 +29,7 @@ jobs:
       # pytest, and PyYAML for tests/test_check_pr.py (the pr check parses YAML); the Apps
       # don't use either. Pinned in .github/ci/requirements.txt (Dependabot and the audit read it).
       - run: pip install -r .github/ci/requirements.txt
-      - run: python -m pytest -q -p no:cacheprovider --durations=15
+      - run: python -m pytest -q -p no:cacheprovider
 
   # Cain's tests. Same Bun as Cain's image (cain/Dockerfile BUN_VERSION).
   bun:
