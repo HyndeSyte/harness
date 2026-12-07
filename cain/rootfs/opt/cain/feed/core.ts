@@ -2,7 +2,9 @@
 // network. feed/main.ts (root) runs them; cain/tests/surface-feed.test.ts tests them.
 
 import { createHash } from "node:crypto";
-import { REFUSED_409, REFUSED_DOWNGRADE } from "../surface/shared/v5.ts";
+import { NOTICE_LINES, REFUSED_409, REFUSED_DOWNGRADE, type NoticeKind } from "../surface/shared/v5.ts";
+import type { SiteFile } from "../surface/shared/v6.ts";
+export { NOTICE_LINES };
 import { isIsoTime } from "../surface/shared/canonical.ts";
 export const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 // The key listed active on main when this was built; its private half was in Cain's folder.
@@ -182,10 +184,13 @@ export function rotationAlarm(s: Setup, now: number): string | null {
 // Round 2: they run here, in root's feed (feed/main.ts liveFilter, the exporter's own rules), never in the
 // uploader: what the uploader is handed (filtered) is only each row's excerpt that passed, or null (the
 // generic line), with its metadata. A text too long to check whole (past TEXT_MAX) is null.
-export interface WaitRow { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
+// Cain 0.27.6: `notice` is the kind the link recorded for one of its own notices (its question's prefix); the row then
+// carries no text, and the exporter shows that kind's fixed line (shared/v5.ts NOTICE_LINES). Only such a record has it.
+// Fix round of 0.27.6: it never reaches the exporter; the exporter reads the kinds from the link's own records itself.
+export interface WaitRow { message: string; text: string | null; posted: number; item: string | null; title?: "first-line"; notice?: NoticeKind }
 export interface Waiting { dm: string; rows: WaitRow[] }
 export const TEXT_MAX = 4000; // the exporter's MATCH_SPAN
-const ASKS_TAP = /^(?:rotation|drill|drill-page|retry):/;
+const ASKS_TAP = /^(rotation|drill|drill-page|retry):/;
 // Cain 0.27.5: a specialist's card waits on him only when it asks him to choose. Round 1 of review: decided from what
 // the card is, never its wording alone. The specialist says what each card is when it posts or edits it (harness
 // choices.card_role, read from what its buttons do: an Approve, a choice still open, an Undo, a used-up button), and
@@ -282,6 +287,15 @@ export function linkProblem(v: unknown): string | null {
 export function usableLink(v: unknown): v is LinkCopy { return linkProblem(v) === null; }
 // The open rows of a usable copy (usableLink), with the DM to link them under: the copy's own, else the one
 // last seen (`dmSeen`). Null only when no DM is known yet (nothing to send; the snapshot stays version 4).
+// Fix round of 0.27.6: what Needs you lists, one test for every reader (waitingOf here, and the link's sweep when a newer
+// notice replaces an older one, link/core.ts noticeOver): a record of some kind, with buttons, no outcome, not gone, not
+// past its own expiry, and not due to be forgotten (the link's own rule: a day before its until).
+export function listedInNeedsYou(m: unknown, now: number): boolean {
+  if (!isObj(m)) return false;
+  const r = m as { kind?: unknown; buttons?: unknown; outcome?: unknown; gone?: unknown; expires?: unknown; until?: unknown };
+  return typeof r.kind === "string" && r.kind !== "" && r.buttons === true && !r.outcome && r.gone !== true
+    && !(typeof r.expires === "number" && r.expires <= now) && !(typeof r.until === "number" && r.until - DAY <= now);
+}
 export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting | null {
   if (!usableLink(state)) return null;
   const dm = typeof state.dm === "string" ? state.dm : dmSeen;
@@ -292,18 +306,18 @@ export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting
     if (!SNOWFLAKE.test(id) || !isObj(raw)) continue;
     const m = raw as { kind?: unknown; buttons?: unknown; outcome?: unknown; expires?: unknown; gone?: unknown; question?: unknown;
       q?: { q?: unknown }; card?: unknown; item?: unknown; posted?: unknown; labels?: unknown; role?: unknown; roled?: unknown };
-    if (m.buttons !== true || m.outcome || m.gone === true) continue;
-    if (typeof m.expires === "number" && m.expires <= now) continue;
-    let text: string | null, title: "first-line" | undefined;
+    if (!listedInNeedsYou(m, now)) continue;
+    let text: string | null, title: "first-line" | undefined, notice: NoticeKind | undefined;
     if (m.kind === "ask" || m.kind === "ship") text = full(isObj(m.q) ? m.q.q : undefined);
     else if (m.kind === "card" && typeof m.card === "number" && m.question !== "stop") {
       if (!asksChoice(m.labels, m.role, m.roled)) continue;
       text = full(cards[String(m.card)]?.text); title = "first-line"; }
-    else if (m.kind === "notice" && typeof m.question === "string" && ASKS_TAP.test(m.question)) text = null;
+    else if (m.kind === "notice" && typeof m.question === "string" && ASKS_TAP.test(m.question)) {
+      text = null; notice = ASKS_TAP.exec(m.question)![1] as NoticeKind; }
     else continue;
     const item = typeof m.item === "string" && /^[A-Za-z]{1,3}\d+$/.test(m.item) ? m.item.toUpperCase() : null;
     const posted = typeof m.posted === "number" && Number.isSafeInteger(m.posted) && m.posted > 0 ? m.posted : snowTime(id);
-    rows.push({ message: id, text, posted, item, ...(title ? { title } : {}) });
+    rows.push({ message: id, text, posted, item, ...(title ? { title } : {}), ...(notice ? { notice } : {}) });
   }
   rows.sort((a, b) => b.posted - a.posted || (a.message < b.message ? -1 : 1));
   return { dm, rows };
@@ -341,7 +355,23 @@ export const LINK_BEHIND = "the link's only usable copy is older than one alread
 // What makes an upload due: a digest of the rows (message, the full text, item, title; never posted, which
 // doesn't change), so an edit anywhere in a text counts, not only in what the site shows.
 export const waitingKey = (w: Waiting | null) =>
-  w ? createHash("sha256").update(JSON.stringify([w.dm, w.rows.map((r) => [r.message, r.text, r.item, r.title ?? null])])).digest("hex") : "none";
+  w ? createHash("sha256").update(JSON.stringify([w.dm, w.rows.map((r) => [r.message, r.text, r.item, r.title ?? null, ...(r.notice ? [r.notice] : [])])])).digest("hex") : "none";
+// Cain 0.28.0: what lets him answer from the site (the link's /data/link/site.json, shared/v6.ts SiteFile) joins
+// that key: its seq (which the link grows on every write) and a digest of its settled answers, enrolled devices
+// and the enrollment waiting on his tap (review round 2), so a settled answer, a new device or a new enrollment
+// uploads on the next tick, even under the same seq. With no site file the key is waitingKey's alone (the
+// snapshot then goes with EMPTY_SITE); with no rows (no DM known) it stays "none", as nothing is sent.
+export const siteKey = (s: SiteFile) =>
+  `${s.seq}:${createHash("sha256").update(JSON.stringify([s.answers.map((a) => [a.nonce, a.state, a.why]), s.devices.map((d) => [d.id, d.label]),
+    s.pending ? [s.pending.id, s.pending.code] : null])).digest("hex").slice(0, 16)}`;
+// Review round 2: what goes as the waiting file's `site` field when the link's site file is missing or malformed
+// (or no policy could be made): no offers, no answers, no devices, nothing pending. The snapshot stays version 6
+// whenever rows go up, never falling back to version 5: once a version 6 is stored, the Worker refuses an older
+// version at the same record revision (DOWNGRADE_V6) until the next record commit, so a fallback would hold
+// every live change until then. The site shows every row as a link to Discord meanwhile.
+export const EMPTY_SITE: Readonly<SiteFile> = Object.freeze({ v: 1, seq: 0, offers: {}, answers: [], devices: [], pending: null });
+export const liveKey = (w: Waiting | null, s: SiteFile | null) =>
+  !w ? "none" : s ? createHash("sha256").update(`${waitingKey(w)}\0${siteKey(s)}`).digest("hex") : waitingKey(w);
 // The live number the snapshot carries (shared/v5.ts): seconds since the epoch when the rows last changed,
 // and always above the last one used, so the Worker takes the newer rows at the same record revision.
 export const nextLive = (last: number | undefined, now: number) => Math.max((last ?? 0) + 1, Math.floor(now / 1000));

@@ -205,7 +205,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     # and answered at once (not queued) while a restore is staged.
     controller.handovers = handover.Inbox(discord_token, wake=keeper.wake, journal=path + handover.TAP_JOURNAL,
                                           staged=lambda: migrate.restore_staged(path),
-                                          answer=chat.answer_callback)
+                                          answer=chat.answer_callback, site_result=chat.site_result)
     # Fifteenth round: across a restore (swapped in at this start, or staged at it) no tap written down before is
     # taken by itself; they're listed for him instead (Controller._replay_taps).
     controller.restored_at_start = bool(swapped.get("ok")) or migrate.restore_staged(path)

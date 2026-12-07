@@ -1,5 +1,6 @@
 // The after-deploy check (surface/README.md, Deploy): a read-only script the operator runs by hand after
-// deploying from a main commit. It never writes anything: every request it makes is a GET, and the only
+// deploying from a main commit. It never writes anything: every request it makes is a GET but three anonymous
+// POSTs with an inert body (below), and the only
 // credentials it reads are a read-only Cloudflare API token (Access: Apps and Policies, Read; Workers
 // Scripts, Read) and, for the build id file and the digest below, the owner's own short-lived Access
 // token for the app hostname. It never reads or
@@ -12,6 +13,9 @@
 // - the data routes on both hostnames, asked anonymously, are refused by Access and carry Cache-Control
 //   no-store; on the ingest hostname the refusal must be Access's own 401 or 403, never a redirect to a
 //   sign-in page (that would mean its policy is Allow, not Service Auth: round 1 of pull request 109, item 3);
+// - the answer routes that take a POST (/answers and /devices on the app hostname, /answers/ack on the ingest
+//   hostname), asked anonymously with an inert body no route accepts, are refused by Access the same way and
+//   carry Cache-Control no-store (Cain 0.28.0 review round 4);
 // - the Worker's workers.dev host gives no Worker response;
 // - the Pages project's pages.dev hostnames (the production one, the main branch alias and a preview
 //   alias) are each refused by Access, never served (round 2 of pull request 109, item 1);
@@ -54,6 +58,24 @@ export async function ask(fetchFn: Fetch, url: string, headers: Record<string, s
   for (let i = 0; i < tries; i++) {
     try {
       const res = await fetchFn(url, { method: "GET", redirect: "manual", headers: { "user-agent": "surface-check-live", ...headers } });
+      if (res.status < 500 || i === tries - 1) return res;
+      await res.body?.cancel();
+    } catch {
+      if (i === tries - 1) return null;
+    }
+    await wait(3_000);
+  }
+  return null;
+}
+
+// The anonymous POST probes (Cain 0.28.0 review round 4): no credentials, and a body no route of the Worker takes
+// (not an answer's envelope, not an enrollment, not {"through": n}), so even a Worker left open would change nothing.
+export const INERT_BODY = JSON.stringify({ check: "surface-check-live" });
+export async function poke(fetchFn: Fetch, url: string, tries = 4, wait = (ms: number) => Bun.sleep(ms)): Promise<Response | null> {
+  for (let i = 0; i < tries; i++) {
+    try {
+      const res = await fetchFn(url, { method: "POST", redirect: "manual", body: INERT_BODY,
+        headers: { "user-agent": "surface-check-live", "content-type": "application/json" } });
       if (res.status < 500 || i === tries - 1) return res;
       await res.body?.cancel();
     } catch {
@@ -264,7 +286,7 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   line(dgWhy ? `GET ${app}/snapshot/digest as the owner: ${dgWhy}` : null, `GET ${app}/snapshot/digest as the owner: the Worker answers, not Pages`);
 
   // 2. The data routes, anonymous: refused by Access, never cached.
-  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`]) {
+  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`, `${ingest}/answers?after=0`]) {
     const res = await ask(fetchFn, url, {}, 4, wait);
     const why = refusalProblem(res, s.team, !url.startsWith(`${ingest}/`));
     const cache = res?.headers.get("cache-control") ?? "";
@@ -272,6 +294,18 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
     line(
       why ? `GET ${url} without credentials was not refused by Access: ${why}` : /(^|[\s,])no-store($|[\s,])/i.test(cache) ? null : `GET ${url} has no Cache-Control no-store`,
       `GET ${url} without credentials: refused by Access, Cache-Control no-store`,
+    );
+  }
+
+  // 2b. The answer routes that take a POST, anonymous, with the inert body: refused by Access, never cached.
+  for (const url of [`${app}/answers`, `${app}/devices`, `${ingest}/answers/ack`]) {
+    const res = await poke(fetchFn, url, 4, wait);
+    const why = refusalProblem(res, s.team, !url.startsWith(`${ingest}/`));
+    const cache = res?.headers.get("cache-control") ?? "";
+    await res?.body?.cancel();
+    line(
+      why ? `POST ${url} without credentials was not refused by Access: ${why}` : /(^|[\s,])no-store($|[\s,])/i.test(cache) ? null : `POST ${url} has no Cache-Control no-store`,
+      `POST ${url} without credentials: refused by Access, Cache-Control no-store`,
     );
   }
 

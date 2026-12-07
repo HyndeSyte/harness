@@ -1,4 +1,5 @@
 import { StyleSheet, View } from "react-native";
+import { AnswerBlock } from "../components/Answer";
 import { Empty, MoreCard, NeedCard, Section, WaitCard } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
@@ -14,26 +15,30 @@ export default function NeedsYou() {
   return (
     <Screen state={state} barTitle="Needs you" heading={() => "Needs you"} sub={(b) => waitingLine(needCount(b))} testID="needs-you">
       {(board) => {
-        // Live asks first (each opens its message in Discord), then the things to do from his list.
+        // Live asks first (each opens its message in Discord, or is answered here: set-up, Clear these and
+        // the lines of answers whose rows have left come before them), then the things to do from his list.
         const live = liveAsks(board);
         const asks = needsYou(board);
         const more = moreAsks(board);
         return (
           <>
             <Section title="Waiting on you" need={live.length + more + asks.length > 0} testID="sec-all-needs" />
-            {live.length + more + asks.length ? (
-              <View style={styles.cards}>
-                {live.map((w) => (
-                  <WaitCard key={w.link} wait={w} now={state.now} />
-                ))}
-                {more && board.dmLink ? <MoreCard count={more} link={board.dmLink} /> : null}
-                {asks.map((i) => (
-                  <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={openItem} onTalk={openTalk} />
-                ))}
-              </View>
-            ) : (
-              <Empty testID="empty-needs">Nothing needs you right now.</Empty>
-            )}
+            <View style={styles.cards}>
+              <AnswerBlock rows={live} results={board.answers} now={state.now} clear />
+              {live.length + more + asks.length ? (
+                <>
+                  {live.map((w) => (
+                    <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
+                  ))}
+                  {more && board.dmLink ? <MoreCard count={more} link={board.dmLink} /> : null}
+                  {asks.map((i) => (
+                    <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={openItem} onTalk={openTalk} />
+                  ))}
+                </>
+              ) : (
+                <Empty testID="empty-needs">Nothing needs you right now.</Empty>
+              )}
+            </View>
           </>
         );
       }}

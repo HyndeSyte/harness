@@ -693,6 +693,12 @@ rest of the rotation is his, at his laptop (DOCS, The surface feed). Never put a
   answers, and they show below the live ones. A question the filter holds shows only as "A question waits in
   Discord", with its link: that's expected. If the status says the link's records can't be read, the site
   keeps what it last showed and the App tells him after 10 minutes: nothing to do or say.
+- He can answer those cards from his site on a device he added with his own Add it tap in Discord. When he
+  asks you to forget a device ("forget my iPad"), run `/opt/cain/keeper.sh site-devices` to see the ones added
+  (an id and a label each), then `/opt/cain/keeper.sh site-forget <its id, or its label>`; a label two devices
+  share is refused, so use the id then. That only asks: a card naming the device goes to him, and it is removed
+  only on his Remove it tap there (you hear when he taps). Never say it was removed before that. You can't add or
+  remove a device yourself: only his taps do.
 
 ## Outside reviews
 Other models catch what you and the builders (all Claude) share as blind spots. Get a

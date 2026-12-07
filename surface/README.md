@@ -369,7 +369,34 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   account shapes, long numbers, configured names, a capitalised word off the allow list (the proper-noun
   gate) and a lower-case word off the common, name and vocabulary lists, or a name-like word off the allow
   list. A text that fails any of them, or none at all, is sent as `A question waits in Discord`, with its
-  link and nothing else. Then the excerpt (cut at a word, with "...") is checked again, and its form (one
+  link and nothing else. Since Cain 0.27.6 a text held only for a name (a configured name, or a capitalised
+  word off the lists) goes through a separate name step (`namesReplaced`), never part of the gate: only a token
+  the configured name rules call a name (a part of `owner_names` or `names`, or a word only name-words.txt
+  `[names]` holds) becomes "someone" ("Someone" at the start of a line or a sentence, never "you"); any other
+  capitalised word the gate catches, a configured part that is also a common word (common-words.txt or
+  name-words.txt `[common]`) outside an exact match for one configured full name that has a part that isn't
+  ("Will Zach sign the packet?" stays generic with "Will Smith" and "Zach Jones" configured), or a text left with
+  only stand-ins, keeps the row generic. A name run starts or extends only on a token capitalised as written in
+  the original, so a lower-case "will" or "may" beside a name is never part of one. Before any name is replaced the
+  original text meets every rule but the name ones (`nonNameProblem`: `LIVE_RULES`, the rule list
+  `liveTextProblem` itself runs, without the rules marked as name rules, so a rule added there applies here); the
+  unchanged gate then runs on the result and on its excerpt. Round 2 of review: what the stand-ins leave is judged on the excerpt the row will
+  actually show (`standInProblem`), never on the whole text, and the row stays generic when a stand-in opens that
+  excerpt or a later sentence as a vocative ("Someone, is the packet filed?", "Done. Someone, is it filed?", or set off by a dash, "Someone - is it filed?"), is set
+  off on both sides or ends a sentence after a comma ("Thanks, someone - is it filed?", "Is it filed, someone?"),
+  or when the stand-ins are more than one or more than a third of its words. A row whose DM and message id the
+  link's own records name as one of its notice kinds (rotation, drill, drill page, retry) sends that kind's fixed
+  line (`NOTICE_LINES`, a Map in shared/v5.ts). The exporter reads those records itself at their fixed path
+  (lib.ts `linkNotices`, `LINK_RECORDS`, `/data/link/state.json` and its second copy; no flag names them) and uses
+  them only when each copy is a plain file owned by the link's user or root and not writable by group or others, and
+  names the waiting file's DM; otherwise no row gets a fixed line (on Cain's App the exporter runs as the uploader,
+  which can't read the link's folder, so for now no row gets one there). A `notice` field in the waiting file is ignored. The four lines are reserved: a text that reads
+  exactly like one is sent as the generic line, and the signing gate refuses one on any row but the one the link
+  recorded as that very kind. The kinds never travel inside the snapshot
+  (a signed row keeps exactly its four fields) nor through the public signing API: `buildSnapshot` keeps them against
+  the snapshot object it returned, and only the exporter's own path (`gateBuiltForSigning`, then `signGated`) reads
+  them, bound to the frozen copy it checked. `checkSigned`, `checkSignedV5`, `gateForSigning` and `signSnapshot` take
+  no kinds, so every fixed line through them, and any other row holding that text, goes through the ordinary rules. Then the excerpt (cut at a word, with "...") is checked again, and its form (one
   line, the normal form). Each held text is listed in the private report (the feed's root-only
   `left-out.txt`) with its message and rule. The signer's run-time gate (`checkSignedV5`) checks every row
   again, whatever built the snapshot: the closed shape (`waitingProblem`: the fields, a line, a link to one
@@ -382,16 +409,100 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   exporter prints a 409 in a fixed line, `upload: refused 409 DOWNGRADE` or `upload: refused 409: <the
   Worker's words>`, which `side.ts` hands back to the feed with the rest of its stderr, and the feed names
   the refusal in its alarm), and between two version 5 snapshots the higher `live` replaces the
-  lower and the lower is "older". Another policy at the same revision is still a conflict. A rollback to an
+  lower and the lower is "older". Version 6 (site answers) sits above it the same way: a version 6
+  replaces a version 3, 4 or 5 at the same revision and policy, none of those replaces a version 6 there
+  (409 with the Worker's own words, `DOWNGRADE_V6`, which the exporter prints as any other 409), and
+  between two version 6 snapshots `live` decides. Another policy at the same revision is still a conflict. A rollback to an
   exporter that builds version 4 uploads under a new revision: commit a record change (after a rewritten
   history, the feed's `--history-reset` run). Since 0.27.0 an edit to `state/surface.md` also makes an
   upload due.
 - **The app.** Needs you shows the live rows first, each with its question, "In Discord · asked today"
-  and one button, Open in Discord, which opens that message (nothing on the site acts on it), then a line
+  and one button, Open in Discord, which opens that message (in version 5 nothing on the site acts on it;
+  version 6 adds answering here, below), then a line
   with how many more wait past the rows sent and Open in Discord for the conversation, then the hand-kept
   `you` items, each marked "To do". An item that also has a live row shows once, as the row. The count in
   the state line and on Needs you is all of them together.
 - **Without `--waiting`** the exporter builds version 4 as before; the Worker and the app read 3, 4 and 5.
+
+### Answering from the site: the exporter and the feed (snapshot version 6)
+
+The link keeps `/data/link/site.json` (the shared `SiteFile` shape in `shared/v6.ts`: `v`, `seq`,
+`offers`, `answers`, `devices`, `pending`). The feed reads it each minute as root (`feed/main.ts` `readSite`).
+A missing or malformed file means no site data: the feed logs why once, still uploads version 6, with an empty
+`site` (`feed/core.ts` `EMPTY_SITE`: no offers, answers or devices, nothing pending, so every row is a link to
+Discord meanwhile), and never stops for it. It never falls back to version 5: once a version 6 is stored, the
+Worker refuses an older version at the same record revision (`DOWNGRADE_V6`) until the next record commit, so
+a fallback would hold every live change until then.
+
+- **How the exporter gets it.** Inside the waiting file, as its optional `"site"` field, shaped exactly
+  like `SiteFile`: `{"live": ..., "dm": ..., "rows": [...], "site": {"v": 1, "seq": ..., "offers": {...},
+  "answers": [...], "devices": [...], "pending": null}}`. The feed always sends it with the rows. There is no
+  new flag: one pinned file, one lifetime, and version 6
+  needs the rows anyway. `parseSite` (in `export/lib.ts`) reads it strictly and whole, in the feed and again
+  in the exporter; a bad `site` refuses the whole waiting file ("the waiting file's site: ...").
+- **What gets built.** With `site`, the exporter builds version 6: the version 5 fields plus an `offer` on
+  every waiting row, and `answers`, `devices` and `pending`. Without it, version 5 exactly as before (the feed
+  no longer hands in a waiting file without it); without `--waiting`, version 4.
+- **The offer.** A row's offer is `site.offers[<the message id at the end of its link>]`, or null. It is
+  null for a held row, a notice line, a row whose text was cut short (its source was longer than the row
+  allows, or ends in "..."), and when any choice label fails: not one line in the normal form, Stop or
+  Turn back on, or the live text filter (`liveTextProblem`). Labels are never rewritten. Each row left
+  without its buttons is named, with why, in the private report.
+- **Answers and devices.** Copied after `answersProblem` and `devicesProblem`. An answer's reason that
+  fails the filter becomes "Not applied". A device label must pass the filter, or be a fixed
+  "<browser> on <system>" label made of the shared words (`shared/answer.ts` `BROWSERS`, `SYSTEMS`), such as "Safari on iPhone", or the device is left out and counted in
+  the dry run and the feed's log.
+- **The pending enrollment (review round 2).** `pending` is null, or the one device the Pi holds waiting
+  for his Add it tap in Discord: exactly `{"id": <its device id, 16 hex digits>, "code": <the six digits its
+  card shows, as "123 456">}` (`shared/v6.ts` `Pending`, checked by `pendingProblem`). The link writes it on
+  every write of the site file (a file without the field is malformed), the feed and the exporter copy it as
+  written (it holds nothing he wrote, so it never goes through the word rules), and the signature covers it.
+  Why it is signed: a compromised Worker could swap his posted enrollment for one with its own keys and grind
+  its own passkey id until the six-digit code matched his screen; with `pending` signed, the site sees whose
+  enrollment the Pi actually holds, and shows the code only when it is this very device's.
+- **The signing gate.** `checkSignedV6` refuses an offer on a held row, a notice line or a cut row, any
+  choice label, answer reason or device label that would not pass, a `pending` off its shape, and anything
+  off the closed shape.
+- **When an upload is due.** The feed's due key and live counter include the site file's `seq` and a
+  digest of its answers, devices and `pending` (`feed/core.ts` `siteKey`, `liveKey`), so a settled answer, a
+  new device, an enrollment waiting (or gone) or a new `seq` makes an upload due.
+
+### Answering from the site: the app (snapshot version 6, Cain 0.28.0)
+
+The build spec is `org/projects/surface/answer-on-site-spec.md`; the shapes and bytes are `shared/answer.ts` and
+`shared/v6.ts`. The app reads version 6 as well as 4 and 5 (`app/src/snapshot.ts`): a waiting row may carry an
+offer (its buttons), and the snapshot lists the answers the Pi has settled and the devices that may answer. A
+row with no offer, and every row in a version 5 snapshot, stays a link to Discord as before.
+
+- **Set-up, once per device.** When a row offers buttons and this device is not in the snapshot's devices,
+  Needs you shows Answer from here. One tap asks for a passkey (Face ID or Windows Hello, on `RP_ID`, ES256
+  only, no attestation), makes the device key (WebCrypto P-256, not extractable, kept in IndexedDB), signs the
+  enrollment with it and posts it to `POST /devices`. What it shows next comes only from the signed snapshot's
+  `pending` (`app/src/answers.ts` `enrollmentOf`): while it is null, "Waiting for home to send the card to
+  Discord"; once it holds this device's id and the code this device worked out, the six-digit code and "Check
+  Discord: tap Add it on the card showing this same code."; when it holds another id, or this id with another
+  code, "Another device is waiting for your OK in Discord. Tap No on that card, then start over here.", with
+  Start over; and once this device's own enrollment has left `pending` without being added (his No), or its 30
+  minutes have passed, "This set-up ended without your OK in Discord. Start over to try again." The buttons
+  appear once the next snapshot lists this device. On iPhone or iPad in Safari it says once that adding the site to the Home Screen keeps the key.
+  If the key is gone (Safari can clear it) or the device was removed, it offers set-up again.
+- **A tap.** An ordinary choice is signed by the device key with no prompt; a strong one asks for Face ID or
+  Windows Hello inside the tap itself (Safari needs that), its challenge the answer's own hash. Each goes to
+  `POST /answers` from the app's own origin, as JSON with `X-Surface-Reset: answers` (set-up's post carries
+  `X-Surface-Reset: devices`; the browser adds the Origin). Only the Worker's 202 counts as sent. The row shows
+  Sent at once, then "Sent, waiting for home" with the time, then Done, or the Pi's own plain reason, once a
+  signed snapshot lists the answer; after 3 minutes with nothing it says "Home hasn't picked this up". A full
+  queue (507), too many at once (429), a store fault (503), a device already waiting for his OK (409, set-up)
+  and any other refusal each say so. The snapshot
+  is read every 10 seconds while an answer or a set-up waits. Sent answers are kept in localStorage, so a
+  reload keeps their lines; an answer whose row has left shows under Answered here for half an hour.
+- **Clear these.** On the Needs you screen, when two or more rows offer the same ordinary choice (for example
+  Not needed), one tap answers all of them (at most 20) with one signature, each answer with its own nonce. A
+  choice that needs Face ID is never in one.
+- **Where it lives.** `app/src/answers.ts` (the device's words, the answer and its envelopes, Clear these, the
+  posts, each answer's line), `app/src/device.ts` (the keys and set-up), `app/src/answering.tsx` (held once for
+  the app) and `app/src/components/Answer.tsx` (what he sees). A browser without passkeys or IndexedDB, and the
+  native app, see the rows as before.
 
 ### Privacy: it fails closed
 
@@ -835,6 +946,17 @@ code) pass; the upload owed after recovery survives a failed try and a restart; 
 `waiting_more` verifies; record changes go up with the last good rows while the records can't be read; the
 Worker's 409 DOWNGRADE reaches the alarm by name through the real exporter's stderr.
 
+**Answering from the site** (`app/__tests__/answers.test.ts`, `app/__tests__/answer-screens.test.tsx`): a
+signed version 6 loads with its offers, answers, devices and pending enrollment, and a changed or malformed one
+(another device's id in `pending` included) is refused; set-up shows its code only while the signed `pending`
+holds this very device, says so when it holds another, waits while it is empty, and ends after his No; a
+version 5 row has no offer; the user agent maps onto the fixed browser and system words; an answer and a batch
+verify under the device key and pass the Worker's shape check; a strong answer's passkey request carries the
+answer's own challenge and is made before the tap's handler returns; Clear these covers only an ordinary label
+two or more rows share; the posts' header and every refusal's words; Sent, "Sent, waiting for home", the
+3-minute line, Done and the Pi's reason; set-up's passkey options, its signed enrollment and its code; a lost
+key offers set-up again; every new control is at least 44 points tall.
+
 **The roadmap** (`export/roadmap.test.ts`, `app/__tests__/roadmap.test.tsx`): each rule of the phase
 and its order, every fixture row's phase, threads in the open table's order, a private or skipped row
 in no phase, the phase refused by the gate as anything but its three words (a private term included,
@@ -941,7 +1063,9 @@ and each failing by name (another build id, a route served without Access or wit
 `workers.dev` answering as the Worker, a second application on a hostname or one on a path, a wildcard
 over both, a policy with another action, a wider or second include, any exclude, require or extra rule, or
 a second policy, a `pages.dev` host or alias answering without Access, a blank or mismatched Worker
-hostname setting, Pages answering the owner's digest); every request a GET, the read-only API token sent
+hostname setting, Pages answering the owner's digest, an answer route taking an anonymous POST without
+Access's refusal or without `no-store`); every request a GET but the three anonymous POSTs with the inert
+body (`/answers` and `/devices` on the app hostname, `/answers/ack` on the ingest hostname), the read-only API token sent
 only to the API, the owner's Access token only to the build id and the owner's digest, and nothing of the
 exporter's credentials anywhere.
 
@@ -1048,16 +1172,19 @@ there is no question of which one takes precedence, and the owner can't be locke
 application on his own hostname.
 
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
-  served by Pages, and the Worker's two routes, exactly `<app hostname>/snapshot` and `<app
-  hostname>/snapshot/digest`, so the app reads `/snapshot` from its own origin (`connect-src 'self'`, no
-  CORS). One Access application, one policy: Allow, include the owner's email only. The Worker takes the
-  owner's routes here (GET `/snapshot`, GET `/snapshot/digest`, and the reset, DELETE `/snapshot`) and
-  **refuses writes**: PUT `/snapshot` is 405 here, whoever sends it.
+  served by Pages, and the Worker's four routes, exactly `<app hostname>/snapshot`, `<app
+  hostname>/snapshot/digest`, `<app hostname>/answers` and `<app hostname>/devices`, so the app reads
+  `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
+  application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
+  (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, and the site's POST `/answers`
+  and POST `/devices`: The answer queue, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
-  the exporter's service token only. The Worker takes the exporter's routes here (PUT `/snapshot`, and its
-  digest-only read-back, GET `/snapshot/digest`: the stored snapshot's hash, revision and key id, no text)
-  and **refuses reads**: GET `/snapshot` is 405 here, and so is the owner's reset.
+  the exporter's service token only. The Worker takes the exporter's routes here (PUT `/snapshot`, its
+  digest-only read-back, GET `/snapshot/digest`: the stored snapshot's hash, revision and key id, no text,
+  and the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`) and **refuses reads**: GET
+  `/snapshot` is 405 here, and so is the owner's reset.
 - **Any other hostname** is refused, default deny (round 1 of pull request 109, item 1): the Worker serves
   only the two hostnames on its allowlist, read from its settings `APP_ORIGIN` (`https://<app hostname>`)
   and `INGEST_HOSTNAME`, and answers every other `Host` (a `workers.dev` host, a preview or alias host,
@@ -1066,16 +1193,38 @@ application on his own hostname.
   false` and `preview_urls = false` in `wrangler.toml`, checked in CI).
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
-`surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`
-and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
+`<app hostname>/answers`, `<app hostname>/devices` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
-hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot` and GET
-`/snapshot/digest`; the ingest hostname takes PUT `/snapshot` and GET `/snapshot/digest`. Any other path
-is 404 and any other method 405 (with `Allow`), before Access or the store is looked at.
+hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
+`/snapshot/digest`, POST `/answers` and POST `/devices`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, GET `/answers` and POST `/answers/ack`. Any other path is 404 and any other method 405
+(with `Allow`), before Access or the store is looked at.
+
+**The answer queue** (site answers, `org/projects/surface/answer-on-site-spec.md`). The site posts the
+owner's signed answers and new devices to the Worker, which keeps them for the Pi to pull. The Worker
+checks shapes and sizes only (`shared/answer.ts` `envelopeProblem`); the Pi is the only judge.
+
+- **POST `/answers`** (an answer, strong or batch envelope) and **POST `/devices`** (an enroll envelope),
+  on the app hostname: the owner only, with the same checks as the reset, an `Origin` of exactly
+  `APP_ORIGIN` and the `X-Surface-Reset` header, here set to the route's name (`answers` or `devices`);
+  `Content-Type: application/json`; at most 16 KB. Answers 202 `{queued, seq, received}`. Refusals: 403
+  (Access, not the owner, Origin, header), 415 (not JSON), 413 (too big, refused before more is read),
+  400 (not JSON, or the wrong shape, named), 409 (a device already waits to be added), 429 (more than 30
+  answers or 5 device posts in a minute, with `Retry-After: 60`), 507 (the queue is full).
+- **GET `/answers?after=<seq>`** and **POST `/answers/ack` `{"through": <seq>}`**, on the ingest hostname:
+  the exporter's service token with the publisher header, as PUT `/snapshot`. The read answers the entries
+  after `seq`, oldest first, as `[{seq, received, body}]`; the ack drops every entry up to and including
+  `through` (400 if `through` is past the last entry queued).
+- **The queue** lives in the same Durable Object as the snapshot, under keys of its own (no migration):
+  at most 200 entries, each kept 7 days at most (dropped on every read and write), and at most one
+  device waiting. `seq` grows and never repeats; a new queue (a new `STORE_NAME`) starts from the clock
+  in milliseconds, so a cursor the Pi kept from the old one never hides a new entry. Seqs are not
+  contiguous.
 
 **Which answers a data path on the app hostname: the Worker, not Pages.** Cloudflare's Workers docs
 (Routes, as of December 2026) say a route takes precedence over a Custom Domain configured on the same
@@ -1120,6 +1269,17 @@ Scripts: Edit, Cloudflare Pages: Edit and Workers Routes: Edit on the zone.
 
 **Order: the Worker first, then the app**, then the live check. (The Worker accepts the app's current
 and new builds alike; an app deployed before its Worker could ask for something the old Worker lacks.)
+
+**Snapshot version 6 with `pending` (Cain 0.28.0): the whole order, site first this once.** Deploy the site
+(step 4) first, then regenerate the Worker's deploy file with `deploy-config.ts` (step 3) and deploy the Worker.
+The new site reads version 5 as before and shows no set-up and no answer buttons (so it posts nothing to the
+Worker) until a version 6 snapshot carries offers, and only the new Worker takes one. Cain 0.28.0 may be
+installed before or after either (a Ship installs it as soon as it lands): until its link sees the Worker take
+answers (the first 200 from `GET /answers` on the ingest host, kept as `/data/link/site-live`), its feed keeps
+uploading version 5 and its link stays quiet on the Worker's 404. The Worker going live is what switches the
+feed to version 6, so the site must already be the new one: an older site can't read version 6. Rolling the
+Worker back once a version 6 is stored leaves the site on its last snapshot (version 5 is refused at that
+revision).
 
 1. A clean checkout of the `main` commit, in a new folder:
 
@@ -1172,8 +1332,10 @@ preview deployment (Pages previews, below).
 
 ### After a deploy: the live check
 
-`surface/check-live.ts` is read-only: it makes only GET requests, writes nothing, and never reads or
-sends the exporter's credentials. Run it after every deploy:
+`surface/check-live.ts` is read-only: it makes only GET requests, apart from three anonymous POSTs whose
+body no route accepts (`/answers` and `/devices` on the app hostname, `/answers/ack` on the ingest hostname,
+each of which must get Access's refusal with `no-store`), writes nothing, and never reads or sends the
+exporter's credentials. Run it after every deploy:
 
 ```sh
 # once per shell, from the operator's own records (none of these is a secret of the exporter's):
