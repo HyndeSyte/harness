@@ -28,6 +28,7 @@ import {
   waitingProblem,
 } from "../shared/canonical";
 import { discordLink, FIXED_LINES, isSnowflake, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
+import { BROWSERS, SYSTEMS } from "../shared/answer";
 import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
 import {
   AREAS,
@@ -2088,8 +2089,9 @@ export function answerWhy(why: string | null, policy: Policy): { why: string | n
 // <system>". Those words are product names, nothing of his, but several are off the word lists ("iPhone",
 // "Mac", "Firefox"), so a label made exactly of them is taken as written, as FIXED_LINES are; any other label
 // passes the same rules as a row's text.
-export const DEVICE_BROWSERS: readonly string[] = ["Chrome", "Safari", "Firefox", "Edge", "Opera", "Brave", "Samsung Internet", "A browser"];
-export const DEVICE_SYSTEMS: readonly string[] = ["Windows", "Mac", "iPhone", "iPad", "Android", "Linux", "ChromeOS", "a computer", "a phone", "a tablet"];
+// The words are the shared ones (shared/answer.ts BROWSERS and SYSTEMS), the same lists the site and the Pi use.
+export const DEVICE_BROWSERS: readonly string[] = BROWSERS;
+export const DEVICE_SYSTEMS: readonly string[] = SYSTEMS;
 export const isFixedDeviceLabel = (label: string) => {
   const at = label.indexOf(" on ");
   return at > 0 && DEVICE_BROWSERS.includes(label.slice(0, at)) && DEVICE_SYSTEMS.includes(label.slice(at + 4));
