@@ -38,7 +38,7 @@ export function keeperHolds(holds: Record<string, { holder: string; branches?: s
 
 export function rig(opts: { paired?: string; now?: number; pending?: string | null; holds?: string | null; noKey?: boolean;
     noDeployKey?: boolean; facts?: boolean; keyCheck?: boolean; factsMs?: number; onlyMain?: boolean; gateWatch?: (pr: string) => string[] | { unknown: string } | { owed: string };
-    gateHead?: (pr: string, ms: number) => Promise<string | { unknown: string }> } = {}) {
+    gateHead?: (pr: string, ms: number) => Promise<string | { unknown: string }>; extra?: Record<string, unknown> } = {}) {
   let state: State = emptyState();
   // GitHub, as the link's landings see it (merge.ts is tested on its own).
   const github = {
@@ -191,6 +191,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
     transcripts: () => sent,
     writeReplay: (x: any) => { replays.push(copy(x)); return "/data/work/gate-replay.json"; },
     replayPauseMs: 0,
+    ...(opts.extra ?? {}),                           // 0.28.0: press, siteEnroll, siteHoldMs and the like
   };
   let link = new Link(deps);
   const tap = (msg: any, custom_id: string, over: any = {}) => {

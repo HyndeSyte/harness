@@ -71,6 +71,32 @@ UNRECORDED_TAP = "Not taken: Harness couldn't write your tap down, so nothing ch
 # Fifteenth round: the no-ledger degraded start refuses taps at once, through the link's answer route.
 DEGRADED_TAP = ("Not taken: Harness started without its records, so it takes nothing until it starts normally. "
                 "Nothing changed.")
+# An answer from his site (Cain 0.28.0), pressed by Cain's link with app "site", no interaction token, and an id in
+# [2^52, 2^53) made from the answer's nonce: above any Discord id of the time, and never negative like a replay's.
+SITE_APP = "site"
+SITE_ID_MIN = 2 ** 52
+SITE_ID_MAX = 2 ** 53
+
+
+def site_press_problem(press: dict) -> str:
+    """Why a press can't be taken as it names itself, or "": a site press carries no token and a site id; any other
+    press never carries an id in the site range."""
+    try:
+        uid = int(str(press.get("id", "")))
+    except ValueError:
+        uid = None
+    in_range = uid is not None and SITE_ID_MIN <= uid < SITE_ID_MAX
+    if press.get("app") == SITE_APP:
+        if press.get("token"):
+            return "Not taken: a press from the site carries no token."
+        if not in_range:
+            return "Not taken: a press from the site needs a site id."
+        return ""
+    if in_range:
+        return "Not taken: that id belongs to presses from the site."
+    return ""
+
+
 ROUTES = ("/handover", "/digest", "/press", "/morning-posted", "/meanings", "/places", "/fastpath", "/waiting")
 BIG = ("/meanings", "/places")
 STUCK_S = 10 * 60
@@ -1039,10 +1065,17 @@ class Inbox:
     def tell(self, h: Handover, text: str) -> bool:
         """A short note to him on that tap (the link's follow-up to its deferred answer). Whether it went."""
         p = h.press
-        if self.answer is None or not p.get("token"):
+        if self.answer is None:
             return False
+        # Cain 0.28.0: a press from his site has no token; its note goes through the link's site branch, a plain line.
+        if p.get("app") == SITE_APP:
+            callback = f"{SITE_APP}:{p.get('id', '')}"
+        elif not p.get("token"):
+            return False
+        else:
+            callback = f"{p.get('app', '')}:{p.get('token', '')}"
         try:
-            self.answer(f"{p.get('app', '')}:{p.get('token', '')}", text)
+            self.answer(callback, text)
             return True
         except Exception as e:                 # noqa: BLE001: a note that didn't go changes nothing
             log.info("a note on a tap couldn't be posted: %s", type(e).__name__)
@@ -1147,7 +1180,14 @@ def _handler(inbox: Inbox, wait_s: float):
             Fifteenth round: a tap that couldn't be written down whole (a failed append, a short write, a failed
             fsync) is refused, never "working", and he's told nothing changed; in the no-ledger degraded start
             every tap is refused at once the same way. Once a tap is queued, the controller alone settles what he
-            hears about it (Inbox.notify, once), never this waiter."""
+            hears about it (Inbox.notify, once), never this waiter.
+
+            Cain 0.28.0: a press from his site (app "site") carries no token and a site id; a press naming itself
+            wrongly is refused at once and never queued. The reply carries the press's result ("press")."""
+            bad = site_press_problem(h.press)
+            if bad:
+                h.finish("refused", bad, press="refused")
+                return self._reply(400, h.result)
             refused = (DEGRADED_TAP if inbox.refusing else (inbox.fenced or FENCED_TAP)
                        if inbox.fenced or inbox.staged() else "")
             if refused:
