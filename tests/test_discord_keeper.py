@@ -52,21 +52,27 @@ class FakeLink:
         self.up = True
         self._next = 100
 
-    def card(self, text, rows, kind, expires=None, op=None, after=None, role=None):
+    def card(self, text, rows, kind, expires=None, op=None, after=None, role=None, ordinary=None):
         if not self.up:
             raise LinkError(0, "ConnectionRefusedError")
         self._next += 1
         self.cards[self._next] = {"text": text, "rows": rows, "kind": kind, "expires": expires}
         if after is not None:
             self.cards[self._next]["after"] = after
+        if ordinary is not None:            # even empty: the specialist takes site presses (review round 3)
+            self.cards[self._next]["ordinary"] = list(ordinary)
         return self._next
 
-    def buttons(self, card, rows, role=None):
+    def buttons(self, card, rows, role=None, ordinary=None):
         self.cards[card]["rows"] = rows
+        if ordinary is not None:
+            self.cards[card]["ordinary"] = list(ordinary)
+        else:
+            self.cards[card].pop("ordinary", None)
         self.edits.append(card)
 
-    def answer(self, callback, text):
-        self.answers.append((callback, text))
+    def answer(self, callback, text, press=None):
+        self.answers.append((callback, text) if press is None else (callback, text, press))
 
     def card_of(self, message_id):
         return self.shown_as.get(str(message_id))

@@ -51,6 +51,9 @@ class Callbacks:
         self.settings_fn = settings_fn     # (change_id, "approve"|"decline") -> message
         self.family_add = family_add       # family_add.FamilyAdd, or None
         self.migration_fn: Callable[[str, str], str] | None = None   # (kind, target) -> message (eleventh round)
+        # Cain 0.28.0: what a tap from his site would have been told to him alone; the link puts it on the site's
+        # answers list instead of his DM (Controller._press_inner reads it after each press).
+        self.site_said = ""
         self.reconfirm_fn: Callable[[str], str] | None = None   # a tap relisted after a restore (fifteenth round)
 
     def handle(self, inc) -> str:
@@ -174,6 +177,13 @@ class Callbacks:
         return ""
 
     def _answer(self, inc, text: str | None) -> None:
+        if str(inc.callback_id).startswith("site:"):
+            # An answer from his site has no interaction to answer. Fix-only round 3: within one press a later call
+            # with no words keeps the reason an earlier call gave (the controller clears it at the start of each
+            # press, so nothing carries over from one press to the next); a later call with words says its own.
+            if text:
+                self.site_said = text
+            return
         try:
             self.api.answer_callback(inc.callback_id, text)
         except ChatError as e:

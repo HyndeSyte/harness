@@ -71,7 +71,7 @@ class Link:
         self.check = None
         monkeypatch.setattr(m.link, "card", self.card)
 
-    def card(self, text, rows, kind, expires=None, op=None, after=None, role=None):
+    def card(self, text, rows, kind, expires=None, op=None, after=None, role=None, ordinary=None):
         self.calls.append(op)
         if op in self.lost:
             raise LinkError(409, "the link couldn't confirm this operation finished")

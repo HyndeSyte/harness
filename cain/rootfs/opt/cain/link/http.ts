@@ -16,6 +16,8 @@ export interface RouteDeps {
   toHarness: (path: string, body: unknown) => Promise<boolean>;
   tz?: string;
   shipPass?: (body: any) => Promise<PassAnswer>; // (0.19.0) the hook's one Ship run per token (ship-pass.ts; async since Keeper 0.1.5: the claim)
+  // (0.28.0 review round 2) the devices that may answer from his site, and "forget my iPad" (site.ts list, find)
+  site?: { list: () => { id: string; label: string; tag?: string }[]; find: (who: unknown) => { status: string; said: string; device?: { id: string; label: string; tag?: string }; devices?: { id: string; label: string; tag?: string }[] } };
 }
 
 // One request, from a caller already proven: refused unless the route is the caller's.
@@ -31,9 +33,9 @@ export function linkRoutes(d: RouteDeps) {
     try { b = raw ? JSON.parse(raw) : {}; } catch { return json({ status: "not JSON" }, 400); }
     try {
       switch (url.pathname) {
-        case "/card": return json({ id: await link.addCard({ text: String(b.text ?? ""), rows: b.rows ?? [], kind: b.kind, expires: b.expires, after: b.after, req: reqId, role: b.role }) });
-        case "/buttons": await link.editButtons(Number(b.card), b.rows ?? [], b.role); return json({ status: "ok" });
-        case "/answer": await link.followup(String(b.callback ?? ""), String(b.text ?? "")); return json({ status: "ok" });
+        case "/card": return json({ id: await link.addCard({ text: String(b.text ?? ""), rows: b.rows ?? [], kind: b.kind, expires: b.expires, after: b.after, req: reqId, role: b.role, ordinary: b.ordinary }) });
+        case "/buttons": await link.editButtons(Number(b.card), b.rows ?? [], b.role, b.ordinary); return json({ status: "ok" });
+        case "/answer": await link.followup(String(b.callback ?? ""), String(b.text ?? ""), typeof b.press === "string" ? b.press.slice(0, 200) : undefined); return json({ status: "ok" });
         case "/relay": { const t = String(b.text ?? "").trim(); if (t) link.relayLine(t); return json({ status: "ok" }); }
         case "/show": return json(await link.showCard(Number(b.id), { item: b.item, question: b.question, replyTo: b.reply_to }));
         case "/ask": return json(await link.ask({ text: String(b.text ?? ""), options: list(b.options),
@@ -60,6 +62,16 @@ export function linkRoutes(d: RouteDeps) {
         // Round 2 of 0.20.0: the starts root counted in the last 24 hours, ordinary and urgent, for review.sh guard.
         case "/guard-count": return json(link.guardCounts());
         case "/ship-pass": return json(d.shipPass ? await d.shipPass(b) : { status: "refused", said: "the link can't spend Ship tokens" });
+        // 0.28.0 review round 2: keeper.sh site-devices and site-forget, Cain's (his "forget my iPad").
+        case "/site-devices": return json(d.site ? { status: "ok", devices: d.site.list() } : { status: "refused", said: "answering from his site isn't running" });
+        case "/site-forget": {
+          if (!d.site) return json({ status: "refused", said: "answering from his site isn't running" });
+          // Review round 4: it only asks. The card names the device; only his Remove it tap there removes it.
+          const r = d.site.find(b.device);
+          if (r.status !== "found" || !r.device) return json(r, 400);
+          await link.forgetCard(r.device);
+          return json({ status: "asked", said: `A card asking him to remove ${r.device.label}${r.device.tag ? ` (device ${r.device.tag})` : ""} went to him. It goes only on his Remove it tap there.` });
+        }
         case "/stopped": {
           const st = link.stopped();
           return json({ status: "ok", stopped: st.stopped, said: !st.stopped ? "Nothing is stopped."
