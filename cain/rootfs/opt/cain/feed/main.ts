@@ -170,12 +170,12 @@ const lockTold = new Map<string, string>();
 // exporterEnv), the config checked the same way (configProblem). A policy that can't be made holds every text
 // (the generic line). The exporter runs the same rules again on what it is handed.
 export function liveFilter(d: { terms: Buffer; config: Buffer; added: Buffer }, env: Record<string, string | undefined>):
-  (text: string | null, title?: "first-line") => { text: string; held: boolean; why?: string } {
+  (text: string | null, title?: "first-line", notice?: string) => { text: string; held: boolean; why?: string } {
   try {
     const config = JSON.parse(d.config.toString("utf8")) as unknown;
     if (configProblem(config, env)) throw new Error("config");
     const policy = makePolicy(d.terms.toString("utf8"), config as ExporterConfig, env, d.added.toString("utf8"));
-    return (text, title) => waitingText(text, policy, title);
+    return (text, title, notice) => waitingText(text, policy, title, notice);
   } catch { return () => ({ text: "", held: true, why: "the filter couldn't be made from the policy" }); }
 }
 
@@ -409,9 +409,10 @@ export function makeFeed(e: Env) {
     const check = filterText(d);
     const held: string[] = [];
     const rows = w.rows.map((x) => {
-      const t = check(x.text, x.title);
+      const t = check(x.text, x.title, x.notice);
       if (t.held) held.push(`message ${x.message}: ${t.why ?? "held"}: ${x.text === null ? "(no text)" : JSON.stringify(x.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
-      return { message: x.message, text: t.held ? null : t.text, posted: x.posted, item: x.item };
+      // Cain 0.27.6: a notice goes as its kind, no text; the exporter writes its fixed line.
+      return { message: x.message, text: t.held || x.notice ? null : t.text, posted: x.posted, item: x.item, ...(x.notice ? { notice: x.notice } : {}) };
     });
     return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows }), held, ...(older ? { older } : {}) };
   }

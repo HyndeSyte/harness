@@ -689,7 +689,9 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   let gated: ReturnType<typeof gateForSigning> | null = null;
   let gateRefusal: string | null = null;
   try {
-    gated = gateForSigning(s, kid, policy);
+    // Cain 0.27.6, review round 2: with the kinds the link recorded for the rows that show a fixed notice line, so the
+    // gate takes such a line only for its own row (lib.ts checkSignedV5).
+    gated = gateForSigning(s, kid, policy, built.waitingNotices);
   } catch (e) {
     gateRefusal = e instanceof Error ? e.message : String(e);
   }
@@ -769,7 +771,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   }
   let snapshot;
   try {
-    snapshot = signGated(gated, signingKey!, policy);
+    snapshot = signGated(gated, signingKey!, policy, built.waitingNotices);
   } catch (e) {
     console.error(`the gate refused to sign: ${e instanceof Error ? e.message : String(e)}; nothing written.`);
     return 1;

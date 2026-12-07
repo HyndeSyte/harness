@@ -24,7 +24,7 @@ import {
   toBase64,
   waitingProblem,
 } from "../shared/canonical";
-import { discordLink, isSnowflake, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
+import { discordLink, FIXED_LINES, isSnowflake, noticeLine, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type RecordedNotices, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
 import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
 import {
   AREAS,
@@ -1903,6 +1903,10 @@ export interface BuiltV4 {
   // each one's message, rule and text, for the private report alone.
   waitingHeld?: number;
   waitingHeldRows?: { message: string; why: string; text: string | null }[];
+  // Cain 0.27.6, review round 2: the notice kind the link recorded for each row that shows a fixed line, by the
+  // row's link. The signer's gate takes a fixed line only for the row whose recorded kind is that line's; it
+  // never travels in the snapshot (shared/v5.ts RecordedNotices).
+  waitingNotices?: RecordedNotices;
 }
 
 // --- version 5: what waits on his tap in Discord (shared/v5.ts) ---------------------------------
@@ -1912,7 +1916,7 @@ export interface BuiltV4 {
 // buttons its message id, the full text he was shown (or null when the link keeps none), when it was posted
 // (ms), the record code it is about (or null) and, for a card, `title: "first-line"` (its title is the
 // first line of the text; an ask's is the whole text). Nothing else is read from it.
-export interface WaitingRowIn { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
+export interface WaitingRowIn { message: string; text: string | null; posted: number; item: string | null; title?: "first-line"; notice?: string }
 export interface WaitingInput {
   live: number;
   dm: string;
@@ -1938,14 +1942,15 @@ export function parseWaiting(text: string): WaitingInput {
   const out: WaitingInput["rows"] = [];
   for (const r of rows) {
     if (!isPlainObject(r)) throw new Error("a waiting row is not an object");
-    const { message, text: t, posted, item, title } = r;
+    const { message, text: t, posted, item, title, notice } = r;
     if (!isSnowflake(message)) throw new Error("a waiting row's message is not a Discord id");
     if (t !== null && typeof t !== "string") throw new Error("a waiting row's text is not null or a string");
     if (typeof posted !== "number" || !Number.isSafeInteger(posted) || posted <= 0) throw new Error("a waiting row's posted is not a time");
     if (item !== null && typeof item !== "string") throw new Error("a waiting row's item is not null or a string");
     if (title !== undefined && title !== "first-line") throw new Error("a waiting row's title is not first-line");
+    if (notice !== undefined && noticeLine(notice) === null) throw new Error("a waiting row's notice is not one of the link's notice kinds");
     const full = typeof t === "string" && !oversize(t) ? t : null;
-    out.push({ message, text: full, posted, item: item as string | null, ...(title ? { title } : {}) });
+    out.push({ message, text: full, posted, item: item as string | null, ...(title ? { title } : {}), ...(notice !== undefined ? { notice: notice as string } : {}) });
   }
   return { live, dm, rows: out };
 }
@@ -1982,15 +1987,70 @@ export function liveExcerpt(text: string, title?: "first-line"): string {
   return (sp > 0 ? cut.slice(0, sp) : cut).replace(/[\s,;:.-]+$/, "") + "...";
 }
 
+// Cain 0.27.6, review round 1: the name step, used only to build a waiting row's text (never by the gate: liveTextProblem
+// and checkSignedV5 keep properNounGate on the allow list as before). Only a token the configured name rules positively
+// call a name is replaced: a part of a configured name (owner_names or names, the owner's own included) and a word only
+// the name lists hold (name-words.txt [names], not a month or weekday). Each becomes "someone" ("someone's"), never
+// "you", at the start of a line too ("Someone ..."). A capitalised word they can't classify (a word that is also an
+// ordinary word, name-words.txt [common], like "Mark", "Will" or "Rose"; an initial; a month; a word on no list, like
+// "Bartholomew") makes it null: the row then stays generic. What the stand-ins leave of the line is judged on the
+// excerpt the row will show, by standInProblem below (round 2 of review), not on the whole text.
+const STAND_INS = new Set(["someone", "someone's"]);
+export function namesReplaced(text: string, policy: Pick<Policy, "ownerNames" | "names" | "allowWords">): string | null {
+  const everyone = [...policy.ownerNames, ...policy.names];
+  const configured = partsOf(everyone);
+  const isName = (p: string) => configured.has(p) || (NAME_WORDS.has(p) && !NAME_WORDS_COMMON.has(p) && !CALENDAR_WORDS.includes(p));
+  const g = properNounGate(replaceNames(normalise(text), { ownerNames: [], names: everyone }), policy.allowWords);
+  for (const w of g.words) {
+    const parts = fold(w).replace(/['\u2019]s?$/, "").split(/['\u2019-]/);
+    if (!parts.every((p) => p && isName(p))) return null;
+  }
+  return g.text.replace(/^(\s*)someone/, "$1Someone");
+}
+
+// Cain 0.27.6, review round 2: what the stand-ins leave of the excerpt that will actually be shown (only the excerpt
+// is sent, so only the excerpt is judged), or null when it can go. A stand-in that opens the line as a vocative
+// ("Someone, is the packet filed?") says a name was there and little else, and a line that is mostly stand-ins says
+// the same: so the row stays generic when a stand-in opens the excerpt, and when the stand-ins are more than one or
+// more than a third of the excerpt's content words (the words TOKEN counts).
+export function standInProblem(excerpt: string): string | null {
+  const words = excerpt.match(TOKEN) ?? [];
+  const stand = words.filter((w) => STAND_INS.has(fold(w))).length;
+  if (!stand) return null;
+  if (/^\s*someone(?:['\u2019]s)?\s*[,;:]/i.test(excerpt)) return "a stand-in opens the excerpt";
+  if (stand > 1) return "more than one stand-in in the excerpt";
+  if (stand * 3 > words.length) return "stand-ins in more than a third of the excerpt";
+  return null;
+}
+
 // The text as a row sends it (round 1 of review): the privacy rules run on the full text first, before
 // any title is taken or anything is cut; then the excerpt is taken and checked again, with its form (one
 // line, the normal form). A text held at either step, or none (the link keeps none, or it was too long to
 // check), is WAITING_GENERIC: the row then carries only its link. `why` names the rule, for the private
 // report only.
-export function waitingText(text: string | null, policy: Policy, title?: "first-line"): { text: string; held: boolean; why?: string } {
+// A text held only for a name (a configured one, or a capitalised word off the lists) goes with each name replaced
+// (namesReplaced) when the full, unchanged gate then passes on what is left and on its excerpt, and the excerpt the
+// row will show still says something of its own (standInProblem, round 2 of review); otherwise, and for any
+// other hit (a private term, a stem, an amount, the marker, an unknown word), the row stays generic. A row the feed
+// marked as one of the link's own notices (`notice`, the kind the link recorded) shows that kind's fixed line, and
+// the result carries that kind, for the signing gate; a text that only reads like one is checked like any other.
+const NAME_ONLY = new Set(["a configured name", "a capitalised word off the lists"]);
+export function waitingText(text: string | null, policy: Policy, title?: "first-line", notice?: string): { text: string; held: boolean; why?: string; named?: true; notice?: string } {
   const held = (why: string) => ({ text: WAITING_GENERIC, held: true, why });
+  const line = notice === undefined ? null : noticeLine(notice);
+  if (line !== null) return { text: line, held: false, notice };
   if (text === null) return held("no text to check");
   const full = liveTextProblem(text, policy);
+  if (full && NAME_ONLY.has(full)) {
+    const named = namesReplaced(text, policy);
+    if (named !== null && liveTextProblem(named, policy) === null) {
+      const t = liveExcerpt(named, title);
+      const left = standInProblem(t);
+      if (left) return held(left);
+      if (isLine(t, WAITING_TEXT_MAX) && normalise(t) === t && liveTextProblem(t, policy) === null) return { text: t, held: false, named: true };
+    }
+    return held(full);
+  }
   if (full) return held(full);
   const t = liveExcerpt(text, title);
   if (!isLine(t, WAITING_TEXT_MAX) || normalise(t) !== t) return held("not one line in the normal form");
@@ -2007,12 +2067,15 @@ export function waitingRows(
   input: WaitingInput,
   policy: Policy,
   items: readonly Item[],
-): { rows: ExportWaiting[]; held: number; more: number; heldRows: { message: string; why: string; text: string | null }[] } {
+): { rows: ExportWaiting[]; held: number; more: number; heldRows: { message: string; why: string; text: string | null }[]; notices: Map<string, string> } {
   const ids = new Map(items.map((i) => [i.id.toUpperCase(), i.id]));
   const seen = new Set<string>();
   const sorted = [...input.rows].sort((a, b) => b.posted - a.posted || (a.message < b.message ? -1 : 1));
   const rows: ExportWaiting[] = [];
   const heldRows: { message: string; why: string; text: string | null }[] = [];
+  // Cain 0.27.6, review round 2: the notice kind the link recorded for each row that carries a fixed line, by that
+  // row's link, for the signing gate (RecordedNotices). It never goes into the snapshot.
+  const notices = new Map<string, string>();
   let more = 0;
   for (const r of sorted) {
     if (seen.has(r.message)) continue;
@@ -2021,16 +2084,18 @@ export function waitingRows(
       more++;
       continue;
     }
-    const t = waitingText(r.text, policy, r.title);
+    const t = waitingText(r.text, policy, r.title, r.notice);
     if (t.held) heldRows.push({ message: r.message, why: t.why ?? "held", text: r.text });
+    const link = discordLink(input.dm, r.message);
+    if (t.notice !== undefined) notices.set(link, t.notice);
     rows.push({
       text: mark(t.text),
-      link: mark(discordLink(input.dm, r.message)),
+      link: mark(link),
       posted: gateTime(r.posted),
       item: r.item ? (ids.get(r.item.trim().toUpperCase()) ?? null) : null,
     });
   }
-  return { rows, held: heldRows.length, more, heldRows };
+  return { rows, held: heldRows.length, more, heldRows, notices };
 }
 
 // The version 4 snapshot from the record: the open table (state/PENDING.md), the holds, the notes and
@@ -2122,6 +2187,7 @@ export function buildSnapshot(
     snapshot: w && waitingIn ? { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, waiting_more: w.more, live: waitingIn.live } : v4,
     waitingHeld: w?.held ?? 0,
     waitingHeldRows: w?.heldRows ?? [],
+    waitingNotices: w?.notices ?? new Map(),
     warnings,
     leftovers: [],
     unknowns: [],
@@ -2279,9 +2345,9 @@ export function plainSignedCopy(s: unknown, keyIdHex: string): Signed | SignedV4
   if (version === SNAPSHOT_VERSION_5) return plainSignedCopyV5(s, keyIdHex);
   return version === SNAPSHOT_VERSION_4 ? plainSignedCopyV4(s, keyIdHex) : plainSignedCopyV3(s, keyIdHex);
 }
-export function checkSigned(value: unknown, policy: Policy): void {
+export function checkSigned(value: unknown, policy: Policy, notices?: RecordedNotices): void {
   const version = isPlainObject(value) ? Object.getOwnPropertyDescriptor(value, "version")?.value : undefined;
-  if (version === SNAPSHOT_VERSION_5) return checkSignedV5(value, policy);
+  if (version === SNAPSHOT_VERSION_5) return checkSignedV5(value, policy, notices);
   return version === SNAPSHOT_VERSION_4 ? checkSignedV4(value, policy) : checkSignedV3(value, policy);
 }
 
@@ -2326,7 +2392,7 @@ export function plainSignedCopyV5(s: unknown, keyIdHex: string): SignedV5 {
 // closed shape (waitingProblem: fields, a line, a link to one message in his DM, a time, an item of this
 // snapshot's or null, no message twice, newest first), waiting_more and live counts, and the privacy rules
 // again on each row's text itself (liveTextProblem). Throws, naming the path and the rule, never the value.
-export function checkSignedV5(value: unknown, policy: Policy): void {
+export function checkSignedV5(value: unknown, policy: Policy, notices?: RecordedNotices): void {
   const s = closed(value, SIGNED_FIELDS_V5, "snapshot");
   if (s.version !== SNAPSHOT_VERSION_5) throw new Error("snapshot.version: not the version this exporter signs");
   checkSignedV4(v4Part(s), policy);
@@ -2340,9 +2406,14 @@ export function checkSignedV5(value: unknown, policy: Policy): void {
   // Round 1 of review: the same rules as the exporter's (liveTextProblem: the unattended vocabulary rule,
   // every stem, the proper-noun gate, configured names, the private marker), whatever built the snapshot.
   threadItems(s.waiting, "snapshot.waiting").forEach((raw, i) => {
-    const text = (raw as { text: string }).text;
-    if (text === WAITING_GENERIC) return;
-    const p = liveTextProblem(text, policy);
+    const row = raw as { text: string; link: string };
+    // Cain 0.27.6: the generic line is a constant written in code, so it carries nothing of his. Round 2 of review: so
+    // is each of the link's four notice lines, but only for the row the link recorded as that very kind (`notices`, the
+    // kinds handed in beside the rows, by the row's link). Any other row holding that text, whatever built it, and
+    // every row when no kinds are given, goes through the rules below.
+    if (row.text === WAITING_GENERIC) return;
+    if (FIXED_LINES.has(row.text) && notices && noticeLine(notices.get(row.link)) === row.text) return;
+    const p = liveTextProblem(row.text, policy);
     if (p) throw new Error(`snapshot.waiting[${i}]: ${p}`);
   });
 }
@@ -2441,18 +2512,18 @@ export function keyIdOfPrivate(key: KeyObject): string {
 // The object signing would sign, checked without signing: the plain copy (plainSignedCopy) with the key
 // id, through the run-time gate (checkSigned). The dry run calls it to report the gate's verdict and
 // to compute the approval digest; --put calls it, compares the digest, and signs this same object.
-export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Signed | SignedV4 | SignedV5 {
+export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy, notices?: RecordedNotices): Signed | SignedV4 | SignedV5 {
   const copy = plainSignedCopy(s, keyIdHex);
-  checkSigned(copy, policy);
+  checkSigned(copy, policy, notices);
   return copy;
 }
 
 // Signs an object gateForSigning returned: the gate runs again on it (it is frozen, so it is the same
 // object checked), and its key id must be this key's. The signature covers exactly its signed bytes.
-export function signGated(gated: Signed | SignedV4 | SignedV5, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 | SnapshotV5 {
+export function signGated(gated: Signed | SignedV4 | SignedV5, key: KeyObject, policy: Policy, notices?: RecordedNotices): Snapshot | SnapshotV4 | SnapshotV5 {
   if (!Object.isFrozen(gated)) throw new Error("snapshot: not an object the gate returned");
   if (gated.key_id !== keyIdOfPrivate(key)) throw new Error("snapshot.key_id: not this key's id");
-  checkSigned(gated, policy);
+  checkSigned(gated, policy, notices);
   const sig = sign(null, signedBytes(gated), key);
   // The caller gets its own plain (unfrozen) copy of exactly what was signed.
   return structuredClone({ ...gated, sig: toBase64(new Uint8Array(sig)) });
@@ -2461,8 +2532,8 @@ export function signGated(gated: Signed | SignedV4 | SignedV5, key: KeyObject, p
 // Signs only what passes the run-time gate, and only a plain copy built from validated values, never
 // the caller's object: the input's shape is checked before the key id is added, the array's index
 // descriptors before any value is read, and the copy is what checkSigned walks and what is signed.
-export function signSnapshot(s: ExportSigned | ExportSignedV4 | ExportSignedV5, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 | SnapshotV5 {
-  return signGated(gateForSigning(s, keyIdOfPrivate(key), policy), key, policy);
+export function signSnapshot(s: ExportSigned | ExportSignedV4 | ExportSignedV5, key: KeyObject, policy: Policy, notices?: RecordedNotices): Snapshot | SnapshotV4 | SnapshotV5 {
+  return signGated(gateForSigning(s, keyIdOfPrivate(key), policy, notices), key, policy, notices);
 }
 
 // A new key pair: the private key (PEM), the public key (PEM), the raw public key in base64, and its

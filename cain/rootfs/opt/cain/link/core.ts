@@ -678,6 +678,38 @@ const rivalKey = (m: Shown): string | null => {
   return k && m.kind === "card" ? `card\n${k}` : k;
 };
 const live = (m: Shown, now: number) => !!m.buttons && !m.outcome && !(m.expires != null && m.expires <= now);
+// Cain 0.27.6, review round 2: a drill or retry notice never closes for its age. Each is a tap that still does
+// something until the link's own records say otherwise, so the sweep closes one only when:
+//  - a newer live notice of the same kind for the same thing stands (one drill arms the next install of Cain, so any
+//    newer drill card supersedes an older one; a retry card is about its own keeper attempt);
+//  - what it offers is done, or its own window ended: a retry card offers the Ship card for its attempt's pull request
+//    again, so a Ship card for that pull request posted after it leaves it nothing to offer (an install that is no
+//    longer pending shows the same way: the card for it is back up, and his tap on that is what installs).
+// His tap, a Stop, its own expiry (one written with an expiry keeps it) and the usual rules close them as before, and
+// a drill page, a key rotation and his Stop card are never closed by this rule.
+const NOTICE_SWEEP = /^(drill|retry):/;
+// What a notice is about, for the sweep: null for every record this rule never touches ("drill-page:" is not "drill:").
+export function noticeThing(m: Shown): string | null {
+  if (m.kind !== "notice" || typeof m.question !== "string") return null;
+  const kind = NOTICE_SWEEP.exec(m.question)?.[1];
+  if (!kind) return null;
+  return kind === "drill" ? "drill" : `retry\n${m.retry?.attempt ?? m.question.slice(kind.length + 1)}`;
+}
+const prOf = (url?: string) => /\/pull\/(\d{1,9})$/.exec(url ?? "")?.[1] ?? null;
+export function noticeOver(id: string, m: Shown, all: Record<string, Shown>, now: number):
+  { outcome: "replaced" | "expired"; why: string } | null {
+  const thing = noticeThing(m);
+  if (!thing || m.expires != null) return null;
+  for (const [other, x] of Object.entries(all))
+    if (other !== id && live(x, now) && noticeThing(x) === thing && isNewer(x, other, m, id))
+      return { outcome: "replaced", why: `replaced by a newer ${thing === "drill" ? "drill" : "retry"} card` };
+  const pr = thing === "drill" ? null : (RETRY_ATTEMPT.exec(m.retry?.attempt ?? "")?.[1] ?? null);
+  if (pr)
+    for (const [other, x] of Object.entries(all))
+      if (x.kind === "ship" && prOf(x.ship?.pr) === pr && isNewer(x, other, m, id))
+        return { outcome: "expired", why: "the Ship card it offers came back" };
+  return null;
+}
 // The item whose closing, or move to another holder, ends this card: only Cain's own
 // asks and Ship cards have one. A specialist's card is the specialist talking to the
 // owner; the item Cain files it under is a label, for replacing and for the record, so "".
@@ -4294,14 +4326,16 @@ export class Link {
       if (!m.buttons || m.outcome || !m.kind) continue;
       const item = boundItem(m);
       let why = "";
+      let over: ReturnType<typeof noticeOver> = null;
       if (m.expires != null && m.expires <= now) why = "expired";
+      else if ((over = noticeOver(id, m, s.messages, now))) why = over.why;
       else if (m.until - DAY <= now) why = "forgetting";
       else if (pulls.has(id)) why = pulls.get(id)!;
       else if (item && closed.has(item.toUpperCase())) why = "item closed";
       else if (item && holds && heldElsewhere(holds, item)) why = "held elsewhere";
       else { const k = rivalKey(m); if (k && newest.get(k) !== id) why = "replaced"; }
       if (!why) continue;
-      m.outcome = why === "replaced" ? "replaced" : "expired"; m.why = why;
+      m.outcome = over ? over.outcome : why === "replaced" ? "replaced" : "expired"; m.why = why;
       told.push([id, m, why]);
     }
     if (!told.length) return;
