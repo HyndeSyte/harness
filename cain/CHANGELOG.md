@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.0
+
+- You can answer from your site. A question of Cain's, a Ship card and a calendar card that asks you to choose now show their buttons on your site's Needs you, so you can answer in the same browser window without opening Discord. The first time on each device, one tap sets it up and Discord shows a card with a six digit code your site shows too; your Add it tap there is what lets that device answer. A Ship, and any calendar choice not marked ordinary, asks for Face ID or Windows Hello. Each answer goes the same way as a tap in Discord, the first of the two wins, and the card in Discord says "Answered on your site". A Ship from your site waits 30 seconds before it lands, and a Stop in that time cancels it. Your site shows Sent, then Done or a short reason. Stop and Turn back on stay in Discord only.
+- Several cards offering the same plain choice, such as Not needed, can be cleared with one tap.
+- A device unused for 120 days is dropped and is set up again with one tap. Questions whose words are held from your site, or cut short, keep only the link to Discord.
+
 ## 0.27.6
 
 - Every question on your site's Needs you now says what it asks. A question that used to show only as "A question waits in Discord" because it named someone now shows with the name replaced by "someone". One with a money or health word, or a word the lists don't know, is still held. Cain's own notices (an old alert key to revoke, a practice failure to arm or clear, an install to try again) show a plain line saying what each one asks.

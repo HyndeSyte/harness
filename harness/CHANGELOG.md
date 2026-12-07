@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.2
+
+- **A calendar card can be answered from your site.** When Cain's App passes on a tap you made on your site, Harness takes it like a tap in Discord and tells the App whether it went through, so your site can say Done or why not. Stop and Turn back on are never taken from your site. A note Harness would have shown only to you after a tap (that a change still waits, or what it did) goes to you as a quiet line under the card. Nothing changes for a tap in Discord.
+
 ## 0.27.1
 
 - **Each card now tells Cain's App what kind of card it is**: a change to approve, a question, a receipt with Undo, a choice already stored, or a notice. Harness works it out from what each button does, not from its words, and says it again whenever a card's buttons change. A choice counts as stored only when its card is changed to show the "Stored:" button for the choice you saved. If working out the kind ever fails, the card or the change to its buttons still goes out exactly as before, just without a kind, and Cain then counts it. Nothing you see on a card changes. Cain's App uses it so the Needs you list on your site shows only the cards that ask you to choose.
