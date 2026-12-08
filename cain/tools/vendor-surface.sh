@@ -9,7 +9,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 src="$root/surface"; dst="$root/cain/rootfs/opt/cain/surface"
 rm -rf "$dst"
 mkdir -p "$dst/export/names" "$dst/shared"
-for f in index.ts lib.ts common-words.txt name-words.txt vocabulary.txt; do cp "$src/export/$f" "$dst/export/$f"; done
+for f in index.ts lib.ts link-records.ts common-words.txt name-words.txt vocabulary.txt; do cp "$src/export/$f" "$dst/export/$f"; done
 cp "$src/export/names/"*.txt "$dst/export/names/"
 cp "$src/shared/canonical.ts" "$src/shared/snapshot.ts" "$src/shared/v4.ts" "$src/shared/v5.ts" "$src/shared/v6.ts" "$src/shared/answer.ts" "$dst/shared/"
 cp "$src/public-keys.txt" "$dst/public-keys.txt"

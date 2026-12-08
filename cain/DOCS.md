@@ -225,7 +225,21 @@ calendar App says is a receipt or a notice whose only buttons are Undo or Stop, 
 stored (its used-up Stored: button showing), doesn't show; one posted or changed since without a kind counts, and one from before falls back on its buttons only when they are exactly Undo, Undo both, Undo these or Stop. Root reads them from the link's own records (read only) each minute; an answer, an
 expiry or buttons coming off take a row away at the next upload. A question whose words your filter would hold
 shows only as "A question waits in Discord" with its link: the filter reads the whole text first, and any word
-off the word lists, a name or a money or health word holds it too. Only the question's words and the link leave
+off the word lists or a money or health word holds it too. Since 0.27.6 a question held only for a name shows with
+each name on your names lists (yours included) replaced by "someone", when what is left passes the filter whole; a
+capitalised word the lists can't tell is a name keeps it generic, and so does a name part that is also a common word
+(Will, Rose, Robin) anywhere but inside one of your full names written out exactly, or a "someone" set off as the one
+spoken to, at the start, after a sentence ends or at the very end ("Is it filed someone?"). Only words capitalised as written count as a name. Cain's own notices (a key rotation, a drill, a drill
+page, a retry) show a fixed line saying what they ask, given only from the link's own records of them, which the
+exporter reads itself at their fixed place and uses only while they belong to root (a check of its own that nothing
+else can widen) and no one else can write them, and only for a notice still open there by the exporter's own clock; its private report says why it set them aside, if it did
+(the exporter runs as the uploader, which can't read the link's folder, so on the Pi these rows show the generic line
+for now); any other text
+that reads exactly like one of those lines shows the generic line. A practice failure or try again notice has no time limit of its own
+(the link's usual record lifetime still applies) and never closes because a Ship card exists; it closes early only when a
+newer notice of the same kind for the same install supersedes it (the same keeper attempt for a retry, the same Cain
+version for a drill), one still open, listed in Needs you (the same test the site uses) and not itself closing in the
+same sweep, with no expiry of its own or one no sooner than the older notice's. Only the question's words and the link leave
 the Pi. Past 50 open questions the newest 50 show, with how many more wait and a link to your conversation.
 The filter runs as root: the uploader is handed only the words that passed, never a question's whole text.
 The filter is the exporter's own, on the same policy files and environment the exporter runs with.
