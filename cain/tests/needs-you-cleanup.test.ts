@@ -11,7 +11,7 @@ import { noticeOver, noticeThing, retiredCard } from "../rootfs/opt/cain/link/co
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { buildSnapshot, buildSnapshotForSigning, gateBuiltForSigning, keyIdOfPrivate, makeKeyPair, makePolicy, parseWaiting, privateKey, signGated, waitingText } from "../rootfs/opt/cain/surface/export/lib.ts";
 import * as SEAM from "../rootfs/opt/cain/surface/export/link-records.ts";
-import { DAY, MIN, rig } from "./link-rig";
+import { DAY, HOUR, MIN, rig } from "./link-rig";
 
 const FIX = join(import.meta.dir, "..", "..", "surface", "export", "fixtures");
 const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
@@ -711,4 +711,136 @@ describe("Cain 0.28.2: every Needs you row reads as a current question", () => {
     expect(core).not.toContain("else if (m.decision || m.grant) why");
   });
 
+});
+
+// Cain 0.28.2: an install-retry card closes when the change it offers no longer needs a retry, by Keeper's own record of
+// installs (GET /attempt/<id>): its own attempt passed, or an install of the same App from a later Ship card passed. Never by
+// its age. At most one line to Cain per attempt, none when its own change is installed, none while a newer live retry card
+// for the same attempt stays up, and the close is saved before any line goes.
+describe("Cain 0.28.2: a retry card closes once its install happened", () => {
+  const ATTEMPT = "ship-41-harness-12345678";
+  const keeperRig = () => {
+    const keeper: Record<string, string> = {};
+    const asked: string[] = [];
+    const r = rig({ extra: { attemptState: async (a: string) => { asked.push(a); return keeper[a] ?? "unknown"; } } });
+    return { r, keeper, asked };
+  };
+  const shipRec = (r: ReturnType<typeof rig>, n: number, pr: number, head: string) => {
+    const s = r.state();
+    s.messages[String(300000000000000000n + BigInt(n))] = { digest: "d", until: r.t.now + 30 * DAY, item: "P50", kind: "ship",
+      question: "ship:50", posted: r.t.now, expires: null, buttons: false, outcome: "answered", why: "answered",
+      ship: { pr: `https://github.com/HyndeSyte/harness/pull/${pr}`, head } } as any;
+    r.setState(s);
+  };
+  const taken = (r: ReturnType<typeof rig>) => r.relayed.filter((l) => l.includes("offering to try the install"));
+
+  test("the Nov 27 record: an old retry card, from before 0.28.2, for a change Keeper says is installed, closes once with no line", async () => {
+    const { r, keeper } = keeperRig();
+    const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+    // As 0.27.x wrote it on Nov 27: no expiry, and (older still) no posted time.
+    const s = r.state();
+    s.messages[id].expires = null;
+    delete s.messages[id].posted;
+    r.setState(s);
+    keeper[ATTEMPT] = "passed";
+    r.later(11 * DAY);
+    const before = r.relayed.length;
+    await r.link.sweep();
+    expect(r.state().messages[id]).toMatchObject({ outcome: "expired", why: "Installed since, so there is nothing to try again." });
+    expect(r.buttons(id)).toEqual([]);
+    expect(C.listedInNeedsYou(r.state().messages[id], r.t.now)).toBe(false);
+    r.later(DAY);
+    await r.link.sweep();
+    expect(r.state().messages[id].outcome).toBe("expired");
+    expect(r.relayed.slice(before)).toEqual([]);
+  });
+
+  test("a retry card whose change isn't installed stays up, whatever its age and whatever Keeper can't say", async () => {
+    const { r, keeper } = keeperRig();
+    const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+    keeper[ATTEMPT] = "aborted";
+    r.later(MIN);
+    shipRec(r, 1, 50, "d".repeat(40));           // a later Ship card of the same App, whose install Keeper never recorded
+    shipRec(r, 2, 51, "e".repeat(40));
+    keeper["ship-51-harness-eeeeeeee"] = "rolled back";
+    keeper["ship-51-cain-eeeeeeee"] = "passed";   // another App's install says nothing about this one
+    for (let i = 0; i < 4; i++) { r.later(3 * DAY); await r.link.sweep(); }
+    expect(r.state().messages[id].outcome).toBeUndefined();
+    expect(r.buttons(id)).toEqual(["Try again"]);
+    expect(taken(r)).toEqual([]);
+    // Without a keeper token the link can't tell, so nothing closes by this rule.
+    const bare = rig();
+    const b = (await bare.link.retryCard(ATTEMPT, "claim")).message!;
+    bare.later(12 * DAY);
+    await bare.link.sweep();
+    expect(bare.state().messages[b].outcome).toBeUndefined();
+  });
+
+  test("two cards for one attempt, closed by a later install of the same App: one line, naming the whole attempt, never again", async () => {
+    const { r, keeper } = keeperRig();
+    const head41 = "12345678" + "a".repeat(32);
+    shipRec(r, 1, 41, head41);                   // the Ship card this attempt came from: the line names its full head
+    r.later(MIN);
+    const first = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+    r.later(MIN);
+    const second = (await r.link.retryCard(ATTEMPT, "cancel")).message!;
+    r.later(HOUR);
+    shipRec(r, 2, 50, "d".repeat(40));
+    keeper["ship-50-harness-dddddddd"] = "passed";
+    r.later(HOUR);
+    await r.link.sweep();
+    const s = r.state();
+    for (const id of [first, second]) expect(s.messages[id]).toMatchObject({ outcome: "expired", why: "A newer change of this App was installed since, so this card is closed." });
+    expect(s.retryNoted).toEqual([ATTEMPT]);
+    const lines = taken(r);
+    expect(lines.length).toBe(1);
+    expect(lines[0]).toContain(`keeper attempt ${ATTEMPT}`);
+    expect(lines[0]).toContain(`repository HyndeSyte/harness, pull request 41, head ${head41}, App Harness`);
+    expect(lines[0]).toContain("pull request 50");
+    expect(lines[0]).not.toContain("?");
+    // Later sweeps, and a restart, say nothing more.
+    r.later(HOUR);
+    await r.link.sweep();
+    r.restart();
+    r.later(HOUR);
+    await r.link.sweep();
+    expect(taken(r).length).toBe(1);
+  });
+
+  test("an attempt id that doesn't parse never closes by this rule, and Keeper isn't asked about it", async () => {
+    const { r, keeper, asked } = keeperRig();
+    const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+    const bad = "ship-41-harness-1234567z";
+    const s = r.state();
+    s.messages[id].retry = { attempt: bad, what: "claim" };
+    s.messages[id].question = `retry:${bad}`;
+    r.setState(s);
+    keeper[bad] = "passed";
+    r.later(MIN);
+    shipRec(r, 1, 50, "d".repeat(40));
+    keeper["ship-50-harness-dddddddd"] = "passed";
+    r.later(12 * DAY);
+    await r.link.sweep();
+    expect(r.state().messages[id].outcome).toBeUndefined();
+    expect(asked).toEqual([]);
+    expect(taken(r)).toEqual([]);
+  });
+
+  test("a newer live retry card for the same attempt keeps the older one's line from going", async () => {
+    const { r, keeper } = keeperRig();
+    const older = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+    r.later(HOUR);
+    shipRec(r, 1, 50, "d".repeat(40));
+    keeper["ship-50-harness-dddddddd"] = "passed";
+    r.later(HOUR);
+    const newer = (await r.link.retryCard(ATTEMPT, "cancel")).message!;   // went up after that install: it still offers the retry
+    r.later(HOUR);
+    await r.link.sweep();
+    const s = r.state();
+    expect(s.messages[older]).toMatchObject({ outcome: "expired", why: "A newer change of this App was installed since, so this card is closed." });
+    expect(s.messages[newer].outcome).toBeUndefined();
+    expect(r.buttons(newer)).toEqual(["Try again"]);
+    expect(taken(r)).toEqual([]);
+    expect(s.retryNoted ?? []).toEqual([]);
+  });
 });

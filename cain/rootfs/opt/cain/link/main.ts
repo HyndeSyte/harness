@@ -265,6 +265,14 @@ const link = new Link({
   relay: (text) => appendSynced(QUEUE, JSON.stringify({ text: text.replace(/[\r\n\t]+/g, " ").slice(0, 1000) }) + "\n"),
   record: () => ({ pending: readOr(`${RECORD}/state/PENDING.md`), holds: readOr(HOLDS) }),
   pull: pullNow,
+  // Cain 0.28.2: Keeper's own record of one install attempt, for closing a retry card once that change, or a later one of the
+  // same App, is installed (core.ts retryInstalls). Read only; no token, no answer or an answer that isn't about that attempt: null.
+  attemptState: async (attempt: string) => {
+    if (!KEEPER_TOKEN) return null;
+    const r = await keeperCall(KEEPER_BASE, KEEPER_TOKEN, `/attempt/${attempt}`);
+    if (r?.status === 404) return "unknown";
+    return r?.status === 200 && r.body?.id === attempt && typeof r.body?.status === "string" ? r.body.status : null;
+  },
   tz: process.env.CHECKIN_TZ ?? "America/New_York",
   stop: { read: () => readStop(), write: (stopped, at) => writeStop(stopped, at) },
   signShip: shipPriv ? (claim) => makeToken(claim, (data) => edSign(null, data, shipPriv)) : undefined,
