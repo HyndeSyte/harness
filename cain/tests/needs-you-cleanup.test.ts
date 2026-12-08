@@ -491,10 +491,10 @@ describe("fix round 2 of 0.27.6: provenance is made and read only inside the sig
       expect(lib).toContain("const ROOT_ONLY: Owners = Object.freeze({ has: (uid: number) => uid === 0 });");
       expect(lib).not.toMatch(/LINK_OWNERS|export[^\n]*ROOT_ONLY/);
       const seam = readFileSync(join(root, "export", "link-records.ts"), "utf8");
-      expect(seam).toContain('export const LINK_RECORDS = "/data/link/state.json";');
+      expect(seam).toContain('export const LINK_RECORDS = "/data/surface-feed/run/link-records.json";');
       expect(seam.match(/^export /gm)!.length).toBe(1);
     }
-    expect(SEAM.LINK_RECORDS).toBe("/data/link/state.json");
+    expect(SEAM.LINK_RECORDS).toBe("/data/surface-feed/run/link-records.json");
   });
 
   test("the feed's upload key holds what the reader gives, so a repaired copy uploads again", () => {

@@ -9,7 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { canonical, READ_VERSIONS, SCHEMA_V5, signedBytes, toBase64, waitingMoreOf, wellFormed } from "../shared/canonical";
 import { keyList, snapshotId, verifySnapshot } from "../shared/snapshot";
-import { DOWNGRADE as V5_DOWNGRADE, listedInNeedsYou, NOTICE_LINES, REFUSED_409, REFUSED_DOWNGRADE, SIGNED_FIELDS_V5, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX } from "../shared/v5";
+import { DOWNGRADE as V5_DOWNGRADE, HELD_LINES, listedInNeedsYou, NOTICE_LINES, REFUSED_409, REFUSED_DOWNGRADE, SIGNED_FIELDS_V5, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX } from "../shared/v5";
 import { compareAndWrite, DOWNGRADE, type Stored } from "../worker/src/worker";
 import { buildSnapshot, buildSnapshotForSigning, linkNoticesKey, waitingRows, checkSigned, checkSignedV5, gateBuiltForSigning, gateForSigning, keyIdOfPrivate, liveExcerpt, liveTextProblem, makeKeyPair, LIVE_RULES, linkNotices, namesReplaced, makePolicy, nonNameProblem, parseWaiting, privateKey, RESERVED, signGated, signSnapshot, standInProblem, waitingText, type WaitingInput } from "./lib";
 import { main, reportText, upload } from "./index";
@@ -625,9 +625,9 @@ describe("Cain 0.27.6: the link's own notices", () => {
     expect(lib).toContain("const ROOT_ONLY: Owners = Object.freeze({ has: (uid: number) => uid === 0 });");
     expect(lib).not.toMatch(/export[^\n]*ROOT_ONLY/);
     const seam = readFileSync(join(import.meta.dir, "link-records.ts"), "utf8");
-    expect(seam).toMatch(/^export const LINK_RECORDS = "\/data\/link\/state\.json";$/m);
+    expect(seam).toMatch(/^export const LINK_RECORDS = "\/data\/surface-feed\/run\/link-records\.json";$/m);
     expect(seam.match(/^export /gm)!.length).toBe(1);
-    expect(REAL.LINK_RECORDS).toBe("/data/link/state.json");
+    expect(REAL.LINK_RECORDS).toBe("/data/surface-feed/run/link-records.json");
   });
 
   test("fix round 2: end to end, the exporter's main signs a notice row with its fixed line (through the test-only seam)", async () => {
@@ -665,12 +665,12 @@ describe("Cain 0.27.6: the link's own notices", () => {
     const bad = await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, rowsIn()));
     expect(bad.linkRecords).toBe("refused: state.json: mode 0666 lets group or others write");
     expect(v5(bad).waiting[0].text).toBe(WAITING_GENERIC);
-    expect(reportText(bad)).toContain("the link's records of its notices: refused: state.json: mode 0666 lets group or others write");
+    expect(reportText(bad)).toContain("the link's records of its notices and cards: refused: state.json: mode 0666 lets group or others write");
     chmodSync(f, 0o600);
     const good = await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, rowsIn()));
     expect(good.linkRecords).toBe(`read: drill https://discord.com/channels/@me/${DM}/${MSG(1)}`);
     expect(v5(good).waiting[0].text).toBe(NOTICE_LINES.get("drill"));
-    expect(reportText(good)).toContain(`the link's records of its notices: read: drill https://discord.com/channels/@me/${DM}/${MSG(1)}`);
+    expect(reportText(good)).toContain(`the link's records of its notices and cards: read: drill https://discord.com/channels/@me/${DM}/${MSG(1)}`);
     expect(linkNoticesKey(read(f))).not.toBe(bad.linkRecords);
     // Only the signing path's builder sets it, and the report says nothing of records it never read.
     expect(buildSnapshot(PLAIN, policy, NOW, null, undefined, null, rowsIn()).linkRecords).toBeUndefined();
@@ -803,8 +803,8 @@ describe("Cain 0.27.6: the link's own notices", () => {
       [`https://discord.com/channels/@me/${DM}/${MSG(1)}`, "drill"], [`https://discord.com/channels/@me/${DM}/${MSG(2)}`, "drill-page"],
       [`https://discord.com/channels/@me/${DM}/${MSG(3)}`, "rotation"], [`https://discord.com/channels/@me/${DM}/${MSG(4)}`, "retry"]]) });
     for (const kind of ["constructor", "__proto__", "toString", "stop", ""]) expect(recorded({ [MSG(1)]: kind }).notices!.size).toBe(0);
-    // An ask whose question reads like a notice's is no notice.
-    expect(read(recordsFile({ [MSG(1)]: { kind: "ask", question: "drill:x", ...OPEN } })).notices!.size).toBe(0);
+    // An ask whose question reads like a notice's is no notice: Cain 0.28.2, it gives its own kind, ask, never drill.
+    expect(read(recordsFile({ [MSG(1)]: { kind: "ask", question: "drill:x", ...OPEN } })).notices).toEqual(new Map([[`https://discord.com/channels/@me/${DM}/${MSG(1)}`, "ask"]]));
     // Records for another DM give nothing; nor do records with none, or none at all.
     expect(recorded({ [MSG(1)]: "drill" }, { dm: "100000000000000009" })).toEqual({ notices: null, why: "state.json: DM mismatch" });
     expect(recorded({ [MSG(1)]: "drill" }, { dm: null })).toEqual({ notices: null, why: "state.json: DM mismatch" });
@@ -818,7 +818,8 @@ describe("Cain 0.27.6: the link's own notices", () => {
     ] }));
     const f = recordsFile({ ...noticeRecords({ [MSG(1)]: "drill" }), [MSG(2)]: { kind: "ask", question: "retry:x", ...OPEN, q: { q: "Tidy?" } } });
     const b = await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, w));
-    expect(v5(b).waiting.map((r) => r.text)).toEqual([NOTICE_LINES.get("drill"), WAITING_GENERIC]);
+    // Cain 0.28.2: the ask's held row shows the ask's plain line, never the notice its question names.
+    expect(v5(b).waiting.map((r) => r.text)).toEqual([NOTICE_LINES.get("drill"), HELD_LINES.get("ask")]);
   });
 
   test("fix round 2: each refusal says why: owner, mode, a link, hard links, a loose or foreign parent, DM, parse, size, unreadable", () => {
