@@ -825,6 +825,8 @@ function outcomeLine(m: Shown | undefined): string {
   if (m.outcome === "replaced" && m.why === STOPPED_AGAIN) return "Stopped again since.";
   if (m.grant && m.outcome === "replaced" && m.why === GRANT_REPLACED) return GRANT_REPLACED;
   if (m.grant && m.why?.startsWith(GRANT_REFUSED)) return m.why;
+  // Cain 0.28.2: a retired card the sweep closed says why, as his tap on it would.
+  if ((m.decision && m.why === RETIRED_DECISION) || (m.grant && m.why === RETIRED_GRANT)) return m.why;
   if (m.outcome === "replaced") return REPLACED;
   return EXPIRED;
 }
@@ -4848,6 +4850,9 @@ export class Link {
       const item = boundItem(m);
       let why = "";
       if (m.expires != null && m.expires <= now) why = "expired";
+      // Cain 0.28.2: a retired grant or ship-or-hold card still up (0.19.1: a tap on one writes nothing) had no end of
+      // its own, so it stayed in Needs you for weeks (two from Nov 23 and 27 were still up on Dec 8). It closes here.
+      else if (m.decision || m.grant) why = m.decision ? RETIRED_DECISION : RETIRED_GRANT;
       else if (m.until - DAY <= now) why = "forgetting";
       else if (pulls.has(id)) why = pulls.get(id)!;
       else if (item && closed.has(item.toUpperCase())) why = "item closed";

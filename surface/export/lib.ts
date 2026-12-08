@@ -28,7 +28,7 @@ import {
   pendingProblem,
   waitingProblem,
 } from "../shared/canonical";
-import { discordLink, FIXED_LINES, isSnowflake, listedInNeedsYou, noticeLine, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type RecordedNotices, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
+import { discordLink, FIXED_LINES, HELD_LINES, heldLine, isSnowflake, listedInNeedsYou, noticeLine, recordedLine, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type RecordedNotices, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
 import { BROWSERS, SYSTEMS } from "../shared/answer";
 import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
 import {
@@ -1956,7 +1956,7 @@ export interface BuiltV4 {
   // Version 5: waiting rows whose text the filter held (sent as WAITING_GENERIC with their link only), and
   // each one's message, rule and text, for the private report alone.
   waitingHeld?: number;
-  waitingHeldRows?: { message: string; why: string; text: string | null }[];
+  waitingHeldRows?: { message: string; why: string; text: string | null; line?: string }[];
   // Fix round 2 of 0.27.6: what the signing path's reader of the link's records gave (linkNoticesKey), for the private
   // report alone; only buildSnapshotForSigning sets it.
   linkRecords?: string;
@@ -2097,10 +2097,15 @@ export function linkNotices(dm: string, path: string, owners: Owners, now: numbe
   const best = copies.reduce((a, b) => (Number(b.saveGen ?? 0) > Number(a.saveGen ?? 0) ? b : a));
   const out = new Map<string, string>();
   for (const [id, m] of Object.entries(best.messages as Record<string, unknown>)) {
-    if (!isSnowflake(id) || !isPlainObject(m) || m.kind !== "notice" || typeof m.question !== "string") continue;
-    if (!listedInNeedsYou(m, now)) continue;
-    const kind = NOTICE_Q.exec(m.question)?.[1];
-    if (kind && noticeLine(kind) !== null) out.set(discordLink(dm, id), kind);
+    if (!isSnowflake(id) || !isPlainObject(m) || !listedInNeedsYou(m, now)) continue;
+    if (m.kind === "notice") {
+      const kind = typeof m.question === "string" ? NOTICE_Q.exec(m.question)?.[1] : undefined;
+      if (kind && noticeLine(kind) !== null) out.set(discordLink(dm, id), kind);
+    } else if ((m.kind === "card" && m.question !== "stop") || m.kind === "ask" || m.kind === "ship") {
+      // Cain 0.28.2: a card's kind too, for the line its row shows when the filter holds its words (shared/v5.ts
+      // HELD_LINES). The Stop card is never a row.
+      out.set(discordLink(dm, id), m.kind);
+    }
   }
   return { notices: out, why: null };
 }
@@ -2456,7 +2461,7 @@ function rowsWith(
   const seen = new Set<string>();
   const sorted = [...input.rows].sort((a, b) => b.posted - a.posted || (a.message < b.message ? -1 : 1));
   const rows: ExportWaiting[] = [];
-  const heldRows: { message: string; why: string; text: string | null }[] = [];
+  const heldRows: { message: string; why: string; text: string | null; line?: string }[] = [];
   // Cain 0.27.6: each fixed-line row's recorded kind, by its link (RecordedNotices); never in the snapshot.
   const notices = new Map<string, string>();
   const offers: (ExportOffer | null)[] = [];
@@ -2473,10 +2478,13 @@ function rowsWith(
     const kind = recorded?.get(link);
     const line = noticeLine(kind);
     const t: { text: string; held: boolean; why?: string; cut?: true; named?: true } = line !== null ? { text: line, held: false } : waitingText(r.text, policy, r.title);
-    if (t.held) heldRows.push({ message: r.message, why: t.why ?? "held", text: r.text });
-    if (line !== null) notices.set(link, kind!);
+    // Cain 0.28.2: a row whose words the filter held shows its card kind's line, when the link's records give one, in
+    // place of the generic line. It stays held for its offer: no answer buttons on a row whose words didn't pass.
+    const shown = line ?? (t.held ? heldLine(kind) : null);
+    if (t.held) heldRows.push({ message: r.message, why: t.why ?? "held", text: r.text, ...(shown !== null ? { line: shown } : {}) });
+    if (shown !== null) notices.set(link, kind!);
     rows.push({
-      text: mark(t.text),
+      text: mark(shown ?? t.text),
       link: mark(link),
       posted: gateTime(r.posted),
       item: r.item ? (ids.get(r.item.trim().toUpperCase()) ?? null) : null,
@@ -2487,7 +2495,7 @@ function rowsWith(
       offers.push(o.offer ? { card: mark(r.message), rev: mark(o.offer.rev), choices: o.offer.choices.map((c) => ({ label: mark(c.label), strong: c.strong })) } : null);
     }
   }
-  return { rows, held: heldRows.length, more, heldRows, notices, offers, offersHeld };
+  return { rows, held: heldRows.filter((h) => h.line === undefined).length, more, heldRows, notices, offers, offersHeld };
 }
 
 // The version 4 snapshot from the record: the open table (state/PENDING.md), the holds, the notes and
@@ -2927,7 +2935,7 @@ function checkLive(s: Record<string, unknown>, policy: Policy, version: typeof S
     // Review of 0.27.6: the four are reserved, so any other row holding one is refused, whatever the policy allows.
     if (row.text === WAITING_GENERIC) return;
     if (FIXED_LINES.has(row.text)) {
-      if (notices && noticeLine(notices.get(row.link)) === row.text) return;
+      if (notices && recordedLine(notices.get(row.link)) === row.text) return;
       throw new Error(`snapshot.waiting[${i}]: ${RESERVED} without the link's record of that notice`);
     }
     const p = liveTextProblem(row.text, policy);
@@ -2969,7 +2977,7 @@ function checkV6(value: unknown, policy: Policy, notices?: RecordedNotices): voi
     if (row.offer === null) return;
     const offer = closed(row.offer, OFFER_FIELDS, `${path}.offer`);
     const text = row.text as string;
-    if (text === WAITING_GENERIC) throw new Error(`${path}.offer: an offer on a held row`);
+    if (text === WAITING_GENERIC || [...HELD_LINES.values()].includes(text)) throw new Error(`${path}.offer: an offer on a held row`);
     if (liveExcerptCut(text)) throw new Error(`${path}.offer: an offer on a row cut short`);
     threadItems(offer.choices, `${path}.offer.choices`).forEach((c, j) => {
       const cp = `${path}.offer.choices[${j}]`;

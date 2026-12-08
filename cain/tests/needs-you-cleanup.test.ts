@@ -6,7 +6,7 @@
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { noticeOver, noticeThing } from "../rootfs/opt/cain/link/core";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { buildSnapshot, buildSnapshotForSigning, linkNotices, linkNoticesKey, makePolicy, parseWaiting, waitingText } from "../rootfs/opt/cain/surface/export/lib.ts";
@@ -521,5 +521,116 @@ describe("fix round 2 of 0.27.6: provenance is made and read only inside the sig
     expect(before).toBe("refused: state.json: mode 0666 lets group or others write");
     expect(after).toBe(`read: drill https://discord.com/channels/@me/${DM}/200000000000000001`);
     expect(C.waitingKey(w, before)).not.toBe(C.waitingKey(w, after));
+  });
+});
+
+describe("Cain 0.28.2: every Needs you row reads as a current question", () => {
+  const DM = "100000000000000001";
+  const at = Date.now();
+  const rec = (o: Record<string, unknown>) => ({ digest: "d", until: at + 30 * DAY, item: "none", buttons: true, expires: null, posted: at - 1, ...o });
+  const link = (id: string) => `https://discord.com/channels/@me/${DM}/${id}`;
+
+  test("the signing path reads root's copy in the feed's run folder, the one place the uploader's user can open", async () => {
+    // Dec 8: the uploader runs as its own user, and the link's folder is root's 0700, so its file there was refused
+    // (EACCES) and every notice row stayed generic. The tests ran as root and never saw it.
+    const { defaults } = await import("../rootfs/opt/cain/feed/main.ts");
+    expect(REAL.LINK_RECORDS).toBe(posix.join(defaults().feed, "run", C.RECORDS_COPY));
+    expect(REAL.LINK_RECORDS.startsWith(posix.dirname(defaults().link) + "/")).toBe(false);
+    // The feed pins it 0640, group surface, beside the waiting file, and takes it away with it.
+    const main = readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "feed", "main.ts"), "utf8");
+    expect(main).toContain("writeAtomic(join(run, C.RECORDS_COPY), records, 0o640, SG)");
+    expect(main).toContain('rmSync(join(run, C.RECORDS_COPY), { force: true })');
+    expect(main).toContain("pinWaiting(live.file, live.records)");
+  });
+
+  test("root's copy keeps only the open records, and of each only what says what it is", () => {
+    const state = { dm: DM, next: 1, saveGen: 7, cards: { "3": { text: "Add Swim at 4:30 with Morgan?" } }, messages: {
+      "200000000000000001": rec({ kind: "ask", item: "P8", question: "Q2", q: { q: "Is the packet filed?", options: ["Filed"], used: false }, labels: ["Filed"] }),
+      "200000000000000002": rec({ kind: "card", card: 3, question: "Q1", labels: ["Approve", "Decline"], role: "approval" }),
+      "200000000000000003": rec({ kind: "card", question: "stop", labels: ["Stop"] }),
+      "200000000000000004": rec({ kind: "notice", question: "retry:ship-41-harness-12345678", retry: { attempt: "ship-41-harness-12345678", what: "claim" } }),
+      "200000000000000005": rec({ kind: "ship", question: "ship:41", ship: { pr: "https://github.com/HyndeSyte/harness/pull/41", head: "c".repeat(40) } }),
+      "200000000000000006": rec({ kind: "ask", outcome: "answered", buttons: false }),
+      "200000000000000007": rec({ kind: "ask", expires: at - 1 }),
+    } };
+    const copy = JSON.parse(C.recordsCopy(state as any, DM, 7, at));
+    expect(copy).toEqual({ dm: DM, saveGen: 7, messages: {
+      "200000000000000001": { kind: "ask", buttons: true, expires: null, until: at + 30 * DAY, posted: at - 1 },
+      "200000000000000002": { kind: "card", buttons: true, expires: null, until: at + 30 * DAY, posted: at - 1 },
+      "200000000000000003": { kind: "card", question: "stop", buttons: true, expires: null, until: at + 30 * DAY, posted: at - 1 },
+      "200000000000000004": { kind: "notice", question: "retry:ship-41-harness-12345678", buttons: true, expires: null, until: at + 30 * DAY, posted: at - 1 },
+      "200000000000000005": { kind: "ship", buttons: true, expires: null, until: at + 30 * DAY, posted: at - 1 },
+    } });
+    // No words, labels, items or card texts of his go into it.
+    const text = C.recordsCopy(state as any, DM, 7, at);
+    for (const w of ["packet", "Filed", "Swim", "Morgan", "Approve", "P8", "github"]) expect(text).not.toContain(w);
+  });
+
+  test("a held row shows its card kind's plain line; a row whose words pass keeps them; Stop is no row", () => {
+    const record = join(FIX, "plain");
+    const state = { dm: DM, next: 1, saveGen: 1, cards: {}, messages: {
+      "200000000000000011": rec({ kind: "card", question: "Q1" }),
+      "200000000000000012": rec({ kind: "ask", question: "Q2" }),
+      "200000000000000013": rec({ kind: "ship", question: "ship:41" }),
+      "200000000000000014": rec({ kind: "ask", question: "Q3" }),
+      "200000000000000015": rec({ kind: "notice", question: "retry:ship-41-harness-12345678" }),
+      "200000000000000016": rec({ kind: "card", question: "stop" }),
+    } };
+    const f = join(secureTemp(), "link-records.json");
+    writeFileSync(f, C.recordsCopy(state as any, DM, 1, at));
+    chmodSync(f, 0o640);
+    // As feed/main.ts hands them over: held texts as null; a passing one with its words.
+    const rows = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [
+      { message: "200000000000000011", text: null, posted: at - 1, item: null },
+      { message: "200000000000000012", text: null, posted: at - 2, item: null },
+      { message: "200000000000000013", text: null, posted: at - 3, item: null },
+      { message: "200000000000000014", text: "Is the packet filed?", posted: at - 4, item: null },
+      { message: "200000000000000015", text: null, posted: at - 5, item: null },
+      { message: "200000000000000016", text: null, posted: at - 6, item: null },
+      { message: "200000000000000017", text: null, posted: at - 7, item: null },
+    ] }));
+    const b = atRecords(f, () => buildSnapshotForSigning(record, policy, new Date(at), null, undefined, null, rows));
+    expect(b.snapshot.version).toBe(5);
+    const texts = Object.fromEntries((b.snapshot as any).waiting.map((w: { link: string; text: string }) => [w.link, w.text]));
+    expect(texts[link("200000000000000011")]).toBe("A calendar card waits for your tap");
+    expect(texts[link("200000000000000012")]).toBe("Cain asks you something: answer in Discord");
+    expect(texts[link("200000000000000013")]).toBe("A change is ready: its Ship card waits for your tap");
+    expect(texts[link("200000000000000014")]).toBe("Is the packet filed?");
+    expect(texts[link("200000000000000015")]).toBe(C.NOTICE_LINES.get("retry")!);
+    // The Stop card's record gives no line, and a row the records don't list stays generic.
+    expect(texts[link("200000000000000016")]).toBe("A question waits in Discord");
+    expect(texts[link("200000000000000017")]).toBe("A question waits in Discord");
+    expect(b.waitingHeld).toBe(2);
+    // The exported builder takes no records: the same rows are generic there.
+    const plain = buildSnapshot(record, policy, new Date(at), null, undefined, null, rows);
+    expect((plain.snapshot as any).waiting.filter((w: { text: string }) => w.text === "A question waits in Discord").length).toBe(6);
+  });
+
+  test("a row whose own words read as a card line gets no bypass", () => {
+    for (const line of ["A calendar card waits for your tap", "Cain asks you something: answer in Discord", "A change is ready: its Ship card waits for your tap"])
+      expect(waitingText(line, policy)).toMatchObject({ text: "A question waits in Discord", held: true });
+  });
+
+  test("a retired ship-or-hold or grant card still up leaves Needs you at the next sweep, saying it's retired", async () => {
+    const r = rig();
+    const s = r.state();
+    const id = (n: number) => String(400000000000000000n + BigInt(n));
+    s.messages[id(1)] = { digest: "d", until: r.t.now + 30 * DAY, item: "P100", kind: "ask", question: "", posted: r.t.now - 15 * DAY, expires: null,
+      buttons: true, labels: ["Hold it", "Ship it with that risk"], q: { q: "a change", options: ["Hold it", "Ship it with that risk"], used: false },
+      decision: { id: "pr-49#3", key: "pr-49", pr: "https://github.com/HyndeSyte/harness/pull/49" } } as any;
+    s.messages[id(2)] = { digest: "d", until: r.t.now + 30 * DAY, item: "none", kind: "ask", question: "", posted: r.t.now - 11 * DAY, expires: null,
+      buttons: true, labels: ["Grant 1 more round"], q: { q: "a change", options: ["Grant 1 more round"], used: false },
+      grant: { key: "pr-46" } } as any;
+    s.messages[id(3)] = { digest: "d", until: r.t.now + 30 * DAY, item: "P8", kind: "ask", question: "Q2", posted: r.t.now - 1, expires: r.t.now + DAY,
+      buttons: true, labels: ["Filed"], q: { q: "Is the packet filed?", options: ["Filed"], used: false } } as any;
+    r.setState(s);
+    expect(C.waitingOf(r.state(), r.t.now, DM)!.rows.map((x) => x.message).sort()).toEqual([id(1), id(2), id(3)]);
+    await r.link.sweep();
+    const m = r.state().messages;
+    expect(m[id(1)]).toMatchObject({ outcome: "expired", why: "This choice is retired: a change with something serious left after its last review is held, and nothing was recorded." });
+    expect(m[id(2)]).toMatchObject({ outcome: "expired", why: "Extra review rounds are retired, so nothing was granted." });
+    expect(m[id(3)].outcome).toBeUndefined();
+    // (The rig's own DM isn't a Discord id, so Needs you's one test is read directly.)
+    expect(Object.entries(r.state().messages).filter(([, x]) => C.listedInNeedsYou(x, r.t.now)).map(([k]) => k)).toEqual([id(3)]);
   });
 });
