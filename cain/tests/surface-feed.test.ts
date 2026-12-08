@@ -154,7 +154,7 @@ function rig() {
 import { generateKeyPairSync, createHash } from "node:crypto";
 const a = process.argv.slice(2), at = (f) => a[a.indexOf(f) + 1];
 const c = existsSync(${JSON.stringify(ctl)}) ? JSON.parse(readFileSync(${JSON.stringify(ctl)}, "utf8")) : {};
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null }) + "\\n");
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null, rc: a.includes("--waiting") && existsSync(at("--waiting").replace(/waiting\\.json$/, "link-records.json")) ? readFileSync(at("--waiting").replace(/waiting\\.json$/, "link-records.json"), "utf8") : null }) + "\\n");
 if (a.includes("--keygen")) {
   const k = generateKeyPairSync("ed25519"), raw = k.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
   writeFileSync(at("--keygen") + "/surface.key", k.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
@@ -1443,6 +1443,43 @@ describe("0.27.0: what waits on his tap", () => {
       { message: id(2), text: null, posted: t0 + 1, item: null },
     ]);
     expect(existsSync(join(r.e.feed, "run", "link-notices.json"))).toBe(false);
+  });
+
+  test("fix round 1 of 0.28.2: root's records copy goes with the waiting file, bound to it by one run id, closed, and only for that run", async () => {
+    const r = await enabled();
+    mkdirSync(join(r.e.link, ".."), { recursive: true });
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    writeFileSync(r.e.link, JSON.stringify(state({
+      [id(1)]: ask({ posted: t0 + 2, expires: t0 + 30 * C.DAY, q: { q: "Is the ZQSENTINEL packet filed?" }, labels: ["ZQSENTINEL label"] }),
+      [id(2)]: rec({ kind: "notice", item: "none", question: "rotation:ZQSENTINEL", buttons: true, expires: null, posted: t0 + 1 }),
+    })));
+    expect(await r.tick()).toBe("uploaded");
+    const put = r.puts().at(-1);
+    const w = JSON.parse(put.w), rc = JSON.parse(put.rc);
+    expect(w.run).toMatch(/^[0-9a-f]{32}$/);
+    expect(rc).toEqual({ format: 1, run: w.run, dm: DM, messages: { [id(1)]: { kind: "ask", open: true }, [id(2)]: { kind: "rotation", open: true } } });
+    expect(put.rc).not.toContain("ZQSENTINEL");
+    // Taken away with the waiting file after the run; the next run has a new id.
+    expect(existsSync(join(r.e.feed, "run", C.RECORDS_COPY))).toBe(false);
+    writeFileSync(r.e.link, JSON.stringify(state({ [id(1)]: ask({ posted: t0 + 2, expires: t0 + 30 * C.DAY }) })));
+    expect(await r.tick()).toBe("uploaded");
+    const next = r.puts().at(-1);
+    expect(JSON.parse(next.w).run).not.toBe(w.run);
+    expect(JSON.parse(next.rc).run).toBe(JSON.parse(next.w).run);
+  });
+
+  test("fix round 1 of 0.28.2: a records copy that can't be written is reported and left out; the waiting file and the upload still go", async () => {
+    const r = await enabled();
+    mkdirSync(join(r.e.link, ".."), { recursive: true });
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    writeFileSync(r.e.link, JSON.stringify(state({ [id(1)]: ask({ posted: t0 + 2, expires: t0 + 30 * C.DAY }) })));
+    // A folder where the copy's temporary file goes: its write fails.
+    mkdirSync(join(r.e.feed, "run", `${C.RECORDS_COPY}.tmp`), { recursive: true });
+    expect(await r.tick()).toBe("uploaded");
+    const put = r.puts().at(-1);
+    expect(put.rc).toBeNull();
+    expect(JSON.parse(put.w).rows).toEqual([{ message: id(1), text: "Is the packet filed?", posted: t0 + 2, item: "P8" }]);
+    expect(readFileSync(join(r.e.feed, "left-out.txt"), "utf8")).toContain("root's copy of the link's records wasn't written (");
   });
 
   test("round 2 (fix 1): the full text stays with root: the uploader gets only an excerpt that passed, or no text; root's report names what it held", async () => {

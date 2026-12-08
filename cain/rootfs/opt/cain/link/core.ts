@@ -816,6 +816,18 @@ const about = (item?: string, question?: string) =>
 // What the card says once its buttons are off. A morning message, a notice and a plain
 // message asked nothing: their Stop just goes, and so does an older Stopped notice's
 // Turn back on once a newer notice carries it.
+// Cain 0.28.2, fix round 1: a retired card, by the exact shape its retired poster wrote (0.19.1 stopped both): the review
+// cap's ship-or-hold card (an ask with no question id, its decision bound by id and key) and the grant card (an ask filed
+// under "grant:<its key>"). Nothing else the link posts is either: a Ship card is kind "ship", a specialist's card "card".
+export function retiredCard(m: Shown): "decision" | "grant" | null {
+  if (m.kind !== "ask" || m.ship || m.card !== undefined) return null;
+  const d = m.decision as unknown as Record<string, unknown> | undefined, g = m.grant as unknown as Record<string, unknown> | undefined;
+  if (d && typeof d === "object" && !g && typeof d.id === "string" && typeof d.key === "string" && d.id.startsWith(`${d.key}#`)
+      && m.question === "" && !!m.q) return "decision";
+  if (g && typeof g === "object" && !d && typeof g.key === "string" && g.key !== "" && m.question === `grant:${g.key}`
+      && typeof g.rounds === "number" && !!m.q) return "grant";
+  return null;
+}
 function outcomeLine(m: Shown | undefined): string {
   if (!m) return EXPIRED;
   if (m.kind === "morning" || m.kind === "notice" || m.kind === "plain" || m.why === MOVED || m.why === REPOSTED) return "";
@@ -825,6 +837,8 @@ function outcomeLine(m: Shown | undefined): string {
   if (m.outcome === "replaced" && m.why === STOPPED_AGAIN) return "Stopped again since.";
   if (m.grant && m.outcome === "replaced" && m.why === GRANT_REPLACED) return GRANT_REPLACED;
   if (m.grant && m.why?.startsWith(GRANT_REFUSED)) return m.why;
+  // Cain 0.28.2: a retired card the sweep closed says why, as his tap on it would.
+  if ((m.decision && m.why === RETIRED_DECISION) || (m.grant && m.why === RETIRED_GRANT)) return m.why;
   if (m.outcome === "replaced") return REPLACED;
   return EXPIRED;
 }
@@ -2140,7 +2154,7 @@ export class Link {
       + `Tap ${RETRY_LABEL} and Cain shows you the Ship card again.`;
     const msg = await this.post(text, rows([[[RETRY_LABEL, `${RETRY_PREFIX}${attempt}`]]], "k:"), { nonce: stableNonce("retry", `${attempt}:${what}`) });
     const s = this.d.load();
-    this.remember(s, msg, { kind: "notice", item: "none", question: `retry:${attempt}`, posted: this.d.now(), expires: null, buttons: true,
+    this.remember(s, msg, { kind: "notice", item: "none", question: `retry:${attempt}`, posted: this.d.now(), expires: this.askExpiry(this.d.now()), buttons: true,
       labels: [RETRY_LABEL], retry: { attempt, what } });
     this.d.save(s);
     this.log(`a retry card for the keeper's ${what} of ${attempt} went to him`);
@@ -4848,9 +4862,18 @@ export class Link {
       const item = boundItem(m);
       let why = "";
       if (m.expires != null && m.expires <= now) why = "expired";
+      // Cain 0.28.2: an install-retry card lasts as Cain's asks do, until the morning check-in after it went up. One from
+      // Nov 27 was still in Needs you on Dec 8, long after that change was installed. Its tap only asks Cain to show the
+      // Ship card again, so its end tells Cain the same (below): nothing is lost. One from before 0.28.2 has no expiry
+      // of its own and closes by the same rule.
+      else if (m.retry && m.kind === "notice" && m.expires == null && this.askExpiry(m.posted ?? m.until - REMEMBER_MS) <= now) why = "expired";
       else if (m.until - DAY <= now) why = "forgetting";
       else if (pulls.has(id)) why = pulls.get(id)!;
       else if (item && closed.has(item.toUpperCase())) why = "item closed";
+      // Cain 0.28.2: a retired grant or ship-or-hold card still up (0.19.1: a tap on one writes nothing) had no end of
+      // its own, so it stayed in Needs you for weeks (two from Nov 23 and 27 were still up on Dec 8). It closes here.
+      // Fix round 1: only those two cards, by the exact shape their retired posters wrote (retiredCard).
+      else if (retiredCard(m)) why = retiredCard(m) === "decision" ? RETIRED_DECISION : RETIRED_GRANT;
       else if (item && holds && heldElsewhere(holds, item)) why = "held elsewhere";
       else { const k = rivalKey(m); if (k && newest.get(k) !== id) why = "replaced"; }
       if (why) closing.set(id, why);
@@ -4876,6 +4899,11 @@ export class Link {
         "item closed": `${m.item} is closed in PENDING.md.`,
         "held elsewhere": `${m.item} is now held by another session. Don't ask him about it or say who has it.`,
       };
+      if (m.retry && m.kind === "notice" && why === "expired") {
+        const pr = RETRY_ATTEMPT.exec(m.retry.attempt)?.[1] ?? "?";
+        this.d.relay(`The card offering to try the install of pull request ${pr} again expired (Discord message ${id}). If that change isn't installed yet, show him a new Ship card for the same pull request and head; if it is, nothing to do. Nothing else to tell him.`);
+        continue;
+      }
       if ((m.kind !== "ask" && m.kind !== "ship") || !because[why]) continue;
       const what = m.kind === "ship" ? `Ship card for ${m.ship?.pr}` : `question ${about(m.item, m.question) || `"${excerpt(m.q?.q ?? "", 60)}"`}`;
       this.d.relay(`Your ${what} (Discord message ${id}) was taken off: ${because[why]} Nothing to tell him.`);
