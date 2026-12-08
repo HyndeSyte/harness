@@ -34,10 +34,18 @@ install -d -m 0750 -o root -g nogroup /run/cain-web/www /run/cain-web/upstream
 # after 3 tries 5 seconds apart, and raised as an alarm of its own (notice.sh tell nginx): with the
 # Supervisor's Watchdog switch on, a health check that can't be reached restarts the App, and each
 # start then says why. A start that works takes that alarm down.
+# nginx itself is never run inside $( ): its master keeps the error log, /dev/stderr, open, so a
+# capture of its words never reaches the end of its pipe, this script never gets to ttyd, and the
+# panel's terminal answers 502 (Cain 0.28.2: so it did from Nov 27, and a sign-in typed into the
+# panel's box never reached his screen). nginx -t, which checks the files and exits, gives the
+# words; nginx then starts with this service's own output, so anything it says goes to the App's log.
 nginx_why=""
 for try in 1 2 3; do
-  if nginx_out="$(nginx 2>&1)"; then nginx_why=""; break; fi
-  nginx_why="$(printf '%s\n' "$nginx_out" | grep -v '^\s*$' | tail -n 1 | tr -d '\000-\037' | cut -c1-200)"
+  if nginx_out="$(nginx -t 2>&1 </dev/null)"; then
+    if nginx </dev/null; then nginx_why=""; break; fi
+    nginx_out="nginx exited without starting (its own words are just above, in this log)"
+  fi
+  nginx_why="$(printf '%s\n' "$nginx_out" | grep -v '^\s*$' | grep -Ev 'syntax is ok|test is successful|test failed' | tail -n 1 | tr -d '\000-\037' | cut -c1-200)"
   bashio::log.error "nginx did not start (try $try of 3): ${nginx_why:-no reason given}"
   [ "$try" = 3 ] || sleep 5
 done
