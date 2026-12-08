@@ -2154,7 +2154,7 @@ export class Link {
       + `Tap ${RETRY_LABEL} and Cain shows you the Ship card again.`;
     const msg = await this.post(text, rows([[[RETRY_LABEL, `${RETRY_PREFIX}${attempt}`]]], "k:"), { nonce: stableNonce("retry", `${attempt}:${what}`) });
     const s = this.d.load();
-    this.remember(s, msg, { kind: "notice", item: "none", question: `retry:${attempt}`, posted: this.d.now(), expires: null, buttons: true,
+    this.remember(s, msg, { kind: "notice", item: "none", question: `retry:${attempt}`, posted: this.d.now(), expires: this.askExpiry(this.d.now()), buttons: true,
       labels: [RETRY_LABEL], retry: { attempt, what } });
     this.d.save(s);
     this.log(`a retry card for the keeper's ${what} of ${attempt} went to him`);
@@ -4862,6 +4862,11 @@ export class Link {
       const item = boundItem(m);
       let why = "";
       if (m.expires != null && m.expires <= now) why = "expired";
+      // Cain 0.28.2: an install-retry card lasts as Cain's asks do, until the morning check-in after it went up. One from
+      // Nov 27 was still in Needs you on Dec 8, long after that change was installed. Its tap only asks Cain to show the
+      // Ship card again, so its end tells Cain the same (below): nothing is lost. One from before 0.28.2 has no expiry
+      // of its own and closes by the same rule.
+      else if (m.retry && m.kind === "notice" && m.expires == null && this.askExpiry(m.posted ?? m.until - REMEMBER_MS) <= now) why = "expired";
       else if (m.until - DAY <= now) why = "forgetting";
       else if (pulls.has(id)) why = pulls.get(id)!;
       else if (item && closed.has(item.toUpperCase())) why = "item closed";
@@ -4894,6 +4899,11 @@ export class Link {
         "item closed": `${m.item} is closed in PENDING.md.`,
         "held elsewhere": `${m.item} is now held by another session. Don't ask him about it or say who has it.`,
       };
+      if (m.retry && m.kind === "notice" && why === "expired") {
+        const pr = RETRY_ATTEMPT.exec(m.retry.attempt)?.[1] ?? "?";
+        this.d.relay(`The card offering to try the install of pull request ${pr} again expired (Discord message ${id}). If that change isn't installed yet, show him a new Ship card for the same pull request and head; if it is, nothing to do. Nothing else to tell him.`);
+        continue;
+      }
       if ((m.kind !== "ask" && m.kind !== "ship") || !because[why]) continue;
       const what = m.kind === "ship" ? `Ship card for ${m.ship?.pr}` : `question ${about(m.item, m.question) || `"${excerpt(m.q?.q ?? "", 60)}"`}`;
       this.d.relay(`Your ${what} (Discord message ${id}) was taken off: ${because[why]} Nothing to tell him.`);

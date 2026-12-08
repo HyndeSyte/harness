@@ -1,7 +1,8 @@
 // Cain 0.27.6: Needs you lists only what is current and readable. No notice closes for its age, and none closes because
 // a Ship card exists: a drill or retry notice closes only when a newer live notice of the same kind for the same
 // install supersedes it (a retry: the same keeper attempt; a drill: the same Cain version). Everything else keeps its own
-// expiry, and a drill page, a key rotation and his Stop card stay until done. The link's own notices show a fixed line
+// expiry, and a drill page, a key rotation and his Stop card stay until done. Cain 0.28.2: a retry notice is the one
+// exception, it ends at the morning check-in after it went up, as Cain's asks do, and its end tells Cain what its tap would. The link's own notices show a fixed line
 // by their recorded kind; a question held only for a name goes with the name replaced by "someone".
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +12,7 @@ import { noticeOver, noticeThing, retiredCard } from "../rootfs/opt/cain/link/co
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { buildSnapshot, buildSnapshotForSigning, gateBuiltForSigning, keyIdOfPrivate, makeKeyPair, makePolicy, parseWaiting, privateKey, signGated, waitingText } from "../rootfs/opt/cain/surface/export/lib.ts";
 import * as SEAM from "../rootfs/opt/cain/surface/export/link-records.ts";
-import { DAY, MIN, rig } from "./link-rig";
+import { DAY, HOUR, MIN, rig } from "./link-rig";
 
 const FIX = join(import.meta.dir, "..", "..", "surface", "export", "fixtures");
 const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
@@ -93,7 +94,7 @@ async function card(r: R, rows: any[], role: string, text: string) {
 }
 
 describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do", () => {
-  test("a still-usable retry tap and drill arm tap survive a sweep three days later, with everything else the link wrote", async () => {
+  test("a still-usable drill arm tap survives a sweep three days later, with everything else the link wrote; a retry tap lasts until the next morning", async () => {
     const r = rig();
     const drill = (await r.link.drillCard("verdict-fail", "0.19.1")).message!;
     const retry = (await r.link.retryCard("ship-41-harness-12345678", "claim")).message!;
@@ -105,23 +106,30 @@ describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do"
     const s0 = r.state().messages;
     // As the link writes them.
     expect(s0[drill]).toMatchObject({ kind: "notice", question: "drill:verdict-fail", expires: null, buttons: true });
-    expect(s0[retry]).toMatchObject({ kind: "notice", question: "retry:ship-41-harness-12345678", expires: null, buttons: true });
+    // Cain 0.28.2: posted Wed 8:00, it lasts until Thu's 7:10 check-in.
+    expect(s0[retry]).toMatchObject({ kind: "notice", question: "retry:ship-41-harness-12345678", expires: Date.UTC(2026, 10, 12, 12, 10), buttons: true });
     expect(s0[rotation]).toMatchObject({ kind: "notice", question: "rotation:a1b2c3d4e5f6", expires: null, buttons: true });
     expect(s0[page]).toMatchObject({ kind: "notice", question: "drill-page:refused", expires: null, buttons: true, drillPage: { clear: true } });
 
+    r.later(12 * HOUR);
+    await r.link.sweep();
+    expect(r.state().messages[retry].outcome).toBeUndefined();
+    expect(r.buttons(retry)).toEqual(["Try again"]);
     r.later(3 * DAY);
     await r.link.sweep();
     const s = r.state().messages;
-    for (const id of [drill, retry, rotation, page, approve, undo, stopNotice]) {
+    for (const id of [drill, rotation, page, approve, undo, stopNotice]) {
       expect(s[id].outcome).toBeUndefined();
       expect(s[id].buttons).toBe(true);
     }
     expect(r.buttons(drill)).toEqual(["Arm the drill"]);
-    expect(r.buttons(retry)).toEqual(["Try again"]);
-    // Two weeks on, still nothing has closed for its age.
+    expect(s[retry]).toMatchObject({ outcome: "expired", why: "expired" });
+    expect(r.buttons(retry)).toEqual([]);
+    expect(C.listedInNeedsYou(s[retry], r.t.now)).toBe(false);
+    // Two weeks on, still nothing else has closed for its age.
     r.later(12 * DAY);
     await r.link.sweep();
-    for (const id of [drill, retry, rotation, page, approve, undo, stopNotice]) expect(r.state().messages[id].outcome).toBeUndefined();
+    for (const id of [drill, rotation, page, approve, undo, stopNotice]) expect(r.state().messages[id].outcome).toBeUndefined();
   });
 
   test("a superseded retry notice closes at the sweep; the newer one stands", async () => {
@@ -129,7 +137,7 @@ describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do"
     const first = (await r.link.retryCard("ship-41-harness-12345678", "claim")).message!;
     r.later(MIN);
     const second = (await r.link.retryCard("ship-41-harness-12345678", "cancel")).message!;
-    r.later(3 * DAY);
+    r.later(HOUR);
     await r.link.sweep();
     const s = r.state().messages;
     expect(s[first]).toMatchObject({ outcome: "replaced", why: "replaced by a newer retry card" });
@@ -138,7 +146,7 @@ describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do"
     expect(r.buttons(second)).toEqual(["Try again"]);
     // A retry card for another attempt is about another thing: both stand.
     const other = (await r.link.retryCard("ship-42-harness-12345678", "claim")).message!;
-    r.later(3 * DAY);
+    r.later(HOUR);
     await r.link.sweep();
     expect(r.state().messages[second].outcome).toBeUndefined();
     expect(r.state().messages[other].outcome).toBeUndefined();
@@ -152,9 +160,9 @@ describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do"
       const second = (await r.link.retryCard("ship-41-harness-12345678", "cancel")).message!;
       const s = r.state();
       if (how === "gone") s.messages[second].gone = true;
-      else s.messages[second].until = r.t.now + 2 * DAY;
+      else s.messages[second].until = r.t.now + DAY + 30 * MIN;
       r.setState(s);
-      r.later(3 * DAY);
+      r.later(HOUR);
       await r.link.sweep();
       const after = r.state().messages;
       expect(after[first].outcome).toBeUndefined();
@@ -169,12 +177,13 @@ describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do"
     r.later(MIN);
     const second = (await r.link.retryCard("ship-41-harness-12345678", "cancel")).message!;
     const s = r.state();
-    expect(s.messages[first].expires).toBeNull();
-    s.messages[second].expires = r.t.now + DAY;
+    // Cain 0.28.2: one written before 0.28.2 has no expiry of its own (it ends by the morning rule, after this test's sweeps).
+    s.messages[first].expires = null;
+    s.messages[second].expires = r.t.now + HOUR;
     r.setState(s);
     await r.link.sweep();
     expect(r.state().messages[first].outcome).toBeUndefined();
-    r.later(2 * DAY);
+    r.later(2 * HOUR);
     await r.link.sweep();
     const after = r.state();
     expect(after.messages[second]).toMatchObject({ outcome: "expired", why: "expired" });
@@ -199,7 +208,7 @@ describe("Cain 0.27.6: a notice closes only when its tap has nothing left to do"
     ship(3, { ship: { pr: "https://github.com/someone/else/pull/41", head } });
     ship(4, { ship: { pr: "https://github.com/HyndeSyte/harness/pull/41", head } });
     r.setState(s);
-    r.later(3 * DAY);
+    r.later(HOUR);
     await r.link.sweep();
     expect(r.state().messages[retry].outcome).toBeUndefined();
     expect(r.buttons(retry)).toEqual(["Try again"]);
@@ -333,7 +342,7 @@ describe("fix round 2 of 0.27.6: the sweep over chains, ties and short-lived rep
     r.setState(st);
     if (order === "reversed") reversed(r);
     expect(Object.keys(r.state().messages)[0]).toBe(order === "reversed" ? ids[2] : ids[0]);
-    r.later(DAY);
+    r.later(HOUR);
     await r.link.sweep();
     return { r, ids, s: r.state().messages };
   };
@@ -365,6 +374,7 @@ describe("fix round 2 of 0.27.6: the sweep over chains, ties and short-lived rep
         const second = (await r.link.retryCard(ATTEMPT, "cancel")).message!;
         const st = r.state();
         const older = st.messages[first];
+        older.expires = null;   // Cain 0.28.2: as one written before 0.28.2, with no expiry of its own
         // The newer one expires a long way off, but the link forgets it (its until) sooner than the older one's.
         st.messages[second].expires = r.t.now + 60 * DAY;
         st.messages[second].until = r.t.now + days * DAY;
@@ -710,5 +720,31 @@ describe("Cain 0.28.2: every Needs you row reads as a current question", () => {
     expect(sweep.indexOf('else if (item && closed.has(item.toUpperCase())) why = "item closed";')).toBeLessThan(sweep.indexOf("else if (retiredCard(m))"));
     expect(core).not.toContain("else if (m.decision || m.grant) why");
   });
-
+  test("an install-retry card from days ago leaves Needs you at the next sweep, and Cain hears what its tap would have asked", async () => {
+    // Dec 8: one from Nov 27, written with no expiry (0.27.6), was still in Needs you long after that change was installed.
+    const r = rig();
+    const s = r.state();
+    const id = (n: number) => String(500000000000000000n + BigInt(n));
+    const old = (n: number, posted: number, pr = 69) => {
+      s.messages[id(n)] = { digest: "d", until: posted + 35 * DAY, item: "none", kind: "notice", question: `retry:ship-${pr}-cain-0123abcd`, posted,
+        expires: null, buttons: true, labels: ["Try again"], retry: { attempt: `ship-${pr}-cain-0123abcd`, what: "claim" } } as any;
+    };
+    old(1, r.t.now - 11 * DAY);
+    old(2, r.t.now - HOUR, 70);   // posted this morning: its own morning has not come yet
+    r.setState(s);
+    await r.link.sweep();
+    const m = r.state().messages;
+    expect(m[id(1)]).toMatchObject({ outcome: "expired", why: "expired" });
+    expect(m[id(2)].outcome).toBeUndefined();
+    expect(Object.entries(m).filter(([, x]) => C.listedInNeedsYou(x, r.t.now)).map(([k]) => k)).toEqual([id(2)]);
+    const told = r.relayed.filter((l: string) => l.includes("try the install of pull request"));
+    expect(told).toEqual([`The card offering to try the install of pull request 69 again expired (Discord message ${id(1)}). If that change isn't installed yet, show him a new Ship card for the same pull request and head; if it is, nothing to do. Nothing else to tell him.`]);
+    // The next morning the newer one goes the same way, told once.
+    r.later(DAY);
+    await r.link.sweep();
+    expect(r.state().messages[id(2)]).toMatchObject({ outcome: "expired", why: "expired" });
+    expect(r.relayed.filter((l: string) => l.includes("try the install of pull request")).length).toBe(2);
+    await r.link.sweep();
+    expect(r.relayed.filter((l: string) => l.includes("try the install of pull request")).length).toBe(2);
+  });
 });
