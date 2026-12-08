@@ -318,8 +318,8 @@ def _landed_dentist(monkeypatch, entry):
     by the link before this test's fake link existed."""
     import test_discord_keeper
     real_buttons = test_discord_keeper.FakeLink.buttons
-    monkeypatch.setattr(test_discord_keeper.FakeLink, "buttons", lambda self, card, rows, role=None: None
-                        if card not in self.cards else real_buttons(self, card, rows, role))
+    monkeypatch.setattr(test_discord_keeper.FakeLink, "buttons", lambda self, card, rows, role=None, ordinary=None: None
+                        if card not in self.cards else real_buttons(self, card, rows, role, ordinary))
     real = Morning.seed
 
     def seed(self):

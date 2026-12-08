@@ -2,7 +2,10 @@
 // on a local stand-in record, a stand-in exporter that logs each call (a put is the only network) and a
 // stand-in Worker. The real exporter's unattended mode is tested in surface/export/unattended.test.ts, and
 // the probes against the real Worker in surface/worker/workerd/suite.workerd.ts. Invented values only.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+// Room for a busy CI runner: these tests run real processes, and the image test builds beside them, so one that
+// takes 3 to 4.6 s alone can pass bun's 5 s default (one took 5.2 s). 30 seconds is room, not a wait.
+setDefaultTimeout(30_000);
 import { appendFileSync, chmodSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -101,7 +104,7 @@ describe("the rules", () => {
   });
   test("the image's exporter copy and key list are the repository's, byte for byte", () => {
     const src = join(import.meta.dir, "..", "..", "surface");
-    const pairs = [["export/index.ts", "export/index.ts"], ["export/lib.ts", "export/lib.ts"], ["export/vocabulary.txt", "export/vocabulary.txt"],
+    const pairs = [["export/index.ts", "export/index.ts"], ["export/lib.ts", "export/lib.ts"], ["export/link-records.ts", "export/link-records.ts"], ["export/vocabulary.txt", "export/vocabulary.txt"],
       ["export/name-words.txt", "export/name-words.txt"], ["export/common-words.txt", "export/common-words.txt"], ["shared/canonical.ts", "shared/canonical.ts"],
       ["shared/snapshot.ts", "shared/snapshot.ts"], ["shared/v4.ts", "shared/v4.ts"], ["shared/v5.ts", "shared/v5.ts"], ["public-keys.txt", "public-keys.txt"]];
     for (const [a, b] of pairs) expect(readFileSync(join(OPT, "surface", b), "utf8")).toBe(readFileSync(join(src, a), "utf8"));
@@ -663,6 +666,7 @@ test("root's live filter and the real exporter hold the same texts for the pinne
     ["Call Morgan Vale about the shed?", undefined], ["Pay $40 for the shed?", undefined], ["Ask Zebulon about the shed?", undefined],
     ["Ask the lawyer about the shed?", undefined], ["Is the packet with Pemberton?", undefined], ["Robin, is the packet filed?", undefined],
     ["Tidy the shed this weekend?\nFrom your message.", "first-line"], ["Tidy the shed?\nJuniper asked.", "first-line"], [null, undefined],
+    ["Ask Morgan about the fence?", undefined],
   ];
   const DM = "100000000000000001", msg = (n: number) => String(200000000000000000n + BigInt(n));
   const at = Date.parse("2026-12-01T00:00:00Z");
@@ -676,9 +680,12 @@ test("root's live filter and the real exporter hold the same texts for the pinne
   const exporterHeld = report.split("\n").map((l) => /^message (\d+): /.exec(l)?.[1]).filter(Boolean).sort();
   expect(report).toContain("live texts held");
   expect(exporterHeld).toEqual(rootHeld);
-  // Both hold every text but the three clean ones, and pass those.
-  expect(rootHeld.length).toBe(texts.length - 3);
-  for (const i of [0, 1, 9]) expect(rootHeld).not.toContain(msg(i + 1));
+  // Both hold every text but the three clean ones and the one held only for a name on his lists (Cain 0.27.6: it goes
+  // up as "Ask someone about the fence?"), and pass those. "Call Morgan Vale" stays held: "Call" is a name word too,
+  // and "Robin, is the packet filed?" stays held because a stand-in would open the line (round 2 of review) and
+  // "Robin" is a common word too (review of 0.27.6).
+  expect(rootHeld.length).toBe(texts.length - 4);
+  for (const i of [0, 1, 9, 12]) expect(rootHeld).not.toContain(msg(i + 1));
   // The environment is part of the policy: a stem given only there is held by a filter made with it.
   const withEnv = liveFilter(d, { SURFACE_EXCLUDE_STEMS: "shed" }), plain = liveFilter(d, {});
   expect([withEnv("Tidy the shed this weekend?").held, plain("Tidy the shed this weekend?").held]).toEqual([true, false]);
@@ -1210,8 +1217,8 @@ describe("0.27.0: what waits on his tap", () => {
   const NOW = Date.parse("2026-12-01T12:00:00Z");
   const state = (messages: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ dm: DM, next: 1, cards: { "4": { text: "Move the dentist to Friday?\nFrom your message." } }, messages, ...extra });
   // A message record as the link writes one (link/core.ts Shown): digest and until always, then its own fields.
-  const rec = (o: Record<string, unknown>) => ({ digest: "d", until: NOW + C.DAY, ...o });
-  const ask = (o: Record<string, unknown> = {}) => ({ digest: "d", until: NOW + C.DAY, kind: "ask", buttons: true, posted: NOW - C.HOUR, expires: NOW + C.HOUR, item: "P8", question: "Q2", q: { q: "Is the packet filed?", options: ["Filed"], used: false }, ...o });
+  const rec = (o: Record<string, unknown>) => ({ digest: "d", until: NOW + 2 * C.DAY, ...o });
+  const ask = (o: Record<string, unknown> = {}) => ({ digest: "d", until: NOW + 2 * C.DAY, kind: "ask", buttons: true, posted: NOW - C.HOUR, expires: NOW + C.HOUR, item: "P8", question: "Q2", q: { q: "Is the packet filed?", options: ["Filed"], used: false }, ...o });
 
   test("an open ask is a row with its question, its item and its time; answered, expired, replaced, gone or button-less ones are not", () => {
     const w = C.waitingOf(state({
@@ -1229,7 +1236,7 @@ describe("0.27.0: what waits on his tap", () => {
     ] });
   });
 
-  test("a specialist's card shows its first line; the link's own tap cards show no text; Stop, the morning message and plain replies are never rows", () => {
+  test("a specialist's card shows its first line; the link's own tap cards show no text, only their notice kind (0.27.6); Stop, the morning message and plain replies are never rows", () => {
     const w = C.waitingOf(state({
       [id(1)]: rec({ kind: "card", card: 4, buttons: true, expires: null, item: "none", question: "", posted: NOW - 3 }),
       [id(2)]: rec({ kind: "notice", item: "none", question: "rotation:abc", buttons: true, expires: null, posted: NOW - 2 }),
@@ -1242,7 +1249,7 @@ describe("0.27.0: what waits on his tap", () => {
     // Round 1 of review: the card's whole text goes to the exporter, its title (the first line) taken there
     // only after the privacy rules ran on all of it.
     expect(w.rows).toEqual([
-      { message: id(2), text: null, posted: NOW - 2, item: null },
+      { message: id(2), text: null, posted: NOW - 2, item: null, notice: "rotation" },
       { message: id(1), text: "Move the dentist to Friday?\nFrom your message.", posted: NOW - 3, item: null, title: "first-line" },
     ]);
   });
@@ -1418,6 +1425,24 @@ describe("0.27.0: what waits on his tap", () => {
     expect(await r.tick()).toBe("uploaded");
     expect(handed(r).rows).toEqual([]);
     expect(await r.tick()).toBe("up to date");
+  });
+
+  test("fix round of 0.27.6: a notice row goes with no text and no kind, and no notices file: the exporter reads the link's records itself", async () => {
+    const r = await enabled();
+    mkdirSync(join(r.e.link, ".."), { recursive: true });
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    writeFileSync(r.e.link, JSON.stringify(state({
+      [id(1)]: ask({ posted: t0 + 2, expires: t0 + 30 * C.DAY }),
+      [id(2)]: rec({ kind: "notice", item: "none", question: "rotation:abc", buttons: true, expires: null, posted: t0 + 1 }),
+    })));
+    expect(await r.tick()).toBe("uploaded");
+    const put = r.puts().at(-1);
+    expect(put.a).not.toContain("--link-notices");
+    expect(JSON.parse(put.w).rows).toEqual([
+      { message: id(1), text: "Is the packet filed?", posted: t0 + 2, item: "P8" },
+      { message: id(2), text: null, posted: t0 + 1, item: null },
+    ]);
+    expect(existsSync(join(r.e.feed, "run", "link-notices.json"))).toBe(false);
   });
 
   test("round 2 (fix 1): the full text stays with root: the uploader gets only an excerpt that passed, or no text; root's report names what it held", async () => {
@@ -1842,7 +1867,7 @@ describe("0.27.0: what waits on his tap", () => {
     expect(rootHeld).toEqual([msg(2), msg(3), msg(4)]);
   }, 30_000);
 
-  test("point 8: an upload fails and the rows return to an earlier set: a higher live number, version 5, no waiting.json", async () => {
+  test("point 8: an upload fails and the rows return to an earlier set: a higher live number, the rows handed in, no waiting.json", async () => {
     const r = await enabled();
     copies(r, state({ [id(1)]: open1() }), null);
     expect(await r.tick()).toBe("uploaded");
@@ -1864,7 +1889,7 @@ describe("0.27.0: what waits on his tap", () => {
     expect(existsSync(pinFile(r))).toBe(false);
   });
 
-  test("point 8: the link's copy loses its dm after a live list started: still version 5 under the DM seen, same live number", async () => {
+  test("point 8: the link's copy loses its dm after a live list started: still the rows under the DM seen, same live number", async () => {
     const r = await enabled();
     copies(r, state({ [id(1)]: open1() }), null);
     expect(await r.tick()).toBe("uploaded");
@@ -1879,7 +1904,7 @@ describe("0.27.0: what waits on his tap", () => {
     expect(existsSync(pinFile(r))).toBe(false);
   });
 
-  test("point 8: tick() throws after the rows were pinned: no waiting.json, and the next upload carries the same live number as version 5", async () => {
+  test("point 8: tick() throws after the rows were pinned: no waiting.json, and the next upload carries the same live number", async () => {
     const r = await enabled();
     copies(r, state({ [id(1)]: open1() }), null);
     // left-out.txt as a folder with something in it: its write, after the pin and the check, throws.
@@ -1901,3 +1926,143 @@ describe("0.27.0: what waits on his tap", () => {
     expect(existsSync(pinFile(r))).toBe(false);
   });
 });
+
+// Cain 0.28.0: the link's site file (/data/link/site.json, beside its records) handed to the exporter as the
+// waiting file's `site` field, filtered by root; its seq, answers, devices and pending enrollment make an upload
+// due. Review round 2: with no usable site file the field still goes, empty, so the snapshot never falls back to
+// version 5. Its pure parts are in surface-feed-site.test.ts.
+describe("0.28.0: answering from the site", () => {
+  const DM = "100000000000000001";
+  const id = (n: number) => String(200000000000000000n + BigInt(n));
+  const t0 = Date.parse("2026-12-01T00:00:00Z");
+  const REV = "0123456789abcdef";
+  const NONCE = (n: number) => n.toString(16).padStart(32, "0");
+  const DEV1 = { id: "00000000000000a1", label: "Safari on iPhone" }, DEV2 = { id: "00000000000000a2", label: "Chrome on Windows" };
+  const ask = (q: string, posted: number) => ({ digest: "d", until: t0 + 35 * C.DAY, kind: "ask", buttons: true, posted, expires: t0 + 30 * C.DAY, item: "P8", question: "Q2", q: { q, options: ["Filed"], used: false } });
+  type R = Awaited<ReturnType<typeof enabled>>;
+  // live: the link has seen the Worker take answers (its site-live file), so version 6 goes (review round 3).
+  const links = (r: R, live = true) => {
+    mkdirSync(join(r.e.link, ".."), { recursive: true });
+    if (live) writeFileSync(join(r.e.link, "..", "site-live"), "2026-12-01T00:00:00.000Z");
+    writeFileSync(r.e.link, JSON.stringify({ dm: DM, next: 1, cards: {}, saveGen: 2, messages: { [id(1)]: ask("Is the packet filed?", t0 + 2), [id(2)]: ask("Is the packet filed for Juniper?", t0 + 1) } }));
+  };
+  const siteFile = (r: R) => join(r.e.link, "..", "site.json");
+  const writeSite = (r: R, o: Record<string, unknown> = {}) => writeFileSync(siteFile(r), JSON.stringify({
+    v: 1, seq: 1, answers: [], devices: [DEV1], pending: null,
+    offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }] }, [id(2)]: { rev: REV, choices: [{ label: "Filed", strong: false }] } }, ...o,
+  }));
+  const handed = (r: R) => JSON.parse(r.puts().at(-1).w);
+  const logged = async (f: () => Promise<unknown>) => {
+    const out: string[] = [], l = console.log;
+    console.log = (m: string) => void out.push(String(m));
+    try { await f(); } finally { console.log = l; }
+    return out;
+  };
+
+  test("the site file goes with the rows, filtered by root; a settled answer, a new device, an enrollment waiting or a new seq uploads at the next tick", async () => {
+    const r = await enabled();
+    links(r);
+    writeSite(r);
+    expect(await r.tick()).toBe("uploaded");
+    const first = handed(r);
+    // The held row's offer stays with root; root's report says so.
+    expect(first.site).toEqual({ v: 1, seq: 1, offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }] } }, answers: [], devices: [DEV1], pending: null });
+    expect(JSON.stringify(first)).not.toContain("Juniper");
+    expect(readFileSync(join(r.e.feed, "left-out.txt"), "utf8")).toContain(`message ${id(2)}: offer left off: the row's text is held`);
+    expect(existsSync(join(r.e.feed, "run", "waiting.json"))).toBe(false);
+    expect(await r.tick()).toBe("up to date");
+    // A settled answer: due at once, under a higher live number.
+    const settled = [{ nonce: NONCE(1), state: "applied", why: null }];
+    writeSite(r, { seq: 2, answers: settled });
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).site.answers).toEqual(settled);
+    expect(handed(r).live).toBeGreaterThan(first.live);
+    expect(await r.tick()).toBe("up to date");
+    // A new device.
+    writeSite(r, { seq: 3, answers: settled, devices: [DEV1, DEV2] });
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).site.devices).toEqual([DEV1, DEV2]);
+    // The seq alone moving makes it due too.
+    writeSite(r, { seq: 4, answers: settled, devices: [DEV1, DEV2] });
+    expect(await r.tick()).toBe("uploaded");
+    expect(await r.tick()).toBe("up to date");
+    // Review round 2: an enrollment waiting on his tap goes as the link wrote it, due even under the same seq.
+    const waiting = { id: "00000000000000a3", code: "123 456" };
+    writeSite(r, { seq: 4, answers: settled, devices: [DEV1, DEV2], pending: waiting });
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).site.pending).toEqual(waiting);
+    expect(await r.tick()).toBe("up to date");
+  });
+
+  test("a missing or malformed site file is no site file: the rows go as version 6 with an empty site field (never version 5), never a crash, and its trouble is logged once", async () => {
+    let r: R | undefined;
+    // No site file from the first tick that reads the link (the dry run before enabling): logged then, once.
+    let lines = await logged(async () => {
+      r = await enabled();
+      links(r);
+      expect(await r.tick()).toBe("uploaded");
+    });
+    if (!r) throw new Error("no rig");
+    expect(handed(r).site).toEqual(C.EMPTY_SITE);
+    expect(handed(r).rows.length).toBe(2);
+    expect(lines.filter((l) => l.includes("no answer offers on the site: site.json is missing or a link")).length).toBe(1);
+    lines = await logged(async () => expect(await r.tick()).toBe("up to date"));
+    expect(lines.filter((l) => l.includes("no answer offers on the site"))).toEqual([]);
+    // Malformed: logged once with why; the rows' key is unchanged, so nothing is due.
+    writeFileSync(siteFile(r), JSON.stringify({ v: 1, seq: 1 }));
+    lines = await logged(async () => expect(await r.tick()).toBe("up to date"));
+    expect(lines.filter((l) => l.includes("no answer offers on the site: site.json: not exactly v, seq, offers, answers, devices and pending")).length).toBe(1);
+    writeFileSync(siteFile(r), "{");
+    lines = await logged(async () => expect(await r.tick()).toBe("up to date"));
+    expect(lines.filter((l) => l.includes("site.json is not JSON")).length).toBe(1);
+    // Usable again: logged, and due (the site file joins the key).
+    writeSite(r);
+    lines = await logged(async () => expect(await r.tick()).toBe("uploaded"));
+    expect(lines.some((l) => l.includes("the link's site file is read again"))).toBe(true);
+    expect(handed(r).site.seq).toBe(1);
+    // Gone again after a version 6 went up: the next upload is version 6 again, empty, never a version 5 the
+    // Worker would refuse at the stored version 6's revision (DOWNGRADE_V6).
+    rmSync(siteFile(r));
+    lines = await logged(async () => expect(await r.tick()).toBe("uploaded"));
+    expect(handed(r).site).toEqual(C.EMPTY_SITE);
+  });
+
+  test("review round 3: until the link has seen the Worker take answers, version 5 goes (no site field); then version 6 at once", async () => {
+    const r = await enabled();
+    links(r, false);
+    writeSite(r);
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).site).toBeUndefined();
+    expect(handed(r).rows.length).toBe(2);
+    expect(await r.tick()).toBe("up to date");
+    // The Worker answered the link's poll: the next tick is due, as version 6.
+    writeFileSync(join(r.e.link, "..", "site-live"), "2026-12-01T00:00:00.000Z");
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).site.seq).toBe(1);
+    expect(await r.tick()).toBe("up to date");
+  });
+});
+
+test("0.28.0: the real exporter takes the site field the feed pins: version 6 checked, an offer on a held row left off by its own rules", async () => {
+  const r = rig();
+  r.e.surface = join(OPT, "surface");
+  r.e.exporter = join(OPT, "surface", "export", "index.ts");
+  const src = join(import.meta.dir, "..", "..", "surface", "export", "fixtures");
+  writeFileSync(join(r.e.policy, "private-terms.txt"), readFileSync(join(src, "private-terms.txt")));
+  writeFileSync(join(r.e.policy, "exporter.json"), readFileSync(join(src, "exporter.json")));
+  r.commit("state/PENDING.md", readFileSync(join(src, "synthetic", "state", "PENDING.md"), "utf8"));
+  r.commit("state/surface.md", readFileSync(join(src, "synthetic", "state", "surface.md"), "utf8"));
+  const feed = makeFeed({ ...r.e, now: () => Date.now() });
+  await feed.tick();
+  const tip = sh(join(r.R, "work"), "rev-parse", "HEAD");
+  feed.pin(tip, feed.digests()!);
+  const DM = "100000000000000001", msg = (n: number) => String(200000000000000000n + BigInt(n)), at = Date.parse("2026-12-01T00:00:00Z");
+  const offer = { rev: "0123456789abcdef", choices: [{ label: "Filed", strong: false }] };
+  // Handed unfiltered (root would have left the second offer off already): the exporter's own rules do it again.
+  feed.pinWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: msg(1), text: "Is the packet filed?", posted: at + 2, item: null }, { message: msg(2), text: "Is the packet filed for Juniper?", posted: at + 1, item: null }],
+    site: { v: 1, seq: 1, offers: { [msg(1)]: offer, [msg(2)]: offer }, answers: [], devices: [{ id: "00000000000000a1", label: "Safari on iPhone" }], pending: { id: "00000000000000a2", code: "123 456" } } }));
+  const c = feed.check();
+  expect(c.code).toBe(0);
+  expect(c.err).toContain("Dry run: 1 answerable from the site, 1 offers left off; 0 settled answers (0 with the reason held); 1 devices (0 left out for their label). One enrollment waiting on his tap.");
+  expect(c.text.toString("utf8")).toContain(`message ${msg(2)}: the row's text is held`);
+}, 30_000);
