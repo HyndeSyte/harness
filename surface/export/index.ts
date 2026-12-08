@@ -708,7 +708,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       `Dry run: ${s.items.length} items (${built.stale} stale), ${built.themed} counted by theme, ${s.excluded_rows} rows left out, ${s.skipped_rows} skipped, ${s.unwritten_rows} with no line in state/surface.md yet. Nothing written.`,
     );
     console.error(`Dry run, items per area: ${areaLine(built)}.`);
-    if (s.version === 5 || s.version === 6) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} shown only as "a question waits", ${s.waiting_more} more counted only.`);
+    if (s.version === 5 || s.version === 6) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} held by the filter (${built.waitingGeneric ?? 0} of them shown only as "a question waits"), ${s.waiting_more} more counted only.`);
     if (s.version === 6 && built.site)
       console.error(
         `Dry run: ${built.site.offers} answerable from the site, ${built.site.offersHeld.length} offers left off; ${s.answers.length} settled answers (${built.site.whysHeld} with the reason held); ${s.devices.length} devices (${built.site.devicesHeld} left out for their label). ${s.pending ? "One enrollment" : "No enrollment"} waiting on his tap.`,

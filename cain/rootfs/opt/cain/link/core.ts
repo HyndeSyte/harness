@@ -816,6 +816,18 @@ const about = (item?: string, question?: string) =>
 // What the card says once its buttons are off. A morning message, a notice and a plain
 // message asked nothing: their Stop just goes, and so does an older Stopped notice's
 // Turn back on once a newer notice carries it.
+// Cain 0.28.2, fix round 1: a retired card, by the exact shape its retired poster wrote (0.19.1 stopped both): the review
+// cap's ship-or-hold card (an ask with no question id, its decision bound by id and key) and the grant card (an ask filed
+// under "grant:<its key>"). Nothing else the link posts is either: a Ship card is kind "ship", a specialist's card "card".
+export function retiredCard(m: Shown): "decision" | "grant" | null {
+  if (m.kind !== "ask" || m.ship || m.card !== undefined) return null;
+  const d = m.decision as unknown as Record<string, unknown> | undefined, g = m.grant as unknown as Record<string, unknown> | undefined;
+  if (d && typeof d === "object" && !g && typeof d.id === "string" && typeof d.key === "string" && d.id.startsWith(`${d.key}#`)
+      && m.question === "" && !!m.q) return "decision";
+  if (g && typeof g === "object" && !d && typeof g.key === "string" && g.key !== "" && m.question === `grant:${g.key}`
+      && typeof g.rounds === "number" && !!m.q) return "grant";
+  return null;
+}
 function outcomeLine(m: Shown | undefined): string {
   if (!m) return EXPIRED;
   if (m.kind === "morning" || m.kind === "notice" || m.kind === "plain" || m.why === MOVED || m.why === REPOSTED) return "";
@@ -4850,12 +4862,13 @@ export class Link {
       const item = boundItem(m);
       let why = "";
       if (m.expires != null && m.expires <= now) why = "expired";
-      // Cain 0.28.2: a retired grant or ship-or-hold card still up (0.19.1: a tap on one writes nothing) had no end of
-      // its own, so it stayed in Needs you for weeks (two from Nov 23 and 27 were still up on Dec 8). It closes here.
-      else if (m.decision || m.grant) why = m.decision ? RETIRED_DECISION : RETIRED_GRANT;
       else if (m.until - DAY <= now) why = "forgetting";
       else if (pulls.has(id)) why = pulls.get(id)!;
       else if (item && closed.has(item.toUpperCase())) why = "item closed";
+      // Cain 0.28.2: a retired grant or ship-or-hold card still up (0.19.1: a tap on one writes nothing) had no end of
+      // its own, so it stayed in Needs you for weeks (two from Nov 23 and 27 were still up on Dec 8). It closes here.
+      // Fix round 1: only those two cards, by the exact shape their retired posters wrote (retiredCard).
+      else if (retiredCard(m)) why = retiredCard(m) === "decision" ? RETIRED_DECISION : RETIRED_GRANT;
       else if (item && holds && heldElsewhere(holds, item)) why = "held elsewhere";
       else { const k = rivalKey(m); if (k && newest.get(k) !== id) why = "replaced"; }
       if (why) closing.set(id, why);
