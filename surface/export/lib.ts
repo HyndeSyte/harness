@@ -28,7 +28,7 @@ import {
   pendingProblem,
   waitingProblem,
 } from "../shared/canonical";
-import { discordLink, FIXED_LINES, HELD_LINES, heldLine, isSnowflake, listedInNeedsYou, noticeLine, recordedLine, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type RecordedNotices, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
+import { COPY_KINDS, discordLink, FIXED_LINES, HELD_LINES, heldLine, isRunId, isSnowflake, noticeLine, recordedLine, RECORDS_COPY_FORMAT, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type RecordedNotices, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
 import { BROWSERS, SYSTEMS } from "../shared/answer";
 import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
 import {
@@ -1956,6 +1956,8 @@ export interface BuiltV4 {
   // Version 5: waiting rows whose text the filter held (sent as WAITING_GENERIC with their link only), and
   // each one's message, rule and text, for the private report alone.
   waitingHeld?: number;
+  // Fix round 1 of 0.28.2: of those, the rows shown as the generic line (no card kind from the link's records).
+  waitingGeneric?: number;
   waitingHeldRows?: { message: string; why: string; text: string | null; line?: string }[];
   // Fix round 2 of 0.27.6: what the signing path's reader of the link's records gave (linkNoticesKey), for the private
   // report alone; only buildSnapshotForSigning sets it.
@@ -1977,6 +1979,7 @@ export interface WaitingRowIn { message: string; text: string | null; posted: nu
 export interface WaitingInput {
   live: number;
   dm: string;
+  run?: string;   // fix round 1 of 0.28.2: the run root wrote it in (shared/v5.ts isRunId), checked against its records copy
   rows: WaitingRowIn[];
   // Version 6 (Cain 0.28.0): what lets him answer from the site, as the link wrote it for the feed
   // (/data/link/site.json, shared/v6.ts SiteFile), handed in beside the rows as the file's `site` field. With
@@ -2000,6 +2003,9 @@ export function parseWaiting(text: string): WaitingInput {
   if (typeof live !== "number" || !Number.isSafeInteger(live) || live < 0) throw new Error("the waiting file's live is not a count");
   if (!isSnowflake(dm)) throw new Error("the waiting file's dm is not a Discord id");
   if (!Array.isArray(rows)) throw new Error("the waiting file's rows are not a list");
+  // Fix round 1 of 0.28.2: the run root wrote this file in, which its copy of the link's records must name too.
+  if (v.run !== undefined && !isRunId(v.run)) throw new Error("the waiting file's run is not a run id");
+  const run = v.run === undefined ? {} : { run: v.run as string };
   const out: WaitingInput["rows"] = [];
   for (const r of rows) {
     if (!isPlainObject(r)) throw new Error("a waiting row is not an object");
@@ -2012,9 +2018,9 @@ export function parseWaiting(text: string): WaitingInput {
     const full = typeof t === "string" && !oversize(t) ? t : null;
     out.push({ message, text: full, posted, item: item as string | null, ...(title ? { title } : {}) });
   }
-  if (v.site === undefined) return { live, dm, rows: out };
+  if (v.site === undefined) return { live, dm, rows: out, ...run };
   try {
-    return { live, dm, rows: out, site: parseSite(v.site) };
+    return { live, dm, rows: out, ...run, site: parseSite(v.site) };
   } catch (e) {
     throw new Error(`the waiting file's site: ${(e as Error).message}`);
   }
@@ -2029,13 +2035,16 @@ export function parseWaiting(text: string): WaitingInput {
 // Needs you at `now` (shared/v5.ts listedInNeedsYou, the feed's and the sweep's own test), each bound to its row's link.
 // Fix round 2: a refusal says why (for the private report only), and the result is the same for the same records, so
 // the feed can tell when it changes (its upload key holds linkNoticesKey).
+// Fix round 1 of 0.28.2: what it reads is root's copy for this run (feed/core.ts recordsCopy), one file only (never a
+// ".2" sibling), a closed projection (shared/v5.ts RECORDS_COPY_FORMAT): each record exactly its kind, from a fixed list,
+// and whether it is open, judged by root when it wrote the copy for this run. The copy must name the waiting file's run;
+// one missing, from another run, or of any other shape is refused whole, and every row then shows the generic line.
 export type LinkRead = { notices: RecordedNotices; why: null } | { notices: null; why: string };
 // The owners a reader accepts: any set of uids (a ReadonlySet does). Fix round 3: the signing path passes only ROOT_ONLY.
 export interface Owners {
   has(uid: number): boolean;
 }
 const LINK_RECORDS_MAX = 8 << 20;
-const NOTICE_Q = /^(rotation|drill|drill-page|retry):/;
 const refused = (why: string): LinkRead => ({ notices: null, why });
 const modeText = (m: number) => (m & 0o7777).toString(8).padStart(4, "0");
 function parentProblem(path: string, owners: Owners): string | null {
@@ -2056,56 +2065,50 @@ function parentProblem(path: string, owners: Owners): string | null {
     dir = up;
   }
 }
-export function linkNotices(dm: string, path: string, owners: Owners, now: number): LinkRead {
+export function linkNotices(dm: string, run: string | undefined, path: string, owners: Owners): LinkRead {
   if (!isSnowflake(dm)) return refused("the waiting feed's DM is not an id");
+  if (!isRunId(run)) return refused("the waiting file names no run");
   const parent = parentProblem(path, owners);
   if (parent) return refused(`a parent directory: ${parent}`);
-  const copies: Record<string, unknown>[] = [];
-  for (const p of [path, `${path}.2`]) {
-    const name = basename(p);
-    let fd: number;
-    try {
-      fd = openSync(p, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
-    } catch (e) {
-      const code = (e as { code?: string }).code;
-      if (code === "ENOENT") continue;
-      return refused(code === "ELOOP" ? `${name}: a link, not the file` : `${name}: unreadable (${code ?? "error"})`);
-    }
-    try {
-      const st = fstatSync(fd);
-      if (!st.isFile()) return refused(`${name}: not a plain file`);
-      if (st.nlink !== 1) return refused(`${name}: ${st.nlink} hard links`);
-      if (!owners.has(st.uid)) return refused(`${name}: owner ${st.uid} not accepted`);
-      if (st.mode & 0o022) return refused(`${name}: mode ${modeText(st.mode)} lets group or others write`);
-      if (st.size > LINK_RECORDS_MAX) return refused(`${name}: size ${st.size} over 8 MiB`);
-      let v: unknown;
-      try {
-        v = JSON.parse(readFileSync(fd, "utf8"));
-      } catch (e) {
-        return refused(e instanceof SyntaxError ? `${name}: parse error` : `${name}: unreadable`);
-      }
-      if (!isPlainObject(v) || !isPlainObject(v.messages)) return refused(`${name}: parse error (not the link's records)`);
-      if (v.dm !== dm) return refused(`${name}: DM mismatch`);
-      copies.push(v);
-    } catch {
-      return refused(`${name}: unreadable`);
-    } finally {
-      closeSync(fd);
-    }
+  // Fix round 1 of 0.28.2: exactly the one file, never a sibling copy: root writes one copy per run.
+  const name = basename(path);
+  let fd: number;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (code === "ENOENT") return refused(`${name}: missing`);
+    return refused(code === "ELOOP" ? `${name}: a link, not the file` : `${name}: unreadable (${code ?? "error"})`);
   }
-  if (!copies.length) return refused("no copy");
-  const best = copies.reduce((a, b) => (Number(b.saveGen ?? 0) > Number(a.saveGen ?? 0) ? b : a));
-  const out = new Map<string, string>();
-  for (const [id, m] of Object.entries(best.messages as Record<string, unknown>)) {
-    if (!isSnowflake(id) || !isPlainObject(m) || !listedInNeedsYou(m, now)) continue;
-    if (m.kind === "notice") {
-      const kind = typeof m.question === "string" ? NOTICE_Q.exec(m.question)?.[1] : undefined;
-      if (kind && noticeLine(kind) !== null) out.set(discordLink(dm, id), kind);
-    } else if ((m.kind === "card" && m.question !== "stop") || m.kind === "ask" || m.kind === "ship") {
-      // Cain 0.28.2: a card's kind too, for the line its row shows when the filter holds its words (shared/v5.ts
-      // HELD_LINES). The Stop card is never a row.
-      out.set(discordLink(dm, id), m.kind);
+  let v: unknown;
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return refused(`${name}: not a plain file`);
+    if (st.nlink !== 1) return refused(`${name}: ${st.nlink} hard links`);
+    if (!owners.has(st.uid)) return refused(`${name}: owner ${st.uid} not accepted`);
+    if (st.mode & 0o022) return refused(`${name}: mode ${modeText(st.mode)} lets group or others write`);
+    if (st.size > LINK_RECORDS_MAX) return refused(`${name}: size ${st.size} over 8 MiB`);
+    try {
+      v = JSON.parse(readFileSync(fd, "utf8"));
+    } catch (e) {
+      return refused(e instanceof SyntaxError ? `${name}: parse error` : `${name}: unreadable`);
     }
+  } catch {
+    return refused(`${name}: unreadable`);
+  } finally {
+    closeSync(fd);
+  }
+  // The closed projection (shared/v5.ts RECORDS_COPY_FORMAT): exactly these fields, each record exactly {kind, open}.
+  const exact = (o: Record<string, unknown>, keys: readonly string[]) => Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
+  if (!isPlainObject(v) || !exact(v, ["format", "run", "dm", "messages"]) || v.format !== RECORDS_COPY_FORMAT || !isPlainObject(v.messages))
+    return refused(`${name}: parse error (not root's copy of the link's records)`);
+  if (v.dm !== dm) return refused(`${name}: DM mismatch`);
+  if (v.run !== run) return refused(`${name}: from another run`);
+  const out = new Map<string, string>();
+  for (const [id, m] of Object.entries(v.messages as Record<string, unknown>)) {
+    if (!isSnowflake(id) || !isPlainObject(m) || !exact(m, ["kind", "open"]) || typeof m.kind !== "string" || !COPY_KINDS.has(m.kind) || typeof m.open !== "boolean")
+      return refused(`${name}: a record outside the copy's closed shape`);
+    if (m.open) out.set(discordLink(dm, id), m.kind);
   }
   return { notices: out, why: null };
 }
@@ -2451,8 +2454,9 @@ function rowsWith(
 ): {
   rows: ExportWaiting[];
   held: number;
+  generic: number;
   more: number;
-  heldRows: { message: string; why: string; text: string | null }[];
+  heldRows: { message: string; why: string; text: string | null; line?: string }[];
   notices: Map<string, string>;
   offers: (ExportOffer | null)[];
   offersHeld: { message: string; why: string }[];
@@ -2495,7 +2499,7 @@ function rowsWith(
       offers.push(o.offer ? { card: mark(r.message), rev: mark(o.offer.rev), choices: o.offer.choices.map((c) => ({ label: mark(c.label), strong: c.strong })) } : null);
     }
   }
-  return { rows, held: heldRows.filter((h) => h.line === undefined).length, more, heldRows, notices, offers, offersHeld };
+  return { rows, held: heldRows.length, generic: heldRows.filter((h) => h.line === undefined).length, more, heldRows, notices, offers, offersHeld };
 }
 
 // The version 4 snapshot from the record: the open table (state/PENDING.md), the holds, the notes and
@@ -2532,7 +2536,7 @@ export function buildSnapshotForSigning(
   seen: RowSeen | null = null,
   waitingIn: WaitingInput | null = null,
 ): BuiltV4 {
-  const read = waitingIn ? linkNotices(waitingIn.dm, LINK_RECORDS, ROOT_ONLY, Math.max(now.getTime(), Date.now())) : null;
+  const read = waitingIn ? linkNotices(waitingIn.dm, waitingIn.run, LINK_RECORDS, ROOT_ONLY) : null;
   const built = buildWith(record, policy, now, revision, source, seen, waitingIn, read);
   return read ? { ...built, linkRecords: linkNoticesKey(read) } : built;
 }
@@ -2652,6 +2656,7 @@ function buildWith(
   return {
     snapshot,
     waitingHeld: w?.held ?? 0,
+    waitingGeneric: w?.generic ?? 0,
     waitingHeldRows: w?.heldRows ?? [],
     ...(site ? { site } : {}),
     warnings,

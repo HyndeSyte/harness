@@ -43,9 +43,11 @@ export const noticeLine = (kind: unknown): string | null => (typeof kind === "st
 // shows them), and only from the link's records, read inside the signing path the same way as the notice kinds; the
 // lines are reserved like the notice lines, so a text that merely reads the same is generic at export and refused at
 // signing. They name no one and nothing of his: what the card is, and that it waits on his tap in Discord.
-export type HeldKind = "card" | "ask" | "ship";
+// Fix round 1: "calendar" only for a card the link's records mark as the calendar specialist's (a card it posted for the
+// specialist, by its card number); any other card kind gives no kind, so its held row keeps the generic line.
+export type HeldKind = "calendar" | "ask" | "ship";
 export const HELD_LINES: ReadonlyMap<string, string> = new Map<HeldKind, string>([
-  ["card", "A calendar card waits for your tap"],
+  ["calendar", "A calendar card waits for your tap"],
   ["ask", "Cain asks you something: answer in Discord"],
   ["ship", "A change is ready: its Ship card waits for your tap"],
 ]);
@@ -53,6 +55,13 @@ export const heldLine = (kind: unknown): string | null => (typeof kind === "stri
 // The line a recorded kind gives a row: a notice's always, a held kind's only for a row the filter held.
 export const recordedLine = (kind: unknown): string | null => noticeLine(kind) ?? heldLine(kind);
 export const FIXED_LINES: ReadonlySet<string> = new Set([...NOTICE_LINES.values(), ...HELD_LINES.values()]);
+// Fix round 1 of 0.28.2: root's copy of the link's records for the signing path (feed/core.ts recordsCopy, read by
+// export/lib.ts linkNotices) is a closed projection: {format, run, dm, messages}, each message exactly {kind, open}, the
+// kind one of COPY_KINDS and open a boolean. No question, no label, no free-form field of any record. `run` binds it to
+// the one waiting file root wrote with it (its own `run`): 32 lower-case hex digits.
+export const RECORDS_COPY_FORMAT = 1;
+export const COPY_KINDS: ReadonlySet<string> = new Set([...NOTICE_LINES.keys(), ...HELD_LINES.keys()]);
+export const isRunId = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{32}$/.test(v);
 // Cain 0.27.6: the notice kind the link recorded, by the row's link. It never travels inside the snapshot (a signed
 // waiting row keeps exactly WAITING_FIELDS, which the Worker and the app check as an exact set), and never through the
 // public API: the exporter makes it from its reader inside its signing path, keeps it against the snapshot object it
