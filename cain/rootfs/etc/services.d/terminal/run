@@ -34,20 +34,35 @@ install -d -m 0750 -o root -g nogroup /run/cain-web/www /run/cain-web/upstream
 # after 3 tries 5 seconds apart, and raised as an alarm of its own (notice.sh tell nginx): with the
 # Supervisor's Watchdog switch on, a health check that can't be reached restarts the App, and each
 # start then says why. A start that works takes that alarm down.
+# nginx itself is never run inside $( ): its master keeps the error log, /dev/stderr, open, so a
+# capture of its words never reaches the end of its pipe, this script never gets to ttyd, and the
+# panel's terminal answers 502 (Cain 0.28.2: so it did from Nov 27, and a sign-in typed into the
+# panel's box never reached his screen). nginx -t, which checks the files and exits, gives the
+# words; nginx then starts with this service's own output, so anything it says goes to the App's log.
 nginx_why=""
+nginx_up=""
 for try in 1 2 3; do
-  if nginx_out="$(nginx 2>&1)"; then nginx_why=""; break; fi
-  nginx_why="$(printf '%s\n' "$nginx_out" | grep -v '^\s*$' | tail -n 1 | tr -d '\000-\037' | cut -c1-200)"
-  bashio::log.error "nginx did not start (try $try of 3): ${nginx_why:-no reason given}"
+  if nginx_out="$(nginx -t 2>&1 </dev/null)"; then
+    if nginx </dev/null; then nginx_up=1; nginx_why=""; break; fi
+    nginx_out="nginx exited without starting (its own words are just above, in this log)"
+  fi
+  # Whether it failed comes from the exit status above, never from these words. The reason is
+  # nginx's last line but its own two summary lines; this line can't end the script (bashio
+  # runs it under errexit and pipefail), and a failure with no words still says so.
+  nginx_why="$(printf '%s\n' "$nginx_out" \
+    | grep -Ev '^nginx: (the configuration file .* syntax is ok|configuration file .* test (is successful|failed))$' \
+    | grep -v '^[[:space:]]*$' | tail -n 1 | tr -d '\000-\037' | cut -c1-200 || true)"
+  [ -n "$nginx_why" ] || nginx_why="nginx's configuration check failed, with no words"
+  bashio::log.error "nginx did not start (try $try of 3): $nginx_why"
   [ "$try" = 3 ] || sleep 5
 done
-if [ -n "$nginx_why" ]; then
-  bashio::log.error "nginx did not start, so the panel and the Supervisor's health check are down: ${nginx_why:-no reason given}"
-  /opt/cain/notice.sh tell nginx "${nginx_why:-no reason given}" || true
+if [ -z "$nginx_up" ]; then
+  bashio::log.error "nginx did not start, so the panel and the Supervisor's health check are down: $nginx_why"
+  /opt/cain/notice.sh tell nginx "$nginx_why" || true
 else
   /opt/cain/notice.sh clear panel >/dev/null 2>&1 || true
 fi
-unset nginx_out nginx_why try
+unset nginx_out nginx_why nginx_up try
 umask 0007
 rm -f /run/cain-web/upstream/ttyd.sock
 exec ttyd --interface /run/cain-web/upstream/ttyd.sock --socket-owner root:nogroup --base-path /tty --writable \

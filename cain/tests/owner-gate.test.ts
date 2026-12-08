@@ -91,8 +91,8 @@ describe("the gate is wired in", () => {
     expect(run).toContain(`owner="$(bashio::config 'owner_user_id'`);
     const write = run.indexOf(`/opt/cain/owner-gate.sh "$owner" /etc/nginx/owner.conf`);
     expect(write).toBeGreaterThan(-1);
-    expect(run.search(/nginx_out="\$\(nginx 2>&1\)"/)).toBeGreaterThan(-1);
-    expect(write).toBeLessThan(run.search(/nginx_out="\$\(nginx 2>&1\)"/));
+    expect(run.search(/nginx_out="\$\(nginx -t 2>&1 <\/dev\/null\)"/)).toBeGreaterThan(-1);
+    expect(write).toBeLessThan(run.search(/nginx_out="\$\(nginx -t 2>&1 <\/dev\/null\)"/));
   });
 });
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.2
+
+- The terminal on Cain's page in Home Assistant works again. Since Nov 27 it showed "502 Bad Gateway", so the box on that page couldn't reach his screen, and a sign-in had to go through the Terminal App with its Protection mode off. The cause: at each start the App waited for its web server to finish speaking, and the web server never closes that line, so the terminal behind the page never started. The App now checks the web server's files first and then starts it without waiting on it. A web server that won't start is still told in the App's log and on your phone, as before.
+
 ## 0.28.1
 
 - More questions on your site's Needs you say what they ask. One that showed only as "A question waits in Discord" because it named someone on your names list, or you, now shows with that name replaced by "someone" ("Ask someone about the fence?"). A capitalised word the lists can't tell is a name, like Mark, Will or Rose, still keeps the row generic, and so does a name on your lists that is also an ordinary word (like Will, Rose or Robin) anywhere but inside one of your full names written out exactly, a money or health word anywhere in the question, and a line where "someone" would be the one spoken to ("Someone, is the packet filed?", "Done. Someone, is it filed?", "Is the packet filed, someone?", "Thanks, someone - is it filed?" or "Is it filed someone?"). Only words capitalised as written count as a name, so a lower-case "will" next to a name doesn't hide the row. A "Someone" that starts a sentence is capitalised.

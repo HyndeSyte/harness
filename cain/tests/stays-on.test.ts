@@ -699,7 +699,7 @@ describe("terminal/run makes /run/cain-web itself, just before nginx", () => {
       expect(src).toContain(`\n${l}\n`);
       expect(lock).toContain(l);                                                   // lock.sh's own, unchanged
     }
-    expect(src.indexOf("install -d -m 0750 -o root -g nogroup /run/cain-web\n")).toBeLessThan(src.indexOf('nginx_out="$(nginx 2>&1)"'));
+    expect(src.indexOf("install -d -m 0750 -o root -g nogroup /run/cain-web\n")).toBeLessThan(src.indexOf('nginx_out="$(nginx -t 2>&1 </dev/null)"'));
   });
   test.skipIf(process.platform === "win32")("run with no folder there, nginx finds it made, with www and upstream at 0750", () => {
     const d = mkdtempSync(join(tmpdir(), "cain-term-"));
