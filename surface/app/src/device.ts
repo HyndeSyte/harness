@@ -1,0 +1,168 @@
+// This device's two keys for answering from the site (org/projects/surface/answer-on-site-spec.md, Keys):
+// the device key (WebCrypto ECDSA P-256, made non-extractable and kept in IndexedDB) and the passkey (a
+// platform WebAuthn credential on RP_ID with Face ID or Windows Hello). Set-up makes both, signs the
+// enrollment with the device key and posts it; only his Add it tap in Discord pins them on the Pi.
+import {
+  ANSWER_V,
+  COSE_ES256,
+  deviceIdOf,
+  enrollCode,
+  envelopeProblem,
+  fromBase64url,
+  PURPOSE_ENROLL,
+  RP_ID,
+  signWithDevice,
+  bytesOf,
+  toBase64url,
+  type Answer,
+  type Enroll,
+  type Envelope,
+} from "../../shared/answer";
+import { toBase64 } from "../../shared/canonical";
+import { browserOf, challengeNow, DEVICES_PATH, newNonce, postEnvelope, systemOf, type Failure, type Posted } from "./answers";
+
+// What IndexedDB keeps for this device. The key pair is a CryptoKeyPair (its private half never leaves
+// the browser); the device id and the passkey's credential id are what a tap needs, loaded before any tap.
+export interface StoredDevice {
+  pair: CryptoKeyPair;
+  id: string; // the device id (shared/answer.ts deviceIdOf)
+  credential: string; // the passkey's credential id, base64url
+  code: string; // the six digits shown at set-up and on the Discord card
+  made: string; // ISO
+}
+
+const DB = "cain-answers";
+const STORE = "device";
+const KEY = "this";
+
+function openDb(idb: IDBFactory): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const r = idb.open(DB, 1);
+    r.onupgradeneeded = () => {
+      if (!r.result.objectStoreNames.contains(STORE)) r.result.createObjectStore(STORE);
+    };
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+
+async function withStore<T>(idb: IDBFactory, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  const db = await openDb(idb);
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const t = db.transaction(STORE, mode);
+      const r = fn(t.objectStore(STORE));
+      t.oncomplete = () => resolve(r.result);
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+const isStored = (v: unknown): v is StoredDevice => {
+  const d = v as StoredDevice;
+  return !!d && typeof d === "object" && !!d.pair && !!d.pair.privateKey && typeof d.id === "string" && typeof d.credential === "string" &&
+    typeof d.code === "string" && typeof d.made === "string";
+};
+
+export async function loadDevice(idb: IDBFactory): Promise<StoredDevice | null> {
+  try {
+    const v = await withStore(idb, "readonly", (s) => s.get(KEY));
+    return isStored(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export const saveDevice = (idb: IDBFactory, d: StoredDevice) => withStore(idb, "readwrite", (s) => s.put(d, KEY)).then(() => undefined);
+
+export async function clearDevice(idb: IDBFactory): Promise<void> {
+  try {
+    await withStore(idb, "readwrite", (s) => s.delete(KEY));
+  } catch {}
+}
+
+// --- set-up -------------------------------------------------------------------------------------
+
+export interface SetUpEnv {
+  credentials: Pick<CredentialsContainer, "create">;
+  ua: string;
+  touchPoints: number;
+  standalone: boolean;
+  post?: (path: string, env: Envelope) => Promise<Posted>;
+  now?: () => Date;
+}
+
+export class SetUpError extends Error {
+  constructor(public failure: Failure | "nopasskey") {
+    super(failure);
+    this.name = "SetUpError";
+  }
+}
+
+const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
+
+// The passkey's creation options: this site's RP ID, Face ID or Windows Hello required, ES256 only, no
+// attestation. The challenge is random: nothing checks a creation, only the assertions made with it later.
+export function createOptions(random: (n: number) => Uint8Array<ArrayBuffer> = (n) => crypto.getRandomValues(new Uint8Array(n))): CredentialCreationOptions {
+  return {
+    publicKey: {
+      rp: { id: RP_ID, name: "Cain" },
+      user: { id: random(16), name: "Cain", displayName: "Answers to Cain" },
+      challenge: random(32),
+      pubKeyCredParams: [{ type: "public-key", alg: COSE_ES256 }],
+      authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "preferred", userVerification: "required" },
+      attestation: "none",
+      timeout: 120_000,
+    },
+  };
+}
+
+// Makes both keys, the enrollment signed by the device key, and posts it to /devices. The passkey is asked
+// for first, before any await, so Safari takes it as part of the tap. Nothing is kept unless the post went.
+export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
+  let cred: Credential | null;
+  try {
+    cred = await env.credentials.create(createOptions());
+  } catch {
+    throw new SetUpError("cancelled");
+  }
+  const pk = cred as (Credential & { rawId?: ArrayBuffer; response?: { getPublicKey?: () => ArrayBuffer | null } }) | null;
+  const spki = pk?.response?.getPublicKey?.() ?? null;
+  if (!pk?.rawId || !spki) throw new SetUpError("nopasskey");
+  const pair = (await crypto.subtle.generateKey(P256, false, ["sign", "verify"])) as CryptoKeyPair;
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+  const enroll: Enroll = {
+    v: ANSWER_V,
+    purpose: PURPOSE_ENROLL,
+    device_key: toBase64(raw),
+    passkey: { id: toBase64url(new Uint8Array(pk.rawId)), key: toBase64(new Uint8Array(spki)), alg: COSE_ES256 },
+    browser: browserOf(env.ua, env.touchPoints, env.standalone),
+    system: systemOf(env.ua, env.touchPoints),
+    at: (env.now?.() ?? new Date()).toISOString(),
+    nonce: newNonce(),
+  };
+  const envelope: Envelope = { kind: "enroll", enroll, sig: await signWithDevice(pair.privateKey, bytesOf(enroll)) };
+  if (envelopeProblem(envelope) !== null) throw new SetUpError("other");
+  const posted = await (env.post ?? ((p, e) => postEnvelope(p, e)))(DEVICES_PATH, envelope);
+  if (!posted.ok) throw new SetUpError(posted.failure);
+  return { pair, id: await deviceIdOf(raw), credential: enroll.passkey.id, code: await enrollCode(enroll), made: enroll.at };
+}
+
+// --- a strong answer ----------------------------------------------------------------------------
+
+// The passkey request for a strong answer: its challenge the answer's own hash (worked out with no await),
+// only this device's passkey, Face ID or Windows Hello required.
+export function getOptions(a: Answer, credential: string): CredentialRequestOptions {
+  return {
+    publicKey: {
+      challenge: new Uint8Array(challengeNow(a)),
+      allowCredentials: [{ type: "public-key", id: new Uint8Array(fromBase64url(credential)) }],
+      userVerification: "required",
+      rpId: RP_ID,
+      timeout: 120_000,
+    },
+  };
+}

@@ -137,20 +137,22 @@ class FakeBot:
             raise item
         return item
 
-    def send_message(self, chat_id, text, buttons=None, *, html=True, kind=None, expires=None, op=None, role=None):
+    def send_message(self, chat_id, text, buttons=None, *, html=True, kind=None, expires=None, op=None, role=None, ordinary=None):
         if self.fail_sends:
             raise self.fail_sends.pop(0)
         self.expires = getattr(self, "expires", []) + [expires]
         self.ops = getattr(self, "ops", []) + [op]
         self.roles = getattr(self, "roles", []) + [role]
+        self.ordinaries = getattr(self, "ordinaries", []) + [ordinary]
         self.next_message_id += 1
         self.sent.append((chat_id, text, buttons, self.next_message_id))
         self.modes.append("html" if html else "plain")
         return self.next_message_id
 
-    def edit_reply_markup(self, chat_id, message_id, buttons, *, role=None):
+    def edit_reply_markup(self, chat_id, message_id, buttons, *, role=None, ordinary=None):
         self.edits.append((chat_id, message_id, buttons))
         self.edit_roles = getattr(self, "edit_roles", []) + [role]
+        self.edit_ordinaries = getattr(self, "edit_ordinaries", []) + [ordinary]
 
     def answer_callback(self, callback_id, text=None):
         self.answers.append((callback_id, text))

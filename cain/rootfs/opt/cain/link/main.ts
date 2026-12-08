@@ -83,6 +83,8 @@ import { attestFlow, rotationNeeded } from "./rotation";
 import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "./drill";
 import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
+import { SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
+import { readNoFollow } from "../feed/side";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
@@ -133,7 +135,9 @@ function paired(): string {
 // asks for one write half a second later, and so does each sweep. A failure is logged,
 // never in the way: the hook asks the link first anyway.
 const cards = new CardsWriter(() => load(), CARDS_FILE, CARDS_DELAY_MS, (line) => console.log(`[cain] link: ${line}`));
-const stateStore = stateFile(STATE, () => cards.soon());
+// 0.28.0: site.json follows each save too (its offers come from these records), set once the site side starts.
+let siteWrite: () => void = () => {};
+const stateStore = stateFile(STATE, () => { cards.soon(); siteWrite(); });
 function load(): State { return stateStore.load(); }
 function save(s: State): void { stateStore.save(s); }
 // Read once at the start, so a store found damaged is known before anything is asked of the link.
@@ -334,7 +338,40 @@ const link = new Link({
   report: (r) => { void appendGate({ at: Date.now(), ...r }, GATE_LOG, GATE_LOG_MAX, (line) => console.log(`[cain] link: ${line}`)); },
   transcripts: (since) => readTranscripts(TRANSCRIPTS, since),
   writeReplay: (r) => writeReplayReport(r),
+  // 0.28.0: an answer from his site on a specialist's card, pressed with the press result in the reply (site.ts).
+  press: async (body) => {
+    try {
+      const r = await fetch(`${HARNESS}/press`, { method: "POST", body: JSON.stringify(body),
+        headers: { "content-type": "application/json", "x-harness-key": key("harness-handover-v1") }, signal: AbortSignal.timeout(15_000) });
+      return { status: r.status, body: await r.json().catch(() => null) };
+    } catch { return null; }
+  },
+  siteEnroll: (id, yes) => site ? site.enrollAnswer(id, yes) : { ok: false, why: "home can't keep devices right now" },
+  siteForget: (id) => site ? site.forgetAnswer(id) : { ok: false, why: "home can't change its devices right now" },
+  // Review round 2: a site answer pressed earlier, settled by the specialist's own word on it (site.ts settled).
+  siteSettled: (x) => site?.settled(x),
 });
+
+// 0.28.0: answers from his site (site.ts). The queue is read with the feed's own Access service token and
+// publisher header, from the App's options, through one descriptor with no link followed (never printed).
+const OPTIONS = process.env.CAIN_OPTIONS ?? "/data/options.json";
+function siteTokens(): SiteTokens | null {
+  const b = readNoFollow(OPTIONS, 1 << 20, { uid: 0, mode: 0o600 });
+  if (typeof b === "string") return null;
+  let o: Record<string, unknown> = {};
+  try { o = JSON.parse(b.toString("utf8")); } catch { return null; }
+  const s = (k: string) => (typeof o[k] === "string" ? (o[k] as string).trim() : "");
+  const t = { id: s("surface_access_client_id"), secret: s("surface_access_client_secret"), token: s("surface_publisher_token") };
+  return t.id && t.secret && t.token ? t : null;
+}
+// Review round 2: a poll failing over 10 minutes raises one alarm through the App's own path (notice.sh, as the link's
+// other alarms: kind site-answers, group siteanswers), cleared once a poll works again.
+const site: SiteAnswers = new SiteAnswers({ link, load, store: new SiteStore(DIR), now: Date.now, fetch, tokens: siteTokens,
+  log: (line) => console.log(line),
+  alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
+  clearAlarm: () => clearAlarm(capLog, "siteanswers") });
+siteWrite = () => site.soon();
+site.start();
 
 // Keeper 0.1.5: the last confirmed enrollment of the keeper's Ship key the link saw (ship-pass.ts enrollmentCheck).
 const KEEPER_ENROLL = process.env.CAIN_KEEPER_ENROLL ?? `${TRUST_DIR}/keeper-enrollment.json`;
@@ -480,7 +517,8 @@ const shipPassDeps: PassDeps = {
 };
 // Keeper 0.1.15 items 3 and 6: a pass a crash or restart left open is refused and its attempts cancelled; a passed one is read
 void reconcilePasses(shipPassDeps).catch((e) => console.log(`[cain] link: the reconcile at start failed: ${String(e).slice(0, 80)}`));
-const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, shipPass: (b: any) => shipPass(shipPassDeps, b) };
+const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, shipPass: (b: any) => shipPass(shipPassDeps, b),
+  site: { list: () => site.list(), find: (who: unknown) => site.find(who) } };
 const route = linkRoutes(routeDeps);
 
 // The specialist's signed requests: each id handled once (SignedOps, auth.ts), its answer kept
@@ -506,7 +544,7 @@ let specialistSigns = existsSync(SIGNS);
 // Who may call, by state (c1/contract.ts): old in the old way, own in the new one, stopped
 // while Cain isn't started. The run script sets it.
 const MODE: LinkMode = (["old", "own", "stopped"] as const).includes(process.env.LINK_MODE as LinkMode) ? process.env.LINK_MODE as LinkMode : "own";
-const health = (known: boolean) => json(healthBody(known, () => ({ discord: { connected, last_heard: lastHeard || null }, watch: watch.status() })));
+const health = (known: boolean) => json(healthBody(known, () => ({ discord: { connected, last_heard: lastHeard || null }, watch: watch.status(), site: site.health() })));
 // The specialist's state, for the status page and the alarm: when it last signed, and since
 // when it has sent the old key (Harness 0.23.0's header) instead. Root's file.
 const SPECIALIST_FILE = process.env.CAIN_SPECIALIST_STATE ?? "/run/cain/specialist.json";
