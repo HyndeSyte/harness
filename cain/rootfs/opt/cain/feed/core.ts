@@ -322,6 +322,25 @@ export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting
 // names each copy's problem. Round 2 of review, point 2: `gen` is the chosen copy's saveGen (0 when it has none),
 // so the feed can refuse a copy older than one it already used, and `older` says the other copy was set aside
 // though it looked newer (its saveGen higher, or unreadable), with why.
+// Cain 0.28.2: root's copy of the link's records for the uploader (export/link-records.ts LINK_RECORDS), made from the
+// copy this feed chose (linkRead). Only the records Needs you lists now (listedInNeedsYou), and of each only what says
+// what it is and whether it's open: no words, no labels, nothing of his but the Discord ids the waiting file has too.
+// The exporter's reader (export/lib.ts linkNotices) then reads the kinds from it, under its own checks.
+export const RECORDS_COPY = "link-records.json";
+const COPY_FIELDS = ["kind", "question", "buttons", "outcome", "gone", "expires", "until", "posted"] as const;
+export function recordsCopy(state: LinkCopy, dm: string, gen: number, now: number): string {
+  const messages: Record<string, Record<string, unknown>> = {};
+  for (const [id, m] of Object.entries(state.messages)) {
+    if (!SNOWFLAKE.test(id) || !isObj(m) || !listedInNeedsYou(m, now)) continue;
+    const r: Record<string, unknown> = {};
+    for (const f of COPY_FIELDS) if (Object.hasOwn(m, f)) r[f] = (m as Record<string, unknown>)[f];
+    // A card's question is its label, which is Cain's filing words: only the Stop card's matters (never a row).
+    if (r.kind === "card" && r.question !== "stop") delete r.question;
+    if (r.kind !== "notice" && r.kind !== "card") delete r.question;
+    messages[id] = r;
+  }
+  return JSON.stringify({ dm, saveGen: gen, messages });
+}
 export interface LinkRead { state: LinkCopy | null; gen: number; why: string | null; older: string | null }
 export function linkRead(a: string | null, b: string | null): LinkRead {
   const parse = (t: string | null, name: string) => {

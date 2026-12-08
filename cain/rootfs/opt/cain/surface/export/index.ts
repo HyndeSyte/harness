@@ -989,13 +989,14 @@ export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" |
   // Version 5 (round 1 of review): each live text the filter held, as left-out rows are listed here: its
   // Discord message, the rule, and the text on one line (sent only as "A question waits in Discord").
   if (b.waitingHeldRows?.length) {
-    lines.push("", "live texts held (each shown on the site only as the generic line, with its link):");
+    // Cain 0.28.2: a row the link's records give a card kind shows that kind's plain line instead, named here.
+    lines.push("", "live texts held (each shown on the site as its card's plain line where the link's records give one, else the generic line, with its link):");
     for (const h of b.waitingHeldRows)
-      lines.push(`message ${h.message}: ${h.why}: ${h.text === null ? "(no text)" : JSON.stringify(h.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
+      lines.push(`message ${h.message}: ${h.why}: ${h.text === null ? "(no text)" : JSON.stringify(h.text.replace(/\s+/g, " ").trim().slice(0, 600))}${h.line ? ` (shown as: ${h.line})` : ""}`);
   }
   // Fix round 2 of 0.27.6: what the signing path's reader of the link's records gave: why it refused them (every notice
   // row then shows the generic line), or the open notices it read.
-  if (b.linkRecords) lines.push("", `the link's records of its notices: ${b.linkRecords}`);
+  if (b.linkRecords) lines.push("", `the link's records of its notices and cards: ${b.linkRecords}`);
   // Version 6: each answer offer left off its row (the row shows, without buttons), with why.
   if (b.site?.offersHeld.length) {
     lines.push("", "answer offers left off (each row shown without its buttons):");

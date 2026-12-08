@@ -442,7 +442,7 @@ export function makeFeed(e: Env) {
   // new enrollment makes an upload due. Review round 2: the `site` field always goes, C.EMPTY_SITE when the
   // site file is missing or malformed, so the snapshot is version 6 whenever rows go up and never falls back to
   // a version 5 the Worker would refuse at a stored version 6's revision.
-  function waiting(now: number, d: Digests): { key: string; file: string | null; bad?: string; older?: string; held: string[]; offersHeld?: string[] } {
+  function waiting(now: number, d: Digests): { key: string; file: string | null; records?: string; bad?: string; older?: string; held: string[]; offersHeld?: string[] } {
     const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
     const r = C.linkRead(rd(e.link), rd(`${e.link}.2`));
     const hold = (why: string) => ({ key: st.live?.key ?? "none", file: null, bad: why, held: [] });
@@ -484,7 +484,10 @@ export function makeFeed(e: Env) {
       if (s.devicesHeld !== (st.devicesHeld ?? 0)) log(`${s.devicesHeld} enrolled device(s) left off the site for their label`);
       st.devicesHeld = s.devicesHeld;
     }
-    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows, ...(live ? { site } : {}) }), held, offersHeld: live ? offersHeld : [], ...(older ? { older } : {}) };
+    // Cain 0.28.2: and root's copy of the link's records, for the exporter's reader (export/link-records.ts), from the
+    // very copy these rows came from.
+    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows, ...(live ? { site } : {}) }), records: C.recordsCopy(r.state, w.dm, r.gen, now),
+      held, offersHeld: live ? offersHeld : [], ...(older ? { older } : {}) };
   }
   // The exporter's rules for live text, on the policy root pinned for this run and the exporter run's own
   // environment (liveFilter).
@@ -492,8 +495,13 @@ export function makeFeed(e: Env) {
   const filterText = (d: Digests) => liveFilter(d, filterEnv());
   // The uploader's input of live rows lasts one tick: removed before the tick and after it, whatever it
   // ended in (an upload, a failure, a skip), so no copy outlives the run that read it.
-  const unpinWaiting = () => { waitingPinned = false; rmSync(join(run, "waiting.json"), { force: true }); };
-  const pinWaiting = (file: string) => { writeAtomic(join(run, "waiting.json"), file, 0o640, SG); waitingPinned = true; };
+  // Cain 0.28.2: root's copy of the link's records (C.recordsCopy) goes and comes with it, at the path the exporter's
+  // signing path reads (export/link-records.ts LINK_RECORDS: this run folder's link-records.json), 0640 root:surface.
+  const unpinWaiting = () => { waitingPinned = false; rmSync(join(run, "waiting.json"), { force: true }); rmSync(join(run, C.RECORDS_COPY), { force: true }); };
+  const pinWaiting = (file: string, records?: string) => {
+    if (records !== undefined) writeAtomic(join(run, C.RECORDS_COPY), records, 0o640, SG);
+    writeAtomic(join(run, "waiting.json"), file, 0o640, SG); waitingPinned = true;
+  };
   // The check (the dry run): counts, the approval of the exact bytes, and the report root keeps. Point 5:
   // the same reset flag as the put that follows, so the bytes approved are the bytes put.
   function check(reset = false) {
@@ -607,7 +615,7 @@ export function makeFeed(e: Env) {
       pin(tip, d2);
       unpinWaiting();
       // Nothing to pin leaves no waiting.json behind; what is pinned is filtered rows only.
-      if (live.file !== null) pinWaiting(live.file);
+      if (live.file !== null) pinWaiting(live.file, live.records);
     } catch (x) { raise("surface-off", `${(x as Error).message}; ${C.SOON}`, C.RETRYING); retry(); return "the run copy failed"; }
     const c = check(gone);
     // Round 2 of review: the texts root held, with their rule, in root's own report (never the uploader's).
