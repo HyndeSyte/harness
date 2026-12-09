@@ -1,12 +1,17 @@
 # Changelog
 
-## 0.28.3
+## 0.28.4
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.28.3
+
+- A card offering to try an install again now leaves Discord and your site's Needs you by itself once it has done its job: when you tap Ship on a newer Ship card for the same change and it lands. Before, nothing closed it but your tap, so one could sit there for weeks after the change was long installed. One whose change hasn't landed again stays, as before, and a new try that fails brings its own card.
+- Old calendar cards of kinds the calendar specialist no longer sends had no end of their own either. None of those kinds can come back, and the ones still up were taken off by hand.
 
 ## 0.28.2
 

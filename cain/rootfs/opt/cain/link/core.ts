@@ -775,7 +775,9 @@ const live = (m: Shown, now: number) => !!m.buttons && !m.outcome && !(m.expires
 // closes one only when a newer live notice of the same kind for the same install supersedes it: for a retry card,
 // the same keeper attempt (its full attempt id, which names the pull request, the App and that attempt); for a drill
 // card, the same Cain version it arms. His tap, a Stop, its own expiry and the sweep's usual rules close them as
-// before; a drill page, a key rotation and his Stop card are never closed by this rule.
+// before; a drill page, a key rotation and his Stop card are never closed by this rule. Cain 0.28.3: a retry card also
+// closes once his Ship tap on a newer Ship card for its pull request has landed (retryLanded): not because a Ship card
+// exists, but because the one thing its tap was for has happened.
 const NOTICE_SWEEP = /^(drill|retry):/;
 // What a notice is about, for the sweep: null for every record this rule never touches ("drill-page:" is not
 // "drill:"), and for one whose install can't be told from its own record, which then never closes by this rule.
@@ -805,6 +807,26 @@ export function noticeOver(id: string, m: Shown, all: Record<string, Shown>, now
     if (other !== id && !closing.has(other) && listedInNeedsYou(x, now) && lasts(x) && noticeThing(x) === thing && isNewer(x, other, m, id))
       return { outcome: "replaced", why: `replaced by a newer ${thing.startsWith("drill") ? "drill" : "retry"} card` };
   return null;
+}
+// Cain 0.28.3: a retry card's one use is his tap, which asks Cain for a new Ship card for the same pull request, and his
+// Ship tap on it. Once a Ship tap on a Ship card for that pull request (in a repository Ship cards are for) has landed
+// after the retry card went up, that use is done, so the sweep closes it. Nothing is told to anyone: Cain's install of
+// that landing goes on as any other, and a claim that fails again posts its own retry card (a new attempt). Read from the
+// link's own records only. Not a Ship card merely posted, not one still landing or that didn't land, not a landing from
+// before the retry card, never a drill notice, and never a retry card without its own posted time.
+export const RETRY_LANDED = "his Ship tap on a newer card for that pull request landed it";
+export function retryLanded(m: Shown, all: Record<string, Shown>): boolean {
+  const thing = noticeThing(m);
+  if (!thing?.startsWith("retry\n") || typeof m.posted !== "number" || !Number.isFinite(m.posted)) return false;
+  const pr = RETRY_ATTEMPT.exec(m.retry!.attempt)?.[1];
+  if (!pr) return false;
+  for (const x of Object.values(all)) {
+    if (x.kind !== "ship" || typeof x.ship?.pr !== "string" || x.shipping?.state !== "landed") continue;
+    const p = PULL.exec(x.ship.pr);
+    if (!p || !SHIP_REPOS.has(`${p[1]}/${p[2]}`.toLowerCase()) || Number(p[3]) !== Number(pr)) continue;
+    if (typeof x.shipping.at === "number" && x.shipping.at > m.posted) return true;
+  }
+  return false;
 }
 // The item whose closing, or move to another holder, ends this card: only Cain's own
 // asks and Ship cards have one. A specialist's card is the specialist talking to the
@@ -4869,6 +4891,7 @@ export class Link {
       // its own, so it stayed in Needs you for weeks. It closes here.
       // Fix round 1: only those two cards, by the exact shape their retired posters wrote (retiredCard).
       else if (retiredCard(m)) why = retiredCard(m) === "decision" ? RETIRED_DECISION : RETIRED_GRANT;
+      else if (retryLanded(m, s.messages)) why = RETRY_LANDED;    // Cain 0.28.3
       else if (item && holds && heldElsewhere(holds, item)) why = "held elsewhere";
       else { const k = rivalKey(m); if (k && newest.get(k) !== id) why = "replaced"; }
       if (why) closing.set(id, why);

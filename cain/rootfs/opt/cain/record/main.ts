@@ -289,7 +289,7 @@ const message = (o: Outcome) => o.state === "done"
 function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefined, unreadable: boolean) {
   // Status files are for Cain's own requests, so an inbox file can't overwrite one.
   if (local) writeFileSync(outcomeFile(cfg, o.id), JSON.stringify(o));
-  // Only the request's id, sender and state (Cain 0.28.3): its reason can name a file of the record,
+  // Only the request's id, sender and state (Cain 0.28.4): its reason can name a file of the record,
   // a person or an event, so it stays in the outcome file and the record's log/requests, never here.
   log(`${o.id} from ${o.from}: ${o.state}`);
   if (o.state === "done" && req) {
@@ -511,7 +511,7 @@ export function nightly(cfg: Config): boolean {
   }
 }
 
-// How long a status file of Cain's own requests stays in /data/record-outcomes (Cain 0.28.3). It holds
+// How long a status file of Cain's own requests stays in /data/record-outcomes (Cain 0.28.4). It holds
 // the request's one-line summary and reason, which can name a person or an event; the record's own
 // log/requests keeps the outcome for good. Removed hourly once older than this.
 export const OUTCOME_KEEP_DAYS = 30;
