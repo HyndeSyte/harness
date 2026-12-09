@@ -1,11 +1,17 @@
 // What the bottom sheet holds: an item's detail (Where it stands, Waiting on, Done when, then Talk to
-// Cain about this) or the message to Cain, with the item pinned.
+// Cain about this) or the message to Cain, with the item pinned, and the conversation with him where this
+// device can talk from the site.
 import { BottomSheetTextInput } from "@gorhom/bottom-sheet";
-import { forwardRef, useContext, useState } from "react";
+import { forwardRef, useContext, useEffect, useState } from "react";
 import { Platform, StyleSheet, TextInput, View, type HostInstance } from "react-native";
+import { TEXT_MAX } from "../../../shared/talk";
+import { textProblem, type Line } from "../conversation";
 import { whenLine } from "../model";
 import type { Item } from "../snapshot";
+import { useTalking } from "../talking";
 import { useTheme } from "../theme";
+import { clock } from "../time";
+import { SetupCard } from "./Answer";
 import { Icon } from "./Icon";
 import { Chip } from "./Parts";
 import { Press } from "./Press";
@@ -71,12 +77,27 @@ export function ItemSheet({ item, now, onTalk }: { item: Item; now: Date; onTalk
   );
 }
 
+// The message to Cain. Where this device can talk from the site (src/talking.tsx, mode ready): the conversation,
+// then the box; Send seals his words for home and sends them, and each line says where it stands. On a device
+// not added yet (setup), Send offers set-up, with Open Discord instead. Elsewhere (copy: a browser that can't
+// hold the keys, or a snapshot with no talk yet), Send copies and opens Discord as before (onSend).
 export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefill?: string; onSend: (title: string | null, message: string) => void }) {
   const theme = useTheme();
   const scale = useContext(FontScale);
+  const talking = useTalking();
   const [text, setText] = useState(prefill ?? "");
+  const [offer, setOffer] = useState(false);
   const Input = Platform.OS === "web" ? TextInput : BottomSheetTextInput;
-  const empty = !text.trim();
+  const problem = textProblem(text);
+  const mode = talking.mode;
+  const watch = talking.watch;
+  useEffect(() => watch(), [watch]);
+  const go = () => {
+    if (mode === "ready") {
+      if (talking.send(item?.title ?? null, text)) setText("");
+    } else if (mode === "setup") setOffer(true);
+    else onSend(item?.title ?? null, text);
+  };
   return (
     <View testID="talk-sheet">
       <T variant="title" nativeID={SHEET_TITLE_ID} role="heading" aria-level={2} accessibilityRole="header" style={styles.title}>
@@ -94,6 +115,7 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
           Say anything. Cain files it and keeps it moving.
         </T>
       )}
+      {mode === "ready" && talking.lines.length ? <Thread lines={talking.lines} onAgain={talking.again} /> : null}
       <T variant="subhead" color={theme.muted} nativeID="talk-label" style={{ marginBottom: 6 }}>
         Your message
       </T>
@@ -112,11 +134,16 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
           { color: theme.ink, backgroundColor: theme.card, borderColor: theme.line, fontSize: 17 * (Platform.OS === "web" ? scale : 1) },
         ]}
       />
+      {mode !== "copy" && problem === "long" ? (
+        <T variant="footnote" color={theme.muted} role="alert" testID="talk-long" style={{ marginTop: 6 }}>
+          {`That's more than one message holds (${TEXT_MAX.toLocaleString("en-US")} characters). Shorten it, or send the rest next.`}
+        </T>
+      ) : null}
       <Press
-        onPress={() => onSend(item?.title ?? null, text)}
-        disabled={empty}
+        onPress={go}
+        disabled={problem === "empty" || (mode !== "copy" && problem === "long")}
         label="Send"
-        hint="Copies your message and opens Cain's Discord to paste it"
+        hint={mode === "ready" ? "Sends your message to Cain at home" : mode === "setup" ? "Shows how to send from this device" : "Copies your message and opens Cain's Discord to paste it"}
         testID="talk-send"
         containerStyle={{ marginTop: 12 }}
         style={[styles.wide, { backgroundColor: theme.ink }]}
@@ -125,9 +152,92 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
           Send
         </T>
       </Press>
-      <T variant="footnote" color={theme.muted} style={{ marginTop: 10 }}>
-        Send copies your message and opens Cain's Discord, ready to paste.
+      {mode === "setup" && offer ? (
+        <View style={{ marginTop: 12, gap: 10 }} testID="talk-offer">
+          <SetupCard rows={[]} force id="talk" noneLine="To send from here, set this device up once. Your messages then go straight to Cain." />
+          <Press
+            onPress={() => onSend(item?.title ?? null, text)}
+            label="Open Discord instead"
+            hint="Copies your message and opens Cain's Discord to paste it"
+            testID="talk-discord"
+            style={[styles.wide, { backgroundColor: theme.soft }]}
+          >
+            <T variant="subheadStrong">Open Discord instead</T>
+          </Press>
+        </View>
+      ) : null}
+      <T variant="footnote" color={theme.muted} style={{ marginTop: 10 }} testID="talk-note">
+        {mode === "copy"
+          ? "Send copies your message and opens Cain's Discord, ready to paste."
+          : "Your message goes to Cain at home, sealed so only your devices and home can read it. A copy also shows in your Discord messages with Cain."}
       </T>
+    </View>
+  );
+}
+
+// The conversation, oldest first: his lines on the right, Cain's on the left, each named for a screen reader;
+// a line this device can't open says so; a message on its way says where it stands, with Send again when it
+// didn't arrive.
+function Thread({ lines, onAgain }: { lines: Line[]; onAgain: (nonce: string) => void }) {
+  return (
+    <View role="list" aria-label="Your conversation with Cain" testID="talk-thread" style={styles.thread}>
+      {lines.map((l) => (
+        <ThreadLine key={l.kind === "sent" ? `sent-${l.sent.nonce}` : l.id} line={l} onAgain={onAgain} />
+      ))}
+    </View>
+  );
+}
+
+function ThreadLine({ line, onAgain }: { line: Line; onAgain: (nonce: string) => void }) {
+  const theme = useTheme();
+  if (line.kind === "closed") {
+    return (
+      <View role="listitem" testID={`talk-line-${line.id}`} style={styles.closed}>
+        <T variant="footnote" color={theme.muted} style={{ fontStyle: "italic" }}>
+          Sent before this device could read the conversation
+        </T>
+      </View>
+    );
+  }
+  const yours = line.kind === "sent" || line.from === "you";
+  const about = line.kind === "sent" ? line.sent.about : line.about;
+  const words = line.kind === "sent" ? line.sent.text : line.text;
+  const at = line.kind === "sent" ? line.sent.sent : line.at;
+  const status = line.kind === "sent" ? line.status.text : line.delivered ? "Delivered" : null;
+  const who = yours ? "You" : "Cain";
+  const id = line.kind === "sent" ? `talk-sent-${line.sent.nonce}` : `talk-line-${line.id}`;
+  return (
+    <View role="listitem" testID={id} style={[styles.lineWrap, yours ? styles.right : styles.left]}>
+      <View
+        aria-label={`${who}, ${clock(at)}${about ? `, about ${about}` : ""}: ${words}${status ? `. ${status}` : ""}`}
+        style={[styles.bubble, yours ? { backgroundColor: theme.accentSoft, borderColor: theme.accent + "40" } : { backgroundColor: theme.card, borderColor: theme.line }]}
+      >
+        <T variant="caption" color={theme.faint}>{`${who} · ${clock(at)}`}</T>
+        {about ? (
+          <T variant="footnote" color={theme.muted}>{`About ${about}`}</T>
+        ) : null}
+        <T variant="callout" selectable testID={`${id}-text`}>
+          {words}
+        </T>
+      </View>
+      {status ? (
+        <T
+          variant="footnote"
+          color={line.kind === "sent" && line.status.again ? theme.ink : theme.muted}
+          role="status"
+          aria-live="polite"
+          accessibilityLiveRegion="polite"
+          testID={`${id}-status`}
+          style={yours ? styles.textRight : undefined}
+        >
+          {status}
+        </T>
+      ) : null}
+      {line.kind === "sent" && line.status.again ? (
+        <Press onPress={() => onAgain(line.sent.nonce)} label="Send again" hint="Sends this message to Cain again" testID={`${id}-again`} style={[styles.again, { backgroundColor: theme.soft }]}>
+          <T variant="subheadStrong">Send again</T>
+        </Press>
+      ) : null}
     </View>
   );
 }
@@ -143,4 +253,12 @@ const styles = StyleSheet.create({
   btnRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   pin: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12, marginVertical: 12 },
   input: { minHeight: 120, borderWidth: 1, borderRadius: 14, paddingVertical: 12, paddingHorizontal: 14, textAlignVertical: "top" },
+  thread: { gap: 12, marginBottom: 16 },
+  lineWrap: { gap: 4, maxWidth: "88%" },
+  left: { alignSelf: "flex-start", alignItems: "flex-start" },
+  right: { alignSelf: "flex-end", alignItems: "flex-end" },
+  bubble: { borderWidth: 1, borderRadius: 14, paddingVertical: 8, paddingHorizontal: 12, gap: 2, flexShrink: 1 },
+  textRight: { textAlign: "right" },
+  closed: { alignSelf: "center", paddingVertical: 2 },
+  again: { borderRadius: 12, paddingVertical: 10, paddingHorizontal: 16, alignItems: "center", justifyContent: "center" },
 });
