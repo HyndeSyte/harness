@@ -1,12 +1,18 @@
 # Changelog
 
-## 0.28.2
+## 0.28.3
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.28.2
+
+- Every row on your site's Needs you now says what kind of card it is. One whose words can't go on the site (a name, a time or a word the filter can't place) shows a plain line instead of "A question waits in Discord": "A calendar card waits for your tap", "Cain asks you something: answer in Discord" or "A change is ready: its Ship card waits for your tap", still with its link. A question whose own words pass shows them, as before. These lines come only from the link's own records of its cards, read inside the part that signs your site, and a question that merely reads like one of them still shows as "A question waits in Discord".
+- Cain's own notices (an old alert key to revoke, a practice failure to arm or clear, an install to try again) now show their plain line too. The part of Cain that uploads your site runs as its own user and was never allowed into the folder where the link keeps its records, beside its keys, so it couldn't read them. Now the App hands it a copy of just what says which cards are open and what kind each is, with no words of yours, made fresh for each upload and taken away after.
+- Old review cards asking whether to ship a change with a risk, or to grant more review rounds, leave Needs you. Those cards were retired in 0.19.1 and a tap on one does nothing, but two were still listed. The link now takes any still up off at its next sweep, and the card says it's retired.
 
 ## 0.28.1
 

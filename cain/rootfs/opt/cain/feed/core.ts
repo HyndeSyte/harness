@@ -2,7 +2,7 @@
 // network. feed/main.ts (root) runs them; cain/tests/surface-feed.test.ts tests them.
 
 import { createHash } from "node:crypto";
-import { listedInNeedsYou, NOTICE_LINES, REFUSED_409, REFUSED_DOWNGRADE, type NoticeKind } from "../surface/shared/v5.ts";
+import { COPY_KINDS, listedInNeedsYou, NOTICE_LINES, RECORDS_COPY_FORMAT, REFUSED_409, REFUSED_DOWNGRADE, type HeldKind, type NoticeKind } from "../surface/shared/v5.ts";
 export { listedInNeedsYou, NOTICE_LINES };
 import type { SiteFile } from "../surface/shared/v6.ts";
 import { isIsoTime } from "../surface/shared/canonical.ts";
@@ -322,6 +322,35 @@ export function waitingOf(state: unknown, now: number, dmSeen?: string): Waiting
 // names each copy's problem. Round 2 of review, point 2: `gen` is the chosen copy's saveGen (0 when it has none),
 // so the feed can refuse a copy older than one it already used, and `older` says the other copy was set aside
 // though it looked newer (its saveGen higher, or unreadable), with why.
+// Cain 0.28.2: root's copy of the link's records for the uploader (export/link-records.ts LINK_RECORDS), made from the
+// copy this feed chose (linkRead). Fix round 1: a closed projection (shared/v5.ts RECORDS_COPY_FORMAT), computed here:
+// per record Needs you lists now (listedInNeedsYou, at root's clock), only its message id, its kind from the fixed list
+// (COPY_KINDS) and that it is open. Never its question, its buttons' labels or any other field: the kind is worked out
+// here from what the link recorded (recordsKind), so nothing of a record's words is copied.
+export const RECORDS_COPY = "link-records.json";
+export type CopyKind = NoticeKind | HeldKind;
+export function recordsKind(m: Record<string, unknown>): CopyKind | null {
+  if (m.kind === "notice") return typeof m.question === "string" ? (ASKS_TAP.exec(m.question)?.[1] as NoticeKind | undefined) ?? null : null;
+  // The calendar specialist's card: one the link posted for it, by its card number (link/core.ts writerOf). The Stop
+  // card and any other card kind give none, so a held row of theirs keeps the generic line.
+  if (m.kind === "card") return typeof m.card === "number" && Number.isSafeInteger(m.card) && m.question !== "stop" ? "calendar" : null;
+  if (m.kind === "ask") return "ask";
+  if (m.kind === "ship") return "ship";
+  return null;
+}
+export function recordsProjection(state: LinkCopy, now: number): Record<string, { kind: CopyKind; open: true }> {
+  const out: Record<string, { kind: CopyKind; open: true }> = {};
+  for (const [id, m] of Object.entries(state.messages)) {
+    if (!SNOWFLAKE.test(id) || !isObj(m) || !listedInNeedsYou(m, now)) continue;
+    const kind = recordsKind(m as Record<string, unknown>);
+    if (kind !== null && COPY_KINDS.has(kind)) out[id] = { kind, open: true };
+  }
+  return out;
+}
+// The file itself: bound to the waiting file of the same run by `run` (shared/v5.ts isRunId), which the reader checks.
+export function recordsCopy(state: LinkCopy, dm: string, now: number, run: string): string {
+  return JSON.stringify({ format: RECORDS_COPY_FORMAT, run, dm, messages: recordsProjection(state, now) });
+}
 export interface LinkRead { state: LinkCopy | null; gen: number; why: string | null; older: string | null }
 export function linkRead(a: string | null, b: string | null): LinkRead {
   const parse = (t: string | null, name: string) => {
