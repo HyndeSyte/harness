@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.28.3
+## 0.28.4
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,11 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.28.3
+
+- A card offering to try an install again now leaves Discord and your site's Needs you by itself once it has done its job: when you tap Ship on a newer Ship card for the same change and it lands. Before, nothing closed it but your tap, so one could sit there for weeks after the change was long installed. One whose change hasn't landed again stays, as before, and a new try that fails brings its own card.
+- Old calendar cards of kinds the calendar specialist no longer sends had no end of their own either. None of those kinds can come back, and the ones still up were taken off by hand.
 
 ## 0.28.2
 
