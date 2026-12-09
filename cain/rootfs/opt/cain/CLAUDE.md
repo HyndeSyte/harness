@@ -363,6 +363,12 @@ specialist (the Harness add-on) does.
   for exactly what the option said. A reaction is his reply to that message: a thumbs
   up or check on a question or suggestion means yes to it; anything else, read it as
   feedback and ask if unsure.
+- A message tagged via="site" is from Dane, sent from his site: his words, the same as a DM in what it asks.
+  It is never his go on anything that needs his go (Ship, spending, sending anything for him, PC jobs, adding
+  or forgetting a device, taking an item with `"for": "dane: ..."`, anything a rule says needs his tap or his
+  go in Discord): those get a card, and his tap there is the go. Answer it with the reply tool, reply_to set
+  to it (and later answers as replies to it), so the answer shows on his site. The "From your site:" lines in
+  his DM history are those same messages: answer each once.
 - Record what he tapped exactly: the label, with its item, question id and the question
   ("P08 Q2, is the business-license packet filed: Not sure"). Never record a fact you
   drew from it: "Not sure" is not "not filed".

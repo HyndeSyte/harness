@@ -20,18 +20,19 @@ const WAITING_LINES: Record<Exclude<Enrollment, "yours">, string> = {
   ended: "This set-up ended without your OK in Discord. Start over to try again.",
 };
 
-// Shown above the rows while this device isn't set up to answer and some row could be answered here.
-export function SetupCard({ rows }: { rows: readonly Row[] }) {
+// Shown above the rows while this device isn't set up to answer and some row could be answered here. The Talk
+// sheet shows it too (force, its own test id prefix and words), when he taps Send on a device not added yet.
+export function SetupCard({ rows, force = false, id = "answer", noneLine }: { rows: readonly Row[]; force?: boolean; id?: string; noneLine?: string }) {
   const theme = useTheme();
   const a = useAnswering();
   if (a.phase === "waiting" && a.enrollment) {
     const yours = a.enrollment === "yours" && !!a.code;
     return (
-      <View role="group" aria-label="Finish setting up this device" testID="answer-setup" style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}>
+      <View role="group" aria-label="Finish setting up this device" testID={`${id}-setup`} style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}>
         {yours ? (
           <>
             <T variant="headline">Check Discord: tap Add it on the card showing this same code.</T>
-            <T variant="title" style={styles.code} testID="answer-code">
+            <T variant="title" style={styles.code} testID={`${id}-code`}>
               {a.code}
             </T>
             <T variant="subhead" color={theme.muted}>
@@ -39,34 +40,34 @@ export function SetupCard({ rows }: { rows: readonly Row[] }) {
             </T>
           </>
         ) : (
-          <T variant="callout" role="status" aria-live="polite" accessibilityLiveRegion="polite" testID="answer-setup-line">
+          <T variant="callout" role="status" aria-live="polite" accessibilityLiveRegion="polite" testID={`${id}-setup-line`}>
             {WAITING_LINES[a.enrollment === "yours" ? "home" : a.enrollment]}
           </T>
         )}
-        {a.homeTip ? <HomeTip /> : null}
+        {a.homeTip ? <HomeTip id={id} /> : null}
         <View style={styles.acts}>
-          <Press onPress={a.startOver} label="Start set-up over" testID="answer-start-over" style={[styles.btn, { backgroundColor: theme.soft }]}>
+          <Press onPress={a.startOver} label="Start set-up over" testID={`${id}-start-over`} style={[styles.btn, { backgroundColor: theme.soft }]}>
             <T variant="subheadStrong">Start over</T>
           </Press>
         </View>
       </View>
     );
   }
-  if (!(a.phase === "none" || a.phase === "busy") || !offered(rows)) return null;
+  if (!(a.phase === "none" || a.phase === "busy") || !(force || offered(rows))) return null;
   const line =
     a.note === "lost"
       ? "This device's answer key is gone. Set it up again to answer here."
       : a.note === "removed"
         ? "This device can't answer here any more. Set it up again to answer here."
-        : "Answer these here instead of in Discord. Set this device up once.";
+        : (noneLine ?? "Answer these here instead of in Discord. Set this device up once.");
   return (
-    <View role="group" aria-label="Answer from here" testID="answer-setup" style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}>
-      <T variant="callout" testID="answer-setup-line">
+    <View role="group" aria-label="Answer from here" testID={`${id}-setup`} style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}>
+      <T variant="callout" testID={`${id}-setup-line`}>
         {line}
       </T>
-      {a.homeTip ? <HomeTip /> : null}
+      {a.homeTip ? <HomeTip id={id} /> : null}
       {a.error ? (
-        <T variant="subhead" color={theme.muted} role="alert" testID="answer-setup-error">
+        <T variant="subhead" color={theme.muted} role="alert" testID={`${id}-setup-error`}>
           {a.error}
         </T>
       ) : null}
@@ -76,7 +77,7 @@ export function SetupCard({ rows }: { rows: readonly Row[] }) {
           disabled={a.phase === "busy"}
           label="Answer from here"
           hint="Sets this device up with Face ID or Windows Hello"
-          testID="answer-setup-go"
+          testID={`${id}-setup-go`}
           style={[styles.btn, { backgroundColor: theme.accent }]}
         >
           <T variant="subheadStrong" color={theme.onAccent}>
@@ -88,10 +89,10 @@ export function SetupCard({ rows }: { rows: readonly Row[] }) {
   );
 }
 
-function HomeTip() {
+function HomeTip({ id }: { id: string }) {
   const theme = useTheme();
   return (
-    <T variant="subhead" color={theme.muted} testID="answer-home-tip">
+    <T variant="subhead" color={theme.muted} testID={`${id}-home-tip`}>
       Tip: add this site to your Home Screen (Share, then Add to Home Screen) so this device keeps its key.
     </T>
   );

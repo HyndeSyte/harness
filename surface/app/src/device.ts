@@ -2,6 +2,10 @@
 // the device key (WebCrypto ECDSA P-256, made non-extractable and kept in IndexedDB) and the passkey (a
 // platform WebAuthn credential on RP_ID with Face ID or Windows Hello). Set-up makes both, signs the
 // enrollment with the device key and posts it; only his Add it tap in Discord pins them on the Pi.
+// Talking to Cain on the site (Cain 0.29.0, shared/talk.ts) adds a third: the box key (WebCrypto ECDH P-256, its
+// private half non-extractable), kept beside the device key. Its public half rides in envelopes the device key
+// signs, so his Add it tap vouches for it with no new tap. A device set up before it gets one the first time it
+// is loaded (withBox), never a new enrollment.
 import {
   ANSWER_V,
   COSE_ES256,
@@ -19,6 +23,7 @@ import {
   type Envelope,
 } from "../../shared/answer";
 import { toBase64 } from "../../shared/canonical";
+import { makeBoxPair } from "../../shared/talk";
 import { browserOf, challengeNow, DEVICES_PATH, newNonce, postEnvelope, systemOf, type Failure, type Posted } from "./answers";
 
 // What IndexedDB keeps for this device. The key pair is a CryptoKeyPair (its private half never leaves
@@ -29,6 +34,9 @@ export interface StoredDevice {
   credential: string; // the passkey's credential id, base64url
   code: string; // the six digits shown at set-up and on the Discord card
   made: string; // ISO
+  // The box key pair (talk): what the Pi seals the conversation to for this device, and what seals his
+  // messages to the Pi. Absent on a device set up before Cain 0.29.0 until withBox adds it.
+  box?: CryptoKeyPair;
 }
 
 const DB = "cain-answers";
@@ -64,7 +72,7 @@ async function withStore<T>(idb: IDBFactory, mode: IDBTransactionMode, fn: (s: I
 const isStored = (v: unknown): v is StoredDevice => {
   const d = v as StoredDevice;
   return !!d && typeof d === "object" && !!d.pair && !!d.pair.privateKey && typeof d.id === "string" && typeof d.credential === "string" &&
-    typeof d.code === "string" && typeof d.made === "string";
+    typeof d.code === "string" && typeof d.made === "string" && (d.box === undefined || (!!d.box && !!d.box.privateKey && !!d.box.publicKey));
 };
 
 export async function loadDevice(idb: IDBFactory): Promise<StoredDevice | null> {
@@ -77,6 +85,20 @@ export async function loadDevice(idb: IDBFactory): Promise<StoredDevice | null> 
 }
 
 export const saveDevice = (idb: IDBFactory, d: StoredDevice) => withStore(idb, "readwrite", (s) => s.put(d, KEY)).then(() => undefined);
+
+// The device with its box key: as it is when it has one, else with a new one made (private half non-extractable)
+// and saved beside the device key. Null when it can't be saved: the conversation then stays closed to this
+// device, and nothing else changes.
+export async function withBox(d: StoredDevice, save: (d: StoredDevice) => Promise<void>): Promise<StoredDevice | null> {
+  if (d.box) return d;
+  try {
+    const next: StoredDevice = { ...d, box: await makeBoxPair() };
+    await save(next);
+    return next;
+  } catch {
+    return null;
+  }
+}
 
 export async function clearDevice(idb: IDBFactory): Promise<void> {
   try {
@@ -148,7 +170,7 @@ export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
   if (envelopeProblem(envelope) !== null) throw new SetUpError("other");
   const posted = await (env.post ?? ((p, e) => postEnvelope(p, e)))(DEVICES_PATH, envelope);
   if (!posted.ok) throw new SetUpError(posted.failure);
-  return { pair, id: await deviceIdOf(raw), credential: enroll.passkey.id, code: await enrollCode(enroll), made: enroll.at };
+  return { pair, id: await deviceIdOf(raw), credential: enroll.passkey.id, code: await enrollCode(enroll), made: enroll.at, box: await makeBoxPair() };
 }
 
 // --- a strong answer ----------------------------------------------------------------------------
