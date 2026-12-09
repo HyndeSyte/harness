@@ -88,7 +88,7 @@ describe("a message to the Pi", () => {
 });
 
 describe("the thread", () => {
-  const entry = (over: Partial<Entry> = {}): Entry => ({ id: ID, from: "cain", at: AT, about: null, text: "Done: I called them.", key: newContentKey(), ...over });
+  const entry = (over: Partial<Entry> = {}): Entry => ({ id: ID, from: "cain", at: AT, about: null, text: "Done: I called them.", nonce: null, key: newContentKey(), ...over });
 
   test("an entry opens on each device it was sealed for, and only there", async () => {
     const home = await pi();
@@ -98,11 +98,19 @@ describe("the thread", () => {
     const s = await sealEntry(home.pair.privateKey, entry(), { [DEV]: await rawOf(a.publicKey), [DEV2]: await rawOf(b.publicKey) });
     expect(Object.keys(s.keys).sort()).toEqual([DEV, DEV2].sort());
     expect(JSON.stringify(s)).not.toContain("called");
-    const want = { id: ID, at: AT, from: "cain", about: null, text: "Done: I called them." };
+    const want = { id: ID, at: AT, from: "cain", about: null, text: "Done: I called them.", nonce: null };
     expect(await openEntry(a.privateKey, home.raw, DEV, s)).toEqual(want);
     expect(await openEntry(b.privateKey, home.raw, DEV2, s)).toEqual(want);
     expect(await openEntry(c.privateKey, home.raw, DEV, s)).toBeNull(); // another key under this device's id
     expect(await openEntry(a.privateKey, home.raw, "1111111111111111", s)).toBeNull(); // no key for that id
+  });
+
+  test("his own entry carries his message's nonce, sealed, so the device that sent it sees it arrived", async () => {
+    const home = await pi();
+    const a = await makeBoxPair();
+    const s = await sealEntry(home.pair.privateKey, entry({ from: "you", about: "Fence", text: "hi", nonce: NONCE }), { [DEV]: await rawOf(a.publicKey) });
+    expect(JSON.stringify(s)).not.toContain(NONCE);
+    expect((await openEntry(a.privateKey, home.raw, DEV, s))?.nonce).toBe(NONCE);
   });
 
   test("a key moved to another device, or another entry, or a changed id or time, doesn't open", async () => {
