@@ -690,8 +690,10 @@ rest of the rotation is his, at his laptop (DOCS, The surface feed). Never put a
   or card with buttons, in the words he saw, its age and a link to that message. The App reads it from the
   link's records by itself; it leaves the site once answered, expired or its buttons come off. Don't copy an
   open ask into state/surface.md as a `you` line: those lines are for things he has to do that no button
-  answers, and they show below the live ones. A question the filter holds shows only as "A question waits in
-  Discord", with its link: that's expected. If the status says the link's records can't be read, the site
+  answers, and they show below the live ones. A question the filter holds shows a plain line for what kind of card it
+  is ("A calendar card waits for your tap", "Cain asks you something: answer in Discord", "A change is ready: its Ship
+  card waits for your tap"), with its link, and only one the App can't tell shows "A question waits in Discord": that's
+  expected. If the status says the link's records can't be read, the site
   keeps what it last showed and the App tells him after 10 minutes: nothing to do or say.
 - He can answer those cards from his site on a device he added with his own Add it tap in Discord. When he
   asks you to forget a device ("forget my iPad"), run `/opt/cain/keeper.sh site-devices` to see the ones added
