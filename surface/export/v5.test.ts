@@ -9,7 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { canonical, READ_VERSIONS, SCHEMA_V5, signedBytes, toBase64, waitingMoreOf, wellFormed } from "../shared/canonical";
 import { keyList, snapshotId, verifySnapshot } from "../shared/snapshot";
-import { DOWNGRADE as V5_DOWNGRADE, listedInNeedsYou, NOTICE_LINES, REFUSED_409, REFUSED_DOWNGRADE, SIGNED_FIELDS_V5, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX } from "../shared/v5";
+import { DOWNGRADE as V5_DOWNGRADE, HELD_LINES, NOTICE_LINES, REFUSED_409, REFUSED_DOWNGRADE, SIGNED_FIELDS_V5, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX } from "../shared/v5";
 import { compareAndWrite, DOWNGRADE, type Stored } from "../worker/src/worker";
 import { buildSnapshot, buildSnapshotForSigning, linkNoticesKey, waitingRows, checkSigned, checkSignedV5, gateBuiltForSigning, gateForSigning, keyIdOfPrivate, liveExcerpt, liveTextProblem, makeKeyPair, LIVE_RULES, linkNotices, namesReplaced, makePolicy, nonNameProblem, parseWaiting, privateKey, RESERVED, signGated, signSnapshot, standInProblem, waitingText, type WaitingInput } from "./lib";
 import { main, reportText, upload } from "./index";
@@ -24,6 +24,8 @@ const policy = makePolicy(readFileSync(TERMS, "utf8"), JSON.parse(readFileSync(C
 const key = makeKeyPair();
 const pk = privateKey(key.privatePem);
 const DM = "100000000000000001";
+// Fix round 1 of 0.28.2: the run root wrote the waiting file in, which its records copy names too.
+const RUN = "0123456789abcdef0123456789abcdef";
 const MSG = (n: number) => String(200000000000000000n + BigInt(n));
 const at = (iso: string) => Date.parse(iso);
 const input = (rows: WaitingInput["rows"], live = 7): WaitingInput => ({ live, dm: DM, rows });
@@ -486,16 +488,17 @@ const secureTemp = () => {
   made.push(d);
   return d;
 };
-const recordsFile = (messages: Record<string, unknown>, o: { dm?: string | null; mode?: number } = {}) => {
-  const f = join(secureTemp(), "state.json");
-  writeFileSync(f, JSON.stringify({ dm: o.dm === undefined ? DM : o.dm, saveGen: 1, cards: {}, messages }));
+// Fix round 1 of 0.28.2: root's copy for one run, the closed projection (feed/core.ts recordsCopy): each record its kind
+// and whether it is open, nothing else.
+const recordsFile = (messages: Record<string, unknown>, o: { dm?: string | null; mode?: number; run?: string } = {}) => {
+  const f = join(secureTemp(), "link-records.json");
+  writeFileSync(f, JSON.stringify({ format: 1, run: o.run ?? RUN, dm: o.dm === undefined ? DM : o.dm, messages }));
   chmodSync(f, o.mode ?? 0o600);
   return f;
 };
-const OPEN = { buttons: true, posted: 1, until: 9e15 };
 const noticeRecords = (kinds: Record<string, string>, o: Record<string, unknown> = {}) =>
-  Object.fromEntries(Object.entries(kinds).map(([id, k]) => [id, { kind: "notice", question: `${k}:x`, ...OPEN, ...o }]));
-const read = (f: string, owners = OWNERS) => linkNotices(DM, f, owners, NOW.getTime());
+  Object.fromEntries(Object.entries(kinds).map(([id, k]) => [id, { kind: k, open: true, ...o }]));
+const read = (f: string, owners = OWNERS, run: string | undefined = RUN) => linkNotices(DM, run, f, owners);
 const recorded = (kinds: Record<string, string>, o: { dm?: string | null; mode?: number } = {}) => read(recordsFile(noticeRecords(kinds), o));
 // The test-only seam (link-records.ts): the signing path's fixed path, replaced for one call by bun:test's
 // mock.module and put back after. Nothing a library caller can import changes them.
@@ -525,7 +528,7 @@ function rootCopy(file: string, owner = 0): string {
   }
   const d = join(rootBase, String(++copies));
   asRoot(["mkdir", "-m", "755", d]);
-  const out = join(d, "state.json");
+  const out = join(d, "link-records.json");
   asRoot(["install", "-o", String(owner), "-g", "0", "-m", ((lstatSync(file).mode & 0o7777) | 0o044).toString(8), file, out]);
   return out;
 }
@@ -546,7 +549,7 @@ const v5 = (b: { snapshot: { version: number } }) => {
 
 describe("Cain 0.27.6: the link's own notices", () => {
   const kid = keyIdOfPrivate(pk);
-  const rowsIn = () => parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [
+  const rowsIn = () => parseWaiting(JSON.stringify({ live: 1, dm: DM, run: RUN, rows: [
     { message: MSG(1), text: null, posted: NOW.getTime() - 3 * 3_600_000, item: null },
     { message: MSG(2), text: "Tidy the shed this weekend?", posted: NOW.getTime() - 4 * 3_600_000, item: null },
   ] }));
@@ -621,19 +624,19 @@ describe("Cain 0.27.6: the link's own notices", () => {
     expect(lib.match(/GATED_NOTICES\.set\(/g)!.length).toBe(1);
     expect(lib.match(/buildWith\(/g)!.length).toBe(3); // its definition, buildSnapshot (null) and buildSnapshotForSigning
     expect(lib).toContain("return buildWith(record, policy, now, revision, source, seen, waitingIn, null);");
-    expect(lib).toContain("const read = waitingIn ? linkNotices(waitingIn.dm, LINK_RECORDS, ROOT_ONLY, Math.max(now.getTime(), Date.now())) : null;");
+    expect(lib).toContain("const read = waitingIn ? linkNotices(waitingIn.dm, waitingIn.run, LINK_RECORDS, ROOT_ONLY) : null;");
     expect(lib).toContain("const ROOT_ONLY: Owners = Object.freeze({ has: (uid: number) => uid === 0 });");
     expect(lib).not.toMatch(/export[^\n]*ROOT_ONLY/);
     const seam = readFileSync(join(import.meta.dir, "link-records.ts"), "utf8");
-    expect(seam).toMatch(/^export const LINK_RECORDS = "\/data\/link\/state\.json";$/m);
+    expect(seam).toMatch(/^export const LINK_RECORDS = "\/data\/surface-feed\/run\/link-records\.json";$/m);
     expect(seam.match(/^export /gm)!.length).toBe(1);
-    expect(REAL.LINK_RECORDS).toBe("/data/link/state.json");
+    expect(REAL.LINK_RECORDS).toBe("/data/surface-feed/run/link-records.json");
   });
 
   test("fix round 2: end to end, the exporter's main signs a notice row with its fixed line (through the test-only seam)", async () => {
     const dir = secureTemp();
     writeFileSync(join(dir, "surface.key"), key.privatePem);
-    writeFileSync(join(dir, "waiting.json"), JSON.stringify({ live: 3, dm: DM, rows: [
+    writeFileSync(join(dir, "waiting.json"), JSON.stringify({ live: 3, dm: DM, run: RUN, rows: [
       { message: MSG(1), text: null, posted: NOW.getTime() - 3 * 3_600_000, item: null },
       { message: MSG(2), text: null, posted: NOW.getTime() - 4 * 3_600_000, item: null },
     ] }));
@@ -663,14 +666,14 @@ describe("Cain 0.27.6: the link's own notices", () => {
   test("fix round 2: the private report names what the reader gave, and its key changes when a repaired copy brings the lines back", async () => {
     const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }), { mode: 0o666 });
     const bad = await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, rowsIn()));
-    expect(bad.linkRecords).toBe("refused: state.json: mode 0666 lets group or others write");
+    expect(bad.linkRecords).toBe("refused: link-records.json: mode 0666 lets group or others write");
     expect(v5(bad).waiting[0].text).toBe(WAITING_GENERIC);
-    expect(reportText(bad)).toContain("the link's records of its notices: refused: state.json: mode 0666 lets group or others write");
+    expect(reportText(bad)).toContain("the link's records of its notices and cards: refused: link-records.json: mode 0666 lets group or others write");
     chmodSync(f, 0o600);
     const good = await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, rowsIn()));
     expect(good.linkRecords).toBe(`read: drill https://discord.com/channels/@me/${DM}/${MSG(1)}`);
     expect(v5(good).waiting[0].text).toBe(NOTICE_LINES.get("drill"));
-    expect(reportText(good)).toContain(`the link's records of its notices: read: drill https://discord.com/channels/@me/${DM}/${MSG(1)}`);
+    expect(reportText(good)).toContain(`the link's records of its notices and cards: read: drill https://discord.com/channels/@me/${DM}/${MSG(1)}`);
     expect(linkNoticesKey(read(f))).not.toBe(bad.linkRecords);
     // Only the signing path's builder sets it, and the report says nothing of records it never read.
     expect(buildSnapshot(PLAIN, policy, NOW, null, undefined, null, rowsIn()).linkRecords).toBeUndefined();
@@ -679,47 +682,32 @@ describe("Cain 0.27.6: the link's own notices", () => {
 
   test("a notice field in the waiting input is never proof: the row stays generic", async () => {
     for (const kind of NOTICE_LINES.keys()) {
-      const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: MSG(1), text: null, posted: 1, item: null, notice: kind }] }));
+      const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, run: RUN, rows: [{ message: MSG(1), text: null, posted: 1, item: null, notice: kind }] }));
       expect(w.rows[0]).toEqual({ message: MSG(1), text: null, posted: 1, item: null });
       expect(v5(build(w)).waiting[0].text).toBe(WAITING_GENERIC);
     }
     // The record is by message id: another message's record gives this row nothing.
-    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
+    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, run: RUN, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
     const b = await atRecords(recordsFile(noticeRecords({ [MSG(9)]: "drill" })), () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, w));
     expect(v5(b).waiting[0].text).toBe(WAITING_GENERIC);
   });
 
-  test("fix round 2: a notice no longer open in the records (closed, expired, gone, forgotten or buttonless) gets the generic line", async () => {
-    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
-    const at = NOW.getTime();
-    for (const o of [{ outcome: "answered" }, { outcome: "replaced" }, { expires: at }, { expires: at - 1 }, { gone: true }, { until: at + 3_600_000 },
-                     { buttons: false }, { buttons: 1 }, { buttons: "true" }]) {
+  test("fix round 1 of 0.28.2: a record root marked not open gets the generic line, and the copy carries no times to judge", async () => {
+    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, run: RUN, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
+    const shut = recordsFile(noticeRecords({ [MSG(1)]: "drill" }, { open: false }));
+    expect(read(shut)).toEqual({ notices: new Map(), why: null });
+    expect(v5(await atRecords(shut, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, w))).waiting[0].text).toBe(WAITING_GENERIC);
+    // Root judges openness for the run (listedInNeedsYou at its clock); a copy carrying any field of the link's own, a
+    // time included, is outside the closed shape and refused whole.
+    for (const o of [{ expires: 1 }, { until: 9e15 }, { buttons: true }, { question: "drill:x" }, { labels: ["Arm"] }, { open: 1 }, { open: "true" }]) {
       const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }, o));
-      expect(read(f).notices!.size).toBe(0);
+      expect(read(f)).toEqual({ notices: null, why: "link-records.json: a record outside the copy's closed shape" });
       expect(v5(await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, w))).waiting[0].text).toBe(WAITING_GENERIC);
     }
-    // The same test as the feed's and the sweep's, at the signer's own clock (fix round 3): open an hour before it expires.
-    const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }, { expires: Date.now() + 3_600_000 }));
-    expect(listedInNeedsYou(JSON.parse(readFileSync(f, "utf8")).messages[MSG(1)], Date.now())).toBe(true);
-    expect(v5(await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, w))).waiting[0].text).toBe(NOTICE_LINES.get("drill"));
-  });
-
-  test("fix round 3: openness is judged at the signer's own clock: a notice whose expiry falls between made-at and now gets no fixed line", async () => {
-    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
-    const madeAt = Date.now() - 3_600_000;
-    const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }, { expires: madeAt + 60_000 }));
-    // Open at made-at by the shared test, and by the standalone reader asked at that time.
-    expect(listedInNeedsYou(JSON.parse(readFileSync(f, "utf8")).messages[MSG(1)], madeAt)).toBe(true);
-    expect(linkNotices(DM, f, OWNERS, madeAt).notices!.size).toBe(1);
-    const b = await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, new Date(madeAt), null, undefined, null, w));
-    expect(v5(b).waiting[0].text).toBe(WAITING_GENERIC);
-    expect(b.linkRecords).toBe("read: no open notices");
-    // made_at stays the caller's: metadata only.
-    expect(b.snapshot.made_at).toBe(new Date(madeAt).toISOString());
   });
 
   test("fix round 3: nothing the signing modules export can make the signing path accept records root doesn't own", async () => {
-    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
+    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, run: RUN, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
     const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
     const uid = 65534;
     // Root's own copy is read.
@@ -738,7 +726,7 @@ describe("Cain 0.27.6: the link's own notices", () => {
     }
     // With those sets widened, a copy owned by another user is still refused, by its owner, and its row is generic.
     const b = await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, w), uid);
-    expect(b.linkRecords).toBe(`refused: state.json: owner ${uid} not accepted`);
+    expect(b.linkRecords).toBe(`refused: link-records.json: owner ${uid} not accepted`);
     expect(v5(b).waiting[0].text).toBe(WAITING_GENERIC);
     // Even with every Set in the process answering yes, the owner rule holds: it is no Set.
     const has = Set.prototype.has;
@@ -749,7 +737,7 @@ describe("Cain 0.27.6: the link's own notices", () => {
     } finally {
       Set.prototype.has = has;
     }
-    expect(why).toBe(`refused: state.json: owner ${uid} not accepted`);
+    expect(why).toBe(`refused: link-records.json: owner ${uid} not accepted`);
     for (const ns of [LIB, INDEX, RECORDS] as Record<string, unknown>[])
       for (const v of Object.values(ns)) { if (v instanceof Set) v.delete(uid); if (v instanceof Map) v.delete(uid); }
   });
@@ -802,52 +790,49 @@ describe("Cain 0.27.6: the link's own notices", () => {
     expect(recorded({ [MSG(1)]: "drill", [MSG(2)]: "drill-page", [MSG(3)]: "rotation", [MSG(4)]: "retry" })).toEqual({ why: null, notices: new Map([
       [`https://discord.com/channels/@me/${DM}/${MSG(1)}`, "drill"], [`https://discord.com/channels/@me/${DM}/${MSG(2)}`, "drill-page"],
       [`https://discord.com/channels/@me/${DM}/${MSG(3)}`, "rotation"], [`https://discord.com/channels/@me/${DM}/${MSG(4)}`, "retry"]]) });
-    for (const kind of ["constructor", "__proto__", "toString", "stop", ""]) expect(recorded({ [MSG(1)]: kind }).notices!.size).toBe(0);
-    // An ask whose question reads like a notice's is no notice.
-    expect(read(recordsFile({ [MSG(1)]: { kind: "ask", question: "drill:x", ...OPEN } })).notices!.size).toBe(0);
+    // Fix round 1 of 0.28.2: a kind off the fixed list refuses the whole copy; the held kinds are read as themselves.
+    for (const kind of ["constructor", "__proto__", "toString", "stop", "", "card", "notice"])
+      expect(recorded({ [MSG(1)]: kind })).toEqual({ notices: null, why: "link-records.json: a record outside the copy's closed shape" });
+    expect(recorded({ [MSG(1)]: "calendar", [MSG(2)]: "ask", [MSG(3)]: "ship" }).notices).toEqual(new Map([
+      [`https://discord.com/channels/@me/${DM}/${MSG(1)}`, "calendar"], [`https://discord.com/channels/@me/${DM}/${MSG(2)}`, "ask"],
+      [`https://discord.com/channels/@me/${DM}/${MSG(3)}`, "ship"]]));
     // Records for another DM give nothing; nor do records with none, or none at all.
-    expect(recorded({ [MSG(1)]: "drill" }, { dm: "100000000000000009" })).toEqual({ notices: null, why: "state.json: DM mismatch" });
-    expect(recorded({ [MSG(1)]: "drill" }, { dm: null })).toEqual({ notices: null, why: "state.json: DM mismatch" });
-    expect(read(join(secureTemp(), "state.json"))).toEqual({ notices: null, why: "no copy" });
+    expect(recorded({ [MSG(1)]: "drill" }, { dm: "100000000000000009" })).toEqual({ notices: null, why: "link-records.json: DM mismatch" });
+    expect(recorded({ [MSG(1)]: "drill" }, { dm: null })).toEqual({ notices: null, why: "link-records.json: DM mismatch" });
+    expect(read(join(secureTemp(), "link-records.json"))).toEqual({ notices: null, why: "link-records.json: missing" });
   });
 
   test("fix round: a waiting message id that the records don't list as a notice gets no fixed line", async () => {
-    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [
+    const w = parseWaiting(JSON.stringify({ live: 1, dm: DM, run: RUN, rows: [
       { message: MSG(1), text: null, posted: NOW.getTime() - 3 * 3_600_000, item: null },
       { message: MSG(2), text: null, posted: NOW.getTime() - 4 * 3_600_000, item: null },
     ] }));
-    const f = recordsFile({ ...noticeRecords({ [MSG(1)]: "drill" }), [MSG(2)]: { kind: "ask", question: "retry:x", ...OPEN, q: { q: "Tidy?" } } });
+    const f = recordsFile({ ...noticeRecords({ [MSG(1)]: "drill" }), [MSG(2)]: { kind: "ask", open: true } });
     const b = await atRecords(f, () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, w));
-    expect(v5(b).waiting.map((r) => r.text)).toEqual([NOTICE_LINES.get("drill"), WAITING_GENERIC]);
+    // Cain 0.28.2: the ask's held row shows the ask's plain line, never the notice its question names.
+    expect(v5(b).waiting.map((r) => r.text)).toEqual([NOTICE_LINES.get("drill"), HELD_LINES.get("ask")]);
   });
 
   test("fix round 2: each refusal says why: owner, mode, a link, hard links, a loose or foreign parent, DM, parse, size, unreadable", () => {
     for (const mode of [0o620, 0o602, 0o660, 0o666])
-      expect(recorded({ [MSG(1)]: "drill" }, { mode }).why).toBe(`state.json: mode ${mode.toString(8).padStart(4, "0")} lets group or others write`);
+      expect(recorded({ [MSG(1)]: "drill" }, { mode }).why).toBe(`link-records.json: mode ${mode.toString(8).padStart(4, "0")} lets group or others write`);
     // Owned by someone the reader doesn't accept (the file, then its folder).
     const f0 = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
     expect(read(f0, new Set([4242424]))).toMatchObject({ notices: null, why: expect.stringMatching(/owner \d+ not accepted$/) });
     if (process.getuid?.() === 0) {
       chownSync(f0, 4242424, 4242424);
-      expect(read(f0)).toEqual({ notices: null, why: "state.json: owner 4242424 not accepted" });
+      expect(read(f0)).toEqual({ notices: null, why: "link-records.json: owner 4242424 not accepted" });
     }
     // A link to a good file is not the file.
     const good = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
-    const linked = join(secureTemp(), "state.json");
+    const linked = join(secureTemp(), "link-records.json");
     symlinkSync(good, linked);
     expect(read(good).notices!.size).toBe(1);
-    expect(read(linked)).toEqual({ notices: null, why: "state.json: a link, not the file" });
+    expect(read(linked)).toEqual({ notices: null, why: "link-records.json: a link, not the file" });
     // A second hard link to it: another name could be swapped in or kept, so refused.
     const hard = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
     linkSync(hard, join(secureTemp(), "elsewhere.json"));
-    expect(read(hard)).toEqual({ notices: null, why: "state.json: 2 hard links" });
-    // Its second copy loose: refused too.
-    const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
-    writeFileSync(`${f}.2`, readFileSync(f, "utf8"));
-    chmodSync(`${f}.2`, 0o622);
-    expect(read(f)).toEqual({ notices: null, why: "state.json.2: mode 0622 lets group or others write" });
-    chmodSync(`${f}.2`, 0o644);
-    expect(read(f).notices!.size).toBe(1);
+    expect(read(hard)).toEqual({ notices: null, why: "link-records.json: 2 hard links" });
     // A folder above it writable by group or others, or a link in its place.
     const loose = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
     chmodSync(dirname(loose), 0o770);
@@ -858,41 +843,52 @@ describe("Cain 0.27.6: the link's own notices", () => {
     expect(read(loose).notices!.size).toBe(1);
     const via = join(secureTemp(), "via");
     symlinkSync(dirname(loose), via);
-    expect(read(join(via, "state.json")).why).toBe(`a parent directory: ${via}: a link, not a directory`);
+    expect(read(join(via, "link-records.json")).why).toBe(`a parent directory: ${via}: a link, not a directory`);
     // The shared /tmp is writable by everyone: a copy under it is refused whatever its own mode.
-    const shared = join(mkdtempSync(join(tmpdir(), "link-records-")), "state.json");
-    writeFileSync(shared, JSON.stringify({ dm: DM, saveGen: 1, cards: {}, messages: noticeRecords({ [MSG(1)]: "drill" }) }));
+    const shared = join(mkdtempSync(join(tmpdir(), "link-records-")), "link-records.json");
+    writeFileSync(shared, JSON.stringify({ format: 1, run: RUN, dm: DM, messages: noticeRecords({ [MSG(1)]: "drill" }) }));
     chmodSync(shared, 0o600);
     expect(read(shared).why).toMatch(/^a parent directory: .*: mode \d{4} lets group or others write$|^a parent directory: .*: owner \d+ not accepted$/);
     // Not JSON, or not the link's records.
     const junk = recordsFile({});
     writeFileSync(junk, "{");
-    expect(read(junk)).toEqual({ notices: null, why: "state.json: parse error" });
+    expect(read(junk)).toEqual({ notices: null, why: "link-records.json: parse error" });
     writeFileSync(junk, "[]");
-    expect(read(junk)).toEqual({ notices: null, why: "state.json: parse error (not the link's records)" });
+    expect(read(junk)).toEqual({ notices: null, why: "link-records.json: parse error (not root's copy of the link's records)" });
+    // The link's own records, as the link writes them, are not the copy: refused whole, words and all.
+    writeFileSync(junk, JSON.stringify({ dm: DM, saveGen: 1, cards: {}, messages: { [MSG(1)]: { kind: "notice", question: "drill:x", buttons: true, until: 9e15 } } }));
+    expect(read(junk).why).toBe("link-records.json: parse error (not root's copy of the link's records)");
     // A folder where the file should be.
-    const d = join(secureTemp(), "state.json");
+    const d = join(secureTemp(), "link-records.json");
     mkdirSync(d, { mode: 0o700 });
-    expect(read(d).why).toMatch(/^state\.json: (not a plain file|unreadable)/);
+    expect(read(d).why).toMatch(/^link-records\.json: (not a plain file|unreadable)/);
     // Built from loose records, the notice row is generic.
     expect(recorded({ [MSG(1)]: "drill" }, { mode: 0o666 }).notices).toBeNull();
   });
 
-  test("rebuild: every copy present must name the waiting feed's DM, and an oversized copy is refused unread", () => {
-    // A second copy naming another DM refuses the records even when it is the older one (it loses on saveGen).
+  test("fix round 1 of 0.28.2: exactly the one file, bound to the waiting file's run; a stray .2 is ignored; an oversized copy is refused unread", async () => {
+    // A ".2" beside it is never read, whatever it holds or however loose it is, and never named in a refusal.
     const f = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
-    const other = JSON.parse(readFileSync(f, "utf8"));
-    writeFileSync(`${f}.2`, JSON.stringify({ ...other, dm: "100000000000000009", saveGen: 0 }));
-    chmodSync(`${f}.2`, 0o644);
-    expect(read(f)).toEqual({ notices: null, why: "state.json.2: DM mismatch" });
-    writeFileSync(`${f}.2`, JSON.stringify({ ...other, saveGen: 0 }));
-    expect(read(f).notices!.size).toBe(1);
+    writeFileSync(`${f}.2`, JSON.stringify({ format: 1, run: RUN, dm: "100000000000000009", messages: noticeRecords({ [MSG(1)]: "retry" }) }));
+    chmodSync(`${f}.2`, 0o666);
+    expect(read(f)).toEqual({ why: null, notices: new Map([[`https://discord.com/channels/@me/${DM}/${MSG(1)}`, "drill"]]) });
+    // With the file itself gone, the .2 doesn't stand in for it.
+    rmSync(f);
+    expect(read(f)).toEqual({ notices: null, why: "link-records.json: missing" });
+    // The run: a copy from another run, or a waiting file that names none, gives nothing.
+    const g = recordsFile(noticeRecords({ [MSG(1)]: "drill" }), { run: "f".repeat(32) });
+    expect(read(g)).toEqual({ notices: null, why: "link-records.json: from another run" });
+    expect(linkNotices(DM, undefined, recordsFile(noticeRecords({ [MSG(1)]: "drill" })), OWNERS)).toEqual({ notices: null, why: "the waiting file names no run" });
+    const unbound = parseWaiting(JSON.stringify({ live: 1, dm: DM, rows: [{ message: MSG(1), text: null, posted: 1, item: null }] }));
+    const b = await atRecords(recordsFile(noticeRecords({ [MSG(1)]: "drill" })), () => buildSnapshotForSigning(PLAIN, policy, NOW, null, undefined, null, unbound));
+    expect([b.linkRecords, v5(b).waiting[0].text]).toEqual(["refused: the waiting file names no run", WAITING_GENERIC]);
+    expect(() => parseWaiting(JSON.stringify({ live: 1, dm: DM, run: "x", rows: [] }))).toThrow(/run is not a run id/);
     // Over 8 MiB: refused before it is parsed, even when it would parse.
     const big = recordsFile(noticeRecords({ [MSG(1)]: "drill" }));
     const v = JSON.parse(readFileSync(big, "utf8"));
     writeFileSync(big, JSON.stringify({ ...v, pad: "x".repeat(8 << 20) }));
     chmodSync(big, 0o644);
-    expect(read(big).why).toMatch(/^state\.json: size \d+ over 8 MiB$/);
+    expect(read(big).why).toMatch(/^link-records\.json: size \d+ over 8 MiB$/);
   });
 });
 

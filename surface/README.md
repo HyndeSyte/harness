@@ -387,20 +387,23 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   or when the stand-ins are more than one or more than a third of its words, or (fix round 2) a stand-in ends the
   excerpt ("Is it filed someone?", "Is the folder someone's?"). A row whose DM and message id the
   link's own records name as one of its notice kinds (rotation, drill, drill page, retry), still listed in Needs you
-  (`listedInNeedsYou` in shared/v5.ts, the feed's and the sweep's own test, judged at the later of the snapshot's
-  made_at and the signing process's own clock, so a made_at in the past never keeps a closed notice's line; made_at
-  stays metadata only), sends that kind's
-  fixed line (`NOTICE_LINES`, a Map in shared/v5.ts). Only the signing path reads those records, itself, at their
-  fixed path (`buildSnapshotForSigning`, which calls lib.ts `linkNotices` with export/link-records.ts `LINK_RECORDS`,
-  `/data/link/state.json` and its second copy, and its own module-private check that the owner is uid 0, which nothing
-  exported holds or can widen; no flag, IO field or argument names them; only `linkNotices` itself, the standalone
-  reader, takes other owners), and
-  uses them only when each copy is a plain file with one link, owned by root, at most 8 MiB, not writable by group or
-  others, in folders all owned by root and not writable by group or others, and names the waiting file's DM;
-  otherwise no row gets a fixed line, and the private report says why (`linkNoticesKey`: the owner, the mode, a link,
-  hard links, a parent folder, the DM, a parse error, the size, or unreadable). The feed keys its uploads on the same
-  reading, so a repaired copy brings the lines back at the next upload. (On Cain's App the exporter runs as the
-  uploader, which can't read the link's folder, so for now no row gets one there.) A `notice` field in the waiting
+  (`listedInNeedsYou` in shared/v5.ts, the feed's and the sweep's own test), sends that kind's fixed line
+  (`NOTICE_LINES`, a Map in shared/v5.ts); a row the filter held whose record is the calendar specialist's card, one of
+  Cain's asks or a Ship card sends that kind's plain line (`HELD_LINES`), with no answer offer. Only the signing path
+  reads those records, itself, at their fixed path (`buildSnapshotForSigning`, which calls lib.ts `linkNotices` with
+  export/link-records.ts `LINK_RECORDS`, `/data/surface-feed/run/link-records.json`, exactly that one file and never a
+  sibling, and its own module-private check that the owner is uid 0, which nothing exported holds or can widen; no flag,
+  IO field or argument names them; only `linkNotices` itself, the standalone reader, takes other owners). That file is
+  root's copy for one run (Cain 0.28.2): the feed works out, at its own clock, which records Needs you lists and what
+  kind each is, and writes only that, a closed projection (`{format, run, dm, messages}`, each record exactly
+  `{kind, open}`, the kind from `COPY_KINDS`): no question, button label or other field of a record. Its `run` must
+  equal the waiting file's own `run`. The reader uses it only when it is a plain file with one link, owned by root, at
+  most 8 MiB, not writable by group or others, in folders all owned by root and not writable by group or others, of
+  exactly that shape, naming the waiting file's DM and run; otherwise no row gets a fixed line, and the private report
+  says why (`linkNoticesKey`: missing, the owner, the mode, a link, hard links, a parent folder, the DM, another run, a
+  parse error or a record outside the shape, the size, or unreadable). The feed keys its uploads on the projection, so
+  a kind that changes uploads again. A copy the feed can't write is taken away and reported in root's report, and the
+  upload goes on with the generic line. A `notice` field in the waiting
   file is ignored. The four lines are reserved: a text that reads exactly like one is sent as the generic line, and
   the signing gate refuses one on any row but the one the link recorded as that very kind. The kinds never travel
   inside the snapshot (a signed row keeps exactly its four fields) nor through the public API: `buildSnapshot` and
