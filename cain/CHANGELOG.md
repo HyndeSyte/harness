@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.3
+
+- A card offering to try an install again now leaves Discord and your site's Needs you by itself once it has done its job: when you tap Ship on a newer Ship card for the same change and it lands. Before, nothing closed it but your tap, so one could sit there for weeks after the change was long installed. One whose change hasn't landed again stays, as before, and a new try that fails brings its own card.
+- Old calendar cards of kinds the calendar specialist no longer sends had no end of their own either. None of those kinds can come back, and the ones still up were taken off by hand.
+
 ## 0.28.2
 
 - Every row on your site's Needs you now says what kind of card it is. One whose words can't go on the site (a name, a time or a word the filter can't place) shows a plain line instead of "A question waits in Discord": "A calendar card waits for your tap", "Cain asks you something: answer in Discord" or "A change is ready: its Ship card waits for your tap", still with its link. A question whose own words pass shows them, as before. These lines come only from the link's own records of its cards, read inside the part that signs your site, and a question that merely reads like one of them still shows as "A question waits in Discord".
