@@ -323,7 +323,7 @@ describe("the site's posts queue for the Pi: POST /answers and POST /devices", (
       ["not JSON", "answers", "{"],
       ["not JSON", "answers", new Uint8Array([0x7b, 0xff, 0x7d])],
       ["not an object", "answers", "[]"],
-      ["kind: not answer, strong, batch or enroll", "answers", { kind: "other" }],
+      ["kind: not answer, strong, batch, enroll, message or box", "answers", { kind: "other" }],
       ["not exactly an answer envelope", "answers", { ...plain(), extra: 1 }],
       ["sig: not base64", "answers", { ...plain(), sig: "not base64!" }],
       ["nonce: not 32 hex digits", "answers", { kind: "answer", answer: { ...answer(), nonce: "x" }, sig: "AAAA" }],
