@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { boxBytes, messageBytes, makeBoxPair, newContentKey, openMessage, rawOf, sealEntry, type Entry, type Message, type Talk } from "../../shared/talk";
 import { deviceIdOf, verifyDeviceSig } from "../../shared/answer";
@@ -310,7 +310,9 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     const d = await storedDevice(false);
     const save = jest.fn(async (_: StoredDevice) => {});
     live({ store: store(d, save) }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }], talk: await talkOf([entry("cain", "Hi")], {}) }));
-    await flush();
+    // Making the box key and sealing take real WebCrypto time: wait for the note itself (on a slow runner it can come
+    // after a fixed flush, and would then land in the next test).
+    await waitFor(() => expect(posts().length).toBe(1), { timeout: 10_000 });
     expect(save).toHaveBeenCalledTimes(1);
     const saved = save.mock.calls[0][0];
     expect([saved.id, saved.box?.privateKey.extractable]).toEqual([d.id, false]);
