@@ -202,8 +202,9 @@ export function readSite(path: string): { site: SiteFile | null; why: string | n
 // are, by the exporter's own rules (which the exporter runs again): an offer only on a row sent whole with every
 // choice label passing (offerFor), each settled answer's why kept or WHY_HELD (answerWhy), only the devices
 // whose label passes (deviceLabelOk), and the pending enrollment as the link wrote it (a device id and six digits,
-// nothing he wrote; parseSite checked its shape). `held` names each offer left off and how many devices, for
-// root's report.
+// nothing he wrote; parseSite checked its shape). Cain 0.29.0: the talk as the link sealed it, untouched (nothing in it
+// is readable without his devices' or the Pi's keys, so no word filter applies). `held` names each offer left off and
+// how many devices, for root's report.
 export function siteInput(site: SiteFile, rows: { message: string; t: { text: string; held: boolean; cut?: true } }[], policy: Policy):
   { site: SiteFile; held: string[]; devicesHeld: number } {
   const offers: SiteFile["offers"] = {}, held: string[] = [];
@@ -217,6 +218,7 @@ export function siteInput(site: SiteFile, rows: { message: string; t: { text: st
     site: {
       v: 1, seq: site.seq, offers, answers: site.answers.map((a) => ({ ...a, why: answerWhy(a.why, policy).why })), devices,
       pending: site.pending ? { id: site.pending.id, code: site.pending.code } : null,
+      talk: site.talk ?? null,
     },
     held, devicesHeld: site.devices.length - devices.length,
   };
@@ -476,7 +478,7 @@ export function makeFeed(e: Env) {
     });
     // With no policy every text is held, so nothing of the site file goes either but the pending enrollment
     // (no words in it): still version 6.
-    let site: SiteFile = { ...C.EMPTY_SITE, pending: sr.site?.pending ?? null }, offersHeld: string[] = [];
+    let site: SiteFile = { ...C.EMPTY_SITE, pending: sr.site?.pending ?? null, talk: sr.site?.talk ?? null }, offersHeld: string[] = [];
     if (sr.site && policy) {
       const s = siteInput(sr.site, checked.map(({ x, t }) => ({ message: x.message, t })), policy);
       site = s.site;

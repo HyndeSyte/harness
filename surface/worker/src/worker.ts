@@ -13,7 +13,7 @@
 // no GitHub token and no record access, and has no way into the home network: it only checks a
 // signature and keeps one JSON document in a Durable Object, which compares and writes atomically.
 
-import { fromBase64, isIsoTime, isRevision, type Revision } from "../../shared/canonical";
+import { fromBase64, isIsoTime, isRevision, READ_VERSIONS, type Revision } from "../../shared/canonical";
 import { keyList, snapshotId, verifyVerdict, type Snapshot } from "../../shared/snapshot";
 import { DOWNGRADE } from "../../shared/v5";
 import { DOWNGRADE_V6 } from "../../shared/v6";
@@ -511,11 +511,15 @@ export const SIGNATURE_REFUSED =
 // browser or any cache on the way. One wrapper sets it (noStore, review round 1 of pull request 101,
 // item 7), on every response whatever its status or method; no route sets it itself.
 export const CACHE_CONTROL = "private, no-store";
-const json = (status: number, body: unknown) =>
+const json = (status: number, body: unknown, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers: { "content-type": "application/json; charset=utf-8", ...extra },
   });
+// Cain 0.29.0: the snapshot versions this Worker reads, on its answer to the link's queue read, so the link makes its
+// inbox key (and the feed builds version 7) only once the Worker deployed takes version 7. A Worker from before
+// sends no such header, and an App installed ahead of it keeps uploading version 6.
+export const READS_HEADER = "x-surface-reads";
 
 class Unavailable extends Error {}
 
@@ -1091,7 +1095,7 @@ async function getAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
   if (after === null || [...params.keys()].some((k) => k !== "after") || params.getAll("after").length !== 1)
     return json(400, { error: "the query must be exactly after=<seq>, a whole number (0 for everything)" });
   const r = await askQueue(env, "/answers/list", { after, now: deps.now() });
-  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries);
+  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries, { [READS_HEADER]: READ_VERSIONS.join(",") });
   if (r?.result === "unreadable") throw new Unavailable(QUEUE_UNREADABLE);
   throw new Unavailable("the answer queue could not be read");
 }

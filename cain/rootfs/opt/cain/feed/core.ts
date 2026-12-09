@@ -388,15 +388,18 @@ export const waitingKey = (w: Waiting | null, records?: string) =>
 // and the enrollment waiting on his tap (review round 2), so a settled answer, a new device or a new enrollment
 // uploads on the next tick, even under the same seq. With no site file the key is waitingKey's alone (the
 // snapshot then goes with EMPTY_SITE); with no rows (no DM known) it stays "none", as nothing is sent.
+// Cain 0.29.0: and a digest of the sealed talk when there is one, so a new entry in the thread uploads at once (a site
+// file with no talk keeps the key it had).
 export const siteKey = (s: SiteFile) =>
   `${s.seq}:${createHash("sha256").update(JSON.stringify([s.answers.map((a) => [a.nonce, a.state, a.why]), s.devices.map((d) => [d.id, d.label]),
-    s.pending ? [s.pending.id, s.pending.code] : null])).digest("hex").slice(0, 16)}`;
+    s.pending ? [s.pending.id, s.pending.code] : null])).digest("hex").slice(0, 16)}`
+  + (s.talk ? `:${createHash("sha256").update(JSON.stringify(s.talk)).digest("hex").slice(0, 16)}` : "");
 // Review round 2: what goes as the waiting file's `site` field when the link's site file is missing or malformed
 // (or no policy could be made): no offers, no answers, no devices, nothing pending. The snapshot stays version 6
 // whenever rows go up, never falling back to version 5: once a version 6 is stored, the Worker refuses an older
 // version at the same record revision (DOWNGRADE_V6) until the next record commit, so a fallback would hold
 // every live change until then. The site shows every row as a link to Discord meanwhile.
-export const EMPTY_SITE: Readonly<SiteFile> = Object.freeze({ v: 1, seq: 0, offers: {}, answers: [], devices: [], pending: null });
+export const EMPTY_SITE: Readonly<SiteFile> = Object.freeze({ v: 1, seq: 0, offers: {}, answers: [], devices: [], pending: null, talk: null });
 export const liveKey = (w: Waiting | null, s: SiteFile | null, records?: string) =>
   !w ? "none" : s ? createHash("sha256").update(`${waitingKey(w, records)}\0${siteKey(s)}`).digest("hex") : waitingKey(w, records);
 // The live number the snapshot carries (shared/v5.ts): seconds since the epoch when the rows last changed,

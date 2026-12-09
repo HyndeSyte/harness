@@ -533,6 +533,10 @@ without a device's box key, so it passes no word filter and needs none.
   two version 7 snapshots `live` decides.
 - **The Worker.** `POST /answers` also takes a `message` and a `box` envelope (checked by `envelopeProblem`),
   queued and read back like answers; `/devices` refuses them.
+- **Deploy order doesn't matter.** The Worker's answer to the Pi's queue read carries `x-surface-reads` (the
+  snapshot versions it reads). The link makes its inbox key, and so the feed builds version 7, only once that
+  header names 7: a Pi updated ahead of the site keeps uploading version 6, and a site deployed ahead of the Pi
+  shows talk only once the Pi sends it.
 - **The app.** On a device he added, the Talk sheet shows the conversation (his lines on the right, Cain's on the
   left, each named for a screen reader; an entry this device can't open says "Sent before this device could read
   the conversation"), then the box. Send seals his words for the inbox key with this device's box key, signs them

@@ -442,6 +442,13 @@ describe("the Pi's side: GET /answers?after=<seq> and POST /answers/ack {through
     }
     expect((await entriesOf(e)).length).toBe(1);
   });
+
+  test("the Pi's read says which snapshot versions this Worker reads, so the link sends version 7 only to a Worker that takes it", async () => {
+    at(0);
+    const e = env();
+    const r = await list(e, 0);
+    expect([r.status, r.headers.get("x-surface-reads")]).toEqual([200, "3,4,5,6,7"]);
+  });
 });
 
 describe("the queue's limits", () => {

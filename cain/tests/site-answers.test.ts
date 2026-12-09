@@ -141,8 +141,8 @@ describe("Cain 0.28.0: site.json", () => {
     t.site.refresh();
     let f = t.store.site();
     expect(f.seq).toBe(1);
-    // Exactly the six fields the feed takes (any other, or one missing, and it counts the file as absent).
-    expect(Object.keys(JSON.parse(readFileSync(t.store.sitePath, "utf8"))).sort()).toEqual(["answers", "devices", "offers", "pending", "seq", "v"]);
+    // Exactly the seven fields the feed takes (any other, or one missing, and it counts the file as absent); 0.29.0: talk.
+    expect(Object.keys(JSON.parse(readFileSync(t.store.sitePath, "utf8"))).sort()).toEqual(["answers", "devices", "offers", "pending", "seq", "talk", "v"]);
     expect(f.offers[a]).toEqual({ rev: t.rev(a), choices: [{ label: "Yes", strong: false }, { label: "Not now", strong: false }] });
     t.site.refresh();
     expect(t.store.site().seq).toBe(1);

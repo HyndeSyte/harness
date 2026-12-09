@@ -11,6 +11,7 @@ import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { livePolicy, readSite, siteInput } from "../rootfs/opt/cain/feed/main.ts";
 import { waitingText, WHY_HELD } from "../rootfs/opt/cain/surface/export/lib.ts";
 import type { SiteFile } from "../rootfs/opt/cain/surface/shared/v6.ts";
+import { makeBoxPair, newContentKey, rawOf, sealEntry, type Talk, talkProblem } from "../rootfs/opt/cain/surface/shared/talk.ts";
 
 const DM = "100000000000000001";
 const id = (n: number) => String(200000000000000000n + BigInt(n));
@@ -19,7 +20,7 @@ const NONCE = (n: number) => n.toString(16).padStart(32, "0");
 const DEV = (n: number) => n.toString(16).padStart(16, "0");
 const site = (o: Partial<SiteFile> = {}): SiteFile => ({
   v: 1, seq: 4, offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }, { label: "Not filed", strong: false }] } },
-  answers: [{ nonce: NONCE(1), state: "applied", why: null }], devices: [{ id: DEV(1), label: "Safari on iPhone" }], pending: null, ...o,
+  answers: [{ nonce: NONCE(1), state: "applied", why: null }], devices: [{ id: DEV(1), label: "Safari on iPhone" }], pending: null, talk: null, ...o,
 });
 // The policy as root makes it (feed/main.ts livePolicy), from the same kind of files the rig pins.
 const policy = livePolicy({ terms: Buffer.from("Juniper\n"), config: Buffer.from('{"owner_names": ["Robin"], "names": []}\n'), added: Buffer.from("") }, {})!;
@@ -38,7 +39,7 @@ describe("0.28.0: the link's site file", () => {
       [{ ...site(), answers: [{ nonce: "x", state: "applied", why: null }] }, "site.json: answers[0].nonce: not a fresh nonce"],
       [{ ...site(), devices: [{ id: DEV(1), label: "" }] }, "site.json: devices[0].label: not a line of at most 40 characters"],
       [{ ...site(), pending: { id: DEV(2), code: "123456" } }, "site.json: pending: code: not six digits as 123 456"],
-      [(({ pending: _p, ...r }) => r)(site()), "site.json: not exactly v, seq, offers, answers, devices and pending"],
+      [(({ pending: _p, ...r }) => r)(site()), "site.json: not exactly v, seq, offers, answers, devices, pending and talk"],
     ] as const) {
       writeFileSync(f, JSON.stringify(bad));
       expect(readSite(f)).toEqual({ site: null, why });
@@ -82,6 +83,7 @@ describe("0.28.0: the link's site file", () => {
       devices: [{ id: DEV(1), label: "Safari on iPhone" }],
       // A device id and six digits, nothing he wrote: never through the word rules (the code is digits by design).
       pending: { id: DEV(3), code: "123 456" },
+      talk: null,
     });
     expect(out.held).toEqual([
       `message ${id(2)}: offer left off: the row's text is held`,
@@ -117,9 +119,53 @@ describe("0.28.0: the link's site file", () => {
   });
 
   test("review round 2: the empty site file the feed sends when the link's is missing or malformed is version 6's, with nothing in it", () => {
-    expect(C.EMPTY_SITE).toEqual({ v: 1, seq: 0, offers: {}, answers: [], devices: [], pending: null });
+    expect(C.EMPTY_SITE).toEqual({ v: 1, seq: 0, offers: {}, answers: [], devices: [], pending: null, talk: null });
     expect(Object.isFrozen(C.EMPTY_SITE)).toBe(true);
     // It passes the exporter's own strict read, so the waiting file carrying it is never refused for it.
     expect(siteInput({ ...C.EMPTY_SITE }, [], policy).site).toEqual(C.EMPTY_SITE);
+  });
+});
+
+// Cain 0.29.0: the sealed talk on the site file passes through untouched (nothing in it is readable without a private
+// key, so no word rule runs on it), and joins the due key so a new entry uploads at once.
+async function sealedTalk(texts: string[]): Promise<Talk> {
+  const pi = await makeBoxPair(), dev = await makeBoxPair();
+  const boxes = { [DEV(1)]: await rawOf(dev.publicKey) };
+  const thread = [];
+  for (const [i, text] of texts.entries())
+    thread.push(await sealEntry(pi.privateKey, { id: id(100 + i), from: i % 2 ? "cain" : "you", at: new Date(Date.UTC(2026, 11, 9, 12, i)).toISOString(),
+      about: null, text: `${text} Juniper`, nonce: null, key: newContentKey() }, boxes));
+  return { inbox: await rawOf(pi.publicKey), thread };
+}
+
+describe("0.29.0: the talk on the link's site file", () => {
+  test("read whole, and passed to the exporter untouched: no word rule runs on sealed bytes", async () => {
+    const talk = await sealedTalk(["Can you look at the fence?", "Yes, tomorrow."]);
+    expect(talkProblem(talk)).toBeNull();
+    const d = mkdtempSync(join(tmpdir(), "feed-site-"));
+    const f = join(d, "site.json");
+    writeFileSync(f, JSON.stringify(site({ talk })));
+    const r = readSite(f);
+    expect(r.why).toBeNull();
+    expect(r.site!.talk).toEqual(talk);
+    const out = siteInput(r.site!, [], policy);
+    expect(out.site.talk).toEqual(talk);
+    // A site file with no talk field at all (from 0.28) reads as talk null.
+    const { talk: _t, ...old } = site();
+    writeFileSync(f, JSON.stringify(old));
+    expect(readSite(f).site!.talk).toBeNull();
+  });
+
+  test("the due key: a talk changes it, a new entry changes it again, the same talk keeps it; no talk keeps 0.28's key", async () => {
+    const w: C.Waiting = { dm: DM, rows: [{ message: id(1), text: "Is the packet filed?", posted: 1, item: null }] };
+    const k = C.liveKey(w, site());
+    // No talk: the key 0.28 made, so installing this uploads nothing new by itself.
+    expect(C.siteKey(site())).toMatch(/^4:[0-9a-f]{16}$/);
+    const one = await sealedTalk(["Can you look at the fence?"]);
+    const two: Talk = { inbox: one.inbox, thread: [...one.thread, ...(await sealedTalk(["x", "Yes, tomorrow."])).thread.slice(1)] };
+    const k1 = C.liveKey(w, site({ talk: one }));
+    expect(k1).not.toBe(k);
+    expect(C.liveKey(w, site({ talk: two }))).not.toBe(k1);
+    expect(C.liveKey(w, site({ talk: JSON.parse(JSON.stringify(one)) }))).toBe(k1);
   });
 });
