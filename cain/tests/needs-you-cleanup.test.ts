@@ -7,7 +7,7 @@ import { afterAll, describe, expect, mock, test } from "bun:test";
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
-import { noticeOver, noticeThing, retiredCard } from "../rootfs/opt/cain/link/core";
+import { noticeOver, noticeThing, RETIRED_DECISION, RETIRED_GRANT, retiredCard, RETRY_INSTALLED, RETRY_LATER, versionAtLeast } from "../rootfs/opt/cain/link/core";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { buildSnapshot, buildSnapshotForSigning, gateBuiltForSigning, keyIdOfPrivate, makeKeyPair, makePolicy, parseWaiting, privateKey, signGated, waitingText } from "../rootfs/opt/cain/surface/export/lib.ts";
 import * as SEAM from "../rootfs/opt/cain/surface/export/link-records.ts";
@@ -600,6 +600,8 @@ describe("Cain 0.28.2: every Needs you row reads as a current question", () => {
     ] }));
     const b = atRecords(f, () => buildSnapshotForSigning(record, policy, new Date(at), null, undefined, null, rows));
     expect(b.snapshot.version).toBe(5);
+    // Fix round 2: the run id binds the copy to its waiting file only; it never reaches the signed snapshot.
+    expect(JSON.stringify(b.snapshot)).not.toContain(RUN);
     const texts = Object.fromEntries((b.snapshot as any).waiting.map((w: { link: string; text: string }) => [w.link, w.text]));
     expect(texts[link("200000000000000011")]).toBe("A calendar card waits for your tap");
     expect(texts[link("200000000000000012")]).toBe("Cain asks you something: answer in Discord");
@@ -713,18 +715,27 @@ describe("Cain 0.28.2: every Needs you row reads as a current question", () => {
 
 });
 
-// Cain 0.28.2: an install-retry card closes when the change it offers no longer needs a retry, by Keeper's own record of
-// installs (GET /attempt/<id>): its own attempt passed, or an install of the same App from a later Ship card passed. Never by
-// its age. At most one line to Cain per attempt, none when its own change is installed, none while a newer live retry card
-// for the same attempt stays up, and the close is saved before any line goes.
-describe("Cain 0.28.2: a retry card closes once its install happened", () => {
+// Cain 0.28.2: an install-retry card closes when the change it offers is really installed, by Keeper's own records of installs
+// (GET /attempt/<id>). Fix round 2: its own attempt passed, or a passed install of the same App (Keeper's app field) whose target
+// version is the same or higher. Never by when anything was posted, never by its age; nothing Keeper can't say closes it; no line
+// to Cain for either close. The reads are bounded and run in parallel, apart from the sweep.
+describe("Cain 0.28.2: a retry card closes once its change is installed", () => {
   const ATTEMPT = "ship-41-harness-12345678";
+  const APP = "0fcc2575_harness";
+  type Rec = { status: string; app: string; to: string } | null | "hang" | "throw";
   const keeperRig = () => {
-    const keeper: Record<string, string> = {};
+    const keeper: Record<string, Rec> = {};
     const asked: string[] = [];
-    const r = rig({ extra: { attemptState: async (a: string) => { asked.push(a); return keeper[a] ?? "unknown"; } } });
+    const r = rig({ extra: { attemptRecord: (a: string) => {
+      asked.push(a);
+      const k = keeper[a];
+      if (k === "hang") return new Promise(() => {});
+      if (k === "throw") return Promise.reject(new Error("keeper down"));
+      return Promise.resolve(k ?? null);
+    } } });
     return { r, keeper, asked };
   };
+  const rec = (status: string, to: string, app = APP) => ({ status, app, to });
   const shipRec = (r: ReturnType<typeof rig>, n: number, pr: number, head: string) => {
     const s = r.state();
     s.messages[String(300000000000000000n + BigInt(n))] = { digest: "d", until: r.t.now + 30 * DAY, item: "P50", kind: "ship",
@@ -732,79 +743,150 @@ describe("Cain 0.28.2: a retry card closes once its install happened", () => {
       ship: { pr: `https://github.com/HyndeSyte/harness/pull/${pr}`, head } } as any;
     r.setState(s);
   };
-  const taken = (r: ReturnType<typeof rig>) => r.relayed.filter((l) => l.includes("offering to try the install"));
+  // One sweep starts the check against Keeper; once it is done, the next sweep takes the button off with the closed line.
+  const settle = async (r: ReturnType<typeof rig>) => { await r.link.sweep(); await r.link.retrySettled(); await r.link.sweep(); };
+  const INSTALLED = "Installed since, so there is nothing to try again.";
+  const NEWER = "A newer version of this App, which includes this change, was installed since, so there is nothing to try again.";
 
-  test("the Nov 27 record: an old retry card, from before 0.28.2, for a change Keeper says is installed, closes once with no line", async () => {
+  test("the Nov 27 record: an old retry card whose own attempt passed closes with its own line on the card, and nothing to Cain", async () => {
     const { r, keeper } = keeperRig();
     const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
-    // As 0.27.x wrote it on Nov 27: no expiry, and (older still) no posted time.
     const s = r.state();
     s.messages[id].expires = null;
     delete s.messages[id].posted;
     r.setState(s);
-    keeper[ATTEMPT] = "passed";
+    keeper[ATTEMPT] = rec("passed", "0.20.1");
     r.later(11 * DAY);
     const before = r.relayed.length;
-    await r.link.sweep();
-    expect(r.state().messages[id]).toMatchObject({ outcome: "expired", why: "Installed since, so there is nothing to try again." });
+    await settle(r);
+    expect(r.state().messages[id]).toMatchObject({ outcome: "expired", why: INSTALLED });
     expect(r.buttons(id)).toEqual([]);
+    expect(r.msg(id).content).toContain(INSTALLED);
+    expect(r.msg(id).content).not.toContain("Replaced");
     expect(C.listedInNeedsYou(r.state().messages[id], r.t.now)).toBe(false);
     r.later(DAY);
-    await r.link.sweep();
-    expect(r.state().messages[id].outcome).toBe("expired");
+    await settle(r);
     expect(r.relayed.slice(before)).toEqual([]);
   });
 
-  test("a retry card whose change isn't installed stays up, whatever its age and whatever Keeper can't say", async () => {
+  test("a retry whose target version is at or below a passed install of the same App closes, with its own line and nothing to Cain", async () => {
+    for (const newer of ["0.20.1", "0.20.2", "0.21.0", "1.0.0"]) {
+      const { r, keeper } = keeperRig();
+      shipRec(r, 1, 50, "d".repeat(40));                 // posted BEFORE the retry card: post times don't matter
+      keeper["ship-50-harness-dddddddd"] = rec("passed", newer);
+      r.later(MIN);
+      const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+      keeper[ATTEMPT] = rec("aborted", "0.20.1");
+      const before = r.relayed.length;
+      r.later(HOUR);
+      await settle(r);
+      expect([newer, r.state().messages[id].outcome, r.state().messages[id].why]).toEqual([newer, "expired", NEWER]);
+      expect(r.msg(id).content).toContain(NEWER);
+      expect(r.relayed.slice(before)).toEqual([]);
+    }
+  });
+
+  test("a later-posted Ship card for an OLDER version that passed doesn't close it; nor another App's, nor a failed one", async () => {
     const { r, keeper } = keeperRig();
     const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
-    keeper[ATTEMPT] = "aborted";
-    r.later(MIN);
-    shipRec(r, 1, 50, "d".repeat(40));           // a later Ship card of the same App, whose install Keeper never recorded
+    keeper[ATTEMPT] = rec("aborted", "0.20.1");
+    r.later(HOUR);
+    shipRec(r, 1, 50, "d".repeat(40));
+    keeper["ship-50-harness-dddddddd"] = rec("passed", "0.20.0");       // older: the change may not be in it
     shipRec(r, 2, 51, "e".repeat(40));
-    keeper["ship-51-harness-eeeeeeee"] = "rolled back";
-    keeper["ship-51-cain-eeeeeeee"] = "passed";   // another App's install says nothing about this one
-    for (let i = 0; i < 4; i++) { r.later(3 * DAY); await r.link.sweep(); }
+    keeper["ship-51-harness-eeeeeeee"] = rec("passed", "0.9.99");       // by number, not by text
+    keeper["ship-51-cain-eeeeeeee"] = rec("passed", "0.30.0", "0fcc2575_cain");
+    shipRec(r, 3, 52, "f".repeat(40));
+    keeper["ship-52-harness-ffffffff"] = rec("rolled back", "0.21.0");
+    shipRec(r, 4, 53, "a".repeat(40));
+    keeper["ship-53-harness-aaaaaaaa"] = rec("passed", "0.22.0", "0fcc2575_cain");   // Keeper says another App
+    for (let i = 0; i < 4; i++) { r.later(3 * DAY); await settle(r); }
     expect(r.state().messages[id].outcome).toBeUndefined();
     expect(r.buttons(id)).toEqual(["Try again"]);
-    expect(taken(r)).toEqual([]);
-    // Without a keeper token the link can't tell, so nothing closes by this rule.
+  });
+
+  test("Keeper unreachable, slow, 404 or without a version keeps it open, and a slow Keeper delays no other close", async () => {
+    for (const own of [null, "hang", "throw", { status: "aborted", app: APP, to: "" }, { status: "aborted", app: APP, to: "v0.20.1" },
+      { status: "aborted", app: "", to: "0.20.1" }] as Rec[]) {
+      const { r, keeper } = keeperRig();
+      const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+      keeper[ATTEMPT] = own;
+      shipRec(r, 1, 50, "d".repeat(40));
+      keeper["ship-50-harness-dddddddd"] = rec("passed", "9.0.0");
+      r.later(HOUR);
+      await settle(r);
+      expect([own, r.state().messages[id].outcome]).toEqual([own, undefined]);
+    }
+    // The newer install itself unknown, hung or without a version: open.
+    for (const other of [null, "hang", { status: "passed", app: APP, to: "" }] as Rec[]) {
+      const { r, keeper } = keeperRig();
+      const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+      keeper[ATTEMPT] = rec("aborted", "0.20.1");
+      shipRec(r, 1, 50, "d".repeat(40));
+      keeper["ship-50-harness-dddddddd"] = other;
+      r.later(HOUR);
+      await settle(r);
+      expect([other, r.state().messages[id].outcome]).toEqual([other, undefined]);
+    }
+    // No keeper token: nothing closes by this rule.
     const bare = rig();
     const b = (await bare.link.retryCard(ATTEMPT, "claim")).message!;
     bare.later(12 * DAY);
     await bare.link.sweep();
     expect(bare.state().messages[b].outcome).toBeUndefined();
-  });
-
-  test("two cards for one attempt, closed by a later install of the same App: one line, naming the whole attempt, never again", async () => {
+    // A Keeper that never answers: the sweep itself doesn't wait for it, so another card's close goes up at once.
     const { r, keeper } = keeperRig();
-    const head41 = "12345678" + "a".repeat(32);
-    shipRec(r, 1, 41, head41);                   // the Ship card this attempt came from: the line names its full head
-    r.later(MIN);
-    const first = (await r.link.retryCard(ATTEMPT, "claim")).message!;
-    r.later(MIN);
-    const second = (await r.link.retryCard(ATTEMPT, "cancel")).message!;
-    r.later(HOUR);
-    shipRec(r, 2, 50, "d".repeat(40));
-    keeper["ship-50-harness-dddddddd"] = "passed";
-    r.later(HOUR);
-    await r.link.sweep();
+    const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+    keeper[ATTEMPT] = "hang";
     const s = r.state();
-    for (const id of [first, second]) expect(s.messages[id]).toMatchObject({ outcome: "expired", why: "A newer change of this App was installed since, so this card is closed." });
-    expect(s.retryNoted).toEqual([ATTEMPT]);
-    const lines = taken(r);
-    expect(lines.length).toBe(1);
-    expect(lines[0]).toContain(`keeper attempt ${ATTEMPT}`);
-    expect(lines[0]).toContain(`repository HyndeSyte/harness, pull request 41, head ${head41}, App Harness`);
-    expect(lines[0]).toContain("pull request 50");
-    expect(lines[0]).not.toContain("?");
-    // Later sweeps, and a restart, say nothing more.
+    const other = "400000000000000077";
+    s.messages[other] = { digest: "d", until: r.t.now + 30 * DAY, buttons: true, item: "P8", kind: "ask", question: "Q2", posted: r.t.now,
+      expires: r.t.now + MIN, labels: ["Filed"], q: { q: "Is the packet filed?", options: ["Filed"], used: false } } as any;
+    r.setState(s);
+    r.later(HOUR);
+    const t0 = Date.now();
+    await r.link.sweep();
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(r.state().messages[other].outcome).toBe("expired");
+    const t1 = Date.now();
+    await r.link.retrySettled();                        // bounded: done within RETRY_LOOKUP_MS
+    expect(Date.now() - t1).toBeLessThan(6_000);
+    expect(r.state().messages[id].outcome).toBeUndefined();
+  }, 30_000);
+
+  test("the reads run in parallel: many hung lookups finish within one bound", async () => {
+    const { r, keeper, asked } = keeperRig();
+    await r.link.retryCard(ATTEMPT, "claim");
+    keeper[ATTEMPT] = "hang";
+    for (let n = 1; n <= 6; n++) { const h = String(n).repeat(40); shipRec(r, n, 60 + n, h); keeper[`ship-${60 + n}-harness-${h.slice(0, 8)}`] = "hang"; }
     r.later(HOUR);
     await r.link.sweep();
-    r.restart();
-    r.later(HOUR);
-    await r.link.sweep();
-    expect(taken(r).length).toBe(1);
+    const t1 = Date.now();
+    await r.link.retrySettled();
+    expect(Date.now() - t1).toBeLessThan(6_000);
+    expect(asked.length).toBe(7);
+  }, 20_000);
+
+  test("fresh state: a close applies only to a record still open, with its button, for the attempt that was checked", async () => {
+    for (const change of ["answered", "buttons", "attempt"] as const) {
+      let release!: () => void;
+      const gate = new Promise<void>((ok) => { release = ok; });
+      const keeper: Record<string, Rec> = {};
+      const r = rig({ extra: { attemptRecord: async (a: string) => { await gate; return keeper[a] as any ?? null; } } });
+      const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
+      keeper[ATTEMPT] = rec("passed", "0.20.1");
+      r.later(HOUR);
+      await r.link.sweep();                             // the check is now waiting on Keeper
+      const s = r.state();
+      if (change === "answered") { s.messages[id].outcome = "answered"; s.messages[id].why = "answered"; }
+      if (change === "buttons") s.messages[id].buttons = false;
+      if (change === "attempt") s.messages[id].retry = { attempt: "ship-42-harness-87654321", what: "claim" };
+      r.setState(s);
+      release();
+      await r.link.retrySettled();
+      const m = r.state().messages[id];
+      expect([change, m.why ?? null]).toEqual([change, change === "answered" ? "answered" : null]);
+    }
   });
 
   test("an attempt id that doesn't parse never closes by this rule, and Keeper isn't asked about it", async () => {
@@ -815,32 +897,63 @@ describe("Cain 0.28.2: a retry card closes once its install happened", () => {
     s.messages[id].retry = { attempt: bad, what: "claim" };
     s.messages[id].question = `retry:${bad}`;
     r.setState(s);
-    keeper[bad] = "passed";
+    keeper[bad] = rec("passed", "0.20.1");
     r.later(MIN);
     shipRec(r, 1, 50, "d".repeat(40));
-    keeper["ship-50-harness-dddddddd"] = "passed";
+    keeper["ship-50-harness-dddddddd"] = rec("passed", "9.0.0");
     r.later(12 * DAY);
-    await r.link.sweep();
+    await settle(r);
     expect(r.state().messages[id].outcome).toBeUndefined();
     expect(asked).toEqual([]);
-    expect(taken(r)).toEqual([]);
   });
 
-  test("a newer live retry card for the same attempt keeps the older one's line from going", async () => {
-    const { r, keeper } = keeperRig();
-    const older = (await r.link.retryCard(ATTEMPT, "claim")).message!;
-    r.later(HOUR);
-    shipRec(r, 1, 50, "d".repeat(40));
-    keeper["ship-50-harness-dddddddd"] = "passed";
-    r.later(HOUR);
-    const newer = (await r.link.retryCard(ATTEMPT, "cancel")).message!;   // went up after that install: it still offers the retry
-    r.later(HOUR);
-    await r.link.sweep();
+  test("no note to Cain and no bookkeeping for it: the relay line and retryNoted are gone", () => {
+    const core = readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "link", "core.ts"), "utf8");
+    expect(core).not.toContain("retryNoted");
+    expect(core).not.toContain("offering to try the install");
+    const fn = core.slice(core.indexOf("private async retryInstalls"), core.indexOf("// Which live cards stopped mattering"));
+    expect(fn).not.toContain("posted");
+    expect(fn).not.toContain("until");
+    expect(fn).not.toContain("REMEMBER_MS");
+    expect(fn).not.toContain("relay");
+  });
+
+  test("versionAtLeast compares by number and refuses anything but X.Y.Z", () => {
+    expect(versionAtLeast("0.10.0", "0.9.9")).toBe(true);
+    expect(versionAtLeast("0.9.9", "0.10.0")).toBe(false);
+    expect(versionAtLeast("1.2.3", "1.2.3")).toBe(true);
+    expect(versionAtLeast("1.2", "1.2.0")).toBeNull();
+    expect(versionAtLeast("01.2.3", "1.2.3")).toBeNull();
+    expect(versionAtLeast("1.2.3-rc1", "1.2.3")).toBeNull();
+  });
+});
+
+// Fix round 2 of 0.28.2: each new close reason shows its own closed line on the card, never "Replaced" or a default.
+describe("fix round 2 of 0.28.2: each new close shows its own line", () => {
+  test("installed, newer installed, retired decision and retired grant each render their own line", async () => {
+    const r = rig();
     const s = r.state();
-    expect(s.messages[older]).toMatchObject({ outcome: "expired", why: "A newer change of this App was installed since, so this card is closed." });
-    expect(s.messages[newer].outcome).toBeUndefined();
-    expect(r.buttons(newer)).toEqual(["Try again"]);
-    expect(taken(r)).toEqual([]);
-    expect(s.retryNoted ?? []).toEqual([]);
+    const lines: Record<string, string> = {};
+    const mk = async (why: string, extra: Record<string, unknown>) => {
+      const id = (await r.link.retryCard(`ship-${40 + Object.keys(lines).length}-harness-12345678`, "claim")).message!;
+      const st = r.state();
+      Object.assign(st.messages[id], extra, { outcome: "expired", why });
+      r.setState(st);
+      lines[id] = why;
+    };
+    void s;
+    await mk(RETRY_INSTALLED, {});
+    await mk(RETRY_LATER, {});
+    await mk(RETIRED_DECISION, { kind: "ask", retry: undefined, question: "", item: "P100", q: { q: "a change", options: ["Hold it"], used: false },
+      decision: { id: "pr-49#3", key: "pr-49" } });
+    await mk(RETIRED_GRANT, { kind: "ask", retry: undefined, question: "grant:pr-46", item: "P101", q: { q: "Grant?", options: ["No"], used: false },
+      grant: { key: "pr-46", rounds: 1 } });
+    await r.link.sweep();
+    for (const [id, why] of Object.entries(lines)) {
+      expect(r.buttons(id)).toEqual([]);
+      expect(r.msg(id).content).toContain(why);
+      expect(r.msg(id).content).not.toContain("Replaced");
+    }
+    expect(new Set(Object.values(lines)).size).toBe(4);
   });
 });

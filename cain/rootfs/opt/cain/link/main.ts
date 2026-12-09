@@ -72,7 +72,7 @@ import { ensureStop, readStop, TRUST_DIR, writeStop } from "../stop";
 import { KEEPER_SENT, noteAt } from "../gate/held";
 import { readHosts } from "../gate/hosts";
 import { appendGate, GATE_LOG, GATE_LOG_MAX } from "../gate/log";
-import { discordError, Link, Protocol, PULL, type Pull, type State } from "./core";
+import { discordError, Link, Protocol, PULL, type Pull, RETRY_LOOKUP_MS, type State } from "./core";
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
 import { facts, headChecks, inMain, land, landingLog, onlyMainAt, type MergeDeps } from "./merge";
@@ -265,13 +265,16 @@ const link = new Link({
   relay: (text) => appendSynced(QUEUE, JSON.stringify({ text: text.replace(/[\r\n\t]+/g, " ").slice(0, 1000) }) + "\n"),
   record: () => ({ pending: readOr(`${RECORD}/state/PENDING.md`), holds: readOr(HOLDS) }),
   pull: pullNow,
-  // Cain 0.28.2: Keeper's own record of one install attempt, for closing a retry card once that change, or a later one of the
-  // same App, is installed (core.ts retryInstalls). Read only; no token, no answer or an answer that isn't about that attempt: null.
-  attemptState: async (attempt: string) => {
+  // Cain 0.28.2: Keeper's own record of one install attempt, for closing a retry card once that change is installed, itself or
+  // in a version of the same App at least as high (core.ts retryInstalls). Read only, bounded (RETRY_LOOKUP_MS). Fix round 2:
+  // its status, App and target version (to_version), all from Keeper's answer; no token, no answer, 404, an answer about another
+  // attempt or one missing any of these: null.
+  attemptRecord: async (attempt: string) => {
     if (!KEEPER_TOKEN) return null;
-    const r = await keeperCall(KEEPER_BASE, KEEPER_TOKEN, `/attempt/${attempt}`);
-    if (r?.status === 404) return "unknown";
-    return r?.status === 200 && r.body?.id === attempt && typeof r.body?.status === "string" ? r.body.status : null;
+    const r = await keeperCall(KEEPER_BASE, KEEPER_TOKEN, `/attempt/${attempt}`, undefined, RETRY_LOOKUP_MS);
+    const b = r?.status === 200 ? r.body : null;
+    return b && b.id === attempt && typeof b.status === "string" && typeof b.app === "string" && typeof b.to_version === "string"
+      ? { status: b.status, app: b.app, to: b.to_version } : null;
   },
   tz: process.env.CHECKIN_TZ ?? "America/New_York",
   stop: { read: () => readStop(), write: (stopped, at) => writeStop(stopped, at) },

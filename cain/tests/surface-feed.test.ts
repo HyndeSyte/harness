@@ -1468,6 +1468,21 @@ describe("0.27.0: what waits on his tap", () => {
     expect(JSON.parse(next.rc).run).toBe(JSON.parse(next.w).run);
   });
 
+  test("fix round 2 of 0.28.2: two ticks over unchanged records upload once: each run's fresh run id makes no new upload", async () => {
+    const r = await enabled();
+    mkdirSync(join(r.e.link, ".."), { recursive: true });
+    const t0 = Date.parse("2026-12-01T00:00:00Z");
+    writeFileSync(r.e.link, JSON.stringify(state({
+      [id(1)]: ask({ posted: t0 + 2, expires: t0 + 30 * C.DAY }),
+      [id(2)]: rec({ kind: "notice", item: "none", question: "rotation:x", buttons: true, expires: null, posted: t0 + 1 }),
+    })));
+    expect(await r.tick()).toBe("uploaded");
+    const n = r.puts().length;
+    expect(await r.tick()).toBe("up to date");
+    expect(await r.tick()).toBe("up to date");
+    expect(r.puts().length).toBe(n);
+  });
+
   test("fix round 1 of 0.28.2: a records copy that can't be written is reported and left out; the waiting file and the upload still go", async () => {
     const r = await enabled();
     mkdirSync(join(r.e.link, ".."), { recursive: true });
