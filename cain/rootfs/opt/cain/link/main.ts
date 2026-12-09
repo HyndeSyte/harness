@@ -72,7 +72,7 @@ import { ensureStop, readStop, TRUST_DIR, writeStop } from "../stop";
 import { KEEPER_SENT, noteAt } from "../gate/held";
 import { readHosts } from "../gate/hosts";
 import { appendGate, GATE_LOG, GATE_LOG_MAX } from "../gate/log";
-import { discordError, Link, Protocol, PULL, type Pull, readCompare, RETRY_LOOKUP_MS, type State } from "./core";
+import { discordError, Link, Protocol, PULL, type Pull, type State } from "./core";
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
 import { facts, headChecks, inMain, land, landingLog, onlyMainAt, type MergeDeps } from "./merge";
@@ -265,30 +265,6 @@ const link = new Link({
   relay: (text) => appendSynced(QUEUE, JSON.stringify({ text: text.replace(/[\r\n\t]+/g, " ").slice(0, 1000) }) + "\n"),
   record: () => ({ pending: readOr(`${RECORD}/state/PENDING.md`), holds: readOr(HOLDS) }),
   pull: pullNow,
-  // Cain 0.28.2: Keeper's own record of one install attempt, for closing a retry card once that change is installed, itself or
-  // in a strictly higher version of the same App whose head contains it (core.ts retryInstalls). Read only, bounded
-  // (RETRY_LOOKUP_MS). Its status, App, target version (to_version) and, fix round 3, its full head when Keeper's answer carries
-  // one; no token, no answer, 404, an answer about another attempt or one missing any of these: null.
-  attemptRecord: async (attempt: string) => {
-    if (!KEEPER_TOKEN) return null;
-    const r = await keeperCall(KEEPER_BASE, KEEPER_TOKEN, `/attempt/${attempt}`, undefined, RETRY_LOOKUP_MS);
-    const b = r?.status === 200 ? r.body : null;
-    if (!(b && b.id === attempt && typeof b.status === "string" && typeof b.app === "string" && typeof b.to_version === "string")) return null;
-    const head = typeof b.head === "string" ? b.head.toLowerCase() : undefined;
-    return { status: b.status, app: b.app, to: b.to_version, ...(head !== undefined ? { head } : {}) };
-  },
-  // Fix round 3 of 0.28.2: GitHub's compare of two full heads in HyndeSyte/harness (base...head), through the same unauthenticated
-  // API the link already reads pull requests with. Its status only when GitHub answers 200 with that base commit;
-  // anything else (a refusal, a rate limit, a timeout, another shape): null, so nothing closes.
-  compare: async (base: string, head: string) => {
-    if (!/^[0-9a-f]{40}$/.test(base) || !/^[0-9a-f]{40}$/.test(head)) return null;
-    try {
-      const r = await fetch(`https://api.github.com/repos/${SHIP_REPO}/compare/${base}...${head}`, { redirect: "error",
-        signal: AbortSignal.timeout(RETRY_LOOKUP_MS),
-        headers: { accept: "application/vnd.github+json", "user-agent": "cain-link", "x-github-api-version": "2022-11-28" } });
-      return readCompare(r.status, r.status === 200 ? await r.json().catch(() => null) : null, base);
-    } catch { return null; }
-  },
   tz: process.env.CHECKIN_TZ ?? "America/New_York",
   stop: { read: () => readStop(), write: (stopped, at) => writeStop(stopped, at) },
   signShip: shipPriv ? (claim) => makeToken(claim, (data) => edSign(null, data, shipPriv)) : undefined,

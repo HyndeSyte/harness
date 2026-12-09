@@ -139,35 +139,6 @@ const GRANT_REFUSED = "Nothing was granted: ";
 // Cain 0.19.1: grant cards and the review cap's ship-or-hold card are retired by the owner's review rule
 // (R-013, Nov 26, 2026). A tap on one still up writes nothing; the card loses its buttons and says this.
 export const RETIRED_GRANT = "Extra review rounds are retired, so nothing was granted.";
-// Cain 0.28.2: what a retry card says once the link closes it because an install happened (retryInstalls).
-export const RETRY_INSTALLED = "Installed since, so there is nothing to try again.";
-export const RETRY_LATER = "A newer version of this App, which includes this change, was installed since, so there is nothing to try again.";
-// Fix round 2 of 0.28.2: how long one read of Keeper's record of an attempt may take; past it the answer counts as none.
-export const RETRY_LOOKUP_MS = 4_000;
-// Fix round 3 of 0.28.2: at most this many Keeper and GitHub reads of one retry check run at once.
-export const RETRY_PARALLEL = 4;
-// Fix round 2 of 0.28.2: Keeper's own record of one install attempt (GET /attempt/<id>): its status, its App (Keeper's slug) and
-// the version it installs (to_version). Fix round 3: its full head too, when Keeper's answer carries one.
-export interface AttemptRecord { status: string; app: string; to: string; head?: string }
-const SEMVER = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
-// An App's slug as Keeper names it (0fcc2575_harness); the part after the 8-hex prefix is the App in an attempt id.
-const SLUG = /^[0-9a-f]{8}_([a-z0-9_]{1,64})$/;
-// Fix round 3: whether version a is strictly higher than b, by number (X.Y.Z); null when either isn't a plain X.Y.Z.
-export function versionAbove(a: string, b: string): boolean | null {
-  const x = SEMVER.exec(a), y = SEMVER.exec(b);
-  if (!x || !y) return null;
-  for (let i = 1; i <= 3; i++) { const d = Number(x[i]) - Number(y[i]); if (d) return d > 0; }
-  return false;
-}
-// Fix round 3 of 0.28.2: GitHub's answer to compare base...head, as the retry check reads it: its status only when GitHub answered
-// 200 about that very base commit; a refusal or rate limit (403, 429), any other status or shape: null, so nothing closes.
-export function readCompare(status: number, body: any, base: string): string | null {
-  if (status !== 200 || !body || body.base_commit?.sha !== base || typeof body.status !== "string") return null;
-  return body.status;
-}
-const attemptOk = (r: AttemptRecord | null | undefined): r is AttemptRecord =>
-  !!r && typeof r.status === "string" && typeof r.app === "string" && SLUG.test(r.app) && typeof r.to === "string" && SEMVER.test(r.to)
-  && (r.head === undefined || typeof r.head === "string");
 export const RETIRED_DECISION = "This choice is retired: a change with something serious left after its last review is held, and nothing was recorded.";
 const RETIRED_CAP = "the owner's review rule at the cap: a change whose last round left something serious is held, with one line to him, and he is never asked about rounds or risk";
 // Second review of 0.18.0: a passing failure at his Grant tap (the holds file, the runner's records or the pull
@@ -859,7 +830,6 @@ export function retiredCard(m: Shown): "decision" | "grant" | null {
 }
 function outcomeLine(m: Shown | undefined): string {
   if (!m) return EXPIRED;
-  if (m.retry && m.outcome === "expired" && (m.why === RETRY_INSTALLED || m.why === RETRY_LATER)) return m.why;
   if (m.kind === "morning" || m.kind === "notice" || m.kind === "plain" || m.why === MOVED || m.why === REPOSTED) return "";
   if (m.outcome === "answered") return m.label ? `You answered: ${m.label}` : m.words ? "You answered in a message" : "Answered";
   // An older Stop notice, once a newer one carries the button that counts.
@@ -937,15 +907,6 @@ export interface Deps {
   log?: (line: string) => void;
   record?: () => RecordFiles;                                      // PENDING.md and the keeper's holds
   pull?: (pr: string) => Promise<Pull | null>;                     // a pull request now; null: can't tell
-  // Cain 0.28.2: Keeper's own record of one install attempt (GET /attempt/<id>, read only): its status as Keeper says it
-  // ("passed": installed, and its watch after the install passed), its App and the version it installs. Fix round 2: null when
-  // Keeper has no such attempt, can't be read, or its answer lacks any of these. Absent: no keeper token, so a retry card
-  // never closes for an install.
-  attemptRecord?: (attempt: string) => Promise<AttemptRecord | null>;
-  // Fix round 3 of 0.28.2: GitHub's compare of two full heads of HyndeSyte/harness (base...head), read only: its status
-  // ("identical", "ahead", "behind" or "diverged"), null when it fails, times out or is rate limited. Absent: a retry card never
-  // closes for a later version.
-  compare?: (base: string, head: string) => Promise<string | null>;
   tz?: string;                                                     // the check-ins' zone
   stop?: { read: () => StopState; write: (stopped: boolean, at: number) => void };   // Stop everything
   signShip?: (claim: Claim) => string | null;                      // his Ship tap as a token; null: no key
@@ -1215,12 +1176,6 @@ export class Link {
   private keyLocks = new Map<string, Promise<void>>();   // one operation at a time for each grant change key (underKey)
   private sweeping = false;
   private headChecked = new Map<string, number>();
-  private retryChecked = new Map<string, number>();   // Cain 0.28.2: when each retry card was last checked against Keeper
-  private retryRun: Promise<void> | null = null;      // fix round 2 of 0.28.2: the check against Keeper running now, apart from the sweep
-  // Fix round 3 of 0.28.2: closes the check found, for decide to fold in; Keeper's passed records and proven containments (terminal).
-  private retryFound = new Map<string, { attempt: string; why: string }>();
-  private retryPassed = new Map<string, AttemptRecord>();
-  private retryContained = new Set<string>();
   private going = new Map<number, Promise<Put>>();   // cards being put up now (putUp)
   private cainWaits = new Set<number>();             // cards Cain's show waits on now: a lapse found meanwhile is his to hear
   private limitedAt = -Infinity;                     // when Discord last rate-limited the link
@@ -4869,135 +4824,6 @@ export class Link {
     this.log(`looked over the cards already posted: ${found.length} with buttons`);
   }
 
-  // Cain 0.28.2: which open install-retry cards no longer offer anything, by Keeper's own record of installs (GET /attempt/<id>).
-  // A retry card is for one keeper attempt A, ship-<pull request>-<App>-<head's first 8 hex> (or drill-...). Fix round 3: it closes
-  // only on proof that the change it offers is installed, never by when anything was posted:
-  // - Keeper's record of A itself says "passed" (installed, and its watch after the install passed): RETRY_INSTALLED;
-  // - or, for a ship- card only, Keeper has a passed ship- attempt B of the same App whose to_version is strictly higher than A's,
-  //   and GitHub's compare A...B answers identical or ahead, so B's full head is A's or a descendant of it: RETRY_LATER.
-  // Both Keeper records must name the App in A's own id (Keeper's slug, its 8-hex prefix off). Only "passed" counts as installed.
-  // A full head comes from the link's Ship records of HyndeSyte/harness (SHIP_REPOS) and from Keeper's record when it carries one;
-  // two different full heads behind one 8-hex prefix make it unrecoverable. A drill attempt never takes part in the version rule,
-  // either way. Anything not proven keeps the card up: no token, no answer within RETRY_LOOKUP_MS, an unknown or missing record,
-  // no version or App, an equal or lower version, a compare that fails, is rate limited or answers diverged or behind.
-  // At most RETRY_PARALLEL Keeper and GitHub reads run at once, each card's own attempt first; a "passed" record and a proven
-  // containment are remembered, so they aren't asked again. This runs outside the sweep and saves nothing: its closes wait in
-  // retryFound for decide, which applies each to its own freshly loaded record only while that is open, has its button and names
-  // the same attempt, and the button comes off through stripDue like any other close.
-  private startRetryCheck(now: number): void {
-    if (this.retryRun || !this.d.attemptRecord) return;
-    this.retryRun = this.retryInstalls(now)
-      .catch((e) => this.log(`couldn't check the retry cards against Keeper: ${String(e).slice(0, 80)}`))
-      .finally(() => { this.retryRun = null; });
-  }
-  // For tests: resolves once the check against Keeper running now (if any) is done.
-  async retrySettled(): Promise<void> { while (this.retryRun) await this.retryRun; }
-
-  private async retryInstalls(now: number): Promise<void> {
-    const look = this.d.attemptRecord;
-    if (!look) return;
-    const all = this.d.load().messages;
-    const due: { id: string; attempt: string; kind: string; pr: number; app: string; head8: string }[] = [];
-    for (const [id, m] of Object.entries(all)) {
-      if (m.kind !== "notice" || !m.retry || m.buttons !== true || m.outcome || !noticeThing(m)) continue;
-      const p = RETRY_ATTEMPT.exec(m.retry.attempt);
-      if (!p || this.retryFound.get(id)?.attempt === m.retry.attempt) continue;
-      if ((this.retryChecked.get(id) ?? -Infinity) + HEAD_EVERY_MS > now) continue;
-      this.retryChecked.set(id, now);
-      const attempt = m.retry.attempt;
-      due.push({ id, attempt, kind: attempt.startsWith("drill-") ? "drill" : "ship", pr: Number(p[1]), app: p[2], head8: attempt.slice(-8) });
-    }
-    if (!due.length) return;
-    // One cap over every Keeper and GitHub read of this check.
-    let running = 0;
-    const queue: (() => void)[] = [];
-    const capped = async <T>(f: () => Promise<T>): Promise<T> => {
-      if (running >= RETRY_PARALLEL) await new Promise<void>((go) => queue.push(go));
-      running++;
-      try { return await f(); } finally { running--; queue.shift()?.(); }
-    };
-    const bounded = <T>(f: () => Promise<T>) => capped(() => new Promise<T | null>((done) => {
-      const timer = setTimeout(() => done(null), RETRY_LOOKUP_MS);
-      f().then((r) => done(r), () => done(null)).finally(() => clearTimeout(timer));
-    }));
-    // Each attempt is asked at most once per check (and never again once it passed).
-    const asked = new Map<string, Promise<AttemptRecord | null>>();
-    const record = (a: string): Promise<AttemptRecord | null> => {
-      const kept = this.retryPassed.get(a);
-      if (kept) return Promise.resolve(kept);
-      let p = asked.get(a);
-      if (!p) {
-        p = bounded(() => look(a)).then((r) => {
-          if (!attemptOk(r)) return null;
-          if (r.status === "passed") this.retryPassed.set(a, r);
-          return r;
-        });
-        asked.set(a, p);
-      }
-      return p;
-    };
-    // The full heads the link's Ship records name, per pull request (HyndeSyte/harness only).
-    const heads = new Map<number, Set<string>>();
-    for (const x of Object.values(all)) {
-      if (x.kind !== "ship" || !x.ship || typeof x.ship.pr !== "string" || typeof x.ship.head !== "string") continue;
-      const u = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d{1,9})$/.exec(x.ship.pr);
-      if (!u || !SHIP_REPOS.has(`${u[1]}/${u[2]}`.toLowerCase()) || !/^[0-9a-f]{40}$/i.test(x.ship.head)) continue;
-      const pr = Number(u[3]);
-      if (!heads.has(pr)) heads.set(pr, new Set());
-      heads.get(pr)!.add(x.ship.head.toLowerCase());
-    }
-    // A's full head, or null when it can't be recovered (none, or two behind one prefix, or Keeper naming another).
-    const fullHead = (pr: number, head8: string, r: AttemptRecord): string | null => {
-      const found = new Set([...(heads.get(pr) ?? [])].filter((h) => h.startsWith(head8)));
-      if (r.head !== undefined) {
-        if (!/^[0-9a-f]{40}$/.test(r.head) || !r.head.startsWith(head8)) return null;
-        found.add(r.head);
-      }
-      return found.size === 1 ? [...found][0] : null;
-    };
-    const ownApp = (r: AttemptRecord, app: string) => SLUG.exec(r.app)?.[1] === app;
-    // Each card's own attempt first.
-    const own = new Map<string, AttemptRecord | null>();
-    await Promise.all(due.map(async (d) => { own.set(d.id, await record(d.attempt)); }));
-    const later: { d: (typeof due)[number]; a: AttemptRecord; head: string }[] = [];
-    for (const d of due) {
-      const a = own.get(d.id);
-      if (!a || !ownApp(a, d.app)) continue;
-      if (a.status === "passed") {
-        this.retryFound.set(d.id, { attempt: d.attempt, why: RETRY_INSTALLED });
-        this.log(`the retry card for ${d.attempt} closes: Keeper says that install passed`);
-        continue;
-      }
-      if (d.kind !== "ship") continue;                 // a drill card closes only on its own pass
-      const head = fullHead(d.pr, d.head8, a);
-      if (head) later.push({ d, a, head });
-    }
-    await Promise.all(later.map(async ({ d, a, head }) => {
-      // The ship- attempts the link's Ship records name for this App, A itself left out.
-      const cands: { attempt: string; pr: number; head8: string }[] = [];
-      for (const [pr, set] of heads) for (const h of set) {
-        const attempt = `ship-${pr}-${d.app}-${h.slice(0, 8)}`;
-        if (attempt !== d.attempt && !cands.some((c) => c.attempt === attempt)) cands.push({ attempt, pr, head8: h.slice(0, 8) });
-      }
-      const found = await Promise.all(cands.map(async (c) => ({ c, b: await record(c.attempt) })));
-      for (const { c, b } of found) {
-        if (!b || b.status !== "passed" || b.app !== a.app || !ownApp(b, d.app) || versionAbove(b.to, a.to) !== true) continue;
-        const bHead = fullHead(c.pr, c.head8, b);
-        if (!bHead) continue;
-        const key = `${head}...${bHead}`;
-        if (!this.retryContained.has(key)) {
-          const cmp = this.d.compare;
-          const said = cmp ? await bounded(() => cmp(head, bHead)) : null;
-          if (said !== "identical" && said !== "ahead") continue;
-          this.retryContained.add(key);
-        }
-        this.retryFound.set(d.id, { attempt: d.attempt, why: RETRY_LATER });
-        this.log(`the retry card for ${d.attempt} (${a.to}) closes: Keeper says ${c.attempt} installed ${a.app} ${b.to}, and GitHub says its head contains this one`);
-        return;
-      }
-    }));
-  }
-
   // Which live cards stopped mattering, and why.
   private async decide(): Promise<void> {
     const now = this.d.now();
@@ -5015,7 +4841,6 @@ export class Link {
         else if (p?.head && p.head.toLowerCase() !== m.ship.head) pulls.set(id, "head moved");
       }
     }
-    this.startRetryCheck(now);   // fix round 2 of 0.28.2: in the background; decide folds its closes in at the next sweep
     const f = this.files();
     const holds = parseHolds(f.holds);              // null: can't be read, so no hold decides anything
     const closed = closedItems(f.pending);
@@ -5030,12 +4855,6 @@ export class Link {
     }
     // Two passes (review of 0.27.6): every other close reason first, then a notice superseded by a survivor.
     const closing = new Map<string, string>();
-    // Fix round 3 of 0.28.2: the retry check's closes, each kept only while its record (as loaded here) is open, has its button
-    // and names the same attempt; once closed and saved, the next sweep forgets it.
-    for (const [id, f] of this.retryFound) {
-      const m = s.messages[id];
-      if (!m || m.outcome || m.buttons !== true || m.retry?.attempt !== f.attempt) this.retryFound.delete(id);
-    }
     for (const [id, m] of Object.entries(s.messages)) {
       // Fix round 3 of 0.27.6: any record with buttons still closes here (expiry, forgetting); only the noticeOver pass
       // below wants buttons literally true.
@@ -5047,12 +4866,10 @@ export class Link {
       else if (pulls.has(id)) why = pulls.get(id)!;
       else if (item && closed.has(item.toUpperCase())) why = "item closed";
       // Cain 0.28.2: a retired grant or ship-or-hold card still up (0.19.1: a tap on one writes nothing) had no end of
-      // its own, so it stayed in Needs you for weeks (two from Nov 23 and 27 were still up on Dec 8). It closes here.
+      // its own, so it stayed in Needs you for weeks. It closes here.
       // Fix round 1: only those two cards, by the exact shape their retired posters wrote (retiredCard).
       else if (retiredCard(m)) why = retiredCard(m) === "decision" ? RETIRED_DECISION : RETIRED_GRANT;
       else if (item && holds && heldElsewhere(holds, item)) why = "held elsewhere";
-      // Cain 0.28.2: an install-retry card closes once the change it offers is proven installed (retryInstalls), never for its age.
-      else if (this.retryFound.has(id)) why = this.retryFound.get(id)!.why;
       else { const k = rivalKey(m); if (k && newest.get(k) !== id) why = "replaced"; }
       if (why) closing.set(id, why);
     }

@@ -7,11 +7,11 @@ import { afterAll, describe, expect, mock, test } from "bun:test";
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
-import { noticeOver, noticeThing, RETIRED_DECISION, RETIRED_GRANT, retiredCard, readCompare, RETRY_INSTALLED, RETRY_LATER, RETRY_PARALLEL, versionAbove } from "../rootfs/opt/cain/link/core";
+import { noticeOver, noticeThing, RETIRED_DECISION, RETIRED_GRANT, retiredCard } from "../rootfs/opt/cain/link/core";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { buildSnapshot, buildSnapshotForSigning, gateBuiltForSigning, keyIdOfPrivate, makeKeyPair, makePolicy, parseWaiting, privateKey, signGated, waitingText } from "../rootfs/opt/cain/surface/export/lib.ts";
 import * as SEAM from "../rootfs/opt/cain/surface/export/link-records.ts";
-import { DAY, HOUR, MIN, rig } from "./link-rig";
+import { DAY, MIN, rig } from "./link-rig";
 
 const FIX = join(import.meta.dir, "..", "..", "surface", "export", "fixtures");
 const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
@@ -526,7 +526,7 @@ describe("Cain 0.28.2: every Needs you row reads as a current question", () => {
   const link = (id: string) => `https://discord.com/channels/@me/${DM}/${id}`;
 
   test("the signing path reads root's copy in the feed's run folder, the one place the uploader's user can open", async () => {
-    // Dec 8: the uploader runs as its own user, and the link's folder is root's 0700, so its file there was refused
+    // The uploader runs as its own user, and the link's folder is root's 0700, so its file there was refused
     // (EACCES) and every notice row stayed generic. The tests ran as root and never saw it.
     const { defaults } = await import("../rootfs/opt/cain/feed/main.ts");
     expect(REAL.LINK_RECORDS).toBe(posix.join(defaults().feed, "run", C.RECORDS_COPY));
@@ -698,12 +698,20 @@ describe("Cain 0.28.2: every Needs you row reads as a current question", () => {
     s.messages[id(8)] = { ...base, item: "P10", kind: "ask", question: "Q3", posted: r.t.now - 6, expires: r.t.now + DAY,
       labels: ["Yes"], q: { q: "Is it filed?", options: ["Yes"], used: false }, grant: { key: "pr-50", rounds: 1 } } as any;
     r.setState(s);
+    // An install-retry card, weeks old, is left alone by the sweep as before: it closes only when a newer one replaces it.
+    const retry = (await r.link.retryCard("ship-41-harness-12345678", "claim")).message!;
+    const aged = r.state();
+    aged.messages[retry].posted = r.t.now - 20 * DAY;
+    r.setState(aged);
     await r.link.sweep();
     const m = r.state().messages;
+    expect(m[retry].outcome).toBeUndefined();
+    expect(r.buttons(retry)).toEqual(["Try again"]);
+    expect(retiredCard(m[retry])).toBeNull();
     expect(m[id(1)]).toMatchObject({ outcome: "expired", why: "This choice is retired: a change with something serious left after its last review is held, and nothing was recorded." });
     expect(m[id(2)]).toMatchObject({ outcome: "expired", why: "Extra review rounds are retired, so nothing was granted." });
     for (const k of [3, 4, 5, 6, 7, 8]) expect([k, m[id(k)].outcome]).toEqual([k, undefined]);
-    expect(Object.entries(r.state().messages).filter(([, x]) => C.listedInNeedsYou(x, r.t.now)).map(([k]) => k).sort()).toEqual([3, 4, 5, 6, 7, 8].map(id));
+    expect(Object.entries(r.state().messages).filter(([, x]) => C.listedInNeedsYou(x, r.t.now)).map(([k]) => k).sort()).toEqual([...[3, 4, 5, 6, 7, 8].map(id), retry].sort());
     // The predicate itself, and its place: after the pulls and item-closed checks, so those keep their own reasons.
     expect([retiredCard(s.messages[id(1)]), retiredCard(s.messages[id(2)])]).toEqual(["decision", "grant"]);
     for (const k of [3, 4, 5, 6, 7, 8]) expect(retiredCard(s.messages[id(k)])).toBeNull();
@@ -715,480 +723,9 @@ describe("Cain 0.28.2: every Needs you row reads as a current question", () => {
 
 });
 
-// Cain 0.28.2: an install-retry card closes when the change it offers is really installed, by Keeper's own records of installs
-// (GET /attempt/<id>). Fix round 2: its own attempt passed, or a passed install of the same App (Keeper's app field) whose target
-// version is the same or higher. Never by when anything was posted, never by its age; nothing Keeper can't say closes it; no line
-// to Cain for either close. The reads are bounded and run in parallel, apart from the sweep.
-describe("Cain 0.28.2: a retry card closes once its change is installed", () => {
-  const ATTEMPT = "ship-41-harness-12345678";
-  const A_HEAD = "12345678" + "0".repeat(32);
-  const APP = "0fcc2575_harness";
-  type Rec = { status: string; app: string; to: string; head?: string } | null | "hang" | "throw";
-  type Cmp = string | null | "hang" | "throw";
-  // Keeper's records by attempt id, GitHub's compare answers by "base...head"; every read is counted, with the most in flight.
-  const keeperRig = (opts: { delay?: number; noCompare?: boolean } = {}) => {
-    const keeper: Record<string, Rec> = {};
-    const github: Record<string, Cmp> = {};
-    const asked: string[] = [];
-    const compared: string[] = [];
-    const flight = { now: 0, most: 0 };
-    const track = async <T>(f: () => T | Promise<T>): Promise<T> => {
-      flight.now++; flight.most = Math.max(flight.most, flight.now);
-      try { if (opts.delay) await new Promise((ok) => setTimeout(ok, opts.delay)); return await f(); } finally { flight.now--; }
-    };
-    const answer = <T>(k: T | "hang" | "throw" | undefined): Promise<any> => {
-      if (k === "hang") return new Promise(() => {});
-      if (k === "throw") return Promise.reject(new Error("down"));
-      return Promise.resolve(k ?? null);
-    };
-    const r = rig({ extra: {
-      attemptRecord: (a: string) => { asked.push(a); return track(() => answer(keeper[a])); },
-      ...(opts.noCompare ? {} : { compare: (base: string, head: string) => { compared.push(`${base}...${head}`); return track(() => answer(github[`${base}...${head}`])); } }),
-    } });
-    return { r, keeper, github, asked, compared, flight };
-  };
-  const rec = (status: string, to: string, app = APP) => ({ status, app, to });
-  const shipRec = (r: ReturnType<typeof rig>, n: number, pr: number, head: string, repo = "HyndeSyte/harness") => {
-    const s = r.state();
-    s.messages[String(300000000000000000n + BigInt(n))] = { digest: "d", until: r.t.now + 30 * DAY, item: "P50", kind: "ship",
-      question: "ship:50", posted: r.t.now, expires: null, buttons: false, outcome: "answered", why: "answered",
-      ship: { pr: `https://github.com/${repo}/pull/${pr}`, head } } as any;
-    r.setState(s);
-  };
-  // A's own Ship record (so its full head is known) and a later Ship install B of PR 50 at `to`, whose head contains A's (`said`).
-  const withLater = (k: ReturnType<typeof keeperRig>, to: string, said: Cmp, own: Rec = rec("aborted", "0.20.1"), bHead = "d".repeat(40)) => {
-    shipRec(k.r, 900, 41, A_HEAD);
-    shipRec(k.r, 1, 50, bHead);
-    k.keeper[ATTEMPT] = own;
-    k.keeper[`ship-50-harness-${bHead.slice(0, 8)}`] = rec("passed", to);
-    k.github[`${A_HEAD}...${bHead}`] = said;
-  };
-  // One sweep starts the check against Keeper; once it is done, the next sweep takes the button off with the closed line.
-  const settle = async (r: ReturnType<typeof rig>) => { await r.link.sweep(); await r.link.retrySettled(); await r.link.sweep(); };
-  const INSTALLED = "Installed since, so there is nothing to try again.";
-  const NEWER = "A newer version of this App, which includes this change, was installed since, so there is nothing to try again.";
-
-  test("the Nov 27 record: an old retry card whose own attempt passed closes with its own line on the card, and nothing to Cain", async () => {
-    const { r, keeper } = keeperRig();
-    const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
-    const s = r.state();
-    s.messages[id].expires = null;
-    delete s.messages[id].posted;
-    r.setState(s);
-    keeper[ATTEMPT] = rec("passed", "0.20.1");
-    r.later(11 * DAY);
-    const before = r.relayed.length;
-    await settle(r);
-    expect(r.state().messages[id]).toMatchObject({ outcome: "expired", why: INSTALLED });
-    expect(r.buttons(id)).toEqual([]);
-    expect(r.msg(id).content).toContain(INSTALLED);
-    expect(r.msg(id).content).not.toContain("Replaced");
-    expect(C.listedInNeedsYou(r.state().messages[id], r.t.now)).toBe(false);
-    r.later(DAY);
-    await settle(r);
-    expect(r.relayed.slice(before)).toEqual([]);
-  });
-
-  test("fix round 3: a strictly higher version whose head contains A's head closes, by GitHub's compare of the full heads", async () => {
-    for (const [newer, said] of [["0.20.2", "ahead"], ["0.21.0", "ahead"], ["1.0.0", "identical"]] as const) {
-      const k = keeperRig();
-      const id = (await k.r.link.retryCard(ATTEMPT, "claim")).message!;
-      withLater(k, newer, said);
-      const before = k.r.relayed.length;
-      k.r.later(HOUR);
-      await settle(k.r);
-      expect([newer, k.r.state().messages[id].outcome, k.r.state().messages[id].why]).toEqual([newer, "expired", NEWER]);
-      expect(k.r.msg(id).content).toContain(NEWER);
-      expect(k.compared).toEqual([`${A_HEAD}...${"d".repeat(40)}`]);
-      expect(k.r.relayed.slice(before)).toEqual([]);
-    }
-  });
-
-  test("fix round 3: two pull requests targeting the same version, one passed: the other's card stays open", async () => {
-    const k = keeperRig();
-    const id = (await k.r.link.retryCard(ATTEMPT, "claim")).message!;
-    withLater(k, "0.20.1", "ahead");                   // even with GitHub saying it contains it: equal is never enough
-    for (let i = 0; i < 3; i++) { k.r.later(HOUR); await settle(k.r); }
-    expect(k.r.state().messages[id].outcome).toBeUndefined();
-    expect(k.r.buttons(id)).toEqual(["Try again"]);
-    expect(k.compared).toEqual([]);
-  });
-
-  test("fix round 3: a higher version whose head does not contain A's head stays open (diverged, behind, anything else)", async () => {
-    for (const said of ["diverged", "behind", "", "Ahead"]) {
-      const k = keeperRig();
-      const id = (await k.r.link.retryCard(ATTEMPT, "claim")).message!;
-      withLater(k, "0.21.0", said);
-      k.r.later(HOUR);
-      await settle(k.r);
-      expect([said, k.r.state().messages[id].outcome]).toEqual([said, undefined]);
-      expect(k.compared.length).toBe(1);
-    }
-  });
-
-  test("fix round 3: a GitHub compare that fails, throws, hangs, is rate limited or can't be made keeps it open", async () => {
-    for (const said of [null, "throw", "hang"] as Cmp[]) {
-      const k = keeperRig();
-      const id = (await k.r.link.retryCard(ATTEMPT, "claim")).message!;
-      withLater(k, "0.21.0", said);
-      k.r.later(HOUR);
-      const t0 = Date.now();
-      await settle(k.r);
-      expect(Date.now() - t0).toBeLessThan(6_000);       // a hung compare is bounded like a Keeper read
-      expect([said, k.r.state().messages[id].outcome]).toEqual([said, undefined]);
-    }
-    // GitHub's answers as main reads them: only a 200 about that very base gives a status; a 403 or 429 (rate limited) gives none.
-    const ok = { status: "ahead", base_commit: { sha: A_HEAD } };
-    expect(readCompare(200, ok, A_HEAD)).toBe("ahead");
-    expect(readCompare(403, ok, A_HEAD)).toBeNull();
-    expect(readCompare(429, ok, A_HEAD)).toBeNull();
-    expect(readCompare(404, ok, A_HEAD)).toBeNull();
-    expect(readCompare(200, { ...ok, base_commit: { sha: "e".repeat(40) } }, A_HEAD)).toBeNull();
-    expect(readCompare(200, { base_commit: { sha: A_HEAD } }, A_HEAD)).toBeNull();
-    expect(readCompare(200, null, A_HEAD)).toBeNull();
-    // No GitHub access at all: never closes for a later version.
-    const k = keeperRig({ noCompare: true });
-    const id = (await k.r.link.retryCard(ATTEMPT, "claim")).message!;
-    withLater(k, "0.21.0", "ahead");
-    k.r.later(HOUR);
-    await settle(k.r);
-    expect(k.r.state().messages[id].outcome).toBeUndefined();
-  }, 30_000);
-
-  test("fix round 3: A's full head that can't be recovered keeps it open: no Ship record, two behind one prefix, another repository, Keeper naming another", async () => {
-    for (const how of ["none", "two", "repo", "keeper"] as const) {
-      const k = keeperRig();
-      const id = (await k.r.link.retryCard(ATTEMPT, "claim")).message!;
-      shipRec(k.r, 1, 50, "d".repeat(40));
-      k.keeper[ATTEMPT] = rec("aborted", "0.20.1");
-      k.keeper["ship-50-harness-dddddddd"] = rec("passed", "0.21.0");
-      for (const h of [A_HEAD, "12345678" + "f".repeat(32)]) k.github[`${h}...${"d".repeat(40)}`] = "ahead";
-      if (how === "two") { shipRec(k.r, 900, 41, A_HEAD); shipRec(k.r, 901, 41, "12345678" + "f".repeat(32)); }
-      if (how === "repo") shipRec(k.r, 900, 41, A_HEAD, "someone/else");
-      if (how === "keeper") { shipRec(k.r, 900, 41, A_HEAD); k.keeper[ATTEMPT] = { ...rec("aborted", "0.20.1"), head: "12345678" + "f".repeat(32) }; }
-      k.r.later(HOUR);
-      await settle(k.r);
-      expect([how, k.r.state().messages[id].outcome]).toEqual([how, undefined]);
-      expect(k.compared).toEqual([]);
-    }
-    // B's head unrecoverable the same way (two Ship records of PR 50 behind one prefix): open.
-    const k = keeperRig();
-    const id = (await k.r.link.retryCard(ATTEMPT, "claim")).message!;
-    withLater(k, "0.21.0", "ahead");
-    shipRec(k.r, 2, 50, "dddddddd" + "e".repeat(32));
-    k.r.later(HOUR);
-    await settle(k.r);
-    expect(k.r.state().messages[id].outcome).toBeUndefined();
-    expect(k.compared).toEqual([]);
-  });
-
-  test("fix round 3: Keeper status \"unknown\" (or any status but passed) with a valid App and version keeps it open", async () => {
-    for (const status of ["unknown", "", "Passed", "pending", "claimed", "watching", "rolled back"]) {
-      const own = keeperRig();
-      const a = (await own.r.link.retryCard(ATTEMPT, "claim")).message!;
-      own.keeper[ATTEMPT] = rec(status, "0.20.1");
-      own.r.later(HOUR);
-      await settle(own.r);
-      expect([status, own.r.state().messages[a].outcome]).toEqual([status, undefined]);
-      // The later install B with that status: open too.
-      const later = keeperRig();
-      const b = (await later.r.link.retryCard(ATTEMPT, "claim")).message!;
-      withLater(later, "0.21.0", "ahead");
-      later.keeper["ship-50-harness-dddddddd"] = rec(status, "0.21.0");
-      later.r.later(HOUR);
-      await settle(later.r);
-      expect([status, later.r.state().messages[b].outcome]).toEqual([status, undefined]);
-    }
-  });
-
-  test("fix round 3: a passed record for another App never closes it, its own or a later one", async () => {
-    for (const app of ["0fcc2575_cain", "harness", "0fcc2575_harness2", ""]) {
-      const own = keeperRig();
-      const a = (await own.r.link.retryCard(ATTEMPT, "claim")).message!;
-      own.keeper[ATTEMPT] = rec("passed", "0.20.1", app);
-      own.r.later(HOUR);
-      await settle(own.r);
-      expect([app, own.r.state().messages[a].outcome]).toEqual([app, undefined]);
-      const later = keeperRig();
-      const b = (await later.r.link.retryCard(ATTEMPT, "claim")).message!;
-      withLater(later, "0.21.0", "ahead");
-      later.keeper["ship-50-harness-dddddddd"] = rec("passed", "0.21.0", app);
-      later.r.later(HOUR);
-      await settle(later.r);
-      expect([app, later.r.state().messages[b].outcome]).toEqual([app, undefined]);
-    }
-    // A's own record naming another App, with B passing for harness: still open (the evidence is bound to A's own App).
-    const k = keeperRig();
-    const id = (await k.r.link.retryCard(ATTEMPT, "claim")).message!;
-    withLater(k, "0.21.0", "ahead", rec("aborted", "0.20.1", "0fcc2575_cain"));
-    k.r.later(HOUR);
-    await settle(k.r);
-    expect(k.r.state().messages[id].outcome).toBeUndefined();
-  });
-
-  test("fix round 3: a drill card isn't closed by a Ship install, and a drill pass doesn't close a Ship card", async () => {
-    const DRILL = "drill-41-harness-12345678";
-    const k = keeperRig();
-    const id = (await k.r.link.retryCard(DRILL, "claim")).message!;
-    withLater(k, "0.21.0", "ahead");
-    k.keeper[DRILL] = rec("aborted", "0.20.1");
-    k.r.later(HOUR);
-    await settle(k.r);
-    expect(k.r.state().messages[id].outcome).toBeUndefined();
-    expect(k.asked).toEqual([DRILL]);                   // no version rule for a drill: nothing else asked
-    // Its own pass does close it.
-    k.keeper[DRILL] = rec("passed", "0.20.1");
-    k.r.later(HOUR);
-    await settle(k.r);
-    expect(k.r.state().messages[id].why).toBe(INSTALLED);
-    // A Ship card beside a passed drill of a higher version, even with a Ship record of that head: open, and the drill never asked.
-    const s = keeperRig();
-    const ship = (await s.r.link.retryCard(ATTEMPT, "claim")).message!;
-    shipRec(s.r, 900, 41, A_HEAD);
-    shipRec(s.r, 1, 50, "d".repeat(40));
-    s.keeper[ATTEMPT] = rec("aborted", "0.20.1");
-    s.keeper["drill-50-harness-dddddddd"] = rec("passed", "0.21.0");
-    s.keeper["ship-50-harness-dddddddd"] = null;
-    s.github[`${A_HEAD}...${"d".repeat(40)}`] = "ahead";
-    const drillCard = (await s.r.link.retryCard("drill-50-harness-dddddddd", "claim")).message!;
-    s.r.later(HOUR);
-    await settle(s.r);
-    expect(s.r.state().messages[drillCard].why).toBe(INSTALLED);   // that drill card itself closes on its own pass
-    expect(s.r.state().messages[ship].outcome).toBeUndefined();
-    expect(s.compared).toEqual([]);
-  });
-
-  test("a later-posted Ship card for an OLDER version that passed doesn't close it; nor another App's, nor a failed one", async () => {
-    const { r, keeper, github } = keeperRig();
-    const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
-    keeper[ATTEMPT] = rec("aborted", "0.20.1");
-    shipRec(r, 900, 41, A_HEAD);
-    r.later(HOUR);
-    for (const [n, pr, c] of [[1, 50, "d"], [2, 51, "e"], [3, 52, "f"], [4, 53, "a"]] as const) {
-      shipRec(r, n, pr, c.repeat(40));
-      github[`${A_HEAD}...${c.repeat(40)}`] = "ahead";
-    }
-    keeper["ship-50-harness-dddddddd"] = rec("passed", "0.20.0");       // older: the change may not be in it
-    keeper["ship-51-harness-eeeeeeee"] = rec("passed", "0.9.99");       // by number, not by text
-    keeper["ship-51-cain-eeeeeeee"] = rec("passed", "0.30.0", "0fcc2575_cain");
-    keeper["ship-52-harness-ffffffff"] = rec("rolled back", "0.21.0");
-    keeper["ship-53-harness-aaaaaaaa"] = rec("passed", "0.22.0", "0fcc2575_cain");   // Keeper says another App
-    for (let i = 0; i < 4; i++) { r.later(3 * DAY); await settle(r); }
-    expect(r.state().messages[id].outcome).toBeUndefined();
-    expect(r.buttons(id)).toEqual(["Try again"]);
-  });
-
-  test("Keeper unreachable, slow, 404 or without a version keeps it open, and a slow Keeper delays no other close", async () => {
-    for (const own of [null, "hang", "throw", { status: "aborted", app: APP, to: "" }, { status: "aborted", app: APP, to: "v0.20.1" },
-      { status: "aborted", app: "", to: "0.20.1" }] as Rec[]) {
-      const k = keeperRig();
-      const id = (await k.r.link.retryCard(ATTEMPT, "claim")).message!;
-      withLater(k, "9.0.0", "ahead", own);
-      k.r.later(HOUR);
-      await settle(k.r);
-      expect([own, k.r.state().messages[id].outcome]).toEqual([own, undefined]);
-    }
-    // The newer install itself unknown, hung or without a version: open.
-    for (const other of [null, "hang", { status: "passed", app: APP, to: "" }] as Rec[]) {
-      const k = keeperRig();
-      const id = (await k.r.link.retryCard(ATTEMPT, "claim")).message!;
-      withLater(k, "9.0.0", "ahead");
-      k.keeper["ship-50-harness-dddddddd"] = other;
-      k.r.later(HOUR);
-      await settle(k.r);
-      expect([other, k.r.state().messages[id].outcome]).toEqual([other, undefined]);
-    }
-    // No keeper token: nothing closes by this rule.
-    const bare = rig();
-    const b = (await bare.link.retryCard(ATTEMPT, "claim")).message!;
-    bare.later(12 * DAY);
-    await bare.link.sweep();
-    expect(bare.state().messages[b].outcome).toBeUndefined();
-    // A Keeper that never answers: the sweep itself doesn't wait for it, so another card's close goes up at once.
-    const { r, keeper } = keeperRig();
-    const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
-    keeper[ATTEMPT] = "hang";
-    const s = r.state();
-    const other = "400000000000000077";
-    s.messages[other] = { digest: "d", until: r.t.now + 30 * DAY, buttons: true, item: "P8", kind: "ask", question: "Q2", posted: r.t.now,
-      expires: r.t.now + MIN, labels: ["Filed"], q: { q: "Is the packet filed?", options: ["Filed"], used: false } } as any;
-    r.setState(s);
-    r.later(HOUR);
-    const t0 = Date.now();
-    await r.link.sweep();
-    expect(Date.now() - t0).toBeLessThan(1_000);
-    expect(r.state().messages[other].outcome).toBe("expired");
-    const t1 = Date.now();
-    await r.link.retrySettled();                        // bounded: done within RETRY_LOOKUP_MS
-    expect(Date.now() - t1).toBeLessThan(6_000);
-    expect(r.state().messages[id].outcome).toBeUndefined();
-  }, 60_000);
-
-  test("fix round 3: the concurrency cap holds with many Ship records, each card's own attempt is asked first, and passed answers are remembered", async () => {
-    const k = keeperRig({ delay: 15 });
-    const id = (await k.r.link.retryCard(ATTEMPT, "claim")).message!;
-    const other = (await k.r.link.retryCard("ship-42-harness-87654321", "claim")).message!;
-    shipRec(k.r, 900, 41, A_HEAD);
-    shipRec(k.r, 901, 42, "87654321" + "0".repeat(32));
-    k.keeper[ATTEMPT] = rec("aborted", "0.20.1");
-    k.keeper["ship-42-harness-87654321"] = rec("aborted", "0.20.1");
-    for (let n = 1; n <= 16; n++) {
-      const h = n.toString(16).padStart(8, "0") + "c".repeat(32);
-      shipRec(k.r, n, 60 + n, h);
-      k.keeper[`ship-${60 + n}-harness-${h.slice(0, 8)}`] = rec("passed", "0.21.0");
-      k.github[`${A_HEAD}...${h}`] = "diverged";
-      k.github[`${"87654321" + "0".repeat(32)}...${h}`] = "behind";
-    }
-    k.r.later(HOUR);
-    await settle(k.r);
-    expect(k.flight.most).toBeLessThanOrEqual(RETRY_PARALLEL);
-    expect(k.flight.most).toBe(4);
-    expect(new Set(k.asked.slice(0, 2))).toEqual(new Set([ATTEMPT, "ship-42-harness-87654321"]));
-    expect(k.asked.length).toBe(2 + 16);                 // each later install asked once, for both cards
-    expect(k.compared.length).toBe(32);
-    expect([k.r.state().messages[id].outcome, k.r.state().messages[other].outcome]).toEqual([undefined, undefined]);
-    // The next check asks Keeper again only about the attempts not yet passed; the passed ones are remembered.
-    k.r.later(HOUR);
-    await settle(k.r);
-    expect(k.asked.length).toBe(2 + 16 + 2);
-    // A proven containment is remembered too: once one is proven the card closes, and a new card for the same attempt closes
-    // without GitHub being asked again.
-    const h1 = (1).toString(16).padStart(8, "0") + "c".repeat(32);
-    k.github[`${A_HEAD}...${h1}`] = "ahead";
-    k.r.later(HOUR);
-    await settle(k.r);
-    expect(k.r.state().messages[id].why).toBe(NEWER);
-    const asked = k.compared.filter((c) => c === `${A_HEAD}...${h1}`).length;
-    const again = (await k.r.link.retryCard(ATTEMPT, "cancel")).message!;
-    expect(again).not.toBe(id);
-    k.r.later(HOUR);
-    await settle(k.r);
-    expect(k.r.state().messages[again].why).toBe(NEWER);
-    expect(k.compared.filter((c) => c === `${A_HEAD}...${h1}`).length).toBe(asked);
-    expect(k.flight.most).toBeLessThanOrEqual(RETRY_PARALLEL);
-  }, 30_000);
-
-  test("hung lookups are each bounded: many finish within a few bounds under the cap", async () => {
-    const k = keeperRig();
-    await k.r.link.retryCard(ATTEMPT, "claim");
-    shipRec(k.r, 900, 41, A_HEAD);
-    k.keeper[ATTEMPT] = rec("aborted", "0.20.1");
-    for (let n = 1; n <= 6; n++) { const h = String(n).repeat(40); shipRec(k.r, n, 60 + n, h); k.keeper[`ship-${60 + n}-harness-${h.slice(0, 8)}`] = "hang"; }
-    k.r.later(HOUR);
-    await k.r.link.sweep();
-    const t1 = Date.now();
-    await k.r.link.retrySettled();
-    expect(Date.now() - t1).toBeLessThan(2 * 4_000 + 2_000);   // own first, then six hung reads four at a time
-    expect(k.asked.length).toBe(7);
-  }, 20_000);
-
-  test("fresh state: a close applies only to a record still open, with its button, for the attempt that was checked", async () => {
-    for (const change of ["answered", "buttons", "attempt"] as const) {
-      let release!: () => void;
-      const gate = new Promise<void>((ok) => { release = ok; });
-      const keeper: Record<string, Rec> = {};
-      const r = rig({ extra: { attemptRecord: async (a: string) => { await gate; return keeper[a] as any ?? null; } } });
-      const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
-      keeper[ATTEMPT] = rec("passed", "0.20.1");
-      r.later(HOUR);
-      await r.link.sweep();                             // the check is now waiting on Keeper
-      const s = r.state();
-      if (change === "answered") { s.messages[id].outcome = "answered"; s.messages[id].why = "answered"; }
-      if (change === "buttons") s.messages[id].buttons = false;
-      if (change === "attempt") s.messages[id].retry = { attempt: "ship-42-harness-87654321", what: "claim" };
-      r.setState(s);
-      release();
-      await r.link.retrySettled();
-      await r.link.sweep();
-      const m = r.state().messages[id];
-      expect([change, m.why ?? null]).toEqual([change, change === "answered" ? "answered" : null]);
-    }
-  });
-
-  test("fix round 3: a background close isn't lost when a sweep saves an older copy; the check itself saves nothing", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((ok) => { release = ok; });
-    const keeper: Record<string, Rec> = {};
-    const r = rig({ extra: { attemptRecord: async (a: string) => { await gate; return keeper[a] as any ?? null; } } });
-    const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
-    keeper[ATTEMPT] = rec("passed", "0.20.1");
-    r.later(HOUR);
-    await r.link.sweep();                               // the check starts and waits on Keeper
-    const older = r.state();                            // what a sweep loaded before the answer came
-    release();
-    await r.link.retrySettled();
-    expect(r.state()).toEqual(older);                   // the check wrote nothing
-    r.setState(older);                                  // that sweep saves its older copy over everything
-    await r.link.sweep();
-    expect(r.state().messages[id]).toMatchObject({ outcome: "expired", why: INSTALLED });
-    expect(r.buttons(id)).toEqual([]);
-    const core = readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "link", "core.ts"), "utf8");
-    const fn = core.slice(core.indexOf("private async retryInstalls"), core.indexOf("// Which live cards stopped mattering"));
-    expect(fn).not.toContain("save(");
-  });
-
-  test("fix round 3: a failed Discord edit leaves the close recorded, and the next sweep takes the button off", async () => {
-    const { r, keeper } = keeperRig();
-    const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
-    keeper[ATTEMPT] = rec("passed", "0.20.1");
-    r.later(HOUR);
-    await r.link.sweep();
-    await r.link.retrySettled();
-    r.failing.add("PATCH");
-    await r.link.sweep();
-    expect(r.state().messages[id]).toMatchObject({ outcome: "expired", why: INSTALLED, buttons: true });
-    expect(r.buttons(id)).toEqual(["Try again"]);
-    r.failing.delete("PATCH");
-    r.later(MIN);
-    await r.link.sweep();
-    expect(r.state().messages[id].buttons).toBe(false);
-    expect(r.buttons(id)).toEqual([]);
-    expect(r.msg(id).content).toContain(INSTALLED);
-  });
-
-  test("an attempt id that doesn't parse never closes by this rule, and Keeper isn't asked about it", async () => {
-    const { r, keeper, asked } = keeperRig();
-    const id = (await r.link.retryCard(ATTEMPT, "claim")).message!;
-    const bad = "ship-41-harness-1234567z";
-    const s = r.state();
-    s.messages[id].retry = { attempt: bad, what: "claim" };
-    s.messages[id].question = `retry:${bad}`;
-    r.setState(s);
-    keeper[bad] = rec("passed", "0.20.1");
-    r.later(MIN);
-    shipRec(r, 1, 50, "d".repeat(40));
-    keeper["ship-50-harness-dddddddd"] = rec("passed", "9.0.0");
-    r.later(12 * DAY);
-    await settle(r);
-    expect(r.state().messages[id].outcome).toBeUndefined();
-    expect(asked).toEqual([]);
-  });
-
-  test("no note to Cain and no bookkeeping for it: the relay line and retryNoted are gone", () => {
-    const core = readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "link", "core.ts"), "utf8");
-    expect(core).not.toContain("retryNoted");
-    expect(core).not.toContain("offering to try the install");
-    const fn = core.slice(core.indexOf("private async retryInstalls"), core.indexOf("// Which live cards stopped mattering"));
-    expect(fn).not.toContain("posted");
-    expect(fn).not.toContain("until");
-    expect(fn).not.toContain("REMEMBER_MS");
-    expect(fn).not.toContain("relay");
-  });
-
-  test("versionAbove compares by number, strictly, and refuses anything but X.Y.Z", () => {
-    expect(versionAbove("0.10.0", "0.9.9")).toBe(true);
-    expect(versionAbove("0.9.9", "0.10.0")).toBe(false);
-    expect(versionAbove("1.2.3", "1.2.3")).toBe(false);
-    expect(versionAbove("1.2.4", "1.2.3")).toBe(true);
-    expect(versionAbove("1.2", "1.2.0")).toBeNull();
-    expect(versionAbove("01.2.3", "1.2.3")).toBeNull();
-    expect(versionAbove("1.2.3-rc1", "1.2.3")).toBeNull();
-  });
-});
-
-// Fix round 2 of 0.28.2: each new close reason shows its own closed line on the card, never "Replaced" or a default.
-describe("fix round 2 of 0.28.2: each new close shows its own line", () => {
-  test("installed, newer installed, retired decision and retired grant each render their own line", async () => {
+// Cain 0.28.2: each retired card the sweep closes shows its own closed line on the card, never "Replaced" or a default.
+describe("Cain 0.28.2: each retired close shows its own line", () => {
+  test("a retired decision and a retired grant each render their own line", async () => {
     const r = rig();
     const s = r.state();
     const lines: Record<string, string> = {};
@@ -1200,8 +737,6 @@ describe("fix round 2 of 0.28.2: each new close shows its own line", () => {
       lines[id] = why;
     };
     void s;
-    await mk(RETRY_INSTALLED, {});
-    await mk(RETRY_LATER, {});
     await mk(RETIRED_DECISION, { kind: "ask", retry: undefined, question: "", item: "P100", q: { q: "a change", options: ["Hold it"], used: false },
       decision: { id: "pr-49#3", key: "pr-49" } });
     await mk(RETIRED_GRANT, { kind: "ask", retry: undefined, question: "grant:pr-46", item: "P101", q: { q: "Grant?", options: ["No"], used: false },
@@ -1212,6 +747,6 @@ describe("fix round 2 of 0.28.2: each new close shows its own line", () => {
       expect(r.msg(id).content).toContain(why);
       expect(r.msg(id).content).not.toContain("Replaced");
     }
-    expect(new Set(Object.values(lines)).size).toBe(4);
+    expect(new Set(Object.values(lines)).size).toBe(2);
   });
 });
