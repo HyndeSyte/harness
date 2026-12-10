@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.28.11 and Harness 0.27.2 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.28.11 and Harness 0.27.3 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -104,11 +104,12 @@ drives those paths with invented names and titles and fails if any reaches the l
 
 Its log is stdout through one handler (`__main__.py:52-58`) at INFO, passed through a secret scrubber
 (`scrub.py:308-314`, `net.py:66-77`) that does not remove titles, places or names (see the open
-findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:35-380`), with no general pruning.
+findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:35-446`), with no general pruning.
 
 | Data | Where | For how long, and what removes it | Why |
 |---|---|---|---|
 | His Discord messages | `job_text.text` (`ledger.py:117-120`) | No expiry found | Every request ends in a receipt |
+| One calendar sync (since Harness 0.27.3, its store only, not used yet): each event as read (`sync_source.raw`), the blocks it makes with title, start and end (`sync_owned`), and its journal of writes with before and after (`sync_journal`) | `sync_source`, `sync_owned`, `sync_journal` (`ledger.py:380-445`, `sync_store.py`) | A read event's row goes when it leaves its calendar or the calendar is dropped; blocks and the journal: no expiry found | Keeping one calendar in step |
 | Card and message text (titles, times, places) | `outbound.text`, `outbox.text` (`ledger.py:68-93`) | No expiry found; an unsent card is marked dead after 7 days, text kept | Delivery and retry |
 | The last digest (today's titles) | meta `last_digest_text` | Overwritten daily | Status page |
 | Proposed changes: titles, locations, times | `proposals.params_json`, `calendar_changes.undo_json`, and since Harness 0.26.3 `calendar_changes.settle_json` (the plan of a change's writes; its steps can carry the event entries written) | No expiry found | Approval, Undo, read back |
