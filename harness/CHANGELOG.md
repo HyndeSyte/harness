@@ -4,6 +4,7 @@
 
 - Nothing you'll notice yet: part 6 of 8 of the one calendar sync. It adds the parts of Harness that let a calendar change you ask for just happen, all switched off for now.
 - Fixed after review: "from now on" about one event no longer lets a repeating change for another event through; Apply on a moved date from your mail moves only the note its card showed, and tells you if that note changed instead of moving another; and saying "undo that" twice undoes one change.
+- Fixed: an invitation update Google didn't answer on is tried again on each mail read instead of being lost, and if it still can't be applied after a day you get one line saying so; only mail Gmail confirms came from the organizer's domain is used.
 
 ## 0.27.7
 
