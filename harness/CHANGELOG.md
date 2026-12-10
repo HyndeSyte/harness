@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.5
+
+- Nothing you'll notice yet: part 3 of 8 of the one calendar sync. It adds how the sync works out what each calendar should hold, and its self-test, not used yet.
+
 ## 0.27.4
 
 - Nothing you'll notice yet: part 2 of 8 of the one calendar sync. It adds how the sync reads what changed on your Gmail and Family calendars, not used yet.
