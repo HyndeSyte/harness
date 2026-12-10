@@ -776,7 +776,9 @@ second view adds value; skip it for small, obvious things.
   would see only part of the cut (privacy, size, vendored or generated files) it ends "can't check: too big
   or partly hidden": it stays held, tell him so plainly in one line. Pass: once every required check on
   exactly the cut head has passed on GitHub, show the Ship card for that head with `--review <the cut
-  check's id>`; the link adds the last round's line and the cut check's, and refuses the card while a
+  check's id>`; the card may also be for a head that only merges main into the cut head (with the
+  version step and CHANGELOG order, as for any catch-up, RELEASING.md Build step 10), its checks judged
+  on that head, with the same `--review`; the link adds the last round's line and the cut check's, and refuses the card while a
   check failed, hasn't run or is running, or once he answered the decision (or granted rounds) since the
   check was reserved: then it's his, and you ask him nothing about it. Fail: it stays held, with no second cut and no second check: tell
   him in one line. Never ask him about the cut.
