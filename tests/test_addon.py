@@ -43,12 +43,12 @@ def test_config_denies_every_api_and_mapping():
                                            '  family_school_address: ""\n  calendar_changes: false\n'
                                            '  mail_dates: false\n  meaning_shadow: false\n  meaning_live: false\n'
                                            '  home_location: ""\n  own_drive_days: 3\n  own_drive_dry_run: true\n  remove_all_blocks: false\n'
-                                           '  his_calendar: ""\nschema:\n'
+                                           '  his_calendar: ""\n  sync_mode: "shadow"\n  work_hours: "Mon-Fri 08:00-18:00"\nschema:\n'
                                            "  family_copy_name: str?\n  family_to_gmail: str?\n  family_school: str?\n"
                                            "  family_school_address: str?\n  calendar_changes: bool?\n"
                                            "  mail_dates: bool?\n  meaning_shadow: bool?\n  meaning_live: bool?\n"
                                            "  home_location: str?\n  own_drive_days: int(1,60)?\n  own_drive_dry_run: bool?\n"
-                                           "  remove_all_blocks: bool?\n  his_calendar: str?\n")
+                                           "  remove_all_blocks: bool?\n  his_calendar: str?\n  sync_mode: list(shadow|off)?\n  work_hours: str?\n")
     assert cfg["ingress"] == "true" and cfg["ingress_port"] == "8099"
     assert cfg["panel_admin"] == "true"
     assert cfg["backup"] == "cold"                 # SQLite is copied with the add-on stopped

@@ -889,7 +889,9 @@ class MailDates:
             # Oldest first, and the mark moves only past what's done: a read that stops early, at
             # the cap or on a failed call, carries on from there next time. A message the engine
             # can't answer is tried MAX_TRIES times, then passed and said.
+            r.invites = []
             for m in messages:
+                self._invites_in(box, m, r)
                 if _SCRIPT_FAILED.search(m.subject) and SCRIPT_SENDER in m.sender.casefold():
                     r.script_failed.append(m.sent)
                 elif (rule := skipped_kind(m.sender, m.subject, kinds, body=lambda m=m: text_of(m))):
@@ -1046,6 +1048,7 @@ class MailDates:
                         "recent": (list(kept.get("recent") or []) + r.skipped_list)[-SKIP_RECENT:]}
                 self.ledger.set_meta(SKIPPED_META, json.dumps(kept), db)
         self.skip_problem = r.skip_problem
+        self._apply_invites(r.invites or [])
         if r.error:
             self._failed("read", r.error, WORDS.get(r.error, WORDS["unreachable"]), r.why)
             return
@@ -1151,6 +1154,16 @@ class MailDates:
             if room <= 0:
                 break
             if row["batch"] == MOVED:
+                # 0.28.0: prose mail never moves his calendar by itself: one card, Apply or Leave it.
+                got = self._movable(address, row, day)
+                if got is None:
+                    break                          # Google is having trouble: next tick
+                if got and self.chat_id is not None:
+                    self._ask_move(row, got[0], day)
+                    continue
+                if got:
+                    continue                       # no one to ask yet
+            if row["batch"] == MOVE_OK:
                 done = self._move(address, row, day)
                 if done is None:
                     break                          # Google is having trouble: next tick
@@ -1557,20 +1570,20 @@ class MailDates:
             if row["cal"] == FAMILY_CAL:
                 text = (f"<b>From your mail, for the Family calendar:</b>\n{named}\nIt's from the kids' "
                         "school, a teacher, a coach or their doctor, so it goes on Family, not your "
-                        "Gmail. The buttons below put it there or skip it.")
-                options = (("Add to Family", "mail_dates_family"), ("Skip", "mail_dates_skip"))
+                        "Gmail. Apply puts it there now; Leave it puts it on no calendar.")
+                options = (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip"))
             else:
                 # A school-type sender that doesn't say whose it is: Family or nothing, never his
                 # Gmail, which work reads (0.24.0, second review round).
                 text = (f"<b>From your mail, for the Family calendar?</b>\n{named}\nThe sender may be the "
                         "kids' school or a coach, but the email doesn't say whose it is, so it doesn't "
-                        "go on your Gmail. Tap Family to put it there, or Skip.")
-                options = (("Family", "mail_dates_family"), ("Skip", "mail_dates_skip"))
+                        "go on your Gmail. Apply puts it on Family now; Leave it puts it on no calendar.")
+                options = (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip"))
             if not self.family_on():
                 # No button that can't work: why there's none, in one line.
                 text = text.rsplit("\n", 1)[0] + ("\nAdding it to Family needs the calendar_changes option, "
-                                                  "which is off, so there's no Add button. Skip, or leave it.")
-                options = (("Skip", "mail_dates_skip"),)
+                                                  "which is off, so there's no Apply button.")
+                options = (("Leave it", "mail_dates_skip"),)
             with self.ledger.tx() as db:
                 buttons = []
                 for label, kind in options:
@@ -1592,15 +1605,15 @@ class MailDates:
         named = f"{title(f)}, {f.day:%a %b} {f.day.day}"
         if kind == "mail_dates_skip":
             self._set(key, "skipped")
-            return f"Skipped: {named}. It goes on no calendar."
+            return f"Left it: {named}. It goes on no calendar."
         if kind == "mail_dates_gmail":
             # Only on a card from before 0.24.0: a school-type sender's date never goes on his Gmail.
             return f"Nothing changed: {named} is from a school-type sender, so it doesn't go on your Gmail."
         if self.to_family is None or not self.family_on():
             return ("Nothing changed: adding it to Family needs the calendar_changes option, which is "
                     "off.")
-        self._set(key, "to_family")
-        return f"Thanks. I'll put {named} on the Family calendar."
+        self._set(key, "to_family")                # 0.28.0: done on this tick, with no second card
+        return f"Putting {named} on the Family calendar now."
 
     def _send_to_family(self) -> None:
         """Each date he sent to Family, handed over as a calendar change: its receipt and Undo

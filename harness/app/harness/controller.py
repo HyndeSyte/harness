@@ -321,6 +321,8 @@ class Controller:
         with self.ledger.tx() as db:
             job_id = self.ledger.made_job(owner, f"From his mail, for the Family calendar: {title}, "
                                                  f"{day:%a %b} {day.day}", kind="mail_family", db=db)
+            # 0.28.0: his Apply on the mail card was his choice: it runs at once, never a second card.
+            self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
         # His tap on the mail card is the go, so it runs with its receipt and Undo; mail never
         # reaches a calendar any other way (runner._offer puts anything else from mail on a card).
         self.runner._offer(self.ledger.job(job_id), d, params, {"source": "mail", "tapped": True}, [], None)
@@ -505,10 +507,16 @@ class Controller:
             self.calendar.maybe_start()
             self.calendar.collect()
         self._beat()
-        if self.family_copy is not None:
+        # 0.28.0: the one sync. While it's on (or testing itself) the old copiers stand aside.
+        held = False
+        if self.sync is not None and not commands.is_paused(self.ledger):
+            self.sync.tick()
+            held = self.sync.holds_old()
+            self._beat()
+        if self.family_copy is not None and not held:
             self.family_copy.run(paused=commands.is_paused(self.ledger))
             self._beat()
-        if self.family_gmail is not None:
+        if self.family_gmail is not None and not held:
             self.family_gmail.run(paused=commands.is_paused(self.ledger))
             # 0.26.0: while no school-runs rule is set, one card asks him which runs go on ahead: whenever school
             # runs are in use here (ask_school_rule checks), in proactive hours and not while stopped.
@@ -3168,6 +3176,9 @@ class Controller:
         self.outbox.api = self.discord_chat
         self._bind_owner(owner_i)
         self.runner.answers_to_cain = True
+        if self.calendar_change is not None:
+            from . import calendar_change as cc_module      # 0.28.0: no Undo or retry buttons on receipts; he asks Cain
+            self.calendar_change.taps_off = cc_module.CAIN_BUILDS
         self._reconcile()
         retried = self.runner.retry_recent_failures()     # often an update that fixed the cause
         if retried:
@@ -3796,7 +3807,7 @@ class Controller:
             # A request that ran again for a note answers with what it said this time.
             ids = [job_id] + parts
             rows = self.ledger.db.execute(
-                f"SELECT kind, text, state, message_id FROM outbox WHERE job_id IN ({','.join('?' * len(ids))})"
+                f"SELECT kind, text, state, message_id, buttons_json FROM outbox WHERE job_id IN ({','.join('?' * len(ids))})"
                 " AND kind!='notice' AND id>? ORDER BY id",
                 (*ids, int(self.ledger.get_meta(f"job_rerun_after:{job_id}") or 0))).fetchall()
             if any(r["state"] not in ("sent", "dead") for r in rows):
@@ -3826,8 +3837,18 @@ class Controller:
                                                       "what was added didn't say. A note naming its day or its id "
                                                       "settles it." if again else "Done.")
             cards = [int(r["message_id"]) for r in sent if r["message_id"]]
+            # 0.28.0: the cards with buttons, the only ones he must see; the rest Cain says in his own words.
+            tap = [int(r["message_id"]) for r in sent if r["message_id"] and _has_buttons(r)]
+            scope = []
+            for j in ids:
+                try:
+                    scope += json.loads(self.ledger.get_meta(f"job_scope_note:{j}") or "[]")
+                except ValueError:
+                    pass
+            if scope:
+                words = words + "\n" + " ".join(scope)
             for h in waiting:
-                h.finish(status, words, cards=cards)
+                h.finish(status, words, cards=cards, buttons=tap)
             del self._handover_jobs[job_id]
 
     @staticmethod

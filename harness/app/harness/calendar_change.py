@@ -6618,8 +6618,10 @@ class CalendarChange:
             out = []
             for item in read.items:
                 occ = item.occ
+                # 0.28.0: any event on the shared Family calendar is his to change when he asks, one someone else
+                # made or invited people to included; only Gmail's invitations stay refused (_guard).
                 out.append(Found(occ.uid, occ.instance, occ.summary, *self._span(occ.start, occ.end),
-                                 bool(occ.instance), occ.start, item, bool(occ.attendees), "family", occ.end))
+                                 bool(occ.instance), occ.start, item, False, "family", occ.end))
             return out, read.unreadable
         events = self.google.events_between(self._gmail_address(), start, end, **extra)
         if events is None:

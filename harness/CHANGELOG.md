@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.28.0
+
+- **One calendar sync replaces the separate copiers.** Copies of your Gmail appointments on Family, and the blocks on Gmail for Family events (kids, school runs, family events you go to, and drive time), now come from one sync that keeps both calendars in step. A change on either calendar is followed within a few minutes: a move moves its copy or block, a cancellation or deletion takes it off, and one cancelled day of a series takes off only that day.
+- **It notices changes in a minute or two.** Gmail is asked for changes every minute and Family every two minutes (every ten overnight), instead of everything being read every half hour. Both are read in full every night at 3 AM as a backstop.
+- **Blocks follow their source.** A block the sync made that someone edits is put back to match its source. A Gmail block you delete by hand stays off for that day and isn't made again. A Family copy deleted by hand comes back, since your Gmail event still says you're there.
+- **Work hours are 8 AM to 6 PM, Monday to Friday** (the new work_hours setting). A Family event that hasn't been sorted yet and falls in work hours gets a block until it is, so your work calendar never shows you free when you may not be.
+- **It takes over safely.** After install it first reads and plans without writing, and tests itself on your calendars with events titled "Sync test" that it adds, moves, deletes and cleans up. Once that passes, it keeps the old blocks that already match, takes off the old ones that don't, and tells you in one line that it's on. If several changes fail in its first day it hands back to the old copiers and says so. The sync_mode setting set to off stops it.
+- **Nothing is lost or doubled across a restart.** Every write is recorded before it is sent and checked by reading it back, and one whose answer was lost is settled by reading, never sent twice. Many blocks vanishing at once waits for a full read to agree.
+- **You hear about a stuck calendar only when it stays stuck**: Family after 15 minutes, Gmail after 45, in one line, and one more when it's working again.
+- **A calendar change you ask Cain for just happens.** Cain builds the change from your words and hands it over; Harness checks it against your message, finds the event and makes the change, and Cain tells you "Done" with what changed. No card, no Approve, no Undo button on the receipt.
+- **Undo by saying so.** Tell Cain "undo that" and your last change is put back; name an earlier message and the change made from it is put back.
+- **A card only when the choice is yours alone.** You get one card, never a chain: when an event like the one you asked for is already at that time (Add anyway or Leave it), or when a change would reach past the day you named and your message didn't say so (Apply or Leave it). Your tap acts at once.
+- **"Every week" has to be in your words.** A change that repeats, ends a series or sets a standing rule goes through as asked only when your message says so in words like "every Tuesday", "weekly", "from now on" or "the whole series". Without them, a new series is added for its first day only and ending a series takes off that one day, and Cain says so. "I'm off the hook Tuesday" is that one Tuesday.
+- **Harness no longer reads your calendar requests with its own model.** With Cain in front, it never turns your words into a change itself; it still reads your message to check Cain's change against it. Other questions still go to its model, so the Anthropic key is still needed.
+- **Mail that would change your plan asks once.** An email saying an appointment was rescheduled no longer moves the note on your calendar by itself: one card shows the move, with Apply and Leave it. The card for a date from the kids' mail has Apply and Leave it too, and Apply puts it on Family at once.
+- **Invitation updates from the organizer apply by themselves.** When an invitation update or cancellation comes from the very person who organized an event already on your Gmail calendar, and it's newer than what you have, Harness changes or takes off that event with no card and tells you in a line. Any other sender, an older update, or a repeating event changes nothing. Each email is applied once.
+- **You can ask to change any Family event,** whoever put it there. An event on your Gmail calendar with other people invited still stays yours to change in your calendar app.
+
 ## 0.27.9
 
 - Nothing you'll notice yet: part 7 of 8 of the one calendar sync. Harness can now take a change Cain built, or an undo he asks for, but Cain hands none over yet, so everything works as before.

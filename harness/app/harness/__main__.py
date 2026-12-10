@@ -17,8 +17,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import caldav, drive, family, family_rules, google_cal, meaning, meaning_live, policy
-from .calendar_change import CalendarChange, changes_from_options
+from . import caldav, drive, family, family_rules, google_cal, meaning, meaning_live, policy, sync_engine, sync_proof
+from .calendar_change import CalendarChange, app_build, changes_from_options
 from .calendar_feed import CalendarFeeds
 from .config import Config
 from .controller import Controller
@@ -163,6 +163,15 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                cleanup_fn=lambda: cleanup_from_options(data_dir),
                                his_fn=lambda: his_calendar_from_options(data_dir),
                                samples_dir=data_dir)
+    # 0.28.0: the one sync, in shadow until its self-test on his calendars passes (sync_engine.py).
+    sync = sync_engine.SyncEngine(
+        ledger, google, client, tz=base.timezone, address_fn=family_gmail._address,
+        name_fn=lambda: name_from_options(data_dir), home_fn=lambda: home_from_options(data_dir),
+        school_fn=lambda: school_address_from_options(data_dir),
+        work_fn=lambda: sync_engine.work_from_options(data_dir),
+        option_fn=lambda: sync_engine.mode_from_options(data_dir), drives=drives, places=live.places,
+        notify=lambda text: controller.sync_notice(text), build_fn=app_build)
+    sync.proof = sync_proof.Proof(sync, build_fn=app_build)
     controller = Controller(ledger=ledger, vault=vault, api=chat, engines=engines,
                             executor=executor, base_config=base, status_box=status,
                             requests=requests, calendar=calendar,
@@ -182,7 +191,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                 writes_on=lambda: mail_option_on(data_dir), tz=base.timezone,
                                 family=client,
                                 budget_ok=lambda provider: controller._budget_ok(provider)),
-                            meaning=judging, meaning_live=live)
+                            meaning=judging, meaning_live=live, sync=sync)
     # An input that stops is told: what only he can fix at once, anything else after six hours,
     # and the digest names each one down. Only what's set up is watched: mail once its password is
     # in (whatever the feeds say today), and the sorting of Family events only when its judgments

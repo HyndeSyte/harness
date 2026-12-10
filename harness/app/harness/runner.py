@@ -247,11 +247,16 @@ class Runner:
             return False
         now = self.ledger.now()
         fired = rules.active_for_message(self.ledger, policy.MAX_RULES_PER_CALL)
-        family = self.family_add is not None
-        change = self.calendar_change is not None and self.calendar_change.on()
+        # 0.28.0: with Cain in front, a calendar change is never read from his message by a model here: Cain builds
+        # it and hands it over (_start_change). The model only answers, asks, sets a writing rule or says no action.
+        built = self._cain_builds()
+        family = self.family_add is not None and not built
+        change = self.calendar_change is not None and self.calendar_change.on() and not built
         system = prompts.system_prompt(now=now, tz=self.config.timezone, rules=fired,
                                        stage_at_least=self.config.stage_at_least,
                                        family_add=family, calendar_change=change)
+        if built:
+            system += prompts.CAIN_BUILDS_CHANGES
         shape = self.ledger.get_meta(f"job_shape:{job['id']}")
         if shape:
             system += prompts.shape_note(shape)
@@ -623,6 +628,12 @@ class Runner:
                 self.ledger.transition(job["id"], "no_action", receipt=json.dumps(receipt), db=db)
                 self._reply(db, job, "That reads as a question about what something means, so I "
                                      "didn't change anything.")
+            return
+        if self._cain_builds() and body.get("effect_type") in (effects.CALENDAR_CHANGE, effects.FAMILY_ADD):
+            # 0.28.0: a calendar change never comes from a model's read of his message: Cain hands it over built.
+            receipt["reason"] = "change_from_cain"
+            self._to_cain(job, "no_action", receipt, "Not taken: a calendar change comes from you, built, never from "
+                          "my read of his message. Hand it over with --change. Nothing changed.")
             return
         # From S2 for calendar_hold: before that the schema has no such shape
         # and effects.lookup refuses it. family_event_add has its own switch.
