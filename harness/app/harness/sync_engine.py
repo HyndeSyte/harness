@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from . import caldav, family_copy, sync_classes, sync_plan, sync_read
 from .drive import HOME, LATER, NO_ADDRESS, FAILED, is_online
 from .ledger import Ledger, iso
-from .sync_model import CALENDARS, CLS_KIDS, FAMILY, PERSONAL, Issue, Plan, Want
+from .sync_model import CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, Issue, Plan, Want
 from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, ROLLED_BACK, SHADOW, SyncStore
 from .sync_write import (CONFLICT, CREATE, DELETE, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter, Op,
                          caldav_block, google_block, hash_of, reconcile)
@@ -47,6 +47,7 @@ DELETE_SHARE = 1 / 3                   # wait for a full read to agree (a bad re
 LEGACY_MAX = 20                        # old blocks it would take off at the switch-over, at most
 ROLLBACK_WINDOW = timedelta(hours=24)
 ROLLBACK_FAILS = 3                     # failed or conflicting writes in an hour, in the first day: roll back
+CYCLE = "cycle|any"                    # the health item for a cycle that raised
 # Meta keys.
 LAST_PLAN = "sync_last_plan"           # {"at", "hash", "same": how many plans in a row had it}
 SHADOW_REPORT = "sync_shadow"          # what shadow mode would have done at its last plan
@@ -89,8 +90,16 @@ class SyncEngine:
 
     # -- what the controller asks ------------------------------------------------------------------
     def holds_old(self) -> bool:
-        """Whether the old copiers stand aside: while this is active, and while its self-test runs."""
-        return self.store.mode() == ACTIVE or bool(self.proof and self.proof.running())
+        """Whether the old copiers stand aside: while this is active, while its self-test runs, and while
+        a roll back hasn't yet taken off every block it still owns (those are retried each tick first)."""
+        mode = self.store.mode()
+        if mode == ACTIVE or bool(self.proof and self.proof.running()):
+            return True
+        return mode == ROLLED_BACK and self._unsettled()
+
+    def _unsettled(self) -> bool:
+        """A block this owns is still live (its removal at the roll back didn't land yet)."""
+        return any(self.store.owned_in(c, live_only=True) for c in CALENDARS)
 
     def status_line(self) -> str:
         mode = self.store.mode()
@@ -117,10 +126,17 @@ class SyncEngine:
         if self._busy:
             return                          # single flight
         self._busy = True
+        now = now or self.ledger.now()
         try:
-            self._tick(now or self.ledger.now())
+            self._tick(now)
         except Exception:
             log.exception("sync: cycle failed")
+            try:
+                self._raise_once(Issue(CYCLE, "write", "Calendar sync stopped working; it keeps trying.",
+                                       now + WRITE_DUE))
+                self._health_lines(now)
+            except Exception:
+                log.exception("sync: its health couldn't be recorded")
         finally:
             self._busy = False
 
@@ -130,10 +146,16 @@ class SyncEngine:
         if option == "off":
             if mode == ACTIVE:
                 self.roll_back("the sync was turned off in the settings", now)
+            elif mode == ROLLED_BACK and self._unsettled():
+                self._take_off()            # its blocks come off before it hands back
             elif mode != OFF:
                 self.store.set_mode(OFF)
             return
         if mode == ROLLED_BACK:
+            if self._unsettled():
+                self._take_off()         # a roll back isn't done until its blocks are off: the old copiers wait
+                if self._unsettled():
+                    return
             if self.ledger.get_meta(ROLLED_BUILD) == self.build_fn():
                 return
             mode = OFF
@@ -161,6 +183,7 @@ class SyncEngine:
             self._maybe_activate(now)
         elif self.store.mode() == ACTIVE:
             self._maybe_roll_back(now)
+        self.store.clear_health(CYCLE)      # a clean cycle: one that raised before is over
         self._health_lines(now)
 
     def poke(self) -> None:
@@ -307,10 +330,17 @@ class SyncEngine:
         if self.drives is not None:
             self.drives.begin()
         world = sync_plan.World(personal=planned, family=family, classes=classes,
-                                exceptions=self.store.exceptions(), cfg=self._cfg(), now=now)
+                                exceptions=self.store.exceptions(), cfg=self._cfg(), now=now, kept=self._kept())
         plan = sync_plan.plan(world, drive=self._drive, place=self._place)
         sources = {s.key: s for s in personal + family}
         return plan, sources
+
+    def _kept(self) -> frozenset[str]:
+        """The copies already on Family, for a copy inside a trip (followed if there, never added): the
+        want keys of the copies this keeps live, and the old copier's live copies' keys (family_copy._key)."""
+        keys = {k for k, r in self.store.owned_in(FAMILY, live_only=True).items() if r.role == COPY}
+        keys |= {r["key"] for r in self.ledger.db.execute("SELECT key FROM family_copies WHERE state='live'")}
+        return frozenset(keys)
 
     def _cycle(self, now: datetime) -> None:
         plan, sources = self.plan_now(now)
@@ -510,8 +540,13 @@ class SyncEngine:
             by_shape.setdefault((w.cal, hash_of(w.title, w.start, w.end, w.all_day)), k)
         now = iso(self.ledger.now())
         adopted, legacy = [], []
-        old = [(FAMILY, r["href"], r["href"]) for r in self.ledger.db.execute(
-            "SELECT href FROM family_copies WHERE state='live' AND href!=''")]
+        # The old copier records href "" for each copy it makes itself (hand=0): it put it at its uid's
+        # href (put_copy). One it found on Family (hand=1) carries the href it was found at.
+        old = []
+        for r in self.ledger.db.execute("SELECT uid, href, hand FROM family_copies WHERE state='live'"):
+            href = r["href"] or (self.client.href_for(r["uid"]) if r["uid"] else "")
+            if href:
+                old.append((FAMILY, href, href))
         old += [(PERSONAL, r["event_id"], "") for r in self.ledger.db.execute(
             "SELECT event_id FROM family_gmail WHERE state='live' AND event_id!=''")]
         for cal, ext, href in old:
@@ -567,6 +602,21 @@ class SyncEngine:
         made comes off only if it still says what this wrote (one he edited stays), and the old copiers
         start from a clean slate, so they make their blocks again."""
         self.store.set_mode(ROLLED_BACK)
+        self._take_off()
+        with self.ledger.tx() as db:
+            # Only the old copiers' live rows go, so they make those blocks again. The rest (removed,
+            # hands_off, cancelled, done, lost) say what he took off or edited by hand, and stay.
+            db.execute("DELETE FROM family_copies WHERE state='live'")
+            db.execute("DELETE FROM family_gmail WHERE state='live'")
+            self.ledger.set_meta(ROLLED_BUILD, self.build_fn(), db)
+            self.ledger.event("sync_rolled_back", {"why": why}, db=db)
+        log.warning("sync: rolled back: %s", why)
+        self.notify(f"The new calendar sync handed back to the old one: {why}. Nothing for you to do; "
+                    "I'm fixing it.")
+
+    def _take_off(self) -> None:
+        """Each live block this owns comes off if it still says what this wrote; one he edited, or one
+        already gone, is his now. A removal that doesn't land leaves its row live, retried next tick."""
         fence = self.store.fence()
         views = self._views()
         etags = {cal: {rid: r.etag for rid, r in self.store.source(cal).items()} for cal in CALENDARS}
@@ -586,14 +636,6 @@ class SyncEngine:
                 got = writer.apply(Op(DELETE, cal, row.key, None, row, block.etag or row.etag), fence)
                 if got.state == CONFLICT:
                     self.store.mark_gone(row.key)       # changed since it was read: his edit, kept
-        with self.ledger.tx() as db:
-            db.execute("DELETE FROM family_copies")
-            db.execute("DELETE FROM family_gmail")
-            self.ledger.set_meta(ROLLED_BUILD, self.build_fn(), db)
-            self.ledger.event("sync_rolled_back", {"why": why}, db=db)
-        log.warning("sync: rolled back: %s", why)
-        self.notify(f"The new calendar sync handed back to the old one: {why}. Nothing for you to do; "
-                    "I'm fixing it.")
 
 
 # -- settings ------------------------------------------------------------------------------------------

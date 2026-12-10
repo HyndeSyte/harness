@@ -3,6 +3,7 @@
 ## 0.27.7
 
 - Nothing you'll notice yet: part 5 of 8 of the one calendar sync. It adds the sync itself, which nothing starts yet, and lets Cain's handover name a change he built or an undo, which nothing reads yet.
+- Fixed after review: handing back to the old copiers keeps the record of copies you took off or changed by hand, and waits until its own blocks are off; taking over keeps the copies the old copier made itself, without a second one; a sync that keeps failing tells you once; and a copy already on Family inside a trip stays and follows its event.
 
 ## 0.27.6
 

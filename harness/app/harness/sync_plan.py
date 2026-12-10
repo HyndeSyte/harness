@@ -13,7 +13,10 @@ What it makes:
 
 Two things the spec leaves open, settled here:
   * A copy inside a trip (family_copy's `quiet`) is followed if already there and never added. The
-    planner can't know what's there, so it leaves those out: the trip's block already says he's away.
+    planner can't read Family, so the engine says what's there: World.kept, the want keys of the copies
+    it keeps live on Family and the copy keys (family_copy._key) of the old copier's live copies. A quiet
+    copy whose want key or copy key is in it is planned (so it stays and follows its event); any other
+    is left out: the trip's block already says he's away.
   * Timed wants are in UTC. An aware time in the hour repeated when summer time ends never equals
     one in another zone (PEP 495), so a local time there would never match what is read back.
   * Drive times are rounded up to the quarter hour (DRIVE_ROUND), as drive blocks always have been
@@ -93,6 +96,7 @@ class World:
     exceptions: frozenset[tuple[str, str, str]]    # (role, day, source key)
     cfg: Cfg
     now: datetime
+    kept: frozenset[str] = frozenset()             # copies already on Family: want keys and copy keys
 
 
 # A day's stops, in time order. A school run is two stops at the school: the drop-off at the start
@@ -127,7 +131,7 @@ def plan(world: World, *, drive: Callable[[str, str], float | None],
     family = sorted(world.family, key=_src_order)
     issues = _Issues(out, world.now, zone)
 
-    trip_days = _copies(out, personal, cfg, zone)
+    trip_days = _copies(out, personal, cfg, zone, world.kept)
     _family_blocks(out, issues, family, world.classes, cfg, zone)
     stops = _stops(issues, personal, family, world.classes, cfg, zone, trip_days, place)
     for day in sorted(stops):
@@ -144,9 +148,11 @@ def plan(world: World, *, drive: Callable[[str, str], float | None],
 
 # -- rule 1: copies and trips on Family ------------------------------------------------------------
 
-def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo) -> set[date]:
+def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
+            kept: frozenset[str] = frozenset()) -> set[date]:
     """Family copies (when his name is set) and the days he's away. Trips are worked out even with
-    copies off: they still keep school runs and local drives off those days (rule 6)."""
+    copies off: they still keep school runs and local drives off those days (rule 6). A copy inside a
+    trip is planned only when it is already on Family (its want key or copy key in `kept`)."""
     sources = [s for s in personal if not s.ours and not s.cancelled and not s.transparent
                and s.partstat.upper() not in _NOT_GOING]
     by_copy = {family_copy._key(s.occurrence()): s for s in sources}
@@ -160,12 +166,14 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo) -> set[dat
             while day < fw.end:
                 away.add(day)
                 day += timedelta(days=1)
-        if not cfg.name or fw.quiet:
+        if not cfg.name:
             continue
         role = TRIP if fw.word == family_copy.TRIP else COPY
+        key = want_key(role, src.key)
+        if fw.quiet and key not in kept and copy_key not in kept:
+            continue                # inside a trip: followed if already there, never added
         all_day = not isinstance(fw.start, datetime)
         start, end = (fw.start, fw.end) if all_day else (_utc(fw.start, zone), _utc(fw.end, zone))
-        key = want_key(role, src.key)
         out.wants[key] = Want(FAMILY, key, role, fw.title, start, end, all_day, src.key,
                               _day(fw.start, zone))
     return away
