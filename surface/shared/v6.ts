@@ -12,6 +12,7 @@
 //   device may answer.
 // - `pending` (review round 2): the one enrollment the Pi holds waiting for his Add it tap, {id, code}, or
 //   null (Pending below).
+import type { Talk } from "./talk";
 import { LINE_MAX } from "./v4";
 import { SIGNED_FIELDS_V5, WAITING_FIELDS } from "./v5";
 
@@ -85,4 +86,7 @@ export interface SiteFile {
   answers: AnswerResult[]; // newest first, at most ANSWERS_MAX
   devices: DeviceRow[];
   pending: Pending | null;
+  // Cain 0.29.0 (talk.ts, snapshot version 7): the sealed conversation from the site, or null while the link has
+  // no inbox key yet. The feed builds version 7 only when it's set.
+  talk: Talk | null;
 }
