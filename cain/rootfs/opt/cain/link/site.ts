@@ -74,7 +74,13 @@ interface Pending { id: string; label: string; device_key: string; passkey: { id
 type TalkEnvelope = { kind: "message"; message: Message; sig: string } | { kind: "box"; box: BoxNote; sig: string };
 interface Stuck { seq: number; env: TalkEnvelope; tries: number; first: number; next: number; why: string }
 interface SiteState { cursor: number; acked?: number; nonces: Record<string, number>; enroll?: Pending; codes?: Record<string, { id: string; at: number }>;
-  posting?: Record<string, { at: number; env: string }>; stuck?: Record<string, Stuck> }
+  posting?: Record<string, Posting>; stuck?: Record<string, Stuck> }
+// Review round 2: what the link knows of a message being posted. `posted` is Discord's answer to the post, kept before the
+// thread save and the drop: a retry takes it from here and never posts again. `kept` and `dropped` say those steps ended.
+export interface Posted { id: string; chat_id: string; user: string; user_id: string }
+interface Posting { at: number; env: string; posted?: Posted; kept?: boolean; dropped?: boolean }
+const isPosted = (p: any): p is Posted =>
+  !!p && typeof p === "object" && ["id", "chat_id", "user", "user_id"].every((k) => typeof p[k] === "string" && p[k].length > 0);
 // The digest of a signed talk envelope, as the posting marker keeps it.
 export const envelopeDigest = (b: TalkEnvelope) => createHash("sha256").update(canonical(b)).digest("hex");
 // A message that couldn't be delivered is tried again after TALK_RETRY_MS, doubling up to POLL_BACKOFF_MAX_MS, and
@@ -349,7 +355,6 @@ export class SiteAnswers {
     const devices = this.d.store.devices();
     const dev = devices.find((x) => x.id === deviceId);
     if (!dev) { this.log(`entry ${entry.seq} came from a device that isn't added; dropped`); return "done"; }
-    const lapsed = now - dev.last_used > DEVICE_LAPSE_MS;
     let count: number | null = null;
     const raw = fromBase64(dev.device_key);
     if (b.kind === "answer") {
@@ -362,7 +367,12 @@ export class SiteAnswers {
       count = v.count;
     }
     const answers: Answer[] = b.kind === "batch" ? b.batch.answers : [b.answer];
-    if (lapsed) {
+    // Review round 2: whether it lapsed is read from the device as it is now, after the checks above waited, never from
+    // the row read before them: a device used or set up again meanwhile is not removed.
+    const signer = { device_key: dev.device_key, passkey: b.kind === "strong" ? dev.passkey.key : undefined };
+    const now2 = this.recheck(dev.id, signer);
+    if (now2 === "gone") { this.log(`entry ${entry.seq}: its device was removed or its key changed while it was checked; dropped`); return "done"; }
+    if (now2 === "lapsed") {
       // Review round 3: signed by it, so said back on his site (it would otherwise wait there for good): too late,
       // and the device goes; its next set-up asks him again in Discord.
       const st = this.d.store.state();
@@ -372,8 +382,7 @@ export class SiteAnswers {
         this.record({ nonce: a.nonce, state: "expired", why: "this device wasn't used for 120 days: set it up again" });
       }
       this.d.store.saveState(st);
-      this.remove(dev.id);
-      this.log(`entry ${entry.seq} came from a device unused for 120 days; it lapsed and was removed`);
+      if (this.removeLapsed(dev.id, signer)) this.log(`entry ${entry.seq} came from a device unused for 120 days; it lapsed and was removed`);
       return "done";
     }
     let used = false;
@@ -529,10 +538,19 @@ export class SiteAnswers {
   // opening: still added, with the key that signed, and not lapsed by the clock now. The check and the commit after it
   // run with no wait between them, so a removal or a new key (remove, enrollAnswer, keepBox: all synchronous) falls
   // wholly before the check or wholly after the commit.
-  private recheck(id: string, signer: string): "ok" | "gone" | "lapsed" {
+  // Review round 2: `signer` is the device key that signed, or, for a strong answer, that and the passkey that asserted.
+  private recheck(id: string, signer: string | { device_key: string; passkey?: string }): "ok" | "gone" | "lapsed" {
+    const k = typeof signer === "string" ? { device_key: signer } : signer;
     const dev = this.d.store.devices().find((x) => x.id === id);
-    if (!dev || dev.device_key !== signer) return "gone";
+    if (!dev || dev.device_key !== k.device_key || (k.passkey !== undefined && dev.passkey?.key !== k.passkey)) return "gone";
     return this.d.now() - dev.last_used > DEVICE_LAPSE_MS ? "lapsed" : "ok";
+  }
+  // Review round 2: a device removed for lapse only as its row is at that moment: the key that signed still on it, and
+  // still lapsed by the clock now. The check and the removal run with no wait between them, so a refresh (touch) or a
+  // new set-up (enrollAnswer) falls wholly before the check, and the device stays, or wholly after the removal.
+  private removeLapsed(id: string, signer: string | { device_key: string; passkey?: string }): boolean {
+    if (this.recheck(id, signer) !== "lapsed") { this.log("a device read as lapsed was used or set up again meanwhile; it stays"); return false; }
+    return this.remove(id);
   }
 
   // A message from his site or a device's box note: the device added and not lapsed, its signature, its time, its
@@ -565,14 +583,22 @@ export class SiteAnswers {
       else this.log(`a box note was ${state} (${why})`);
       return "done";
     };
+    // Called only straight after a recheck said "lapsed", with no wait between; removeLapsed checks the row once more.
     const lapse = (): "done" => {
       refuse("expired", "this device wasn't used for 120 days: set it up again");
-      this.remove(dev.id);
-      this.log(`entry ${seq} came from a device unused for 120 days; it lapsed and was removed`);
+      if (this.removeLapsed(dev.id, signer)) this.log(`entry ${seq} came from a device unused for 120 days; it lapsed and was removed`);
       return "done";
     };
     const gone = (): "done" => { this.log(`entry ${seq} (${what}): its device was removed or its key changed while it was checked; dropped`); return "done"; };
-    if (now - dev.last_used > DEVICE_LAPSE_MS) return lapse();
+    // Review round 2: a message whose post Discord already took (its answer kept on the posting marker) resumes from the
+    // step that didn't end, with that answer: it is never posted again. The post was the commit, so the device isn't
+    // read again for it. Anything else: the device as it is now, after the signature check waited, not the row read
+    // before it.
+    const done: Posted | null = b.kind === "message" && resumed && isPosted(mark?.posted) ? mark!.posted! : null;
+    if (!done) {
+      const r0 = this.recheck(dev.id, signer);
+      if (r0 !== "ok") return r0 === "lapsed" ? lapse() : gone();
+    }
     const at = Date.parse(body.at);
     if (!resumed && (!Number.isFinite(at) || Math.abs(now - at) > CLOCK_SKEW_MS)) {
       const past = Number.isFinite(at) && at < now;
@@ -594,46 +620,68 @@ export class SiteAnswers {
     const k = await this.d.store.talk.key(false);
     const said = k ? await openMessage(k.priv, m) : null;
     if (!said) { this.log(`entry ${seq}: a message didn't open with the inbox key`); return refuse("refused", UNREAD); }
-    if (!this.d.link.siteTalk) return refuse("refused", "home can't take messages right now");
+    if (!done && !this.d.link.siteTalk) return refuse("refused", "home can't take messages right now");
     // Review round 1: the device and its key read again, then, with no wait between, the box key kept and the message
-    // marked as posting (with its envelope's digest): a crash before it's done posts it again, under the same Discord
-    // nonce. The post is the commit: a device removed after this point was removed after his message went.
-    const r = this.recheck(dev.id, signer);
-    if (r !== "ok") return r === "lapsed" ? lapse() : gone();
-    const s1 = this.d.store.state();
-    s1.posting = { ...(s1.posting ?? {}), [key]: { at: mark?.at ?? this.d.now(), env: digest } };
-    this.d.store.saveState(s1);
-    this.keepBox(dev.id, m.box, at);
+    // marked as posting (with its envelope's digest): a crash before Discord answers posts it again, under the same
+    // Discord nonce. The post is the commit: a device removed after this point was removed after his message went.
+    if (!done) {
+      const r = this.recheck(dev.id, signer);
+      if (r !== "ok") return r === "lapsed" ? lapse() : gone();
+      const s1 = this.d.store.state();
+      s1.posting = { ...(s1.posting ?? {}), [key]: { at: mark?.at ?? this.d.now(), env: digest } };
+      this.d.store.saveState(s1);
+      this.keepBox(dev.id, m.box, at);
+    }
     const text = said.about ? `From your site, about ${said.about}: ${said.text}` : `From your site: ${said.text}`;
     // The thread must read before the post: a message is never posted without room for its entry.
     try { this.thread(); } catch { this.failWhy = "the thread for his site can't be read"; return "retry"; }
-    let p: { id: string; chat_id: string; user: string; user_id: string };
-    try { p = await this.d.link.siteTalk(text, key); }
-    catch (e) {
-      this.failWhy = `his DM didn't take it (${String(e).slice(0, 80)})`;
-      this.log(`couldn't post a message from his site in his DM (${String(e).slice(0, 80)}); tried again later`);
-      return "retry";
+    // Each step after the post marks itself done on the posting marker, so a retry does only what is left.
+    const step = (x: Partial<Posting>): void => {
+      const s = this.d.store.state();
+      const cur = s.posting?.[key];
+      if (cur) { s.posting![key] = { ...cur, ...x }; this.d.store.saveState(s); }
+    };
+    let p: Posted;
+    if (done) p = done;
+    else {
+      try { p = await this.d.link.siteTalk!(text, key); }
+      catch (e) {
+        this.failWhy = `his DM didn't take it (${String(e).slice(0, 80)})`;
+        this.log(`couldn't post a message from his site in his DM (${String(e).slice(0, 80)}); tried again later`);
+        return "retry";
+      }
+      // Discord's answer kept before anything else: a save that fails after this is retried without a second post.
+      try { step({ posted: { id: p.id, chat_id: p.chat_id, user: p.user, user_id: p.user_id } }); }
+      catch (e) {
+        this.failWhy = "its post couldn't be noted";
+        this.log(`couldn't note that a message from his site was posted (${String(e).slice(0, 80)}); tried again later`);
+        return "retry";
+      }
     }
     const tag = talkTag(body.device, "message", m.nonce);
     // His entry first, so a reply of Cain's that comes fast finds it in the thread.
-    try {
-      await this.talkSerial(async () => {
-        const t = this.d.now();
-        const f = this.thread();
-        pruneTalk(f, t);
-        if (!f.entries.some((e) => e.id === p.id))
-          f.entries.push({ id: p.id, from: "you", at: atAfter(f, Math.min(at, t)), about: said.about, text: said.text, nonce: m.nonce,
-            key: newContentKey(), posted: t, answered: false, drop: tag });
-        f.said[p.id] = t;
-        pruneTalk(f, t);
-        this.d.store.talk.save(f);
-      });
-    } catch (e) { this.failWhy = "its entry couldn't be kept in the thread"; this.log(`couldn't keep a message from his site in the thread (${String(e).slice(0, 80)}); tried again later`); return "retry"; }
+    if (!(done && mark?.kept)) {
+      try {
+        await this.talkSerial(async () => {
+          const t = this.d.now();
+          const f = this.thread();
+          pruneTalk(f, t);
+          if (!f.entries.some((e) => e.id === p.id))
+            f.entries.push({ id: p.id, from: "you", at: atAfter(f, Math.min(at, t)), about: said.about, text: said.text, nonce: m.nonce,
+              key: newContentKey(), posted: t, answered: false, drop: tag });
+          f.said[p.id] = t;
+          pruneTalk(f, t);
+          this.d.store.talk.save(f);
+        });
+        step({ kept: true });
+      } catch (e) { this.failWhy = "its entry couldn't be kept in the thread"; this.log(`couldn't keep a message from his site in the thread (${String(e).slice(0, 80)}); tried again later`); return "retry"; }
+    }
     const dir = this.drops();
-    if (dir) {
+    if (dir && !(done && mark?.dropped)) {
       try {
         writeDrop(dir, tag, { chat_id: p.chat_id, message_id: p.id, user: p.user, user_id: p.user_id, ts: new Date(at).toISOString(),
           text: said.text, about: said.about }, this.d.folder);
+        step({ dropped: true });
       } catch (e) {
         this.failWhy = "it couldn't be handed to Cain's session";
         this.log(`couldn't hand a message from his site to Cain's session (${String(e).slice(0, 120)}); tried again later`);

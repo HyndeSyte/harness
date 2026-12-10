@@ -86,14 +86,33 @@ export class TalkStore {
 }
 
 export class TalkDamaged extends Error {}
-// Why a parsed talk.json isn't one this file writes, or null.
+// Why a parsed talk.json isn't one this file writes, or null. Review round 2: every field that pruning (at), sealing (each
+// Entry field and the kept sealed form) and the broker's receipt (drop) read is checked, so pruneTalk never drops an entry
+// it can't date and no save writes over one: a file with any such entry is damaged, the alarm goes and it stays as it is.
+// The shapes allowed are the two this part writes: his (posted, answered, drop) and Cain's (answers, parts).
 export function talkFileProblem(f: any): string | null {
   const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
+  const str = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+  const opt = (v: unknown, ok: (x: unknown) => boolean) => v === undefined || ok(v);
   if (!obj(f) || f.v !== 1) return "not v 1";
   if (!Array.isArray(f.entries)) return "entries: not a list";
   for (const e of f.entries) {
-    if (!obj(e) || typeof e.id !== "string" || (e.from !== "you" && e.from !== "cain") || typeof e.at !== "string" || typeof e.text !== "string" || typeof e.key !== "string")
+    if (!obj(e) || !str(e.id) || (e.from !== "you" && e.from !== "cain") || typeof e.text !== "string" || !str(e.key))
       return "entries: not an entry";
+    if (typeof e.at !== "string" || !Number.isFinite(Date.parse(e.at))) return "entries: a date that doesn't read";
+    if (!(e.about === null || typeof e.about === "string")) return "entries: not an entry (about)";
+    if (!(e.nonce === null || str(e.nonce))) return "entries: not an entry (nonce)";
+    if (!opt(e.sealed, (s: any) => obj(s) && str(s.sig) && obj(s.s) && str(s.s.id) && typeof s.s.at === "string" && str(s.s.iv)
+      && str(s.s.ct) && obj(s.s.keys) && Object.values(s.s.keys).every((w: any) => obj(w) && str(w.iv) && str(w.wrapped))))
+      return "entries: a sealed form that isn't one";
+    if (e.from === "you") {
+      if (!str(e.nonce) || e.answers !== undefined || e.parts !== undefined) return "entries: not his entry";
+      if (!opt(e.posted, Number.isFinite) || !opt(e.answered, (v) => typeof v === "boolean") || !opt(e.drop, (v) => typeof v === "string" && /^[0-9a-f]{32}$/.test(v)))
+        return "entries: not his entry";
+    } else {
+      if (e.nonce !== null || e.posted !== undefined || e.answered !== undefined || e.drop !== undefined) return "entries: not Cain's entry";
+      if (!opt(e.answers, str) || !opt(e.parts, (v) => Array.isArray(v) && v.length > 0 && v.every(str))) return "entries: not Cain's entry";
+    }
   }
   if (!obj(f.said) || !Object.values(f.said).every((v) => Number.isFinite(v))) return "said: not ids and times";
   return null;

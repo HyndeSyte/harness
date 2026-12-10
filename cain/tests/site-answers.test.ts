@@ -241,6 +241,29 @@ describe("Cain 0.28.0: an answer from his site on Cain's ask", () => {
     expect(t.answers()[0]).toMatchObject({ nonce: a.nonce, state: "expired" });
   });
 
+  test("review round 2: a lapsed device used again, or set up again, while its answer's signature check is pending: not removed", async () => {
+    for (const change of ["used", "set up"] as const) {
+      const t = await setup();
+      const id = await t.ask();
+      const d = await device(), other = await device();
+      t.pin(d, { last_used: t.r.t.now - DEVICE_LAPSE_MS - 1 });
+      const real = t.store.devices.bind(t.store);
+      let first = true;
+      t.store.devices = () => {
+        const out = real();
+        if (first) {
+          first = false;
+          queueMicrotask(() => t.store.saveDevices(real().map((x) => ({ ...x, last_used: t.r.t.now, ...(change === "set up" ? { device_key: other.b64 } : {}) }))));
+        }
+        return out;
+      };
+      t.q.push(await t.plain(d, t.ans(d, id, 0, "Yes")));
+      await t.site.tick();
+      expect(t.store.devices().map((x) => x.id)).toEqual([d.id]);
+      expect(t.answers().some((a) => a.state === "expired")).toBe(false);
+    }
+  });
+
   test("its time must be within 10 minutes; a nonce counts once", async () => {
     const t = await setup();
     const id = await t.ask();

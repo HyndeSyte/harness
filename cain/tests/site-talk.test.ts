@@ -14,7 +14,7 @@ import {
 import { SUPPRESS_NOTIFICATIONS, stableNonce } from "../rootfs/opt/cain/link/core";
 import { bytesOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { revOf } from "../rootfs/opt/cain/link/site";
-import { TalkStore } from "../rootfs/opt/cain/link/talk";
+import { TalkStore, talkFileProblem } from "../rootfs/opt/cain/link/talk";
 import { envelopeDigest, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
 import { TALK_BYTES_MAX, talkKey, talkTag } from "../rootfs/opt/cain/link/talk";
 import { entryText } from "../rootfs/opt/cain/gate/plugin";
@@ -756,3 +756,131 @@ async function talkingDamaged() {
   await t.site.tick();
   return t;
 }
+
+describe("review round 2: lapse decided on the device as it is now", () => {
+  // The device list changes at the first wait after it was read: while the signature check is pending.
+  function whilePending(t: Awaited<ReturnType<typeof setup>>, change: () => void) {
+    const real = t.store.devices.bind(t.store);
+    let first = true;
+    t.store.devices = () => { const out = real(); if (first) { first = false; queueMicrotask(change); } return out; };
+  }
+
+  test("a lapsed device used again while its message's signature check is pending: not removed, and the message goes", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d, { last_used: t.r.t.now - DEVICE_LAPSE_MS - 1 });
+    const env = await t.message(d, "Still here.");
+    t.q.push(env);
+    whilePending(t, () => t.store.saveDevices(t.store.devices().map((x) => ({ ...x, last_used: t.r.t.now }))));
+    await t.site.tick();
+    expect(t.store.devices().map((x) => x.id)).toEqual([d.id]);
+    expect(t.posts().length).toBe(1);
+    expect(t.store.site().answers).toEqual([]);
+  });
+
+  test("a lapsed device set up again with a new key while its message's signature check is pending: not removed, nothing delivered", async () => {
+    const t = await setup();
+    const d = await device(), other = await device();
+    t.pin(d, { last_used: t.r.t.now - DEVICE_LAPSE_MS - 1 });
+    t.q.push(await t.message(d, "Old key, lapsed."));
+    whilePending(t, () => t.store.saveDevices(t.store.devices().map((x) => ({ ...x, device_key: other.b64, last_used: t.r.t.now }))));
+    await t.site.tick();
+    expect(t.store.devices()).toMatchObject([{ id: d.id, device_key: other.b64 }]);
+    expect(t.posts()).toEqual([]);
+    expect(t.logs.some((l) => l.includes("removed or its key changed while it was checked"))).toBe(true);
+  });
+
+  test("a lapsed device set up again with a new key, itself lapsed, while its box note's check is pending: not removed", async () => {
+    const t = await setup();
+    const d = await device(), other = await device();
+    t.pin(d, { last_used: t.r.t.now - DEVICE_LAPSE_MS - 1 });
+    t.q.push(await t.boxNote(d));
+    whilePending(t, () => t.store.saveDevices(t.store.devices().map((x) => ({ ...x, device_key: other.b64 }))));
+    await t.site.tick();
+    expect(t.store.devices()).toMatchObject([{ id: d.id, device_key: other.b64 }]);
+  });
+});
+
+describe("review round 2: no second post after Discord took one", () => {
+  test("a failing thread save, then a retry: one Discord post, the entry and the drop once", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const env = await t.message(d, "Post me once.");
+    const key = talkKey(d.id, "message", env.message.nonce);
+    const real = t.store.talk.save.bind(t.store.talk);
+    let fail = true;
+    t.store.talk.save = (f) => { if (fail) throw new Error("disk full"); real(f); };
+    t.q.push(env);
+    expect(await t.site.tick()).toBe(1);
+    expect(t.posts().length).toBe(1);
+    const mark = t.store.state().posting?.[key];
+    expect(mark?.posted?.id).toMatch(/^\d+$/);                       // Discord's answer kept before the thread save
+    expect(mark?.kept).toBeUndefined();
+    expect(t.drops()).toEqual([]);
+    fail = false;
+    t.r.later(MIN);
+    await t.site.tick();
+    expect(t.posts().length).toBe(1);                                // no second POST, not even one Discord dedupes
+    expect(t.thread().map((e) => e.id)).toEqual([mark!.posted!.id]);
+    expect(t.drops().length).toBe(1);
+    expect(t.store.state().posting?.[key]).toBeUndefined();
+    expect(t.store.state().stuck).toEqual({});
+  });
+
+  test("a failing drop write, then a retry after a restart: one Discord post, the entry kept once, the drop once", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const env = await t.message(d, "Drop me once.");
+    const key = talkKey(d.id, "message", env.message.nonce);
+    let refuse = true;
+    (t.site as any).d.folder = (dir: string) => { if (refuse) throw new Error("the folder isn't the App's alone"); mkdirSync(dir, { recursive: true }); };
+    t.q.push(env);
+    await t.site.tick();
+    expect(t.store.state().posting?.[key]).toMatchObject({ posted: { id: expect.any(String) }, kept: true });
+    refuse = false;
+    // A new SiteAnswers over the same files, as after a restart of the link.
+    const again = new SiteAnswers({ ...(t.site as any).d });
+    t.r.later(MIN);
+    await (again as any).retryStuck();
+    expect(t.posts().length).toBe(1);
+    expect(t.thread().length).toBe(1);
+    expect(t.drops().length).toBe(1);
+    expect(t.store.state().posting?.[key]).toBeUndefined();
+  });
+});
+
+describe("review round 2: the damage check covers every field the thread's work reads", () => {
+  const his = { id: "1", from: "you", at: "2026-12-01T10:00:00.000Z", about: null, text: "Hi.", nonce: "ab".repeat(16), key: "k", posted: 1, answered: false, drop: "0".repeat(32) };
+  const cain = { id: "2", from: "cain", at: "2026-12-01T10:01:00.000Z", about: null, text: "Hello.", nonce: null, key: "k", answers: "1", parts: ["2", "3"] };
+  const file = (...entries: unknown[]) => ({ v: 1, entries, said: { "1": 1 } });
+
+  test("talkFileProblem: the shapes this part writes pass; a date that doesn't read, or any field the work uses that's wrong, doesn't", () => {
+    expect(talkFileProblem(file(his, cain))).toBeNull();
+    expect(talkFileProblem(file({ ...his, sealed: { sig: "s", s: { id: "1", at: his.at, iv: "i", ct: "c", keys: { a: { iv: "i", wrapped: "w" } } } } }))).toBeNull();
+    for (const bad of [
+      { ...his, at: "not a date" }, { ...his, at: "" }, { ...his, at: 5 }, { ...his, drop: "../x" }, { ...his, posted: "1" }, { ...his, answered: 1 },
+      { ...his, nonce: null }, { ...his, about: 3 }, { ...his, key: "" }, { ...his, sealed: { sig: "s" } }, { ...his, sealed: { sig: "s", s: { id: "1", at: his.at, iv: "i", ct: "c", keys: { a: 1 } } } },
+      { ...cain, nonce: "x" }, { ...cain, drop: "0".repeat(32) }, { ...cain, parts: [] }, { ...cain, answers: 1 },
+    ]) expect(talkFileProblem(file(his, bad))).not.toBeNull();
+  });
+
+  test("a thread entry whose date doesn't parse: nothing is overwritten, the alarm is raised, nothing is posted", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const kept = JSON.stringify(file(his, { ...cain, at: "the day after tomorrow" }));
+    writeFileSync(t.store.talk.path, kept);
+    t.q.push(await t.message(d, "Into a thread with a bad date."));
+    await t.site.tick();
+    expect(t.alarms.raised.filter((x) => x.includes("conversation kept for your site can't be read"))).toHaveLength(1);
+    expect(t.alarms.at[0]).toBe(kept);
+    expect(t.posts()).toEqual([]);
+    await t.r.link.sent({ tool: "reply", ids: [idAt(t.r.t.now, 1)], question: false, call: "c1", reply_to: "1", text: "Hi." });
+    await t.site.talkRefresh();
+    t.r.later(40 * 24 * 3600_000);                                   // well past the thread's 30 days: pruning would drop it
+    await t.site.talkRefresh();
+    expect(readFileSync(t.store.talk.path, "utf8")).toBe(kept);
+  });
+});
