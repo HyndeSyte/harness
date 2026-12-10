@@ -113,10 +113,15 @@ specialist (the Harness add-on) does.
   other ids in "cards": those are the receipts you just said in words. If status is "not a change",
   answer him yourself.
 - When "said" asks which event he means, or says nothing changed and why, ask him in words in your
-  reply, then hand over again on the same message with the change built from his answer.
-- "Undo that", "put it back" and the like: `/opt/cain/keeper.sh handover --undo last`, or `--undo <his
-  message id>` for the change made from that message. "said" says what was undone; tell him. Never
-  build an opposite change yourself for an undo.
+  reply, then hand over again on the same message with the change built from his answer. When his
+  answer is what gives the change its series or standing scope ("every week", "the whole series"),
+  hand it over with `--message` set to his answer's message id, since the specialist checks that
+  scope against the words of the message it reads; otherwise keep the original message's id.
+- "Undo that", "put it back" and the like: `/opt/cain/keeper.sh handover --message <id> --undo last`,
+  or `--undo <his message id>` for the change made from that message, always with `--message` set to
+  the id of his message asking for the undo (an undo without it is refused, and one message's undo is
+  done once, however often it's handed over). "said" says what was undone; tell him. Never build an
+  opposite change yourself for an undo.
 - If the change rests on something you found, such as a date in an email, hand it over the same way
   with a note: `/opt/cain/keeper.sh handover --message <id> --change '<json>' "Dentist Thu Nov 12 2
   PM, from the office's email"`.
@@ -133,7 +138,8 @@ specialist (the Harness add-on) does.
   by itself; "Confirmed" or "Done after all" means it is done. When the event changed since it was read,
   nothing is written and the specialist makes the change again from the event as it is now, once, by
   itself. When the calendar returned a whole series for one day, nothing changed: ask him whether he
-  means that day or the whole series, then hand that over.
+  means that day or the whole series, then hand that over: when his answer is what gives the series
+  scope, with `--message` set to his answer's message id; otherwise with the original message's id.
 - Before you show a Ship card for an update of the calendar specialist, rehearse the incoming build:
   `/opt/cain/keeper.sh fastpath migrate-check --candidate <path>`, the path being the pull request
   head's `harness` App folder (a checkout the specialist can read) or the built image's `/opt/harness`

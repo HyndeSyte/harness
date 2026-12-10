@@ -5,6 +5,7 @@
 - Cain now builds each calendar change from your words and hands it to Harness, which makes it straight away. He tells you "Done" with what changed, and shows a card only when the choice is yours alone, at most one per message.
 - Say "undo that" to put your last change back, or name the message whose change to undo.
 - An email that would change your plan comes as one card with Apply and Leave it; an invitation update from the event's own organizer is applied for you.
+- Fixed after review: when your answer to his question is what makes a change repeat, Cain hands it over with that answer, and he passes your message with every undo.
 
 ## 0.28.11
 
