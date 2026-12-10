@@ -149,13 +149,13 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     live = meaning_live.MeaningLive(ledger, judging, calendar, tz=base.timezone,
                                     on_fn=lambda: meaning_live.live_on(data_dir),
                                     name_fn=lambda: name_from_options(data_dir))
+    drives = drive.Drives(ledger, MapTransport(drive.HOSTS), lambda: school_address_from_options(data_dir),
+                          home_fn=lambda: home_from_options(data_dir))
     family_gmail = FamilyGmail(ledger, adds, calendar, google,
                                rules_fn=lambda: rules_from_options(data_dir),
                                school_fn=lambda: school_from_options(data_dir),
                                said_fn=lambda: family_rules.load(ledger),
-                               drives=drive.Drives(ledger, MapTransport(drive.HOSTS),
-                                                   lambda: school_address_from_options(data_dir),
-                                                   home_fn=lambda: home_from_options(data_dir)),
+                               drives=drives,
                                tz=base.timezone, live=live,
                                live_fn=lambda: meaning_live.live_on(data_dir),
                                own_days_fn=lambda: own_days_from_options(data_dir),

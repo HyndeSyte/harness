@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.11
+
+- Nothing you'll notice yet: part 7 of 8 of the one calendar sync. Cain's handover tool can now carry a change he built and an undo, but he doesn't use them until part 8.
+- Fixed after review: the handover tool refuses an undo without your message asking for it, and a handover carrying both a change and an undo.
+
 ## 0.28.10
 
 - Nothing you'll notice yet: part 4 of 5 of talking to Cain from your site. Cain's link can now take a sealed message from your site and keep the conversation sealed for your devices, but your site doesn't offer it yet: that comes with part 5.

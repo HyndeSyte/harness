@@ -1634,7 +1634,11 @@ class CalendarChange:
     def asked(self, job_id: str) -> bool:
         """0.28.0: a request whose change Cain built from his words and handed over (runner._start_change), or a
         date from his mail he already chose on its card: it runs with no card, and a card comes only for a
-        decision that is his alone (an event like it already in its slot, or a change past the day he named)."""
+        decision that is his alone (an event like it already in its slot, or a change past the day he named).
+        Review fix: never before taps_off is on (part 8 turns it on), so a change handed over before then still goes
+        the card path, as every change did."""
+        if not self.taps_off:
+            return False
         root = self.ledger.get_meta(f"job_parent:{job_id}") or job_id
         return self.ledger.get_meta(f"{ASKED}{job_id}") is not None or self.ledger.get_meta(f"{ASKED}{root}") is not None
 
