@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.0
+
+- You can talk to Cain from your site. Type in the Talk sheet, about an item or not, and tap Send: Cain gets it as a message from you, the same as one in Discord, and his answer shows in the same sheet, on every device you added. No copying and pasting into Discord.
+- What you write and what Cain answers are sealed before they leave home or your device. Cloudflare only passes and stores sealed bytes; only home and the devices you added can open them.
+- Each message you send from your site also shows in your Discord DM, quietly, starting "From your site:", so the conversation there reads end to end. Cain's answer still buzzes in Discord as usual.
+- A message from your site is your words, but never your go: anything that needs your go (a Ship, spending, sending something for you, a job on your PC, adding or forgetting a device) still comes as a card in Discord for your tap.
+- A device you added can read the conversation once it has sent its first message, or opened your site after this update. A message that can't be read at home, or that took more than 10 minutes to arrive, says so on your site.
+
 ## 0.28.8
 
 - Nothing you'll notice yet: part 4 of 5 of talking to Cain from your site. Cain's link can now take a sealed message from your site and keep the conversation sealed for your devices, but your site doesn't offer it yet: that comes with part 5.

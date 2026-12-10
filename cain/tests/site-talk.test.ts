@@ -15,6 +15,9 @@ import { SUPPRESS_NOTIFICATIONS, stableNonce } from "../rootfs/opt/cain/link/cor
 import { POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { TALK_BYTES_MAX } from "../rootfs/opt/cain/link/talk";
 import { entryText } from "../rootfs/opt/cain/gate/plugin";
+import { noteOf } from "../rootfs/opt/cain/hooks/discord-sent";
+import { BrokerSession } from "../rootfs/opt/cain/discord/broker";
+import { dropProblem, SITE_IN_KEEP_MS, SiteInbox } from "../rootfs/opt/cain/discord/site-in";
 import { BOT, DM, MIN, OWNER, rig } from "./link-rig";
 
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
@@ -123,6 +126,7 @@ describe("0.29.0: a message from his site, settled", () => {
     const drop = JSON.parse(readFileSync(join(t.talkIn, `${env.message.nonce}.json`), "utf8"));
     expect(drop).toEqual({ chat_id: DM, message_id: id, user: OWNER, user_id: OWNER, ts: env.message.at, text, about: null });
     // (The rig's DM and owner ids are short stand-ins; with real snowflakes the broker's own check passes it.)
+    expect(dropProblem({ ...drop, chat_id: "100000000000000001", user_id: "100000000000000002" })).toBeNull();
     expect(t.folders).toEqual([join(t.talkIn, ".."), t.talkIn]);         // both folders checked before the write
     // The thread: his entry, with his nonce, sealed for his device (its box key came with the message).
     expect(t.thread()).toMatchObject([{ id, from: "you", about: null, text, nonce: env.message.nonce, answered: false }]);
@@ -486,3 +490,126 @@ describe("0.29.0: Cain's answers join the thread", () => {
   });
 });
 
+describe("0.29.0: the note of what went out carries its text", () => {
+  test("noteOf adds the text, cut to the entry's size; entryText cuts once and fits the socket", () => {
+    const answer = [{ type: "text", text: "sent (id: 1300000000000000777)" }];
+    const input = (text: string) => ({ tool_name: "mcp__plugin_discord_discord__reply", tool_input: { chat_id: "1300000000000000001", text }, tool_response: answer });
+    expect(noteOf(input("Moved swim."), Date.now(), {})!.text).toBe("Moved swim.");
+    const long = noteOf(input("a".repeat(5000)), Date.now(), {})!.text!;
+    expect(long).toBe("a".repeat(ENTRY_TEXT_MAX) + CUT_TAIL);
+    expect(entryText(long)).toBe(long);
+    // Control characters JSON writes six bytes each: cut further, under the byte budget.
+    const ctl = entryText("\u0001".repeat(ENTRY_TEXT_MAX));
+    expect(Buffer.byteLength(JSON.stringify(ctl))).toBeLessThanOrEqual(12_000);
+    expect(ctl.endsWith(CUT_TAIL)).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(noteOf(input("\u{1F600}".repeat(4000)), Date.now(), {})))).toBeLessThan(16_384);
+  });
+});
+
+describe("0.29.0: the broker hands his session a message from his site", () => {
+  function session(o: { ready?: boolean } = {}) {
+    const out: any[] = [], logs: string[] = [];
+    let heard = 0;
+    const s = new BrokerSession({
+      toClient: (l) => out.push(JSON.parse(l)), toServer: () => {}, close: () => {}, gate: async () => ({ kind: "pass", did: "posted" }),
+      sent: () => {}, readsOk: () => "", outbox: { make: () => ({ dir: "", paths: [] }), drop: () => {} }, log: (l) => logs.push(l), session: "s",
+      heard: () => { heard++; },
+    });
+    if (o.ready !== false) {
+      // Claude Code's initialize, answered: the session is ready.
+      void s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }));
+      s.fromServer(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { capabilities: {} } }));
+      out.length = 0;
+    }
+    return { s, out, logs, heard: () => heard };
+  }
+  const drop = (n: number, o: Partial<Record<string, unknown>> = {}) => ({ chat_id: DM.padStart(18, "1"), message_id: `13000000000000007${String(n).padStart(2, "0")}`,
+    user: "dane", user_id: OWNER.padStart(18, "1"), ts: "2026-12-09T12:00:00.000Z", text: `Message ${n}`, about: null, ...o });
+
+  test("one channel notification: his text (the item in front), the copy's ids, his time, via site; heard", () => {
+    const k = session();
+    expect(k.s.siteMessage(drop(1, { about: "Fence repair" }) as any)).toBe(true);
+    expect(k.out).toEqual([{ jsonrpc: "2.0", method: "notifications/claude/channel", params: {
+      content: "About Fence repair: Message 1",
+      meta: { chat_id: DM.padStart(18, "1"), message_id: "1300000000000000701", user: "dane", user_id: OWNER.padStart(18, "1"), ts: "2026-12-09T12:00:00.000Z", via: "site" } } }]);
+    expect(k.heard()).toBe(1);
+    expect(k.s.siteMessage(drop(2) as any)).toBe(true);
+    expect(k.out[1].params.content).toBe("Message 2");
+    // Before Claude Code's initialize is answered there is no one to hand it to.
+    expect(session({ ready: false }).s.siteMessage(drop(3) as any)).toBe(false);
+  });
+
+  function inbox() {
+    const dir = mkdtempSync(join(tmpdir(), "cain-site-in-"));
+    const logs: string[] = [];
+    const clock = { now: Date.now() };
+    const why = { now: null as string | null };
+    const box = new SiteInbox({ dir, now: () => clock.now, log: (l) => logs.push(l), why: () => why.now });
+    const put = (n: number, ageMs: number, body: unknown = drop(n)) => {
+      const name = `${String(n).padStart(32, "0")}.json`;
+      writeFileSync(join(dir, name), typeof body === "string" ? body : JSON.stringify(body));
+      const t = new Date(clock.now - ageMs);
+      utimesSync(join(dir, name), t, t);
+      return name;
+    };
+    return { dir, logs, clock, why, box, put };
+  }
+
+  test("oldest first, once per connection; a new connection gets them again; files stay until taken or 10 minutes old", () => {
+    const b = inbox();
+    b.put(2, 1_000);
+    b.put(1, 5_000);
+    const got: string[] = [];
+    const conn = (name: string) => ({ name, hand: (d: any) => { got.push(`${name}:${d.text}`); return true; } });
+    expect(b.box.tick(conn("a"))).toBe(2);
+    expect(got).toEqual(["a:Message 1", "a:Message 2"]);
+    expect(b.box.tick(conn("a"))).toBe(0);
+    expect(b.box.tick(conn("b"))).toBe(2);                               // his session restarted before answering
+    expect(readdirSync(b.dir).sort()).toEqual([`${"1".padStart(32, "0")}.json`, `${"2".padStart(32, "0")}.json`]);
+    b.clock.now += SITE_IN_KEEP_MS;
+    b.box.tick(conn("b"));
+    expect(readdirSync(b.dir)).toEqual([]);
+    expect(b.logs.some((l) => l.includes("10 minutes"))).toBe(true);
+  });
+
+  test("only once the session is ready: one it can't take holds the rest back, in order", () => {
+    const b = inbox();
+    b.put(1, 5_000);
+    b.put(2, 1_000);
+    let ready = false;
+    const got: string[] = [];
+    const conn = { name: "a", hand: (d: any) => { if (!ready) return false; got.push(d.text); return true; } };
+    expect(b.box.tick(conn)).toBe(0);
+    expect(b.box.tick(null)).toBe(0);
+    ready = true;
+    expect(b.box.tick(conn)).toBe(2);
+    expect(got).toEqual(["Message 1", "Message 2"]);
+  });
+
+  test("a folder that isn't the App's alone hands nothing and says so once; an unreadable file is moved aside", () => {
+    const b = inbox();
+    b.put(1, 1_000);
+    b.why.now = "/data/site-talk/in is owned by user 1000, mode 0777";
+    const conn = { name: "a", hand: () => true };
+    expect(b.box.tick(conn)).toBe(0);
+    expect(b.box.tick(conn)).toBe(0);
+    expect(b.logs.filter((l) => l.includes("isn't the App's alone")).length).toBe(1);
+    b.why.now = null;
+    b.put(2, 500, "{not json");
+    b.put(3, 400, { ...drop(3), extra: 1 });
+    expect(b.box.tick(conn)).toBe(1);
+    expect(readdirSync(b.dir).sort()).toEqual([`${"1".padStart(32, "0")}.json`, `${"2".padStart(32, "0")}.json.unreadable`, `${"3".padStart(32, "0")}.json.unreadable`]);
+    expect(b.logs.filter((l) => l.includes("moved aside")).length).toBe(2);
+  });
+
+  test("the drop's shape: the link's fields exactly", () => {
+    expect(dropProblem(drop(1))).toBeNull();
+    expect(dropProblem({ ...drop(1), text: "" })).toBe("text: not a message");
+    expect(dropProblem({ ...drop(1), about: "two\nlines" })).toBe("about: not an item title");
+    expect(dropProblem({ ...drop(1), message_id: "12" })).toBe("not Discord ids");
+    expect(dropProblem({ ...drop(1), ts: "today" })).toBe("ts: not a time");
+  });
+});
+
+// Keeps `sleep` and BOT referenced for later additions without unused-import noise.
+void sleep; void BOT;

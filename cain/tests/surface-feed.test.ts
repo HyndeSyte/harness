@@ -2018,7 +2018,7 @@ describe("0.28.0: answering from the site", () => {
     expect(await r.tick()).toBe("uploaded");
     const first = handed(r);
     // The held row's offer stays with root; root's report says so.
-    expect(first.site).toEqual({ v: 1, seq: 1, offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }] } }, answers: [], devices: [DEV1], pending: null });
+    expect(first.site).toEqual({ v: 1, seq: 1, offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }] } }, answers: [], devices: [DEV1], pending: null, talk: null });
     expect(JSON.stringify(first)).not.toContain("Juniper");
     expect(readFileSync(join(r.e.feed, "left-out.txt"), "utf8")).toContain(`message ${id(2)}: offer left off: the row's text is held`);
     expect(existsSync(join(r.e.feed, "run", "waiting.json"))).toBe(false);

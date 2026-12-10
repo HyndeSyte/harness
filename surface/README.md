@@ -518,6 +518,42 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   the app) and `app/src/components/Answer.tsx` (what he sees). A browser without passkeys or IndexedDB, and the
   native app, see the rows as before.
 
+### Talking to Cain on the site (snapshot version 7, Cain 0.29.0)
+
+The build spec is the talk-on-site spec; the shapes, seals and bytes are `shared/talk.ts` and `shared/v7.ts`.
+Version 7 is version 6 plus `talk` (`SIGNED_FIELDS_V7`): the Pi's inbox key and the conversation, each entry
+sealed (AES-GCM) with its content key wrapped for each device box key the Pi knows. Nothing in it is readable
+without a device's box key, so it passes no word filter and needs none.
+
+- **The exporter.** The site file may carry `talk` (null, or valid per `talkProblem`; a file without it reads as
+  null). When it is set, the exporter builds version 7 and copies it as is (oldest entries left off until it is at
+  most 256 KB, said on the dry-run line); otherwise version 6 exactly as before. `checkSignedV7` is version 6's
+  gate plus `talkProblem` and the size limit. The Worker orders version 7 above 6 the same way 6 sits above 5:
+  a version 6 or older at the same revision and policy after a version 7 is a 409 (`DOWNGRADE_V7`), and between
+  two version 7 snapshots `live` decides.
+- **The Worker.** `POST /answers` also takes a `message` and a `box` envelope (checked by `envelopeProblem`),
+  queued and read back like answers; `/devices` refuses them.
+- **Deploy order doesn't matter.** The Worker's answer to the Pi's queue read carries `x-surface-reads` (the
+  snapshot versions it reads). The link makes its inbox key, and so the feed builds version 7, only once that
+  header names 7: a Pi updated ahead of the site keeps uploading version 6, and a site deployed ahead of the Pi
+  shows talk only once the Pi sends it.
+- **The app.** On a device he added, the Talk sheet shows the conversation (his lines on the right, Cain's on the
+  left, each named for a screen reader; an entry this device can't open says "Sent before this device could read
+  the conversation"), then the box. Send seals his words for the inbox key with this device's box key, signs them
+  with the device key and posts them. Each message he sent shows Sending, Delivered once his entry (its nonce)
+  is in the thread, then Cain's answer; a refusal on the signed answers list shows home's plain why; after 3
+  minutes "Home hasn't picked this up yet"; after 10 it is not delivered, his words kept, with Send again. Sent
+  messages are kept in localStorage. The snapshot is read every 5 seconds while the sheet is open, and while a
+  message of this device has no answer yet (up to 10 minutes). When the newest entry has no key for this
+  device, its box key goes home signed (a box note), at most once an hour. On a device not added yet, Send
+  offers set-up with Open Discord instead; where the keys can't be held, or the snapshot has no talk (a Pi not
+  updated), Send copies and opens Discord as before.
+- **The box key.** WebCrypto ECDH P-256, private half not extractable, kept in IndexedDB beside the device key
+  (`app/src/device.ts`): made at set-up, and made once on load for a device set up before (no new enrollment).
+- **Where it lives.** `app/src/talk.ts` (the envelopes and the Discord fallback), `app/src/conversation.ts` (each
+  line, the timings, what is kept), `app/src/talking.tsx` (held beside answering) and `TalkSheet` in
+  `app/src/components/Sheets.tsx`.
+
 ### Privacy: it fails closed
 
 - **Version 4: the plain cells skip the rewrite and the topic gate, never a gate on what the text says**
@@ -1294,6 +1330,10 @@ uploading version 5 and its link stays quiet on the Worker's 404. The Worker goi
 feed to version 6, so the site must already be the new one: an older site can't read version 6. Rolling the
 Worker back once a version 6 is stored leaves the site on its last snapshot (version 5 is refused at that
 revision).
+
+**Snapshot version 7 with `talk` (Cain 0.29.0): site first again.** An older site can't read version 7, and an
+older Worker refuses it, so deploy the site, then the Worker, before the Pi's link writes `talk` on the site file.
+The new site reads version 6 as before and talks through Discord until a snapshot carries `talk`.
 
 1. A clean checkout of the `main` commit, in a new folder:
 
