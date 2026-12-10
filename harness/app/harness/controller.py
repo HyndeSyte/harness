@@ -139,7 +139,8 @@ class Controller:
                  status_box: dict | None = None, requests: "queue.Queue | None" = None,
                  poll_timeout: int = 25, calendar=None, family=None, mirror=None,
                  family_add=None, family_copy=None, family_gmail=None, calendar_change=None,
-                 mail_dates=None, meaning=None, meaning_live=None):
+                 mail_dates=None, meaning=None, meaning_live=None, sync=None):
+        self.sync = sync                   # the one sync (sync_engine.py), or None
         self.calendar_change = calendar_change   # changes he asks for (calendar_change.py), or None
         self.family_add = family_add       # the one calendar write (family_add.py), or None
         self.family_copy = family_copy     # Family kept true to Gmail (family_copy.py), or None
@@ -328,6 +329,13 @@ class Controller:
         else:
             self.notes.pop("family_add", None)
 
+    def sync_notice(self, text: str) -> None:
+        """One line from the one sync (a calendar stuck past its deadline, or working again), to him."""
+        if self.config is None or not text:
+            return
+        with self.ledger.tx() as db:
+            self.ledger.enqueue(chat_id=self.config.owner_user_id, kind="notice", db=db, text=render.fit(text))
+
     def _budget_ok(self, provider: str) -> bool:
         budget = self.base_config.monthly_budget_usd.get(provider)
         return budget is None or self.ledger.spend_month(provider) < budget
@@ -486,10 +494,16 @@ class Controller:
             self.calendar.maybe_start()
             self.calendar.collect()
         self._beat()
-        if self.family_copy is not None:
+        # 0.28.0: the one sync. While it's on (or testing itself) the old copiers stand aside.
+        held = False
+        if self.sync is not None and not commands.is_paused(self.ledger):
+            self.sync.tick()
+            held = self.sync.holds_old()
+            self._beat()
+        if self.family_copy is not None and not held:
             self.family_copy.run(paused=commands.is_paused(self.ledger))
             self._beat()
-        if self.family_gmail is not None:
+        if self.family_gmail is not None and not held:
             self.family_gmail.run(paused=commands.is_paused(self.ledger))
             # 0.26.0: while no school-runs rule is set, one card asks him which runs go on ahead: whenever school
             # runs are in use here (ask_school_rule checks), in proactive hours and not while stopped.
