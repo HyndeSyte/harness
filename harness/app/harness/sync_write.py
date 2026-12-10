@@ -457,8 +457,21 @@ class CalDavWriter(_Writer):
         return ext_id
 
     def _ics(self, key: str, after: dict) -> str:
-        return caldav.build_sync_ics(caldav_uid(key), key, after["title"], when_of(after["start"]),
-                                     when_of(after["end"]), self.store.ledger.now())
+        return caldav.build_sync_ics(after.get("uid") or caldav_uid(key), key, after["title"],
+                                     when_of(after["start"]), when_of(after["end"]), self.store.ledger.now())
+
+    def _uid_at(self, key: str, href: str) -> str:
+        """The uid of the block at this href, as last read. A copy adopted from the old copier keeps the
+        uid it was made with (an href holds one uid for its life); ours otherwise."""
+        src = self.store.source(FAMILY).get(caldav.href_path(href))
+        if src is not None:
+            try:
+                _, events = ical.parse_calendar(src.raw)
+            except (ical.Unreadable, ValueError):
+                events = []
+            if len(events) == 1 and events[0].uid:
+                return events[0].uid
+        return caldav_uid(key)
 
     def _read(self, j: JournalRow) -> tuple[str, str]:
         out, body = self.client.fetch(j.ext_id)
@@ -471,7 +484,8 @@ class CalDavWriter(_Writer):
             _, events = ical.parse_calendar(body)
         except (ical.Unreadable, ValueError):
             return "foreign", etag
-        if len(events) != 1 or events[0].uid != caldav_uid(j.key) or events[0].first(caldav.MARKER) is None:
+        uid = (j.after or {}).get("uid") or caldav_uid(j.key)
+        if len(events) != 1 or events[0].uid != uid or events[0].first(caldav.MARKER) is None:
             return "foreign", etag
         block = caldav_block(body, etag)
         if block is None:
@@ -501,6 +515,9 @@ class CalDavWriter(_Writer):
     def _update(self, op: Op, fence: int) -> Result:
         row = op.row
         after = _after(op.want)
+        uid = self._uid_at(op.key, row.ext_id)
+        if uid != caldav_uid(op.key):
+            after["uid"] = uid              # an adopted copy: its uid stays at its href
         jid, stop = self._start(op.key, UPDATE, row.ext_id, row.gen, owned_dict(row), after, fence)
         if stop:
             return stop

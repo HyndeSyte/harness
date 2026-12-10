@@ -60,6 +60,7 @@ KEY_CONTEXT = b"harness-handover-v1"
 WAIT_S = 25
 MAX_BODY = 4096
 MAX_SUGGESTION = 1500
+MAX_CHANGE_JSON = 20_000               # 0.28.0: a handed-over change, as JSON
 MAX_MEANINGS_BODY = 16384             # up to 60 short rows, or the place book
 PRESS_WAIT_S = 8                      # a tap's answer to Cain's link waits this long at most (its own limit is 10 s)
 TAP_JOURNAL = ".taps.jsonl"           # beside the ledger: taps written down before they're taken (fourteenth round)
@@ -106,6 +107,18 @@ def _message_id(value) -> str:
     """A Discord message id, digits only, or nothing: anything else isn't one."""
     text = str(value or "").strip()
     return text if text.isdigit() and len(text) <= 24 else ""
+
+
+def _undo_ref(value) -> str:
+    """0.28.0: what an undo handover names: "last" (his last change still open to undo) or one of his Discord message
+    ids (the newest change made from that message), or nothing."""
+    text = str(value or "").strip().lower()
+    return text if text == "last" else _message_id(text)
+
+
+def _change(value) -> dict:
+    """0.28.0: the change Cain built ({"changes": [...]}), as an object, or nothing; checked in plain code later."""
+    return value if isinstance(value, dict) and len(json.dumps(value)) <= MAX_CHANGE_JSON else {}
 
 
 def _run_id(value) -> str:
@@ -214,6 +227,8 @@ class Handover:
     restore: str = ""                    # /fastpath migrate-restore: "<schema> <build>" of a backup (twelfth round)
     expire: str = ""                     # /waiting: the one waiting request to mark expired (0.27.0); none lists them
     revision: str = ""                   # /waiting expire: that request's revision as the listing showed it (PR 185)
+    change: dict = field(default_factory=dict)   # /handover: the change Cain built from his words (0.28.0)
+    undo: str = ""                       # /handover: "last" or his message id, for an undo he asked for (0.28.0)
     done: threading.Event = field(default_factory=threading.Event)
     result: dict = field(default_factory=dict)
     arrived: float = field(default_factory=time.monotonic)
@@ -1204,6 +1219,8 @@ def _handler(inbox: Inbox, wait_s: float):
                          restore=_restore_key(body.get("restore")),
                          expire=_job_ref(body.get("expire")),
                          revision=_revision(body.get("revision")) if self.path == "/waiting" else "",
+                         change=_change(body.get("change")) if self.path == "/handover" else {},
+                         undo=_undo_ref(body.get("undo")) if self.path == "/handover" else "",
                          press={k: str(body.get(k, "")) for k in
                                 ("id", "token", "app", "custom_id", "message_id")})
             if h.kind == "press":
