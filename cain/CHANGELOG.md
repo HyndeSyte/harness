@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.28.10
+## 0.28.11
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,13 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.28.10
+
+- Nothing you'll notice yet: part 4 of 5 of talking to Cain from your site. Cain's link can now take a sealed message from your site and keep the conversation sealed for your devices, but your site doesn't offer it yet: that comes with part 5.
+- Ready for when it's on: a reply of Cain's shows under your site message only when it answers that message; a device removed or lapsed while its message is checked never gets it through; a message that can't reach Cain is tried again apart from everything else, raises the alarm if it keeps failing, and shows as "Couldn't be delivered" if it never goes; a damaged conversation file raises the alarm and is left as it is.
+- Ready for when it's on, too: a device is removed for being unused only if it is still unused, with the same key, at that very moment, so one used or set up again meanwhile stays; a message Discord already took is never posted twice, even when keeping it afterwards fails and is tried again; a conversation file with an entry whose date or other details don't read counts as damaged, raises the alarm and is never written over.
+- The site's message handoff is never written twice.
 
 ## 0.28.9
 
