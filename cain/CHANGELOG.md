@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.28.9
+## 0.28.10
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,11 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.28.9
+
+- A held change whose cut passed its outside check can still ship after other changes land first. Once it is caught up with main, its Ship card comes with a line saying the check was of the cut and this version only adds main to it.
+- Nothing else gets looser: anything beyond catching up with main still needs its own review.
 
 ## 0.28.8
 

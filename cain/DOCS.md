@@ -498,9 +498,12 @@ dropped once you have answered its decision (or granted rounds) since, and a pas
 refused once you have answered that decision, or granted rounds for the change, since the check was
 reserved. Its verdict
 goes under reviews/ in the record like any review's, with its line ("Cut checked: OpenAI, pass." or
-fail), and it never stands as a review of any other head. A pass lets the link show the Ship card for
-exactly the cut head, naming the cut in one line, with the last round's Reviewed line and the cut
-check's. A fail keeps the change held: no second cut and no second check. The check is reserved and
+fail), and it never stands as a review of any other head but one that only merges main into the cut
+head. A pass lets the link show the Ship card for the cut head, naming the cut in one line, with the last
+round's Reviewed line and the cut check's. Since 0.28.9 the card may also be for a head that only merges
+main into the cut head (with the version step and CHANGELOG order of any catch-up, checked with git as
+for an ordinary review of an earlier head, on the card and again at the landing), with one more line
+saying so; its checks are judged on that head itself. A fail keeps the change held: no second cut and no second check. The check is reserved and
 queued as one step: a restart between the two resumes the same check, never a second, with the usage
 guard and its start count taken again. The privacy check and the usage guard run over it as over any
 review.
