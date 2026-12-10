@@ -1,12 +1,17 @@
 # Changelog
 
-## 0.28.8
+## 0.28.9
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.28.8
+
+- A check of what changed since a review no longer gives up on a change just because it adds a blank line or has one nearby. Before, any blank line counted as hidden by the privacy check, so those checks always ended "can't check".
+- Reviews no longer say a blank line was left out by the privacy check. Private words are still hidden as before.
 
 ## 0.28.7
 
