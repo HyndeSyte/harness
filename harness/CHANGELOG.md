@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.8
+
+- Nothing you'll notice yet: part 6 of 8 of the one calendar sync. It adds the parts of Harness that let a calendar change you ask for just happen, all switched off for now.
+
 ## 0.27.7
 
 - Nothing you'll notice yet: part 5 of 8 of the one calendar sync. It adds the sync itself, which nothing starts yet, and lets Cain's handover name a change he built or an undo, which nothing reads yet.

@@ -114,6 +114,11 @@ WRITE_DEADLINE_S = 45
 # Writes abandoned and still running at once, at most: at this many, new writes wait, and the change
 # comes back on a card saying writes are paused.
 MAX_ABANDONED = 3
+ASKED = "job_change:"                  # 0.28.0: + a request id: the change Cain handed over for it (runner)
+# 0.28.0: with Cain in front, Cain builds every calendar change and hands it over: no model here reads one from his
+# message, and a receipt has no Undo or retry button (he says "undo that"). The card-for-everything path stays in the
+# code, off; tests of its machinery turn this off (tests/conftest.py), the new flow's tests leave it on.
+CAIN_BUILDS = True
 PAUSED = "calendar_change_paused:"     # + the request id of a change that came back on a paused card
 # A change the read back doesn't show, or one whose lease ran out, is read again in the background
 # this long after: about 30 seconds and 2 minutes on, then once more after the long window
@@ -1370,6 +1375,53 @@ def _clauses(text: str) -> list[str]:
     return [c for c in _CLAUSE.split(text.casefold().replace("\u2019", "'")) if c.strip()]
 
 
+# Harness 0.28.0: Cain builds each change he asks for and hands it over; the App never reads his message with a
+# model for it. A change that reaches past the one day he named (a series with no end, a series ended from a day on,
+# a standing rule, school runs taken off by a rule) is taken only when his own message, as the App read it from the
+# DM (never Cain's note), says so in so many words: one of these phrases, in a clause no negating word turns.
+_STANDING = re.compile(
+    rf"\b(?:every|each)\s+(?:other\s+|second\s+)?(?:{_WEEKDAY}|week(?:day)?s?|day|month)\b"
+    r"|\bevery\s+(?:\d|two|three|four)\s+weeks\b|\b(?:bi-?)?weekly\b|\bgoing\s+forward\b|\bfrom\s+now\s+on\b"
+    r"|\buntil\s+further\s+notice\b|\b(?:the\s+)?(?:whole|entire)\s+series\b|\ball\s+future\b|\bno\s+longer\b")
+# What only reaches past one day: these ops, and add_series with no last day.
+STANDING_OPS = ("end_series", "rule", "remove_runs")
+
+
+def standing_phrase(text: str) -> str:
+    """The standing phrase his words hold in a clause no negating word turns, or "" (0.28.0)."""
+    for clause in _clauses(text or ""):
+        hit = _STANDING.search(clause)
+        if hit and not _NEGATING.search(clause):
+            return hit.group(0)
+    return ""
+
+
+def reaches_past_one_day(c: dict) -> bool:
+    return c.get("op") in STANDING_OPS or (c.get("op") == "add_series" and not c.get("until"))
+
+
+def scope_guard(changes: list[dict], his: str) -> tuple[list[dict], list[dict], list[str]]:
+    """0.28.0: Cain's changes held to his own words. (to run, to decide on one card, a line for each change taken as
+    one day). Without a standing phrase in his message: a series with no end becomes one add of its first day; a
+    series ended from a day on becomes a removal of that one day; a standing rule or school runs taken off by a rule
+    waits for his choice on one card. Single-day words ("I'm off the hook Tuesday") never become every Tuesday."""
+    if standing_phrase(his):
+        return list(changes), [], []
+    run, decide, notes = [], [], []
+    for c in changes:
+        if not reaches_past_one_day(c):
+            run.append(c)
+        elif c["op"] == "add_series":
+            run.append({**c, "op": "add", "days": "", "until": "", **({"every": ""} if "every" in c else {})})
+            notes.append(f"Only the first day of {c['title']}: your message didn't say it repeats.")
+        elif c["op"] == "end_series":
+            run.append({**c, "op": "remove", "days": ""})
+            notes.append(f"Only that one day of {c['title']}: your message didn't say from then on.")
+        else:
+            decide.append(c)
+    return run, decide, notes
+
+
 def _phrase_days(phrase: str, sent: date) -> set[date]:
     """The days one day phrase names, read against the day its text was sent: one, or none when it has no one
     answer (provenance.resolution's rule)."""
@@ -1545,6 +1597,16 @@ class CalendarChange:
         self.start_again: Callable[[Any, list, str], str] | None = None
         # Tenth round: a smoke step's change, from its own script, on a card (runner.script_card).
         self.script_card: Callable[..., str] | None = None
+        # 0.28.0: with Cain in front (controller, on Discord), a receipt carries no Undo, Try again, Start again or
+        # Add anyway button: he undoes a change by asking Cain, who hands the undo over (undo_by_words).
+        self.taps_off = False
+
+    def asked(self, job_id: str) -> bool:
+        """0.28.0: a request whose change Cain built from his words and handed over (runner._start_change), or a
+        date from his mail he already chose on its card: it runs with no card, and a card comes only for a
+        decision that is his alone (an event like it already in its slot, or a change past the day he named)."""
+        root = self.ledger.get_meta(f"job_parent:{job_id}") or job_id
+        return self.ledger.get_meta(f"{ASKED}{job_id}") is not None or self.ledger.get_meta(f"{ASKED}{root}") is not None
 
     def bind(self, owner: int) -> None:
         self.chat_id = owner
@@ -4525,6 +4587,8 @@ class CalendarChange:
         card may be open or replaced for it (0.24.0, third round)."""
         if p["state"] != "auto_approved":
             return ""
+        if self.asked(p["job_id"]):
+            return ""                            # 0.28.0: he asked for it; Cain built it and handed it over
         if not fast_path_on(self.ledger):
             return "changes go through without a tap only once the check after installing has passed"
         try:
@@ -4576,7 +4640,8 @@ class CalendarChange:
         # back on a fresh card once that calendar's gate opens (release_held).
         closed = [x for x in self.providers_of(params, (self.bound_of(p["id"]) or {}).get("bound"))
                   if x in closed_providers(self.ledger)]
-        if closed and not self._smoke_tag(p):
+        asked = self.asked(p["job_id"])
+        if closed and not self._smoke_tag(p) and not asked:
             names = " and ".join(provider_name(x) for x in closed)
             log.info("calendar change job %s: held, the card path waits for the smoke run (%s)",
                      render.short(p["job_id"]), names)
@@ -4590,6 +4655,11 @@ class CalendarChange:
         # still his newest and fresh (a read of the DM just now), and, in the same transaction that
         # takes the change, no card open or replaced for it. Either fails: his card, nothing written.
         why = self._fast_path_holds(p)
+        if not why and asked and self.live_abandoned() >= MAX_ABANDONED:
+            # 0.28.0: a change he asked for never turns into a card: it waits here, and the next tick tries it again
+            # once earlier writes have answered (each ends by itself within the write deadline).
+            log.info("calendar change job %s: waiting for earlier writes to answer", render.short(p["job_id"]))
+            return
         if not why and self.live_abandoned() >= MAX_ABANDONED:
             # 0.24.0, fifth round: too many writes still running past their wait. No new write goes
             # out; the change comes back on a card saying writes are paused.
@@ -4599,7 +4669,7 @@ class CalendarChange:
         # Recorded before anything else, so a crash from here on can never run it twice.
         now = iso(self.ledger.now())
         with self.ledger.tx() as db:
-            if p["state"] == "auto_approved" and not why and self._card_open_for(db, p):
+            if p["state"] == "auto_approved" and not why and not asked and self._card_open_for(db, p):
                 why = "there's a card open for it"
             if why:
                 took = False
@@ -4658,8 +4728,11 @@ class CalendarChange:
             # Review round 2 of #115: a card for several dates binds every one of them. A date edited, cancelled or
             # changed by anyone since the card stops the whole run before any write, and one fresh card follows,
             # read anew (at most one per change family, as for a write refused as stale in _finish).
-            self._refused(p, "changed", f"Nothing changed: {_and(moved)} changed on the calendar since your card, "
-                                        "so nothing was written. A fresh card follows with the dates as they are now.")
+            self._refused(p, "changed", f"Nothing changed: {_and(moved)} changed on the calendar since I read it, "
+                                        "so nothing was written. I'm making it again with the dates as they are now."
+                          if asked else
+                          f"Nothing changed: {_and(moved)} changed on the calendar since your card, "
+                          "so nothing was written. A fresh card follows with the dates as they are now.")
             root = self.family_root(p["id"])
             if self.recard is not None and self.ledger.get_meta(f"calendar_change_recarded:{root}") is None:
                 with self.ledger.tx() as db:
@@ -5795,6 +5868,7 @@ class CalendarChange:
         settled waits for it (_settle)."""
         results, notes = self._read_back(results, list(notes))
         newer = self._newer_after_write(p)
+        asked, quiet = self.asked(p["job_id"]), self.taps_off    # 0.28.0: no buttons on a receipt with Cain in front
         failed = [(part, landed, s, at) for part, landed, s, at in results if s is not None]
         done = [part for part, _, s, _ in results if s is None]
         ok = not failed
@@ -5889,25 +5963,26 @@ class CalendarChange:
                                      "while the event hadn't changed, so nothing was changed."
                                      + (f" {asked}" if asked else "")
                                      + f" Edits on {name} most likely can't be applied safely: it seems to give a "
-                                     "weak or rewritten version (etag) for its events. Start again from now makes "
-                                     "one new card from the event as it is now, for your tap; after this no retry "
-                                     f"button is offered for {name}.")
+                                     "weak or rewritten version (etag) for its events."
+                                     + ("" if quiet else " Start again from now makes one new card from the event as "
+                                        f"it is now, for your tap; after this no retry button is offered for {name}."))
                         continue
                     lines.append(f"Not applied: {part.will}. {name} turned down the write at its safety check while "
                                  f"the event hadn't changed, so nothing was changed. Edits on {name} can't be applied "
                                  "safely: it most likely gives a weak or rewritten version (etag) for its events, so "
-                                 "its safety check can't tell an unchanged event from a changed one, so no retry "
-                                 f"button is offered for {name}.")
+                                 "its safety check can't tell an unchanged event from a changed one"
+                                 + ("." if quiet else f", so no retry button is offered for {name}."))
                 elif s.kind == "fence_refused" and not landed:    # the calendar refused the fence itself
                     retry = True
                     lines.append(f"Not applied: {part.will}. This calendar turned down the write at its safety check, "
                                  "and a read of the event by its id shows the very version the write was guarded "
-                                 "by, so nothing was changed. Try again makes a new card from a fresh read of the "
-                                 "event, for your tap.")
+                                 "by, so nothing was changed."
+                                 + ("" if quiet else " Try again makes a new card from a fresh read of the event, for "
+                                    "your tap."))
                 elif s.kind == "whole_series" and not landed:     # a series day that read as the whole series
                     lines.append(f"Not applied: {part.will}. The calendar returned the whole series for that day, "
                                  "not the one day, so nothing was changed. To edit it, say to Cain whether you mean "
-                                 "only that day or the whole series, and a new card follows.")
+                                 "only that day or the whole series" + ("." if asked else ", and a new card follows."))
                 elif s.kind == "stale" and not landed:    # changed since the card: nothing sent, or refused
                     why_stale = (f"The event changed since your card ({s.words}), so nothing was sent to the "
                                  "calendar." if s.unsent else
@@ -5916,10 +5991,13 @@ class CalendarChange:
                     if capped:
                         restart = True
                     lines.append(f"Not applied: {part.will}. {why_stale}"
-                                 + (" That was already its fresh card, so nothing was changed. Start again from "
-                                    "now makes a new card from the event as it is now, for your tap."
+                                 + ((" That was already my second try, so nothing was changed." if asked else
+                                     " That was already its fresh card, so nothing was changed."
+                                     + ("" if quiet else " Start again from now makes a new card from the event as "
+                                        "it is now, for your tap."))
                                     if capped else
-                                    " A fresh card with it as it is now follows." if self.recard is not None else ""))
+                                    " I'm making it again from the event as it is now." if asked and self.recard is not None
+                                    else " A fresh card with it as it is now follows." if self.recard is not None else ""))
                 elif s.kind == "stale":
                     lines.append(f"Partly done: {part.will}. It went through on {went}, not on {at.what}, because "
                                  f"the event changed there since your card: {s.words}.")
@@ -5956,18 +6034,19 @@ class CalendarChange:
                     self.ledger.set_meta(f"correction_of:{mid}", root, db)
                 lines.append("You sent another message while this was being made, so I'm reading it as a "
                              "correction of this change, not a new request." + (" Undo is here if it "
-                                                                                "should come off." if undo else ""))
+                                                                                "should come off." if undo and not quiet
+                                                                                else ""))
             buttons, binds = self._undo_button(db, p["id"]) if undo else (None, None)
             # Eighth round: one tap that starts the change over from a fresh read, as a new change family:
             # Try again after the calendar refused its own safety check, Start again from now at the cap.
             for wanted, kind_, label in ((retry, "calendar_change_try_again", "Try again"),
                                          (restart, "calendar_change_restart", "Start again from now")):
-                if wanted and self.recard is not None:
+                if wanted and self.recard is not None and not quiet:
                     nonce = choices.mint(self.ledger, kind=kind_, target=p["id"], chat_id=self.chat_id,
                                          ttl_s=UNDO_TTL_S, db=db)
                     buttons = [(buttons or [[]])[0] + [(label, choices.callback_data(nonce))]]
                     binds = (binds or []) + [{"type": "choice", "nonce": nonce}]
-            if any(part.already and part.change.get("op") == "add" for part in done):
+            if not quiet and any(part.already and part.change.get("op") == "add" for part in done):
                 # Never silent on a duplicate (0.24.0, fourth round): the event that's there is
                 # named, and Add anyway makes the second one if that's what he meant.
                 more, more_binds = self._add_anyway_button(db, p["id"])
@@ -7854,7 +7933,7 @@ class CalendarChange:
                 cal = "Family" if same.calendar == "family" else "Gmail"
                 words = (f"Already there, nothing added: \u201c{_safe(same.title)}\u201d, "
                          f"{self._when_words(same.start, same.end) if same.end is not None else _day_words(same.first)}, "
-                         f"is on your {cal} calendar. Add anyway adds a second one")
+                         f"is on your {cal} calendar" + ("" if self.taps_off else ". Add anyway adds a second one"))
                 return Part(words, words, [], name=_safe(c["title"]), already=words, change=dict(c),
                             created=self._created_of(same), found_id=same.series)
             if like is not None:
@@ -9263,6 +9342,10 @@ class CalendarChange:
 
     # -- undo ----------------------------------------------------------------------------------
     def _undo_button(self, db, proposal_id: str, label: str = "Undo", ttl_s: int = UNDO_TTL_S) -> tuple[list, list]:
+        if self.taps_off and label == "Undo":
+            # 0.28.0: with Cain in front, a receipt has no Undo: he asks Cain, who hands the undo over. "Undo both"
+            # stays: it is a choice only he can make (undo the later change too, or leave both).
+            return None, None
         nonce = choices.mint(self.ledger, kind="calendar_change_undo", target=proposal_id,
                              chat_id=self.chat_id, ttl_s=ttl_s, db=db)
         return [[(label, choices.callback_data(nonce))]], [{"type": "choice", "nonce": nonce}]
@@ -9346,6 +9429,44 @@ class CalendarChange:
             if not done:
                 return "There's nothing to undo there."
         return "Undoing it now."
+
+    def undo_by_words(self, ref: str, chat_id: int | None = None) -> tuple[str, str, str | None]:
+        """0.28.0: his undo, said to Cain in words ("undo that") and handed over: the last change still open to undo,
+        or (`ref` a Discord message id of his) the newest one made from that message. (status, words for Cain, the
+        change's proposal id or None when nothing is undone). It runs like a tap on Undo did: undo_state 'requested',
+        carried out on the next tick (_undo), with its receipt."""
+        args: tuple = ()
+        where = ""
+        if ref and ref != "last":
+            job = self.ledger.db.execute("SELECT id FROM jobs WHERE message_id=? AND (? IS NULL OR chat_id=?)",
+                                         (int(ref), chat_id, chat_id)).fetchone() if ref.isdigit() else None
+            if job is None:
+                return "nothing", "I have no change from that message of his, so nothing was undone.", None
+            ids = self._family_ids(job["id"])
+            where = f" AND x.job_id IN ({','.join('?' * len(ids))})"
+            args = tuple(ids)
+        row = self.ledger.db.execute(
+            "SELECT x.* FROM calendar_changes x WHERE x.undo_state='open'" + where
+            + " ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1", args).fetchone()
+        if row is None:
+            busy = self.ledger.db.execute(
+                "SELECT 1 FROM calendar_changes x WHERE x.undo_state IN ('requested','settling')" + where + " LIMIT 1",
+                args).fetchone()
+            return ("undoing", "That undo is already under way.", None) if busy else \
+                ("nothing", "There's no change of his left to undo there, so nothing was undone.", None)
+        what = self._undo_words([row])
+        if commands.is_paused(self.ledger):
+            with self.ledger.tx() as db:
+                commands.note_stopped_undo(self.ledger, "calendar_change", row["proposal_id"], what, db)
+            return "stopped", STOPPED_UNDO, None
+        with self.ledger.tx() as db:
+            took = db.execute("UPDATE calendar_changes SET undo_state='requested', updated_at=? WHERE proposal_id=?"
+                              " AND undo_state='open'", (iso(self.ledger.now()), row["proposal_id"])).rowcount
+            if took:
+                self.ledger.event("calendar_change_undo_by_words", {"proposal": row["proposal_id"]}, db=db)
+        if not took:
+            return "nothing", "There's nothing to undo there.", None
+        return "undoing", f"Undoing {what}.", row["proposal_id"]
 
     def start_over(self, pid: str, again: bool) -> str:
         """His Try again (after the calendar refused its own safety check) or Start again from now (after

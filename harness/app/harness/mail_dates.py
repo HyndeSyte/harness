@@ -56,7 +56,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import choices, drive, google_cal, policy, render
+from . import choices, drive, google_cal, imip, policy, render
 from .engines import CallOutcome, call_with_retries
 from .ledger import Ledger, iso
 
@@ -192,6 +192,7 @@ _GENERIC = frozenset({"pay", "bill", "due", "payment", "renews", "renewal", "ren
                       "date", "service", "plan", "policy", "account", "online", "form", "session",
                       "before", "with", "drop", "off", "at", "in", "is", "be", "auto"})
 MOVED = "moved"                       # a found row's batch while it waits: the email reschedules it
+MOVE_OK = "move_ok"                   # 0.28.0: its move, after his Apply on the card that asked
 BUSY, HIS = 1, 2                      # mail_dates.busy: written busy; changed by him, so left alone
 RULES = "4"                           # what's found under older rules is found again under these
 AGAIN_EVERY = timedelta(hours=1)      # the look-up of emails behind appointments already written
@@ -595,6 +596,21 @@ class Mailbox:
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
         return text_of(raw)
 
+    def calendar_raw(self, m: Message) -> bytes | None:
+        """0.28.0: the whole email when it carries a calendar part (an invitation or its update), else None. Its
+        structure is looked at first, so no other mail's body is fetched for this."""
+        typ, data = self.imap.uid("FETCH", str(m.uid), "(BODYSTRUCTURE)")
+        if typ != "OK":
+            raise OSError("fetch")
+        shape = b" ".join(x if isinstance(x, bytes) else b" ".join(y for y in x if isinstance(y, bytes))
+                          for x in data if x is not None)
+        if b'"CALENDAR"' not in shape.upper() and b'"ICS"' not in shape.upper():
+            return None
+        typ, data = self.imap.uid("FETCH", str(m.uid), f"(BODY.PEEK[]<0.{MAX_BYTES}>)")
+        if typ != "OK":
+            raise OSError("fetch")
+        return next((x[1] for x in data if isinstance(x, tuple)), b"") or None
+
     def close(self) -> None:
         try:
             self.imap.logout()
@@ -685,6 +701,7 @@ class Read:
     skip_problem: str = ""                 # fifteenth round: why mail_skip.json was ignored, or ""
     asked: tuple = ()                      # a look-up of these emails again, for their addresses
     why: str = ""                          # an unexpected failure's kind of exception, for the log only
+    invites: list | None = None            # 0.28.0: (seen key, From address, imip.Invite) of each invitation update
 
 
 # What Gmail says when it turns the app password down: RFC 5530's codes, and its own words
@@ -918,6 +935,49 @@ class MailDates:
             return r
         finally:
             box.close()
+
+    def _invites_in(self, box, m: Message, r: Read) -> None:
+        """0.28.0: in the worker, an email's invitation updates (imip.py), read only when it carries a calendar part.
+        A look that fails is this email's trouble only: its update is simply not taken."""
+        look = getattr(box, "calendar_raw", None)
+        if look is None:
+            return
+        try:
+            raw = look(m)
+            if not raw:
+                return
+            frm, mid = imip.sender(raw)
+            got = imip.invites(raw, self.tz)
+        except (OSError, imaplib.IMAP4.error, EOFError):
+            raise
+        except Exception as e:
+            log.info("an invitation in his mail couldn't be read: %s", type(e).__name__)
+            return
+        key = imip.seen_key(mid or m.message_id, raw)
+        r.invites += [(key, frm, inv) for inv in got]
+
+    def _apply_invites(self, items: list) -> None:
+        """0.28.0: each invitation update that qualifies (imip.check), applied to his Gmail calendar with no card, once
+        per email, and told to him as a plain line. One that doesn't qualify changes nothing and is never asked about."""
+        address = self.address()
+        if not items or not address or not self.google.configured() or not hasattr(self.google, "by_ical_uid"):
+            return
+        said = []
+        for key, frm, inv in items:
+            if self.ledger.get_meta(key) is not None:
+                continue                           # this email's update was taken already
+            outcome, words = imip.apply(self.google, address, inv, frm, self.tz)
+            if outcome == "unknown":
+                continue                           # his calendar didn't answer: the next read of this mail tries again
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(key, iso(self.ledger.now()), db)
+                self.ledger.event("imip_" + outcome, {"method": inv.method}, db=db)
+            if words:
+                said.append(words)
+        if said and self.chat_id is not None:
+            with self.ledger.tx() as db:
+                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                    "<b>From an invitation update in your mail:</b>\n" + "\n".join(render.escape(x) for x in said)))
 
     def _collect(self) -> None:
         if self._future is None or not self._future.done():
@@ -1157,10 +1217,9 @@ class MailDates:
                 return True
         return False
 
-    def _move(self, address: str, row, day: date) -> bool | None:
-        """A rescheduled email moves the note from the date it replaces, so the old day doesn't
-        keep a stale one. True: moved; False: nothing of ours to move (or he changed it, which
-        makes it his); None: Google can't say."""
+    def _movable(self, address: str, row, day: date):
+        """What a rescheduled email would move: (our earlier entry's row, its event), False when there's nothing of
+        ours to move (or he changed it, which makes it his), None when Google can't say."""
         today = self.ledger.now().astimezone(ZoneInfo(self.tz)).date()
         mine = _names(row["what"])
         for old in self.ledger.db.execute(
@@ -1175,27 +1234,70 @@ class MailDates:
             if state != "ok" or e.get("status") == "cancelled" or e.get("summary") != title(was) \
                     or not google_cal.note_placed(e, was.day, self._start_at(old, was.day)):
                 continue                           # gone, or his now: leave it be
-            start = self._start_at(row, day)
-            busy = self._real(row) and start is not None
-            place = (self._place_for(row) or old["shown"]) if busy else ""
-            fields = {"summary": title(Found(row["what"], day, row["kind"])),
-                      **google_cal.note_span(day, start), "reminders": {"useDefault": start is not None}}
-            if busy:                               # the new email's time, and its place when it has one
-                fields.update(transparency="opaque", **({"location": place} if place else {}))
-            out = self.google.change(address, old["event_id"], fields, e.get("etag"))
-            if out.kind != "ok":
-                return None if out.kind == "unknown" else False
-            with self.ledger.tx() as db:
-                # Its batch stays, so the Undo on the message that first told it still takes it off.
-                db.execute("UPDATE mail_dates SET day=?, what=?, at=?, busy=?, shown=?, place=?, told='moved',"
-                           " reads=0, wrote_at=? WHERE key=?",
-                           (day.isoformat(), row["what"], _at(row), BUSY if busy else old["busy"],
-                            place if busy else old["shown"], row["place"] or old["place"],
-                            iso(self.ledger.now()), old["key"]))
-                db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
-                self.ledger.event("mail_date_moved", {"from": old["day"], "to": row["day"]}, db=db)
-            return True
+            return old, e
         return False
+
+    def _ask_move(self, row, old, day: date) -> None:
+        """0.28.0: an email that says something was rescheduled is prose, so it never moves anything on his calendar
+        by itself: one card names the move, with Apply (it moves at once) and Leave it (nothing moves)."""
+        was = Found(old["what"], date.fromisoformat(old["day"]), old["kind"], at=_at(old))
+        now = Found(row["what"], day, row["kind"], at=_at(row))
+        text = (f"<b>From your mail, a new date:</b>\n{render.escape(title(was))}, {was.day:%a %b} {was.day.day}"
+                f"{_clock(was.at)}, to {now.day:%a %b} {now.day.day}{_clock(now.at)}\nAn email says it was "
+                "rescheduled. Apply moves it on your Gmail calendar now; Leave it changes nothing.")
+        with self.ledger.tx() as db:
+            buttons = []
+            for label, kind in (("Apply", "mail_dates_move"), ("Leave it", "mail_dates_move_leave")):
+                nonce = choices.mint(self.ledger, kind=kind, target=row["key"], chat_id=self.chat_id,
+                                     ttl_s=ASK_TTL_S, db=db)
+                buttons.append((label, choices.callback_data(nonce), nonce))
+            db.execute("UPDATE mail_dates SET state='ask_move' WHERE key=? AND state='found'", (row["key"],))
+            self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text),
+                                buttons=[[(label, data) for label, data, _ in buttons]],
+                                binds=[{"type": "choice", "nonce": n} for _, _, n in buttons], db=db)
+        log.info("mail date %s: rescheduled, asked", row["day"])
+
+    def _move_chosen(self, kind: str, key: str) -> str:
+        row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
+        if row is None or row["state"] != "ask_move":
+            return "That one's already settled."
+        named = f"{title(Found(row['what'], date.fromisoformat(row['day']), row['kind']))}"
+        if kind == "mail_dates_move_leave":
+            self._set(key, "skipped")
+            return f"Left it: nothing moved for {named}."
+        with self.ledger.tx() as db:             # his Apply: moved on this tick (_write_found), no second card
+            db.execute("UPDATE mail_dates SET state='found', batch=? WHERE key=? AND state='ask_move'",
+                       (MOVE_OK, key))
+        return f"Moving {named} now."
+
+    def _move(self, address: str, row, day: date) -> bool | None:
+        """A rescheduled email moves the note from the date it replaces, so the old day doesn't
+        keep a stale one, once he chose Apply on its card. True: moved; False: nothing of ours to move (or he changed
+        it, which makes it his); None: Google can't say."""
+        got = self._movable(address, row, day)
+        if not got:
+            return got
+        old, e = got
+        start = self._start_at(row, day)
+        busy = self._real(row) and start is not None
+        place = (self._place_for(row) or old["shown"]) if busy else ""
+        fields = {"summary": title(Found(row["what"], day, row["kind"])),
+                  **google_cal.note_span(day, start), "reminders": {"useDefault": start is not None}}
+        if busy:                               # the new email's time, and its place when it has one
+            fields.update(transparency="opaque", **({"location": place} if place else {}))
+        out = self.google.change(address, old["event_id"], fields, e.get("etag"))
+        if out.kind != "ok":
+            return None if out.kind == "unknown" else False
+        with self.ledger.tx() as db:
+            # Its batch stays, so the Undo on the message that first told it still takes it off.
+            db.execute("UPDATE mail_dates SET day=?, what=?, at=?, busy=?, shown=?, place=?, told='moved',"
+                       " reads=0, wrote_at=? WHERE key=?",
+                       (day.isoformat(), row["what"], _at(row), BUSY if busy else old["busy"],
+                        place if busy else old["shown"], row["place"] or old["place"],
+                        iso(self.ledger.now()), old["key"]))
+            db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
+            self.ledger.event("mail_date_moved", {"from": old["day"], "to": row["day"]}, db=db)
+        return True
 
     def _already(self, row) -> bool:
         """The same thing from two emails (an order and its shipping notice, two insurers' notes
@@ -1428,6 +1530,8 @@ class MailDates:
         where a date from his mail goes, from its card."""
         if kind in ("mail_dates_family", "mail_dates_gmail", "mail_dates_skip"):
             return self._where_chosen(kind, target)
+        if kind in ("mail_dates_move", "mail_dates_move_leave"):
+            return self._move_chosen(kind, target)
         if kind != "mail_dates_undo":
             return "Nothing changed."
         with self.ledger.tx() as db:
