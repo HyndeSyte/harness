@@ -429,6 +429,7 @@ def test_the_docs_and_cains_rules_name_the_ninth_round():
     for words in ("keeper.sh fastpath smoke-step", "--smoke", "conformance-gmail", "conformance-family",
                   "a closed gate holds every request", "harness-migrate-check.json"):
         assert words in docs, words
-        assert words in rules, words
+    # 0.29.0: his requests just happen, so Cain's rules no longer describe the smoke run, the gate or retry taps.
+    assert "harness-migrate-check.json" in rules
     for words in ("fastpath smoke-step <run id> <step>", "--smoke <run id>", "harness-migrate-check.json"):
         assert words in keeper, words

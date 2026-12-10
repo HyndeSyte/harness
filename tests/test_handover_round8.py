@@ -441,4 +441,5 @@ def test_the_docs_and_cains_rules_name_the_eighth_round():
     for words in ("Open cards without the check", "keeper.sh fastpath gate-open", "keeper.sh fastpath migrate-check",
                   "Try again", "Start again from now"):
         assert words in docs, words
-        assert words in rules, words
+    # 0.29.0: his requests just happen, so Cain's rules no longer describe the smoke run, the gate or retry taps.
+    assert "keeper.sh fastpath migrate-check" in rules
