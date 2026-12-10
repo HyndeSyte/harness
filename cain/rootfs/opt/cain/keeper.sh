@@ -8,7 +8,9 @@
 #                                        --change: the change built from his words, as
 #                                        {"changes":[...]} (CLAUDE.md, Calendars); done with no card
 #                                        unless only he can decide. --undo: take back his last
-#                                        change ("last"), or the one made from that message id
+#                                        change ("last"), or the one made from that message id;
+#                                        needs --message, his message asking for it, and never
+#                                        goes with --change
 #                                        --smoke: never makes a request a smoke step's; a handover
 #                                        naming the run is an ordinary request (it cites his own
 #                                        message), held like any other while a gate is closed
@@ -314,6 +316,12 @@ case "$cmd" in
         *) rest+=("$1"); shift ;;
       esac
     done
+    if [ -n "$undo" ] && [ -n "$built" ]; then
+      echo '{"status":"error","said":"--change and --undo go in separate handovers"}'; exit 2
+    fi
+    if [ -n "$undo" ] && [ -z "$message" ]; then
+      echo '{"status":"error","said":"--undo needs --message with the id of his message asking for it"}'; exit 2
+    fi
     set -- ${rest[@]+"${rest[@]}"} ;;
 esac
 case "$cmd" in

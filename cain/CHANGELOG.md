@@ -3,6 +3,7 @@
 ## 0.28.11
 
 - Nothing you'll notice yet: part 7 of 8 of the one calendar sync. Cain's handover tool can now carry a change he built and an undo, but he doesn't use them until part 8.
+- Fixed after review: the handover tool refuses an undo without your message asking for it, and a handover carrying both a change and an undo.
 
 ## 0.28.10
 

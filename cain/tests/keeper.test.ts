@@ -129,10 +129,19 @@ describe("keeper.sh against a fake link", () => {
       await keeper("handover", "--message", "1439000000000000002", "--change", JSON.stringify(built));
       expect(seen[5]).toEqual({ path: "/handover", keyed: true,
         body: { suggestion: "", paired: "4242", message: "1439000000000000002", change: built } });
-      await keeper("handover", "--undo", "last");
-      await keeper("handover", "--undo", "1439000000000000002");
-      expect(seen.slice(6).map((x) => x.body)).toEqual([{ suggestion: "", paired: "4242", undo: "last" },
-                                                        { suggestion: "", paired: "4242", undo: "1439000000000000002" }]);
+      await keeper("handover", "--message", "1439000000000000003", "--undo", "last");
+      await keeper("handover", "--undo", "1439000000000000002", "--message", "1439000000000000003");
+      expect(seen.slice(6).map((x) => x.body)).toEqual([
+        { suggestion: "", paired: "4242", message: "1439000000000000003", undo: "last" },
+        { suggestion: "", paired: "4242", message: "1439000000000000003", undo: "1439000000000000002" }]);
+      // An undo names his message asking for it, and never rides with a change.
+      const bare = await keeper("handover", "--undo", "last");
+      expect(bare.code).toBe(2);
+      expect(bare.out).toContain("--undo needs --message");
+      const both = await keeper("handover", "--message", "1439000000000000003", "--undo", "last",
+                                "--change", JSON.stringify(built));
+      expect(both.code).toBe(2);
+      expect(both.out).toContain("separate handovers");
       expect(await keeper("handover", "--change", "not json")).toMatchObject({ code: 2 });
       expect(await keeper("handover", "--change", "[1,2]")).toMatchObject({ code: 2 });
       expect(await keeper("handover", "--change", "{}")).toMatchObject({ code: 2 });     // no changes list

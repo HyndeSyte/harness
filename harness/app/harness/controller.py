@@ -3274,8 +3274,14 @@ class Controller:
                                 "a card to move them unrehearsed, on his tap. Nothing changed.",
                      waiting=migrate.waiting_summary(self.ledger))
             return
-        if h.undo:
-            self._undo_handover(h)
+        if h.undo and h.change:
+            h.finish("refused", "A handover carries a change or an undo, never both, so nothing was done. "
+                                "Nothing changed.")
+            return
+        if h.undo and not h.message:
+            # Review fix: an undo rests on his own message asking for it, read below like any request's.
+            h.finish("refused", "An undo needs his message asking for it (--message with its id), so nothing "
+                                "was undone.")
             return
         params = None
         if h.change:
@@ -3331,6 +3337,9 @@ class Controller:
                 "His newest message is over 2 minutes old")
                 + ", so nothing was done with it. Nothing changed."
                 + ("" if h.message else " Name the message it rests on with --message <its id>."))
+            return
+        if h.undo:
+            self._undo_handover(h, str(m["id"]))
             return
         text, flags, reply_to = self._discord_words(m, msgs, owner)
         later = mine.index(m) if m in mine else 0            # his messages after it, newest first
@@ -3413,15 +3422,43 @@ class Controller:
             self.ledger.event("job_change_again", {"job": job_id}, db=db)
         return True
 
-    def _undo_handover(self, h) -> None:
+    def _undo_handover(self, h, asked_in: str) -> None:
         """0.28.0: "undo that", said to Cain: the last change of his still open to undo, or the newest one made from
         the message Cain names (keeper.sh handover --undo last, or --undo <his message id>). It runs as his Undo tap
-        did; Cain hears how it went once its receipt is out."""
+        did; Cain hears how it went once its receipt is out. Review fix: `asked_in` is his message asking for it
+        (read and found fresh above). What it took is kept as undo_for:<that id>, and a repeat for the same message
+        is answered from that record, never resolved again (a retried "undo that" never undoes a second change)."""
         cc = self.calendar_change
         if cc is None or not cc.on():
             h.finish("refused", "Changing calendar events is off, so nothing was undone.")
             return
+        key = f"undo_for:{asked_in}"
+        try:
+            done = json.loads(self.ledger.get_meta(key) or "null")
+        except ValueError:
+            done = None
+        if isinstance(done, dict):
+            pid = done.get("proposal")
+            if not pid:
+                h.finish(done.get("status") or "nothing", done.get("words") or "Nothing was undone.")
+                return
+            row = self.ledger.db.execute("SELECT undo_state FROM calendar_changes WHERE proposal_id=?",
+                                         (pid,)).fetchone()
+            state = (row["undo_state"] if row is not None else "") or "none"
+            if state == "undone":
+                h.finish("undone", "That message's undo is already done: " + (done.get("words") or "") +
+                         " Nothing more was undone.")
+            elif state in ("requested", "undoing", "settling"):
+                h.finish("undoing", "That message's undo is already under way. Nothing more was undone.")
+            else:
+                h.finish("undo " + state, "That message's undo was already taken (" + (done.get("words") or "")
+                         + "). Nothing more was undone.")
+            return
         status, words, pid = cc.undo_by_words(h.undo, self.config.owner_user_id)
+        if status != "stopped":              # stopped: nothing taken; his undo is asked again once he turns back on
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(key, json.dumps({"proposal": pid, "status": status, "words": words,
+                                                      "ref": h.undo}), db)
         if pid is None:
             h.finish(status, words)
             return
