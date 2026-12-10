@@ -3,6 +3,7 @@
 ## 0.27.6
 
 - Nothing you'll notice yet: part 4 of 8 of the one calendar sync. It adds how the sync writes its changes and checks them, and how an invitation update in your mail is read, not used yet.
+- Fixed: an invitation update is taken only from mail Gmail confirms really came from the organizer's domain (a passing DMARC or DKIM check), so a forged sender can't move or cancel your events.
 
 ## 0.27.5
 
