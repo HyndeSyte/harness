@@ -95,7 +95,13 @@ const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
 
 export interface WebEnv {
   credentials: CredentialsContainer;
-  store: { load: () => Promise<StoredDevice | null>; save: (d: StoredDevice) => Promise<void>; clear: () => Promise<void> };
+  // addBox: device.ts withBox (none: no box key, as when it can't be made), the box key added in one transaction (null when it couldn't be made or kept).
+  store: {
+    load: () => Promise<StoredDevice | null>;
+    save: (d: StoredDevice) => Promise<void>;
+    clear: () => Promise<void>;
+    addBox?: (d: StoredDevice) => Promise<StoredDevice | null>;
+  };
   ua: string;
   touchPoints: number;
   standalone: boolean;
@@ -114,7 +120,7 @@ function webEnv(): WebEnv | null {
       ls = w.localStorage;
     } catch {}
     const idb = indexedDB;
-    const store = { load: () => loadDevice(idb), save: (d: StoredDevice) => saveDevice(idb, d), clear: () => clearDevice(idb) };
+    const store = { load: () => loadDevice(idb), save: (d: StoredDevice) => saveDevice(idb, d), clear: () => clearDevice(idb), addBox: (d: StoredDevice) => withBox(idb, d) };
     return { credentials: navigator.credentials, store, ua: nav.userAgent, touchPoints: nav.maxTouchPoints ?? 0, standalone, ls };
   } catch {
     return null;
@@ -160,8 +166,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     let live = true;
     void env.store.load().then(async (d) => {
       // A device set up before talking on the site gets its box key now, once, kept beside its device key: no new
-      // enrollment (device.ts withBox). If it can't be kept, the device answers as before and talk stays closed.
-      const full = d && !d.box ? ((await withBox(d, env.store.save)) ?? d) : d;
+      // enrollment (device.ts withBox, one transaction). If it can't be made or kept, the device answers as before
+      // and the Talk sheet says sealed sending isn't available on it (talking.tsx, nobox).
+      const full = d && !d.box ? ((await (env.store.addBox?.(d) ?? Promise.resolve(null)).catch(() => null)) ?? d) : d;
       if (!live) return;
       setDevice(full);
       setLoaded(true);

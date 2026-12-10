@@ -8,7 +8,7 @@ import { TEXT_MAX } from "../../../shared/talk";
 import { textProblem, type Line } from "../conversation";
 import { whenLine } from "../model";
 import type { Item } from "../snapshot";
-import { useTalking } from "../talking";
+import { useTalking, type BoxState, type TalkMode } from "../talking";
 import { useTheme } from "../theme";
 import { clock } from "../time";
 import { SetupCard } from "./Answer";
@@ -78,26 +78,52 @@ export function ItemSheet({ item, now, onTalk }: { item: Item; now: Date; onTalk
 }
 
 // The message to Cain. Where this device can talk from the site (src/talking.tsx, mode ready): the conversation,
-// then the box; Send seals his words for home and sends them, and each line says where it stands. On a device
-// not added yet (setup), Send offers set-up, with Open Discord instead. Elsewhere (copy: a browser that can't
-// hold the keys, or a snapshot with no talk yet), Send copies and opens Discord as before (onSend).
+// then the box; Send seals his words for home and sends them, and each line says where it stands. Send never
+// falls back to Discord by itself: on a device not added yet (setup) it offers set-up; while the device is
+// loading, has no box key (nobox), or home hasn't confirmed its box key (registering), his words stay in the box,
+// the sheet says why, and Open Discord instead is its own tap. Only with no talk at all (copy: a snapshot with no
+// talk yet, or a browser that can't hold the keys) does Send copy and open Discord as before (onSend).
 export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefill?: string; onSend: (title: string | null, message: string) => void }) {
   const theme = useTheme();
   const scale = useContext(FontScale);
   const talking = useTalking();
   const [text, setText] = useState(prefill ?? "");
   const [offer, setOffer] = useState(false);
+  const [told, setTold] = useState<string | null>(null);
   const Input = Platform.OS === "web" ? TextInput : BottomSheetTextInput;
   const problem = textProblem(text);
   const mode = talking.mode;
   const watch = talking.watch;
   useEffect(() => watch(), [watch]);
+  const blocked = mode === "loading" || mode === "nobox" || mode === "registering";
+  // Send again: when its record couldn't be written, nothing went and the sheet says so.
+  const again = (nonce: string) => {
+    const r = talking.again(nonce);
+    setTold(r.ok ? null : r.why === "unsaved" ? r.told : told);
+  };
   const go = () => {
     if (mode === "ready") {
-      if (talking.send(item?.title ?? null, text)) setText("");
+      const r = talking.send(item?.title ?? null, text);
+      // His words leave the box only once his message's outbox record was written and it went; when the record
+      // couldn't be written, nothing was sent and the sheet says so.
+      if (r.ok) {
+        setText("");
+        setTold(null);
+      } else if (r.why === "unsaved") setTold(r.told);
     } else if (mode === "setup") setOffer(true);
-    else onSend(item?.title ?? null, text);
+    else if (mode === "copy") onSend(item?.title ?? null, text);
   };
+  const discord = (
+    <Press
+      onPress={() => onSend(item?.title ?? null, text)}
+      label="Open Discord instead"
+      hint="Copies your message and opens Cain's Discord to paste it"
+      testID="talk-discord"
+      style={[styles.wide, { backgroundColor: theme.soft }]}
+    >
+      <T variant="subheadStrong">Open Discord instead</T>
+    </Press>
+  );
   return (
     <View testID="talk-sheet">
       <T variant="title" nativeID={SHEET_TITLE_ID} role="heading" aria-level={2} accessibilityRole="header" style={styles.title}>
@@ -115,7 +141,9 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
           Say anything. Cain files it and keeps it moving.
         </T>
       )}
-      {mode === "ready" && talking.lines.length ? <Thread lines={talking.lines} onAgain={talking.again} /> : null}
+      {(mode === "ready" || mode === "registering") && talking.lines.length ? (
+        <Thread lines={talking.lines} onAgain={again} canAgain={mode === "ready" && !talking.busy} />
+      ) : null}
       <T variant="subhead" color={theme.muted} nativeID="talk-label" style={{ marginBottom: 6 }}>
         Your message
       </T>
@@ -141,9 +169,17 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
       ) : null}
       <Press
         onPress={go}
-        disabled={problem === "empty" || (mode !== "copy" && problem === "long")}
+        disabled={problem === "empty" || (mode !== "copy" && problem === "long") || blocked || talking.busy}
         label="Send"
-        hint={mode === "ready" ? "Sends your message to Cain at home" : mode === "setup" ? "Shows how to send from this device" : "Copies your message and opens Cain's Discord to paste it"}
+        hint={
+          mode === "ready"
+            ? "Sends your message to Cain at home"
+            : mode === "setup"
+              ? "Shows how to send from this device"
+              : blocked
+                ? "Sending from here isn't available yet"
+                : "Copies your message and opens Cain's Discord to paste it"
+        }
         testID="talk-send"
         containerStyle={{ marginTop: 12 }}
         style={[styles.wide, { backgroundColor: theme.ink }]}
@@ -152,18 +188,23 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
           Send
         </T>
       </Press>
+      {told ? (
+        <T variant="footnote" color={theme.ink} role="alert" testID="talk-kept" style={{ marginTop: 8 }}>
+          {told}
+        </T>
+      ) : null}
       {mode === "setup" && offer ? (
         <View style={{ marginTop: 12, gap: 10 }} testID="talk-offer">
           <SetupCard rows={[]} force id="talk" noneLine="To send from here, set this device up once. Your messages then go straight to Cain." />
-          <Press
-            onPress={() => onSend(item?.title ?? null, text)}
-            label="Open Discord instead"
-            hint="Copies your message and opens Cain's Discord to paste it"
-            testID="talk-discord"
-            style={[styles.wide, { backgroundColor: theme.soft }]}
-          >
-            <T variant="subheadStrong">Open Discord instead</T>
-          </Press>
+          {discord}
+        </View>
+      ) : null}
+      {blocked ? (
+        <View style={{ marginTop: 12, gap: 10 }} testID="talk-unavailable">
+          <T variant="callout" role="status" aria-live="polite" accessibilityLiveRegion="polite" testID="talk-unavailable-line">
+            {unavailableLine(mode, talking.box)}
+          </T>
+          {discord}
         </View>
       ) : null}
       <T variant="footnote" color={theme.muted} style={{ marginTop: 10 }} testID="talk-note">
@@ -175,20 +216,43 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
   );
 }
 
+// Why Send can't seal and send from here yet, in plain words.
+const BOX_FAILED: Record<string, string> = {
+  offline: "you're offline",
+  signin: "your sign-in ran out; reload the page",
+  busy: "too many at once",
+  full: "the queue is full",
+};
+export function unavailableLine(mode: TalkMode, box: BoxState | null): string {
+  if (mode === "loading") return "Getting this device ready to send from here. Your words stay in the box.";
+  if (mode === "nobox") return "This device couldn't make or keep its message key, so it can't send sealed messages from here. Your words stay in the box.";
+  const wait = "Sending from here starts once home confirms it. Your words stay in the box.";
+  if (box?.kind === "failed") {
+    const why = BOX_FAILED[box.failure];
+    const secs = Math.round(box.retryMs / 1000);
+    const mins = Math.round(secs / 60);
+    const when = secs < 60 ? `${secs} second${secs === 1 ? "" : "s"}` : `${mins} minute${mins === 1 ? "" : "s"}`;
+    return `This device's message key didn't reach home${why ? ` (${why})` : ""}. Trying again in ${when}. ${wait}`;
+  }
+  if (box?.kind === "refused") return `Home couldn't take this device's message key: ${box.why} It tries again within the hour. ${wait}`;
+  if (box?.kind === "queued") return `Home has this device's message key in its queue. ${wait}`;
+  return `Sending this device's message key to home. ${wait}`;
+}
+
 // The conversation, oldest first: his lines on the right, Cain's on the left, each named for a screen reader;
 // a line this device can't open says so; a message on its way says where it stands, with Send again when it
 // didn't arrive.
-function Thread({ lines, onAgain }: { lines: Line[]; onAgain: (nonce: string) => void }) {
+function Thread({ lines, onAgain, canAgain }: { lines: Line[]; onAgain: (nonce: string) => void; canAgain: boolean }) {
   return (
     <View role="list" aria-label="Your conversation with Cain" testID="talk-thread" style={styles.thread}>
       {lines.map((l) => (
-        <ThreadLine key={l.kind === "sent" ? `sent-${l.sent.nonce}` : l.id} line={l} onAgain={onAgain} />
+        <ThreadLine key={l.kind === "sent" ? `sent-${l.sent.nonce}` : l.id} line={l} onAgain={onAgain} canAgain={canAgain} />
       ))}
     </View>
   );
 }
 
-function ThreadLine({ line, onAgain }: { line: Line; onAgain: (nonce: string) => void }) {
+function ThreadLine({ line, onAgain, canAgain }: { line: Line; onAgain: (nonce: string) => void; canAgain: boolean }) {
   const theme = useTheme();
   if (line.kind === "closed") {
     return (
@@ -234,7 +298,7 @@ function ThreadLine({ line, onAgain }: { line: Line; onAgain: (nonce: string) =>
         </T>
       ) : null}
       {line.kind === "sent" && line.status.again ? (
-        <Press onPress={() => onAgain(line.sent.nonce)} label="Send again" hint="Sends this message to Cain again" testID={`${id}-again`} style={[styles.again, { backgroundColor: theme.soft }]}>
+        <Press onPress={() => onAgain(line.sent.nonce)} disabled={!canAgain} label="Send again" hint="Sends this message to Cain again" testID={`${id}-again`} style={[styles.again, { backgroundColor: theme.soft }]}>
           <T variant="subheadStrong">Send again</T>
         </Press>
       ) : null}
