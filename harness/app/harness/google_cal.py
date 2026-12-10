@@ -602,6 +602,40 @@ class GoogleCalendar:
             query["pageToken"] = following
         return None
 
+    def events_page(self, address: str, *, sync_token: str | None = None,
+                    page_token: str | None = None) -> tuple[Outcome, dict | None]:
+        """One page of his whole calendar for the one sync (sync_read.py): a series as one event
+        with its repeat, its changed days on their own, deleted ones too. With `sync_token`, only
+        what changed since it. "gone" (410): the token is too old, so it all has to be read again.
+        Reads only."""
+        url = self._events(address)
+        if url is None:
+            return Outcome("failed"), None
+        token, problem = self._access()
+        if token is None:
+            return problem, None
+        query = {"singleEvents": "false", "showDeleted": "true", "maxResults": "2500"}
+        if sync_token:
+            query["syncToken"] = sync_token
+        if page_token:
+            query["pageToken"] = page_token
+        try:
+            r = self._call(token, "GET", f"{url}?{urlencode(query)}")
+        except TransportError:
+            return Outcome("failed"), None
+        if r.status == 410:
+            return Outcome("gone", r.status), None
+        if r.status != 200:
+            self._shut_out(r, url)
+            return self._answer(r), None
+        try:
+            page = r.json()
+        except ValueError:
+            return Outcome("failed", r.status), None
+        if not isinstance(page, dict) or page.get("kind") != "calendar#events":
+            return Outcome("failed", r.status), None
+        return Outcome("ok", r.status), page
+
     def window(self, address: str, start: datetime, end: datetime) -> "ical.Window | None":
         """His calendar as the secret-address feed would give it, read now: that feed is Google's
         cache and can be an hour behind. The same identities as the feed, so nothing built on
@@ -641,6 +675,22 @@ class GoogleCalendar:
         except (TransportError, ValueError):
             return "unknown", None
         return ("ok", found) if isinstance(found, dict) else ("unknown", None)
+
+    def by_ical_uid(self, address: str, ical_uid: str) -> list[dict] | None:
+        """0.28.0: the events on his calendar with this iCalendar UID (an invitation update names its event so), or
+        None when that can't be said."""
+        url = self._events(address)
+        token, _ = self._access()
+        if url is None or token is None or not ical_uid or len(ical_uid) > 1024:
+            return None
+        try:
+            r = self._call(token, "GET", f"{url}?{urlencode({'iCalUID': ical_uid, 'showDeleted': 'false'})}")
+            if r.status != 200:
+                return None
+            items = r.json().get("items", [])
+        except (TransportError, ValueError, TypeError, AttributeError):
+            return None
+        return [e for e in items if isinstance(e, dict)]
 
     def read_back(self, address: str, uid: str) -> tuple[str, dict | None]:
         """One event, read to check what was written: "ok" and it, "gone", "unknown" when this one
