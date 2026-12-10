@@ -23,6 +23,9 @@ from test_meaning_live import (CLINIC, NY, POINTS, PARK, _ics, answer_ex, blocks
                                live, ob, M)
 from test_meaning_live import go as go_
 
+# Written for the block words before 0.24.8 (conftest.old_block_words).
+pytestmark = pytest.mark.usefixtures("old_block_words")
+
 SCHOOL = "227 N Lewis St, Lexington, VA 24450"
 LOCATION = "Pine Hill Community School\\n227 N Lewis St, Lexington, VA  24450, United States"
 CM_ID = "cm" + hashlib.sha256(b"calendar_change:drive there").hexdigest()[:32]

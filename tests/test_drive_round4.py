@@ -20,6 +20,9 @@ from test_family_copy import GMAIL, when
 from test_family_gmail import Feeds, g  # noqa: F401
 from test_meaning_live import CLINIC, PARK, POINTS, blocks, drives, goes, live, M  # noqa: F401
 
+# Written for the block words before 0.24.8 (conftest.old_block_words).
+pytestmark = pytest.mark.usefixtures("old_block_words")
+
 
 def said(rig, title):
     return next(k for k in rig.gm.live._why if rig.gm.live._why[k]["said"] == title)

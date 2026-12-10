@@ -36,7 +36,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import caldav, calendar_feed, ical
+from . import caldav, calendar_feed, google_cal, ical
 from .ledger import Ledger, iso
 
 log = logging.getLogger("harness.family_copy")
@@ -225,7 +225,11 @@ def _his(occ: ical.Occurrence) -> bool:
 def plan(occurrences: list[ical.Occurrence], name: str, tz: str) -> dict[str, Want]:
     """What Family should hold, from Gmail alone. Every title is built here."""
     local = ZoneInfo(tz)
-    gmail = [o for o in occurrences if is_gmail(o) and _his(o)]
+    # Never a block Harness wrote on Gmail (family_gmail.py), known by its id whatever its title says: a
+    # copy of a Family event carries that event's own words (0.24.8). A timed appointment from his mail
+    # is his own, as before (google_cal.made_here).
+    gmail = [o for o in occurrences if is_gmail(o) and _his(o)
+             and not google_cal.made_here(o.uid.removesuffix("@google.com"), o.summary, o.transparent)]
     flights = sorted((o for o in gmail if _is_flight(o)), key=lambda f: f.start)
     out: dict[str, Want] = {}
     away: list[tuple[date, date]] = []

@@ -125,7 +125,7 @@ def test_a_block_outside_the_rule_still_follows_its_school_day_as_before(school)
 def test_a_block_he_removed_by_hand_stays_removed_and_none_comes_back(school):
     school_day(school, days=2)       # Friday Oct 23
     go(school)
-    pick = next(k for k, v in school.google.live().items() if v["summary"] == PICK_TITLE)
+    pick = next(k for k, v in school.google.live().items() if v["summary"] == "School pickup")
     school.google.events[pick]["status"] = "cancelled"
     school.google.events[pick]["etag"] = school.google._etag()
     for _ in range(3):
@@ -133,7 +133,7 @@ def test_a_block_he_removed_by_hand_stays_removed_and_none_comes_back(school):
     set_rule(school, "pickup:FR")    # the rule names it, but he took it off: it stays off
     for _ in range(3):
         go(school)
-    assert [v["summary"] for v in school.google.live().values()] == [DROP_TITLE]
+    assert [v["summary"] for v in school.google.live().values()] == ["School drop-off"]       # its words on Gmail (0.27.5)
 
 
 # -- the one card ------------------------------------------------------------------------------------

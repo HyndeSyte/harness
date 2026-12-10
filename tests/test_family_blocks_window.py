@@ -23,6 +23,9 @@ from test_family_gmail import count, g  # noqa: F401
 from test_meaning_live import CLINIC, blocks, drives, go, goes, judged, live  # noqa: F401
 from test_drive_covered import school_day
 
+# Written for the block words before 0.24.8 (conftest.old_block_words).
+pytestmark = pytest.mark.usefixtures("old_block_words")
+
 
 def gmail_read(rig):
     """His Gmail calendar read, with something on it, after the clock moved on."""

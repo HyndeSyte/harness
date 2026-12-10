@@ -19,6 +19,9 @@ from test_family_gmail import g  # noqa: F401
 from test_meaning_live import (POINTS, _ics, answer_ex, blocks, drives, go, judged, live, ob,  # noqa: F401
                                M)
 
+# Written for the block words before 0.24.8 (conftest.old_block_words).
+pytestmark = pytest.mark.usefixtures("old_block_words")
+
 SCHOOL = "227 N Lewis St, Lexington, VA 24450"
 LOCATION = "Pine Hill Community School\\n227 N Lewis St, Lexington, VA  24450, United States"
 

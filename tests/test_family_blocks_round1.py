@@ -28,6 +28,9 @@ from test_family_gmail import count, g, he_deletes  # noqa: F401
 from test_meaning_live import (CLINIC, _ics, answer_ex, blocks, drives, go, goes, judged, live,  # noqa: F401
                                no_receipt_anywhere, ob, old_receipt)
 
+# Written for the block words before 0.24.8 (conftest.old_block_words).
+pytestmark = pytest.mark.usefixtures("old_block_words")
+
 M = timedelta(minutes=1)
 RUNS = {DROP_TITLE, PICK_TITLE}
 

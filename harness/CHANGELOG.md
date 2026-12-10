@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.27.5
+
+- **Blocks on your Gmail from Family say what they are.** A Family event's block on Gmail now carries that event's own title and its place, so you don't have to open Family to know what it is. Watching the kids reads like "Watching kids (Swim lesson)", and the school runs read "School drop-off" and "School pickup".
+- **Drives are named for their event,** like "Drive to Swim lesson" and "Drive back from Swim lesson".
+- **A maybe still looks like one.** A provisional block starts with "Maybe busy:" and stays shown as free.
+- **A private or confidential Family event still just says "Busy"**, and so do its drives.
+- **Blocks already on Gmail are renamed where they are,** never removed and added again. One you changed yourself stays yours, as before.
+- Drives around your own Gmail appointments, the farm's travel block and titles you set in the add-on's family_to_gmail option keep their words. Nothing changes on Family.
+- **Your work login sees your Family blocks by name.** Every block Harness puts on your Gmail from a Family event (copies, watching the kids, school runs, their drives, maybes) is now written at your calendar's default visibility instead of private, so a calendar shared to see event details shows what it is, not just "Busy".
+- **Everything else stays private, as before:** appointments and dates from your mail, drives around your own Gmail appointments, and every block from a private or confidential Family event, its place included. A school run or drive that is held over or kept as it is stays private too.
+- **Blocks already there are switched where they are,** once each, never removed and added again. One you made private or public yourself stays as you set it.
+- **Taking off school runs by a rule still finds every one** under their new names.
+
 ## 0.27.4
 
 - Nothing you'll notice yet: part 2 of 8 of the one calendar sync. It adds how the sync reads what changed on your Gmail and Family calendars, not used yet.
