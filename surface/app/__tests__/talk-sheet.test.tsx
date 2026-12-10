@@ -219,7 +219,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(await openMessage(inbox.privateKey, bodies()[0].message)).toEqual({ about: "Deer season", text: "Find me a slot" });
   });
 
-  test("a refusal on the signed answers list shows home's plain why, with Send again", async () => {
+  test("a refusal on the signed answers list shows home's plain why, with no Send again", async () => {
     const d = await storedDevice();
     const nonce = "9".repeat(32);
     const ls = memoryStorage({ [SENT_KEY]: JSON.stringify([{ nonce, about: null, text: "Ship it", sent: new Date().toISOString(), state: "sent" } satisfies Sent]) });
@@ -228,7 +228,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     await flush();
     await open();
     expect(text(`talk-sent-${nonce}-status`)).toBe("Couldn't be read at home");
-    expect(screen.getByTestId(`talk-sent-${nonce}-again`)).toBeTruthy();
+    expect(screen.queryByTestId(`talk-sent-${nonce}-again`)).toBeNull();
   });
 
   test("Cain 0.29.0 fix round 1: home's word that a delivered message never reached Cain shows under it; an answer in parts shows joined, or says it came incomplete", async () => {
@@ -249,7 +249,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(screen.queryByTestId(`talk-line-${parts[1].id}`)).toBeNull();
   });
 
-  test("Cain 0.29.0 fix round 2: a signed failure shows on his entry with no local record, and Send again sends its words", async () => {
+  test("a failed send shows its words and that it couldn't be delivered, with no retry control", async () => {
     const d = await storedDevice();
     const nonce = "6".repeat(32);
     const his = entry("you", "Is the gate fixed?", nonce);
@@ -257,12 +257,11 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     live({ store: store(d), ls: memoryStorage({}) }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }], talk, answers: [{ nonce, state: "expired", why: "Home couldn't pass it on" }] }));
     await flush();
     await open();
+    expect(text(`talk-line-${his.id}-text`)).toBe("Is the gate fixed?");
     expect(text(`talk-line-${his.id}-status`)).toBe("Home couldn't pass it on");
-    fireEvent.click(screen.getByTestId(`talk-line-${his.id}-again`));
-    await flush();
-    const env = bodies()[0];
-    expect(env.message.nonce).not.toBe(nonce);
-    expect(await openMessage(inbox.privateKey, env.message)).toEqual({ about: null, text: "Is the gate fixed?" });
+    expect(screen.queryByTestId(`talk-line-${his.id}-again`)).toBeNull();
+    expect(screen.queryByText("Send again")).toBeNull();
+    expect(bodies()).toEqual([]);
   });
 
   test("Cain 0.29.0 fix round 2: a failure whose entry rolled out shows, with its words when kept here, else plainly", async () => {
@@ -276,7 +275,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     await open();
     expect(text(`talk-sent-${kept}-text`)).toBe("Book the dentist");
     expect(text(`talk-sent-${kept}-status`)).toBe("Home couldn't pass it on");
-    expect(screen.getByTestId(`talk-sent-${kept}-again`)).toBeTruthy();
+    expect(screen.queryByTestId(`talk-sent-${kept}-again`)).toBeNull();
     expect(text(`talk-lost-${gone}-text`)).toBe("A message you sent couldn't be delivered.");
     expect(text(`talk-lost-${gone}-status`)).toBe("Home couldn't pass it on. Write it again below to send it.");
   });

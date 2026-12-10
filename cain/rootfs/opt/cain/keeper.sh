@@ -130,8 +130,8 @@
 #                                        from GitHub and that review's Reviewed line (none: "No outside review.")
 #   keeper.sh answered --item P08 [--question Q2] --message <his message id>
 #                                        he answered that open ask in words: buttons off. --message is
-#                                        required: his Discord message that answered it (or the ask's card,
-#                                        when he reacted to it). A message from his site never answers one
+#                                        required: his Discord message that answered it (a reaction never
+#                                        does). A message from his site never answers one
 #                                        (Cain 0.29.0 fix round 2: the link refuses it, at any age)
 #   keeper.sh replied <message id>       what a message of his replied to, if anything
 #   keeper.sh morning "text"             post the one morning message (with Stop)
@@ -409,7 +409,7 @@ case "$cmd" in
               "$meta"' + {text: $t, options: $ARGS.positional}' --args "$@") ;;
   ship)     body=$(jq -nc --arg t "${1:-}" --arg it "$item" --arg q "" --arg r "$reply_to" --arg p "$pr" --arg h "$head" --arg v "$review" \
               "$meta"' + {text: $t, pr: $p, head: $h} + opt("review"; $v)') ;;
-  answered) [ -n "$message" ] || { echo '{"status":"error","said":"answered needs --message: his Discord message that answered it (or the ask'"'"'s card, when he reacted to it)"}'; exit 2; }
+  answered) [ -n "$message" ] || { echo '{"status":"error","said":"answered needs --message: his Discord message that answered it"}'; exit 2; }
             body=$(jq -nc --arg it "$item" --arg q "$question" --arg r "" --arg m "$message" "$meta"' + opt("message"; $m)') ;;
   replied)  body=$(jq -nc --arg m "${1:-}" '{m: $m}') ;;
   stopped)  body='{}' ;;

@@ -721,8 +721,8 @@ describe("Cain 0.29.0 fix round 1", () => {
     await expect(t.r.link.answered({ item: "P08", question: "Q2", message: early.id })).rejects.toThrow("came before that question went out");
     const reply = t.r.his("Yes", ask);
     await expect(t.r.link.answered({ item: "P09", question: "Q1", message: reply.id })).rejects.toThrow("another item or question");
-    // The ask's own card stands only for his reaction to it, heard and checked by the link.
-    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: ask })).rejects.toThrow("hasn't reacted");
+    // The ask's own card is the bot's message, never his answer.
+    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: ask })).rejects.toThrow("isn't one of his messages");
     expect(t.r.state().messages[ask].outcome).toBeUndefined();
     // His Discord message, a reply to that question, is accepted.
     expect((await t.r.link.answered({ item: "P08", question: "Q2", message: reply.id })).status).toBe("closed");
@@ -732,15 +732,14 @@ describe("Cain 0.29.0 fix round 1", () => {
     await expect(t.r.link.answered({ item: "P09", question: "Q1" })).rejects.toThrow("--message is needed");
   });
 
-  test("fix round 2: his verified reaction to the ask's card answers it", async () => {
+  test("a reaction of his never closes an ask: it goes to Cain, and the card keeps its buttons", async () => {
     const t = await setup();
     const ask = ((await t.r.link.ask({ text: "Is the gate latched?", options: ["Yes", "No"], item: "P08", question: "Q2" })) as any).message as string;
-    // Someone else's reaction is never his.
-    expect(await t.r.link.onReaction({ user_id: "333", channel_id: DM, message_id: ask, emoji: { name: "👍" } })).toBe("ignored");
-    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: ask })).rejects.toThrow("hasn't reacted");
     expect(await t.r.link.onReaction({ user_id: OWNER, channel_id: DM, message_id: ask, emoji: { name: "👍" } })).toBe("to Cain");
-    await expect(t.r.link.answered({ item: "P09", question: "Q1", message: ask })).rejects.toThrow("another item or question");
-    expect((await t.r.link.answered({ item: "P08", question: "Q2", message: ask })).status).toBe("closed");
+    expect(t.r.state().messages[ask].outcome).toBeUndefined();
+    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: ask })).rejects.toThrow("isn't one of his messages");
+    expect(t.r.state().messages[ask].outcome).toBeUndefined();
+    expect(t.r.state().messages[ask].buttons).toBe(true);
   });
 
   test("a site message can never stand in for his go: it leads to a card, never satisfies one", async () => {

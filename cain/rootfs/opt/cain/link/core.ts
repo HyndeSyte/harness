@@ -461,7 +461,6 @@ export interface Shown {
   why?: string;                      // for the log: what made it expire
   label?: string;                    // answered: the label he tapped
   words?: boolean;                   // answered in a message, not a tap
-  reacted?: number;                  // Cain 0.29.0 fix round 2: when he reacted to this ask (onReaction checked it was him)
   byItself?: boolean;                // a specialist's card that went out by itself; Cain's show then files it
   // His Ship tap, landing in main (0.8.1): when it began, how it ended, and the card's
   // words before it, for the line that says how it went.
@@ -2990,42 +2989,32 @@ export class Link {
   // With --item none, it's the open ask about no item (only one ask is ever open).
   // Cain 0.29.0 fix round 2: always on his verified Discord answer, never on a message from his site (his words, never his
   // go: it may lead to a card, never satisfy one), whatever its age. `message` is required and names either his own message
-  // in his DM, newer than the ask it closes and not a Discord reply to another card or question, or the ask's own card
-  // when the link heard him react to it (onReaction checks it is him). A message from his site, or its copy, is refused.
+  // in his DM, newer than the ask it closes and not a Discord reply to another card or question. A reaction never closes
+  // an ask. A message from his site, or its copy, is refused.
   async answered(a: { item?: unknown; question?: unknown; message?: unknown }): Promise<{ status: string; said: string }> {
     const meta = checkMeta({ item: a.item, question: a.question });
     const msgId = a.message === undefined || a.message === null ? "" : String(a.message).trim();
-    if (!msgId) throw new Refusal("--message is needed: name his Discord message that answered it (or the ask's card, when he reacted to it). A message from his site never answers an ask: leave the card for his tap");
+    if (!msgId) throw new Refusal("--message is needed: name his Discord message that answered it. A message from his site never answers an ask: leave the card for his tap");
     if (!SNOWFLAKE.test(msgId)) throw new Refusal("--message takes his message's Discord id");
     if (this.siteSaid(msgId)) throw new Refusal(SITE_NOT_GO);
     const { owner, dm, bot } = await this.identity();
-    const card = this.d.load().messages[msgId];
-    let reacted = false;
-    if (card?.kind === "ask") {
-      // The ask's own card: answered by his reaction to it, which the link heard and checked was his.
-      if (!sameAsk(card, meta)) throw new Refusal("that is a card of yours about another item or question: name his message that answered this one");
-      if (!card.reacted) throw new Refusal("he hasn't reacted to that card as far as the link heard: name his Discord message that answered it, or leave the card for his tap");
-      reacted = true;
-    } else {
-      let msg: any;
-      try { msg = await this.rest("GET", `/channels/${dm}/messages/${msgId}`); }
-      catch (e) { if (/discord 404/.test(String(e))) throw new Refusal("no message with that id in his DM"); throw e; }
-      if (String(msg?.id ?? msgId) !== msgId || String(msg?.author?.id ?? "") !== owner || String(msg?.author?.id ?? "") === bot)
-        throw new Refusal("that isn't one of his messages in your DM: only his own Discord message answers an ask");
-      // A Discord reply of his answers what it replied to: a card or question of yours about anything else isn't this one.
-      const ref = String(msg?.message_reference?.message_id ?? "");
-      const to = ref ? this.d.load().messages[ref] : undefined;
-      if (to && to.kind === "ask" && !sameAsk(to, meta)) throw new Refusal("his message replies to your question about another item or question: it doesn't answer this one");
-    }
+    let msg: any;
+    try { msg = await this.rest("GET", `/channels/${dm}/messages/${msgId}`); }
+    catch (e) { if (/discord 404/.test(String(e))) throw new Refusal("no message with that id in his DM"); throw e; }
+    if (String(msg?.id ?? msgId) !== msgId || String(msg?.author?.id ?? "") !== owner || String(msg?.author?.id ?? "") === bot)
+      throw new Refusal("that isn't one of his messages in your DM: only his own Discord message answers an ask");
+    // A Discord reply of his answers what it replied to: a card or question of yours about anything else isn't this one.
+    const ref = String(msg?.message_reference?.message_id ?? "");
+    const to = ref ? this.d.load().messages[ref] : undefined;
+    if (to && to.kind === "ask" && !sameAsk(to, meta)) throw new Refusal("his message replies to your question about another item or question: it doesn't answer this one");
     const ids = await this.serial(async () => {
       const now = this.d.now();
       const s = this.d.load();
       const out: string[] = [];
       const open = Object.entries(s.messages).filter(([, m]) => m.kind === "ask" && live(m, now) && sameAsk(m, meta));
-      // His message must come after the ask it closes (an earlier one can't answer it); a reaction is to that card itself.
-      if (!reacted && open.some(([id]) => BigInt(msgId) < BigInt(id)))
+      // His message must come after the ask it closes (an earlier one can't answer it).
+      if (open.some(([id]) => BigInt(msgId) < BigInt(id)))
         throw new Refusal("his message came before that question went out, so it can't answer it: name the message of his that did");
-      if (reacted && !open.some(([id]) => id === msgId)) throw new Refusal("that card's question isn't open any more");
       for (const [id, m] of open) {
         m.outcome = "answered"; m.words = true; m.why = "answered in a message";
         if (m.q) m.q.used = true;
@@ -4795,13 +4784,7 @@ export class Link {
     const msg = await this.rest("GET", `/channels/${dm}/messages/${r.message_id}`);
     if (String(msg?.author?.id ?? "") !== bot) return "ignored";   // his own message
     const emoji = String(r.emoji?.name ?? "?").slice(0, 32);
-    // Cain 0.29.0 fix round 2: his reaction to an ask, checked his here, is noted so `answered` may name that card.
-    const m = await this.serial(async () => {
-      const s = this.d.load();
-      const rec = s.messages[String(r.message_id)];
-      if (rec?.kind === "ask" && !rec.reacted) { rec.reacted = this.d.now(); this.d.save(s); }
-      return rec;
-    });
+    const m = this.d.load().messages[String(r.message_id)];
     const what = about(m?.item, m?.question);
     this.d.relay(`Dane reacted ${emoji} to your message${what ? ` (${what})` : ""}: "${excerpt(msg.content ?? "")}" (Discord message ${r.message_id})`);
     return "to Cain";

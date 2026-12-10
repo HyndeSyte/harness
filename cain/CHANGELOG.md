@@ -10,6 +10,7 @@
 - Cain's answers show whole on your site, however long. If part of a long one is missing, the site says it came incomplete.
 - A message that can't be read at home, or that took more than 10 minutes to arrive, says so on your site. So does one home took but Cain never got, even after it showed Delivered, after it has left the conversation, or on a browser that has no record of sending it, with Send again (or, when its words aren't kept anywhere, a plain line saying a message you sent couldn't be delivered).
 - Cain closes one of his questions you answered in words only on your own Discord message (or your reaction to it), never on a message from your site, however long ago it came.
+- A failed site message shows without a retry button, and reactions never close a question.
 
 ## 0.28.8
 

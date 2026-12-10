@@ -33,9 +33,8 @@ export interface Talking {
   lines: Line[];
   // Seals, signs and posts what he typed; false when it can't go from here (the sheet then keeps his words).
   send: (about: string | null, text: string) => boolean;
-  // Sends a kept message again, as a new message, and drops the old line. said (fix round 2): the words of a failed
-  // entry in the thread, for one this browser keeps no record of.
-  again: (nonce: string, said?: { about: string | null; text: string }) => void;
+  // Sends a kept message again, as a new message, and drops the old line.
+  again: (nonce: string) => void;
   // The Talk sheet is open while the returned function hasn't been called: the snapshot is read every few seconds.
   watch: () => () => void;
 }
@@ -139,8 +138,8 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
   const sendsRef = useRef(sends);
   sendsRef.current = sends;
   const again = useCallback(
-    (nonce: string, said?: { about: string | null; text: string }) => {
-      const old = sendsRef.current.find((s) => s.nonce === nonce) ?? said;
+    (nonce: string) => {
+      const old = sendsRef.current.find((s) => s.nonce === nonce);
       if (!old || !send(old.about, old.text)) return;
       setSends((list) => list.filter((s) => s.nonce !== nonce));
     },

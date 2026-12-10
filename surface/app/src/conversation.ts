@@ -45,7 +45,7 @@ export function textProblem(text: string): "empty" | "long" | null {
 
 export interface Status {
   text: string;
-  // Send again shows (the post failed, home refused it, or it never arrived).
+  // Send again shows (the post failed, or it never arrived). Never on home's signed refusal: it is never sent twice.
   again: boolean;
   // Still on its way.
   waiting: boolean;
@@ -69,7 +69,7 @@ const FAILED: Record<Failure, string> = {
 // delivered to Cain: home says so when Cain's session never got it).
 export function sentStatus(p: Sent, results: readonly AnswerResult[] | undefined, now: Date): Status {
   const r = results?.find((x) => x.nonce === p.nonce);
-  if (r && r.state !== "applied") return { text: r.why ?? "Home couldn't take it.", again: true, waiting: false };
+  if (r && r.state !== "applied") return { text: r.why ?? "Home couldn't take it.", again: false, waiting: false };
   if (p.state === "delivered") return { text: "Delivered", again: false, waiting: false };
   if (p.state === "failed") return { text: FAILED[p.failure ?? "other"], again: true, waiting: false };
   if (p.state === "sending") return { text: "Sending", again: false, waiting: true };

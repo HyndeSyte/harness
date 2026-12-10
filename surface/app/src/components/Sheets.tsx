@@ -178,9 +178,7 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
 // The conversation, oldest first: his lines on the right, Cain's on the left, each named for a screen reader;
 // a line this device can't open says so; a message on its way says where it stands, with Send again when it
 // didn't arrive.
-type Again = (nonce: string, said?: { about: string | null; text: string }) => void;
-
-function Thread({ lines, onAgain }: { lines: Line[]; onAgain: Again }) {
+function Thread({ lines, onAgain }: { lines: Line[]; onAgain: (nonce: string) => void }) {
   return (
     <View role="list" aria-label="Your conversation with Cain" testID="talk-thread" style={styles.thread}>
       {lines.map((l) => (
@@ -190,7 +188,7 @@ function Thread({ lines, onAgain }: { lines: Line[]; onAgain: Again }) {
   );
 }
 
-function ThreadLine({ line, onAgain }: { line: Line; onAgain: Again }) {
+function ThreadLine({ line, onAgain }: { line: Line; onAgain: (nonce: string) => void }) {
   const theme = useTheme();
   // Fix round 2: home's word on a message from his site whose words nothing here keeps: said plainly, to write again below.
   if (line.kind === "lost") {
@@ -249,11 +247,6 @@ function ThreadLine({ line, onAgain }: { line: Line; onAgain: Again }) {
         >
           {status}
         </T>
-      ) : null}
-      {line.kind === "entry" && line.failed && line.nonce ? (
-        <Press onPress={() => onAgain(line.nonce!, { about: line.about, text: line.text })} label="Send again" hint="Sends this message to Cain again" testID={`${id}-again`} style={[styles.again, { backgroundColor: theme.soft }]}>
-          <T variant="subheadStrong">Send again</T>
-        </Press>
       ) : null}
       {line.kind === "sent" && line.status.again ? (
         <Press onPress={() => onAgain(line.sent.nonce)} label="Send again" hint="Sends this message to Cain again" testID={`${id}-again`} style={[styles.again, { backgroundColor: theme.soft }]}>
