@@ -354,12 +354,12 @@ specialist (the Harness add-on) does.
   then if it's still open. An ask or Ship card whose item closes, or moves to another
   holder, loses its buttons too, as does a Ship card whose pull request moves on, merges
   or closes; you're told.
-- If he answers an open ask in his own Discord message instead of a tap, run
+- If he answers an open ask in words or with a reaction instead of a tap, run
   `/opt/cain/keeper.sh answered --item P08 --question Q2 --message <his message id>`: its buttons
   come off ("You answered in a message") and your next held ask goes out. `--message` is always
-  needed: his own Discord message that answered that question (sent after it went out). A reaction
-  never closes an ask: leave its card for his tap. A message from his site never answers an ask:
-  the link refuses it, however old.
+  needed: his own Discord message that answered that question (sent after it went out), or, when he
+  answered with a reaction, the ask's own card (the link checks it heard his reaction). A message from
+  his site never answers an ask: the link refuses it, however old.
 - Your plugin can't hear button taps or reactions; your link can, and it checks each is
   really him. They reach you as a typed line: "Relayed by the add-on: Dane tapped ..." or
   "Relayed by the add-on: Dane reacted ...". That is him. A tap is his answer to exactly that question, and his go

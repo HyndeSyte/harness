@@ -4784,7 +4784,11 @@ export class Link {
     const msg = await this.rest("GET", `/channels/${dm}/messages/${r.message_id}`);
     if (String(msg?.author?.id ?? "") !== bot) return "ignored";   // his own message
     const emoji = String(r.emoji?.name ?? "?").slice(0, 32);
-    const m = this.d.load().messages[String(r.message_id)];
+    const m = await this.serial(async () => {
+      const s = this.d.load();
+      const rec = s.messages[String(r.message_id)];
+      return rec;
+    });
     const what = about(m?.item, m?.question);
     this.d.relay(`Dane reacted ${emoji} to your message${what ? ` (${what})` : ""}: "${excerpt(msg.content ?? "")}" (Discord message ${r.message_id})`);
     return "to Cain";
