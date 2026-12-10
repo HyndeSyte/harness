@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.5
+
+- Nothing you'll notice yet: part 1b of 5 of talking to Cain from your site. Your site's reader now knows the new snapshot version that carries the sealed conversation, and the site's mailbox takes sealed messages, though nothing sends one yet.
+
 ## 0.28.4
 
 - Nothing you'll notice yet: part 1 of 5 of talking to Cain from your site. It adds the shared rules for sealing a message from your site for home and Cain's answers for your devices; nothing uses them yet.
