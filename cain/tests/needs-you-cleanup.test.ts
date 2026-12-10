@@ -510,7 +510,7 @@ describe("fix round 2 of 0.27.6: provenance is made and read only inside the sig
     expect(C.waitingKey(null, "refused: no copy")).toBe("none");
     // Fix round 1 of 0.28.2: what the reader is given is root's own projection (C.recordsProjection), so the key holds it.
     const feed = readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "feed", "main.ts"), "utf8");
-    expect(feed).toContain("const key = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null, w ? JSON.stringify(C.recordsProjection(r.state, now)) : undefined);");
+    expect(feed).toContain("const key0 = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null, w ? JSON.stringify(C.recordsProjection(r.state, now)) : undefined);");
     const at = Date.now();
     const st = (kind: string, question: string) => ({ dm: DM, cards: {}, messages: { "200000000000000001": { digest: "d", kind, question, buttons: true, posted: 1, until: at + 30 * DAY } } });
     const a = JSON.stringify(C.recordsProjection(st("notice", "drill:x") as any, at)), b = JSON.stringify(C.recordsProjection(st("notice", "retry:x") as any, at));

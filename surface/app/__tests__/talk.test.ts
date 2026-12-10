@@ -147,6 +147,28 @@ describe("each sent message's line", () => {
     expect(linesOf([], [sent({ sent: ago(25 * 3_600_000) })], [], now)).toEqual([]);
   });
 
+  test("Cain 0.29.0 fix round 1: another device's entries aren't drawn; an answer in parts is joined, or says it came incomplete", () => {
+    const part = (id: string, i: number, n: number, text: string) => ({ id, at: "2026-12-09T13:59:00.000Z",
+      open: { id, at: "2026-12-09T13:59:00.000Z", from: "cain" as const, about: null, text, nonce: null, part: { reply: "300000000000000010", i, n } } });
+    // Another device's: keyed false, left out; one keyed here that doesn't open: closed.
+    expect(linesOf([{ id: "1", at: "2026-12-09T13:00:00.000Z", open: null, keyed: false }], [], [], now)).toEqual([]);
+    expect(linesOf([{ id: "1", at: "2026-12-09T13:00:00.000Z", open: null, keyed: true }], [], [], now)[0].kind).toBe("closed");
+    // Parts come in any order: one line, where the first stands, joined in order.
+    const whole = linesOf([part("300000000000000010", 0, 3, "One "), part("300000000000000012", 2, 3, "three."), part("300000000000000011", 1, 3, "two ")], [], [], now);
+    expect(whole).toEqual([expect.objectContaining({ kind: "entry", id: "300000000000000010", from: "cain", text: "One two three." })]);
+    expect((whole[0] as { incomplete?: boolean }).incomplete).toBeUndefined();
+    const cut = linesOf([part("300000000000000010", 0, 3, "One "), part("300000000000000012", 2, 3, "three.")], [], [], now);
+    expect(cut).toEqual([expect.objectContaining({ text: "One three.", incomplete: true })]);
+  });
+
+  test("Cain 0.29.0 fix round 1: home's signed word that a message never reached Cain shows even after Delivered", () => {
+    const mine = "d".repeat(32);
+    const results = [{ nonce: mine, state: "expired" as const, why: "Home couldn't pass it on" }];
+    expect(sentStatus(sent({ nonce: mine, state: "delivered" }), results, now)).toEqual({ text: "Home couldn't pass it on", again: true, waiting: false });
+    const lines = linesOf([opened("2", "you", mine, "Book it")], [sent({ nonce: mine, state: "delivered" })], results, now);
+    expect(lines).toEqual([expect.objectContaining({ kind: "entry", mine: true, delivered: false, failed: "Home couldn't pass it on" })]);
+  });
+
   test("read fast while a message of this device has no answer yet, for ten minutes", () => {
     const s = sent();
     expect(hurryTalk([s], [], [], now)).toBe(true);

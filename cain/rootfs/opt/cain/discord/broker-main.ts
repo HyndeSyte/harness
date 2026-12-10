@@ -168,13 +168,14 @@ function connection(sock: Socket): void {
       // The first start's smoke test (c1/smoke.sh): its stand-in sent nothing, so there is
       // nothing for the link to place Stop on or add to his replies.
       if (env.CAIN_BROKER_SMOKE === "1") return;
-      const { note, madeUp } = sentNote(tool, args, result, s);
+      const { note, parts, madeUp } = sentNote(tool, args, result, s);
       if (!note) return;
       if (tool === "reply") addReplied(note.ids);
       const now = Date.now();
       if (note.net && !note.net.released) void appendGate({ at: now, point: "sent", writer: "cain", message: note.ids.at(-1), did: "bypassed", hits: note.net.hits });
       if (madeUp.length) void appendGate({ at: now, point: "sent", writer: "cain", message: note.ids.at(-1), did: "bypassed", hits: madeUp });
       spool.add(note);
+      for (const p of parts) spool.add(p);              // fix round 1: a long reply's later parts, in order, after it
       void spool.flush();
     },
     readsOk,

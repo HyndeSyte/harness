@@ -19,6 +19,10 @@ export const TEXT_MAX = 1800; // characters (code points) of one message: a Disc
 export const ABOUT_MAX = 80;
 export const ENTRY_TEXT_MAX = 3000; // one of Cain's answers on the site; a longer one is cut, ending CUT_TAIL
 export const CUT_TAIL = " (continues in Discord)";
+// Fix round 1: a longer answer goes whole, as ordered parts of at most ENTRY_TEXT_MAX each under one reply id (the
+// first part's), at most REPLY_PARTS_MAX of them carried; the site joins them, or says the answer came incomplete.
+export const REPLY_PARTS_MAX = 10;
+export const PARTS_OF_MAX = 1000; // a part's n: how many parts the whole answer had, carried or not
 export const THREAD_MAX = 40;
 export const THREAD_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 export const KEYS_MAX = 10; // one per device, as DEVICES_MAX
@@ -63,6 +67,20 @@ export interface Entry {
   text: string;
   nonce: string | null; // his message's nonce (so the site that sent it sees it arrived); null for Cain's
   key: string; // base64 of 32 random bytes: this entry's content key
+  part?: Part; // fix round 1: one part of an answer sent in parts (absent: the whole answer in one entry)
+}
+// Part i (from 0) of n of the answer whose first part's id is `reply`.
+export interface Part {
+  reply: string;
+  i: number;
+  n: number;
+}
+export function partProblem(p: unknown): string | null {
+  if (!isPlainObject(p) || !exactly(p, ["reply", "i", "n"])) return "part: not exactly reply, i and n";
+  if (!isMessageId(p.reply)) return "part.reply: not a Discord message id";
+  if (!Number.isSafeInteger(p.n) || (p.n as number) < 2 || (p.n as number) > PARTS_OF_MAX) return "part.n: not a count of parts";
+  if (!Number.isSafeInteger(p.i) || (p.i as number) < 0 || (p.i as number) >= Math.min(p.n as number, REPLY_PARTS_MAX)) return "part.i: not a carried part";
+  return null;
 }
 
 // One thread entry as it goes into site.json and the signed snapshot.
@@ -70,7 +88,7 @@ export interface SealedEntry {
   id: string;
   at: string;
   iv: string;
-  ct: string; // AES-GCM of canonical {from, about, text, nonce} under the content key; associated data canonical {at, id}
+  ct: string; // AES-GCM of canonical {from, about, text, nonce} (and part, when it is one) under the content key; associated data canonical {at, id}
   keys: Record<string, { iv: string; wrapped: string }>; // device id -> the content key sealed for that device
 }
 export const SEALED_FIELDS = ["id", "at", "iv", "ct", "keys"] as const;
@@ -271,7 +289,8 @@ export const newContentKey = (): string => toBase64(randomBytes(32));
 // Seals one entry once under its content key, and the content key for each device box key the Pi knows.
 export async function sealEntry(inboxPriv: CryptoKey, e: Entry, boxes: Record<string, string>): Promise<SealedEntry> {
   const ck = await crypto.subtle.importKey("raw", own(fromBase64(e.key)), "AES-GCM", false, ["encrypt"]);
-  const { iv, ct } = await sealWith(ck, enc.encode(canonical({ from: e.from, about: e.about, text: e.text, nonce: e.nonce })), entryAad(e.id, e.at));
+  const body = { from: e.from, about: e.about, text: e.text, nonce: e.nonce, ...(e.part ? { part: { reply: e.part.reply, i: e.part.i, n: e.part.n } } : {}) };
+  const { iv, ct } = await sealWith(ck, enc.encode(canonical(body)), entryAad(e.id, e.at));
   const keys: SealedEntry["keys"] = {};
   for (const device of Object.keys(boxes).sort().slice(0, KEYS_MAX)) {
     const wk = await agreed(inboxPriv, boxes[device], enc.encode(e.id), INFO_TALK);
@@ -288,6 +307,7 @@ export interface Opened {
   about: string | null;
   text: string;
   nonce: string | null;
+  part?: Part;
 }
 
 // Opens one entry on a device, or null when it has no key for this device or doesn't open.
@@ -300,10 +320,16 @@ export async function openEntry(boxPriv: CryptoKey, inbox: string, device: strin
     if (!raw || raw.length !== 32) return null;
     const ck = await crypto.subtle.importKey("raw", own(raw), "AES-GCM", false, ["decrypt"]);
     const body = jsonOf(await openWith(ck, s.iv, s.ct, entryAad(s.id, s.at)));
-    if (!isPlainObject(body) || !exactly(body, ["from", "about", "text", "nonce"]) || (body.from !== "you" && body.from !== "cain")) return null;
-    if (saidProblem({ about: body.about, text: body.text }, ENTRY_TEXT_MAX + CUT_TAIL.length)) return null;
+    if (!isPlainObject(body) || (!exactly(body, ["from", "about", "text", "nonce"]) && !exactly(body, ["from", "about", "text", "nonce", "part"]))) return null;
+    if (body.from !== "you" && body.from !== "cain") return null;
+    if (body.part !== undefined && (body.from !== "cain" || partProblem(body.part))) return null;
+    // A part's text may be only spaces (a long answer cut where they run): it is checked as a part of the whole.
+    const said = { about: body.about, text: body.part !== undefined && typeof body.text === "string" && body.text.length > 0 && !body.text.trim() ? "-" : body.text };
+    if (saidProblem(said, ENTRY_TEXT_MAX + CUT_TAIL.length)) return null;
     if (body.nonce !== null && !isNonce(body.nonce)) return null;
-    return { id: s.id, at: s.at, from: body.from, about: body.about as string | null, text: body.text as string, nonce: body.nonce as string | null };
+    const part = body.part as Part | undefined;
+    return { id: s.id, at: s.at, from: body.from, about: body.about as string | null, text: body.text as string, nonce: body.nonce as string | null,
+      ...(part ? { part: { reply: part.reply, i: part.i, n: part.n } } : {}) };
   } catch {
     return null;
   }

@@ -4,17 +4,23 @@
 // link, no folder above it others can write), and hands each file to his session once per connection, oldest first, only
 // once the session is ready. A file stays until the link deletes it (it captured a reply to it) or it is 10 minutes old,
 // so a session that restarts before answering gets it again. A file that can't be read is moved aside and logged.
-import { lstatSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+// Fix round 1: accepted at home is not delivered to Cain, so the broker leaves the link a mark by nonce for each: a drop
+// it handed a session gets <name>.handed beside it; one it can't read is moved to <name>.unreadable; one that waited 10
+// minutes never handed to any session is renamed <name>.expired (one handed is delivered, and simply goes). The link reads
+// the last two, says on his site that the message never reached Cain, and clears them (link/talk.ts dropFailures).
+import { lstatSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { folderWhy } from "../probe/folder";
 import { isIsoTime } from "../surface/shared/canonical";
 import { ABOUT_MAX, TEXT_MAX } from "../surface/shared/talk";
+import { DROP_KEEP_MS } from "../link/talk";
 
 export const SITE_IN_MS = 2_000;
-export const SITE_IN_KEEP_MS = 10 * 60_000;
+export const SITE_IN_KEEP_MS = DROP_KEEP_MS;
 export const ASIDE_KEEP_MS = 24 * 3600_000;
 const NAME = /^[0-9a-f]{32}\.json$/;
-const ASIDE = /^[0-9a-f]{32}\.json\.unreadable$/;
+const ASIDE = /^[0-9a-f]{32}\.json\.(unreadable|expired)$/;
+const HANDED = /^([0-9a-f]{32}\.json)\.handed$/;
 const SNOWFLAKE = /^\d{15,22}$/;
 
 export interface SiteDrop { chat_id: string; message_id: string; user: string; user_id: string; ts: string; text: string; about: string | null }
@@ -62,12 +68,21 @@ export class SiteInbox {
       let st;
       try { st = lstatSync(path); } catch { continue; }
       if (ASIDE.test(name)) { if (now - st.mtimeMs > ASIDE_KEEP_MS) rmSync(path, { force: true }); continue; }
+      const h = HANDED.exec(name);
+      if (h) { if (!names.includes(h[1])) rmSync(path, { force: true }); continue; }   // its drop went: so does its mark
       if (!NAME.test(name)) continue;                                // a temp file, or nothing of the link's
       if (!st.isFile()) { this.aside(name, "not a plain file"); continue; }
       if (now - st.mtimeMs > SITE_IN_KEEP_MS) {
-        rmSync(path, { force: true });
+        const handed = names.includes(`${name}.handed`) || this.handed.has(name);
         this.handed.delete(name);
-        this.d.log("a message from his site waited 10 minutes with no reply captured; its file was taken away");
+        if (handed) {
+          rmSync(path, { force: true });
+          rmSync(`${path}.handed`, { force: true });
+          this.d.log("a message from his site waited 10 minutes with no reply captured; its file was taken away");
+        } else {
+          try { renameSync(path, `${path}.expired`); } catch { rmSync(path, { force: true }); }
+          this.d.log("a message from his site waited 10 minutes and no session took it; the link is told");
+        }
         continue;
       }
       files.push({ name, at: st.mtimeMs });
@@ -85,6 +100,8 @@ export class SiteInbox {
       if (p) { this.aside(f.name, p); continue; }
       if (!conn.hand(drop as SiteDrop)) break;                        // not ready: the rest wait, in order
       this.handed.set(f.name, conn.name);
+      try { writeFileSync(join(this.d.dir, `${f.name}.handed`), "", { mode: 0o600 }); }
+      catch (e) { this.d.log(`couldn't mark a message from his site as handed over (${String(e).slice(0, 80)})`); }
       n++;
     }
     return n;

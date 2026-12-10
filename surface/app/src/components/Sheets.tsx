@@ -194,7 +194,7 @@ function ThreadLine({ line, onAgain }: { line: Line; onAgain: (nonce: string) =>
     return (
       <View role="listitem" testID={`talk-line-${line.id}`} style={styles.closed}>
         <T variant="footnote" color={theme.muted} style={{ fontStyle: "italic" }}>
-          Sent before this device could read the conversation
+          This one can't be opened on this device
         </T>
       </View>
     );
@@ -203,7 +203,8 @@ function ThreadLine({ line, onAgain }: { line: Line; onAgain: (nonce: string) =>
   const about = line.kind === "sent" ? line.sent.about : line.about;
   const words = line.kind === "sent" ? line.sent.text : line.text;
   const at = line.kind === "sent" ? line.sent.sent : line.at;
-  const status = line.kind === "sent" ? line.status.text : line.delivered ? "Delivered" : null;
+  // Fix round 1: home's word that it couldn't pass a message on shows in place of Delivered; an answer missing a part says so.
+  const status = line.kind === "sent" ? line.status.text : line.failed ?? (line.delivered ? "Delivered" : line.incomplete ? "This answer came incomplete. The rest is in Discord." : null);
   const who = yours ? "You" : "Cain";
   const id = line.kind === "sent" ? `talk-sent-${line.sent.nonce}` : `talk-line-${line.id}`;
   return (
@@ -223,7 +224,7 @@ function ThreadLine({ line, onAgain }: { line: Line; onAgain: (nonce: string) =>
       {status ? (
         <T
           variant="footnote"
-          color={line.kind === "sent" && line.status.again ? theme.ink : theme.muted}
+          color={(line.kind === "sent" && line.status.again) || (line.kind === "entry" && line.failed) ? theme.ink : theme.muted}
           role="status"
           aria-live="polite"
           accessibilityLiveRegion="polite"

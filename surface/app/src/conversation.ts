@@ -65,10 +65,12 @@ const FAILED: Record<Failure, string> = {
 // One sent message's line. Delivered from the thread (his entry carries this message's nonce); a refusal from
 // the signed answers list, by nonce, with home's plain why; until then Sending, then after three minutes that
 // home hasn't picked it up, and after ten that it wasn't delivered, his words kept for Send again.
+// Fix round 1 of Cain 0.29.0: a refusal home signed comes first, even for one already Delivered (accepted at home is not
+// delivered to Cain: home says so when Cain's session never got it).
 export function sentStatus(p: Sent, results: readonly AnswerResult[] | undefined, now: Date): Status {
-  if (p.state === "delivered") return { text: "Delivered", again: false, waiting: false };
   const r = results?.find((x) => x.nonce === p.nonce);
   if (r && r.state !== "applied") return { text: r.why ?? "Home couldn't take it.", again: true, waiting: false };
+  if (p.state === "delivered") return { text: "Delivered", again: false, waiting: false };
   if (p.state === "failed") return { text: FAILED[p.failure ?? "other"], again: true, waiting: false };
   if (p.state === "sending") return { text: "Sending", again: false, waiting: true };
   const age = now.getTime() - Date.parse(p.sent);
@@ -80,17 +82,23 @@ export function sentStatus(p: Sent, results: readonly AnswerResult[] | undefined
 // One line of the conversation as the sheet draws it, oldest first:
 // - entry: an entry this device opened, his or Cain's; mine when this device sent it (its nonce), and
 //   delivered when it is his newest with nothing from Cain after it yet (so "Delivered" shows under it);
-// - closed: an entry this device can't open (sent before it could read the conversation);
+//   failed (fix round 1): home's signed word that a message of this device's it took never reached Cain, shown in
+//   place of Delivered; incomplete (fix round 1): an answer of Cain's sent in parts with a part missing, shown joined;
+// - closed: an entry sealed for this device that doesn't open;
 // - sent: a message this device sent that isn't in the thread (on its way, refused or never arrived).
+// An entry sealed for another device (fix round 1: each is sealed only for the device that sent the message) isn't
+// this device's conversation, and isn't drawn at all.
 export type Line =
-  | { kind: "entry"; id: string; at: string; from: "you" | "cain"; about: string | null; text: string; mine: boolean; delivered: boolean }
+  | { kind: "entry"; id: string; at: string; from: "you" | "cain"; about: string | null; text: string; mine: boolean; delivered: boolean;
+      failed?: string; incomplete?: boolean }
   | { kind: "closed"; id: string; at: string }
   | { kind: "sent"; sent: Sent; status: Status };
 
-// opened: each thread entry's id with what this device opened (null: no key for it, or it doesn't open), in
-// thread order; an entry still being opened is left out until it is.
+// opened: each thread entry's id with what this device opened (null: it doesn't open), in thread order, and whether it
+// is sealed for this device at all (keyed: false, another device's, left out); an entry still being opened is left out
+// until it is. An answer in parts is one line where its first part stands, its parts joined in order.
 export function linesOf(
-  opened: readonly { id: string; at: string; open: Opened | null }[],
+  opened: readonly { id: string; at: string; open: Opened | null; keyed?: boolean }[],
   sends: readonly Sent[],
   results: readonly AnswerResult[] | undefined,
   now: Date,
@@ -99,20 +107,35 @@ export function linesOf(
   const arrived = new Set<string>();
   const out: Line[] = [];
   let lastYou = -1;
+  const parts = new Map<string, Opened[]>();
+  for (const e of opened) if (e.keyed !== false && e.open?.part) parts.set(e.open.part.reply, [...(parts.get(e.open.part.reply) ?? []), e.open]);
+  const drawn = new Set<string>();
   for (const e of opened) {
+    if (e.keyed === false) continue;
     if (!e.open) {
       out.push({ kind: "closed", id: e.id, at: e.at });
       continue;
     }
     const o = e.open;
+    if (o.part) {
+      if (drawn.has(o.part.reply)) continue;
+      drawn.add(o.part.reply);
+      const got = [...new Map((parts.get(o.part.reply) ?? []).map((p) => [p.part!.i, p])).values()].sort((a, b) => a.part!.i - b.part!.i);
+      const whole = got.length === o.part.n && got.every((p, k) => p.part!.i === k);
+      out.push({ kind: "entry", id: o.part.reply, at: got[0]?.at ?? o.at, from: o.from, about: o.about, text: got.map((p) => p.text).join(""), mine: false,
+        delivered: false, ...(whole ? {} : { incomplete: true }) });
+      continue;
+    }
     const mine = o.from === "you" && !!o.nonce && nonces.has(o.nonce);
     if (mine) arrived.add(o.nonce!);
     if (o.from === "you") lastYou = out.length;
-    out.push({ kind: "entry", id: o.id, at: o.at, from: o.from, about: o.about, text: o.text, mine, delivered: false });
+    const r = mine ? results?.find((x) => x.nonce === o.nonce && x.state !== "applied") : undefined;
+    out.push({ kind: "entry", id: o.id, at: o.at, from: o.from, about: o.about, text: o.text, mine, delivered: false,
+      ...(r ? { failed: r.why ?? "Home couldn't pass it on" } : {}) });
   }
   // "Delivered" under his newest entry from this device while Cain hasn't answered after it.
   const last = out[lastYou];
-  if (last?.kind === "entry" && last.mine && !out.slice(lastYou + 1).some((l) => l.kind === "entry" && l.from === "cain")) out[lastYou] = { ...last, delivered: true };
+  if (last?.kind === "entry" && last.mine && !last.failed && !out.slice(lastYou + 1).some((l) => l.kind === "entry" && l.from === "cain")) out[lastYou] = { ...last, delivered: true };
   const waiting = sends
     .filter((s) => !arrived.has(s.nonce) && s.state !== "delivered" && now.getTime() - Date.parse(s.sent) < SHOW_UNSENT_MS)
     .sort((a, b) => Date.parse(a.sent) - Date.parse(b.sent));

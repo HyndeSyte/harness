@@ -2,11 +2,13 @@
 
 ## 0.29.0
 
-- You can talk to Cain from your site. Type in the Talk sheet, about an item or not, and tap Send: Cain gets it as a message from you, the same as one in Discord, and his answer shows in the same sheet, on every device you added. No copying and pasting into Discord.
-- What you write and what Cain answers are sealed before they leave home or your device. Cloudflare only passes and stores sealed bytes; only home and the devices you added can open them.
+- You can talk to Cain from your site. Type in the Talk sheet, about an item or not, and tap Send: Cain gets it as a message from you, the same as one in Discord, and his answer shows in the same sheet, on the device you sent it from. No copying and pasting into Discord.
+- What you write and what Cain answers are sealed before they leave home or your device. Cloudflare only passes and stores sealed bytes; only home and the device you wrote from can open them. Another device you added doesn't see that conversation.
 - Each message you send from your site also shows in your Discord DM, quietly, starting "From your site:", so the conversation there reads end to end. Cain's answer still buzzes in Discord as usual.
-- A message from your site is your words, but never your go: anything that needs your go (a Ship, spending, sending something for you, a job on your PC, adding or forgetting a device) still comes as a card in Discord for your tap.
-- A device you added can read the conversation once it has sent its first message, or opened your site after this update. A message that can't be read at home, or that took more than 10 minutes to arrive, says so on your site.
+- A message from your site is your words, but never your go: anything that needs your go (Ship, spending, sending something for you, PC jobs, adding or forgetting a device) still comes as a card in Discord for your tap, and a message from your site can't answer one of Cain's questions for you either.
+- Nothing you write from your site, and nothing Cain answers to it, shows in plain words on your site's Needs you list.
+- Cain's answers show whole on your site, however long. If part of a long one is missing, the site says it came incomplete.
+- A message that can't be read at home, or that took more than 10 minutes to arrive, says so on your site. So does one home took but Cain never got, even after it showed Delivered.
 
 ## 0.28.8
 

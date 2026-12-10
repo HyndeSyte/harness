@@ -18,7 +18,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { claimsReview, hasLink, reviewedHits } from "../gate/cain";
 import { appendGate } from "../gate/log";
-import { answerText, asksSomething, entryText, SENDS, sentIds } from "../gate/plugin";
+import { answerText, asksSomething, entryParts, SENDS, sentIds } from "../gate/plugin";
 import { check } from "../gate/rules";
 import { readReviewed, type Reviewed } from "../reviewed";
 import { keyOf, readTries, textHash, type Tries, wasReleased } from "./discord-send";
@@ -37,9 +37,19 @@ export interface SentNote {
   chat?: string; reply_to?: string;
   net?: { hits: NetHit[]; released: boolean };
   links?: boolean;                  // it has a link in it: the link turns its preview off (Cain 0.13.0)
-  // Cain 0.29.0: what went out, cut to ENTRY_TEXT_MAX code points (gate/plugin.ts entryText), so a reply to a message
-  // from his site joins the thread his site shows (link/site.ts captured).
+  // Cain 0.29.0: what went out, so a reply to a message from his site joins the thread his site shows (link/site.ts
+  // captured). Fix round 1: never cut. A text longer than one part (gate/plugin.ts entryParts) carries its first part here,
+  // with `part` saying it is part 0 of n, and each later part goes to the link as a note of its own (partNotes).
   text?: string;
+  part?: { i: number; n: number };
+}
+// Fix round 1: a later part of a reply's text, for the thread on his site only (link/core.ts sent).
+export interface PartNote { tool: "reply"; ids: string[]; call: string; reply_to?: string; text: string; part: { i: number; n: number } }
+export function partNotes(note: SentNote, text: string): PartNote[] {
+  if (note.tool !== "reply") return [];
+  const { parts, n } = entryParts(text);
+  return parts.slice(1).map((t, k) => ({ tool: "reply", ids: note.ids, call: note.call, ...(note.reply_to ? { reply_to: note.reply_to } : {}),
+    text: t, part: { i: k + 1, n } }));
 }
 const CALL = /^[A-Za-z0-9_-]{1,100}$/;
 
@@ -60,7 +70,12 @@ export function noteOf(input: any, now: number, tries: Tries = readTries()): Sen
   // Which send this is: a retried note keeps it, and a second edit of the same message has its own.
   const call = typeof input?.tool_use_id === "string" && CALL.test(input.tool_use_id) ? input.tool_use_id : textHash(text);
   const note: SentNote = { tool, ids, question: asksSomething(text), call, ...(chat ? { chat } : {}), ...(replyTo ? { reply_to: replyTo } : {}),
-    ...(hasLink(text) ? { links: true } : {}), ...(text.trim() ? { text: entryText(text) } : {}) };
+    ...(hasLink(text) ? { links: true } : {}) };
+  if (text.trim()) {
+    const { parts, n } = entryParts(text);
+    note.text = parts[0];
+    if (n > 1 && tool === "reply") note.part = { i: 0, n };
+  }
   // A third try the reply hook let through is always told, hits here or not (a button the
   // card lacks is one only the cards can show).
   const released = wasReleased(tries, keyOf(String(input?.session_id ?? ""), chat), text, now);
@@ -117,8 +132,10 @@ if (import.meta.main) {
       const made = madeUpReviews(String(input?.tool_input?.text ?? ""));
       if (made.length) await appendGate({ at: now, point: "sent", writer: "cain", message: note.ids.at(-1), did: "bypassed", hits: made });
       const key = linkKey();
-      await tellLink(note, (body, timeoutMs) => fetch(`${LINK}/sent`, { method: "POST", body, signal: AbortSignal.timeout(timeoutMs),
-        headers: { "content-type": "application/json", "x-harness-key": key } }));
+      const post = (body: string, timeoutMs: number) => fetch(`${LINK}/sent`, { method: "POST", body, signal: AbortSignal.timeout(timeoutMs),
+        headers: { "content-type": "application/json", "x-harness-key": key } });
+      await tellLink(note, post);
+      for (const p of partNotes(note, String(input?.tool_input?.text ?? ""))) await tellLink(p as unknown as SentNote, post);
     }
   } catch { /* nothing waits on this hook, and nothing it says reaches him */ }
   process.exit(0);

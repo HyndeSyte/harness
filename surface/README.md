@@ -522,8 +522,26 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
 
 The build spec is the talk-on-site spec; the shapes, seals and bytes are `shared/talk.ts` and `shared/v7.ts`.
 Version 7 is version 6 plus `talk` (`SIGNED_FIELDS_V7`): the Pi's inbox key and the conversation, each entry
-sealed (AES-GCM) with its content key wrapped for each device box key the Pi knows. Nothing in it is readable
-without a device's box key, so it passes no word filter and needs none.
+sealed (AES-GCM) with its content key wrapped for one device only (fix round 1): the device that sent his message,
+with the box key that message carried, and Cain's answer for the device of the message it answers. Nothing in it
+is readable without that device's box key, so it passes no word filter and needs none.
+
+Fix round 1 of Cain 0.29.0:
+- **A reply is readable only where the message was written.** The link keeps each message's verified device and box
+  key with it (`link/talk.ts` `boxesFor`); another device added finds no key for it and doesn't draw it.
+- **Never his go.** A message from his site reaches Cain marked `via="site"`, and the link refuses it wherever his go is
+  checked: `answered` (an ask answered in words needs his own Discord message, `--message`), the PC job reuse proof,
+  and any tap claiming to be on its copy. Ship, a drill arm and forgetting a device take only his Discord tap, and the
+  calendar specialist acts only on messages he wrote in Discord (the copy is the bot's).
+- **No words on the plain side.** The link writes `talk-ids.json` (every Discord id of his site's messages, the link's
+  replies to them and Cain's answers in the thread); the feed sends none of their words in a row, an offer or root's
+  report, and holds every row's words while that file can't be read.
+- **Accepted is not delivered.** The broker marks each drop it hands Cain's session (`.handed`), sets aside one it
+  can't read (`.unreadable`) and renames one no session took in 10 minutes (`.expired`); the link reads those by nonce
+  (and a drop never handed past 12 minutes) and puts "Home couldn't pass it on" on the signed answers list, which the
+  site shows under the message even after Delivered.
+- **No cut answers.** An answer longer than 3,000 characters goes whole, as ordered parts under one reply id (the
+  sealed body's `part`: `{reply, i, n}`, at most 10 carried); the site joins them, or says the answer came incomplete.
 
 - **The exporter.** The site file may carry `talk` (null, or valid per `talkProblem`; a file without it reads as
   null). When it is set, the exporter builds version 7 and copies it as is (oldest entries left off until it is at
@@ -538,8 +556,8 @@ without a device's box key, so it passes no word filter and needs none.
   header names 7: a Pi updated ahead of the site keeps uploading version 6, and a site deployed ahead of the Pi
   shows talk only once the Pi sends it.
 - **The app.** On a device he added, the Talk sheet shows the conversation (his lines on the right, Cain's on the
-  left, each named for a screen reader; an entry this device can't open says "Sent before this device could read
-  the conversation"), then the box. Send seals his words for the inbox key with this device's box key, signs them
+  left, each named for a screen reader; another device's entries aren't shown, and one sealed for this device that
+  doesn't open says so), then the box. Send seals his words for the inbox key with this device's box key, signs them
   with the device key and posts them. Each message he sent shows Sending, Delivered once his entry (its nonce)
   is in the thread, then Cain's answer; a refusal on the signed answers list shows home's plain why; after 3
   minutes "Home hasn't picked this up yet"; after 10 it is not delivered, his words kept, with Send again. Sent

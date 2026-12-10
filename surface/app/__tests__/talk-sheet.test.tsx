@@ -142,13 +142,16 @@ beforeEach(() => {
 });
 
 describe("on a device he added, with the conversation in the snapshot", () => {
-  test("the thread opens with this device's box key, his lines and Cain's named, one it can't open said plainly; then the box", async () => {
+  test("the thread opens with this device's box key, his lines and Cain's named, another device's left out, one it can't open said plainly; then the box", async () => {
     const d = await storedDevice();
     const other = await makeBoxPair();
     const early = entry("you", "From the laptop");
-    const talk = await talkOf([early, entry("you", "Is the dock booked?"), entry("cain", "Booked for Friday.")], { [d.id]: d.box });
-    // The first entry is sealed only for another device: this one can't open it.
+    const stale = entry("cain", "Sealed to an old box key");
+    const talk = await talkOf([early, stale, entry("you", "Is the dock booked?"), entry("cain", "Booked for Friday.")], { [d.id]: d.box });
+    // Fix round 1: the first entry is sealed only for another device: this one doesn't draw it at all. The second is keyed
+    // for this device under a box key it no longer holds: said plainly.
     talk.thread[0] = (await talkOf([early], { [OTHER]: other })).thread[0];
+    talk.thread[1] = { ...(await talkOf([stale], { [d.id]: other })).thread[0] };
     live({ store: store(d) }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }], talk }));
     await flush();
     await open();
@@ -156,7 +159,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(thread.getAttribute("role")).toBe("list");
     const items = thread.querySelectorAll('[role="listitem"]');
     expect(items.length).toBe(3);
-    expect(items[0].textContent).toBe("Sent before this device could read the conversation");
+    expect(items[0].textContent).toBe("This one can't be opened on this device");
     expect(items[1].textContent).toMatch(/^You · .*Is the dock booked\?$/);
     expect(items[2].textContent).toMatch(/^Cain · .*Booked for Friday\.$/);
     expect(items[2].querySelector("[aria-label]")!.getAttribute("aria-label")).toMatch(/^Cain, .*: Booked for Friday\.$/);
@@ -226,6 +229,24 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     await open();
     expect(text(`talk-sent-${nonce}-status`)).toBe("Couldn't be read at home");
     expect(screen.getByTestId(`talk-sent-${nonce}-again`)).toBeTruthy();
+  });
+
+  test("Cain 0.29.0 fix round 1: home's word that a delivered message never reached Cain shows under it; an answer in parts shows joined, or says it came incomplete", async () => {
+    const d = await storedDevice();
+    const nonce = "8".repeat(32);
+    const ls = memoryStorage({ [SENT_KEY]: JSON.stringify([{ nonce, about: null, text: "Is the gate fixed?", sent: new Date().toISOString(), state: "delivered" } satisfies Sent]) });
+    const his = entry("you", "Is the gate fixed?", nonce);
+    const first = entry("cain", "Yes, the hinge ");
+    const reply = { reply: first.id, n: 3 };
+    const parts: Entry[] = [{ ...first, part: { ...reply, i: 0 } }, { ...entry("cain", "and the latch "), part: { ...reply, i: 1 } }];
+    const talk = await talkOf([his, ...parts], { [d.id]: d.box });
+    live({ store: store(d), ls }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }], talk, answers: [{ nonce, state: "expired", why: "Home couldn't pass it on" }] }));
+    await flush();
+    await open();
+    expect(text(`talk-line-${his.id}-status`)).toBe("Home couldn't pass it on");
+    expect(text(`talk-line-${first.id}-text`)).toBe("Yes, the hinge and the latch ");
+    expect(text(`talk-line-${first.id}-status`)).toBe("This answer came incomplete. The rest is in Discord.");
+    expect(screen.queryByTestId(`talk-line-${parts[1].id}`)).toBeNull();
   });
 
   test("no word for three minutes: Home hasn't picked this up yet; past ten: not delivered, his words kept, and one tap sends them again", async () => {

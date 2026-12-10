@@ -354,6 +354,8 @@ const link = new Link({
   // 0.29.0: Cain's replies that answer a message from his site join its thread; the copies of those messages are his writing.
   talkSent: (n) => site?.captured(n),
   siteSaid: (id) => !!site && site.saidOnSite(id),
+  talkReplied: (id) => site?.repliedTo(id),
+  siteRecent: () => !site || site.saidRecently(),
 });
 
 // 0.28.0: answers from his site (site.ts). The queue is read with the feed's own Access service token and

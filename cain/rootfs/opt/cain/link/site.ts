@@ -21,7 +21,10 @@
 // box key, signed the same way. Both take the same device, signature, clock and nonce checks as an answer; a message must
 // also open. Only a refusal goes on the answers list. A message is posted in his DM, silent, as he typed it, dropped for
 // the broker to hand Cain's session (discord/site-in.ts), and kept in the thread; Cain's replies to it join the thread
-// (captured, from core.ts sent). site.json's `talk` is the thread sealed for each device whose box key the Pi knows.
+// (captured, from core.ts sent). site.json's `talk` is the thread, each entry sealed only for the device his message came
+// from, with the box key that message carried (fix round 1, talk.ts boxesFor). A message his DM took but Cain's session
+// never got (the broker set its drop aside, or it lapsed unhanded) is said on his site after all, by its nonce (fix round
+// 1, talkFailures): the answers list is signed with the snapshot, so the site shows it even after Delivered.
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHmac, randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -31,10 +34,10 @@ import {
 } from "../surface/shared/answer";
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
-import { type BoxNote, boxBytes, type Message, messageBytes, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
-import { entryText } from "../gate/plugin";
+import { type BoxNote, boxBytes, type Message, messageBytes, newContentKey, openMessage, PARTS_OF_MAX, REPLY_PARTS_MAX, type Talk } from "../surface/shared/talk";
+import { entryParts } from "../gate/plugin";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
-import { ANSWER_WINDOW_MS, atAfter, dropGone, type Kept, pruneTalk, sealTalk, TALK_FAST_MS, TalkStore, writeDrop } from "./talk";
+import { ANSWER_WINDOW_MS, atAfter, dropFailures, dropGone, type Kept, pruneTalk, sealTalk, type TalkFile, TALK_FAST_MS, TalkStore, writeDrop } from "./talk";
 
 export const SITE_HOST = "ingest.heycain.com";      // the feed's PUT_HOST: the same Worker, its ingest hostname
 export const POLL_OPEN_MS = 5_000;                  // while any offer or enrollment is open
@@ -153,11 +156,14 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // holds would show as "Not applied" anyway, and "card" is one of its money words). The link's own fuller reason
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
-  unread: "Couldn't be read at home" } as const;
+  unread: "Couldn't be read at home", undelivered: "Home couldn't pass it on" } as const;
 export const UNREAD = "it couldn't be read at home";   // 0.29.0: a message that doesn't open with the Pi's inbox key
+// Fix round 1: one his DM took that never reached Cain's session (talk.ts dropFailures).
+export const UNDELIVERED = "it never reached Cain's session";
 export function siteWhy(state: AnswerResult["state"], detail: string | null): string | null {
   if (state === "applied") return null;
   if (detail === UNREAD) return SITE_WHYS.unread;
+  if (detail === UNDELIVERED) return SITE_WHYS.undelivered;
   if (detail === "it was already answered") return SITE_WHYS.discord;
   if (detail === "the card changed after your site showed it" || detail === "that button isn't on the card") return SITE_WHYS.changed;
   return (state === "expired" ? SITE_WHYS.late : SITE_WHYS.no).slice(0, WHY_MAX);
@@ -540,7 +546,7 @@ export class SiteAnswers {
       pruneTalk(f, now);
       if (!f.entries.some((e) => e.id === p.id))
         f.entries.push({ id: p.id, from: "you", at: atAfter(f, Math.min(at, now)), about: said.about, text: said.text, nonce: m.nonce,
-          key: newContentKey(), posted: now, answered: false });
+          key: newContentKey(), posted: now, answered: false, device: dev.id, box: m.box });   // fix round 1: its device alone reads it
       f.said[p.id] = now;
       pruneTalk(f, now);
       this.d.store.talk.save(f);
@@ -575,28 +581,62 @@ export class SiteAnswers {
 
   // A reply of Cain's that went out (core.ts sent): it joins the thread when its reply_to is in it, or it has none while a
   // message of his from the site waits for its first answer, posted within ANSWER_WINDOW_MS. An edit never does (for now).
-  // One reply sent in parts is one entry. Its site message's drop is deleted: Cain's session has it.
-  async captured(n: { tool: string; ids: string[]; reply_to?: string; text?: string }): Promise<boolean> {
-    if (n.tool !== "reply" || typeof n.text !== "string" || !n.text.trim() || !n.ids.length) return false;
-    const ids = n.ids.map(String), text = n.text;
+  // Its site message's drop is deleted: Cain's session has it. Fix round 1: the whole text, never cut. One short enough
+  // is one entry (its parts' Discord ids kept with it); a longer one comes as ordered parts (`part`, from discord-sent.ts
+  // entryParts), each an entry of its own under one of the reply's Discord ids and the first part's id as the reply's, so
+  // the site joins them. A part that comes before the first waits for it (TalkFile.early). Each is sealed for the device
+  // of the message it answers.
+  async captured(n: { tool: string; ids: string[]; reply_to?: string; text?: string; part?: { i: number; n: number } }): Promise<boolean> {
+    if (n.tool !== "reply" || typeof n.text !== "string" || !n.text || !n.ids.length) return false;
+    const ids = n.ids.map(String), first = ids[0];
+    let text = n.text;
+    let of = n.part && Number.isSafeInteger(n.part.n) && n.part.n >= 2 ? Math.min(n.part.n, PARTS_OF_MAX) : 1;
+    const i = of === 1 ? 0 : Number.isSafeInteger(n.part!.i) && n.part!.i >= 0 && n.part!.i < Math.min(of, REPLY_PARTS_MAX) ? n.part!.i : -1;
+    if (i < 0 || (of === 1 && !text.trim())) return false;
+    // A whole text longer than one part (keeper.sh reply, or a note from before parts): parted here, the same way.
+    let rest: string[] = [];
+    if (of === 1) { const p = entryParts(text); if (p.n > 1) { text = p.parts[0]; of = p.n; rest = p.parts.slice(1); } }
     const joined = await this.talkSerial(async () => {
       const now = this.d.now();
       const f = this.d.store.talk.read();
       pruneTalk(f, now);
       const has = (e: Kept, id: string) => e.id === id || !!e.parts?.includes(id);
+      if (i > 0) {
+        const head = f.entries.find((e) => e.id === first && e.from === "cain");
+        if (!head) {
+          // Its first part hasn't come: it waits, unless this answer is in the thread already some other way.
+          if (f.entries.some((e) => has(e, first))) return false;
+          const x = f.early[first] ?? { at: now, n: of, ids, texts: {} };
+          x.texts[String(i)] = text;
+          f.early[first] = x;
+          this.d.store.talk.save(f);
+          return false;
+        }
+        if (!this.addPart(f, head, ids, i, text, now)) return false;
+        pruneTalk(f, now);
+        this.d.store.talk.save(f);
+        this.talkAt = now;
+        return true;
+      }
       if (f.entries.some((e) => ids.some((id) => has(e, id)))) return false;     // told already (a note sent again)
       let his: Kept | undefined;
       if (n.reply_to) {
         const hit = f.entries.find((e) => has(e, n.reply_to!));
-        if (!hit) return false;
+        if (!hit) { if (f.early[first]) { delete f.early[first]; this.d.store.talk.save(f); } return false; }
         his = hit.from === "you" ? hit : f.entries.find((e) => e.id === hit.answers);
       } else {
         his = [...f.entries].reverse().find((e) => e.from === "you" && !e.answered && now - (e.posted ?? 0) <= ANSWER_WINDOW_MS);
-        if (!his) return false;
+        if (!his) { if (f.early[first]) { delete f.early[first]; this.d.store.talk.save(f); } return false; }
       }
-      f.entries.push({ id: ids[0], from: "cain", at: atAfter(f, now), about: his?.about ?? null, text: entryText(text), nonce: null,
-        key: newContentKey(), ...(his ? { answers: his.id } : {}), ...(ids.length > 1 ? { parts: ids } : {}) });
+      const head: Kept = { id: first, from: "cain", at: atAfter(f, now), about: his?.about ?? null, text, nonce: null, key: newContentKey(),
+        ...(his ? { answers: his.id } : {}), ...(ids.length > 1 ? { parts: ids } : {}), ...(of > 1 ? { part: { reply: first, i: 0, n: of } } : {}),
+        ...(his?.device && his.box ? { device: his.device, box: his.box } : {}) };
+      f.entries.push(head);
       if (his) his.answered = true;
+      const early = f.early[first];
+      delete f.early[first];
+      rest.forEach((t, k) => this.addPart(f, head, ids, k + 1, t, now));
+      if (early && of > 1) for (const k of Object.keys(early.texts).map(Number).sort((a, b) => a - b)) this.addPart(f, head, ids, k, early.texts[String(k)], now);
       pruneTalk(f, now);
       this.d.store.talk.save(f);
       const dir = this.drops();
@@ -604,13 +644,59 @@ export class SiteAnswers {
       this.talkAt = now;
       return true;
     });
-    if (joined) { this.log("a reply of Cain's joined the thread on his site"); await this.talkRefresh(); }
+    if (joined) { this.log(i > 0 ? "a later part of a reply of Cain's joined the thread on his site" : "a reply of Cain's joined the thread on his site"); await this.talkRefresh(); }
     return joined;
+  }
+  // Part i of the answer `head` starts, under the reply's i-th Discord id; none when there is no such id (the site then
+  // says the answer came incomplete), or it is there already.
+  private addPart(f: TalkFile, head: Kept, ids: string[], i: number, text: string, now: number): boolean {
+    const of = head.part?.n ?? 1;
+    if (i <= 0 || i >= Math.min(of, REPLY_PARTS_MAX) || i >= ids.length || !text) return false;
+    const id = ids[i];
+    if (f.entries.some((e) => e.id === id)) return false;
+    f.entries.push({ id, from: "cain", at: atAfter(f, now), about: head.about, text, nonce: null, key: newContentKey(),
+      part: { reply: head.id, i, n: of }, ...(head.answers ? { answers: head.answers } : {}),
+      ...(head.device && head.box ? { device: head.device, box: head.box } : {}) });
+    return true;
+  }
+  // Fix round 1: a message of the link's (a card, an ask, keeper.sh reply) posted as a reply to the copy of one of his
+  // site's messages: its words are of the conversation, so the feed keeps them off the snapshot (talk.ts talkIds).
+  async repliedTo(id: string): Promise<void> {
+    await this.talkSerial(async () => {
+      const f = this.d.store.talk.read();
+      if (f.replies[id] !== undefined) return;
+      f.replies[id] = this.d.now();
+      this.d.store.talk.save(f);
+    });
+  }
+  // Fix round 1: his messages the broker set aside, or that lapsed with no session taking them (talk.ts dropFailures):
+  // each said on his site by its nonce (Home couldn't pass it on), unless a reply of Cain's to it was captured after all.
+  async talkFailures(): Promise<number> {
+    const dir = this.drops();
+    if (!dir) return 0;
+    let failed: { nonce: string; why: string; done: () => void }[];
+    try { failed = dropFailures(dir, this.d.now()); } catch (e) { this.log(`couldn't look for messages that never reached Cain: ${String(e).slice(0, 80)}`); return 0; }
+    let n = 0;
+    for (const x of failed) {
+      const his = this.d.store.talk.read().entries.find((e) => e.from === "you" && e.nonce === x.nonce);
+      if (!his?.answered) {
+        this.record({ nonce: x.nonce, state: "expired", why: UNDELIVERED });
+        this.log(`a message from his site never reached Cain's session (${x.why}); his site says so`);
+        n++;
+      }
+      try { x.done(); } catch (e) { this.log(`couldn't clear a message's failure mark: ${String(e).slice(0, 80)}`); }
+    }
+    return n;
   }
   // Whether a Discord id is the copy of a message of his from the site (core.ts siteSaid).
   saidOnSite(id: string): boolean { return Object.hasOwn(this.d.store.talk.read().said, id); }
+  // Fix round 1: whether a message from his site came within the last ANSWER_WINDOW_MS (core.ts answered).
+  saidRecently(): boolean {
+    const now = this.d.now();
+    return Object.values(this.d.store.talk.read().said).some((at) => now - at <= ANSWER_WINDOW_MS);
+  }
 
-  // site.json's talk again: the thread sealed for each listed device whose box key is known. Null until the link has its
+  // site.json's talk again: each entry sealed for its own device, while that device is listed (talk.ts boxesFor). Null until the link has its
   // inbox key, made once the Worker says it reads snapshot version 7 (SiteStore.talkLive).
   async talkRefresh(): Promise<void> {
     await this.talkSerial(async () => {
@@ -620,9 +706,7 @@ export class SiteAnswers {
         const f = this.d.store.talk.read();
         const n = f.entries.length;
         pruneTalk(f, this.d.now());
-        const boxes: Record<string, string> = {};
-        for (const x of this.listedDevices()) if (typeof x.box === "string") boxes[x.id] = x.box;
-        const r = await sealTalk(k.priv, k.inbox, f, boxes);
+        const r = await sealTalk(k.priv, k.inbox, f, new Set(this.listedDevices().map((x) => x.id)));
         if (r.changed || f.entries.length !== n) this.d.store.talk.save(f);
         this.sealed = r.talk;
       } catch (e) { this.log(`couldn't seal the thread for his site: ${String(e).slice(0, 80)}`); }
@@ -754,6 +838,7 @@ export class SiteAnswers {
         this.running = this.tick().then(() => {}, (e) => { this.failed(String(e)); this.log(`a poll hit an error: ${String(e).slice(0, 80)}`); });
         await this.running;
       } catch (e) { this.log(`a poll hit an error: ${String(e).slice(0, 80)}`); }
+      try { await this.talkFailures(); } catch { /* logged inside; the next poll looks again */ }
       try { await this.talkRefresh(); } catch { /* logged inside; the next poll tries again */ }
       try { this.refresh(); } catch { /* the next poll writes it */ }
       let wait = POLL_IDLE_MS;
