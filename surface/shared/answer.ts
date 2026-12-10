@@ -11,6 +11,7 @@
 // (the enrollment card, matched by enrollCode) may answer.
 import { canonical, fromBase64, hex, isIsoTime, isLine, isPlainObject, toBase64 } from "./canonical";
 import { isSnowflake } from "./v5";
+import { boxProblem, type BoxNote, type Message, messageProblem } from "./talk";
 import { CHOICES_MAX, isDeviceId, isNonce, isRev, LABEL_MAX } from "./v6";
 
 export const ANSWER_V = 1;
@@ -79,7 +80,9 @@ export type Envelope =
   | { kind: "answer"; answer: Answer; sig: string } // ordinary: device key, base64 P1363 (r||s)
   | { kind: "strong"; answer: Answer; assertion: Assertion } // strong: the passkey
   | { kind: "batch"; batch: Batch; sig: string } // several ordinary answers, one device signature
-  | { kind: "enroll"; enroll: Enroll; sig: string }; // a new device, signed by its own device key
+  | { kind: "enroll"; enroll: Enroll; sig: string } // a new device, signed by its own device key
+  | { kind: "message"; message: Message; sig: string } // what he typed, sealed for the Pi (talk.ts), signed by the device key
+  | { kind: "box"; box: BoxNote; sig: string }; // a device's box key, so the Pi can seal the thread for it
 
 // One entry of the Worker's queue as the Pi reads it (GET /answers?after=<seq>).
 export interface QueueEntry {
@@ -160,8 +163,14 @@ export function envelopeProblem(b: unknown): string | null {
     case "enroll":
       if (!exactly(b, ["kind", "enroll", "sig"])) return "not exactly an enrollment envelope";
       return enrollProblem(b.enroll) ?? (isB64(b.sig, 100) ? null : "sig: not base64");
+    case "message":
+      if (!exactly(b, ["kind", "message", "sig"])) return "not exactly a message envelope";
+      return messageProblem(b.message) ?? (isB64(b.sig, 100) ? null : "sig: not base64");
+    case "box":
+      if (!exactly(b, ["kind", "box", "sig"])) return "not exactly a box envelope";
+      return boxProblem(b.box) ?? (isB64(b.sig, 100) ? null : "sig: not base64");
     default:
-      return "kind: not answer, strong, batch or enroll";
+      return "kind: not answer, strong, batch, enroll, message or box";
   }
 }
 

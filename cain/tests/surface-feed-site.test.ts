@@ -19,7 +19,7 @@ const NONCE = (n: number) => n.toString(16).padStart(32, "0");
 const DEV = (n: number) => n.toString(16).padStart(16, "0");
 const site = (o: Partial<SiteFile> = {}): SiteFile => ({
   v: 1, seq: 4, offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }, { label: "Not filed", strong: false }] } },
-  answers: [{ nonce: NONCE(1), state: "applied", why: null }], devices: [{ id: DEV(1), label: "Safari on iPhone" }], pending: null, ...o,
+  answers: [{ nonce: NONCE(1), state: "applied", why: null }], devices: [{ id: DEV(1), label: "Safari on iPhone" }], pending: null, talk: null, ...o,
 });
 // The policy as root makes it (feed/main.ts livePolicy), from the same kind of files the rig pins.
 const policy = livePolicy({ terms: Buffer.from("Juniper\n"), config: Buffer.from('{"owner_names": ["Robin"], "names": []}\n'), added: Buffer.from("") }, {})!;
@@ -38,7 +38,7 @@ describe("0.28.0: the link's site file", () => {
       [{ ...site(), answers: [{ nonce: "x", state: "applied", why: null }] }, "site.json: answers[0].nonce: not a fresh nonce"],
       [{ ...site(), devices: [{ id: DEV(1), label: "" }] }, "site.json: devices[0].label: not a line of at most 40 characters"],
       [{ ...site(), pending: { id: DEV(2), code: "123456" } }, "site.json: pending: code: not six digits as 123 456"],
-      [(({ pending: _p, ...r }) => r)(site()), "site.json: not exactly v, seq, offers, answers, devices and pending"],
+      [(({ pending: _p, ...r }) => r)(site()), "site.json: not exactly v, seq, offers, answers, devices, pending and talk"],
     ] as const) {
       writeFileSync(f, JSON.stringify(bad));
       expect(readSite(f)).toEqual({ site: null, why });

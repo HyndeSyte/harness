@@ -2063,7 +2063,7 @@ describe("0.28.0: answering from the site", () => {
     // Malformed: logged once with why; the rows' key is unchanged, so nothing is due.
     writeFileSync(siteFile(r), JSON.stringify({ v: 1, seq: 1 }));
     lines = await logged(async () => expect(await r.tick()).toBe("up to date"));
-    expect(lines.filter((l) => l.includes("no answer offers on the site: site.json: not exactly v, seq, offers, answers, devices and pending")).length).toBe(1);
+    expect(lines.filter((l) => l.includes("no answer offers on the site: site.json: not exactly v, seq, offers, answers, devices, pending and talk")).length).toBe(1);
     writeFileSync(siteFile(r), "{");
     lines = await logged(async () => expect(await r.tick()).toBe("up to date"));
     expect(lines.filter((l) => l.includes("site.json is not JSON")).length).toBe(1);
