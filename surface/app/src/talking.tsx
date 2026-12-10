@@ -8,7 +8,7 @@ import { openEntry, rawOf, saidProblem, type Opened, type Talk } from "../../sha
 import type { AnswerResult } from "../../shared/v6";
 import { ANSWERS_PATH, newNonce, postEnvelope, type Failure, type Posted } from "./answers";
 import type { Phase } from "./answering";
-import { aboutOf, againNonce, arrivedNonces, BOX_EVERY_MS, BOX_NOTE_KEY, hurryTalk, linesOf, TALK_READ_MS, type Kept, type Line, type Sent } from "./conversation";
+import { aboutOf, againNonce, arrivedNonces, BOX_EVERY_MS, BOX_NOTE_KEY, hurryTalk, linesOf, TALK_READ_MS, type Line, type Sent } from "./conversation";
 import type { StoredDevice } from "./device";
 import { dropOut, OUT_PREFIX, putOut, readOut } from "./outbox";
 import { boxEnvelope, messageEnvelope, type Sender } from "./talk";
@@ -28,9 +28,10 @@ export type TalkMode = "copy" | "loading" | "setup" | "nobox" | "registering" | 
 // again by itself after retryMs); in home's queue; or refused by home (tried again within the hour).
 export type BoxState = { kind: "sending" } | { kind: "failed"; failure: Failure; retryMs: number } | { kind: "queued" } | { kind: "refused"; why: string };
 
-// What a tap on Send did. ok: it is on its way, and kept says whether its outbox record was written (his words
-// leave the box only when it was). Not ok: nothing was sent (busy: a send or a Send again is still in flight).
-export type SendOutcome = { ok: true; kept: Kept } | { ok: false; why: "busy" | "unavailable" | "invalid" };
+// What a tap on Send or Send again did. ok: its outbox record was written and it is on its way. Not ok: nothing
+// was sent (busy: a send or a Send again is still in flight; unsaved: its outbox record couldn't be written, told
+// says so, and a message is never posted without a saved copy).
+export type SendOutcome = { ok: true } | { ok: false; why: "busy" | "unavailable" | "invalid" | "gone" } | { ok: false; why: "unsaved"; told: string };
 
 export interface Talking {
   mode: TalkMode;
@@ -40,13 +41,14 @@ export interface Talking {
   lines: Line[];
   send: (about: string | null, text: string) => SendOutcome;
   // Sends a kept message again: under the same id unless home refused it (conversation.ts againNonce).
-  again: (nonce: string) => void;
+  again: (nonce: string) => SendOutcome;
   // The Talk sheet is open while the returned function hasn't been called: the snapshot is read every few seconds.
   watch: () => () => void;
 }
 
 const noop = () => {};
-export const TALKING_OFF: Talking = { mode: "copy", box: null, busy: false, lines: [], send: () => ({ ok: false, why: "unavailable" }), again: noop, watch: () => noop };
+const off = (): SendOutcome => ({ ok: false, why: "unavailable" });
+export const TALKING_OFF: Talking = { mode: "copy", box: null, busy: false, lines: [], send: off, again: off, watch: () => noop };
 export const TalkingContext = createContext<Talking>(TALKING_OFF);
 export const useTalking = () => useContext(TalkingContext);
 
@@ -102,26 +104,34 @@ const setItem = (ls: Storage | null, k: string, v: string) => {
   } catch {}
 };
 
-// The last box note home's queue took: when, its id, and the box key it carried (null in a note kept by an
-// earlier version, which kept only its time).
-export type BoxNote = { at: string; nonce: string | null; key: string | null };
+// The last box note home's queue took: when, its id, and the box key it carried. Anything else under
+// BOX_NOTE_KEY is no note (no site that talks was deployed before this record).
+export type BoxNote = { at: string; nonce: string; key: string };
 export function readNote(ls: Storage | null): BoxNote | null {
   const raw = getItem(ls, BOX_NOTE_KEY);
   if (!raw) return null;
-  if (!Number.isNaN(Date.parse(raw)) && !raw.startsWith("{")) return { at: raw, nonce: null, key: null };
   try {
     const v = JSON.parse(raw) as BoxNote;
-    return v && typeof v.at === "string" && !Number.isNaN(Date.parse(v.at)) ? { at: v.at, nonce: typeof v.nonce === "string" ? v.nonce : null, key: typeof v.key === "string" ? v.key : null } : null;
+    return v && typeof v.at === "string" && !Number.isNaN(Date.parse(v.at)) && typeof v.nonce === "string" && typeof v.key === "string" ? { at: v.at, nonce: v.nonce, key: v.key } : null;
   } catch {
     return null;
   }
+}
+
+// The note that counts for this box key: of the one kept in localStorage and the one this page holds in memory
+// (kept even when localStorage couldn't save it), the newest that carried this key. A note for another key is
+// stale; none means no queue took a note for this key yet.
+export function noteFor(key: string, ...notes: (BoxNote | null)[]): BoxNote | null {
+  let best: BoxNote | null = null;
+  for (const n of notes) if (n && n.key === key && (!best || Date.parse(n.at) > Date.parse(best.at))) best = n;
+  return best;
 }
 
 // Whether home has confirmed this device's current box key: the thread's newest entry opens with it, or a signed
 // "applied" result for the box note that carried it (one sent after that entry, when the thread has one). Null
 // while the newest entry is still being opened.
 export function boxConfirmed(newest: Opening | null | undefined, newestAt: string | null, note: BoxNote | null, key: string, results: readonly AnswerResult[] | undefined): boolean | null {
-  const applied = !!note && note.key === key && !!note.nonce && !!results?.some((r) => r.nonce === note.nonce && r.state === "applied") && (!newestAt || Date.parse(note.at) >= Date.parse(newestAt));
+  const applied = !!note && note.key === key && !!results?.some((r) => r.nonce === note.nonce && r.state === "applied") && (!newestAt || Date.parse(note.at) >= Date.parse(newestAt));
   if (applied) return true;
   if (newestAt === null) return false;
   if (!newest) return null;
@@ -191,8 +201,10 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
     };
   }, [talk, box, id]);
 
-  // The box note home's queue last took, read again on every render (another tab may have sent one).
-  const note = readNote(ls);
+  // The box note home's queue last took for this device's current box key: the kept one, read again on every
+  // render (another tab may have sent one), or this page's own when that is newer or localStorage kept nothing.
+  const pageNote = useRef<BoxNote | null>(null);
+  const note = boxRaw ? noteFor(boxRaw, readNote(ls), pageNote.current) : null;
   const newestEntry = talk?.thread[talk.thread.length - 1];
   const newest = newestEntry ? opened.find((o) => o.id === newestEntry.id) : null;
   // While a new newest entry is still being opened, what was known stands (no flash of loading).
@@ -286,26 +298,37 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
       if (saidProblem(said) !== null) return { ok: false, why: "invalid" };
       const at = new Date();
       const s: Sent = { nonce: newNonce(), about: said.about, text: said.text, sent: at.toISOString(), state: "sending" };
+      // No post without a saved copy: when the record can't be written, nothing goes and his words stay.
       const kept = putOut(ls, s);
+      if (!kept.kept) return { ok: false, why: "unsaved", told: kept.told };
       apply([s, ...sendsRef.current]);
       fly(d, t.inbox, s, at);
-      return { ok: true, kept };
+      return { ok: true };
     },
     [ls, apply, fly],
   );
 
   const again = useCallback(
-    (nonce: string) => {
+    (nonce: string): SendOutcome => {
       const old = sendsRef.current.find((s) => s.nonce === nonce);
       const d = senderRef.current;
       const t = talkRef.current;
-      if (!old || flying.current.size || modeRef.current !== "ready" || !d || !t) return;
+      if (!old) return { ok: false, why: "gone" };
+      if (modeRef.current !== "ready" || !d || !t) return { ok: false, why: "unavailable" };
+      if (flying.current.size) return { ok: false, why: "busy" };
       const at = new Date();
       const s: Sent = { nonce: againNonce(old, resultsRef.current, newNonce), about: old.about, text: old.text, sent: at.toISOString(), state: "sending" };
-      putOut(ls, s);
-      if (s.nonce !== old.nonce) dropOut(ls, old.nonce);
+      const kept = putOut(ls, s);
+      if (s.nonce !== old.nonce) {
+        // A fresh id (home refused the old one): its record is written and kept before anything is posted or the
+        // old record removed. Not kept: the old entry stays, with Send again, and nothing goes.
+        if (!kept.kept) return { ok: false, why: "unsaved", told: kept.told };
+        dropOut(ls, old.nonce);
+      }
+      // Under the same id the old record already is the saved copy, so it goes even if this update wasn't kept.
       apply([s, ...sendsRef.current.filter((x) => x.nonce !== old.nonce)]);
       fly(d, t.inbox, s, at);
+      return { ok: true };
     },
     [ls, apply, fly],
   );
@@ -329,8 +352,6 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
   const retryAt = useRef(0);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [retryTick, setRetryTick] = useState(0);
-  // A page whose localStorage keeps nothing still sends at most one an hour.
-  const pageNote = useRef<BoxNote | null>(null);
   useEffect(
     () => () => {
       if (retryTimer.current) clearTimeout(retryTimer.current);
@@ -340,8 +361,10 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
   const needsNote = mode === "registering";
   useEffect(() => {
     if (!needsNote || !sender || !boxRaw || boxPosting.current || Date.now() < retryAt.current) return;
-    const last = readNote(ls) ?? pageNote.current;
-    if (last && (last.key === null || last.key === boxRaw)) {
+    // Not again within the hour of a note home's queue took for this key (kept, or this page's own when
+    // localStorage keeps nothing); with none, it goes at once.
+    const last = noteFor(boxRaw, readNote(ls), pageNote.current);
+    if (last) {
       const t = Date.parse(last.at);
       if (Date.now() - t < BOX_EVERY_MS && t <= Date.now()) return;
     }
@@ -378,9 +401,8 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
       ? null
       : (boxState ??
         (() => {
-          const last = note ?? pageNote.current;
-          if (!last || last.key !== boxRaw) return { kind: "sending" } as const;
-          const r = last.nonce ? results?.find((x) => x.nonce === last.nonce && x.state !== "applied") : undefined;
+          if (!note) return { kind: "sending" } as const;
+          const r = results?.find((x) => x.nonce === note.nonce && x.state !== "applied");
           return r ? ({ kind: "refused", why: r.why ?? "Home couldn't take it." } as const) : ({ kind: "queued" } as const);
         })());
 

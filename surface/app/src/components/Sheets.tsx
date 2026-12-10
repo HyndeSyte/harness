@@ -5,7 +5,7 @@ import { BottomSheetTextInput } from "@gorhom/bottom-sheet";
 import { forwardRef, useContext, useEffect, useState } from "react";
 import { Platform, StyleSheet, TextInput, View, type HostInstance } from "react-native";
 import { TEXT_MAX } from "../../../shared/talk";
-import { draftAfter, textProblem, type Line } from "../conversation";
+import { textProblem, type Line } from "../conversation";
 import { whenLine } from "../model";
 import type { Item } from "../snapshot";
 import { useTalking, type BoxState, type TalkMode } from "../talking";
@@ -96,13 +96,20 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
   const watch = talking.watch;
   useEffect(() => watch(), [watch]);
   const blocked = mode === "loading" || mode === "nobox" || mode === "registering";
+  // Send again: when its record couldn't be written, nothing went and the sheet says so.
+  const again = (nonce: string) => {
+    const r = talking.again(nonce);
+    setTold(r.ok ? null : r.why === "unsaved" ? r.told : told);
+  };
   const go = () => {
     if (mode === "ready") {
       const r = talking.send(item?.title ?? null, text);
-      if (!r.ok) return;
-      // His words leave the box only once his message's outbox record was written.
-      setText(draftAfter(r.kept, text));
-      setTold(r.kept.kept ? null : r.kept.told);
+      // His words leave the box only once his message's outbox record was written and it went; when the record
+      // couldn't be written, nothing was sent and the sheet says so.
+      if (r.ok) {
+        setText("");
+        setTold(null);
+      } else if (r.why === "unsaved") setTold(r.told);
     } else if (mode === "setup") setOffer(true);
     else if (mode === "copy") onSend(item?.title ?? null, text);
   };
@@ -135,7 +142,7 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
         </T>
       )}
       {(mode === "ready" || mode === "registering") && talking.lines.length ? (
-        <Thread lines={talking.lines} onAgain={talking.again} canAgain={mode === "ready" && !talking.busy} />
+        <Thread lines={talking.lines} onAgain={again} canAgain={mode === "ready" && !talking.busy} />
       ) : null}
       <T variant="subhead" color={theme.muted} nativeID="talk-label" style={{ marginBottom: 6 }}>
         Your message
