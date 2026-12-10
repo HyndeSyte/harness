@@ -187,7 +187,7 @@ CLASSIFIED = {
     "receipt": {"calendar_change_undo", "rule_undo", "drive_undo", "family_add_undo", "mail_dates_undo", "meaning_undo"},
     "choice": {"rule_keep_new", "rule_keep_old", "settings_approve", "settings_decline", "family_add_enable",
                "family_add_loosen", "family_add_keep", "rule_approve", "rule_decline", "mail_dates_family",
-               "mail_dates_gmail", "mail_dates_skip", "cain_question", "meaning_answer", "place_skip", "stopped_redo",
+               "mail_dates_gmail", "mail_dates_skip", "mail_dates_move", "mail_dates_move_leave", "cain_question", "meaning_answer", "place_skip", "stopped_redo",
                "stopped_drop", "drive_skip", "drive_remove", "drive_keep", "calendar_change_add_anyway",
                "calendar_change_propose_again", "calendar_change_which", "calendar_change_fast_on",
                "calendar_change_fast_keep", "calendar_change_fast_off", "calendar_change_smoke_clear",

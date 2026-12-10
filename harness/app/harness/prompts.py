@@ -117,6 +117,13 @@ kind is empty for every op but rule, and every is empty for every op but add_ser
 A program changing days from a date on is end_series plus add_series. Work out real dates from what he said and today's date. Under <calendar> are today's and tomorrow's events on his Gmail calendar, and others whose names share words with his message: when he says "again", "as usual" or the like, take the weekday, time, length and place from the latest one there, and don't ask what you can read there, like an event's end. Use clarify only if the days, the times or what he wants done are unclear. Never use it to ask which event he means: name each event as he did, and plain code finds it on both calendars or asks him itself. Never propose a change he didn't ask for, and never add an event that only says something isn't happening: to close a day, take the real event off it. Don't say what's on his calendars beyond what <calendar> lists. Under <recent> is what already happened with his last calendar requests: never contradict it, and never say nothing was proposed or changed unless it says so. No invitees, ever. The controller finds the event and does the rest; you can't change anything yourself."""
 
 
+# 0.29.0: with Cain in front, calendar changes are Cain's to build and hand over; never this model's to read.
+CAIN_BUILDS_CHANGES = ("\nCalendar changes are not yours to make or propose: Cain builds each one he asks for and "
+                       "hands it to the controller himself. If he asks to add, move or take off an event, or to set "
+                       "what an event means, reply no_action with the reason \"a calendar change for Cain to hand "
+                       "over\".\n")
+
+
 def system_prompt(*, now: datetime, tz: str, rules: Iterable,
                   stage_at_least: Callable[[str], bool], family_add: bool = False,
                   calendar_change: bool = False) -> str:

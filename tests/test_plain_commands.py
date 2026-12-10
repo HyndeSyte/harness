@@ -172,6 +172,8 @@ class Morning:
         return mid
 
     def send(self, h):
+        if h.kind == "handover" and not h.change and not h.undo:
+            self._built_by_cain(h)
         self.c.handovers.submit(h)
         for _ in range(6):
             self.c.tick()
@@ -179,8 +181,21 @@ class Morning:
                 break
         return h.result
 
+    def _built_by_cain(self, h):
+        """0.29.0: Cain builds the change from his words and hands it over built; the specialist never reads his
+        message with a model for it. A test that scripts the change as the model's has it handed over by Cain."""
+        first = self.claude.script[0] if self.claude.script else None
+        out = getattr(first, "output", None)
+        if isinstance(out, dict) and out.get("type") == "proposal" and out.get("effect_type") == "calendar_change":
+            self.claude.script.pop(0)
+            h.change = out["params"]
+
     def handover(self, **kw):
         return self.send(Handover(**kw))
+
+    def undo(self, ref="last"):
+        """He says "undo that" to Cain, who hands the undo over."""
+        return self.send(Handover(paired=OWNER, undo=ref))
 
     def tells(self, text, *outputs, **kw):
         """He says it to Cain; Cain hands it over; the model answers as scripted."""
