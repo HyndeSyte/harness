@@ -18,19 +18,25 @@ import {
   itemProblem,
   REVISION_FIELDS,
   SIGNED_FIELDS_V3,
-  signedBytes,
   themesProblem,
   THREAD_FIELDS,
   toBase64,
   answersProblem,
+  canonical,
   devicesProblem,
+  fromBase64,
+  signedBytesOf,
+  signedFieldsOf,
+  wellFormed,
+  type KeyEntry,
+  type WellFormed,
   offerProblem,
   pendingProblem,
   waitingProblem,
 } from "../shared/canonical";
 import { COPY_KINDS, discordLink, FIXED_LINES, HELD_LINES, heldLine, isRunId, isSnowflake, noticeLine, recordedLine, RECORDS_COPY_FORMAT, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type RecordedNotices, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
 import { BROWSERS, SYSTEMS } from "../shared/answer";
-import { PHASES, STATES, WHO, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
+import { keyIdOf, PHASES, STATES, WHO, type Verdict, type Phase, type Signed, type Snapshot, type State, type Thread, type Who } from "../shared/snapshot";
 import {
   AREAS,
   ITEM_FIELDS,
@@ -68,6 +74,8 @@ import {
   type Pending,
   type SiteFile,
 } from "../shared/v6";
+import { SEALED_FIELDS, TALK_FIELDS, talkProblem, WRAP_FIELDS, type SealedEntry, type Talk } from "../shared/talk";
+import { SIGNED_FIELDS_V7, SNAPSHOT_VERSION_7 } from "../shared/v7";
 
 // The version the exporter builds (main): 4, the plain lines (state/surface.md). The version 3 pipeline
 // below (threadOf, buildSnapshotV3, sanitise and the word lists) is no longer run by main; it stays,
@@ -1791,6 +1799,25 @@ export interface ExportSignedV6 extends Omit<ExportSignedV5, "version" | "waitin
   devices: DeviceRow[];
   pending: Pending | null;
 }
+// Version 7 (shared/v7.ts, Cain 0.29.0): version 6 plus the sealed talk, copied as the link sealed it.
+export interface SignedV7 extends Omit<SignedV6, "version"> {
+  version: typeof SNAPSHOT_VERSION_7;
+  talk: Talk;
+}
+export interface SnapshotV7 extends SignedV7 {
+  sig: string;
+}
+export interface ExportSignedV7 extends Omit<ExportSignedV6, "version"> {
+  version: typeof SNAPSHOT_VERSION_7;
+  talk: Talk;
+}
+// Version 7's refusal of an older version, from shared/v7.ts, for the exporter's command line.
+export { DOWNGRADE_V7 } from "../shared/v7";
+
+// The most of the sealed talk a snapshot carries: the link keeps it under this already (talk-on-site spec, review
+// round 1: 256 KB), and the exporter drops the oldest entries past it too, so the snapshot stays under the
+// Worker's 512 KB whatever the link wrote.
+export const TALK_MAX_BYTES = 256 * 1024;
 export interface ExportThemeCount extends ThemeCount {
   theme: Theme & GatedText;
 }
@@ -1931,7 +1958,7 @@ export function itemOrder(a: Item, b: Item): number {
 }
 
 export interface BuiltV4 {
-  snapshot: ExportSignedV4 | ExportSignedV5 | ExportSignedV6;
+  snapshot: ExportSignedV4 | ExportSignedV5 | ExportSignedV6 | ExportSignedV7;
   // One line per malformed or oversized row: path and row number, never the row's text.
   warnings: string[];
   // Version 3's word reports: always empty here (the plain lines skip the word lists), kept so the
@@ -1964,7 +1991,7 @@ export interface BuiltV4 {
   linkRecords?: string;
   // Version 6: how many rows carry an offer; each offer left off a row, with why (the private report only);
   // how many settled answers' whys went as WHY_HELD; how many devices were left out for their label.
-  site?: { offers: number; offersHeld: { message: string; why: string }[]; whysHeld: number; devicesHeld: number };
+  site?: { offers: number; offersHeld: { message: string; why: string }[]; whysHeld: number; devicesHeld: number; talk?: { entries: number; dropped: number } };
 }
 
 // --- version 5: what waits on his tap in Discord (shared/v5.ts) ---------------------------------
@@ -1983,7 +2010,7 @@ export interface WaitingInput {
   rows: WaitingRowIn[];
   // Version 6 (Cain 0.28.0): what lets him answer from the site, as the link wrote it for the feed
   // (/data/link/site.json, shared/v6.ts SiteFile), handed in beside the rows as the file's `site` field. With
-  // it the snapshot is version 6; without it, version 5 as before.
+  // it the snapshot is version 6; without it, version 5 as before. Cain 0.29.0: with its `talk` set, version 7.
   site?: SiteFile;
 }
 
@@ -2125,18 +2152,21 @@ export const NEVER_CHOICES: readonly string[] = ["Stop", "Turn back on"];
 // The why a settled answer carries when its own words would not pass the filter: a fixed line, taken by
 // the signing gate as WAITING_GENERIC is (the answer's state still shows; Discord has the rest).
 export const WHY_HELD = "Not applied";
-const SITE_FIELDS = ["v", "seq", "offers", "answers", "devices", "pending"] as const;
+const SITE_FIELDS = ["v", "seq", "offers", "answers", "devices", "pending", "talk"] as const;
 
-// The link's site file (shared/v6.ts SiteFile), checked strictly and whole: exactly its six fields, v 1, seq
+// The link's site file (shared/v6.ts SiteFile), checked strictly and whole: exactly its seven fields (a file from a
+// link before Cain 0.29.0 has no `talk`, read as null; no other field may be missing), v 1, seq
 // a count, each offer keyed by a Discord message id and exactly {rev, choices} in the shape a snapshot's offer
 // takes (offerProblem), the answers, devices and pending enrollment in theirs (answersProblem, devicesProblem,
-// pendingProblem: null or exactly {id, code}, a device id and six digits as 123 456). Anything else is
+// pendingProblem: null or exactly {id, code}, a device id and six digits as 123 456), and the talk null or the
+// sealed conversation in its shape (shared/talk.ts talkProblem). Anything else is
 // refused whole, never half read, with a message naming the field only. A fresh plain copy is returned. Root's
 // feed reads /data/link/site.json with it, and the exporter its `site` field.
 export function parseSite(v: unknown): SiteFile {
   if (!isPlainObject(v)) throw new Error("not an object");
   const keys = Object.keys(v);
-  if (keys.length !== SITE_FIELDS.length || !SITE_FIELDS.every((k) => keys.includes(k))) throw new Error("not exactly v, seq, offers, answers, devices and pending");
+  const want = Object.hasOwn(v, "talk") ? SITE_FIELDS : SITE_FIELDS.filter((k) => k !== "talk");
+  if (keys.length !== want.length || !want.every((k) => keys.includes(k))) throw new Error("not exactly v, seq, offers, answers, devices, pending and talk");
   if (v.v !== 1) throw new Error("v is not 1");
   if (typeof v.seq !== "number" || !Number.isSafeInteger(v.seq) || v.seq < 0) throw new Error("seq is not a count");
   if (!isPlainObject(v.offers)) throw new Error("offers are not an object");
@@ -2155,6 +2185,9 @@ export function parseSite(v: unknown): SiteFile {
   const pp = pendingProblem(v.pending);
   if (pp) throw new Error(`pending: ${pp}`);
   const pending = v.pending as Pending | null;
+  const rawTalk = Object.hasOwn(v, "talk") ? v.talk : null;
+  const tp = rawTalk === null ? null : talkProblem(rawTalk);
+  if (tp) throw new Error(tp.startsWith("talk") ? tp : `talk: ${tp}`);
   return {
     v: 1,
     seq: v.seq,
@@ -2162,7 +2195,36 @@ export function parseSite(v: unknown): SiteFile {
     answers: (v.answers as AnswerResult[]).map((a) => ({ nonce: a.nonce, state: a.state, why: a.why })),
     devices: (v.devices as DeviceRow[]).map((d) => ({ id: d.id, label: d.label })),
     pending: pending === null ? null : { id: pending.id, code: pending.code },
+    talk: rawTalk === null ? null : talkCopy(rawTalk as Talk),
   };
+}
+
+// A fresh plain copy of a sealed talk that passed talkProblem: its inbox, and each entry's id, time, iv, sealed
+// text and each device's sealed content key. Nothing in it is readable without a private key, so no word rule
+// runs on it (shared/v7.ts).
+function talkCopy(t: Talk): Talk {
+  return {
+    inbox: t.inbox,
+    thread: t.thread.map((e) => ({
+      id: e.id,
+      at: e.at,
+      iv: e.iv,
+      ct: e.ct,
+      keys: Object.fromEntries(Object.keys(e.keys).map((d) => [d, { iv: e.keys[d].iv, wrapped: e.keys[d].wrapped }])),
+    })),
+  };
+}
+
+// The sealed talk as the snapshot carries it: the oldest entries dropped until its canonical bytes are at most
+// TALK_MAX_BYTES (the link keeps it under that already).
+export function talkWithin(t: Talk): { talk: Talk; dropped: number } {
+  const thread = [...t.thread];
+  let dropped = 0;
+  while (thread.length && new TextEncoder().encode(JSON.stringify({ inbox: t.inbox, thread })).byteLength > TALK_MAX_BYTES) {
+    thread.shift();
+    dropped++;
+  }
+  return { talk: { inbox: t.inbox, thread }, dropped };
 }
 
 // The site's own words' proper-noun gate (ordinaryGate): a choice label, a settled answer's why and a device
@@ -2622,7 +2684,7 @@ function buildWith(
   };
   // Version 5 (Cain 0.27.0): with the link's open asks and cards handed in, what waits on his tap.
   const w = waitingIn ? rowsWith(waitingIn, policy, items, read?.notices ?? null) : null;
-  let snapshot: ExportSignedV4 | ExportSignedV5 | ExportSignedV6 = v4;
+  let snapshot: ExportSignedV4 | ExportSignedV5 | ExportSignedV6 | ExportSignedV7 = v4;
   let site: BuiltV4["site"];
   if (w && waitingIn) {
     snapshot = { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, waiting_more: w.more, live: waitingIn.live };
@@ -2648,6 +2710,14 @@ function buildWith(
         whysHeld: answers.filter((x) => x.w.held).length,
         devicesHeld: waitingIn.site.devices.length - devices.length,
       };
+      // Version 7 (Cain 0.29.0): with the link's sealed talk set, version 6 plus it, copied as the link sealed it
+      // (sealed bytes pass no word filter; nothing of his is readable in them), the oldest entries past
+      // TALK_MAX_BYTES dropped. Without it (a link with no inbox key yet), version 6 exactly as before.
+      if (waitingIn.site.talk) {
+        const t = talkWithin(talkCopy(waitingIn.site.talk));
+        snapshot = { ...snapshot, version: SNAPSHOT_VERSION_7, talk: t.talk };
+        site.talk = { entries: t.talk.thread.length, dropped: t.dropped };
+      }
     }
   }
   // Cain 0.27.6: the notice kinds go only into the exporter's own record of this snapshot object (BUILT_NOTICES); only
@@ -2811,8 +2881,9 @@ export function checkSignedV4(value: unknown, policy: Policy): void {
 // The plain copy and the run-time gate of the snapshot's own version: version 4 (what main builds), or
 // version 3 (the earlier pipeline, still signed for its tests until it goes). Any other version is
 // refused by the version 3 path's own check.
-export function plainSignedCopy(s: unknown, keyIdHex: string): Signed | SignedV4 | SignedV5 | SignedV6 {
+export function plainSignedCopy(s: unknown, keyIdHex: string): Signed | SignedV4 | SignedV5 | SignedV6 | SignedV7 {
   const version = isPlainObject(s) ? Object.getOwnPropertyDescriptor(s, "version")?.value : undefined;
+  if (version === SNAPSHOT_VERSION_7) return plainSignedCopyV7(s, keyIdHex);
   if (version === SNAPSHOT_VERSION_6) return plainSignedCopyV6(s, keyIdHex);
   if (version === SNAPSHOT_VERSION_5) return plainSignedCopyV5(s, keyIdHex);
   return version === SNAPSHOT_VERSION_4 ? plainSignedCopyV4(s, keyIdHex) : plainSignedCopyV3(s, keyIdHex);
@@ -2823,6 +2894,7 @@ export function checkSigned(value: unknown, policy: Policy): void {
 // Module-private: only gateBuiltForSigning and signGated pass kinds (see BUILT_NOTICES).
 function checkSignedAs(value: unknown, policy: Policy, notices?: RecordedNotices): void {
   const version = isPlainObject(value) ? Object.getOwnPropertyDescriptor(value, "version")?.value : undefined;
+  if (version === SNAPSHOT_VERSION_7) return checkV7(value, policy, notices);
   if (version === SNAPSHOT_VERSION_6) return checkV6(value, policy, notices);
   if (version === SNAPSHOT_VERSION_5) return checkV5(value, policy, notices);
   return version === SNAPSHOT_VERSION_4 ? checkSignedV4(value, policy) : checkSignedV3(value, policy);
@@ -2830,7 +2902,7 @@ function checkSignedAs(value: unknown, policy: Policy, notices?: RecordedNotices
 
 // Version 5's and 6's fields apart from version 4's: the version 4 part, read as version 4 (its own copy and
 // gate run on it unchanged), and the waiting rows, live, and version 6's answers, devices and pending.
-const LIVE_FIELDS: readonly string[] = ["waiting", "waiting_more", "live", "answers", "devices", "pending"];
+const LIVE_FIELDS: readonly string[] = ["waiting", "waiting_more", "live", "answers", "devices", "pending", "talk"];
 function v4Part(src: Record<string, unknown>): Record<string, unknown> {
   const o: Record<string, unknown> = {};
   for (const k of Object.getOwnPropertyNames(src)) if (!LIVE_FIELDS.includes(k)) o[k] = dataValue(src, k, `snapshot.${k}`);
@@ -2917,6 +2989,46 @@ export function plainSignedCopyV6(s: unknown, keyIdHex: string): SignedV6 {
     return Object.freeze({ id: str(o, "id", "snapshot.pending"), code: str(o, "code", "snapshot.pending") });
   })();
   const out: SignedV6 = { ...base, version: SNAPSHOT_VERSION_6, waiting: waiting as WaitingV6[], waiting_more: more, live, answers, devices, pending };
+  return Object.freeze(out);
+}
+
+// Version 7's version 6 part: every field but talk, read once, as version 6 (its own copy and gate run on it
+// unchanged).
+function v6Part(src: Record<string, unknown>): Record<string, unknown> {
+  const o: Record<string, unknown> = {};
+  for (const k of Object.getOwnPropertyNames(src)) if (k !== "talk") o[k] = dataValue(src, k, `snapshot.${k}`);
+  o.version = SNAPSHOT_VERSION_6;
+  return o;
+}
+
+// The copy signing uses for version 7: version 6's (plainSignedCopyV6 on the rest), then the talk's inbox and
+// each entry's id, at, iv, ct and per-device sealed key, each read once from a plain data field.
+export function plainSignedCopyV7(s: unknown, keyIdHex: string): SignedV7 {
+  const src = closed(s, SIGNED_FIELDS_V7.filter((k) => k !== "key_id"), "snapshot");
+  if (dataValue(src, "version", "snapshot.version") !== SNAPSHOT_VERSION_7) throw new Error("snapshot.version: not the version this exporter signs");
+  const base = plainSignedCopyV6(v6Part(src), keyIdHex);
+  const str = (o: object, k: string, path: string) => {
+    const x = primitive(dataValue(o, k, `${path}.${k}`), `${path}.${k}`);
+    if (typeof x !== "string") throw new Error(`${path}.${k}: not a string`);
+    return x;
+  };
+  const t = closed(dataValue(src, "talk", "snapshot.talk"), TALK_FIELDS, "snapshot.talk");
+  const thread = threadItems(dataValue(t, "thread", "snapshot.talk.thread"), "snapshot.talk.thread").map((raw, i) => {
+    const path = `snapshot.talk.thread[${i}]`;
+    const e = closed(raw, SEALED_FIELDS, path);
+    const rawKeys = dataValue(e, "keys", `${path}.keys`);
+    if (!isPlainObject(rawKeys)) throw new Error(`${path}.keys: not a plain object`);
+    const ko = closed(rawKeys, Object.getOwnPropertyNames(rawKeys), `${path}.keys`);
+    const keys: SealedEntry["keys"] = {};
+    for (const d of Object.getOwnPropertyNames(ko)) {
+      const wp = `${path}.keys.${d}`;
+      const w = closed(dataValue(ko, d, wp), WRAP_FIELDS, wp);
+      keys[d] = Object.freeze({ iv: str(w, "iv", wp), wrapped: str(w, "wrapped", wp) });
+    }
+    return Object.freeze({ id: str(e, "id", path), at: str(e, "at", path), iv: str(e, "iv", path), ct: str(e, "ct", path), keys: Object.freeze(keys) });
+  });
+  const talk: Talk = Object.freeze({ inbox: str(t, "inbox", "snapshot.talk"), thread: Object.freeze(thread) as SealedEntry[] });
+  const out: SignedV7 = { ...base, version: SNAPSHOT_VERSION_7, talk };
   return Object.freeze(out);
 }
 
@@ -3011,6 +3123,22 @@ function checkV6(value: unknown, policy: Policy, notices?: RecordedNotices): voi
   if (pp) throw new Error(`snapshot.pending: ${pp}`);
 }
 
+// The run-time gate for version 7: version 6's on the rest (checkV6), then the talk's closed shape
+// (talkProblem: an inbox key, at most THREAD_MAX entries, oldest first, no id twice, each exactly sealed, at most
+// KEYS_MAX device keys) and its size (TALK_MAX_BYTES). The sealed bytes run through no word rule: nothing in
+// them is readable without the Pi's or his devices' private keys. Throws, naming the path and the rule.
+export function checkSignedV7(value: unknown, policy: Policy): void {
+  checkV7(value, policy);
+}
+function checkV7(value: unknown, policy: Policy, notices?: RecordedNotices): void {
+  const s = closed(value, SIGNED_FIELDS_V7, "snapshot");
+  if (s.version !== SNAPSHOT_VERSION_7) throw new Error("snapshot.version: not the version this exporter signs");
+  checkV6(v6Part(s), policy, notices);
+  const tp = talkProblem(s.talk);
+  if (tp) throw new Error(`snapshot.${tp.startsWith("talk") ? tp : `talk: ${tp}`}`);
+  if (new TextEncoder().encode(JSON.stringify(s.talk)).byteLength > TALK_MAX_BYTES) throw new Error(`snapshot.talk: over ${TALK_MAX_BYTES} bytes`);
+}
+
 // --- keys and signatures ------------------------------------------------------------------
 
 // The raw 32-byte public key from a PEM (SPKI) file or a base64 line.
@@ -3035,8 +3163,32 @@ export function withKeyId(s: ExportSigned, keyIdHex: string): Signed;
 export function withKeyId(s: ExportSignedV4, keyIdHex: string): SignedV4;
 export function withKeyId(s: ExportSignedV5, keyIdHex: string): SignedV5;
 export function withKeyId(s: ExportSignedV6, keyIdHex: string): SignedV6;
-export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5 | ExportSignedV6, keyIdHex: string): Signed | SignedV4 | SignedV5 | SignedV6;
-export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5 | ExportSignedV6, keyIdHex: string): Signed | SignedV4 | SignedV5 | SignedV6 {
+export function withKeyId(s: ExportSignedV7, keyIdHex: string): SignedV7;
+export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5 | ExportSignedV6 | ExportSignedV7, keyIdHex: string): Signed | SignedV4 | SignedV5 | SignedV6 | SignedV7;
+export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5 | ExportSignedV6 | ExportSignedV7, keyIdHex: string): Signed | SignedV4 | SignedV5 | SignedV6 | SignedV7 {
+  if (s.version === SNAPSHOT_VERSION_7) {
+    const v = s;
+    return {
+      version: v.version,
+      app: v.app,
+      purpose: v.purpose,
+      key_id: keyIdHex,
+      made_at: v.made_at,
+      revision: v.revision,
+      items: v.items,
+      themes: v.themes,
+      excluded_rows: v.excluded_rows,
+      skipped_rows: v.skipped_rows,
+      unwritten_rows: v.unwritten_rows,
+      waiting: v.waiting,
+      waiting_more: v.waiting_more,
+      live: v.live,
+      answers: v.answers,
+      devices: v.devices,
+      pending: v.pending,
+      talk: v.talk,
+    };
+  }
   if (s.version === SNAPSHOT_VERSION_6) {
     const v = s;
     return {
@@ -3111,8 +3263,8 @@ export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5 | Ex
 // The snapshot's identity (the same as shared/snapshot.ts snapshotId): the SHA-256 of its signed
 // bytes, in hex. It is also the approval digest: the dry run prints it, and --put signs only bytes
 // with this digest (--approve).
-export function snapshotIdOf(s: Signed | SignedV4 | SignedV5 | SignedV6): string {
-  return createHash("sha256").update(signedBytes(s)).digest("hex");
+export function snapshotIdOf(s: Signed | SignedV4 | SignedV5 | SignedV6 | SignedV7): string {
+  return createHash("sha256").update(signedBytesOf(s)).digest("hex");
 }
 
 export function privateKey(pem: string): KeyObject {
@@ -3128,7 +3280,7 @@ export function keyIdOfPrivate(key: KeyObject): string {
 // The object signing would sign, checked without signing: the plain copy (plainSignedCopy) with the key
 // id, through the run-time gate (checkSigned). The dry run calls it to report the gate's verdict and
 // to compute the approval digest; --put calls it, compares the digest, and signs this same object.
-export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Signed | SignedV4 | SignedV5 | SignedV6 {
+export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Signed | SignedV4 | SignedV5 | SignedV6 | SignedV7 {
   const copy = plainSignedCopy(s, keyIdHex);
   checkSigned(copy, policy);
   return copy;
@@ -3142,7 +3294,7 @@ export function gateForSigning(s: unknown, keyIdHex: string, policy: Policy): Si
 // checkSigned, checkSignedV5 and checkSignedV6 refuse every fixed line.
 const BUILT_NOTICES = new WeakMap<object, RecordedNotices>();
 const GATED_NOTICES = new WeakMap<object, RecordedNotices>();
-export function gateBuiltForSigning(s: unknown, keyIdHex: string, policy: Policy): Signed | SignedV4 | SignedV5 | SignedV6 {
+export function gateBuiltForSigning(s: unknown, keyIdHex: string, policy: Policy): Signed | SignedV4 | SignedV5 | SignedV6 | SignedV7 {
   const notices = typeof s === "object" && s !== null ? BUILT_NOTICES.get(s) : undefined;
   const copy = plainSignedCopy(s, keyIdHex);
   checkSignedAs(copy, policy, notices);
@@ -3152,11 +3304,11 @@ export function gateBuiltForSigning(s: unknown, keyIdHex: string, policy: Policy
 
 // Signs an object gateForSigning returned: the gate runs again on it (it is frozen, so it is the same
 // object checked), and its key id must be this key's. The signature covers exactly its signed bytes.
-export function signGated(gated: Signed | SignedV4 | SignedV5 | SignedV6, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 | SnapshotV5 | SnapshotV6 {
+export function signGated(gated: Signed | SignedV4 | SignedV5 | SignedV6 | SignedV7, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 | SnapshotV5 | SnapshotV6 | SnapshotV7 {
   if (!Object.isFrozen(gated)) throw new Error("snapshot: not an object the gate returned");
   if (gated.key_id !== keyIdOfPrivate(key)) throw new Error("snapshot.key_id: not this key's id");
   checkSignedAs(gated, policy, GATED_NOTICES.get(gated));
-  const sig = sign(null, signedBytes(gated), key);
+  const sig = sign(null, signedBytesOf(gated), key);
   // The caller gets its own plain (unfrozen) copy of exactly what was signed.
   return structuredClone({ ...gated, sig: toBase64(new Uint8Array(sig)) });
 }
@@ -3164,7 +3316,7 @@ export function signGated(gated: Signed | SignedV4 | SignedV5 | SignedV6, key: K
 // Signs only what passes the run-time gate, and only a plain copy built from validated values, never
 // the caller's object: the input's shape is checked before the key id is added, the array's index
 // descriptors before any value is read, and the copy is what checkSigned walks and what is signed.
-export function signSnapshot(s: ExportSigned | ExportSignedV4 | ExportSignedV5 | ExportSignedV6, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 | SnapshotV5 | SnapshotV6 {
+export function signSnapshot(s: ExportSigned | ExportSignedV4 | ExportSignedV5 | ExportSignedV6 | ExportSignedV7, key: KeyObject, policy: Policy): Snapshot | SnapshotV4 | SnapshotV5 | SnapshotV6 | SnapshotV7 {
   return signGated(gateForSigning(s, keyIdOfPrivate(key), policy), key, policy);
 }
 
