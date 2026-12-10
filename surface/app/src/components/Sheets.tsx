@@ -5,7 +5,7 @@ import { BottomSheetTextInput } from "@gorhom/bottom-sheet";
 import { forwardRef, useContext, useEffect, useState } from "react";
 import { Platform, StyleSheet, TextInput, View, type HostInstance } from "react-native";
 import { TEXT_MAX } from "../../../shared/talk";
-import { textProblem, type Line } from "../conversation";
+import { LOST_TEXT, textProblem, type Line } from "../conversation";
 import { whenLine } from "../model";
 import type { Item } from "../snapshot";
 import { useTalking } from "../talking";
@@ -178,18 +178,34 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
 // The conversation, oldest first: his lines on the right, Cain's on the left, each named for a screen reader;
 // a line this device can't open says so; a message on its way says where it stands, with Send again when it
 // didn't arrive.
-function Thread({ lines, onAgain }: { lines: Line[]; onAgain: (nonce: string) => void }) {
+type Again = (nonce: string, said?: { about: string | null; text: string }) => void;
+
+function Thread({ lines, onAgain }: { lines: Line[]; onAgain: Again }) {
   return (
     <View role="list" aria-label="Your conversation with Cain" testID="talk-thread" style={styles.thread}>
       {lines.map((l) => (
-        <ThreadLine key={l.kind === "sent" ? `sent-${l.sent.nonce}` : l.id} line={l} onAgain={onAgain} />
+        <ThreadLine key={l.kind === "sent" ? `sent-${l.sent.nonce}` : l.kind === "lost" ? `lost-${l.nonce}` : l.id} line={l} onAgain={onAgain} />
       ))}
     </View>
   );
 }
 
-function ThreadLine({ line, onAgain }: { line: Line; onAgain: (nonce: string) => void }) {
+function ThreadLine({ line, onAgain }: { line: Line; onAgain: Again }) {
   const theme = useTheme();
+  // Fix round 2: home's word on a message from his site whose words nothing here keeps: said plainly, to write again below.
+  if (line.kind === "lost") {
+    const id = `talk-lost-${line.nonce}`;
+    return (
+      <View role="listitem" testID={id} style={[styles.lineWrap, styles.right]}>
+        <T variant="callout" testID={`${id}-text`} style={styles.textRight}>
+          {LOST_TEXT}
+        </T>
+        <T variant="footnote" color={theme.ink} role="status" aria-live="polite" accessibilityLiveRegion="polite" testID={`${id}-status`} style={styles.textRight}>
+          {`${line.why}. Write it again below to send it.`}
+        </T>
+      </View>
+    );
+  }
   if (line.kind === "closed") {
     return (
       <View role="listitem" testID={`talk-line-${line.id}`} style={styles.closed}>
@@ -233,6 +249,11 @@ function ThreadLine({ line, onAgain }: { line: Line; onAgain: (nonce: string) =>
         >
           {status}
         </T>
+      ) : null}
+      {line.kind === "entry" && line.failed && line.nonce ? (
+        <Press onPress={() => onAgain(line.nonce!, { about: line.about, text: line.text })} label="Send again" hint="Sends this message to Cain again" testID={`${id}-again`} style={[styles.again, { backgroundColor: theme.soft }]}>
+          <T variant="subheadStrong">Send again</T>
+        </Press>
       ) : null}
       {line.kind === "sent" && line.status.again ? (
         <Press onPress={() => onAgain(line.sent.nonce)} label="Send again" hint="Sends this message to Cain again" testID={`${id}-again`} style={[styles.again, { backgroundColor: theme.soft }]}>

@@ -355,7 +355,6 @@ const link = new Link({
   talkSent: (n) => site?.captured(n),
   siteSaid: (id) => !!site && site.saidOnSite(id),
   talkReplied: (id) => site?.repliedTo(id),
-  siteRecent: () => !site || site.saidRecently(),
 });
 
 // 0.28.0: answers from his site (site.ts). The queue is read with the feed's own Access service token and

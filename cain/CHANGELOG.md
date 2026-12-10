@@ -8,7 +8,8 @@
 - A message from your site is your words, but never your go: anything that needs your go (Ship, spending, sending something for you, PC jobs, adding or forgetting a device) still comes as a card in Discord for your tap, and a message from your site can't answer one of Cain's questions for you either.
 - Nothing you write from your site, and nothing Cain answers to it, shows in plain words on your site's Needs you list.
 - Cain's answers show whole on your site, however long. If part of a long one is missing, the site says it came incomplete.
-- A message that can't be read at home, or that took more than 10 minutes to arrive, says so on your site. So does one home took but Cain never got, even after it showed Delivered.
+- A message that can't be read at home, or that took more than 10 minutes to arrive, says so on your site. So does one home took but Cain never got, even after it showed Delivered, after it has left the conversation, or on a browser that has no record of sending it, with Send again (or, when its words aren't kept anywhere, a plain line saying a message you sent couldn't be delivered).
+- Cain closes one of his questions you answered in words only on your own Discord message (or your reaction to it), never on a message from your site, however long ago it came.
 
 ## 0.28.8
 

@@ -249,6 +249,38 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(screen.queryByTestId(`talk-line-${parts[1].id}`)).toBeNull();
   });
 
+  test("Cain 0.29.0 fix round 2: a signed failure shows on his entry with no local record, and Send again sends its words", async () => {
+    const d = await storedDevice();
+    const nonce = "6".repeat(32);
+    const his = entry("you", "Is the gate fixed?", nonce);
+    const talk = await talkOf([his], { [d.id]: d.box });
+    live({ store: store(d), ls: memoryStorage({}) }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }], talk, answers: [{ nonce, state: "expired", why: "Home couldn't pass it on" }] }));
+    await flush();
+    await open();
+    expect(text(`talk-line-${his.id}-status`)).toBe("Home couldn't pass it on");
+    fireEvent.click(screen.getByTestId(`talk-line-${his.id}-again`));
+    await flush();
+    const env = bodies()[0];
+    expect(env.message.nonce).not.toBe(nonce);
+    expect(await openMessage(inbox.privateKey, env.message)).toEqual({ about: null, text: "Is the gate fixed?" });
+  });
+
+  test("Cain 0.29.0 fix round 2: a failure whose entry rolled out shows, with its words when kept here, else plainly", async () => {
+    const d = await storedDevice();
+    const kept = "5".repeat(32), gone = "4".repeat(32);
+    const ls = memoryStorage({ [SENT_KEY]: JSON.stringify([{ nonce: kept, about: null, text: "Book the dentist", sent: new Date(Date.now() - 30 * 3_600_000).toISOString(), state: "delivered" } satisfies Sent]) });
+    const talk = await talkOf([entry("cain", "Morning.")], { [d.id]: d.box });
+    live({ store: store(d), ls }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }], talk, answers: [
+      { nonce: kept, state: "expired", why: "Home couldn't pass it on" }, { nonce: gone, state: "expired", why: "Home couldn't pass it on" }] }));
+    await flush();
+    await open();
+    expect(text(`talk-sent-${kept}-text`)).toBe("Book the dentist");
+    expect(text(`talk-sent-${kept}-status`)).toBe("Home couldn't pass it on");
+    expect(screen.getByTestId(`talk-sent-${kept}-again`)).toBeTruthy();
+    expect(text(`talk-lost-${gone}-text`)).toBe("A message you sent couldn't be delivered.");
+    expect(text(`talk-lost-${gone}-status`)).toBe("Home couldn't pass it on. Write it again below to send it.");
+  });
+
   test("no word for three minutes: Home hasn't picked this up yet; past ten: not delivered, his words kept, and one tap sends them again", async () => {
     const d = await storedDevice();
     const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();

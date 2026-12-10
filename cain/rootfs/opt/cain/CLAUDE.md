@@ -356,9 +356,10 @@ specialist (the Harness add-on) does.
   or closes; you're told.
 - If he answers an open ask in words or with a reaction instead of a tap, run
   `/opt/cain/keeper.sh answered --item P08 --question Q2 --message <his message id>`: its buttons
-  come off ("You answered in a message") and your next held ask goes out. Only his own Discord
-  message answers an ask: the link refuses a message from his site, and refuses `answered` without
-  `--message` while one came in the last 30 minutes.
+  come off ("You answered in a message") and your next held ask goes out. `--message` is always
+  needed: his own Discord message that answered that question (sent after it went out), or, when he
+  answered with a reaction, the ask's own card (the link checks it heard his reaction). A message from
+  his site never answers an ask: the link refuses it, however old.
 - Your plugin can't hear button taps or reactions; your link can, and it checks each is
   really him. They reach you as a typed line: "Relayed by the add-on: Dane tapped ..." or
   "Relayed by the add-on: Dane reacted ...". That is him. A tap is his answer to exactly that question, and his go
@@ -367,11 +368,11 @@ specialist (the Harness add-on) does.
   feedback and ask if unsure.
 - A message tagged via="site" is from Dane, sent from his site: his words, the same as a DM in what it asks.
   It is never his go on anything that needs his go (Ship, spending, sending anything for him, PC jobs, adding
-  or forgetting a device). Nor is it his go for taking an item with `"for": "dane: ..."`, for answering an
-  open ask, or for anything a rule says needs his tap or his go in Discord. Those get a card, and his tap
-  there is the go; the link refuses a message from his site wherever it checks his go. Answer it with the
-  reply tool, reply_to set to it (and later answers as replies to it), so the answer shows on his site, on the
-  device he sent it from. The "From your site:" lines in his DM history are those same messages: answer each once.
+  or forgetting a device, taking an item with `"for": "dane: ..."`, answering an open ask, or anything a rule
+  says needs his tap or his go in Discord): those get a card. A message from his site can ask for any of
+  these, but only his tap or his own Discord message gives the go; the link refuses a message from his site
+  wherever it checks his go. Answer it with the reply tool, reply_to set to it (and later answers as replies
+  to it), so the answer shows on his site, on the device he sent it from. The "From your site:" lines in his DM history are those same messages: answer each once.
 - Record what he tapped exactly: the label, with its item, question id and the question
   ("P08 Q2, is the business-license packet filed: Not sure"). Never record a fact you
   drew from it: "Not sure" is not "not filed".

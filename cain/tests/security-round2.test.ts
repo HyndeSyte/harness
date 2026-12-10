@@ -31,7 +31,7 @@ describe("the preview flag never kills a card update", () => {
     (r.posted[ask] as any).flags = 0;            // a card from before the flag
     r.restart();                                  // the link hasn't seen its flags in this run
     r.refuseFlag.on = true;                       // Discord refuses any flags field on an edit
-    await r.link.answered({ item: "P08", question: "Q2" });
+    await r.link.answered({ item: "P08", question: "Q2", message: r.his("Answered.").id });
     const edits = r.calls.filter((c) => c.method === "PATCH" && c.path === `/channels/${DM}/messages/${ask}`);
     expect(edits).toHaveLength(2);
     expect(edits[0].body.flags).toBe(4);
@@ -51,13 +51,13 @@ describe("the preview flag never kills a card update", () => {
     // keeps the editable one and never sends the read-only one back.
     (r.posted[ask] as any).flags = 4096 | 32;
     r.restart();
-    await r.link.answered({ item: "P08", question: "Q2" });
+    await r.link.answered({ item: "P08", question: "Q2", message: r.his("Answered.").id });
     const edit = r.calls.find((c) => c.method === "PATCH" && c.path === `/channels/${DM}/messages/${ask}`)!;
     expect(edit.body.flags).toBe(4096 | 4);
     expect((r.posted[ask] as any).flags).toBe(4100);
     // Once it has the bit, an edit of its words sends no flags field at all.
     const again = (await r.link.ask({ text: "Filed now?", options: ["Filed", "Not filed"], item: "P08", question: "Q3" }) as any).message;
-    await r.link.answered({ item: "P08", question: "Q3" });
+    await r.link.answered({ item: "P08", question: "Q3", message: r.his("Answered.").id });
     const e2 = r.calls.find((c) => c.method === "PATCH" && c.path === `/channels/${DM}/messages/${again}`)!;
     expect("flags" in e2.body).toBe(false);
     expect(r.reports.filter((x) => x.did === "preview flag refused")).toEqual([]);
@@ -68,7 +68,7 @@ describe("the preview flag never kills a card update", () => {
     const ask = (await r.link.ask({ text: "Filed?", options: ["Filed", "Not filed"], item: "P08", question: "Q2" }) as any).message;
     delete (r.posted[ask] as any).flags;
     r.restart();
-    await r.link.answered({ item: "P08", question: "Q2" });
+    await r.link.answered({ item: "P08", question: "Q2", message: r.his("Answered.").id });
     const edit = r.calls.find((c) => c.method === "PATCH" && c.path === `/channels/${DM}/messages/${ask}`)!;
     expect("flags" in edit.body).toBe(false);
     expect(r.msg(ask).components).toEqual([]);

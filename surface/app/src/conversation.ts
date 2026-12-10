@@ -4,7 +4,7 @@
 // snapshot fast, and when to send the box note. The keys, the posts and the timers live in src/talking.tsx;
 // the sealing is shared with the Pi (surface/shared/talk.ts).
 import { NONCE_KEEP_MS } from "../../shared/answer";
-import { ABOUT_MAX, TEXT_MAX, type Opened, type SealedEntry } from "../../shared/talk";
+import { ABOUT_MAX, TALK_WHYS, TEXT_MAX, type Opened, type SealedEntry } from "../../shared/talk";
 import type { AnswerResult } from "../../shared/v6";
 import type { Failure } from "./answers";
 
@@ -85,14 +85,22 @@ export function sentStatus(p: Sent, results: readonly AnswerResult[] | undefined
 //   failed (fix round 1): home's signed word that a message of this device's it took never reached Cain, shown in
 //   place of Delivered; incomplete (fix round 1): an answer of Cain's sent in parts with a part missing, shown joined;
 // - closed: an entry sealed for this device that doesn't open;
-// - sent: a message this device sent that isn't in the thread (on its way, refused or never arrived).
+// - sent: a message this device sent that isn't in the thread (on its way, refused or never arrived);
+// - lost (fix round 2): home's signed word that a message from his site couldn't be read or handed on, when neither the
+//   thread nor this browser keeps it any more (its words aren't known here: "A message you sent couldn't be delivered").
+// Fix round 2: a failure home signed is matched to his entries by nonce directly, whatever this browser kept, and a
+// failed message of this browser's stays shown after its entry rolled out of the thread, even one it marked Delivered.
 // An entry sealed for another device (fix round 1: each is sealed only for the device that sent the message) isn't
 // this device's conversation, and isn't drawn at all.
 export type Line =
   | { kind: "entry"; id: string; at: string; from: "you" | "cain"; about: string | null; text: string; mine: boolean; delivered: boolean;
-      failed?: string; incomplete?: boolean }
+      failed?: string; nonce?: string; incomplete?: boolean }
   | { kind: "closed"; id: string; at: string }
-  | { kind: "sent"; sent: Sent; status: Status };
+  | { kind: "sent"; sent: Sent; status: Status }
+  | { kind: "lost"; nonce: string; why: string };
+
+export const LOST_TEXT = "A message you sent couldn't be delivered.";
+const TALK_WHY_SET: ReadonlySet<string> = new Set(Object.values(TALK_WHYS));
 
 // opened: each thread entry's id with what this device opened (null: it doesn't open), in thread order, and whether it
 // is sealed for this device at all (keyed: false, another device's, left out); an entry still being opened is left out
@@ -104,6 +112,7 @@ export function linesOf(
   now: Date,
 ): Line[] {
   const nonces = new Set(sends.map((s) => s.nonce));
+  const failure = (nonce: string) => results?.find((x) => x.nonce === nonce && x.state !== "applied");
   const arrived = new Set<string>();
   const out: Line[] = [];
   let lastYou = -1;
@@ -127,17 +136,23 @@ export function linesOf(
       continue;
     }
     const mine = o.from === "you" && !!o.nonce && nonces.has(o.nonce);
-    if (mine) arrived.add(o.nonce!);
+    if (o.from === "you" && o.nonce) arrived.add(o.nonce);
     if (o.from === "you") lastYou = out.length;
-    const r = mine ? results?.find((x) => x.nonce === o.nonce && x.state !== "applied") : undefined;
+    // Fix round 2: by the entry's own nonce, not through this browser's record (one with none still shows it).
+    const r = o.from === "you" && o.nonce ? failure(o.nonce) : undefined;
     out.push({ kind: "entry", id: o.id, at: o.at, from: o.from, about: o.about, text: o.text, mine, delivered: false,
-      ...(r ? { failed: r.why ?? "Home couldn't pass it on" } : {}) });
+      ...(r ? { failed: r.why ?? TALK_WHYS.undelivered, nonce: o.nonce! } : {}) });
   }
   // "Delivered" under his newest entry from this device while Cain hasn't answered after it.
   const last = out[lastYou];
   if (last?.kind === "entry" && last.mine && !last.failed && !out.slice(lastYou + 1).some((l) => l.kind === "entry" && l.from === "cain")) out[lastYou] = { ...last, delivered: true };
+  // Home's word on a message from his site that nothing here can put a line to (lost): oldest first.
+  for (const r of [...(results ?? [])].reverse())
+    if (r.state !== "applied" && r.why && TALK_WHY_SET.has(r.why) && !arrived.has(r.nonce) && !nonces.has(r.nonce)) out.push({ kind: "lost", nonce: r.nonce, why: r.why });
+  // His messages not in the thread: on their way, or not delivered. One home failed shows while home's word on it stands,
+  // even when this browser marked it Delivered (its entry since rolled out of the thread).
   const waiting = sends
-    .filter((s) => !arrived.has(s.nonce) && s.state !== "delivered" && now.getTime() - Date.parse(s.sent) < SHOW_UNSENT_MS)
+    .filter((s) => !arrived.has(s.nonce) && (!!failure(s.nonce) || (s.state !== "delivered" && now.getTime() - Date.parse(s.sent) < SHOW_UNSENT_MS)))
     .sort((a, b) => Date.parse(a.sent) - Date.parse(b.sent));
   for (const s of waiting) out.push({ kind: "sent", sent: s, status: sentStatus(s, results, now) });
   return out;

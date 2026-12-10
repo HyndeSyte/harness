@@ -129,7 +129,7 @@ describe("the cards, published for the reply hook", () => {
     const notice = v.cards.find((c) => c.kind === "notice")!;
     expect(notice).toMatchObject({ writer: "link", labels: ["Stop"], live: true });   // it carries the moving Stop
     expect(JSON.stringify(v)).not.toContain("private");
-    await r.link.answered({ item: "P08", question: "Q2" });
+    await r.link.answered({ item: "P08", question: "Q2", message: r.his("Answered.").id });
     r.later(DAY);
     await r.link.sweep();
     v = cardsView(r.state(), r.t.now);

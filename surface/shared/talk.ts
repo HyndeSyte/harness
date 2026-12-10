@@ -23,6 +23,9 @@ export const CUT_TAIL = " (continues in Discord)";
 // first part's), at most REPLY_PARTS_MAX of them carried; the site joins them, or says the answer came incomplete.
 export const REPLY_PARTS_MAX = 10;
 export const PARTS_OF_MAX = 1000; // a part's n: how many parts the whole answer had, carried or not
+// Fix round 2: the whys home signs for a message from his site it took but couldn't hand on, or couldn't read. No other
+// answer carries these, so the site shows such a failure even with no entry or local record left to put it under.
+export const TALK_WHYS = { unread: "Couldn't be read at home", undelivered: "Home couldn't pass it on" } as const;
 export const THREAD_MAX = 40;
 export const THREAD_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 export const KEYS_MAX = 10; // one per device, as DEVICES_MAX

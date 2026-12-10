@@ -9,6 +9,7 @@ import {
   boxDue,
   hurryTalk,
   linesOf,
+  LOST_TEXT,
   readSent,
   SENT_KEY,
   sentStatus,
@@ -133,7 +134,7 @@ describe("each sent message's line", () => {
     ];
     const waiting = sent({ nonce: "e".repeat(32), text: "And the trailer?" });
     const lines = linesOf(list, [sent({ nonce: mine, state: "delivered" }), waiting], [], now);
-    expect(lines.map((l) => (l.kind === "sent" ? ["sent", l.sent.text, l.status.text] : l.kind === "closed" ? ["closed", l.id] : [l.from, l.text, l.mine, l.delivered]))).toEqual([
+    expect(lines.map((l) => (l.kind === "sent" ? ["sent", l.sent.text, l.status.text] : l.kind === "closed" ? ["closed", l.id] : l.kind === "lost" ? ["lost", l.nonce] : [l.from, l.text, l.mine, l.delivered]))).toEqual([
       ["closed", "1"],
       ["you", "Book it", true, true],
       ["sent", "And the trailer?", "Sending"],
@@ -167,6 +168,32 @@ describe("each sent message's line", () => {
     expect(sentStatus(sent({ nonce: mine, state: "delivered" }), results, now)).toEqual({ text: "Home couldn't pass it on", again: true, waiting: false });
     const lines = linesOf([opened("2", "you", mine, "Book it")], [sent({ nonce: mine, state: "delivered" })], results, now);
     expect(lines).toEqual([expect.objectContaining({ kind: "entry", mine: true, delivered: false, failed: "Home couldn't pass it on" })]);
+  });
+
+  test("Cain 0.29.0 fix round 2: a signed failure is matched to his entry by nonce, with no local record, and Send again is offered", () => {
+    const mine = "e".repeat(32);
+    const results = [{ nonce: mine, state: "expired" as const, why: "Home couldn't pass it on" }];
+    // This browser keeps no record of it (another browser, or its storage cleared): the entry still says so.
+    const lines = linesOf([opened("2", "you", mine, "Book it")], [], results, now);
+    expect(lines).toEqual([expect.objectContaining({ kind: "entry", mine: false, delivered: false, failed: "Home couldn't pass it on", nonce: mine, text: "Book it" })]);
+    // No lost line besides it: the entry carries it.
+    expect(lines.filter((l) => l.kind === "lost")).toEqual([]);
+  });
+
+  test("Cain 0.29.0 fix round 2: a failed send stays shown after its entry rolled out of the thread, even marked Delivered here", () => {
+    const mine = "f".repeat(32);
+    const results = [{ nonce: mine, state: "expired" as const, why: "Home couldn't pass it on" }];
+    // Kept here as Delivered, its entry gone from the thread: shown with its words and Send again.
+    const kept = linesOf([], [sent({ nonce: mine, state: "delivered", text: "Book it", sent: ago(30 * 3_600_000) })], results, now);
+    expect(kept).toEqual([expect.objectContaining({ kind: "sent", status: { text: "Home couldn't pass it on", again: true, waiting: false } })]);
+    expect((kept[0] as { sent: { text: string } }).sent.text).toBe("Book it");
+    // Neither the thread nor this browser keeps it: said plainly, its why with it.
+    expect(linesOf([], [], results, now)).toEqual([{ kind: "lost", nonce: mine, why: "Home couldn't pass it on" }]);
+    expect(LOST_TEXT).toBe("A message you sent couldn't be delivered.");
+    // Another answer's refusal (a card tapped late) is not one of his messages: no lost line.
+    expect(linesOf([], [], [{ nonce: "a".repeat(32), state: "expired", why: "Too late" }], now)).toEqual([]);
+    // A delivered one with no failure stays off once its entry rolled out.
+    expect(linesOf([], [sent({ nonce: mine, state: "delivered" })], [], now)).toEqual([]);
   });
 
   test("read fast while a message of this device has no answer yet, for ten minutes", () => {

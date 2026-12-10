@@ -60,7 +60,7 @@ const idAt = (at: number, n: number) => String(((BigInt(at) - 1420070400000n) <<
 async function setup() {
   const hold: { site: SiteAnswers | null } = { site: null };
   const r = rig({ extra: { talkSent: (n: any) => hold.site!.captured(n), siteSaid: (id: string) => hold.site!.saidOnSite(id),
-    talkReplied: (id: string) => hold.site!.repliedTo(id), siteRecent: () => hold.site!.saidRecently() } });
+    talkReplied: (id: string) => hold.site!.repliedTo(id) } });
   const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
   const talkIn = join(dir, "site-talk", "in");
   const folders: string[] = [];
@@ -699,6 +699,50 @@ describe("Cain 0.29.0 fix round 1", () => {
     expect(t.store.site().talk!.thread.slice(0, 2).map((e) => e.keys)).toEqual([{}, {}]);
   });
 
+  test("fix round 2: closing an ask always needs his verified Discord answer to that exact question, at any age", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const early = t.r.his("Before any question");
+    const ask = ((await t.r.link.ask({ text: "Is the gate latched?", options: ["Yes", "No"], item: "P08", question: "Q2" })) as any).message as string;
+    t.q.push(await t.message(d, "Yes, it is latched."));
+    await t.site.tick();
+    const copy = t.thread()[0].id;
+    const siteId = t.store.site().talk!.thread[0].id;
+    // No --message is refused at any age: at once, and well past the 30 minutes round 1 allowed.
+    await expect(t.r.link.answered({ item: "P08", question: "Q2" })).rejects.toThrow("--message is needed");
+    t.r.later(45 * MIN);
+    await expect(t.r.link.answered({ item: "P08", question: "Q2" })).rejects.toThrow("--message is needed");
+    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: "" })).rejects.toThrow("--message is needed");
+    // A site message's id (its DM copy, the id its thread entry carries) is refused.
+    expect(siteId).toBe(copy);
+    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: siteId })).rejects.toThrow("never his go");
+    // His message from before the question went out can't answer it; nor can a Discord reply of his to another question.
+    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: early.id })).rejects.toThrow("came before that question went out");
+    const reply = t.r.his("Yes", ask);
+    await expect(t.r.link.answered({ item: "P09", question: "Q1", message: reply.id })).rejects.toThrow("another item or question");
+    // The ask's own card stands only for his reaction to it, heard and checked by the link.
+    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: ask })).rejects.toThrow("hasn't reacted");
+    expect(t.r.state().messages[ask].outcome).toBeUndefined();
+    // His Discord message, a reply to that question, is accepted.
+    expect((await t.r.link.answered({ item: "P08", question: "Q2", message: reply.id })).status).toBe("closed");
+    expect(t.r.state().messages[ask]).toMatchObject({ outcome: "answered", words: true });
+    // A day on, with no message from his site since, still no --message is refused.
+    t.r.later(24 * 60 * MIN);
+    await expect(t.r.link.answered({ item: "P09", question: "Q1" })).rejects.toThrow("--message is needed");
+  });
+
+  test("fix round 2: his verified reaction to the ask's card answers it", async () => {
+    const t = await setup();
+    const ask = ((await t.r.link.ask({ text: "Is the gate latched?", options: ["Yes", "No"], item: "P08", question: "Q2" })) as any).message as string;
+    // Someone else's reaction is never his.
+    expect(await t.r.link.onReaction({ user_id: "333", channel_id: DM, message_id: ask, emoji: { name: "👍" } })).toBe("ignored");
+    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: ask })).rejects.toThrow("hasn't reacted");
+    expect(await t.r.link.onReaction({ user_id: OWNER, channel_id: DM, message_id: ask, emoji: { name: "👍" } })).toBe("to Cain");
+    await expect(t.r.link.answered({ item: "P09", question: "Q1", message: ask })).rejects.toThrow("another item or question");
+    expect((await t.r.link.answered({ item: "P08", question: "Q2", message: ask })).status).toBe("closed");
+  });
+
   test("a site message can never stand in for his go: it leads to a card, never satisfies one", async () => {
     const t = await setup();
     const d = await device();
@@ -711,9 +755,9 @@ describe("Cain 0.29.0 fix round 1", () => {
     // Nothing his site said moved a card: the ask and the forget card are still open, the device is still added.
     for (const id of [ask, forget]) expect(t.r.state().messages[id].outcome).toBeUndefined();
     expect(t.store.devices().map((x) => x.id)).toEqual([d.id]);
-    // An ask answered: never by the site message, named or not.
+    // An ask answered: never by the site message, named or not (fix round 2: answered always needs --message).
     await expect(t.r.link.answered({ item: "none", message: copy })).rejects.toThrow("never his go");
-    await expect(t.r.link.answered({ item: "none" })).rejects.toThrow("a message from his site came in the last 30 minutes");
+    await expect(t.r.link.answered({ item: "none" })).rejects.toThrow("--message is needed");
     expect(t.r.state().messages[ask].outcome).toBeUndefined();
     // Only a Discord message of his own answers it.
     const bot = ((await t.r.link.reply({ text: "Noted." })) as any).message as string;

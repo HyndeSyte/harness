@@ -34,7 +34,7 @@ import {
 } from "../surface/shared/answer";
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
-import { type BoxNote, boxBytes, type Message, messageBytes, newContentKey, openMessage, PARTS_OF_MAX, REPLY_PARTS_MAX, type Talk } from "../surface/shared/talk";
+import { type BoxNote, boxBytes, type Message, messageBytes, newContentKey, openMessage, PARTS_OF_MAX, REPLY_PARTS_MAX, type Talk, TALK_WHYS } from "../surface/shared/talk";
 import { entryParts } from "../gate/plugin";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
 import { ANSWER_WINDOW_MS, atAfter, dropFailures, dropGone, type Kept, pruneTalk, sealTalk, type TalkFile, TALK_FAST_MS, TalkStore, writeDrop } from "./talk";
@@ -156,7 +156,7 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // holds would show as "Not applied" anyway, and "card" is one of its money words). The link's own fuller reason
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
-  unread: "Couldn't be read at home", undelivered: "Home couldn't pass it on" } as const;
+  unread: TALK_WHYS.unread, undelivered: TALK_WHYS.undelivered } as const;   // fix round 2: shared with the site (shared/talk.ts)
 export const UNREAD = "it couldn't be read at home";   // 0.29.0: a message that doesn't open with the Pi's inbox key
 // Fix round 1: one his DM took that never reached Cain's session (talk.ts dropFailures).
 export const UNDELIVERED = "it never reached Cain's session";
@@ -690,11 +690,6 @@ export class SiteAnswers {
   }
   // Whether a Discord id is the copy of a message of his from the site (core.ts siteSaid).
   saidOnSite(id: string): boolean { return Object.hasOwn(this.d.store.talk.read().said, id); }
-  // Fix round 1: whether a message from his site came within the last ANSWER_WINDOW_MS (core.ts answered).
-  saidRecently(): boolean {
-    const now = this.d.now();
-    return Object.values(this.d.store.talk.read().said).some((at) => now - at <= ANSWER_WINDOW_MS);
-  }
 
   // site.json's talk again: each entry sealed for its own device, while that device is listed (talk.ts boxesFor). Null until the link has its
   // inbox key, made once the Worker says it reads snapshot version 7 (SiteStore.talkLive).

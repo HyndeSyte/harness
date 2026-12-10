@@ -540,6 +540,17 @@ Fix round 1 of Cain 0.29.0:
   can't read (`.unreadable`) and renames one no session took in 10 minutes (`.expired`); the link reads those by nonce
   (and a drop never handed past 12 minutes) and puts "Home couldn't pass it on" on the signed answers list, which the
   site shows under the message even after Delivered.
+Fix round 2 of Cain 0.29.0:
+- **A failure is never lost.** The site matches home's signed failures to his entries by nonce directly, not through
+  this browser's record of what it sent: an entry it opens shows the failure with Send again (its own words), a message
+  this browser kept stays shown while home's word on it stands, even one it marked Delivered whose entry rolled out of
+  the thread, and a failure for a message from his site (`TALK_WHYS` in `shared/talk.ts`) that nothing here can put a
+  line to shows plainly: "A message you sent couldn't be delivered.", its why, and to write it again below. That line
+  carries no words, so it may show on any device he added.
+- **Closing an ask needs his Discord answer.** `keeper.sh answered` and `/answered` always need `--message`: his own
+  Discord message, sent after the ask and not a reply to another question, or the ask's card when the link heard his
+  reaction to it. A message from his site never closes one, at any age (round 1's 30-minute exception is gone).
+
 - **No cut answers.** An answer longer than 3,000 characters goes whole, as ordered parts under one reply id (the
   sealed body's `part`: `{reply, i, n}`, at most 10 carried); the site joins them, or says the answer came incomplete.
 
