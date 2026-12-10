@@ -26,8 +26,8 @@ import family_replay  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 # The installed release. The repository has no release tags (the CI checkout has none either), so the
 # commit is hard-coded with the tag name it will have: the last commit on main that changed harness/.
-INSTALLED_TAG = "harness-0.27.3"
-INSTALLED_COMMIT = "649734016c4cf2559a8d26af54e6582d565639e9"
+INSTALLED_TAG = "harness-0.27.4"
+INSTALLED_COMMIT = "e09e61d595944e16be4a1fb4f8e7c2b98be07bd1"
 
 
 def _git(*args):

@@ -7384,7 +7384,7 @@ class CalendarChange:
             f.block = self._block_key(f)
             if not f.block:
                 continue                                   # not one of Harness's own: never taken off this way
-            # A run by its record, never by its words on Gmail ("School pickup" since Harness 0.27.4).
+            # A run by its record, never by its words on Gmail ("School pickup" since Harness 0.27.5).
             row = self.ledger.db.execute("SELECT title FROM family_gmail WHERE event_id=?",
                                          ((f.raw or {}).get("id"),)).fetchone()
             run = row["title"] if row is not None else f.title   # no record (yet): its old words, as before
