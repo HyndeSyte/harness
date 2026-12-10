@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
 from urllib.parse import unquote, urlsplit
+from xml.sax.saxutils import escape
 
 from . import ical
 from .net import REDACT, HttpResponse, TransportError
@@ -50,6 +51,14 @@ _CALENDAR_DATA = "{urn:ietf:params:xml:ns:caldav}calendar-data"
 _ICS_HEADERS = {"Content-Type": "text/calendar; charset=utf-8"}
 _PROPFIND = ('<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop>'
              "<D:displayname/></D:prop></D:propfind>")
+# The one sync (sync_read.py): the name, the calendar's version and its sync token in one ask.
+_CTAG = "{http://calendarserver.org/ns/}getctag"
+_SYNC_TOKEN = "{DAV:}sync-token"
+_STATE = ('<?xml version="1.0" encoding="utf-8"?>'
+          '<D:propfind xmlns:D="DAV:" xmlns:CS="http://calendarserver.org/ns/"><D:prop>'
+          "<D:displayname/><CS:getctag/><D:sync-token/></D:prop></D:propfind>")
+MULTIGET_BATCH = 50
+SYNC_ROUNDS = 20               # cut-short sync answers followed, at most
 # https, this host pattern, a collection path, and nothing else: no port,
 # no user, no query. Each path segment starts with a letter or digit, so no
 # segment can be a dot segment.
@@ -137,6 +146,24 @@ def build_copy_ics(uid: str, title: str, start, end, now: datetime) -> str:
              f"DTSTAMP:{now.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
              when("DTSTART", start), when("DTEND", end), f"SUMMARY:{_esc(title)}",
              f"{MARKER}:1", "END:VEVENT", "END:VCALENDAR"]
+    return "\r\n".join(_fold(x) for x in lines) + "\r\n"
+
+
+SYNC_KEY = "X-HARNESS-SYNC-KEY"
+
+
+def build_sync_ics(uid: str, key: str, title: str, start, end, now: datetime) -> str:
+    """A block the one sync owns (sync_write.py): build_copy_ics's fixed shape, times only, with the
+    sync's key beside the marker so a read knows which want it follows."""
+    def when(name: str, value) -> str:
+        if isinstance(value, datetime):
+            return f"{name}:{_utc(value.isoformat())}"
+        return f"{name};VALUE=DATE:{value:%Y%m%d}"
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//harness//onesync//EN",
+             "BEGIN:VEVENT", f"UID:{uid}",
+             f"DTSTAMP:{now.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
+             when("DTSTART", start), when("DTEND", end), f"SUMMARY:{_esc(title)}",
+             f"{MARKER}:1", f"{SYNC_KEY}:{_esc(key)}", "END:VEVENT", "END:VCALENDAR"]
     return "\r\n".join(_fold(x) for x in lines) + "\r\n"
 
 
@@ -396,29 +423,35 @@ class FamilyCalDav:
 
     def _name_problem(self, auth: dict, url: str) -> Outcome | None:
         """None when the server says this address is the Family calendar."""
+        return self._named(auth, url, _PROPFIND)[0]
+
+    def _named(self, auth: dict, url: str, body: str) -> tuple[Outcome | None, ET.Element | None]:
+        """A PROPFIND of the collection that asks its name among what it asks: no problem, and the
+        answer, only when the server says this address is the Family calendar."""
         try:
             r = self._call(auth, "PROPFIND", url,
                            {"Depth": "0", "Content-Type": "application/xml; charset=utf-8"},
-                           _PROPFIND)
+                           body)
         except TransportError:
             self.seen(INPUT, "unreachable", "couldn't reach iCloud")
-            return Outcome("failed")             # no write has been sent
+            return Outcome("failed"), None       # no write has been sent
         if r.status == 401:
             self.seen(INPUT, "refused", "iCloud refused the app-specific password")
-            return Outcome("auth", r.status)
+            return Outcome("auth", r.status), None
         if r.status != 207:
             self._answered(r.status)
-            return Outcome("failed", r.status)
+            return Outcome("failed", r.status), None
         try:
-            name = ET.fromstring(r.body).findtext(f".//{_DAV}")
+            root = ET.fromstring(r.body)
+            name = root.findtext(f".//{_DAV}")
         except ET.ParseError:
             self.seen(INPUT, "error", "iCloud's answer couldn't be read")
-            return Outcome("failed", r.status)
+            return Outcome("failed", r.status), None
         if name != CALENDAR_NAME:
             self.seen(INPUT, "error", "the saved address isn't the Family calendar")
-            return Outcome("mismatch", r.status)
+            return Outcome("mismatch", r.status), None
         self.seen(INPUT)
-        return None
+        return None, root
 
     def _answered(self, status: int) -> None:
         """An answer that isn't the one asked for: none yet, or an error. Said without its code."""
@@ -522,6 +555,162 @@ class FamilyCalDav:
         except (ET.ParseError, ValueError):
             self.seen(INPUT, "error", "iCloud's answer couldn't be read")
             return None
+
+    # -- what changed, for the one sync (sync_read.py): reads only, the name checked each time ---
+    def sync_state(self) -> tuple[Outcome, str, str]:
+        """The calendar's version (ctag) and its sync token, asked with its name in one PROPFIND. An
+        unchanged ctag means nothing on it changed."""
+        ready = self._auth()
+        if ready is None:
+            return Outcome("no_credentials"), "", ""
+        auth, url = ready
+        problem, root = self._named(auth, url, _STATE)
+        if problem is not None:
+            return problem, "", ""
+        ctag = (root.findtext(f".//{_CTAG}") or "").strip()
+        token = (root.findtext(f".//{_SYNC_TOKEN}") or "").strip()
+        return Outcome("ok", 207), ctag, token
+
+    def sync_changes(self, token: str) -> tuple[Outcome, dict[str, str], set[str], str]:
+        """What changed since `token` (RFC 6578, one level): each changed event's href and ETag, the
+        hrefs taken off (404), and the new token. "refused": the server no longer takes that token,
+        so the calendar has to be listed whole. A cut-short answer (507) is asked again from where it
+        stopped."""
+        ready = self._ready()
+        if isinstance(ready, Outcome):
+            return ready, {}, set(), ""
+        auth, url = ready
+        changed: dict[str, str] = {}
+        removed: set[str] = set()
+        here = href_path(url).rstrip("/")
+        for _ in range(SYNC_ROUNDS):
+            body = ('<?xml version="1.0" encoding="utf-8"?><D:sync-collection xmlns:D="DAV:">'
+                    f"<D:sync-token>{escape(token)}</D:sync-token><D:sync-level>1</D:sync-level>"
+                    "<D:prop><D:getetag/></D:prop></D:sync-collection>")
+            try:
+                r = self._call(auth, "REPORT", url,
+                               {"Depth": "0", "Content-Type": "application/xml; charset=utf-8"}, body)
+            except TransportError:
+                self.seen(INPUT, "unreachable", "couldn't reach iCloud")
+                return Outcome("failed"), {}, set(), ""
+            if r.status in (403, 409) and b"valid-sync-token" in (r.body or b""):
+                return Outcome("refused", r.status), {}, set(), ""
+            if r.status == 401:
+                return Outcome("auth", r.status), {}, set(), ""
+            if r.status != 207:
+                self._answered(r.status)
+                return Outcome("unknown" if r.status >= 500 else "failed", r.status), {}, set(), ""
+            try:
+                root = ET.fromstring(r.body)
+                more = False
+                for resp in root.iter("{DAV:}response"):
+                    href = resp.findtext("{DAV:}href") or ""
+                    status = resp.findtext("{DAV:}status") or ""
+                    if href_path(href).rstrip("/") == here:
+                        more = more or " 507" in status      # the server cut its answer short
+                        continue
+                    if not href:
+                        raise ValueError("no href")
+                    if " 404" in status:
+                        removed.add(href)
+                        changed.pop(href, None)
+                        continue
+                    etag = resp.findtext(".//{DAV:}getetag")
+                    if etag is None:
+                        raise ValueError("no etag")
+                    changed[href] = etag
+                    removed.discard(href)
+                token = (root.findtext(_SYNC_TOKEN) or "").strip()
+            except (ET.ParseError, ValueError):
+                self.seen(INPUT, "error", "iCloud's answer couldn't be read")
+                return Outcome("failed", r.status), {}, set(), ""
+            if not token:
+                return Outcome("failed", r.status), {}, set(), ""
+            if not more:
+                return Outcome("ok", r.status), changed, removed, token
+        return Outcome("failed"), {}, set(), ""
+
+    def list_all(self) -> tuple[Outcome, dict[str, str]]:
+        """Every event on the calendar, whatever its date: each href and its ETag."""
+        ready = self._ready()
+        if isinstance(ready, Outcome):
+            return ready, {}
+        auth, url = ready
+        body = ('<?xml version="1.0" encoding="utf-8"?>'
+                '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                "<D:prop><D:getetag/></D:prop>"
+                '<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/>'
+                "</C:comp-filter></C:filter></C:calendar-query>")
+        here = href_path(url).rstrip("/")
+        try:
+            r = self._call(auth, "REPORT", url,
+                           {"Depth": "1", "Content-Type": "application/xml; charset=utf-8"}, body)
+        except TransportError:
+            self.seen(INPUT, "unreachable", "couldn't reach iCloud")
+            return Outcome("failed"), {}
+        if r.status == 401:
+            return Outcome("auth", r.status), {}
+        if r.status != 207:
+            self._answered(r.status)
+            return Outcome("unknown" if r.status >= 500 else "failed", r.status), {}
+        out: dict[str, str] = {}
+        try:
+            for resp in ET.fromstring(r.body).iter("{DAV:}response"):
+                href = resp.findtext("{DAV:}href") or ""
+                if href_path(href).rstrip("/") == here or " 404" in (resp.findtext("{DAV:}status") or ""):
+                    continue
+                etag = resp.findtext(".//{DAV:}getetag")
+                if not href or etag is None:
+                    raise ValueError("no href or etag")
+                out[href] = etag
+        except (ET.ParseError, ValueError):
+            self.seen(INPUT, "error", "iCloud's answer couldn't be read")
+            return Outcome("failed", r.status), {}
+        return Outcome("ok", r.status), out
+
+    def multiget(self, hrefs: list[str]) -> tuple[Outcome, dict[str, tuple[str, str]], set[str]]:
+        """Each event whole (its series and every changed day), at most MULTIGET_BATCH a request:
+        by href_path, its ETag and text; and the hrefs the server says are gone (404). Every href
+        asked must be answered, or nothing is."""
+        ready = self._ready()
+        if isinstance(ready, Outcome):
+            return ready, {}, set()
+        auth, url = ready
+        found: dict[str, tuple[str, str]] = {}
+        gone: set[str] = set()
+        for at in range(0, len(hrefs), MULTIGET_BATCH):
+            batch = hrefs[at:at + MULTIGET_BATCH]
+            body = ('<?xml version="1.0" encoding="utf-8"?>'
+                    '<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                    "<D:prop><D:getetag/><C:calendar-data/></D:prop>"
+                    + "".join(f"<D:href>{escape(h)}</D:href>" for h in batch) + "</C:calendar-multiget>")
+            try:
+                r = self._call(auth, "REPORT", url,
+                               {"Depth": "1", "Content-Type": "application/xml; charset=utf-8"}, body)
+            except TransportError:
+                self.seen(INPUT, "unreachable", "couldn't reach iCloud")
+                return Outcome("failed"), {}, set()
+            if r.status == 401:
+                return Outcome("auth", r.status), {}, set()
+            if r.status != 207:
+                self._answered(r.status)
+                return Outcome("unknown" if r.status >= 500 else "failed", r.status), {}, set()
+            try:
+                for resp in ET.fromstring(r.body).iter("{DAV:}response"):
+                    path = href_path(resp.findtext("{DAV:}href") or "")
+                    data = resp.findtext(f".//{_CALENDAR_DATA}")
+                    if not data and any(" 404" in (s.text or "") for s in resp.iter("{DAV:}status")):
+                        gone.add(path)
+                        continue
+                    if not data or "BEGIN:VCALENDAR" not in data:
+                        raise ValueError("an answer with no event in it")
+                    found[path] = (resp.findtext(".//{DAV:}getetag") or "", data)
+            except (ET.ParseError, ValueError):
+                self.seen(INPUT, "error", "iCloud's answer couldn't be read")
+                return Outcome("failed", r.status), {}, set()
+            if any(href_path(h) not in found and href_path(h) not in gone for h in batch):
+                return Outcome("failed", r.status), {}, set()   # a short answer is no answer
+        return Outcome("ok", 207), found, gone
 
     def put_copy(self, uid: str, title: str, start, end, now: datetime,
                  etag: str | None = None, data: str = "") -> Outcome:
