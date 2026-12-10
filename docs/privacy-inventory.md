@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.28.4 and Harness 0.27.2 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.28.5 and Harness 0.27.2 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -43,7 +43,7 @@ session's transcript.
 
 ### Logs
 
-Cain's App log is stdout, kept by the Supervisor (retention unknown). Since 0.28.4 it carries ids,
+Cain's App log is stdout, kept by the Supervisor (retention unknown). Since 0.28.5 it carries ids,
 kinds, counts and times, never an event title, a place, a person's name or a message's words. The
 Discord plugin's stderr lines are logged by length and error code only (`opt/cain/logsafe.ts`), the
 surface feed (since 0.21.0) logs counts and fixed reasons, and
@@ -56,12 +56,12 @@ drives those paths with invented names and titles and fails if any reaches the l
 |---|---|---|---|
 | Everything said in his session: his messages, mail and calendar reads, tool results | Claude Code transcripts under `/data/cain/.claude/projects` | Claude Code's own cleanup; the App doesn't set `cleanupPeriodDays`, so Claude Code's default applies (30 days at the time of writing) | Cain's working memory; the link reads them for the gate replay and his replies |
 | Excerpts (up to 60 characters) of messages the gate flagged | `/data/gate/report.jsonl` and `.1` | At most 30 days (`GATE_KEEP_DAYS`, `gate/log.ts`, swept hourly by the link), and about 1 MB a file | Audit of the message gate |
-| Gate replay report: hit excerpts | `/data/gate/replay.json` | Deleted 30 days after its last write (since 0.28.4) | Cain files it in the record |
-| Status of Cain's record requests: summary and reason | `/data/record-outcomes/*.json` | 30 days (`OUTCOME_KEEP_DAYS`, `record/main.ts`, since 0.28.4) | `record.sh status` |
+| Gate replay report: hit excerpts | `/data/gate/replay.json` | Deleted 30 days after its last write (since 0.28.5) | Cain files it in the record |
+| Status of Cain's record requests: summary and reason | `/data/record-outcomes/*.json` | 30 days (`OUTCOME_KEEP_DAYS`, `record/main.ts`, since 0.28.5) | `record.sh status` |
 | Requests waiting for the record keeper | `/data/record-queue` | Removed once applied | One writer for the record |
 | Copy of the owner's record repository | `/data/record` | Mirrors the repository (its own retention is the repository's) | Cain reads it |
 | Relayed lines for Cain: taps, page notes in his words, card lines | `/data/relay.queue` (and `.work`) | Each line leaves once it is typed into his session | How the App speaks to him |
-| Relayed lines that couldn't be read | `/data/relay.bad`, `/data/relay.bad.named` | `.bad` is named at the next check-in; `.named` keeps the newest 500 and is deleted once nothing was added for 30 days (since 0.28.4) | Nothing relayed is lost silently |
+| Relayed lines that couldn't be read | `/data/relay.bad`, `/data/relay.bad.named` | `.bad` is named at the next check-in; `.named` keeps the newest 500 and is deleted once nothing was added for 30 days (since 0.28.5) | Nothing relayed is lost silently |
 | Long lines typed as files | `/data/work/from-app` | 7 days (`checkin.sh`) | Typing limit |
 | Check-in marks | `/data/checkins` | 7 days | One check-in per slot |
 | Files sent to him in Discord | the plugin's inbox under `/data/discord` | 7 days, and oldest first past 200 MB (`discord/upkeep.ts`) | `download_attachment` |
