@@ -26,6 +26,11 @@ const INDEX_LINE = /^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]{6})?$/;
 const HASH_MODE = /(?<![0-9a-z])[0-9a-f]{7,64} [0-7]{6}(?![0-9])/gi;
 const EMAIL = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
 const ISO_DATE = /(?<![0-9])\d{4}-\d{2}-\d{2}(?![0-9])/g;
+// Cain 0.28.8: a hunk line with nothing but whitespace after its marker (a blank context, added or removed line). The
+// privacy check refuses an empty body, so such a line checked alone always failed and was counted as left out, and a
+// cut check refused every diff that touched or sat beside a blank line. It is kept as it is; the terms that reach it
+// across lines and the whole-part check still run.
+const BLANK = /^[ +-]\s*$/;
 
 // A path as git wrote it: plain, or C-quoted ("...", with \\, \", \t-style and octal escapes) when it holds a
 // character git always quotes. null when it can't be read: an open quote, an unknown escape, or bytes that aren't UTF-8.
@@ -221,7 +226,7 @@ export function diffBody(diff: string, termsText: string | null, room = DIFF_ROO
     if (SKIPPED.some((re) => re.test(f.path) || re.test(f.old))) { skipped.push({ path }); return; }
     const all = f.text.replace(/\s*$/, "").split("\n").filter((l) => !INDEX_LINE.test(l));
     const reach = termReach(all, terms);
-    const shown = all.map((l, at) => (reach.lines.has(at) ? null : keep(l)));
+    const shown = all.map((l, at) => (reach.lines.has(at) ? null : BLANK.test(l) ? l : keep(l)));
     const hunks = shownReach(all, shown, terms, new Set(reach.hunks)), hunkOf = hunksOf(all);
     let n = 0;
     const lines: string[] = [];

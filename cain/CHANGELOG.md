@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.8
+
+- A check of what changed since a review no longer gives up on a change just because it adds a blank line or has one nearby. Before, any blank line counted as hidden by the privacy check, so those checks always ended "can't check".
+- Reviews no longer say a blank line was left out by the privacy check. Private words are still hidden as before.
+
 ## 0.28.7
 
 - Nothing you'll notice yet: part 2b of 5 of talking to Cain from your site. The site builder's own report and refusals know the new snapshot version; nothing makes one yet.
