@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.0
+
+- Cain now builds each calendar change from your words and hands it to Harness, which makes it straight away. He tells you "Done" with what changed, and shows a card only when the choice is yours alone, at most one per message.
+- Say "undo that" to put your last change back, or name the message whose change to undo.
+- An email that would change your plan comes as one card with Apply and Leave it; an invitation update from the event's own organizer is applied for you.
+
 ## 0.28.9
 
 - A held change whose cut passed its outside check can still ship after other changes land first. Once it is caught up with main, its Ship card comes with a line saying the check was of the cut and this version only adds main to it.

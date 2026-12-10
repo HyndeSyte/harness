@@ -331,6 +331,15 @@ for the Family calendar. The app can't turn that off. Each phone's own Calendar 
 
 ## Changing your calendar when you ask
 
+Since 0.29.0, with Cain in front: Cain builds each change from your words and hands it over, and it
+is done with no card and no button; Cain tells you "Done" with what changed, and "undo that" puts it
+back. A card comes only for a choice that is yours alone (an event like it already in that slot, or a
+change that reaches past the day you named when your message didn't say "every week", "from now on"
+or the like), one per message, and your tap acts at once. Mail that would change your plan is one card
+with Apply and Leave it, except an invitation update from the event's own organizer, which is applied
+and told in a line. What follows describes the checks every change still goes through.
+
+
 With the `calendar_changes` option on, a change you ask for (move, take off, add, end) is done
 straight away when it's clear, with one receipt and an *Undo* button: "Moved PT to 11:30 to
 12:30 today (Gmail and Family)", "Took off today's 8:00 drop-off". No Approve tap.

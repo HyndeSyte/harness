@@ -666,6 +666,22 @@ class GoogleCalendar:
             return "unknown", None
         return ("ok", found) if isinstance(found, dict) else ("unknown", None)
 
+    def by_ical_uid(self, address: str, ical_uid: str) -> list[dict] | None:
+        """0.28.0: the events on his calendar with this iCalendar UID (an invitation update names its event so), or
+        None when that can't be said."""
+        url = self._events(address)
+        token, _ = self._access()
+        if url is None or token is None or not ical_uid or len(ical_uid) > 1024:
+            return None
+        try:
+            r = self._call(token, "GET", f"{url}?{urlencode({'iCalUID': ical_uid, 'showDeleted': 'false'})}")
+            if r.status != 200:
+                return None
+            items = r.json().get("items", [])
+        except (TransportError, ValueError, TypeError, AttributeError):
+            return None
+        return [e for e in items if isinstance(e, dict)]
+
     def read_back(self, address: str, uid: str) -> tuple[str, dict | None]:
         """One event, read to check what was written: "ok" and it, "gone", "unknown" when this one
         answer says nothing about it, or "down" when the calendar itself can't be read now (no key

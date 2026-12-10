@@ -95,6 +95,19 @@ def read(g):
     g.md.run(paused=False)       # collects and writes
 
 
+def apply_move(g):
+    """0.28.0: an email saying something was rescheduled moves nothing by itself. Its one card is tapped Apply,
+    and the move is made on the next tick."""
+    g.c.outbox.flush()
+    sent = g.bot.sent[-1]
+    assert sent[1].startswith("<b>From your mail, a new date:</b>")
+    assert [label for row in sent[2] for label, _ in row] == ["Apply", "Leave it"]
+    data = next(d for row in sent[2] for lab, d in row if lab == "Apply")
+    c = g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (choices.parse(data),)).fetchone()
+    assert g.md.on_choice(c["kind"], c["target"]).startswith("Moving ")
+    g.md.run(paused=False)
+
+
 RETURN = [{"what": "Amazon return: PC parts", "date": "2026-11-26", "kind": "window_closes"}]
 
 
@@ -273,6 +286,7 @@ def test_undo_on_either_message_takes_a_moved_entry_off(g, which):
                                                    "date": "2026-11-20", "kind": "appointment",
                                                    "rescheduled": True}]
     read(g)
+    apply_move(g)
     g.c.outbox.flush()
     second = g.bot.sent[-1]
     assert "moved there, as the email says" in second[1] and second[3] != first[3]
@@ -648,6 +662,8 @@ def test_a_rescheduled_email_moves_the_note_instead_of_adding_one(g):
                                                    "date": "2026-11-20", "kind": "appointment",
                                                    "rescheduled": True}]
     read(g)
+    assert [e["start"] for e in g.google.live().values()] == [{"date": "2026-11-13"}]   # nothing moved by itself
+    apply_move(g)
     [(uid2, ev2)] = g.google.live().items()
     assert uid2 == uid and ev2["start"] == {"date": "2026-11-20"} and ev2["end"] == {"date": "2026-11-21"}
     g.c.outbox.flush()
@@ -1017,6 +1033,7 @@ def test_a_rescheduled_appointment_takes_the_new_emails_place(g):
                                                      "rescheduled": True,
                                                      "address": "40 New Rd, Springfield, VA 24401"}]
     read(g)
+    apply_move(g)
     uid, ev = appt_of(g)
     assert datetime.fromisoformat(ev["start"]["dateTime"]) == datetime(2026, 11, 20, 9, tzinfo=ZoneInfo(TZ))
     assert ev["location"] == "40 New Rd, Springfield, VA 24401" and ev["transparency"] == "opaque"
@@ -1058,10 +1075,10 @@ def test_a_date_from_school_mail_never_lands_on_gmail_and_its_card_names_family(
     g.c.outbox.flush()
     text = g.bot.sent[-1][1]
     assert text.startswith("<b>From your mail, for the Family calendar:</b>") and "not your Gmail" in text
-    assert "Due: Field trip form" in text and _buttons(g.bot.sent[-1]) == ["Add to Family", "Skip"]
-    c = _choice(g, "Add to Family")
-    assert g.md.on_choice(c["kind"], c["target"]) == ("Thanks. I'll put Due: Field trip form, Fri Nov 20 on "
-                                                      "the Family calendar.")
+    assert "Due: Field trip form" in text and _buttons(g.bot.sent[-1]) == ["Apply", "Leave it"]
+    c = _choice(g, "Apply")
+    assert g.md.on_choice(c["kind"], c["target"]) == ("Putting Due: Field trip form, Fri Nov 20 on "
+                                                      "the Family calendar now.")
     g.md.run(paused=False)
     assert handed == [("Due: Field trip form", date(2026, 11, 20), None)] and g.google.live() == {}
     assert g.md.on_choice(c["kind"], c["target"]) == "That one's already settled."
@@ -1079,7 +1096,7 @@ def test_when_only_the_sender_says_school_it_is_family_or_nothing_never_gmail(g)
     g.c.outbox.flush()
     text = g.bot.sent[-1][1]
     assert text.startswith("<b>From your mail, for the Family calendar?</b>") and "doesn't go on your Gmail" in text
-    assert _buttons(g.bot.sent[-1]) == ["Family", "Skip"] and g.google.live() == {}
+    assert _buttons(g.bot.sent[-1]) == ["Apply", "Leave it"] and g.google.live() == {}
     # A "My Gmail" tap from a card made before this release changes nothing.
     key = g.ledger.db.execute("SELECT key FROM mail_dates").fetchone()[0]
     assert "doesn't go on your Gmail" in g.md.on_choice("mail_dates_gmail", key)
@@ -1097,8 +1114,8 @@ def test_with_calendar_changes_off_there_is_no_add_button_and_a_line_says_why(g)
     g.md.run(paused=False)
     g.c.outbox.flush()
     text = g.bot.sent[-1][1]
-    assert _buttons(g.bot.sent[-1]) == ["Skip"]
-    assert "needs the calendar_changes option, which is off, so there's no Add button" in text
+    assert _buttons(g.bot.sent[-1]) == ["Leave it"]
+    assert "needs the calendar_changes option, which is off, so there's no Apply button" in text
     key = g.ledger.db.execute("SELECT key FROM mail_dates").fetchone()[0]
     assert "calendar_changes option" in g.md.on_choice("mail_dates_family", key)   # an older card's tap
     g.md.run(paused=False)
@@ -1124,7 +1141,7 @@ def test_skip_puts_it_on_no_calendar(g):
     read(g)
     g.md.run(paused=False)
     g.c.outbox.flush()
-    c = _choice(g, "Skip")
-    assert g.md.on_choice(c["kind"], c["target"]).startswith("Skipped: On: Soccer practice")
+    c = _choice(g, "Leave it")
+    assert g.md.on_choice(c["kind"], c["target"]).startswith("Left it: On: Soccer practice")
     g.md.run(paused=False)
     assert g.google.live() == {}
