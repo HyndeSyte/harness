@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.28.10
+## 0.28.11
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.28.10
+
+- Nothing you'll notice yet: part 4 of 5 of talking to Cain from your site. Cain's link can now take a sealed message from your site and keep the conversation sealed for your devices, but your site doesn't offer it yet: that comes with part 5.
+- Ready for when it's on: a reply of Cain's shows under your site message only when it answers that message; a device removed or lapsed while its message is checked never gets it through; a message that can't reach Cain is tried again apart from everything else, raises the alarm if it keeps failing, and shows as "Couldn't be delivered" if it never goes; a damaged conversation file raises the alarm and is left as it is.
+- Ready for when it's on, too: a device is removed for being unused only if it is still unused, with the same key, at that very moment, so one used or set up again meanwhile stays; a message Discord already took is never posted twice, even when keeping it afterwards fails and is tried again; a conversation file with an entry whose date or other details don't read counts as damaged, raises the alarm and is never written over.
+- The site's message handoff is never written twice.
 
 ## 0.28.9
 
