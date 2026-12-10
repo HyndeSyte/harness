@@ -172,12 +172,15 @@ describe("version 7: the command line", () => {
   writeFileSync(join(dir, "surface.key"), key.privatePem);
   const common = ["--record", PLAIN, "--private-terms", TERMS, "--config", CONFIG, "--key", join(dir, "surface.key"), "--made-at", NOW.toISOString()];
 
-  test("--waiting with a site file holding talk writes a version 7 snapshot that verifies", async () => {
+  test("--waiting with a site file holding talk writes a version 7 snapshot that verifies; the dry run counts its entries", async () => {
     writeFileSync(join(dir, "w7.json"), JSON.stringify(input(site(TALK))));
     const out = join(dir, "seven.json");
     expect((await capture([...common, "--out", out, "--waiting", join(dir, "w7.json")])).code).toBe(0);
     const seven = JSON.parse(readFileSync(out, "utf8"));
     expect([seven.version, seven.talk.thread.length]).toEqual([7, 2]);
     expect(await verifyVerdictAny(seven, await keyList(key.publicEntry))).toBe("ok");
+    const dry = await capture(["--record", PLAIN, "--private-terms", TERMS, "--config", CONFIG, "--dry-run", "--waiting", join(dir, "w7.json")]);
+    expect(dry.code).toBe(0);
+    expect(dry.err).toContain("Dry run: the sealed conversation from the site, 2 entries (0 oldest left off for size), copied as sealed.");
   });
 });

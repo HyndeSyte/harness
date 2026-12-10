@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.7
+
+- Nothing you'll notice yet: part 2b of 5 of talking to Cain from your site. The site builder's own report and refusals know the new snapshot version; nothing makes one yet.
+
 ## 0.28.6
 
 - Nothing you'll notice yet: part 2 of 5 of talking to Cain from your site. The part of Cain that builds your site can now carry the sealed conversation, once home hands it one; nothing does yet.
