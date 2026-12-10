@@ -849,6 +849,41 @@ describe("review round 2: no second post after Discord took one", () => {
     expect(t.drops().length).toBe(1);
     expect(t.store.state().posting?.[key]).toBeUndefined();
   });
+
+  test("the drop written, then its checkpoint can't be saved: the broker takes it, and nothing writes it again", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const env = await t.message(d, "Hand me once.");
+    const key = talkKey(d.id, "message", env.message.nonce);
+    const real = t.store.saveState.bind(t.store);
+    t.store.saveState = (s) => { if (s.posting?.[key]?.dropped) throw new Error("disk full"); real(s); };
+    let writes = 0;
+    const folder = (t.site as any).d.folder;
+    (t.site as any).d.folder = (dir: string) => { if (dir === t.talkIn) writes++; folder(dir); };
+    t.q.push(env);
+    expect(await t.site.tick()).toBe(1);
+    expect(writes).toBe(1);
+    expect(t.drops().length).toBe(1);
+    expect(t.alarms.raised.filter((x) => x.includes("couldn't note that it did"))).toHaveLength(1);
+    expect(t.logs.some((l) => l.includes("it is not handed again"))).toBe(true);
+    expect(t.store.state().posting?.[key]).toBeUndefined();         // settled, not left to a retry
+    expect(t.store.state().stuck ?? {}).toEqual({});
+    // The broker takes the drop; the same envelope again, a stuck retry and a fresh link recreate nothing.
+    expect(await t.site.handed(t.thread()[0].id)).toBe(true);
+    expect(t.drops()).toEqual([]);
+    t.q.push(env);
+    t.r.later(MIN);
+    await t.site.tick();
+    await (t.site as any).retryStuck();
+    const again = new SiteAnswers({ ...(t.site as any).d });
+    await (again as any).retryStuck();
+    await again.tick();
+    expect(writes).toBe(1);
+    expect(t.drops()).toEqual([]);
+    expect(t.posts().length).toBe(1);
+    expect(t.thread().length).toBe(1);
+  });
 });
 
 describe("review round 2: the damage check covers every field the thread's work reads", () => {

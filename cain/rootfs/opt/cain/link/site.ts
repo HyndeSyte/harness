@@ -681,11 +681,18 @@ export class SiteAnswers {
       try {
         writeDrop(dir, tag, { chat_id: p.chat_id, message_id: p.id, user: p.user, user_id: p.user_id, ts: new Date(at).toISOString(),
           text: said.text, about: said.about }, this.d.folder);
-        step({ dropped: true });
       } catch (e) {
         this.failWhy = "it couldn't be handed to Cain's session";
         this.log(`couldn't hand a message from his site to Cain's session (${String(e).slice(0, 120)}); tried again later`);
         return "retry";
+      }
+      // Once writeDrop returns, the message is the broker's: a checkpoint that can't be saved is never a reason to write
+      // the drop again. It is logged, raises the alarm, and the entry settles below.
+      try { step({ dropped: true }); }
+      catch (e) {
+        this.log(`a message from his site was handed to Cain's session, but that couldn't be noted (${String(e).slice(0, 80)}); it is not handed again`);
+        try { this.d.alarm?.("a message you sent from your site reached Cain, but the App couldn't note that it did"); }
+        catch (x) { this.log(`couldn't raise the alarm: ${String(x).slice(0, 80)}`); }
       }
     }
     const s2 = this.d.store.state();
