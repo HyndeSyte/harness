@@ -23,6 +23,8 @@ def pytest_configure(config):
                                        "own build is recorded (tenth round)")
     config.addinivalue_line("markers", "install_gate: the ledger as installed, with cards that aren't the smoke "
                                        "run's refused until the run reads back a change on each calendar")
+    config.addinivalue_line("markers", "cain_builds: 0.29.0, as shipped: Cain builds each calendar change and it "
+                                       "just happens, with no card and no Undo button")
 
 
 # -- what he sees keeps to his standards (test_message_text.py has the static half) -------------
@@ -226,6 +228,17 @@ def smoke_test_passed(request, monkeypatch):
     from harness import calendar_change
     monkeypatch.setattr(calendar_change, "fast_path_on",
                         lambda ledger: calendar_change.fast_path(ledger).get("on", True) is True)
+
+
+@pytest.fixture(autouse=True)
+def cards_for_every_change(request, monkeypatch):
+    """0.29.0: as shipped, Cain builds each calendar change and it just happens (calendar_change.CAIN_BUILDS). The
+    card-for-everything path stays in the code, off; tests written for its machinery (cards, Approve, Undo buttons,
+    the fast path, the gate) run with it on. A test marked cain_builds sees it as shipped."""
+    if request.node.get_closest_marker("cain_builds"):
+        return
+    from harness import calendar_change
+    monkeypatch.setattr(calendar_change, "CAIN_BUILDS", False)
 
 
 @pytest.fixture(autouse=True)

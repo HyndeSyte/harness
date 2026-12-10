@@ -3163,7 +3163,8 @@ class Controller:
         self._bind_owner(owner_i)
         self.runner.answers_to_cain = True
         if self.calendar_change is not None:
-            self.calendar_change.taps_off = True     # 0.29.0: no Undo or retry buttons on receipts; he asks Cain
+            from . import calendar_change as cc_module      # 0.29.0: no Undo or retry buttons on receipts; he asks Cain
+            self.calendar_change.taps_off = cc_module.CAIN_BUILDS
         self._reconcile()
         retried = self.runner.retry_recent_failures()     # often an update that fixed the cause
         if retried:

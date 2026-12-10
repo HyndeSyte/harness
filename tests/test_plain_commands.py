@@ -184,6 +184,9 @@ class Morning:
     def _built_by_cain(self, h):
         """0.29.0: Cain builds the change from his words and hands it over built; the specialist never reads his
         message with a model for it. A test that scripts the change as the model's has it handed over by Cain."""
+        from harness import calendar_change
+        if not calendar_change.CAIN_BUILDS:
+            return                                     # a test of the card path (tests/conftest.py)
         first = self.claude.script[0] if self.claude.script else None
         out = getattr(first, "output", None)
         if isinstance(out, dict) and out.get("type") == "proposal" and out.get("effect_type") == "calendar_change":

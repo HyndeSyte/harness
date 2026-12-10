@@ -16,6 +16,8 @@ from test_plain_commands import (TZ, Morning, ask, at, change,  # noqa: F401
 from test_handover_round14_taps import TOKEN, allow_loopback, post
 from fake_caldav import no_network  # noqa: F401  (autouse)
 
+pytestmark = pytest.mark.cain_builds
+
 DENTIST = change("gmail", "add", "Dentist", dates="", start=at(15).isoformat(), end=at(16).isoformat())
 SITE_ID = 2 ** 52 + 12345
 

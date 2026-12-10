@@ -19,6 +19,9 @@ from test_plain_commands import (GMAIL, NY, TZ, Morning, at, change,  # noqa: F4
                                  nothing_he_shouldnt_see, plain_prompt)  # noqa: F401  (autouse)
 
 
+pytestmark = pytest.mark.cain_builds
+
+
 @pytest.fixture
 def m(ledger, tmp_path, clock):
     return Morning(ledger, tmp_path, clock)

@@ -115,6 +115,10 @@ WRITE_DEADLINE_S = 45
 # comes back on a card saying writes are paused.
 MAX_ABANDONED = 3
 ASKED = "job_change:"                  # 0.29.0: + a request id: the change Cain handed over for it (runner)
+# 0.29.0: with Cain in front, Cain builds every calendar change and hands it over: no model here reads one from his
+# message, and a receipt has no Undo or retry button (he says "undo that"). The card-for-everything path stays in the
+# code, off; tests of its machinery turn this off (tests/conftest.py), the new flow's tests leave it on.
+CAIN_BUILDS = True
 PAUSED = "calendar_change_paused:"     # + the request id of a change that came back on a paused card
 # A change the read back doesn't show, or one whose lease ran out, is read again in the background
 # this long after: about 30 seconds and 2 minutes on, then once more after the long window

@@ -249,12 +249,13 @@ class Runner:
         fired = rules.active_for_message(self.ledger, policy.MAX_RULES_PER_CALL)
         # 0.29.0: with Cain in front, a calendar change is never read from his message by a model here: Cain builds
         # it and hands it over (_start_change). The model only answers, asks, sets a writing rule or says no action.
-        family = self.family_add is not None and not self.answers_to_cain
-        change = self.calendar_change is not None and self.calendar_change.on() and not self.answers_to_cain
+        built = self._cain_builds()
+        family = self.family_add is not None and not built
+        change = self.calendar_change is not None and self.calendar_change.on() and not built
         system = prompts.system_prompt(now=now, tz=self.config.timezone, rules=fired,
                                        stage_at_least=self.config.stage_at_least,
                                        family_add=family, calendar_change=change)
-        if self.answers_to_cain:
+        if built:
             system += prompts.CAIN_BUILDS_CHANGES
         shape = self.ledger.get_meta(f"job_shape:{job['id']}")
         if shape:
@@ -306,6 +307,11 @@ class Runner:
         return True
 
     # -- a change Cain built and handed over (0.29.0) -------------------------------------------------
+    def _cain_builds(self) -> bool:
+        """0.29.0: Cain is in front and builds every calendar change himself (calendar_change.CAIN_BUILDS)."""
+        from . import calendar_change
+        return self.answers_to_cain and calendar_change.CAIN_BUILDS
+
     def _start_change(self, job, raw: str) -> None:
         """His request, as the change Cain built from his words: checked here in plain code, found on a fresh read of
         his calendars, and done with no card. A card comes only for a decision that is his alone: an event like it
@@ -623,7 +629,7 @@ class Runner:
                 self._reply(db, job, "That reads as a question about what something means, so I "
                                      "didn't change anything.")
             return
-        if self.answers_to_cain and body.get("effect_type") in (effects.CALENDAR_CHANGE, effects.FAMILY_ADD):
+        if self._cain_builds() and body.get("effect_type") in (effects.CALENDAR_CHANGE, effects.FAMILY_ADD):
             # 0.29.0: a calendar change never comes from a model's read of his message: Cain hands it over built.
             receipt["reason"] = "change_from_cain"
             self._to_cain(job, "no_action", receipt, "Not taken: a calendar change comes from you, built, never from "
