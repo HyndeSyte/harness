@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.7
+
+- Nothing you'll notice yet: part 5 of 8 of the one calendar sync. It adds the sync itself, which nothing starts yet, and lets Cain's handover name a change he built or an undo, which nothing reads yet.
+
 ## 0.27.6
 
 - Nothing you'll notice yet: part 4 of 8 of the one calendar sync. It adds how the sync writes its changes and checks them, and how an invitation update in your mail is read, not used yet.
