@@ -17,6 +17,7 @@
 - **Mail that would change your plan asks once.** An email saying an appointment was rescheduled no longer moves the note on your calendar by itself: one card shows the move, with Apply and Leave it. The card for a date from the kids' mail has Apply and Leave it too, and Apply puts it on Family at once.
 - **Invitation updates from the organizer apply by themselves.** When an invitation update or cancellation comes from the very person who organized an event already on your Gmail calendar, and it's newer than what you have, Harness changes or takes off that event with no card and tells you in a line. Any other sender, an older update, or a repeating event changes nothing. Each email is applied once.
 - **You can ask to change any Family event,** whoever put it there. An event on your Gmail calendar with other people invited still stays yours to change in your calendar app.
+- Fixed: this part now carries part 7's fixes after review, so an undo always rests on your message asking for it and asking twice undoes one change; its tests were brought up to date.
 
 ## 0.27.9
 

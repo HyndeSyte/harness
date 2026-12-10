@@ -196,9 +196,10 @@ class Morning:
     def handover(self, **kw):
         return self.send(Handover(**kw))
 
-    def undo(self, ref="last"):
-        """He says "undo that" to Cain, who hands the undo over."""
-        return self.send(Handover(paired=OWNER, undo=ref))
+    def undo(self, ref="last", text="undo that"):
+        """He says "undo that" to Cain, who hands the undo over with his message (part 7's fix: an undo needs it)."""
+        mid = self.he_says(text)
+        return self.send(Handover(paired=OWNER, undo=ref, message=mid))
 
     def tells(self, text, *outputs, **kw):
         """He says it to Cain; Cain hands it over; the model answers as scripted."""
