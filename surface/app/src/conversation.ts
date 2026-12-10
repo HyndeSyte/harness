@@ -18,6 +18,9 @@ export interface Sent {
   sent: string; // ISO, when he tapped Send
   state: "sending" | "sent" | "failed" | "delivered";
   failure?: Failure;
+  // The post's answer never came (no network answer, or it timed out): it may have reached home, so it is not
+  // confirmed yet, never failed, and Send again reuses its nonce.
+  unconfirmed?: boolean;
 }
 
 export const TALK_ALARM_MS = 3 * 60_000; // no word from home this long: "Home hasn't picked this up yet"
@@ -77,6 +80,7 @@ export function sentStatus(p: Sent, results: readonly AnswerResult[] | undefined
   if (r) return { text: r.why ?? "Home couldn't take it.", again: true, waiting: false };
   if (p.state === "failed") return { text: FAILED[p.failure ?? "other"], again: true, waiting: false };
   if (p.state === "sending") return { text: "Sending", again: false, waiting: true };
+  if (p.unconfirmed) return { text: "Not confirmed yet", again: true, waiting: false, unknown: true };
   const age = now.getTime() - Date.parse(p.sent);
   if (age >= RESEND_MS) return { text: "Not confirmed yet", again: true, waiting: false, unknown: true };
   if (age >= TALK_ALARM_MS) return { text: "Home hasn't picked this up yet", again: false, waiting: true };
