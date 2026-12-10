@@ -82,7 +82,7 @@
 //   Stop then goes onto a newer message, the notice's comes off.
 import { createHash } from "node:crypto";
 import { cainReasons, type CainHit, claimsReview, codesHits, mayHaveCode, recordItems, reviewedHits, shipWordsHits } from "../gate/cain";
-import { asksSomething, snowflakeTime } from "../gate/plugin";
+import { asksSomething, entryText, snowflakeTime } from "../gate/plugin";
 import { decideSend, type CardsView, type CardView, type Decision, type Writer } from "../gate/send";
 import { AT, check as gateCheck, type Context, fixedWhat, type Hit, hostsOnly, imperative, reasonParts, RULES, RULES_VERSION, whyOf } from "../gate/rules";
 import { keyOfRef, safeId } from "../review/core";
@@ -925,6 +925,11 @@ export interface Deps {
   // 0.28.0 review round 2: a site answer pressed earlier whose outcome the specialist's note gives now (site.ts settled).
   siteSettled?: (x: { nonce: string; card: string; label: string; state: SiteVerdict["state"]; why: string | null; open?: boolean }) => Promise<void> | void;
   siteRetryMs?: number;                                            // between tries of a site Ship's card edit and line (tests)
+  // Cain 0.29.0 (talking to Cain on the site, site.ts): each reply of Cain's that went out, with its text, so one that
+  // answers a message from his site joins the thread his site shows; and whether a Discord id is the copy of a message
+  // from his site the link posted in his DM (his words: the audit, replied and hisAt take it as his).
+  talkSent?: (n: { tool: "reply" | "edit"; ids: string[]; reply_to?: string; text?: string }) => Promise<unknown> | unknown;
+  siteSaid?: (id: string) => boolean;
   paired: () => string;                                            // who Cain is paired with
   log?: (line: string) => void;
   record?: () => RecordFiles;                                      // PENDING.md and the keeper's holds
@@ -1075,9 +1080,13 @@ export const REVIEW_EARLIER = "The review was of an earlier head of this change,
 // Cain 0.26.0: on the Ship card of a held change's cut head whose one cut check passed (review/cut.ts), above the last
 // round's Reviewed line and the cut check's own line: the cut named in one line.
 export const CUT_NAMED = "After the last review round, the parts its serious finding was about were cut from this change, and one outside check of the cut passed.";
+// Cain 0.28.9: under a cut card's lines, when the card's head isn't the cut head but only adds main to it (merge.ts onlyMain),
+// REVIEW_EARLIER's meaning for the cut.
+export const CUT_EARLIER = "The cut check was of the cut head, and this head only adds main to it.";
 // Cain 0.26.0, review round 2: whether a cut head's checks let its cut card go (null), or why not. Every required check
 // for main (merge.ts CHECKS, the plain card's own set, and pcjobs-windows when the head has it) must be present on
-// exactly the cut head and passed. An empty list, one missing a required check, or one that can't be read refuses it;
+// exactly the cut head and passed. 0.28.9: head is always the card's own head (the cut head, or a head that only adds
+// main to it), never borrowed from the cut head. An empty list, one missing a required check, or one that can't be read refuses it;
 // a failed check is named as failed, never as still running.
 export function cutChecksRefusal(review: string, head: string, runs: HeadChecks | "missing" | null, merged: boolean): string | null {
   if (merged) return `cut check ${review} stands only for an unmerged cut head whose checks passed: this head is merged already`;
@@ -1388,8 +1397,32 @@ export class Link {
     const msg = await this.post(words, [], replyTo ? { replyTo } : {});
     try { this.d.keeperSent?.(this.d.now()); } catch (e) { this.log(`couldn't note a keeper reply: ${String(e).slice(0, 80)}`); }
     await this.sent({ tool: "reply", ids: [String(msg.id)], question: asksSomething(words), call: `keeper-${String(msg.id)}`,
-      ...(replyTo ? { reply_to: replyTo } : {}) }, { background: true });
+      ...(replyTo ? { reply_to: replyTo } : {}), text: entryText(words) }, { background: true });
     return { status: "posted", message: String(msg.id), said: d.would === "fix" ? `Posted, with its wording fixed: ${fixedWhat(d.hits as Hit[])}.` : "Posted." };
+  }
+
+  // -- talking to Cain on the site (0.29.0, site.ts) -----------------------------
+  // A message he sent from his site, posted in his DM as he typed it (never through words(), so nothing of the gate
+  // changes it), silent (his own words: no buzz), with Discord's enforce_nonce on a nonce taken from his message's own
+  // scoped by its device (site.ts passes talk.ts talkKey: review round 1), so a retry after a crash comes back as the message already made. Not remembered among the link's messages: it is
+  // his writing (siteSaid), never a card or notice. Its id is the message's id from here on.
+  async siteTalk(text: string, nonce: string): Promise<{ id: string; chat_id: string; user: string; user_id: string }> {
+    const { owner, dm } = await this.identity();
+    const msg = await this.post(text, [], { nonce: stableNonce("site-talk", nonce), quiet: true });
+    return { id: String(msg.id), chat_id: dm, user: await this.ownerName(owner), user_id: owner };
+  }
+  private nameOf: string | null = null;
+  // His Discord user name, as his plugin's messages carry it (meta.user); his id when Discord doesn't say.
+  private async ownerName(owner: string): Promise<string> {
+    if (this.nameOf) return this.nameOf;
+    try {
+      const u = await this.rest("GET", `/users/${owner}`);
+      if (typeof u?.username === "string" && u.username) return (this.nameOf = u.username);
+    } catch (e) { this.log(`couldn't read his user name: ${String(e).slice(0, 80)}`); }
+    return owner;
+  }
+  private siteSaid(id: string): boolean {
+    try { return !!id && !!this.d.siteSaid?.(id); } catch { return false; }
   }
 
   // -- Stop everything ----------------------------------------------------------
@@ -2816,16 +2849,28 @@ export class Link {
       if (!rev.head) throw new Refusal(`review ${review} wasn't submitted for this pull request's head: submit it with pr and head`);
       if (rev.pr !== null && rev.pr.toLowerCase() !== pr.toLowerCase())
         throw new Refusal(`review ${review} was of another head or pull request: get a review of this head as it is now`);
-      // 0.26.0: a cut check (review/cut.ts) stands only for exactly the cut head it checked, of that very pull request,
-      // and only when it passed. A failed one leaves the change held: no second cut and no second check.
+      // 0.26.0: a cut check (review/cut.ts) stands only for the cut head it checked, of that very pull request, and only
+      // when it passed. A failed one leaves the change held: no second cut and no second check. 0.28.9: or for a head that
+      // only adds main to the cut head (merge.ts onlyMain, as for an ordinary earlier-head review), so a cut can catch up
+      // with main and land; its checks are judged on the card's head itself, and the landing reads onlyMain again.
       if (rev.cut) {
-        if (rev.pr === null || rev.pr.toLowerCase() !== pr.toLowerCase() || rev.head !== head)
-          throw new Refusal(`cut check ${review} was of another head or pull request: a cut check stands only for exactly the cut head it checked`);
+        if (rev.pr === null || rev.pr.toLowerCase() !== pr.toLowerCase())
+          throw new Refusal(`cut check ${review} was of another pull request: a cut check stands only for its own cut head, or a head that only adds main to it`);
         if (!rev.cut.pass)
           throw new Refusal(`cut check ${review} didn't pass, so the change stays held by his review rule: no Ship card, no second cut and no second check. Tell him in one line that it's held and why`);
         const answered = this.cutAnswered(review);
         if (answered) throw new Refusal(answered);
-        cutLines = [CUT_NAMED, `${rev.cut.last} ${REVIEW_READ}`, rev.line];
+        if (rev.head !== head) {
+          if (!this.d.onlyMain)
+            throw new Refusal(`cut check ${review} was of another head: a cut check stands only for its own cut head, or a head that only adds main to it`);
+          const only = await within(this.d.onlyMain(pr, rev.head, head).catch(() => null), this.d.onlyMainMs ?? ONLY_MAIN_MS);
+          if (only?.result === "no")
+            throw new Refusal(`cut check ${review} was of the cut head, and this head doesn't only add main to it (${only.why}): a cut check stands only for its own cut head, or a head that only adds main to it`);
+          if (only?.result !== "yes")
+            throw new Refusal(`cut check ${review} was of the cut head, and whether this head only adds main to it can't be read right now: try again in a minute`);
+          earlier = rev.head;
+        }
+        cutLines = [CUT_NAMED, `${rev.cut.last} ${REVIEW_READ}`, rev.line, ...(earlier ? [CUT_EARLIER] : [])];
       }
       // 0.19.6: a review of an earlier head of this same pull request stands for this head only when this head adds
       // nothing but merges of main to it (merge.ts onlyMain): read with git, the landing reads it again.
@@ -2915,7 +2960,7 @@ export class Link {
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
-      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW]), ...(earlier ? [REVIEW_EARLIER] : [])]), own, ...(earlier ? { reviewed: earlier } : {}) };
+      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])])]), own, ...(earlier ? { reviewed: earlier } : {}) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       // A held change's cut head never goes out on the plain card: without its lines and its checks it would be held.
@@ -2979,6 +3024,8 @@ export class Link {
   async replied(messageId: unknown): Promise<Record<string, unknown>> {
     const id = String(messageId ?? "").trim();
     if (!SNOWFLAKE.test(id)) throw new Refusal("needs his message's id (message_id in its tag)");
+    // Cain 0.29.0: a message he sent from his site (the link posted its copy in his DM) replies to nothing.
+    if (this.siteSaid(id)) return { status: "ok", reply_to: null, site: true, said: "A message from his site, not a reply to anything: read it on its own." };
     const { owner, dm } = await this.identity();
     const msg = await this.rest("GET", `/channels/${dm}/messages/${id}`);
     if (String(msg?.author?.id ?? "") !== owner) throw new Refusal("that isn't one of his messages in your DM");
@@ -3500,8 +3547,16 @@ export class Link {
     for (const [id, r] of Object.entries(sent)) if (r.at <= now - REMEMBER_MS) delete sent[id];
     // A reply to a message that is neither the link's nor Cain's: one of his, so he wrote then.
     const replyTo = typeof n?.reply_to === "string" && SNOWFLAKE.test(n.reply_to) ? n.reply_to : "";
-    if (replyTo && !s.messages[replyTo] && !sent[replyTo]) s.hisAt = Math.max(s.hisAt ?? 0, Math.min(now, snowflakeTime(replyTo)));
+    // Cain 0.29.0: the copy of a message from his site is his writing too, though the link posted it.
+    const his = !!replyTo && (this.siteSaid(replyTo) || (!s.messages[replyTo] && !sent[replyTo]));
+    if (his) s.hisAt = Math.max(s.hisAt ?? 0, Math.min(now, snowflakeTime(replyTo)));
     this.d.save(s);
+    // Cain 0.29.0: a reply answering a message from his site joins the thread his site shows (site.ts captured).
+    if (this.d.talkSent) {
+      const text = typeof n?.text === "string" ? n.text : undefined;
+      try { await this.d.talkSent({ tool, ids, ...(replyTo ? { reply_to: replyTo } : {}), ...(text !== undefined ? { text } : {}) }); }
+      catch (e) { this.log(`couldn't add a reply to the thread on his site: ${String(e).slice(0, 80)}`); }
+    }
     // A note sent again (its answer lost) is told once: the bypassed edit, and what the net found.
     // Which send it is comes from its tool call's own id (or a hash of its text): a second edit
     // of the same card is a send of its own, and is told too.
@@ -4564,7 +4619,7 @@ export class Link {
     };
     for (const m of seen) {
       const id = String(m.id), at = snowflakeTime(id), author = String(m?.author?.id ?? "");
-      if (author === owner) { skipped.his++; continue; }
+      if (author === owner || this.siteSaid(id)) { skipped.his++; continue; }   // 0.29.0: his site's messages are his writing
       if (author !== bot) { skipped.others++; continue; }
       if (buttonIds(m.components).some((x) => x.startsWith("perm:"))) { skipped.permission_prompts++; continue; }
       const content = withoutOutcome(String(m.content ?? ""));
@@ -4605,7 +4660,7 @@ export class Link {
           const target = s.messages[ref], there = byId.get(ref);
           // Unknown labels stay unknown; known ones count only while they were up.
           if (target) buttons = target.labels === undefined ? null : target.off != null && target.off <= at ? [] : target.labels;
-          else if (there && String(there.author?.id ?? "") === owner) answersHim = true;
+          else if (this.siteSaid(ref) || (there && String(there.author?.id ?? "") === owner)) answersHim = true;
           else if (there) buttons = labelsOf(there.components);
           else buttons = null;                             // can't tell what it answered
         }
