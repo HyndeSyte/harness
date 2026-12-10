@@ -4,8 +4,8 @@
 // enrollment with the device key and posts it; only his Add it tap in Discord pins them on the Pi.
 // Talking to Cain on the site (Cain 0.29.0, shared/talk.ts) adds a third: the box key (WebCrypto ECDH P-256, its
 // private half non-extractable), kept beside the device key. Its public half rides in envelopes the device key
-// signs, so his Add it tap vouches for it with no new tap. A device set up before it gets one the first time it
-// is loaded (withBox), never a new enrollment.
+// signs, so his Add it tap vouches for it with no new tap. Set-up makes it before the enrollment is posted. A
+// device set up before it gets one the first time it is loaded (withBox), never a new enrollment.
 import {
   ANSWER_V,
   COSE_ES256,
@@ -87,14 +87,44 @@ export async function loadDevice(idb: IDBFactory): Promise<StoredDevice | null> 
 export const saveDevice = (idb: IDBFactory, d: StoredDevice) => withStore(idb, "readwrite", (s) => s.put(d, KEY)).then(() => undefined);
 
 // The device with its box key: as it is when it has one, else with a new one made (private half non-extractable)
-// and saved beside the device key. Null when it can't be saved: the conversation then stays closed to this
-// device, and nothing else changes.
-export async function withBox(d: StoredDevice, save: (d: StoredDevice) => Promise<void>): Promise<StoredDevice | null> {
+// and added to the stored record in one readwrite transaction: the record is read again there, and the key goes
+// in only if it is still this device (same id and credential) with no box key yet; one already there is kept.
+// What it returns is the record as committed. Null, with nothing written, when the key can't be made or saved,
+// or the device was cleared or replaced meanwhile: the conversation then stays closed to this device.
+export async function withBox(idb: IDBFactory, d: StoredDevice): Promise<StoredDevice | null> {
   if (d.box) return d;
+  let box: CryptoKeyPair;
   try {
-    const next: StoredDevice = { ...d, box: await makeBoxPair() };
-    await save(next);
-    return next;
+    box = await makeBoxPair();
+  } catch {
+    return null;
+  }
+  try {
+    const db = await openDb(idb);
+    try {
+      return await new Promise<StoredDevice | null>((resolve, reject) => {
+        const t = db.transaction(STORE, "readwrite");
+        const s = t.objectStore(STORE);
+        let out: StoredDevice | null = null;
+        const r = s.get(KEY);
+        r.onsuccess = () => {
+          const cur: unknown = r.result;
+          if (!isStored(cur) || cur.id !== d.id || cur.credential !== d.credential) return;
+          if (cur.box) {
+            out = cur;
+            return;
+          }
+          const next: StoredDevice = { ...cur, box };
+          s.put(next, KEY);
+          out = next;
+        };
+        t.oncomplete = () => resolve(out);
+        t.onerror = () => reject(t.error);
+        t.onabort = () => reject(t.error);
+      });
+    } finally {
+      db.close();
+    }
   } catch {
     return null;
   }
@@ -156,6 +186,14 @@ export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
   if (!pk?.rawId || !spki) throw new SetUpError("nopasskey");
   const pair = (await crypto.subtle.generateKey(P256, false, ["sign", "verify"])) as CryptoKeyPair;
   const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+  // The box key before the post: a browser that can't make it posts nothing, so the Pi never holds an
+  // enrollment for a device that kept nothing.
+  let box: CryptoKeyPair;
+  try {
+    box = await makeBoxPair();
+  } catch {
+    throw new SetUpError("other");
+  }
   const enroll: Enroll = {
     v: ANSWER_V,
     purpose: PURPOSE_ENROLL,
@@ -170,7 +208,7 @@ export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
   if (envelopeProblem(envelope) !== null) throw new SetUpError("other");
   const posted = await (env.post ?? ((p, e) => postEnvelope(p, e)))(DEVICES_PATH, envelope);
   if (!posted.ok) throw new SetUpError(posted.failure);
-  return { pair, id: await deviceIdOf(raw), credential: enroll.passkey.id, code: await enrollCode(enroll), made: enroll.at, box: await makeBoxPair() };
+  return { pair, id: await deviceIdOf(raw), credential: enroll.passkey.id, code: await enrollCode(enroll), made: enroll.at, box };
 }
 
 // --- a strong answer ----------------------------------------------------------------------------

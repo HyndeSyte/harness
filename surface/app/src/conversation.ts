@@ -1,6 +1,6 @@
 // The conversation with Cain on the site (the talk-on-site spec, Cain 0.29.0), the parts that are plain
 // functions: what this device keeps of the messages it sent, each one's line (Sending, Delivered, a refusal's
-// plain why, Home hasn't picked this up yet, Send again), the thread as the sheet draws it, when to read the
+// plain why, Home hasn't picked this up yet, Not confirmed yet, Send again), the thread as the sheet draws it, when to read the
 // snapshot fast, and when to send the box note. The keys, the posts and the timers live in src/talking.tsx;
 // the sealing is shared with the Pi (surface/shared/talk.ts).
 import { NONCE_KEEP_MS } from "../../shared/answer";
@@ -8,8 +8,9 @@ import { ABOUT_MAX, TEXT_MAX, type Opened, type SealedEntry } from "../../shared
 import type { AnswerResult } from "../../shared/v6";
 import type { Failure } from "./answers";
 
-// A message this device sent, kept (localStorage) until it is old news. delivered: its entry was seen in the
-// thread (kept so, even once the thread has moved past it).
+// A message this device sent, kept (localStorage) until it is old news. delivered: home accepted it (its entry
+// was seen in the thread, or a signed "applied" result for its nonce), kept so even once the thread has moved
+// past it. Its nonce is the message's id: a retry of one whose fate is unknown sends the same one (againNonce).
 export interface Sent {
   nonce: string;
   about: string | null;
@@ -20,8 +21,8 @@ export interface Sent {
 }
 
 export const TALK_ALARM_MS = 3 * 60_000; // no word from home this long: "Home hasn't picked this up yet"
-// Home takes no message older than 10 minutes (shared/answer.ts CLOCK_SKEW_MS), so past this one that hasn't
-// arrived never will: its words stay here with Send again.
+// Past this with no word from home, a message's fate is unknown (it may have reached home with its result not
+// seen yet): Not confirmed yet, with Send again under the same message id.
 export const RESEND_MS = 10 * 60_000;
 export const TALK_FAST_MS = 10 * 60_000; // the snapshot is read fast this long after a send with no answer yet
 export const TALK_READ_MS = 5_000; // how fast: while the Talk sheet is open, and after a send
@@ -45,10 +46,12 @@ export function textProblem(text: string): "empty" | "long" | null {
 
 export interface Status {
   text: string;
-  // Send again shows (the post failed, home refused it, or it never arrived).
+  // Send again shows (the post failed, home refused it, or its fate is unknown).
   again: boolean;
   // Still on its way.
   waiting: boolean;
+  // Not confirmed yet: no word from home either way, so it may have arrived (a retry reuses its id).
+  unknown?: boolean;
 }
 
 const FAILED: Record<Failure, string> = {
@@ -62,24 +65,35 @@ const FAILED: Record<Failure, string> = {
   other: "It didn't send.",
 };
 
-// One sent message's line. Delivered from the thread (his entry carries this message's nonce); a refusal from
-// the signed answers list, by nonce, with home's plain why; until then Sending, then after three minutes that
-// home hasn't picked it up, and after ten that it wasn't delivered, his words kept for Send again.
+// One sent message's line. Delivered once home accepted it: its entry in the thread (state delivered) or a
+// matching signed "applied" result, even when the entry can't be opened, is closed or has rotated out. A
+// refusal from the signed answers list, by nonce, with home's plain why. Until either, Sending, then after
+// three minutes that home hasn't picked it up, and after ten that it isn't confirmed yet: time alone never
+// says it wasn't delivered.
 export function sentStatus(p: Sent, results: readonly AnswerResult[] | undefined, now: Date): Status {
   if (p.state === "delivered") return { text: "Delivered", again: false, waiting: false };
   const r = results?.find((x) => x.nonce === p.nonce);
-  if (r && r.state !== "applied") return { text: r.why ?? "Home couldn't take it.", again: true, waiting: false };
+  if (r?.state === "applied") return { text: "Delivered", again: false, waiting: false };
+  if (r) return { text: r.why ?? "Home couldn't take it.", again: true, waiting: false };
   if (p.state === "failed") return { text: FAILED[p.failure ?? "other"], again: true, waiting: false };
   if (p.state === "sending") return { text: "Sending", again: false, waiting: true };
   const age = now.getTime() - Date.parse(p.sent);
-  if (age >= RESEND_MS) return { text: "Not delivered. Your message is kept here.", again: true, waiting: false };
+  if (age >= RESEND_MS) return { text: "Not confirmed yet", again: true, waiting: false, unknown: true };
   if (age >= TALK_ALARM_MS) return { text: "Home hasn't picked this up yet", again: false, waiting: true };
   return { text: "Sending", again: false, waiting: true };
 }
 
+// The id a Send again goes with: a new one only when home refused this one (it has seen it, so the same id would
+// be refused again); otherwise (a failed post, or a fate not known) the same one, so home can tell it is the
+// same message.
+export function againNonce(p: Sent, results: readonly AnswerResult[] | undefined, fresh: () => string): string {
+  return results?.some((x) => x.nonce === p.nonce && x.state !== "applied") ? fresh() : p.nonce;
+}
+
 // One line of the conversation as the sheet draws it, oldest first:
-// - entry: an entry this device opened, his or Cain's; mine when this device sent it (its nonce), and
-//   delivered when it is his newest with nothing from Cain after it yet (so "Delivered" shows under it);
+// - entry: an entry this device opened, his or Cain's; mine when this device sent it (its nonce), and then
+//   delivered (it is in the thread, so home accepted it). A later entry from Cain isn't taken as the answer to
+//   it: nothing links an answer to the message it answers yet;
 // - closed: an entry this device can't open (sent before it could read the conversation);
 // - sent: a message this device sent that isn't in the thread (on its way, refused or never arrived).
 export type Line =
@@ -98,7 +112,6 @@ export function linesOf(
   const nonces = new Set(sends.map((s) => s.nonce));
   const arrived = new Set<string>();
   const out: Line[] = [];
-  let lastYou = -1;
   for (const e of opened) {
     if (!e.open) {
       out.push({ kind: "closed", id: e.id, at: e.at });
@@ -107,12 +120,8 @@ export function linesOf(
     const o = e.open;
     const mine = o.from === "you" && !!o.nonce && nonces.has(o.nonce);
     if (mine) arrived.add(o.nonce!);
-    if (o.from === "you") lastYou = out.length;
-    out.push({ kind: "entry", id: o.id, at: o.at, from: o.from, about: o.about, text: o.text, mine, delivered: false });
+    out.push({ kind: "entry", id: o.id, at: o.at, from: o.from, about: o.about, text: o.text, mine, delivered: mine });
   }
-  // "Delivered" under his newest entry from this device while Cain hasn't answered after it.
-  const last = out[lastYou];
-  if (last?.kind === "entry" && last.mine && !out.slice(lastYou + 1).some((l) => l.kind === "entry" && l.from === "cain")) out[lastYou] = { ...last, delivered: true };
   const waiting = sends
     .filter((s) => !arrived.has(s.nonce) && s.state !== "delivered" && now.getTime() - Date.parse(s.sent) < SHOW_UNSENT_MS)
     .sort((a, b) => Date.parse(a.sent) - Date.parse(b.sent));
@@ -127,15 +136,12 @@ export function arrivedNonces(opened: readonly { open: Opened | null }[]): Set<s
   return out;
 }
 
-// Whether to read the snapshot fast: a message sent in the last TALK_FAST_MS that home hasn't refused, and
-// that hasn't arrived yet or has no answer from Cain after it yet.
-export function hurryTalk(sends: readonly Sent[], opened: readonly { open: Opened | null }[], results: readonly AnswerResult[] | undefined, now: Date): boolean {
+// Whether to read the snapshot fast: a message sent in the last TALK_FAST_MS that didn't fail and home hasn't
+// refused. It ends on that timer alone: an entry from Cain isn't taken as the answer to a particular message.
+export function hurryTalk(sends: readonly Sent[], results: readonly AnswerResult[] | undefined, now: Date): boolean {
   return sends.some((s) => {
     if (s.state === "failed" || now.getTime() - Date.parse(s.sent) >= TALK_FAST_MS) return false;
-    if (results?.some((r) => r.nonce === s.nonce && r.state !== "applied")) return false;
-    const i = opened.findIndex((e) => e.open?.from === "you" && e.open.nonce === s.nonce);
-    if (i < 0) return true;
-    return !opened.slice(i + 1).some((e) => e.open?.from === "cain");
+    return !results?.some((r) => r.nonce === s.nonce && r.state !== "applied");
   });
 }
 
@@ -175,8 +181,20 @@ export function readSent(store: Pick<Storage, "getItem"> | null | undefined, now
   }
 }
 
-export function writeSent(store: Pick<Storage, "setItem"> | null | undefined, list: readonly Sent[]): void {
+// Whether the local copy was written. When it wasn't (no storage, quota), the sheet keeps his words in the box
+// and says NOT_KEPT; words that say a message is kept here show only after a write that went.
+export type Kept = { kept: true } | { kept: false; told: string };
+export const NOT_KEPT = "This device couldn't keep a copy, so your words stay in the box.";
+
+export function writeSent(store: Pick<Storage, "setItem"> | null | undefined, list: readonly Sent[]): Kept {
+  if (!store) return { kept: false, told: NOT_KEPT };
   try {
-    store?.setItem(SENT_KEY, JSON.stringify(list.slice(0, SENT_MAX)));
-  } catch {}
+    store.setItem(SENT_KEY, JSON.stringify(list.slice(0, SENT_MAX)));
+    return { kept: true };
+  } catch {
+    return { kept: false, told: NOT_KEPT };
+  }
 }
+
+// What stays in the box after a send: his words when the local copy wasn't kept, else nothing.
+export const draftAfter = (k: Kept, draft: string): string => (k.kept ? "" : draft);
