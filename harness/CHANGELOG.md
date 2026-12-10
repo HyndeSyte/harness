@@ -3,6 +3,7 @@
 ## 0.27.8
 
 - Nothing you'll notice yet: part 6 of 8 of the one calendar sync. It adds the parts of Harness that let a calendar change you ask for just happen, all switched off for now.
+- Fixed after review: "from now on" about one event no longer lets a repeating change for another event through; Apply on a moved date from your mail moves only the note its card showed, and tells you if that note changed instead of moving another; and saying "undo that" twice undoes one change.
 
 ## 0.27.7
 

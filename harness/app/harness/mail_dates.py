@@ -193,6 +193,7 @@ _GENERIC = frozenset({"pay", "bill", "due", "payment", "renews", "renewal", "ren
                       "before", "with", "drop", "off", "at", "in", "is", "be", "auto"})
 MOVED = "moved"                       # a found row's batch while it waits: the email reschedules it
 MOVE_OK = "move_ok"                   # 0.28.0: its move, after his Apply on the card that asked
+MOVE_ASKED = "mail_move_asked:"       # review fix: + the new row's key: {"old": the note the card named, "etag"}
 BUSY, HIS = 1, 2                      # mail_dates.busy: written busy; changed by him, so left alone
 RULES = "4"                           # what's found under older rules is found again under these
 AGAIN_EVERY = timedelta(hours=1)      # the look-up of emails behind appointments already written
@@ -756,6 +757,7 @@ class MailDates:
         self.chat_id: int | None = None
         self._future: Future | None = None
         self._listed = False
+        self._versions: dict[str, str] = {}   # review fix: a note _movable found, by its key: the version it read
         self._warned: tuple[str, datetime] | None = None   # the last failure logged: its kind, when
         self._read_at: float | None = None                  # the last read of what waits to be told
         # Puts one date on Family as a calendar change, at his tap (controller._mail_to_family):
@@ -1234,12 +1236,17 @@ class MailDates:
             if state != "ok" or e.get("status") == "cancelled" or e.get("summary") != title(was) \
                     or not google_cal.note_placed(e, was.day, self._start_at(old, was.day)):
                 continue                           # gone, or his now: leave it be
+            self._versions[old["key"]] = e.get("etag") or ""
             return old, e
         return False
 
-    def _ask_move(self, row, old, day: date) -> None:
+    def _ask_move(self, row, old, day: date, etag: str | None = None) -> None:
         """0.28.0: an email that says something was rescheduled is prose, so it never moves anything on his calendar
-        by itself: one card names the move, with Apply (it moves at once) and Leave it (nothing moves)."""
+        by itself: one card names the move, with Apply (it moves at once) and Leave it (nothing moves). Review fix:
+        the card binds the note it names and the version of it the card showed (from _movable when not given), and
+        Apply moves only that (_move_asked)."""
+        if etag is None:
+            etag = self._versions.get(old["key"], "")
         was = Found(old["what"], date.fromisoformat(old["day"]), old["kind"], at=_at(old))
         now = Found(row["what"], day, row["kind"], at=_at(row))
         text = (f"<b>From your mail, a new date:</b>\n{render.escape(title(was))}, {was.day:%a %b} {was.day.day}"
@@ -1252,6 +1259,7 @@ class MailDates:
                                      ttl_s=ASK_TTL_S, db=db)
                 buttons.append((label, choices.callback_data(nonce), nonce))
             db.execute("UPDATE mail_dates SET state='ask_move' WHERE key=? AND state='found'", (row["key"],))
+            self.ledger.set_meta(f"{MOVE_ASKED}{row['key']}", json.dumps({"old": old["key"], "etag": etag}), db)
             self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text),
                                 buttons=[[(label, data) for label, data, _ in buttons]],
                                 binds=[{"type": "choice", "nonce": n} for _, _, n in buttons], db=db)
@@ -1272,12 +1280,47 @@ class MailDates:
 
     def _move(self, address: str, row, day: date) -> bool | None:
         """A rescheduled email moves the note from the date it replaces, so the old day doesn't
-        keep a stale one, once he chose Apply on its card. True: moved; False: nothing of ours to move (or he changed
-        it, which makes it his); None: Google can't say."""
+        keep a stale one, once he chose Apply on its card. True: moved (after his Apply: or settled, nothing moved,
+        told); False: nothing of ours to move (or he changed it, which makes it his); None: Google can't say."""
+        if row["batch"] == MOVE_OK:
+            return self._move_asked(address, row, day)
         got = self._movable(address, row, day)
         if not got:
             return got
         old, e = got
+        kind = self._write_move(address, row, day, old, e.get("etag"))
+        if kind != "ok":
+            return None if kind == "unknown" else False
+        return True
+
+    def _move_asked(self, address: str, row, day: date) -> bool | None:
+        """Review fix: his Apply moves only the note its card named, and only as the card showed it (a write guarded
+        by that version). Gone or changed since: nothing moves, nothing else is picked and nothing is added; the row
+        is settled and he is told in one line. True: settled; None: Google can't say (tried again next tick)."""
+        try:
+            asked = json.loads(self.ledger.get_meta(f"{MOVE_ASKED}{row['key']}") or "{}")
+        except ValueError:
+            asked = {}
+        old = None
+        if isinstance(asked, dict) and asked.get("old") and asked.get("etag"):
+            old = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=? AND state='live'",
+                                         (asked["old"],)).fetchone()
+        kind = self._write_move(address, row, day, old, asked["etag"]) if old is not None else "changed"
+        if kind == "unknown":
+            return None
+        if kind != "ok":
+            named = title(Found(row["what"], day, row["kind"]))
+            with self.ledger.tx() as db:
+                db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
+                self.ledger.event("mail_date_move_refused", {"to": row["day"]}, db=db)
+                if self.chat_id is not None:
+                    self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                        f"Nothing moved for {render.escape(named)}: the event changed since the card, so I left "
+                        "it as it is."))
+        return True
+
+    def _write_move(self, address: str, row, day: date, old, etag: str | None) -> str:
+        """The note `old` moved to `day` as this email says, guarded by `etag`. Google's answer's kind."""
         start = self._start_at(row, day)
         busy = self._real(row) and start is not None
         place = (self._place_for(row) or old["shown"]) if busy else ""
@@ -1285,9 +1328,9 @@ class MailDates:
                   **google_cal.note_span(day, start), "reminders": {"useDefault": start is not None}}
         if busy:                               # the new email's time, and its place when it has one
             fields.update(transparency="opaque", **({"location": place} if place else {}))
-        out = self.google.change(address, old["event_id"], fields, e.get("etag"))
+        out = self.google.change(address, old["event_id"], fields, etag)
         if out.kind != "ok":
-            return None if out.kind == "unknown" else False
+            return out.kind
         with self.ledger.tx() as db:
             # Its batch stays, so the Undo on the message that first told it still takes it off.
             db.execute("UPDATE mail_dates SET day=?, what=?, at=?, busy=?, shown=?, place=?, told='moved',"
@@ -1297,7 +1340,7 @@ class MailDates:
                         iso(self.ledger.now()), old["key"]))
             db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
             self.ledger.event("mail_date_moved", {"from": old["day"], "to": row["day"]}, db=db)
-        return True
+        return "ok"
 
     def _already(self, row) -> bool:
         """The same thing from two emails (an order and its shipping notice, two insurers' notes

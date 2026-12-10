@@ -878,3 +878,44 @@ def test_a_note_rerun_keeps_its_place_in_the_ledger(m):
 def test_the_model_leaves_which_event_questions_to_the_code():
     from harness import prompts
     assert "Never use it to ask which event he means" in prompts.PROPOSAL_CHANGE
+
+
+# -- review fixes (one calendar sync, part 6) -------------------------------------------------------------------
+
+def test_a_standing_phrase_about_one_event_never_clears_a_series_change_for_another():
+    from harness.calendar_change import scope_guard
+    words = "Move PT to Friday this week; from now on soccer is Tuesdays"
+    pt_end = {"calendar": "gmail", "op": "end_series", "title": "PT", "dates": "2026-11-11", "start": "", "end": "",
+              "days": "", "until": "", "location": "", "every": "", "kind": ""}
+    pt_new = {"calendar": "gmail", "op": "add_series", "title": "PT", "dates": "", "start": at(12, day=13).isoformat(),
+              "end": at(13, day=13).isoformat(), "days": "FR", "until": "", "location": "", "every": "1", "kind": ""}
+    soccer = {"calendar": "gmail", "op": "add_series", "title": "Soccer", "dates": "",
+              "start": at(17, day=17).isoformat(), "end": at(18, day=17).isoformat(), "days": "TU", "until": "",
+              "location": "", "every": "1", "kind": ""}
+    run, decide, notes = scope_guard([pt_end, pt_new, soccer], words)
+    assert decide == []
+    assert soccer in run                                                    # his words say soccer repeats
+    pt = [c for c in run if c["title"] == "PT"]
+    assert [c["op"] for c in pt] == ["remove", "add"] and all(c["days"] == "" for c in pt)   # PT: that one day
+    assert len(notes) == 2 and all("PT" in n for n in notes)
+    # A bounded series and a plain move stay as they are, phrase or not.
+    bounded = {**soccer, "until": "2026-12-15"}
+    move = change("gmail", "move", "PT", start=at(11, 30).isoformat(), end=at(12, 30).isoformat())
+    assert scope_guard([bounded, move], "soccer Tuesdays until Dec 15, and PT at 11:30") == ([bounded, move], [], [])
+
+
+def test_two_undo_that_in_a_row_undo_one_change(m):
+    dentist = change("gmail", "add", "Dentist", dates="", start=at(15).isoformat(), end=at(16).isoformat())
+    assert m.tells("add the dentist 3 to 4 today", ask(dentist))["status"] == "executed"
+    assert m.tells("PT moved to 11:30 today", ask(MOVE_PT))["status"] == "executed"
+    assert m.gmail_times(PT_ID) == ("11:30", "12:30")
+    first = m.cc.undo_by_words("last")
+    assert first[0] == "undoing" and first[2] is not None
+    second = m.cc.undo_by_words("last")                     # while the first is still requested
+    assert second == ("undoing", "That undo is already under way.", None)
+    for _ in range(4):
+        m.c.tick()
+    assert m.gmail_times(PT_ID) == ("12:00", "13:00")
+    assert [e for e in m.gmail.events.values() if e.get("summary") == "Dentist" and e.get("status") != "cancelled"]
+    states = [r[0] for r in m.ledger.db.execute("SELECT undo_state FROM calendar_changes ORDER BY created_at, rowid")]
+    assert states[0] == "open" and states[1] != "open", states

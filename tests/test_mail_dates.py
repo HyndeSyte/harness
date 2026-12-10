@@ -1128,3 +1128,64 @@ def test_skip_puts_it_on_no_calendar(g):
     assert g.md.on_choice(c["kind"], c["target"]).startswith("Skipped: On: Soccer practice")
     g.md.run(paused=False)
     assert g.google.live() == {}
+
+
+# -- review fix (one calendar sync, part 6): Apply moves only the note its card named, as the card showed it ---------
+
+TWO_SERVICES = [{"what": "Service appointment at Valley Motors", "date": "2026-11-13", "kind": "appointment"},
+                {"what": "Service appointment at Valley Motors", "date": "2026-12-11", "kind": "appointment"}]
+
+
+def _asked_move(g, monkeypatch):
+    """Two monthly notes sharing a name; an email reschedules "the" service: its card asks about the first."""
+    rig_mail(g, [msg(1, "Your service appointment")], {"Your service appointment": TWO_SERVICES})
+    read(g)
+    notes = {e["start"]["date"]: uid for uid, e in g.google.live().items()}
+    assert sorted(notes) == ["2026-11-13", "2026-12-11"]
+    g.box.messages.append(msg(2, "Appointment rescheduled"))
+    g.engine.answers["Appointment rescheduled"] = [{"what": "Service appointment at Valley Motors",
+                                                   "date": "2026-11-20", "kind": "appointment",
+                                                   "rescheduled": True}]
+    with monkeypatch.context() as mp:                  # found, not yet written: the card asks first (part 8)
+        mp.setattr(MailDates, "_write_found", lambda self: None)
+        read(g)
+    row = g.ledger.db.execute("SELECT * FROM mail_dates WHERE state='found'").fetchone()
+    day = date.fromisoformat(row["day"])
+    old, _ = g.md._movable(GMAIL, row, day)
+    assert old["day"] == "2026-11-13"
+    g.md._ask_move(row, old, day)
+    g.c.outbox.flush()
+    data = next(d for r in g.bot.sent[-1][2] for lab, d in r if lab == "Apply")
+    c = g.ledger.db.execute("SELECT kind, target FROM choices WHERE nonce=?", (choices.parse(data),)).fetchone()
+    assert g.md.on_choice(c["kind"], c["target"]).startswith("Moving ")
+    return notes, row["key"], day
+
+
+def _move_now(g, key, day):
+    row = g.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
+    return g.md._move(GMAIL, row, day)
+
+
+def test_apply_moves_the_note_its_card_named(g, monkeypatch):
+    notes, key, day = _asked_move(g, monkeypatch)
+    assert _move_now(g, key, day) is True
+    assert g.google.events[notes["2026-11-13"]]["start"] == {"date": "2026-11-20"}
+    assert g.google.events[notes["2026-12-11"]]["start"] == {"date": "2026-12-11"}
+
+
+def test_apply_after_the_note_changed_moves_nothing_picks_no_other_and_says_so(g, monkeypatch):
+    notes, key, day = _asked_move(g, monkeypatch)
+    first, second = notes["2026-11-13"], notes["2026-12-11"]
+    g.google.hand_edit(first, summary="Car service, moved by me")       # changed since the card
+    before = {uid: dict(e) for uid, e in g.google.events.items()}
+    g.c.outbox.flush()
+    told = len(g.bot.sent)
+    assert _move_now(g, key, day) is True                                # settled, nothing written
+    assert g.google.events == before and len(g.google.live()) == 2      # the other note untouched, nothing added
+    assert g.google.events[second]["start"] == {"date": "2026-12-11"}
+    assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "skipped"
+    g.c.outbox.flush()
+    assert len(g.bot.sent) == told + 1 and "Nothing moved" in g.bot.sent[-1][1]
+    assert "the event changed" in g.bot.sent[-1][1]
+    g.md.run(paused=False)
+    assert g.google.events == before
