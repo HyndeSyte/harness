@@ -1,6 +1,6 @@
 // Cain 0.29.0: talking to Cain on the site, the Pi's side (link/site.ts settleTalk and captured, link/talk.ts, the
 // seam in link/core.ts, the broker's hand-over in discord/broker.ts and discord/site-in.ts, and gate/plugin.ts
-// entryText). A fake Worker queue, fake device keys and box keys, and the link rig; no real token or key is read.
+// entryParts). A fake Worker queue, fake device keys and box keys, and the link rig; no real token or key is read.
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
@@ -17,7 +17,7 @@ import { revOf } from "../rootfs/opt/cain/link/site";
 import { TalkStore, talkFileProblem } from "../rootfs/opt/cain/link/talk";
 import { envelopeDigest, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
 import { TALK_BYTES_MAX, talkKey, talkTag } from "../rootfs/opt/cain/link/talk";
-import { entryParts, entryText } from "../rootfs/opt/cain/gate/plugin";
+import { entryParts } from "../rootfs/opt/cain/gate/plugin";
 import { noteOf, partNotes } from "../rootfs/opt/cain/hooks/discord-sent";
 import { BrokerSession } from "../rootfs/opt/cain/discord/broker";
 import { dropProblem, SITE_IN_KEEP_MS, SiteInbox } from "../rootfs/opt/cain/discord/site-in";
