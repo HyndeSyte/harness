@@ -153,8 +153,8 @@ recent answers' outcomes and the names of the owner's devices. The owner's signe
 the Worker for the Pi to read: at most 200, each kept 7 days at most (since Cain 0.28.5 the same queue also takes the owner's
 messages to Cain from the site, sealed for the Pi's inbox key, `shared/talk.ts`); since Cain 0.28.6 the exporter can also put the conversation in the
 snapshot, sealed so only the Pi and his devices can read it, its oldest entries dropped past 256 KB (the link
-doesn't write it yet); the site keeps sent answers in the
-browser's localStorage and the device key in IndexedDB (no expiry found). On the exporting machine:
+doesn't write it yet); the site keeps sent answers, and the messages to Cain sent from that device (at most 100, each
+about 8 days, `surface/app/src/conversation.ts`), in the browser's localStorage and the device key in IndexedDB (no expiry found). On the exporting machine:
 the name and term lists, the dry run report of private words (0600), the signed bytes and upload state,
 with no expiry found; the signing key. The app stores nothing. Logs carry statuses and alarm lines
 only. Cloudflare Access sign-in logs (his email): retention unknown.
