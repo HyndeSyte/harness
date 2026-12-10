@@ -8,8 +8,9 @@
 //                         for, so site.json changes only when an entry or the devices change (sealing draws fresh IVs).
 //                         Beside them, the ids of his messages from his site (`said`), kept SAID_KEEP_MS: his writing,
 //                         though the link posted them.
-//   /data/site-talk/in/<nonce>.json  each message of his waiting for Cain's session (root, 0700 folder, 0600 file):
-//                         the broker hands it over and the link deletes it once a reply to it is captured.
+//   /data/site-talk/in/<tag>.json  each message of his waiting for Cain's session (root, 0700 folder, 0600 file), named by
+//                         talkTag (its device, purpose and nonce): the broker hands it over, and the link deletes it
+//                         only on the broker's receipt for that message (site.ts handed).
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -18,7 +19,6 @@ import { type Entry, type SealedEntry, sealEntry, type Talk, THREAD_KEEP_MS, THR
 import { checkFolder } from "../probe/folder";
 
 export const TALK_BYTES_MAX = 256 * 1024;            // the sealed talk in site.json stays under this: the oldest go first
-export const ANSWER_WINDOW_MS = 30 * 60_000;         // a reply with no reply_to answers a site message waiting this long at most
 export const SAID_KEEP_MS = 35 * 24 * 3600_000;      // his site's message ids, kept past the gate's 30-day replay
 export const TALK_FAST_MS = 10 * 60_000;             // the queue is read every 5 seconds this long after any thread activity
 export const SITE_TALK_IN = "/data/site-talk/in";
@@ -30,6 +30,7 @@ export interface Kept extends Entry {
   answers?: string;                // Cain's: the id of his entry it answers
   parts?: string[];                // Cain's: every Discord id of a reply sent in parts (the entry's id is the first)
   sealed?: { sig: string; s: SealedEntry };
+  drop?: string;                   // his: the name of its drop for the broker (talkTag), retired on the broker's receipt
 }
 export interface TalkFile { v: 1; entries: Kept[]; said: Record<string, number> }
 
@@ -66,15 +67,44 @@ export class TalkStore {
       return (this.keyCache = { priv, inbox });
     } catch { return null; }
   }
+  // Review round 1: an empty thread only when there is no file yet. A file that can't be read, or isn't a thread, throws
+  // (TalkDamaged), and nothing here writes over it: the caller raises the alarm and the file stays as it is for a look.
   read(): TalkFile {
-    try {
-      const f = JSON.parse(readFileSync(this.path, "utf8"));
-      if (f && f.v === 1 && Array.isArray(f.entries)) return { v: 1, entries: f.entries, said: f.said && typeof f.said === "object" ? f.said : {} };
-    } catch { /* none yet, or damaged: an empty thread */ }
-    return { v: 1, entries: [], said: {} };
+    let raw: string;
+    try { raw = readFileSync(this.path, "utf8"); }
+    catch (e: any) {
+      if (e?.code === "ENOENT") return { v: 1, entries: [], said: {} };
+      throw new TalkDamaged(`talk.json can't be read (${String(e?.code ?? "an error")})`);
+    }
+    let f: any;
+    try { f = JSON.parse(raw); } catch { throw new TalkDamaged("talk.json isn't JSON"); }
+    const why = talkFileProblem(f);
+    if (why) throw new TalkDamaged(`talk.json isn't a thread (${why})`);
+    return { v: 1, entries: f.entries, said: f.said };
   }
   save(f: TalkFile): void { writeSecret(this.path, JSON.stringify(f)); }
 }
+
+export class TalkDamaged extends Error {}
+// Why a parsed talk.json isn't one this file writes, or null.
+export function talkFileProblem(f: any): string | null {
+  const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
+  if (!obj(f) || f.v !== 1) return "not v 1";
+  if (!Array.isArray(f.entries)) return "entries: not a list";
+  for (const e of f.entries) {
+    if (!obj(e) || typeof e.id !== "string" || (e.from !== "you" && e.from !== "cain") || typeof e.at !== "string" || typeof e.text !== "string" || typeof e.key !== "string")
+      return "entries: not an entry";
+  }
+  if (!obj(f.said) || !Object.values(f.said).every((v) => Number.isFinite(v))) return "said: not ids and times";
+  return null;
+}
+
+// Review round 1: one message's own name beyond his site's nonce, so the same nonce from two devices, or a message and a
+// box note, never meet. `talkKey` keys the nonce ledger and the posting marker; `talkTag` (32 hex digits) names the drop.
+export type TalkPurpose = "message" | "box";
+export const talkKey = (device: string, purpose: TalkPurpose, nonce: string) => `${purpose}:${device}:${nonce}`;
+export const talkTag = (device: string, purpose: TalkPurpose, nonce: string) =>
+  createHash("sha256").update(`talk\0${purpose}\0${device}\0${nonce}`).digest("hex").slice(0, 32);
 
 // The thread kept to its bounds: the newest THREAD_MAX, none older than THREAD_KEEP_MS; his site's ids SAID_KEEP_MS.
 export function pruneTalk(f: TalkFile, now: number): void {
@@ -115,16 +145,17 @@ export interface Drop { chat_id: string; message_id: string; user: string; user_
 
 // The folder the drops go in, root's alone (0700, its parents not writable by others: probe/folder.ts). `check` is the
 // folder check, for the tests.
-export function writeDrop(dir: string, nonce: string, d: Drop, check: (dir: string) => void = checkFolder): void {
+export function writeDrop(dir: string, tag: string, d: Drop, check: (dir: string) => void = checkFolder): void {
   check(join(dir, ".."));
   check(dir);
-  const path = join(dir, `${nonce}.json`);
+  if (!/^[0-9a-f]{32}$/.test(tag)) throw new Error("not a drop's name");
+  const path = join(dir, `${tag}.json`);
   const tmp = `${path}.tmp`;
   rmSync(tmp, { force: true });
   writeFileSync(tmp, JSON.stringify(d), { mode: 0o600, flag: "wx" });
   chmodSync(tmp, 0o600);
   renameSync(tmp, path);
 }
-export function dropGone(dir: string, nonce: string): void {
-  if (/^[0-9a-f]{32}$/.test(nonce)) rmSync(join(dir, `${nonce}.json`), { force: true });
+export function dropGone(dir: string, tag: string): void {
+  if (/^[0-9a-f]{32}$/.test(tag)) rmSync(join(dir, `${tag}.json`), { force: true });
 }

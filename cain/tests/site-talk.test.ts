@@ -12,8 +12,11 @@ import {
   type BoxNote, boxBytes, CUT_TAIL, ENTRY_TEXT_MAX, makeBoxPair, type Message, messageBytes, openEntry, rawOf, sealMessage, talkProblem, THREAD_MAX,
 } from "../rootfs/opt/cain/surface/shared/talk";
 import { SUPPRESS_NOTIFICATIONS, stableNonce } from "../rootfs/opt/cain/link/core";
-import { POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
-import { TALK_BYTES_MAX } from "../rootfs/opt/cain/link/talk";
+import { bytesOf } from "../rootfs/opt/cain/surface/shared/answer";
+import { revOf } from "../rootfs/opt/cain/link/site";
+import { TalkStore } from "../rootfs/opt/cain/link/talk";
+import { envelopeDigest, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
+import { TALK_BYTES_MAX, talkKey, talkTag } from "../rootfs/opt/cain/link/talk";
 import { entryText } from "../rootfs/opt/cain/gate/plugin";
 import { BOT, DM, MIN, OWNER, rig } from "./link-rig";
 
@@ -63,12 +66,15 @@ async function setup() {
   const store = new SiteStore(dir);
   const q = worker();
   const logs: string[] = [];
+  const alarms = { raised: [] as string[], cleared: 0, at: [] as string[] };   // at: talk.json's bytes when each was raised
   const site = new SiteAnswers({
     link: { siteTap: (a) => r.link.siteTap(a), siteNote: (c, t) => r.link.siteNote(c, t), enrollCard: (e) => r.link.enrollCard(e),
       siteTalk: (text, n) => r.link.siteTalk(text, n) },
     load: () => r.state(), store, now: () => r.t.now, fetch: q.fetch as any,
     tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: (l) => { logs.push(l); },
     talkIn, folder: (d) => { folders.push(d); mkdirSync(d, { recursive: true }); },
+    alarm: (cause) => { alarms.raised.push(cause); alarms.at.push(existsSync(store.talk.path) ? readFileSync(store.talk.path, "utf8") : ""); },
+    clearAlarm: () => { alarms.cleared++; },
   });
   hold.site = site;
   store.markLive(r.t.now);
@@ -95,7 +101,7 @@ async function setup() {
     const t = store.site().talk!;
     return Promise.all(t.thread.map((e) => openEntry(d.box.privateKey, t.inbox, d.id, e)));
   };
-  return { r, store, q, site, logs, pin, message, boxNote, posts, thread, drops, opened, inbox, talkIn, folders, dir };
+  return { r, store, q, site, logs, alarms, pin, message, boxNote, posts, thread, drops, opened, inbox, talkIn, folders, dir };
 }
 
 describe("0.29.0: a message from his site, settled", () => {
@@ -112,15 +118,16 @@ describe("0.29.0: a message from his site, settled", () => {
     expect(p.length).toBe(1);
     expect(p[0].body.content).toBe(`From your site: ${text}`);
     expect(p[0].body.flags & SUPPRESS_NOTIFICATIONS).toBe(SUPPRESS_NOTIFICATIONS);
-    expect(p[0].body.nonce).toBe(stableNonce("site-talk", env.message.nonce));
+    expect(p[0].body.nonce).toBe(stableNonce("site-talk", talkKey(d.id, "message", env.message.nonce)));
     expect(p[0].body.enforce_nonce).toBe(true);
     expect(p[0].body.allowed_mentions).toEqual({ parse: [] });
     const id = t.r.last().id;
     expect(t.r.state().messages[id]).toBeUndefined();                   // never a card or notice of the link's
     expect(t.site.saidOnSite(id)).toBe(true);
     // The drop for the broker: root's file, its fields exactly, his own time.
-    expect(t.drops()).toEqual([`${env.message.nonce}.json`]);
-    const drop = JSON.parse(readFileSync(join(t.talkIn, `${env.message.nonce}.json`), "utf8"));
+    const tag = talkTag(d.id, "message", env.message.nonce);
+    expect(t.drops()).toEqual([`${tag}.json`]);
+    const drop = JSON.parse(readFileSync(join(t.talkIn, `${tag}.json`), "utf8"));
     expect(drop).toEqual({ chat_id: DM, message_id: id, user: OWNER, user_id: OWNER, ts: env.message.at, text, about: null });
     // (The rig's DM and owner ids are short stand-ins; with real snowflakes the broker's own check passes it.)
     expect(t.folders).toEqual([join(t.talkIn, ".."), t.talkIn]);         // both folders checked before the write
@@ -212,23 +219,25 @@ describe("0.29.0: a message from his site, settled", () => {
     expect(t.store.devices()[0].box).toBeUndefined();
   });
 
-  test("his DM not taking the copy: retry, the cursor stays; the retry posts once, even past its 10 minutes", async () => {
+  test("his DM not taking the copy: it waits apart, the cursor moves on; the retry posts once, even past its 10 minutes", async () => {
     const t = await setup();
     const d = await device();
     t.pin(d);
     const env = await t.message(d, "Try me.");
+    const key = talkKey(d.id, "message", env.message.nonce);
     const seq = t.q.push(env);
     t.r.failing.add(`POST /channels/${DM}/messages`);
-    expect(await t.site.tick()).toBe(0);
-    expect(t.store.state().cursor).toBe(0);
-    expect(t.store.state().posting?.[env.message.nonce]).toBeDefined();
-    t.r.failing.clear();
-    t.r.later(12 * MIN);                                                // its clock check is behind it: it was taken already
     expect(await t.site.tick()).toBe(1);
     expect(t.store.state().cursor).toBe(seq);
-    expect(t.posts().filter((c) => c.body.nonce === stableNonce("site-talk", env.message.nonce)).length).toBe(2);   // the failed try and this one
+    expect(t.store.state().posting?.[key]).toEqual({ at: expect.any(Number), env: envelopeDigest(env as any) });
+    expect(t.store.state().stuck?.[key]).toMatchObject({ seq, tries: 1 });
+    t.r.failing.clear();
+    t.r.later(12 * MIN);                                                // its clock check is behind it: it was taken already
+    await t.site.tick();
+    expect(t.posts().filter((c) => c.body.nonce === stableNonce("site-talk", key)).length).toBe(2);   // the failed try and this one
     expect(Object.values(t.r.posted).filter((m: any) => String(m.content).startsWith("From your site")).length).toBe(1);
-    expect(t.store.state().posting?.[env.message.nonce]).toBeUndefined();
+    expect(t.store.state().posting?.[key]).toBeUndefined();
+    expect(t.store.state().stuck).toEqual({});
     expect(t.thread().length).toBe(1);
   });
 
@@ -241,10 +250,11 @@ describe("0.29.0: a message from his site, settled", () => {
     let refuse = true;
     (t.site as any).d.folder = (dir: string) => { if (refuse) throw new Error("the folder isn't the App's alone"); mkdirSync(dir, { recursive: true }); };
     t.q.push(env);
-    expect(await t.site.tick()).toBe(0);
+    expect(await t.site.tick()).toBe(1);
+    expect(t.drops()).toEqual([]);
     refuse = false;
     t.r.later(MIN);
-    expect(await t.site.tick()).toBe(1);
+    await t.site.tick();
     expect(Object.values(t.r.posted).filter((m: any) => String(m.content).startsWith("From your site")).length).toBe(1);
     expect(t.thread().length).toBe(1);
     expect(t.drops().length).toBe(1);
@@ -404,7 +414,7 @@ describe("0.29.0: Cain's answers join the thread", () => {
     t.r.link.sent({ tool: o.tool ?? "reply", ids: o.ids ?? [idAt(t.r.t.now, n)], question: false, call: `call-${n}`,
       ...(o.reply_to ? { reply_to: o.reply_to } : {}), text: o.text ?? `Answer ${n}.` });
 
-  test("a reply to his site message joins as Cain's, its drop goes, and his device opens it; a reply to that answer joins too", async () => {
+  test("a reply to his site message joins as Cain's, and his device opens it; a reply to that answer joins too; the drop goes only on the broker's receipt", async () => {
     const t = await talking();
     expect(t.drops().length).toBe(1);
     t.r.later(MIN);
@@ -413,6 +423,10 @@ describe("0.29.0: Cain's answers join the thread", () => {
     expect(th.length).toBe(2);
     expect(th[1]).toMatchObject({ id: idAt(t.r.t.now, 1), from: "cain", about: "Fence repair", text: "Yes, I'll look tomorrow.", nonce: null, answers: t.his.id });
     expect(th[0].answered).toBe(true);
+    expect(t.drops().length).toBe(1);                                  // a reply isn't the broker's receipt
+    expect(await t.site.handed(idAt(t.r.t.now, 1))).toBe(false);        // Cain's own id retires nothing
+    expect(t.drops().length).toBe(1);
+    expect(await t.site.handed(t.his.id)).toBe(true);
     expect(t.drops()).toEqual([]);
     expect(await t.opened(t.d)).toMatchObject([{ from: "you" }, { from: "cain", text: "Yes, I'll look tomorrow." }]);
     await reply(t, 2, { reply_to: idAt(t.r.t.now, 1), text: "Also the gate." });
@@ -425,17 +439,37 @@ describe("0.29.0: Cain's answers join the thread", () => {
     expect(t.site.interval()).toBe(POLL_OPEN_MS);
   });
 
-  test("no reply_to: joins only while his message waits for its first answer and was posted within 30 minutes", async () => {
+  test("review round 1: an unrelated reply is not captured, however new his site message is", async () => {
     const t = await talking();
-    t.r.later(5 * MIN);
-    await reply(t, 1);
-    expect(t.thread().length).toBe(2);
-    await reply(t, 2);                                                  // he has his answer: a plain reply is something else
-    expect(t.thread().length).toBe(2);
-    const late = await talking();
-    late.r.later(31 * MIN);
-    await reply(late, 1);
-    expect(late.thread().length).toBe(1);
+    t.r.later(MIN);
+    await reply(t, 1);                                                  // no reply_to: never taken as its answer
+    await reply(t, 2, { reply_to: idAt(t.r.t.now, 77) });               // naming a message not in the thread
+    expect(t.thread().length).toBe(1);
+    expect(t.thread()[0].answered).toBe(false);
+    expect(t.drops().length).toBe(1);
+  });
+
+  test("review round 1: two site messages in flight each get only their own reply", async () => {
+    const t = await talking();
+    t.r.later(MIN);
+    t.q.push(await t.message(t.d, "And the gate?"));
+    await t.site.tick();
+    const [a, b] = t.thread();
+    expect(b.text).toBe("And the gate?");
+    t.r.later(MIN);
+    await reply(t, 1, { reply_to: a.id, text: "Fence: tomorrow." });
+    await reply(t, 2, { reply_to: b.id, text: "Gate: Friday." });
+    await reply(t, 3, { reply_to: idAt(t.r.t.now, 1), text: "Fence, more." });   // a reply to Cain's answer to a stays with a
+    const th = t.thread();
+    expect(th.map((e) => [e.text, e.answers ?? null])).toEqual([
+      ["Can you look at the fence?", null], ["And the gate?", null],
+      ["Fence: tomorrow.", a.id], ["Gate: Friday.", b.id], ["Fence, more.", a.id]]);
+    expect(th[2].about).toBe("Fence repair");
+    expect(th[3].about).toBeNull();
+    // Each receipt retires its own drop only.
+    expect(t.drops().length).toBe(2);
+    await t.site.handed(b.id);
+    expect(t.drops()).toEqual([`${talkTag(t.d.id, "message", a.nonce!)}.json`]);
   });
 
   test("other replies, and edits, stay out", async () => {
@@ -486,3 +520,239 @@ describe("0.29.0: Cain's answers join the thread", () => {
   });
 });
 
+
+describe("review round 1: no stale authorization", () => {
+  // The device list changes at the first wait after it was read: while the signature check is pending.
+  function whilePending(t: Awaited<ReturnType<typeof setup>>, change: () => void) {
+    const real = t.store.devices.bind(t.store);
+    let first = true;
+    t.store.devices = () => { const out = real(); if (first) { first = false; queueMicrotask(change); } return out; };
+  }
+
+  test("a device removed while its message's checks are pending: no delivery", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.message(d, "Removed meanwhile."));
+    whilePending(t, () => t.site.remove(d.id));
+    await t.site.tick();
+    expect(t.posts()).toEqual([]);
+    expect(t.thread()).toEqual([]);
+    expect(t.drops()).toEqual([]);
+    expect(t.store.state().posting ?? {}).toEqual({});
+    expect(t.logs.some((l) => l.includes("removed or its key changed while it was checked"))).toBe(true);
+  });
+
+  test("a device that lapses while its message's checks are pending: no delivery, too late on his site, the device goes", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d, { last_used: t.r.t.now - DEVICE_LAPSE_MS + 1000 });
+    const env = await t.message(d, "Lapsing.");
+    t.q.push(env);
+    whilePending(t, () => t.r.later(2000));
+    await t.site.tick();
+    expect(t.posts()).toEqual([]);
+    expect(t.thread()).toEqual([]);
+    expect(t.store.site().answers).toEqual([{ nonce: env.message.nonce, state: "expired", why: "Too late" }]);
+    expect(t.store.devices()).toEqual([]);
+  });
+
+  test("a device set up again with a new key while its message's checks are pending: no delivery", async () => {
+    const t = await setup();
+    const d = await device(), other = await device();
+    t.pin(d);
+    t.q.push(await t.message(d, "Old key."));
+    whilePending(t, () => t.store.saveDevices(t.store.devices().map((x) => ({ ...x, device_key: other.b64 }))));
+    await t.site.tick();
+    expect(t.posts()).toEqual([]);
+    expect(t.thread()).toEqual([]);
+  });
+
+  test("a device removed while its box note's check is pending: its box key isn't kept", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.boxNote(d));
+    whilePending(t, () => t.store.saveDevices([]));
+    await t.site.tick();
+    expect(t.store.devices()).toEqual([]);
+    t.pin(d);                                                            // even set up again, the note left nothing behind
+    expect(t.store.devices()[0].box).toBeUndefined();
+  });
+});
+
+describe("review round 1: scoped nonces", () => {
+  test("the same nonce from two devices: both deliver, each under its own Discord nonce and drop", async () => {
+    const t = await setup();
+    const a = await device(), b = await device();
+    t.pin(a);
+    t.pin(b);
+    const n = nonce();
+    t.q.push(await t.message(a, "From a.", { n }));
+    t.q.push(await t.message(b, "From b.", { n }));
+    await t.site.tick();
+    expect(t.posts().map((c) => c.body.content)).toEqual(["From your site: From a.", "From your site: From b."]);
+    expect(t.posts().map((c) => c.body.nonce)).toEqual([stableNonce("site-talk", talkKey(a.id, "message", n)), stableNonce("site-talk", talkKey(b.id, "message", n))]);
+    expect(t.drops().sort()).toEqual([`${talkTag(a.id, "message", n)}.json`, `${talkTag(b.id, "message", n)}.json`].sort());
+    expect(t.thread().length).toBe(2);
+  });
+
+  test("the same nonce for a box note and a message from one device: both settle", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const n = nonce();
+    t.q.push(await t.boxNote(d, { n }));
+    t.q.push(await t.message(d, "Same nonce.", { n }));
+    await t.site.tick();
+    expect(t.logs.some((l) => l.includes("box key was noted"))).toBe(true);
+    expect(t.posts().map((c) => c.body.content)).toEqual(["From your site: Same nonce."]);
+  });
+
+  test("a different envelope with a nonce marked as posting gets no clock exemption and never posts; the marked one does", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const n = nonce(), at = t.r.t.now;
+    const first = await t.message(d, "The real one.", { n, at });
+    t.q.push(first);
+    t.r.failing.add(`POST /channels/${DM}/messages`);
+    await t.site.tick();
+    const key = talkKey(d.id, "message", n);
+    expect(t.store.state().posting?.[key]?.env).toBe(envelopeDigest(first as any));
+    t.r.later(12 * MIN);
+    t.q.push(await t.message(d, "A stale other.", { n, at }));           // past its clock: no exemption
+    t.q.push(await t.message(d, "A fresh other.", { n }));               // in time, but its nonce is being posted
+    t.r.failing.clear();
+    await t.site.tick();
+    const texts = t.posts().map((c) => c.body.content);
+    expect(texts.filter((x) => x !== "From your site: The real one.")).toEqual([]);
+    expect(Object.values(t.r.posted).filter((m: any) => String(m.content).startsWith("From your site")).map((m: any) => m.content)).toEqual(["From your site: The real one."]);
+    expect(t.thread().map((e) => e.text)).toEqual(["The real one."]);
+    expect(t.store.site().answers).toEqual([]);                         // nothing said over the real one's result
+  });
+});
+
+describe("review round 1: one stuck message can't block the queue", () => {
+  const stuckOn = (t: Awaited<ReturnType<typeof setup>>, word: string) => {
+    const link = (t.site as any).d.link;
+    const real = link.siteTalk;
+    const on = { fail: true };
+    link.siteTalk = (text: string, n: string) => (on.fail && text.includes(word) ? Promise.reject(new Error("discord 500: unavailable")) : real(text, n));
+    return on;
+  };
+
+  test("a message that can't go waits apart: later messages, box notes and card answers go on", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    stuckOn(t, "Stuck");
+    const card = ((await t.r.link.ask({ text: "Book it?", options: ["Yes", "No"], item: "none" })) as any).message as string;
+    const a = { v: 1, purpose: "heycain-answer", card, rev: revOf(t.store.key()!, t.r.state().messages[card].digest), choice: 0, label: "Yes",
+      at: new Date(t.r.t.now).toISOString(), nonce: nonce(), device: d.id };
+    t.q.push(await t.message(d, "Stuck one."));
+    t.q.push(await t.message(d, "Fine one."));
+    t.q.push(await t.boxNote(d, { at: t.r.t.now + 1 }));
+    const last = t.q.push({ kind: "answer", answer: a, sig: await signWithDevice(d.key, bytesOf(a as any)) });
+    expect(await t.site.tick()).toBe(4);
+    expect(t.store.state().cursor).toBe(last);
+    expect(t.posts().map((c) => c.body.content)).toContain("From your site: Fine one.");
+    expect(t.thread().map((e) => e.text)).toEqual(["Fine one."]);
+    expect(t.store.site().answers.map((x) => x.nonce)).toEqual([a.nonce]);   // the card answer was settled
+    expect(Object.keys(t.store.state().stuck ?? {}).length).toBe(1);
+  });
+
+  test("a transient failure is tried again and goes; no alarm", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const on = stuckOn(t, "Wobbly");
+    t.q.push(await t.message(d, "Wobbly one."));
+    await t.site.tick();
+    t.r.later(MIN);
+    await t.site.tick();                                                // tried again, fails again
+    expect(Object.values(t.store.state().stuck ?? {})[0]).toMatchObject({ tries: 2 });
+    on.fail = false;
+    t.r.later(2 * MIN);
+    await t.site.tick();
+    expect(t.thread().map((e) => e.text)).toEqual(["Wobbly one."]);
+    expect(t.store.state().stuck).toEqual({});
+    expect(t.alarms.raised.filter((x) => x.includes("couldn't be delivered"))).toEqual([]);
+  });
+
+  test("a sustained failure raises the alarm once; it clears when the message goes", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const on = stuckOn(t, "Sticky");
+    t.q.push(await t.message(d, "Sticky one."));
+    await t.site.tick();
+    for (let i = 0; i < 4; i++) { t.r.later(3 * MIN); await t.site.tick(); }
+    expect(t.alarms.raised.filter((x) => x.includes("couldn't be delivered to Cain for 10 minutes"))).toHaveLength(1);
+    const cleared = t.alarms.cleared;
+    on.fail = false;
+    t.r.later(5 * MIN);
+    await t.site.tick();
+    expect(t.thread().map((e) => e.text)).toEqual(["Sticky one."]);
+    expect(t.alarms.cleared).toBe(cleared + 1);
+  });
+
+  test("past its last try it is settled for good: couldn't be delivered on his site, its nonce spent", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    stuckOn(t, "Doomed");
+    const env = await t.message(d, "Doomed one.");
+    t.q.push(env);
+    await t.site.tick();
+    for (let i = 1; i < TALK_TRIES_MAX; i++) { t.r.later(6 * MIN); await t.site.tick(); }
+    expect(t.store.state().stuck).toEqual({});
+    expect(t.store.site().answers).toEqual([{ nonce: env.message.nonce, state: "refused", why: "Couldn't be delivered" }]);
+    expect(t.store.state().posting ?? {}).toEqual({});
+    expect(t.logs.some((l) => l.includes(`after ${TALK_TRIES_MAX} tries`))).toBe(true);
+    // The same envelope again settles nothing more.
+    t.q.push(env);
+    await t.site.tick();
+    expect(t.store.site().answers.length).toBe(1);
+  });
+});
+
+describe("review round 1: a thread file that can't be read", () => {
+  test("TalkStore.read: empty only when the file is absent; malformed or the wrong shape throws", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
+    const s = new TalkStore(dir);
+    expect(s.read()).toEqual({ v: 1, entries: [], said: {} });
+    for (const bad of ["{not json", "[]", JSON.stringify({ v: 2, entries: [], said: {} }), JSON.stringify({ v: 1, entries: [{ id: 1 }], said: {} }),
+      JSON.stringify({ v: 1, entries: [] })]) {
+      writeFileSync(s.path, bad);
+      expect(() => s.read()).toThrow();
+      expect(readFileSync(s.path, "utf8")).toBe(bad);
+    }
+  });
+
+  test("a malformed thread file: the alarm fires before any write, nothing is overwritten, nothing is posted", async () => {
+    const t = await talkingDamaged();
+    expect(t.alarms.raised.filter((x) => x.includes("conversation kept for your site can't be read"))).toHaveLength(1);
+    expect(t.alarms.at[0]).toBe(BAD);                                  // raised with the file still as it was
+    expect(readFileSync(t.store.talk.path, "utf8")).toBe(BAD);
+    expect(t.posts()).toEqual([]);
+    expect(Object.keys(t.store.state().stuck ?? {}).length).toBe(1);   // it waits apart
+    // Cain's reply, a refresh, and a check of his writing leave it as it is too.
+    await t.r.link.sent({ tool: "reply", ids: [idAt(t.r.t.now, 1)], question: false, call: "c1", reply_to: idAt(t.r.t.now, 2), text: "Hi." });
+    await t.site.talkRefresh();
+    expect(() => t.site.saidOnSite("1")).toThrow();                     // core.ts siteSaid reads that as not his site's
+    expect(readFileSync(t.store.talk.path, "utf8")).toBe(BAD);
+    expect(t.alarms.raised.filter((x) => x.includes("conversation kept for your site can't be read"))).toHaveLength(1);
+  });
+});
+
+const BAD = '{"v":1,"entries":[{"id":"1"';
+async function talkingDamaged() {
+  const t = await setup();
+  const d = await device();
+  t.pin(d);
+  writeFileSync(t.store.talk.path, BAD);
+  t.q.push(await t.message(d, "Into a damaged thread."));
+  await t.site.tick();
+  return t;
+}

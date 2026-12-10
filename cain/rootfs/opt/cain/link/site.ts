@@ -22,8 +22,12 @@
 // also open. Only a refusal goes on the answers list. A message is posted in his DM, silent, as he typed it, dropped for
 // the broker to hand Cain's session (discord/site-in.ts), and kept in the thread; Cain's replies to it join the thread
 // (captured, from core.ts sent). site.json's `talk` is the thread sealed for each device whose box key the Pi knows.
+// Review round 1: a reply joins only when it names the message by id; the drop goes only on the broker's receipt for
+// that message (handed); the device and its key are read again right before a commit; nonces are scoped by device and
+// purpose (talk.ts talkKey); a message that can't be delivered waits apart, so the queue goes on (park, retryStuck);
+// a thread file that can't be read raises the alarm and is never written over.
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import {
   type Answer, bytesOf, CLOCK_SKEW_MS, DEVICE_LAPSE_MS, deviceIdOf, deviceLabel, type Enroll, enrollCode, envelopeProblem,
@@ -34,7 +38,7 @@ import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId
 import { type BoxNote, boxBytes, type Message, messageBytes, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
 import { entryText } from "../gate/plugin";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
-import { ANSWER_WINDOW_MS, atAfter, dropGone, type Kept, pruneTalk, sealTalk, TALK_FAST_MS, TalkStore, writeDrop } from "./talk";
+import { atAfter, dropGone, type Kept, pruneTalk, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
 
 export const SITE_HOST = "ingest.heycain.com";      // the feed's PUT_HOST: the same Worker, its ingest hostname
 export const POLL_OPEN_MS = 5_000;                  // while any offer or enrollment is open
@@ -63,10 +67,21 @@ interface Pending { id: string; label: string; device_key: string; passkey: { id
 // ack that didn't go is sent again at the next good poll, never left until the Worker drops the entry.
 // codes (review round 3): each set-up code a card showed, with its device and when, kept CODE_KEEP_MS. A new set-up
 // whose code one of them showed for another device is refused: an old snapshot served again can't vouch for it.
-// posting (0.29.0): a message of his whose copy is being posted in his DM, by its nonce: a retry after a crash posts it
-// again (Discord's enforce_nonce gives back the message already made) without its clock check.
+// posting (0.29.0): a message of his whose copy is being posted in his DM, by its talkKey (device, purpose, nonce), with
+// the digest of its signed envelope: a retry of that very envelope after a crash posts it again (Discord's enforce_nonce
+// gives back the message already made) without its clock check. Review round 1: any other envelope gets no such pass.
+// stuck (review round 1): the messages that couldn't be delivered, waiting apart so the queue goes on (SiteAnswers.park).
+type TalkEnvelope = { kind: "message"; message: Message; sig: string } | { kind: "box"; box: BoxNote; sig: string };
+interface Stuck { seq: number; env: TalkEnvelope; tries: number; first: number; next: number; why: string }
 interface SiteState { cursor: number; acked?: number; nonces: Record<string, number>; enroll?: Pending; codes?: Record<string, { id: string; at: number }>;
-  posting?: Record<string, number> }
+  posting?: Record<string, { at: number; env: string }>; stuck?: Record<string, Stuck> }
+// The digest of a signed talk envelope, as the posting marker keeps it.
+export const envelopeDigest = (b: TalkEnvelope) => createHash("sha256").update(canonical(b)).digest("hex");
+// A message that couldn't be delivered is tried again after TALK_RETRY_MS, doubling up to POLL_BACKOFF_MAX_MS, and
+// TALK_TRIES_MAX times in all before it is settled as not delivered.
+export const TALK_RETRY_MS = 30_000;
+export const TALK_TRIES_MAX = 8;
+const retryWait = (tries: number) => Math.min(TALK_RETRY_MS * 2 ** Math.max(0, tries - 1), POLL_BACKOFF_MAX_MS);
 export const CODE_KEEP_MS = 30 * 24 * 3600_000;
 // An entry's seq more than this past the Pi's clock is no real one (seq is the Worker's clock in milliseconds).
 export const SEQ_AHEAD_MS = 24 * 3600_000;
@@ -153,11 +168,13 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // holds would show as "Not applied" anyway, and "card" is one of its money words). The link's own fuller reason
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
-  unread: "Couldn't be read at home" } as const;
+  unread: "Couldn't be read at home", undelivered: "Couldn't be delivered" } as const;
 export const UNREAD = "it couldn't be read at home";   // 0.29.0: a message that doesn't open with the Pi's inbox key
+export const UNDELIVERED = "it couldn't be delivered to Cain";   // review round 1: a message past its last try
 export function siteWhy(state: AnswerResult["state"], detail: string | null): string | null {
   if (state === "applied") return null;
   if (detail === UNREAD) return SITE_WHYS.unread;
+  if (detail === UNDELIVERED) return SITE_WHYS.undelivered;
   if (detail === "it was already answered") return SITE_WHYS.discord;
   if (detail === "the card changed after your site showed it" || detail === "that button isn't on the card") return SITE_WHYS.changed;
   return (state === "expired" ? SITE_WHYS.late : SITE_WHYS.no).slice(0, WHY_MAX);
@@ -321,8 +338,12 @@ export class SiteAnswers {
     const problem = envelopeProblem(b);
     if (problem) { this.log(`entry ${entry?.seq} isn't a well-formed answer (${problem}); dropped`); return "done"; }
     if (b.kind === "enroll") return this.settleEnroll(b.enroll as Enroll, b.sig);
-    // 0.29.0: a message or a box note, before the line below takes any other kind for an answer.
-    if (b.kind === "message" || b.kind === "box") return this.settleTalk(entry.seq, b);
+    // 0.29.0: a message or a box note, before the line below takes any other kind for an answer. Review round 1: one
+    // that can't be delivered now waits apart (park), and the queue goes on.
+    if (b.kind === "message" || b.kind === "box") {
+      if ((await this.settleTalk(entry.seq, b)) === "retry") this.park(entry.seq, b);
+      return "done";
+    }
     const deviceId: string = b.kind === "batch" ? b.batch.device : b.answer.device;
     const now = this.d.now();
     const devices = this.d.store.devices();
@@ -478,43 +499,91 @@ export class SiteAnswers {
     return run;
   }
   private drops(): string | null { return this.d.talkIn ?? null; }
+  private failWhy = "";                                 // why the last delivery of a message from his site didn't go
+  private damaged = false;                              // the thread file couldn't be read: the alarm went, once
+  private stuckAlarmed = false;                         // a message from his site has failed to go ALARM_AFTER_MS
+
+  // The thread as kept. Review round 1: a file that can't be read, or isn't a thread, raises the alarm through the App's
+  // own path (once, until it reads again) and throws, before anything is written: the file stays as it is.
+  private thread(): TalkFile {
+    try {
+      const f = this.d.store.talk.read();
+      if (this.damaged) {
+        this.damaged = false;
+        this.log("the thread for his site reads again");
+        if (!this.alarmed && !this.stuckAlarmed) { try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); } }
+      }
+      return f;
+    } catch (e) {
+      if (!this.damaged) {
+        this.damaged = true;
+        this.log(`the thread for his site can't be read; it is left as it is, and nothing joins it: ${String(e).slice(0, 120)}`);
+        try { this.d.alarm?.("the conversation kept for your site can't be read; it is left as it is until it is looked at"); }
+        catch (x) { this.log(`couldn't raise the alarm: ${String(x).slice(0, 80)}`); }
+      }
+      throw e;
+    }
+  }
+
+  // Review round 1: the device as it is now, read again right before a commit, after the signature check and the
+  // opening: still added, with the key that signed, and not lapsed by the clock now. The check and the commit after it
+  // run with no wait between them, so a removal or a new key (remove, enrollAnswer, keepBox: all synchronous) falls
+  // wholly before the check or wholly after the commit.
+  private recheck(id: string, signer: string): "ok" | "gone" | "lapsed" {
+    const dev = this.d.store.devices().find((x) => x.id === id);
+    if (!dev || dev.device_key !== signer) return "gone";
+    return this.d.now() - dev.last_used > DEVICE_LAPSE_MS ? "lapsed" : "ok";
+  }
 
   // A message from his site or a device's box note: the device added and not lapsed, its signature, its time, its
-  // nonce; a message must open too. "retry" when his DM couldn't take its copy (the cursor stays).
-  private async settleTalk(seq: number, b: { kind: "message"; message: Message; sig: string } | { kind: "box"; box: BoxNote; sig: string }): Promise<"done" | "retry"> {
+  // nonce (scoped by device and purpose, talkKey); a message must open too. "retry" when it couldn't be delivered now
+  // (settle parks it apart, so the queue goes on).
+  private async settleTalk(seq: number, b: TalkEnvelope): Promise<"done" | "retry"> {
     const body: Message | BoxNote = b.kind === "message" ? b.message : b.box;
     const what = b.kind === "message" ? "a message" : "a box note";
-    const now = this.d.now();
     const dev = this.d.store.devices().find((x) => x.id === body.device);
     if (!dev) { this.log(`entry ${seq} (${what}) came from a device that isn't added; dropped`); return "done"; }
+    const signer = dev.device_key;
     const bytes = b.kind === "message" ? messageBytes(b.message) : boxBytes(b.box);
-    if (!(await verifyDeviceSig(fromBase64(dev.device_key), bytes, b.sig))) { this.log(`entry ${seq} (${what}): its signature doesn't verify; dropped`); return "done"; }
+    if (!(await verifyDeviceSig(fromBase64(signer), bytes, b.sig))) { this.log(`entry ${seq} (${what}): its signature doesn't verify; dropped`); return "done"; }
+    const key = talkKey(body.device, b.kind, body.nonce);
+    const digest = envelopeDigest(b);
+    const now = this.d.now();
     const st = this.d.store.state();
     this.prune(st, now);
-    const posting = st.posting?.[body.nonce];
-    if (st.nonces[body.nonce] !== undefined && posting === undefined) return "done";
+    const mark = st.posting?.[key];
+    // Review round 1: only the very envelope whose copy was being posted is taken again past its clock check.
+    const resumed = mark !== undefined && mark.env === digest;
+    if (st.nonces[key] !== undefined && !resumed) return "done";
+    if (mark !== undefined && !resumed) { this.log(`entry ${seq} (${what}) reuses the nonce of a message being posted; dropped`); return "done"; }
     const refuse = (state: "refused" | "expired", why: string): "done" => {
-      st.nonces[body.nonce] = now;
-      if (st.posting) delete st.posting[body.nonce];
-      this.d.store.saveState(st);
+      const s = this.d.store.state();
+      s.nonces[key] = this.d.now();
+      if (s.posting) delete s.posting[key];
+      this.d.store.saveState(s);
       if (b.kind === "message") this.record({ nonce: body.nonce, state, why });   // a box note is settled quietly
       else this.log(`a box note was ${state} (${why})`);
       return "done";
     };
-    if (now - dev.last_used > DEVICE_LAPSE_MS) {
+    const lapse = (): "done" => {
       refuse("expired", "this device wasn't used for 120 days: set it up again");
       this.remove(dev.id);
       this.log(`entry ${seq} came from a device unused for 120 days; it lapsed and was removed`);
       return "done";
-    }
+    };
+    const gone = (): "done" => { this.log(`entry ${seq} (${what}): its device was removed or its key changed while it was checked; dropped`); return "done"; };
+    if (now - dev.last_used > DEVICE_LAPSE_MS) return lapse();
     const at = Date.parse(body.at);
-    if (posting === undefined && (!Number.isFinite(at) || Math.abs(now - at) > CLOCK_SKEW_MS)) {
+    if (!resumed && (!Number.isFinite(at) || Math.abs(now - at) > CLOCK_SKEW_MS)) {
       const past = Number.isFinite(at) && at < now;
       return refuse(past ? "expired" : "refused", past ? "it took more than 10 minutes to reach home" : "this device's clock is more than 10 minutes off");
     }
     if (b.kind === "box") {
-      st.nonces[body.nonce] = now;
-      this.d.store.saveState(st);
+      const r = this.recheck(dev.id, signer);
+      if (r !== "ok") return r === "lapsed" ? lapse() : gone();
+      const s = this.d.store.state();
+      s.nonces[key] = this.d.now();
+      this.d.store.saveState(s);
       this.keepBox(dev.id, b.box.key, at);
       this.touch(dev.id, null, null);
       this.log("a device's box key was noted");
@@ -525,42 +594,119 @@ export class SiteAnswers {
     const k = await this.d.store.talk.key(false);
     const said = k ? await openMessage(k.priv, m) : null;
     if (!said) { this.log(`entry ${seq}: a message didn't open with the inbox key`); return refuse("refused", UNREAD); }
-    this.keepBox(dev.id, m.box, at);
     if (!this.d.link.siteTalk) return refuse("refused", "home can't take messages right now");
-    // Recorded as posting first: a crash before it's done posts it again, under the same Discord nonce.
-    st.posting = { ...(st.posting ?? {}), [m.nonce]: now };
-    this.d.store.saveState(st);
+    // Review round 1: the device and its key read again, then, with no wait between, the box key kept and the message
+    // marked as posting (with its envelope's digest): a crash before it's done posts it again, under the same Discord
+    // nonce. The post is the commit: a device removed after this point was removed after his message went.
+    const r = this.recheck(dev.id, signer);
+    if (r !== "ok") return r === "lapsed" ? lapse() : gone();
+    const s1 = this.d.store.state();
+    s1.posting = { ...(s1.posting ?? {}), [key]: { at: mark?.at ?? this.d.now(), env: digest } };
+    this.d.store.saveState(s1);
+    this.keepBox(dev.id, m.box, at);
     const text = said.about ? `From your site, about ${said.about}: ${said.text}` : `From your site: ${said.text}`;
+    // The thread must read before the post: a message is never posted without room for its entry.
+    try { this.thread(); } catch { this.failWhy = "the thread for his site can't be read"; return "retry"; }
     let p: { id: string; chat_id: string; user: string; user_id: string };
-    try { p = await this.d.link.siteTalk(text, m.nonce); }
-    catch (e) { this.log(`couldn't post a message from his site in his DM (${String(e).slice(0, 80)}); tried again later`); return "retry"; }
+    try { p = await this.d.link.siteTalk(text, key); }
+    catch (e) {
+      this.failWhy = `his DM didn't take it (${String(e).slice(0, 80)})`;
+      this.log(`couldn't post a message from his site in his DM (${String(e).slice(0, 80)}); tried again later`);
+      return "retry";
+    }
+    const tag = talkTag(body.device, "message", m.nonce);
     // His entry first, so a reply of Cain's that comes fast finds it in the thread.
-    await this.talkSerial(async () => {
-      const f = this.d.store.talk.read();
-      pruneTalk(f, now);
-      if (!f.entries.some((e) => e.id === p.id))
-        f.entries.push({ id: p.id, from: "you", at: atAfter(f, Math.min(at, now)), about: said.about, text: said.text, nonce: m.nonce,
-          key: newContentKey(), posted: now, answered: false });
-      f.said[p.id] = now;
-      pruneTalk(f, now);
-      this.d.store.talk.save(f);
-    });
+    try {
+      await this.talkSerial(async () => {
+        const t = this.d.now();
+        const f = this.thread();
+        pruneTalk(f, t);
+        if (!f.entries.some((e) => e.id === p.id))
+          f.entries.push({ id: p.id, from: "you", at: atAfter(f, Math.min(at, t)), about: said.about, text: said.text, nonce: m.nonce,
+            key: newContentKey(), posted: t, answered: false, drop: tag });
+        f.said[p.id] = t;
+        pruneTalk(f, t);
+        this.d.store.talk.save(f);
+      });
+    } catch (e) { this.failWhy = "its entry couldn't be kept in the thread"; this.log(`couldn't keep a message from his site in the thread (${String(e).slice(0, 80)}); tried again later`); return "retry"; }
     const dir = this.drops();
     if (dir) {
       try {
-        writeDrop(dir, m.nonce, { chat_id: p.chat_id, message_id: p.id, user: p.user, user_id: p.user_id, ts: new Date(at).toISOString(),
+        writeDrop(dir, tag, { chat_id: p.chat_id, message_id: p.id, user: p.user, user_id: p.user_id, ts: new Date(at).toISOString(),
           text: said.text, about: said.about }, this.d.folder);
-      } catch (e) { this.log(`couldn't hand a message from his site to Cain's session (${String(e).slice(0, 120)}); tried again later`); return "retry"; }
+      } catch (e) {
+        this.failWhy = "it couldn't be handed to Cain's session";
+        this.log(`couldn't hand a message from his site to Cain's session (${String(e).slice(0, 120)}); tried again later`);
+        return "retry";
+      }
     }
     const s2 = this.d.store.state();
-    s2.nonces[m.nonce] = now;
-    if (s2.posting) delete s2.posting[m.nonce];
+    s2.nonces[key] = this.d.now();
+    if (s2.posting) delete s2.posting[key];
     this.d.store.saveState(s2);
     this.touch(dev.id, null, null);
-    this.talkAt = now;
+    this.talkAt = this.d.now();
     this.log("a message from his site was posted in his DM and handed to Cain");
     await this.talkRefresh();
     return "done";
+  }
+
+  // Review round 1: a message that couldn't be delivered waits apart (site-state.json stuck), so the queue's later
+  // entries and card answers go on. It is tried again after TALK_RETRY_MS, doubling, TALK_TRIES_MAX times in all; failing
+  // ALARM_AFTER_MS raises the alarm; past its last try it is settled for good as couldn't be delivered, on his site too.
+  private park(seq: number, b: TalkEnvelope): void {
+    const body = b.kind === "message" ? b.message : b.box;
+    const key = talkKey(body.device, b.kind, body.nonce), now = this.d.now();
+    const st = this.d.store.state();
+    const old = st.stuck?.[key];
+    const tries = (old?.tries ?? 0) + 1;
+    st.stuck = { ...(st.stuck ?? {}), [key]: { seq, env: b, tries, first: old?.first ?? now, next: now + retryWait(tries), why: this.failWhy.slice(0, 200) } };
+    this.d.store.saveState(st);
+    this.log(`entry ${seq} (a message from his site) couldn't be delivered (${this.failWhy.slice(0, 80)}); it waits apart and the queue goes on`);
+  }
+  private async retryStuck(): Promise<void> {
+    for (const [key, s] of Object.entries(this.d.store.state().stuck ?? {})) {
+      if (s.next > this.d.now()) continue;
+      this.failWhy = "an error";
+      let r: "done" | "retry";
+      try { r = await this.settleTalk(s.seq, s.env); }
+      catch (e) { this.failWhy = `an error (${String(e).slice(0, 80)})`; r = "retry"; }
+      const now = this.d.now();
+      const st = this.d.store.state();
+      const stuck = { ...(st.stuck ?? {}) };
+      delete stuck[key];
+      if (r === "done") { st.stuck = stuck; this.d.store.saveState(st); continue; }
+      const tries = s.tries + 1;
+      if (tries < TALK_TRIES_MAX) {
+        st.stuck = { ...stuck, [key]: { ...s, tries, next: now + retryWait(tries), why: this.failWhy.slice(0, 200) } };
+        this.d.store.saveState(st);
+        continue;
+      }
+      // Past its last try: settled for good. Its nonce is spent and the result shows on his site.
+      st.stuck = stuck;
+      st.nonces[key] = now;
+      if (st.posting) delete st.posting[key];
+      this.d.store.saveState(st);
+      const body = s.env.kind === "message" ? s.env.message : s.env.box;
+      this.log(`a message from his site couldn't be delivered after ${tries} tries (${this.failWhy.slice(0, 80)}); settled as not delivered`);
+      if (s.env.kind === "message") this.record({ nonce: body.nonce, state: "refused", why: UNDELIVERED });
+    }
+    this.stuckAlarm();
+  }
+  private stuckAlarm(): void {
+    const now = this.d.now();
+    const long = Object.values(this.d.store.state().stuck ?? {}).some((s) => now - s.first >= ALARM_AFTER_MS);
+    if (long && !this.stuckAlarmed) {
+      this.stuckAlarmed = true;
+      this.log("a message from his site has failed to go for 10 minutes: alarm raised");
+      try { this.d.alarm?.("a message you sent from your site couldn't be delivered to Cain for 10 minutes; it is tried again"); }
+      catch (e) { this.log(`couldn't raise the alarm: ${String(e).slice(0, 80)}`); }
+    } else if (!long && this.stuckAlarmed) {
+      this.stuckAlarmed = false;
+      if (!this.alarmed && !this.damaged) {
+        try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); }
+      }
+    }
   }
 
   // A device's box key, kept on its row; replaced only by one whose signed time is later than the one kept.
@@ -573,42 +719,48 @@ export class SiteAnswers {
     this.d.store.saveDevices(devices);
   }
 
-  // A reply of Cain's that went out (core.ts sent): it joins the thread when its reply_to is in it, or it has none while a
-  // message of his from the site waits for its first answer, posted within ANSWER_WINDOW_MS. An edit never does (for now).
-  // One reply sent in parts is one entry. Its site message's drop is deleted: Cain's session has it.
+  // A reply of Cain's that went out (core.ts sent). Review round 1: it joins the thread only when it names a message in
+  // it by id: its reply_to is his site message's Discord copy, or one of Cain's entries answering it. A reply with no
+  // reply_to, or naming anything else, never does, whatever is waiting. An edit never does (for now). One reply sent in
+  // parts is one entry. The drop stays: only the broker's receipt for that message retires it (handed).
   async captured(n: { tool: string; ids: string[]; reply_to?: string; text?: string }): Promise<boolean> {
     if (n.tool !== "reply" || typeof n.text !== "string" || !n.text.trim() || !n.ids.length) return false;
+    const to = typeof n.reply_to === "string" ? n.reply_to : "";
+    if (!to) return false;
     const ids = n.ids.map(String), text = n.text;
     const joined = await this.talkSerial(async () => {
       const now = this.d.now();
-      const f = this.d.store.talk.read();
+      const f = this.thread();
       pruneTalk(f, now);
       const has = (e: Kept, id: string) => e.id === id || !!e.parts?.includes(id);
       if (f.entries.some((e) => ids.some((id) => has(e, id)))) return false;     // told already (a note sent again)
-      let his: Kept | undefined;
-      if (n.reply_to) {
-        const hit = f.entries.find((e) => has(e, n.reply_to!));
-        if (!hit) return false;
-        his = hit.from === "you" ? hit : f.entries.find((e) => e.id === hit.answers);
-      } else {
-        his = [...f.entries].reverse().find((e) => e.from === "you" && !e.answered && now - (e.posted ?? 0) <= ANSWER_WINDOW_MS);
-        if (!his) return false;
-      }
-      f.entries.push({ id: ids[0], from: "cain", at: atAfter(f, now), about: his?.about ?? null, text: entryText(text), nonce: null,
-        key: newContentKey(), ...(his ? { answers: his.id } : {}), ...(ids.length > 1 ? { parts: ids } : {}) });
-      if (his) his.answered = true;
+      const hit = f.entries.find((e) => has(e, to));
+      if (!hit) return false;
+      const his = hit.from === "you" ? hit : f.entries.find((e) => e.from === "you" && e.id === hit.answers);
+      if (!his) return false;
+      f.entries.push({ id: ids[0], from: "cain", at: atAfter(f, now), about: his.about ?? null, text: entryText(text), nonce: null,
+        key: newContentKey(), answers: his.id, ...(ids.length > 1 ? { parts: ids } : {}) });
+      his.answered = true;
       pruneTalk(f, now);
       this.d.store.talk.save(f);
-      const dir = this.drops();
-      if (dir && his?.nonce) { try { dropGone(dir, his.nonce); } catch (e) { this.log(`couldn't take a message's drop away: ${String(e).slice(0, 80)}`); } }
       this.talkAt = now;
       return true;
     });
     if (joined) { this.log("a reply of Cain's joined the thread on his site"); await this.talkRefresh(); }
     return joined;
   }
+  // Review round 1: the broker's receipt that Cain's session has the message whose Discord copy is `messageId`: its drop,
+  // and only its, is retired. False when no message of his site's has that id.
+  async handed(messageId: string): Promise<boolean> {
+    const id = String(messageId ?? "");
+    const tag = await this.talkSerial(async () => this.thread().entries.find((e) => e.from === "you" && e.id === id)?.drop ?? null);
+    const dir = this.drops();
+    if (!tag || !dir) return false;
+    try { dropGone(dir, tag); return true; }
+    catch (e) { this.log(`couldn't take a message's drop away: ${String(e).slice(0, 80)}`); return false; }
+  }
   // Whether a Discord id is the copy of a message of his from the site (core.ts siteSaid).
-  saidOnSite(id: string): boolean { return Object.hasOwn(this.d.store.talk.read().said, id); }
+  saidOnSite(id: string): boolean { return Object.hasOwn(this.thread().said, id); }
 
   // site.json's talk again: the thread sealed for each listed device whose box key is known. Null until the link has its
   // inbox key, made once the Worker says it reads snapshot version 7 (SiteStore.talkLive).
@@ -617,7 +769,7 @@ export class SiteAnswers {
       try {
         const k = await this.d.store.talk.key(this.d.store.talkLive());
         if (!k) { this.sealed = null; return; }
-        const f = this.d.store.talk.read();
+        const f = this.thread();
         const n = f.entries.length;
         pruneTalk(f, this.d.now());
         const boxes: Record<string, string> = {};
@@ -698,6 +850,8 @@ export class SiteAnswers {
     }
     this.ok();
     this.expireEnroll();
+    // Review round 1: the messages from his site that couldn't be delivered yet, after the queue's own entries.
+    try { await this.retryStuck(); } catch (e) { this.log(`couldn't try the waiting messages again: ${String(e).slice(0, 80)}`); }
     return n;
   }
   private expireEnroll(): void {
@@ -724,7 +878,11 @@ export class SiteAnswers {
   private ok(): void {
     if (this.failingSince !== null) this.log("the poll works again");
     if (this.alarmed || !this.cleared) {
-      try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); }
+      // Review round 1: the alarm is one for the whole of talking and answering from his site: it stays while a message
+      // waits past its alarm or the thread can't be read (each clears it itself once all is well).
+      if (!this.stuckAlarmed && !this.damaged) {
+        try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); }
+      }
       this.cleared = true;
     }
     this.failingSince = null; this.failures = 0; this.alarmed = false; this.lastOk = this.d.now();

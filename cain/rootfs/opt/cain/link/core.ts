@@ -1399,8 +1399,8 @@ export class Link {
 
   // -- talking to Cain on the site (0.29.0, site.ts) -----------------------------
   // A message he sent from his site, posted in his DM as he typed it (never through words(), so nothing of the gate
-  // changes it), silent (his own words: no buzz), with Discord's enforce_nonce on a nonce taken from his message's own,
-  // so a retry after a crash comes back as the message already made. Not remembered among the link's messages: it is
+  // changes it), silent (his own words: no buzz), with Discord's enforce_nonce on a nonce taken from his message's own
+  // scoped by its device (site.ts passes talk.ts talkKey: review round 1), so a retry after a crash comes back as the message already made. Not remembered among the link's messages: it is
   // his writing (siteSaid), never a card or notice. Its id is the message's id from here on.
   async siteTalk(text: string, nonce: string): Promise<{ id: string; chat_id: string; user: string; user_id: string }> {
     const { owner, dm } = await this.identity();
