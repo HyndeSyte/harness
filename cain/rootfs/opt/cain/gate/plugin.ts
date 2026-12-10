@@ -1,6 +1,7 @@
 // The Discord plugin's two sending tools as Claude Code names them, and what its answers
 // say it made. Shared by the reply hooks (../hooks/discord-send.ts, discord-sent.ts) and
 // the link's replay (../link/publish.ts).
+import { CUT_TAIL, ENTRY_TEXT_MAX } from "../surface/shared/talk";
 
 export const REPLY_TOOL = "mcp__plugin_discord_discord__reply";
 export const EDIT_TOOL = "mcp__plugin_discord_discord__edit_message";
@@ -41,4 +42,24 @@ export function asksSomething(text: string): boolean {
 // Discord ids carry their own creation time.
 export function snowflakeTime(id: string): number {
   try { return Number(BigInt(id) >> 22n) + 1420070400000; } catch { return 0; }
+}
+
+// Cain 0.29.0 (talking to Cain on the site): a reply's text as his site's thread keeps it, cut to ENTRY_TEXT_MAX code
+// points ending CUT_TAIL, and short enough that its JSON form stays under `bytes` (the note that carries it goes over
+// the link's socket, whose body cap is 16 KB). A text already cut this way comes back as it is, so cutting twice
+// changes nothing.
+export const ENTRY_TEXT_BYTES = 12_000;
+export function entryText(text: string, bytes = ENTRY_TEXT_BYTES): string {
+  const cps = Array.from(String(text ?? ""));
+  const size = (t: string) => Buffer.byteLength(JSON.stringify(t), "utf8");
+  const tail = Array.from(CUT_TAIL).length;
+  if (cps.length <= ENTRY_TEXT_MAX && size(text) <= bytes) return text;
+  if (text.endsWith(CUT_TAIL) && cps.length <= ENTRY_TEXT_MAX + tail && size(text) <= bytes) return text;
+  let n = Math.min(cps.length, ENTRY_TEXT_MAX);
+  let out = cps.slice(0, n).join("").trimEnd() + CUT_TAIL;
+  while (size(out) > bytes && n > 0) {
+    n = Math.floor(n * 0.9);
+    out = cps.slice(0, n).join("").trimEnd() + CUT_TAIL;
+  }
+  return out;
 }
