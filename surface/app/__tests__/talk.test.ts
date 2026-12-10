@@ -11,6 +11,7 @@ import {
   draftAfter,
   hurryTalk,
   linesOf,
+  LOST_TEXT,
   NOT_KEPT,
   readSent,
   SENT_KEY,
@@ -255,7 +256,7 @@ describe("each sent message's line", () => {
   });
 
   test("a refusal on the signed answers list shows home's plain why; a failed post says why; delivered is Delivered", () => {
-    expect(sentStatus(sent(), [{ nonce: "c".repeat(32), state: "refused", why: "Couldn't be read at home" }], now)).toEqual({ text: "Couldn't be read at home", again: true, waiting: false });
+    expect(sentStatus(sent(), [{ nonce: "c".repeat(32), state: "refused", why: "Couldn't be read at home" }], now)).toEqual({ text: "Couldn't be read at home", again: false, waiting: false });
     expect(sentStatus(sent({ state: "failed", failure: "offline" }), [], now)).toEqual({ text: "You're offline, so it didn't send.", again: true, waiting: false });
     expect(sentStatus(sent({ state: "delivered" }), [], now).text).toBe("Delivered");
   });
@@ -268,7 +269,7 @@ describe("each sent message's line", () => {
     ];
     const waiting = sent({ nonce: "e".repeat(32), text: "And the trailer?" });
     const lines = linesOf(list, [sent({ nonce: mine, state: "delivered" }), waiting], [], now);
-    expect(lines.map((l) => (l.kind === "sent" ? ["sent", l.sent.text, l.status.text] : l.kind === "closed" ? ["closed", l.id] : [l.from, l.text, l.mine, l.delivered]))).toEqual([
+    expect(lines.map((l) => (l.kind === "sent" ? ["sent", l.sent.text, l.status.text] : l.kind === "closed" ? ["closed", l.id] : l.kind === "lost" ? ["lost", l.nonce] : [l.from, l.text, l.mine, l.delivered]))).toEqual([
       ["closed", "1"],
       ["you", "Book it", true, true],
       ["sent", "And the trailer?", "Sending"],
@@ -280,6 +281,54 @@ describe("each sent message's line", () => {
     expect(linesOf([opened("4", "you", "f".repeat(32))], [], [], now)[0]).toMatchObject({ mine: false, delivered: false });
     // A message that never arrived shows for a day, then goes.
     expect(linesOf([], [sent({ sent: ago(25 * 3_600_000) })], [], now)).toEqual([]);
+  });
+
+  test("Cain 0.29.0 fix round 1: another device's entries aren't drawn; an answer in parts is joined, or says it came incomplete", () => {
+    const part = (id: string, i: number, n: number, text: string) => ({ id, at: "2026-12-09T13:59:00.000Z",
+      open: { id, at: "2026-12-09T13:59:00.000Z", from: "cain" as const, about: null, text, nonce: null, part: { reply: "300000000000000010", i, n } } });
+    // Another device's: keyed false, left out; one keyed here that doesn't open: closed.
+    expect(linesOf([{ id: "1", at: "2026-12-09T13:00:00.000Z", open: null, keyed: false }], [], [], now)).toEqual([]);
+    expect(linesOf([{ id: "1", at: "2026-12-09T13:00:00.000Z", open: null, keyed: true }], [], [], now)[0].kind).toBe("closed");
+    // Parts come in any order: one line, where the first stands, joined in order.
+    const whole = linesOf([part("300000000000000010", 0, 3, "One "), part("300000000000000012", 2, 3, "three."), part("300000000000000011", 1, 3, "two ")], [], [], now);
+    expect(whole).toEqual([expect.objectContaining({ kind: "entry", id: "300000000000000010", from: "cain", text: "One two three." })]);
+    expect((whole[0] as { incomplete?: boolean }).incomplete).toBeUndefined();
+    const cut = linesOf([part("300000000000000010", 0, 3, "One "), part("300000000000000012", 2, 3, "three.")], [], [], now);
+    expect(cut).toEqual([expect.objectContaining({ text: "One three.", incomplete: true })]);
+  });
+
+  test("Cain 0.29.0 fix round 1: home's signed word that a message never reached Cain shows even after Delivered", () => {
+    const mine = "d".repeat(32);
+    const results = [{ nonce: mine, state: "expired" as const, why: "Home couldn't pass it on" }];
+    expect(sentStatus(sent({ nonce: mine, state: "delivered" }), results, now)).toEqual({ text: "Home couldn't pass it on", again: false, waiting: false });
+    const lines = linesOf([opened("2", "you", mine, "Book it")], [sent({ nonce: mine, state: "delivered" })], results, now);
+    expect(lines).toEqual([expect.objectContaining({ kind: "entry", mine: true, delivered: false, failed: "Home couldn't pass it on" })]);
+  });
+
+  test("Cain 0.29.0 fix round 2: a signed failure is matched to his entry by nonce, with no local record", () => {
+    const mine = "e".repeat(32);
+    const results = [{ nonce: mine, state: "expired" as const, why: "Home couldn't pass it on" }];
+    // This browser keeps no record of it (another browser, or its storage cleared): the entry still says so.
+    const lines = linesOf([opened("2", "you", mine, "Book it")], [], results, now);
+    expect(lines).toEqual([expect.objectContaining({ kind: "entry", mine: false, delivered: false, failed: "Home couldn't pass it on", nonce: mine, text: "Book it" })]);
+    // No lost line besides it: the entry carries it.
+    expect(lines.filter((l) => l.kind === "lost")).toEqual([]);
+  });
+
+  test("Cain 0.29.0 fix round 2: a failed send stays shown after its entry rolled out of the thread, even marked Delivered here", () => {
+    const mine = "f".repeat(32);
+    const results = [{ nonce: mine, state: "expired" as const, why: "Home couldn't pass it on" }];
+    // Kept here as Delivered, its entry gone from the thread: shown with its words, and no Send again.
+    const kept = linesOf([], [sent({ nonce: mine, state: "delivered", text: "Book it", sent: ago(30 * 3_600_000) })], results, now);
+    expect(kept).toEqual([expect.objectContaining({ kind: "sent", status: { text: "Home couldn't pass it on", again: false, waiting: false } })]);
+    expect((kept[0] as { sent: { text: string } }).sent.text).toBe("Book it");
+    // Neither the thread nor this browser keeps it: said plainly, its why with it.
+    expect(linesOf([], [], results, now)).toEqual([{ kind: "lost", nonce: mine, why: "Home couldn't pass it on" }]);
+    expect(LOST_TEXT).toBe("A message you sent couldn't be delivered.");
+    // Another answer's refusal (a card tapped late) is not one of his messages: no lost line.
+    expect(linesOf([], [], [{ nonce: "a".repeat(32), state: "expired", why: "Too late" }], now)).toEqual([]);
+    // A delivered one with no failure stays off once its entry rolled out.
+    expect(linesOf([], [sent({ nonce: mine, state: "delivered" })], [], now)).toEqual([]);
   });
 
   test("read fast for ten minutes after a send, ended by its own timer, not by an entry from Cain", () => {

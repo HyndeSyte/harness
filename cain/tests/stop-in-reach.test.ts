@@ -221,7 +221,7 @@ describe("moving it safely", () => {
     const r = rig();
     await r.link.ask({ text: "Filed?", options: ["Filed", "Not filed"], item: "P08", question: "Q2" });
     r.failing.add("PATCH");
-    await r.link.answered({ item: "P08", question: "Q2" });            // its strip fails: the outcome edit waits
+    await r.link.answered({ item: "P08", question: "Q2", message: r.his("Answered.").id });            // its strip fails: the outcome edit waits
     r.failing.clear();
     const reply = await cainSays(r, "Noted.");
     expect(patchesOf(r, reply)).toEqual([]);
@@ -233,7 +233,7 @@ describe("moving it safely", () => {
     const r = rig();
     const ask = (await r.link.ask({ text: "Filed?", options: ["Filed", "Not filed"], item: "P08", question: "Q2" }) as any).message;
     r.failing.add(`PATCH /channels/${DM}/messages/${ask}`);
-    await r.link.answered({ item: "P08", question: "Q2" });            // its strip keeps failing
+    await r.link.answered({ item: "P08", question: "Q2", message: r.his("Answered.").id });            // its strip keeps failing
     const reply = await cainSays(r, "Noted.");
     expect(holder(r)).toBeUndefined();
     r.later(11 * MIN);

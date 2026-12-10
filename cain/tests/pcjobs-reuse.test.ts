@@ -77,7 +77,7 @@ describe("the link: only his \"Use it\" tap on an ask that quoted exactly the va
     expect(await tapOn(r, open, 0, { user: { id: "333" } })).toBe("refused: not the owner");
     await expect(r.link.reuseProof(open, [VALUE])).rejects.toThrow("no tap of his is recorded");
     // Answered in words (keeper.sh answered): no tap, so no yes.
-    await r.link.answered({ item: "P08", question: "Q2" });
+    await r.link.answered({ item: "P08", question: "Q2", message: r.his("Answered.").id });
     await expect(r.link.reuseProof(open, [VALUE])).rejects.toThrow("no tap of his is recorded");
     // A first option other than "Use it" doesn't approve a reuse, even tapped.
     const sure = await asked(r, `Check "${VALUE}" in a new job?`, ["Sure", "Don't"]);

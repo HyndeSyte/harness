@@ -82,7 +82,7 @@
 //   Stop then goes onto a newer message, the notice's comes off.
 import { createHash } from "node:crypto";
 import { cainReasons, type CainHit, claimsReview, codesHits, mayHaveCode, recordItems, reviewedHits, shipWordsHits } from "../gate/cain";
-import { asksSomething, entryText, snowflakeTime } from "../gate/plugin";
+import { asksSomething, snowflakeTime } from "../gate/plugin";
 import { decideSend, type CardsView, type CardView, type Decision, type Writer } from "../gate/send";
 import { AT, check as gateCheck, type Context, fixedWhat, type Hit, hostsOnly, imperative, reasonParts, RULES, RULES_VERSION, whyOf } from "../gate/rules";
 import { keyOfRef, safeId } from "../review/core";
@@ -706,6 +706,8 @@ export function closedItems(pending: string | null): Set<string> {
 }
 
 export class Refusal extends Error {}
+// Cain 0.29.0 fix round 1: what the link says when a message from his site is offered where his go is needed.
+export const SITE_NOT_GO = "that is a message from his site: his words, never his go. It can lead to a card, never answer one: leave the card for his tap in Discord";
 
 export interface Meta { item: string; question: string; replyTo?: string }
 
@@ -928,8 +930,11 @@ export interface Deps {
   // Cain 0.29.0 (talking to Cain on the site, site.ts): each reply of Cain's that went out, with its text, so one that
   // answers a message from his site joins the thread his site shows; and whether a Discord id is the copy of a message
   // from his site the link posted in his DM (his words: the audit, replied and hisAt take it as his).
-  talkSent?: (n: { tool: "reply" | "edit"; ids: string[]; reply_to?: string; text?: string }) => Promise<unknown> | unknown;
+  talkSent?: (n: { tool: "reply" | "edit"; ids: string[]; reply_to?: string; text?: string; part?: { i: number; n: number } }) => Promise<unknown> | unknown;
   siteSaid?: (id: string) => boolean;
+  // Fix round 1: a message of the link's posted as a reply to one of those copies (its words stay off the snapshot, site.ts
+  // repliedTo).
+  talkReplied?: (id: string) => Promise<unknown> | unknown;
   paired: () => string;                                            // who Cain is paired with
   log?: (line: string) => void;
   record?: () => RecordFiles;                                      // PENDING.md and the keeper's holds
@@ -1393,7 +1398,7 @@ export class Link {
     const msg = await this.post(words, [], replyTo ? { replyTo } : {});
     try { this.d.keeperSent?.(this.d.now()); } catch (e) { this.log(`couldn't note a keeper reply: ${String(e).slice(0, 80)}`); }
     await this.sent({ tool: "reply", ids: [String(msg.id)], question: asksSomething(words), call: `keeper-${String(msg.id)}`,
-      ...(replyTo ? { reply_to: replyTo } : {}), text: entryText(words) }, { background: true });
+      ...(replyTo ? { reply_to: replyTo } : {}), text: fit(words) }, { background: true });
     return { status: "posted", message: String(msg.id), said: d.would === "fix" ? `Posted, with its wording fixed: ${fixedWhat(d.hits as Hit[])}.` : "Posted." };
   }
 
@@ -1539,6 +1544,10 @@ export class Link {
     const msg = opts.timeoutMs === undefined ? await this.rest("POST", `/channels/${dm}/messages`, body)
       : await this.rest("POST", `/channels/${dm}/messages`, body, true, opts.timeoutMs);
     if (!msg?.id) throw new Error("no message returned");
+    // Fix round 1: a reply to the copy of a message from his site is of that conversation: kept off his site's snapshot.
+    if (opts.replyTo && this.siteSaid(opts.replyTo)) {
+      try { await this.d.talkReplied?.(String(msg.id)); } catch (e) { this.log(`couldn't note a reply to a message from his site: ${String(e).slice(0, 80)}`); }
+    }
     return msg;
   }
 
@@ -2978,14 +2987,35 @@ export class Link {
 
   // He answered an open ask in words: its buttons come off, and the next one goes out.
   // With --item none, it's the open ask about no item (only one ask is ever open).
-  async answered(a: { item?: unknown; question?: unknown }): Promise<{ status: string; said: string }> {
+  // Cain 0.29.0 fix round 2: always on his verified Discord answer, never on a message from his site (his words, never his
+  // go: it may lead to a card, never satisfy one), whatever its age. `message` is required and names either his own message
+  // in his DM, newer than the ask it closes and not a Discord reply to another card or question. A reaction never closes
+  // an ask. A message from his site, or its copy, is refused.
+  async answered(a: { item?: unknown; question?: unknown; message?: unknown }): Promise<{ status: string; said: string }> {
     const meta = checkMeta({ item: a.item, question: a.question });
+    const msgId = a.message === undefined || a.message === null ? "" : String(a.message).trim();
+    if (!msgId) throw new Refusal("--message is needed: name his Discord message that answered it. A message from his site never answers an ask: leave the card for his tap");
+    if (!SNOWFLAKE.test(msgId)) throw new Refusal("--message takes his message's Discord id");
+    if (this.siteSaid(msgId)) throw new Refusal(SITE_NOT_GO);
+    const { owner, dm, bot } = await this.identity();
+    let msg: any;
+    try { msg = await this.rest("GET", `/channels/${dm}/messages/${msgId}`); }
+    catch (e) { if (/discord 404/.test(String(e))) throw new Refusal("no message with that id in his DM"); throw e; }
+    if (String(msg?.id ?? msgId) !== msgId || String(msg?.author?.id ?? "") !== owner || String(msg?.author?.id ?? "") === bot)
+      throw new Refusal("that isn't one of his messages in your DM: only his own Discord message answers an ask");
+    // A Discord reply of his answers what it replied to: a card or question of yours about anything else isn't this one.
+    const ref = String(msg?.message_reference?.message_id ?? "");
+    const to = ref ? this.d.load().messages[ref] : undefined;
+    if (to && to.kind === "ask" && !sameAsk(to, meta)) throw new Refusal("his message replies to your question about another item or question: it doesn't answer this one");
     const ids = await this.serial(async () => {
       const now = this.d.now();
       const s = this.d.load();
       const out: string[] = [];
-      for (const [id, m] of Object.entries(s.messages)) {
-        if (m.kind !== "ask" || !live(m, now) || !sameAsk(m, meta)) continue;
+      const open = Object.entries(s.messages).filter(([, m]) => m.kind === "ask" && live(m, now) && sameAsk(m, meta));
+      // His message must come after the ask it closes (an earlier one can't answer it).
+      if (open.some(([id]) => BigInt(msgId) < BigInt(id)))
+        throw new Refusal("his message came before that question went out, so it can't answer it: name the message of his that did");
+      for (const [id, m] of open) {
         m.outcome = "answered"; m.words = true; m.why = "answered in a message";
         if (m.q) m.q.used = true;
         out.push(id);
@@ -3094,6 +3124,7 @@ export class Link {
   async reuseProof(messageId: unknown, values: unknown): Promise<{ status: "ok"; message: string; via: "tap"; ask: string; values: string[] }> {
     const id = String(messageId ?? "").trim();
     if (!SNOWFLAKE.test(id)) throw new Refusal("needs a Discord message id: the ask he tapped \"Use it\" on");
+    if (this.siteSaid(id)) throw new Refusal(SITE_NOT_GO);                  // fix round 1: named first, whatever else holds
     const vals = Array.isArray(values) ? values : [];
     if (!vals.length || vals.length > 3 || !vals.every((v) => typeof v === "string" && v.length >= 4 && v.length <= 300 && !/[\u0000-\u001f\u007f]/.test(v)))
       throw new Refusal("needs 1 to 3 values, each one line of 4 to 300 characters");
@@ -3239,6 +3270,8 @@ export class Link {
       return `refused: ${refusal}`;
     }
     const msgId = String(it.message?.id ?? "");
+    // Fix round 1: the copy of a message from his site is never a card, so nothing tapped on it counts.
+    if (this.siteSaid(msgId)) { await this.answer(it, ACK); this.log("tap refused: a message from his site is no card"); return "refused: a message from his site"; }
     // A card whose post never heard back may be the one he tapped: then it's up after all.
     if (!this.d.load().messages[msgId]) this.adoptTapped(it, msgId);
     // Stop only ever makes things safer, so it's his from any card of ours, as it shows
@@ -3517,6 +3550,20 @@ export class Link {
     const ids: string[] = (Array.isArray(n?.ids) ? n.ids : []).map(String).filter((x: string) => SNOWFLAKE.test(x)).slice(0, 10);
     if (!ids.length) throw new Refusal("needs the ids of what went out");
     const tool = n?.tool === "edit" ? "edit" : "reply";
+    // Fix round 1: a reply's text goes whole, in ordered parts (hooks/discord-sent.ts partNotes); the first comes with
+    // the note itself, and each later part alone, only for the thread on his site.
+    const part = n?.part && typeof n.part === "object" && Number.isSafeInteger(n.part.i) && Number.isSafeInteger(n.part.n)
+      ? { i: n.part.i as number, n: n.part.n as number } : undefined;
+    if (part && part.i > 0) {
+      if (tool !== "reply" || typeof n?.text !== "string") throw new Refusal("a later part of a reply carries its text");
+      if (this.d.talkSent) {
+        const replyTo = typeof n?.reply_to === "string" && SNOWFLAKE.test(n.reply_to) ? n.reply_to : "";
+        try { await this.d.talkSent({ tool, ids, ...(replyTo ? { reply_to: replyTo } : {}), text: n.text, part }); }
+        catch (e) { this.log(`couldn't add a part of a reply to the thread on his site: ${String(e).slice(0, 80)}`); }
+      }
+      this.spoolTold(n, this.d.now());                // the broker's spool trouble rides on whichever note goes next
+      return { status: "ok", said: "Noted." };
+    }
     const asking = n?.question === true;
     const now = this.d.now();
     const s = this.d.load();
@@ -3538,7 +3585,7 @@ export class Link {
     // Cain 0.29.0: a reply answering a message from his site joins the thread his site shows (site.ts captured).
     if (this.d.talkSent) {
       const text = typeof n?.text === "string" ? n.text : undefined;
-      try { await this.d.talkSent({ tool, ids, ...(replyTo ? { reply_to: replyTo } : {}), ...(text !== undefined ? { text } : {}) }); }
+      try { await this.d.talkSent({ tool, ids, ...(replyTo ? { reply_to: replyTo } : {}), ...(text !== undefined ? { text } : {}), ...(part ? { part } : {}) }); }
       catch (e) { this.log(`couldn't add a reply to the thread on his site: ${String(e).slice(0, 80)}`); }
     }
     // A note sent again (its answer lost) is told once: the bypassed edit, and what the net found.
@@ -3561,14 +3608,18 @@ export class Link {
     if (net && this.firstTime(call, tool, ids, net)) this.d.relay(netLine(tool, last, net));
     // The broker's record of what went out failed (C1 re-check R5): Cain hears, at most every 6
     // hours, so a disk that refuses writes doesn't go unnoticed.
+    this.spoolTold(n, now);
+    const placing = this.inStopQueue(() => this.placeStop());
+    if (!o.background) await placing;
+    return { status: "ok", said: "Noted." };
+  }
+
+  private spoolTold(n: any, now: number): void {
     const spoolProblem = typeof n?.spool_problem === "string" ? n.spool_problem.replace(/\s+/g, " ").trim().slice(0, 300) : "";
     if (spoolProblem && now - this.spoolToldAt > 6 * 3_600_000) {
       this.spoolToldAt = now;
       this.d.relay(`The Discord broker says ${spoolProblem}. Nothing to tell him the first time. If it happens again, the Pi's storage needs a look: tell Dane in one line, and keep it in PENDING until it's fixed.`);
     }
-    const placing = this.inStopQueue(() => this.placeStop());
-    if (!o.background) await placing;
-    return { status: "ok", said: "Noted." };
   }
 
   async quietReplies(ids: string[]): Promise<number> {
@@ -4733,7 +4784,11 @@ export class Link {
     const msg = await this.rest("GET", `/channels/${dm}/messages/${r.message_id}`);
     if (String(msg?.author?.id ?? "") !== bot) return "ignored";   // his own message
     const emoji = String(r.emoji?.name ?? "?").slice(0, 32);
-    const m = this.d.load().messages[String(r.message_id)];
+    const m = await this.serial(async () => {
+      const s = this.d.load();
+      const rec = s.messages[String(r.message_id)];
+      return rec;
+    });
     const what = about(m?.item, m?.question);
     this.d.relay(`Dane reacted ${emoji} to your message${what ? ` (${what})` : ""}: "${excerpt(msg.content ?? "")}" (Discord message ${r.message_id})`);
     return "to Cain";

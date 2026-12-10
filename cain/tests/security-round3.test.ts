@@ -150,7 +150,7 @@ describe("flags: only the editable bits ever go out", () => {
     (r.posted[ask] as any).flags = 0;
     r.restart();
     r.refuseFlag.other = true;
-    await r.link.answered({ item: "P08", question: "Q2" }).catch(() => {});
+    await r.link.answered({ item: "P08", question: "Q2", message: r.his("Answered.").id }).catch(() => {});
     const edits = r.calls.filter((c) => c.method === "PATCH" && c.path === `/channels/${DM}/messages/${ask}`);
     expect(edits).toHaveLength(1);
     expect(r.reports.filter((x) => x.did === "preview flag refused")).toEqual([]);
@@ -259,7 +259,7 @@ describe("the gate report tells an unknown host from a refused preview flag", ()
     (r.posted[ask] as any).flags = 0;
     r.restart();
     r.refuseFlag.on = true;
-    await r.link.answered({ item: "P08", question: "Q2" });
+    await r.link.answered({ item: "P08", question: "Q2", message: r.his("Answered.").id });
     const entry = r.reports.find((x) => x.did === "preview flag refused")!;
     expect(entry.point).toBe("preview flag");
     expect(entry.hits).toEqual([]);

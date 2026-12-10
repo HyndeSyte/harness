@@ -128,8 +128,11 @@
 #                                        the Ship card (Ship / Not now) for that one head: the text says
 #                                        what he'll notice, in one line; the link adds the question, a line
 #                                        from GitHub and that review's Reviewed line (none: "No outside review.")
-#   keeper.sh answered --item P08 [--question Q2]
-#                                        he answered that open ask in words: buttons off
+#   keeper.sh answered --item P08 [--question Q2] --message <his message id>
+#                                        he answered that open ask in words: buttons off. --message is
+#                                        required: his Discord message that answered it (a reaction never
+#                                        does). A message from his site never answers one
+#                                        (Cain 0.29.0 fix round 2: the link refuses it, at any age)
 #   keeper.sh replied <message id>       what a message of his replied to, if anything
 #   keeper.sh morning "text"             post the one morning message (with Stop)
 #   keeper.sh stopped                    whether everything is stopped (Dane's Stop), and since when
@@ -307,6 +310,11 @@ case "$cmd" in
     rest=()
     while [ $# -gt 0 ]; do
       case "$1" in
+        --message)
+          [ "$cmd" = answered ] || { rest+=("$1"); shift; continue; }
+          [ $# -ge 2 ] || { echo '{"status":"error","said":"--message needs a value"}'; exit 2; }
+          case "$2" in ''|*[!0-9]*) echo '{"status":"error","said":"--message takes a Discord message id, digits only"}'; exit 2 ;; esac
+          message="$2"; shift 2 ;;
         --item|--question|--reply-to|--pr|--head|--edit|--review)
           [ $# -ge 2 ] || { jq -nc --arg f "$1" '{status: "error", said: ($f + " needs a value")}'; exit 2; }
           case "$1" in
@@ -401,7 +409,8 @@ case "$cmd" in
               "$meta"' + {text: $t, options: $ARGS.positional}' --args "$@") ;;
   ship)     body=$(jq -nc --arg t "${1:-}" --arg it "$item" --arg q "" --arg r "$reply_to" --arg p "$pr" --arg h "$head" --arg v "$review" \
               "$meta"' + {text: $t, pr: $p, head: $h} + opt("review"; $v)') ;;
-  answered) body=$(jq -nc --arg it "$item" --arg q "$question" --arg r "" "$meta") ;;
+  answered) [ -n "$message" ] || { echo '{"status":"error","said":"answered needs --message: his Discord message that answered it"}'; exit 2; }
+            body=$(jq -nc --arg it "$item" --arg q "$question" --arg r "" --arg m "$message" "$meta"' + opt("message"; $m)') ;;
   replied)  body=$(jq -nc --arg m "${1:-}" '{m: $m}') ;;
   stopped)  body='{}' ;;
   card)     body=$(jq -nc --arg m "${1:-}" '{m: $m}') ;;

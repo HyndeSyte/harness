@@ -1,7 +1,7 @@
 // The Discord plugin's two sending tools as Claude Code names them, and what its answers
 // say it made. Shared by the reply hooks (../hooks/discord-send.ts, discord-sent.ts) and
 // the link's replay (../link/publish.ts).
-import { CUT_TAIL, ENTRY_TEXT_MAX } from "../surface/shared/talk";
+import { ENTRY_TEXT_MAX, PARTS_OF_MAX, REPLY_PARTS_MAX } from "../surface/shared/talk";
 
 export const REPLY_TOOL = "mcp__plugin_discord_discord__reply";
 export const EDIT_TOOL = "mcp__plugin_discord_discord__edit_message";
@@ -44,22 +44,22 @@ export function snowflakeTime(id: string): number {
   try { return Number(BigInt(id) >> 22n) + 1420070400000; } catch { return 0; }
 }
 
-// Cain 0.29.0 (talking to Cain on the site): a reply's text as his site's thread keeps it, cut to ENTRY_TEXT_MAX code
-// points ending CUT_TAIL, and short enough that its JSON form stays under `bytes` (the note that carries it goes over
-// the link's socket, whose body cap is 16 KB). A text already cut this way comes back as it is, so cutting twice
-// changes nothing.
+// Cain 0.29.0 (talking to Cain on the site), fix round 1: a reply's whole text as his site's thread keeps it, in ordered
+// parts of at most ENTRY_TEXT_MAX code points, each short enough that its JSON form stays under `bytes` (the note that
+// carries it goes over the link's socket, whose body cap is 16 KB). `n` is how many parts the whole text makes (at most
+// PARTS_OF_MAX); only the first REPLY_PARTS_MAX are carried, and the site says an answer with parts missing came
+// incomplete. Nothing is cut short and nothing is added.
 export const ENTRY_TEXT_BYTES = 12_000;
-export function entryText(text: string, bytes = ENTRY_TEXT_BYTES): string {
+export function entryParts(text: string, bytes = ENTRY_TEXT_BYTES): { parts: string[]; n: number } {
   const cps = Array.from(String(text ?? ""));
   const size = (t: string) => Buffer.byteLength(JSON.stringify(t), "utf8");
-  const tail = Array.from(CUT_TAIL).length;
-  if (cps.length <= ENTRY_TEXT_MAX && size(text) <= bytes) return text;
-  if (text.endsWith(CUT_TAIL) && cps.length <= ENTRY_TEXT_MAX + tail && size(text) <= bytes) return text;
-  let n = Math.min(cps.length, ENTRY_TEXT_MAX);
-  let out = cps.slice(0, n).join("").trimEnd() + CUT_TAIL;
-  while (size(out) > bytes && n > 0) {
-    n = Math.floor(n * 0.9);
-    out = cps.slice(0, n).join("").trimEnd() + CUT_TAIL;
+  const parts: string[] = [];
+  let n = 0;
+  for (let at = 0; at < cps.length && n < PARTS_OF_MAX; n++) {
+    let k = Math.min(ENTRY_TEXT_MAX, cps.length - at);
+    while (k > 1 && size(cps.slice(at, at + k).join("")) > bytes) k = Math.max(1, Math.floor(k * 0.9));
+    if (parts.length < REPLY_PARTS_MAX) parts.push(cps.slice(at, at + k).join(""));
+    at += k;
   }
-  return out;
+  return { parts, n };
 }

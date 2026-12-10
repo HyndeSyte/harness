@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.29.0
+
+- You can talk to Cain from your site. Type in the Talk sheet, about an item or not, and tap Send: Cain gets it as a message from you, the same as one in Discord, and his answer shows in the same sheet, on the device you sent it from. No copying and pasting into Discord.
+- What you write and what Cain answers are sealed before they leave home or your device. Cloudflare only passes and stores sealed bytes; only home and the device you wrote from can open them. Another device you added doesn't see that conversation.
+- Each message you send from your site also shows in your Discord DM, quietly, starting "From your site:", so the conversation there reads end to end. Cain's answer still buzzes in Discord as usual.
+- A message from your site is your words, but never your go: anything that needs your go (Ship, spending, sending something for you, PC jobs, adding or forgetting a device) still comes as a card in Discord for your tap, and a message from your site can't answer one of Cain's questions for you either.
+- Nothing you write from your site, and nothing Cain answers to it, shows in plain words on your site's Needs you list.
+- Cain's answers show whole on your site, however long. If part of a long one is missing, the site says it came incomplete.
+- A message that can't be read at home, or that took more than 10 minutes to arrive, says so on your site. So does one home took but Cain never got, even after it showed Delivered, after it has left the conversation, or on a browser that has no record of sending it, with Send again (or, when its words aren't kept anywhere, a plain line saying a message you sent couldn't be delivered).
+- Cain closes one of his questions you answered in words only on your own Discord message (or your reaction to it), never on a message from your site, however long ago it came.
+- A failed site message shows without a retry button, and reactions never close a question.
+
 ## 0.28.9
 
 - Nothing you'll notice yet: part 4 of 5 of talking to Cain from your site. Cain's link can now take a sealed message from your site and keep the conversation sealed for your devices, but your site doesn't offer it yet: that comes with part 5.

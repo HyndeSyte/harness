@@ -155,7 +155,7 @@ export interface State {
   live?: { key: string; n: number; dm?: string; gen?: number };
   // Cain 0.28.0: why the link's site file was last unusable (missing, unreadable or malformed), so it is logged
   // once, not every tick; and the last count of devices left out for their label, logged when it changes.
-  siteWhy?: string; devicesHeld?: number;
+  siteWhy?: string; devicesHeld?: number; talkIdsBad?: boolean;
   // Since when the link's records have been unusable (neither copy usable) once a live list was started.
   linkBad?: { since: number };
   wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
@@ -198,12 +198,29 @@ export function readSite(path: string): { site: SiteFile | null; why: string | n
   try { return { site: parseSite(JSON.parse(b.toString("utf8"))), why: null }; }
   catch (x) { return { site: null, why: x instanceof SyntaxError ? "site.json is not JSON" : `site.json: ${(x as Error).message}` }; }
 }
+// Cain 0.29.0 fix round 1: the Discord ids whose words are his site's conversation (the link's talk-ids.json beside its
+// site file: his messages' copies, the link's replies to them, Cain's answers in the thread). None of their words goes in
+// any plaintext part of the snapshot: their rows go with the generic line and no offer. Null when the file is there but
+// can't be read, or is missing while the link keeps a thread (talk.json): then every row's text is held this run.
+export const TALK_HELD = "of his site's conversation";
+export function readTalkIds(dir: string): Set<string> | null {
+  const path = join(dir, "talk-ids.json");
+  if (!existsSync(path)) return existsSync(join(dir, "talk.json")) ? null : new Set();
+  const b = readNoFollow(path, 4 << 20);
+  if (typeof b === "string") return null;
+  try {
+    const f = JSON.parse(b.toString("utf8"));
+    if (!f || f.v !== 1 || !Array.isArray(f.ids) || !f.ids.every((x: unknown) => typeof x === "string" && /^\d{15,22}$/.test(x))) return null;
+    return new Set(f.ids as string[]);
+  } catch { return null; }
+}
 // What root hands the uploader of the site file (the waiting file's `site` field), filtered here as the row texts
 // are, by the exporter's own rules (which the exporter runs again): an offer only on a row sent whole with every
 // choice label passing (offerFor), each settled answer's why kept or WHY_HELD (answerWhy), only the devices
 // whose label passes (deviceLabelOk), and the pending enrollment as the link wrote it (a device id and six digits,
-// nothing he wrote; parseSite checked its shape). `held` names each offer left off and how many devices, for
-// root's report.
+// nothing he wrote; parseSite checked its shape). Cain 0.29.0: the talk as the link sealed it, untouched (nothing in it
+// is readable without his devices' or the Pi's keys, so no word filter applies). `held` names each offer left off and
+// how many devices, for root's report.
 export function siteInput(site: SiteFile, rows: { message: string; t: { text: string; held: boolean; cut?: true } }[], policy: Policy):
   { site: SiteFile; held: string[]; devicesHeld: number } {
   const offers: SiteFile["offers"] = {}, held: string[] = [];
@@ -217,6 +234,7 @@ export function siteInput(site: SiteFile, rows: { message: string; t: { text: st
     site: {
       v: 1, seq: site.seq, offers, answers: site.answers.map((a) => ({ ...a, why: answerWhy(a.why, policy).why })), devices,
       pending: site.pending ? { id: site.pending.id, code: site.pending.code } : null,
+      talk: site.talk ?? null,
     },
     held, devicesHeld: site.devices.length - devices.length,
   };
@@ -460,23 +478,32 @@ export function makeFeed(e: Env) {
     st.siteWhy = sr.why ?? undefined;
     // Fix round 2 of 0.27.6: the key holds what the exporter's reader will be given for these records. Fix round 1 of
     // 0.28.2: that is root's own projection of them (C.recordsProjection), so a kind that changes uploads again.
-    const key = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null, w ? JSON.stringify(C.recordsProjection(r.state, now)) : undefined);
+    // Fix round 1 of 0.29.0: which rows are of his site's conversation (readTalkIds) is in the key too, so a row that joins
+    // them goes up again at once without its words. Nothing changes the key while there are none.
+    const talkIds = readTalkIds(dirname(e.site ?? join(dirname(e.link), "site.json")));
+    const ofTalk = (id: string) => talkIds === null || talkIds.has(id);
+    const talkKey = !w ? "" : talkIds === null ? "unreadable" : w.rows.filter((x) => talkIds.has(x.message)).map((x) => x.message).join(",");
+    const key0 = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null, w ? JSON.stringify(C.recordsProjection(r.state, now)) : undefined);
+    const key = talkKey ? sha(`${key0}\0talk:${talkKey}`) : key0;
     if (!w) return { key, file: null, held: [], ...(older ? { older } : {}) };
     if (st.live?.key !== key || st.live.dm !== w.dm) st.live = { key, n: C.nextLive(st.live?.n, now), dm: w.dm, gen: st.live?.gen };
     st.live.gen = Math.max(st.live.gen ?? 0, r.gen);
     const policy = livePolicy(d, filterEnv());
     const check = policy ? (text: string | null, title?: "first-line") => waitingText(text, policy, title) : liveFilter(d, filterEnv());
     const held: string[] = [];
-    const checked = w.rows.map((x) => ({ x, t: check(x.text, x.title) }));
+    // Fix round 1: a row whose message is of his site's conversation goes with no words at all (readTalkIds).
+    if ((talkIds === null) !== (st.talkIdsBad ?? false)) log(talkIds === null ? "the ids of his site's conversation can't be read: every row goes with the generic line" : "the ids of his site's conversation are read again");
+    st.talkIdsBad = talkIds === null;
+    const checked = w.rows.map((x) => ({ x, t: ofTalk(x.message) ? { ...check(null, x.title), held: true, why: TALK_HELD } : check(x.text, x.title) }));
     // A notice row goes with no text and no kind: the exporter reads its kind from the link's own records (fix round of 0.27.6).
     const rows = checked.map(({ x, t }) => {
       if (x.notice) return { message: x.message, text: null, posted: x.posted, item: x.item };
-      if (t.held) held.push(`message ${x.message}: ${t.why ?? "held"}: ${x.text === null ? "(no text)" : JSON.stringify(x.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
+      if (t.held) held.push(`message ${x.message}: ${t.why ?? "held"}: ${x.text === null || t.why === TALK_HELD ? "(no text)" : JSON.stringify(x.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
       return { message: x.message, text: t.held ? null : t.text, posted: x.posted, item: x.item };
     });
     // With no policy every text is held, so nothing of the site file goes either but the pending enrollment
     // (no words in it): still version 6.
-    let site: SiteFile = { ...C.EMPTY_SITE, pending: sr.site?.pending ?? null }, offersHeld: string[] = [];
+    let site: SiteFile = { ...C.EMPTY_SITE, pending: sr.site?.pending ?? null, talk: sr.site?.talk ?? null }, offersHeld: string[] = [];
     if (sr.site && policy) {
       const s = siteInput(sr.site, checked.map(({ x, t }) => ({ message: x.message, t })), policy);
       site = s.site;

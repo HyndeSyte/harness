@@ -11,7 +11,7 @@ import type { StoredDevice } from "../src/device";
 import { makeFixture } from "../src/dev/fixture";
 import { NOT_SAVED, OUT_PREFIX, putOut, readOut } from "../src/outbox";
 import { toBoard, type Board } from "../src/snapshot";
-import { boxRetryMs, postTimed, TALK_TIMING } from "../src/talking";
+import { boxRetryMs, postTimed, TALK_TIMING, TALKING_OFF, useTalking, type SendOutcome, type Talking } from "../src/talking";
 
 // Talking to Cain on the site, as he sees it in the Talk sheet: the conversation opened with this device's box
 // key, then the box; Send seals and posts from a device he added whose box key home confirmed, and each line
@@ -82,6 +82,21 @@ async function talkOf(entries: Entry[], boxes: Record<string, CryptoKeyPair>): P
 
 const boardOf = (over: Partial<Board> = {}): Board => ({ ...toBoard(makeFixture(new Date())), answers: [], devices: [], ...over });
 
+// The talk hook as the sheet sees it, for a Send again the sheet no longer offers (a refused message, Cain 0.29.0's cut).
+let talkingNow: Talking = TALKING_OFF;
+function Probe() {
+  talkingNow = useTalking();
+  return null;
+}
+const againNow = async (nonce: string) => {
+  let r!: SendOutcome;
+  await act(async () => {
+    r = talkingNow.again(nonce);
+  });
+  await flush();
+  return r;
+};
+
 // Opens the message about an item, as an item's sheet does.
 function Opener() {
   const { openTalk } = useSheet();
@@ -107,6 +122,7 @@ function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, a
           <ToastProvider>
             <SheetProvider now={new Date()}>
               <TalkBar />
+              <Probe />
               {about ? <Opener /> : null}
             </SheetProvider>
           </ToastProvider>
@@ -172,13 +188,16 @@ beforeEach(() => {
 });
 
 describe("on a device he added, with the conversation in the snapshot", () => {
-  test("the thread opens with this device's box key, his lines and Cain's named, one it can't open said plainly; then the box", async () => {
+  test("the thread opens with this device's box key, his lines and Cain's named, another device's left out, one it can't open said plainly; then the box", async () => {
     const d = await storedDevice();
     const other = await makeBoxPair();
     const early = entry("you", "From the laptop");
-    const talk = await talkOf([early, entry("you", "Is the dock booked?"), entry("cain", "Booked for Friday.")], { [d.id]: d.box });
-    // The first entry is sealed only for another device: this one can't open it.
+    const stale = entry("cain", "Sealed to an old box key");
+    const talk = await talkOf([early, stale, entry("you", "Is the dock booked?"), entry("cain", "Booked for Friday.")], { [d.id]: d.box });
+    // Fix round 1: the first entry is sealed only for another device: this one doesn't draw it at all. The second is keyed
+    // for this device under a box key it no longer holds: said plainly.
     talk.thread[0] = (await talkOf([early], { [OTHER]: other })).thread[0];
+    talk.thread[1] = { ...(await talkOf([stale], { [d.id]: other })).thread[0] };
     live({ store: store(d) }, boardOf({ devices: added(d), talk }));
     await flush();
     await open();
@@ -186,7 +205,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(thread.getAttribute("role")).toBe("list");
     const items = thread.querySelectorAll('[role="listitem"]');
     expect(items.length).toBe(3);
-    expect(items[0].textContent).toBe("Sent before this device could read the conversation");
+    expect(items[0].textContent).toBe("This one can't be opened on this device");
     expect(items[1].textContent).toMatch(/^You · .*Is the dock booked\?$/);
     expect(items[2].textContent).toMatch(/^Cain · .*Booked for Friday\.$/);
     expect(items[2].querySelector("[aria-label]")!.getAttribute("aria-label")).toMatch(/^Cain, .*: Booked for Friday\.$/);
@@ -246,7 +265,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(await openMessage(inbox.privateKey, bodies()[0].message)).toEqual({ about: "Deer season", text: "Find me a slot" });
   });
 
-  test("a refusal on the signed answers list shows home's plain why; Send again then goes as a new message", async () => {
+  test("a refusal on the signed answers list shows home's plain why, with no Send again", async () => {
     const d = await storedDevice();
     const nonce = "9".repeat(32);
     const ls = memoryStorage({ [OUT_PREFIX + nonce]: JSON.stringify({ nonce, about: null, text: "Ship it", sent: new Date().toISOString(), state: "sent" } satisfies Sent) });
@@ -254,12 +273,56 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     await flush();
     await open();
     expect(text(`talk-sent-${nonce}-status`)).toBe("Couldn't be read at home");
-    fireEvent.click(screen.getByTestId(`talk-sent-${nonce}-again`));
+    expect(screen.queryByTestId(`talk-sent-${nonce}-again`)).toBeNull();
+  });
+
+  test("Cain 0.29.0 fix round 1: home's word that a delivered message never reached Cain shows under it; an answer in parts shows joined, or says it came incomplete", async () => {
+    const d = await storedDevice();
+    const nonce = "8".repeat(32);
+    const ls = memoryStorage({ [OUT_PREFIX + nonce]: JSON.stringify({ nonce, about: null, text: "Is the gate fixed?", sent: new Date().toISOString(), state: "delivered" } satisfies Sent) });
+    const his = entry("you", "Is the gate fixed?", nonce);
+    const first = entry("cain", "Yes, the hinge ");
+    const reply = { reply: first.id, n: 3 };
+    const parts: Entry[] = [{ ...first, part: { ...reply, i: 0 } }, { ...entry("cain", "and the latch "), part: { ...reply, i: 1 } }];
+    const talk = await talkOf([his, ...parts], { [d.id]: d.box });
+    live({ store: store(d), ls }, boardOf({ devices: added(d), talk, answers: [{ nonce, state: "expired", why: "Home couldn't pass it on" }] }));
     await flush();
-    const fresh = bodies()[0].message.nonce;
-    expect(fresh).not.toBe(nonce);
-    expect(screen.queryByTestId(`talk-sent-${nonce}`)).toBeNull();
-    expect(Object.keys(outbox(ls))).toEqual([fresh]);
+    await open();
+    expect(text(`talk-line-${his.id}-status`)).toBe("Home couldn't pass it on");
+    expect(text(`talk-line-${first.id}-text`)).toBe("Yes, the hinge and the latch ");
+    expect(text(`talk-line-${first.id}-status`)).toBe("This answer came incomplete. The rest is in Discord.");
+    expect(screen.queryByTestId(`talk-line-${parts[1].id}`)).toBeNull();
+  });
+
+  test("a failed send shows its words and that it couldn't be delivered, with no retry control", async () => {
+    const d = await storedDevice();
+    const nonce = "6".repeat(32);
+    const his = entry("you", "Is the gate fixed?", nonce);
+    const talk = await talkOf([his], { [d.id]: d.box });
+    live({ store: store(d), ls: memoryStorage({}) }, boardOf({ devices: added(d), talk, answers: [{ nonce, state: "expired", why: "Home couldn't pass it on" }] }));
+    await flush();
+    await open();
+    expect(text(`talk-line-${his.id}-text`)).toBe("Is the gate fixed?");
+    expect(text(`talk-line-${his.id}-status`)).toBe("Home couldn't pass it on");
+    expect(screen.queryByTestId(`talk-line-${his.id}-again`)).toBeNull();
+    expect(screen.queryByText("Send again")).toBeNull();
+    expect(bodies()).toEqual([]);
+  });
+
+  test("Cain 0.29.0 fix round 2: a failure whose entry rolled out shows, with its words when kept here, else plainly", async () => {
+    const d = await storedDevice();
+    const kept = "5".repeat(32), gone = "4".repeat(32);
+    const ls = memoryStorage({ [OUT_PREFIX + kept]: JSON.stringify({ nonce: kept, about: null, text: "Book the dentist", sent: new Date(Date.now() - 30 * 3_600_000).toISOString(), state: "delivered" } satisfies Sent) });
+    const talk = await talkOf([entry("cain", "Morning.")], { [d.id]: d.box });
+    live({ store: store(d), ls }, boardOf({ devices: added(d), talk, answers: [
+      { nonce: kept, state: "expired", why: "Home couldn't pass it on" }, { nonce: gone, state: "expired", why: "Home couldn't pass it on" }] }));
+    await flush();
+    await open();
+    expect(text(`talk-sent-${kept}-text`)).toBe("Book the dentist");
+    expect(text(`talk-sent-${kept}-status`)).toBe("Home couldn't pass it on");
+    expect(screen.queryByTestId(`talk-sent-${kept}-again`)).toBeNull();
+    expect(text(`talk-lost-${gone}-text`)).toBe("A message you sent couldn't be delivered.");
+    expect(text(`talk-lost-${gone}-status`)).toBe("Home couldn't pass it on. Write it again below to send it.");
   });
 
   test("no word for three minutes: Home hasn't picked this up yet; past ten: not confirmed yet (never Not delivered), and Send again goes under the same message id", async () => {
@@ -539,6 +602,8 @@ describe("review round 2", () => {
     expect(screen.queryByTestId("talk-kept")).toBeNull();
   });
 
+  // Cain 0.29.0's cut: a message home signed as refused has no Send again on the sheet, so these reach the replacement
+  // path (a fresh id, its record saved before the post and before the old record goes) through the hook's own again.
   test("point 2: a failed replacement write keeps the old entry and posts nothing", async () => {
     const d = await storedDevice();
     const nonce = "9".repeat(32);
@@ -547,26 +612,23 @@ describe("review round 2", () => {
     live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await confirmedTalk(d), answers: [{ nonce, state: "refused", why: "Couldn't be read at home" }] }));
     await flush();
     await open();
+    expect(screen.queryByTestId(`talk-sent-${nonce}-again`)).toBeNull();
     const setItem = ls.setItem;
     ls.setItem = () => {
       throw new Error("QuotaExceededError");
     };
-    fireEvent.click(screen.getByTestId(`talk-sent-${nonce}-again`));
-    await flush();
+    expect(await againNow(nonce)).toEqual({ ok: false, why: "unsaved", told: NOT_SAVED });
     expect(posts()).toEqual([]);
-    expect(text("talk-kept")).toBe(NOT_SAVED);
     expect(ls.getItem(OUT_PREFIX + nonce)).toBe(old);
     expect(Object.keys(outbox(ls))).toEqual([nonce]);
     expect(text(`talk-sent-${nonce}-status`)).toBe("Couldn't be read at home");
-    expect(screen.getByTestId(`talk-sent-${nonce}-again`)).toBeTruthy();
-    // Once it can be saved, Send again writes the replacement first, then posts it and drops the old record.
+    // Once it can be saved, the replacement is written first, then posted, and the old record dropped.
     ls.setItem = setItem;
-    fireEvent.click(screen.getByTestId(`talk-sent-${nonce}-again`));
-    await flush();
+    expect(await againNow(nonce)).toEqual({ ok: true });
     const fresh = bodies()[0].message.nonce;
     expect(fresh).not.toBe(nonce);
+    expect(screen.queryByTestId(`talk-sent-${nonce}`)).toBeNull();
     expect(Object.keys(outbox(ls))).toEqual([fresh]);
-    expect(screen.queryByTestId("talk-kept")).toBeNull();
   });
 
   test("point 2: the replacement record is kept before the post starts and before the old record goes", async () => {
@@ -581,8 +643,7 @@ describe("review round 2", () => {
       if (u !== "/snapshot") seen.push(Object.keys(outbox(ls)));
       return { ok: true, status: 202, type: "basic", redirected: false };
     });
-    fireEvent.click(screen.getByTestId(`talk-sent-${nonce}-again`));
-    await flush();
+    expect(await againNow(nonce)).toEqual({ ok: true });
     const fresh = bodies()[0].message.nonce;
     expect(seen).toEqual([[fresh]]);
   });

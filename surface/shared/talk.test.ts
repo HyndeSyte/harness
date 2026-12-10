@@ -11,7 +11,10 @@ import {
   newContentKey,
   openEntry,
   openMessage,
+  PARTS_OF_MAX,
+  partProblem,
   rawOf,
+  REPLY_PARTS_MAX,
   saidProblem,
   sealEntry,
   sealMessage,
@@ -103,6 +106,25 @@ describe("the thread", () => {
     expect(await openEntry(b.privateKey, home.raw, DEV2, s)).toEqual(want);
     expect(await openEntry(c.privateKey, home.raw, DEV, s)).toBeNull(); // another key under this device's id
     expect(await openEntry(a.privateKey, home.raw, "1111111111111111", s)).toBeNull(); // no key for that id
+  });
+
+  test("Cain 0.29.0 fix round 1: a part of an answer carries its reply id, index and count, sealed; a bad part never opens", async () => {
+    const home = await pi();
+    const a = await makeBoxPair();
+    const box = { [DEV]: await rawOf(a.publicKey) };
+    const part = { reply: ID, i: 1, n: 3 };
+    const s = await sealEntry(home.pair.privateKey, entry({ text: "the middle part", part }), box);
+    expect(JSON.stringify(s)).not.toContain("middle");
+    expect(await openEntry(a.privateKey, home.raw, DEV, s)).toMatchObject({ text: "the middle part", part });
+    // A part may be only spaces (a long answer cut where they run).
+    expect((await openEntry(a.privateKey, home.raw, DEV, await sealEntry(home.pair.privateKey, entry({ text: "   ", part }), box)))?.text).toBe("   ");
+    for (const bad of [{ ...part, i: 3 }, { ...part, n: 1 }, { ...part, reply: "12" }, { ...part, i: REPLY_PARTS_MAX }]) {
+      expect(partProblem(bad)).not.toBeNull();
+      expect(await openEntry(a.privateKey, home.raw, DEV, await sealEntry(home.pair.privateKey, entry({ part: bad as never }), box))).toBeNull();
+    }
+    // Only Cain's answers come in parts.
+    expect(await openEntry(a.privateKey, home.raw, DEV, await sealEntry(home.pair.privateKey, entry({ from: "you", part }), box))).toBeNull();
+    expect(partProblem({ reply: ID, i: 0, n: PARTS_OF_MAX })).toBeNull();
   });
 
   test("his own entry carries his message's nonce, sealed, so the device that sent it sees it arrived", async () => {

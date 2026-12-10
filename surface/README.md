@@ -518,6 +518,71 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   the app) and `app/src/components/Answer.tsx` (what he sees). A browser without passkeys or IndexedDB, and the
   native app, see the rows as before.
 
+### Talking to Cain on the site (snapshot version 7, Cain 0.29.0)
+
+The build spec is the talk-on-site spec; the shapes, seals and bytes are `shared/talk.ts` and `shared/v7.ts`.
+Version 7 is version 6 plus `talk` (`SIGNED_FIELDS_V7`): the Pi's inbox key and the conversation, each entry
+sealed (AES-GCM) with its content key wrapped for one device only (fix round 1): the device that sent his message,
+with the box key that message carried, and Cain's answer for the device of the message it answers. Nothing in it
+is readable without that device's box key, so it passes no word filter and needs none.
+
+Fix round 1 of Cain 0.29.0:
+- **A reply is readable only where the message was written.** The link keeps each message's verified device and box
+  key with it (`link/talk.ts` `boxesFor`); another device added finds no key for it and doesn't draw it.
+- **Never his go.** A message from his site reaches Cain marked `via="site"`, and the link refuses it wherever his go is
+  checked: `answered` (an ask answered in words needs his own Discord message, `--message`), the PC job reuse proof,
+  and any tap claiming to be on its copy. Ship, a drill arm and forgetting a device take only his Discord tap, and the
+  calendar specialist acts only on messages he wrote in Discord (the copy is the bot's).
+- **No words on the plain side.** The link writes `talk-ids.json` (every Discord id of his site's messages, the link's
+  replies to them and Cain's answers in the thread); the feed sends none of their words in a row, an offer or root's
+  report, and holds every row's words while that file can't be read.
+- **Accepted is not delivered.** The broker marks each drop it hands Cain's session (`.handed`), sets aside one it
+  can't read (`.unreadable`) and renames one no session took in 10 minutes (`.expired`); the link reads those by nonce
+  (and a drop never handed past 12 minutes) and puts "Home couldn't pass it on" on the signed answers list, which the
+  site shows under the message even after Delivered.
+Fix round 2 of Cain 0.29.0:
+- **A failure is never lost.** The site matches home's signed failures to his entries by nonce directly, not through
+  this browser's record of what it sent: an entry it opens shows the failure, with no Send again (it is never sent twice), a message
+  this browser kept stays shown while home's word on it stands, even one it marked Delivered whose entry rolled out of
+  the thread, and a failure for a message from his site (`TALK_WHYS` in `shared/talk.ts`) that nothing here can put a
+  line to shows plainly: "A message you sent couldn't be delivered.", its why, and to write it again below. That line
+  carries no words, so it may show on any device he added.
+- **Closing an ask needs his Discord answer.** `keeper.sh answered` and `/answered` always need `--message`: his own
+  Discord message, sent after the ask and not a reply to another question. A reaction of his never closes one, and
+  a message from his site never closes one, at any age (round 1's 30-minute exception is gone).
+
+- **No cut answers.** An answer longer than 3,000 characters goes whole, as ordered parts under one reply id (the
+  sealed body's `part`: `{reply, i, n}`, at most 10 carried); the site joins them, or says the answer came incomplete.
+
+- **The exporter.** The site file may carry `talk` (null, or valid per `talkProblem`; a file without it reads as
+  null). When it is set, the exporter builds version 7 and copies it as is (oldest entries left off until it is at
+  most 256 KB, said on the dry-run line); otherwise version 6 exactly as before. `checkSignedV7` is version 6's
+  gate plus `talkProblem` and the size limit. The Worker orders version 7 above 6 the same way 6 sits above 5:
+  a version 6 or older at the same revision and policy after a version 7 is a 409 (`DOWNGRADE_V7`), and between
+  two version 7 snapshots `live` decides.
+- **The Worker.** `POST /answers` also takes a `message` and a `box` envelope (checked by `envelopeProblem`),
+  queued and read back like answers; `/devices` refuses them.
+- **Deploy order doesn't matter.** The Worker's answer to the Pi's queue read carries `x-surface-reads` (the
+  snapshot versions it reads). The link makes its inbox key, and so the feed builds version 7, only once that
+  header names 7: a Pi updated ahead of the site keeps uploading version 6, and a site deployed ahead of the Pi
+  shows talk only once the Pi sends it.
+- **The app.** On a device he added, the Talk sheet shows the conversation (his lines on the right, Cain's on the
+  left, each named for a screen reader; another device's entries aren't shown, and one sealed for this device that
+  doesn't open says so), then the box. Send seals his words for the inbox key with this device's box key, signs them
+  with the device key and posts them. Each message he sent shows Sending, Delivered once his entry (its nonce)
+  is in the thread, then Cain's answer; a refusal on the signed answers list shows home's plain why; after 3
+  minutes "Home hasn't picked this up yet"; after 10 it is not delivered, his words kept, with Send again. Sent
+  messages are kept in localStorage. The snapshot is read every 5 seconds while the sheet is open, and while a
+  message of this device has no answer yet (up to 10 minutes). When the newest entry has no key for this
+  device, its box key goes home signed (a box note), at most once an hour. On a device not added yet, Send
+  offers set-up with Open Discord instead; where the keys can't be held, or the snapshot has no talk (a Pi not
+  updated), Send copies and opens Discord as before.
+- **The box key.** WebCrypto ECDH P-256, private half not extractable, kept in IndexedDB beside the device key
+  (`app/src/device.ts`): made at set-up, and made once on load for a device set up before (no new enrollment).
+- **Where it lives.** `app/src/talk.ts` (the envelopes and the Discord fallback), `app/src/conversation.ts` (each
+  line, the timings, what is kept), `app/src/talking.tsx` (held beside answering) and `TalkSheet` in
+  `app/src/components/Sheets.tsx`.
+
 ### Privacy: it fails closed
 
 - **Version 4: the plain cells skip the rewrite and the topic gate, never a gate on what the text says**
@@ -1294,6 +1359,10 @@ uploading version 5 and its link stays quiet on the Worker's 404. The Worker goi
 feed to version 6, so the site must already be the new one: an older site can't read version 6. Rolling the
 Worker back once a version 6 is stored leaves the site on its last snapshot (version 5 is refused at that
 revision).
+
+**Snapshot version 7 with `talk` (Cain 0.29.0): site first again.** An older site can't read version 7, and an
+older Worker refuses it, so deploy the site, then the Worker, before the Pi's link writes `talk` on the site file.
+The new site reads version 6 as before and talks through Discord until a snapshot carries `talk`.
 
 1. A clean checkout of the `main` commit, in a new folder:
 
