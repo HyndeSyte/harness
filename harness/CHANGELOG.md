@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.4
+
+- Nothing you'll notice yet: part 2 of 8 of the one calendar sync. It adds how the sync reads what changed on your Gmail and Family calendars, not used yet.
+
 ## 0.27.3
 
 - Nothing you'll notice yet: part 1 of 8 of the one calendar sync. It adds the sync's own records (what it read from each calendar, what it wrote, and a journal of every write) and how it sorts Family events, none of it used yet.
