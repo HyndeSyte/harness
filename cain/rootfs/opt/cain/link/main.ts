@@ -84,6 +84,7 @@ import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "
 import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
 import { SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
+import { SITE_TALK_IN } from "./talk";
 import { readNoFollow } from "../feed/side";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
@@ -350,6 +351,9 @@ const link = new Link({
   siteForget: (id) => site ? site.forgetAnswer(id) : { ok: false, why: "home can't change its devices right now" },
   // Review round 2: a site answer pressed earlier, settled by the specialist's own word on it (site.ts settled).
   siteSettled: (x) => site?.settled(x),
+  // 0.29.0: Cain's replies that answer a message from his site join its thread; the copies of those messages are his writing.
+  talkSent: (n) => site?.captured(n),
+  siteSaid: (id) => !!site && site.saidOnSite(id),
 });
 
 // 0.28.0: answers from his site (site.ts). The queue is read with the feed's own Access service token and
@@ -367,7 +371,7 @@ function siteTokens(): SiteTokens | null {
 // Review round 2: a poll failing over 10 minutes raises one alarm through the App's own path (notice.sh, as the link's
 // other alarms: kind site-answers, group siteanswers), cleared once a poll works again.
 const site: SiteAnswers = new SiteAnswers({ link, load, store: new SiteStore(DIR), now: Date.now, fetch, tokens: siteTokens,
-  log: (line) => console.log(line),
+  log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN,
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
   clearAlarm: () => clearAlarm(capLog, "siteanswers") });
 siteWrite = () => site.soon();
