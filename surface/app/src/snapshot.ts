@@ -1,4 +1,4 @@
-// Reads the snapshot (version 4, surface/shared/v4.ts; 5 and 6 add to it), checks its signature, and keeps only the fields
+// Reads the snapshot (version 4, surface/shared/v4.ts; 5, 6 and 7 add to it), checks its signature, and keeps only the fields
 // the screens know. The signed bytes are the canonical form (surface/shared/canonical.ts) of exactly
 // the version 4 signed fields; the signature is Ed25519 under the key list's entry the signed key_id
 // names, never a retired one.
@@ -40,10 +40,12 @@ import {
 } from "../../shared/v4";
 import { dmLinkOf, isDiscordLink, SNAPSHOT_VERSION_5, WAITING_MAX, type Waiting } from "../../shared/v5";
 import { ANSWER_STATES, isDeviceId, isEnrollCode, isNonce, SNAPSHOT_VERSION_6, type AnswerResult, type DeviceRow, type Offer, type Pending as Enrolling } from "../../shared/v6";
+import { talkProblem, type Talk } from "../../shared/talk";
+import { SIGNED_FIELDS_V7, SNAPSHOT_VERSION_7 } from "../../shared/v7";
 
 ed.hashes.sha512 = sha512;
 
-export type { AnswerResult, Area, DeviceRow, Enrolling, Item, Move, Offer, ThemeCount, Waiting };
+export type { AnswerResult, Area, DeviceRow, Enrolling, Item, Move, Offer, Talk, ThemeCount, Waiting };
 
 // A waiting row as the app keeps it: version 6 may add an offer, the buttons he can press from the site.
 // A row without one (version 5, or a version 6 row the Pi gave none) stays a link to Discord.
@@ -77,6 +79,10 @@ export interface Board {
   // where they are, from the rows' own links (null without one).
   waitingMore?: number;
   dmLink?: string | null;
+  // Version 7 (Cain 0.29.0): the sealed conversation he has with Cain from the site (shared/talk.ts): the Pi's
+  // inbox key his messages are sealed to, and the last entries, each opened only with this device's box key.
+  // Versions 4 to 6 carry none (absent): the Talk sheet then copies and opens Discord as before.
+  talk?: Talk;
 }
 
 export interface Ask {
@@ -97,7 +103,8 @@ export type Loaded = { ok: true; board: Board } | { ok: false; reason: Reason };
 export function supported(raw: unknown): boolean {
   if (!raw || typeof raw !== "object") return false;
   const s = raw as Record<string, unknown>;
-  return (s.version === SNAPSHOT_VERSION_4 || s.version === SNAPSHOT_VERSION_5 || s.version === SNAPSHOT_VERSION_6) && s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
+  return (s.version === SNAPSHOT_VERSION_4 || s.version === SNAPSHOT_VERSION_5 || s.version === SNAPSHOT_VERSION_6 || s.version === SNAPSHOT_VERSION_7) &&
+    s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
 }
 
 const hasExactly = (o: Record<string, unknown>, fields: readonly string[]) => {
@@ -110,19 +117,22 @@ const hasExactly = (o: Record<string, unknown>, fields: readonly string[]) => {
 // their fields, and three counts.
 // Version 5 is version 4 plus its waiting rows and live (shared/v5.ts), checked the same way. Version 6
 // (shared/v6.ts) is version 5 plus each row's offer, the settled answers, the devices and the pending
-// enrollment, each checked by the shared shape checks.
+// enrollment, each checked by the shared shape checks. Version 7 (shared/v7.ts) is version 6 plus the sealed
+// talk, checked by talkProblem; its signed fields are SIGNED_FIELDS_V7.
 export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
   if (!isPlainObject(s) || !supported(s)) return false;
   // waiting_more may be absent from a version 5 (signed without it), and then reads as 0; present, it must
   // be a count (a signed null is refused: waitingMoreOf).
   const fields = v5Fields(s) ?? SIGNED_FIELDS_V4;
   if (!hasExactly(s, [...fields, "sig"])) return false;
-  if (s.version === SNAPSHOT_VERSION_5 || s.version === SNAPSHOT_VERSION_6) {
+  const v6 = s.version === SNAPSHOT_VERSION_6 || s.version === SNAPSHOT_VERSION_7;
+  if (s.version === SNAPSHOT_VERSION_5 || v6) {
     const more = waitingMoreOf(s);
     if (!isCount(s.live) || more === null || !Array.isArray(s.items)) return false;
     if (more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
-    if (waitingProblem(s.waiting, s.items.map((i) => (isPlainObject(i) ? String(i.id) : "")), s.version) !== null) return false;
-    if (s.version === SNAPSHOT_VERSION_6 && (answersProblem(s.answers) !== null || devicesProblem(s.devices) !== null || pendingProblem(s.pending) !== null)) return false;
+    if (waitingProblem(s.waiting, s.items.map((i) => (isPlainObject(i) ? String(i.id) : "")), v6 ? SNAPSHOT_VERSION_6 : SNAPSHOT_VERSION_5) !== null) return false;
+    if (v6 && (answersProblem(s.answers) !== null || devicesProblem(s.devices) !== null || pendingProblem(s.pending) !== null)) return false;
+    if (s.version === SNAPSHOT_VERSION_7 && talkProblem(s.talk) !== null) return false;
   }
   if (typeof s.sig !== "string" || typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) return false;
   if (!isIsoTime(s.made_at) || (s.revision !== null && !isRevision(s.revision))) return false;
@@ -131,10 +141,12 @@ export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
   return isCount(s.excluded_rows) && isCount(s.skipped_rows) && isCount(s.unwritten_rows);
 }
 
-// What the signature covers: exactly the version 4 signed fields as received.
+
+// What the signature covers: exactly the signed fields of its version as received.
 export function signedBytesV4(s: object): Uint8Array {
   const picked: Record<string, unknown> = {};
-  for (const k of signedFieldsOf(Reflect.get(s, "version")) ?? SIGNED_FIELDS_V4) picked[k] = Reflect.get(s, k);
+  const version = Reflect.get(s, "version");
+  for (const k of signedFieldsOf(version) ?? SIGNED_FIELDS_V4) picked[k] = Reflect.get(s, k);
   return new TextEncoder().encode(canonical(picked));
 }
 
@@ -173,6 +185,7 @@ export function toBoard(raw: {
   answers?: unknown;
   devices?: unknown;
   pending?: unknown;
+  talk?: unknown;
 }): Board {
   const items: Item[] = [];
   let dropped = 0;
@@ -237,6 +250,8 @@ export function toBoard(raw: {
     ...(Array.isArray(raw.answers) ? { answers } : {}),
     ...(Array.isArray(raw.devices) ? { devices } : {}),
     ...("pending" in raw ? { enrolling } : {}),
+    // The talk only whole (check verified its shape already); anything else reads as none.
+    ...(raw.talk !== undefined && talkProblem(raw.talk) === null ? { talk: raw.talk as Talk } : {}),
     waitingMore: isCount(raw.waiting_more) ? raw.waiting_more : 0,
     dmLink: waiting.length ? dmLinkOf(waiting[0].link) : null,
     madeAt: raw.made_at,
