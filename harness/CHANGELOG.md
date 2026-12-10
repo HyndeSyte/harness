@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.6
+
+- Nothing you'll notice yet: part 4 of 8 of the one calendar sync. It adds how the sync writes its changes and checks them, and how an invitation update in your mail is read, not used yet.
+
 ## 0.27.5
 
 - Nothing you'll notice yet: part 3 of 8 of the one calendar sync. It adds how the sync works out what each calendar should hold, and its self-test, not used yet.

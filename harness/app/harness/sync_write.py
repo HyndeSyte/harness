@@ -1,0 +1,528 @@
+"""The one sync's writing (ONESYNC.md "Writing"): what to change on one calendar, and changing it.
+
+reconcile() is pure: the wants for one calendar against the blocks the sync owns there and what a
+read found for them gives the ops, sorted, the same every time.
+
+A writer applies one op through the journal, never around it:
+  1. the journal row (planned, with the exact id and gen) is committed;
+  2. it is marked sent only while the fence is still the cycle's, in that same transaction (a mode
+     change in between means nothing goes out);
+  3. the request, guarded: a create can't land twice (Google: a fixed id; CalDAV: If-None-Match),
+     an update or a delete only over the version read (If-Match);
+  4. confirmed (2xx), then read back by that exact id or href and compared with what was sent.
+A request whose answer was lost, and a row a restart finds planned or sent, are settled by reading
+that exact id before anything for the block is tried again (recover). Nothing here retries blind.
+
+Only TransportError is caught (inside the clients), as everywhere: the stop signal must get through.
+"""
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from typing import Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from . import caldav, google_cal, ical
+from .ledger import iso
+from .sync_model import FAMILY, PERSONAL, Want
+from .sync_store import (CONFIRMED, CREATE, DELETE, FAILED, LIVE, READBACK, UNKNOWN, UPDATE, JournalRow,
+                         OwnedRow, SyncStore, owned_dict, when_of, when_text)
+
+RECREATE = "recreate"          # a Family copy he deleted by hand: made again
+EXCEPTION = "exception"        # a Personal block he deleted by hand: recorded, never made again
+OPS = (CREATE, RECREATE, UPDATE, DELETE, EXCEPTION)
+MARK = "onesync"               # Google: extendedProperties.private harness=onesync
+GEN_STEPS = 3                  # new ids tried for one create before it fails
+
+# What apply() and recover() say back.
+CONFLICT = "conflict"          # the block changed since it was read (412): the engine replans
+FENCED = "fenced"              # the mode changed under the cycle: nothing was sent
+RECORDED = "recorded"          # an exception recorded; nothing was sent
+
+
+def google_id(key: str, gen: int) -> str:
+    return "hs" + hashlib.sha256(f"onesync:{key}:{gen}".encode()).hexdigest()[:32]
+
+
+def caldav_uid(key: str) -> str:
+    return "hs-" + hashlib.sha256(f"onesync:{key}".encode()).hexdigest()[:32]
+
+
+def _norm(v: datetime | date) -> str:
+    """A time by the moment it names, whatever offset it was written or read in."""
+    if isinstance(v, datetime):
+        return v.astimezone(timezone.utc).isoformat()
+    return v.isoformat()
+
+
+def hash_of(title: str, start: datetime | date, end: datetime | date, all_day: bool) -> str:
+    """What a block says, as written_hash keeps it: its title and times."""
+    text = f"{title}\n{_norm(start)}\n{_norm(end)}\n{int(bool(all_day))}"
+    return hashlib.sha256(text.encode()).hexdigest()[:32]
+
+
+def want_hash(w: Want) -> str:
+    return hash_of(w.title, w.start, w.end, w.all_day)
+
+
+@dataclass(frozen=True)
+class Block:
+    """One of our blocks as a read found it now."""
+    title: str
+    start: datetime | date
+    end: datetime | date
+    all_day: bool
+    etag: str = ""
+    cancelled: bool = False
+
+    def content_hash(self) -> str:
+        return hash_of(self.title, self.start, self.end, self.all_day)
+
+
+@dataclass(frozen=True)
+class Op:
+    kind: str                       # create | recreate | update | delete | exception
+    cal: str
+    key: str
+    want: Want | None = None
+    row: OwnedRow | None = None
+    etag: str = ""                  # an update's or a delete's guard: the version read, else the one written
+
+
+@dataclass(frozen=True)
+class Result:
+    state: str                      # readback | conflict | failed | unknown | fenced | recorded
+    why: str = ""                   # plain words, no ids
+    journal: int | None = None
+    ext_id: str = ""
+
+
+# -- reconcile: pure -------------------------------------------------------------------------
+
+def _found(actual: dict[str, Block], row: OwnedRow) -> Block | None:
+    for k in (row.ext_id, row.href, caldav.href_path(row.href) if row.href else ""):
+        if k and k in actual:
+            return actual[k]
+    return None
+
+
+def _differs(row: OwnedRow, want: Want, block: Block | None) -> bool:
+    if row.written_hash != want_hash(want):
+        return True                 # the want moved on
+    return block is not None and block.content_hash() != row.written_hash    # a hand edit
+
+
+def reconcile(cal: str, wants: dict[str, Want], owned: dict[str, OwnedRow], actual: dict[str, Block],
+              proof: Callable[[OwnedRow], bool]) -> list[Op]:
+    """The ops that bring `cal` to its wants. `actual`: what a read found for our ids (ext_id or href
+    -> Block); one not in it wasn't found. `proof(row)`: an owned block with no want may go (its
+    source proven gone, or a rule reason). Personal blocks he deleted by hand (a cancelled read of
+    our id) give an exception, never a write; Family copies he deleted are made again."""
+    ops: list[Op] = []
+    for key in sorted(set(wants) | set(owned)):
+        want, row = wants.get(key), owned.get(key)
+        if want is not None and want.cal != cal:
+            want = None
+        if row is not None and row.cal != cal:
+            row = None
+        if row is None or not row.live:
+            if want is not None:
+                ops.append(Op(CREATE, cal, key, want, row))
+            continue
+        block = _found(actual, row)
+        guard = block.etag if block is not None and block.etag else row.etag
+        if cal == PERSONAL and block is not None and block.cancelled:
+            ops.append(Op(EXCEPTION, cal, key, want, row))
+            continue
+        if cal == FAMILY and (block is None or block.cancelled):
+            if want is not None:
+                ops.append(Op(RECREATE, cal, key, want, row) if block is None
+                           else Op(UPDATE, cal, key, want, row, guard))
+            elif proof(row):
+                ops.append(Op(DELETE, cal, key, None, row, guard))
+            continue
+        if want is None:
+            if proof(row):
+                ops.append(Op(DELETE, cal, key, None, row, guard))
+            continue
+        if _differs(row, want, block):
+            ops.append(Op(UPDATE, cal, key, want, row, guard))
+    return ops
+
+
+# -- writers ---------------------------------------------------------------------------------
+
+def _after(w: Want) -> dict:
+    return {"title": w.title, "start": when_text(w.start), "end": when_text(w.end), "all_day": bool(w.all_day),
+            "role": w.role, "source": w.source, "day": w.day, "hash": want_hash(w)}
+
+
+def _same(after: dict, title: str, start, end) -> bool:
+    try:
+        s, e = when_of(after["start"]), when_of(after["end"])
+    except (KeyError, ValueError):
+        return False
+    return (title == after.get("title") and type(s) is type(start) and type(e) is type(end)
+            and s == start and e == end)
+
+
+class _Writer:
+    cal = ""
+
+    def __init__(self, store: SyncStore):
+        self.store = store
+
+    # what each calendar does
+    def _read(self, j: JournalRow) -> tuple[str, str]:
+        """The block at j's exact id: ("match" | "differs" | "gone" | "foreign" | "unknown", etag)."""
+        raise NotImplementedError
+
+    def _create(self, op: Op, fence: int) -> Result:
+        raise NotImplementedError
+
+    def _update(self, op: Op, fence: int) -> Result:
+        raise NotImplementedError
+
+    def _delete(self, op: Op, fence: int) -> Result:
+        raise NotImplementedError
+
+    def _href(self, ext_id: str) -> str:
+        return ""
+
+    # the protocol
+    def apply(self, op: Op, fence: int) -> Result:
+        if op.cal != self.cal or op.kind not in OPS:
+            return Result(FAILED, "that change isn't for this calendar")
+        if op.kind == EXCEPTION:
+            return self._exception(op)
+        if any(j.key == op.key for j in self.store.unresolved(self.cal)):
+            self.recover(key=op.key)
+            if any(j.key == op.key for j in self.store.unresolved(self.cal)):
+                return Result(UNKNOWN, "an earlier write to this block isn't settled yet")
+        if op.kind in (CREATE, RECREATE):
+            return self._create(op, fence)
+        if op.row is None:
+            return Result(FAILED, "there is no record of this block")
+        if not op.etag:
+            return Result(FAILED, "there is no version to guard the change with")
+        return self._update(op, fence) if op.kind == UPDATE else self._delete(op, fence)
+
+    def recover(self, key: str | None = None) -> list[Result]:
+        """Each planned, sent or unknown row of this calendar settled by reading its exact id."""
+        out = []
+        for j in self.store.unresolved(self.cal):
+            if key is None or j.key == key:
+                out.append(self._settle(j, landed=False))
+        return out
+
+    def _exception(self, op: Op) -> Result:
+        row = op.row
+        if row is None:
+            return Result(FAILED, "there is no record of this block")
+        with self.store.ledger.tx() as db:
+            self.store.add_exception(row.role, row.day, row.source, "deleted by hand", db=db)
+            self.store.mark_gone(row.key, db=db)
+        return Result(RECORDED, "", None, row.ext_id)
+
+    def _start(self, key: str, op: str, ext_id: str, gen: int, before: dict | None, after: dict | None,
+               fence: int) -> tuple[int, Result | None]:
+        jid = self.store.plan(key, self.cal, op, ext_id, gen, before, after, fence)
+        if not self.store.mark_sent(jid, fence):
+            why = "the sync changed mode, so nothing was sent"
+            self.store.mark(jid, FAILED, why)
+            return jid, Result(FENCED, why, jid, ext_id)
+        return jid, None
+
+    def _fail(self, jid: int, ext_id: str, why: str, state: str = FAILED) -> Result:
+        self.store.mark(jid, FAILED, why)
+        return Result(state, why, jid, ext_id)
+
+    def _keep(self, j: JournalRow, etag: str) -> None:
+        a = j.after or {}
+        self.store.upsert_owned(OwnedRow(
+            key=j.key, cal=self.cal, ext_id=j.ext_id, href=self._href(j.ext_id), etag=etag, gen=j.gen,
+            role=a.get("role", ""), title=a.get("title", ""), start=when_of(a["start"]), end=when_of(a["end"]),
+            all_day=bool(a.get("all_day")), source=a.get("source", ""), day=a.get("day", ""), state=LIVE,
+            written_at=iso(self.store.ledger.now()), written_hash=a.get("hash", "")))
+
+    def _settle(self, j: JournalRow, landed: bool) -> Result:
+        """After a 2xx (landed) or with no answer to go on: read the exact id and say what happened."""
+        if landed:
+            self.store.mark(j.id, CONFIRMED)
+        how, etag = self._read(j)
+        if how == "unknown":
+            why = "written, not read back yet" if landed else "no answer, and it couldn't be read yet"
+            self.store.mark(j.id, UNKNOWN, why)
+            return Result(UNKNOWN, why, j.id, j.ext_id)
+        if j.op == DELETE:
+            if how == "gone":
+                self.store.mark(j.id, READBACK)
+                self.store.mark_gone(j.key)
+                return Result(READBACK, "", j.id, j.ext_id)
+            return self._fail(j.id, j.ext_id, "it is still there" if landed else "the removal didn't land")
+        if how == "match":
+            self.store.mark(j.id, READBACK)
+            self._keep(j, etag)
+            return Result(READBACK, "", j.id, j.ext_id)
+        if how == "differs":
+            # Ours, at our id, saying something else: kept as ours, so the next cycle puts it right.
+            self._keep(j, etag)
+            return self._fail(j.id, j.ext_id, "it reads back different from what was sent")
+        if how == "gone":
+            return self._fail(j.id, j.ext_id, "it isn't there on read back" if landed else "the write didn't land")
+        return self._fail(j.id, j.ext_id, "that id holds an event that isn't ours")
+
+
+def _google_why(out: google_cal.Outcome) -> str:
+    return {"auth": "Google refused the key", "no_key": "no Google key is set",
+            "denied": "Google says the calendar isn't shared with Harness",
+            "unknown": "Google didn't answer", "gone": "it was already removed"}.get(
+        out.kind, "Google refused the change")
+
+
+def _private(ev: dict) -> dict:
+    return (ev.get("extendedProperties") or {}).get("private") or {}
+
+
+def google_block(ev: dict) -> Block | None:
+    """One of our events as Google gives it, for reconcile's `actual`. None when it can't be read."""
+    try:
+        start, end = google_cal._when(ev["start"]), google_cal._when(ev["end"])
+    except (KeyError, TypeError, ValueError):
+        return Block("", date.min, date.min, True, str(ev.get("etag") or ""), True) \
+            if ev.get("status") == "cancelled" else None
+    return Block(str(ev.get("summary") or ""), start, end, not isinstance(start, datetime),
+                 str(ev.get("etag") or ""), ev.get("status") == "cancelled")
+
+
+class GoogleWriter(_Writer):
+    """Personal blocks: timed events in his calendar's zone, no note, marked as the sync's."""
+    cal = PERSONAL
+
+    def __init__(self, client: google_cal.GoogleCalendar, address: str, store: SyncStore, tz: str = ""):
+        super().__init__(store)
+        self.client = client
+        self.address = address
+        try:
+            self.zone = ZoneInfo(tz) if tz else None
+        except (ZoneInfoNotFoundError, ValueError):
+            self.zone = None
+
+    def _span(self, v: datetime | date) -> dict:
+        if not isinstance(v, datetime):
+            return {"date": v.isoformat()}
+        zone = self.zone or v.tzinfo
+        local = v.astimezone(zone) if self.zone else v
+        out = {"dateTime": local.isoformat()}
+        if getattr(zone, "key", None):
+            out["timeZone"] = zone.key
+        return out
+
+    def _body(self, ext_id: str, key: str, after: dict) -> dict:
+        title = after["title"]
+        return {"id": ext_id, "summary": title, "status": "confirmed",
+                "start": self._span(when_of(after["start"])), "end": self._span(when_of(after["end"])),
+                "visibility": "private",
+                "transparency": "transparent" if google_cal.shown_free(title) else "opaque",
+                "reminders": {"useDefault": False},
+                "guestsCanInviteOthers": False, "guestsCanSeeOtherGuests": False,
+                "extendedProperties": {"private": {"harness": MARK, "sync_key": key}}}
+
+    @staticmethod
+    def _mine(ev: dict, key: str) -> bool:
+        p = _private(ev)
+        return p.get("harness") == MARK and p.get("sync_key") == key
+
+    def _read(self, j: JournalRow) -> tuple[str, str]:
+        how, ev = self.client.look(self.address, j.ext_id)
+        if how == "gone":
+            return "gone", ""
+        if how != "ok" or ev is None:
+            return "unknown", ""
+        etag = str(ev.get("etag") or "")
+        if ev.get("status") == "cancelled":
+            return "gone", etag
+        if not self._mine(ev, j.key):
+            return "foreign", etag
+        block = google_block(ev)
+        if j.after and block is not None and _same(j.after, block.title, block.start, block.end):
+            return "match", etag
+        return "differs", etag
+
+    def _create(self, op: Op, fence: int) -> Result:
+        after = _after(op.want)
+        before = owned_dict(op.row) if op.row else None
+        gen = op.row.gen if op.row else 0
+        last = Result(FAILED, "no id could be used")
+        for _ in range(GEN_STEPS):
+            ext = google_id(op.key, gen)
+            jid, stop = self._start(op.key, CREATE, ext, gen, before, after, fence)
+            if stop:
+                return stop
+            body = self._body(ext, op.key, after)
+            out = self.client.insert(self.address, body)
+            if out.kind == "ok":
+                return self._settle(self.store.journal(jid), landed=True)
+            if out.kind == "unknown":
+                return self._settle(self.store.journal(jid), landed=False)
+            if out.kind != "exists":
+                return self._fail(jid, ext, _google_why(out))
+            # 409: the id is taken. Ours and deleted: brought back. Ours and there: an earlier try landed.
+            how, ev = self.client.look(self.address, ext)
+            if how == "unknown" or (how == "ok" and ev is None):
+                why = "that id is taken, and it couldn't be read"
+                self.store.mark(jid, UNKNOWN, why)
+                return Result(UNKNOWN, why, jid, ext)
+            ev = ev or {}
+            private = _private(ev)
+            ours = not private or self._mine(ev, op.key)        # a deleted one may keep only its id
+            if how == "ok" and ev.get("status") == "cancelled" and ours and ev.get("etag"):
+                out = self.client._ask(self.address, "PUT", ext, body, str(ev["etag"]))
+                if out.kind == "ok":
+                    return self._settle(self.store.journal(jid), landed=True)
+                if out.kind == "unknown":
+                    return self._settle(self.store.journal(jid), landed=False)
+                if out.kind == "changed":
+                    return self._fail(jid, ext, "it changed while it was being brought back", CONFLICT)
+                return self._fail(jid, ext, _google_why(out))
+            if how == "ok" and ev.get("status") != "cancelled" and self._mine(ev, op.key):
+                return self._settle(self.store.journal(jid), landed=False)
+            self.store.mark(jid, FAILED, "that id can't be used, so a new one is tried")
+            gen += 1
+            last = Result(FAILED, "no id could be used", jid, ext)
+        return last
+
+    def _update(self, op: Op, fence: int) -> Result:
+        row = op.row
+        after = _after(op.want)
+        jid, stop = self._start(op.key, UPDATE, row.ext_id, row.gen, owned_dict(row), after, fence)
+        if stop:
+            return stop
+        out = self.client._ask(self.address, "PUT", row.ext_id, self._body(row.ext_id, op.key, after), op.etag)
+        if out.kind == "ok":
+            return self._settle(self.store.journal(jid), landed=True)
+        if out.kind == "unknown":
+            return self._settle(self.store.journal(jid), landed=False)
+        if out.kind == "changed":
+            return self._fail(jid, row.ext_id, "it changed since it was read", CONFLICT)
+        return self._fail(jid, row.ext_id, _google_why(out))
+
+    def _delete(self, op: Op, fence: int) -> Result:
+        row = op.row
+        jid, stop = self._start(op.key, DELETE, row.ext_id, row.gen, owned_dict(row), None, fence)
+        if stop:
+            return stop
+        out = self.client.drop(self.address, row.ext_id, op.etag)
+        if out.kind in ("ok", "gone") or out.status == 404:
+            return self._settle(self.store.journal(jid), landed=True)
+        if out.kind == "unknown":
+            return self._settle(self.store.journal(jid), landed=False)
+        if out.kind == "changed":
+            return self._fail(jid, row.ext_id, "it changed since it was read", CONFLICT)
+        return self._fail(jid, row.ext_id, _google_why(out))
+
+
+def _caldav_why(out: caldav.Outcome) -> str:
+    return {"auth": "iCloud refused the app-specific password", "no_credentials": "iCloud isn't set up",
+            "mismatch": "the saved address isn't the Family calendar", "unknown": "iCloud didn't answer",
+            "gone": "it was already removed"}.get(out.kind, "iCloud refused the change")
+
+
+def caldav_block(ics: str, etag: str = "") -> Block | None:
+    """Our one event in a resource, for reconcile's `actual`. None when it can't be read."""
+    try:
+        _, events = ical.parse_calendar(ics)
+        if len(events) != 1:
+            return None
+        ev = events[0]
+        start, end = (ical.parse_when(ev.first(n), timezone.utc) for n in ("DTSTART", "DTEND"))
+    except (ical.Unreadable, AttributeError, TypeError, ValueError):
+        return None
+    summary = ev.first("SUMMARY")
+    status = ev.first("STATUS")
+    return Block(ical.unescape(summary.value) if summary else "", start, end, not isinstance(start, datetime), etag,
+                 bool(status and status.value.strip().upper() == "CANCELLED"))
+
+
+class CalDavWriter(_Writer):
+    """Family copies: build_copy_ics's shape (times only), at a fixed href per key."""
+    cal = FAMILY
+
+    def __init__(self, client: caldav.FamilyCalDav, store: SyncStore):
+        super().__init__(store)
+        self.client = client
+
+    def _href(self, ext_id: str) -> str:
+        return ext_id
+
+    def _ics(self, key: str, after: dict) -> str:
+        return caldav.build_sync_ics(caldav_uid(key), key, after["title"], when_of(after["start"]),
+                                     when_of(after["end"]), self.store.ledger.now())
+
+    def _read(self, j: JournalRow) -> tuple[str, str]:
+        out, body = self.client.fetch(j.ext_id)
+        if out.kind == "gone":
+            return "gone", ""
+        if out.kind != "ok":
+            return "unknown", ""
+        etag = out.etag or ""
+        try:
+            _, events = ical.parse_calendar(body)
+        except (ical.Unreadable, ValueError):
+            return "foreign", etag
+        if len(events) != 1 or events[0].uid != caldav_uid(j.key) or events[0].first(caldav.MARKER) is None:
+            return "foreign", etag
+        block = caldav_block(body, etag)
+        if block is None:
+            return "differs", etag
+        if block.cancelled:
+            return "gone", etag
+        if j.after and _same(j.after, block.title, block.start, block.end):
+            return "match", etag
+        return "differs", etag
+
+    def _create(self, op: Op, fence: int) -> Result:
+        after = _after(op.want)
+        href = self.client.href_for(caldav_uid(op.key))
+        before = owned_dict(op.row) if op.row else None
+        jid, stop = self._start(op.key, CREATE, href, 0, before, after, fence)
+        if stop:
+            return stop
+        out = self.client.put_new(href, self._ics(op.key, after))
+        if out.kind == "ok":
+            return self._settle(self.store.journal(jid), landed=True)
+        if out.kind in ("unknown", "changed"):
+            # No answer, or something already at our href (an earlier try that landed, or ours put back):
+            # read it to know which.
+            return self._settle(self.store.journal(jid), landed=False)
+        return self._fail(jid, href, _caldav_why(out))
+
+    def _update(self, op: Op, fence: int) -> Result:
+        row = op.row
+        after = _after(op.want)
+        jid, stop = self._start(op.key, UPDATE, row.ext_id, row.gen, owned_dict(row), after, fence)
+        if stop:
+            return stop
+        out = self.client.replace(row.ext_id, op.etag, self._ics(op.key, after))
+        if out.kind == "ok":
+            return self._settle(self.store.journal(jid), landed=True)
+        if out.kind == "unknown":
+            return self._settle(self.store.journal(jid), landed=False)
+        if out.kind == "changed":
+            return self._fail(jid, row.ext_id, "it changed since it was read", CONFLICT)
+        return self._fail(jid, row.ext_id, _caldav_why(out))
+
+    def _delete(self, op: Op, fence: int) -> Result:
+        row = op.row
+        jid, stop = self._start(op.key, DELETE, row.ext_id, row.gen, owned_dict(row), None, fence)
+        if stop:
+            return stop
+        out = self.client.remove_at(row.ext_id, op.etag)
+        if out.kind in ("ok", "gone"):
+            return self._settle(self.store.journal(jid), landed=True)
+        if out.kind == "unknown":
+            return self._settle(self.store.journal(jid), landed=False)
+        if out.kind == "changed":
+            return self._fail(jid, row.ext_id, "it changed since it was read", CONFLICT)
+        return self._fail(jid, row.ext_id, _caldav_why(out))
