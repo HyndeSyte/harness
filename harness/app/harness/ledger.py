@@ -377,6 +377,72 @@ CREATE TABLE IF NOT EXISTS family_gmail(
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sync_source(
+  cal TEXT NOT NULL,
+  rid TEXT NOT NULL,
+  etag TEXT NOT NULL DEFAULT '',
+  raw TEXT NOT NULL,
+  seen_at TEXT NOT NULL,
+  PRIMARY KEY(cal, rid)
+);
+CREATE TABLE IF NOT EXISTS sync_cursor(
+  cal TEXT PRIMARY KEY,
+  token TEXT NOT NULL DEFAULT '',
+  ctag TEXT NOT NULL DEFAULT '',
+  full_at TEXT NOT NULL DEFAULT '',
+  complete INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sync_owned(
+  key TEXT PRIMARY KEY,
+  cal TEXT NOT NULL,
+  ext_id TEXT NOT NULL,
+  href TEXT NOT NULL DEFAULT '',
+  etag TEXT NOT NULL DEFAULT '',
+  gen INTEGER NOT NULL DEFAULT 0,
+  role TEXT NOT NULL,
+  title TEXT NOT NULL,
+  start TEXT NOT NULL,
+  end TEXT NOT NULL,
+  all_day INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT '',
+  day TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  written_at TEXT NOT NULL,
+  written_hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sync_owned_ext ON sync_owned(ext_id);
+CREATE TABLE IF NOT EXISTS sync_journal(
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL,
+  cal TEXT NOT NULL,
+  op TEXT NOT NULL,
+  ext_id TEXT NOT NULL,
+  gen INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL,
+  before TEXT NOT NULL DEFAULT '',
+  after TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL,
+  fence INTEGER NOT NULL,
+  why TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS sync_journal_state ON sync_journal(state);
+CREATE TABLE IF NOT EXISTS sync_exception(
+  role TEXT NOT NULL,
+  day TEXT NOT NULL,
+  source TEXT NOT NULL,
+  why TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL,
+  PRIMARY KEY(role, day, source)
+);
+CREATE TABLE IF NOT EXISTS sync_health(
+  key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  detail TEXT NOT NULL,
+  first_at TEXT NOT NULL,
+  due TEXT NOT NULL,
+  told_at TEXT,
+  cleared_at TEXT
+);
 """
 
 # Job states and the only transitions allowed between them. Anything else
