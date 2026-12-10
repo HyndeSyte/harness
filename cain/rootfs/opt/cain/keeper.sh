@@ -1,10 +1,14 @@
 #!/bin/bash
 # Cain's tools for his specialists and for talking to Dane with buttons. Prints JSON.
-#   keeper.sh handover [--message <id>] [--smoke <run id>] [suggestion]
+#   keeper.sh handover [--message <id>] [--change <json>] [--undo <last|message id>] [--smoke <run id>] [suggestion]
 #                                        hand his calendar request to the calendar specialist
 #                                        (it reads his message itself); answers with card ids.
 #                                        --message: the id in the tag of the message it rests on
 #                                        (its last 30 minutes); without it, his newest message.
+#                                        --change: the change built from his words, as
+#                                        {"changes":[...]} (CLAUDE.md, Calendars); done with no card
+#                                        unless only he can decide. --undo: take back his last
+#                                        change ("last"), or the one made from that message id
 #                                        --smoke: never makes a request a smoke step's; a handover
 #                                        naming the run is an ordinary request (it cites his own
 #                                        message), held like any other while a gate is closed
@@ -284,6 +288,7 @@ if { [ "$cmd" = meanings ] || [ "$cmd" = places ]; } && [ ! -r "${1:-}" ]; then
   echo '{"status":"error","said":"No table file to send."}'; exit 2
 fi
 item="" question="" reply_to="" pr="" head="" edit="" review="" message="" smoke="" change="" rounds=""
+built="" undo=""
 case "$cmd" in
   handover)
     rest=()
@@ -297,6 +302,15 @@ case "$cmd" in
           [ $# -ge 2 ] || { echo '{"status":"error","said":"--smoke needs the smoke run id"}'; exit 2; }
           [[ "$2" =~ ^[0-9a-f]{6,32}$ ]] || { echo '{"status":"error","said":"--smoke takes the smoke run id that fastpath smoke-start gave"}'; exit 2; }
           smoke="$2"; shift 2 ;;
+        --change)
+          [ $# -ge 2 ] || { echo '{"status":"error","said":"--change needs the change, as JSON"}'; exit 2; }
+          printf '%s' "$2" | jq -e 'type == "object" and (.changes | type == "array")' >/dev/null 2>&1 \
+            || { echo '{"status":"error","said":"--change takes one JSON object with a changes list"}'; exit 2; }
+          built=$(printf '%s' "$2" | jq -c .); shift 2 ;;
+        --undo)
+          [ $# -ge 2 ] || { echo '{"status":"error","said":"--undo needs last or his message id"}'; exit 2; }
+          case "$2" in last) ;; ''|*[!0-9]*) echo '{"status":"error","said":"--undo takes last, or the Discord id of the message whose change to undo"}'; exit 2 ;; esac
+          undo="$2"; shift 2 ;;
         *) rest+=("$1"); shift ;;
       esac
     done
@@ -353,8 +367,11 @@ printf 'X-Harness-Key: %s\nContent-Type: application/json\n' "$key" > "$hdr"
 unset key
 case "$cmd" in
   handover) body=$(jq -nc --arg s "${1:-}" --arg p "$owner" --arg m "$message" --arg k "$smoke" \
+              --arg c "$built" --arg u "$undo" \
               '{suggestion: $s, paired: $p} + (if $m == "" then {} else {message: $m} end)
-               + (if $k == "" then {} else {smoke_run: $k} end)') ;;
+               + (if $k == "" then {} else {smoke_run: $k} end)
+               + (if $c == "" then {} else {change: ($c | fromjson)} end)
+               + (if $u == "" then {} else {undo: $u} end)') ;;
   digest)   body='{}' ;;
   waiting)  if [ "${1:-}" = expire ]; then body=$(jq -nc --arg j "$2" --arg r "$3" '{state: "expire", expire: $j, revision: $r}'); else body='{}'; fi ;;
   fastpath) case "$1" in

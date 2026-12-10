@@ -111,6 +111,15 @@ def _note(suggestion: str, *, echoes: bool = False, sent: str = "") -> str:
     return head + ", his assistant. These are not his words: " + suggestion + "]"
 
 
+def _has_buttons(row) -> bool:
+    """0.28.0: an outbox row posted with buttons of its own (a card he must see and tap), not a plain line."""
+    try:
+        got = json.loads(row["buttons_json"] or "null")
+    except (ValueError, TypeError, IndexError, KeyError):
+        return False
+    return bool(got) and any(bool(r) for r in got)
+
+
 def _undated(text: str) -> str:
     """A note, or a request's text, with each note's sent day taken out: the same note on another day is the same."""
     return _NOTE_SENT.sub("", text)
@@ -139,7 +148,8 @@ class Controller:
                  status_box: dict | None = None, requests: "queue.Queue | None" = None,
                  poll_timeout: int = 25, calendar=None, family=None, mirror=None,
                  family_add=None, family_copy=None, family_gmail=None, calendar_change=None,
-                 mail_dates=None, meaning=None, meaning_live=None):
+                 mail_dates=None, meaning=None, meaning_live=None, sync=None):
+        self.sync = sync                   # the one sync (sync_engine.py), or None
         self.calendar_change = calendar_change   # changes he asks for (calendar_change.py), or None
         self.family_add = family_add       # the one calendar write (family_add.py), or None
         self.family_copy = family_copy     # Family kept true to Gmail (family_copy.py), or None
@@ -176,6 +186,8 @@ class Controller:
         self._discord_seen: str | None = None    # fingerprint of the token it identified with
         self._reconciled = False
         self._handover_jobs: dict[str, list] = {}
+        # 0.28.0: undos he asked Cain for in words: (the change's proposal, its request, the outbox row before it, h).
+        self._handover_undos: list[tuple] = []
         # The mutual watch on Cain's add-on (watch.py, set by __main__), and the last
         # thing Cain's link said about itself, for the settings page.
         self.cain_watch = None
@@ -327,6 +339,13 @@ class Controller:
             self.notes["family_add"] = problem
         else:
             self.notes.pop("family_add", None)
+
+    def sync_notice(self, text: str) -> None:
+        """One line from the one sync (a calendar stuck past its deadline, or working again), to him."""
+        if self.config is None or not text:
+            return
+        with self.ledger.tx() as db:
+            self.ledger.enqueue(chat_id=self.config.owner_user_id, kind="notice", db=db, text=render.fit(text))
 
     def _budget_ok(self, provider: str) -> bool:
         budget = self.base_config.monthly_budget_usd.get(provider)
@@ -624,6 +643,7 @@ class Controller:
         self._work()
         self._beat()
         self._finish_handovers()
+        self._finish_undos()
         self._wait(0.3 if (self._busy() or self._handover_jobs) else 3)
 
     FENCED = handover.FENCED_TAP
@@ -3254,6 +3274,22 @@ class Controller:
                                 "a card to move them unrehearsed, on his tap. Nothing changed.",
                      waiting=migrate.waiting_summary(self.ledger))
             return
+        if h.undo:
+            self._undo_handover(h)
+            return
+        params = None
+        if h.change:
+            # 0.28.0: the change Cain built from his words. Checked here in plain code before anything is read or kept;
+            # his message is still read from the DM below, for its freshness, his own words and the quote.
+            if self.calendar_change is None or not self.calendar_change.on():
+                h.finish("refused", "Changing calendar events is off, so nothing changed. It's the calendar_changes "
+                                    "option in Harness's settings.")
+                return
+            try:
+                params = effects.REGISTRY[effects.CALENDAR_CHANGE].validate(h.change)
+            except effects.ParamError as e:
+                h.finish("refused", f"That change doesn't fit: {scrub.scrub(e)[:200]}. Nothing changed.")
+                return
         if h.smoke_run:
             # Tenth round: a handover only ever reads his own messages, so one naming the smoke run cites a
             # real request of his: it's never the run's (steps run from their script on his Start step tap).
@@ -3304,7 +3340,7 @@ class Controller:
             flags.append("not_newest")                       # never without his tap (0.24.0)
         origin = {"quote": text, "sent_at": m.get("timestamp", ""), "after": later, "message": str(m["id"])}
         note = ""
-        if h.suggestion:
+        if h.suggestion and params is None:
             echoes = echoes_message(h.suggestion, text)
             flags.append("cain_detail" if echoes else "suggestion")
             note = _note(h.suggestion, echoes=echoes, sent=self.ledger.now().astimezone(
@@ -3324,7 +3360,9 @@ class Controller:
         jobs = self.ledger.ingest([Decision(inc, True, None, "message")])
         if jobs:
             job_id = jobs[0]
-            fixed = self.ledger.get_meta(f"correction_of:{m['id']}")
+            fixed = self.ledger.get_meta(f"correction_of:{m['id']}") if params is None else None
+            if params is not None:
+                self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params))
             if fixed:
                 # Sent while a no-tap change of his was being written (calendar_change._finish): a
                 # correction of that change, never a request of its own, and on a card.
@@ -3348,10 +3386,68 @@ class Controller:
                 return
             job_id = row["id"]
             self.ledger.set_meta(f"job_origin:{job_id}", json.dumps(origin))   # how many after it, now
+            if params is not None and not self._change_again(job_id, params):
+                st = (self.ledger.job(job_id) or {"state": ""})["state"]
+                h.finish("already", "That message's request was already taken ("
+                         + {"proposed": "its card is waiting for his choice", "approved": "it's being done",
+                            "executed": "it's done"}.get(st, "it isn't open to change") + "). Nothing more was done.")
+                return
             if note:
                 self._note_for_question(job_id, note, flags)
         h.job = render.short(job_id)                       # for the log only
         self._handover_jobs.setdefault(job_id, []).append(h)
+
+    def _change_again(self, job_id: str, params: dict) -> bool:
+        """0.28.0: a second handover for the same message with a change Cain built anew (say, the day once he named it,
+        after he was asked which event): it runs in place when the request is waiting on a question, was answered or
+        refused in words, or failed. Never beside a card or a change being done. Whether it was taken."""
+        job = self.ledger.job(job_id)
+        if job is None or job["state"] not in ("needs_clarification", "answered", "no_action", "failed", "cancelled"):
+            return False
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
+            self.ledger.transition(job_id, "received", db=db)
+            db.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"clarify_due:{job_id}", f"job_scope_note:{job_id}"))
+            self.ledger.set_meta(f"job_rerun_after:{job_id}", str(db.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM outbox WHERE job_id=?", (job_id,)).fetchone()[0]), db)
+            self.ledger.event("job_change_again", {"job": job_id}, db=db)
+        return True
+
+    def _undo_handover(self, h) -> None:
+        """0.28.0: "undo that", said to Cain: the last change of his still open to undo, or the newest one made from
+        the message Cain names (keeper.sh handover --undo last, or --undo <his message id>). It runs as his Undo tap
+        did; Cain hears how it went once its receipt is out."""
+        cc = self.calendar_change
+        if cc is None or not cc.on():
+            h.finish("refused", "Changing calendar events is off, so nothing was undone.")
+            return
+        status, words, pid = cc.undo_by_words(h.undo, self.config.owner_user_id)
+        if pid is None:
+            h.finish(status, words)
+            return
+        row = self.ledger.db.execute("SELECT job_id FROM calendar_changes WHERE proposal_id=?", (pid,)).fetchone()
+        last = self.ledger.db.execute("SELECT COALESCE(MAX(id), 0) FROM outbox").fetchone()[0]
+        self._handover_undos.append((pid, row["job_id"] if row else "", last, h, words))
+
+    def _finish_undos(self) -> None:
+        """Answer Cain once an undo he handed over has settled and its receipt is out."""
+        for item in list(self._handover_undos):
+            pid, job_id, last, h, words = item
+            row = self.ledger.db.execute("SELECT undo_state FROM calendar_changes WHERE proposal_id=?",
+                                         (pid,)).fetchone()
+            if row is not None and row["undo_state"] in ("requested", "settling"):
+                continue
+            rows = self.ledger.db.execute("SELECT text, state, message_id, buttons_json FROM outbox WHERE job_id=?"
+                                          " AND id>? AND kind!='notice' ORDER BY id", (job_id, last)).fetchall()
+            if any(r["state"] not in ("sent", "dead") for r in rows):
+                continue
+            sent = [r for r in rows if r["state"] == "sent"]
+            said = "\n\n".join(render.plain(r["text"]) for r in sent) or words
+            state = (row["undo_state"] if row is not None else "") or "none"
+            h.finish("undone" if state == "undone" else "undo " + state, said,
+                     cards=[int(r["message_id"]) for r in sent if r["message_id"]],
+                     buttons=[int(r["message_id"]) for r in sent if r["message_id"] and _has_buttons(r)])
+            self._handover_undos.remove(item)
 
     def _note_for_question(self, job_id: str, note: str, flags: list[str]) -> None:
         """A note from Cain for a request of his reaches it: one waiting on its question, one

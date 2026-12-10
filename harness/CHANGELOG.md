@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.9
+
+- Nothing you'll notice yet: part 7 of 8 of the one calendar sync. Harness can now take a change Cain built, or an undo he asks for, but Cain hands none over yet, so everything works as before.
+
 ## 0.27.8
 
 - Nothing you'll notice yet: part 6 of 8 of the one calendar sync. It adds the parts of Harness that let a calendar change you ask for just happen, all switched off for now.

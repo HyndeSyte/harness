@@ -112,7 +112,7 @@ describe("keeper.sh against a fake link", () => {
       ]);
       const none = await keeper();
       expect(none.code).toBe(2);
-      expect(none.out).toContain("keeper.sh handover [--message <id>] [--smoke <run id>] [suggestion]");
+      expect(none.out).toContain("keeper.sh handover [--message <id>] [--change <json>] [--undo <last|message id>]");
       expect(await keeper("handover", "--message")).toMatchObject({ code: 2 });          // a flag needs its value
       expect(await keeper("handover", "--message", "P31")).toMatchObject({ code: 2 });   // digits only
       expect(seen.length).toBe(3);                                                        // none of those handed over
@@ -123,6 +123,22 @@ describe("keeper.sh against a fake link", () => {
       // The override is in use only with the test flag, and says so.
       expect((await keeper("handover", "--message", "1439000000000000002")).err).toContain("test override in use");
       expect(seen.length).toBe(5);
+      // 0.29.0: the change Cain built from his words goes over as JSON, and an undo by his words names what to undo.
+      const built = { changes: [{ calendar: "gmail", op: "add", title: "Dentist", dates: "", start: "2026-11-12T14:00:00-05:00",
+                                  end: "2026-11-12T15:00:00-05:00", days: "", until: "", location: "" }] };
+      await keeper("handover", "--message", "1439000000000000002", "--change", JSON.stringify(built));
+      expect(seen[5]).toEqual({ path: "/handover", keyed: true,
+        body: { suggestion: "", paired: "4242", message: "1439000000000000002", change: built } });
+      await keeper("handover", "--undo", "last");
+      await keeper("handover", "--undo", "1439000000000000002");
+      expect(seen.slice(6).map((x) => x.body)).toEqual([{ suggestion: "", paired: "4242", undo: "last" },
+                                                        { suggestion: "", paired: "4242", undo: "1439000000000000002" }]);
+      expect(await keeper("handover", "--change", "not json")).toMatchObject({ code: 2 });
+      expect(await keeper("handover", "--change", "[1,2]")).toMatchObject({ code: 2 });
+      expect(await keeper("handover", "--change", "{}")).toMatchObject({ code: 2 });     // no changes list
+      expect(await keeper("handover", "--undo", "that one")).toMatchObject({ code: 2 });
+      expect(await keeper("handover", "--undo")).toMatchObject({ code: 2 });
+      expect(seen.length).toBe(8);                                                        // none of those handed over
     } finally { server.stop(true); }
   }, 30_000);
 
