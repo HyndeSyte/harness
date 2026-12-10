@@ -21,6 +21,7 @@
 ## 0.27.9
 
 - Nothing you'll notice yet: part 7 of 8 of the one calendar sync. Harness can now take a change Cain built, or an undo he asks for, but Cain hands none over yet, so everything works as before.
+- Fixed after review: a change Cain hands over still goes the usual way until part 8, an undo needs your message asking for it, and Cain asking twice for the same message undoes one change.
 
 ## 0.27.8
 
