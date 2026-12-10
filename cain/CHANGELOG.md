@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.28.6
+
+- Nothing you'll notice yet: part 2 of 5 of talking to Cain from your site. The part of Cain that builds your site can now carry the sealed conversation, once home hands it one; nothing does yet.
+
+## 0.28.5
+
+- Nothing you'll notice yet: part 1b of 5 of talking to Cain from your site. Your site's reader now knows the new snapshot version that carries the sealed conversation, and the site's mailbox takes sealed messages, though nothing sends one yet.
+
+## 0.28.4
+
+- Nothing you'll notice yet: part 1 of 5 of talking to Cain from your site. It adds the shared rules for sealing a message from your site for home and Cain's answers for your devices; nothing uses them yet.
+
 ## 0.28.3
 
 - A card offering to try an install again now leaves Discord and your site's Needs you by itself once it has done its job: when you tap Ship on a newer Ship card for the same change and it lands. Before, nothing closed it but your tap, so one could sit there for weeks after the change was long installed. One whose change hasn't landed again stays, as before, and a new try that fails brings its own card.
