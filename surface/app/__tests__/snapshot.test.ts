@@ -4,6 +4,7 @@ import * as ed from "@noble/ed25519";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { canonical, hex, toBase64 } from "../../shared/canonical";
 import { SIGNED_FIELDS_V4 } from "../../shared/v4";
+import { SIGNED_FIELDS_V7 } from "../../shared/v7";
 import { makeFixture } from "../src/dev/fixture";
 import { check, loadSnapshot, signedBytesV4, sortItems, toBoard, verify, wellFormedV4 } from "../src/snapshot";
 
@@ -94,9 +95,9 @@ describe("version 4: shape and signature", () => {
     expect(verify({ ...clone(), key_id: id2 }, list)).toBe(false);
   });
 
-  test("version 3, 1 or 7, another app or another purpose is unsupported, before the signature is read", () => {
+  test("version 3, 1 or 8, another app or another purpose is unsupported, before the signature is read", () => {
     expect(check(v3, v3pub)).toEqual({ ok: false, reason: "unsupported" });
-    for (const over of [{ version: 1 }, { version: 3 }, { version: 7 }, { app: "other" }, { purpose: "command" }]) {
+    for (const over of [{ version: 1 }, { version: 3 }, { version: 8 }, { app: "other" }, { purpose: "command" }]) {
       expect(check({ ...clone(), ...over }, pub)).toEqual({ ok: false, reason: "unsupported" });
     }
   });
@@ -262,5 +263,49 @@ describe("version 5 signed without waiting_more", () => {
       expect(wellFormedV4(s)).toBe(false);
       expect(check(s, pub).ok).toBe(false);
     }
+  });
+});
+
+// Version 7 (shared/v7.ts, Cain 0.29.0): version 6 plus the sealed talk, signed over SIGNED_FIELDS_V7.
+describe("version 7: the sealed talk", () => {
+  const b64 = (n: number, fill: number) => toBase64(new Uint8Array(n).fill(fill));
+  const DEVICE = "00000000000000a1";
+  const talk = {
+    inbox: b64(65, 4),
+    thread: [
+      { id: "300000000000000001", at: "2026-12-09T10:00:00.000Z", iv: b64(12, 1), ct: b64(48, 2), keys: { [DEVICE]: { iv: b64(12, 3), wrapped: b64(48, 5) } } },
+      { id: "300000000000000002", at: "2026-12-09T10:01:00.000Z", iv: b64(12, 1), ct: b64(48, 2), keys: {} },
+    ],
+  };
+  const v6 = { version: 6, waiting: [], waiting_more: 0, live: 3, answers: [], devices: [{ id: DEVICE, label: "Safari on iPhone" }], pending: null };
+  const seven = signed({ ...v6, version: 7, talk });
+
+  test("verifies and loads, its talk on the board as signed; version 6 carries none", () => {
+    expect(wellFormedV4(seven)).toBe(true);
+    const loaded = check(seven, pub);
+    if (!loaded.ok) throw new Error("did not load");
+    expect(loaded.board.talk).toEqual(talk);
+    expect(loaded.board.devices).toEqual([{ id: DEVICE, label: "Safari on iPhone" }]);
+    const six = check(signed(v6), pub);
+    if (!six.ok) throw new Error("did not load");
+    expect(six.board.talk).toBeUndefined();
+  });
+
+  test("the signed bytes are exactly SIGNED_FIELDS_V7: talk is signed, and a changed or dropped talk no longer verifies", () => {
+    const picked = Object.fromEntries(SIGNED_FIELDS_V7.map((k) => [k, seven[k]]));
+    expect(Array.from(signedBytesV4(seven))).toEqual(Array.from(Buffer.from(canonical(picked), "utf8")));
+    expect(check({ ...seven, talk: { ...talk, thread: talk.thread.slice(1) } }, pub)).toEqual({ ok: false, reason: "unverified" });
+    const { talk: _t, ...noTalk } = seven;
+    expect(check(noTalk, pub)).toEqual({ ok: false, reason: "unverified" });
+  });
+
+  test("a talk outside its shape is refused, signed or not", () => {
+    for (const bad of [
+      { ...talk, inbox: "AAAA" },
+      { ...talk, extra: 1 },
+      { ...talk, thread: [talk.thread[1], talk.thread[0]] },
+      { ...talk, thread: [{ ...talk.thread[0], keys: { x: { iv: b64(12, 3), wrapped: b64(48, 5) } } }] },
+      null,
+    ]) expect(check(signed({ ...v6, version: 7, talk: bad }), pub)).toEqual({ ok: false, reason: "unverified" });
   });
 });
