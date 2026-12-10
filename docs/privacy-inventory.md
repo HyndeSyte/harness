@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.28.6 and Harness 0.27.2 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.28.7 and Harness 0.27.2 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -43,7 +43,7 @@ session's transcript.
 
 ### Logs
 
-Cain's App log is stdout, kept by the Supervisor (retention unknown). Since 0.28.6 it carries ids,
+Cain's App log is stdout, kept by the Supervisor (retention unknown). Since 0.28.7 it carries ids,
 kinds, counts and times, never an event title, a place, a person's name or a message's words. The
 Discord plugin's stderr lines are logged by length and error code only (`opt/cain/logsafe.ts`), the
 surface feed (since 0.21.0) logs counts and fixed reasons, and
@@ -56,12 +56,12 @@ drives those paths with invented names and titles and fails if any reaches the l
 |---|---|---|---|
 | Everything said in his session: his messages, mail and calendar reads, tool results | Claude Code transcripts under `/data/cain/.claude/projects` | Claude Code's own cleanup; the App doesn't set `cleanupPeriodDays`, so Claude Code's default applies (30 days at the time of writing) | Cain's working memory; the link reads them for the gate replay and his replies |
 | Excerpts (up to 60 characters) of messages the gate flagged | `/data/gate/report.jsonl` and `.1` | At most 30 days (`GATE_KEEP_DAYS`, `gate/log.ts`, swept hourly by the link), and about 1 MB a file | Audit of the message gate |
-| Gate replay report: hit excerpts | `/data/gate/replay.json` | Deleted 30 days after its last write (since 0.28.6) | Cain files it in the record |
-| Status of Cain's record requests: summary and reason | `/data/record-outcomes/*.json` | 30 days (`OUTCOME_KEEP_DAYS`, `record/main.ts`, since 0.28.6) | `record.sh status` |
+| Gate replay report: hit excerpts | `/data/gate/replay.json` | Deleted 30 days after its last write (since 0.28.7) | Cain files it in the record |
+| Status of Cain's record requests: summary and reason | `/data/record-outcomes/*.json` | 30 days (`OUTCOME_KEEP_DAYS`, `record/main.ts`, since 0.28.7) | `record.sh status` |
 | Requests waiting for the record keeper | `/data/record-queue` | Removed once applied | One writer for the record |
 | Copy of the owner's record repository | `/data/record` | Mirrors the repository (its own retention is the repository's) | Cain reads it |
 | Relayed lines for Cain: taps, page notes in his words, card lines | `/data/relay.queue` (and `.work`) | Each line leaves once it is typed into his session | How the App speaks to him |
-| Relayed lines that couldn't be read | `/data/relay.bad`, `/data/relay.bad.named` | `.bad` is named at the next check-in; `.named` keeps the newest 500 and is deleted once nothing was added for 30 days (since 0.28.6) | Nothing relayed is lost silently |
+| Relayed lines that couldn't be read | `/data/relay.bad`, `/data/relay.bad.named` | `.bad` is named at the next check-in; `.named` keeps the newest 500 and is deleted once nothing was added for 30 days (since 0.28.7) | Nothing relayed is lost silently |
 | Long lines typed as files | `/data/work/from-app` | 7 days (`checkin.sh`) | Typing limit |
 | Check-in marks | `/data/checkins` | 7 days | One check-in per slot |
 | Files sent to him in Discord | the plugin's inbox under `/data/discord` | 7 days, and oldest first past 200 MB (`discord/upkeep.ts`) | `download_attachment` |
@@ -151,7 +151,9 @@ filter passes them whole, since Cain 0.27.6 with names on the names lists replac
 at the next upload after an answer or expiry. Since Cain 0.28.0 a question also carries its buttons (only when the filter passes their labels),
 recent answers' outcomes and the names of the owner's devices. The owner's signed answers and new devices wait in
 the Worker for the Pi to read: at most 200, each kept 7 days at most (since Cain 0.28.5 the same queue also takes the owner's
-messages to Cain from the site, sealed for the Pi's inbox key, `shared/talk.ts`); the site keeps sent answers in the
+messages to Cain from the site, sealed for the Pi's inbox key, `shared/talk.ts`); since Cain 0.28.6 the exporter can also put the conversation in the
+snapshot, sealed so only the Pi and his devices can read it, its oldest entries dropped past 256 KB (the link
+doesn't write it yet); the site keeps sent answers in the
 browser's localStorage and the device key in IndexedDB (no expiry found). On the exporting machine:
 the name and term lists, the dry run report of private words (0600), the signed bytes and upload state,
 with no expiry found; the signing key. The app stores nothing. Logs carry statuses and alarm lines

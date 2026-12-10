@@ -47,7 +47,7 @@ const REV = "0123456789abcdef";
 const NONCE = (n: number) => n.toString(16).padStart(32, "0");
 const DEV = (n: number) => n.toString(16).padStart(16, "0");
 const choices = (...labels: string[]) => labels.map((label, i) => ({ label, strong: i === 0 }));
-const site = (offers: SiteFile["offers"], o: Partial<SiteFile> = {}): SiteFile => ({ v: 1, seq: 3, offers, answers: [], devices: [], pending: null, ...o });
+const site = (offers: SiteFile["offers"], o: Partial<SiteFile> = {}): SiteFile => ({ v: 1, seq: 3, offers, answers: [], devices: [], pending: null, talk: null, ...o });
 const input = (rows: WaitingInput["rows"], s?: SiteFile, live = 7): WaitingInput => ({ live, dm: DM, rows, ...(s ? { site: s } : {}) });
 const build = (w: WaitingInput | null) => buildSnapshot(PLAIN, policy, NOW, null, undefined, null, w);
 const row = (n: number, text: string | null, posted = "2026-12-03T09:00:00Z", extra: Partial<WaitingInput["rows"][number]> = {}) => ({ message: MSG(n), text, posted: at(posted), item: null, ...extra });
