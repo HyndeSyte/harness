@@ -78,7 +78,7 @@ export function postTimed(post: typeof postEnvelope, e: Parameters<typeof postEn
   });
 }
 
-type Opening = { id: string; at: string; open: Opened | null };
+type Opening = { id: string; at: string; keyed: boolean; open: Opened | null };
 
 export interface TalkingDeps {
   ls: Storage | null;
@@ -193,7 +193,7 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
       return;
     }
     let live = true;
-    void Promise.all(talk.thread.map(async (e) => ({ id: e.id, at: e.at, open: await openEntry(box, talk.inbox, id, e) }))).then((list) => {
+    void Promise.all(talk.thread.map(async (e) => ({ id: e.id, at: e.at, keyed: Object.hasOwn(e.keys, id), open: await openEntry(box, talk.inbox, id, e) }))).then((list) => {
       if (live) setOpened(list);
     });
     return () => {

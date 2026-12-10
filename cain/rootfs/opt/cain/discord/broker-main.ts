@@ -13,6 +13,7 @@ import { SentSpool } from "./spool";
 import { BrokerSession, fileOutbox, MAX_LINE, SERVER_STEADY_S, serverWait } from "./broker";
 import { gateSend, sentNote } from "./gate-call";
 import { checkFolder, folderWhy } from "../probe/folder";
+import { SITE_IN_MS, SiteInbox } from "./site-in";
 
 const env = process.env;
 const SOCK = env.CAIN_DISCORD_SOCK ?? "/run/cain/discord.sock";
@@ -79,7 +80,7 @@ function readsOk(chat: string): string {
   return "";
 }
 
-let current: { sock: Socket; session: BrokerSession } | null = null;
+let current: { sock: Socket; session: BrokerSession; name: string } | null = null;
 let n = 0;
 
 // Whether Cain's channel is connected, for the run script's watchdog (it restarts his session
@@ -147,7 +148,7 @@ function connection(sock: Socket): void {
   if (pinned) { sock.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message: `The Discord channel is down: ${pinned}.` } }) + "\n"); return; }
   let proc: Server | null = spawnServer();
   let restarts = 0, streakAt = 0, timer: ReturnType<typeof setTimeout> | null = null, steady: ReturnType<typeof setTimeout> | null = null;
-  const conn = { sock, session: null as unknown as BrokerSession };
+  const conn = { sock, session: null as unknown as BrokerSession, name };
   const session = new BrokerSession({
     toClient: (l) => { if (!sock.destroyed) sock.write(l + "\n"); },
     toServer: (l) => { if (!proc) return; try { proc.stdin.write(l + "\n"); proc.stdin.flush(); } catch { /* it's gone: its exit follows */ } },
@@ -167,13 +168,14 @@ function connection(sock: Socket): void {
       // The first start's smoke test (c1/smoke.sh): its stand-in sent nothing, so there is
       // nothing for the link to place Stop on or add to his replies.
       if (env.CAIN_BROKER_SMOKE === "1") return;
-      const { note, madeUp } = sentNote(tool, args, result, s);
+      const { note, parts, madeUp } = sentNote(tool, args, result, s);
       if (!note) return;
       if (tool === "reply") addReplied(note.ids);
       const now = Date.now();
       if (note.net && !note.net.released) void appendGate({ at: now, point: "sent", writer: "cain", message: note.ids.at(-1), did: "bypassed", hits: note.net.hits });
       if (madeUp.length) void appendGate({ at: now, point: "sent", writer: "cain", message: note.ids.at(-1), did: "bypassed", hits: madeUp });
       spool.add(note);
+      for (const p of parts) spool.add(p);              // fix round 1: a long reply's later parts, in order, after it
       void spool.flush();
     },
     readsOk,
@@ -277,8 +279,18 @@ function probeAsk(): void {
   if (current.session.probe(`0000${Date.now()}`)) rmSync(ask, { force: true });
 }
 
+// Cain 0.29.0: messages from his site (site-in.ts), handed to his session once per connection, oldest first.
+const SITE_IN = env.CAIN_SITE_TALK_IN ?? "/data/site-talk/in";
+const siteInbox = new SiteInbox({ dir: SITE_IN, now: Date.now, log });
+function siteIn(): void {
+  const c = current;
+  try { siteInbox.tick(c ? { name: c.name, hand: (d) => c.session.siteMessage(d) } : null); }
+  catch (e) { log(`couldn't look for messages from his site: ${String(e).slice(0, 80)}`); }
+}
+
 if (import.meta.main) {
   if (env.CAIN_BROKER_SMOKE !== "1") setInterval(probeAsk, 5_000);
+  if (env.CAIN_BROKER_SMOKE !== "1") setInterval(siteIn, SITE_IN_MS);
   // Notes a crash left unsent go now, and any the link didn't take every 30 seconds after.
   if (env.CAIN_BROKER_SMOKE !== "1") { void spool.flush(); setInterval(() => void spool.flush(), 30_000); }
   mkdirSync(OUTBOX, { recursive: true, mode: 0o750 });

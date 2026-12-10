@@ -16,7 +16,7 @@ import { appendGate } from "../gate/log";
 import { EDIT_TOOL, REPLY_TOOL } from "../gate/plugin";
 import { type CardsView, decideSend } from "../gate/send";
 import { act, callOf, cardsNow, entry, keepDm, readDm, readTries, writeTries } from "../hooks/discord-send";
-import { madeUpReviews, noteOf, type SentNote } from "../hooks/discord-sent";
+import { madeUpReviews, noteOf, partNotes, type PartNote, type SentNote } from "../hooks/discord-sent";
 import { readReviewed } from "../reviewed";
 import type { GateVerdict } from "./broker";
 
@@ -79,8 +79,9 @@ export async function gateSend(tool: "reply" | "edit", args: Record<string, unkn
 
 // What went out, as discord-sent.ts told the link: the note for /sent, and any bypass to log.
 export function sentNote(tool: "reply" | "edit", args: Record<string, unknown>, result: unknown, session: string, now = Date.now()):
-    { note: SentNote | null; madeUp: ReturnType<typeof madeUpReviews> } {
+    { note: SentNote | null; parts: PartNote[]; madeUp: ReturnType<typeof madeUpReviews> } {
   const input = { tool_name: tool === "reply" ? REPLY_TOOL : EDIT_TOOL, tool_input: args, tool_response: result, session_id: session };
   const note = noteOf(input, now);
-  return { note, madeUp: note ? madeUpReviews(String(args.text ?? "")) : [] };
+  // Fix round 1 of Cain 0.29.0: the later parts of a long reply's text, each a note of its own after this one.
+  return { note, parts: note ? partNotes(note, String(args.text ?? "")) : [], madeUp: note ? madeUpReviews(String(args.text ?? "")) : [] };
 }

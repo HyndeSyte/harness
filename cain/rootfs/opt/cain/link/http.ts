@@ -41,7 +41,7 @@ export function linkRoutes(d: RouteDeps) {
         case "/ask": return json(await link.ask({ text: String(b.text ?? ""), options: list(b.options),
           item: b.item, question: b.question, replyTo: b.reply_to }));
         case "/ship": return json(await link.ship({ text: String(b.text ?? ""), item: b.item, pr: b.pr, head: b.head, review: b.review, replyTo: b.reply_to }));
-        case "/answered": return json(await link.answered({ item: b.item, question: b.question }));
+        case "/answered": return json(await link.answered({ item: b.item, question: b.question, message: b.message }));
         case "/replied": return json(await link.replied(b.m));
         case "/look": return json(await link.look(b.m));
         case "/reuse": return json(await link.reuseProof(b.m, b.values));

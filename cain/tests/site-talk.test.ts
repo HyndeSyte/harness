@@ -17,7 +17,10 @@ import { revOf } from "../rootfs/opt/cain/link/site";
 import { TalkStore, talkFileProblem } from "../rootfs/opt/cain/link/talk";
 import { envelopeDigest, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
 import { TALK_BYTES_MAX, talkKey, talkTag } from "../rootfs/opt/cain/link/talk";
-import { entryText } from "../rootfs/opt/cain/gate/plugin";
+import { entryParts, entryText } from "../rootfs/opt/cain/gate/plugin";
+import { noteOf, partNotes } from "../rootfs/opt/cain/hooks/discord-sent";
+import { BrokerSession } from "../rootfs/opt/cain/discord/broker";
+import { dropProblem, SITE_IN_KEEP_MS, SiteInbox } from "../rootfs/opt/cain/discord/site-in";
 import { BOT, DM, MIN, OWNER, rig } from "./link-rig";
 
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
@@ -59,7 +62,8 @@ const idAt = (at: number, n: number) => String(((BigInt(at) - 1420070400000n) <<
 
 async function setup() {
   const hold: { site: SiteAnswers | null } = { site: null };
-  const r = rig({ extra: { talkSent: (n: any) => hold.site!.captured(n), siteSaid: (id: string) => hold.site!.saidOnSite(id) } });
+  const r = rig({ extra: { talkSent: (n: any) => hold.site!.captured(n), siteSaid: (id: string) => hold.site!.saidOnSite(id),
+    talkReplied: (id: string) => hold.site!.repliedTo(id) } });
   const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
   const talkIn = join(dir, "site-talk", "in");
   const folders: string[] = [];
@@ -130,6 +134,7 @@ describe("0.29.0: a message from his site, settled", () => {
     const drop = JSON.parse(readFileSync(join(t.talkIn, `${tag}.json`), "utf8"));
     expect(drop).toEqual({ chat_id: DM, message_id: id, user: OWNER, user_id: OWNER, ts: env.message.at, text, about: null });
     // (The rig's DM and owner ids are short stand-ins; with real snowflakes the broker's own check passes it.)
+    expect(dropProblem({ ...drop, chat_id: "100000000000000001", user_id: "100000000000000002" })).toBeNull();
     expect(t.folders).toEqual([join(t.talkIn, ".."), t.talkIn]);         // both folders checked before the write
     // The thread: his entry, with his nonce, sealed for his device (its box key came with the message).
     expect(t.thread()).toMatchObject([{ id, from: "you", about: null, text, nonce: env.message.nonce, answered: false }]);
@@ -269,13 +274,14 @@ describe("0.29.0: a device's box note", () => {
     t.pin(b);
     t.q.push(await t.message(a, "First."));
     await t.site.tick();
-    // b sees nothing yet: no key of its own on the entry.
+    // b sees nothing: the entry is a's alone (fix round 1), and stays so once b's box key is known.
     expect((await t.opened(b))[0]).toBeNull();
     const note = await t.boxNote(b);
     t.q.push(note);
     await t.site.tick();
     expect(t.store.devices().find((x) => x.id === b.id)).toMatchObject({ box: b.boxRaw });
-    expect(await t.opened(b)).toMatchObject([{ from: "you", text: "First." }]);
+    expect(await t.opened(b)).toEqual([null]);
+    expect(Object.keys(t.store.site().talk!.thread[0].keys)).toEqual([a.id]);
     expect(t.store.site().answers).toEqual([]);
     expect(t.posts().length).toBe(1);
     // An older note with another key changes nothing; a later one replaces it.
@@ -287,7 +293,6 @@ describe("0.29.0: a device's box note", () => {
     t.q.push(await t.boxNote(b, { key: otherRaw, at: t.r.t.now + MIN }));
     await t.site.tick();
     expect(t.store.devices().find((x) => x.id === b.id)!.box).toBe(otherRaw);
-    expect((await t.opened(b))[0]).toBeNull();                          // the old box key opens nothing now
     // A replayed box note, or one too old, settles quietly: nothing on the answers list.
     t.q.push(note);
     t.q.push(await t.boxNote(b, { at: t.r.t.now - 20 * MIN }));
@@ -369,8 +374,8 @@ describe("0.29.0: site.json's talk", () => {
     t.pin(e);
     t.q.push(await t.boxNote(e));
     await t.site.tick();
-    expect(t.store.site().seq).toBeGreaterThan(seq);
-    expect(Object.keys(t.store.site().talk!.thread[0].keys).sort()).toEqual([d.id, e.id].sort());
+    expect(t.store.site().seq).toBeGreaterThan(seq);                  // its row on the devices list
+    expect(Object.keys(t.store.site().talk!.thread[0].keys)).toEqual([d.id]);   // fix round 1: d's message, d's alone
   });
 
   test("kept to its bounds: the last 40 entries, none older than 30 days, and under 256 KB sealed (the oldest go)", async () => {
@@ -482,21 +487,59 @@ describe("0.29.0: Cain's answers join the thread", () => {
     expect(t.drops().length).toBe(1);
   });
 
-  test("a reply sent in parts is one entry with every part; a long one is cut, ending with the tail", async () => {
+  test("part 5 on part 4: a reply captured retires its message's drop only once the broker's receipt for it is there", async () => {
+    const t = await talking();
+    const tag = talkTag(t.d.id, "message", t.his.nonce!);
+    await reply(t, 1, { reply_to: t.his.id, text: "No receipt yet." });
+    expect(t.drops()).toEqual([`${tag}.json`]);                         // the broker hasn't handed it: it stays
+    writeFileSync(join(t.talkIn, `${tag}.json.handed`), "");
+    await reply(t, 2, { reply_to: t.his.id, text: "Handed now." });
+    expect(readdirSync(t.talkIn)).toEqual([]);                          // the drop and its receipt both go
+  });
+
+  test("fix round 1: a short reply sent in Discord parts is one entry; a long one goes whole, in ordered parts under one reply id", async () => {
     const t = await talking();
     const ids = [idAt(t.r.t.now, 1), idAt(t.r.t.now, 2)];
-    const text = "word ".repeat(1000);
-    await reply(t, 1, { reply_to: t.his.id, ids, text });
-    const e = t.thread()[1];
-    expect(e.id).toBe(ids[0]);
-    expect(e.parts).toEqual(ids);
-    expect(Array.from(e.text).length).toBeLessThanOrEqual(ENTRY_TEXT_MAX + CUT_TAIL.length);
-    expect(e.text.endsWith(CUT_TAIL)).toBe(true);
-    // A reply to its second part is a reply in the thread.
-    await reply(t, 3, { reply_to: ids[1] });
-    expect(t.thread().length).toBe(3);
+    await reply(t, 1, { reply_to: t.his.id, ids, text: "Short, though Discord took it in two." });
+    expect(t.thread()[1]).toMatchObject({ id: ids[0], parts: ids, text: "Short, though Discord took it in two." });
+    expect(t.thread()[1].part).toBeUndefined();
+    // A long one: the note carries part 0 of n, and each later part comes as a note of its own (partNotes).
+    const long = Array.from({ length: 800 }, (_, k) => `word${k}`).join(" ");   // past ENTRY_TEXT_MAX: three parts
+    const { parts, n } = entryParts(long);
+    expect(n).toBe(3);
+    expect(parts.join("")).toBe(long);                                  // nothing cut, nothing added
+    const lids = [idAt(t.r.t.now, 11), idAt(t.r.t.now, 12), idAt(t.r.t.now, 13), idAt(t.r.t.now, 14)];
+    await t.r.link.sent({ tool: "reply", ids: lids, question: false, call: "long", reply_to: t.his.id, text: parts[0], part: { i: 0, n } });
+    // Part 2 before part 1 (a note sent again late): kept in order all the same.
+    await t.r.link.sent({ tool: "reply", ids: lids, call: "long", reply_to: t.his.id, text: parts[2], part: { i: 2, n } });
+    await t.r.link.sent({ tool: "reply", ids: lids, call: "long", reply_to: t.his.id, text: parts[1], part: { i: 1, n } });
+    await t.r.link.sent({ tool: "reply", ids: lids, call: "long", reply_to: t.his.id, text: parts[1], part: { i: 1, n } });   // again: nothing new
+    const mine = t.thread().filter((e) => e.part?.reply === lids[0]);
+    expect(mine.map((e) => [e.id, e.part!.i, e.part!.n])).toEqual([[lids[0], 0, 3], [lids[2], 2, 3], [lids[1], 1, 3]]);
+    expect(mine.every((e) => e.answers === t.his.id && e.device === t.d.id)).toBe(true);
     expect(talkProblem(t.store.site().talk)).toBeNull();
-    expect((await t.opened(t.d))[1]!.text).toBe(e.text);
+    const open = (await t.opened(t.d)).filter((o) => o?.part?.reply === lids[0]);
+    expect(open.sort((a, b) => a!.part!.i - b!.part!.i).map((o) => o!.text).join("")).toBe(long);
+    expect(JSON.stringify(t.thread())).not.toContain(CUT_TAIL);
+    // A later part whose first part never came waits, and joins once it does.
+    const xids = [idAt(t.r.t.now, 21), idAt(t.r.t.now, 22), idAt(t.r.t.now, 23)];
+    await t.r.link.sent({ tool: "reply", ids: xids, call: "early", reply_to: t.his.id, text: parts[1], part: { i: 1, n } });
+    expect(t.thread().some((e) => e.part?.reply === xids[0])).toBe(false);
+    await t.r.link.sent({ tool: "reply", ids: xids, question: false, call: "early", reply_to: t.his.id, text: parts[0], part: { i: 0, n } });
+    expect(t.thread().filter((e) => e.part?.reply === xids[0]).map((e) => e.part!.i)).toEqual([0, 1]);
+    // A reply to its second part is a reply in the thread.
+    await reply(t, 31, { reply_to: lids[1] });
+    expect(t.thread().at(-1)).toMatchObject({ from: "cain", answers: t.his.id });
+  });
+
+  test("fix round 1: a whole long text given at once (keeper.sh reply, an older note) is parted the same way", async () => {
+    const t = await talking();
+    const long = "line of text ".repeat(500);
+    const ids = [idAt(t.r.t.now, 1), idAt(t.r.t.now, 2), idAt(t.r.t.now, 3)];
+    await reply(t, 1, { reply_to: t.his.id, ids, text: long });
+    const mine = t.thread().filter((e) => e.from === "cain");
+    expect(mine.map((e) => e.id)).toEqual(ids);
+    expect(mine.map((e) => e.text).join("")).toBe(long);
   });
 
   test("keeper.sh reply (Link.reply) to his site message joins the thread too", async () => {
@@ -721,7 +764,7 @@ describe("review round 1: a thread file that can't be read", () => {
   test("TalkStore.read: empty only when the file is absent; malformed or the wrong shape throws", () => {
     const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
     const s = new TalkStore(dir);
-    expect(s.read()).toEqual({ v: 1, entries: [], said: {} });
+    expect(s.read()).toEqual({ v: 1, entries: [], said: {}, replies: {}, early: {} });
     for (const bad of ["{not json", "[]", JSON.stringify({ v: 2, entries: [], said: {} }), JSON.stringify({ v: 1, entries: [{ id: 1 }], said: {} }),
       JSON.stringify({ v: 1, entries: [] })]) {
       writeFileSync(s.path, bad);
@@ -919,3 +962,307 @@ describe("review round 2: the damage check covers every field the thread's work 
     expect(readFileSync(t.store.talk.path, "utf8")).toBe(kept);
   });
 });
+describe("0.29.0: the note of what went out carries its text", () => {
+  test("fix round 1: noteOf carries the first part, partNotes each later one in order; every note fits the socket, nothing cut", () => {
+    const answer = [{ type: "text", text: "sent (id: 1300000000000000777)" }];
+    const input = (text: string) => ({ tool_name: "mcp__plugin_discord_discord__reply", tool_input: { chat_id: "1300000000000000001", text, reply_to: "1300000000000000002" }, tool_response: answer });
+    const short = noteOf(input("Moved swim."), Date.now(), {})!;
+    expect(short.text).toBe("Moved swim.");
+    expect(short.part).toBeUndefined();
+    expect(partNotes(short, "Moved swim.")).toEqual([]);
+    for (const text of ["a".repeat(7000), "\u{1F600}".repeat(4000), "\u0001".repeat(ENTRY_TEXT_MAX)]) {
+      const note = noteOf(input(text), Date.now(), {})!;
+      const rest = partNotes(note, text);
+      expect(note.part).toEqual({ i: 0, n: rest.length + 1 });
+      expect([note.text, ...rest.map((p) => p.text)].join("")).toBe(text);
+      expect(rest.map((p) => p.part.i)).toEqual(rest.map((_, k) => k + 1));
+      expect(rest.every((p) => p.reply_to === "1300000000000000002" && p.call === note.call)).toBe(true);
+      for (const x of [note, ...rest]) expect(Buffer.byteLength(JSON.stringify(x))).toBeLessThan(16_384);
+    }
+    // Bounded: past REPLY_PARTS_MAX parts, n still counts them all, and only the first are carried (the site says incomplete).
+    const huge = entryParts("b".repeat(ENTRY_TEXT_MAX * 12));
+    expect([huge.parts.length, huge.n]).toEqual([10, 12]);
+  });
+});
+
+describe("0.29.0: the broker hands his session a message from his site", () => {
+  function session(o: { ready?: boolean } = {}) {
+    const out: any[] = [], logs: string[] = [];
+    let heard = 0;
+    const s = new BrokerSession({
+      toClient: (l) => out.push(JSON.parse(l)), toServer: () => {}, close: () => {}, gate: async () => ({ kind: "pass", did: "posted" }),
+      sent: () => {}, readsOk: () => "", outbox: { make: () => ({ dir: "", paths: [] }), drop: () => {} }, log: (l) => logs.push(l), session: "s",
+      heard: () => { heard++; },
+    });
+    if (o.ready !== false) {
+      // Claude Code's initialize, answered: the session is ready.
+      void s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }));
+      s.fromServer(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { capabilities: {} } }));
+      out.length = 0;
+    }
+    return { s, out, logs, heard: () => heard };
+  }
+  const drop = (n: number, o: Partial<Record<string, unknown>> = {}) => ({ chat_id: DM.padStart(18, "1"), message_id: `13000000000000007${String(n).padStart(2, "0")}`,
+    user: "dane", user_id: OWNER.padStart(18, "1"), ts: "2026-12-09T12:00:00.000Z", text: `Message ${n}`, about: null, ...o });
+
+  test("one channel notification: his text (the item in front), the copy's ids, his time, via site; heard", () => {
+    const k = session();
+    expect(k.s.siteMessage(drop(1, { about: "Fence repair" }) as any)).toBe(true);
+    expect(k.out).toEqual([{ jsonrpc: "2.0", method: "notifications/claude/channel", params: {
+      content: "About Fence repair: Message 1",
+      meta: { chat_id: DM.padStart(18, "1"), message_id: "1300000000000000701", user: "dane", user_id: OWNER.padStart(18, "1"), ts: "2026-12-09T12:00:00.000Z", via: "site" } } }]);
+    expect(k.heard()).toBe(1);
+    expect(k.s.siteMessage(drop(2) as any)).toBe(true);
+    expect(k.out[1].params.content).toBe("Message 2");
+    // Before Claude Code's initialize is answered there is no one to hand it to.
+    expect(session({ ready: false }).s.siteMessage(drop(3) as any)).toBe(false);
+  });
+
+  function inbox() {
+    const dir = mkdtempSync(join(tmpdir(), "cain-site-in-"));
+    const logs: string[] = [];
+    const clock = { now: Date.now() };
+    const why = { now: null as string | null };
+    const box = new SiteInbox({ dir, now: () => clock.now, log: (l) => logs.push(l), why: () => why.now });
+    const put = (n: number, ageMs: number, body: unknown = drop(n)) => {
+      const name = `${String(n).padStart(32, "0")}.json`;
+      writeFileSync(join(dir, name), typeof body === "string" ? body : JSON.stringify(body));
+      const t = new Date(clock.now - ageMs);
+      utimesSync(join(dir, name), t, t);
+      return name;
+    };
+    return { dir, logs, clock, why, box, put };
+  }
+
+  test("oldest first, once per connection; a new connection gets them again; files stay until taken or 10 minutes old", () => {
+    const b = inbox();
+    b.put(2, 1_000);
+    b.put(1, 5_000);
+    const got: string[] = [];
+    const conn = (name: string) => ({ name, hand: (d: any) => { got.push(`${name}:${d.text}`); return true; } });
+    expect(b.box.tick(conn("a"))).toBe(2);
+    expect(got).toEqual(["a:Message 1", "a:Message 2"]);
+    expect(b.box.tick(conn("a"))).toBe(0);
+    expect(b.box.tick(conn("b"))).toBe(2);                               // his session restarted before answering
+    // Fix round 1: each one handed carries a mark the link reads (handed: delivered to Cain).
+    const one = `${"1".padStart(32, "0")}.json`, two = `${"2".padStart(32, "0")}.json`;
+    expect(readdirSync(b.dir).sort()).toEqual([one, `${one}.handed`, two, `${two}.handed`]);
+    b.clock.now += SITE_IN_KEEP_MS;
+    b.box.tick(conn("b"));
+    expect(readdirSync(b.dir)).toEqual([]);                             // handed, so delivered: no failure mark
+    expect(b.logs.some((l) => l.includes("10 minutes"))).toBe(true);
+  });
+
+  test("only once the session is ready: one it can't take holds the rest back, in order", () => {
+    const b = inbox();
+    b.put(1, 5_000);
+    b.put(2, 1_000);
+    let ready = false;
+    const got: string[] = [];
+    const conn = { name: "a", hand: (d: any) => { if (!ready) return false; got.push(d.text); return true; } };
+    expect(b.box.tick(conn)).toBe(0);
+    expect(b.box.tick(null)).toBe(0);
+    ready = true;
+    expect(b.box.tick(conn)).toBe(2);
+    expect(got).toEqual(["Message 1", "Message 2"]);
+  });
+
+  test("a folder that isn't the App's alone hands nothing and says so once; an unreadable file is moved aside", () => {
+    const b = inbox();
+    b.put(1, 1_000);
+    b.why.now = "/data/site-talk/in is owned by user 1000, mode 0777";
+    const conn = { name: "a", hand: () => true };
+    expect(b.box.tick(conn)).toBe(0);
+    expect(b.box.tick(conn)).toBe(0);
+    expect(b.logs.filter((l) => l.includes("isn't the App's alone")).length).toBe(1);
+    b.why.now = null;
+    b.put(2, 500, "{not json");
+    b.put(3, 400, { ...drop(3), extra: 1 });
+    expect(b.box.tick(conn)).toBe(1);
+    expect(readdirSync(b.dir).sort()).toEqual([`${"1".padStart(32, "0")}.json`, `${"1".padStart(32, "0")}.json.handed`, `${"2".padStart(32, "0")}.json.unreadable`, `${"3".padStart(32, "0")}.json.unreadable`]);
+    expect(b.logs.filter((l) => l.includes("moved aside")).length).toBe(2);
+  });
+
+  test("fix round 1: one no session took in 10 minutes is marked expired, never just deleted; a stray handed mark goes", () => {
+    const b = inbox();
+    const name = b.put(1, 1_000);
+    writeFileSync(join(b.dir, `${"9".padStart(32, "0")}.json.handed`), "");
+    b.box.tick(null);
+    expect(readdirSync(b.dir)).toEqual([name]);
+    b.clock.now += SITE_IN_KEEP_MS;
+    b.box.tick(null);
+    expect(readdirSync(b.dir)).toEqual([`${name}.expired`]);
+    expect(b.logs.some((l) => l.includes("no session took it"))).toBe(true);
+  });
+
+  test("the drop's shape: the link's fields exactly", () => {
+    expect(dropProblem(drop(1))).toBeNull();
+    expect(dropProblem({ ...drop(1), text: "" })).toBe("text: not a message");
+    expect(dropProblem({ ...drop(1), about: "two\nlines" })).toBe("about: not an item title");
+    expect(dropProblem({ ...drop(1), message_id: "12" })).toBe("not Discord ids");
+    expect(dropProblem({ ...drop(1), ts: "today" })).toBe("ts: not a time");
+  });
+});
+
+describe("Cain 0.29.0 fix round 1", () => {
+  const replyTo = (t: Awaited<ReturnType<typeof setup>>, to: string, n: number, text = `Answer ${n}.`) =>
+    t.r.link.sent({ tool: "reply", ids: [idAt(t.r.t.now, n)], question: false, call: `call-${n}`, reply_to: to, text });
+
+  test("a reply is readable only on the device that sent the message: the sender opens it, the other device can't", async () => {
+    const t = await setup();
+    const a = await device(), b = await device();
+    t.pin(a);
+    t.pin(b);
+    t.q.push(await t.boxNote(b));                                        // b's box key is known, and still it reads nothing of a's
+    t.q.push(await t.message(a, "Is the gutter fixed?"));
+    await t.site.tick();
+    const his = t.thread()[0];
+    expect(his).toMatchObject({ device: a.id, box: a.boxRaw });
+    await replyTo(t, his.id, 1, "Yes, on Tuesday.");
+    expect(t.thread()[1]).toMatchObject({ from: "cain", device: a.id, box: a.boxRaw });
+    expect(await t.opened(a)).toMatchObject([{ from: "you", text: "Is the gutter fixed?" }, { from: "cain", text: "Yes, on Tuesday." }]);
+    expect(await t.opened(b)).toEqual([null, null]);
+    expect(t.store.site().talk!.thread.map((e) => Object.keys(e.keys))).toEqual([[a.id], [a.id]]);
+    // b's own message and its answer are b's alone.
+    t.r.later(MIN);
+    t.q.push(await t.message(b, "And the porch light?"));
+    await t.site.tick();
+    const bs = t.thread().at(-1)!;
+    await replyTo(t, bs.id, 2, "Not yet.");
+    expect((await t.opened(b)).filter(Boolean).map((o) => o!.text)).toEqual(["And the porch light?", "Not yet."]);
+    expect((await t.opened(a)).filter(Boolean).map((o) => o!.text)).toEqual(["Is the gutter fixed?", "Yes, on Tuesday."]);
+    // Sealed with the box key the message carried: a later box note of a's (another key) never moves an entry to it.
+    const other = await makeBoxPair();
+    t.q.push(await t.boxNote(a, { key: await rawOf(other.publicKey), at: t.r.t.now + MIN }));
+    await t.site.tick();
+    expect((await t.opened(a)).filter(Boolean).map((o) => o!.text)).toEqual(["Is the gutter fixed?", "Yes, on Tuesday."]);
+    // A device removed: nothing is sealed for anyone.
+    t.site.remove(a.id);
+    await t.site.talkRefresh();
+    expect(t.store.site().talk!.thread.slice(0, 2).map((e) => e.keys)).toEqual([{}, {}]);
+  });
+
+  test("fix round 2: closing an ask always needs his verified Discord answer to that exact question, at any age", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const early = t.r.his("Before any question");
+    const ask = ((await t.r.link.ask({ text: "Is the gate latched?", options: ["Yes", "No"], item: "P08", question: "Q2" })) as any).message as string;
+    t.q.push(await t.message(d, "Yes, it is latched."));
+    await t.site.tick();
+    const copy = t.thread()[0].id;
+    const siteId = t.store.site().talk!.thread[0].id;
+    // No --message is refused at any age: at once, and well past the 30 minutes round 1 allowed.
+    await expect(t.r.link.answered({ item: "P08", question: "Q2" })).rejects.toThrow("--message is needed");
+    t.r.later(45 * MIN);
+    await expect(t.r.link.answered({ item: "P08", question: "Q2" })).rejects.toThrow("--message is needed");
+    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: "" })).rejects.toThrow("--message is needed");
+    // A site message's id (its DM copy, the id its thread entry carries) is refused.
+    expect(siteId).toBe(copy);
+    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: siteId })).rejects.toThrow("never his go");
+    // His message from before the question went out can't answer it; nor can a Discord reply of his to another question.
+    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: early.id })).rejects.toThrow("came before that question went out");
+    const reply = t.r.his("Yes", ask);
+    await expect(t.r.link.answered({ item: "P09", question: "Q1", message: reply.id })).rejects.toThrow("another item or question");
+    // The ask's own card is the bot's message, never his answer.
+    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: ask })).rejects.toThrow("isn't one of his messages");
+    expect(t.r.state().messages[ask].outcome).toBeUndefined();
+    // His Discord message, a reply to that question, is accepted.
+    expect((await t.r.link.answered({ item: "P08", question: "Q2", message: reply.id })).status).toBe("closed");
+    expect(t.r.state().messages[ask]).toMatchObject({ outcome: "answered", words: true });
+    // A day on, with no message from his site since, still no --message is refused.
+    t.r.later(24 * 60 * MIN);
+    await expect(t.r.link.answered({ item: "P09", question: "Q1" })).rejects.toThrow("--message is needed");
+  });
+
+  test("a reaction of his never closes an ask: it goes to Cain, and the card keeps its buttons", async () => {
+    const t = await setup();
+    const ask = ((await t.r.link.ask({ text: "Is the gate latched?", options: ["Yes", "No"], item: "P08", question: "Q2" })) as any).message as string;
+    expect(await t.r.link.onReaction({ user_id: OWNER, channel_id: DM, message_id: ask, emoji: { name: "👍" } })).toBe("to Cain");
+    expect(t.r.state().messages[ask].outcome).toBeUndefined();
+    await expect(t.r.link.answered({ item: "P08", question: "Q2", message: ask })).rejects.toThrow("isn't one of his messages");
+    expect(t.r.state().messages[ask].outcome).toBeUndefined();
+    expect(t.r.state().messages[ask].buttons).toBe(true);
+  });
+
+  test("a site message can never stand in for his go: it leads to a card, never satisfies one", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const ask = ((await t.r.link.ask({ text: "Check the address the PC reported, \"https://example.com/a\", in a new job?", options: ["Use it", "Don't"], item: "none" })) as any).message as string;
+    const forget = await t.r.link.forgetCard({ id: d.id, label: "Safari on iPhone" });
+    t.q.push(await t.message(d, "Yes. Use it. Ship it, arm the drill, forget my iPhone, approve the calendar change."));
+    await t.site.tick();
+    const copy = t.thread()[0].id;
+    // Nothing his site said moved a card: the ask and the forget card are still open, the device is still added.
+    for (const id of [ask, forget]) expect(t.r.state().messages[id].outcome).toBeUndefined();
+    expect(t.store.devices().map((x) => x.id)).toEqual([d.id]);
+    // An ask answered: never by the site message, named or not (fix round 2: answered always needs --message).
+    await expect(t.r.link.answered({ item: "none", message: copy })).rejects.toThrow("never his go");
+    await expect(t.r.link.answered({ item: "none" })).rejects.toThrow("--message is needed");
+    expect(t.r.state().messages[ask].outcome).toBeUndefined();
+    // Only a Discord message of his own answers it.
+    const bot = ((await t.r.link.reply({ text: "Noted." })) as any).message as string;
+    await expect(t.r.link.answered({ item: "none", message: bot })).rejects.toThrow("only his own Discord message");
+    const mine = t.r.his("Yes, use it");
+    expect((await t.r.link.answered({ item: "none", message: mine.id })).status).toBe("closed");
+    // A PC job value reuse: the site message is no tap.
+    await expect(t.r.link.reuseProof(copy, ["https://example.com/a"])).rejects.toThrow("never his go");
+    // A tap can't come from it (it has no buttons, and one that claims to is refused before anything is read).
+    expect(await t.r.tap({ id: copy, content: "x", components: [], author: { id: BOT } }, "k:1:0")).toBe("refused: a message from his site");
+    expect(t.r.state().messages[forget].outcome).toBeUndefined();
+    // A calendar approval: the specialist acts only on his own Discord message (tests/test_site_message_not_go.py); the
+    // copy is the bot's, so a handover naming it does nothing.
+    expect(t.r.msg(copy).author.id).toBe(BOT);
+  });
+
+  test("a card, ask or keeper.sh reply posted as a reply to his site message is noted as of the conversation (talk-ids.json)", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.message(d, "Can you book the roofer?"));
+    await t.site.tick();
+    const copy = t.thread()[0].id;
+    await replyTo(t, copy, 1, "On it.");
+    const ask = ((await t.r.link.ask({ text: "Book the roofer for Monday?", options: ["Book it", "Not now"], item: "none", replyTo: copy })) as any).message as string;
+    const other = ((await t.r.link.reply({ text: "Something else." })) as any).message as string;   // answered already: not of it
+    const ids = JSON.parse(readFileSync(join(t.dir, "talk-ids.json"), "utf8"));
+    expect(ids.v).toBe(1);
+    expect(ids.ids).toEqual(expect.arrayContaining([copy, ask, idAt(t.r.t.now, 1)]));
+    expect(ids.ids).not.toContain(other);
+  });
+
+  test("accepted at home is not delivered to Cain: a drop set aside, lapsed unhanded, or never taken is said on his site by nonce", async () => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const send = async (text: string) => { const e = await t.message(d, text); t.q.push(e); await t.site.tick(); return e.message.nonce as string; };
+    const unreadable = await send("One.");
+    const expired = await send("Two.");
+    const stuck = await send("Three.");
+    const handed = await send("Four.");
+    const answered = await send("Five.");
+    const { renameSync } = await import("node:fs");
+    const f = (n: string) => talkTag(d.id, "message", n);   // part 4: a drop is named by its talkTag
+    renameSync(join(t.talkIn, `${f(unreadable)}.json`), join(t.talkIn, `${f(unreadable)}.json.unreadable`));
+    renameSync(join(t.talkIn, `${f(expired)}.json`), join(t.talkIn, `${f(expired)}.json.expired`));
+    writeFileSync(join(t.talkIn, `${f(handed)}.json.handed`), "");
+    renameSync(join(t.talkIn, `${f(answered)}.json`), join(t.talkIn, `${f(answered)}.json.expired`));
+    await replyTo(t, t.thread().find((e) => e.nonce === answered)!.id, 1);
+    // Every drop is old now: the stuck one was never handed (the broker not running), the handed one was delivered.
+    const old = new Date(t.r.t.now - 13 * MIN);
+    for (const n of [stuck, handed]) utimesSync(join(t.talkIn, `${f(n)}.json`), old, old);
+    expect(await t.site.talkFailures()).toBe(3);
+    const why = Object.fromEntries(t.store.site().answers.map((a) => [a.nonce, [a.state, a.why]]));
+    for (const n of [unreadable, expired, stuck]) expect(why[n]).toEqual(["expired", "Home couldn't pass it on"]);
+    expect(why[handed]).toBeUndefined();
+    expect(why[answered]).toBeUndefined();
+    // Each said once: the marks are cleared, and the thread still shows the message (the site shows both).
+    expect(readdirSync(t.talkIn).sort()).toEqual([`${f(handed)}.json`, `${f(handed)}.json.handed`].sort());
+    expect(await t.site.talkFailures()).toBe(0);
+    expect(t.thread().some((e) => e.nonce === unreadable)).toBe(true);
+  });
+});
+
+// Keeps `sleep` and BOT referenced for later additions without unused-import noise.
+void sleep; void BOT;

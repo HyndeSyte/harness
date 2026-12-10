@@ -2018,7 +2018,7 @@ describe("0.28.0: answering from the site", () => {
     expect(await r.tick()).toBe("uploaded");
     const first = handed(r);
     // The held row's offer stays with root; root's report says so.
-    expect(first.site).toEqual({ v: 1, seq: 1, offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }] } }, answers: [], devices: [DEV1], pending: null });
+    expect(first.site).toEqual({ v: 1, seq: 1, offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }] } }, answers: [], devices: [DEV1], pending: null, talk: null });
     expect(JSON.stringify(first)).not.toContain("Juniper");
     expect(readFileSync(join(r.e.feed, "left-out.txt"), "utf8")).toContain(`message ${id(2)}: offer left off: the row's text is held`);
     expect(existsSync(join(r.e.feed, "run", "waiting.json"))).toBe(false);
@@ -2092,6 +2092,34 @@ describe("0.28.0: answering from the site", () => {
     expect(await r.tick()).toBe("uploaded");
     expect(handed(r).site.seq).toBe(1);
     expect(await r.tick()).toBe("up to date");
+  });
+
+  test("Cain 0.29.0 fix round 1: a site message's copy and a reply to it that would pass the row policy: their words are nowhere in the upload", async () => {
+    const r = await enabled();
+    mkdirSync(join(r.e.link, ".."), { recursive: true });
+    writeFileSync(join(r.e.link, "..", "site-live"), "2026-12-01T00:00:00.000Z");
+    // Both read as plain passing questions; the link's talk-ids.json names them as his site's conversation.
+    const SITE_WORDS = "Is the shed roof done?", REPLY_WORDS = "Should I book the roofer for Monday?";
+    writeFileSync(r.e.link, JSON.stringify({ dm: DM, next: 1, cards: {}, saveGen: 2, messages: {
+      [id(1)]: ask("Is the packet filed?", t0 + 3), [id(3)]: ask(SITE_WORDS, t0 + 2), [id(4)]: ask(REPLY_WORDS, t0 + 1) } }));
+    writeSite(r, { offers: { [id(1)]: { rev: REV, choices: [{ label: "Filed", strong: false }] }, [id(4)]: { rev: REV, choices: [{ label: "Book it", strong: false }] } } });
+    writeFileSync(join(r.e.link, "..", "talk-ids.json"), JSON.stringify({ v: 1, ids: [id(3), id(4)] }));
+    writeFileSync(join(r.e.link, "..", "talk.json"), "{}");
+    expect(await r.tick()).toBe("uploaded");
+    const all = JSON.stringify(r.puts().at(-1));
+    expect(all).toContain("Is the packet filed?");                     // the rest goes as before
+    for (const w of [SITE_WORDS, REPLY_WORDS, "Book it"]) expect(all).not.toContain(w);
+    const rows = handed(r).rows as { message: string; text: string | null }[];
+    expect(rows.find((x) => x.message === id(3))!.text).toBeNull();
+    expect(rows.find((x) => x.message === id(4))!.text).toBeNull();
+    expect(Object.keys(handed(r).site.offers)).toEqual([id(1)]);
+    const report = readFileSync(join(r.e.feed, "left-out.txt"), "utf8");
+    for (const w of [SITE_WORDS, REPLY_WORDS]) expect(report).not.toContain(w);
+    // The ids file gone while the link keeps a thread: every row's words are held (fail closed), and it says so once.
+    rmSync(join(r.e.link, "..", "talk-ids.json"));
+    const lines = await logged(() => r.tick());
+    expect((handed(r).rows as { text: string | null }[]).every((x) => x.text === null)).toBe(true);
+    expect(lines.filter((l) => l.includes("the ids of his site's conversation can't be read")).length).toBe(1);
   });
 });
 

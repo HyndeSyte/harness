@@ -132,7 +132,7 @@ live("an allowed updatedInput reaches the plugin's reply tool in auto mode, and 
   expect(s.calls.map((c: any) => ({ name: c.name, arguments: c.arguments }))).toEqual([{ name: "reply", arguments: { chat_id: DM, text: "Restarted the App at 4:30." } }]);
   const id = sentIds(s.calls[0].answer)[0];
   // The PostToolUse hook, in the background, saw the fixed words and the plugin's answer: the id and its tool call, nothing for the net.
-  expect(s.told).toEqual([{ tool: "reply", ids: [id], question: false, call: "toolu_gate_1", chat: DM }]);
+  expect(s.told).toEqual([{ tool: "reply", ids: [id], question: false, call: "toolu_gate_1", chat: DM, text: "Restarted the App at 4:30." }]);
   expect(JSON.stringify(s.results)).toContain(`sent (id: ${id})`);
   expect(s.gate).toContain('"did":"fixed"');
 }, 180_000);

@@ -100,7 +100,7 @@ describe("asks and cards name their item, and the link refuses what isn't Cain's
     await expect(r.link.ship({ text: "Ship?", item: "P12", pr: PR, head: SHA1 })).rejects.toThrow("held by another session");
     expect(Object.keys(r.posted)).toEqual([]);
     expect(await ask(r, "none", "")).not.toBe("");                      // a one-off is never held
-    await r.link.answered({ item: "none" });
+    await r.link.answered({ item: "none", message: r.his("Answered.").id });
     r.files.holds = keeperHolds({ P12: { holder: "cain" } });
     expect(await ask(r, "P12", "Q1")).not.toBe("");                    // his own hold is fine
   });
@@ -118,13 +118,13 @@ describe("asks and cards name their item, and the link refuses what isn't Cain's
     const first = await ask(r, "P08", "Q2", "Is the business-license packet filed?");
     expect(r.last().content).toBe("Is the business-license packet filed?");
     expect(r.link.cardInfo(first)).toMatchObject({ item: "P08", question: "Q2" });
-    await r.link.answered({ item: "P08", question: "Q2" });
+    await r.link.answered({ item: "P08", question: "Q2", message: r.his("Answered.").id });
     await ask(r, "P08", "Q3", "P08 Q3: Want me to call the county?");      // an old habit: taken off
     expect(r.last().content).toBe("Want me to call the county?");
-    await r.link.answered({ item: "P08", question: "Q3" });
+    await r.link.answered({ item: "P08", question: "Q3", message: r.his("Answered.").id });
     await ask(r, "P080", "Q1", "p080 q1: not this one");
     expect(r.last().content).toBe("not this one");
-    await r.link.answered({ item: "P080", question: "Q1" });
+    await r.link.answered({ item: "P080", question: "Q1", message: r.his("Answered.").id });
     const lower = await ask(r, "p09", "q1", "Signed?");                // ids are upper-cased, as the keeper keeps them
     expect(r.msg(lower).content).toBe("Signed?");
     expect(r.link.cardInfo(lower)).toMatchObject({ item: "P09", question: "Q1" });
@@ -723,16 +723,16 @@ describe("one open ask at a time", () => {
     const r = rig();
     const a = await ask(r, "P08", "Q2");
     await ask(r, "P11", "Q1");
-    expect((await r.link.answered({ item: "P08", question: "Q2" })).status).toBe("closed");
+    expect((await r.link.answered({ item: "P08", question: "Q2", message: r.his("Answered.").id })).status).toBe("closed");
     expect(r.buttons(a)).toEqual([]);
     expect(r.msg(a).content.endsWith("You answered in a message")).toBe(true);
     expect(r.last().content).toBe("Filed?");
-    expect((await r.link.answered({ item: "P99", question: "Q1" })).status).toBe("none open");
+    expect((await r.link.answered({ item: "P99", question: "Q1", message: r.his("Answered.").id })).status).toBe("none open");
     const n = await ask(r, "none", "", "Want the long version?", ["Yes"]);
     expect(n).toBe("");                                               // P11 is open
-    await r.link.answered({ item: "P11", question: "Q1" });
+    await r.link.answered({ item: "P11", question: "Q1", message: r.his("Answered.").id });
     expect(r.last().content).toBe("Want the long version?");
-    expect((await r.link.answered({ item: "none" })).status).toBe("closed");
+    expect((await r.link.answered({ item: "none", message: r.his("Answered.").id })).status).toBe("closed");
   });
 });
 
