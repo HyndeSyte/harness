@@ -1382,7 +1382,9 @@ def _clauses(text: str) -> list[str]:
 _STANDING = re.compile(
     rf"\b(?:every|each)\s+(?:other\s+|second\s+)?(?:{_WEEKDAY}|week(?:day)?s?|day|month)\b"
     r"|\bevery\s+(?:\d|two|three|four)\s+weeks\b|\b(?:bi-?)?weekly\b|\bgoing\s+forward\b|\bfrom\s+now\s+on\b"
-    r"|\buntil\s+further\s+notice\b|\b(?:the\s+)?(?:whole|entire)\s+series\b|\ball\s+future\b|\bno\s+longer\b")
+    r"|\buntil\s+further\s+notice\b|\b(?:the\s+)?(?:whole|entire)\s+series\b|\ball\s+future\b|\bno\s+longer\b"
+    # A plural weekday ("Tuesdays", "on Tuesdays") says it repeats; a single one ("Tuesday") is that one day.
+    r"|\b(?:on\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)days\b")
 # What reaches past one day: these ops, and every add_series, with a last day or not (a series with an end date
 # still writes more than the one day he named).
 STANDING_OPS = ("end_series", "rule", "remove_runs")

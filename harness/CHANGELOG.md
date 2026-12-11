@@ -18,6 +18,7 @@
 - **Invitation updates from the organizer apply by themselves.** When an invitation update or cancellation comes from the very person who organized an event already on your Gmail calendar, and it's newer than what you have, Harness changes or takes off that event with no card and tells you in a line. Any other sender, an older update, or a repeating event changes nothing. Each email is applied once.
 - **You can ask to change any Family event,** whoever put it there. An event on your Gmail calendar with other people invited still stays yours to change in your calendar app.
 - Fixed: this part now carries part 7's fixes after review, so an undo always rests on your message asking for it and asking twice undoes one change; its tests were brought up to date.
+- Fixed: a day of the week said in the plural, like "soccer Tuesdays until Dec 15", counts as asking for a repeating event again, so it goes through as a series instead of being cut to its first day. "Soccer Tuesday" is still that one Tuesday.
 
 ## 0.27.9
 

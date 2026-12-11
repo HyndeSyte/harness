@@ -920,8 +920,7 @@ def test_a_standing_phrase_about_one_event_never_clears_a_series_change_for_anot
     # A plain move stays as it is, phrase or not; a bounded series is judged like any other (below).
     bounded = {**soccer, "until": "2026-12-15"}
     move = change("gmail", "move", "PT", start=at(11, 30).isoformat(), end=at(12, 30).isoformat())
-    assert scope_guard([bounded, move], "soccer every Tuesday until Dec 15, and PT at 11:30") == ([bounded, move],
-                                                                                                  [], [])
+    assert scope_guard([bounded, move], "soccer Tuesdays until Dec 15, and PT at 11:30") == ([bounded, move], [], [])
 
 
 def test_a_series_with_an_end_date_still_needs_his_words_to_repeat():
@@ -936,6 +935,27 @@ def test_a_series_with_an_end_date_still_needs_his_words_to_repeat():
     assert notes == ["Only the first day of Soccer: your message didn't say it repeats."]
     # His words say it repeats and name it: the series goes through, end date and all.
     assert scope_guard([soccer], "add soccer every Tuesday until March") == ([soccer], [], [])
+
+
+def test_a_plural_weekday_is_a_standing_phrase():
+    from harness.calendar_change import scope_guard, standing_phrase
+    soccer = {"calendar": "gmail", "op": "add_series", "title": "Soccer", "dates": "",
+              "start": at(17, day=17).isoformat(), "end": at(18, day=17).isoformat(), "days": "TU",
+              "until": "2026-12-15", "location": "", "every": "1", "kind": ""}
+    # "soccer Tuesdays until Dec 15" asks for the series, end date and all.
+    assert scope_guard([soccer], "soccer Tuesdays until Dec 15") == ([soccer], [], [])
+    assert scope_guard([soccer], "soccer on Tuesdays until Dec 15") == ([soccer], [], [])
+    assert standing_phrase("PT on Fridays") == "on fridays"
+    assert all(standing_phrase(f"{d}s") for d in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+                                                  "Saturday", "Sunday"))
+    # A single weekday is that one day: the series goes to its first day.
+    run, decide, notes = scope_guard([soccer], "add soccer Tuesday")
+    assert decide == [] and [c["op"] for c in run] == ["add"] and run[0]["days"] == "" and notes
+    # The same clause rules: a negating word turns it, and it must name this change.
+    run, _, notes = scope_guard([soccer], "soccer, but not Tuesdays")
+    assert run[0]["op"] == "add" and notes
+    run, _, notes = scope_guard([soccer], "swim Tuesdays; add soccer Tuesday")
+    assert run[0]["op"] == "add" and notes
 
 
 def test_two_undo_that_in_a_row_undo_one_change(m):
