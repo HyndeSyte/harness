@@ -668,19 +668,33 @@ class GoogleCalendar:
 
     def by_ical_uid(self, address: str, ical_uid: str) -> list[dict] | None:
         """0.28.0: the events on his calendar with this iCalendar UID (an invitation update names its event so), or
-        None when that can't be said."""
+        None when that can't be said. 0.28.1: every page of the answer, not only the first; one page
+        that fails, or more pages than MAX_PAGES, is None (a partial list can't be trusted)."""
         url = self._events(address)
         token, _ = self._access()
         if url is None or token is None or not ical_uid or len(ical_uid) > 1024:
             return None
-        try:
-            r = self._call(token, "GET", f"{url}?{urlencode({'iCalUID': ical_uid, 'showDeleted': 'false'})}")
-            if r.status != 200:
+        found: list[dict] = []
+        following = None
+        for _ in range(MAX_PAGES):
+            query = {"iCalUID": ical_uid, "showDeleted": "false"}
+            if following:
+                query["pageToken"] = following
+            try:
+                r = self._call(token, "GET", f"{url}?{urlencode(query)}")
+                if r.status != 200:
+                    return None
+                page = r.json()
+                items = page.get("items", [])
+                following = page.get("nextPageToken")
+            except (TransportError, ValueError, TypeError, AttributeError):
                 return None
-            items = r.json().get("items", [])
-        except (TransportError, ValueError, TypeError, AttributeError):
-            return None
-        return [e for e in items if isinstance(e, dict)]
+            if not isinstance(items, list):
+                return None
+            found += [e for e in items if isinstance(e, dict)]
+            if not following:
+                return found
+        return None
 
     def read_back(self, address: str, uid: str) -> tuple[str, dict | None]:
         """One event, read to check what was written: "ok" and it, "gone", "unknown" when this one
