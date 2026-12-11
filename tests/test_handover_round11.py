@@ -475,9 +475,11 @@ def test_cains_rules_keeper_and_docs_name_this_rounds_behaviour():
     rules = (ROOT / "cain" / "rootfs" / "opt" / "cain" / "CLAUDE.md").read_text()
     keeper = (ROOT / "cain" / "rootfs" / "opt" / "cain" / "keeper.sh").read_text()
     docs = (ROOT / "harness" / "DOCS.md").read_text()
-    for text in (rules, docs):
-        for words in ("Run check", "Open without protection", "Unprotected", "ready to copy"):
-            assert words in text, words
+    for words in ("Run check", "Open without protection", "Unprotected", "ready to copy"):
+        assert words in docs, words
+    # 0.28.0: his requests just happen, so Cain's rules no longer describe the smoke run, the gate or retry taps.
+    for words in ("Run check", "Unprotected", "ready to\n  copy"):
+        assert words in rules, words
     assert "posts him a card" in keeper and "migrate-override" in keeper
     log = harness_changelog_section("0.24.4")
     assert "rehears" in log

@@ -1,0 +1,371 @@
+"""The one sync's planner (sync_plan.py, ONESYNC.md Planning rules 1 to 9): pure, with fake lookups."""
+from __future__ import annotations
+
+import random
+from datetime import date, datetime, time, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
+
+import message_rules
+from harness import family_copy
+from harness.sync_model import (ATTEND, COPY, DRIVE_BACK, DRIVE_THERE, FAMILY, IMPOSSIBLE, KIDS, MAYBE, PERSONAL,
+                                SCHOOL_DROP, SCHOOL_PICK, TRIP, UNCLASSIFIED, UNPLACED, Src, want_key)
+from harness.sync_plan import Cfg, World, parse_work_hours, plan
+
+TZ = "America/New_York"
+Z = ZoneInfo(TZ)
+UTC = timezone.utc
+HOME = "10 Home St, Town, VA"
+SCHOOL = "1 School St, Town, VA"
+CLINIC = "2 Clinic Rd, Town, VA"
+GYM = "5 Gym Ave, Town, VA"
+FAR = "9 Far Rd, Town, VA"            # a known place with no drive time kept yet
+ME = "dane@gmail.com"
+CFG = Cfg(name="Dane", tz=TZ, home=HOME, work_days=frozenset(range(5)), work_start=time(8),
+          work_end=time(17), school_place=SCHOOL)
+NOW = datetime(2026, 10, 1, tzinfo=Z)
+PLACES = {HOME: HOME, SCHOOL: SCHOOL, CLINIC: CLINIC, GYM: GYM, FAR: FAR, "Zoom": "online"}
+DRIVES = {frozenset({HOME, SCHOOL}): 10, frozenset({HOME, CLINIC}): 20, frozenset({SCHOOL, CLINIC}): 12,
+          frozenset({HOME, GYM}): 25, frozenset({CLINIC, GYM}): 40}
+
+
+def at(day: int, hour: int, minute: int = 0, month: int = 12, fold: int = 0) -> datetime:
+    return datetime(2026, month, day, hour, minute, tzinfo=Z, fold=fold)
+
+
+def mine(uid, title, start, end, location="", **kw) -> Src:
+    all_day = not isinstance(start, datetime)
+    return Src(PERSONAL, uid, "", start, end, all_day, title, location, calendar_name=ME, **kw)
+
+
+def fam(uid, title, start, end, location="", **kw) -> Src:
+    all_day = not isinstance(start, datetime)
+    return Src(FAMILY, uid, "", start, end, all_day, title, location, calendar_name="Family", **kw)
+
+
+def run(personal=(), family=(), classes=None, exceptions=(), now=NOW, cfg=CFG, kept=()):
+    world = World(list(personal), list(family), dict(classes or {}), frozenset(exceptions), cfg, now,
+                  frozenset(kept))
+    return plan(world, drive=lambda a, b: DRIVES.get(frozenset({a, b})), place=PLACES.get)
+
+
+def span(p, key):
+    w = p.wants[key]
+    return (w.start, w.end)
+
+
+def k(role, src: Src, leg=""):
+    return want_key(role, src.key, leg)
+
+
+# -- work hours -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text,want", [
+    ("Mon-Fri 08:00-17:30", (frozenset(range(5)), time(8), time(17, 30))),
+    ("Mon,Wed,Fri 9:00-17:00", (frozenset({0, 2, 4}), time(9), time(17))),
+    ("mon - thu, sat 7:30 - 12:00", (frozenset({0, 1, 2, 3, 5}), time(7, 30), time(12))),
+    ("Sat-Mon 10:00-14:00", (frozenset({5, 6, 0}), time(10), time(14))),
+    ("Monday-Friday 08:00-17:00", (frozenset(range(5)), time(8), time(17))),
+    ("Mon-Fri 17:00-08:00", None),
+    ("Mon-Fri 8-17", None),
+    ("weekdays 08:00-17:00", None),
+    ("Mon-Fri 25:00-26:00", None),
+    ("", None),
+])
+def test_parse_work_hours(text, want):
+    assert parse_work_hours(text) == want
+
+
+# -- rule 1: copies ---------------------------------------------------------------------------------
+
+PT = mine("pt", "PT", at(14, 10), at(14, 11), CLINIC)
+
+
+@pytest.mark.parametrize("src,copied", [
+    (PT, True),
+    (mine("d1", "Doctor", at(14, 13), at(14, 14), partstat="DECLINED"), False),
+    (mine("d2", "Dentist", at(14, 13), at(14, 14), partstat="NEEDS-ACTION"), False),
+    (mine("d3", "Dentist", at(14, 13), at(14, 14), partstat="ACCEPTED"), True),
+    (mine("d4", "Doctor", at(14, 13), at(14, 14), transparent=True), False),
+    (mine("d5", "Doctor", at(14, 13), at(14, 14), cancelled=True), False),
+    (mine("d6", "Doctor", at(14, 13), at(14, 14), ours=True), False),
+    (mine("d7", "Doctor", at(14, 13), at(14, 14), organizer="office@clinic.example"), False),
+    (mine("d8", "Team standup", at(14, 13), at(14, 14)), False),
+])
+def test_copies_follow_family_copy_rules(src, copied):
+    p = run([src])
+    key = k(COPY, src)
+    assert (key in p.wants) == copied
+    if copied:
+        w = p.wants[key]
+        assert (w.cal, w.role, w.source, w.day, w.all_day) == (FAMILY, COPY, src.key, "2026-12-14", False)
+        assert w.title.startswith("Dane - ")
+        assert (w.start, w.end) == (src.start, src.end)
+
+
+def test_no_name_means_no_copies():
+    p = run([PT], cfg=Cfg(**{**CFG.__dict__, "name": ""}))
+    assert not [w for w in p.wants.values() if w.cal == FAMILY]
+    assert k(DRIVE_THERE, PT, "there") in p.wants
+
+
+STAY = mine("stay", "Stay at Hilton", date(2026, 12, 14), date(2026, 12, 17))
+FLIGHT = mine("fl", "Flight to Denver (UA 123)", at(14, 7), at(14, 9))
+
+
+def test_trip_is_one_block_and_quiets_copies_school_runs_and_drives():
+    doctor = mine("doc", "Doctor", at(15, 10), at(15, 11), CLINIC)
+    school = fam("sch", "School", at(15, 8), at(15, 15))
+    kids = fam("kid", "Alyssa haircut", at(15, 13), at(15, 14))
+    after = mine("pt2", "PT", at(17, 10), at(17, 11), CLINIC)   # the day after the trip: local again
+    p = run([STAY, FLIGHT, doctor, after], [school, kids], {school.key: "school", kids.key: "kids"})
+    trip = p.wants[k(TRIP, STAY)]
+    assert (trip.cal, trip.role, trip.all_day) == (FAMILY, TRIP, True)
+    assert (trip.start, trip.end, trip.day) == (date(2026, 12, 14), date(2026, 12, 17), "2026-12-14")
+    assert trip.title.startswith("Dane - Denver (out Mon 7:00 AM UA 123")
+    assert k(COPY, doctor) not in p.wants                        # quiet: the trip says he's away
+    assert k(COPY, FLIGHT) not in p.wants
+    assert not [w for w in p.wants.values() if w.source in (doctor.key, school.key)]
+    assert k(KIDS, kids) in p.wants                              # she's still out
+    assert k(DRIVE_THERE, after, "there") in p.wants
+    assert not p.issues
+
+
+def test_a_copy_inside_a_trip_already_on_family_is_followed_and_one_not_there_is_never_added():
+    doctor = mine("doc", "Doctor", at(15, 10), at(15, 11), CLINIC)
+    moved = mine("doc", "Doctor", at(15, 14), at(15, 15), CLINIC)
+    assert k(COPY, doctor) not in run([STAY, FLIGHT, doctor]).wants            # not there: never added
+    # The sync's own copy is there (its want key): kept, and it follows the event.
+    p = run([STAY, FLIGHT, moved], kept={k(COPY, doctor)})
+    assert span(p, k(COPY, moved)) == (at(15, 14).astimezone(UTC), at(15, 15).astimezone(UTC))
+    # The old copier's copy is there (its copy key, family_copy._key): the same.
+    p = run([STAY, FLIGHT, doctor], kept={family_copy._key(doctor.occurrence())})
+    assert span(p, k(COPY, doctor)) == (at(15, 10).astimezone(UTC), at(15, 11).astimezone(UTC))
+    assert k(COPY, FLIGHT) not in p.wants
+
+
+# -- rules 2 and 7: kids and maybe-busy blocks -------------------------------------------------------
+
+@pytest.mark.parametrize("start,end,want", [
+    (at(14, 16), at(14, 19), (at(14, 16), at(14, 17))),         # clipped to work hours
+    (at(14, 6), at(14, 9), (at(14, 8), at(14, 9))),
+    (at(14, 10), at(14, 11), (at(14, 10), at(14, 11))),
+    (at(14, 18), at(14, 19), None),                              # after work
+    (at(12, 10), at(12, 11), None),                              # Saturday
+    (at(14, 16), at(15, 10), None),                              # multi-day
+    (date(2026, 12, 14), date(2026, 12, 15), None),              # all-day
+])
+def test_kids_block_only_over_work_hours(start, end, want):
+    src = fam("k", "Alyssa dentist", start, end)
+    p = run(family=[src], classes={src.key: "kids"})
+    got = p.wants.get(k(KIDS, src))
+    assert (got and (got.start, got.end)) == (want if want else None)
+    if got:
+        assert (got.cal, got.title, got.day, got.source) == (PERSONAL, "Busy (watching kids)", "2026-12-14", src.key)
+
+
+@pytest.mark.parametrize("flag", ["transparent", "cancelled", "ours"])
+def test_family_events_not_busy_give_nothing(flag):
+    src = fam("k", "Alyssa dentist", at(14, 10), at(14, 11), **{flag: True})
+    assert run(family=[src], classes={src.key: "kids"}).wants == {}
+
+
+def test_unclassified_gives_maybe_busy_and_an_issue():
+    lunch = fam("u1", "Lunch thing", at(14, 12), at(14, 13))
+    evening = fam("u2", "Dinner", at(14, 19), at(14, 20))
+    nothing = fam("u3", "Grandma visits", at(14, 12), at(14, 13))
+    p = run(family=[lunch, evening, nothing], classes={nothing.key: "none"})
+    assert set(p.wants) == {k(MAYBE, lunch)}
+    w = p.wants[k(MAYBE, lunch)]
+    assert (w.title, w.start, w.end) == ("Maybe busy (family)", at(14, 12), at(14, 13))
+    issue = p.issues[f"{UNCLASSIFIED}|{lunch.key}"]
+    assert issue.due == at(14, 12)
+    assert issue.detail == "Lunch thing on Mon Dec 14 at 12:00 PM isn't sorted yet, so it shows as maybe busy."
+    assert len(p.issues) == 1
+
+
+# -- rules 3 and 5: attend and drives ----------------------------------------------------------------
+
+def test_attend_gets_block_and_drives():
+    recital = fam("r", "Recital", at(15, 18), at(15, 19), GYM)
+    p = run(family=[recital], classes={recital.key: "attend"})
+    assert span(p, k(ATTEND, recital)) == (at(15, 18), at(15, 19))
+    assert p.wants[k(ATTEND, recital)].title == "Busy (family)"
+    assert span(p, k(DRIVE_THERE, recital, "there")) == (at(15, 17, 30), at(15, 18))   # 25 rounds to 30
+    assert span(p, k(DRIVE_BACK, recital, "back")) == (at(15, 19), at(15, 19, 30))
+    assert p.wants[k(DRIVE_THERE, recital, "there")].title == "Busy (drive there)"
+    assert p.wants[k(DRIVE_BACK, recital, "back")].title == "Busy (drive back)"
+
+
+def test_own_events_get_drives_but_not_calls_online_or_unanswered():
+    online = mine("o", "PT", at(14, 13), at(14, 14), "Zoom")
+    call = mine("c", "Doctor", at(14, 15), at(14, 16), "555-123-4567")
+    invited = mine("i", "Lunch", at(14, 12), at(14, 13), GYM, partstat="NEEDS-ACTION")
+    free = mine("f", "Gym", at(14, 17), at(14, 18), GYM, transparent=True)
+    no_place = mine("n", "Haircut", at(14, 18), at(14, 19))
+    p = run([PT, online, call, invited, free, no_place])
+    drives = {w.key for w in p.wants.values() if w.role in (DRIVE_THERE, DRIVE_BACK)}
+    assert drives == {k(DRIVE_THERE, PT, "there"), k(DRIVE_BACK, PT, "back")}
+    assert span(p, k(DRIVE_THERE, PT, "there")) == (at(14, 9, 30), at(14, 10))
+    assert not p.issues
+
+
+def test_chain_goes_straight_on_when_there_is_no_time_for_home():
+    gym = mine("g", "Gym", at(14, 11, 41), at(14, 12, 30), GYM)   # 41 minutes after PT: home would take 45
+    p = run([PT, gym])
+    assert span(p, k(DRIVE_THERE, PT, "there")) == (at(14, 9, 30), at(14, 10))
+    assert k(DRIVE_BACK, PT, "back") not in p.wants                # his way on is the gym's drive there
+    assert span(p, k(DRIVE_THERE, gym, "there")) == (at(14, 11), at(14, 11, 41))   # 40 rounds to 45, from PT's end
+    assert span(p, k(DRIVE_BACK, gym, "back")) == (at(14, 12, 30), at(14, 13))
+    assert not p.issues
+
+
+def test_chain_goes_home_between_when_there_is_time():
+    gym = mine("g", "Gym", at(14, 11, 45), at(14, 12, 30), GYM)
+    p = run([PT, gym])
+    assert span(p, k(DRIVE_BACK, PT, "back")) == (at(14, 11), at(14, 11, 30))
+    assert span(p, k(DRIVE_THERE, gym, "there")) == (at(14, 11, 15), at(14, 11, 45))
+
+
+def test_impossible_transfer_gives_no_block_and_an_issue():
+    gym = mine("g", "Gym", at(14, 11, 10), at(14, 12), GYM)
+    p = run([PT, gym])
+    assert k(DRIVE_THERE, gym, "there") not in p.wants
+    assert k(DRIVE_BACK, PT, "back") not in p.wants
+    assert span(p, k(DRIVE_BACK, gym, "back")) == (at(14, 12), at(14, 12, 30))
+    issue = p.issues[f"{IMPOSSIBLE}|{gym.key}"]
+    assert issue.due == at(14, 11, 10)
+    assert issue.detail == ("No time to get to Gym on Mon Dec 14 at 11:10 AM: the drive from PT takes 40 minutes, "
+                            "and there are 10 minutes between.")
+
+
+def test_same_place_back_to_back_needs_no_drive_between():
+    second = mine("pt2", "Doctor", at(14, 11), at(14, 12), CLINIC)
+    p = run([PT, second])
+    assert {w.key for w in p.wants.values() if w.role in (DRIVE_THERE, DRIVE_BACK)} == {
+        k(DRIVE_THERE, PT, "there"), k(DRIVE_BACK, second, "back")}
+
+
+@pytest.mark.parametrize("location,detail", [
+    ("Somewhere vague", "No drive time for Massage on Mon Dec 14 at 2:00 PM: the place isn't known yet."),
+    (FAR, "No drive time for Massage on Mon Dec 14 at 2:00 PM: the drive time isn't known yet."),
+])
+def test_unplaced_gives_no_block_and_an_issue(location, detail):
+    massage = mine("m", "Massage", at(14, 14), at(14, 15), location)
+    p = run([massage])
+    assert not [w for w in p.wants.values() if w.source == massage.key and w.cal == PERSONAL]
+    issue = p.issues[f"{UNPLACED}|{massage.key}"]
+    assert (issue.kind, issue.detail, issue.due) == (UNPLACED, detail, at(14, 14))
+
+
+def test_no_issue_for_an_event_already_started():
+    massage = mine("m", "Massage", at(14, 14), at(14, 15), "Somewhere vague")
+    assert run([massage], now=at(14, 14, 30)).issues == {}
+
+
+# -- rule 4: school runs -----------------------------------------------------------------------------
+
+def test_school_runs_from_home():
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    p = run(family=[school], classes={school.key: "school"})
+    assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8))
+    assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 14, 45), at(16, 15, 15))
+    assert p.wants[k(SCHOOL_DROP, school, "drop")].title == "Busy (school drop-off)"
+    assert p.wants[k(SCHOOL_PICK, school, "pick")].title == "Busy (school pickup)"
+    assert len(p.wants) == 2 and not p.issues
+
+
+def test_school_pickup_from_his_last_stop():
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    pt = mine("pt", "PT", at(16, 14), at(16, 14, 40), CLINIC)
+    p = run([pt], [school], {school.key: "school"})
+    # 20 minutes after PT; home and back to school would take 30: straight on, 12 rounds to 15.
+    assert k(DRIVE_BACK, pt, "back") not in p.wants
+    assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 14, 45), at(16, 15, 15))
+
+
+def test_already_at_school_pickup_has_no_drive_in():
+    school = fam("s", "School", at(18, 8), at(18, 15))
+    teach = mine("t", "Computer class", at(18, 8), at(18, 15), SCHOOL)
+    p = run([teach], [school], {school.key: "school"})
+    assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(18, 7, 45), at(18, 8))
+    assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(18, 15), at(18, 15, 15))
+    assert not [w for w in p.wants.values() if w.source == teach.key and w.cal == PERSONAL]
+
+
+def test_school_with_no_place_known_is_an_issue():
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    p = run(family=[school], classes={school.key: "school"}, cfg=Cfg(**{**CFG.__dict__, "school_place": ""}))
+    assert p.wants == {}
+    assert p.issues[f"{UNPLACED}|{school.key}"].detail == (
+        "No drive time for the school drop-off on Wed Dec 16 at 8:00 AM: the place isn't known yet.")
+
+
+# -- rule 8: exceptions ------------------------------------------------------------------------------
+
+def test_exceptions_drop_personal_blocks_but_never_copies():
+    kids = fam("k", "Alyssa dentist", at(14, 13), at(14, 14))
+    day = "2026-12-14"
+    p = run([PT], [kids], {kids.key: "kids"},
+            exceptions={(DRIVE_THERE, day, PT.key), (COPY, day, PT.key), (KIDS, day, kids.key),
+                        (DRIVE_BACK, "2026-12-15", PT.key)})
+    assert k(DRIVE_THERE, PT, "there") not in p.wants
+    assert k(KIDS, kids) not in p.wants
+    assert k(COPY, PT) in p.wants
+    assert k(DRIVE_BACK, PT, "back") in p.wants                    # another day's exception
+
+
+# -- times across the change from summer time (Nov 1 2026) -------------------------------------------
+
+def test_dst_week_times():
+    fri = fam("k1", "Alyssa dentist", at(30, 16, month=10), at(30, 18, month=10))
+    mon = fam("k2", "Alyssa dentist", at(2, 16, month=11), at(2, 18, month=11))
+    late = mine("late", "Gym", at(1, 1, 30, month=11, fold=1), at(1, 2, 30, month=11), GYM)  # 1:30 AM, the second one
+    p = run([late], [fri, mon], {fri.key: "kids", mon.key: "kids"})
+    assert span(p, k(KIDS, fri)) == (datetime(2026, 10, 30, 20, tzinfo=UTC), datetime(2026, 10, 30, 21, tzinfo=UTC))
+    assert span(p, k(KIDS, mon)) == (datetime(2026, 11, 2, 21, tzinfo=UTC), datetime(2026, 11, 2, 22, tzinfo=UTC))
+    there = p.wants[k(DRIVE_THERE, late, "there")]
+    assert there.start == datetime(2026, 11, 1, 6, 0, tzinfo=UTC)   # 30 minutes before 6:30 UTC
+    assert there.end == datetime(2026, 11, 1, 6, 30, tzinfo=UTC)
+    assert there.start.astimezone(Z).strftime("%H:%M %Z") == "01:00 EST"   # the second 1:00 AM, after the change
+    assert there.day == "2026-11-01"
+
+
+# -- rule 9 and his standards ------------------------------------------------------------------------
+
+def _busy_world():
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    recital = fam("r", "Recital", at(15, 18), at(15, 19), GYM)
+    kids = fam("k", "Alyssa haircut", at(14, 13), at(14, 14))
+    unk = fam("u", "Lunch thing", at(17, 12), at(17, 13))
+    stay = mine("stay", "Stay at Inn", date(2026, 12, 21), date(2026, 12, 23))
+    personal = [PT, mine("g", "Gym", at(14, 11, 10), at(14, 12), GYM), stay, mine("x", "Doctor", at(22, 9), at(22, 10)),
+                mine("m", "Massage", at(16, 14), at(16, 15), "Somewhere vague"),
+                mine("d", "Dentist", at(16, 10), at(16, 11), CLINIC)]
+    family = [school, recital, kids, unk]
+    classes = {school.key: "school", recital.key: "attend", kids.key: "kids"}
+    return personal, family, classes
+
+
+def test_same_inputs_same_plan_whatever_the_order():
+    personal, family, classes = _busy_world()
+    first = run(personal, family, classes)
+    assert first.wants and first.issues
+    rng = random.Random(7)
+    for _ in range(10):
+        rng.shuffle(personal)
+        rng.shuffle(family)
+        again = run(personal, family, classes)
+        assert again == first
+        assert list(again.wants) == list(first.wants) and list(again.issues) == list(first.issues)
+
+
+def test_every_word_he_can_see_keeps_to_his_standards():
+    personal, family, classes = _busy_world()
+    p = run(personal, family, classes)
+    texts = [i.detail for i in p.issues.values()] + [w.title for w in p.wants.values()]
+    assert {i.kind for i in p.issues.values()} == {IMPOSSIBLE, UNPLACED, UNCLASSIFIED}
+    for text in texts:
+        assert "—" not in text
+        assert message_rules.verdict(message_rules.check(text)) == "pass", text
