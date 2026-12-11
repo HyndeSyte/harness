@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
-from harness import google_cal, sync_proof, sync_read
+from harness import google_cal, sync_engine, sync_proof, sync_read
 from harness.net import HttpResponse
 from harness.sync_model import Issue, Plan, Want
 from harness.sync_store import SyncStore
@@ -46,6 +46,12 @@ def _unreadable_ics(uid, title):
                         f"DTSTART;TZID=Nowhere/Atlantis:{TOMORROW:%Y%m%d}T100000",
                         f"DTEND;TZID=Nowhere/Atlantis:{TOMORROW:%Y%m%d}T110000",
                         f"SUMMARY:{title}", "END:VEVENT", "END:VCALENDAR"]) + "\r\n"
+
+
+def _full_read(w):
+    """The nightly full read comes round on the next cycle (only a full read clears the blind clock)."""
+    with w.ledger.tx() as db:
+        w.ledger.set_meta(sync_engine.NIGHTLY, "", db)
 
 
 def _warnings(caplog, needle):
@@ -524,6 +530,9 @@ def test_a_blind_calendar_sends_nothing_on_the_other_one_until_it_reads_clean(w,
             break
     assert plans["plans"] > before
     assert _kids_sources(w) == ["family|doc2|"]
+    assert "blind|family" in {x.key for x in store(w).open_health()}, "kept until a full read"
+    _full_read(w)
+    settle(w)
     assert "blind|family" not in {x.key for x in store(w).open_health()}, "cleared (told, then forgotten)"
 
 
@@ -598,6 +607,7 @@ def test_the_blind_notice_clock_survives_a_restart(w, monkeypatch):
     h = store(w).health("blind|family")
     assert h is not None and h.cleared_at is None, "two hours from when it first went blind, not from the restart"
     w.ic.remove(FAMILY_PATH + "junk.ics")
+    _full_read(w)
     settle(w)
     assert store(w).blind_since(FAMILY) is None
 
@@ -628,6 +638,7 @@ def test_pr227_r1_3_a_failed_read_after_a_restart_keeps_the_blind_clock(w, monke
     # It reads again and the junk is really gone: a clean read clears both.
     monkeypatch.setattr(sync_read, "read_family", real)
     w.ic.remove(FAMILY_PATH + "junk.ics")
+    _full_read(w)
     settle(w, 5)
     assert store(w).blind_since(FAMILY) is None
     assert "blind|family" not in {x.key for x in store(w).open_health()}
@@ -732,3 +743,62 @@ def test_pr227_r1_1_a_family_test_create_answered_taken_is_resumed_only_when_it_
     assert (store(w).proof() or {}).get("failed") and path in w.ic.family()
     assert nxt not in w.e.proof.owed() and nxt not in _made(w)
     assert len(_warnings(caplog, nxt)) == 1
+
+
+# -- review round 2 of pull request 227 ----------------------------------------------------------------
+
+def test_pr227_r2_2_an_unchanged_incremental_read_after_a_restart_keeps_the_blind_clock(w, monkeypatch):
+    classify(w, monkeypatch, {"Doctor visit": "kids"})
+    activate(w)
+    settle(w)
+    w.ic.seed(FAMILY_PATH + "junk.ics", _blind_ics())
+    start = w.clock()
+    while w.clock() - start < timedelta(hours=1, minutes=30):
+        tick(w, 60)
+    first = store(w).blind_since(FAMILY)
+    assert first is not None
+    # A restart; Family answers "nothing changed" (not full) over a stored view that lost the junk.
+    w.e = w.make()
+    monkeypatch.setattr(sync_read, "read_family", lambda client, cursor, full=False:
+                        sync_read.Read(FAMILY, True, False, cursor=dict(cursor or {}), unchanged=True))
+    w.e.store.remove_source(FAMILY, FAMILY_PATH + "junk.ics")
+    opened = None
+    while w.clock() - start < timedelta(hours=2, minutes=20):
+        tick(w, 60)
+        assert store(w).blind_since(FAMILY) == first, "kept: no full read of Family since the restart"
+        h = store(w).health("blind|family")
+        if opened is None and h is not None:
+            opened = w.clock()
+    assert opened is not None and opened - first < sync_engine.BLIND_DUE + timedelta(minutes=5), \
+        "the notice opens at the original deadline"
+    h = store(w).health("blind|family")
+    assert h is not None and h.cleared_at is None
+
+
+def test_pr227_r2_1_entries_from_before_the_run_id_are_kept_until_read_gone(w, caplog):
+    activate(w)
+    caplog.set_level(logging.INFO, logger="harness.sync")
+    far = at(TOMORROW, 20) + timedelta(days=3)
+    gid = sync_proof._id("b0", "one", 3)             # made by an older build: no run id on it
+    w.g.put(timed(gid, "Sync test PT", far, far + timedelta(minutes=30)))
+    uid = "hq-from-an-older-build"
+    path = FAMILY_PATH + f"{uid}.ics"
+    w.ic.seed(path, fam_ics(uid, "Sync test pickup", far, far + timedelta(minutes=30)))
+    # Both lists in their old shapes: the made list id -> calendar, the cleanup list without a run.
+    with w.ledger.tx() as db:
+        w.ledger.set_meta(sync_proof.MADE, json.dumps({gid: PERSONAL}), db)
+        w.ledger.set_meta(sync_proof.CLEANUP, json.dumps({uid: {"cal": FAMILY, "asked": w.clock().isoformat()}}), db)
+    w.opt["build"] = "b2"
+    w.e = w.make()                                   # the upgrade
+    settle(w, 5)
+    assert gid in w.g.live() and path in w.ic.family(), "never deleted"
+    assert set(w.e.proof.owed()) == {gid, uid}, "never dropped"
+    h = store(w).health(sync_proof.CLEANUP_HEALTH)
+    assert h is not None and h.cleared_at is None
+    assert not _warnings(caplog, gid) and not _warnings(caplog, uid)
+    # Each one goes (by hand, say): an exact read shows it gone, and it is retired.
+    w.g.cancel(gid)
+    w.ic.remove(path)
+    settle(w, 5)
+    assert w.e.proof.owed() == {} and _made(w) == {}
+    assert sync_proof.CLEANUP_HEALTH not in {x.key for x in store(w).open_health()}

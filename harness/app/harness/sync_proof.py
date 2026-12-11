@@ -28,7 +28,9 @@ that event's exact id.
 property; Family: a line of its own beside the test uid). An id is noted before its create, and nothing is ever
 deleted on that note alone: on an "already exists" answer, and before deleting any test event (by a run, from the
 made list or from the cleanup list), that exact event is read and taken off only if it carries this run's id. One
-that doesn't is left where it is, dropped from the lists, and the collision is logged once."""
+that doesn't is left where it is, dropped from the lists, and the collision is logged once. An entry from before
+the run id (on either list, in its old shape) is legacy: never deleted, never dropped, kept on the cleanup list
+with its health item open until an exact read of its id shows it gone, then retired."""
 from __future__ import annotations
 
 import hashlib
@@ -311,6 +313,8 @@ class Proof:
     def _take_off(self, cal: str, eid: str, run: str) -> str:
         """A test event deleted only if an exact read shows it carries this run's id; one that doesn't is left,
         dropped from the lists, and logged. The read's answer: "gone", "mine", "foreign" or "unknown"."""
+        if not run:
+            return "legacy"                 # from before the run id: never deleted or dropped (sweep retires it)
         answer, etag = self._whose(cal, eid, run)
         if answer == "mine":
             self._delete(cal, eid, etag)
@@ -394,9 +398,14 @@ class Proof:
             self.ledger.set_meta(MADE, json.dumps(made, sort_keys=True), db)
 
     def _made(self) -> dict:
-        """The made list: id -> {"cal", "run"}."""
-        return {k: v for k, v in _json(self.ledger.get_meta(MADE)).items()
-                if isinstance(v, dict) and v.get("cal") in (PERSONAL, FAMILY)}
+        """The made list: id -> {"cal", "run"}. An entry in the old shape (id -> calendar) has no run: legacy."""
+        made = {}
+        for k, v in _json(self.ledger.get_meta(MADE)).items():
+            if v in (PERSONAL, FAMILY):
+                made[k] = {"cal": v, "run": ""}
+            elif isinstance(v, dict) and v.get("cal") in (PERSONAL, FAMILY):
+                made[k] = v
+        return made
 
     def _forget_made(self, s: dict) -> None:
         mine = set((s.get("ids") or {}).values())
@@ -475,7 +484,10 @@ class Proof:
             read_at = e._read_at.get(v["cal"])
             if read_at is None or read_at <= datetime.fromisoformat(v["asked"]):
                 continue                    # no read since it was asked gone: nothing is known yet
-            answer, etag = self._whose(v["cal"], eid, str(v.get("run") or ""))
+            run = str(v.get("run") or "")
+            answer, etag = self._whose(v["cal"], eid, run)
+            if not run and answer != "gone":
+                continue                    # legacy (no run id): never deleted or dropped, only retired once gone
             if answer == "gone":
                 if self._present(v["cal"], eid):
                     continue                # gone, but the view still has it: the next read settles it

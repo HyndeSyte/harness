@@ -93,7 +93,7 @@ class SyncEngine:
         self._failed: set[str] = set()              # calendars whose last read failed: nothing comes off there
         self._unread_said: frozenset = frozenset()  # (cal, resource, reason) last logged as unreadable
         self._blind_said: frozenset = frozenset()   # (cal, resource) unreadable and tied to no uid, last logged
-        self._read_clean: set[str] = set()          # calendars read in full or to date since the last cycle, no failure after
+        self._read_clean: set[str] = set()          # calendars read in full and stored since the last cycle, no failure after
 
     # -- what the controller asks ------------------------------------------------------------------
     def holds_old(self) -> bool:
@@ -249,7 +249,7 @@ class SyncEngine:
             return False
         self.store.clear_health(key)
         self._failed.discard(cal)
-        self._read_clean.add(cal)
+        self._read_clean.discard(cal)               # clean again only once a full read is stored (below)
         self._read_at[cal] = now
         if got.unchanged and not got.full:
             return False
@@ -272,6 +272,8 @@ class SyncEngine:
                                   full_at=iso(now) if got.full else None, complete=True, db=db)
             if cal == PERSONAL:
                 self._hand_deleted(gone, db)
+        if got.full:
+            self._read_clean.add(cal)
         return True
 
     def _hand_deleted(self, gone: set[str], db) -> None:
@@ -391,8 +393,9 @@ class SyncEngine:
 
     def _blind_health(self, plan: Plan, now: datetime) -> None:
         """A calendar blind (see _say_blind) for over two hours: one health item, cleared when it reads clean.
-        Cleared only on a clean read: one of that calendar that completed since the last cycle, with nothing failing
-        after it, and no unmapped unreadable resource. A failed, skipped or incomplete read keeps both."""
+        Cleared only on a clean read: a full one of that calendar that completed and was stored since the last cycle,
+        with nothing failing after it, and no unmapped unreadable resource. A failed, skipped, incomplete, incremental
+        or unchanged read keeps both."""
         read = set(self._read_clean)
         self._read_clean.clear()
         for cal in CALENDARS:
