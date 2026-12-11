@@ -143,7 +143,7 @@ def test_off_the_hook_tuesday_is_never_every_tuesday():
 
 
 @pytest.mark.parametrize("words", ["Swim every Tuesday at 5", "swim weekly on Tuesdays", "Swim Tuesdays from now on",
-                                   "cancel the whole series", "I'm no longer doing swim",
+                                   "swim: cancel the whole series", "I'm no longer doing swim",
                                    "swim each week, going forward", "all future swims are off"])
 def test_a_standing_phrase_in_his_words_lets_it_reach_past_the_day(words):
     run, decide, notes = scope_guard([dict(SWIM)], words)
@@ -192,14 +192,21 @@ def test_a_change_the_model_proposes_behind_cain_is_never_made(m, monkeypatch):
 ORG = "coach@club.example"
 
 
+def gmail_vouches(frm):
+    """Gmail's own verdict on an email from frm, aligned with its domain (imip._authentic)."""
+    domain = frm.rpartition("@")[2]
+    return (f"Authentication-Results: mx.google.com; dkim=pass header.i=@{domain} header.s=s1; "
+            f"dmarc=pass (p=NONE sp=NONE dis=NONE) header.from={domain}\r\n")
+
+
 def invite_mail(method="REQUEST", seq=2, frm=ORG, organizer=ORG, uid="evt-1@club.example", extra="",
-                mid="<m1@club.example>"):
+                mid="<m1@club.example>", vouched=True):
     ics = "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", f"METHOD:{method}", "BEGIN:VEVENT", f"UID:{uid}",
                        f"SEQUENCE:{seq}", f"ORGANIZER;CN=Coach:mailto:{organizer}",
                        "DTSTART;TZID=America/New_York:20261120T170000",
                        "DTEND;TZID=America/New_York:20261120T180000", "SUMMARY:Practice", extra or "LOCATION:Field 2",
                        "END:VEVENT", "END:VCALENDAR", ""])
-    return (f"From: Coach <{frm}>\r\nTo: {GMAIL}\r\nSubject: Updated invitation\r\nMessage-ID: {mid}\r\n"
+    return ((gmail_vouches(frm) if vouched else "") + f"From: Coach <{frm}>\r\nTo: {GMAIL}\r\nSubject: Updated invitation\r\nMessage-ID: {mid}\r\n"
             "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=XX\r\n\r\n--XX\r\n"
             "Content-Type: text/plain\r\n\r\nUpdated.\r\n--XX\r\nContent-Type: text/calendar; method=REQUEST; "
             f"charset=utf-8\r\n\r\n{ics}\r\n--XX--\r\n").encode()
@@ -238,9 +245,9 @@ def practice(organizer=ORG, seq=1, **kw):
 
 def apply(raw, event):
     g = Google(event)
-    frm, _ = imip.sender(raw)
+    frm, _, authenticated = imip.sender(raw)
     [inv] = imip.invites(raw, TZ)
-    return imip.apply(g, GMAIL, inv, frm, TZ), g
+    return imip.apply(g, GMAIL, inv, frm, TZ, authenticated), g
 
 
 def test_an_update_from_the_organizer_moves_the_event_with_no_card():
@@ -263,6 +270,7 @@ def test_a_cancel_from_the_organizer_takes_it_off():
     (invite_mail(), practice(organizer="other@club.example")),                     # his event has another one
     (invite_mail(seq=1), practice(seq=1)),                                         # not newer
     (invite_mail(), practice(recurringEventId="series")),                          # one day of a series
+    (invite_mail(vouched=False), practice()),                                      # Gmail doesn't vouch for it
 ])
 def test_anything_else_changes_nothing(raw, event):
     (outcome, words), g = apply(raw, event)
@@ -279,7 +287,7 @@ def test_an_event_not_on_his_calendar_is_left_alone():
     g = Google(practice())
     g.events = {}
     [inv] = imip.invites(invite_mail(), TZ)
-    assert imip.apply(g, GMAIL, inv, ORG, TZ) == ("skipped", "")
+    assert imip.apply(g, GMAIL, inv, ORG, TZ, True) == ("skipped", "")
 
 
 def test_mail_applies_each_email_once_and_says_it_in_a_line(ledger):
@@ -296,8 +304,10 @@ def test_mail_applies_each_email_once_and_says_it_in_a_line(ledger):
     raw = invite_mail()
     [inv] = imip.invites(raw, TZ)
     key = imip.seen_key("<m1@club.example>", raw)
-    md._apply_invites([(key, ORG, inv)])
-    md._apply_invites([(key, ORG, inv)])                                 # the same email read again
+    frm, _, authenticated = imip.sender(raw)
+    assert frm == ORG and authenticated
+    md._apply_invites([(key, frm, inv, authenticated)])
+    md._apply_invites([(key, frm, inv, authenticated)])                                 # the same email read again
     assert [c[0] for c in g.calls] == ["change"]
     said = [r["text"] for r in ledger.db.execute("SELECT text FROM outbox WHERE kind='reply'")]
     assert len(said) == 1 and "From an invitation update in your mail" in said[0]
