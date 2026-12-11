@@ -18,10 +18,14 @@ Two things the spec leaves open, settled here:
     copy whose want key or copy key is in it is planned (so it stays and follows its event); any other
     is left out: the trip's block already says he's away.
   * Timed wants are in UTC. An aware time in the hour repeated when summer time ends never equals
-    one in another zone (PEP 495), so a local time there would never match what is read back.
+    one in another zone (PEP 495), so a local time there would never match what is read back. Every
+    comparison of two times is made in UTC too (0.28.1): two times in one zone compare by their wall
+    clocks, so in that repeated hour 1:30 the second time would count as before 1:45 the first time.
   * Drive times are rounded up to the quarter hour (DRIVE_ROUND), as drive blocks always have been
     (his rule of Nov 9). Whether a drive fits a gap is judged on the time as found, not rounded, and
-    a drive straight on from the last stop starts no earlier than that stop ends.
+    a drive straight on from the last stop starts no earlier than that stop ends. A drive there never
+    starts before the previous stop's drive back ends (0.28.1): in a gap too tight for both rounded
+    drives, the drive there is cut short (or left out) rather than overlapping it.
 """
 from __future__ import annotations
 
@@ -97,6 +101,7 @@ class World:
     cfg: Cfg
     now: datetime
     kept: frozenset[str] = frozenset()             # copies already on Family: want keys and copy keys
+    held: frozenset[str] = frozenset()             # sources a read couldn't place ("cal|uid"): left as they are
 
 
 # A day's stops, in time order. A school run is two stops at the school: the drop-off at the start
@@ -141,6 +146,11 @@ def plan(world: World, *, drive: Callable[[str, str], float | None],
     if world.exceptions:
         out.wants = {k: w for k, w in out.wants.items()
                      if w.role in (COPY, TRIP) or (w.role, w.day, w.source) not in world.exceptions}
+    if world.held:
+        # A source that couldn't be read whole gets no want: its blocks are kept as they are (the engine
+        # leaves every block owned for it alone), never made, moved or taken off on a partial reading.
+        out.held = frozenset(world.held)
+        out.wants = {k: w for k, w in out.wants.items() if not out.holds(w.source)}
     out.wants = dict(sorted(out.wants.items()))
     out.issues = dict(sorted(out.issues.items()))
     return out
@@ -207,14 +217,16 @@ def _family_blocks(out: Plan, issues: "_Issues", family: list[Src], classes: dic
 def _work_overlap(src: Src, cfg: Cfg, zone: ZoneInfo) -> tuple[datetime, datetime] | None:
     """The part of a one-day event inside his work hours, in his time zone. None for a multi-day
     event, a day off, or no overlap."""
-    start, end = _local(src.start, zone), _local(src.end, zone)
-    if (end - timedelta(microseconds=1)).date() != start.date() or start.weekday() not in cfg.work_days:
+    start, end = _utc(src.start, zone), _utc(src.end, zone)
+    first = start.astimezone(zone)
+    if (end - timedelta(microseconds=1)).astimezone(zone).date() != first.date() \
+            or first.weekday() not in cfg.work_days:
         return None
-    d = start.date()
-    open_ = datetime.combine(d, cfg.work_start, zone)
-    close = datetime.combine(d, cfg.work_end, zone)
-    lo, hi = max(start, open_), min(end, close)
-    return (_utc(lo, zone), _utc(hi, zone)) if lo < hi else None
+    d = first.date()
+    open_ = _utc(datetime.combine(d, cfg.work_start, zone), zone)
+    close = _utc(datetime.combine(d, cfg.work_end, zone), zone)
+    lo, hi = max(start, open_), min(end, close)          # in UTC: right in the repeated hour too
+    return (lo, hi) if lo < hi else None
 
 
 # -- rules 4, 5 and 6: the day's stops, and the drives between them ------------------------------
@@ -307,6 +319,11 @@ def _chain(stops: list[_Stop], issues: "_Issues", home: str, drive: Callable[[st
                            f"{_minutes_between(gap)}.")
             else:
                 stop.there, stop.floor = _round(straight), prev.end
+        if prev.back > 0:
+            # The drive there starts no earlier than the drive back from the last stop ends: rounded up,
+            # the two can be longer than the gap even when the drives as found fit it.
+            floor = prev.end + timedelta(minutes=prev.back)
+            stop.floor = floor if stop.floor is None else max(stop.floor, floor)
         prev = stop
     if prev is not None:
         to_home(prev, lookup(prev.place, home))
@@ -352,27 +369,34 @@ class _Issues:
 
     def add(self, kind: str, src: Src, detail: str) -> None:
         due = _aware(src.start, self.zone)
-        if due <= self.now:
+        if _utc(due, self.zone) <= _utc(self.now, self.zone):
             return
         key = f"{kind}|{src.key}"
         self.out.issues.setdefault(key, Issue(key, kind, detail, due))
 
 
 def _src_order(src: Src):
-    return (src.key, _aware(src.start, _UTC), _aware(src.end, _UTC), src.title, src.location, src.ext_id)
+    return (src.key, _utc(src.start, _UTC), _utc(src.end, _UTC), src.title, src.location, src.ext_id)
 
 
 def _timed_family(src: Src) -> bool:
     return (not src.ours and not src.cancelled and not src.transparent and not src.all_day
-            and isinstance(src.start, datetime) and src.end > src.start)
+            and isinstance(src.start, datetime) and _after_utc(src.end, src.start))
 
 
 def _goes(src: Src) -> bool:
     """His own in-person event: timed, busy, his or answered yes, with a place that isn't a call."""
     return (not src.ours and not src.cancelled and not src.transparent and not src.all_day
-            and isinstance(src.start, datetime) and src.end > src.start
+            and isinstance(src.start, datetime) and _after_utc(src.end, src.start)
             and src.partstat.upper() in _GOING and bool(src.location.strip())
             and not is_a_call(src.title, src.location))
+
+
+def _after_utc(end, start) -> bool:
+    """end is later than start, by the moments they name (UTC), not their wall clocks."""
+    if isinstance(end, datetime) and isinstance(start, datetime):
+        return _utc(end, _UTC) > _utc(start, _UTC)
+    return end > start
 
 
 def _round(minutes: float) -> int:

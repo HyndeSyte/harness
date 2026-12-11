@@ -24,6 +24,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import caldav, google_cal, ical
+from .scrub import scrub
 from .sync_model import FAMILY, PERSONAL, Src
 
 log = logging.getLogger(__name__)
@@ -208,6 +209,8 @@ def _partstat(e: dict) -> str:
 
 def _overlaps(s, e, start: datetime, end: datetime, local: ZoneInfo) -> bool:
     if isinstance(s, datetime):
+        # In UTC: two times in one zone compare by wall clock, wrong in the hour repeated in the fall.
+        s, e, start, end = (x.astimezone(timezone.utc) for x in (s, e, start, end))
         if e == s:
             return start <= s < end
         return s < end and e > start
@@ -261,27 +264,34 @@ def _instances(m: dict, start: datetime, end: datetime, local: ZoneInfo):
 
 
 def expand_personal(view: dict[str, str], address: str, start: datetime, end: datetime, tz: str,
-                    *, unreadable: set[str] | None = None) -> list[Src]:
+                    *, unreadable: set[str] | None = None, reasons: dict[str, str] | None = None) -> list[Src]:
     """Every occurrence of his Gmail calendar in [start, end): a series expanded here, a changed day
     in place of the day it changed (by its original start, so a moved day keeps its key), a cancelled
     changed day removing its day. A changed day whose series isn't in the view stands alone (he can be
     asked to one day of someone's series). Types the feed leaves out (google_cal.KEPT_TYPES) are left
-    out. Ids that couldn't be read are added to `unreadable`, when given."""
+    out. Ids that couldn't be read are added to `unreadable`, when given, and why to `reasons` (then the
+    caller says so, once per change: nothing is logged here)."""
     local = ZoneInfo(tz)
+    quiet = unreadable is not None
     unread = unreadable if unreadable is not None else set()
+    why = reasons if reasons is not None else {}
+
+    def mark(rid: str, reason: str) -> None:
+        unread.add(rid)
+        why.setdefault(rid, reason)
     masters: dict[str, dict] = {}
     changes: dict[str, dict[str, dict]] = {}
     singles: list[dict] = []
     for rid in sorted(view):
         e = _json(view[rid])
         if not e.get("id"):
-            unread.add(rid)
+            mark(rid, "no event id")
             continue
         if e.get("recurringEventId"):
             try:
                 original = _when(e["originalStartTime"], _zone_of(e["originalStartTime"], local))
-            except (KeyError, TypeError, ValueError, AttributeError, ical.Unreadable):
-                unread.add(rid)
+            except (KeyError, TypeError, ValueError, AttributeError, ical.Unreadable) as exc:
+                mark(rid, "its original start: " + scrub(exc))
                 continue
             changes.setdefault(str(e["recurringEventId"]), {})[ical._key(original)] = e
         elif e.get("recurrence"):
@@ -298,7 +308,7 @@ def expand_personal(view: dict[str, str], address: str, start: datetime, end: da
             return
         uid = str(e.get("iCalUID") or whose.get("iCalUID") or "")
         if not uid:
-            unread.add(str(e.get("id")))
+            mark(str(e.get("id")), "no iCalUID")
             return
         people = [a for a in e.get("attendees") or [] if isinstance(a, dict)]
         title = " ".join(str(e.get("summary") or "").split())[:ical.MAX_SUMMARY] or "(no title)"
@@ -317,9 +327,9 @@ def expand_personal(view: dict[str, str], address: str, start: datetime, end: da
             s, f = _when(e["start"], local), _when(e["end"], local)
             if isinstance(s, datetime) != isinstance(f, datetime):
                 raise ValueError("mixed times")
-        except (KeyError, TypeError, ValueError, AttributeError):
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
             if e.get("status") != "cancelled":
-                unread.add(str(e.get("id")))
+                mark(str(e.get("id")), "its times: " + scrub(exc))
             return
         add(e, s, f, inst, owner)
 
@@ -331,8 +341,8 @@ def expand_personal(view: dict[str, str], address: str, start: datetime, end: da
             continue                      # a series taken off takes its changed days with it
         try:
             starts, dur = _instances(m, start, end, local)
-        except (KeyError, TypeError, ValueError, AttributeError, ical.Unreadable):
-            unread.add(mid)
+        except (KeyError, TypeError, ValueError, AttributeError, ical.Unreadable) as exc:
+            mark(mid, "its repeats: " + scrub(exc))
             continue
         for s in starts:
             k = ical._key(s)
@@ -343,7 +353,7 @@ def expand_personal(view: dict[str, str], address: str, start: datetime, end: da
     for changed in changes.values():
         for k, e in changed.items():
             one(e, k)
-    if unread:
+    if unread and not quiet:
         log.warning("one sync: %d Gmail events couldn't be placed", len(unread))
     return _sorted(out, local)
 
@@ -406,23 +416,28 @@ def _ours_family(raw: str) -> set[str]:
 
 
 def expand_family(view: dict[str, str], start: datetime, end: datetime, tz: str,
-                  *, unreadable: set[str] | None = None) -> list[Src]:
+                  *, unreadable: set[str] | None = None, reasons: dict[str, str] | None = None) -> list[Src]:
     """Every occurrence on Family in [start, end), each resource expanded by ical.window (its series,
     excluded dates and changed days; a cancelled one is no occurrence). Hrefs with an event that
-    couldn't be placed are added to `unreadable`, when given."""
+    couldn't be placed are added to `unreadable`, when given, and its Unreadable reason to `reasons`
+    (then the caller says so, once per change: nothing is logged here)."""
     local = ZoneInfo(tz)
+    quiet = unreadable is not None
     unread = unreadable if unreadable is not None else set()
+    why = reasons if reasons is not None else {}
     out: list[Src] = []
     for rid in sorted(view):
         raw = view[rid]
         try:
             w = ical.window(raw, start=start, end=end, tz=tz, fallback_name=caldav.CALENDAR_NAME)
             ours = _ours_family(raw)
-        except (ical.Unreadable, ValueError, TypeError):
+        except (ical.Unreadable, ValueError, TypeError) as exc:
             unread.add(rid)
+            why.setdefault(rid, scrub(exc) or type(exc).__name__)
             continue
         if w.unreadable:
             unread.add(rid)
+            why.setdefault(rid, "; ".join(w.reasons) or "an event couldn't be placed")
         for o in w.occurrences:
             s, f = o.start, o.end
             if isinstance(s, datetime):
@@ -432,6 +447,55 @@ def expand_family(view: dict[str, str], start: datetime, end: datetime, tz: str,
                 location=o.location, transparent=o.transparent, cancelled=False, organizer=o.organizer,
                 partstat=o.partstat, ours=o.uid in ours or o.uid.startswith(OURS_UID_PREFIXES), ext_id=rid,
                 calendar_name=o.calendar, attendees=o.attendees))
-    if unread:
+    if unread and not quiet:
         log.warning("one sync: %d Family events couldn't be placed", len(unread))
     return _sorted(out, local)
+
+
+_UID_LINE = re.compile(r"^UID(?:;[^:\r\n]*)?:(.+?)\r?$", re.M)
+
+
+def source_uids(cal: str, view: dict[str, str], rids) -> set[str]:
+    """The uids (as sync_model.Src.uid has them) of the events held in these resources, for resources a
+    read couldn't place: each block owned for one of them is kept as it is (0.28.1). See resolve_uids."""
+    return resolve_uids(cal, view, rids)[0]
+
+
+def resolve_uids(cal: str, view: dict[str, str], rids) -> tuple[set[str], set[str]]:
+    """The uids of the events held in these unreadable resources, and the resources no uid could be found
+    for. Personal: a Google id gives its iCalUID; a changed day without one gives its series' (through
+    recurringEventId, when the series was read); a series gives its changed days' too. Family: the UID
+    lines of the .ics, read as text, since the whole of it may not parse. A resource left unmapped can't
+    be tied to its blocks, so the engine sends nothing on the other calendar while it lasts."""
+    wanted = set(rids)
+    out: set[str] = set()
+    unmapped: set[str] = set()
+    if cal == PERSONAL:
+        days: dict[str, set[str]] = {}
+        for raw in view.values():
+            e = _json(raw)
+            master, uid = str(e.get("recurringEventId") or ""), str(e.get("iCalUID") or "")
+            if master and uid:
+                days.setdefault(master, set()).add(uid)
+        for rid in sorted(wanted):
+            e = _json(view.get(rid) or "")
+            got = set(days.get(rid, ()))
+            uid = str(e.get("iCalUID") or "")
+            if not uid and e.get("recurringEventId"):
+                uid = str(_json(view.get(str(e["recurringEventId"])) or "").get("iCalUID") or "")
+            if uid:
+                got.add(uid)
+            if got:
+                out |= got
+            else:
+                unmapped.add(rid)
+        return out, unmapped
+    for rid in sorted(wanted):
+        raw = view.get(rid) or ""
+        text = re.sub(r"\r?\n[ \t]", "", raw)
+        got = {m.group(1).strip() for m in _UID_LINE.finditer(text) if m.group(1).strip()}
+        if got:
+            out |= got
+        else:
+            unmapped.add(rid)
+    return out, unmapped
