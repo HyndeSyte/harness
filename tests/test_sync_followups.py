@@ -475,3 +475,68 @@ def test_cleanup_keeps_an_event_the_view_doesnt_show_while_an_exact_read_finds_i
         if gid not in w.e.proof.owed():
             break
     assert gid not in w.g.live() and gid not in w.e.proof.owed()
+
+
+# -- review round 2 ------------------------------------------------------------------------------------
+
+def _blind_ics():
+    return _unreadable_ics("x", "Junk").replace("UID:x\r\n", "")
+
+
+def _kids_sources(w):
+    return sorted(r.source for r in store(w).owned_in(PERSONAL, live_only=True).values())
+
+
+def test_a_blind_calendar_sends_nothing_on_the_other_one_until_it_reads_clean(w, monkeypatch, caplog):
+    classify(w, monkeypatch, {"Doctor visit": "kids"})
+    activate(w)
+    w.ic.seed(FAMILY_PATH + "doc1.ics", fam_ics("doc1", "Doctor visit", at(TOMORROW, 10), at(TOMORROW, 11)))
+    settle(w)
+    assert len(w.g.ours()) == 1 and _kids_sources(w) == ["family|doc1|"]
+    caplog.set_level(logging.INFO, logger="harness.sync")
+    # Family goes blind, and meanwhile the event is replaced under a new uid (a new key for its block).
+    w.ic.seed(FAMILY_PATH + "junk.ics", _blind_ics())
+    w.ic.remove(FAMILY_PATH + "doc1.ics")
+    w.ic.seed(FAMILY_PATH + "doc2.ics", fam_ics("doc2", "Doctor visit", at(TOMORROW, 10), at(TOMORROW, 11)))
+    plans = _count_plans(w)
+    start = w.clock()
+    while w.clock() - start < timedelta(hours=1, minutes=50):
+        tick(w, 60)
+        assert len(w.g.ours()) == 1, "never both the old block and its replacement"
+        assert _kids_sources(w) == ["family|doc1|"]
+    assert plans["plans"] >= 2
+    assert len(_warnings(caplog, "tied to their blocks")) == 1
+    assert store(w).health("blind|family") is None, "not before two hours"
+    while w.clock() - start < timedelta(hours=2, minutes=20):
+        tick(w, 60)
+        assert len(w.g.ours()) == 1
+    h = store(w).health("blind|family")
+    assert h is not None and h.cleared_at is None and "can't be read" in h.detail
+    assert store(w).mode() == ss.ACTIVE
+    # It reads clean: the first plan after makes the replacement, and the health item clears.
+    w.ic.remove(FAMILY_PATH + "junk.ics")
+    before = plans["plans"]
+    for _ in range(120):
+        tick(w)
+        assert len(w.g.ours()) == 1
+        if plans["plans"] > before:
+            break
+    assert plans["plans"] > before
+    assert _kids_sources(w) == ["family|doc2|"]
+    assert "blind|family" not in {x.key for x in store(w).open_health()}, "cleared (told, then forgotten)"
+
+
+def test_an_unusable_first_sync_key_with_a_later_one_naming_the_test_keeps_step_5_from_passing(w):
+    st = _until_step(w, 5)
+    gid = st["ids"]["one"]
+    ics = "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//example//test//EN", "BEGIN:VEVENT",
+                       "UID:stray1", "DTSTAMP:20261201T000000Z",
+                       f"DTSTART:{TOMORROW:%Y%m%d}T160000Z", f"DTEND:{TOMORROW:%Y%m%d}T170000Z",
+                       "SUMMARY:Dane - Sync test", f"{sync_read.caldav.MARKER}:onesync",
+                       f"{sync_read.caldav.SYNC_KEY}:nonsense", f"{sync_read.caldav.SYNC_KEY}:copy|personal|{gid}|",
+                       "END:VEVENT", "END:VCALENDAR"]) + "\r\n"
+    w.ic.seed(FAMILY_PATH + "stray1.ics", ics)       # no ownership row for it
+    assert not any("stray1" in (r.href or r.ext_id) for r in store(w).owned_in(FAMILY).values())
+    settle(w, 4)
+    assert _state(w)["step"] == 5 and "copies removed" not in _state(w)["times"]
+    assert not w.e.proof._all_gone(gid)

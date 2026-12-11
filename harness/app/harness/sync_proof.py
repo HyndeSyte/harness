@@ -442,7 +442,7 @@ class Proof:
                 continue
             key = events[0].first(caldav.SYNC_KEY)
             if key is None or not ical.unescape(key.value).startswith(f"{COPY}|") or gid not in key.value:
-                if rid in known:
+                if rid in known or named:           # a later sync key line may name it
                     unreadable.append(rid)
                 continue
             try:

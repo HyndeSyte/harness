@@ -99,7 +99,7 @@ class Plan:
     # it is, with no want, no move and no removal, until it reads again (0.28.1).
     held: frozenset[str] = frozenset()
     # Calendars with an unreadable resource that maps to no uid (sync_read.resolve_uids): its blocks
-    # can't be told apart, so no owned block on the other calendar is removed or moved while it lasts.
+    # can't be told apart, so nothing is sent for owned blocks on the other calendar while it lasts.
     blind: frozenset[str] = frozenset()
 
     def holds(self, source: str) -> bool:

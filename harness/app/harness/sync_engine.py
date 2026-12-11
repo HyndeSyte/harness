@@ -41,6 +41,7 @@ AHEAD = timedelta(days=family_copy.AHEAD_DAYS)
 # Health items' deadlines, per calendar: past them he gets one line (and one when it clears).
 READ_DUE = {FAMILY: timedelta(minutes=15), PERSONAL: timedelta(minutes=45)}
 WRITE_DUE = timedelta(hours=1)
+BLIND_DUE = timedelta(hours=2)        # a calendar with an event tied to no blocks, before a health item
 # Guards.
 MAX_DELETES = 10                       # more removals than this in one cycle, and over a third of what it owns,
 DELETE_SHARE = 1 / 3                   # wait for a full read to agree (a bad read can't empty a calendar)
@@ -92,6 +93,7 @@ class SyncEngine:
         self._failed: set[str] = set()              # calendars whose last read failed: nothing comes off there
         self._unread_said: frozenset = frozenset()  # (cal, resource, reason) last logged as unreadable
         self._blind_said: frozenset = frozenset()   # (cal, resource) unreadable and tied to no uid, last logged
+        self._blind_since: dict[str, datetime] = {}  # since when each calendar has had such a resource
 
     # -- what the controller asks ------------------------------------------------------------------
     def holds_old(self) -> bool:
@@ -334,8 +336,8 @@ class SyncEngine:
         # orphaned and come off. Each block owned for it stays exactly as it is until it reads again.
         resolved = {cal: sync_read.resolve_uids(cal, views[cal], unread[cal]) for cal in CALENDARS}
         held = frozenset(f"{cal}|{uid}" for cal in CALENDARS for uid in resolved[cal][0])
-        # One that maps to no uid can't be tied to its blocks: nothing on the other calendar is removed or
-        # moved this cycle, as for an incomplete read.
+        # One that maps to no uid can't be tied to its blocks: nothing on the other calendar is sent this
+        # cycle, as for an incomplete read.
         unmapped = {cal: resolved[cal][1] for cal in CALENDARS}
         self._say_blind(unmapped)
         classes = sync_classes.classes(self.ledger, family, views[FAMILY], self.tz, self.name_fn() or "")
@@ -380,10 +382,24 @@ class SyncEngine:
             name = "Gmail" if cal == PERSONAL else "Family"
             if mine:
                 log.warning("sync: %d %s events can't be read or tied to their blocks, so no block on the other "
-                            "calendar is removed or moved until they read again: %s", len(mine), name, ", ".join(mine))
+                            "calendar is made, changed or removed until they read again: %s", len(mine), name, ", ".join(mine))
             elif any(c == cal for c, _ in self._blind_said):
                 log.info("sync: every unreadable %s event is tied to its blocks again", name)
         self._blind_said = now
+
+    def _blind_health(self, plan: Plan, now: datetime) -> None:
+        """A calendar blind (see _say_blind) for over two hours: one health item, cleared when it reads clean."""
+        for cal in CALENDARS:
+            key = f"blind|{cal}"
+            if cal not in plan.blind:
+                self._blind_since.pop(cal, None)
+                self.store.clear_health(key)
+                continue
+            since = self._blind_since.setdefault(cal, now)
+            if now - since >= BLIND_DUE:
+                name = "your Gmail calendar" if cal == PERSONAL else "the Family calendar"
+                self._raise_once(Issue(key, "read", f"Some calendar changes are waiting because an event on "
+                                                    f"{name} can't be read.", now))
 
     def _kept(self) -> frozenset[str]:
         """The copies already on Family, for a copy inside a trip (followed if there, never added): the
@@ -396,6 +412,7 @@ class SyncEngine:
         plan, sources = self.plan_now(now)
         self.last_plan, self.last_sources = plan, sources
         self._issues(plan, now)
+        self._blind_health(plan, now)
         mode = self.store.mode()
         fence = self.store.fence()          # the cycle's: a mode change from here on sends nothing more
         views = self._views()
@@ -421,8 +438,9 @@ class SyncEngine:
             ops = reconcile(cal, wants, owned, actual, lambda row: self._may_delete(row, sources), held=plan.holds)
             if _OTHER[cal] in plan.blind:
                 # An unreadable event on the other calendar that can't be tied to its blocks: nothing here
-                # is removed or moved until it reads again.
-                ops = [o for o in ops if o.kind not in (DELETE, UPDATE)]
+                # is sent this cycle (no create either: a block made under a new key would sit beside the
+                # old one it can't take off), as for an incomplete read.
+                ops = [o for o in ops if o.kind not in (CREATE, RECREATE, UPDATE, DELETE)]
             ops = self._guard_deletes(cal, ops, owned, now)
             writer = writers.get(cal)
             if writer is None:

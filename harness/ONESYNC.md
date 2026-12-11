@@ -115,7 +115,9 @@ class Issue:                    # a health item the planner raises
   exactly as it is (no create, no move, no delete: `reconcile(held=...)` and `_may_delete` both say
   no) until it reads again. A Google changed day without an iCalUID takes its series' (through
   `recurringEventId`). One that maps to no uid at all (`sync_read.resolve_uids`, `Plan.blind`) stops
-  every removal and move of owned blocks on the other calendar that cycle, as for an incomplete read.
+  every create, recreate, update and delete of owned blocks on the other calendar that cycle (dropped,
+  not journaled), as for an incomplete read; past two hours of it, one health item (`blind|<cal>`),
+  cleared once that calendar reads clean.
   Each one is logged with its resource and reason once, when the set of them changes, not every cycle.
 - The store keeps the **materialized source view** per calendar (one row per resource or event id,
   with its raw text or JSON and etag), so a delta read updates it in place and the planner always

@@ -466,7 +466,7 @@ def resolve_uids(cal: str, view: dict[str, str], rids) -> tuple[set[str], set[st
     for. Personal: a Google id gives its iCalUID; a changed day without one gives its series' (through
     recurringEventId, when the series was read); a series gives its changed days' too. Family: the UID
     lines of the .ics, read as text, since the whole of it may not parse. A resource left unmapped can't
-    be tied to its blocks, so the engine makes no removals or moves on the other calendar while it lasts."""
+    be tied to its blocks, so the engine sends nothing on the other calendar while it lasts."""
     wanted = set(rids)
     out: set[str] = set()
     unmapped: set[str] = set()
