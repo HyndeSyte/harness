@@ -33,8 +33,10 @@ READBACK = "readback"
 FAILED = "failed"
 UNKNOWN = "unknown"
 # Not settled yet: a planned or sent row may have landed, and an unknown one is a sent row whose
-# answer said nothing. Each is read by its exact id before anything for its key is tried again.
-UNRESOLVED = (PLANNED, SENT, UNKNOWN)
+# answer said nothing. A confirmed one landed but wasn't read back yet (a crash between the 2xx and
+# the read back leaves it so). Each is read by its exact id before anything for its key is tried
+# again, never written again.
+UNRESOLVED = (PLANNED, SENT, UNKNOWN, CONFIRMED)
 
 # Modes and meta keys.
 OFF = "off"
@@ -267,14 +269,15 @@ class SyncStore:
             return int(cur.lastrowid)
 
     def mark_sent(self, jid: int, fence: int) -> bool:
-        """Marks a planned row sent, only while the fence is still the one its cycle started with, in
-        the same transaction. False (and nothing marked) when the fence moved on or the row isn't
-        planned: then nothing may be sent."""
+        """Marks a planned row sent, only while the fence is still the one its cycle started with and
+        the row was planned under that same fence, in the same transaction. False (and nothing marked)
+        when the fence moved on, the row's own fence differs, or the row isn't planned: then nothing may
+        be sent."""
         with self.ledger.tx() as conn:
             if self._fence(conn) != int(fence):
                 return False
-            cur = conn.execute("UPDATE sync_journal SET state=?, at=? WHERE id=? AND state=?",
-                               (SENT, self._now(), jid, PLANNED))
+            cur = conn.execute("UPDATE sync_journal SET state=?, at=? WHERE id=? AND state=? AND fence=?",
+                               (SENT, self._now(), jid, PLANNED, int(fence)))
             return cur.rowcount == 1
 
     def mark(self, jid: int, state: str, why: str = "", db=None) -> None:
@@ -310,17 +313,19 @@ class SyncStore:
     # -- health items ---------------------------------------------------------------------
     def raise_health(self, issue, db=None) -> None:
         """An Issue, or anything with key, kind, detail and due (a datetime). One still open keeps its
-        first time and whether he was told; one raised again after it cleared starts over."""
+        first time, whether he was told, and its earliest deadline: raising it again never moves the
+        deadline later (else a problem raised each cycle would never come due). One raised again after
+        it cleared starts over."""
         now = self._now()
         due = iso(issue.due) if isinstance(issue.due, datetime) else str(issue.due)
         with self._w(db) as conn:
-            r = conn.execute("SELECT cleared_at FROM sync_health WHERE key=?", (issue.key,)).fetchone()
+            r = conn.execute("SELECT cleared_at, due FROM sync_health WHERE key=?", (issue.key,)).fetchone()
             if r is None or r["cleared_at"]:
                 conn.execute("INSERT OR REPLACE INTO sync_health(key, kind, detail, first_at, due, told_at, cleared_at)"
                              " VALUES(?, ?, ?, ?, ?, NULL, NULL)", (issue.key, issue.kind, issue.detail, now, due))
             else:
                 conn.execute("UPDATE sync_health SET kind=?, detail=?, due=? WHERE key=?",
-                             (issue.kind, issue.detail, due, issue.key))
+                             (issue.kind, issue.detail, _earlier(r["due"], due), issue.key))
 
     def clear_health(self, key: str, db=None) -> None:
         """Cleared. One he was never told about is just dropped; one he was told about waits for its
@@ -394,6 +399,14 @@ class SyncStore:
     def set_proof(self, result: dict, db=None) -> None:
         with self._w(db) as conn:
             self.ledger.set_meta(PROOF, json.dumps(result, sort_keys=True), conn)
+
+
+def _earlier(kept: str, new: str) -> str:
+    """The earlier of two deadlines as kept (ISO text); the kept one when either can't be read."""
+    try:
+        return new if datetime.fromisoformat(new) < datetime.fromisoformat(kept) else kept
+    except (TypeError, ValueError):
+        return kept or new
 
 
 def owned_dict(row: OwnedRow) -> dict:
