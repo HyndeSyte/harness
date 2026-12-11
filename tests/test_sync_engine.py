@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from harness import caldav, google_cal, sync_classes, sync_engine, sync_proof
+from harness import caldav, family_copy, google_cal, sync_classes, sync_engine, sync_proof
 from harness import sync_store as ss
 from harness.net import HttpResponse
 from harness.sync_model import FAMILY, PERSONAL
@@ -108,11 +108,15 @@ class FakeGoogle(FakeGoogleSync):
 
 
 class FlakyICloud(FakeICloud):
-    """FakeICloud whose reports (sync-collection, multiget, the full listing) fail while fail_reports is set."""
+    """FakeICloud whose reports (sync-collection, multiget, the full listing) fail while fail_reports is set,
+    and whose deletes fail while fail_deletes is set."""
     fail_reports = False
+    fail_deletes = False
 
     def request(self, method, url, **kw):
         if self.fail_reports and method == "REPORT":
+            return HttpResponse(500)
+        if self.fail_deletes and method == "DELETE":
             return HttpResponse(500)
         return super().request(method, url, **kw)
 
@@ -130,14 +134,19 @@ def fam_ics(uid, title, start, end):
                         f"SUMMARY:{title}", "END:VEVENT", "END:VCALENDAR"]) + "\r\n"
 
 
+def _when(text: str):
+    if "T" not in text:
+        return datetime.strptime(text, "%Y%m%d").date()      # an all-day block (a trip)
+    return datetime.strptime(text, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+
+
 def family_events(ic: FakeICloud) -> dict[str, tuple[str, datetime, datetime]]:
     """Each event on Family: path -> (title, start, end)."""
     out = {}
     for path, (_, ics) in ic.family().items():
         p = props(ics)
         title = p["SUMMARY"][0].split(":", 1)[1]
-        s, e = (datetime.strptime(p[n][0].split(":", 1)[1], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-                for n in ("DTSTART", "DTEND"))
+        s, e = (_when(p[n][0].split(":", 1)[1]) for n in ("DTSTART", "DTEND"))
         out[path] = (title, s, e)
     return out
 
@@ -388,15 +397,39 @@ def test_active_copies_follow_and_blocks_are_kept(w, monkeypatch):
 
 # -- 4. adoption -------------------------------------------------------------------------------------
 
-def old_copy(w, n, title, start, end):
+def old_copy(w, n, title, start, end, key=None, state="live"):
+    """A copy the old copier made itself, recorded as it records one (family_copy._insert(key, want, uid,
+    "", hand=0)): href "", the event at its uid's href (put_copy)."""
     uid = f"hx-{n:032d}"
-    href = FAMILY_URL + uid + ".ics"
     w.ic.seed(FAMILY_PATH + uid + ".ics", caldav.build_copy_ics(uid, title, start, end, START))
     with w.ledger.tx() as db:
         db.execute("INSERT INTO family_copies(key, uid, href, hand, seen, word, title, start, end, state, missing,"
-                   " created_at, updated_at) VALUES(?,?,?,0,'','',?,?,?,'live',0,'','')",
-                   (f"old{n}", uid, href, title, start.isoformat(), end.isoformat()))
+                   " created_at, updated_at) VALUES(?,?,'',0,'','',?,?,?,?,0,'','')",
+                   (key or f"old{n}", uid, title, start.isoformat(), end.isoformat(), state))
     return FAMILY_PATH + uid + ".ics"
+
+
+def copy_key(w, title):
+    """The old copier's key for the Personal event with this title (family_copy._key), as the engine reads it."""
+    _, sources = w.e.plan_now(w.clock())
+    src = next(s for s in sources.values() if s.cal == PERSONAL and s.title == title)
+    return family_copy._key(src.occurrence())
+
+
+def uid_at(w, path):
+    return props(w.ic.events[path][1])["UID"][0].split(":", 1)[1]
+
+
+def old_copier_adds(w, name="Dane"):
+    """The old copier's adding step (family_copy._add_new), over what Gmail and Family hold now."""
+    _, sources = w.e.plan_now(w.clock())
+    occ = [s.occurrence() for s in sources.values() if s.cal == PERSONAL]
+    copier = family_copy.FamilyCopy(w.ledger, SimpleNamespace(client=w.cc), None, name_fn=lambda: name, tz=TZ)
+    copier.writes = 0
+    copier.deleted = set()
+    wants = family_copy.plan(occ, name, TZ)
+    family = w.cc.items_between(w.clock() - timedelta(days=1), w.clock() + timedelta(days=30), TZ)
+    assert copier._add_new(wants, {family_copy._key(o): o.summary for o in occ}, family.items, name) == ""
 
 
 def old_block(w, n, title, start, end, table=True):
@@ -540,8 +573,9 @@ def test_failed_writes_in_the_first_day_roll_back_then_a_new_build_starts_over(w
                           "day. Nothing for you to do; I'm fixing it."]
     assert a_id in w.g.live() and w.g.events[a_id]["summary"] == "Lunch"     # his edit stays
     assert b_id not in w.g.live() and copies(w.ic) == {}
-    assert w.ledger.db.execute("SELECT COUNT(*) FROM family_copies").fetchone()[0] == 0
-    assert w.ledger.db.execute("SELECT COUNT(*) FROM family_gmail").fetchone()[0] == 0
+    # Only the old copiers' live rows go; a row in any other state (his doing) stays.
+    assert [tuple(r) for r in w.ledger.db.execute("SELECT key, state FROM family_copies")] == [("k", "gone")]
+    assert [tuple(r) for r in w.ledger.db.execute("SELECT key, state FROM family_gmail")] == [("k", "gone")]
     assert w.e.holds_old() is False
     # The same build stays handed back.
     w.g.fail = {}
@@ -608,3 +642,160 @@ def test_restart_settles_a_sent_write_by_reading_it_before_any_retry(w, monkeypa
     assert len(copies(w.ic)) == 1
     assert w.g.writes == [("POST", google_id(kids.key, 0))]      # then made once
     assert len(w.g.ours()) == 1 and store(w).unresolved() == []
+
+
+# -- 10. fixes after review: roll back keeps his rows, adoption of the old copier's own, cycle errors, trips --
+
+def all_day(eid, title, first, last):
+    return {"id": eid, "summary": title, "start": {"date": first.isoformat()},
+            "end": {"date": (last + timedelta(days=1)).isoformat()}}
+
+
+def test_roll_back_keeps_a_removed_row_and_the_old_copier_doesnt_make_that_copy_again(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    proof_passed(w)                                     # no live self-test in the way
+    tick(w)
+    removed = copy_key(w, "Dentist")
+    with w.ledger.tx() as db:                           # he took the old copier's copy off, before the switch
+        db.execute("INSERT INTO family_copies(key, uid, href, hand, seen, word, title, start, end, state, missing,"
+                   " created_at, updated_at) VALUES(?,?,'',0,'','Dentist','Dane - Dentist',?,?,'removed',0,'','')",
+                   (removed, family_copy._uid(removed), at(TOMORROW, 15).isoformat(), at(TOMORROW, 16).isoformat()))
+    activate(w)
+    w.opt["mode"] = "off"
+    tick(w)
+    assert store(w).mode() == ss.ROLLED_BACK and copies(w.ic) == {}
+    assert w.ledger.db.execute("SELECT state FROM family_copies WHERE key=?", (removed,)).fetchone()[0] == "removed"
+    old_copier_adds(w)
+    assert family_events(w.ic) == {}, "what he took off stays off"
+
+
+def test_an_edited_block_the_roll_back_kept_gets_no_duplicate(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    w.g.put(timed("pt1", "PT", at(TOMORROW, 9), at(TOMORROW, 10)))
+    proof_passed(w)
+    tick(w)
+    # The old copier's PT copy, which he moved two hours later on his phone: it left it alone (hands_off).
+    edited = old_copy(w, 7, "Dane - PT", at(TOMORROW, 11), at(TOMORROW, 12), key=copy_key(w, "PT"), state="hands_off")
+    activate(w)
+    # The sync's own Dentist copy, which he renamed: the roll back keeps it as his.
+    [path] = copies(w.ic, "Dane - Dentist")
+    w.ic.human_edit(path, "SUMMARY:Dane - Dentist", "SUMMARY:Dane - Dentist (Dr Lee)")
+    w.opt["mode"] = "off"
+    tick(w)
+    assert store(w).mode() == ss.ROLLED_BACK
+    assert w.ledger.db.execute("SELECT state FROM family_copies WHERE uid=?",
+                               ("hx-" + f"{7:032d}",)).fetchone()[0] == "hands_off"
+    old_copier_adds(w)
+    titles = sorted(v[0] for v in family_events(w.ic).values())
+    assert titles == ["Dane - Dentist (Dr Lee)", "Dane - PT"], titles
+    assert family_events(w.ic)[edited][1] == at(TOMORROW, 11)
+
+
+def test_a_roll_back_whose_removals_fail_holds_the_old_copiers_and_retries(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    activate(w)
+    [path] = copies(w.ic)
+    w.ic.fail_deletes = True
+    w.opt["mode"] = "off"
+    tick(w)
+    assert store(w).mode() == ss.ROLLED_BACK and path in w.ic.events
+    assert w.e.holds_old() is True, "the old copiers wait while a block of the sync's is still there"
+    tick(w, 60, 3)
+    assert store(w).mode() == ss.ROLLED_BACK and w.e.holds_old() is True
+    w.ic.fail_deletes = False
+    tick(w, 60)
+    assert path not in w.ic.events and w.e.holds_old() is False
+    tick(w)
+    assert store(w).mode() == ss.OFF
+
+
+def test_take_over_adopts_a_copy_the_old_copier_made_itself_and_an_update_keeps_its_uid(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    proof_passed(w)
+    tick(w)
+    path = old_copy(w, 3, "Dane - Dentist", at(TOMORROW, 15), at(TOMORROW, 16), key=copy_key(w, "Dentist"))
+    assert w.ledger.db.execute("SELECT href, hand FROM family_copies").fetchone()[:] == ("", 0)
+    activate(w)
+    assert copies(w.ic) == {} and list(family_events(w.ic)) == [path], "adopted, no second copy"
+    [row] = store(w).owned_in(FAMILY, live_only=True).values()
+    assert caldav.href_path(row.ext_id) == path
+    # Moved on Gmail: the adopted copy moves in place, keeping its uid at its href.
+    w.g.edit("dentist1", start={"dateTime": at(TOMORROW, 17).isoformat(), "timeZone": TZ},
+             end={"dateTime": at(TOMORROW, 18).isoformat(), "timeZone": TZ})
+    settle(w, 6)
+    assert family_events(w.ic) == {path: ("Dane - Dentist", at(TOMORROW, 17), at(TOMORROW, 18))}
+    assert uid_at(w, path) == "hx-" + f"{3:032d}"
+    assert not w.ledger.db.execute("SELECT * FROM sync_journal WHERE state NOT IN ('readback')").fetchall()
+    assert store(w).health("write|any") is None
+
+
+def test_a_cycle_that_raises_raises_one_health_item_told_once_past_its_deadline(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    real = w.e._cycle
+
+    def broken(now):
+        raise RuntimeError("boom")
+    w.e._cycle = broken
+    tick(w)
+    tick(w, 60)
+    assert len(w.errors) >= 2
+    [h] = [h for h in store(w).open_health() if h.key == "cycle|any"]
+    assert h.kind == "write" and h.detail == "Calendar sync stopped working; it keeps trying."
+    first_due = h.due
+    assert w.told == []
+    tick(w, 60 * 20, 3)                                # past its deadline: told once
+    assert store(w).health("cycle|any").due == first_due
+    assert w.told == ["Calendar sync stopped working; it keeps trying."]
+    tick(w, 60 * 20, 3)
+    assert w.told == ["Calendar sync stopped working; it keeps trying."]
+    w.e._cycle = real
+    w.e.poke()
+    tick(w)
+    tick(w)
+    assert w.told[1:] == ["Calendar sync is working again."] and store(w).health("cycle|any") is None
+    w.errors.clear()
+
+
+def test_a_trip_over_a_day_whose_copy_is_there_keeps_and_follows_it(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    activate(w)
+    [path] = copies(w.ic, "Dane - Dentist")
+    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW, TOMORROW + timedelta(days=2)))
+    settle(w)
+    assert copies(w.ic, "Dane - Dentist") == {path: ("Dane - Dentist", at(TOMORROW, 15), at(TOMORROW, 16))}
+    w.g.edit("dentist1", start={"dateTime": at(TOMORROW, 17).isoformat(), "timeZone": TZ},
+             end={"dateTime": at(TOMORROW, 18).isoformat(), "timeZone": TZ})
+    settle(w, 6)
+    assert copies(w.ic, "Dane - Dentist") == {path: ("Dane - Dentist", at(TOMORROW, 17), at(TOMORROW, 18))}
+    # A new event inside the trip gets no copy.
+    w.g.put(timed("pt1", "PT", at(TOMORROW + timedelta(days=1), 9), at(TOMORROW + timedelta(days=1), 10)))
+    settle(w)
+    assert copies(w.ic, "Dane - PT") == {}
+    assert [v[0] for v in copies(w.ic).values()].count("Dane - away") == 1
+
+
+def test_a_trip_over_a_day_with_no_copy_adds_none(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW, TOMORROW + timedelta(days=2)))
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    activate(w)
+    assert copies(w.ic, "Dane - Dentist") == {}
+    assert [v[0] for v in copies(w.ic).values()] == ["Dane - away"]
+
+
+def test_take_over_keeps_an_old_copiers_copy_inside_a_trip(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW, TOMORROW + timedelta(days=2)))
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    proof_passed(w)
+    tick(w)
+    path = old_copy(w, 4, "Dane - Dentist", at(TOMORROW, 15), at(TOMORROW, 16), key=copy_key(w, "Dentist"))
+    activate(w)
+    assert path in w.ic.events and copies(w.ic, "Dane - Dentist") == {}, "adopted where it is, not taken off"
+    owned = {r.role: r for r in store(w).owned_in(FAMILY, live_only=True).values()}
+    assert caldav.href_path(owned["copy"].ext_id) == path

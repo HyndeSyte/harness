@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import message_rules
+from harness import family_copy
 from harness.sync_model import (ATTEND, COPY, DRIVE_BACK, DRIVE_THERE, FAMILY, IMPOSSIBLE, KIDS, MAYBE, PERSONAL,
                                 SCHOOL_DROP, SCHOOL_PICK, TRIP, UNCLASSIFIED, UNPLACED, Src, want_key)
 from harness.sync_plan import Cfg, World, parse_work_hours, plan
@@ -43,8 +44,9 @@ def fam(uid, title, start, end, location="", **kw) -> Src:
     return Src(FAMILY, uid, "", start, end, all_day, title, location, calendar_name="Family", **kw)
 
 
-def run(personal=(), family=(), classes=None, exceptions=(), now=NOW, cfg=CFG):
-    world = World(list(personal), list(family), dict(classes or {}), frozenset(exceptions), cfg, now)
+def run(personal=(), family=(), classes=None, exceptions=(), now=NOW, cfg=CFG, kept=()):
+    world = World(list(personal), list(family), dict(classes or {}), frozenset(exceptions), cfg, now,
+                  frozenset(kept))
     return plan(world, drive=lambda a, b: DRIVES.get(frozenset({a, b})), place=PLACES.get)
 
 
@@ -128,6 +130,19 @@ def test_trip_is_one_block_and_quiets_copies_school_runs_and_drives():
     assert k(KIDS, kids) in p.wants                              # she's still out
     assert k(DRIVE_THERE, after, "there") in p.wants
     assert not p.issues
+
+
+def test_a_copy_inside_a_trip_already_on_family_is_followed_and_one_not_there_is_never_added():
+    doctor = mine("doc", "Doctor", at(15, 10), at(15, 11), CLINIC)
+    moved = mine("doc", "Doctor", at(15, 14), at(15, 15), CLINIC)
+    assert k(COPY, doctor) not in run([STAY, FLIGHT, doctor]).wants            # not there: never added
+    # The sync's own copy is there (its want key): kept, and it follows the event.
+    p = run([STAY, FLIGHT, moved], kept={k(COPY, doctor)})
+    assert span(p, k(COPY, moved)) == (at(15, 14).astimezone(UTC), at(15, 15).astimezone(UTC))
+    # The old copier's copy is there (its copy key, family_copy._key): the same.
+    p = run([STAY, FLIGHT, doctor], kept={family_copy._key(doctor.occurrence())})
+    assert span(p, k(COPY, doctor)) == (at(15, 10).astimezone(UTC), at(15, 11).astimezone(UTC))
+    assert k(COPY, FLIGHT) not in p.wants
 
 
 # -- rules 2 and 7: kids and maybe-busy blocks -------------------------------------------------------
