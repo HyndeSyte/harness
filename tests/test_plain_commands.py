@@ -898,10 +898,25 @@ def test_a_standing_phrase_about_one_event_never_clears_a_series_change_for_anot
     pt = [c for c in run if c["title"] == "PT"]
     assert [c["op"] for c in pt] == ["remove", "add"] and all(c["days"] == "" for c in pt)   # PT: that one day
     assert len(notes) == 2 and all("PT" in n for n in notes)
-    # A bounded series and a plain move stay as they are, phrase or not.
+    # A plain move stays as it is, phrase or not; a bounded series is judged like any other (below).
     bounded = {**soccer, "until": "2026-12-15"}
     move = change("gmail", "move", "PT", start=at(11, 30).isoformat(), end=at(12, 30).isoformat())
-    assert scope_guard([bounded, move], "soccer Tuesdays until Dec 15, and PT at 11:30") == ([bounded, move], [], [])
+    assert scope_guard([bounded, move], "soccer every Tuesday until Dec 15, and PT at 11:30") == ([bounded, move],
+                                                                                                  [], [])
+
+
+def test_a_series_with_an_end_date_still_needs_his_words_to_repeat():
+    from harness.calendar_change import reaches_past_one_day, scope_guard
+    soccer = {"calendar": "gmail", "op": "add_series", "title": "Soccer", "dates": "",
+              "start": at(17, day=17).isoformat(), "end": at(18, day=17).isoformat(), "days": "TU",
+              "until": "2027-03-30", "location": "", "every": "1", "kind": ""}
+    assert reaches_past_one_day(soccer)
+    # "add soccer Tuesday" built as a weekly series until a date: never written as a series without his words.
+    run, decide, notes = scope_guard([soccer], "add soccer Tuesday")
+    assert [c["op"] for c in run] == ["add"] and run[0]["until"] == "" and run[0]["days"] == ""
+    assert notes == ["Only the first day of Soccer: your message didn't say it repeats."]
+    # His words say it repeats and name it: the series goes through, end date and all.
+    assert scope_guard([soccer], "add soccer every Tuesday until March") == ([soccer], [], [])
 
 
 def test_two_undo_that_in_a_row_undo_one_change(m):

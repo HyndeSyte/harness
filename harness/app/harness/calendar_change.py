@@ -1383,7 +1383,8 @@ _STANDING = re.compile(
     rf"\b(?:every|each)\s+(?:other\s+|second\s+)?(?:{_WEEKDAY}|week(?:day)?s?|day|month)\b"
     r"|\bevery\s+(?:\d|two|three|four)\s+weeks\b|\b(?:bi-?)?weekly\b|\bgoing\s+forward\b|\bfrom\s+now\s+on\b"
     r"|\buntil\s+further\s+notice\b|\b(?:the\s+)?(?:whole|entire)\s+series\b|\ball\s+future\b|\bno\s+longer\b")
-# What only reaches past one day: these ops, and add_series with no last day.
+# What reaches past one day: these ops, and every add_series, with a last day or not (a series with an end date
+# still writes more than the one day he named).
 STANDING_OPS = ("end_series", "rule", "remove_runs")
 
 
@@ -1397,7 +1398,7 @@ def standing_phrase(text: str) -> str:
 
 
 def reaches_past_one_day(c: dict) -> bool:
-    return c.get("op") in STANDING_OPS or (c.get("op") == "add_series" and not c.get("until"))
+    return c.get("op") in STANDING_OPS or c.get("op") == "add_series"
 
 
 _SCOPE_STOP = frozenset({"the", "and", "for", "with", "from", "his", "her", "our", "my", "a", "an", "at", "to", "of",
