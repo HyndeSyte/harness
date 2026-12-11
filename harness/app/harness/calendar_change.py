@@ -1383,7 +1383,8 @@ _STANDING = re.compile(
     rf"\b(?:every|each)\s+(?:other\s+|second\s+)?(?:{_WEEKDAY}|week(?:day)?s?|day|month)\b"
     r"|\bevery\s+(?:\d|two|three|four)\s+weeks\b|\b(?:bi-?)?weekly\b|\bgoing\s+forward\b|\bfrom\s+now\s+on\b"
     r"|\buntil\s+further\s+notice\b|\b(?:the\s+)?(?:whole|entire)\s+series\b|\ball\s+future\b|\bno\s+longer\b")
-# What only reaches past one day: these ops, and add_series with no last day.
+# What reaches past one day: these ops, and every add_series, with a last day or not (a series with an end date
+# still writes more than the one day he named).
 STANDING_OPS = ("end_series", "rule", "remove_runs")
 
 
@@ -1397,19 +1398,49 @@ def standing_phrase(text: str) -> str:
 
 
 def reaches_past_one_day(c: dict) -> bool:
-    return c.get("op") in STANDING_OPS or (c.get("op") == "add_series" and not c.get("until"))
+    return c.get("op") in STANDING_OPS or c.get("op") == "add_series"
+
+
+_SCOPE_STOP = frozenset({"the", "and", "for", "with", "from", "his", "her", "our", "my", "a", "an", "at", "to", "of",
+                         "on", "in"})
+_SCOPE_RUN_WORDS = frozenset({"school", "run", "runs", "pickup", "pickups", "dropoff", "dropoffs", "drop"})
+
+
+def _scope_words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9']+", (text or "").casefold().replace("\u2019", "'"))
+            if len(w) > 2 and w not in _SCOPE_STOP}
+
+
+def _names_it(title_words: set[str], clause_words: set[str]) -> bool:
+    """A word of the change's title in the clause, a plural "s" either way allowed."""
+    return any(w in clause_words or f"{w}s" in clause_words or (w.endswith("s") and w[:-1] in clause_words)
+               for w in title_words)
+
+
+def standing_for(c: dict, his: str) -> bool:
+    """Review fix: his words say this one change reaches past one day: a clause no negating word turns holds both
+    a standing phrase and a word from this change's own title (school-run words for school runs). One phrase about
+    one event never clears a series change for another ("PT this week; from now on soccer is Tuesdays")."""
+    title = _scope_words(c.get("title", ""))
+    if c.get("op") in ("rule", "remove_runs"):
+        title |= _SCOPE_RUN_WORDS
+    if not title:
+        return False
+    for clause in _clauses(his or ""):
+        if _STANDING.search(clause) and not _NEGATING.search(clause) and _names_it(title, _scope_words(clause)):
+            return True
+    return False
 
 
 def scope_guard(changes: list[dict], his: str) -> tuple[list[dict], list[dict], list[str]]:
     """0.28.0: Cain's changes held to his own words. (to run, to decide on one card, a line for each change taken as
-    one day). Without a standing phrase in his message: a series with no end becomes one add of its first day; a
+    one day). Each change that reaches past one day is judged on its own (standing_for): without a clause of his
+    holding a standing phrase and a word of its title, a series with no end becomes one add of its first day; a
     series ended from a day on becomes a removal of that one day; a standing rule or school runs taken off by a rule
     waits for his choice on one card. Single-day words ("I'm off the hook Tuesday") never become every Tuesday."""
-    if standing_phrase(his):
-        return list(changes), [], []
     run, decide, notes = [], [], []
     for c in changes:
-        if not reaches_past_one_day(c):
+        if not reaches_past_one_day(c) or standing_for(c, his):
             run.append(c)
         elif c["op"] == "add_series":
             run.append({**c, "op": "add", "days": "", "until": "", **({"every": ""} if "every" in c else {})})
@@ -9451,9 +9482,18 @@ class CalendarChange:
             ids = self._family_ids(job["id"])
             where = f" AND x.job_id IN ({','.join('?' * len(ids))})"
             args = tuple(ids)
-        row = self.ledger.db.execute(
-            "SELECT x.* FROM calendar_changes x WHERE x.undo_state='open'" + where
-            + " ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1", args).fetchone()
+        if not where:
+            # Review fix: "last" is the newest change whose undo is open or already under way, so a second "undo
+            # that" while the first is requested or settling never reaches past it to the next older change.
+            row = self.ledger.db.execute(
+                "SELECT x.* FROM calendar_changes x WHERE x.undo_state IN ('open','requested','undoing','settling')"
+                " ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1").fetchone()
+            if row is not None and row["undo_state"] != "open":
+                return "undoing", "That undo is already under way.", None
+        else:
+            row = self.ledger.db.execute(
+                "SELECT x.* FROM calendar_changes x WHERE x.undo_state='open'" + where
+                + " ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1", args).fetchone()
         if row is None:
             busy = self.ledger.db.execute(
                 "SELECT 1 FROM calendar_changes x WHERE x.undo_state IN ('requested','settling')" + where + " LIMIT 1",

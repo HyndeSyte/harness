@@ -10,6 +10,10 @@ that event, its organizer. So it is applied with no card, but only when every on
 - an event with that UID is already on his Gmail calendar, not repeating;
 - the email's From address is exactly the ORGANIZER the update names, and exactly the organizer of the event already on
   his calendar (the addresses compared whole, ignoring case; never by domain);
+- the email is authentic: Gmail's own verdict (the topmost Authentication-Results header from mx.google.com) shows
+  dmarc=pass for the From address's domain, or dkim=pass signed by that domain or a parent of it. Both From and
+  ORGANIZER are written by the sender, and Gmail lets a forged From reach the inbox when the domain doesn't enforce
+  DMARC, so without this anyone could move his events;
 - its SEQUENCE is higher than the event's own;
 - the email's Message-ID was never applied before (replay-protected in the ledger).
 
@@ -22,6 +26,7 @@ import email
 import email.policy
 import hashlib
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from email.utils import getaddresses
@@ -34,6 +39,7 @@ log = logging.getLogger(__name__)
 METHODS = ("REQUEST", "CANCEL")
 MAX_PARTS = 4
 MAX_ICS = 100_000
+AUTHSERV = "mx.google.com"         # whose Authentication-Results are believed: Gmail's own, the topmost
 SEEN = "imip_seen:"                    # + a hash of the email's Message-ID: applied (or turned down) once
 
 
@@ -56,12 +62,106 @@ def _address(value: str) -> str:
     return v.strip().lower()
 
 
-def sender(raw: bytes) -> tuple[str, str]:
-    """(the From address, lower case, or "" when there isn't exactly one; the Message-ID)."""
+def _uncomment(text: str) -> str:
+    """An Authentication-Results value with its (comments) taken out, nested ones too; quoted strings kept."""
+    out, depth, quoted, escaped = [], 0, False, False
+    for ch in text:
+        if escaped:
+            escaped = False
+            if depth == 0:
+                out.append(ch)
+            continue
+        if ch == "\\":
+            escaped = True
+            if depth == 0:
+                out.append(ch)
+            continue
+        if quoted:
+            quoted = ch != '"'
+            out.append(ch)
+        elif ch == '"' and depth == 0:
+            quoted = True
+            out.append(ch)
+        elif ch == "(":
+            depth += 1
+        elif ch == ")" and depth:
+            depth -= 1
+        elif depth == 0:
+            out.append(ch)
+    return "".join(out)
+
+
+def _split(text: str) -> list[str]:
+    """Split at each ; outside a quoted string, so a quoted value (an envelope sender, say) can't add a result."""
+    out, cur, quoted, escaped = [], [], False, False
+    for ch in text:
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quoted:
+            escaped = True
+        elif ch == '"':
+            quoted = not quoted
+        elif ch == ";" and not quoted:
+            out.append("".join(cur))
+            cur = []
+            continue
+        cur.append(ch)
+    out.append("".join(cur))
+    return out
+
+
+_TOKEN = re.compile(r'([A-Za-z0-9_.\-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^\s;"]*)')
+
+
+def _results(value: str) -> tuple[str, list[tuple[str, str, dict[str, str]]]]:
+    """(the authserv-id, lower case; each result as (method, result, {property: value})), from one
+    Authentication-Results header (RFC 8601)."""
+    pieces = _split(_uncomment(" ".join(str(value).split())))
+    head = pieces[0].split()
+    authserv = head[0].strip().lower() if head else ""
+    out = []
+    for piece in pieces[1:]:
+        found = [(k.lower(), v.strip('"').strip()) for k, v in _TOKEN.findall(piece)]
+        if not found:
+            continue
+        (method, result), props = found[0], {k: v.lower() for k, v in found[1:]}
+        out.append((method, result.lower(), props))
+    return authserv, out
+
+
+def _authentic(msg, addr: str) -> bool:
+    """Whether Gmail vouches for the From address's domain: the topmost Authentication-Results header whose
+    authserv-id is mx.google.com shows dmarc=pass with header.from that domain, or dkim=pass with header.d (or, when
+    Gmail names no header.d, the domain of header.i, which is always header.d or under it) that domain or a parent of
+    it. Any header further down, or from anyone else, could have been written by the sender, so it is never read."""
+    domain = addr.rpartition("@")[2].strip().lower().rstrip(".")
+    if not addr or not domain:
+        return False
+    for value in msg.get_all("Authentication-Results", []):
+        authserv, results = _results(value)
+        if authserv != AUTHSERV:
+            continue
+        for method, result, props in results:
+            if result != "pass":
+                continue
+            if method == "dmarc" and props.get("header.from", "").rstrip(".") == domain:
+                return True
+            if method == "dkim":
+                signer = props.get("header.d") or props.get("header.i", "").rpartition("@")[2]
+                signer = signer.rstrip(".")
+                if signer and (domain == signer or domain.endswith("." + signer)):
+                    return True
+        return False
+    return False
+
+
+def sender(raw: bytes) -> tuple[str, str, bool]:
+    """(the From address, lower case, or "" when there isn't exactly one; the Message-ID; whether the email is
+    authentic for that address's domain, by Gmail's own Authentication-Results (_authentic))."""
     msg = email.message_from_bytes(raw, policy=email.policy.compat32)
     froms = getaddresses(msg.get_all("From", []))
     addr = froms[0][1].strip().lower() if len(froms) == 1 and "@" in froms[0][1] else ""
-    return addr, str(msg.get("Message-ID", "") or "").strip()
+    return addr, str(msg.get("Message-ID", "") or "").strip(), _authentic(msg, addr)
 
 
 def parts(raw: bytes) -> list[str]:
@@ -126,10 +226,13 @@ def _side(when) -> dict:
     return {"date": when.isoformat()}
 
 
-def check(inv: Invite, frm: str, event: dict | None) -> str:
-    """Why this update can't be applied, or "" when it can (see the module's list)."""
+def check(inv: Invite, frm: str, event: dict | None, authenticated: bool) -> str:
+    """Why this update can't be applied, or "" when it can (see the module's list). authenticated is sender()'s third
+    value."""
     if not frm or not inv.organizer or frm != inv.organizer:
         return "it isn't from the event's organizer"
+    if not authenticated:
+        return "Gmail found no passing DMARC or DKIM for the organizer's domain"
     if event is None or event.get("status") == "cancelled":
         return "no event with that id is on his calendar"
     if event.get("recurringEventId") or event.get("recurrence"):
@@ -145,16 +248,20 @@ def check(inv: Invite, frm: str, event: dict | None) -> str:
     return ""
 
 
-def apply(google, address: str, inv: Invite, frm: str, tz: str) -> tuple[str, str]:
+def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: bool) -> tuple[str, str]:
     """(outcome, a line for him). Outcome: "done", "skipped" (the update doesn't qualify; nothing written) or
-    "unknown" (his calendar couldn't be read or didn't answer)."""
+    "unknown" (his calendar couldn't be read or didn't answer). authenticated is sender()'s third value: an email
+    Gmail doesn't vouch for is turned down before his calendar is even read."""
+    if not authenticated:
+        log.info("invitation update for one event not applied: %s", check(inv, frm, None, authenticated))
+        return "skipped", ""
     found = google.by_ical_uid(address, inv.uid)
     if found is None:
         return "unknown", ""
     event = found[0] if len(found) == 1 else None
     if len(found) > 1:
         return "skipped", ""
-    why = check(inv, frm, event)
+    why = check(inv, frm, event, authenticated)
     if why:
         log.info("invitation update for one event not applied: %s", why)
         return "skipped", ""
