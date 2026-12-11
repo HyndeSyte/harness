@@ -4,7 +4,7 @@
 # It also listens on 8100 for Family calendar pushes from Home Assistant, on
 # the internal add-on network only (no host port is mapped; see family.py).
 name: Harness
-version: "0.27.4"
+version: "0.28.0"
 slug: harness
 description: >-
   The calendar specialist behind Cain on Discord, with Claude and GPT as engines. A small
@@ -47,6 +47,10 @@ timeout: 30
 # clean start; off again, blocks are written as before.
 # his_calendar: the address of his own Gmail calendar among those on the Harness page. Empty (the default)
 # takes the one holding Harness's own blocks, else the one Gmail calendar read.
+# sync_mode: the one calendar sync (0.28.0). shadow (the default) reads and plans, tests itself on his
+# calendars with "Sync test" events, and takes over from the old copiers once that passes; off stops it
+# and hands back to them.
+# work_hours: when his work calendar counts, for blocks from Family events: "Mon-Fri 08:00-18:00".
 options:
   family_copy_name: ""
   family_to_gmail: ""
@@ -61,6 +65,8 @@ options:
   own_drive_dry_run: true
   remove_all_blocks: false
   his_calendar: ""
+  sync_mode: "shadow"
+  work_hours: "Mon-Fri 08:00-18:00"
 schema:
   family_copy_name: str?
   family_to_gmail: str?
@@ -75,3 +81,5 @@ schema:
   own_drive_dry_run: bool?
   remove_all_blocks: bool?
   his_calendar: str?
+  sync_mode: list(shadow|off)?
+  work_hours: str?

@@ -117,7 +117,10 @@ class Issue:                    # a health item the planner raises
 
 Inputs:
 - `World(personal: list[Src], family: list[Src], classes: dict[source key -> cls],
-  exceptions: set[tuple[role, day, source key]], cfg: Cfg, now)`.
+  exceptions: set[tuple[role, day, source key]], cfg: Cfg, now, kept: frozenset[str] = frozenset())`.
+  `kept`: the copies already on Family, as want keys (the sync's live copies) and copy keys
+  (`family_copy._key`, the old copier's live copies). A copy inside a trip is planned only when it is
+  in `kept`: followed if already there, never added.
 - `drive(origin, dest) -> float | None` (minutes, from cache only).
 - `place(location) -> str | None` (address, `"online"`, or None when unresolved).
 

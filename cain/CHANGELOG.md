@@ -1,12 +1,24 @@
 # Changelog
 
-## 0.28.11
+## 0.29.1
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.29.0
+
+- Cain now builds each calendar change from your words and hands it to Harness, which makes it straight away. He tells you "Done" with what changed, and shows a card only when the choice is yours alone, at most one per message.
+- Say "undo that" to put your last change back, or name the message whose change to undo.
+- An email that would change your plan comes as one card with Apply and Leave it; an invitation update from the event's own organizer is applied for you.
+- Fixed after review: when your answer to his question is what makes a change repeat, Cain hands it over with that answer, and he passes your message with every undo.
+
+## 0.28.11
+
+- Nothing you'll notice yet: part 7 of 8 of the one calendar sync. Cain's handover tool can now carry a change he built and an undo, but he doesn't use them until part 8.
+- Fixed after review: the handover tool refuses an undo without your message asking for it, and a handover carrying both a change and an undo.
 
 ## 0.28.10
 
