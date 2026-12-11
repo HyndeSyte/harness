@@ -93,6 +93,7 @@ class SyncEngine:
         self._failed: set[str] = set()              # calendars whose last read failed: nothing comes off there
         self._unread_said: frozenset = frozenset()  # (cal, resource, reason) last logged as unreadable
         self._blind_said: frozenset = frozenset()   # (cal, resource) unreadable and tied to no uid, last logged
+        self._read_clean: set[str] = set()          # calendars read in full or to date since the last cycle, no failure after
 
     # -- what the controller asks ------------------------------------------------------------------
     def holds_old(self) -> bool:
@@ -244,9 +245,11 @@ class SyncEngine:
             self._raise_once(Issue(key, "read", f"Calendar sync couldn't read {name}: "
                                                 f"{got.why or 'no answer'}.", now + READ_DUE[cal]))
             self._failed.add(cal)
+            self._read_clean.discard(cal)
             return False
         self.store.clear_health(key)
         self._failed.discard(cal)
+        self._read_clean.add(cal)
         self._read_at[cal] = now
         if got.unchanged and not got.full:
             return False
@@ -387,11 +390,16 @@ class SyncEngine:
         self._blind_said = now
 
     def _blind_health(self, plan: Plan, now: datetime) -> None:
-        """A calendar blind (see _say_blind) for over two hours: one health item, cleared when it reads clean."""
+        """A calendar blind (see _say_blind) for over two hours: one health item, cleared when it reads clean.
+        Cleared only on a clean read: one of that calendar that completed since the last cycle, with nothing failing
+        after it, and no unmapped unreadable resource. A failed, skipped or incomplete read keeps both."""
+        read = set(self._read_clean)
+        self._read_clean.clear()
         for cal in CALENDARS:
             key = f"blind|{cal}"
             since = self.store.blind_since(cal)     # kept in the store: a restart doesn't start the clock over
-            if cal not in plan.blind:
+            unsure = cal not in read and since is not None   # no clean read this cycle: still counted as blind
+            if cal not in plan.blind and not unsure:
                 if since is not None:
                     self.store.set_blind_since(cal, None)
                 self.store.clear_health(key)

@@ -1108,3 +1108,38 @@ def test_an_approval_never_sent_or_posted_sets_no_card_lifetime(ledger, clock):
     run(ledger, hours=2)
     status, said = expire(ledger, job2)
     assert status == "refused" and "lifetime" in said
+
+
+def test_pr227_r1_2_an_approval_ever_queued_keeps_its_lifetime_after_its_outbox_row_is_pruned(ledger, clock):
+    """Review round 1 of pull request 227: a card send leaves an ever-queued mark on each approval it binds, in the
+    same write, and outbox cleanup never takes it. Pruned from the outbox and never posted, it still sets a lifetime."""
+    job, pid = offer(ledger, [ADD_DENTIST], card=True, bind=False, ttl_s=7 * 24 * 3600)
+    [nonce] = [r["nonce"] for r in ledger.db.execute("SELECT nonce FROM approvals WHERE proposal_id=?", (pid,))]
+    assert ledger.get_meta(f"card_ever_queued:{nonce}") == "1"
+    ledger.db.execute("DELETE FROM outbox WHERE job_id=?", (job,))          # outbox cleanup took its row
+    clock.advance(days=8)
+    run(ledger, hours=2)
+    status, said = expire(ledger, job)
+    assert status == "refused" and "lifetime" in said
+
+
+def test_pr227_r1_2_an_old_approval_with_no_send_history_keeps_its_lifetime(ledger, clock):
+    """One made before this version first ran, never posted and with no outbox row: whether its card went can't be
+    shown, so its full lifetime is still waited out. One made after, never queued, sets none."""
+    job, pid = offer(ledger, [ADD_DENTIST], card=False, ttl_s=7 * 24 * 3600)
+    with ledger.tx() as db:
+        approvals.mint(ledger, proposal_id=pid, owner_user_id=4242, ttl_s=7 * 24 * 3600, db=db)
+    since = datetime.fromisoformat(ledger.get_meta("card_marks_since"))
+    ledger.db.execute("UPDATE approvals SET created_at=?, expires_at=? WHERE proposal_id=?",
+                      (iso(since - timedelta(days=1)), iso(since + timedelta(days=6)), pid))
+    clock.advance(days=8)
+    run(ledger, hours=2)
+    status, said = expire(ledger, job)
+    assert status == "refused" and "lifetime" in said
+    job2, pid2 = offer(ledger, [ADD_DENTIST], card=False, ttl_s=7 * 24 * 3600)
+    with ledger.tx() as db:
+        approvals.mint(ledger, proposal_id=pid2, owner_user_id=4242, ttl_s=7 * 24 * 3600, db=db)
+    clock.advance(days=8)
+    run(ledger, hours=2)
+    status, said = expire(ledger, job2)
+    assert status == "ok", said
