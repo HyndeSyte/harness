@@ -354,3 +354,124 @@ def test_the_read_window_compares_in_utc_in_the_repeated_hour():
           "end": {"dateTime": "2026-11-01T01:45:00-05:00"}}
     assert sync_read.expand_personal({"e1": json.dumps(ev)}, "owner@example.com", start, end,
                                      "America/New_York") == []
+
+
+# -- D. review round 1 -----------------------------------------------------------------------------------
+
+def _kept_for(w, uid):
+    return [r for r in store(w).exceptions() if r[0] == "kids" and sync_proof._uid_of(r[2]) == uid]
+
+
+def test_a_failed_runs_exception_stays_until_its_family_test_event_is_read_gone(w):
+    st = _until_step(w, 8)                           # its block was deleted by hand and kept off
+    fid = st["ids"]["family"]
+    assert _kept_for(w, fid)
+    ours = set(w.g.ours())
+    w.ic.fail_deletes = True                         # the Family test event's removal doesn't land
+    w.e.proof._finish(_state(w), w.clock(), False, "made to fail")
+    assert _kept_for(w, fid), "the exception stays while the Family test event may still be read"
+    plans = _count_plans(w)
+    settle(w, 35)                                    # over two plans (one every 15 minutes at least)
+    assert plans["plans"] >= 2
+    assert any(fid in p for p in w.ic.events), "the fixture is still on Family"
+    assert _kept_for(w, fid) and fid in w.e.proof.owed()
+    assert w.e.proof._block_read(fid) is None and set(w.g.ours()) == ours, "no new personal block"
+    # The removal lands: once an exact read shows the fixture gone, the entry and the exception go together.
+    w.ic.fail_deletes = False
+    for _ in range(60):
+        tick(w)
+        if fid not in w.e.proof.owed():
+            break
+    assert not any(fid in p for p in w.ic.events)
+    assert fid not in w.e.proof.owed() and not _kept_for(w, fid)
+    settle(w, 2)
+    assert w.e.proof._block_read(fid) is None and set(w.g.ours()) == ours
+
+
+def test_an_unparseable_copy_at_an_owned_copys_href_keeps_step_5_from_passing(w):
+    st = _until_step(w, 5)                           # both test events deleted on Gmail
+    gid = st["ids"]["one"]
+    [row] = [r for r in store(w).owned_in(FAMILY, live_only=True).values() if gid in r.source]
+    path = sync_read.caldav.href_path(row.href or row.ext_id)
+    w.ic.seed(path, "BEGIN:VCALENDAR\r\nthis is not a calendar\r\n")
+    settle(w, 4)                                     # inside the step's ten minutes
+    assert not w.e.proof._copies_of(st["ids"]["series"]), "the series' copies are gone"
+    assert _state(w)["step"] == 5 and "copies removed" not in _state(w)["times"]
+    assert w.e.proof._copies_of(gid) == [] and not w.e.proof._all_gone(gid)
+
+
+def test_an_unreadable_override_without_ical_uid_resolves_through_its_series():
+    view = {"ser1": json.dumps({"id": "ser1", "iCalUID": "ser1@google.com", "recurrence": ["RRULE:FREQ=DAILY"]}),
+            "ser1_20261212T210000Z": json.dumps({"id": "ser1_20261212T210000Z", "recurringEventId": "ser1",
+                                                 "start": {"dateTime": "the afternoon"}}),
+            "lost_20261212T210000Z": json.dumps({"id": "lost_20261212T210000Z", "recurringEventId": "lost"}),
+            "junk": "not json"}
+    uids, unmapped = sync_read.resolve_uids(PERSONAL, view, {"ser1_20261212T210000Z", "lost_20261212T210000Z",
+                                                             "junk"})
+    assert uids == {"ser1@google.com"}
+    assert unmapped == {"lost_20261212T210000Z", "junk"}
+    fam = {"/f/a.ics": _unreadable_ics("a1", "X"), "/f/b.ics": "BEGIN:VCALENDAR\r\nnothing\r\n"}
+    assert sync_read.resolve_uids(FAMILY, fam, {"/f/a.ics", "/f/b.ics"}) == ({"a1"}, {"/f/b.ics"})
+
+
+def test_an_unreadable_changed_day_without_ical_uid_keeps_its_copy(w, monkeypatch):
+    activate(w)
+    first = datetime.combine(TOMORROW, datetime.min.time(), CT).replace(hour=15)
+    w.g.put(timed("dent1", "Dentist", first, first + timedelta(hours=1), recurrence=["RRULE:FREQ=DAILY;COUNT=3"]))
+    settle(w)
+    assert len(copies(w.ic)) == 3
+    second = first + timedelta(days=1)
+    oid = f"dent1_{second.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}"
+    w.g.put({"id": oid, "recurringEventId": "dent1", "summary": "Dentist",
+             "originalStartTime": {"dateTime": second.isoformat(), "timeZone": "America/Chicago"},
+             "start": {"dateTime": "the afternoon", "timeZone": "America/Chicago"},
+             "end": {"dateTime": "later", "timeZone": "America/Chicago"}})
+    del w.g.events[oid]["iCalUID"]                   # Google left it out of the changed day
+    deletes = [x for x in w.ic.log if x[0] == "DELETE"]
+    settle(w, 20)
+    assert len(copies(w.ic)) == 3, "the changed day's copy stays while it can't be read"
+    assert [x for x in w.ic.log if x[0] == "DELETE"] == deletes
+
+
+def test_an_unmappable_unreadable_resource_stops_removals_on_the_other_calendar(w, monkeypatch, caplog):
+    classify(w, monkeypatch, {"Doctor visit": "kids"})
+    activate(w)
+    path = FAMILY_PATH + "doc1.ics"
+    w.ic.seed(path, fam_ics("doc1", "Doctor visit", at(TOMORROW, 10), at(TOMORROW, 11)))
+    settle(w)
+    [bid] = w.g.ours()
+    caplog.set_level(logging.INFO, logger="harness.sync")
+    # The event goes, and beside it a resource that can't be read and names no UID.
+    w.ic.remove(path)
+    w.ic.seed(FAMILY_PATH + "junk.ics", _unreadable_ics("x", "Junk").replace("UID:x\r\n", ""))
+    plans = _count_plans(w)
+    settle(w, 20)
+    assert plans["plans"] >= 2
+    assert bid in w.g.ours(), "its block isn't removed while the unreadable one can't be tied to a source"
+    assert store(w).owned_by_ext(bid).live
+    said = _warnings(caplog, "tied to their blocks")
+    assert len(said) == 1, [r.getMessage() for r in said]
+    # Once it reads (or goes), the removal goes ahead.
+    w.ic.remove(FAMILY_PATH + "junk.ics")
+    settle(w, 20)
+    assert bid not in w.g.ours()
+
+
+def test_cleanup_keeps_an_event_the_view_doesnt_show_while_an_exact_read_finds_it(w):
+    activate(w)
+    gid = sync_proof._id("elsewhere", "one")
+    far = datetime.combine(TOMORROW, datetime.min.time(), CT).replace(hour=20) + timedelta(days=200)
+    w.g.put(timed(gid, "Sync test PT", far, far + timedelta(minutes=30)))
+    settle(w)
+    w.e.store.remove_source(PERSONAL, gid)           # out of the view, still on the calendar
+    w.g.fail["DELETE"] = 500
+    w.e.proof._owe(PERSONAL, gid, w.clock())
+    settle(w, 20)                                    # past a plan, so the sweep runs
+    assert gid in w.g.live()
+    assert gid in w.e.proof.owed(), "absence from the view never retires it"
+    del w.g.fail["DELETE"]
+    for _ in range(60):
+        tick(w)
+        if gid not in w.e.proof.owed():
+            break
+    assert gid not in w.g.live() and gid not in w.e.proof.owed()

@@ -98,6 +98,9 @@ class Plan:
     # Sources a read couldn't place, as "cal|uid" (source_of): every block owned for one is kept as
     # it is, with no want, no move and no removal, until it reads again (0.28.1).
     held: frozenset[str] = frozenset()
+    # Calendars with an unreadable resource that maps to no uid (sync_read.resolve_uids): its blocks
+    # can't be told apart, so no owned block on the other calendar is removed or moved while it lasts.
+    blind: frozenset[str] = frozenset()
 
     def holds(self, source: str) -> bool:
         return bool(self.held) and source_of(source) in self.held

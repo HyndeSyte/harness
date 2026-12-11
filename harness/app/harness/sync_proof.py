@@ -18,14 +18,17 @@ Copies need his first name in the settings; without it steps 1 to 4 are skipped 
 
 0.28.1: each attempt has ids of its own (a retry never reuses an id Google keeps for a deleted event)
 and fixes "tomorrow" and the work slot once, when it starts (a run across midnight doesn't shift them).
-Its checks look at the events read back from the calendars, not at the sync's own records. Every test
-event it asks to delete is kept on a list, across builds, until a read shows it gone, with a health item
-open while any remain. Its cleanup of the exception it made matches that run's exact ids only."""
+Its checks look at the events read back from the calendars, not at the sync's own records, and a copy
+that can't be read counts as still there. Every test event it asks to delete is kept on a list, across
+builds, until an exact read by its id shows it gone, with a health item open while any remain. The
+exception its hand delete made goes only with its Family test event's entry on that list, matched by
+that event's exact id."""
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
+import re
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -214,7 +217,9 @@ class Proof:
                 return self._go(s, now, 5)
             return self._timeout(s, now, "cancelling one day of a series didn't take only that day's copy off")
         if step == 5:
-            if not self._copies_of(ids["one"]) and not self._copies_of(ids["series"]):
+            read_at = e._read_at.get(FAMILY)
+            fresh = read_at is not None and read_at > datetime.fromisoformat(s["at"])
+            if fresh and self._all_gone(ids["one"]) and self._all_gone(ids["series"]):
                 self._took(s, now, "copies removed")
                 return self._go_family(s, now)
             return self._timeout(s, now, "deleting a Gmail event didn't take its Family copy off")
@@ -245,9 +250,12 @@ class Proof:
             self._remove_family(ids["family"])
             return self._go(s, now, 9)
         if step == 9:
-            if not self._family_present(ids["family"]):
+            uid = ids["family"]
+            if not self._family_present(uid) and self._exact(FAMILY, uid) == "gone":
                 self._took(s, now, "cleaned up")
-                self._drop_exceptions(s)
+                owed = self.owed()
+                owed.pop(uid, None)
+                self._keep_owed(owed, family_gone={uid})
                 return self._finish(s, now, True, "")
             return self._timeout(s, now, "its Family test event didn't go")
 
@@ -277,8 +285,8 @@ class Proof:
         log.info("sync self-test %s%s", "passed" if passed else "failed: ", why)
 
     def _clean(self, s: dict, now: datetime) -> None:
-        """Every test event it made, gone: the next cycles take their blocks off. Each is kept on the
-        cleanup list until a read shows it gone (sweep)."""
+        """Every test event it made, asked gone: the next cycles take their blocks off. Each is kept on the
+        cleanup list until an exact read shows it gone (sweep)."""
         e = self.engine
         address = e.address_fn()
         for k in ("one", "series"):
@@ -288,7 +296,8 @@ class Proof:
         if s["ids"].get("family"):
             self._owe(FAMILY, s["ids"]["family"], now)
             self._remove_family(s["ids"]["family"])
-        self._drop_exceptions(s)
+        # The exception its hand delete made stays until an exact read shows the Family test event gone
+        # (sweep): dropped sooner, a removal that failed would let the planner make the block again.
 
     def _remove_family(self, uid: str) -> None:
         href = self._family_href(uid)
@@ -297,15 +306,11 @@ class Proof:
             self.engine.client.remove_at(href, got.etag or None)
 
     def _drop_exceptions(self, s: dict) -> None:
-        """The exceptions this run's hand delete made: its own Family test event's, by exact id."""
+        """The exceptions this run's hand delete made: its own test events', by exact id."""
         mine = {v for k, v in (s.get("ids") or {}).items() if k in ("one", "series", "family") and v}
-        if not mine:
-            return
-        with self.ledger.tx() as db:
-            for r in db.execute("SELECT role, day, source FROM sync_exception").fetchall():
-                if _uid_of(r["source"]) in mine:
-                    db.execute("DELETE FROM sync_exception WHERE role=? AND day=? AND source=?",
-                               (r["role"], r["day"], r["source"]))
+        if mine:
+            with self.ledger.tx() as db:
+                _drop_exceptions_for(db, mine)
 
     # -- cleanup that outlives a run ------------------------------------------------------------------
     def owed(self) -> dict:
@@ -313,9 +318,23 @@ class Proof:
         return {k: v for k, v in _json(self.ledger.get_meta(CLEANUP)).items()
                 if isinstance(v, dict) and v.get("cal") in (PERSONAL, FAMILY) and v.get("asked")}
 
-    def _keep_owed(self, owed: dict) -> None:
+    def _keep_owed(self, owed: dict, family_gone: set[str] = frozenset()) -> None:
+        """The cleanup list as it now is; with it, in the same transaction, the exceptions of each Family
+        test event an exact read just showed gone (`family_gone`), so neither outlives the other."""
         with self.ledger.tx() as db:
             self.ledger.set_meta(CLEANUP, json.dumps(owed, sort_keys=True), db)
+            if family_gone:
+                _drop_exceptions_for(db, family_gone)
+
+    def _exact(self, cal: str, eid: str) -> str:
+        """One test event read by its exact id: "gone", "there", or "unknown" (no clear answer).
+        Google: gone when deleted (cancelled, 410) or never there (404). Family: gone on a 404."""
+        e = self.engine
+        if cal == PERSONAL:
+            how = e.google.gone_how(e.address_fn(), eid)
+            return "gone" if how in ("deleted", "never") else ("there" if how == "there" else "unknown")
+        got, _ = e.client.fetch(self._family_href(eid))
+        return "gone" if got.kind == "gone" else ("there" if got.kind == "ok" else "unknown")
 
     def _owe(self, cal: str, eid: str, now: datetime) -> None:
         owed = self.owed()
@@ -334,9 +353,12 @@ class Proof:
         return False
 
     def sweep(self, now: datetime) -> None:
-        """Each test event asked gone: off the list once a read made after the ask shows it gone; asked
-        again when such a read still shows it. Kept across builds. A health item stays open while any
-        remain."""
+        """Each test event asked gone, once a read of its calendar has been made since the ask: read by its
+        exact id (Google by id, Family by href). Off the list only when that read shows it gone and the
+        view no longer has it (a Family one takes its hand-delete exception with it, in the same
+        transaction); asked again when it is still there; kept as it is on any other answer. Absence from
+        the view alone never retires it: an event can leave the view's time range and still exist. Kept
+        across builds. A health item stays open while any remain."""
         owed = self.owed()
         if not owed:
             if self.store.health(CLEANUP_HEALTH) is not None:
@@ -344,21 +366,29 @@ class Proof:
             return
         e = self.engine
         changed = False
+        family_gone: set[str] = set()
         for eid, v in sorted(owed.items()):
             read_at = e._read_at.get(v["cal"])
             if read_at is None or read_at <= datetime.fromisoformat(v["asked"]):
                 continue                    # no read since it was asked gone: nothing is known yet
-            if not self._present(v["cal"], eid):
+            answer = self._exact(v["cal"], eid)
+            if answer == "gone":
+                if self._present(v["cal"], eid):
+                    continue                # gone, but the view still has it: the next read settles it
                 del owed[eid]
-            else:
+                if v["cal"] == FAMILY:
+                    family_gone.add(eid)
+            elif answer == "there":
                 if v["cal"] == PERSONAL:
                     e.google.drop(e.address_fn(), eid, None)
                 else:
                     self._remove_family(eid)
                 owed[eid] = {"cal": v["cal"], "asked": iso(now)}
+            else:
+                continue                    # no clear answer: kept, asked about again later
             changed = True
         if changed:
-            self._keep_owed(owed)
+            self._keep_owed(owed, family_gone)
         if owed:
             e._raise_once(Issue(CLEANUP_HEALTH, "cleanup", "Some of the calendar sync's test events aren't "
                                 "gone yet; it keeps taking them off.", now + CLEANUP_DUE))
@@ -383,21 +413,47 @@ class Proof:
     def _copies_of(self, gid: str) -> list:
         """The Family copies of this test event as the last Family read shows them (read back, not the
         sync's records): each one of ours whose sync key names a copy of it, and isn't cancelled."""
-        out = []
+        return self._copy_reads(gid)[0]
+
+    def _all_gone(self, gid: str) -> bool:
+        """No copy of this test event left on Family as the last read shows it: none present, and none
+        that can't be read (an unreadable copy is never taken as gone)."""
+        present, unreadable = self._copy_reads(gid)
+        return not present and not unreadable
+
+    def _copy_reads(self, gid: str) -> tuple[list, list]:
+        """(present, unreadable) copies of this test event in the last Family read. Present: parsed, ours,
+        its sync key naming a copy of it, not cancelled. Unreadable: a resource at the href of a copy the
+        sync owns for it, or whose sync key line names one, that can't be parsed or placed."""
+        known = {caldav.href_path(r.href or r.ext_id) for r in self.store.owned_in(FAMILY).values()
+                 if r.role == COPY and gid in r.source and (r.href or r.ext_id)}
+        present, unreadable = [], []
         for rid, raw in sorted(self.engine._views()[FAMILY].items()):
+            named = _names_copy(raw, gid)
             try:
                 _, events = ical.parse_calendar(raw)
-            except (ical.Unreadable, ValueError):
+            except (ical.Unreadable, ValueError, TypeError):
+                if rid in known or named:
+                    unreadable.append(rid)
                 continue
             if len(events) != 1 or events[0].first(caldav.MARKER) is None:
+                if rid in known or named:
+                    unreadable.append(rid)
                 continue
             key = events[0].first(caldav.SYNC_KEY)
             if key is None or not ical.unescape(key.value).startswith(f"{COPY}|") or gid not in key.value:
+                if rid in known:
+                    unreadable.append(rid)
                 continue
-            block = caldav_block(raw)
-            if block is not None and not block.cancelled:
-                out.append(block)
-        return out
+            try:
+                block = caldav_block(raw)
+            except (ical.Unreadable, ValueError, TypeError):
+                block = None
+            if block is None:
+                unreadable.append(rid)
+            elif not block.cancelled:
+                present.append(block)
+        return present, unreadable
 
     def _copy_at(self, gid: str, start: datetime) -> bool:
         def utc(v):
@@ -427,6 +483,24 @@ class Proof:
 
     def _family_present(self, uid: str) -> bool:
         return any(uid in rid for rid in self.engine._views()[FAMILY])
+
+
+_KEY_LINE = re.compile(r"^" + re.escape(caldav.SYNC_KEY) + r"(?:;[^:\r\n]*)?:(.*?)\r?$", re.M | re.I)
+
+
+def _names_copy(raw: str, gid: str) -> bool:
+    """Whether this resource's text has a sync key line naming a copy of this test event, read as text
+    (the whole of it may not parse)."""
+    text = re.sub(r"\r?\n[ \t]", "", raw or "")
+    return any(m.group(1).startswith(f"{COPY}|") and gid in m.group(1) for m in _KEY_LINE.finditer(text))
+
+
+def _drop_exceptions_for(db, uids: set[str]) -> None:
+    """The hand-delete exceptions whose source names exactly one of these uids."""
+    for r in db.execute("SELECT role, day, source FROM sync_exception").fetchall():
+        if _uid_of(r["source"]) in uids:
+            db.execute("DELETE FROM sync_exception WHERE role=? AND day=? AND source=?",
+                       (r["role"], r["day"], r["source"]))
 
 
 def _uid_of(source: str) -> str:

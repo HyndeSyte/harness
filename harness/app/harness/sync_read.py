@@ -457,21 +457,45 @@ _UID_LINE = re.compile(r"^UID(?:;[^:\r\n]*)?:(.+?)\r?$", re.M)
 
 def source_uids(cal: str, view: dict[str, str], rids) -> set[str]:
     """The uids (as sync_model.Src.uid has them) of the events held in these resources, for resources a
-    read couldn't place: each block owned for one of them is kept as it is (0.28.1). Personal: a
-    Google id gives its iCalUID, and a series' changed days theirs. Family: the UID lines of the .ics,
-    read as text, since the whole of it may not parse."""
+    read couldn't place: each block owned for one of them is kept as it is (0.28.1). See resolve_uids."""
+    return resolve_uids(cal, view, rids)[0]
+
+
+def resolve_uids(cal: str, view: dict[str, str], rids) -> tuple[set[str], set[str]]:
+    """The uids of the events held in these unreadable resources, and the resources no uid could be found
+    for. Personal: a Google id gives its iCalUID; a changed day without one gives its series' (through
+    recurringEventId, when the series was read); a series gives its changed days' too. Family: the UID
+    lines of the .ics, read as text, since the whole of it may not parse. A resource left unmapped can't
+    be tied to its blocks, so the engine makes no removals or moves on the other calendar while it lasts."""
     wanted = set(rids)
     out: set[str] = set()
+    unmapped: set[str] = set()
     if cal == PERSONAL:
-        for rid, raw in view.items():
+        days: dict[str, set[str]] = {}
+        for raw in view.values():
             e = _json(raw)
-            if rid in wanted or str(e.get("recurringEventId") or "") in wanted:
-                uid = str(e.get("iCalUID") or "")
-                if uid:
-                    out.add(uid)
-        return out
-    for rid in wanted:
+            master, uid = str(e.get("recurringEventId") or ""), str(e.get("iCalUID") or "")
+            if master and uid:
+                days.setdefault(master, set()).add(uid)
+        for rid in sorted(wanted):
+            e = _json(view.get(rid) or "")
+            got = set(days.get(rid, ()))
+            uid = str(e.get("iCalUID") or "")
+            if not uid and e.get("recurringEventId"):
+                uid = str(_json(view.get(str(e["recurringEventId"])) or "").get("iCalUID") or "")
+            if uid:
+                got.add(uid)
+            if got:
+                out |= got
+            else:
+                unmapped.add(rid)
+        return out, unmapped
+    for rid in sorted(wanted):
         raw = view.get(rid) or ""
         text = re.sub(r"\r?\n[ \t]", "", raw)
-        out |= {m.group(1).strip() for m in _UID_LINE.finditer(text) if m.group(1).strip()}
-    return out
+        got = {m.group(1).strip() for m in _UID_LINE.finditer(text) if m.group(1).strip()}
+        if got:
+            out |= got
+        else:
+            unmapped.add(rid)
+    return out, unmapped

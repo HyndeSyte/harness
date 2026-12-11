@@ -113,8 +113,10 @@ class Issue:                    # a health item the planner raises
   (`reasons`). The engine maps each to its source uids (`sync_read.source_uids`) and plans with them
   held (`World.held`, `Plan.held`): no want for that source, and every block owned for it is left
   exactly as it is (no create, no move, no delete: `reconcile(held=...)` and `_may_delete` both say
-  no) until it reads again. Each one is logged with its resource and reason once, when the set of them
-  changes, not every cycle.
+  no) until it reads again. A Google changed day without an iCalUID takes its series' (through
+  `recurringEventId`). One that maps to no uid at all (`sync_read.resolve_uids`, `Plan.blind`) stops
+  every removal and move of owned blocks on the other calendar that cycle, as for an incomplete read.
+  Each one is logged with its resource and reason once, when the set of them changes, not every cycle.
 - The store keeps the **materialized source view** per calendar (one row per resource or event id,
   with its raw text or JSON and etag), so a delta read updates it in place and the planner always
   sees the whole horizon.
@@ -269,10 +271,11 @@ Rules:
   - Everything is removed after, and the result is kept in `sync_proof`.
   - 0.28.1: each attempt has ids of its own (`sync_proof_attempts`), and its "tomorrow" and work slot
     are fixed when it starts. Its checks read the events back from the calendars' views, not the
-    sync's own rows. Each test event it asks to delete stays on `sync_proof_cleanup`, across builds,
-    until a read after the ask shows it gone (asked again if a read still shows it), with the health
-    item `proof|cleanup` open meanwhile. The exception its hand delete made is removed by that run's
-    exact ids only.
+    sync's own rows; a copy that can't be parsed counts as present. Each test event it asks to delete
+    stays on `sync_proof_cleanup`, across builds, until an exact read (Google by id, Family by href)
+    shows it gone and the view no longer has it (asked again if it is still there, kept on any other
+    answer), with the health item `proof|cleanup` open meanwhile. The exception its hand delete made
+    is removed only with its Family test event's entry, in the same transaction, by exact id.
 - **Health:** each `Issue` and each engine problem becomes a `sync_health` row with a due time:
   - a calendar unread: Family 15 minutes, Personal 45 minutes
   - an incomplete read
