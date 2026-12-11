@@ -225,7 +225,8 @@ def test_chain_goes_home_between_when_there_is_time():
     gym = mine("g", "Gym", at(14, 11, 45), at(14, 12, 30), GYM)
     p = run([PT, gym])
     assert span(p, k(DRIVE_BACK, PT, "back")) == (at(14, 11), at(14, 11, 30))
-    assert span(p, k(DRIVE_THERE, gym, "there")) == (at(14, 11, 15), at(14, 11, 45))
+    # 0.28.1: the drive there starts no earlier than the drive back ends (rounded, they'd overlap).
+    assert span(p, k(DRIVE_THERE, gym, "there")) == (at(14, 11, 30), at(14, 11, 45))
 
 
 def test_impossible_transfer_gives_no_block_and_an_issue():
@@ -369,3 +370,78 @@ def test_every_word_he_can_see_keeps_to_his_standards():
     for text in texts:
         assert "—" not in text
         assert message_rules.verdict(message_rules.check(text)) == "pass", text
+
+
+# -- 0.28.1: drives in a tight gap, and the repeated hour --------------------------------------------
+
+NEAR_A = "3 Near Ln, Town, VA"
+NEAR_B = "4 Near Ln, Town, VA"
+
+
+def _run_near(personal, now=NOW):
+    drives = {frozenset({HOME, NEAR_A}): 7, frozenset({HOME, NEAR_B}): 7, frozenset({NEAR_A, NEAR_B}): 3}
+    places = {**PLACES, NEAR_A: NEAR_A, NEAR_B: NEAR_B}
+    world = World(list(personal), [], {}, frozenset(), CFG, now, frozenset())
+    return plan(world, drive=lambda a, b: drives.get(frozenset({a, b})), place=places.get)
+
+
+def _drives(p):
+    return sorted((w.start, w.end) for w in p.wants.values() if w.role in (DRIVE_THERE, DRIVE_BACK))
+
+
+def _no_overlap(spans):
+    return all(a[1] <= b[0] for a, b in zip(spans, spans[1:]))
+
+
+def test_a_gap_shorter_than_both_rounded_drives_never_overlaps_them():
+    # Home and back fits the 14 minutes as found (7 + 7), but each drive rounds up to 15.
+    first = mine("a", "Haircut", at(14, 10), at(14, 11), NEAR_A)
+    second = mine("b", "Bank", at(14, 11, 14), at(14, 12), NEAR_B)
+    p = _run_near([first, second])
+    assert span(p, k(DRIVE_BACK, first, "back")) == (at(14, 11), at(14, 11, 15))
+    assert k(DRIVE_THERE, second, "there") not in p.wants      # no room left after the drive back
+    assert _no_overlap(_drives(p)), _drives(p)
+
+
+def test_a_drive_there_starts_when_the_drive_back_ends():
+    first = mine("a", "Haircut", at(14, 10), at(14, 11), NEAR_A)
+    second = mine("b", "Bank", at(14, 11, 20), at(14, 12), NEAR_B)
+    p = _run_near([first, second])
+    assert span(p, k(DRIVE_BACK, first, "back")) == (at(14, 11), at(14, 11, 15))
+    assert span(p, k(DRIVE_THERE, second, "there")) == (at(14, 11, 15), at(14, 11, 20))
+    assert _no_overlap(_drives(p)), _drives(p)
+
+
+SUNDAY_NIGHT = Cfg(name="Dane", tz=TZ, home=HOME, work_days=frozenset({6}), work_start=time(0),
+                   work_end=time(1, 30), school_place=SCHOOL)
+
+
+def test_an_event_from_1_to_2_am_on_the_fall_back_night_is_compared_in_utc():
+    # 1 to 2 AM after the change (1:00 EST is 6:00 UTC): wholly after work ends at 1:30 EDT (5:30 UTC).
+    # By wall clock 1:00 is before 1:30, so a block from 6:00 to 5:30 UTC would be planned.
+    second = fam("k2", "Alyssa sleepover", at(1, 1, month=11, fold=1), at(1, 2, month=11))
+    # 1 to 2 AM read from the first 1:00 (EDT, 5:00 UTC): its first half hour is in work hours.
+    first = fam("k1", "Alyssa sleepover", at(1, 1, month=11), at(1, 2, month=11))
+    p = run(family=[second, first], classes={second.key: "kids", first.key: "kids"}, cfg=SUNDAY_NIGHT)
+    assert k(KIDS, second) not in p.wants
+    assert span(p, k(KIDS, first)) == (datetime(2026, 11, 1, 5, tzinfo=UTC), datetime(2026, 11, 1, 5, 30, tzinfo=UTC))
+    for w in p.wants.values():
+        assert w.end > w.start
+
+
+def test_an_event_ending_in_the_repeated_hour_counts_as_after_its_start():
+    # 1:30 EDT to 1:15 EST is 45 minutes, though 1:15 reads before 1:30 on the clock.
+    party = fam("a1", "School party", at(1, 1, 30, month=11), at(1, 1, 15, month=11, fold=1))
+    p = run(family=[party], classes={party.key: "attend"})
+    assert span(p, k(ATTEND, party)) == (datetime(2026, 11, 1, 5, 30, tzinfo=UTC),
+                                        datetime(2026, 11, 1, 6, 15, tzinfo=UTC))
+
+
+def test_unreadable_sources_are_held_with_no_want():
+    kids = fam("k", "Alyssa haircut", at(14, 13), at(14, 14))
+    world = World([PT], [kids], {kids.key: "kids"}, frozenset(), CFG, NOW, frozenset(),
+                  held=frozenset({"family|k", "personal|pt"}))
+    p = plan(world, drive=lambda a, b: DRIVES.get(frozenset({a, b})), place=PLACES.get)
+    assert p.held == frozenset({"family|k", "personal|pt"})
+    assert not [w for w in p.wants.values() if w.source in (kids.key, PT.key)]
+    assert p.holds(kids.key) and p.holds(PT.key) and not p.holds("family|other|")
