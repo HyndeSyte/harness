@@ -1,0 +1,277 @@
+# One sync (Harness 0.28.0): build spec
+
+This is the contract for the new calendar sync. Every module named here is new unless it says otherwise.
+The approved design is in the org record at `projects/family-calendar/11-one-sync/design.md`
+(revisions 1 to 7). This file is the part of that design this release builds.
+
+## What this release replaces, and what it keeps
+
+It replaces the **reading and writing** of derived blocks, which is the source of the owner's
+complaints:
+- Family copies (`family_copy.FamilyCopy._sync`).
+- Gmail blocks made from Family events, including kids blocks, school runs and drives
+  (`family_gmail.FamilyGmail._sync` and its write path).
+
+Those features read full windows every 30 minutes and each keeps its own state and guards. A Family
+change doesn't clean up Gmail blocks reliably, and a Gmail change doesn't reach Family reliably.
+
+It keeps, unchanged:
+- **What a copy is:** `family_copy.plan()` and `word_for()`, including trips (stay plus flights) and
+  the "Name - Word" titles.
+- **What a Family event means:** the stored judgments in `meaning` / `meaning_live` (no model is
+  called by the new code).
+- **Drive times:** `drive.Drives`, `places.PlaceBook`.
+- **The request path:** `calendar_change`, `family_add`, cards and handover. Phase 2 changes that, and
+  it is not in this release.
+
+## Modules (all under `harness/app/harness/`)
+
+| Module | Owns |
+| --- | --- |
+| `sync_model.py` | dataclasses shared by all sync modules (below) |
+| `sync_read.py` | incremental readers: Google (syncToken) and iCloud (ctag + sync-collection) |
+| `sync_plan.py` | the pure planner: sources + classes + exceptions + drive lookups -> wants + issues |
+| `sync_store.py` | the sync tables in the ledger, the write journal, cursors, exceptions, health items |
+| `sync_write.py` | reconcile wants against owned blocks for one calendar; conditional writes; read-back |
+| `sync_engine.py` | the cycle: single-flight, modes (off/shadow/active/rolled_back), adoption, proof, rollback |
+
+## Shared types (`sync_model.py`)
+
+```python
+PERSONAL = "personal"; FAMILY = "family"
+
+@dataclass(frozen=True)
+class Src:                      # one source occurrence, as read
+    cal: str                    # PERSONAL | FAMILY
+    uid: str                    # Google: the event's iCalUID; CalDAV: the VEVENT UID
+    inst: str                   # original occurrence key: ical._key(original start); "" for a single event
+    start: datetime | date
+    end: datetime | date
+    all_day: bool
+    title: str
+    location: str
+    transparent: bool
+    cancelled: bool             # status CANCELLED (Google) or a cancelled override (CalDAV)
+    organizer: str              # lower-cased address, "" if none
+    partstat: str               # the owner's answer, upper-cased; "" when he isn't on the guest list
+    ours: bool                  # a block this App made (old or new marks): never a source
+    ext_id: str = ""            # Google event id / CalDAV href, for diagnostics
+    @property
+    def key(self) -> str: return f"{self.cal}|{self.uid}|{self.inst}"
+    def occurrence(self) -> ical.Occurrence: ...   # for family_copy.plan / meaning, calendar name kept
+
+@dataclass(frozen=True)
+class Want:                     # one block that should exist
+    cal: str                    # target calendar
+    key: str                    # stable identity: f"{role}|{source key or trip key}|{leg}"
+    role: str                   # copy | trip | kids | attend | school_drop | school_pick | drive_there | drive_back
+    title: str
+    start: datetime | date
+    end: datetime | date
+    all_day: bool
+    source: str                 # the source key it follows ("" for none)
+    day: str                    # local date (YYYY-MM-DD) of the source occurrence, for exceptions
+
+@dataclass(frozen=True)
+class Issue:                    # a health item the planner raises
+    key: str                    # stable: f"{kind}|{source key}"
+    kind: str                   # unplaced | impossible | unclassified
+    detail: str                 # plain words, no ids, for his line
+    due: datetime               # when it must be resolved by (the event's start, at the latest)
+```
+
+## Reading (`sync_read.py`)
+
+- **Personal (Google Calendar API, service account, `google_cal.GoogleCalendar` transport):**
+  - `events.list` on his calendar address with `showDeleted=true` and `singleEvents=false`. The
+    first read has no token and pages to the end, keeping `nextSyncToken`. Later reads pass
+    `syncToken` and get only changes.
+  - HTTP 410 means the token expired: a full read again, and the stored source view is rebuilt
+    from it.
+  - Recurring masters are expanded locally with `ical.expand` over the horizon (today minus 1
+    day to today plus 70 days), using the RRULE, RDATE and EXDATE strings Google gives. Exceptions
+    (events with `recurringEventId`) replace their instance by `originalStartTime`.
+  - `status: cancelled` on an instance removes that instance. On a single event or a master, it
+    removes the event or the whole series.
+  - Blocks this App derived are marked `ours`: private extended property `harness` in
+    (`family_gmail`, `onesync`), or an id matching `hb…` or `hs…`. Events he asked to add (`cm…`)
+    and dates from his mail are his own events and count as sources.
+- **Family (iCloud CalDAV, `caldav.FamilyCalDav` transport):**
+  - First a PROPFIND for `getctag` and `sync-token`. An unchanged ctag means nothing to read.
+  - When it changed: REPORT `sync-collection` with the stored token. Changed hrefs are fetched with
+    `calendar-multiget` (the whole .ics, master plus every override). Removed hrefs (404 in the
+    report) drop that resource.
+  - With no token, or when the server refuses the token (403/409 valid-sync-token): a full
+    `calendar-query` of every VEVENT resource (not time-ranged), fetched whole.
+  - Each resource is expanded with `ical.window` over the horizon. Blocks this App made (an
+    `X-HARNESS-OWNED` property, or a UID starting `hx-`, `hs-` or `hm-`) are `ours`.
+- **Every read returns a `Read`:** `complete: bool`, `changed: set[str]` (the resource or event
+  ids that changed), `removed: set[str]` (proven removals: Google tombstones, sync-collection 404s),
+  plus the new cursor. An error, a non-2xx response or a partial page makes
+  `complete=False`. The engine then deletes nothing for that calendar and keeps its old view.
+- The store keeps the **materialized source view** per calendar (one row per resource or event id,
+  with its raw text or JSON and etag), so a delta read updates it in place and the planner always
+  sees the whole horizon.
+
+## Planning (`sync_plan.py`): pure, no I/O, no clock reads (now is passed in)
+
+Inputs:
+- `World(personal: list[Src], family: list[Src], classes: dict[source key -> cls],
+  exceptions: set[tuple[role, day, source key]], cfg: Cfg, now, kept: frozenset[str] = frozenset())`.
+  `kept`: the copies already on Family, as want keys (the sync's live copies) and copy keys
+  (`family_copy._key`, the old copier's live copies). A copy inside a trip is planned only when it is
+  in `kept`: followed if already there, never added.
+- `drive(origin, dest) -> float | None` (minutes, from cache only).
+- `place(location) -> str | None` (address, `"online"`, or None when unresolved).
+
+Classes for Family events: `kids` (her own appointment, or anything judged as him having the kids),
+`attend` (he goes), `school` (a school day), `none`, or `""` (not judged yet).
+
+`Cfg`: `name`, `tz`, `home`, `work` (weekday set plus start and end time), `trip_miles` (default
+100), `school_place`.
+
+Rules:
+1. **Copies to Family:** `family_copy.plan(personal occurrences, name, tz)` decides which events are
+   copied, their titles, trips and quiet days. Each becomes a `Want(cal=FAMILY, role=copy or trip)`.
+   Its key is the copy key plus the source key. A Personal source that is transparent, cancelled,
+   declined or not answered (partstat `NEEDS-ACTION`) is dropped before plan().
+2. **Kids blocks on Personal:** a timed, opaque, not-cancelled Family event classed `kids` that
+   overlaps his work hours gives a block over the overlap, titled "Busy (watching kids)". All-day
+   and multi-day events give none.
+3. **Attend on Personal:** a Family event classed `attend` gives a block "Busy (family)" over the
+   event, plus drives.
+4. **School runs on Personal**, for each school-day occurrence (class `school`) not on a trip day:
+   - Drop-off: "Busy (school drop-off)", arriving at the event start, starting at start minus the
+     drive time from home (or from the previous event's place when that event ends nearer than a
+     round trip home).
+   - Pickup: "Busy (school pickup)", from the event end minus the drive time from where he is to
+     the end plus the drive home. When the event just before the end is at the same place
+     (`drive.same_place`), there is no drive to the pickup.
+5. **Drives** for his own in-person Personal events and for `attend` events:
+   - "Busy (drive there)" and "Busy (drive back)".
+   - Origin and return: home, or the neighbouring event's place when the gap is shorter than a
+     round trip home.
+   - None for online or call events (`drive.is_a_call`), or between two events at the same place.
+   - A gap shorter than the drive gives no block and raises `Issue(kind=impossible)`.
+   - An unresolved place gives no block and raises `Issue(kind=unplaced)`.
+6. **Trips:** days inside a trip (from family_copy's stays) get no school runs and no local drives.
+7. **Unclassified:** a timed Family event in work hours with class `""` gives a provisional kids
+   block, titled "Maybe busy (family)", and raises `Issue(kind=unclassified)`.
+8. **Exceptions:** a want whose `(role, day, source)` is in `exceptions` is dropped. An exception is
+   made when he deletes one of our Personal blocks by hand (the engine records it from a proven
+   tombstone of our own id). Family copies have no exceptions: a deleted copy comes back.
+9. **Determinism:** the same inputs always give the same wants. There is no randomness and no clock.
+
+## Store (`sync_store.py`): tables added to `ledger.SCHEMA` with `CREATE TABLE IF NOT EXISTS`
+
+- `sync_source(cal, rid, etag, raw, seen_at, PRIMARY KEY(cal, rid))`: the materialized view.
+- `sync_cursor(cal PRIMARY KEY, token, ctag, full_at, complete)`.
+- `sync_owned(key PRIMARY KEY, cal, ext_id, href, etag, gen, role, title, start, end, all_day,
+  source, day, state, written_at, written_hash)`. state is `live` or `gone`. `written_hash` is the
+  hash of what we last wrote, so a hand edit is seen as a mismatch.
+- `sync_journal(id INTEGER PRIMARY KEY, key, cal, op, ext_id, gen, state, before, after, at, fence)`.
+  op is create, update or delete. state is planned, sent, confirmed, readback, failed or unknown.
+- `sync_exception(role, day, source, why, at, PRIMARY KEY(role, day, source))`.
+- `sync_health(key PRIMARY KEY, kind, detail, first_at, due, told_at, cleared_at)`.
+- Meta keys: `sync_mode` (off | shadow | active | rolled_back), `sync_fence` (an integer, moved on at
+  each mode change), `sync_proof` (JSON of the last proof run), `sync_activated_at`.
+
+## Writing (`sync_write.py`)
+
+- `reconcile(cal, wants, owned, actual) -> list[Op]`, pure:
+  - A want with no owned row: create.
+  - An owned row whose live block differs from the want, by `written_hash` or by the block as
+    read: update back to the want. The owner decided that derived blocks are owned.
+  - An owned row with no want: delete, but only if its source is proven gone or its want has a
+    rule reason (the source moved out of class, an exception, or past). The engine passes `proof`.
+  - An owned Personal row whose block was deleted by hand (a tombstone for our id): no op. The
+    engine records an exception instead.
+  - An owned Family copy deleted by hand: create again.
+- **Ids:**
+  - Google: `"hs" + sha256(f"onesync:{key}:{gen}")[:32]`, a fixed id, so a create is idempotent.
+    Extended property private `harness=onesync`, `sync_key=<key>`.
+  - CalDAV: UID `"hs-" + sha256(f"onesync:{key}")[:32]`, href `<collection>/<uid>.ics`, with
+    `X-HARNESS-OWNED:1` and `X-HARNESS-SYNC-KEY:<key>`. The text is built by `caldav.build_copy_ics`
+    or a sibling.
+- **Every write goes through the journal:**
+  - The row (planned, with the exact id and gen) is committed before the request.
+  - Then sent, then confirmed (2xx), then readback (a GET shows what we sent).
+  - On restart, a planned or sent row is resolved by reading that exact id before anything is
+    retried.
+  - Google: create a POST with the fixed id. On 409, GET the id: if it is ours and cancelled,
+    revive it (PUT with `status: confirmed` and If-Match). Anything else gives gen+1, journaled
+    first. Updates and deletes always send If-Match. On 412, replan.
+  - CalDAV: create a PUT with `If-None-Match: *`. Update and delete send If-Match. Read back with a
+    GET of the href.
+- A write is attempted only while `sync_fence` equals the fence the cycle started with (checked in
+  the same transaction that marks the journal row sent).
+
+## Engine (`sync_engine.py`)
+
+- **`tick(now)`** is called from `Controller._work()`. It does nothing when the mode is `off`. It is
+  single-flight: one cycle at a time, with a cycle lock in meta.
+- **Change checks:**
+  - Family: ctag every 2 minutes, every 10 minutes between 22:00 and 6:00.
+  - Personal: syncToken every 1 minute. That is cheap: an unchanged read returns no items.
+  - A full read of both runs nightly at 3:00.
+- **A cycle:**
+  1. read
+  2. update the source view
+  3. classes from `meaning` judgments
+  4. plan
+  5. reconcile each calendar
+  6. apply (active) or record the ops (shadow)
+  7. update health items
+- **Self-writes:** a delta made only of our own writes still runs a plan; it finds nothing to do.
+- **Modes:**
+  - `shadow` (the install default): everything except writes to real blocks. Ops are logged as a
+    dry-run report in meta, with counts by role and op, and examples without titles.
+  - `active`: the old writers (`family_copy.run`, `family_gmail.run`) are skipped. The engine
+    writes.
+  - `rolled_back`: the engine deletes its blocks that still match its last write (conditional),
+    then the old writers run again.
+- **Activation (automatic, once, after install):**
+  1. The proof suite passes on throwaway events (below).
+  2. Two consecutive shadow cycles produce the same plan.
+  3. The planned deletions of old-system blocks are each backed by proof (the source is gone, or
+     the old block has no want). Fewer than 20 are planned.
+  4. Then **adoption**: each old block (a `family_copies` or `family_gmail` row, verified against
+     what's on the calendar) whose role, start, end and title equal a want becomes owned under that
+     want's key. It is not rewritten. Old blocks that are not adopted and are in the old tables are
+     deleted by the new writer. Blocks in neither table are left alone and listed.
+  5. The fence moves on, mode `active`, and he gets one line.
+- **Automatic rollback, in the first 24 hours of active:** 3 or more failed or conflicting writes in
+  an hour, or a write or switch-over health item past its due time. A read outage alone doesn't roll
+  back: the old copiers couldn't read either. It then tells him in one
+  line.
+- **Proof suite**, run in shadow on his real calendars with events titled "Sync test …":
+  - A test Personal event ("Sync test PT") gets a Family copy.
+  - Moving it moves the copy.
+  - Cancelling it removes the copy.
+  - A recurring Personal test series with one occurrence cancelled loses only that copy.
+  - A test Family event and a test Personal block: deleting the Personal block by hand records an
+    exception and it isn't recreated.
+  - Each step is read back through the new readers (proving ctag and syncToken detection, with
+    latency recorded).
+  - Everything is removed after, and the result is kept in `sync_proof`.
+- **Health:** each `Issue` and each engine problem becomes a `sync_health` row with a due time:
+  - a calendar unread: Family 15 minutes, Personal 45 minutes
+  - an incomplete read
+  - a write unconfirmed
+  - an adoption conflict
+
+  Past its due time he gets one line, and one line when it clears, through the same notice path
+  `family_gmail._problem` uses. No cards.
+- **Status:** `status_line()` for the Ingress page, and a `/health` field.
+
+## Options (`config.yaml`)
+
+- `sync_mode`: `"shadow"` by default. `"off"` disables the new sync; `"active"` is never set by
+  hand (activation is automatic).
+- `work_hours`: `"Mon-Fri 08:00-18:00"` by default.
+
+## Tests (repo `tests/`)
+
+Use `tests/fake_caldav.py` (add ctag, sync-token and multiget) and `FakeGoogle` from
+`tests/test_family_gmail.py` (add syncToken, showDeleted, 410 and 409). Each module gets its own
+`test_sync_*.py`. The Python suite runs from the repo root: `python -m pytest -q -p no:cacheprovider`.
