@@ -10,8 +10,9 @@ A writer applies one op through the journal, never around it:
   3. the request, guarded: a create can't land twice (Google: a fixed id; CalDAV: If-None-Match),
      an update or a delete only over the version read (If-Match);
   4. confirmed (2xx), then read back by that exact id or href and compared with what was sent.
-A request whose answer was lost, and a row a restart finds planned or sent, are settled by reading
-that exact id before anything for the block is tried again (recover). Nothing here retries blind.
+A request whose answer was lost, and a row a restart finds planned, sent or confirmed (landed, not yet
+read back), are settled by reading that exact id before anything for the block is tried again
+(recover). Nothing here retries blind.
 
 Only TransportError is caught (inside the clients), as everywhere: the stop signal must get through.
 """
@@ -114,11 +115,12 @@ def _differs(row: OwnedRow, want: Want, block: Block | None) -> bool:
 
 
 def reconcile(cal: str, wants: dict[str, Want], owned: dict[str, OwnedRow], actual: dict[str, Block],
-              proof: Callable[[OwnedRow], bool]) -> list[Op]:
+              proof: Callable[[OwnedRow], bool], held: Callable[[str], bool] | None = None) -> list[Op]:
     """The ops that bring `cal` to its wants. `actual`: what a read found for our ids (ext_id or href
     -> Block); one not in it wasn't found. `proof(row)`: an owned block with no want may go (its
     source proven gone, or a rule reason). Personal blocks he deleted by hand (a cancelled read of
-    our id) give an exception, never a write; Family copies he deleted are made again."""
+    our id) give an exception, never a write; Family copies he deleted are made again. `held(source)`:
+    a source a read couldn't place; every block for it is left exactly as it is (no op at all)."""
     ops: list[Op] = []
     for key in sorted(set(wants) | set(owned)):
         want, row = wants.get(key), owned.get(key)
@@ -126,6 +128,8 @@ def reconcile(cal: str, wants: dict[str, Want], owned: dict[str, OwnedRow], actu
             want = None
         if row is not None and row.cal != cal:
             row = None
+        if held is not None and any(x is not None and x.source and held(x.source) for x in (want, row)):
+            continue
         if row is None or not row.live:
             if want is not None:
                 ops.append(Op(CREATE, cal, key, want, row))
@@ -209,11 +213,12 @@ class _Writer:
         return self._update(op, fence) if op.kind == UPDATE else self._delete(op, fence)
 
     def recover(self, key: str | None = None) -> list[Result]:
-        """Each planned, sent or unknown row of this calendar settled by reading its exact id."""
+        """Each planned, sent, unknown or confirmed row of this calendar settled by reading its exact id.
+        A confirmed one landed (its 2xx came) and only its read back is owed: it is read, never sent again."""
         out = []
         for j in self.store.unresolved(self.cal):
             if key is None or j.key == key:
-                out.append(self._settle(j, landed=False))
+                out.append(self._settle(j, landed=j.state == CONFIRMED))
         return out
 
     def _exception(self, op: Op) -> Result:

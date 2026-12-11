@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.28.1
+
+- **An event that can't be read no longer loses its blocks.** If the calendar sync can't make sense of an event on Family or on your Gmail calendar, every block it made for that event (a copy, a hold or a drive) now stays exactly where it is until the event reads properly again, instead of being taken off. The problem is written to the log once when it starts, not every 15 minutes.
+- **Safer bookkeeping.** A warning that keeps coming back keeps its first deadline, so it is told on time. A change that landed but wasn't checked yet when Harness stopped is checked when it starts again, never sent a second time. A change from before a switch of the sync's mode is never sent after it. Looking up an invitation's event now reads every page of the answer.
+- **Drive blocks never overlap.** When two stops are close together, the drive there now starts when the drive back from the stop before ends, so the two blocks no longer sit on top of each other. Times in the hour that repeats when the clocks go back are now compared correctly.
+- **A steadier self-test.** Each run of the sync's self-test uses fresh test events and keeps its dates fixed even if it runs past midnight, checks what is really on your calendars, and cleans up only its own test events. A test event it couldn't remove is retried, even after an update, until it is gone.
+
 ## 0.28.0
 
 - **One calendar sync replaces the separate copiers.** Copies of your Gmail appointments on Family, and the blocks on Gmail for Family events (kids, school runs, family events you go to, and drive time), now come from one sync that keeps both calendars in step. A change on either calendar is followed within a few minutes: a move moves its copy or block, a cancellation or deletion takes it off, and one cancelled day of a series takes off only that day.

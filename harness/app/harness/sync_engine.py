@@ -87,6 +87,7 @@ class SyncEngine:
         self.last_sources: dict[str, object] = {}
         self._read_at: dict[str, datetime] = {}     # when each calendar was last read whole and clean
         self._failed: set[str] = set()              # calendars whose last read failed: nothing comes off there
+        self._unread_said: frozenset = frozenset()  # (cal, resource, reason) last logged as unreadable
 
     # -- what the controller asks ------------------------------------------------------------------
     def holds_old(self) -> bool:
@@ -318,8 +319,17 @@ class SyncEngine:
     def plan_now(self, now: datetime) -> tuple[Plan, dict]:
         views = self._views()
         start, end = now - BACK, now + AHEAD
-        personal = sync_read.expand_personal(views[PERSONAL], self.address_fn(), start, end, self.tz)
-        family = sync_read.expand_family(views[FAMILY], start, end, self.tz)
+        unread: dict[str, set[str]] = {cal: set() for cal in CALENDARS}
+        why: dict[str, dict[str, str]] = {cal: {} for cal in CALENDARS}
+        personal = sync_read.expand_personal(views[PERSONAL], self.address_fn(), start, end, self.tz,
+                                             unreadable=unread[PERSONAL], reasons=why[PERSONAL])
+        family = sync_read.expand_family(views[FAMILY], start, end, self.tz,
+                                         unreadable=unread[FAMILY], reasons=why[FAMILY])
+        self._say_unreadable(unread, why)
+        # An event a read couldn't place is absent from the expansion: without this its blocks would look
+        # orphaned and come off. Each block owned for it stays exactly as it is until it reads again.
+        held = frozenset(f"{cal}|{uid}" for cal in CALENDARS
+                         for uid in sync_read.source_uids(cal, views[cal], unread[cal]))
         classes = sync_classes.classes(self.ledger, family, views[FAMILY], self.tz, self.name_fn() or "")
         planned = personal
         if self.proof is not None:
@@ -330,10 +340,26 @@ class SyncEngine:
         if self.drives is not None:
             self.drives.begin()
         world = sync_plan.World(personal=planned, family=family, classes=classes,
-                                exceptions=self.store.exceptions(), cfg=self._cfg(), now=now, kept=self._kept())
+                                exceptions=self.store.exceptions(), cfg=self._cfg(), now=now, kept=self._kept(),
+                                held=held)
         plan = sync_plan.plan(world, drive=self._drive, place=self._place)
         sources = {s.key: s for s in personal + family}
         return plan, sources
+
+    def _say_unreadable(self, unread: dict[str, set[str]], why: dict[str, dict[str, str]]) -> None:
+        """Each event a read couldn't place, logged with its resource and reason once, when the set of them
+        changes (not every cycle); and once when one reads again."""
+        now = frozenset((cal, rid, why[cal].get(rid, "")) for cal in CALENDARS for rid in unread[cal])
+        if now == self._unread_said:
+            return
+        for cal, rid, reason in sorted(now - self._unread_said):
+            name = "Gmail" if cal == PERSONAL else "Family"
+            log.warning("sync: a %s event can't be read, so its blocks are kept as they are: %s (%s)",
+                        name, rid, reason or "unreadable")
+        for cal, rid, _ in sorted(self._unread_said - now):
+            if not any(c == cal and r == rid for c, r, _ in now):
+                log.info("sync: %s reads again", rid)
+        self._unread_said = now
 
     def _kept(self) -> frozenset[str]:
         """The copies already on Family, for a copy inside a trip (followed if there, never added): the
@@ -368,7 +394,7 @@ class SyncEngine:
                 wants = {k: w for k, w in wants.items() if test(w.source)}
                 owned = {k: r for k, r in owned.items() if test(r.source)}
             actual = self._actual(cal, views[cal], etags[cal], owned)
-            ops = reconcile(cal, wants, owned, actual, lambda row: self._may_delete(row, sources))
+            ops = reconcile(cal, wants, owned, actual, lambda row: self._may_delete(row, sources), held=plan.holds)
             ops = self._guard_deletes(cal, ops, owned, now)
             writer = writers.get(cal)
             if writer is None:
@@ -426,9 +452,12 @@ class SyncEngine:
     def _may_delete(self, row: OwnedRow, sources: dict) -> bool:
         """An owned block with no want comes off only with both calendars read whole (the reconcile runs
         only then), and only when its source is gone or no longer gives it (a rule reason). Nothing comes
-        off a calendar whose last read failed: what is on it now isn't known."""
+        off a calendar whose last read failed: what is on it now isn't known. Nor does a block whose source
+        is there but couldn't be read (Plan.held)."""
         if row.cal in self._failed:
             return False
+        if self.last_plan is not None and self.last_plan.holds(row.source):
+            return False                    # its source couldn't be read: kept as it is
         return all((self.store.cursor(c) and self.store.cursor(c).complete) for c in CALENDARS)
 
     def _guard_deletes(self, cal: str, ops: list[Op], owned: dict[str, OwnedRow], now: datetime) -> list[Op]:

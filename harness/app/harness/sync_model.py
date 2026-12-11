@@ -3,7 +3,6 @@
 Pure data. Nothing here reads a calendar, the ledger or the clock."""
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
@@ -82,11 +81,6 @@ class Want:
     source: str = ""
     day: str = ""
 
-    def content_hash(self) -> str:
-        """What a written block must still say to count as unchanged: title and times."""
-        text = f"{self.title}\n{_when(self.start)}\n{_when(self.end)}\n{int(self.all_day)}"
-        return hashlib.sha256(text.encode()).hexdigest()[:32]
-
 
 @dataclass(frozen=True)
 class Issue:
@@ -101,11 +95,20 @@ class Issue:
 class Plan:
     wants: dict[str, Want] = field(default_factory=dict)
     issues: dict[str, Issue] = field(default_factory=dict)
+    # Sources a read couldn't place, as "cal|uid" (source_of): every block owned for one is kept as
+    # it is, with no want, no move and no removal, until it reads again (0.28.1).
+    held: frozenset[str] = frozenset()
 
-
-def _when(v: datetime | date) -> str:
-    return v.isoformat()
+    def holds(self, source: str) -> bool:
+        return bool(self.held) and source_of(source) in self.held
 
 
 def want_key(role: str, source: str, leg: str = "") -> str:
     return f"{role}|{source}|{leg}"
+
+
+def source_of(source: str) -> str:
+    """A source key ("cal|uid|inst") without its day: "cal|uid"."""
+    cal, _, rest = source.partition("|")
+    uid = rest.rsplit("|", 1)[0] if "|" in rest else rest
+    return f"{cal}|{uid}"

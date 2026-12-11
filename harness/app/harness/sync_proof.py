@@ -14,7 +14,13 @@ Steps:
  5. a Family test in work hours: a kids block on Personal
  6. that block deleted by hand: kept off (an exception), not made again
  7. the Family test deleted: cleaned up
-Copies need his first name in the settings; without it steps 1 to 4 are skipped (copies are off)."""
+Copies need his first name in the settings; without it steps 1 to 4 are skipped (copies are off).
+
+0.28.1: each attempt has ids of its own (a retry never reuses an id Google keeps for a deleted event)
+and fixes "tomorrow" and the work slot once, when it starts (a run across midnight doesn't shift them).
+Its checks look at the events read back from the calendars, not at the sync's own records. Every test
+event it asks to delete is kept on a list, across builds, until a read shows it gone, with a health item
+open while any remain. Its cleanup of the exception it made matches that run's exact ids only."""
 from __future__ import annotations
 
 import hashlib
@@ -24,8 +30,10 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from . import caldav, ical
 from .ledger import iso
-from .sync_model import COPY, FAMILY, KIDS, PERSONAL, Src
+from .sync_model import COPY, FAMILY, KIDS, PERSONAL, Issue, Src
+from .sync_write import caldav_block
 
 log = logging.getLogger("harness.sync.proof")
 
@@ -33,11 +41,23 @@ TITLE = "Sync test"
 PREFIX = "hq"                       # its events' Google ids and Family uids ("hq-"): base32hex-safe
 STEP_TIMEOUT = timedelta(minutes=10)
 RETRY_AFTER = timedelta(hours=6)    # a failed self-test runs again this long after, on the same build
-STATE = "sync_proof_state"          # {"build", "step", "at", "ids": {...}, "times": {...}}
+STATE = "sync_proof_state"          # {"build", "attempt", "day", "work", "step", "at", "ids": {...}, "times": {...}}
+ATTEMPTS = "sync_proof_attempts"    # how many runs were ever started: each one's ids are its own
+CLEANUP = "sync_proof_cleanup"      # {id: {"cal", "asked"}}: test events asked gone, not yet read gone
+CLEANUP_HEALTH = "proof|cleanup"
+CLEANUP_DUE = timedelta(hours=1)
 
 
-def _id(build: str, what: str) -> str:
-    return PREFIX + hashlib.sha256(f"{build}:{what}".encode()).hexdigest()[:30]
+def _id(build: str, what: str, attempt: int = 0) -> str:
+    return PREFIX + hashlib.sha256(f"{build}:{attempt}:{what}".encode()).hexdigest()[:30]
+
+
+def _json(text: str) -> dict:
+    try:
+        got = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    return got if isinstance(got, dict) else {}
 
 
 class Proof:
@@ -91,12 +111,13 @@ class Proof:
         return not self.running()
 
     def step(self, now: datetime) -> None:
+        self.sweep(now)
         if self.store.mode() != "shadow":
             return
         s = self._state()
         if not s or s.get("done"):
             if self.due(now):
-                s = {"build": self.build_fn(), "step": 0, "at": iso(now), "ids": {}, "times": {}}
+                s = self._begin(now)
             else:
                 return
         try:
@@ -105,19 +126,33 @@ class Proof:
             log.exception("sync self-test")
             self._finish(s, now, False, f"it stopped on an error ({type(e).__name__})")
 
-    def _tomorrow(self, now: datetime, at: time) -> datetime:
+    def _begin(self, now: datetime) -> dict:
+        """A new run: the next attempt number (so its ids are its own), and its fixture times fixed now."""
+        try:
+            attempt = int(self.ledger.get_meta(ATTEMPTS) or 0) + 1
+        except ValueError:
+            attempt = 1
         zone = ZoneInfo(self.engine.tz)
-        d = now.astimezone(zone).date() + timedelta(days=1)
-        return datetime.combine(d, at, zone)
-
-    def _work_slot(self, now: datetime) -> datetime:
+        day = now.astimezone(zone).date() + timedelta(days=1)
         cfg = self.engine._cfg()
-        zone = ZoneInfo(self.engine.tz)
-        d = now.astimezone(zone).date() + timedelta(days=1)
-        while d.weekday() not in cfg.work_days:
-            d += timedelta(days=1)
-        start = datetime.combine(d, cfg.work_start, zone) + timedelta(hours=1)
-        return start
+        work = day
+        while work.weekday() not in cfg.work_days:
+            work += timedelta(days=1)
+        slot = datetime.combine(work, cfg.work_start, zone) + timedelta(hours=1)
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(ATTEMPTS, str(attempt), db)
+        return {"build": self.build_fn(), "attempt": attempt, "day": day.isoformat(), "work": iso(slot),
+                "step": 0, "at": iso(now), "ids": {}, "times": {}}
+
+    def _tomorrow(self, s: dict, at: time) -> datetime:
+        """At this time on the run's own "tomorrow", fixed when it started."""
+        return datetime.combine(date.fromisoformat(s["day"]), at, ZoneInfo(self.engine.tz))
+
+    def _work_slot(self, s: dict) -> datetime:
+        return datetime.fromisoformat(s["work"])
+
+    def _ids_for(self, s: dict, what: str) -> str:
+        return _id(s["build"], what, int(s.get("attempt") or 0))
 
     def _go(self, s: dict, now: datetime, step: int) -> None:
         s["step"], s["at"] = step, iso(now)
@@ -134,29 +169,28 @@ class Proof:
         address = e.address_fn()
         name = (e.name_fn() or "").strip()
         step = s.get("step", 0)
-        b = s["build"]
         ids = s["ids"]
         if step == 0:
             if not name:
                 return self._go_family(s, now)
-            ids["one"] = _id(b, "one")
-            start = self._tomorrow(now, time(20, 0))
+            ids["one"] = self._ids_for(s, "one")
+            start = self._tomorrow(s, time(20, 0))
             if not self._insert(address, ids["one"], f"{TITLE} PT", start, start + timedelta(minutes=30)):
                 return self._finish(s, now, False, "it couldn't add its test event to your Gmail calendar")
             return self._go(s, now, 1)
         if step == 1:
-            if self._copy_at(ids["one"], self._tomorrow(now, time(20, 0))):
+            if self._copy_at(ids["one"], self._tomorrow(s, time(20, 0))):
                 self._took(s, now, "copy appears")
-                start = self._tomorrow(now, time(21, 0))
+                start = self._tomorrow(s, time(21, 0))
                 if not self._move(address, ids["one"], start, start + timedelta(minutes=30)):
                     return self._finish(s, now, False, "it couldn't move its test event")
                 return self._go(s, now, 2)
             return self._timeout(s, now, "a new Gmail event didn't get its Family copy")
         if step == 2:
-            if self._copy_at(ids["one"], self._tomorrow(now, time(21, 0))):
+            if self._copy_at(ids["one"], self._tomorrow(s, time(21, 0))):
                 self._took(s, now, "copy moves")
-                ids["series"] = _id(b, "series")
-                start = self._tomorrow(now, time(19, 0))
+                ids["series"] = self._ids_for(s, "series")
+                start = self._tomorrow(s, time(19, 0))
                 if not self._insert(address, ids["series"], f"{TITLE} PT", start, start + timedelta(minutes=30),
                                     rrule="RRULE:FREQ=DAILY;COUNT=3"):
                     return self._finish(s, now, False, "it couldn't add its repeating test event")
@@ -165,7 +199,7 @@ class Proof:
         if step == 3:
             if len(self._copies_of(ids["series"])) == 3:
                 self._took(s, now, "series copied")
-                second = self._tomorrow(now, time(19, 0)) + timedelta(days=1)
+                second = self._tomorrow(s, time(19, 0)) + timedelta(days=1)
                 inst = f"{ids['series']}_{second.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}"
                 if e.google.change(address, inst, {"status": "cancelled"}, None).kind != "ok":
                     return self._finish(s, now, False, "it couldn't cancel one day of its repeating test")
@@ -175,6 +209,7 @@ class Proof:
             if len(self._copies_of(ids["series"])) == 2:
                 self._took(s, now, "one day cancelled")
                 for gid in (ids["one"], ids["series"]):
+                    self._owe(PERSONAL, gid, now)
                     e.google.drop(address, gid, None)
                 return self._go(s, now, 5)
             return self._timeout(s, now, "cancelling one day of a series didn't take only that day's copy off")
@@ -184,18 +219,18 @@ class Proof:
                 return self._go_family(s, now)
             return self._timeout(s, now, "deleting a Gmail event didn't take its Family copy off")
         if step == 6:
-            row = self._block_for(ids["family"])
-            if row is not None and row.ext_id in e._views()[PERSONAL]:
+            found = self._block_read(ids["family"])
+            if found is not None:
                 self._took(s, now, "kids block appears")
-                ids["block"] = row.ext_id
-                if e.google.drop(address, row.ext_id, None).kind not in ("ok", "gone"):
+                ids["block"] = found
+                if e.google.drop(address, found, None).kind not in ("ok", "gone"):
                     return self._finish(s, now, False, "it couldn't delete its test block")
                 return self._go(s, now, 7)
             return self._timeout(s, now, "a Family event in work hours didn't get its block on Gmail")
         if step == 7:
-            kept = any(r[0] == KIDS and s["ids"]["family"] in r[2] for r in self.store.exceptions())
+            kept = any(r[0] == KIDS and _uid_of(r[2]) == ids["family"] for r in self.store.exceptions())
             row = self._block_for(ids["family"])
-            if kept and (row is None or not row.live):
+            if kept and self._block_read(ids["family"]) is None and (row is None or not row.live):
                 self._took(s, now, "hand delete kept")
                 s["confirm_after"] = iso(now + timedelta(minutes=1))
                 return self._go(s, now, 8)
@@ -204,24 +239,22 @@ class Proof:
             if now < datetime.fromisoformat(s["confirm_after"]):
                 return
             row = self._block_for(ids["family"])
-            if row is not None and row.live:
+            if self._block_read(ids["family"]) is not None or (row is not None and row.live):
                 return self._finish(s, now, False, "a block deleted by hand came back")
-            href = self._family_href(ids["family"])
-            got, _ = e.client.fetch(href)       # (outcome, text): the version is the outcome's
-            e.client.remove_at(href, (got.etag or None) if got.kind == "ok" else None)
+            self._owe(FAMILY, ids["family"], now)
+            self._remove_family(ids["family"])
             return self._go(s, now, 9)
         if step == 9:
             if not self._family_present(ids["family"]):
                 self._took(s, now, "cleaned up")
-                with self.ledger.tx() as db:
-                    db.execute("DELETE FROM sync_exception WHERE source LIKE ?", (f"%|{PREFIX}%",))
+                self._drop_exceptions(s)
                 return self._finish(s, now, True, "")
             return self._timeout(s, now, "its Family test event didn't go")
 
     def _go_family(self, s: dict, now: datetime) -> None:
         e = self.engine
-        s["ids"]["family"] = f"{PREFIX}-" + _id(s["build"], "family")[len(PREFIX):]
-        start = self._work_slot(now)
+        s["ids"]["family"] = f"{PREFIX}-" + self._ids_for(s, "family")[len(PREFIX):]
+        start = self._work_slot(s)
         href = self._family_href(s["ids"]["family"])
         got = e.client.put_new(href, _ics(s["ids"]["family"], f"{TITLE} pickup", start, start + timedelta(minutes=30), now))
         if got.kind not in ("ok", "exists"):
@@ -234,7 +267,7 @@ class Proof:
 
     def _finish(self, s: dict, now: datetime, passed: bool, why: str) -> None:
         if not passed:
-            self._clean(s)
+            self._clean(s, now)
         s["done"] = True
         self._save(s)
         result = {"build": s["build"], "at": iso(now), "passed": passed, "failed": not passed, "why": why,
@@ -243,18 +276,94 @@ class Proof:
         self.ledger.event("sync_proof", result)
         log.info("sync self-test %s%s", "passed" if passed else "failed: ", why)
 
-    def _clean(self, s: dict) -> None:
-        """Every test event it made, gone: the next cycles take their blocks off."""
+    def _clean(self, s: dict, now: datetime) -> None:
+        """Every test event it made, gone: the next cycles take their blocks off. Each is kept on the
+        cleanup list until a read shows it gone (sweep)."""
         e = self.engine
         address = e.address_fn()
         for k in ("one", "series"):
             if s["ids"].get(k):
+                self._owe(PERSONAL, s["ids"][k], now)
                 e.google.drop(address, s["ids"][k], None)
         if s["ids"].get("family"):
-            href = self._family_href(s["ids"]["family"])
-            got, _ = e.client.fetch(href)
-            if got.kind == "ok":
-                e.client.remove_at(href, got.etag or None)
+            self._owe(FAMILY, s["ids"]["family"], now)
+            self._remove_family(s["ids"]["family"])
+        self._drop_exceptions(s)
+
+    def _remove_family(self, uid: str) -> None:
+        href = self._family_href(uid)
+        got, _ = self.engine.client.fetch(href)       # (outcome, text): the version is the outcome's
+        if got.kind == "ok":
+            self.engine.client.remove_at(href, got.etag or None)
+
+    def _drop_exceptions(self, s: dict) -> None:
+        """The exceptions this run's hand delete made: its own Family test event's, by exact id."""
+        mine = {v for k, v in (s.get("ids") or {}).items() if k in ("one", "series", "family") and v}
+        if not mine:
+            return
+        with self.ledger.tx() as db:
+            for r in db.execute("SELECT role, day, source FROM sync_exception").fetchall():
+                if _uid_of(r["source"]) in mine:
+                    db.execute("DELETE FROM sync_exception WHERE role=? AND day=? AND source=?",
+                               (r["role"], r["day"], r["source"]))
+
+    # -- cleanup that outlives a run ------------------------------------------------------------------
+    def owed(self) -> dict:
+        """The test events asked gone that no read has shown gone yet: id -> {"cal", "asked"}."""
+        return {k: v for k, v in _json(self.ledger.get_meta(CLEANUP)).items()
+                if isinstance(v, dict) and v.get("cal") in (PERSONAL, FAMILY) and v.get("asked")}
+
+    def _keep_owed(self, owed: dict) -> None:
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(CLEANUP, json.dumps(owed, sort_keys=True), db)
+
+    def _owe(self, cal: str, eid: str, now: datetime) -> None:
+        owed = self.owed()
+        owed[eid] = {"cal": cal, "asked": iso(now)}
+        self._keep_owed(owed)
+
+    def _present(self, cal: str, eid: str) -> bool:
+        """Whether the last read of that calendar still shows this test event (any day of it)."""
+        view = self.engine._views()[cal]
+        if cal == FAMILY:
+            return any(eid in rid for rid in view)
+        for rid, raw in view.items():
+            if rid == eid or rid.startswith(eid + "_"):
+                if _json(raw).get("status") != "cancelled":
+                    return True
+        return False
+
+    def sweep(self, now: datetime) -> None:
+        """Each test event asked gone: off the list once a read made after the ask shows it gone; asked
+        again when such a read still shows it. Kept across builds. A health item stays open while any
+        remain."""
+        owed = self.owed()
+        if not owed:
+            if self.store.health(CLEANUP_HEALTH) is not None:
+                self.store.clear_health(CLEANUP_HEALTH)
+            return
+        e = self.engine
+        changed = False
+        for eid, v in sorted(owed.items()):
+            read_at = e._read_at.get(v["cal"])
+            if read_at is None or read_at <= datetime.fromisoformat(v["asked"]):
+                continue                    # no read since it was asked gone: nothing is known yet
+            if not self._present(v["cal"], eid):
+                del owed[eid]
+            else:
+                if v["cal"] == PERSONAL:
+                    e.google.drop(e.address_fn(), eid, None)
+                else:
+                    self._remove_family(eid)
+                owed[eid] = {"cal": v["cal"], "asked": iso(now)}
+            changed = True
+        if changed:
+            self._keep_owed(owed)
+        if owed:
+            e._raise_once(Issue(CLEANUP_HEALTH, "cleanup", "Some of the calendar sync's test events aren't "
+                                "gone yet; it keeps taking them off.", now + CLEANUP_DUE))
+        else:
+            self.store.clear_health(CLEANUP_HEALTH)
 
     # -- looking --------------------------------------------------------------------------------------
     def _insert(self, address: str, gid: str, title: str, start: datetime, end: datetime, rrule: str = "") -> bool:
@@ -272,15 +381,42 @@ class Proof:
         return self.engine.google.change(address, gid, fields, None).kind == "ok"
 
     def _copies_of(self, gid: str) -> list:
-        """Its live Family copies that a Family read shows."""
-        present = set(self.engine._views()[FAMILY])
-        from .caldav import href_path
-        return [r for r in self.store.owned_in(FAMILY, live_only=True).values()
-                if r.role == COPY and gid in r.source and href_path(r.href or r.ext_id) in present]
+        """The Family copies of this test event as the last Family read shows them (read back, not the
+        sync's records): each one of ours whose sync key names a copy of it, and isn't cancelled."""
+        out = []
+        for rid, raw in sorted(self.engine._views()[FAMILY].items()):
+            try:
+                _, events = ical.parse_calendar(raw)
+            except (ical.Unreadable, ValueError):
+                continue
+            if len(events) != 1 or events[0].first(caldav.MARKER) is None:
+                continue
+            key = events[0].first(caldav.SYNC_KEY)
+            if key is None or not ical.unescape(key.value).startswith(f"{COPY}|") or gid not in key.value:
+                continue
+            block = caldav_block(raw)
+            if block is not None and not block.cancelled:
+                out.append(block)
+        return out
 
     def _copy_at(self, gid: str, start: datetime) -> bool:
-        return any(r.start == start or (isinstance(r.start, datetime) and r.start.astimezone(timezone.utc)
-                                        == start.astimezone(timezone.utc)) for r in self._copies_of(gid))
+        def utc(v):
+            return v.astimezone(timezone.utc) if isinstance(v, datetime) else v
+        return any(utc(b.start) == utc(start) for b in self._copies_of(gid))
+
+    def _block_read(self, uid: str) -> str | None:
+        """The Google id of the kids block for this Family test event as the last Gmail read shows it
+        (read back): one of ours, marked with a kids key naming it, not cancelled."""
+        for rid, raw in sorted(self.engine._views()[PERSONAL].items()):
+            ev = _json(raw)
+            private = (ev.get("extendedProperties") or {}).get("private") or {}
+            if not isinstance(private, dict) or private.get("harness") != "onesync":
+                continue
+            key = str(private.get("sync_key") or "")
+            source = key.split("|", 1)[1].rsplit("|", 1)[0] if key.count("|") >= 2 else ""   # role|source|leg
+            if key.startswith(f"{KIDS}|") and _uid_of(source) == uid and ev.get("status") != "cancelled":
+                return rid
+        return None
 
     def _block_for(self, uid: str):
         rows = [r for r in self.store.owned_in(PERSONAL).values() if r.role == KIDS and uid in r.source]
@@ -291,6 +427,12 @@ class Proof:
 
     def _family_present(self, uid: str) -> bool:
         return any(uid in rid for rid in self.engine._views()[FAMILY])
+
+
+def _uid_of(source: str) -> str:
+    """The uid in a source key ("cal|uid|inst")."""
+    parts = source.split("|")
+    return "|".join(parts[1:-1]) if len(parts) >= 3 else (parts[1] if len(parts) == 2 else "")
 
 
 def _ics(uid: str, title: str, start: datetime, end: datetime, now: datetime) -> str:

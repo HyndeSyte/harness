@@ -90,7 +90,10 @@ def test_journal_plan_mark_and_unresolved(store):
     assert [j.id for j in store.unresolved(FAMILY)] == [b]
     store.mark(a, ss.CONFIRMED)
     store.mark(b, ss.UNKNOWN, "no answer")
-    assert [j.id for j in store.unresolved()] == [b]       # an unknown one is still to be settled
+    # 0.28.1: a confirmed one is still owed its read back, and an unknown one is still to be settled.
+    assert [j.id for j in store.unresolved()] == [a, b]
+    store.mark(a, ss.READBACK)
+    assert [j.id for j in store.unresolved()] == [b]
     store.mark(b, ss.FAILED, "gone")
     assert store.unresolved() == [] and store.journal(b).why == "gone"
 

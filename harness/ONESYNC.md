@@ -109,6 +109,12 @@ class Issue:                    # a health item the planner raises
   ids that changed), `removed: set[str]` (proven removals: Google tombstones, sync-collection 404s),
   plus the new cursor. An error, a non-2xx response or a partial page makes
   `complete=False`. The engine then deletes nothing for that calendar and keeps its old view.
+- **An event a read can't place** (0.28.1): the expansions report the resource (`unreadable`) and why
+  (`reasons`). The engine maps each to its source uids (`sync_read.source_uids`) and plans with them
+  held (`World.held`, `Plan.held`): no want for that source, and every block owned for it is left
+  exactly as it is (no create, no move, no delete: `reconcile(held=...)` and `_may_delete` both say
+  no) until it reads again. Each one is logged with its resource and reason once, when the set of them
+  changes, not every cycle.
 - The store keeps the **materialized source view** per calendar (one row per resource or event id,
   with its raw text or JSON and etag), so a delta read updates it in place and the planner always
   sees the whole horizon.
@@ -153,6 +159,9 @@ Rules:
      round trip home.
    - None for online or call events (`drive.is_a_call`), or between two events at the same place.
    - A gap shorter than the drive gives no block and raises `Issue(kind=impossible)`.
+   - A drive there never starts before the previous stop's drive back ends (0.28.1): rounded up to
+     the quarter hour, the two can be longer than the gap, so the drive there is cut short, or left
+     out when no time is left.
    - An unresolved place gives no block and raises `Issue(kind=unplaced)`.
 6. **Trips:** days inside a trip (from family_copy's stays) get no school runs and no local drives.
 7. **Unclassified:** a timed Family event in work hours with class `""` gives a provisional kids
@@ -161,6 +170,8 @@ Rules:
    made when he deletes one of our Personal blocks by hand (the engine records it from a proven
    tombstone of our own id). Family copies have no exceptions: a deleted copy comes back.
 9. **Determinism:** the same inputs always give the same wants. There is no randomness and no clock.
+10. **Times are compared in UTC** (0.28.1), never by the wall clock of one zone: in the hour repeated
+   when summer time ends, 1:15 the second time is after 1:30 the first time.
 
 ## Store (`sync_store.py`): tables added to `ledger.SCHEMA` with `CREATE TABLE IF NOT EXISTS`
 
@@ -172,7 +183,8 @@ Rules:
 - `sync_journal(id INTEGER PRIMARY KEY, key, cal, op, ext_id, gen, state, before, after, at, fence)`.
   op is create, update or delete. state is planned, sent, confirmed, readback, failed or unknown.
 - `sync_exception(role, day, source, why, at, PRIMARY KEY(role, day, source))`.
-- `sync_health(key PRIMARY KEY, kind, detail, first_at, due, told_at, cleared_at)`.
+- `sync_health(key PRIMARY KEY, kind, detail, first_at, due, told_at, cleared_at)`. Raising an open
+  item again keeps its earliest due time; it never moves later (0.28.1).
 - Meta keys: `sync_mode` (off | shadow | active | rolled_back), `sync_fence` (an integer, moved on at
   each mode change), `sync_proof` (JSON of the last proof run), `sync_activated_at`.
 
@@ -196,15 +208,16 @@ Rules:
 - **Every write goes through the journal:**
   - The row (planned, with the exact id and gen) is committed before the request.
   - Then sent, then confirmed (2xx), then readback (a GET shows what we sent).
-  - On restart, a planned or sent row is resolved by reading that exact id before anything is
-    retried.
+  - On restart, a planned, sent, unknown or confirmed row is resolved by reading that exact id
+    before anything is retried. A confirmed row (2xx came, read back not yet done) is only read,
+    never written again (0.28.1).
   - Google: create a POST with the fixed id. On 409, GET the id: if it is ours and cancelled,
     revive it (PUT with `status: confirmed` and If-Match). Anything else gives gen+1, journaled
     first. Updates and deletes always send If-Match. On 412, replan.
   - CalDAV: create a PUT with `If-None-Match: *`. Update and delete send If-Match. Read back with a
     GET of the href.
-- A write is attempted only while `sync_fence` equals the fence the cycle started with (checked in
-  the same transaction that marks the journal row sent).
+- A write is attempted only while `sync_fence` equals the fence the cycle started with and the fence
+  the journal row was planned under (checked in the same transaction that marks the row sent).
 
 ## Engine (`sync_engine.py`)
 
@@ -254,6 +267,12 @@ Rules:
   - Each step is read back through the new readers (proving ctag and syncToken detection, with
     latency recorded).
   - Everything is removed after, and the result is kept in `sync_proof`.
+  - 0.28.1: each attempt has ids of its own (`sync_proof_attempts`), and its "tomorrow" and work slot
+    are fixed when it starts. Its checks read the events back from the calendars' views, not the
+    sync's own rows. Each test event it asks to delete stays on `sync_proof_cleanup`, across builds,
+    until a read after the ask shows it gone (asked again if a read still shows it), with the health
+    item `proof|cleanup` open meanwhile. The exception its hand delete made is removed by that run's
+    exact ids only.
 - **Health:** each `Issue` and each engine problem becomes a `sync_health` row with a due time:
   - a calendar unread: Family 15 minutes, Personal 45 minutes
   - an incomplete read
