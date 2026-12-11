@@ -1088,3 +1088,23 @@ def test_pr185_r2_6_expire_is_refused_when_one_card_row_binds_another_requests_a
         assert status == "refused" and "another request's card" in said
         assert (str(mid) in said) if mid else ("Discord message" not in said)
     assert _state(ledger) == before
+
+
+def test_an_approval_never_sent_or_posted_sets_no_card_lifetime(ledger, clock):
+    """Pull request 226 follow-up: an Approve that no card send ever carried and that was never posted can't be on
+    any card he could tap, so a week-long lifetime on it doesn't hold the request: only the hour of run time does.
+    One a send carried (any state) is still waited out."""
+    job, pid = offer(ledger, [ADD_DENTIST], card=False, ttl_s=7 * 24 * 3600)
+    with ledger.tx() as db:
+        approvals.mint(ledger, proposal_id=pid, owner_user_id=4242, ttl_s=7 * 24 * 3600, db=db)   # never queued
+    clock.advance(days=8)                                                     # its wall-clock life ran out
+    run(ledger, hours=2)
+    status, said = expire(ledger, job)
+    assert status == "ok", said
+    # The same, but a card send carried it (and it never got a message id): its lifetime still holds it.
+    job2, pid2 = offer(ledger, [ADD_DENTIST], card=True, bind=False, ttl_s=7 * 24 * 3600, mid=1439000000000000779)
+    ledger.db.execute("UPDATE outbox SET state='dead' WHERE job_id=?", (job2,))
+    clock.advance(days=8)
+    run(ledger, hours=2)
+    status, said = expire(ledger, job2)
+    assert status == "refused" and "lifetime" in said

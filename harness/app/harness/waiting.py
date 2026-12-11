@@ -556,11 +556,16 @@ def _run_time_refusal(ledger: Ledger, db, job_id: str, pids: tuple) -> str | Non
     now_rt = migrate.heartbeat(ledger, write=False)
     kept = _stamps(db, job_id)
     marks = ",".join("?" * len(pids))
-    approvals = db.execute(f"SELECT nonce, created_at, expires_at FROM approvals WHERE proposal_id IN ({marks})",
+    approvals = db.execute(f"SELECT nonce, created_at, expires_at, message_id FROM approvals WHERE proposal_id IN ({marks})",
                            pids).fetchall() if pids else []
     nonces = {a["nonce"] for a in approvals}
     sends = [r for r in db.execute("SELECT job_id, binds_json FROM outbox WHERE kind='card'").fetchall()
              if r["job_id"] == job_id or _binds(r) & nonces]
+    # An approval that was never posted (no message id) and that no card send, in any state, ever carried can't
+    # be on any card he could tap: it sets no lifetime. Only the rest are waited out.
+    queued = set().union(*(_binds(r) for r in sends)) if sends else set()
+    approvals = [a for a in approvals if a["nonce"] in queued or a["message_id"]]
+    nonces = {a["nonce"] for a in approvals}
     missing = []
     if approvals or sends:
         lifetime = 0.0

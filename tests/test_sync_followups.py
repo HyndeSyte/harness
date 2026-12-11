@@ -540,3 +540,62 @@ def test_an_unusable_first_sync_key_with_a_later_one_naming_the_test_keeps_step_
     settle(w, 4)
     assert _state(w)["step"] == 5 and "copies removed" not in _state(w)["times"]
     assert not w.e.proof._all_gone(gid)
+
+
+# -- follow-ups from pull request 226 ------------------------------------------------------------------
+
+def test_a_test_event_made_just_before_a_crash_is_cleaned_up_by_the_next_build(w, monkeypatch):
+    # The create lands, then the App stops before the run's state is saved past it.
+    real = sync_proof.Proof._go
+    monkeypatch.setattr(sync_proof.Proof, "_go", lambda self, s, now, step: (_ for _ in ()).throw(SystemExit))
+    try:
+        tick(w)
+    except SystemExit:
+        pass
+    monkeypatch.setattr(sync_proof.Proof, "_go", real)
+    made = json.loads(w.ledger.get_meta(sync_proof.MADE) or "{}")
+    [gid] = [k for k, v in made.items() if v == PERSONAL]
+    assert gid in w.g.live(), "the create landed"
+    # A new build starts: the old run is gone, and its test event is put on the cleanup list and taken off.
+    w.opt["build"] = "b2"
+    w.e = w.make()
+    settle(w, 3)
+    assert gid not in w.g.live()
+    assert gid not in w.e.proof.owed()
+    assert gid not in json.loads(w.ledger.get_meta(sync_proof.MADE) or "{}")
+
+
+def test_a_restart_on_the_same_build_picks_up_the_same_test_event(w):
+    st = _until_step(w, 1)
+    gid = st["ids"]["one"]
+    w.e = w.make()                                   # a restart mid-run
+    st = _until_step(w, 3)
+    assert st["ids"]["one"] == gid and gid not in w.e.proof.owed()
+    assert gid in json.loads(w.ledger.get_meta(sync_proof.MADE) or "{}"), "still this run's own"
+
+
+def test_a_finished_run_leaves_nothing_on_the_made_list(w):
+    for _ in range(400):
+        if (w.e.store.proof() or {}).get("passed"):
+            break
+        tick(w)
+    assert (w.e.store.proof() or {}).get("passed")
+    assert json.loads(w.ledger.get_meta(sync_proof.MADE) or "{}") == {}
+
+
+def test_the_blind_notice_clock_survives_a_restart(w, monkeypatch):
+    classify(w, monkeypatch, {"Doctor visit": "kids"})
+    activate(w)
+    settle(w)
+    w.ic.seed(FAMILY_PATH + "junk.ics", _blind_ics())
+    start = w.clock()
+    while w.clock() - start < timedelta(hours=1, minutes=30):
+        tick(w, 60)
+    w.e = w.make()                                   # a restart after 1.5 hours blind
+    while w.clock() - start < timedelta(hours=2, minutes=20):
+        tick(w, 60)
+    h = store(w).health("blind|family")
+    assert h is not None and h.cleared_at is None, "two hours from when it first went blind, not from the restart"
+    w.ic.remove(FAMILY_PATH + "junk.ics")
+    settle(w)
+    assert store(w).blind_since(FAMILY) is None

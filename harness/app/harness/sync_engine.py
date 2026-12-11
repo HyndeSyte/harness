@@ -93,7 +93,6 @@ class SyncEngine:
         self._failed: set[str] = set()              # calendars whose last read failed: nothing comes off there
         self._unread_said: frozenset = frozenset()  # (cal, resource, reason) last logged as unreadable
         self._blind_said: frozenset = frozenset()   # (cal, resource) unreadable and tied to no uid, last logged
-        self._blind_since: dict[str, datetime] = {}  # since when each calendar has had such a resource
 
     # -- what the controller asks ------------------------------------------------------------------
     def holds_old(self) -> bool:
@@ -391,11 +390,15 @@ class SyncEngine:
         """A calendar blind (see _say_blind) for over two hours: one health item, cleared when it reads clean."""
         for cal in CALENDARS:
             key = f"blind|{cal}"
+            since = self.store.blind_since(cal)     # kept in the store: a restart doesn't start the clock over
             if cal not in plan.blind:
-                self._blind_since.pop(cal, None)
+                if since is not None:
+                    self.store.set_blind_since(cal, None)
                 self.store.clear_health(key)
                 continue
-            since = self._blind_since.setdefault(cal, now)
+            if since is None:
+                since = now
+                self.store.set_blind_since(cal, now)
             if now - since >= BLIND_DUE:
                 name = "your Gmail calendar" if cal == PERSONAL else "the Family calendar"
                 self._raise_once(Issue(key, "read", f"Some calendar changes are waiting because an event on "

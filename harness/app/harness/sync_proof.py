@@ -47,6 +47,7 @@ RETRY_AFTER = timedelta(hours=6)    # a failed self-test runs again this long af
 STATE = "sync_proof_state"          # {"build", "attempt", "day", "work", "step", "at", "ids": {...}, "times": {...}}
 ATTEMPTS = "sync_proof_attempts"    # how many runs were ever started: each one's ids are its own
 CLEANUP = "sync_proof_cleanup"      # {id: {"cal", "asked"}}: test events asked gone, not yet read gone
+MADE = "sync_proof_made"            # {id: cal}: test events about to be or already made, written before the create
 CLEANUP_HEALTH = "proof|cleanup"
 CLEANUP_DUE = timedelta(hours=1)
 
@@ -114,6 +115,7 @@ class Proof:
         return not self.running()
 
     def step(self, now: datetime) -> None:
+        self._settle_made(now)
         self.sweep(now)
         if self.store.mode() != "shadow":
             return
@@ -176,7 +178,7 @@ class Proof:
         if step == 0:
             if not name:
                 return self._go_family(s, now)
-            ids["one"] = self._ids_for(s, "one")
+            self._will_make(s, "one", PERSONAL, self._ids_for(s, "one"))
             start = self._tomorrow(s, time(20, 0))
             if not self._insert(address, ids["one"], f"{TITLE} PT", start, start + timedelta(minutes=30)):
                 return self._finish(s, now, False, "it couldn't add its test event to your Gmail calendar")
@@ -192,7 +194,7 @@ class Proof:
         if step == 2:
             if self._copy_at(ids["one"], self._tomorrow(s, time(21, 0))):
                 self._took(s, now, "copy moves")
-                ids["series"] = self._ids_for(s, "series")
+                self._will_make(s, "series", PERSONAL, self._ids_for(s, "series"))
                 start = self._tomorrow(s, time(19, 0))
                 if not self._insert(address, ids["series"], f"{TITLE} PT", start, start + timedelta(minutes=30),
                                     rrule="RRULE:FREQ=DAILY;COUNT=3"):
@@ -261,7 +263,7 @@ class Proof:
 
     def _go_family(self, s: dict, now: datetime) -> None:
         e = self.engine
-        s["ids"]["family"] = f"{PREFIX}-" + self._ids_for(s, "family")[len(PREFIX):]
+        self._will_make(s, "family", FAMILY, f"{PREFIX}-" + self._ids_for(s, "family")[len(PREFIX):])
         start = self._work_slot(s)
         href = self._family_href(s["ids"]["family"])
         got = e.client.put_new(href, _ics(s["ids"]["family"], f"{TITLE} pickup", start, start + timedelta(minutes=30), now))
@@ -278,6 +280,7 @@ class Proof:
             self._clean(s, now)
         s["done"] = True
         self._save(s)
+        self._forget_made(s)        # this run settled its own: asked gone above (_clean) or proven gone
         result = {"build": s["build"], "at": iso(now), "passed": passed, "failed": not passed, "why": why,
                   "times": s.get("times", {})}
         self.store.set_proof(result)
@@ -313,6 +316,45 @@ class Proof:
                 _drop_exceptions_for(db, mine)
 
     # -- cleanup that outlives a run ------------------------------------------------------------------
+    def _will_make(self, s: dict, what: str, cal: str, eid: str) -> None:
+        """Before a test event is made: its id, in the run's state and on the made list, in one transaction.
+        A crash after the create then never leaves it unknown: the run picks up with the same id (the
+        create answers "exists"), or, if that run is gone, _settle_made puts it on the cleanup list."""
+        s["ids"][what] = eid
+        made = {k: v for k, v in _json(self.ledger.get_meta(MADE)).items() if v in (PERSONAL, FAMILY)}
+        made[eid] = cal
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(STATE, json.dumps(s, sort_keys=True), db)
+            self.ledger.set_meta(MADE, json.dumps(made, sort_keys=True), db)
+
+    def _forget_made(self, s: dict) -> None:
+        mine = set((s.get("ids") or {}).values())
+        made = {k: v for k, v in _json(self.ledger.get_meta(MADE)).items() if v in (PERSONAL, FAMILY)}
+        if mine & made.keys():
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(MADE, json.dumps({k: v for k, v in made.items() if k not in mine},
+                                                      sort_keys=True), db)
+
+    def _settle_made(self, now: datetime) -> None:
+        """Each made test event no running run still holds (its run finished, failed, or was left by a
+        restart or a new build): onto the cleanup list, asked gone, off the made list, in one transaction.
+        One already gone is retired by the sweep's next exact read."""
+        made = {k: v for k, v in _json(self.ledger.get_meta(MADE)).items() if v in (PERSONAL, FAMILY)}
+        if not made:
+            return
+        s = self._state()
+        held = set((s.get("ids") or {}).values()) if s and not s.get("done") else set()
+        stale = {k: v for k, v in made.items() if k not in held}
+        if not stale:
+            return
+        owed = self.owed()
+        for eid, cal in stale.items():
+            owed.setdefault(eid, {"cal": cal, "asked": iso(now)})
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(CLEANUP, json.dumps(owed, sort_keys=True), db)
+            self.ledger.set_meta(MADE, json.dumps({k: v for k, v in made.items() if k in held},
+                                                  sort_keys=True), db)
+
     def owed(self) -> dict:
         """The test events asked gone that no read has shown gone yet: id -> {"cal", "asked"}."""
         return {k: v for k, v in _json(self.ledger.get_meta(CLEANUP)).items()

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.2
+
+- **A restart can't leave a stray "Sync test" event behind.** The sync's self-test now notes each test event before it adds it. If Harness stops right after adding one, the same run picks it up again, or, after an update, it is put on the cleanup list and taken off.
+- **The "calendar changes are waiting" note keeps its timing across a restart.** The two hours before that note now count from when the event first couldn't be read, not from the last restart.
+- **Old requests that never reached you can be cleared sooner.** A request whose card was never sent no longer has to wait out that card's full lifetime (often days) before Cain can clear it: an hour of Harness running is enough. A card that was ever sent is still waited out as before.
+
 ## 0.28.1
 
 - **An event that can't be read no longer loses its blocks.** If the calendar sync can't make sense of an event on Family or on your Gmail calendar, every block it made for that event (a copy, a hold or a drive) now stays exactly where it is until the event reads properly again, instead of being taken off. If such an event can't even be matched to the blocks it made, no block on the other calendar is added, moved or taken off until it reads again, and after two hours of that you get one note that some calendar changes are waiting. The problem is written to the log once when it starts, not every 15 minutes.
