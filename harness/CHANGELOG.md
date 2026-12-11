@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.27.8
+
+- Nothing you'll notice yet: part 6 of 8 of the one calendar sync. It adds the parts of Harness that let a calendar change you ask for just happen, all switched off for now.
+- Fixed after review: "from now on" about one event no longer lets a repeating change for another event through; Apply on a moved date from your mail moves only the note its card showed, and tells you if that note changed instead of moving another; and saying "undo that" twice undoes one change.
+- Fixed: an invitation update Google didn't answer on is tried again on each mail read instead of being lost, and if it still can't be applied after a day you get one line saying so; only mail Gmail confirms came from the organizer's domain is used.
+- Fixed: a repeating event with an end date is now held to your words like one with no end, so "add soccer Tuesday" can't become every Tuesday until March unless you said so.
+
 ## 0.27.7
 
 - Nothing you'll notice yet: part 5 of 8 of the one calendar sync. It adds the sync itself, which nothing starts yet, and lets Cain's handover name a change he built or an undo, which nothing reads yet.
@@ -8,6 +15,7 @@
 ## 0.27.6
 
 - Nothing you'll notice yet: part 4 of 8 of the one calendar sync. It adds how the sync writes its changes and checks them, and how an invitation update in your mail is read, not used yet.
+- Fixed: an invitation update is taken only from mail Gmail confirms really came from the organizer's domain (a passing DMARC or DKIM check), so a forged sender can't move or cancel your events.
 
 ## 0.27.5
 
