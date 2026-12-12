@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
-from harness import google_cal, sync_proof, sync_read
+from harness import google_cal, sync_engine, sync_proof, sync_read
 from harness.net import HttpResponse
 from harness.sync_model import Issue, Plan, Want
 from harness.sync_store import SyncStore
@@ -46,6 +46,12 @@ def _unreadable_ics(uid, title):
                         f"DTSTART;TZID=Nowhere/Atlantis:{TOMORROW:%Y%m%d}T100000",
                         f"DTEND;TZID=Nowhere/Atlantis:{TOMORROW:%Y%m%d}T110000",
                         f"SUMMARY:{title}", "END:VEVENT", "END:VCALENDAR"]) + "\r\n"
+
+
+def _full_read(w):
+    """The nightly full read comes round on the next cycle (only a full read clears the blind clock)."""
+    with w.ledger.tx() as db:
+        w.ledger.set_meta(sync_engine.NIGHTLY, "", db)
 
 
 def _warnings(caplog, needle):
@@ -461,11 +467,12 @@ def test_cleanup_keeps_an_event_the_view_doesnt_show_while_an_exact_read_finds_i
     activate(w)
     gid = sync_proof._id("elsewhere", "one")
     far = datetime.combine(TOMORROW, datetime.min.time(), CT).replace(hour=20) + timedelta(days=200)
-    w.g.put(timed(gid, "Sync test PT", far, far + timedelta(minutes=30)))
+    w.g.put(timed(gid, "Sync test PT", far, far + timedelta(minutes=30),
+                  extendedProperties={"private": {sync_proof.RUN_PROP: "run-elsewhere"}}))
     settle(w)
     w.e.store.remove_source(PERSONAL, gid)           # out of the view, still on the calendar
     w.g.fail["DELETE"] = 500
-    w.e.proof._owe(PERSONAL, gid, w.clock())
+    w.e.proof._owe(PERSONAL, gid, w.clock(), "run-elsewhere")
     settle(w, 20)                                    # past a plan, so the sweep runs
     assert gid in w.g.live()
     assert gid in w.e.proof.owed(), "absence from the view never retires it"
@@ -523,6 +530,9 @@ def test_a_blind_calendar_sends_nothing_on_the_other_one_until_it_reads_clean(w,
             break
     assert plans["plans"] > before
     assert _kids_sources(w) == ["family|doc2|"]
+    assert "blind|family" in {x.key for x in store(w).open_health()}, "kept until a full read"
+    _full_read(w)
+    settle(w)
     assert "blind|family" not in {x.key for x in store(w).open_health()}, "cleared (told, then forgotten)"
 
 
@@ -540,3 +550,255 @@ def test_an_unusable_first_sync_key_with_a_later_one_naming_the_test_keeps_step_
     settle(w, 4)
     assert _state(w)["step"] == 5 and "copies removed" not in _state(w)["times"]
     assert not w.e.proof._all_gone(gid)
+
+
+# -- follow-ups from pull request 226 ------------------------------------------------------------------
+
+def test_a_test_event_made_just_before_a_crash_is_cleaned_up_by_the_next_build(w, monkeypatch):
+    # The create lands, then the App stops before the run's state is saved past it.
+    real = sync_proof.Proof._go
+    monkeypatch.setattr(sync_proof.Proof, "_go", lambda self, s, now, step: (_ for _ in ()).throw(SystemExit))
+    try:
+        tick(w)
+    except SystemExit:
+        pass
+    monkeypatch.setattr(sync_proof.Proof, "_go", real)
+    made = json.loads(w.ledger.get_meta(sync_proof.MADE) or "{}")
+    [gid] = [k for k, v in made.items() if v["cal"] == PERSONAL]
+    assert gid in w.g.live(), "the create landed"
+    # A new build starts: the old run is gone, and its test event is put on the cleanup list and taken off.
+    w.opt["build"] = "b2"
+    w.e = w.make()
+    settle(w, 3)
+    assert gid not in w.g.live()
+    assert gid not in w.e.proof.owed()
+    assert gid not in json.loads(w.ledger.get_meta(sync_proof.MADE) or "{}")
+
+
+def test_a_restart_on_the_same_build_picks_up_the_same_test_event(w):
+    st = _until_step(w, 1)
+    gid = st["ids"]["one"]
+    w.e = w.make()                                   # a restart mid-run
+    st = _until_step(w, 3)
+    assert st["ids"]["one"] == gid and gid not in w.e.proof.owed()
+    assert gid in json.loads(w.ledger.get_meta(sync_proof.MADE) or "{}"), "still this run's own"
+
+
+def test_a_finished_run_leaves_nothing_on_the_made_list(w):
+    for _ in range(400):
+        if (w.e.store.proof() or {}).get("passed"):
+            break
+        tick(w)
+    assert (w.e.store.proof() or {}).get("passed")
+    assert json.loads(w.ledger.get_meta(sync_proof.MADE) or "{}") == {}
+
+
+def test_the_blind_notice_clock_survives_a_restart(w, monkeypatch):
+    classify(w, monkeypatch, {"Doctor visit": "kids"})
+    activate(w)
+    settle(w)
+    w.ic.seed(FAMILY_PATH + "junk.ics", _blind_ics())
+    start = w.clock()
+    while w.clock() - start < timedelta(hours=1, minutes=30):
+        tick(w, 60)
+    w.e = w.make()                                   # a restart after 1.5 hours blind
+    while w.clock() - start < timedelta(hours=2, minutes=20):
+        tick(w, 60)
+    h = store(w).health("blind|family")
+    assert h is not None and h.cleared_at is None, "two hours from when it first went blind, not from the restart"
+    w.ic.remove(FAMILY_PATH + "junk.ics")
+    _full_read(w)
+    settle(w)
+    assert store(w).blind_since(FAMILY) is None
+
+
+# -- review round 1 of pull request 227 ----------------------------------------------------------------
+
+def test_pr227_r1_3_a_failed_read_after_a_restart_keeps_the_blind_clock(w, monkeypatch):
+    classify(w, monkeypatch, {"Doctor visit": "kids"})
+    activate(w)
+    settle(w)
+    w.ic.seed(FAMILY_PATH + "junk.ics", _blind_ics())
+    start = w.clock()
+    while w.clock() - start < timedelta(hours=1, minutes=30):
+        tick(w, 60)
+    first = store(w).blind_since(FAMILY)
+    assert first is not None
+    # A restart, and Family can't be read: the stored view isn't trusted to say it is clean.
+    w.e = w.make()
+    real = sync_read.read_family
+    monkeypatch.setattr(sync_read, "read_family",
+                        lambda client, cursor, full=False: sync_read._failed(FAMILY, full, cursor, "no answer"))
+    w.e.store.remove_source(FAMILY, FAMILY_PATH + "junk.ics")   # the view no longer shows it, but no read said so
+    while w.clock() - start < timedelta(hours=2, minutes=20):
+        tick(w, 60)
+        assert store(w).blind_since(FAMILY) == first, "kept: no clean read of Family since the restart"
+    h = store(w).health("blind|family")
+    assert h is not None and h.cleared_at is None, "opened at the original two hours"
+    # It reads again and the junk is really gone: a clean read clears both.
+    monkeypatch.setattr(sync_read, "read_family", real)
+    w.ic.remove(FAMILY_PATH + "junk.ics")
+    _full_read(w)
+    settle(w, 5)
+    assert store(w).blind_since(FAMILY) is None
+    assert "blind|family" not in {x.key for x in store(w).open_health()}
+
+
+def _made(w):
+    return json.loads(w.ledger.get_meta(sync_proof.MADE) or "{}")
+
+
+def test_pr227_r1_1_a_foreign_event_at_the_runs_id_answers_exists_and_is_left_alone(w, caplog):
+    caplog.set_level(logging.INFO, logger="harness.sync")
+    gid = sync_proof._id("b1", "one", 1)             # the id the first run will make its Gmail test event at
+    w.g.put(timed(gid, "Dentist", at(TOMORROW, 9), at(TOMORROW, 10)))
+    for _ in range(200):
+        tick(w)
+        if (store(w).proof() or {}).get("failed"):
+            break
+    assert store(w).proof()["failed"]
+    settle(w, 5)
+    assert gid in w.g.live() and w.g.events[gid]["summary"] == "Dentist", "never deleted"
+    assert gid not in w.e.proof.owed() and gid not in _made(w)
+    assert len(_warnings(caplog, gid)) == 1
+
+
+def test_pr227_r1_1_recovery_and_cleanup_take_off_only_events_marked_with_their_run(w, caplog):
+    activate(w)
+    caplog.set_level(logging.INFO, logger="harness.sync")
+    far = at(TOMORROW, 20) + timedelta(days=3)
+    foreign, mine = sync_proof._id("b0", "one", 7), sync_proof._id("b0", "series", 7)
+    w.g.put(timed(foreign, "Dentist", far, far + timedelta(minutes=30)))
+    w.g.put(timed(mine, "Sync test PT", far, far + timedelta(minutes=30),
+                  extendedProperties={"private": {sync_proof.RUN_PROP: "r-old"}}))
+    fam_foreign, fam_mine = "hq-someone-elses", "hq-left-by-a-crash"
+    w.ic.seed(FAMILY_PATH + f"{fam_foreign}.ics", fam_ics(fam_foreign, "Pickup", far, far + timedelta(minutes=30)))
+    w.ic.seed(FAMILY_PATH + f"{fam_mine}.ics",
+              sync_proof._ics(fam_mine, "Sync test pickup", far, far + timedelta(minutes=30), w.clock(), "r-old"))
+    # A run left by a restart: two ids on the made list; two more on the cleanup list.
+    with w.ledger.tx() as db:
+        w.ledger.set_meta(sync_proof.MADE, json.dumps({foreign: {"cal": PERSONAL, "run": "r-old"},
+                                                       mine: {"cal": PERSONAL, "run": "r-old"}}), db)
+    w.e.proof._owe(FAMILY, fam_foreign, w.clock(), "r-old")
+    w.e.proof._owe(FAMILY, fam_mine, w.clock(), "r-old")
+    w.opt["build"] = "b2"
+    w.e = w.make()
+    settle(w, 5)
+    assert foreign in w.g.live() and mine not in w.g.live()
+    fam = {p.rsplit("/", 1)[-1] for p in w.ic.family()}
+    assert f"{fam_foreign}.ics" in fam and f"{fam_mine}.ics" not in fam
+    assert w.e.proof.owed() == {} and _made(w) == {}
+    assert len(_warnings(caplog, foreign)) == 1 and len(_warnings(caplog, fam_foreign)) == 1
+
+
+def test_pr227_r1_4_a_crash_between_the_create_and_the_step_resumes_on_the_same_build(w, monkeypatch):
+    real = sync_proof.Proof._go
+    monkeypatch.setattr(sync_proof.Proof, "_go", lambda self, s, now, step: (_ for _ in ()).throw(SystemExit))
+    try:
+        tick(w)
+    except SystemExit:
+        pass
+    monkeypatch.setattr(sync_proof.Proof, "_go", real)
+    st = _state(w)
+    gid = st["ids"]["one"]
+    assert st["step"] == 0 and gid in w.g.live(), "the create landed, the step didn't advance"
+    w.e = w.make()                                   # a restart, same build
+    st = _until_step(w, 1)
+    assert st["ids"]["one"] == gid and st["run"] == _state(w)["run"]
+    assert [m for m, i in w.g.writes if m == "POST" and i == gid] == ["POST", "POST"], "asked again, answered exists"
+    assert gid in w.g.live() and not w.e.proof.owed()
+    for _ in range(400):
+        tick(w)
+        assert len([1 for e in w.g.live().values() if e["summary"].startswith("Sync test")]) <= 2
+        assert len(w.e.proof._copies_of(gid)) <= 1, "never a second copy"
+        if (store(w).proof() or {}).get("passed") or (store(w).proof() or {}).get("failed"):
+            break
+    assert store(w).proof()["passed"]
+    settle(w, 3)
+    assert gid not in w.g.live() and w.e.proof.owed() == {} and _made(w) == {}
+    assert len(copies(w.ic)) == 0
+
+
+def test_pr227_r1_1_a_family_test_create_answered_taken_is_resumed_only_when_it_carries_the_run(w, monkeypatch, caplog):
+    w.opt["name"] = ""                               # no copies: the run starts with its Family test event
+    real = sync_proof.Proof._go
+    monkeypatch.setattr(sync_proof.Proof, "_go", lambda self, s, now, step: (_ for _ in ()).throw(SystemExit))
+    try:
+        tick(w)
+    except SystemExit:
+        pass
+    monkeypatch.setattr(sync_proof.Proof, "_go", real)
+    uid = _state(w)["ids"]["family"]
+    w.e = w.make()                                   # a restart: the create is answered "taken", and it is its own
+    st = _until_step(w, 6)
+    assert st["ids"]["family"] == uid and not (store(w).proof() or {}).get("failed")
+    # Someone else's event at the next run's id: left alone, and that run fails.
+    caplog.set_level(logging.INFO, logger="harness.sync")
+    w.opt["build"] = "b2"
+    nxt = f"{sync_proof.PREFIX}-" + sync_proof._id("b2", "family", 2)[len(sync_proof.PREFIX):]
+    path = FAMILY_PATH + f"{nxt}.ics"
+    w.ic.seed(path, fam_ics(nxt, "Pickup", at(TOMORROW, 9), at(TOMORROW, 10)))
+    w.e = w.make()
+    settle(w, 5)
+    assert (store(w).proof() or {}).get("failed") and path in w.ic.family()
+    assert nxt not in w.e.proof.owed() and nxt not in _made(w)
+    assert len(_warnings(caplog, nxt)) == 1
+
+
+# -- review round 2 of pull request 227 ----------------------------------------------------------------
+
+def test_pr227_r2_2_an_unchanged_incremental_read_after_a_restart_keeps_the_blind_clock(w, monkeypatch):
+    classify(w, monkeypatch, {"Doctor visit": "kids"})
+    activate(w)
+    settle(w)
+    w.ic.seed(FAMILY_PATH + "junk.ics", _blind_ics())
+    start = w.clock()
+    while w.clock() - start < timedelta(hours=1, minutes=30):
+        tick(w, 60)
+    first = store(w).blind_since(FAMILY)
+    assert first is not None
+    # A restart; Family answers "nothing changed" (not full) over a stored view that lost the junk.
+    w.e = w.make()
+    monkeypatch.setattr(sync_read, "read_family", lambda client, cursor, full=False:
+                        sync_read.Read(FAMILY, True, False, cursor=dict(cursor or {}), unchanged=True))
+    w.e.store.remove_source(FAMILY, FAMILY_PATH + "junk.ics")
+    opened = None
+    while w.clock() - start < timedelta(hours=2, minutes=20):
+        tick(w, 60)
+        assert store(w).blind_since(FAMILY) == first, "kept: no full read of Family since the restart"
+        h = store(w).health("blind|family")
+        if opened is None and h is not None:
+            opened = w.clock()
+    assert opened is not None and opened - first < sync_engine.BLIND_DUE + timedelta(minutes=5), \
+        "the notice opens at the original deadline"
+    h = store(w).health("blind|family")
+    assert h is not None and h.cleared_at is None
+
+
+def test_pr227_r2_1_entries_from_before_the_run_id_are_kept_until_read_gone(w, caplog):
+    activate(w)
+    caplog.set_level(logging.INFO, logger="harness.sync")
+    far = at(TOMORROW, 20) + timedelta(days=3)
+    gid = sync_proof._id("b0", "one", 3)             # made by an older build: no run id on it
+    w.g.put(timed(gid, "Sync test PT", far, far + timedelta(minutes=30)))
+    uid = "hq-from-an-older-build"
+    path = FAMILY_PATH + f"{uid}.ics"
+    w.ic.seed(path, fam_ics(uid, "Sync test pickup", far, far + timedelta(minutes=30)))
+    # Both lists in their old shapes: the made list id -> calendar, the cleanup list without a run.
+    with w.ledger.tx() as db:
+        w.ledger.set_meta(sync_proof.MADE, json.dumps({gid: PERSONAL}), db)
+        w.ledger.set_meta(sync_proof.CLEANUP, json.dumps({uid: {"cal": FAMILY, "asked": w.clock().isoformat()}}), db)
+    w.opt["build"] = "b2"
+    w.e = w.make()                                   # the upgrade
+    settle(w, 5)
+    assert gid in w.g.live() and path in w.ic.family(), "never deleted"
+    assert set(w.e.proof.owed()) == {gid, uid}, "never dropped"
+    h = store(w).health(sync_proof.CLEANUP_HEALTH)
+    assert h is not None and h.cleared_at is None
+    assert not _warnings(caplog, gid) and not _warnings(caplog, uid)
+    # Each one goes (by hand, say): an exact read shows it gone, and it is retired.
+    w.g.cancel(gid)
+    w.ic.remove(path)
+    settle(w, 5)
+    assert w.e.proof.owed() == {} and _made(w) == {}
+    assert sync_proof.CLEANUP_HEALTH not in {x.key for x in store(w).open_health()}

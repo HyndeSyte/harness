@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.2
+
+- **A restart can't leave a stray "Sync test" event behind.** The sync's self-test now notes each test event before it adds it, and marks each one with its own run. If Harness stops right after adding one, the same run picks it up again, or, after an update, it is put on the cleanup list and taken off. Before it takes any test event off, it reads that event and removes it only if it carries its run's mark, so an event of yours that happens to be at the same spot is never touched; that is written to the log once. A test event left from before this update has no mark, so it is never taken off by the sync: it stays on the cleanup list, with its note open, until it reads as gone.
+- **The "calendar changes are waiting" note keeps its timing across a restart.** The two hours before that note now count from when the event first couldn't be read, not from the last restart. The clock stops only when that calendar has just been read in full and reads clean, never on a read that failed.
+- **Old requests that never reached you can be cleared sooner.** A request whose card was never sent no longer has to wait out that card's full lifetime (often days) before Cain can clear it: an hour of Harness running is enough. Harness now keeps a lasting note whenever a card is queued to send, so a card that was ever queued or sent is still waited out as before, and a request from before this update, whose sending can't be shown, is waited out in full too.
+
 ## 0.28.1
 
 - **An event that can't be read no longer loses its blocks.** If the calendar sync can't make sense of an event on Family or on your Gmail calendar, every block it made for that event (a copy, a hold or a drive) now stays exactly where it is until the event reads properly again, instead of being taken off. If such an event can't even be matched to the blocks it made, no block on the other calendar is added, moved or taken off until it reads again, and after two hours of that you get one note that some calendar changes are waiting. The problem is written to the log once when it starts, not every 15 minutes.
