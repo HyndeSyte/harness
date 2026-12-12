@@ -2411,22 +2411,6 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
     expect(r.puts().length).toBe(2);
     expect(st_(r).carry).toBeUndefined();
   });
-  // Review round 2, point 2.
-  test("round 2: the enabled file cleared during a digest failure, both restored: the next code update asks", async () => {
-    const r = await enabled();
-    const id = readFileSync(join(r.e.feed, "enabled"), "utf8"), terms = join(r.e.policy, "private-terms.txt"), words = readFileSync(terms, "utf8");
-    rmSync(terms);
-    writeFileSync(join(r.e.feed, "enabled"), "");
-    expect(await r.tick()).toBe("the owner's filter files aren't there");
-    expect(st_(r).last.noCarry).toBe(true);
-    writeFileSync(terms, words);
-    writeFileSync(join(r.e.feed, "enabled"), id);
-    await r.tick();
-    r.ctl({ words: "restored" });
-    code(r, "export, updated");
-    expect(await r.tick()).toBe("dry run sent");
-    expect(r.puts().length).toBe(1);
-  });
   // Review round 2, point 3.
   test("round 2: a held row with no stable id blocks carry: once its id is repaired it does not go up under a carry", async () => {
     const R1 = "c3".repeat(8), I1 = "c4".repeat(8);

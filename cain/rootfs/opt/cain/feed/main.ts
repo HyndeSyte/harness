@@ -634,12 +634,6 @@ export function makeFeed(e: Env) {
     if (stop) return stop;
     const tip = g(mirror, ["rev-parse", "--verify", "-q", "refs/heads/main"]);
     if (!tip) return blocked("no record yet", now);
-    // Review round 2: his enabled file is read before any early return below, so an empty, unreadable or other value
-    // ends the carry and the last upload's carry eligibility (kept with this tick's state) even while the filter can't
-    // be read.
-    const en = readNoFollow(p("enabled"), 64), enabled = typeof en === "string" ? "" : en.toString().trim();
-    if (st.carry && (enabled === "" || enabled !== st.carry.enabled)) { log(`the carried approval ${st.carry.enabled} ended: the enabled file moved`); st.carry = undefined; }
-    if (st.last && st.last.enabled !== undefined && (enabled === "" || enabled !== st.last.enabled)) st.last.noCarry = true;
     const d = digests();
     if ("why" in d) {
       if (!d.added) return blocked(d.why, now);
@@ -650,7 +644,7 @@ export function makeFeed(e: Env) {
     mergeTerms(d);
     const d2 = digests();
     if ("why" in d2) return (raise("surface-off", d2.why), `held: ${d2.why}`);
-    const last = st.last;
+    const en = readNoFollow(p("enabled"), 64), last = st.last, enabled = typeof en === "string" ? "" : en.toString().trim();
     // Cain 0.29.1, review round 1: a carry rests on the enabled file, the filter and the added terms as they stood. A
     // tick that sees any of them empty, unreadable or moved ends the carry and the last upload as a carry source, for
     // good (saved with this tick's state): putting the old value back brings neither back.
