@@ -160,6 +160,14 @@ Rules:
    - Pickup: "Busy (school pickup)", from the event end minus the drive time from where he is to
      the end plus the drive home. When the event just before the end is at the same place
      (`drive.same_place`), there is no drive to the pickup.
+   - A run something he goes to is in the way of is the other parent's (0.28.3, the old copier's rule,
+     `sync_plan._in_the_way`): one of his own timed, busy appointments he goes to, or a Family event he
+     attends, that is going on at the moment of the run; or ends before it with less time than the drive
+     to the school (from its place, or from home when it has none); or, at a place, starts after it sooner
+     than the drive from the school. Never one at the school itself, and a drive time not known takes no
+     run away. That run gives no block and no issue and is no stop in the day's chain, so every other
+     block comes out as if it weren't there; the day's other run is judged on its own. A run already on
+     Gmail comes off when an appointment is put over it and returns when the appointment moves.
 5. **Drives** for his own in-person Personal events and for `attend` events:
    - "Busy (drive there)" and "Busy (drive back)".
    - Origin and return: home, or the neighbouring event's place when the gap is shorter than a

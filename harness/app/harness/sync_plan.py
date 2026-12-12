@@ -29,6 +29,10 @@ Two things the spec leaves open, settled here:
   * School runs go on for the school days of this week and next only (0.28.3: his rule of Nov 28,
     family_gmail.school_horizon, the one the old copier kept). A school day at or after the Monday that
     follows next week gets no run yet, and no issue; its runs come once that week is next week.
+  * A school run one of his appointments is in the way of is the other parent's (0.28.3: the old copier's
+    rule, family_gmail._ties_him_up and FamilyGmail._too_far, in this planner's measures; see _in_the_way).
+    It gives no block and no issue and is no stop: every other block of the day comes out as if that run
+    weren't there. The day's other run is judged on its own.
   * An event he asked for on both calendars (0.28.3): calendar_change adds each half under its own fixed id,
     "hm-" on Family and "cm" on Gmail. The Family half of two such adds with one title and one start and
     end is the Gmail event again, so nothing is planned from it: the Gmail half already gives its copy and
@@ -50,6 +54,7 @@ from .sync_model import (ATTEND, CLS_ATTEND, CLS_KIDS, CLS_SCHOOL, CLS_UNKNOWN, 
                          FAMILY, IMPOSSIBLE, KIDS, MAYBE, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, TRIP, UNCLASSIFIED,
                          UNPLACED, Issue, Plan, Src, Want, want_key)
 
+NEAR_RUN = 180                 # minutes: an appointment further from a school run than this can't be in its way
 DRIVE_ROUND = 15               # minutes: drive blocks are rounded up to whole quarter hours (Dane, Nov 9)
 ONLINE = "online"              # what place() says for a video or phone event: no drive
 
@@ -150,9 +155,12 @@ def plan(world: World, *, drive: Callable[[str, str], float | None],
     _family_blocks(out, issues, family, world.classes, cfg, zone)
     stops = _stops(issues, personal, family, world.classes, cfg, zone, trip_days, place,
                    _utc(school_horizon(world.now, cfg.tz), zone))
+    busy = _busy_days(personal, zone, trip_days)
     for day in sorted(stops):
-        _chain(sorted(stops[day], key=_Stop.sort_key), issues, cfg.home, drive)
-        for stop in stops[day]:
+        his = [s for s in stops[day] if s.kind == EVENT or not _in_the_way(s, stops[day], busy.get(day, ()),
+                                                                           cfg.home, drive)]
+        _chain(sorted(his, key=_Stop.sort_key), issues, cfg.home, drive)
+        for stop in his:
             _legs(out, stop, zone)
     if world.exceptions:
         out.wants = {k: w for k, w in out.wants.items()
@@ -279,6 +287,52 @@ def _stops(issues: "_Issues", personal: list[Src], family: list[Src], classes: d
     return days
 
 
+def _busy_days(personal: list[Src], zone: ZoneInfo, trip_days: set[date]) -> dict[date, list[Src]]:
+    """His own timed, busy appointments that he goes to, by the day they start, trip days left out:
+    with a place or without one (a call takes his time too)."""
+    days: dict[date, list[Src]] = {}
+    for src in personal:
+        if (not src.ours and not src.cancelled and not src.transparent and not src.all_day
+                and isinstance(src.start, datetime) and _after_utc(src.end, src.start)
+                and src.partstat.upper() in _GOING and _local(src.start, zone).date() not in trip_days):
+            days.setdefault(_local(src.start, zone).date(), []).append(src)
+    return days
+
+
+def _in_the_way(run: _Stop, stops: list[_Stop], busy, home: str, drive: Callable[[str, str], float | None]) -> bool:
+    """Whether something he goes to that day is in the way of this school run, so the other parent has it.
+    The old copier's rule (family_gmail._ties_him_up and FamilyGmail._too_far), with the planner's own drive
+    times in place of its fixed quarter hour:
+      * an appointment going on at the moment of the run (the school day's start or end);
+      * one before it that leaves less than the drive to the school, from its place, or from home when it
+        has no place that is a stop (a call, or one at home);
+      * one after it, at a place, that starts sooner than the drive from the school to it. One with no place
+        after the run doesn't count: he can go straight on.
+    Never one at the school itself (he is there), nor one over NEAR_RUN away. A drive time not known yet
+    takes no run away: a block too many only shows him busy."""
+    at = run.start                                         # a run's start and end are the one moment
+    placed = {s.src.key: s for s in stops if s.kind == EVENT}
+    spans = [(s.start, s.end, s.place) for s in placed.values()]         # his own, and Family's he goes to
+    spans += [(_utc(a.start, _UTC), _utc(a.end, _UTC), "") for a in busy if a.key not in placed]
+    for start, end, where in spans:
+        if where and same_place(where, run.place):
+            continue
+        if start <= at < end:
+            return True
+        if end <= at:
+            gap, legs = (at - end).total_seconds() / 60, (where or home, run.place)
+        elif where:
+            gap, legs = (start - at).total_seconds() / 60, (run.place, where)
+        else:
+            continue
+        if gap >= NEAR_RUN:
+            continue
+        need = drive(*legs)
+        if isinstance(need, (int, float)) and need > gap:
+            return True
+    return False
+
+
 def _chain(stops: list[_Stop], issues: "_Issues", home: str, drive: Callable[[str, str], float | None]) -> None:
     """Each stop's drive there and drive back, in minutes. From home, or straight on from the last
     stop when the gap between them is shorter than a round trip home. None between two stops at
@@ -325,6 +379,8 @@ def _chain(stops: list[_Stop], issues: "_Issues", home: str, drive: Callable[[st
             straight = lookup(prev.place, stop.place)
             if straight is None:
                 unknown(stop)
+            elif gap < straight and stop.kind != EVENT:
+                pass                                       # a school run after another one: no block, no issue
             elif gap < straight:
                 issues.add(IMPOSSIBLE, stop.src,
                            f"No time to get to {stop.what} on {issues.at(stop.src.start)}: the drive from "

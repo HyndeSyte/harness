@@ -16,6 +16,7 @@ from test_sync_engine import START, TOMORROW, TZ, activate, at, settle, store, t
 HOME = "10 Home St, Springfield"
 SCHOOL = "1 School St, Springfield"
 HALL = "7 Hall Rd, Springfield"
+CLINIC = "2 Clinic Rd, Springfield"
 SCHOOL_UID = "hm-" + "5c" * 16                  # calendar_change._uid's form for an add on Family
 DROP, PICK = "Busy (school drop-off)", "Busy (school pickup)"
 
@@ -103,6 +104,55 @@ def test_school_days_he_asked_for_give_both_runs_for_this_week_and_next(w):
     days = sorted({s.date() for title, s, _ in blocks(w) if title == DROP and s >= at(day(21), 0)})
     assert days == [day(22), day(24), day(25), day(29), day(31), date(2027, 1, 1)]
     assert store(w).mode() == ss.ACTIVE and not w.e.store.open_health()
+
+
+def test_an_appointment_in_the_way_of_a_school_run_gives_that_run_to_the_other_parent(w):
+    """His appointment over drop-off on Tuesday and Friday: pickup only on those days, the appointment's own
+    drives as in a world with no school day, and nothing said. A run comes off when an appointment is put
+    over it, and comes back when the appointment moves away."""
+    wire(w)
+    for d in (15, 18):
+        w.g.put(timed(f"pt{d}", "Stretch class", at(day(d), 8), at(day(d), 9), location=CLINIC))
+    activate(w)
+    alone = blocks(w)                                     # the world with no school day
+    assert alone == [x for d in (15, 18) for x in (("Busy (drive there)", at(day(d), 7, 45), at(day(d), 8)),
+                                                   ("Busy (drive back)", at(day(d), 9), at(day(d), 9, 15)))]
+    path = asked(w, SCHOOL_UID, "Maple Room", at(day(1), 8, 30), at(day(1), 15), rule="FREQ=WEEKLY;BYDAY=TU,TH,FR")
+    judged(w, path, "transport")
+    settle(w, 5)
+
+    def runs() -> list:
+        got = blocks(w)
+        assert [b for b in got if not b[0].startswith("Busy (school")] == alone, "his own drives never change"
+        assert not store(w).open_health(), [h.detail for h in store(w).open_health()]
+        return [(t, s.day, s.hour, s.minute) for t, s, _ in got if t.startswith("Busy (school") and s.day >= 15]
+    both = [(DROP, 17, 8, 15), (PICK, 17, 14, 45)]
+    assert runs() == [(PICK, 15, 14, 45), *both, (PICK, 18, 14, 45)]
+    # Tuesday's class moves to end at 8:15, a quarter hour before school: in good time, so both runs are his.
+    alone = [("Busy (drive there)", at(day(15), 7), at(day(15), 7, 15)),
+             ("Busy (drive back)", at(day(15), 8, 15), at(day(15), 8, 30)), *alone[2:]]
+    w.g.edit("pt15", start={"dateTime": at(day(15), 7, 15).isoformat(), "timeZone": TZ},
+             end={"dateTime": at(day(15), 8, 15).isoformat(), "timeZone": TZ})
+    settle(w, 5)
+    # Straight on from the class: the drive back from it is the drive to school.
+    alone = [alone[0], *alone[2:]]
+    assert runs() == [(DROP, 15, 8, 15), (PICK, 15, 14, 45), *both, (PICK, 18, 14, 45)]
+    # An appointment put over Thursday's pickup: that run comes off, the drop-off stays.
+    w.g.put(timed("eye", "Eye test", at(day(17), 14, 30), at(day(17), 15, 30), location=CLINIC))
+    settle(w, 5)
+    eye = [("Busy (drive there)", at(day(17), 14, 15), at(day(17), 14, 30)),
+           ("Busy (drive back)", at(day(17), 15, 30), at(day(17), 15, 45))]
+    alone = sorted(alone + eye, key=lambda x: (x[1], x[0]))
+    assert runs() == [(DROP, 15, 8, 15), (PICK, 15, 14, 45), (DROP, 17, 8, 15), (PICK, 18, 14, 45)]
+    # Moved to the morning after drop-off, it is in no run's way: the pickup is back.
+    w.g.edit("eye", start={"dateTime": at(day(17), 10).isoformat(), "timeZone": TZ},
+             end={"dateTime": at(day(17), 11).isoformat(), "timeZone": TZ})
+    settle(w, 5)
+    alone = sorted([b for b in alone if b not in eye] + [("Busy (drive there)", at(day(17), 9, 45), at(day(17), 10)),
+                                                         ("Busy (drive back)", at(day(17), 11), at(day(17), 11, 15))],
+                   key=lambda x: (x[1], x[0]))
+    assert runs() == [(DROP, 15, 8, 15), (PICK, 15, 14, 45), *both, (PICK, 18, 14, 45)]
+    assert store(w).exceptions() == frozenset()
 
 
 def test_an_event_he_asked_for_on_both_calendars_gets_nothing_from_its_family_half(w):

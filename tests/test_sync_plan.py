@@ -322,6 +322,68 @@ def test_school_runs_go_on_for_this_week_and_next_only():
     assert run_days(at(14, 0)) == {9, 10, 15, 18, 20, 21, 22}   # Monday: the week of Dec 21 is next week now
 
 
+# -- a school run one of his appointments is in the way of: the other parent has it (0.28.3) ---------------
+
+def _without_school(personal, family=(), classes=None):
+    return run(personal, family, classes, now=DEC_14)
+
+
+@pytest.mark.parametrize("start,end,place,gone,why", [
+    ((7, 30), (8, 30), CLINIC, "drop", "going on at the school day's start"),
+    ((7, 0), (7, 50), CLINIC, "drop", "ends 10 minutes before; the drive from there takes 12"),
+    ((7, 0), (7, 55), "", "drop", "a call that ends 5 minutes before; the drive from home takes 10"),
+    ((7, 0), (7, 55), HOME, "drop", "the same at home"),
+    ((8, 5), (9, 0), CLINIC, "drop", "starts 5 minutes after; the drive there from the school takes 12"),
+    ((14, 30), (15, 30), CLINIC, "pick", "going on at the school day's end"),
+    ((7, 0), (7, 48), CLINIC, "", "ends in good time: 12 minutes for a 12 minute drive"),
+    ((7, 0), (7, 50), "", "", "a call that ends in good time"),
+    ((8, 5), (9, 0), "", "", "a call after the drop-off: he goes straight on"),
+    ((8, 0), (15, 0), SCHOOL, "", "at the school itself: he is there"),
+    ((10, 0), (11, 0), CLINIC, "", "hours from either run"),
+])
+def test_an_appointment_in_the_way_of_a_school_run_gives_it_to_the_other_parent(start, end, place, gone, why):
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    appt = mine("a", "Checkup", at(16, *start), at(16, *end), place)
+    p = run([appt], [school], {school.key: "school"}, now=DEC_14)
+    runs = {w.role for w in p.wants.values() if w.source == school.key}
+    assert runs == {SCHOOL_DROP, SCHOOL_PICK} - {{"drop": SCHOOL_DROP, "pick": SCHOOL_PICK}.get(gone)}, why
+    assert not [i for i in p.issues.values() if i.kind == IMPOSSIBLE], why
+    if gone:
+        # The appointment's own copy and drives are exactly those of a day with no school day at all.
+        alone = _without_school([appt])
+        his = {k: w for k, w in p.wants.items() if w.source == appt.key}
+        assert his == alone.wants, why
+
+
+def test_a_run_given_to_the_other_parent_is_no_stop_and_the_days_other_run_stands():
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    pt = mine("pt", "PT", at(16, 8), at(16, 9), CLINIC)
+    alone = _without_school([pt])
+    assert {w.role for w in alone.wants.values()} == {COPY, DRIVE_THERE, DRIVE_BACK}
+    p = run([pt], [school], {school.key: "school"}, now=DEC_14)
+    assert {k: w for k, w in p.wants.items() if w.source == pt.key} == alone.wants
+    assert [w.role for w in p.wants.values() if w.source == school.key] == [SCHOOL_PICK]
+    assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 14, 45), at(16, 15, 15)) and not p.issues
+
+
+def test_a_family_event_he_goes_to_in_the_way_counts_too_and_a_declined_one_of_his_doesnt():
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    fair = fam("f", "Science fair", at(16, 14), at(16, 16), GYM)
+    p = run(family=[school, fair], classes={school.key: "school", fair.key: "attend"}, now=DEC_14)
+    assert [w.role for w in p.wants.values() if w.source == school.key] == [SCHOOL_DROP] and not p.issues
+    assert k(DRIVE_BACK, fair, "back") in p.wants and k(DRIVE_THERE, fair, "there") in p.wants
+    no = mine("n", "Offsite", at(16, 7), at(16, 9), CLINIC, partstat="DECLINED")
+    p = run([no], [school], {school.key: "school"}, now=DEC_14)
+    assert {w.role for w in p.wants.values() if w.source == school.key} == {SCHOOL_DROP, SCHOOL_PICK}
+
+
+def test_no_time_is_still_said_for_what_isnt_a_school_run():
+    first = mine("a", "Checkup", at(16, 9), at(16, 10), CLINIC)
+    second = mine("b", "Training", at(16, 10, 10), at(16, 11), GYM)       # 40 minutes away, 10 to get there
+    p = run([first, second], now=DEC_14)
+    assert [i.kind for i in p.issues.values()] == [IMPOSSIBLE]
+
+
 # -- an event he asked for on both calendars ---------------------------------------------------------------
 
 HM, CM = "hm-" + "a1" * 16, "cm" + "b2" * 16         # calendar_change's fixed ids: Family and Gmail
