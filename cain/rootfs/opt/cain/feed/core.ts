@@ -83,11 +83,20 @@ export const isJump = (left: number, base: number) => left >= base + 5 && left >
 // The row digests from the exporter's private report (Cain 0.24.0): digests only, never row text. Null when the
 // report has no such line (an exporter from before 0.24.0).
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
-export function printsOf(report: string): string[] | null {
-  const line = report.split("\n").find((l) => l.startsWith(ROW_PRINTS));
+export function printsOf(report: string, prefix = ROW_PRINTS): string[] | null {
+  const line = report.split("\n").find((l) => l.startsWith(prefix));
   if (line === undefined) return null;
-  const ps = line.slice(ROW_PRINTS.length).split(" ").filter(Boolean);
+  const ps = line.slice(prefix.length).split(" ").filter(Boolean);
   return ps.every((x) => /^[0-9a-f]{16}$/.test(x)) ? ps : null;
+}
+// Cain 0.29.1: the stable digests of the rows held back (left out or skipped) and of the rows up, from the same
+// private report (the exporter's HELD_PRINTS and UP_PRINTS). Null when the report has no such line (an exporter from
+// before 0.29.1): a carry then never rests on it.
+export const HELD_PRINTS = "held row digests (rows left out or skipped): ";
+export const UP_PRINTS = "up row digests (every row up): ";
+export function rowsOf(report: string): { held: string[]; up: string[] } | null {
+  const held = printsOf(report, HELD_PRINTS), up = printsOf(report, UP_PRINTS);
+  return held && up ? { held, up } : null;
 }
 // The rows up only through a word list that are new: not among the known digests (the approved dry run's and
 // the last upload's). They hold the upload only when they jump against the reference (the newer of the two),
@@ -105,17 +114,23 @@ export function gate(c: Counts, base: number, prints: string[], known: string[],
 // Cain 0.29.1 (Dane, Dec 11, "Yes, keep it"): his approval binds to his filter (private terms, settings, the exporter's
 // word lists), not to the exporter's code, which reaches the Pi only through outside review and his Ship tap. A new
 // exporter may rest on the approval of the last upload when only its code moved: the same filter, the same added
-// terms, his enabled file as it stood, the last upload's commit still there, and that upload's row digests at hand.
-export interface LastUp { owner: string; added: string; left: number; up: number; prints?: string[]; filter?: string; enabled?: string }
+// terms, his enabled file as it stood, the last upload's commit still there, that upload's row digests and held row
+// digests at hand, and the last upload still a carry source (noCarry: a change to his enabled file, the filter or the
+// added terms since it was made ends that for good, even once the old value is back).
+export interface LastUp { owner: string; added: string; left: number; up: number; prints?: string[]; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean }
 export function mayCarry(last: LastUp | undefined, now: { enabled: string; filter: string; added: string; owner: string }, gone: boolean): boolean {
-  return !!last && !gone && now.enabled !== "" && last.enabled === now.enabled && !!last.filter && last.filter === now.filter
+  return !!last && !gone && !last.noCarry && now.enabled !== "" && last.enabled === now.enabled && !!last.filter && last.filter === now.filter
     && last.added === now.added && last.owner !== now.owner && !!last.prints;
 }
-// Whether the new exporter's check, on the live inputs, may go up under the carried approval: the gate against the
-// last upload (no jump in rows left out, no jump in new rows up only through a word list, not empty), and rows up
-// growing no faster than rows in (a row the last upload held back is never sent up by a code change alone).
-// Null when it holds; otherwise why not.
-export function carryHolds(c: Counts, prints: string[], last: LastUp): string | null {
+// Whether the new exporter's check, on the live inputs, may go up under the carried approval: every row the last upload
+// held back is still held back or gone (by its stable digest, so a one-for-one swap, one held row let up and a new one
+// held, never passes on its counts), the gate against the last upload (no jump in rows left out, no jump in new rows up
+// only through a word list, not empty), and rows up growing no faster than rows in. Null when it holds; otherwise why not.
+export function carryHolds(c: Counts, prints: string[], last: LastUp, rows: { held: string[]; up: string[] } | null): string | null {
+  if (!last.held) return "the last upload kept no held row digests";
+  if (!rows) return "the new check gave no held row digests";
+  const up = new Set(rows.up), out = last.held.filter((x) => up.has(x)).length;
+  if (out) return `${out} row${out === 1 ? "" : "s"} the last upload held back would go up`;
   const g = gate(c, last.left, prints, last.prints ?? [], (last.prints ?? []).length);
   if (g === "empty") return "the list is empty";
   if (g === "jump") return `rows left out jumped: ${leftOf(c)} against ${last.left}`;
@@ -123,6 +138,21 @@ export function carryHolds(c: Counts, prints: string[], last: LastUp): string | 
   const before = last.left + last.up;
   if (c.up - last.up > Math.max(0, c.rowsIn - before)) return `${c.up} up against ${last.up}, with ${c.rowsIn} rows in against ${before}`;
   return null;
+}
+// Cain 0.29.1, review round 1: a carry in force, checked on every use against the live inputs it was made under (the
+// filter digest, the added terms digest, the enabled value) and the exporter it was made for. "end" ends it for good
+// (and the last upload as a carry source); "other" is only another exporter (a fresh carry check may follow).
+export interface Carry { enabled: string; owner: string; id: string; filter: string; added: string }
+export function carryStands(cr: Carry, now: { enabled: string; filter: string; added: string; owner: string }): "ok" | "end" | "other" {
+  if (now.enabled === "" || cr.enabled !== now.enabled || cr.filter !== now.filter || cr.added !== now.added) return "end";
+  return cr.owner === now.owner ? "ok" : "other";
+}
+// Whether a tick's live inputs end the last upload as a carry source for good: his enabled file empty, unreadable or
+// another value than it recorded, or the filter or added terms moved since. Never for an upload from before 0.29.1
+// (it recorded none of them, and mayCarry refuses it anyway).
+export function endsCarry(last: LastUp | undefined, now: { enabled: string; filter: string; added: string }): boolean {
+  if (!last || last.noCarry || last.enabled === undefined) return false;
+  return now.enabled === "" || now.enabled !== last.enabled || last.filter !== now.filter || last.added !== now.added;
 }
 
 // The notice groups of the feed's alarms (notice.sh's group_of), and the ones a good upload clears together

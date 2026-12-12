@@ -328,12 +328,18 @@ like rows kept only by the large word list: a word you add to your allow list ch
 already needs a new dry run of yours, and after that only many new rows hold. A dry run you turned on before
 0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. A
 filter changed meanwhile sends nothing. Since 0.29.1 your dry run covers your filter (your terms, your
-`exporter.json`, the added terms and the exporter's own word lists, every `.txt` under its `export/`), not the
-exporter's code, which reaches the Pi only through outside review and your Ship tap. When an update moved only the
-code since the last upload, and your enabled file still names what it named then, the new exporter's check uploads
-under that approval if it holds the gate above against the last upload and sends up no more rows than the list grew
-by; otherwise the dry run line comes as before. The App log says when an approval carried; writing another
-id, or emptying the file, ends it. A failed check runs again at the next change of the record or the
+`exporter.json`, the added terms and the exporter's own word lists, every `.txt` under its `export/` and `shared/`;
+the App checks the exporter's code reads no other file, and carries nothing if it does), not the exporter's code,
+which reaches the Pi only through outside review and your Ship tap. When an update moved only the code since the last
+upload, and your enabled file still names what it named then, the new exporter's check uploads under that approval if
+no row the last upload held back would go up (each row known by a digest of its id, so a swap of one held row for a
+new one is caught), it holds the gate above against the last upload, and it sends up no more rows than the list grew
+by; otherwise the dry run line comes as before. The carry is kept only once that upload succeeds, and is checked
+against the filter, the added terms and your enabled file on every use. The App log says when an approval carried;
+writing another id, emptying the file or making it unreadable, or a change of the filter or the added terms, ends it
+and the last upload as its source for good, even once the old value is back. A carry needs an earlier upload made by
+0.29.1 or later (it keeps the digests of the rows it held back), so the first exporter update after installing 0.29.1
+may still ask for a dry run. A failed check runs again at the next change of the record or the
 filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5, given only when the bytes themselves are refused: the same record fails the same
 way); any other failed check (one that crashed, even after its counts, timed out, left no result or gave no approval),
 a failed upload, or a failed run copy, is tried

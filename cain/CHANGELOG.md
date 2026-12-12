@@ -3,7 +3,9 @@
 ## 0.29.1
 
 - A Cain update no longer stops your site from updating. Your OK for the site now covers your privacy filter (your private words, your settings and the word lists Cain checks against), not the exact version of Cain's code. After an update, your site keeps going under the OK you already gave, as long as the update passes the usual check and three more: it sends up no more items than the growth of your list explains, it doesn't suddenly hold back far more, and it lets no burst of new items through on its word lists alone.
-- You're still asked, as before, when your private words or settings change, when an update changes the word lists, or when an update fails that check. If you write a different approval, or clear it, the carried OK ends.
+- The carried OK checks which items your last upload held back, not only how many: an update that would put up any of them asks you again, even when the totals look the same.
+- You're still asked, as before, when your private words or settings change, when an update changes the word lists, or when an update fails that check. Writing a different approval, clearing it, or changing your added words ends the carried OK for good, even if you put the old one back; a failed upload keeps nothing, and the next try checks again.
+- It needs an earlier upload made by 0.29.1 or later, so the first update after installing this one may still ask you for a dry run.
 
 ## 0.29.0
 
