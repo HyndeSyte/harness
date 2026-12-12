@@ -87,8 +87,10 @@ export const envelopeDigest = (b: TalkEnvelope) => createHash("sha256").update(c
 // TALK_TRIES_MAX times in all before it is settled as not delivered.
 export const TALK_RETRY_MS = 30_000;
 export const TALK_TRIES_MAX = 8;
-// An answer of Cain's that Discord hasn't given this long is told on his site as one to read there.
+// An answer of Cain's that Discord hasn't given this long is told on his site as one to read there; its words are still
+// asked for until OWED_KEEP_MS, and take that line's place once they come.
 export const OWED_MAX_MS = 10 * 60_000;
+export const OWED_KEEP_MS = 24 * 3600_000;
 export const IN_DISCORD = "Cain answered in Discord. His words couldn't be brought here, so read them there.";
 const retryWait = (tries: number) => Math.min(TALK_RETRY_MS * 2 ** Math.max(0, tries - 1), POLL_BACKOFF_MAX_MS);
 export const CODE_KEEP_MS = 30 * 24 * 3600_000;
@@ -683,7 +685,8 @@ export class SiteAnswers {
       } catch (e) { this.failWhy = "its entry couldn't be kept in the thread"; this.log(`couldn't keep a message from his site in the thread (${String(e).slice(0, 80)}); tried again later`); return "retry"; }
     }
     const dir = this.drops();
-    if (dir && !(done && mark?.dropped)) {
+    // One his session has already (its receipt is in, or its entry says so) is never handed again, whatever was noted.
+    if (dir && !(done && (mark?.dropped || receiptsIn(dir).includes(tag) || this.thread().entries.some((e) => e.drop === tag && e.got)))) {
       try {
         writeDrop(dir, tag, { chat_id: p.chat_id, message_id: p.id, user: p.user, user_id: p.user_id, ts: new Date(at).toISOString(),
           text: said.text, about: said.about }, this.d.folder);
@@ -810,8 +813,9 @@ export class SiteAnswers {
     return joined;
   }
   // The words of each owed answer, read from Discord and put in the thread, oldest first. One Discord doesn't give now is
-  // tried again at every poll; after OWED_MAX_MS its entry says the answer is in Discord, so it never goes missing
-  // without a word. One deleted in Discord is owed no more.
+  // tried again at every poll, the later ones waiting for it; after OWED_MAX_MS its entry says the answer is in Discord,
+  // so it never goes missing without a word, and its words still take that place once they can be read. One deleted in
+  // Discord is owed no more.
   private bringing: Promise<void> | null = null;
   bringOwed(): Promise<void> {
     return (this.bringing ??= this.bring().catch((e) => this.log(`couldn't bring Cain's answer to his site: ${String(e).slice(0, 80)}`))
@@ -819,18 +823,24 @@ export class SiteAnswers {
   }
   private async bring(): Promise<void> {
     let moved = false;
-    for (let o: Owed | undefined; (o = this.thread().owed?.[0]); moved = true) {
-      let text: string | null;
+    const tried = new Set<string>();                         // read as far as they can be in this pass
+    for (let o: Owed | undefined; (o = this.thread().owed?.find((x) => !tried.has(`${x.id} ${x.since}`)));) {
+      tried.add(`${o.id} ${o.since}`);
+      let text: string | null, keep = false;
       try { text = await this.d.link.siteWords!(o.id); }
       catch (e) {
-        if (this.d.now() - o.since < OWED_MAX_MS) { this.log(`Cain's answer couldn't be read from Discord (${String(e).slice(0, 80)}); tried again at the next poll`); break; }
+        const age = this.d.now() - o.since;
+        if (age < OWED_MAX_MS) { this.log(`Cain's answer couldn't be read from Discord (${String(e).slice(0, 80)}); tried again at the next poll`); break; }
         text = IN_DISCORD;
+        keep = age < OWED_KEEP_MS;
+        if (keep && this.thread().entries.some((x) => x.id === o!.id && x.text === IN_DISCORD)) continue;   // said already
       }
+      moved = true;
       const { id, his, since } = o;
       await this.talkSerial(async () => {
         const now = this.d.now();
         const f = this.thread();
-        f.owed = f.owed?.filter((x) => x.id !== id || x.since !== since);
+        if (!keep) f.owed = f.owed?.filter((x) => x.id !== id || x.since !== since);
         const old = f.entries.find((e) => e.id === id), mine = f.entries.find((e) => e.id === his);
         if (text !== null && old) old.text = text;
         else if (text !== null) f.entries.push({ id, from: "cain", at: atAfter(f, now), about: mine?.about ?? null, text, nonce: null, key: newContentKey(), answers: his });
