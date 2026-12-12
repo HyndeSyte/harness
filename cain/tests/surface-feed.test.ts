@@ -2190,6 +2190,8 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
   test("an update that also changes a word list, or lets a held row up, asks as before and uploads nothing", async () => {
     const r = await enabled();
     const before = asks(r);
+    // A report that differs from the enabled one, so its line is a new one (the same line is never sent twice).
+    r.ctl({ words: "pear" });
     code(r, "export, updated");
     writeFileSync(join(r.e.surface, "export", "vocabulary.txt"), "pear\n");
     expect(await r.tick()).toBe("dry run sent");
