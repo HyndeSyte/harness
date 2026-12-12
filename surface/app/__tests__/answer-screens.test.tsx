@@ -111,7 +111,7 @@ describe("as drawn", () => {
 
   test("waiting on home, another device waiting, or set-up ended: no code, plain words, and Start over", () => {
     for (const [enrollment, line] of [
-      ["home", "Waiting for home to send the card to Discord."],
+      ["home", "Your code shows here within a minute or two, to check against the card in Discord. This page catches up by itself, so there's no need to start over."],
       ["another", "Another device is waiting for your OK in Discord. Tap No on that card, then start over here."],
       ["ended", "This set-up ended without your OK in Discord. Start over to try again."],
     ] as const) {
@@ -376,7 +376,7 @@ describe("the real provider", () => {
     expect((posts()[0][1].headers as Record<string, string>)[WRITE_HEADER]).toBe("devices");
     expect(saved).not.toBeNull();
     // Nothing pending in the snapshot yet: no code, home hasn't sent the card.
-    expect(text("answer-setup-line")).toBe("Waiting for home to send the card to Discord.");
+    expect(text("answer-setup-line")).toBe("Your code shows here within a minute or two, to check against the card in Discord. This page catches up by itself, so there's no need to start over.");
     expect(screen.queryByTestId("answer-code")).toBeNull();
     expect(screen.queryByTestId("answer-home-tip")).toBeNull();
     expect(screen.queryAllByTestId(/choice/).length).toBe(0);
