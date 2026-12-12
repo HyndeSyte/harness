@@ -518,6 +518,30 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   the app) and `app/src/components/Answer.tsx` (what he sees). A browser without passkeys or IndexedDB, and the
   native app, see the rows as before.
 
+### Talking to Cain on the site (snapshot version 7, Cain 0.30.0)
+
+The shapes, seals and bytes are `shared/talk.ts` and `shared/v7.ts`. Version 7 is version 6 plus `talk`: the Pi's inbox
+key and the conversation, each entry sealed (AES-GCM) with its key wrapped for every device he added. Nothing in it reads
+without one of those devices' box keys, so no word filter runs on it.
+
+- **One source for where a message is.** Until his entry is in the thread the app shows its own line (Sending, home's
+  plain refusal, Not confirmed yet with Send again under the same id). From then on only home speaks, inside the sealed
+  entry (`got`): "Home has it. Waiting for Cain.", then "Cain has it", the same on every device. There is no failure
+  after home has it, so nothing offers to send it again.
+- **Nothing expires on the way to Cain.** The link leaves each message in `/data/site-talk/in/<tag>.json`. The broker
+  (`cain/rootfs/opt/cain/discord/site-in.ts`) hands his session the oldest, and its next look 2 seconds later, with the
+  same connection still up, renames the file to `<tag>.got`, the receipt. A connection that ended first had none, so
+  the next one gets the message under the same id. One waiting 10 minutes raises the App's alarm.
+- **Cain's answers are what Discord shows.** A reply that names the message (or an answer in its thread) is noted by id
+  and read back from Discord, one entry per Discord message, so none is cut. Ids not read yet are kept (`owed` in
+  `talk.json`) and tried at every poll; after 10 minutes the entry says to read it in Discord. An edit is read again.
+- **Never his go.** It reaches Cain marked `via="site"`. `keeper.sh answered` needs `--message`: his own Discord message
+  sent after the ask, or the ask's card while his thumbs up or check is on it. The link refuses a site message there, and
+  the calendar specialist acts only on messages he wrote in Discord (the copy is the bot's).
+- **Sizes.** The link keeps the sealed talk under 128 KB (the oldest go first), a quarter of the Worker's 512 KB.
+- **Deploying.** The site first, then the Worker, from `main`: an older site can't read version 7. The App may go before or
+  after: its link makes the inbox key, and so the feed sends version 7, only once the Worker's `x-surface-reads` names 7.
+
 ### Privacy: it fails closed
 
 - **Version 4: the plain cells skip the rewrite and the topic gate, never a gate on what the text says**

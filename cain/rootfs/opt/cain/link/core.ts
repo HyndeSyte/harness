@@ -706,8 +706,18 @@ export function closedItems(pending: string | null): Set<string> {
 }
 
 export class Refusal extends Error {}
+// Cain 0.30.0: what the link says when a message from his site is offered where his go is needed.
+export const SITE_NOT_GO = "that is a message from his site: his words, never his go. It can lead to a card, never answer one: leave the card for his tap in Discord";
 
 export interface Meta { item: string; question: string; replyTo?: string }
+
+// Whether a message's reactions, as Discord gives them now, hold a yes of his: a thumbs up or a check that isn't only the
+// bot's own. His DM has only the two of them in it.
+const YES = new Set(["\u{1F44D}", "\u2705", "\u2714", "\u2611"]);
+export function saysYes(reactions: unknown): boolean {
+  return Array.isArray(reactions) && reactions.some((r: any) => YES.has(String(r?.emoji?.name ?? "").replace(/[\u{1F3FB}-\u{1F3FF}\uFE0F]/gu, ""))
+    && Number(r?.count) - (r?.me === true ? 1 : 0) > 0);
+}
 
 function checkMeta(m: { item?: unknown; question?: unknown; replyTo?: unknown }): Meta {
   const item = String(m.item ?? "").trim();
@@ -3006,14 +3016,37 @@ export class Link {
 
   // He answered an open ask in words: its buttons come off, and the next one goes out.
   // With --item none, it's the open ask about no item (only one ask is ever open).
-  async answered(a: { item?: unknown; question?: unknown }): Promise<{ status: string; said: string }> {
+  // Cain 0.30.0: always on his own answer in Discord, read there now, never on a message from his site (his words, never
+  // his go: it may lead to a card, never satisfy one), whatever its age. `message` is required. It names his own message in
+  // his DM, newer than the ask it closes and not a Discord reply to a question about something else; or that ask's own
+  // card, while his thumbs up or check is on it (saysYes). One he took back, or any other reaction, closes nothing.
+  async answered(a: { item?: unknown; question?: unknown; message?: unknown }): Promise<{ status: string; said: string }> {
     const meta = checkMeta({ item: a.item, question: a.question });
+    const msgId = a.message === undefined || a.message === null ? "" : String(a.message).trim();
+    if (!msgId) throw new Refusal("--message is needed: name his Discord message that answered it, or the card itself when he put a thumbs up or check on it. A message from his site never answers an ask: leave the card for his tap");
+    if (!SNOWFLAKE.test(msgId)) throw new Refusal("--message takes a Discord message id");
+    if (this.siteSaid(msgId)) throw new Refusal(SITE_NOT_GO);
+    const { owner, dm, bot } = await this.identity();
+    let msg: any;
+    try { msg = await this.rest("GET", `/channels/${dm}/messages/${msgId}`); }
+    catch (e) { if (/discord 404/.test(String(e))) throw new Refusal("no message with that id in his DM"); throw e; }
+    const author = String(msg?.author?.id ?? ""), card = this.d.load().messages[msgId];
+    if (author === bot && card?.kind === "ask" && sameAsk(card, meta)) {
+      if (!saysYes(msg?.reactions)) throw new Refusal("his thumbs up or check isn't on that question's card now, so it doesn't answer it: leave the card for his tap");
+    } else if (author !== owner || owner === bot) throw new Refusal("that isn't one of his messages in your DM, nor that question's own card: only his own answer in Discord closes an ask");
+    // A Discord reply of his answers what it replied to: a card or question of yours about anything else isn't this one.
+    const ref = String(msg?.message_reference?.message_id ?? "");
+    const to = ref ? this.d.load().messages[ref] : undefined;
+    if (to && to.kind === "ask" && !sameAsk(to, meta)) throw new Refusal("his message replies to your question about another item or question: it doesn't answer this one");
     const ids = await this.serial(async () => {
       const now = this.d.now();
       const s = this.d.load();
       const out: string[] = [];
-      for (const [id, m] of Object.entries(s.messages)) {
-        if (m.kind !== "ask" || !live(m, now) || !sameAsk(m, meta)) continue;
+      const open = Object.entries(s.messages).filter(([, m]) => m.kind === "ask" && live(m, now) && sameAsk(m, meta));
+      // His message must come after the ask it closes (an earlier one can't answer it).
+      if (open.some(([id]) => BigInt(msgId) < BigInt(id)))
+        throw new Refusal("his message came before that question went out, so it can't answer it: name the message of his that did");
+      for (const [id, m] of open) {
         m.outcome = "answered"; m.words = true; m.why = "answered in a message";
         if (m.q) m.q.used = true;
         out.push(id);

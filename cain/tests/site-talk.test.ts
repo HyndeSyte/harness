@@ -10,7 +10,9 @@ import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import {
   type BoxNote, boxBytes, makeBoxPair, type Message, messageBytes, openEntry, rawOf, sealMessage, talkProblem, THREAD_MAX,
 } from "../rootfs/opt/cain/surface/shared/talk";
-import { SUPPRESS_NOTIFICATIONS, stableNonce } from "../rootfs/opt/cain/link/core";
+import { saysYes, SUPPRESS_NOTIFICATIONS, stableNonce } from "../rootfs/opt/cain/link/core";
+import { BrokerSession } from "../rootfs/opt/cain/discord/broker";
+import { type Conn, SiteInbox } from "../rootfs/opt/cain/discord/site-in";
 import { waitingOf } from "../rootfs/opt/cain/feed/core";
 import { bytesOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { revOf } from "../rootfs/opt/cain/link/site";
@@ -402,7 +404,7 @@ describe("0.29.0: site.json's talk", () => {
   });
 });
 
-describe("0.29.2: Cain's answers, read from Discord, join the thread", () => {
+describe("0.30.0: Cain's answers, read from Discord, join the thread", () => {
   async function talking() {
     const t = await setup();
     const d = await device();
@@ -536,6 +538,155 @@ describe("0.29.2: Cain's answers, read from Discord, join the thread", () => {
     const card = ((await t.r.link.ask({ text: "Book the fence man?", options: ["Yes", "No"], item: "none", replyTo: t.his.id })) as any).message;
     const state = { ...t.r.state(), dm: "100000000000000001" };
     expect(waitingOf(state, t.r.t.now)!.rows.map((x) => x.message)).toEqual([card]);
+  });
+});
+
+describe("0.30.0: a message waits until Cain's session has it", () => {
+  // The broker's side (discord/site-in.ts), with the rig's short stand-in ids made real ones in each file.
+  async function waiting() {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const send = async (text: string) => {
+      t.q.push(await t.message(d, text));
+      await t.site.tick();
+      for (const n of t.drops()) {
+        const p = join(t.talkIn, n), x = JSON.parse(readFileSync(p, "utf8"));
+        if (x.chat_id !== DM) continue;                                 // made real on an earlier send
+        writeFileSync(p, JSON.stringify({ ...x, chat_id: "100000000000000001", user_id: "100000000000000002" }));
+        utimesSync(p, new Date(t.r.t.now), new Date(t.r.t.now));
+      }
+      t.r.later(MIN);
+    };
+    const got: string[] = [], logs: string[] = [];
+    const inbox = new SiteInbox({ dir: t.talkIn, log: (l) => { logs.push(l); }, why: () => null });
+    const conn = (name: string, ready = true): Conn => ({ name, hand: (x) => { if (ready) got.push(`${name}: ${x.text}`); return ready; } });
+    const says = async () => (await t.opened(d)).map((o) => o!.got);
+    return { ...t, d, send, got, inbox, conn, says, logs };
+  }
+
+  test("handed one at a time, oldest first; the next look is the receipt, and then his site says Cain has it", async () => {
+    const t = await waiting();
+    await t.send("First.");
+    await t.send("Second.");
+    expect(await t.says()).toEqual([false, false]);
+    t.inbox.look(null);                                                // no session
+    t.inbox.look(t.conn("a", false));                                  // one that isn't ready
+    expect(t.got).toEqual([]);
+    t.inbox.look(t.conn("a"));
+    expect(t.got).toEqual(["a: First."]);
+    await t.site.talkTick();
+    expect(await t.says()).toEqual([false, false]);                    // handed, its receipt not in yet
+    t.inbox.look(t.conn("a"));
+    await t.site.talkTick();
+    expect(await t.says()).toEqual([true, false]);
+    t.inbox.look(t.conn("a"));
+    t.inbox.look(t.conn("a"));
+    await t.site.talkTick();
+    expect(t.got).toEqual(["a: First.", "a: Second."]);
+    expect(await t.says()).toEqual([true, true]);
+    expect(readdirSync(t.talkIn)).toEqual([]);                         // nothing of his left lying there
+    expect(t.store.site().answers).toEqual([]);
+  });
+
+  test("a connection that ends before its receipt: the next one gets the message", async () => {
+    const t = await waiting();
+    await t.send("Still there?");
+    t.inbox.look(t.conn("a"));
+    t.inbox.look(t.conn("b"));
+    expect(t.got).toEqual(["a: Still there?", "b: Still there?"]);
+    t.inbox.look(t.conn("b"));
+    await t.site.talkTick();
+    expect(await t.says()).toEqual([true]);
+  });
+
+  test("no session for hours: one alarm after 10 minutes, nothing refused or sent twice, and it goes when a session comes", async () => {
+    const t = await waiting();
+    await t.send("Are you up?");
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual([]);
+    t.r.later(9 * MIN);
+    await t.site.talkTick();
+    t.r.later(5 * 60 * MIN);
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual(["a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again"]);
+    expect(t.store.site().answers).toEqual([]);
+    const cleared = t.alarms.cleared;
+    t.inbox.look(t.conn("a"));
+    t.inbox.look(t.conn("a"));
+    await t.site.talkTick();
+    expect(t.got).toEqual(["a: Are you up?"]);
+    expect(await t.says()).toEqual([true]);
+    expect(t.alarms.cleared).toBe(cleared + 1);
+  });
+
+  test("a file that isn't the link's stays, said once, and holds nothing else up; a folder that isn't the App's alone hands nothing", async () => {
+    const t = await waiting();
+    await t.send("Hello.");
+    const odd = join(t.talkIn, `${"0".repeat(32)}.json`);
+    writeFileSync(odd, "{}");
+    utimesSync(odd, new Date(0), new Date(0));
+    for (let i = 0; i < 3; i++) t.inbox.look(t.conn("a"));
+    expect(t.got).toEqual(["a: Hello."]);
+    expect(t.logs.filter((l) => l.includes("can't be read"))).toHaveLength(1);
+    expect(existsSync(odd)).toBe(true);
+    const shut = new SiteInbox({ dir: t.talkIn, log: (l) => { t.logs.push(l); }, why: () => "it is a link" });
+    await t.send("Second.");
+    shut.look(t.conn("a")); shut.look(t.conn("a"));
+    expect(t.got).toHaveLength(1);
+    expect(t.logs.filter((l) => l.includes("it is a link"))).toHaveLength(1);
+  });
+
+  test("what his session gets: a channel message of his, tagged via site, with its item in front; nothing before it is ready", () => {
+    const out: any[] = [];
+    const s = new BrokerSession({ toClient: (l: string) => { out.push(JSON.parse(l)); }, toServer: () => {}, log: () => {} } as any);
+    const m = { chat_id: "1", message_id: "2", user: "dane", user_id: "3", ts: "2026-12-12T15:00:00.000Z", text: "Still on?", about: "Fence repair" };
+    expect(s.siteMessage(m)).toBe(false);
+    (s as any).ready = true;
+    expect(s.siteMessage(m)).toBe(true);
+    expect(out).toEqual([{ jsonrpc: "2.0", method: "notifications/claude/channel", params: { content: "About Fence repair: Still on?",
+      meta: { chat_id: "1", message_id: "2", user: "dane", user_id: "3", ts: "2026-12-12T15:00:00.000Z", via: "site" } } }]);
+  });
+});
+
+describe("0.30.0: closing an ask takes his own answer in Discord", () => {
+  async function asking() {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const early = t.r.his("Yes").id;
+    const card = ((await t.r.link.ask({ text: "Book the fence man?", options: ["Yes", "No"], item: "P08", question: "Q2" })) as any).message;
+    const close = (message?: string) => t.r.link.answered({ item: "P08", question: "Q2", ...(message ? { message } : {}) }).then((x) => x.status, (e) => String(e.message ?? e));
+    return { ...t, d, early, card, close };
+  }
+  const open = (t: Awaited<ReturnType<typeof asking>>) => !t.r.state().messages[t.card].outcome;
+
+  test("never with no message, a message from his site, the bot's, one before the ask, or a reply to another question", async () => {
+    const t = await asking();
+    t.q.push(await t.message(t.d, "Yes, book it."));
+    await t.site.tick();
+    expect(await t.close()).toContain("--message is needed");
+    expect(await t.close(t.thread()[0].id)).toContain("a message from his site");
+    expect(await t.close((await t.r.link.reply({ text: "Noted." }) as any).message)).toContain("only his own answer in Discord");
+    expect(await t.close(t.early)).toContain("came before that question");
+    const other = ((await t.r.link.ask({ text: "Call them?", options: ["Yes", "No"], item: "P09", question: "Q1" })) as any);
+    if (other.message) expect(await t.close(t.r.his("Yes", other.message).id)).toContain("another item or question");
+    expect(open(t)).toBe(true);
+    expect(await t.close(t.r.his("Yes").id)).toBe("closed");
+    expect(open(t)).toBe(false);
+  });
+
+  test("the ask's own card closes it only while his thumbs up or check is on it", async () => {
+    const t = await asking();
+    const on = (r: unknown) => { t.r.posted[t.card].reactions = r; };
+    for (const r of [undefined, [{ emoji: { name: "👎" }, count: 1, me: false }], [{ emoji: { name: "👍" }, count: 1, me: true }]]) {
+      on(r);
+      expect(await t.close(t.card)).toContain("isn't on that question's card");
+    }
+    expect(open(t)).toBe(true);
+    on([{ emoji: { name: "👍🏽" }, count: 1, me: false }]);
+    expect(await t.close(t.card)).toBe("closed");
+    expect([saysYes([{ emoji: { name: "✅" }, count: 2, me: true }]), saysYes([{ emoji: { name: "✔️" }, count: 1 }]), saysYes("👍")]).toEqual([true, true, false]);
   });
 });
 
