@@ -102,6 +102,29 @@ export function gate(c: Counts, base: number, prints: string[], known: string[],
   return isJump(ref + newRows(prints, known), ref) ? "vocab" : "ok";
 }
 
+// Cain 0.29.1 (Dane, Dec 11, "Yes, keep it"): his approval binds to his filter (private terms, settings, the exporter's
+// word lists), not to the exporter's code, which reaches the Pi only through outside review and his Ship tap. A new
+// exporter may rest on the approval of the last upload when only its code moved: the same filter, the same added
+// terms, his enabled file as it stood, the last upload's commit still there, and that upload's row digests at hand.
+export interface LastUp { owner: string; added: string; left: number; up: number; prints?: string[]; filter?: string; enabled?: string }
+export function mayCarry(last: LastUp | undefined, now: { enabled: string; filter: string; added: string; owner: string }, gone: boolean): boolean {
+  return !!last && !gone && now.enabled !== "" && last.enabled === now.enabled && !!last.filter && last.filter === now.filter
+    && last.added === now.added && last.owner !== now.owner && !!last.prints;
+}
+// Whether the new exporter's check, on the live inputs, may go up under the carried approval: the gate against the
+// last upload (no jump in rows left out, no jump in new rows up only through a word list, not empty), and rows up
+// growing no faster than rows in (a row the last upload held back is never sent up by a code change alone).
+// Null when it holds; otherwise why not.
+export function carryHolds(c: Counts, prints: string[], last: LastUp): string | null {
+  const g = gate(c, last.left, prints, last.prints ?? [], (last.prints ?? []).length);
+  if (g === "empty") return "the list is empty";
+  if (g === "jump") return `rows left out jumped: ${leftOf(c)} against ${last.left}`;
+  if (g === "vocab") return "many new rows up only through a word list";
+  const before = last.left + last.up;
+  if (c.up - last.up > Math.max(0, c.rowsIn - before)) return `${c.up} up against ${last.up}, with ${c.rowsIn} rows in against ${before}`;
+  return null;
+}
+
 // The notice groups of the feed's alarms (notice.sh's group_of), and the ones a good upload clears together
 // ("notice.sh clear surface"). The lock failure has its own group (Cain 0.24.0).
 export const GROUPS: Record<string, string> = {
