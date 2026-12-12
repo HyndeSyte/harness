@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.2
+## 0.30.1
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,21 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.30.0
+
+- The last part of talking to Cain from your site: a message you send there now reaches Cain. Your site itself offers it once its own new version is put up, right after this update.
+- A message waits at home until Cain has it, however long that takes, and goes to his next session if one ends first. Your site says where it is: "Home has it. Waiting for Cain.", then "Cain has it". If one waits 10 minutes, your phone tells you once.
+- Cain's answers show on every device you added, word for word as they went out in Discord, however long. If he edits one, your site shows the edit. If Discord won't give an answer's words for 10 minutes, your site says to read it there.
+- If Cain has had a message of yours from your site for 10 minutes and no answer is threaded to it, he is reminded once to answer it there, and your site says "No answer here yet. Cain has been reminded; it may be in Discord." instead of "Cain has it". Still none 10 minutes later, your phone tells you once. An answer that comes later shows as usual.
+- What you write on your site is never your OK: anything that needs your tap still gets its card. A calendar change still has to be asked for in Discord, and Cain says so.
+- When you answer a question of Cain's in words, he now has to name your own Discord message that did it, and the link reads it. A thumbs up or check on the question still works, as long as it's still there.
+
+## 0.29.2
+
+- Nothing you'll notice yet: the first half of the last part of talking to Cain from your site. Your site still doesn't offer it.
+- Ready for when it's on: Cain's answers are read back from Discord, so your site shows each one word for word, however long, with any edit, on every device you added. If Discord won't give an answer's words for 10 minutes, your site says to read it there.
+- Ready for when it's on, too: your site says where each message is ("Home has it. Waiting for Cain.", then "Cain has it") the same on every device, and one that waits 10 minutes for Cain raises an alarm instead of expiring.
 
 ## 0.29.1
 
