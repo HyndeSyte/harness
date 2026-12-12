@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.28.3
+
+- **School runs are back on your Gmail calendar.** Since the new calendar sync came on, the school days made no drop-off or pickup blocks. The cause: the sync treated every Family event that you asked Cain to add, the school days among them, as one of its own copies, and made nothing from them. Now an event you asked for is treated like any other event on Family. Only the copies and blocks the sync makes itself are left alone, so a block never makes another block.
+- **Both runs, every school day, for this week and next only.** Each school day gets a drop-off and a pickup block with the drive time, as you asked on Dec 10. They go on only for this week and next, as you asked on Nov 28, and each new week's are added when it becomes next week. A run you delete by hand stays off.
+- **Other events you asked to add to Family count too.** If one is something you go to, or one where you have the kids, it now gets its block and drive time like any other Family event. An all-day one gets none, as before. One that isn't sorted yet and falls in work hours shows as "Maybe busy" until it is.
+- **An event you asked for on both calendars isn't blocked twice.** When the same event, with the same name and times, was added at your word to Family and to Gmail, your Gmail event is the one that counts, and the Family one makes no extra block or drive.
+
 ## 0.28.2
 
 - **A restart can't leave a stray "Sync test" event behind.** The sync's self-test now notes each test event before it adds it, and marks each one with its own run. If Harness stops right after adding one, the same run picks it up again, or, after an update, it is put on the cleanup list and taken off. Before it takes any test event off, it reads that event and removes it only if it carries its run's mark, so an event of yours that happens to be at the same spot is never touched; that is written to the log once. A test event left from before this update has no mark, so it is never taken off by the sync: it stays on the cleanup list, with its note open, until it reads as gone.

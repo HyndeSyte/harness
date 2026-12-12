@@ -311,6 +311,33 @@ def test_family_first_read_lists_everything_and_fetches_it_whole():
     assert {s.title for s in srcs if s.ours} == {"Dane - Doctor", "Lunch"}
 
 
+def test_family_ours_is_what_the_app_derived_never_what_he_asked_for():
+    """0.28.3: on Family only derived copies (and the App's own test events) are `ours`. An event he asked the
+    App to add (calendar_change's "hm-" uid, written by ics_edit.build with no mark) is a source like any other."""
+    from harness import ics_edit
+    now = datetime(2026, 12, 1, tzinfo=ZoneInfo("UTC"))
+    s, e = datetime(2026, 12, 15, 8, 30, tzinfo=NY), datetime(2026, 12, 15, 15, 0, tzinfo=NY)
+    asked, series, smoke = ("hm-" + c * 32 for c in "123")
+    view = {
+        "old-copy": caldav.build_copy_ics("hx-" + "4" * 32, "Sam - Doctor", s, e, now),       # family_copy.py
+        "sync-copy": caldav.build_sync_ics("hs-" + "5" * 32, "copy|k", "Sam - Dentist", s, e, now),
+        "old-add": caldav.build_ics(caldav.uid_for("p1"), {"title": "Lunch", "start": s.isoformat(),
+                                                           "end": e.isoformat()}, now),      # family_add.py
+        "bare-copy": one("hs-" + "6" * 32, "Sam - PT", "20261215T100000", "20261215T110000"),   # its mark lost
+        "asked": ics_edit.build(asked, "Book fair", s, e, "", "", TZ, now),
+        "asked-series": ics_edit.build(series, "School day", s, e, "", "FREQ=WEEKLY;BYDAY=TU,TH,FR", TZ, now),
+        "test": ics_edit.build(smoke, "Smoke test: Lunch", s, e, "", "", TZ, now).replace(
+            "END:VEVENT", "X-HARNESS-SMOKE:ab12\r\nEND:VEVENT", 1),
+        "typed": one("typed-1", "Swim", "20261215T160000", "20261215T170000"),
+    }
+    srcs = fam(view)
+    assert {s.ext_id for s in srcs if s.ours} == {"old-copy", "sync-copy", "old-add", "bare-copy", "test"}
+    assert {s.ext_id for s in srcs if not s.ours} == {"asked", "asked-series", "typed"}
+    assert [(s.start.month, s.start.day) for s in srcs if s.ext_id == "asked-series"][:4] == [
+        (12, 15), (12, 17), (12, 18), (12, 22)]
+    assert "X-HARNESS-OWNED" not in view["asked"] and "X-HARNESS-OWNED" in view["old-copy"]
+
+
 def test_family_unchanged_ctag_reads_nothing_more():
     fake, c = family()
     first = sync_read.read_family(c, {})

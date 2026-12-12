@@ -25,6 +25,7 @@ ME = "dane@gmail.com"
 CFG = Cfg(name="Dane", tz=TZ, home=HOME, work_days=frozenset(range(5)), work_start=time(8),
           work_end=time(17), school_place=SCHOOL)
 NOW = datetime(2026, 10, 1, tzinfo=Z)
+DEC_14 = datetime(2026, 12, 14, tzinfo=Z)      # a Monday: school runs go on for this week and the next
 PLACES = {HOME: HOME, SCHOOL: SCHOOL, CLINIC: CLINIC, GYM: GYM, FAR: FAR, "Zoom": "online"}
 DRIVES = {frozenset({HOME, SCHOOL}): 10, frozenset({HOME, CLINIC}): 20, frozenset({SCHOOL, CLINIC}): 12,
           frozenset({HOME, GYM}): 25, frozenset({CLINIC, GYM}): 40}
@@ -119,7 +120,7 @@ def test_trip_is_one_block_and_quiets_copies_school_runs_and_drives():
     school = fam("sch", "School", at(15, 8), at(15, 15))
     kids = fam("kid", "Alyssa haircut", at(15, 13), at(15, 14))
     after = mine("pt2", "PT", at(17, 10), at(17, 11), CLINIC)   # the day after the trip: local again
-    p = run([STAY, FLIGHT, doctor, after], [school, kids], {school.key: "school", kids.key: "kids"})
+    p = run([STAY, FLIGHT, doctor, after], [school, kids], {school.key: "school", kids.key: "kids"}, now=DEC_14)
     trip = p.wants[k(TRIP, STAY)]
     assert (trip.cal, trip.role, trip.all_day) == (FAMILY, TRIP, True)
     assert (trip.start, trip.end, trip.day) == (date(2026, 12, 14), date(2026, 12, 17), "2026-12-14")
@@ -269,7 +270,7 @@ def test_no_issue_for_an_event_already_started():
 
 def test_school_runs_from_home():
     school = fam("s", "School", at(16, 8), at(16, 15))
-    p = run(family=[school], classes={school.key: "school"})
+    p = run(family=[school], classes={school.key: "school"}, now=DEC_14)
     assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8))
     assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 14, 45), at(16, 15, 15))
     assert p.wants[k(SCHOOL_DROP, school, "drop")].title == "Busy (school drop-off)"
@@ -280,7 +281,7 @@ def test_school_runs_from_home():
 def test_school_pickup_from_his_last_stop():
     school = fam("s", "School", at(16, 8), at(16, 15))
     pt = mine("pt", "PT", at(16, 14), at(16, 14, 40), CLINIC)
-    p = run([pt], [school], {school.key: "school"})
+    p = run([pt], [school], {school.key: "school"}, now=DEC_14)
     # 20 minutes after PT; home and back to school would take 30: straight on, 12 rounds to 15.
     assert k(DRIVE_BACK, pt, "back") not in p.wants
     assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 14, 45), at(16, 15, 15))
@@ -289,7 +290,7 @@ def test_school_pickup_from_his_last_stop():
 def test_already_at_school_pickup_has_no_drive_in():
     school = fam("s", "School", at(18, 8), at(18, 15))
     teach = mine("t", "Computer class", at(18, 8), at(18, 15), SCHOOL)
-    p = run([teach], [school], {school.key: "school"})
+    p = run([teach], [school], {school.key: "school"}, now=DEC_14)
     assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(18, 7, 45), at(18, 8))
     assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(18, 15), at(18, 15, 15))
     assert not [w for w in p.wants.values() if w.source == teach.key and w.cal == PERSONAL]
@@ -297,10 +298,64 @@ def test_already_at_school_pickup_has_no_drive_in():
 
 def test_school_with_no_place_known_is_an_issue():
     school = fam("s", "School", at(16, 8), at(16, 15))
-    p = run(family=[school], classes={school.key: "school"}, cfg=Cfg(**{**CFG.__dict__, "school_place": ""}))
+    p = run(family=[school], classes={school.key: "school"}, cfg=Cfg(**{**CFG.__dict__, "school_place": ""}),
+            now=DEC_14)
     assert p.wants == {}
     assert p.issues[f"{UNPLACED}|{school.key}"].detail == (
         "No drive time for the school drop-off on Wed Dec 16 at 8:00 AM: the place isn't known yet.")
+
+
+def test_school_runs_go_on_for_this_week_and_next_only():
+    """0.28.3, his rule of Nov 28: both runs every school day, only for this week and next."""
+    days = {d: fam(f"s{d}", "School", at(d, 8), at(d, 15)) for d in (9, 10, 15, 18, 20, 21, 22, 29)}
+    classes = {s.key: "school" for s in days.values()}
+
+    def run_days(now):
+        p = run(family=days.values(), classes=classes, now=now)
+        assert not p.issues
+        drops = {w.source for w in p.wants.values() if w.role == SCHOOL_DROP}
+        assert drops == {w.source for w in p.wants.values() if w.role == SCHOOL_PICK} and len(p.wants) == 2 * len(drops)
+        return {d for d, s in days.items() if s.key in drops}
+    # Wednesday Dec 9: this week ends Sunday Dec 13 and next week Sunday Dec 20.
+    assert run_days(at(9, 12)) == {9, 10, 15, 18, 20}
+    assert run_days(at(13, 23, 59)) == {9, 10, 15, 18, 20}      # the same on that Sunday night
+    assert run_days(at(14, 0)) == {9, 10, 15, 18, 20, 21, 22}   # Monday: the week of Dec 21 is next week now
+
+
+# -- an event he asked for on both calendars ---------------------------------------------------------------
+
+HM, CM = "hm-" + "a1" * 16, "cm" + "b2" * 16         # calendar_change's fixed ids: Family and Gmail
+
+
+def test_an_event_he_asked_for_on_both_calendars_is_planned_from_gmail_only():
+    recital = fam(HM, "Recital", at(16, 18), at(16, 19), GYM)
+    his = mine("u1", " recital ", at(16, 18), at(16, 19), GYM, ext_id=CM)
+    p = run([his], [recital], {recital.key: "attend"})
+    assert {w.source for w in p.wants.values()} == {his.key} and not p.issues
+    assert {w.role for w in p.wants.values()} == {DRIVE_THERE, DRIVE_BACK}       # "Recital" has no copy word
+    assert run([his], [recital]).wants == p.wants               # not judged yet: no "maybe busy" block either
+    # One day of a series he asked for on both: the Gmail day's id starts with its series' id.
+    day = mine("u2", "Recital", at(16, 18), at(16, 19), GYM, ext_id=CM + "_20261216T230000Z")
+    assert {w.source for w in run([day], [recital], {recital.key: "attend"}).wants.values()} == {day.key}
+
+
+@pytest.mark.parametrize("his,why", [
+    (mine("u1", "Recital", at(16, 18), at(16, 19), GYM, ext_id="typed1"), "his own Gmail event, not an asked-for add"),
+    (mine("u1", "Recital", at(16, 18), at(16, 19, 30), GYM, ext_id=CM), "another end"),
+    (mine("u1", "Recital rehearsal", at(16, 18), at(16, 19), GYM, ext_id=CM), "another title"),
+    (mine("u1", "Recital", at(16, 18), at(16, 19), GYM, ext_id=CM, cancelled=True), "the Gmail one is cancelled"),
+])
+def test_only_the_very_same_asked_for_event_counts_as_on_both(his, why):
+    recital = fam(HM, "Recital", at(16, 18), at(16, 19), GYM)
+    p = run([his], [recital], {recital.key: "attend"})
+    assert k(ATTEND, recital) in p.wants, why
+
+
+def test_someone_elses_family_event_like_his_gmail_one_still_plans():
+    """Only the App's own asked-for add on Family is ever left out: an event anyone else put there is a source."""
+    theirs = fam("typed-on-a-phone", "Recital", at(16, 18), at(16, 19), GYM)
+    his = mine("u1", "Recital", at(16, 18), at(16, 19), GYM, ext_id=CM)
+    assert k(ATTEND, theirs) in run([his], [theirs], {theirs.key: "attend"}).wants
 
 
 # -- rule 8: exceptions ------------------------------------------------------------------------------

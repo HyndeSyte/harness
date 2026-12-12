@@ -103,8 +103,10 @@ class Issue:                    # a health item the planner raises
     report) drop that resource.
   - With no token, or when the server refuses the token (403/409 valid-sync-token): a full
     `calendar-query` of every VEVENT resource (not time-ranged), fetched whole.
-  - Each resource is expanded with `ical.window` over the horizon. Blocks this App made (an
-    `X-HARNESS-OWNED` property, or a UID starting `hx-`, `hs-` or `hm-`) are `ours`.
+  - Each resource is expanded with `ical.window` over the horizon. Copies this App derived (an
+    `X-HARNESS-OWNED` property, which only the copies' builders write, or a UID starting `hx-` or
+    `hs-`) are `ours`, and so are its own test events (`X-HARNESS-SMOKE`). An event he asked to add
+    (UID `hm-…`, written with no mark) is his own and counts as a source, like `cm…` on Google (0.28.3).
 - **Every read returns a `Read`:** `complete: bool`, `changed: set[str]` (the resource or event
   ids that changed), `removed: set[str]` (proven removals: Google tombstones, sync-collection 404s),
   plus the new cursor. An error, a non-2xx response or a partial page makes
@@ -150,7 +152,8 @@ Rules:
    and multi-day events give none.
 3. **Attend on Personal:** a Family event classed `attend` gives a block "Busy (family)" over the
    event, plus drives.
-4. **School runs on Personal**, for each school-day occurrence (class `school`) not on a trip day:
+4. **School runs on Personal**, for each school-day occurrence (class `school`) not on a trip day
+   that starts before the end of next week (`family_gmail.school_horizon`, his rule of Nov 28; 0.28.3):
    - Drop-off: "Busy (school drop-off)", arriving at the event start, starting at start minus the
      drive time from home (or from the previous event's place when that event ends nearer than a
      round trip home).
@@ -170,6 +173,8 @@ Rules:
 6. **Trips:** days inside a trip (from family_copy's stays) get no school runs and no local drives.
 7. **Unclassified:** a timed Family event in work hours with class `""` gives a provisional kids
    block, titled "Maybe busy (family)", and raises `Issue(kind=unclassified)`.
+   An event he asked for on both calendars (0.28.3: a Family UID `hm-…` and a Google id `cm…`, with one
+   title, start and end) is planned from the Google one only: its Family half is left out of rules 2 to 7.
 8. **Exceptions:** a want whose `(role, day, source)` is in `exceptions` is dropped. An exception is
    made when he deletes one of our Personal blocks by hand (the engine records it from a proven
    tombstone of our own id). Family copies have no exceptions: a deleted copy comes back.
