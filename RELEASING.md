@@ -613,7 +613,7 @@ start).
 
 
 If the Pi itself is lost, bring it back first: `RECOVERY.md` at the repository's root, one page
-from a dead Pi to Cain answering.
+from a dead Pi to Home Assistant, Cain and the rest checked.
 
 If the link itself is broken (a bad release, or the Pi is lost) and a fix has to reach
 `main`, then on Dane's OK, at his PC: a laptop session makes a temporary SSH key, adds
