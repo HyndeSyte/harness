@@ -94,9 +94,12 @@ export function printsOf(report: string, prefix = ROW_PRINTS): string[] | null {
 // before 0.29.1): a carry then never rests on it.
 export const HELD_PRINTS = "held row digests (rows left out or skipped): ";
 export const UP_PRINTS = "up row digests (every row up): ";
-export function rowsOf(report: string): { held: string[]; up: string[] } | null {
+// Review round 2: noId, how many held rows have no stable id (HELD_NO_ID); left out when the report doesn't say.
+export const HELD_NO_ID = "held rows with no stable id: ";
+export function rowsOf(report: string): { held: string[]; up: string[]; noId?: number } | null {
   const held = printsOf(report, HELD_PRINTS), up = printsOf(report, UP_PRINTS);
-  return held && up ? { held, up } : null;
+  const n = report.split("\n").find((l) => l.startsWith(HELD_NO_ID))?.slice(HELD_NO_ID.length);
+  return held && up ? { held, up, ...(n !== undefined && /^\d+$/.test(n) ? { noId: Number(n) } : {}) } : null;
 }
 // The rows up only through a word list that are new: not among the known digests (the approved dry run's and
 // the last upload's). They hold the upload only when they jump against the reference (the newer of the two),
@@ -138,6 +141,18 @@ export function carryHolds(c: Counts, prints: string[], last: LastUp, rows: { he
   const before = last.left + last.up;
   if (c.up - last.up > Math.max(0, c.rowsIn - before)) return `${c.up} up against ${last.up}, with ${c.rowsIn} rows in against ${before}`;
   return null;
+}
+// Review round 2: the baseline, the rows held back by the upload that followed the owner's own approval of a dry run
+// (id, the enabled id), kept until he approves another; noId when any of them had no stable id, or the report didn't
+// say. Every upload under a carry is refused (null when it may go) when a row about to go up is one of them, or when
+// the baseline, its stable ids or the check's row digests are missing.
+export interface Base { id: string; held?: string[]; noId: boolean }
+export function baseRefuses(base: Base | undefined, rows: { held: string[]; up: string[] } | null): string | null {
+  if (!base?.held) return "no held row digests from the last approved upload";
+  if (base.noId) return "a row the last approved upload held back has no stable id";
+  if (!rows) return "the new check gave no row digests";
+  const b = new Set(base.held), out = rows.up.filter((x) => b.has(x)).length;
+  return out ? `${out} row${out === 1 ? "" : "s"} the last approved upload held back would go up` : null;
 }
 // Cain 0.29.1, review round 1: a carry in force, checked on every use against the live inputs it was made under (the
 // filter digest, the added terms digest, the enabled value) and the exporter it was made for. "end" ends it for good

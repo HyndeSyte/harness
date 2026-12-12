@@ -1982,6 +1982,8 @@ export interface BuiltV4 {
   // (an item or a theme count), for the feed's carried approval; rows with no line yet are in neither.
   heldPrints?: string[];
   upPrints?: string[];
+  // Cain 0.29.1, review round 2: how many of the held rows have no well-formed id (their digest is of the raw line).
+  heldNoId?: number;
   // Rows counted in a theme, and items whose line is older than the row's last move.
   themed: number;
   stale: number;
@@ -2642,6 +2644,7 @@ function buildWith(
   const leftOut = { term: 0, word: 0 };
   const nextSeen: RowSeen = {};
   const heldPrints = new Set<string>(), upPrints = new Set<string>();
+  let heldNoId = 0;
   // An id on more than one open row (in any case) can't be joined to one line: before the join and
   // before any theme count, every copy is skipped, with a warning naming the file and the rows' numbers.
   const open = openTable(pending).rows.map(toOpenRow);
@@ -2661,7 +2664,7 @@ function buildWith(
     const out = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt, changedAt(sighting));
     const where = `${path}:${row.line}`;
     if (out.kind === "item" || out.kind === "theme") upPrints.add(rowIdPrint(row));
-    else if (out.kind === "excluded" || out.kind === "skipped") heldPrints.add(rowIdPrint(row));
+    else if (out.kind === "excluded" || out.kind === "skipped") { heldPrints.add(rowIdPrint(row)); if (!okId) heldNoId++; }
     if (out.kind === "item") {
       items.push(out.item);
       areas[out.item.area] = (areas[out.item.area] ?? 0) + 1;
@@ -2753,6 +2756,7 @@ function buildWith(
     prints: [],
     heldPrints: [...heldPrints].sort(),
     upPrints: [...upPrints].sort(),
+    heldNoId,
     themed,
     stale,
     seen: seen ? nextSeen : null,

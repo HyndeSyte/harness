@@ -163,7 +163,8 @@ if (a.includes("--keygen")) {
   writeFileSync(at("--keygen") + "/surface.pub.entry", createHash("sha256").update(raw).digest("hex").slice(0, 16) + ":" + raw.toString("base64") + "\\n");
 } else if (a.includes("--dry-run")) {
   writeFileSync(at("--report"), "PRIVATE words: " + (c.words ?? "none") + "\\n" + (c.prints === null ? "" : ${JSON.stringify(C.ROW_PRINTS)} + (c.prints ?? []).join(" ") + "\\n")
-    + (c.held === null ? "" : ${JSON.stringify(C.HELD_PRINTS)} + (c.held ?? ["a1".repeat(8), "a2".repeat(8)]).join(" ") + "\\n" + ${JSON.stringify(C.UP_PRINTS)} + (c.up ?? ["b1".repeat(8)]).join(" ") + "\\n"));
+    + (c.held === null ? "" : ${JSON.stringify(C.HELD_PRINTS)} + (c.held ?? ["a1".repeat(8), "a2".repeat(8)]).join(" ") + "\\n" + ${JSON.stringify(C.UP_PRINTS)} + (c.up ?? ["b1".repeat(8)]).join(" ") + "\\n"
+      + (c.noId === null ? "" : ${JSON.stringify(C.HELD_NO_ID)} + (c.noId ?? 0) + "\\n")));
   if (c.touch) writeFileSync(c.touch, "Juniper\\nChanged\\n");
   const n = c.counts ?? [10, 1, 1, 0, 8];
   if (!c.noCounts) console.error("unattended: " + n[0] + " in, " + n[1] + " term, " + n[2] + " word, " + n[3] + " other, " + n[4] + " up, " + (n[5] ?? 0) + " by the vocabulary, " + (n[6] ?? 0) + " by the allow list.");
@@ -649,6 +650,8 @@ test("the real exporter accepts the run copy and the policy the feed pins (a che
   // Cain 0.29.1, review round 1: the stable digests of the rows held back (none) and up (both rows).
   expect(c.rows?.held).toEqual([]);
   expect(c.rows?.up.length).toBe(2);
+  // Review round 2: and how many held rows have no stable id.
+  expect(c.rows?.noId).toBe(0);
   expect(c.approval![1]).toMatch(/^[0-9a-f]{64}$/);
 }, 30_000);
 
@@ -2376,5 +2379,74 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
     writeFileSync(join(r.e.feed, "enabled"), line.split(" ")[2] + "\n");
     expect(await r.tick()).toBe("uploaded");
     expect(r.puts().length).toBe(3);
+  });
+  // Review round 2, point 1: the baseline, the rows the upload after his own approval held back, checked on every
+  // carried upload, never replaced by one.
+  const st_ = (r: Awaited<ReturnType<typeof enabled>>) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+  test("round 2: a baseline-held row still held on the first carried tick and up on the next is refused, and the ask goes out", async () => {
+    const r = await enabled();
+    expect(st_(r).base.held).toEqual([H1, H2]);
+    code(r, "export, updated");
+    expect(await r.tick()).toBe("uploaded");
+    expect(st_(r).carry).toBeDefined();
+    const before = asks(r);
+    r.ctl({ words: "baseline", counts: [11, 1, 1, 0, 9], held: [H2, H3], up: [U1, H1] });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P30 |\n");
+    expect(await r.tick()).toBe("dry run sent");
+    expect(asks(r)).toBe(before + 1);
+    expect(r.puts().length).toBe(2);
+    expect(st_(r).carry).toBeUndefined();
+    expect(st_(r).base.held).toEqual([H1, H2]);
+  });
+  test("round 2: a baseline-held row that vanishes for one upload and comes back after a further code update is refused", async () => {
+    const r = await enabled();
+    r.ctl({ words: "gone", counts: [9, 1, 0, 0, 8], held: [H2], up: [U1] });
+    code(r, "export, updated");
+    expect(await r.tick()).toBe("uploaded");
+    expect(st_(r).last.held).toEqual([H2]);
+    expect(st_(r).base.held).toEqual([H1, H2]);
+    r.ctl({ words: "back", counts: [10, 1, 0, 0, 9], held: [H2], up: [U1, H1] });
+    code(r, "export, updated again");
+    expect(await r.tick()).toBe("dry run sent");
+    expect(r.puts().length).toBe(2);
+    expect(st_(r).carry).toBeUndefined();
+  });
+  // Review round 2, point 2.
+  test("round 2: the enabled file cleared during a digest failure, both restored: the next code update asks", async () => {
+    const r = await enabled();
+    const id = readFileSync(join(r.e.feed, "enabled"), "utf8"), terms = join(r.e.policy, "private-terms.txt"), words = readFileSync(terms, "utf8");
+    rmSync(terms);
+    writeFileSync(join(r.e.feed, "enabled"), "");
+    expect(await r.tick()).toBe("the owner's filter files aren't there");
+    expect(st_(r).last.noCarry).toBe(true);
+    writeFileSync(terms, words);
+    writeFileSync(join(r.e.feed, "enabled"), id);
+    await r.tick();
+    r.ctl({ words: "restored" });
+    code(r, "export, updated");
+    expect(await r.tick()).toBe("dry run sent");
+    expect(r.puts().length).toBe(1);
+  });
+  // Review round 2, point 3.
+  test("round 2: a held row with no stable id blocks carry: once its id is repaired it does not go up under a carry", async () => {
+    const R1 = "c3".repeat(8), I1 = "c4".repeat(8);
+    const r = await rotated();
+    r.ctl({ held: [R1, H2], noId: 1 });
+    expect(await r.tick()).toBe("dry run sent");
+    const line = r.notices().find((x) => x.startsWith("tell surface-dryrun"))!;
+    writeFileSync(join(r.e.feed, "enabled"), line.split(" ")[2] + "\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(st_(r).base.noId).toBe(true);
+    r.ctl({ words: "repaired", counts: [11, 1, 1, 0, 9], held: [H2, H3], up: [U1, I1], noId: 0 });
+    code(r, "export, updated");
+    expect(await r.tick()).toBe("dry run sent");
+    expect(r.puts().length).toBe(1);
+    expect(st_(r).carry).toBeUndefined();
+    // A report that doesn't say counts as rows without a stable id; the feed reads the exporter's own line.
+    expect(C.HELD_NO_ID).toBe(X.HELD_NO_ID);
+    expect(C.rowsOf(`${C.HELD_PRINTS}${H1}\n${C.UP_PRINTS}\n${C.HELD_NO_ID}2\n`)).toEqual({ held: [H1], up: [], noId: 2 });
+    expect(C.baseRefuses({ id: "e", held: [H1], noId: false }, { held: [], up: [H1] })).toBe("1 row the last approved upload held back would go up");
+    expect(C.baseRefuses({ id: "e", held: [H1], noId: false }, null)).toBe("the new check gave no row digests");
+    expect(C.baseRefuses(undefined, { held: [], up: [] })).not.toBeNull();
   });
 });

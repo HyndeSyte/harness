@@ -217,6 +217,9 @@ export interface State {
   // only once its upload succeeded; checked on every use (C.carryStands), and any change of those ends it for good.
   // Its check's record (dry) lives here, never in dry, so a carried check can never stand as one he enabled.
   carry?: C.Carry & { dry: Dry };
+  // Review round 2: the held rows of the upload that followed his own approval of a dry run (C.baseRefuses); carried
+  // uploads never replace it.
+  base?: C.Base;
   // Cain 0.27.0: what waits on his tap, as last read (its key), the live number for it, and his DM's id.
   // Round 2 of review, point 2: gen, the highest saveGen of the link's records used; a copy below it is never used.
   live?: { key: string; n: number; dm?: string; gen?: number };
@@ -631,6 +634,12 @@ export function makeFeed(e: Env) {
     if (stop) return stop;
     const tip = g(mirror, ["rev-parse", "--verify", "-q", "refs/heads/main"]);
     if (!tip) return blocked("no record yet", now);
+    // Review round 2: his enabled file is read before any early return below, so an empty, unreadable or other value
+    // ends the carry and the last upload's carry eligibility (kept with this tick's state) even while the filter can't
+    // be read.
+    const en = readNoFollow(p("enabled"), 64), enabled = typeof en === "string" ? "" : en.toString().trim();
+    if (st.carry && (enabled === "" || enabled !== st.carry.enabled)) { log(`the carried approval ${st.carry.enabled} ended: the enabled file moved`); st.carry = undefined; }
+    if (st.last && st.last.enabled !== undefined && (enabled === "" || enabled !== st.last.enabled)) st.last.noCarry = true;
     const d = digests();
     if ("why" in d) {
       if (!d.added) return blocked(d.why, now);
@@ -641,7 +650,7 @@ export function makeFeed(e: Env) {
     mergeTerms(d);
     const d2 = digests();
     if ("why" in d2) return (raise("surface-off", d2.why), `held: ${d2.why}`);
-    const en = readNoFollow(p("enabled"), 64), last = st.last, enabled = typeof en === "string" ? "" : en.toString().trim();
+    const last = st.last;
     // Cain 0.29.1, review round 1: a carry rests on the enabled file, the filter and the added terms as they stood. A
     // tick that sees any of them empty, unreadable or moved ends the carry and the last upload as a carry source, for
     // good (saved with this tick's state): putting the old value back brings neither back.
@@ -730,6 +739,10 @@ export function makeFeed(e: Env) {
       appr = cand.dry;
       log(`the approval ${enabled} may carry to the new exporter (filter unchanged): ${c.counts!.rowsIn} rows in, ${C.leftOf(c.counts!)} left out, ${c.counts!.up} up`);
     } else if (may) log(`the approval didn't carry to the new exporter: ${held}`);
+    // Review round 2: every upload under a carry, the one that makes it and every later one, is checked against the
+    // baseline; a refusal ends the carry and the dry run ask goes out.
+    const refuse = !enabledOk && appr && c.code === 0 && c.counts && c.approval && c.prints ? C.baseRefuses(st.base, c.rows) : null;
+    if (refuse) { log(`the carried approval ended: ${refuse}`); st.carry = undefined; cand = undefined; appr = undefined; }
     if (!appr) {
       if (dryLine(c, d2.owner, now, stale)) st.dryFail = undefined;
       else st.dryFail = { key: dk, at: now, n: st.dryFail?.key === dk ? st.dryFail.n + 1 : 1 };
@@ -787,6 +800,7 @@ export function makeFeed(e: Env) {
     }
     st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key, filter: d2.filter, enabled,
       ...(c.rows ? { held: c.rows.held } : {}) };
+    if (enabledOk && st.base?.id !== enabled) st.base = { id: enabled, held: c.rows?.held, noId: !c.rows || c.rows.noId !== 0 };
     if (cand) {
       st.carry = cand;
       st.dryFail = undefined;
