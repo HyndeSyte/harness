@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.29.1
+## 0.29.2
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.29.1
+
+- A Cain update no longer stops your site from updating. Your OK for the site now covers your privacy filter (your private words, your settings and the word lists Cain checks against), not the exact version of Cain's code. After an update, your site keeps going under the OK you already gave, as long as the update passes the usual check and three more: it sends up no more items than the growth of your list explains, it doesn't suddenly hold back far more, and it lets no burst of new items through on its word lists alone.
+- The carried OK checks which items were held back by the upload right after you last gave your OK, not only how many, on every upload it makes: one that would put up any of them asks you again, even when the totals look the same. So does one where an item held back had no id to tell it by.
+- You're still asked, as before, when your private words or settings change, when an update changes the word lists, or when an update fails that check. Writing a different approval, clearing it, or changing your added words ends the carried OK for good, even if you put the old one back; a failed upload keeps nothing, and the next try checks again.
+- It needs an upload made by 0.29.1 or later right after you gave your OK, so the first update after installing this one may still ask you for a dry run.
 
 ## 0.29.0
 
