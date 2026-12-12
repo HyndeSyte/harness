@@ -1532,6 +1532,10 @@ export interface Built {
 
 // A row's digest (Cain 0.24.0): 16 hex digits of the SHA-256 of its raw table line, never the line itself.
 export const rowPrint = (raw: string) => createHash("sha256").update(`surface-row\0${raw.trim()}`).digest("hex").slice(0, 16);
+// A row's stable digest (Cain 0.29.1): 16 hex digits of the SHA-256 of its id when it has a well-formed one, so an
+// edit to the row keeps it, else of its raw table line (rowPrint). Only the private report holds them.
+export const rowIdPrint = (row: Pick<OpenRow, "id" | "raw">) =>
+  ID_RE.test(row.id) ? createHash("sha256").update(`surface-row-id\0${row.id.toUpperCase()}`).digest("hex").slice(0, 16) : rowPrint(row.raw);
 
 export const leftoverPlace = (l: LeftoverAt) => `${l.where}: ${l.field}`;
 export const leftoverLine = (l: LeftoverAt) => `${l.where}: ${l.field}: ${l.word}`;
@@ -1974,6 +1978,12 @@ export interface BuiltV4 {
   vocabOnly: number;
   allowSaved: number;
   prints: string[];
+  // Cain 0.29.1: the stable digest (rowIdPrint) of each open row the filter left out or skipped, and of each row up
+  // (an item or a theme count), for the feed's carried approval; rows with no line yet are in neither.
+  heldPrints?: string[];
+  upPrints?: string[];
+  // Cain 0.29.1, review round 2: how many of the held rows have no well-formed id (their digest is of the raw line).
+  heldNoId?: number;
   // Rows counted in a theme, and items whose line is older than the row's last move.
   themed: number;
   stale: number;
@@ -2633,6 +2643,8 @@ function buildWith(
   let stale = 0;
   const leftOut = { term: 0, word: 0 };
   const nextSeen: RowSeen = {};
+  const heldPrints = new Set<string>(), upPrints = new Set<string>();
+  let heldNoId = 0;
   // An id on more than one open row (in any case) can't be joined to one line: before the join and
   // before any theme count, every copy is skipped, with a warning naming the file and the rows' numbers.
   const open = openTable(pending).rows.map(toOpenRow);
@@ -2642,6 +2654,7 @@ function buildWith(
     const okId = ID_RE.test(row.id);
     const copies = okId ? rowsOfId.get(row.id.toUpperCase())! : [];
     if (copies.length > 1) {
+      heldPrints.add(rowIdPrint(row));
       skipped++;
       warnings.push(`${path}:${row.line}: row skipped, its id is on more than one open row (rows ${copies.join(", ")})`);
       continue;
@@ -2650,6 +2663,8 @@ function buildWith(
     if (sighting) nextSeen[row.id.toUpperCase()] = sighting;
     const out = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt, changedAt(sighting));
     const where = `${path}:${row.line}`;
+    if (out.kind === "item" || out.kind === "theme") upPrints.add(rowIdPrint(row));
+    else if (out.kind === "excluded" || out.kind === "skipped") { heldPrints.add(rowIdPrint(row)); if (!okId) heldNoId++; }
     if (out.kind === "item") {
       items.push(out.item);
       areas[out.item.area] = (areas[out.item.area] ?? 0) + 1;
@@ -2739,6 +2754,9 @@ function buildWith(
     vocabOnly: 0,
     allowSaved: 0,
     prints: [],
+    heldPrints: [...heldPrints].sort(),
+    upPrints: [...upPrints].sort(),
+    heldNoId,
     themed,
     stale,
     seen: seen ? nextSeen : null,

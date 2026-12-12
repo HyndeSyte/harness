@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.1
+## 0.29.2
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,13 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.29.1
+
+- A Cain update no longer stops your site from updating. Your OK for the site now covers your privacy filter (your private words, your settings and the word lists Cain checks against), not the exact version of Cain's code. After an update, your site keeps going under the OK you already gave, as long as the update passes the usual check and three more: it sends up no more items than the growth of your list explains, it doesn't suddenly hold back far more, and it lets no burst of new items through on its word lists alone.
+- The carried OK checks which items were held back by the upload right after you last gave your OK, not only how many, on every upload it makes: one that would put up any of them asks you again, even when the totals look the same. So does one where an item held back had no id to tell it by.
+- You're still asked, as before, when your private words or settings change, when an update changes the word lists, or when an update fails that check. Writing a different approval, clearing it, or changing your added words ends the carried OK for good, even if you put the old one back; a failed upload keeps nothing, and the next try checks again.
+- It needs an upload made by 0.29.1 or later right after you gave your OK, so the first update after installing this one may still ask you for a dry run.
 
 ## 0.29.0
 
