@@ -4,21 +4,27 @@
 //                         half goes in site.json's talk.inbox, so a device seals its messages to it.
 //   /data/link/talk.json  the thread (root, 0600): the last THREAD_MAX entries, none older than THREAD_KEEP_MS, each kept
 //                         with what only the Pi needs (when it was posted, whether Cain answered it, which of his
-//                         messages a Cain entry answers, its parts) and its sealed form for the devices it was sealed
+//                         messages a Cain entry answers) and its sealed form for the devices it was sealed
 //                         for, so site.json changes only when an entry or the devices change (sealing draws fresh IVs).
 //                         Beside them, the ids of his messages from his site (`said`), kept SAID_KEEP_MS: his writing,
-//                         though the link posted them.
+//                         though the link posted them; and Cain's answers whose words are still to be read from
+//                         Discord (`owed`, site.ts bringOwed).
 //   /data/site-talk/in/<tag>.json  each message of his waiting for Cain's session (root, 0700 folder, 0600 file), named by
-//                         talkTag (its device, purpose and nonce): the broker hands it over, and the link deletes it
-//                         only on the broker's receipt for that message (site.ts handed).
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+//                         talkTag (its device, purpose and nonce). It waits as long as it takes: nothing here expires.
+//   /data/site-talk/in/<tag>.got   the same file renamed by the broker once his session has it (discord/site-in.ts):
+//                         the receipt. The link marks the entry (`got`, so his site says so) and takes the file away.
+//                         Review round 1: one got ANSWER_WAIT_MS with no answer joined reminds Cain once (`reminded`,
+//                         `late` on his site); still none ANSWER_WAIT_MS after that raises the alarm once (`lateAlarm`).
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { canonical, toBase64 } from "../surface/shared/canonical";
-import { type Entry, type SealedEntry, sealEntry, type Talk, THREAD_KEEP_MS, THREAD_MAX } from "../surface/shared/talk";
+import { type Entry, entryBody, type SealedEntry, sealEntry, type Talk, THREAD_KEEP_MS, THREAD_MAX } from "../surface/shared/talk";
 import { checkFolder } from "../probe/folder";
 
-export const TALK_BYTES_MAX = 256 * 1024;            // the sealed talk in site.json stays under this: the oldest go first
+// The sealed talk in site.json stays under this: the oldest go first. A quarter of the Worker's 512 KB, so a long
+// conversation can never push the rest of his site over it (the exporter refuses an upload past that).
+export const TALK_BYTES_MAX = 128 * 1024;
 export const SAID_KEEP_MS = 35 * 24 * 3600_000;      // his site's message ids, kept past the gate's 30-day replay
 export const TALK_FAST_MS = 10 * 60_000;             // the queue is read every 5 seconds this long after any thread activity
 export const SITE_TALK_IN = "/data/site-talk/in";
@@ -28,11 +34,19 @@ export interface Kept extends Entry {
   posted?: number;                 // his: when the link posted its copy (the Pi's clock)
   answered?: boolean;              // his: a reply of Cain's to it was captured
   answers?: string;                // Cain's: the id of his entry it answers
-  parts?: string[];                // Cain's: every Discord id of a reply sent in parts (the entry's id is the first)
   sealed?: { sig: string; s: SealedEntry };
-  drop?: string;                   // his: the name of its drop for the broker (talkTag), retired on the broker's receipt
+  drop?: string;                   // his: the name of its drop for the broker (talkTag)
+  // Review round 1 (an answer that never reaches his site): his, when the broker's receipt was marked (the Pi's clock);
+  // when Cain was reminded that no answer is threaded to it (once, ever); and whether the alarm went for it (once, ever).
+  // `late` (Entry) is what his site shows meanwhile: reminded, and no answer joined yet.
+  gotAt?: number;
+  reminded?: number;
+  lateAlarm?: boolean;
 }
-export interface TalkFile { v: 1; entries: Kept[]; said: Record<string, number> }
+// An answer of Cain's whose words the link still has to read from Discord: its message id, the message of his it
+// answers, and since when.
+export interface Owed { id: string; his: string; since: number }
+export interface TalkFile { v: 1; entries: Kept[]; said: Record<string, number>; owed?: Owed[] }
 
 function writeSecret(path: string, text: string): void {
   const tmp = `${path}.tmp`;
@@ -80,7 +94,7 @@ export class TalkStore {
     try { f = JSON.parse(raw); } catch { throw new TalkDamaged("talk.json isn't JSON"); }
     const why = talkFileProblem(f);
     if (why) throw new TalkDamaged(`talk.json isn't a thread (${why})`);
-    return { v: 1, entries: f.entries, said: f.said };
+    return { v: 1, entries: f.entries, said: f.said, ...(f.owed ? { owed: f.owed } : {}) };
   }
   save(f: TalkFile): void { writeSecret(this.path, JSON.stringify(f)); }
 }
@@ -89,7 +103,7 @@ export class TalkDamaged extends Error {}
 // Why a parsed talk.json isn't one this file writes, or null. Review round 2: every field that pruning (at), sealing (each
 // Entry field and the kept sealed form) and the broker's receipt (drop) read is checked, so pruneTalk never drops an entry
 // it can't date and no save writes over one: a file with any such entry is damaged, the alarm goes and it stays as it is.
-// The shapes allowed are the two this part writes: his (posted, answered, drop) and Cain's (answers, parts).
+// The shapes allowed are the two this file writes: his (posted, answered, drop, got) and Cain's (answers).
 export function talkFileProblem(f: any): string | null {
   const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
   const str = (v: unknown): v is string => typeof v === "string" && v.length > 0;
@@ -106,15 +120,19 @@ export function talkFileProblem(f: any): string | null {
       && str(s.s.ct) && obj(s.s.keys) && Object.values(s.s.keys).every((w: any) => obj(w) && str(w.iv) && str(w.wrapped))))
       return "entries: a sealed form that isn't one";
     if (e.from === "you") {
-      if (!str(e.nonce) || e.answers !== undefined || e.parts !== undefined) return "entries: not his entry";
+      if (!str(e.nonce) || e.answers !== undefined || !opt(e.got, (v) => typeof v === "boolean")) return "entries: not his entry";
       if (!opt(e.posted, Number.isFinite) || !opt(e.answered, (v) => typeof v === "boolean") || !opt(e.drop, (v) => typeof v === "string" && /^[0-9a-f]{32}$/.test(v)))
         return "entries: not his entry";
+      if (!opt(e.gotAt, Number.isFinite) || !opt(e.reminded, Number.isFinite) || !opt(e.lateAlarm, (v) => typeof v === "boolean") || !opt(e.late, (v) => typeof v === "boolean"))
+        return "entries: not his entry";
     } else {
-      if (e.nonce !== null || e.posted !== undefined || e.answered !== undefined || e.drop !== undefined) return "entries: not Cain's entry";
-      if (!opt(e.answers, str) || !opt(e.parts, (v) => Array.isArray(v) && v.length > 0 && v.every(str))) return "entries: not Cain's entry";
+      if (e.nonce !== null || e.posted !== undefined || e.answered !== undefined || e.drop !== undefined || e.got !== undefined
+        || e.gotAt !== undefined || e.reminded !== undefined || e.lateAlarm !== undefined || e.late !== undefined) return "entries: not Cain's entry";
+      if (!opt(e.answers, str)) return "entries: not Cain's entry";
     }
   }
   if (!obj(f.said) || !Object.values(f.said).every((v) => Number.isFinite(v))) return "said: not ids and times";
+  if (!opt(f.owed, (v) => Array.isArray(v) && v.every((o: any) => obj(o) && str(o.id) && str(o.his) && Number.isFinite(o.since)))) return "owed: not answers to read";
   return null;
 }
 
@@ -139,7 +157,7 @@ export function atAfter(f: TalkFile, t: number): string {
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const entrySig = (e: Kept, boxes: string) =>
-  sha(`${canonical({ id: e.id, from: e.from, at: e.at, about: e.about, text: e.text, nonce: e.nonce, key: e.key })}\0${boxes}`);
+  sha(`${canonical({ id: e.id, at: e.at, key: e.key, ...entryBody(e) })}\0${boxes}`);
 
 // The talk site.json carries: each entry sealed for the devices in `boxes` (device id -> box key), reusing the sealed form
 // kept with it while neither changed, and the oldest left out until the whole is under TALK_BYTES_MAX. `changed` says a
@@ -175,6 +193,10 @@ export function writeDrop(dir: string, tag: string, d: Drop, check: (dir: string
   chmodSync(tmp, 0o600);
   renameSync(tmp, path);
 }
-export function dropGone(dir: string, tag: string): void {
-  if (/^[0-9a-f]{32}$/.test(tag)) rmSync(join(dir, `${tag}.json`), { force: true });
+// The broker's receipts waiting here: the tags of the messages his session has.
+export function receiptsIn(dir: string): string[] {
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return []; }   // no folder yet: no message ever went
+  return names.filter((n) => /^[0-9a-f]{32}\.got$/.test(n)).map((n) => n.slice(0, 32));
 }
+export const receiptGone = (dir: string, tag: string): void => rmSync(join(dir, `${tag}.got`), { force: true });

@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.29.2)
+## What Cain keeps, and for how long (since 0.30.1)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -289,6 +289,16 @@ devices in it, so every question is a link to Discord meanwhile (never version 5
 Worker refuses an older version until the next record change), and the log says why once, not every minute;
 nothing stops. A settled answer, a new device, a device waiting for your tap or a new count in the file makes an
 upload due. (surface/README.md, Answering from the site.)
+
+**Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
+The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in
+`/data/site-talk/in` until Cain's session has it: it never expires, and one alarm reaches your phone after 10 minutes.
+Cain's replies to it are read back from Discord and join the conversation, sealed for each device you added (at most
+the last 40 messages, 30 days and 128 KB). Only a reply to that message joins it. If Cain's session has had it 10 minutes
+and no answer is threaded to it, the link reminds Cain once, naming the copy to reply to, and your site says "No answer here
+yet. Cain has been reminded; it may be in Discord." until one joins; still none 10 minutes later, one alarm reaches your
+phone. Both marks are kept in `talk.json`, so a restart neither repeats them nor loses one. It is never your go: what needs your tap still gets its card, and a calendar
+change is still asked for in Discord. (surface/README.md, Talking to Cain on the site.)
 
 **Answering from your site (0.28.0).** A question of Cain's, a Ship card and a calendar card that asks you to
 choose can be answered from your site, on a device you added. Never Stop or Turn back on, and never Cain's own

@@ -371,7 +371,7 @@ function siteTokens(): SiteTokens | null {
 // Review round 2: a poll failing over 10 minutes raises one alarm through the App's own path (notice.sh, as the link's
 // other alarms: kind site-answers, group siteanswers), cleared once a poll works again.
 const site: SiteAnswers = new SiteAnswers({ link, load, store: new SiteStore(DIR), now: Date.now, fetch, tokens: siteTokens,
-  log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN,
+  log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
   clearAlarm: () => clearAlarm(capLog, "siteanswers") });
 siteWrite = () => site.soon();

@@ -217,10 +217,10 @@ function fakeIdb() {
 const now = new Date("2026-12-09T14:00:00.000Z");
 const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
 const sent = (over: Partial<Sent> = {}): Sent => ({ nonce: "c".repeat(32), about: null, text: "Hello", sent: ago(60_000), state: "sent", ...over });
-const opened = (id: string, from: "you" | "cain", nonce: string | null, text = "x"): { id: string; at: string; open: Opened } => ({
+const opened = (id: string, from: "you" | "cain", nonce: string | null, text = "x", got = false): { id: string; at: string; open: Opened } => ({
   id,
   at: "2026-12-09T13:59:00.000Z",
-  open: { id, at: "2026-12-09T13:59:00.000Z", from, about: null, text, nonce },
+  open: { id, at: "2026-12-09T13:59:00.000Z", from, about: null, text, nonce, got: from === "you" ? got : null },
 });
 
 describe("each sent message's line", () => {
@@ -234,15 +234,15 @@ describe("each sent message's line", () => {
     expect(sentStatus(sent({ sent: ago(23 * 3_600_000) }), undefined, now).unknown).toBe(true);
   });
 
-  test("a signed applied result is Delivered, even with its entry closed, unopenable or rotated out of the thread", () => {
+  test("a signed applied result says home has it, even with its entry closed, unopenable or rotated out of the thread", () => {
     const s = sent({ sent: ago(11 * 60_000) });
     const applied = [{ nonce: s.nonce, state: "applied" as const, why: null }];
-    expect(sentStatus(s, applied, now)).toEqual({ text: "Delivered", again: false, waiting: false });
-    // Closed (this device can't open it) or not in the thread at all: still Delivered, no Send again.
+    expect(sentStatus(s, applied, now)).toEqual({ text: "Home has it", again: false, waiting: false });
+    // Closed (this device can't open it) or not in the thread at all: still so, no Send again.
     for (const thread of [[{ id: "1", at: ago(0), open: null }], []]) {
       const lines = linesOf(thread, [s], applied, now);
       const line = lines.find((l) => l.kind === "sent");
-      expect(line?.kind === "sent" && line.status).toEqual({ text: "Delivered", again: false, waiting: false });
+      expect(line?.kind === "sent" && line.status).toEqual({ text: "Home has it", again: false, waiting: false });
     }
   });
 
@@ -254,13 +254,13 @@ describe("each sent message's line", () => {
     expect(againNonce(s, [{ nonce: s.nonce, state: "refused", why: "No" }], fresh)).toBe("9".repeat(32));
   });
 
-  test("a refusal on the signed answers list shows home's plain why; a failed post says why; delivered is Delivered", () => {
+  test("a refusal on the signed answers list shows home's plain why; a failed post says why; one home took says so", () => {
     expect(sentStatus(sent(), [{ nonce: "c".repeat(32), state: "refused", why: "Couldn't be read at home" }], now)).toEqual({ text: "Couldn't be read at home", again: true, waiting: false });
     expect(sentStatus(sent({ state: "failed", failure: "offline" }), [], now)).toEqual({ text: "You're offline, so it didn't send.", again: true, waiting: false });
-    expect(sentStatus(sent({ state: "delivered" }), [], now).text).toBe("Delivered");
+    expect(sentStatus(sent({ state: "delivered" }), [], now).text).toBe("Home has it");
   });
 
-  test("the thread as drawn: his and Cain's lines, a line this device can't open, Delivered under each of his from this device, and what is still on its way", () => {
+  test("the thread as drawn: his and Cain's lines, a line this device can't open, whether Cain has each of his, and what is still on its way", () => {
     const mine = "d".repeat(32);
     const list = [
       { id: "1", at: "2026-12-09T13:00:00.000Z", open: null },
@@ -268,16 +268,15 @@ describe("each sent message's line", () => {
     ];
     const waiting = sent({ nonce: "e".repeat(32), text: "And the trailer?" });
     const lines = linesOf(list, [sent({ nonce: mine, state: "delivered" }), waiting], [], now);
-    expect(lines.map((l) => (l.kind === "sent" ? ["sent", l.sent.text, l.status.text] : l.kind === "closed" ? ["closed", l.id] : [l.from, l.text, l.mine, l.delivered]))).toEqual([
+    expect(lines.map((l) => (l.kind === "sent" ? ["sent", l.sent.text, l.status.text] : l.kind === "closed" ? ["closed", l.id] : [l.from, l.text, l.got]))).toEqual([
       ["closed", "1"],
-      ["you", "Book it", true, true],
+      ["you", "Book it", false],
       ["sent", "And the trailer?", "Sending"],
     ]);
-    // A later entry from Cain isn't the answer to it: it stays Delivered.
-    const answered = linesOf([...list, opened("3", "cain", null, "Booked.")], [sent({ nonce: mine })], [], now);
-    expect(answered.map((l) => (l.kind === "entry" ? [l.from, l.delivered] : l.kind))).toEqual(["closed", ["you", true], ["cain", false]]);
-    // His entry from another device is his, not this device's.
-    expect(linesOf([opened("4", "you", "f".repeat(32))], [], [], now)[0]).toMatchObject({ mine: false, delivered: false });
+    // Home says where his message is, whichever device sent it: no record of this device's changes it.
+    const from = (sends: Sent[]) => linesOf([opened("4", "you", "f".repeat(32), "Book it", true), opened("5", "cain", null, "Booked.")], sends, [], now);
+    for (const sends of [[], [sent({ nonce: "f".repeat(32), state: "failed", failure: "offline" })]])
+      expect(from(sends).map((l) => (l.kind === "entry" ? [l.from, l.got] : l.kind))).toEqual([["you", true], ["cain", null]]);
     // A message that never arrived shows for a day, then goes.
     expect(linesOf([], [sent({ sent: ago(25 * 3_600_000) })], [], now)).toEqual([]);
   });

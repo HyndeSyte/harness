@@ -15,7 +15,7 @@ import { boxRetryMs, postTimed, TALK_TIMING } from "../src/talking";
 
 // Talking to Cain on the site, as he sees it in the Talk sheet: the conversation opened with this device's box
 // key, then the box; Send seals and posts from a device he added whose box key home confirmed, and each line
-// says where it stands (Sending, Delivered, a refusal's why, Home hasn't picked this up yet, Not confirmed yet,
+// says where it stands (Sending, whether home or Cain has it, a refusal's why, Home hasn't picked this up yet, Not confirmed yet,
 // Send again); on a device not added yet Send offers set-up with Open Discord instead; while the device loads,
 // has no box key, or home hasn't confirmed its box key, Send waits, the sheet says why, and Open Discord instead
 // is its own tap; only with no talk in the snapshot (a Pi not updated yet) does Send copy and open Discord.
@@ -187,7 +187,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     const items = thread.querySelectorAll('[role="listitem"]');
     expect(items.length).toBe(3);
     expect(items[0].textContent).toBe("Sent before this device could read the conversation");
-    expect(items[1].textContent).toMatch(/^You · .*Is the dock booked\?$/);
+    expect(items[1].textContent).toMatch(/^You · .*Is the dock booked\?Home has it\. Waiting for Cain\.$/);
     expect(items[2].textContent).toMatch(/^Cain · .*Booked for Friday\.$/);
     expect(items[2].querySelector("[aria-label]")!.getAttribute("aria-label")).toMatch(/^Cain, .*: Booked for Friday\.$/);
     // The thread comes before the box.
@@ -197,7 +197,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(screen.queryByTestId("talk-unavailable")).toBeNull();
   });
 
-  test("Send seals his words for home, signs them with this device's key, posts to /answers, and shows Sending; Delivered once his entry is in the thread, and still after Cain answers", async () => {
+  test("Send seals his words for home, signs them with this device's key, posts to /answers, and shows Sending; then that home has it, then that Cain does, as home says, on any device", async () => {
     const d = await storedDevice();
     const talk = await confirmedTalk(d);
     const ls = memoryStorage();
@@ -224,13 +224,18 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     const first = entry("cain", "Morning.");
     await swap(boardOf({ devices: added(d), talk: await confirmedTalk(d, [first, mine]) }));
     expect(screen.queryByTestId(`talk-sent-${m.nonce}`)).toBeNull();
-    expect(text(`talk-line-${mine.id}-status`)).toBe("Delivered");
+    expect(text(`talk-line-${mine.id}-status`)).toBe("Home has it. Waiting for Cain.");
+    expect(screen.queryByTestId(`talk-line-${mine.id}-again`)).toBeNull();
     expect(outbox(ls)[m.nonce].state).toBe("delivered");
-    // Cain answers: his line shows; Delivered stays (nothing links an answer to the message it answers).
+    // Review round 1: Cain's session took it, and 10 minutes on no answer is threaded to it: home says so, plainly.
+    await swap(boardOf({ devices: added(d), talk: await confirmedTalk(d, [first, { ...mine, got: true, late: true }]) }));
+    expect(text(`talk-line-${mine.id}-status`)).toBe("No answer here yet. Cain has been reminded; it may be in Discord.");
+    // Cain's session took it, and he answers: home seals both anew.
     const reply = entry("cain", "Booked for Tuesday at 9.");
-    await swap(boardOf({ devices: added(d), talk: await confirmedTalk(d, [first, mine, reply]) }));
+    await swap(boardOf({ devices: added(d), talk: await confirmedTalk(d, [first, { ...mine, got: true }, reply]) }));
     expect(text(`talk-line-${reply.id}-text`)).toBe("Booked for Tuesday at 9.");
-    expect(text(`talk-line-${mine.id}-status`)).toBe("Delivered");
+    expect(text(`talk-line-${mine.id}-status`)).toBe("Cain has it");
+    expect(screen.queryByTestId(`talk-line-${reply.id}-status`)).toBeNull();
   });
 
   test("a message about an item carries the item's title, sealed with it", async () => {
