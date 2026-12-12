@@ -35,6 +35,7 @@ import { createHmac } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, writeSync, type Stats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { readableAllowed } from "./contract";
+import { shapeOf } from "../logsafe";
 
 // A file the switch needs: any error reading it, its absence included, is a failure, so no
 // list or search input can ever read as an empty one (C1 re-check R4).
@@ -322,7 +323,7 @@ async function loginCheck(tokenFile: string): Promise<boolean> {
     Bun.sleep(40_000).then(() => false),
   ]);
   try { proc.kill(); } catch { /* gone */ }
-  if (!found) console.error(`[c1] the plugin's server didn't connect: ${seen.trim().split("\n").slice(-3).join(" | ").slice(0, 300)}`);
+  if (!found) console.error(`[c1] the plugin's server didn't connect: ${seen.trim().split("\n").slice(-3).map(shapeOf).join(" | ")}`);
   return found;
 }
 
