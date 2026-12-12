@@ -622,7 +622,7 @@ describe("run as Claude Code runs it", () => {
     const link = fakeLink(() => CARDS);
     try {
       const file = join(dir, "reviewed.json");
-      writeFileSync(file, JSON.stringify({ reviews: LINES }));
+      writeFileSync(file, JSON.stringify({ reviews: LINES.map((x) => ({ ...x, finished_at: new Date().toISOString() })) }));   // the hook runs on the real clock, and a line is good for 30 days
       const env = { ...files(), CAIN_LINK: link.url, CAIN_CARDS: join(dir, "none.json"), CAIN_REVIEWED: file };
       expect(await run(reply(`Done. ${LINES[0].line}`), env)).toMatchObject({ out: "", code: 0 });
       const held = await run(reply("Done. Reviewed: OpenAI, approve."), env);

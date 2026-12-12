@@ -1,23 +1,24 @@
 // Cain 0.29.0: talking to Cain on the site, the Pi's side (link/site.ts settleTalk and captured, link/talk.ts, the
-// seam in link/core.ts, the broker's hand-over in discord/broker.ts and discord/site-in.ts, and gate/plugin.ts
-// entryText). A fake Worker queue, fake device keys and box keys, and the link rig; no real token or key is read.
+// seam in link/core.ts, and the broker's hand-over in discord/broker.ts and discord/site-in.ts). A fake Worker queue, fake device keys and box keys, and the link rig; no real token or key is read.
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEVICE_LAPSE_MS, deviceIdOf, signWithDevice } from "../rootfs/opt/cain/surface/shared/answer";
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import {
-  type BoxNote, boxBytes, CUT_TAIL, ENTRY_TEXT_MAX, makeBoxPair, type Message, messageBytes, openEntry, rawOf, sealMessage, talkProblem, THREAD_MAX,
+  type BoxNote, boxBytes, makeBoxPair, type Message, messageBytes, openEntry, rawOf, sealMessage, talkProblem, THREAD_MAX,
 } from "../rootfs/opt/cain/surface/shared/talk";
-import { SUPPRESS_NOTIFICATIONS, stableNonce } from "../rootfs/opt/cain/link/core";
+import { saysYes, SUPPRESS_NOTIFICATIONS, stableNonce } from "../rootfs/opt/cain/link/core";
+import { BrokerSession, LISTEN_MS } from "../rootfs/opt/cain/discord/broker";
+import { type Conn, SiteInbox } from "../rootfs/opt/cain/discord/site-in";
+import { waitingOf } from "../rootfs/opt/cain/feed/core";
 import { bytesOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { revOf } from "../rootfs/opt/cain/link/site";
 import { TalkStore, talkFileProblem } from "../rootfs/opt/cain/link/talk";
-import { envelopeDigest, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
+import { ANSWER_WAIT_MS, envelopeDigest, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
 import { TALK_BYTES_MAX, talkKey, talkTag } from "../rootfs/opt/cain/link/talk";
-import { entryText } from "../rootfs/opt/cain/gate/plugin";
 import { BOT, DM, MIN, OWNER, rig } from "./link-rig";
 
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
@@ -67,14 +68,16 @@ async function setup() {
   const q = worker();
   const logs: string[] = [];
   const alarms = { raised: [] as string[], cleared: 0, at: [] as string[] };   // at: talk.json's bytes when each was raised
+  const relays: string[] = [];                                                // lines the link relayed to Cain's session
   const site = new SiteAnswers({
     link: { siteTap: (a) => r.link.siteTap(a), siteNote: (c, t) => r.link.siteNote(c, t), enrollCard: (e) => r.link.enrollCard(e),
-      siteTalk: (text, n) => r.link.siteTalk(text, n) },
+      siteTalk: (text, n) => r.link.siteTalk(text, n), siteWords: (id) => r.link.siteWords(id) },
     load: () => r.state(), store, now: () => r.t.now, fetch: q.fetch as any,
     tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: (l) => { logs.push(l); },
     talkIn, folder: (d) => { folders.push(d); mkdirSync(d, { recursive: true }); },
     alarm: (cause) => { alarms.raised.push(cause); alarms.at.push(existsSync(store.talk.path) ? readFileSync(store.talk.path, "utf8") : ""); },
     clearAlarm: () => { alarms.cleared++; },
+    relay: (text) => { relays.push(text); },
   });
   hold.site = site;
   store.markLive(r.t.now);
@@ -101,7 +104,7 @@ async function setup() {
     const t = store.site().talk!;
     return Promise.all(t.thread.map((e) => openEntry(d.box.privateKey, t.inbox, d.id, e)));
   };
-  return { r, store, q, site, logs, alarms, pin, message, boxNote, posts, thread, drops, opened, inbox, talkIn, folders, dir };
+  return { r, store, q, site, logs, alarms, relays, pin, message, boxNote, posts, thread, drops, opened, inbox, talkIn, folders, dir };
 }
 
 describe("0.29.0: a message from his site, settled", () => {
@@ -373,18 +376,21 @@ describe("0.29.0: site.json's talk", () => {
     expect(Object.keys(t.store.site().talk!.thread[0].keys).sort()).toEqual([d.id, e.id].sort());
   });
 
-  test("kept to its bounds: the last 40 entries, none older than 30 days, and under 256 KB sealed (the oldest go)", async () => {
+  test("kept to its bounds: the last 40 entries, none older than 30 days, and under 128 KB sealed (the oldest go)", async () => {
     const t = await setup();
     const d = await device();
     t.pin(d);
     t.q.push(await t.message(d, "Start."));
     await t.site.tick();
     const his = t.thread()[0].id;
-    // Long answers of four-byte characters: 40 of them seal past 256 KB.
-    const long = "\u{1F600}".repeat(ENTRY_TEXT_MAX);
+    // Long answers of four-byte characters: 40 of them seal past 128 KB.
+    const long = "\u{1F600}".repeat(2000);
     for (let i = 0; i < 45; i++) {
       t.r.later(1000);
-      await t.r.link.sent({ tool: "reply", ids: [idAt(t.r.t.now, i)], question: false, call: `c${i}`, reply_to: his, text: long });
+      const id = idAt(t.r.t.now, i);
+      t.r.posted[id] = { id, content: long, components: [], author: { id: BOT } };
+      await t.r.link.sent({ tool: "reply", ids: [id], question: false, call: `c${i}`, reply_to: his });
+      await t.site.bringOwed();
     }
     const kept = t.thread();
     expect(kept.length).toBe(THREAD_MAX);
@@ -400,7 +406,7 @@ describe("0.29.0: site.json's talk", () => {
   });
 });
 
-describe("0.29.0: Cain's answers join the thread", () => {
+describe("0.30.0: Cain's answers, read from Discord, join the thread", () => {
   async function talking() {
     const t = await setup();
     const d = await device();
@@ -410,98 +416,113 @@ describe("0.29.0: Cain's answers join the thread", () => {
     const his = t.thread()[0];
     return { ...t, d, his };
   }
-  const reply = (t: Awaited<ReturnType<typeof talking>>, n: number, o: { reply_to?: string; text?: string; tool?: "reply" | "edit"; ids?: string[] } = {}) =>
-    t.r.link.sent({ tool: o.tool ?? "reply", ids: o.ids ?? [idAt(t.r.t.now, n)], question: false, call: `call-${n}`,
-      ...(o.reply_to ? { reply_to: o.reply_to } : {}), text: o.text ?? `Answer ${n}.` });
+  type T = Awaited<ReturnType<typeof talking>>;
+  const settled = (t: T) => t.site.bringOwed();
+  // Cain's plugin posts each part to Discord itself, then the hook tells the link only the ids.
+  const reply = async (t: T, n: number, o: { reply_to?: string; text?: string; parts?: string[]; tool?: "reply" | "edit"; ids?: string[] } = {}) => {
+    const ids = o.ids ?? (o.parts ?? [o.text ?? `Answer ${n}.`]).map((content, i) => {
+      const id = idAt(t.r.t.now, n * 10 + i);
+      t.r.posted[id] = { id, content, components: [], author: { id: BOT } };
+      return id;
+    });
+    await t.r.link.sent({ tool: o.tool ?? "reply", ids, question: false, call: `call-${n}`, ...(o.reply_to ? { reply_to: o.reply_to } : {}) });
+    await settled(t);
+    return ids;
+  };
 
-  test("a reply to his site message joins as Cain's, and his device opens it; a reply to that answer joins too; the drop goes only on the broker's receipt", async () => {
+  test("a reply to his site message joins word for word, and every device he added opens it; a reply to that answer joins too", async () => {
     const t = await talking();
-    expect(t.drops().length).toBe(1);
+    const ipad = await device();
+    t.pin(ipad, { box: ipad.boxRaw, box_at: t.r.t.now });
     t.r.later(MIN);
-    await reply(t, 1, { reply_to: t.his.id, text: "Yes, I'll look tomorrow." });
-    const th = t.thread();
-    expect(th.length).toBe(2);
-    expect(th[1]).toMatchObject({ id: idAt(t.r.t.now, 1), from: "cain", about: "Fence repair", text: "Yes, I'll look tomorrow.", nonce: null, answers: t.his.id });
-    expect(th[0].answered).toBe(true);
-    expect(t.drops().length).toBe(1);                                  // a reply isn't the broker's receipt
-    expect(await t.site.handed(idAt(t.r.t.now, 1))).toBe(false);        // Cain's own id retires nothing
-    expect(t.drops().length).toBe(1);
-    expect(await t.site.handed(t.his.id)).toBe(true);
-    expect(t.drops()).toEqual([]);
-    expect(await t.opened(t.d)).toMatchObject([{ from: "you" }, { from: "cain", text: "Yes, I'll look tomorrow." }]);
-    await reply(t, 2, { reply_to: idAt(t.r.t.now, 1), text: "Also the gate." });
-    expect(t.thread().map((e) => e.text)).toEqual(["Can you look at the fence?", "Yes, I'll look tomorrow.", "Also the gate."]);
-    expect(t.thread()[2].answers).toBe(t.his.id);
+    const [one] = await reply(t, 1, { reply_to: t.his.id, text: "Yes, I'll look tomorrow." });
+    expect(t.thread()[1]).toMatchObject({ id: one, from: "cain", about: "Fence repair", text: "Yes, I'll look tomorrow.", nonce: null, answers: t.his.id });
+    expect(t.thread()[0].answered).toBe(true);
+    for (const d of [t.d, ipad]) expect(await t.opened(d)).toMatchObject([{ from: "you" }, { from: "cain", text: "Yes, I'll look tomorrow.", got: null }]);
+    await reply(t, 2, { reply_to: one, text: "Also the gate." });
+    expect(t.thread()[2]).toMatchObject({ text: "Also the gate.", answers: t.his.id });
     // The same note sent again (its answer lost) adds nothing.
-    await reply(t, 2, { reply_to: idAt(t.r.t.now, 1), text: "Also the gate." });
+    await reply(t, 2, { reply_to: one, ids: [t.thread()[2].id] });
     expect(t.thread().length).toBe(3);
-    // Fast polling after an answer, too.
-    expect(t.site.interval()).toBe(POLL_OPEN_MS);
+    expect(t.drops().length).toBe(1);                                  // a reply isn't the broker's receipt
+    expect(t.site.interval()).toBe(POLL_OPEN_MS);                      // fast polling after an answer, too
   });
 
-  test("review round 1: an unrelated reply is not captured, however new his site message is", async () => {
+  test("a long reply is every one of its Discord messages, whole and in order", async () => {
     const t = await talking();
-    t.r.later(MIN);
-    await reply(t, 1);                                                  // no reply_to: never taken as its answer
-    await reply(t, 2, { reply_to: idAt(t.r.t.now, 77) });               // naming a message not in the thread
-    expect(t.thread().length).toBe(1);
-    expect(t.thread()[0].answered).toBe(false);
-    expect(t.drops().length).toBe(1);
+    const parts = Array.from({ length: 12 }, (_, i) => `${i} `.padEnd(2000, "word "));
+    const ids = await reply(t, 1, { reply_to: t.his.id, parts });
+    expect(t.thread().slice(1).map((e) => e.text)).toEqual(parts.map((p) => p.trim()));
+    await reply(t, 3, { reply_to: ids[11] });                          // a reply to any of them is in the thread
+    expect(t.thread().at(-1)!.answers).toBe(t.his.id);
+    expect(talkProblem(t.store.site().talk)).toBeNull();
+    expect((await t.opened(t.d)).slice(1, 13).map((o) => o!.text)).toEqual(parts.map((p) => p.trim()));
   });
 
-  test("review round 1: two site messages in flight each get only their own reply", async () => {
+  test("two site messages in flight each get only their own reply; anything else stays out", async () => {
     const t = await talking();
-    t.r.later(MIN);
     t.q.push(await t.message(t.d, "And the gate?"));
     await t.site.tick();
     const [a, b] = t.thread();
-    expect(b.text).toBe("And the gate?");
-    t.r.later(MIN);
-    await reply(t, 1, { reply_to: a.id, text: "Fence: tomorrow." });
-    await reply(t, 2, { reply_to: b.id, text: "Gate: Friday." });
-    await reply(t, 3, { reply_to: idAt(t.r.t.now, 1), text: "Fence, more." });   // a reply to Cain's answer to a stays with a
-    const th = t.thread();
-    expect(th.map((e) => [e.text, e.answers ?? null])).toEqual([
-      ["Can you look at the fence?", null], ["And the gate?", null],
-      ["Fence: tomorrow.", a.id], ["Gate: Friday.", b.id], ["Fence, more.", a.id]]);
-    expect(th[2].about).toBe("Fence repair");
-    expect(th[3].about).toBeNull();
-    // Each receipt retires its own drop only.
-    expect(t.drops().length).toBe(2);
-    await t.site.handed(b.id);
-    expect(t.drops()).toEqual([`${talkTag(t.d.id, "message", a.nonce!)}.json`]);
-  });
-
-  test("other replies, and edits, stay out", async () => {
-    const t = await talking();
     const card = ((await t.r.link.ask({ text: "Book it?", options: ["Yes", "No"], item: "none" })) as any).message;
-    await reply(t, 1, { reply_to: card });
-    await reply(t, 2, { reply_to: t.r.his("plain DM").id });
-    await reply(t, 3, { tool: "edit", ids: [t.his.id], text: "edited" });
-    expect(t.thread().length).toBe(1);
-    expect(t.drops().length).toBe(1);
+    t.r.later(MIN);
+    const [one] = await reply(t, 1, { reply_to: a.id, text: "Fence: tomorrow." });
+    await reply(t, 2, { reply_to: b.id, text: "Gate: Friday." });
+    await reply(t, 3, { reply_to: one, text: "Fence, more." });         // a reply to Cain's answer to a stays with a
+    await reply(t, 4);                                                  // no reply_to, however new his message is
+    await reply(t, 5, { reply_to: idAt(t.r.t.now, 777) });              // naming a message not in the thread
+    await reply(t, 6, { reply_to: card });
+    await reply(t, 7, { reply_to: t.r.his("plain DM").id });
+    await reply(t, 8, { tool: "edit", ids: [t.his.id] });               // an edit of no answer of Cain's
+    expect(t.thread().map((e) => [e.text, e.answers ?? null, e.about])).toEqual([
+      ["Can you look at the fence?", null, "Fence repair"], ["And the gate?", null, null],
+      ["Fence: tomorrow.", a.id, "Fence repair"], ["Gate: Friday.", b.id, null], ["Fence, more.", a.id, "Fence repair"]]);
   });
 
-  test("a reply sent in parts is one entry with every part; a long one is cut, ending with the tail", async () => {
+  test("an edit of an answer shows as it reads now; a file says it is in Discord; one deleted before it was read never shows", async () => {
     const t = await talking();
-    const ids = [idAt(t.r.t.now, 1), idAt(t.r.t.now, 2)];
-    const text = "word ".repeat(1000);
-    await reply(t, 1, { reply_to: t.his.id, ids, text });
-    const e = t.thread()[1];
-    expect(e.id).toBe(ids[0]);
-    expect(e.parts).toEqual(ids);
-    expect(Array.from(e.text).length).toBeLessThanOrEqual(ENTRY_TEXT_MAX + CUT_TAIL.length);
-    expect(e.text.endsWith(CUT_TAIL)).toBe(true);
-    // A reply to its second part is a reply in the thread.
-    await reply(t, 3, { reply_to: ids[1] });
-    expect(t.thread().length).toBe(3);
-    expect(talkProblem(t.store.site().talk)).toBeNull();
-    expect((await t.opened(t.d))[1]!.text).toBe(e.text);
+    const [one] = await reply(t, 1, { reply_to: t.his.id, text: "Looking now." });
+    t.r.posted[one].content = "Done: the fence man comes Friday.";
+    await reply(t, 2, { tool: "edit", ids: [one] });
+    const [two] = await reply(t, 3, { reply_to: t.his.id, text: "" });   // nothing in it
+    t.r.posted[two].attachments = [{ id: "1" }];
+    await reply(t, 4, { reply_to: t.his.id, ids: [two] });
+    expect(t.thread().slice(1).map((e) => e.text)).toEqual(["Done: the fence man comes Friday.", "(A file is with this in Discord.)"]);
+    const rest = t.r.link["d"].rest;
+    t.r.link["d"].rest = async (m: string, p: string, b: any) => { if (p.endsWith("/999")) throw new Error("discord 404: Unknown Message"); return rest(m, p, b); };
+    expect(await t.r.link.siteWords("999")).toBeNull();
+  });
+
+  test("Discord not giving an answer's words: owed across a restart and kept in order; past 10 minutes his site says to read it there", async () => {
+    const t = await talking();
+    const path = `GET /channels/${DM}/messages/`;
+    t.r.failing.add(path);
+    const [one] = await reply(t, 1, { reply_to: t.his.id, text: "First." });
+    await reply(t, 2, { reply_to: t.his.id, text: "Second." });
+    expect(t.thread().length).toBe(1);
+    expect(t.store.talk.read().owed!.map((o) => o.id)[0]).toBe(one);
+    t.r.failing.delete(path);
+    const again = new SiteAnswers({ ...(t.site as any).d });
+    await again.talkTick();
+    expect(t.thread().slice(1).map((e) => e.text)).toEqual(["First.", "Second."]);
+    expect(t.store.talk.read().owed).toEqual([]);
+    t.r.failing.add(path);
+    await reply(t, 3, { reply_to: t.his.id, text: "Third." });
+    t.r.later(OWED_MAX_MS);
+    await t.site.talkTick();
+    expect(t.thread().at(-1)).toMatchObject({ from: "cain", text: IN_DISCORD });
+    await t.site.talkTick();
+    expect(t.thread().length).toBe(4);
+    t.r.failing.delete(path);                                          // Discord is back: the words take that line's place
+    await t.site.talkTick();
+    expect(t.thread().slice(1).map((e) => e.text)).toEqual(["First.", "Second.", "Third."]);
+    expect(t.store.talk.read().owed).toEqual([]);
   });
 
   test("keeper.sh reply (Link.reply) to his site message joins the thread too", async () => {
     const t = await talking();
     const out = await t.r.link.reply({ text: "Here it is: https://example.com/fence", replyTo: t.his.id });
+    await settled(t);
     expect(t.thread()[1]).toMatchObject({ id: out.message, from: "cain", text: "Here it is: https://example.com/fence" });
   });
 
@@ -518,8 +539,178 @@ describe("0.29.0: Cain's answers join the thread", () => {
     expect(rep.messages.skipped.his).toBe(1);
     expect(rep.list.filter((h: any) => h.message === t.his.id)).toEqual([]);
   });
+
+  test("his words and Cain's answers are never a row of what needs him: only the link's own cards are", async () => {
+    const t = await talking();
+    await reply(t, 1, { reply_to: t.his.id });
+    const card = ((await t.r.link.ask({ text: "Book the fence man?", options: ["Yes", "No"], item: "none", replyTo: t.his.id })) as any).message;
+    const state = { ...t.r.state(), dm: "100000000000000001" };
+    expect(waitingOf(state, t.r.t.now)!.rows.map((x) => x.message)).toEqual([card]);
+  });
 });
 
+describe("0.30.0: a message waits until Cain's session has it", () => {
+  // The broker's side (discord/site-in.ts), with the rig's short stand-in ids made real ones in each file.
+  async function waiting() {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const send = async (text: string) => {
+      t.q.push(await t.message(d, text));
+      await t.site.tick();
+      for (const n of t.drops()) {
+        const p = join(t.talkIn, n), x = JSON.parse(readFileSync(p, "utf8"));
+        if (x.chat_id !== DM) continue;                                 // made real on an earlier send
+        writeFileSync(p, JSON.stringify({ ...x, chat_id: "100000000000000001", user_id: "100000000000000002" }));
+        utimesSync(p, new Date(t.r.t.now), new Date(t.r.t.now));
+      }
+      t.r.later(MIN);
+    };
+    const got: string[] = [], logs: string[] = [];
+    const inbox = new SiteInbox({ dir: t.talkIn, log: (l) => { logs.push(l); }, why: () => null });
+    const conn = (name: string, ready = true): Conn => ({ name, hand: (x) => { if (ready) got.push(`${name}: ${x.text}`); return ready; } });
+    const says = async () => (await t.opened(d)).map((o) => o!.got);
+    return { ...t, d, send, got, inbox, conn, says, logs };
+  }
+
+  test("handed one at a time, oldest first; the next look is the receipt, and then his site says Cain has it", async () => {
+    const t = await waiting();
+    await t.send("First.");
+    await t.send("Second.");
+    expect(await t.says()).toEqual([false, false]);
+    t.inbox.look(null);                                                // no session
+    t.inbox.look(t.conn("a", false));                                  // one that isn't ready
+    expect(t.got).toEqual([]);
+    t.inbox.look(t.conn("a"));
+    expect(t.got).toEqual(["a: First."]);
+    await t.site.talkTick();
+    expect(await t.says()).toEqual([false, false]);                    // handed, its receipt not in yet
+    t.inbox.look(t.conn("a"));
+    await t.site.talkTick();
+    expect(await t.says()).toEqual([true, false]);
+    t.inbox.look(t.conn("a"));
+    t.inbox.look(t.conn("a"));
+    await t.site.talkTick();
+    expect(t.got).toEqual(["a: First.", "a: Second."]);
+    expect(await t.says()).toEqual([true, true]);
+    expect(readdirSync(t.talkIn)).toEqual([]);                         // nothing of his left lying there
+    expect(t.store.site().answers).toEqual([]);
+  });
+
+  test("a connection that ends before its receipt: the next one gets the message", async () => {
+    const t = await waiting();
+    await t.send("Still there?");
+    t.inbox.look(t.conn("a"));
+    t.inbox.look(t.conn("b"));
+    expect(t.got).toEqual(["a: Still there?", "b: Still there?"]);
+    t.inbox.look(t.conn("b"));
+    await t.site.talkTick();
+    expect(await t.says()).toEqual([true]);
+  });
+
+  test("no session for hours: one alarm after 10 minutes, nothing refused or sent twice, and it goes when a session comes", async () => {
+    const t = await waiting();
+    await t.send("Are you up?");
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual([]);
+    t.r.later(9 * MIN);
+    await t.site.talkTick();
+    t.r.later(5 * 60 * MIN);
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual(["a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again"]);
+    expect(t.store.site().answers).toEqual([]);
+    const cleared = t.alarms.cleared;
+    t.inbox.look(t.conn("a"));
+    t.inbox.look(t.conn("a"));
+    await t.site.talkTick();
+    expect(t.got).toEqual(["a: Are you up?"]);
+    expect(await t.says()).toEqual([true]);
+    expect(t.alarms.cleared).toBe(cleared + 1);
+  });
+
+  test("a file that isn't the link's stays, said once, and holds nothing else up; a folder that isn't the App's alone hands nothing", async () => {
+    const t = await waiting();
+    await t.send("Hello.");
+    const odd = join(t.talkIn, `${"0".repeat(32)}.json`);
+    writeFileSync(odd, "{}");
+    utimesSync(odd, new Date(0), new Date(0));
+    for (let i = 0; i < 3; i++) t.inbox.look(t.conn("a"));
+    expect(t.got).toEqual(["a: Hello."]);
+    expect(t.logs.filter((l) => l.includes("can't be read"))).toHaveLength(1);
+    expect(existsSync(odd)).toBe(true);
+    const shut = new SiteInbox({ dir: t.talkIn, log: (l) => { t.logs.push(l); }, why: () => "it is a link" });
+    await t.send("Second.");
+    shut.look(t.conn("a")); shut.look(t.conn("a"));
+    expect(t.got).toHaveLength(1);
+    expect(t.logs.filter((l) => l.includes("it is a link"))).toHaveLength(1);
+  });
+
+  test("what his session gets: a channel message of his, tagged via site, with its item in front; nothing until it is listening", () => {
+    const out: any[] = [];
+    const s = new BrokerSession({ toClient: (l: string) => { out.push(JSON.parse(l)); }, toServer: () => {}, log: () => {} } as any);
+    const m = { chat_id: "1", message_id: "2", user: "dane", user_id: "3", ts: "2026-12-12T15:00:00.000Z", text: "Still on?", about: "Fence repair" };
+    expect(s.siteMessage(m)).toBe(false);
+    // Only its initialize answered: Claude Code isn't listening yet, and would drop it without a word.
+    const ask = (id: number, method: string, result: unknown) => {
+      s.fromClient(JSON.stringify({ jsonrpc: "2.0", id, method, params: {} }));
+      s.fromServer(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    };
+    ask(1, "initialize", { capabilities: {} });
+    expect(s.siteMessage(m, Date.now() + 60_000)).toBe(false);
+    ask(2, "tools/list", { tools: [] });
+    expect(s.siteMessage(m)).toBe(false);
+    out.length = 0;
+    expect(s.siteMessage(m, Date.now() + LISTEN_MS)).toBe(true);
+    expect(out).toEqual([{ jsonrpc: "2.0", method: "notifications/claude/channel", params: { content: "About Fence repair: Still on?",
+      meta: { chat_id: "1", message_id: "2", user: "dane", user_id: "3", ts: "2026-12-12T15:00:00.000Z", via: "site" } } }]);
+  });
+});
+
+describe("0.30.0: closing an ask takes his own answer in Discord", () => {
+  async function asking() {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const early = t.r.his("Yes").id;
+    const card = ((await t.r.link.ask({ text: "Book the fence man?", options: ["Yes", "No"], item: "P08", question: "Q2" })) as any).message;
+    const close = (message?: string) => t.r.link.answered({ item: "P08", question: "Q2", ...(message ? { message } : {}) }).then((x) => x.status, (e) => String(e.message ?? e));
+    return { ...t, d, early, card, close };
+  }
+  const open = (t: Awaited<ReturnType<typeof asking>>) => !t.r.state().messages[t.card].outcome;
+
+  test("never with no message, a message from his site, the bot's, one before the ask, or a reply to another question", async () => {
+    const t = await asking();
+    t.q.push(await t.message(t.d, "Yes, book it."));
+    await t.site.tick();
+    expect(await t.close()).toContain("--message is needed");
+    expect(await t.close(t.thread()[0].id)).toContain("a message from his site");
+    expect(await t.close((await t.r.link.reply({ text: "Noted." }) as any).message)).toContain("only his own answer in Discord");
+    expect(await t.close(t.early)).toContain("came before that question");
+    const other = ((await t.r.link.ask({ text: "Call them?", options: ["Yes", "No"], item: "P09", question: "Q1" })) as any);
+    if (other.message) expect(await t.close(t.r.his("Yes", other.message).id)).toContain("another card or question");
+    const ship = t.r.his("Not now", (await t.r.link.reply({ text: "Ready." }) as any).message);
+    const s = t.r.state();
+    s.messages[ship.message_reference.message_id] = { ...s.messages[t.card], kind: "ship", question: "ship" };
+    t.r.setState(s);
+    expect(await t.close(ship.id)).toContain("another card or question");
+    expect(open(t)).toBe(true);
+    expect(await t.close(t.r.his("Yes").id)).toBe("closed");
+    expect(open(t)).toBe(false);
+  });
+
+  test("the ask's own card closes it only while his thumbs up or check is on it", async () => {
+    const t = await asking();
+    const on = (r: unknown) => { t.r.posted[t.card].reactions = r; };
+    for (const r of [undefined, [{ emoji: { name: "👎" }, count: 1, me: false }], [{ emoji: { name: "👍" }, count: 1, me: true }]]) {
+      on(r);
+      expect(await t.close(t.card)).toContain("isn't on that question's card");
+    }
+    expect(open(t)).toBe(true);
+    on([{ emoji: { name: "👍🏽" }, count: 1, me: false }]);
+    expect(await t.close(t.card)).toBe("closed");
+    expect([saysYes([{ emoji: { name: "✅" }, count: 2, me: true }]), saysYes([{ emoji: { name: "✔️" }, count: 1 }]), saysYes("👍")]).toEqual([true, true, false]);
+  });
+});
 
 describe("review round 1: no stale authorization", () => {
   // The device list changes at the first wait after it was read: while the signature check is pending.
@@ -688,7 +879,7 @@ describe("review round 1: one stuck message can't block the queue", () => {
     t.q.push(await t.message(d, "Sticky one."));
     await t.site.tick();
     for (let i = 0; i < 4; i++) { t.r.later(3 * MIN); await t.site.tick(); }
-    expect(t.alarms.raised.filter((x) => x.includes("couldn't be delivered to Cain for 10 minutes"))).toHaveLength(1);
+    expect(t.alarms.raised.filter((x) => x.includes("hasn't reached Cain for 10 minutes"))).toHaveLength(1);
     const cleared = t.alarms.cleared;
     on.fail = false;
     t.r.later(5 * MIN);
@@ -850,6 +1041,29 @@ describe("review round 2: no second post after Discord took one", () => {
     expect(t.store.state().posting?.[key]).toBeUndefined();
   });
 
+  test("the process ends between the drop and its checkpoint, and Cain's session takes it meanwhile: never handed again", async () => {
+    for (const marked of [false, true]) {                               // the link read the receipt before the retry, or not
+      const t = await setup();
+      const d = await device();
+      t.pin(d);
+      const env = await t.message(d, "Once.");
+      const key = talkKey(d.id, "message", env.message.nonce), tag = talkTag(d.id, "message", env.message.nonce);
+      t.q.push(env);
+      await t.site.tick();
+      const { id } = t.thread()[0], s = t.store.state();
+      delete s.nonces[key];
+      s.posting = { [key]: { at: t.r.t.now, env: envelopeDigest(env as any), posted: { id, chat_id: DM, user: OWNER, user_id: OWNER }, kept: true } };
+      t.store.saveState(s);
+      renameSync(join(t.talkIn, `${tag}.json`), join(t.talkIn, `${tag}.got`));
+      if (marked) await t.site.talkTick();
+      t.q.push(env);
+      await t.site.tick();
+      expect(t.store.state().posting?.[key]).toBeUndefined();           // settled
+      expect(t.drops()).toEqual([]);
+      expect(t.posts().length).toBe(1);
+    }
+  });
+
   test("the drop written, then its checkpoint can't be saved: the broker takes it, and nothing writes it again", async () => {
     const t = await setup();
     const d = await device();
@@ -870,8 +1084,10 @@ describe("review round 2: no second post after Discord took one", () => {
     expect(t.store.state().posting?.[key]).toBeUndefined();         // settled, not left to a retry
     expect(t.store.state().stuck ?? {}).toEqual({});
     // The broker takes the drop; the same envelope again, a stuck retry and a fresh link recreate nothing.
-    expect(await t.site.handed(t.thread()[0].id)).toBe(true);
+    renameSync(join(t.talkIn, `${talkTag(d.id, "message", env.message.nonce)}.json`), join(t.talkIn, `${talkTag(d.id, "message", env.message.nonce)}.got`));
+    await t.site.talkTick();
     expect(t.drops()).toEqual([]);
+    expect(t.thread()[0].got).toBe(true);
     t.q.push(env);
     t.r.later(MIN);
     await t.site.tick();
@@ -897,7 +1113,7 @@ describe("review round 2: the damage check covers every field the thread's work 
     for (const bad of [
       { ...his, at: "not a date" }, { ...his, at: "" }, { ...his, at: 5 }, { ...his, drop: "../x" }, { ...his, posted: "1" }, { ...his, answered: 1 },
       { ...his, nonce: null }, { ...his, about: 3 }, { ...his, key: "" }, { ...his, sealed: { sig: "s" } }, { ...his, sealed: { sig: "s", s: { id: "1", at: his.at, iv: "i", ct: "c", keys: { a: 1 } } } },
-      { ...cain, nonce: "x" }, { ...cain, drop: "0".repeat(32) }, { ...cain, parts: [] }, { ...cain, answers: 1 },
+      { ...cain, nonce: "x" }, { ...cain, drop: "0".repeat(32) }, { ...cain, got: true }, { ...his, got: 1 }, { ...cain, answers: 1 },
     ]) expect(talkFileProblem(file(his, bad))).not.toBeNull();
   });
 
@@ -917,5 +1133,166 @@ describe("review round 2: the damage check covers every field the thread's work 
     t.r.later(40 * 24 * 3600_000);                                   // well past the thread's 30 days: pruning would drop it
     await t.site.talkRefresh();
     expect(readFileSync(t.store.talk.path, "utf8")).toBe(kept);
+  });
+});
+
+describe("0.30.0 review round 1: a message Cain's session has, with no answer threaded to it", () => {
+  const LATE = "a message you sent from your site has no answer from Cain 20 minutes after he had it, even after a reminder; look in Discord";
+  // His message, handed to Cain's session and its receipt in (got), as the broker does it.
+  async function had(text = "Can you look at the fence gate before Friday, please?") {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.message(d, text));
+    await t.site.tick();
+    for (const n of t.drops()) {
+      const p = join(t.talkIn, n), x = JSON.parse(readFileSync(p, "utf8"));
+      writeFileSync(p, JSON.stringify({ ...x, chat_id: "100000000000000001", user_id: "100000000000000002" }));
+    }
+    const inbox = new SiteInbox({ dir: t.talkIn, log: () => {}, why: () => null });
+    const conn: Conn = { name: "a", hand: () => true };
+    inbox.look(conn);
+    inbox.look(conn);
+    await t.site.talkTick();
+    const his = t.thread()[0];
+    expect(his.got).toBe(true);
+    const says = async () => (await t.opened(d)).map((o) => o && { from: o.from, got: o.got, late: o.late ?? false, text: o.text });
+    const answer = async (n: number, o: { reply_to?: string; text?: string } = {}) => {
+      const id = idAt(t.r.t.now, n);
+      t.r.posted[id] = { id, content: o.text ?? `Answer ${n}.`, components: [], author: { id: BOT } };
+      await t.r.link.sent({ tool: "reply", ids: [id], question: false, call: `late-${n}`, ...(o.reply_to ? { reply_to: o.reply_to } : {}) });
+      await t.site.bringOwed();
+      return id;
+    };
+    const restart = () => { t.site = new SiteAnswers({ ...(t.site as any).d }); };
+    return { ...t, d, his, says, answer, restart };
+  }
+
+  test("answered with reply_to in time: no reminder, no alarm, the answer shows under Cain has it", async () => {
+    const t = await had();
+    t.r.later(MIN);
+    await t.answer(1, { reply_to: t.his.id, text: "On it." });
+    t.r.later(3 * ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    await t.site.talkTick();
+    expect(t.relays).toEqual([]);
+    expect(t.alarms.raised).toEqual([]);
+    expect(await t.says()).toEqual([{ from: "you", got: true, late: false, text: "Can you look at the fence gate before Friday, please?" },
+      { from: "cain", got: null, late: false, text: "On it." }]);
+  });
+
+  test("none for 10 minutes: Cain is reminded once, naming the copy's id, and his site says so; an answer threaded later clears it", async () => {
+    const t = await had();
+    t.r.later(ANSWER_WAIT_MS - 1000);
+    await t.site.talkTick();
+    expect(t.relays).toEqual([]);
+    t.r.later(1000);
+    await t.site.talkTick();
+    await t.site.talkTick();
+    expect(t.relays).toHaveLength(1);
+    expect(t.relays[0]).toContain(`reply_to set to ${t.his.id}`);
+    expect(t.relays[0]).toContain("«Can you look at the fence gate before...»");
+    expect(t.relays[0]).toContain("If you already answered it without reply_to, answer again as a reply to that id, briefly.");
+    expect(t.relays[0]).not.toContain("—");
+    expect((await t.says())[0]).toMatchObject({ got: true, late: true });
+    expect(t.thread()[0]).toMatchObject({ late: true });
+    expect(t.thread()[0].lateAlarm).toBeUndefined();
+    await t.answer(1, { reply_to: t.his.id, text: "Sorry, yes: Thursday." });
+    expect(await t.says()).toEqual([{ from: "you", got: true, late: false, text: "Can you look at the fence gate before Friday, please?" },
+      { from: "cain", got: null, late: false, text: "Sorry, yes: Thursday." }]);
+    t.r.later(3 * ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect(t.relays).toHaveLength(1);
+    expect(t.alarms.raised).toEqual([]);
+  });
+
+  test("still none 10 minutes after the reminder: the alarm once; an answer threaded then clears it", async () => {
+    const t = await had();
+    t.r.later(ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    t.r.later(ANSWER_WAIT_MS - 1000);
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual([]);
+    t.r.later(1000);
+    await t.site.talkTick();
+    t.r.later(5 * ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual([LATE]);
+    expect(t.relays).toHaveLength(1);
+    const cleared = t.alarms.cleared;
+    await t.site.tick();                                               // a good poll doesn't clear it while the message stands
+    expect(t.alarms.cleared).toBe(cleared);
+    await t.answer(1, { reply_to: t.his.id });
+    await t.site.talkTick();
+    expect(t.alarms.cleared).toBe(cleared + 1);
+    expect((await t.says())[0]).toMatchObject({ late: false });
+  });
+
+  test("a reply with no reply_to still never joins: the reminder and the alarm go, and his site keeps saying none is here", async () => {
+    const t = await had();
+    t.r.later(MIN);
+    await t.answer(1, { text: "Fence gate: Thursday." });              // Cain forgot reply_to
+    expect(t.thread()).toHaveLength(1);
+    t.r.later(ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect(t.relays).toHaveLength(1);
+    await t.answer(2, { text: "Again, Thursday." });                   // still no reply_to: still nothing joins
+    t.r.later(ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect(t.thread()).toHaveLength(1);
+    expect(t.alarms.raised).toEqual([LATE]);
+    expect((await t.says())[0]).toMatchObject({ late: true });
+  });
+
+  test("a restart between the steps neither repeats the reminder or the alarm nor loses one owed", async () => {
+    const t = await had();
+    t.r.later(ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect(t.relays).toHaveLength(1);
+    t.restart();
+    await t.site.tick();
+    await t.site.talkTick();
+    expect(t.relays).toHaveLength(1);                                  // not again
+    t.r.later(ANSWER_WAIT_MS);
+    t.restart();
+    await t.site.talkTick();                                           // owed across the restart: it goes
+    expect(t.alarms.raised).toEqual([LATE]);
+    const cleared = t.alarms.cleared;
+    t.restart();
+    await t.site.tick();                                               // the first good poll of a run clears nothing that stands
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual([LATE]);
+    expect(t.alarms.cleared).toBe(cleared);
+    expect(t.relays).toHaveLength(1);
+    expect(t.thread()[0]).toMatchObject({ late: true, lateAlarm: true });
+    expect(talkFileProblem(JSON.parse(readFileSync(t.store.talk.path, "utf8")))).toBeNull();
+    await t.answer(1, { reply_to: t.his.id });
+    await t.site.talkTick();
+    expect(t.alarms.cleared).toBe(cleared + 1);
+  });
+
+  test("a reminder whose line couldn't go is tried again, and goes once", async () => {
+    const t = await had();
+    const d = (t.site as any).d;
+    let fail = true;
+    d.relay = (text: string) => { if (fail) throw new Error("queue full"); t.relays.push(text); };
+    t.r.later(ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect(t.relays).toEqual([]);
+    expect(t.thread()[0].reminded).toBeUndefined();
+    fail = false;
+    await t.site.talkTick();
+    await t.site.talkTick();
+    expect(t.relays).toHaveLength(1);
+  });
+
+  test("talk.json's new marks are his alone, and each is checked", () => {
+    const base = { id: "1", from: "you", at: "2026-12-12T10:00:00.000Z", about: null, text: "x", key: "k", nonce: "n" };
+    const f = (e: object) => ({ v: 1, entries: [e], said: {} });
+    expect(talkFileProblem(f({ ...base, got: true, gotAt: 1, reminded: 2, lateAlarm: true, late: true }))).toBeNull();
+    expect(talkFileProblem(f({ ...base, reminded: "soon" }))).not.toBeNull();
+    expect(talkFileProblem(f({ ...base, lateAlarm: 1 }))).not.toBeNull();
+    expect(talkFileProblem(f({ ...base, from: "cain", nonce: null, late: true }))).not.toBeNull();
+    expect(talkFileProblem(f({ ...base, from: "cain", nonce: null, reminded: 1 }))).not.toBeNull();
   });
 });

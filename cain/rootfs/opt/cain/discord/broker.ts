@@ -16,6 +16,9 @@
 //   from the server: answers, notifications/claude/channel (his messages) and
 //     notifications/message. The initialize answer loses the permission-relay capability,
 //     so Claude Code never sends a prompt here.
+//   a message from his site (Cain 0.30.0, site-in.ts): root's link drops it in a root-only folder once it posted its
+//     copy in his DM, and the broker hands his session one channel notification for it, exactly as the plugin hands
+//     a DM, with the copy's real message id and meta via "site".
 //   the liveness check (Cain 0.14.0, probe/core.ts): the probe asks root's broker, never Discord,
 //     to hand his session one fixed line on a chat id no Discord chat has (PROBE_CHAT), as a
 //     message of his channel; a reply to that chat is answered here and goes nowhere, and only the
@@ -132,12 +135,16 @@ export function checkArgs(name: string, args: unknown): { args: Record<string, u
 // A file name the outbox can take: letters, digits, dot, dash, underscore, space.
 export const cleanName = (n: string, i: number) => (n.replace(/[^\w.\- ]/g, "_").replace(/^\.+/, "").slice(0, 120) || `file-${i + 1}`);
 
+// How long after its first tools/list a new session is taken to be listening on its channel.
+export const LISTEN_MS = 15_000;
+
 export class BrokerSession {
   private pending = new Map<string, Pending>();
   private bad = 0;
   private initId: string | null = null;
   private closed = false;
   private ready = false;                               // Claude Code's initialize was answered
+  private listed: number | null = null;                // when its first tools/list was answered (siteMessage)
   private initParams: unknown = undefined;             // its initialize's params, for a restarted server
   private reinitId: string | null = null;              // the broker's own initialize to a restarted server
   private reinitTimer: unknown = undefined;
@@ -151,6 +158,21 @@ export class BrokerSession {
     this.d.toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/claude/channel", params: { content: PROBE_LINE,
       meta: { chat_id: PROBE_CHAT, message_id: messageId, user: "cain-app-probe", user_id: PROBE_CHAT, ts: new Date().toISOString() } } }));
     this.d.log("handed his session the liveness check");
+    return true;
+  }
+
+  // Cain 0.30.0: a message he sent from his site, handed to his session as a message of his channel: what he typed
+  // ("About <item>: " in front when he sent it about an item), with the copy's ids and his own time, and via "site".
+  // false when there is no session to hand it to yet. Claude Code drops a channel message without a word until it has
+  // connected the server whole and then taken up its channel, which nothing here sees: so this waits for its first
+  // tools/list to be answered and LISTEN_MS after that. (The liveness check needs no such wait: it asks again.)
+  siteMessage(d: { chat_id: string; message_id: string; user: string; user_id: string; ts: string; text: string; about: string | null }, now = Date.now()): boolean {
+    if (this.closed || !this.ready || this.listed === null || now - this.listed < LISTEN_MS) return false;
+    this.d.toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/claude/channel", params: {
+      content: d.about ? `About ${d.about}: ${d.text}` : d.text,
+      meta: { chat_id: d.chat_id, message_id: d.message_id, user: d.user, user_id: d.user_id, ts: d.ts, via: "site" } } }));
+    try { this.d.heard?.(); } catch { /* the probe then asks as usual */ }
+    this.d.log("handed his session a message from his site");
     return true;
   }
 
@@ -337,6 +359,7 @@ export class BrokerSession {
       const p = this.untrack(key);
       if (!p) return;                                        // timed out, or never ours
       if (p.initialize && m.result && !m.error) this.ready = true;
+      if (p.method === "tools/list" && m.result && !m.error) this.listed ??= Date.now();
       if (p.initialize && m.result?.capabilities?.experimental) {
         const exp = { ...m.result.capabilities.experimental };
         delete exp["claude/channel/permission"];

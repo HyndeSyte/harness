@@ -5,6 +5,8 @@ import { canonical, toBase64 } from "./canonical";
 import {
   boxProblem,
   type Entry,
+  entryBody,
+  lateOf,
   makeBoxPair,
   messageBytes,
   messageProblem,
@@ -98,7 +100,7 @@ describe("the thread", () => {
     const s = await sealEntry(home.pair.privateKey, entry(), { [DEV]: await rawOf(a.publicKey), [DEV2]: await rawOf(b.publicKey) });
     expect(Object.keys(s.keys).sort()).toEqual([DEV, DEV2].sort());
     expect(JSON.stringify(s)).not.toContain("called");
-    const want = { id: ID, at: AT, from: "cain", about: null, text: "Done: I called them.", nonce: null };
+    const want = { id: ID, at: AT, from: "cain", about: null, text: "Done: I called them.", nonce: null, got: null };
     expect(await openEntry(a.privateKey, home.raw, DEV, s)).toEqual(want);
     expect(await openEntry(b.privateKey, home.raw, DEV2, s)).toEqual(want);
     expect(await openEntry(c.privateKey, home.raw, DEV, s)).toBeNull(); // another key under this device's id
@@ -111,6 +113,29 @@ describe("the thread", () => {
     const s = await sealEntry(home.pair.privateKey, entry({ from: "you", about: "Fence", text: "hi", nonce: NONCE }), { [DEV]: await rawOf(a.publicKey) });
     expect(JSON.stringify(s)).not.toContain(NONCE);
     expect((await openEntry(a.privateKey, home.raw, DEV, s))?.nonce).toBe(NONCE);
+  });
+
+  test("his own entry says whether Cain has it, sealed, the same on every device; Cain's says nothing", async () => {
+    const home = await pi();
+    const a = await makeBoxPair();
+    for (const [over, got] of [[{ from: "you" }, false], [{ from: "you", got: true }, true], [{ from: "cain", got: true }, null]] as [Partial<Entry>, boolean | null][]) {
+      const s = await sealEntry(home.pair.privateKey, entry(over), { [DEV]: await rawOf(a.publicKey) });
+      expect((await openEntry(a.privateKey, home.raw, DEV, s))?.got).toBe(got);
+    }
+  });
+
+  test("his own entry, Cain's session having had it with no answer threaded to it, says so (late); only his, only once got", async () => {
+    const home = await pi();
+    const a = await makeBoxPair();
+    const box = { [DEV]: await rawOf(a.publicKey) };
+    const open = async (over: Partial<Entry>) => openEntry(a.privateKey, home.raw, DEV, await sealEntry(home.pair.privateKey, entry(over), box));
+    expect(await open({ from: "you", nonce: NONCE, got: true, late: true })).toMatchObject({ got: true, late: true });
+    for (const over of [{ from: "you", nonce: NONCE, got: true }, { from: "you", nonce: NONCE, got: true, late: false }, { from: "you", nonce: NONCE, late: true }, { from: "cain", got: true, late: true }] as Partial<Entry>[])
+      expect((await open(over))?.late).toBeUndefined();
+    // An entry that never was late seals its body exactly as before.
+    expect(Object.keys(entryBody(entry({ from: "you", nonce: NONCE, got: true })))).toEqual(["from", "about", "text", "nonce", "got"]);
+    expect(lateOf({ from: "you", got: true, late: true })).toBe(true);
+    expect(lateOf({ from: "you", got: false, late: true })).toBe(false);
   });
 
   test("a key moved to another device, or another entry, or a changed id or time, doesn't open", async () => {
