@@ -48,6 +48,7 @@ MODE = "sync_mode"
 FENCE = "sync_fence"
 PROOF = "sync_proof"
 ACTIVATED_AT = "sync_activated_at"
+BLIND_SINCE = "sync_blind_since|"   # + calendar: since when it has had an event tied to no uid (ISO); "" when clean
 
 
 def when_text(v: datetime | date) -> str:
@@ -392,6 +393,18 @@ class SyncStore:
     def activated_at(self) -> datetime | None:
         got = self.ledger.get_meta(ACTIVATED_AT)
         return datetime.fromisoformat(got) if got else None
+
+    def blind_since(self, cal: str) -> datetime | None:
+        """Since when this calendar has had an unreadable event tied to no uid, kept across restarts."""
+        got = self.ledger.get_meta(BLIND_SINCE + cal)
+        try:
+            return datetime.fromisoformat(got) if got else None
+        except ValueError:
+            return None
+
+    def set_blind_since(self, cal: str, when: datetime | None, db=None) -> None:
+        with self._w(db) as conn:
+            self.ledger.set_meta(BLIND_SINCE + cal, iso(when) if when else "", conn)
 
     def proof(self) -> dict | None:
         return _json(self.ledger.get_meta(PROOF) or "")

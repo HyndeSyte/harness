@@ -93,7 +93,7 @@ class SyncEngine:
         self._failed: set[str] = set()              # calendars whose last read failed: nothing comes off there
         self._unread_said: frozenset = frozenset()  # (cal, resource, reason) last logged as unreadable
         self._blind_said: frozenset = frozenset()   # (cal, resource) unreadable and tied to no uid, last logged
-        self._blind_since: dict[str, datetime] = {}  # since when each calendar has had such a resource
+        self._read_clean: set[str] = set()          # calendars read in full and stored since the last cycle, no failure after
 
     # -- what the controller asks ------------------------------------------------------------------
     def holds_old(self) -> bool:
@@ -245,9 +245,11 @@ class SyncEngine:
             self._raise_once(Issue(key, "read", f"Calendar sync couldn't read {name}: "
                                                 f"{got.why or 'no answer'}.", now + READ_DUE[cal]))
             self._failed.add(cal)
+            self._read_clean.discard(cal)
             return False
         self.store.clear_health(key)
         self._failed.discard(cal)
+        self._read_clean.discard(cal)               # clean again only once a full read is stored (below)
         self._read_at[cal] = now
         if got.unchanged and not got.full:
             return False
@@ -270,6 +272,8 @@ class SyncEngine:
                                   full_at=iso(now) if got.full else None, complete=True, db=db)
             if cal == PERSONAL:
                 self._hand_deleted(gone, db)
+        if got.full:
+            self._read_clean.add(cal)
         return True
 
     def _hand_deleted(self, gone: set[str], db) -> None:
@@ -388,14 +392,24 @@ class SyncEngine:
         self._blind_said = now
 
     def _blind_health(self, plan: Plan, now: datetime) -> None:
-        """A calendar blind (see _say_blind) for over two hours: one health item, cleared when it reads clean."""
+        """A calendar blind (see _say_blind) for over two hours: one health item, cleared when it reads clean.
+        Cleared only on a clean read: a full one of that calendar that completed and was stored since the last cycle,
+        with nothing failing after it, and no unmapped unreadable resource. A failed, skipped, incomplete, incremental
+        or unchanged read keeps both."""
+        read = set(self._read_clean)
+        self._read_clean.clear()
         for cal in CALENDARS:
             key = f"blind|{cal}"
-            if cal not in plan.blind:
-                self._blind_since.pop(cal, None)
+            since = self.store.blind_since(cal)     # kept in the store: a restart doesn't start the clock over
+            unsure = cal not in read and since is not None   # no clean read this cycle: still counted as blind
+            if cal not in plan.blind and not unsure:
+                if since is not None:
+                    self.store.set_blind_since(cal, None)
                 self.store.clear_health(key)
                 continue
-            since = self._blind_since.setdefault(cal, now)
+            if since is None:
+                since = now
+                self.store.set_blind_since(cal, now)
             if now - since >= BLIND_DUE:
                 name = "your Gmail calendar" if cal == PERSONAL else "the Family calendar"
                 self._raise_once(Issue(key, "read", f"Some calendar changes are waiting because an event on "

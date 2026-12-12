@@ -479,6 +479,11 @@ OUTBOX_DONE = ("sent", "dead", "dropped")
 # minted, queued, posted or bound (stamp_run_time). waiting.expire takes its age evidence from these alone.
 RUN_TIME = "ledger_uptime_s"            # the one run-time key: migrate.UPTIME is this name, imported from here
 RUN_TIME_STAMP = "waiting_run_time:"    # + the job id: {"proposal": run time, "card": run time}
+# 0.28.2: an approval ever bound to a card send, written with that send and never removed (outbox cleanup and
+# restores leave meta alone), and when this version first opened the ledger (written once): waiting.expire's proof
+# that a card was never sent.
+CARD_QUEUED = "card_ever_queued:"       # + the approval's nonce: "1"
+CARD_MARKS_SINCE = "card_marks_since"   # ISO time: approvals made from then on have a mark if ever queued
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -692,6 +697,7 @@ class Ledger:
                 db.execute("UPDATE family_gmail SET seen=1")
             for sql in FAMILY_COPY_REVS:
                 db.execute(sql)
+            db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)", (CARD_MARKS_SINCE, iso(self.clock())))
         self.copy_revs_problem = self._copy_revs_check()
 
     def _copy_revs_check(self) -> str:
@@ -1184,6 +1190,10 @@ class Ledger:
             oid = int(cur.lastrowid)
             if kind == "card":
                 self.stamp_card_run_time(job_id=job_id, binds=binds, db=conn)   # waiting.expire's age evidence
+                for b in binds or []:       # 0.28.2: each approval it binds, marked ever queued, in this same write
+                    if isinstance(b, dict) and b.get("type") == "approval" and isinstance(b.get("nonce"), str):
+                        conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES(?, '1')",
+                                     (CARD_QUEUED + b["nonce"],))
             if once is not None:
                 self.set_meta(f"outbox_once:{once}", str(oid), conn)
             if outcome is not None:
