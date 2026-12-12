@@ -15,7 +15,7 @@ const offered = (rows: readonly Row[]) => rows.some((r) => !!r.offer);
 // What set-up says while it waits on Discord, by whose enrollment the signed snapshot shows waiting (answers.ts
 // enrollmentOf). The code shows only for "yours".
 const WAITING_LINES: Record<Exclude<Enrollment, "yours">, string> = {
-  home: "Waiting for home to send the card to Discord.",
+  home: "Your code shows here within a minute or two, to check against the card in Discord. This page catches up by itself, so there's no need to start over.",
   another: "Another device is waiting for your OK in Discord. Tap No on that card, then start over here.",
   ended: "This set-up ended without your OK in Discord. Start over to try again.",
 };
