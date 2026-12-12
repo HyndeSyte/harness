@@ -21,9 +21,10 @@
 // box key, signed the same way. Both take the same device, signature, clock and nonce checks as an answer; a message must
 // also open. Only a refusal goes on the answers list. A message is posted in his DM, silent, as he typed it, dropped for
 // the broker to hand Cain's session (discord/site-in.ts), and kept in the thread; Cain's replies to it join the thread
-// (captured, from core.ts sent). site.json's `talk` is the thread sealed for each device whose box key the Pi knows.
+// (captured, from core.ts sent), their words read from Discord itself (bringOwed). site.json's `talk` is the thread sealed
+// for each device whose box key the Pi knows: every device he added reads the whole conversation.
 // Review round 1: a reply joins only when it names the message by id; the drop goes only on the broker's receipt for
-// that message (handed); the device and its key are read again right before a commit; nonces are scoped by device and
+// that message (receipts), which also marks the entry, so his site says whether Cain has it; the device and its key are read again right before a commit; nonces are scoped by device and
 // purpose (talk.ts talkKey); a message that can't be delivered waits apart, so the queue goes on (park, retryStuck);
 // a thread file that can't be read raises the alarm and is never written over.
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -36,9 +37,8 @@ import {
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
 import { type BoxNote, boxBytes, type Message, messageBytes, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
-import { entryText } from "../gate/plugin";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
-import { atAfter, dropGone, type Kept, pruneTalk, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
+import { atAfter, type Owed, pruneTalk, receiptGone, receiptsIn, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
 
 export const SITE_HOST = "ingest.heycain.com";      // the feed's PUT_HOST: the same Worker, its ingest hostname
 export const POLL_OPEN_MS = 5_000;                  // while any offer or enrollment is open
@@ -87,6 +87,9 @@ export const envelopeDigest = (b: TalkEnvelope) => createHash("sha256").update(c
 // TALK_TRIES_MAX times in all before it is settled as not delivered.
 export const TALK_RETRY_MS = 30_000;
 export const TALK_TRIES_MAX = 8;
+// An answer of Cain's that Discord hasn't given this long is told on his site as one to read there.
+export const OWED_MAX_MS = 10 * 60_000;
+export const IN_DISCORD = "Cain answered in Discord. His words couldn't be brought here, so read them there.";
 const retryWait = (tries: number) => Math.min(TALK_RETRY_MS * 2 ** Math.max(0, tries - 1), POLL_BACKOFF_MAX_MS);
 export const CODE_KEEP_MS = 30 * 24 * 3600_000;
 // An entry's seq more than this past the Pi's clock is no real one (seq is the Worker's clock in milliseconds).
@@ -194,6 +197,9 @@ export interface LinkSide {
   enrollCard: (e: { id: string; label: string; code: string; nonce: string }) => Promise<string>;
   // 0.29.0: a message from his site, posted in his DM as given, silent, under a nonce from his message's (core.ts siteTalk).
   siteTalk?: (text: string, nonce: string) => Promise<{ id: string; chat_id: string; user: string; user_id: string }>;
+  // A message of Cain's as Discord shows it now (core.ts siteWords); null once it is deleted there. Throws when Discord
+  // doesn't say.
+  siteWords?: (id: string) => Promise<string | null>;
 }
 export interface SiteDeps {
   link: LinkSide;
@@ -701,7 +707,7 @@ export class SiteAnswers {
     this.d.store.saveState(s2);
     this.touch(dev.id, null, null);
     this.talkAt = this.d.now();
-    this.log("a message from his site was posted in his DM and handed to Cain");
+    this.log("a message from his site was posted in his DM and waits for Cain's session");
     await this.talkRefresh();
     return "done";
   }
@@ -732,7 +738,9 @@ export class SiteAnswers {
       delete stuck[key];
       if (r === "done") { st.stuck = stuck; this.d.store.saveState(st); continue; }
       const tries = s.tries + 1;
-      if (tries < TALK_TRIES_MAX) {
+      // One already in his DM and his thread only still has to reach Cain's session: it is never given up on (his site
+      // says it waits, and the alarm stands).
+      if (tries < TALK_TRIES_MAX || st.posting?.[key]?.kept) {
         st.stuck = { ...stuck, [key]: { ...s, tries, next: now + retryWait(tries), why: this.failWhy.slice(0, 200) } };
         this.d.store.saveState(st);
         continue;
@@ -750,11 +758,13 @@ export class SiteAnswers {
   }
   private stuckAlarm(): void {
     const now = this.d.now();
-    const long = Object.values(this.d.store.state().stuck ?? {}).some((s) => now - s.first >= ALARM_AFTER_MS);
+    let long = Object.values(this.d.store.state().stuck ?? {}).some((s) => now - s.first >= ALARM_AFTER_MS);
+    // And one his session hasn't taken: posted and dropped, but with no receipt from the broker.
+    try { long ||= this.thread().entries.some((e) => !!e.drop && !e.got && now - (e.posted ?? now) >= ALARM_AFTER_MS); } catch { /* thread() raised its own */ }
     if (long && !this.stuckAlarmed) {
       this.stuckAlarmed = true;
-      this.log("a message from his site has failed to go for 10 minutes: alarm raised");
-      try { this.d.alarm?.("a message you sent from your site couldn't be delivered to Cain for 10 minutes; it is tried again"); }
+      this.log("a message from his site hasn't reached Cain's session for 10 minutes: alarm raised");
+      try { this.d.alarm?.("a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again"); }
       catch (e) { this.log(`couldn't raise the alarm: ${String(e).slice(0, 80)}`); }
     } else if (!long && this.stuckAlarmed) {
       this.stuckAlarmed = false;
@@ -776,43 +786,74 @@ export class SiteAnswers {
 
   // A reply of Cain's that went out (core.ts sent). Review round 1: it joins the thread only when it names a message in
   // it by id: its reply_to is his site message's Discord copy, or one of Cain's entries answering it. A reply with no
-  // reply_to, or naming anything else, never does, whatever is waiting. An edit never does (for now). One reply sent in
-  // parts is one entry. The drop stays: only the broker's receipt for that message retires it (handed).
-  async captured(n: { tool: string; ids: string[]; reply_to?: string; text?: string }): Promise<boolean> {
-    if (n.tool !== "reply" || typeof n.text !== "string" || !n.text.trim() || !n.ids.length) return false;
-    const to = typeof n.reply_to === "string" ? n.reply_to : "";
-    if (!to) return false;
-    const ids = n.ids.map(String), text = n.text;
+  // reply_to, or naming anything else, never does, whatever is waiting. Only its ids are noted here, as owed: its words
+  // are then read from Discord (bringOwed), so his site shows exactly what went out, one entry per Discord message, and
+  // nothing is cut or put together again. An edit of an entry of Cain's owes its words again.
+  async captured(n: { tool: string; ids: string[]; reply_to?: string }): Promise<boolean> {
+    const ids = n.ids.map(String);
     const joined = await this.talkSerial(async () => {
       const now = this.d.now();
       const f = this.thread();
-      pruneTalk(f, now);
-      const has = (e: Kept, id: string) => e.id === id || !!e.parts?.includes(id);
-      if (f.entries.some((e) => ids.some((id) => has(e, id)))) return false;     // told already (a note sent again)
-      const hit = f.entries.find((e) => has(e, to));
-      if (!hit) return false;
-      const his = hit.from === "you" ? hit : f.entries.find((e) => e.from === "you" && e.id === hit.answers);
+      const cain = (id: string) => f.entries.find((e) => e.from === "cain" && e.id === id)?.answers ?? f.owed?.find((o) => o.id === id)?.his;
+      const his = n.tool === "edit" ? cain(ids[0] ?? "")
+        : n.reply_to ? f.entries.find((e) => e.from === "you" && e.id === n.reply_to)?.id ?? cain(n.reply_to) : undefined;
       if (!his) return false;
-      f.entries.push({ id: ids[0], from: "cain", at: atAfter(f, now), about: his.about ?? null, text: entryText(text), nonce: null,
-        key: newContentKey(), answers: his.id, ...(ids.length > 1 ? { parts: ids } : {}) });
-      his.answered = true;
-      pruneTalk(f, now);
+      // A note sent again is told already; an edit always owes its words anew, even while the first ones are being read.
+      const fresh = n.tool === "edit" ? ids.slice(0, 1) : ids.filter((id) => !f.owed?.some((o) => o.id === id) && !f.entries.some((e) => e.id === id));
+      if (!fresh.length) return false;
+      f.owed = [...(f.owed ?? []).filter((o) => !fresh.includes(o.id)), ...fresh.map((id) => ({ id, his, since: now }))];
       this.d.store.talk.save(f);
       this.talkAt = now;
       return true;
     });
-    if (joined) { this.log("a reply of Cain's joined the thread on his site"); await this.talkRefresh(); }
+    if (joined) void this.bringOwed();
     return joined;
   }
-  // Review round 1: the broker's receipt that Cain's session has the message whose Discord copy is `messageId`: its drop,
-  // and only its, is retired. False when no message of his site's has that id.
-  async handed(messageId: string): Promise<boolean> {
-    const id = String(messageId ?? "");
-    const tag = await this.talkSerial(async () => this.thread().entries.find((e) => e.from === "you" && e.id === id)?.drop ?? null);
+  // The words of each owed answer, read from Discord and put in the thread, oldest first. One Discord doesn't give now is
+  // tried again at every poll; after OWED_MAX_MS its entry says the answer is in Discord, so it never goes missing
+  // without a word. One deleted in Discord is owed no more.
+  private bringing: Promise<void> | null = null;
+  bringOwed(): Promise<void> {
+    return (this.bringing ??= this.bring().catch((e) => this.log(`couldn't bring Cain's answer to his site: ${String(e).slice(0, 80)}`))
+      .finally(() => { this.bringing = null; }));
+  }
+  private async bring(): Promise<void> {
+    let moved = false;
+    for (let o: Owed | undefined; (o = this.thread().owed?.[0]); moved = true) {
+      let text: string | null;
+      try { text = await this.d.link.siteWords!(o.id); }
+      catch (e) {
+        if (this.d.now() - o.since < OWED_MAX_MS) { this.log(`Cain's answer couldn't be read from Discord (${String(e).slice(0, 80)}); tried again at the next poll`); break; }
+        text = IN_DISCORD;
+      }
+      const { id, his, since } = o;
+      await this.talkSerial(async () => {
+        const now = this.d.now();
+        const f = this.thread();
+        f.owed = f.owed?.filter((x) => x.id !== id || x.since !== since);
+        const old = f.entries.find((e) => e.id === id), mine = f.entries.find((e) => e.id === his);
+        if (text !== null && old) old.text = text;
+        else if (text !== null) f.entries.push({ id, from: "cain", at: atAfter(f, now), about: mine?.about ?? null, text, nonce: null, key: newContentKey(), answers: his });
+        if (text !== null && mine) mine.answered = true;
+        pruneTalk(f, now);
+        this.d.store.talk.save(f);
+      });
+    }
+    if (moved) { this.log("an answer of Cain's joined the thread on his site"); await this.talkRefresh(); }
+  }
+  // The broker's receipts (talk.ts): each message his session has is marked so, then its file goes. The mark is saved
+  // first, so a stop in between only reads the receipt again.
+  private async receipts(): Promise<void> {
     const dir = this.drops();
-    if (!tag || !dir) return false;
-    try { dropGone(dir, tag); return true; }
-    catch (e) { this.log(`couldn't take a message's drop away: ${String(e).slice(0, 80)}`); return false; }
+    const tags = dir ? receiptsIn(dir) : [];
+    if (!dir || !tags.length) return;
+    await this.talkSerial(async () => {
+      const f = this.thread();
+      for (const e of f.entries) if (e.drop && tags.includes(e.drop)) e.got = true;
+      this.d.store.talk.save(f);
+    });
+    for (const t of tags) receiptGone(dir, t);
+    this.talkAt = this.d.now();
   }
   // Whether a Discord id is the copy of a message of his from the site (core.ts siteSaid).
   saidOnSite(id: string): boolean { return Object.hasOwn(this.thread().said, id); }
@@ -835,6 +876,13 @@ export class SiteAnswers {
       } catch (e) { this.log(`couldn't seal the thread for his site: ${String(e).slice(0, 80)}`); }
     });
     this.write();
+  }
+
+  // After every poll, whether or not the Worker answered it: the broker's receipts, the answers still owed, the alarm for a
+  // message Cain's session hasn't taken, then the thread sealed again.
+  async talkTick(): Promise<void> {
+    for (const step of [() => this.receipts(), () => this.bringOwed(), async () => this.stuckAlarm(), () => this.talkRefresh()])
+      try { await step(); } catch (e) { this.log(`the conversation on his site hit an error: ${String(e).slice(0, 80)}`); }
   }
 
   // -- the poll ----------------------------------------------------------------
@@ -967,7 +1015,7 @@ export class SiteAnswers {
         this.running = this.tick().then(() => {}, (e) => { this.failed(String(e)); this.log(`a poll hit an error: ${String(e).slice(0, 80)}`); });
         await this.running;
       } catch (e) { this.log(`a poll hit an error: ${String(e).slice(0, 80)}`); }
-      try { await this.talkRefresh(); } catch { /* logged inside; the next poll tries again */ }
+      await this.talkTick();
       try { this.refresh(); } catch { /* the next poll writes it */ }
       let wait = POLL_IDLE_MS;
       try { wait = this.interval(); } catch { /* the idle wait */ }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.2
+
+- Nothing you'll notice yet: the first half of the last part of talking to Cain from your site. Your site still doesn't offer it.
+- Ready for when it's on: Cain's answers are read back from Discord, so your site shows each one word for word, however long, with any edit, on every device you added. If Discord won't give an answer's words for 10 minutes, your site says to read it there.
+- Ready for when it's on, too: your site says where each message is ("Home has it. Waiting for Cain.", then "Cain has it") the same on every device, and one that waits 10 minutes for Cain raises an alarm instead of expiring.
+
 ## 0.29.1
 
 - A Cain update no longer stops your site from updating. Your OK for the site now covers your privacy filter (your private words, your settings and the word lists Cain checks against), not the exact version of Cain's code. After an update, your site keeps going under the OK you already gave, as long as the update passes the usual check and three more: it sends up no more items than the growth of your list explains, it doesn't suddenly hold back far more, and it lets no burst of new items through on its word lists alone.

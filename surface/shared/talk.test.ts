@@ -98,7 +98,7 @@ describe("the thread", () => {
     const s = await sealEntry(home.pair.privateKey, entry(), { [DEV]: await rawOf(a.publicKey), [DEV2]: await rawOf(b.publicKey) });
     expect(Object.keys(s.keys).sort()).toEqual([DEV, DEV2].sort());
     expect(JSON.stringify(s)).not.toContain("called");
-    const want = { id: ID, at: AT, from: "cain", about: null, text: "Done: I called them.", nonce: null };
+    const want = { id: ID, at: AT, from: "cain", about: null, text: "Done: I called them.", nonce: null, got: null };
     expect(await openEntry(a.privateKey, home.raw, DEV, s)).toEqual(want);
     expect(await openEntry(b.privateKey, home.raw, DEV2, s)).toEqual(want);
     expect(await openEntry(c.privateKey, home.raw, DEV, s)).toBeNull(); // another key under this device's id
@@ -111,6 +111,15 @@ describe("the thread", () => {
     const s = await sealEntry(home.pair.privateKey, entry({ from: "you", about: "Fence", text: "hi", nonce: NONCE }), { [DEV]: await rawOf(a.publicKey) });
     expect(JSON.stringify(s)).not.toContain(NONCE);
     expect((await openEntry(a.privateKey, home.raw, DEV, s))?.nonce).toBe(NONCE);
+  });
+
+  test("his own entry says whether Cain has it, sealed, the same on every device; Cain's says nothing", async () => {
+    const home = await pi();
+    const a = await makeBoxPair();
+    for (const [over, got] of [[{ from: "you" }, false], [{ from: "you", got: true }, true], [{ from: "cain", got: true }, null]] as [Partial<Entry>, boolean | null][]) {
+      const s = await sealEntry(home.pair.privateKey, entry(over), { [DEV]: await rawOf(a.publicKey) });
+      expect((await openEntry(a.privateKey, home.raw, DEV, s))?.got).toBe(got);
+    }
   });
 
   test("a key moved to another device, or another entry, or a changed id or time, doesn't open", async () => {

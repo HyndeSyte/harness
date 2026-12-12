@@ -82,7 +82,7 @@
 //   Stop then goes onto a newer message, the notice's comes off.
 import { createHash } from "node:crypto";
 import { cainReasons, type CainHit, claimsReview, codesHits, mayHaveCode, recordItems, reviewedHits, shipWordsHits } from "../gate/cain";
-import { asksSomething, entryText, snowflakeTime } from "../gate/plugin";
+import { asksSomething, snowflakeTime } from "../gate/plugin";
 import { decideSend, type CardsView, type CardView, type Decision, type Writer } from "../gate/send";
 import { AT, check as gateCheck, type Context, fixedWhat, type Hit, hostsOnly, imperative, reasonParts, RULES, RULES_VERSION, whyOf } from "../gate/rules";
 import { keyOfRef, safeId } from "../review/core";
@@ -925,10 +925,10 @@ export interface Deps {
   // 0.28.0 review round 2: a site answer pressed earlier whose outcome the specialist's note gives now (site.ts settled).
   siteSettled?: (x: { nonce: string; card: string; label: string; state: SiteVerdict["state"]; why: string | null; open?: boolean }) => Promise<void> | void;
   siteRetryMs?: number;                                            // between tries of a site Ship's card edit and line (tests)
-  // Cain 0.29.0 (talking to Cain on the site, site.ts): each reply of Cain's that went out, with its text, so one that
+  // Cain 0.29.0 (talking to Cain on the site, site.ts): each reply of Cain's that went out, by its ids, so one that
   // answers a message from his site joins the thread his site shows; and whether a Discord id is the copy of a message
   // from his site the link posted in his DM (his words: the audit, replied and hisAt take it as his).
-  talkSent?: (n: { tool: "reply" | "edit"; ids: string[]; reply_to?: string; text?: string }) => Promise<unknown> | unknown;
+  talkSent?: (n: { tool: "reply" | "edit"; ids: string[]; reply_to?: string }) => Promise<unknown> | unknown;
   siteSaid?: (id: string) => boolean;
   paired: () => string;                                            // who Cain is paired with
   log?: (line: string) => void;
@@ -1397,7 +1397,7 @@ export class Link {
     const msg = await this.post(words, [], replyTo ? { replyTo } : {});
     try { this.d.keeperSent?.(this.d.now()); } catch (e) { this.log(`couldn't note a keeper reply: ${String(e).slice(0, 80)}`); }
     await this.sent({ tool: "reply", ids: [String(msg.id)], question: asksSomething(words), call: `keeper-${String(msg.id)}`,
-      ...(replyTo ? { reply_to: replyTo } : {}), text: entryText(words) }, { background: true });
+      ...(replyTo ? { reply_to: replyTo } : {}) }, { background: true });
     return { status: "posted", message: String(msg.id), said: d.would === "fix" ? `Posted, with its wording fixed: ${fixedWhat(d.hits as Hit[])}.` : "Posted." };
   }
 
@@ -1410,6 +1410,18 @@ export class Link {
     const { owner, dm } = await this.identity();
     const msg = await this.post(text, [], { nonce: stableNonce("site-talk", nonce), quiet: true });
     return { id: String(msg.id), chat_id: dm, user: await this.ownerName(owner), user_id: owner };
+  }
+  // A message of Cain's as Discord holds it, for the thread his site shows (site.ts bringOwed): null once it is deleted
+  // there; only the bot's own. Files stay in Discord, and the entry says so.
+  async siteWords(id: string): Promise<string | null> {
+    const { dm, bot } = await this.identity();
+    let msg: any;
+    try { msg = await this.rest("GET", `/channels/${dm}/messages/${id}`); }
+    catch (e) { if (/discord 404/.test(String(e))) return null; throw e; }
+    if (String(msg?.author?.id ?? "") !== bot) return null;
+    const files = Array.isArray(msg.attachments) ? msg.attachments.length : 0;
+    const words = [String(msg.content ?? "").trim(), files ? `(${files === 1 ? "A file is" : `${files} files are`} with this in Discord.)` : ""];
+    return words.filter(Boolean).join("\n") || null;
   }
   private nameOf: string | null = null;
   // His Discord user name, as his plugin's messages carry it (meta.user); his id when Discord doesn't say.
@@ -3530,7 +3542,7 @@ export class Link {
   private spoolToldAt = 0;
 
   async sent(n: any, o: { background?: boolean } = {}): Promise<{ status: "ok"; said: string }> {
-    const ids: string[] = (Array.isArray(n?.ids) ? n.ids : []).map(String).filter((x: string) => SNOWFLAKE.test(x)).slice(0, 10);
+    const ids: string[] = (Array.isArray(n?.ids) ? n.ids : []).map(String).filter((x: string) => SNOWFLAKE.test(x)).slice(0, 20);
     if (!ids.length) throw new Refusal("needs the ids of what went out");
     const tool = n?.tool === "edit" ? "edit" : "reply";
     const asking = n?.question === true;
@@ -3553,8 +3565,7 @@ export class Link {
     this.d.save(s);
     // Cain 0.29.0: a reply answering a message from his site joins the thread his site shows (site.ts captured).
     if (this.d.talkSent) {
-      const text = typeof n?.text === "string" ? n.text : undefined;
-      try { await this.d.talkSent({ tool, ids, ...(replyTo ? { reply_to: replyTo } : {}), ...(text !== undefined ? { text } : {}) }); }
+      try { await this.d.talkSent({ tool, ids, ...(replyTo ? { reply_to: replyTo } : {}) }); }
       catch (e) { this.log(`couldn't add a reply to the thread on his site: ${String(e).slice(0, 80)}`); }
     }
     // A note sent again (its answer lost) is told once: the bypassed edit, and what the net found.

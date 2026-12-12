@@ -17,8 +17,7 @@ export const PURPOSE_MESSAGE = "heycain-message";
 export const PURPOSE_BOX = "heycain-box";
 export const TEXT_MAX = 1800; // characters (code points) of one message: a Discord message holds 2000, the link adds a lead
 export const ABOUT_MAX = 80;
-export const ENTRY_TEXT_MAX = 3000; // one of Cain's answers on the site; a longer one is cut, ending CUT_TAIL
-export const CUT_TAIL = " (continues in Discord)";
+export const ENTRY_TEXT_MAX = 3000; // one entry is one Discord message (at most 2000 characters), so nothing is ever cut
 export const THREAD_MAX = 40;
 export const THREAD_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 export const KEYS_MAX = 10; // one per device, as DEVICES_MAX
@@ -63,6 +62,7 @@ export interface Entry {
   text: string;
   nonce: string | null; // his message's nonce (so the site that sent it sees it arrived); null for Cain's
   key: string; // base64 of 32 random bytes: this entry's content key
+  got?: boolean; // his: Cain's session took it (the broker's receipt); until then it waits at home
 }
 
 // One thread entry as it goes into site.json and the signed snapshot.
@@ -70,7 +70,7 @@ export interface SealedEntry {
   id: string;
   at: string;
   iv: string;
-  ct: string; // AES-GCM of canonical {from, about, text, nonce} under the content key; associated data canonical {at, id}
+  ct: string; // AES-GCM of canonical {from, about, text, nonce, got} under the content key; associated data canonical {at, id}
   keys: Record<string, { iv: string; wrapped: string }>; // device id -> the content key sealed for that device
 }
 export const SEALED_FIELDS = ["id", "at", "iv", "ct", "keys"] as const;
@@ -267,11 +267,13 @@ const entryAad = (id: string, at: string) => enc.encode(canonical({ id, at }));
 const wrapAad = (id: string, device: string) => enc.encode(canonical({ id, device }));
 
 export const newContentKey = (): string => toBase64(randomBytes(32));
+// What an entry says of its way to Cain: true or false for his, null for Cain's own.
+export const gotOf = (e: Pick<Entry, "from" | "got">): boolean | null => (e.from === "you" ? e.got === true : null);
 
 // Seals one entry once under its content key, and the content key for each device box key the Pi knows.
 export async function sealEntry(inboxPriv: CryptoKey, e: Entry, boxes: Record<string, string>): Promise<SealedEntry> {
   const ck = await crypto.subtle.importKey("raw", own(fromBase64(e.key)), "AES-GCM", false, ["encrypt"]);
-  const { iv, ct } = await sealWith(ck, enc.encode(canonical({ from: e.from, about: e.about, text: e.text, nonce: e.nonce })), entryAad(e.id, e.at));
+  const { iv, ct } = await sealWith(ck, enc.encode(canonical({ from: e.from, about: e.about, text: e.text, nonce: e.nonce, got: gotOf(e) })), entryAad(e.id, e.at));
   const keys: SealedEntry["keys"] = {};
   for (const device of Object.keys(boxes).sort().slice(0, KEYS_MAX)) {
     const wk = await agreed(inboxPriv, boxes[device], enc.encode(e.id), INFO_TALK);
@@ -288,6 +290,7 @@ export interface Opened {
   about: string | null;
   text: string;
   nonce: string | null;
+  got: boolean | null; // his: whether Cain's session has it; null for Cain's
 }
 
 // Opens one entry on a device, or null when it has no key for this device or doesn't open.
@@ -300,10 +303,11 @@ export async function openEntry(boxPriv: CryptoKey, inbox: string, device: strin
     if (!raw || raw.length !== 32) return null;
     const ck = await crypto.subtle.importKey("raw", own(raw), "AES-GCM", false, ["decrypt"]);
     const body = jsonOf(await openWith(ck, s.iv, s.ct, entryAad(s.id, s.at)));
-    if (!isPlainObject(body) || !exactly(body, ["from", "about", "text", "nonce"]) || (body.from !== "you" && body.from !== "cain")) return null;
-    if (saidProblem({ about: body.about, text: body.text }, ENTRY_TEXT_MAX + CUT_TAIL.length)) return null;
+    if (!isPlainObject(body) || !exactly(body, ["from", "about", "text", "nonce", "got"]) || (body.from !== "you" && body.from !== "cain")) return null;
+    if (saidProblem({ about: body.about, text: body.text }, ENTRY_TEXT_MAX)) return null;
     if (body.nonce !== null && !isNonce(body.nonce)) return null;
-    return { id: s.id, at: s.at, from: body.from, about: body.about as string | null, text: body.text as string, nonce: body.nonce as string | null };
+    if (body.from === "you" ? typeof body.got !== "boolean" : body.got !== null) return null;
+    return { id: s.id, at: s.at, from: body.from, about: body.about as string | null, text: body.text as string, nonce: body.nonce as string | null, got: body.got as boolean | null };
   } catch {
     return null;
   }
