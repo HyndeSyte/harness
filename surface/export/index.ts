@@ -971,7 +971,13 @@ export function suggestion(l: LeftoverAt, capitalised: boolean): string {
 // The dry run's private report: the warning line, the approval flags, then every strict failure with
 // its place, field and word and a suggested line, then the name-like words.
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
-export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows" | "linkRecords" | "site">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
+// Cain 0.29.1: the stable digests of the rows the filter left out or skipped, and of the rows up (lib.ts rowIdPrint),
+// for the feed's carried approval (a row held back by the approved upload never goes up on a code change alone).
+export const HELD_PRINTS = "held row digests (rows left out or skipped): ";
+export const UP_PRINTS = "up row digests (every row up): ";
+// Review round 2: how many held rows have no stable id, so the feed never rests a carry on their raw-line digests.
+export const HELD_NO_ID = "held rows with no stable id: ";
+export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows" | "linkRecords" | "site" | "heldPrints" | "upPrints" | "heldNoId">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
   const lines = [PRIVATE_REPORT, ""];
   lines.push(
     approval
@@ -1008,6 +1014,7 @@ export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" |
   }
   // Unattended (Cain 0.24.0): the digests of the rows up only through the large word list or the allow list.
   if (prints) lines.push("", `${ROW_PRINTS}${prints.join(" ")}`);
+  if (prints && b.heldPrints && b.upPrints) lines.push(`${HELD_PRINTS}${b.heldPrints.join(" ")}`, `${UP_PRINTS}${b.upPrints.join(" ")}`, ...(b.heldNoId === undefined ? [] : [`${HELD_NO_ID}${b.heldNoId}`]));
   return lines.join("\n") + "\n";
 }
 
