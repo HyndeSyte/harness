@@ -46,7 +46,7 @@ export function noteOf(input: any, now: number, tries: Tries = readTries()): Sen
   const tool = (SENDS as Record<string, "reply" | "edit">)[String(input?.tool_name ?? "")];
   const t = input?.tool_input;
   if (!tool || !t || typeof t !== "object") return null;
-  const ids = sentIds(answerText(input?.tool_response)).filter((x) => SNOWFLAKE.test(x)).slice(0, 20);
+  const ids = sentIds(answerText(input?.tool_response)).filter((x) => SNOWFLAKE.test(x)).slice(0, 10);
   if (!ids.length) return null;
   const text = String(t.text ?? "");
   const chat = id(t.chat_id), replyTo = tool === "reply" ? id(t.reply_to) : undefined;
