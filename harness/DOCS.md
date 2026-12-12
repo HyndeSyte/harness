@@ -1459,6 +1459,20 @@ waiting on a move; one that isn't stays, counted in the space check, and the lat
 show a staged restore meanwhile. The copies beside the ledger live on the same device: a Home Assistant backup
 is the off-device copy, and one is recommended before installing (the Ship job takes one first).
 
+## What your mail asks of you (a read-only trial)
+
+With the `mail_judge` option on, Harness judges each new email in your inbox from who sent it, what it asks
+and its first lines, never from a word in the subject: it needs you, it belongs on the calendar, it could be
+filed, or it should be left alone (always that when it isn't sure). Nothing is done with a call: your mail is
+only read, no calendar is written and no message is sent. Three days later each call is checked against what
+you did with that email (answered, starred, or a date found in it), and the status page shows how many were
+right, wrong and unsure. No email is named there or in the log.
+
+The sender, the subject, the day and the first 600 characters of each email (up to 3,000 when those stop
+short) go to the same pinned Claude model as the rest; Harness keeps the call and its score, never the
+sender, subject or text. Judging stops for the month at $5 of model spend. The option is off until you turn
+it on, since it sends the first lines of every email, where the date reader sends only the mail it picks.
+
 ## Dates from your mail
 
 With the `mail_dates` option on, dates in your mail go on your calendar. Deadlines, last

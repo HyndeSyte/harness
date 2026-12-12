@@ -53,6 +53,9 @@ CANARY_ENGINES = ("claude", "gpt")
 # own spend line ("meaning") and its own monthly ceiling, under the provider budget.
 MEANING_EFFORT = "low"
 MEANING_MONTHLY_USD = 3.0
+# Judging what each email asks of him, in shadow (mail_judge.py): the same small call, on its own spend
+# line ("mail_judge"). Judging stops for the month at this ceiling, and the status page shows both.
+MAIL_JUDGE_MONTHLY_USD = 5.0
 
 # Time limits (seconds).
 HTTP_TIMEOUT_S = 120            # one model call

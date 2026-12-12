@@ -179,6 +179,19 @@ def render_page(app: SetupApp, user_id: str, user_name: str, flash: str = "") ->
         # Round 1 of #117's review: of those, the ones whose plain line to him was refused for good or aged out.
         parts.append(f'<div class="no">⚠ owner_unreachable: {_e(st["owner_unreachable"])}. The line saying a '
                      'request couldn\'t be shown didn\'t reach you either.</div>')
+    judged = st.get("mail_judge") or {}
+    if judged.get("on") or judged.get("outcomes"):
+        # Counts only: what each email was judged to ask of him, and how those calls held up. No email is named.
+        calls, held = judged.get("outcomes") or {}, judged.get("verdicts") or {}
+        parts.append(f'<div class="muted">Mail read (shadow{"" if judged.get("on") else ", off"}): '
+                     f'{_e(sum(calls.values()))} judged: {_e(calls.get("needs_you", 0))} need you, '
+                     f'{_e(calls.get("calendar", 0))} for the calendar, {_e(calls.get("file", 0))} to file, '
+                     f'{_e(calls.get("leave", 0))} left alone. Checked {_e(sum(held.values()))}: '
+                     f'{_e(held.get("right", 0))} right, {_e(held.get("wrong", 0))} wrong, '
+                     f'{_e(held.get("unsure", 0))} unsure. ${_e(judged.get("spent_usd", 0))} of '
+                     f'${_e(judged.get("limit_usd", 0))} this month.</div>')
+        for what, n in sorted((judged.get("wrong") or {}).items()):
+            parts.append(f'<div class="muted">· wrong, {_e(what)}: {_e(n)}</div>')
     skipped = st.get("mail_skipped") or {}
     if skipped.get("count"):
         parts.append(f'<div class="muted">Mail skipped by kind: {_e(skipped["count"])} so far.</div>')

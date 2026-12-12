@@ -612,6 +612,24 @@ class Mailbox:
             raise OSError("fetch")
         return next((x[1] for x in data if isinstance(x, tuple)), b"") or None
 
+    def flags(self, uids: list[int]) -> dict[int, frozenset[str]]:
+        """Gmail's marks on these emails now (answered, starred), for mail_judge.py. A FLAGS fetch reads and
+        changes nothing: no email is marked read. One no longer in the inbox is simply not in the answer. The
+        mailbox must be open (after read)."""
+        out: dict[int, frozenset[str]] = {}
+        for chunk in range(0, len(uids), 50):
+            typ, data = self.imap.uid("FETCH", ",".join(map(str, uids[chunk:chunk + 50])), "(UID FLAGS)")
+            if typ != "OK":
+                raise OSError("fetch")
+            for item in data:
+                line = item[0] if isinstance(item, tuple) else item
+                if not isinstance(line, bytes):
+                    continue
+                uid, marks = re.search(rb"UID (\d+)", line), re.search(rb"FLAGS \(([^)]*)\)", line)
+                if uid and marks:
+                    out[int(uid.group(1))] = frozenset(marks.group(1).decode("ascii", "replace").split())
+        return out
+
     def close(self) -> None:
         try:
             self.imap.logout()

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.3
+
+- **A read-only trial of judging your mail from context.** With the new `mail_judge` setting on (it is off until you turn it on), Harness reads each new email in your inbox and makes one call: it needs you, it belongs on the calendar, it could be filed, or it should be left alone. It judges from who sent it, what it asks and its first lines, never from a word in the subject. Nothing is done with a call: no label, star, archive, draft, calendar entry or message.
+- **Every call is scored against what you did.** Three days later, an email it would have filed that you answered, starred or that carried a date counts as wrong; one you never touched counts as right; one that can't be told counts as unsure. The status page shows the counts. No email is named there or in the log.
+- **Little leaves the Pi, and spend is capped.** The sender, subject, day and first 600 characters of an email go to the same pinned Claude model Harness already uses (up to 3,000 characters when the first lines stop short). Harness keeps the call and its score, never the sender, subject or text. Judging stops for the month at $5.
+
 ## 0.28.2
 
 - **A restart can't leave a stray "Sync test" event behind.** The sync's self-test now notes each test event before it adds it, and marks each one with its own run. If Harness stops right after adding one, the same run picks it up again, or, after an update, it is put on the cleanup list and taken off. Before it takes any test event off, it reads that event and removes it only if it carries its run's mark, so an event of yours that happens to be at the same spot is never touched; that is written to the log once. A test event left from before this update has no mark, so it is never taken off by the sync: it stays on the cleanup list, with its note open, until it reads as gone.
