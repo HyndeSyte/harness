@@ -136,6 +136,8 @@ const store = (d: StoredDevice | null, addBox: (d: StoredDevice) => Promise<Stor
 const added = (d: Dev) => [{ id: d.id, label: "Chrome on Windows" }];
 // A thread whose newest entry is sealed for this device's box key: home has confirmed it.
 const confirmedTalk = (d: Dev, entries: Entry[] = [entry("cain", "Morning.")]) => talkOf(entries, { [d.id]: d.box });
+// A conversation another device started: this one's box key opens none of it until home has sealed it for this one.
+const othersTalk = async () => talkOf([entry("cain", "For the other device")], { [OTHER]: await makeBoxPair() });
 const disabled = (id: string) => screen.getByTestId(id).getAttribute("aria-disabled") === "true";
 const outbox = (ls: Storage) => {
   const out: Record<string, Sent> = {};
@@ -625,18 +627,19 @@ describe("review round 2", () => {
 
   test("point 4: an applied note enables Send even when localStorage couldn't save it", async () => {
     const d = await storedDevice();
+    const talk = await othersTalk();
     const ls = memoryStorage();
     ls.setItem = () => {
       throw new Error("QuotaExceededError");
     };
-    const { swap } = live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await talkOf([], {}) }));
+    const { swap } = live({ store: store(d), ls }, boardOf({ devices: added(d), talk }));
     await waitFor(() => expect(bodies().map((b) => b.kind)).toEqual(["box"]));
     await flush();
     await open();
     expect(ls.getItem(BOX_NOTE_KEY)).toBeNull();
     expect(screen.getByTestId("talk-unavailable")).toBeTruthy();
     const note = bodies()[0].box.nonce;
-    await swap(boardOf({ devices: added(d), talk: await talkOf([], {}), answers: [{ nonce: note, state: "applied", why: null }] }));
+    await swap(boardOf({ devices: added(d), talk, answers: [{ nonce: note, state: "applied", why: null }] }));
     expect(screen.queryByTestId("talk-unavailable")).toBeNull();
     type("Now it goes");
     expect(disabled("talk-send")).toBe(false);
@@ -644,6 +647,7 @@ describe("review round 2", () => {
 
   test("point 4: a stale kept note (another box key) gives way to this page's note for the current key", async () => {
     const d = await storedDevice();
+    const talk = await othersTalk();
     const other = await rawOf((await makeBoxPair()).publicKey);
     const stale = JSON.stringify({ at: new Date(Date.now() - 2 * 3_600_000).toISOString(), nonce: "3".repeat(32), key: other });
     const ls = memoryStorage({ [BOX_NOTE_KEY]: stale });
@@ -652,15 +656,62 @@ describe("review round 2", () => {
       if (k === BOX_NOTE_KEY) throw new Error("QuotaExceededError");
       setItem(k, v);
     };
-    const { swap } = live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await talkOf([], {}) }));
+    const { swap } = live({ store: store(d), ls }, boardOf({ devices: added(d), talk }));
     await waitFor(() => expect(bodies().map((b) => b.kind)).toEqual(["box"]));
     await flush();
     await open();
     expect(ls.getItem(BOX_NOTE_KEY)).toBe(stale);
     const note = bodies()[0].box.nonce;
-    await swap(boardOf({ devices: added(d), talk: await talkOf([], {}), answers: [{ nonce: note, state: "applied", why: null }] }));
+    await swap(boardOf({ devices: added(d), talk, answers: [{ nonce: note, state: "applied", why: null }] }));
     expect(screen.queryByTestId("talk-unavailable")).toBeNull();
     type("Now it goes");
+    fireEvent.click(screen.getByTestId("talk-send"));
+    await flush();
+    expect(bodies().map((b) => b.kind)).toEqual(["box", "message"]);
+  });
+});
+
+describe("the first message: a device just added, with nothing said yet (Dec 12, 2026: Send never opened)", () => {
+  test("Send is on at once, with no wait and no word from home; the message carries this device's box key", async () => {
+    const d = await storedDevice();
+    live({ store: store(d) }, boardOf({ devices: added(d), talk: await talkOf([], {}) }));
+    await flush();
+    await open();
+    expect(screen.queryByTestId("talk-unavailable")).toBeNull();
+    type("What calendar card is waiting on me?");
+    expect(disabled("talk-send")).toBe(false);
+    fireEvent.click(screen.getByTestId("talk-send"));
+    await flush();
+    const sent = bodies().find((b) => b.kind === "message")!;
+    expect(sent.message.box).toBe(await rawOf(d.box.publicKey));
+    expect((await openMessage(inbox.privateKey, sent.message))?.text).toBe("What calendar card is waiting on me?");
+    expect(await verifyDeviceSig(d.raw, messageBytes(sent.message), sent.sig)).toBe(true);
+  });
+
+  test("the box note still goes, once: not again once home's queue took it, even hours later", async () => {
+    const d = await storedDevice();
+    const ls = memoryStorage();
+    const { unmount } = live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await talkOf([], {}) }));
+    await waitFor(() => expect(bodies().map((b) => b.kind)).toEqual(["box"]));
+    await waitFor(() => expect(ls.getItem(BOX_NOTE_KEY)).not.toBeNull());
+    unmount();
+    fetchMock.mockClear();
+    const kept = JSON.parse(ls.getItem(BOX_NOTE_KEY)!);
+    ls.setItem(BOX_NOTE_KEY, JSON.stringify({ ...kept, at: new Date(Date.now() - 5 * 3_600_000).toISOString() }));
+    live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await talkOf([], {}) }));
+    await flush();
+    expect(posts()).toEqual([]);
+  });
+
+  test("a box note that can't go never holds Send back", async () => {
+    const d = await storedDevice();
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 503, type: "basic", redirected: false });
+    live({ store: store(d) }, boardOf({ devices: added(d), talk: await talkOf([], {}) }));
+    await waitFor(() => expect(bodies().map((b) => b.kind)).toEqual(["box"]));
+    await flush();
+    await open();
+    expect(screen.queryByTestId("talk-unavailable")).toBeNull();
+    type("Hello");
     fireEvent.click(screen.getByTestId("talk-send"));
     await flush();
     expect(bodies().map((b) => b.kind)).toEqual(["box", "message"]);
@@ -693,9 +744,10 @@ describe("review round 1, point 4: the box key registered with home", () => {
   test("a box note home's queue didn't take is said, not counted as sent, and tried again after a wait", async () => {
     TALK_TIMING.retryMs = () => 1_000;
     const d = await storedDevice();
+    const talk = await othersTalk();
     const ls = memoryStorage();
     fetchMock.mockResolvedValueOnce({ ok: false, status: 503, type: "basic", redirected: false });
-    live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await talkOf([], {}) }));
+    live({ store: store(d), ls }, boardOf({ devices: added(d), talk }));
     await waitFor(() => expect(bodies().map((b) => b.kind)).toEqual(["box"]));
     await open();
     expect(ls.getItem(BOX_NOTE_KEY)).toBeNull();
@@ -712,14 +764,15 @@ describe("review round 1, point 4: the box key registered with home", () => {
 
   test("home's applied result for the box note confirms it: Send opens", async () => {
     const d = await storedDevice();
+    const talk = await othersTalk();
     const ls = memoryStorage();
-    const { swap } = live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await talkOf([], {}) }));
+    const { swap } = live({ store: store(d), ls }, boardOf({ devices: added(d), talk }));
     await waitFor(() => expect(ls.getItem(BOX_NOTE_KEY)).not.toBeNull());
     await open();
     expect(bodies().map((b) => b.kind)).toEqual(["box"]);
     const note = bodies()[0].box.nonce;
     expect(screen.getByTestId("talk-unavailable")).toBeTruthy();
-    await swap(boardOf({ devices: added(d), talk: await talkOf([], {}), answers: [{ nonce: note, state: "applied", why: null }] }));
+    await swap(boardOf({ devices: added(d), talk, answers: [{ nonce: note, state: "applied", why: null }] }));
     expect(screen.queryByTestId("talk-unavailable")).toBeNull();
     type("Now it goes");
     fireEvent.click(screen.getByTestId("talk-send"));
@@ -729,13 +782,14 @@ describe("review round 1, point 4: the box key registered with home", () => {
 
   test("home refused the box note: its why is said, and Send still waits", async () => {
     const d = await storedDevice();
+    const talk = await othersTalk();
     const ls = memoryStorage();
-    const { swap } = live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await talkOf([], {}) }));
+    const { swap } = live({ store: store(d), ls }, boardOf({ devices: added(d), talk }));
     await waitFor(() => expect(ls.getItem(BOX_NOTE_KEY)).not.toBeNull());
     await open();
     expect(bodies().map((b) => b.kind)).toEqual(["box"]);
     const note = bodies()[0].box.nonce;
-    await swap(boardOf({ devices: added(d), talk: await talkOf([], {}), answers: [{ nonce: note, state: "refused", why: "Not a device home knows." }] }));
+    await swap(boardOf({ devices: added(d), talk, answers: [{ nonce: note, state: "refused", why: "Not a device home knows." }] }));
     expect(text("talk-unavailable-line")).toMatch(/^Home couldn't take this device's message key: Not a device home knows\./);
     expect(disabled("talk-send")).toBe(true);
   });

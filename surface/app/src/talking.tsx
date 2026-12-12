@@ -4,13 +4,17 @@
 // snapshot every few seconds while the Talk sheet is open or a message waits on an answer. The Talk sheet reads
 // it with useTalking.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { openEntry, rawOf, saidProblem, type Opened, type Talk } from "../../shared/talk";
+import { openEntry, rawOf, saidProblem, type Talk } from "../../shared/talk";
 import type { AnswerResult } from "../../shared/v6";
 import { ANSWERS_PATH, newNonce, postEnvelope, type Failure, type Posted } from "./answers";
 import type { Phase } from "./answering";
-import { aboutOf, againNonce, arrivedNonces, BOX_EVERY_MS, BOX_NOTE_KEY, hurryTalk, linesOf, TALK_READ_MS, type Line, type Sent } from "./conversation";
+import {
+  aboutOf, againNonce, arrivedNonces, BOX_EVERY_MS, BOX_NOTE_KEY, hurryTalk, linesOf, TALK_READ_MS,
+  type Line, type Sent,
+} from "./conversation";
 import type { StoredDevice } from "./device";
 import { dropOut, OUT_PREFIX, putOut, readOut } from "./outbox";
+import { boxConfirmed, type BoxNote, type Opening } from "./send-rule";
 import { boxEnvelope, messageEnvelope, type Sender } from "./talk";
 
 // What Send does here. Only a snapshot with no talk (a Pi not updated yet), or a browser that can't hold the keys
@@ -20,7 +24,8 @@ import { boxEnvelope, messageEnvelope, type Sender } from "./talk";
 // - loading: this device's keys are still being read;
 // - setup: the conversation is here but this device isn't added yet (Send offers set-up);
 // - nobox: this device couldn't make or keep its box key;
-// - registering: home hasn't confirmed this device's current box key yet (the box note, box says where it is);
+// - registering: there is a conversation and home hasn't confirmed this device's current box key yet (the box note,
+//   box says where it is);
 // - ready: Send seals and sends from here.
 export type TalkMode = "copy" | "loading" | "setup" | "nobox" | "registering" | "ready";
 
@@ -78,8 +83,6 @@ export function postTimed(post: typeof postEnvelope, e: Parameters<typeof postEn
   });
 }
 
-type Opening = { id: string; at: string; open: Opened | null };
-
 export interface TalkingDeps {
   ls: Storage | null;
   device: StoredDevice | null;
@@ -104,9 +107,8 @@ const setItem = (ls: Storage | null, k: string, v: string) => {
   } catch {}
 };
 
-// The last box note home's queue took: when, its id, and the box key it carried. Anything else under
-// BOX_NOTE_KEY is no note (no site that talks was deployed before this record).
-export type BoxNote = { at: string; nonce: string; key: string };
+// The kept box note (send-rule.ts BoxNote). Anything else under BOX_NOTE_KEY is no note (no site that talks was
+// deployed before this record).
 export function readNote(ls: Storage | null): BoxNote | null {
   const raw = getItem(ls, BOX_NOTE_KEY);
   if (!raw) return null;
@@ -125,17 +127,6 @@ export function noteFor(key: string, ...notes: (BoxNote | null)[]): BoxNote | nu
   let best: BoxNote | null = null;
   for (const n of notes) if (n && n.key === key && (!best || Date.parse(n.at) > Date.parse(best.at))) best = n;
   return best;
-}
-
-// Whether home has confirmed this device's current box key: the thread's newest entry opens with it, or a signed
-// "applied" result for the box note that carried it (one sent after that entry, when the thread has one). Null
-// while the newest entry is still being opened.
-export function boxConfirmed(newest: Opening | null | undefined, newestAt: string | null, note: BoxNote | null, key: string, results: readonly AnswerResult[] | undefined): boolean | null {
-  const applied = !!note && note.key === key && !!results?.some((r) => r.nonce === note.nonce && r.state === "applied") && (!newestAt || Date.parse(note.at) >= Date.parse(newestAt));
-  if (applied) return true;
-  if (newestAt === null) return false;
-  if (!newest) return null;
-  return newest.open !== null;
 }
 
 export function useTalkingLive({ ls, device, phase, talk, results, refetch, now, post = postEnvelope }: TalkingDeps): Talking {
@@ -358,7 +349,9 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
     },
     [],
   );
-  const needsNote = mode === "registering";
+  // With nothing said yet Send is on already; the note still goes once, so home has the key when another device speaks
+  // first.
+  const needsNote = mode === "registering" || (mode === "ready" && !newestEntry && !note);
   useEffect(() => {
     if (!needsNote || !sender || !boxRaw || boxPosting.current || Date.now() < retryAt.current) return;
     // Not again within the hour of a note home's queue took for this key (kept, or this page's own when
