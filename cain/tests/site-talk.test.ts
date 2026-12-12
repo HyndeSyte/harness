@@ -507,6 +507,12 @@ describe("0.29.2: Cain's answers, read from Discord, join the thread", () => {
     t.r.later(OWED_MAX_MS);
     await t.site.talkTick();
     expect(t.thread().at(-1)).toMatchObject({ from: "cain", text: IN_DISCORD });
+    await t.site.talkTick();
+    expect(t.thread().length).toBe(4);
+    t.r.failing.delete(path);                                          // Discord is back: the words take that line's place
+    await t.site.talkTick();
+    expect(t.thread().slice(1).map((e) => e.text)).toEqual(["First.", "Second.", "Third."]);
+    expect(t.store.talk.read().owed).toEqual([]);
   });
 
   test("keeper.sh reply (Link.reply) to his site message joins the thread too", async () => {
@@ -866,6 +872,29 @@ describe("review round 2: no second post after Discord took one", () => {
     expect(t.thread().length).toBe(1);
     expect(t.drops().length).toBe(1);
     expect(t.store.state().posting?.[key]).toBeUndefined();
+  });
+
+  test("the process ends between the drop and its checkpoint, and Cain's session takes it meanwhile: never handed again", async () => {
+    for (const marked of [false, true]) {                               // the link read the receipt before the retry, or not
+      const t = await setup();
+      const d = await device();
+      t.pin(d);
+      const env = await t.message(d, "Once.");
+      const key = talkKey(d.id, "message", env.message.nonce), tag = talkTag(d.id, "message", env.message.nonce);
+      t.q.push(env);
+      await t.site.tick();
+      const { id } = t.thread()[0], s = t.store.state();
+      delete s.nonces[key];
+      s.posting = { [key]: { at: t.r.t.now, env: envelopeDigest(env as any), posted: { id, chat_id: DM, user: OWNER, user_id: OWNER }, kept: true } };
+      t.store.saveState(s);
+      renameSync(join(t.talkIn, `${tag}.json`), join(t.talkIn, `${tag}.got`));
+      if (marked) await t.site.talkTick();
+      t.q.push(env);
+      await t.site.tick();
+      expect(t.store.state().posting?.[key]).toBeUndefined();           // settled
+      expect(t.drops()).toEqual([]);
+      expect(t.posts().length).toBe(1);
+    }
   });
 
   test("the drop written, then its checkpoint can't be saved: the broker takes it, and nothing writes it again", async () => {
