@@ -3037,7 +3037,8 @@ export class Link {
     // A Discord reply of his answers what it replied to: a card or question of yours about anything else isn't this one.
     const ref = String(msg?.message_reference?.message_id ?? "");
     const to = ref ? this.d.load().messages[ref] : undefined;
-    if (to && to.kind === "ask" && !sameAsk(to, meta)) throw new Refusal("his message replies to your question about another item or question: it doesn't answer this one");
+    if (to && ["ask", "ship", "card"].includes(String(to.kind)) && !(to.kind === "ask" && sameAsk(to, meta)))
+      throw new Refusal("his message replies to another card or question of yours: it doesn't answer this one");
     const ids = await this.serial(async () => {
       const now = this.d.now();
       const s = this.d.load();

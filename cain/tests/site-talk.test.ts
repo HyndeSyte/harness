@@ -11,7 +11,7 @@ import {
   type BoxNote, boxBytes, makeBoxPair, type Message, messageBytes, openEntry, rawOf, sealMessage, talkProblem, THREAD_MAX,
 } from "../rootfs/opt/cain/surface/shared/talk";
 import { saysYes, SUPPRESS_NOTIFICATIONS, stableNonce } from "../rootfs/opt/cain/link/core";
-import { BrokerSession } from "../rootfs/opt/cain/discord/broker";
+import { BrokerSession, LISTEN_MS } from "../rootfs/opt/cain/discord/broker";
 import { type Conn, SiteInbox } from "../rootfs/opt/cain/discord/site-in";
 import { waitingOf } from "../rootfs/opt/cain/feed/core";
 import { bytesOf } from "../rootfs/opt/cain/surface/shared/answer";
@@ -643,13 +643,22 @@ describe("0.30.0: a message waits until Cain's session has it", () => {
     expect(t.logs.filter((l) => l.includes("it is a link"))).toHaveLength(1);
   });
 
-  test("what his session gets: a channel message of his, tagged via site, with its item in front; nothing before it is ready", () => {
+  test("what his session gets: a channel message of his, tagged via site, with its item in front; nothing until it is listening", () => {
     const out: any[] = [];
     const s = new BrokerSession({ toClient: (l: string) => { out.push(JSON.parse(l)); }, toServer: () => {}, log: () => {} } as any);
     const m = { chat_id: "1", message_id: "2", user: "dane", user_id: "3", ts: "2026-12-12T15:00:00.000Z", text: "Still on?", about: "Fence repair" };
     expect(s.siteMessage(m)).toBe(false);
-    (s as any).ready = true;
-    expect(s.siteMessage(m)).toBe(true);
+    // Only its initialize answered: Claude Code isn't listening yet, and would drop it without a word.
+    const ask = (id: number, method: string, result: unknown) => {
+      s.fromClient(JSON.stringify({ jsonrpc: "2.0", id, method, params: {} }));
+      s.fromServer(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    };
+    ask(1, "initialize", { capabilities: {} });
+    expect(s.siteMessage(m, Date.now() + 60_000)).toBe(false);
+    ask(2, "tools/list", { tools: [] });
+    expect(s.siteMessage(m)).toBe(false);
+    out.length = 0;
+    expect(s.siteMessage(m, Date.now() + LISTEN_MS)).toBe(true);
     expect(out).toEqual([{ jsonrpc: "2.0", method: "notifications/claude/channel", params: { content: "About Fence repair: Still on?",
       meta: { chat_id: "1", message_id: "2", user: "dane", user_id: "3", ts: "2026-12-12T15:00:00.000Z", via: "site" } } }]);
   });
@@ -676,7 +685,12 @@ describe("0.30.0: closing an ask takes his own answer in Discord", () => {
     expect(await t.close((await t.r.link.reply({ text: "Noted." }) as any).message)).toContain("only his own answer in Discord");
     expect(await t.close(t.early)).toContain("came before that question");
     const other = ((await t.r.link.ask({ text: "Call them?", options: ["Yes", "No"], item: "P09", question: "Q1" })) as any);
-    if (other.message) expect(await t.close(t.r.his("Yes", other.message).id)).toContain("another item or question");
+    if (other.message) expect(await t.close(t.r.his("Yes", other.message).id)).toContain("another card or question");
+    const ship = t.r.his("Not now", (await t.r.link.reply({ text: "Ready." }) as any).message);
+    const s = t.r.state();
+    s.messages[ship.message_reference.message_id] = { ...s.messages[t.card], kind: "ship", question: "ship" };
+    t.r.setState(s);
+    expect(await t.close(ship.id)).toContain("another card or question");
     expect(open(t)).toBe(true);
     expect(await t.close(t.r.his("Yes").id)).toBe("closed");
     expect(open(t)).toBe(false);

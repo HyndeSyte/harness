@@ -1,6 +1,6 @@
 // Messages from his site into Cain's session (Cain 0.30.0). The link posts each one's copy in his DM and leaves the message
 // in /data/site-talk/in/<tag>.json (link/talk.ts writeDrop). The broker looks there every 2 seconds, with the folder check
-// the probe's ask has (probe/folder.ts), and hands his session the oldest one, once the session is ready.
+// the probe's ask has (probe/folder.ts), and hands his session the oldest one, once the session is listening (broker.ts siteMessage).
 //
 // One rule carries all of it: a message waits until his session has it, however long that takes. A look hands one message;
 // the next look, the same connection still up, is the receipt: the file is renamed <tag>.got, never handed again, and the
