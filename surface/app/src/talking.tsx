@@ -9,11 +9,12 @@ import type { AnswerResult } from "../../shared/v6";
 import { ANSWERS_PATH, newNonce, postEnvelope, type Failure, type Posted } from "./answers";
 import type { Phase } from "./answering";
 import {
-  aboutOf, againNonce, arrivedNonces, BOX_EVERY_MS, BOX_NOTE_KEY, boxConfirmed, hurryTalk, linesOf, TALK_READ_MS,
-  type BoxNote, type Line, type Opening, type Sent,
+  aboutOf, againNonce, arrivedNonces, BOX_EVERY_MS, BOX_NOTE_KEY, hurryTalk, linesOf, TALK_READ_MS,
+  type Line, type Sent,
 } from "./conversation";
 import type { StoredDevice } from "./device";
 import { dropOut, OUT_PREFIX, putOut, readOut } from "./outbox";
+import { boxConfirmed, type BoxNote, type Opening } from "./send-rule";
 import { boxEnvelope, messageEnvelope, type Sender } from "./talk";
 
 // What Send does here. Only a snapshot with no talk (a Pi not updated yet), or a browser that can't hold the keys
@@ -106,7 +107,7 @@ const setItem = (ls: Storage | null, k: string, v: string) => {
   } catch {}
 };
 
-// The kept box note (conversation.ts BoxNote). Anything else under BOX_NOTE_KEY is no note (no site that talks was
+// The kept box note (send-rule.ts BoxNote). Anything else under BOX_NOTE_KEY is no note (no site that talks was
 // deployed before this record).
 export function readNote(ls: Storage | null): BoxNote | null {
   const raw = getItem(ls, BOX_NOTE_KEY);

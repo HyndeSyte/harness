@@ -1,5 +1,5 @@
 // The first message from a device just added, run through both real halves: home's side (link/site.ts) settles what
-// the site posts, and the site's own rule (surface/app/src/conversation.ts boxConfirmed) reads what home then
+// the site posts, and the site's own rule (surface/app/src/send-rule.ts boxConfirmed) reads what home then
 // publishes. Each half's own tests make up the other's answer; on Dec 12, 2026 the two didn't agree (the site waited
 // for a result home never lists), so no device could send a first message. Here neither side is made up.
 import { describe, expect, test } from "bun:test";
@@ -11,7 +11,7 @@ import { deviceIdOf, signWithDevice } from "../rootfs/opt/cain/surface/shared/an
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { type BoxNote as Note, boxBytes, makeBoxPair, messageBytes, openEntry, rawOf, sealMessage } from "../rootfs/opt/cain/surface/shared/talk";
 import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
-import { boxConfirmed, type BoxNote } from "../../surface/app/src/conversation";
+import { boxConfirmed, type BoxNote } from "../../surface/app/src/send-rule";
 import { rig } from "./link-rig";
 
 const nonce = () => randomBytes(16).toString("hex");
