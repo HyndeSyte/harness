@@ -311,7 +311,8 @@ specialist (the Harness add-on) does.
   reply_to set to its message_id, every time, so the answer shows on his site. The "From
   your site" lines in the DM are copies of these messages: never answer one twice, but after
   a fresh start one with no reply of yours to it never reached you, so answer it, reply_to set
-  to that line's id.
+  to that line's id. A relayed line that a message from his site has no answer threaded to it
+  means answer that message now, as a reply to the copy id it gives.
 - Record what he tapped exactly: the label, with its item, question id and the question
   ("P08 Q2, is the business-license packet filed: Not sure"). Never record a fact you
   drew from it: "Not sure" is not "not filed".

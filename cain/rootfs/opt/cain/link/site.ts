@@ -27,6 +27,9 @@
 // that message (receipts), which also marks the entry, so his site says whether Cain has it; the device and its key are read again right before a commit; nonces are scoped by device and
 // purpose (talk.ts talkKey); a message that can't be delivered waits apart, so the queue goes on (park, retryStuck);
 // a thread file that can't be read raises the alarm and is never written over.
+// Review round 1 of 0.30.0: a message Cain's session has had ANSWER_WAIT_MS with no answer threaded to it reminds Cain once,
+// naming the copy's id to reply to, and his site says so; none ANSWER_WAIT_MS after that raises the alarm once (answerWatch).
+// A reply with no reply_to still never joins.
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -38,13 +41,16 @@ import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
 import { type BoxNote, boxBytes, type Message, messageBytes, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
-import { atAfter, type Owed, pruneTalk, receiptGone, receiptsIn, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
+import { atAfter, type Kept, type Owed, pruneTalk, receiptGone, receiptsIn, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
 
 export const SITE_HOST = "ingest.heycain.com";      // the feed's PUT_HOST: the same Worker, its ingest hostname
 export const POLL_OPEN_MS = 5_000;                  // while any offer or enrollment is open
 export const POLL_IDLE_MS = 60_000;
 export const POLL_BACKOFF_MAX_MS = 5 * 60_000;      // while polls fail, the wait doubles from POLL_OPEN_MS up to this
 export const ALARM_AFTER_MS = 10 * 60_000;          // failing this long: one alarm through the App's own path, cleared once it works
+// Review round 1 (Cain 0.30.0): a message of his Cain's session has had this long with no answer threaded to it reminds Cain
+// once; none this long after the reminder raises the alarm once (answerWatch).
+export const ANSWER_WAIT_MS = 10 * 60_000;
 // A site answer's id for the specialist's /press: 2^52 plus the first 13 hex digits of its nonce. Below 2^53, so
 // exact in JSON and Python; a Discord id of that size would date from January 2015, before any interaction, and the
 // specialist's own replay ids are negative, so none can collide.
@@ -219,6 +225,8 @@ export interface SiteDeps {
   // (probe/folder.ts checkFolder; the tests' own).
   talkIn?: string;
   folder?: (dir: string) => void;
+  // Review round 1: a line for Cain's session, relayed by the add-on as the link's other lines are (core.ts relayLine).
+  relay?: (text: string) => void;
 }
 
 export class SiteAnswers {
@@ -528,7 +536,7 @@ export class SiteAnswers {
       if (this.damaged) {
         this.damaged = false;
         this.log("the thread for his site reads again");
-        if (!this.alarmed && !this.stuckAlarmed) { try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); } }
+        if (!this.alarmed && !this.stuckAlarmed && !this.lateStands()) { try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); } }
       }
       return f;
     } catch (e) {
@@ -771,7 +779,7 @@ export class SiteAnswers {
       catch (e) { this.log(`couldn't raise the alarm: ${String(e).slice(0, 80)}`); }
     } else if (!long && this.stuckAlarmed) {
       this.stuckAlarmed = false;
-      if (!this.alarmed && !this.damaged) {
+      if (!this.alarmed && !this.damaged && !this.lateStands()) {
         try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); }
       }
     }
@@ -805,6 +813,8 @@ export class SiteAnswers {
       const fresh = n.tool === "edit" ? ids.slice(0, 1) : ids.filter((id) => !f.owed?.some((o) => o.id === id) && !f.entries.some((e) => e.id === id));
       if (!fresh.length) return false;
       f.owed = [...(f.owed ?? []).filter((o) => !fresh.includes(o.id)), ...fresh.map((id) => ({ id, his, since: now }))];
+      const mine = f.entries.find((e) => e.from === "you" && e.id === his);
+      if (mine?.late) delete mine.late;                      // an answer joined: his site no longer says there is none
       this.d.store.talk.save(f);
       this.talkAt = now;
       return true;
@@ -844,7 +854,7 @@ export class SiteAnswers {
         const old = f.entries.find((e) => e.id === id), mine = f.entries.find((e) => e.id === his);
         if (text !== null && old) old.text = text;
         else if (text !== null) f.entries.push({ id, from: "cain", at: atAfter(f, now), about: mine?.about ?? null, text, nonce: null, key: newContentKey(), answers: his });
-        if (text !== null && mine) mine.answered = true;
+        if (text !== null && mine) { mine.answered = true; delete mine.late; }
         pruneTalk(f, now);
         this.d.store.talk.save(f);
       });
@@ -859,12 +869,69 @@ export class SiteAnswers {
     if (!dir || !tags.length) return;
     await this.talkSerial(async () => {
       const f = this.thread();
-      for (const e of f.entries) if (e.drop && tags.includes(e.drop)) e.got = true;
+      const now = this.d.now();
+      for (const e of f.entries) if (e.drop && tags.includes(e.drop) && !e.got) { e.got = true; e.gotAt = now; }
       this.d.store.talk.save(f);
     });
     for (const t of tags) receiptGone(dir, t);
     this.talkAt = this.d.now();
   }
+  // Review round 1: a message of his Cain's session has (got) with no answer joined (one noted owed for it, or an entry of
+  // Cain's answering it). ANSWER_WAIT_MS after its receipt, Cain is told once, by a relayed line naming the copy's id to
+  // reply to, and his site says no answer is here yet (late); ANSWER_WAIT_MS after that with still none, the App's alarm goes
+  // once. Each mark is saved in talk.json before its line or alarm goes, so a restart neither repeats one nor loses one; a
+  // reminder whose line couldn't go is unmarked and tried again. An answer that joins clears late; the alarm clears once no
+  // late one stands. A receipt from before this watch (no gotAt) is left alone.
+  private lateWas = false;
+  private async answerWatch(): Promise<void> {
+    if (!this.d.relay) return;
+    const remind: Kept[] = [], alarm: Kept[] = [];
+    await this.talkSerial(async () => {
+      const now = this.d.now();
+      const f = this.thread();
+      let changed = false;
+      for (const e of f.entries) {
+        if (e.from !== "you" || !e.got || e.gotAt === undefined) continue;
+        const joined = joinedTo(f, e);
+        const late = !joined && e.reminded !== undefined;
+        if (!!e.late !== late) { if (late) e.late = true; else delete e.late; changed = true; }
+        if (joined) continue;
+        if (e.reminded === undefined && now - e.gotAt >= ANSWER_WAIT_MS) {
+          e.reminded = now; e.late = true; changed = true; remind.push({ ...e });
+        } else if (e.reminded !== undefined && !e.lateAlarm && now - e.reminded >= ANSWER_WAIT_MS) {
+          e.lateAlarm = true; changed = true; alarm.push({ ...e });
+        }
+      }
+      if (changed) this.d.store.talk.save(f);
+    });
+    for (const e of remind) {
+      try { this.d.relay(remindLine(e)); this.log("a message from his site has no answer threaded to it after 10 minutes: Cain reminded"); }
+      catch (x) {
+        this.log(`couldn't remind Cain of a message from his site with no answer (${String(x).slice(0, 80)}); tried again`);
+        await this.talkSerial(async () => {
+          const f = this.thread();
+          const m = f.entries.find((y) => y.id === e.id && y.from === "you");
+          if (m && m.reminded === e.reminded) { delete m.reminded; delete m.late; this.d.store.talk.save(f); }
+        });
+      }
+    }
+    for (const _ of alarm) {
+      this.log("a message from his site still has no answer 10 minutes after Cain was reminded: alarm raised");
+      try { this.d.alarm?.("a message you sent from your site has no answer from Cain 20 minutes after he had it, even after a reminder; look in Discord"); }
+      catch (x) { this.log(`couldn't raise the alarm: ${String(x).slice(0, 80)}`); }
+    }
+    const stands = this.lateStands();
+    if (this.lateWas && !stands && !this.alarmed && !this.stuckAlarmed && !this.damaged) {
+      try { this.d.clearAlarm?.(); } catch (x) { this.log(`couldn't clear the alarm: ${String(x).slice(0, 80)}`); }
+    }
+    this.lateWas = stands;
+  }
+  // Whether a message whose alarm went for want of an answer still has none (the alarm stands for it, across a restart).
+  private lateStands(): boolean {
+    try { const f = this.d.store.talk.read(); return f.entries.some((e) => e.from === "you" && e.lateAlarm === true && !joinedTo(f, e)); }
+    catch { return false; }
+  }
+
   // Whether a Discord id is the copy of a message of his from the site (core.ts siteSaid).
   saidOnSite(id: string): boolean { return Object.hasOwn(this.thread().said, id); }
 
@@ -888,10 +955,10 @@ export class SiteAnswers {
     this.write();
   }
 
-  // After every poll, whether or not the Worker answered it: the broker's receipts, the answers still owed, the alarm for a
-  // message Cain's session hasn't taken, then the thread sealed again.
+  // After every poll, whether or not the Worker answered it: the broker's receipts, the answers still owed, the watch on
+  // answers, the alarm for a message Cain's session hasn't taken, then the thread sealed again.
   async talkTick(): Promise<void> {
-    for (const step of [() => this.receipts(), () => this.bringOwed(), async () => this.stuckAlarm(), () => this.talkRefresh()])
+    for (const step of [() => this.receipts(), () => this.bringOwed(), () => this.answerWatch(), async () => this.stuckAlarm(), () => this.talkRefresh()])
       try { await step(); } catch (e) { this.log(`the conversation on his site hit an error: ${String(e).slice(0, 80)}`); }
   }
 
@@ -992,8 +1059,9 @@ export class SiteAnswers {
     if (this.failingSince !== null) this.log("the poll works again");
     if (this.alarmed || !this.cleared) {
       // Review round 1: the alarm is one for the whole of talking and answering from his site: it stays while a message
-      // waits past its alarm or the thread can't be read (each clears it itself once all is well).
-      if (!this.stuckAlarmed && !this.damaged) {
+      // waits past its alarm, one went unanswered past its reminder, or the thread can't be read (each clears it itself once
+      // all is well).
+      if (!this.stuckAlarmed && !this.damaged && !this.lateStands()) {
         try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); }
       }
       this.cleared = true;
@@ -1042,4 +1110,20 @@ export class SiteAnswers {
   }
   // For the tests: whether a next poll is armed.
   armed(): boolean { return this.timer !== null; }
+}
+
+// Review round 1: whether an answer has joined a message of his: one of Cain's noted for it (owed), its words read
+// (answered), or an entry of Cain's answering it.
+export function joinedTo(f: TalkFile, e: Kept): boolean {
+  return e.answered === true || !!f.owed?.some((o) => o.his === e.id) || f.entries.some((x) => x.from === "cain" && x.answers === e.id);
+}
+// The line that reminds Cain: when it was sent, its first words, and the copy's id to reply to.
+export function remindLine(e: Kept): string {
+  const when = new Date(e.posted ?? Date.parse(e.at)).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" });
+  const all = e.text.replace(/[\s«»]+/g, " ").trim();
+  const words = all.split(" ").slice(0, 8).join(" ");
+  const first = words.length > 60 ? `${words.slice(0, 60)}...` : words.length < all.length ? `${words}...` : words;
+  return `A message from his site, sent ${when}, has no answer threaded to it yet. It starts: «${first}». Answer it now with your reply tool, `
+    + `reply_to set to ${e.id} (its copy in his DM), so the answer shows on his site. If you already answered it without reply_to, `
+    + `answer again as a reply to that id, briefly.`;
 }

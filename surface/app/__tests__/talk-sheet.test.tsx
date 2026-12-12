@@ -227,6 +227,9 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(text(`talk-line-${mine.id}-status`)).toBe("Home has it. Waiting for Cain.");
     expect(screen.queryByTestId(`talk-line-${mine.id}-again`)).toBeNull();
     expect(outbox(ls)[m.nonce].state).toBe("delivered");
+    // Review round 1: Cain's session took it, and 10 minutes on no answer is threaded to it: home says so, plainly.
+    await swap(boardOf({ devices: added(d), talk: await confirmedTalk(d, [first, { ...mine, got: true, late: true }]) }));
+    expect(text(`talk-line-${mine.id}-status`)).toBe("No answer here yet. Cain has been reminded; it may be in Discord.");
     // Cain's session took it, and he answers: home seals both anew.
     const reply = entry("cain", "Booked for Tuesday at 9.");
     await swap(boardOf({ devices: added(d), talk: await confirmedTalk(d, [first, { ...mine, got: true }, reply]) }));

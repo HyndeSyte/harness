@@ -527,7 +527,10 @@ without one of those devices' box keys, so no word filter runs on it.
 - **One source for where a message is.** Until his entry is in the thread the app shows its own line (Sending, home's
   plain refusal, Not confirmed yet with Send again under the same id). From then on only home speaks, inside the sealed
   entry (`got`): "Home has it. Waiting for Cain.", then "Cain has it", the same on every device. There is no failure
-  after home has it, so nothing offers to send it again.
+  after home has it, so nothing offers to send it again. Review round 1: one Cain's session has had 10 minutes with no
+  answer threaded to it carries `late: true` in its sealed body (only then, so others seal as before) and shows "No
+  answer here yet. Cain has been reminded; it may be in Discord." until one joins; the link reminds Cain once, and raises
+  the App's alarm once if none joins 10 minutes after that (`cain/rootfs/opt/cain/link/site.ts` answerWatch).
 - **Nothing expires on the way to Cain.** The link leaves each message in `/data/site-talk/in/<tag>.json`. The broker
   (`cain/rootfs/opt/cain/discord/site-in.ts`) hands his session the oldest, and its next look 2 seconds later, with the
   same connection still up, renames the file to `<tag>.got`, the receipt. A connection that ended first had none, so

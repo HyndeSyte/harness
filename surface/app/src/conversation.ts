@@ -48,7 +48,10 @@ export function textProblem(text: string): "empty" | "long" | null {
 }
 
 // Where a message of his in the thread is.
-export const gotLine = (got: boolean): string => (got ? "Cain has it" : "Home has it. Waiting for Cain.");
+// Cain 0.30.0 (review round 1): one Cain's session has had 10 minutes with no answer threaded to it says so, plainly, until
+// an answer joins (home marks it `late` and reminds Cain).
+export const LATE_LINE = "No answer here yet. Cain has been reminded; it may be in Discord.";
+export const gotLine = (got: boolean, late = false): string => (got ? (late ? LATE_LINE : "Cain has it") : "Home has it. Waiting for Cain.");
 
 export interface Status {
   text: string;
@@ -100,11 +103,12 @@ export function againNonce(p: Sent, results: readonly AnswerResult[] | undefined
 // One line of the conversation as the sheet draws it, oldest first:
 // - entry: an entry this device opened, his or Cain's. got says where one of his is: true once Cain's session
 //   took it, false while it waits at home (null for Cain's). Home says it inside the sealed entry, so every
-//   device he added shows the same, whichever one sent it;
+//   device he added shows the same, whichever one sent it; late says Cain's session has had it 10 minutes with no answer
+//   threaded to it (Cain was reminded), until one joins;
 // - closed: an entry this device can't open (sent before it could read the conversation);
 // - sent: a message this device sent that isn't in the thread (on its way, refused or never arrived).
 export type Line =
-  | { kind: "entry"; id: string; at: string; from: "you" | "cain"; about: string | null; text: string; got: boolean | null }
+  | { kind: "entry"; id: string; at: string; from: "you" | "cain"; about: string | null; text: string; got: boolean | null; late?: true }
   | { kind: "closed"; id: string; at: string }
   | { kind: "sent"; sent: Sent; status: Status };
 
@@ -125,7 +129,7 @@ export function linesOf(
     }
     const o = e.open;
     if (o.from === "you" && o.nonce) arrived.add(o.nonce);
-    out.push({ kind: "entry", id: o.id, at: o.at, from: o.from, about: o.about, text: o.text, got: o.got });
+    out.push({ kind: "entry", id: o.id, at: o.at, from: o.from, about: o.about, text: o.text, got: o.got, ...(o.late ? { late: true as const } : {}) });
   }
   const waiting = sends
     .filter((s) => !arrived.has(s.nonce) && s.state !== "delivered" && now.getTime() - Date.parse(s.sent) < SHOW_UNSENT_MS)

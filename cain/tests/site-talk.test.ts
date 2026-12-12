@@ -17,7 +17,7 @@ import { waitingOf } from "../rootfs/opt/cain/feed/core";
 import { bytesOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { revOf } from "../rootfs/opt/cain/link/site";
 import { TalkStore, talkFileProblem } from "../rootfs/opt/cain/link/talk";
-import { envelopeDigest, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
+import { ANSWER_WAIT_MS, envelopeDigest, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
 import { TALK_BYTES_MAX, talkKey, talkTag } from "../rootfs/opt/cain/link/talk";
 import { BOT, DM, MIN, OWNER, rig } from "./link-rig";
 
@@ -68,6 +68,7 @@ async function setup() {
   const q = worker();
   const logs: string[] = [];
   const alarms = { raised: [] as string[], cleared: 0, at: [] as string[] };   // at: talk.json's bytes when each was raised
+  const relays: string[] = [];                                                // lines the link relayed to Cain's session
   const site = new SiteAnswers({
     link: { siteTap: (a) => r.link.siteTap(a), siteNote: (c, t) => r.link.siteNote(c, t), enrollCard: (e) => r.link.enrollCard(e),
       siteTalk: (text, n) => r.link.siteTalk(text, n), siteWords: (id) => r.link.siteWords(id) },
@@ -76,6 +77,7 @@ async function setup() {
     talkIn, folder: (d) => { folders.push(d); mkdirSync(d, { recursive: true }); },
     alarm: (cause) => { alarms.raised.push(cause); alarms.at.push(existsSync(store.talk.path) ? readFileSync(store.talk.path, "utf8") : ""); },
     clearAlarm: () => { alarms.cleared++; },
+    relay: (text) => { relays.push(text); },
   });
   hold.site = site;
   store.markLive(r.t.now);
@@ -102,7 +104,7 @@ async function setup() {
     const t = store.site().talk!;
     return Promise.all(t.thread.map((e) => openEntry(d.box.privateKey, t.inbox, d.id, e)));
   };
-  return { r, store, q, site, logs, alarms, pin, message, boxNote, posts, thread, drops, opened, inbox, talkIn, folders, dir };
+  return { r, store, q, site, logs, alarms, relays, pin, message, boxNote, posts, thread, drops, opened, inbox, talkIn, folders, dir };
 }
 
 describe("0.29.0: a message from his site, settled", () => {
@@ -1131,5 +1133,166 @@ describe("review round 2: the damage check covers every field the thread's work 
     t.r.later(40 * 24 * 3600_000);                                   // well past the thread's 30 days: pruning would drop it
     await t.site.talkRefresh();
     expect(readFileSync(t.store.talk.path, "utf8")).toBe(kept);
+  });
+});
+
+describe("0.30.0 review round 1: a message Cain's session has, with no answer threaded to it", () => {
+  const LATE = "a message you sent from your site has no answer from Cain 20 minutes after he had it, even after a reminder; look in Discord";
+  // His message, handed to Cain's session and its receipt in (got), as the broker does it.
+  async function had(text = "Can you look at the fence gate before Friday, please?") {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.message(d, text));
+    await t.site.tick();
+    for (const n of t.drops()) {
+      const p = join(t.talkIn, n), x = JSON.parse(readFileSync(p, "utf8"));
+      writeFileSync(p, JSON.stringify({ ...x, chat_id: "100000000000000001", user_id: "100000000000000002" }));
+    }
+    const inbox = new SiteInbox({ dir: t.talkIn, log: () => {}, why: () => null });
+    const conn: Conn = { name: "a", hand: () => true };
+    inbox.look(conn);
+    inbox.look(conn);
+    await t.site.talkTick();
+    const his = t.thread()[0];
+    expect(his.got).toBe(true);
+    const says = async () => (await t.opened(d)).map((o) => o && { from: o.from, got: o.got, late: o.late ?? false, text: o.text });
+    const answer = async (n: number, o: { reply_to?: string; text?: string } = {}) => {
+      const id = idAt(t.r.t.now, n);
+      t.r.posted[id] = { id, content: o.text ?? `Answer ${n}.`, components: [], author: { id: BOT } };
+      await t.r.link.sent({ tool: "reply", ids: [id], question: false, call: `late-${n}`, ...(o.reply_to ? { reply_to: o.reply_to } : {}) });
+      await t.site.bringOwed();
+      return id;
+    };
+    const restart = () => { t.site = new SiteAnswers({ ...(t.site as any).d }); };
+    return { ...t, d, his, says, answer, restart };
+  }
+
+  test("answered with reply_to in time: no reminder, no alarm, the answer shows under Cain has it", async () => {
+    const t = await had();
+    t.r.later(MIN);
+    await t.answer(1, { reply_to: t.his.id, text: "On it." });
+    t.r.later(3 * ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    await t.site.talkTick();
+    expect(t.relays).toEqual([]);
+    expect(t.alarms.raised).toEqual([]);
+    expect(await t.says()).toEqual([{ from: "you", got: true, late: false, text: "Can you look at the fence gate before Friday, please?" },
+      { from: "cain", got: null, late: false, text: "On it." }]);
+  });
+
+  test("none for 10 minutes: Cain is reminded once, naming the copy's id, and his site says so; an answer threaded later clears it", async () => {
+    const t = await had();
+    t.r.later(ANSWER_WAIT_MS - 1000);
+    await t.site.talkTick();
+    expect(t.relays).toEqual([]);
+    t.r.later(1000);
+    await t.site.talkTick();
+    await t.site.talkTick();
+    expect(t.relays).toHaveLength(1);
+    expect(t.relays[0]).toContain(`reply_to set to ${t.his.id}`);
+    expect(t.relays[0]).toContain("«Can you look at the fence gate before...»");
+    expect(t.relays[0]).toContain("If you already answered it without reply_to, answer again as a reply to that id, briefly.");
+    expect(t.relays[0]).not.toContain("—");
+    expect((await t.says())[0]).toMatchObject({ got: true, late: true });
+    expect(t.thread()[0]).toMatchObject({ late: true });
+    expect(t.thread()[0].lateAlarm).toBeUndefined();
+    await t.answer(1, { reply_to: t.his.id, text: "Sorry, yes: Thursday." });
+    expect(await t.says()).toEqual([{ from: "you", got: true, late: false, text: "Can you look at the fence gate before Friday, please?" },
+      { from: "cain", got: null, late: false, text: "Sorry, yes: Thursday." }]);
+    t.r.later(3 * ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect(t.relays).toHaveLength(1);
+    expect(t.alarms.raised).toEqual([]);
+  });
+
+  test("still none 10 minutes after the reminder: the alarm once; an answer threaded then clears it", async () => {
+    const t = await had();
+    t.r.later(ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    t.r.later(ANSWER_WAIT_MS - 1000);
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual([]);
+    t.r.later(1000);
+    await t.site.talkTick();
+    t.r.later(5 * ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual([LATE]);
+    expect(t.relays).toHaveLength(1);
+    const cleared = t.alarms.cleared;
+    await t.site.tick();                                               // a good poll doesn't clear it while the message stands
+    expect(t.alarms.cleared).toBe(cleared);
+    await t.answer(1, { reply_to: t.his.id });
+    await t.site.talkTick();
+    expect(t.alarms.cleared).toBe(cleared + 1);
+    expect((await t.says())[0]).toMatchObject({ late: false });
+  });
+
+  test("a reply with no reply_to still never joins: the reminder and the alarm go, and his site keeps saying none is here", async () => {
+    const t = await had();
+    t.r.later(MIN);
+    await t.answer(1, { text: "Fence gate: Thursday." });              // Cain forgot reply_to
+    expect(t.thread()).toHaveLength(1);
+    t.r.later(ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect(t.relays).toHaveLength(1);
+    await t.answer(2, { text: "Again, Thursday." });                   // still no reply_to: still nothing joins
+    t.r.later(ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect(t.thread()).toHaveLength(1);
+    expect(t.alarms.raised).toEqual([LATE]);
+    expect((await t.says())[0]).toMatchObject({ late: true });
+  });
+
+  test("a restart between the steps neither repeats the reminder or the alarm nor loses one owed", async () => {
+    const t = await had();
+    t.r.later(ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect(t.relays).toHaveLength(1);
+    t.restart();
+    await t.site.tick();
+    await t.site.talkTick();
+    expect(t.relays).toHaveLength(1);                                  // not again
+    t.r.later(ANSWER_WAIT_MS);
+    t.restart();
+    await t.site.talkTick();                                           // owed across the restart: it goes
+    expect(t.alarms.raised).toEqual([LATE]);
+    const cleared = t.alarms.cleared;
+    t.restart();
+    await t.site.tick();                                               // the first good poll of a run clears nothing that stands
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual([LATE]);
+    expect(t.alarms.cleared).toBe(cleared);
+    expect(t.relays).toHaveLength(1);
+    expect(t.thread()[0]).toMatchObject({ late: true, lateAlarm: true });
+    expect(talkFileProblem(JSON.parse(readFileSync(t.store.talk.path, "utf8")))).toBeNull();
+    await t.answer(1, { reply_to: t.his.id });
+    await t.site.talkTick();
+    expect(t.alarms.cleared).toBe(cleared + 1);
+  });
+
+  test("a reminder whose line couldn't go is tried again, and goes once", async () => {
+    const t = await had();
+    const d = (t.site as any).d;
+    let fail = true;
+    d.relay = (text: string) => { if (fail) throw new Error("queue full"); t.relays.push(text); };
+    t.r.later(ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect(t.relays).toEqual([]);
+    expect(t.thread()[0].reminded).toBeUndefined();
+    fail = false;
+    await t.site.talkTick();
+    await t.site.talkTick();
+    expect(t.relays).toHaveLength(1);
+  });
+
+  test("talk.json's new marks are his alone, and each is checked", () => {
+    const base = { id: "1", from: "you", at: "2026-12-12T10:00:00.000Z", about: null, text: "x", key: "k", nonce: "n" };
+    const f = (e: object) => ({ v: 1, entries: [e], said: {} });
+    expect(talkFileProblem(f({ ...base, got: true, gotAt: 1, reminded: 2, lateAlarm: true, late: true }))).toBeNull();
+    expect(talkFileProblem(f({ ...base, reminded: "soon" }))).not.toBeNull();
+    expect(talkFileProblem(f({ ...base, lateAlarm: 1 }))).not.toBeNull();
+    expect(talkFileProblem(f({ ...base, from: "cain", nonce: null, late: true }))).not.toBeNull();
+    expect(talkFileProblem(f({ ...base, from: "cain", nonce: null, reminded: 1 }))).not.toBeNull();
   });
 });

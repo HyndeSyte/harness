@@ -274,7 +274,10 @@ upload due. (surface/README.md, Answering from the site.)
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in
 `/data/site-talk/in` until Cain's session has it: it never expires, and one alarm reaches your phone after 10 minutes.
 Cain's replies to it are read back from Discord and join the conversation, sealed for each device you added (at most
-the last 40 messages, 30 days and 128 KB). It is never your go: what needs your tap still gets its card, and a calendar
+the last 40 messages, 30 days and 128 KB). Only a reply to that message joins it. If Cain's session has had it 10 minutes
+and no answer is threaded to it, the link reminds Cain once, naming the copy to reply to, and your site says "No answer here
+yet. Cain has been reminded; it may be in Discord." until one joins; still none 10 minutes later, one alarm reaches your
+phone. Both marks are kept in `talk.json`, so a restart neither repeats them nor loses one. It is never your go: what needs your tap still gets its card, and a calendar
 change is still asked for in Discord. (surface/README.md, Talking to Cain on the site.)
 
 **Answering from your site (0.28.0).** A question of Cain's, a Ship card and a calendar card that asks you to

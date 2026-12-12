@@ -5,6 +5,8 @@ import { canonical, toBase64 } from "./canonical";
 import {
   boxProblem,
   type Entry,
+  entryBody,
+  lateOf,
   makeBoxPair,
   messageBytes,
   messageProblem,
@@ -120,6 +122,20 @@ describe("the thread", () => {
       const s = await sealEntry(home.pair.privateKey, entry(over), { [DEV]: await rawOf(a.publicKey) });
       expect((await openEntry(a.privateKey, home.raw, DEV, s))?.got).toBe(got);
     }
+  });
+
+  test("his own entry, Cain's session having had it with no answer threaded to it, says so (late); only his, only once got", async () => {
+    const home = await pi();
+    const a = await makeBoxPair();
+    const box = { [DEV]: await rawOf(a.publicKey) };
+    const open = async (over: Partial<Entry>) => openEntry(a.privateKey, home.raw, DEV, await sealEntry(home.pair.privateKey, entry(over), box));
+    expect(await open({ from: "you", nonce: NONCE, got: true, late: true })).toMatchObject({ got: true, late: true });
+    for (const over of [{ from: "you", nonce: NONCE, got: true }, { from: "you", nonce: NONCE, got: true, late: false }, { from: "you", nonce: NONCE, late: true }, { from: "cain", got: true, late: true }] as Partial<Entry>[])
+      expect((await open(over))?.late).toBeUndefined();
+    // An entry that never was late seals its body exactly as before.
+    expect(Object.keys(entryBody(entry({ from: "you", nonce: NONCE, got: true })))).toEqual(["from", "about", "text", "nonce", "got"]);
+    expect(lateOf({ from: "you", got: true, late: true })).toBe(true);
+    expect(lateOf({ from: "you", got: false, late: true })).toBe(false);
   });
 
   test("a key moved to another device, or another entry, or a changed id or time, doesn't open", async () => {

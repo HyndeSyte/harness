@@ -5,6 +5,7 @@
 - The last part of talking to Cain from your site: a message you send there now reaches Cain. Your site itself offers it once its own new version is put up, right after this update.
 - A message waits at home until Cain has it, however long that takes, and goes to his next session if one ends first. Your site says where it is: "Home has it. Waiting for Cain.", then "Cain has it". If one waits 10 minutes, your phone tells you once.
 - Cain's answers show on every device you added, word for word as they went out in Discord, however long. If he edits one, your site shows the edit. If Discord won't give an answer's words for 10 minutes, your site says to read it there.
+- If Cain has had a message of yours from your site for 10 minutes and no answer is threaded to it, he is reminded once to answer it there, and your site says "No answer here yet. Cain has been reminded; it may be in Discord." instead of "Cain has it". Still none 10 minutes later, your phone tells you once. An answer that comes later shows as usual.
 - What you write on your site is never your OK: anything that needs your tap still gets its card. A calendar change still has to be asked for in Discord, and Cain says so.
 - When you answer a question of Cain's in words, he now has to name your own Discord message that did it, and the link reads it. A thumbs up or check on the question still works, as long as it's still there.
 

@@ -267,7 +267,7 @@ function ThreadLine({ line, onAgain, canAgain }: { line: Line; onAgain: (nonce: 
   const about = line.kind === "sent" ? line.sent.about : line.about;
   const words = line.kind === "sent" ? line.sent.text : line.text;
   const at = line.kind === "sent" ? line.sent.sent : line.at;
-  const status = line.kind === "sent" ? line.status.text : line.got === null ? null : gotLine(line.got);
+  const status = line.kind === "sent" ? line.status.text : line.got === null ? null : gotLine(line.got, line.late === true);
   const who = yours ? "You" : "Cain";
   const id = line.kind === "sent" ? `talk-sent-${line.sent.nonce}` : `talk-line-${line.id}`;
   return (
