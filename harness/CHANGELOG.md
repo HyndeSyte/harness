@@ -1,12 +1,25 @@
 # Changelog
 
-## 0.28.3
+## 0.28.5
 
 - **A read-only trial of judging your mail from context.** With the new `mail_judge` setting on (it is off until you turn it on), Harness reads each new email in your inbox and makes one call: it needs you, it belongs on the calendar, it could be filed, or it should be left alone. It judges from who sent it and its first lines. Nothing is done with a call: no label, star, archive, draft, calendar entry or message.
 - **Little leaves the Pi.** For each email: who sent it, the day it was sent and the first 600 characters of its text, to the same pinned Claude model Harness already uses. The subject is not sent, and nothing more of an email is ever sent. Harness keeps a hash, the call and its score, never the sender, subject or text; where an email sits in your mailbox is kept only for the three days until its call is scored.
 - **Every call is checked against the signs you left.** Three days later, a reply, star or forward that came after the call, or a date found in the same email, counts for the call or against it. These are hints, not proof: an email with no sign, or one that has left your inbox, counts as "no sign either way". The status page shows the counts. No email is named there or in the log.
 - **Spend is capped at $5 a month, and held to it.** Before each read Harness sets aside the most that read could cost and asks the model no more often than that; a read cut short by a restart, or an attempt whose charge can't be known, stays counted as spent.
 - **A stopped trial says so.** The status page shows the last good read and check, how many calls are waiting, and why it isn't judging when it isn't. Calls already made are still scored when judging is stopped. A failure that lasts six hours is told to you like any other input that stops.
+
+## 0.28.4
+
+- **The drop-off block covers the drive home too.** It used to end when you reach the school, so the drive home showed as free time. Now it runs until you're home, as the pickup block already does. If you go straight from the school to an appointment, the block ends at the school and that appointment's own drive block starts there, as before. Drop-off blocks already on your calendar get the longer time at the first sync after the update.
+
+## 0.28.3
+
+- **School runs are back on your Gmail calendar.** Since the new calendar sync came on, the school days made no drop-off or pickup blocks. The cause: the sync treated every Family event that you asked Cain to add, the school days among them, as one of its own copies, and made nothing from them. Now an event you asked for is treated like any other event on Family. Only the copies and blocks the sync makes itself are left alone, so a block never makes another block.
+- **Both runs, every school day, for this week and next only.** Each school day gets a drop-off and a pickup block with the drive time, as you asked on Dec 10. They go on only for this week and next, as you asked on Nov 28, and each new week's are added when it becomes next week. A week that is over gets no new ones. A run you delete by hand stays off.
+- **An appointment in the way means the other parent has that run.** When one of your own appointments, or a Family event you go to, is going on at drop-off or pickup time, or leaves too little time to drive to or from the school, that run gets no block and you aren't told about it. Your appointment's own drive blocks stay as they are, and the other run that day is still yours. If the appointment later moves out of the way, the run comes back; if one is put over a run that is already on, that run comes off. An event with no place counts too, and so does one that began the day before.
+- **Two schools too far apart to do both.** If two school runs at different places leave less time between them than the drive, the first stays, the later one gets no block, and you get one message saying which run was left off and why.
+- **Other events you asked to add to Family count too.** If one is something you go to, or one where you have the kids, it now gets its block and drive time like any other Family event. An all-day one gets none, as before. One that isn't sorted yet and falls in work hours shows as "Maybe busy" until it is.
+- **An event you asked for on both calendars shows as busy twice over the same time.** Nothing marks the two as one event, and guessing could hide a real one, so neither is left out. The drives are not doubled.
 
 ## 0.28.2
 

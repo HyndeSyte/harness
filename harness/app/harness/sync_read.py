@@ -33,7 +33,10 @@ MAX_PAGES = 400                       # Google pages of up to 2500 events, at mo
 OURS_MARKS = frozenset({"family_gmail", "onesync"})   # derived blocks only: his asked-for adds (cm) and mail dates are his own
 _OURS_GOOGLE_ID = re.compile(r"(hb|hs)[0-9a-v]{32}")
 _OUR_SYNC_ID = re.compile(r"hs[0-9a-v]{32}")                       # sync_write's Google ids
-OURS_UID_PREFIXES = ("hx-", "hs-", "hm-")                          # Family events this App made
+# Family: derived copies only (family_copy.py and family_add.py, sync_write.py). An event he asked the App to
+# add (calendar_change.py, "hm-") is his own, a source like any other on Family, as "cm" is on Google.
+OURS_UID_PREFIXES = ("hx-", "hs-")
+TEST_MARK = "X-HARNESS-SMOKE"         # calendar_change's test events of the check after installing: never a source
 ANSWERS = {"accepted": "ACCEPTED", "declined": "DECLINED", "tentative": "TENTATIVE",
            "needsaction": "NEEDS-ACTION"}
 
@@ -409,10 +412,12 @@ def read_family(client, cursor: dict, *, full: bool = False) -> Read:
 
 
 def _ours_family(raw: str) -> set[str]:
-    """The uids in this resource that this App made: its marker, or a uid of its own form."""
+    """The uids in this resource that nothing is derived from: a copy this App derived (its marker, which
+    only the copies' builders in caldav.py write, or a uid of a copy's form), or one of its own test events."""
     _, events = ical.parse_calendar(raw)
     return {ev.uid for ev in events
-            if ev.uid.startswith(OURS_UID_PREFIXES) or ev.first(caldav.MARKER) is not None}
+            if ev.uid.startswith(OURS_UID_PREFIXES) or ev.first(caldav.MARKER) is not None
+            or ev.first(TEST_MARK) is not None}
 
 
 def expand_family(view: dict[str, str], start: datetime, end: datetime, tz: str,

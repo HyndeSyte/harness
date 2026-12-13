@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import random
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
 
 import message_rules
 from harness import family_copy
-from harness.sync_model import (ATTEND, COPY, DRIVE_BACK, DRIVE_THERE, FAMILY, IMPOSSIBLE, KIDS, MAYBE, PERSONAL,
+from harness.sync_model import (ATTEND, COPY, DRIVE_BACK, DRIVE_THERE, FAMILY, IMPOSSIBLE, KIDS, MAYBE, PERSONAL, RUN_OFF,
                                 SCHOOL_DROP, SCHOOL_PICK, TRIP, UNCLASSIFIED, UNPLACED, Src, want_key)
 from harness.sync_plan import Cfg, World, parse_work_hours, plan
 
@@ -25,6 +25,7 @@ ME = "dane@gmail.com"
 CFG = Cfg(name="Dane", tz=TZ, home=HOME, work_days=frozenset(range(5)), work_start=time(8),
           work_end=time(17), school_place=SCHOOL)
 NOW = datetime(2026, 10, 1, tzinfo=Z)
+DEC_14 = datetime(2026, 12, 14, tzinfo=Z)      # a Monday: school runs go on for this week and the next
 PLACES = {HOME: HOME, SCHOOL: SCHOOL, CLINIC: CLINIC, GYM: GYM, FAR: FAR, "Zoom": "online"}
 DRIVES = {frozenset({HOME, SCHOOL}): 10, frozenset({HOME, CLINIC}): 20, frozenset({SCHOOL, CLINIC}): 12,
           frozenset({HOME, GYM}): 25, frozenset({CLINIC, GYM}): 40}
@@ -119,7 +120,7 @@ def test_trip_is_one_block_and_quiets_copies_school_runs_and_drives():
     school = fam("sch", "School", at(15, 8), at(15, 15))
     kids = fam("kid", "Alyssa haircut", at(15, 13), at(15, 14))
     after = mine("pt2", "PT", at(17, 10), at(17, 11), CLINIC)   # the day after the trip: local again
-    p = run([STAY, FLIGHT, doctor, after], [school, kids], {school.key: "school", kids.key: "kids"})
+    p = run([STAY, FLIGHT, doctor, after], [school, kids], {school.key: "school", kids.key: "kids"}, now=DEC_14)
     trip = p.wants[k(TRIP, STAY)]
     assert (trip.cal, trip.role, trip.all_day) == (FAMILY, TRIP, True)
     assert (trip.start, trip.end, trip.day) == (date(2026, 12, 14), date(2026, 12, 17), "2026-12-14")
@@ -269,18 +270,53 @@ def test_no_issue_for_an_event_already_started():
 
 def test_school_runs_from_home():
     school = fam("s", "School", at(16, 8), at(16, 15))
-    p = run(family=[school], classes={school.key: "school"})
-    assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8))
+    p = run(family=[school], classes={school.key: "school"}, now=DEC_14)
+    assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8, 15))
     assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 14, 45), at(16, 15, 15))
     assert p.wants[k(SCHOOL_DROP, school, "drop")].title == "Busy (school drop-off)"
     assert p.wants[k(SCHOOL_PICK, school, "pick")].title == "Busy (school pickup)"
     assert len(p.wants) == 2 and not p.issues
 
 
+def test_a_drop_off_covers_the_drive_home_unless_he_goes_straight_on():
+    """0.28.4 (Dane, Dec 13): the drive home after a drop-off is blocked, as it is after a pickup."""
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    drop, classes = k(SCHOOL_DROP, school, "drop"), {school.key: "school"}
+    # Time to go home first: 10 home and 20 out, with 60 between. Both drives, and no overlap.
+    late = mine("pt", "PT", at(16, 9), at(16, 10), CLINIC)
+    p = run([late], [school], classes, now=DEC_14)
+    assert span(p, drop) == (at(16, 7, 45), at(16, 8, 15))
+    assert span(p, k(DRIVE_THERE, late, "there")) == (at(16, 8, 30), at(16, 9))
+    # 30 between: a round trip home takes exactly that. Rounded up, the drive out waits for the drive home.
+    tight = mine("pt", "PT", at(16, 8, 30), at(16, 9, 30), CLINIC)
+    p = run([tight], [school], classes, now=DEC_14)
+    assert span(p, drop) == (at(16, 7, 45), at(16, 8, 15))
+    assert span(p, k(DRIVE_THERE, tight, "there")) == (at(16, 8, 15), at(16, 8, 30))
+    # 20 between: straight on, so the block ends at the school and his own drive starts no earlier.
+    soon = mine("pt", "PT", at(16, 8, 20), at(16, 9, 30), CLINIC)
+    p = run([soon], [school], classes, now=DEC_14)
+    assert span(p, drop) == (at(16, 7, 45), at(16, 8))
+    assert span(p, k(DRIVE_THERE, soon, "there")) == (at(16, 8, 5), at(16, 8, 20))
+
+
+def test_a_drop_off_with_one_drive_not_known_yet():
+    """No way home kept yet: the block still holds the way there, and it is said. No way there: no block.
+    The pickup is off by hand, so the drop-off is the day's last stop and its way home is looked up."""
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    off = frozenset({(SCHOOL_PICK, "2026-12-16", school.key)})
+    world = World([], [school], {school.key: "school"}, off, CFG, DEC_14)
+    for missing, block in (((SCHOOL, HOME), (at(16, 7, 45), at(16, 8))), ((HOME, SCHOOL), None)):
+        p = plan(world, place=PLACES.get,
+                 drive=lambda a, b: None if (a, b) == missing else DRIVES.get(frozenset({a, b})))
+        key = k(SCHOOL_DROP, school, "drop")
+        assert (span(p, key) if key in p.wants else None) == block
+        assert f"{UNPLACED}|{school.key}" in p.issues
+
+
 def test_school_pickup_from_his_last_stop():
     school = fam("s", "School", at(16, 8), at(16, 15))
     pt = mine("pt", "PT", at(16, 14), at(16, 14, 40), CLINIC)
-    p = run([pt], [school], {school.key: "school"})
+    p = run([pt], [school], {school.key: "school"}, now=DEC_14)
     # 20 minutes after PT; home and back to school would take 30: straight on, 12 rounds to 15.
     assert k(DRIVE_BACK, pt, "back") not in p.wants
     assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 14, 45), at(16, 15, 15))
@@ -289,7 +325,7 @@ def test_school_pickup_from_his_last_stop():
 def test_already_at_school_pickup_has_no_drive_in():
     school = fam("s", "School", at(18, 8), at(18, 15))
     teach = mine("t", "Computer class", at(18, 8), at(18, 15), SCHOOL)
-    p = run([teach], [school], {school.key: "school"})
+    p = run([teach], [school], {school.key: "school"}, now=DEC_14)
     assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(18, 7, 45), at(18, 8))
     assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(18, 15), at(18, 15, 15))
     assert not [w for w in p.wants.values() if w.source == teach.key and w.cal == PERSONAL]
@@ -297,10 +333,221 @@ def test_already_at_school_pickup_has_no_drive_in():
 
 def test_school_with_no_place_known_is_an_issue():
     school = fam("s", "School", at(16, 8), at(16, 15))
-    p = run(family=[school], classes={school.key: "school"}, cfg=Cfg(**{**CFG.__dict__, "school_place": ""}))
+    p = run(family=[school], classes={school.key: "school"}, cfg=Cfg(**{**CFG.__dict__, "school_place": ""}),
+            now=DEC_14)
     assert p.wants == {}
     assert p.issues[f"{UNPLACED}|{school.key}"].detail == (
         "No drive time for the school drop-off on Wed Dec 16 at 8:00 AM: the place isn't known yet.")
+
+
+def test_school_runs_go_on_for_this_week_and_next_only():
+    """0.28.3, his rule of Nov 28: both runs every school day, only for this week and next."""
+    days = {d: fam(f"s{d}", "School", at(d, 8), at(d, 15)) for d in (9, 10, 15, 18, 20, 21, 22, 29)}
+    classes = {s.key: "school" for s in days.values()}
+
+    def run_days(now):
+        p = run(family=days.values(), classes=classes, now=now)
+        assert not p.issues
+        drops = {w.source for w in p.wants.values() if w.role == SCHOOL_DROP}
+        assert drops == {w.source for w in p.wants.values() if w.role == SCHOOL_PICK} and len(p.wants) == 2 * len(drops)
+        return {d for d, s in days.items() if s.key in drops}
+    # Wednesday Dec 9: this week ends Sunday Dec 13 and next week Sunday Dec 20.
+    assert run_days(at(9, 12)) == {9, 10, 15, 18, 20}
+    assert run_days(at(13, 23, 59)) == {9, 10, 15, 18, 20}      # the same on that Sunday night
+    assert run_days(at(14, 0)) == {15, 18, 20, 21, 22}   # Monday: the week of Dec 21 is next week, last week is over
+
+
+def test_the_school_window_is_this_monday_up_to_the_monday_after_next_wherever_the_times_are_written():
+    """Half open, by his own midnight: the first moment of this Monday is in, the first of the Monday after
+    next is out, and a school day written in another zone is judged by the same moment."""
+    tokyo = ZoneInfo("Asia/Tokyo")
+    edges = {"last Sunday night": (at(13, 23, 59), False), "this Monday": (at(14, 0), True),
+             "next Sunday night": (at(27, 23, 59), True), "the Monday after next": (at(28, 0), False)}
+    for zone in (Z, UTC, tokyo):
+        for name, (start, wanted) in edges.items():
+            s = fam("s", "School", start.astimezone(zone), (start + timedelta(hours=6)).astimezone(zone))
+            for now in (at(14, 0), at(16, 12), at(20, 23, 59)):
+                p = run(family=[s], classes={s.key: "school"}, now=now)
+                assert bool(p.wants) is wanted and not p.issues, (name, zone, now)
+
+
+def test_a_run_of_last_week_already_on_gmail_is_followed_and_never_a_new_one_made():
+    sunday = fam("s", "School", at(13, 8), at(13, 15))
+    classes, monday = {sunday.key: "school"}, at(14, 0, 5)
+    assert run(family=[sunday], classes=classes, now=monday).wants == {}
+    pick = k(SCHOOL_PICK, sunday, "pick")
+    p = run(family=[sunday], classes=classes, now=monday, kept={pick})
+    assert set(p.wants) == {pick}
+    assert p.wants[pick] == run(family=[sunday], classes=classes, now=at(13, 12)).wants[pick]     # as it was
+
+
+# -- a school run one of his appointments is in the way of: the other parent has it (0.28.3) ---------------
+
+def _without_school(personal, family=(), classes=None):
+    return run(personal, family, classes, now=DEC_14)
+
+
+@pytest.mark.parametrize("start,end,place,gone,why", [
+    ((7, 30), (8, 30), CLINIC, "drop", "going on at the school day's start"),
+    ((7, 0), (7, 50), CLINIC, "drop", "ends 10 minutes before; the drive from there takes 12"),
+    ((7, 0), (7, 55), "", "drop", "a call that ends 5 minutes before; the drive from home takes 10"),
+    ((7, 0), (7, 55), HOME, "drop", "the same at home"),
+    ((8, 5), (9, 0), CLINIC, "drop", "starts 5 minutes after; the drive there from the school takes 12"),
+    ((14, 30), (15, 30), CLINIC, "pick", "going on at the school day's end"),
+    ((7, 0), (7, 48), CLINIC, "", "ends in good time: 12 minutes for a 12 minute drive"),
+    ((7, 0), (7, 50), "", "", "a call that ends in good time"),
+    ((8, 5), (9, 0), "", "", "a call after the drop-off: he goes straight on"),
+    ((8, 0), (15, 0), SCHOOL, "", "at the school itself: he is there"),
+    ((10, 0), (11, 0), CLINIC, "", "hours from either run"),
+])
+def test_an_appointment_in_the_way_of_a_school_run_gives_it_to_the_other_parent(start, end, place, gone, why):
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    appt = mine("a", "Checkup", at(16, *start), at(16, *end), place)
+    p = run([appt], [school], {school.key: "school"}, now=DEC_14)
+    runs = {w.role for w in p.wants.values() if w.source == school.key}
+    assert runs == {SCHOOL_DROP, SCHOOL_PICK} - {{"drop": SCHOOL_DROP, "pick": SCHOOL_PICK}.get(gone)}, why
+    assert not [i for i in p.issues.values() if i.kind == IMPOSSIBLE], why
+    if gone:
+        # The appointment's own copy and drives are exactly those of a day with no school day at all.
+        alone = _without_school([appt])
+        his = {k: w for k, w in p.wants.items() if w.source == appt.key}
+        assert his == alone.wants, why
+
+
+def test_a_run_given_to_the_other_parent_is_no_stop_and_the_days_other_run_stands():
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    pt = mine("pt", "PT", at(16, 8), at(16, 9), CLINIC)
+    alone = _without_school([pt])
+    assert {w.role for w in alone.wants.values()} == {COPY, DRIVE_THERE, DRIVE_BACK}
+    p = run([pt], [school], {school.key: "school"}, now=DEC_14)
+    assert {k: w for k, w in p.wants.items() if w.source == pt.key} == alone.wants
+    assert [w.role for w in p.wants.values() if w.source == school.key] == [SCHOOL_PICK]
+    assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 14, 45), at(16, 15, 15)) and not p.issues
+
+
+def test_a_family_event_he_goes_to_in_the_way_counts_too_and_a_declined_one_of_his_doesnt():
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    fair = fam("f", "Science fair", at(16, 14), at(16, 16), GYM)
+    p = run(family=[school, fair], classes={school.key: "school", fair.key: "attend"}, now=DEC_14)
+    assert [w.role for w in p.wants.values() if w.source == school.key] == [SCHOOL_DROP] and not p.issues
+    assert k(DRIVE_BACK, fair, "back") in p.wants and k(DRIVE_THERE, fair, "there") in p.wants
+    no = mine("n", "Offsite", at(16, 7), at(16, 9), CLINIC, partstat="DECLINED")
+    p = run([no], [school], {school.key: "school"}, now=DEC_14)
+    assert {w.role for w in p.wants.values() if w.source == school.key} == {SCHOOL_DROP, SCHOOL_PICK}
+
+
+def test_a_family_event_he_attends_with_no_place_is_in_the_way_too():
+    """He is taken then, whether or not it says where: only its drives need a place."""
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    show = fam("f", "Class show", at(16, 14, 30), at(16, 15, 30))
+    p = run(family=[school, show], classes={school.key: "school", show.key: "attend"}, now=DEC_14)
+    assert [w.role for w in p.wants.values() if w.source == school.key] == [SCHOOL_DROP] and not p.issues
+    # One the kids are at without him, or nothing to him, is in no run's way.
+    for cls in ("kids", "none"):
+        p = run(family=[school, show], classes={school.key: "school", show.key: cls}, now=DEC_14)
+        assert {w.role for w in p.wants.values() if w.source == school.key} == {SCHOOL_DROP, SCHOOL_PICK}
+
+
+@pytest.mark.parametrize("make,end,gone,why", [
+    (mine, (9, 0), True, "still on at drop-off"),
+    (mine, (7, 50), True, "ends 10 minutes before; the drive from there takes 12"),
+    (mine, (6, 0), False, "over in good time"),
+    (fam, (9, 0), True, "a Family event he attends, still on at drop-off"),
+])
+def test_something_that_began_the_day_before_is_in_the_way(make, end, gone, why):
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    night = make("n", "Sleep study", at(15, 21), at(16, *end), CLINIC)
+    family, personal = ([school, night], []) if make is fam else ([school], [night])
+    p = run(personal, family, {school.key: "school", night.key: "attend"}, now=DEC_14)
+    assert {w.role for w in p.wants.values() if w.source == school.key} == \
+        ({SCHOOL_PICK} if gone else {SCHOOL_DROP, SCHOOL_PICK}), why
+    assert not p.issues, why
+
+
+# -- two school runs at different places (0.28.3) ----------------------------------------------------------
+
+def two_schools(second_start=(8, 5), second_end=(16, 0)):
+    """One school day at SCHOOL, one at CLINIC, 12 minutes apart by car."""
+    a = fam("a", "School", at(16, 8), at(16, 15), SCHOOL)
+    b = fam("b", "Preschool", at(16, *second_start), at(16, *second_end), CLINIC)
+    return a, b, {a.key: "school", b.key: "school"}
+
+
+def test_a_second_school_run_he_cant_reach_gives_no_block_and_one_issue():
+    a, b, classes = two_schools()
+    gym = mine("g", "Training", at(16, 9), at(16, 10), GYM)                  # the neighbouring appointment
+    alone = run([gym], [a], classes, now=DEC_14)                             # the day with no second school
+    p = run([gym], [a, b], classes, now=DEC_14)
+    assert k(SCHOOL_DROP, b, "drop") not in p.wants
+    [issue] = p.issues.values()
+    assert (issue.key, issue.kind, issue.due) == (f"{RUN_OFF}|{b.key}|drop", RUN_OFF, DEC_14)     # due at once
+    assert issue.detail == (
+        "I left one school run off your calendar: the drop-off for Preschool on Wed Dec 16 at 8:05 AM. It's too "
+        "close to the drop-off for School at 8:00 AM: the drive between them takes 12 minutes, and there are 5 "
+        "minutes between.")
+    assert "\u2014" not in issue.detail and message_rules.verdict(message_rules.check(issue.detail)) == "pass"
+    # Nothing near it knows it was there: the first drop-off and the appointment's drives are as without it.
+    for key in (k(SCHOOL_DROP, a, "drop"), k(DRIVE_THERE, gym, "there"), k(DRIVE_BACK, gym, "back")):
+        assert p.wants.get(key) == alone.wants.get(key)
+    # The pickups are an hour apart: both are his.
+    assert {k(SCHOOL_PICK, a, "pick"), k(SCHOOL_PICK, b, "pick")} <= set(p.wants)
+
+
+def test_the_issue_names_the_moment_of_the_run_it_is_about():
+    a, b, classes = two_schools((9, 0), (15, 5))
+    p = run(family=[a, b], classes=classes, now=DEC_14)
+    assert k(SCHOOL_PICK, b, "pick") not in p.wants and k(SCHOOL_DROP, b, "drop") in p.wants
+    assert "the pickup for Preschool on Wed Dec 16 at 3:05 PM" in p.issues[f"{RUN_OFF}|{b.key}|pick"].detail
+    # Still said while the school day is on, and not once the run itself is over.
+    assert run(family=[a, b], classes=classes, now=at(16, 12)).issues
+    assert not run(family=[a, b], classes=classes, now=at(16, 15, 5)).issues
+
+
+def test_both_runs_left_off_are_both_said():
+    a, b, classes = two_schools((8, 5), (15, 5))
+    assert set(run(family=[a, b], classes=classes, now=DEC_14).issues) == {
+        f"{RUN_OFF}|{b.key}|drop", f"{RUN_OFF}|{b.key}|pick"}
+
+
+def test_taking_the_first_run_off_by_hand_gives_him_the_second():
+    a, b, classes = two_schools()
+    p = run(family=[a, b], classes=classes, now=DEC_14, exceptions={(SCHOOL_DROP, "2026-12-16", a.key)})
+    assert k(SCHOOL_DROP, a, "drop") not in p.wants and not p.issues
+    assert span(p, k(SCHOOL_DROP, b, "drop")) == (at(16, 7, 35), at(16, 8, 35))         # 20 each way, so 30
+
+
+def test_two_schools_within_reach_or_at_one_place_give_both_runs():
+    for start in ((8, 12), (8, 30)):
+        a, b, classes = two_schools(start)
+        p = run(family=[a, b], classes=classes, now=DEC_14)
+        assert {k(SCHOOL_DROP, a, "drop"), k(SCHOOL_DROP, b, "drop")} <= set(p.wants) and not p.issues
+    a = fam("a", "School", at(16, 8), at(16, 15), SCHOOL)
+    b = fam("b", "Preschool", at(16, 8, 5), at(16, 15, 5), SCHOOL)
+    assert not run(family=[a, b], classes={a.key: "school", b.key: "school"}, now=DEC_14).issues
+
+
+def test_no_time_is_still_said_for_what_isnt_a_school_run():
+    first = mine("a", "Checkup", at(16, 9), at(16, 10), CLINIC)
+    second = mine("b", "Training", at(16, 10, 10), at(16, 11), GYM)       # 40 minutes away, 10 to get there
+    p = run([first, second], now=DEC_14)
+    assert [i.kind for i in p.issues.values()] == [IMPOSSIBLE]
+
+
+# -- an event he asked for on both calendars ---------------------------------------------------------------
+
+@pytest.mark.parametrize("his", [
+    mine("u1", "Recital", at(16, 18), at(16, 19), GYM, ext_id="cm" + "b2" * 16),
+    mine("u1", "Recital", at(16, 18), at(16, 19), GYM),
+])
+def test_a_family_event_is_never_left_out_for_looking_like_one_of_his(his):
+    """Nothing says two alike are one event, so both are planned. He is busy twice over one time, and the
+    drives aren't doubled."""
+    recital = fam("hm-" + "a1" * 16, "Recital", at(16, 18), at(16, 19), GYM)
+    p = run([his], [recital], {recital.key: "attend"})
+    assert span(p, k(ATTEND, recital)) == (at(16, 18), at(16, 19)) and not p.issues
+    drives = sorted((w.role, w.start, w.end) for w in p.wants.values() if w.role in (DRIVE_THERE, DRIVE_BACK))
+    alone = run([his])
+    assert drives == sorted((w.role, w.start, w.end) for w in alone.wants.values()) and len(drives) == 2
 
 
 # -- rule 8: exceptions ------------------------------------------------------------------------------
