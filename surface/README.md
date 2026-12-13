@@ -492,8 +492,8 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   Needs you shows Answer from here. One tap asks for a passkey (Face ID or Windows Hello, on `RP_ID`, ES256
   only, no attestation), makes the device key (WebCrypto P-256, not extractable, kept in IndexedDB), signs the
   enrollment with it and posts it to `POST /devices`. What it shows next comes only from the signed snapshot's
-  `pending` (`app/src/answers.ts` `enrollmentOf`): while it is null, "Waiting for home to send the card to
-  Discord"; once it holds this device's id and the code this device worked out, the six-digit code and "Check
+  `pending` (`app/src/answers.ts` `enrollmentOf`): while it is null, "Your code shows here within a minute or
+  two, to check against the card in Discord. This page catches up by itself, so there's no need to start over."; once it holds this device's id and the code this device worked out, the six-digit code and "Check
   Discord: tap Add it on the card showing this same code."; when it holds another id, or this id with another
   code, "Another device is waiting for your OK in Discord. Tap No on that card, then start over here.", with
   Start over; and once this device's own enrollment has left `pending` without being added (his No), or its 30
@@ -531,6 +531,10 @@ without one of those devices' box keys, so no word filter runs on it.
   answer threaded to it carries `late: true` in its sealed body (only then, so others seal as before) and shows "No
   answer here yet. Cain has been reminded; it may be in Discord." until one joins; the link reminds Cain once, and raises
   the App's alarm once if none joins 10 minutes after that (`cain/rootfs/opt/cain/link/site.ts` answerWatch).
+- **When Send is on.** On a device he added, at once while nothing has been said yet: each message carries the
+  device's box key, so home can seal the answer for it. Once there is a conversation, a device that can't open its newest
+  entry posts a box note and waits until home has sealed the thread for it (home doesn't list the note as a result).
+  `cain/tests/site-first-message.test.ts` runs home's code and the site's rule together.
 - **Nothing expires on the way to Cain.** The link leaves each message in `/data/site-talk/in/<tag>.json`. The broker
   (`cain/rootfs/opt/cain/discord/site-in.ts`) hands his session the oldest, and its next look 2 seconds later, with the
   same connection still up, renames the file to `<tag>.got`, the receipt. A connection that ended first had none, so
