@@ -35,6 +35,7 @@ CLS_UNKNOWN = ""
 UNPLACED = "unplaced"
 IMPOSSIBLE = "impossible"
 UNCLASSIFIED = "unclassified"
+RUN_OFF = "run_off"               # a school run left off for another one: he is told, once
 
 
 @dataclass(frozen=True)
