@@ -26,6 +26,23 @@ Two things the spec leaves open, settled here:
     a drive straight on from the last stop starts no earlier than that stop ends. A drive there never
     starts before the previous stop's drive back ends (0.28.1): in a gap too tight for both rounded
     drives, the drive there is cut short (or left out) rather than overlapping it.
+  * School runs go on for the school days of this week and next only (0.28.3: his rule of Nov 28,
+    family_gmail.school_horizon, the one the old copier kept): from this Monday at midnight up to, not
+    including, the Monday that follows next week. A later school day gets no run yet, and no issue; its runs
+    come once that week is next week. An earlier one never gets a new run; one already on Gmail (in
+    World.kept) is followed for as long as its day is read, like every other block.
+  * A school run something he goes to is in the way of is the other parent's (0.28.3: the old copier's
+    rule, family_gmail._ties_him_up and FamilyGmail._too_far, in this planner's measures; see _in_the_way).
+    It gives no block and no issue and is no stop: every other block of the day comes out as if that run
+    weren't there. The day's other run is judged on its own. So is a run he took off by hand.
+  * A drop-off's block covers the drive home too, as a pickup's does (0.28.4: Dane, Dec 13). When he goes
+    straight on to another stop it ends at the school, and that stop's own drive starts there.
+  * Two school runs at different places with less time between them than the drive (0.28.3): which one is his
+    can't be told, so the first stays, the later one gets no block and is no stop, and he is told once
+    (RUN_OFF, which the engine sends him). Taking the first one off by hand gives him the later one.
+  * An event he asked for on both calendars (0.28.3) is planned from each: nothing the App keeps says the two
+    are one, and a guess could hide a real one. Alike, they give one "Busy (family)" block more over the same
+    time and no second set of drives (_chain: two stops at one place).
 """
 from __future__ import annotations
 
@@ -37,11 +54,13 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import family_copy
+from .family_gmail import SCHOOL_WEEKS, school_horizon
 from .drive import is_a_call, same_place
 from .sync_model import (ATTEND, CLS_ATTEND, CLS_KIDS, CLS_SCHOOL, CLS_UNKNOWN, COPY, DRIVE_BACK, DRIVE_THERE,
-                         FAMILY, IMPOSSIBLE, KIDS, MAYBE, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, TRIP, UNCLASSIFIED,
+                         FAMILY, IMPOSSIBLE, KIDS, MAYBE, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, TRIP, UNCLASSIFIED,
                          UNPLACED, Issue, Plan, Src, Want, want_key)
 
+NEAR_RUN = 180                 # minutes: an appointment further from a school run than this can't be in its way
 DRIVE_ROUND = 15               # minutes: drive blocks are rounded up to whole quarter hours (Dane, Nov 9)
 ONLINE = "online"              # what place() says for a video or phone event: no drive
 
@@ -100,14 +119,16 @@ class World:
     exceptions: frozenset[tuple[str, str, str]]    # (role, day, source key)
     cfg: Cfg
     now: datetime
-    kept: frozenset[str] = frozenset()             # copies already on Family: want keys and copy keys
+    kept: frozenset[str] = frozenset()             # copies on Family (want keys and copy keys), school runs on Gmail
     held: frozenset[str] = frozenset()             # sources a read couldn't place ("cal|uid"): left as they are
 
 
 # A day's stops, in time order. A school run is two stops at the school: the drop-off at the start
-# (arriving then) and the pickup at the end (leaving then), each a moment, not a stay.
+# and the pickup at the end, each a moment, not a stay. Each one's block holds the drive there and back.
 EVENT, DROP, PICK = "event", "drop", "pick"
 _ORDER = {DROP: 0, EVENT: 1, PICK: 2}
+_RUN_ROLE = {DROP: SCHOOL_DROP, PICK: SCHOOL_PICK}
+_RUN_LEG = {DROP: "drop", PICK: "pick"}
 _FAIL = -1                     # a leg with no block, and an issue said for it
 
 
@@ -138,10 +159,15 @@ def plan(world: World, *, drive: Callable[[str, str], float | None],
 
     trip_days = _copies(out, personal, cfg, zone, world.kept)
     _family_blocks(out, issues, family, world.classes, cfg, zone)
-    stops = _stops(issues, personal, family, world.classes, cfg, zone, trip_days, place)
+    stops = _stops(issues, personal, family, world, zone, trip_days, place)
+    busy = _busy(personal, family, world.classes, stops)
     for day in sorted(stops):
-        _chain(sorted(stops[day], key=_Stop.sort_key), issues, cfg.home, drive)
-        for stop in stops[day]:
+        his = [s for s in stops[day] if s.kind == EVENT or not (
+            (_RUN_ROLE[s.kind], _day(s.src.start, zone), s.src.key) in world.exceptions
+            or _in_the_way(s, busy, cfg.home, drive))]
+        his = _one_run_at_a_time(sorted(his, key=_Stop.sort_key), issues, drive)
+        _chain(his, issues, cfg.home, drive)
+        for stop in his:
             _legs(out, stop, zone)
     if world.exceptions:
         out.wants = {k: w for k, w in out.wants.items()
@@ -194,7 +220,7 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
 def _family_blocks(out: Plan, issues: "_Issues", family: list[Src], classes: dict[str, str], cfg: Cfg,
                    zone: ZoneInfo) -> None:
     for src in family:
-        if not _timed_family(src):
+        if not _timed(src):
             continue
         cls = classes.get(src.key, CLS_UNKNOWN)
         day = _day(src.start, zone)
@@ -231,10 +257,14 @@ def _work_overlap(src: Src, cfg: Cfg, zone: ZoneInfo) -> tuple[datetime, datetim
 
 # -- rules 4, 5 and 6: the day's stops, and the drives between them ------------------------------
 
-def _stops(issues: "_Issues", personal: list[Src], family: list[Src], classes: dict[str, str], cfg: Cfg,
-           zone: ZoneInfo, trip_days: set[date], place: Callable[[str], str | None]) -> dict[date, list[_Stop]]:
+def _stops(issues: "_Issues", personal: list[Src], family: list[Src], world: World, zone: ZoneInfo,
+           trip_days: set[date], place: Callable[[str], str | None]) -> dict[date, list[_Stop]]:
     """Every place he goes, by day, leaving out trip days. One whose place isn't known yet raises
-    an issue and is no stop: the stops around it chain as if it weren't there."""
+    an issue and is no stop: the stops around it chain as if it weren't there. A school day is a stop
+    only when it starts this week or next; one of last week only for a run already on Gmail."""
+    cfg, classes = world.cfg, world.classes
+    until = school_horizon(world.now, cfg.tz)
+    monday = datetime.combine(until.date() - timedelta(weeks=SCHOOL_WEEKS), time(0), zone)
     days: dict[date, list[_Stop]] = {}
 
     def add(kind: str, src: Src, start: datetime, end: datetime, where: str | None, what: str) -> None:
@@ -252,18 +282,85 @@ def _stops(issues: "_Issues", personal: list[Src], family: list[Src], classes: d
             continue
         add(EVENT, src, src.start, src.end, place(src.location.strip()), _name(src))
     for src in family:
-        if not _timed_family(src) or _local(src.start, zone).date() in trip_days:
+        if not _timed(src) or _local(src.start, zone).date() in trip_days:
             continue
         cls = classes.get(src.key, CLS_UNKNOWN)
         if cls == CLS_ATTEND and src.location.strip():
             add(EVENT, src, src.start, src.end, place(src.location.strip()), _name(src))
-        elif cls == CLS_SCHOOL:
+        elif cls == CLS_SCHOOL and _utc(src.start, zone) < _utc(until, zone):
+            runs = [kind for kind in (DROP, PICK) if _utc(src.start, zone) >= _utc(monday, zone)
+                    or want_key(_RUN_ROLE[kind], src.key, _RUN_LEG[kind]) in world.kept]
+            if not runs:
+                continue
             where = place(src.location.strip()) if src.location.strip() else None
             if where in (None, ONLINE):
                 where = cfg.school_place.strip() or None
-            add(DROP, src, src.start, src.start, where, "the school drop-off")
-            add(PICK, src, src.end, src.end, where, "the school pickup")
+            if DROP in runs:
+                add(DROP, src, src.start, src.start, where, "the school drop-off")
+            if PICK in runs:
+                add(PICK, src, src.end, src.end, where, "the school pickup")
     return days
+
+
+def _busy(personal: list[Src], family: list[Src], classes: dict[str, str],
+          stops: dict[date, list[_Stop]]) -> list[tuple[datetime, datetime, str]]:
+    """When he is taken, in UTC, and where: his own timed, busy appointments that he goes to, and the Family
+    events he attends. Whatever day one starts on, and with a place or without one ("": a call, one at home,
+    or a place not known), so this is worked out apart from the stops, which only lend their places."""
+    places = {s.src.key: s.place for day in stops.values() for s in day if s.kind == EVENT}
+    his = [s for s in personal if _timed(s) and s.partstat.upper() in _GOING]
+    his += [s for s in family if _timed(s) and classes.get(s.key, CLS_UNKNOWN) == CLS_ATTEND]
+    return [(_utc(s.start, _UTC), _utc(s.end, _UTC), places.get(s.key, "")) for s in his]
+
+
+def _in_the_way(run: _Stop, busy: list[tuple[datetime, datetime, str]], home: str,
+                drive: Callable[[str, str], float | None]) -> bool:
+    """Whether something he goes to is in the way of this school run, so the other parent has it.
+    The old copier's rule (family_gmail._ties_him_up and FamilyGmail._too_far), with the planner's own drive
+    times in place of its fixed quarter hour:
+      * an appointment going on at the moment of the run (the school day's start or end);
+      * one before it that leaves less than the drive to the school, from its place, or from home when it
+        has no place that is a stop (a call, or one at home);
+      * one after it, at a place, that starts sooner than the drive from the school to it. One with no place
+        after the run doesn't count: he can go straight on.
+    Never one at the school itself (he is there), nor one over NEAR_RUN away. A drive time not known yet
+    takes no run away: a block too many only shows him busy."""
+    at = run.start                                         # a run's start and end are the one moment
+    for start, end, where in busy:
+        if where and same_place(where, run.place):
+            continue
+        if start <= at < end:
+            return True
+        if end <= at:
+            gap, legs = (at - end).total_seconds() / 60, (where or home, run.place)
+        elif where:
+            gap, legs = (start - at).total_seconds() / 60, (run.place, where)
+        else:
+            continue
+        if gap >= NEAR_RUN:
+            continue
+        need = drive(*legs)
+        if isinstance(need, (int, float)) and need > gap:
+            return True
+    return False
+
+
+def _one_run_at_a_time(stops: list[_Stop], issues: "_Issues", drive: Callable[[str, str], float | None]) -> list[_Stop]:
+    """The day's stops without a school run he can't reach from the school run before it, at another place.
+    Which of the two is his can't be told, so the later one is left out, before any drive is worked out, and
+    he is told."""
+    out: list[_Stop] = []
+    last: _Stop | None = None
+    for stop in stops:
+        if stop.kind != EVENT:
+            if last is not None and not same_place(last.place, stop.place):
+                gap, need = (stop.start - last.end).total_seconds() / 60, drive(last.place, stop.place)
+                if isinstance(need, (int, float)) and need > gap:
+                    issues.run_off(stop, last, need, gap)
+                    continue
+            last = stop
+        out.append(stop)
+    return out
 
 
 def _chain(stops: list[_Stop], issues: "_Issues", home: str, drive: Callable[[str, str], float | None]) -> None:
@@ -348,8 +445,9 @@ def _legs(out: Plan, stop: _Stop, zone: ZoneInfo) -> None:
         if stop.back > 0:
             put(DRIVE_BACK, "back", BACK_TITLE, stop.end, stop.end + timedelta(minutes=stop.back))
     elif stop.kind == DROP:
-        if stop.there > 0:                                 # the way home after is his own time
-            put(SCHOOL_DROP, "drop", DROP_TITLE, before(stop.start, stop.there), stop.start)
+        if stop.there != _FAIL:                            # a way home not known yet still leaves the way there
+            put(SCHOOL_DROP, "drop", DROP_TITLE, before(stop.start, stop.there),
+                stop.start + timedelta(minutes=max(0, stop.back)))
     elif stop.there != _FAIL and stop.back != _FAIL:
         put(SCHOOL_PICK, "pick", PICK_TITLE, before(stop.end, stop.there),
             stop.end + timedelta(minutes=stop.back))
@@ -374,12 +472,27 @@ class _Issues:
         key = f"{kind}|{src.key}"
         self.out.issues.setdefault(key, Issue(key, kind, detail, due))
 
+    def run_off(self, run: _Stop, first: _Stop, need: float, gap: float) -> None:
+        """A school run left off for the one before it: due at once, so he hears of it while he can still act.
+        One for each run (a school day has two), and none for a run that is over."""
+        if run.start <= _utc(self.now, self.zone):
+            return
+        what = {DROP: "drop-off", PICK: "pickup"}
+        key = f"{RUN_OFF}|{run.src.key}|{_RUN_LEG[run.kind]}"
+        self.out.issues[key] = Issue(key, RUN_OFF, (
+            f"I left one school run off your calendar: the {what[run.kind]} for {_name(run.src)} on "
+            f"{self.at(run.start)}. It's too close to the {what[first.kind]} for {_name(first.src)} at "
+            f"{_clock(first.start, self.zone)}: the drive between them takes {math.ceil(need)} minutes, and there "
+            f"{_minutes_between(gap)}."),
+            _aware(self.now, self.zone))
+
 
 def _src_order(src: Src):
     return (src.key, _utc(src.start, _UTC), _utc(src.end, _UTC), src.title, src.location, src.ext_id)
 
 
-def _timed_family(src: Src) -> bool:
+def _timed(src: Src) -> bool:
+    """A timed, busy event that is not one of ours and not cancelled."""
     return (not src.ours and not src.cancelled and not src.transparent and not src.all_day
             and isinstance(src.start, datetime) and _after_utc(src.end, src.start))
 
@@ -429,8 +542,12 @@ def _at(when, zone: ZoneInfo) -> str:
     local = _local(when, zone) if isinstance(when, datetime) else None
     if local is None:
         return f"{when:%a %b} {when.day}"
-    hour = local.hour % 12 or 12
-    return f"{local:%a %b} {local.day} at {hour}:{local:%M} {'PM' if local.hour >= 12 else 'AM'}"
+    return f"{local:%a %b} {local.day} at {_clock(when, zone)}"
+
+
+def _clock(when: datetime, zone: ZoneInfo) -> str:
+    local = _local(when, zone)
+    return f"{local.hour % 12 or 12}:{local:%M} {'PM' if local.hour >= 12 else 'AM'}"
 
 
 def _minutes_between(gap: float) -> str:

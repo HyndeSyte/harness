@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.28.4
+
+- **The drop-off block covers the drive home too.** It used to end when you reach the school, so the drive home showed as free time. Now it runs until you're home, as the pickup block already does. If you go straight from the school to an appointment, the block ends at the school and that appointment's own drive block starts there, as before. Drop-off blocks already on your calendar get the longer time at the first sync after the update.
+
+## 0.28.3
+
+- **School runs are back on your Gmail calendar.** Since the new calendar sync came on, the school days made no drop-off or pickup blocks. The cause: the sync treated every Family event that you asked Cain to add, the school days among them, as one of its own copies, and made nothing from them. Now an event you asked for is treated like any other event on Family. Only the copies and blocks the sync makes itself are left alone, so a block never makes another block.
+- **Both runs, every school day, for this week and next only.** Each school day gets a drop-off and a pickup block with the drive time, as you asked on Dec 10. They go on only for this week and next, as you asked on Nov 28, and each new week's are added when it becomes next week. A week that is over gets no new ones. A run you delete by hand stays off.
+- **An appointment in the way means the other parent has that run.** When one of your own appointments, or a Family event you go to, is going on at drop-off or pickup time, or leaves too little time to drive to or from the school, that run gets no block and you aren't told about it. Your appointment's own drive blocks stay as they are, and the other run that day is still yours. If the appointment later moves out of the way, the run comes back; if one is put over a run that is already on, that run comes off. An event with no place counts too, and so does one that began the day before.
+- **Two schools too far apart to do both.** If two school runs at different places leave less time between them than the drive, the first stays, the later one gets no block, and you get one message saying which run was left off and why.
+- **Other events you asked to add to Family count too.** If one is something you go to, or one where you have the kids, it now gets its block and drive time like any other Family event. An all-day one gets none, as before. One that isn't sorted yet and falls in work hours shows as "Maybe busy" until it is.
+- **An event you asked for on both calendars shows as busy twice over the same time.** Nothing marks the two as one event, and guessing could hide a real one, so neither is left out. The drives are not doubled.
+
 ## 0.28.2
 
 - **A restart can't leave a stray "Sync test" event behind.** The sync's self-test now notes each test event before it adds it, and marks each one with its own run. If Harness stops right after adding one, the same run picks it up again, or, after an update, it is put on the cleanup list and taken off. Before it takes any test event off, it reads that event and removes it only if it carries its run's mark, so an event of yours that happens to be at the same spot is never touched; that is written to the log once. A test event left from before this update has no mark, so it is never taken off by the sync: it stays on the cleanup list, with its note open, until it reads as gone.
