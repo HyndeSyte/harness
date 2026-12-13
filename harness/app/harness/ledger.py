@@ -220,15 +220,16 @@ CREATE TABLE IF NOT EXISTS mail_dates(
 );
 CREATE TABLE IF NOT EXISTS mail_calls(
   key TEXT PRIMARY KEY,
+  outcome TEXT NOT NULL,
+  verdict TEXT
+);
+CREATE TABLE IF NOT EXISTS mail_pending(
+  key TEXT PRIMARY KEY,
   uid INTEGER NOT NULL,
   validity TEXT NOT NULL,
-  outcome TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  sure INTEGER NOT NULL,
   judged_at TEXT NOT NULL,
-  verdict TEXT,
-  why TEXT,
-  checked_at TEXT
+  kind TEXT NOT NULL,
+  acted TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS family_rules(
   said TEXT PRIMARY KEY,

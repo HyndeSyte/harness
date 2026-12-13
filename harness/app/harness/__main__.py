@@ -35,7 +35,7 @@ from .family_gmail import (FamilyGmail, cleanup_from_options, his_calendar_from_
                            school_address_from_options, school_from_options)
 from .ledger import Ledger, TransactionAborted
 from .mail_dates import MailDates, option_on as mail_option_on
-from .mail_judge import MailJudge, option_on as mail_judge_on
+from .mail_judge import MailJudge, option_on as mail_judge_on, spec as mail_judge_spec
 from .mirror_shadow import read_days
 from .net import CalDavTransport, GoogleTransport, MapTransport, UrllibTransport
 from .setup_web import SetupApp, serve
@@ -102,6 +102,9 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     judge_engine = AnthropicEngine(policy.MODELS[policy.engine_for(meaning.PURPOSE)],
                                    lambda: vault.get("anthropic_api_key"), transport,
                                    effort=policy.MEANING_EFFORT)
+    # And for judging mail (mail_judge.py), with a short answer as its limit.
+    mail_engine = AnthropicEngine(mail_judge_spec(), lambda: vault.get("anthropic_api_key"), transport,
+                                  effort=policy.MEANING_EFFORT)
     status: dict = {}
     requests: queue.Queue = queue.Queue()
     # owner_user_id is a placeholder until pairing binds the real one.
@@ -199,7 +202,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                 ledger, ThreadPoolExecutor(max_workers=1, thread_name_prefix="mail-judge"),
                                 address=family_gmail._address,
                                 password=lambda: "".join((vault.get("gmail_app_password") or "").split()),
-                                engine_fn=lambda: judge_engine, on_fn=lambda: mail_judge_on(data_dir),
+                                engine_fn=lambda: mail_engine, on_fn=lambda: mail_judge_on(data_dir),
                                 tz=base.timezone, budget_ok=lambda provider: controller._budget_ok(provider)))
     # An input that stops is told: what only he can fix at once, anything else after six hours,
     # and the digest names each one down. Only what's set up is watched: mail once its password is
@@ -210,6 +213,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         inputs.FAMILY: client.configured,
         inputs.GOOGLE: google.configured,
         inputs.MEANING: lambda: meaning_live.live_on(data_dir),
+        inputs.MAIL_JUDGE: lambda: mail_judge_on(data_dir),      # the mail trial, while he has it on
     }, feeds=calendar.inputs, account=google.account)
     google.mine = family_gmail._address         # what Google says about his calendar, not another's
     store = KeeperStore(os.path.join(data_dir, "discord.json"))

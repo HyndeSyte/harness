@@ -54,8 +54,11 @@ CANARY_ENGINES = ("claude", "gpt")
 MEANING_EFFORT = "low"
 MEANING_MONTHLY_USD = 3.0
 # Judging what each email asks of him, in shadow (mail_judge.py): the same small call, on its own spend
-# line ("mail_judge"). Judging stops for the month at this ceiling, and the status page shows both.
+# line ("mail_judge"). Judging stops for the month at this ceiling, and the status page shows both. Its answer
+# is three small fields, so its engine is built with a short limit: that bounds what one attempt can cost,
+# which is set aside before each attempt (mail_judge.worst_usd).
 MAIL_JUDGE_MONTHLY_USD = 5.0
+MAIL_JUDGE_MAX_OUTPUT = 2000
 
 # Time limits (seconds).
 HTTP_TIMEOUT_S = 120            # one model call
