@@ -1276,20 +1276,6 @@ def add_anyway_key(proposal_id: str, index: int) -> str:
     return f"anyway:{proposal_id}:{index}"
 
 
-def fixed_uid(key: str, prefix: str) -> str:
-    """The fixed id of an add, from its key: "hm-" on Family and "cm" on Gmail."""
-    return prefix + hashlib.sha256(f"calendar_change:{key}".encode()).hexdigest()[:32]
-
-
-def kept_keys(ledger: Ledger, pid: str) -> list[str]:
-    """The keys a proposal's changes kept from an earlier offer (keys_of); [] when each has its own place's."""
-    try:
-        got = json.loads(ledger.get_meta(f"calendar_change_keys:{pid}") or "[]")
-    except ValueError:
-        return []
-    return [str(k) for k in got] if isinstance(got, list) else []
-
-
 class Refuse(scrub.OwnerRefusal):
     """Nothing was written. His words, as plain text: escaped where they're sent. Twenty-eighth round: owner text
     (scrub.OwnerRefusal), so the owner scrub takes it as his words."""
@@ -5762,7 +5748,11 @@ class CalendarChange:
     def keys_of(self, pid: str) -> list[str]:
         """The key each change's fixed id is made from: the proposal and place it was first offered
         under (0.24.0, fourth round), kept when a change is offered again (inherit_keys)."""
-        return kept_keys(self.ledger, pid)
+        try:
+            got = json.loads(self.ledger.get_meta(f"calendar_change_keys:{pid}") or "[]")
+        except ValueError:
+            return []
+        return [str(k) for k in got] if isinstance(got, list) else []
 
     def inherit_keys(self, new_pid: str, changes: list[dict], earlier: dict, db) -> list[str]:
         """A change offered again (after its lease ran out, as Not confirmed, or replaced when Harness
@@ -7895,7 +7885,7 @@ class CalendarChange:
         return {i for i, v in enumerate(got) if v in self.SETTLED}
 
     def _uid(self, key: str, prefix: str) -> str:
-        return fixed_uid(key, prefix)
+        return prefix + hashlib.sha256(f"calendar_change:{key}".encode()).hexdigest()[:32]
 
     def _new_times(self, c: dict) -> tuple:
         """Times to write. He says the last day of an all-day event; the calendars want the day after."""

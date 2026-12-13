@@ -5,10 +5,9 @@ Google of test_sync_engine.py), the real classes (sync_classes.py, from judgment
 nothing here stands in for its answer), the real planner and the real writers. Family events are written exactly
 as the App writes them: an asked-for add by ics_edit.build under calendar_change's "hm-" uid, a copy by caldav's
 builders. No network. All names and addresses are invented."""
-import json
 from datetime import date, datetime, timedelta
 
-from harness import approvals, caldav, calendar_change, effects, ical, ics_edit, meaning, sync_links
+from harness import caldav, ical, ics_edit, meaning
 from harness import sync_store as ss
 from harness.sync_model import FAMILY, PERSONAL
 from fake_caldav import FAMILY_PATH
@@ -156,81 +155,41 @@ def test_an_appointment_in_the_way_of_a_school_run_gives_that_run_to_the_other_p
     assert store(w).exceptions() == frozenset()
 
 
-def request(w, *changes: dict) -> str:
-    """One request of his, as the App keeps it."""
-    with w.ledger.tx() as db:
-        job = w.ledger.made_job(1, "Add it", kind="test", db=db)
-        return approvals.create_proposal(w.ledger, job_id=job, effect_type=effects.CALENDAR_CHANGE,
-                                         params={"changes": list(changes)}, policy_version="test", ttl_s=600, db=db)
-
-
-def asked_for(w, *changes: dict) -> list[str]:
-    """The fixed id each add of one request is written under."""
-    pid = request(w, *changes)
-    return [calendar_change.fixed_uid(f"{pid}:{i}", "hm-" if c["calendar"] == "family" else "cm")
-            for i, c in enumerate(changes)]
-
-
-def add(calendar: str, title: str, start: datetime, end: datetime, **more) -> dict:
-    return {"op": "add", "calendar": calendar, "title": title, "start": start.isoformat(), "end": end.isoformat(),
-            "location": HALL, **more}
-
-
-def test_an_event_he_asked_for_on_both_calendars_gets_nothing_from_its_family_half(w):
+def test_an_event_asked_for_on_both_calendars_hides_neither(w):
     wire(w)
     six, seven = at(TOMORROW, 18), at(TOMORROW, 19)
-    ten, eleven = at(TOMORROW, 10), at(TOMORROW, 11)
-    both, gmail = asked_for(w, add("family", "Recital", six, seven), add("gmail", "recital", six, seven))
-    [alone] = asked_for(w, add("family", "Art show", ten, eleven))
-    judged(w, asked(w, both, "Recital", six, seven, HALL), "presence")
-    judged(w, asked(w, alone, "Art show", ten, eleven, HALL), "presence")
-    w.g.put(timed(gmail, "recital", six, seven, location=HALL))
+    uid = "hm-" + "a1" * 16
+    judged(w, asked(w, uid, "Recital", six, seven, HALL), "presence")
+    w.g.put(timed("cm" + "c3" * 16, "Recital", six, seven, location=HALL))
     activate(w)
-    art = [("Busy (drive there)", at(TOMORROW, 9, 45), ten), ("Busy (family)", ten, eleven),
-           ("Busy (drive back)", eleven, at(TOMORROW, 11, 15))]             # on Family alone: a source
-    assert blocks(w) == [*art, ("Busy (drive there)", at(TOMORROW, 17, 45), six),   # on both: his Gmail event's
-                         ("Busy (drive back)", seven, at(TOMORROW, 19, 15))]        # drives, no "Busy (family)"
-    sources = {r.source for r in store(w).owned_in(PERSONAL, live_only=True).values()}
-    assert sources == {f"family|{alone}|", f"personal|{gmail}@google.com|"}
-    # Renamed and moved on Gmail only: its drives follow it, and the Family half still makes nothing.
-    w.g.edit(gmail, summary="Winter recital", start={"dateTime": seven.isoformat(), "timeZone": TZ},
-             end={"dateTime": at(TOMORROW, 20).isoformat(), "timeZone": TZ})
-    settle(w, 5)
-    assert blocks(w) == [*art, ("Busy (drive there)", at(TOMORROW, 18, 45), seven),
-                         ("Busy (drive back)", at(TOMORROW, 20), at(TOMORROW, 20, 15))]
-    # Taken off Gmail, the Family one stands alone again and is planned like any other.
-    w.g.cancel(gmail)
-    settle(w, 5)
-    assert ("Busy (family)", six, seven) in blocks(w)
+    assert sorted(blocks(w)) == sorted([("Busy (drive there)", at(TOMORROW, 17, 45), six), ("Busy (family)", six, seven),
+                                        ("Busy (drive back)", seven, at(TOMORROW, 19, 15))])
 
 
-def test_two_requests_for_events_with_the_same_details_are_two_events(w):
-    """A Family event is never left out for looking like one of his: only one request's two halves are one."""
+def test_a_school_run_he_cant_do_both_of_is_said_once(w):
+    """Two schools 10 minutes apart with 5 minutes between. One message, however often the sync runs, and none
+    again when the problem goes away for a while (a drive time that failed to look up) and comes back."""
     wire(w)
-    six, seven = at(TOMORROW, 18), at(TOMORROW, 19)
-    [fam] = asked_for(w, add("family", "Recital", six, seven))
-    [gmail] = asked_for(w, add("gmail", "Recital", six, seven))
-    judged(w, asked(w, fam, "Recital", six, seven, HALL), "presence")
-    w.g.put(timed(gmail, "Recital", six, seven, location=HALL))
+    for uid, title, s, e, where in ((SCHOOL_UID, "Maple Room", (8, 30), (15, 0), SCHOOL),
+                                    ("hm-" + "6d" * 16, "Oak <Room>", (8, 35), (16, 0), CLINIC)):
+        judged(w, asked(w, uid, title, at(day(15), *s), at(day(15), *e), where), "transport")
     activate(w)
-    assert ("Busy (family)", six, seven) in blocks(w)
-
-
-def test_which_adds_one_request_links(w):
-    six, seven, eight = (at(TOMORROW, h) for h in (18, 19, 20))
-    fam, other, gm = asked_for(w, add("family", "Recital", six, seven), add("family", "Dinner", seven, eight),
-                               add("gmail", "Recital!", six, seven))
-    assert sync_links.asked_on_both(w.ledger) == {fam: gm}
-    # Not one title, or not one time: two events, though asked for together.
-    asked_for(w, add("family", "Practice", six, seven), add("gmail", "Dentist", six, seven))
-    asked_for(w, add("family", "Practice", six, seven), add("gmail", "Practice", six, eight))
-    assert sync_links.asked_on_both(w.ledger) == {fam: gm}
-    # Offered again, a change keeps the key of its first offer, and so its id: the link is the same.
-    pid = request(w, add("family", "Swim", six, seven), add("gmail", "Swim", six, seven))
-    with w.ledger.tx() as db:
-        w.ledger.set_meta(f"calendar_change_keys:{pid}", json.dumps(["first:3", "first:4"]), db)
-    assert sync_links.asked_on_both(w.ledger) == {
-        fam: gm, calendar_change.fixed_uid("first:3", "hm-"): calendar_change.fixed_uid("first:4", "cm")}
+    notices = [t for t in w.told if "school run" in t]
+    assert len(notices) == 1 and "the drop-off for Oak &lt;Room&gt; on Tue Dec 15 at 8:35 AM" in notices[0]
+    assert [b[:2] for b in blocks(w) if b[0] == DROP] == [(DROP, at(day(15), 8, 15))]
+    settle(w, 20)
+    real = w.e.drives
+    w.e.drives = None                                     # no drive time for a while: nothing to compare
+    settle(w, 20)
+    w.e.drives = real
+    settle(w, 20)
+    assert [t for t in w.told if "school run" in t] == notices
+    # He takes the first one off by hand: the later one goes on, and nothing more is said.
+    [bid] = [i for i, b in w.g.ours().items() if b["summary"] == DROP]
+    w.g.cancel(bid)
+    settle(w, 20)
+    assert [b[:2] for b in blocks(w) if b[0] == DROP] == [(DROP, at(day(15), 8, 20))]
+    assert [t for t in w.told if "school run" in t] == notices
 
 
 def test_last_weeks_run_stays_as_it_is_when_a_new_week_starts(w):

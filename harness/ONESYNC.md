@@ -173,8 +173,9 @@ Rules:
      Gmail comes off when an appointment is put over it and returns when the appointment moves. A run he
      took off by hand is no stop either.
    - Two runs at different places with less time between them than the drive (`_one_run_at_a_time`): the
-     first stays; the later one gives no block, is no stop, and raises `Issue(kind=impossible)`. Taking the
-     first off by hand gives him the later one.
+     first stays; the later one gives no block, is no stop, and raises `Issue(kind=run_off)`, due at once:
+     the engine sends him one message naming the run left off and why (`_run_off_lines`), never the same one
+     twice. Taking the first off by hand gives him the later one.
 5. **Drives** for his own in-person Personal events and for `attend` events:
    - "Busy (drive there)" and "Busy (drive back)".
    - Origin and return: home, or the neighbouring event's place when the gap is shorter than a
@@ -188,12 +189,9 @@ Rules:
 6. **Trips:** days inside a trip (from family_copy's stays) get no school runs and no local drives.
 7. **Unclassified:** a timed Family event in work hours with class `""` gives a provisional kids
    block, titled "Maybe busy (family)", and raises `Issue(kind=unclassified)`.
-   An event he asked for on both calendars (0.28.3) is planned from the Google one only: its Family half is
-   left out of rules 2 to 7 while the Google one is there. The link is the request itself
-   (`sync_links.asked_on_both`: two adds of one proposal with one asked title, time and repeat, whose fixed
-   ids `hm-…` and `cm…` come from that proposal), so an edit to either half doesn't break it, and two events
-   no request links are never taken for one. A series is matched day by day; a day taken off Gmail alone
-   leaves its Family day standing by itself.
+   An event he asked for on both calendars (0.28.3) is planned from each: nothing the App keeps says the two
+   are one event, and a guess could hide a real one. Alike, they give one more "Busy (family)" block over the
+   same time and one set of drives.
 8. **Exceptions:** a want whose `(role, day, source)` is in `exceptions` is dropped. An exception is
    made when he deletes one of our Personal blocks by hand (the engine records it from a proven
    tombstone of our own id). Family copies have no exceptions: a deleted copy comes back.

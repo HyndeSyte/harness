@@ -19,10 +19,10 @@ import logging
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from . import caldav, family_copy, sync_classes, sync_links, sync_plan, sync_read
+from . import caldav, family_copy, render, sync_classes, sync_plan, sync_read
 from .drive import HOME, LATER, NO_ADDRESS, FAILED, is_online
 from .ledger import Ledger, iso
-from .sync_model import CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, Issue, Plan, Want
+from .sync_model import CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, Issue, Plan, Want
 from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, ROLLED_BACK, SHADOW, SyncStore
 from .sync_write import (CONFLICT, CREATE, DELETE, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter, Op,
                          caldav_block, google_block, hash_of, reconcile)
@@ -55,6 +55,7 @@ SHADOW_REPORT = "sync_shadow"          # what shadow mode would have done at its
 ROLLED_BUILD = "sync_rolled_build"     # the build that rolled back: a new build starts over in shadow
 NIGHTLY = "sync_full_day"              # the local day the nightly full read last ran
 FAILS = "sync_fails"                   # [iso times] of failed or conflicting writes in the first day
+RUN_OFF_SAID = "sync_run_off_said"     # {message: when}: the school runs left off he was told about
 TOLD_ON = "sync_told_on"               # the build whose activation he was told about
 
 
@@ -355,7 +356,7 @@ class SyncEngine:
             self.drives.begin()
         world = sync_plan.World(personal=planned, family=family, classes=classes,
                                 exceptions=self.store.exceptions(), cfg=self._cfg(), now=now, kept=self._kept(),
-                                held=held, linked=sync_links.asked_on_both(self.ledger))
+                                held=held)
         plan = sync_plan.plan(world, drive=self._drive, place=self._place)
         plan.blind = frozenset(cal for cal in CALENDARS if unmapped[cal])
         sources = {s.key: s for s in personal + family}
@@ -556,7 +557,7 @@ class SyncEngine:
             self.store.raise_health(issue)
 
     def _issues(self, plan: Plan, now: datetime) -> None:
-        kinds = {"unplaced", "impossible", "unclassified"}
+        kinds = {"unplaced", "impossible", "unclassified", RUN_OFF}
         open_ = {h.key for h in self.store.open_health() if h.kind in kinds}
         for issue in plan.issues.values():
             self.store.raise_health(issue)
@@ -565,8 +566,12 @@ class SyncEngine:
 
     def _health_lines(self, now: datetime) -> None:
         """Past its deadline, one line; one more when it clears. Planner issues (a place not known yet)
-        aren't told here: Cain asks for places through the place book, and they clear on their own."""
+        aren't told here: Cain asks for places through the place book, and they clear on their own. The one
+        planner issue he is told of is a school run left off (_run_off_lines)."""
+        self._run_off_lines(now)
         for h in self.store.due_untold(now):
+            if h.kind == RUN_OFF:
+                continue
             if h.kind in ("read", "write"):
                 self.notify(h.detail)
             self.store.told(h.key)
@@ -574,6 +579,28 @@ class SyncEngine:
             if h.kind in ("read", "write"):
                 self.notify("Calendar sync is working again.")
             self.store.forget_health(h.key)
+
+    def _run_off_lines(self, now: datetime) -> None:
+        """School runs left off because he can't do both (sync_plan._one_run_at_a_time): one message for all that
+        are new. Only while this keeps his calendar (in shadow nothing is on it yet). Each is said once in its
+        words, kept for 30 days, so one that clears and comes back (a drive time that failed to look up, a
+        restart) isn't said again, and one whose times changed is."""
+        if self.store.mode() != ACTIVE:
+            return
+        new = [h for h in self.store.due_untold(now) if h.kind == RUN_OFF]
+        if not new:
+            return
+        said = {text: at for text, at in self._meta(RUN_OFF_SAID).items()
+                if now - datetime.fromisoformat(at) < timedelta(days=30)}
+        texts = [h.detail for h in new if h.detail not in said]
+        if texts:
+            # Titles come from a shared calendar: made safe as everywhere else he sees one.
+            self.notify("\n\n".join(render.family_text(render.defang(render.no_dashes(t))) for t in texts))
+        said.update({t: iso(now) for t in texts})
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(RUN_OFF_SAID, json.dumps(said), db)
+            for h in new:
+                self.store.told(h.key, db=db)
 
     # -- switch-over ----------------------------------------------------------------------------------
     def _meta(self, key: str) -> dict:
