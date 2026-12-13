@@ -449,7 +449,7 @@ def test_a_second_school_run_he_cant_reach_gives_no_block_and_one_issue():
     assert issue.detail == (
         "I left one school run off your calendar: the drop-off for Preschool on Wed Dec 16 at 8:05 AM. It's too "
         "close to the drop-off for School at 8:00 AM: the drive between them takes 12 minutes, and there are 5 "
-        "minutes between. If the later one is yours, delete the first one's block and I'll put it on.")
+        "minutes between.")
     assert "\u2014" not in issue.detail and message_rules.verdict(message_rules.check(issue.detail)) == "pass"
     # Nothing near it knows it was there: the first drop-off and the appointment's drives are as without it.
     for key in (k(SCHOOL_DROP, a, "drop"), k(DRIVE_THERE, gym, "there"), k(DRIVE_BACK, gym, "back")):

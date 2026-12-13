@@ -480,7 +480,7 @@ class _Issues:
             f"I left one school run off your calendar: the {what[run.kind]} for {_name(run.src)} on "
             f"{self.at(run.start)}. It's too close to the {what[first.kind]} for {_name(first.src)} at "
             f"{_clock(first.start, self.zone)}: the drive between them takes {math.ceil(need)} minutes, and there "
-            f"{_minutes_between(gap)}. If the later one is yours, delete the first one's block and I'll put it on."),
+            f"{_minutes_between(gap)}."),
             _aware(self.now, self.zone))
 
 
