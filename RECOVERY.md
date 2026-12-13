@@ -1,11 +1,12 @@
 # If the Pi dies: bring Home Assistant and Cain back
 
-One page, in order, from "the Pi is dead" to "everything checked". Steps 1, 2 and 4 to 6 work
-from a phone. Step 3 needs any computer and a drive.
+One page, in order, from "the Pi is dead" to "everything checked". Most of it works from a
+phone. Step 3 needs a computer and a drive; restoring a OneDrive copy in step 4 needs a
+computer too.
 
-**No full restore has been run here yet.** Steps 3 to 6 follow Home Assistant's own instructions.
-Anything marked *(expected)* is what should happen, not yet proven: the restore test (due Dec 18)
-proves or corrects it.
+**What is proven.** On Dec 13, 2026 the Dec 12 nightly backup was restored in full on a practice
+machine (a PC, not a Pi), and the settings, history and every App's data came back. Anything marked
+*(expected)* is what should happen on a new Pi but has not been seen yet.
 
 **Is this your page?** If the Pi is fine and one App is broken, no: restart that App (Settings,
 Apps, the App, Restart). If that doesn't fix it, restore that App alone (Settings, System,
@@ -23,16 +24,17 @@ Backups, the backup named for its last update).
 
 | You need | Where it is |
 | --- | --- |
-| The backup encryption key | The backup emergency kit, the text file Home Assistant had you download, kept outside Home Assistant. If the key was ever changed, also the older kit: a backup made before a change opens only with the key from before it. |
+| The backup encryption key | The backup emergency kit, the text file Home Assistant had you download, kept outside Home Assistant, or your own saved copy of that key. If the key was ever changed, also the older kit: a backup made before a change opens only with the key from before it. |
 | Your Home Assistant Link sign-in | Only this sign-in shows the cloud copy during a restore. |
-| A Raspberry Pi 5, the Pi 5's official power supply, and a drive of 128 GB or more | Yours to get or borrow. Any device Home Assistant OS runs on works: a backup restores onto other hardware. |
-| A computer with Raspberry Pi Imager | Only for step 3. |
+| A Raspberry Pi 5 and a drive of 128 GB or more | Yours to get or borrow. It has to be a Pi 5: the backup holds Cain, Harness and Keeper as programs for its processor. On a PC their data comes back but they can't start. The official Pi 5 power supply is the one to use if you have a choice. |
+| Working internet at the new Pi | Home Assistant refuses to restore without it. |
+| A computer with Raspberry Pi Imager | For step 3, and to download a OneDrive copy in step 4. |
 | Your Home Assistant name and password | Unchanged: they come back with the backup. |
 
-What comes back with the backup *(expected)*: the Apps' settings and data, including the calendar
-specialist's and Cain's tokens. What is left out on purpose and has to be set up again (After
-step 7): Cain's deploy key and Ship key, and Keeper's Healthchecks key and the passwords of the
-backups it made. Cain's Claude sign-in may need redoing (step 6). `RELEASING.md` has each.
+What comes back with the backup: Home Assistant's settings and history, and the Apps' settings and
+data. What is left out on purpose and has to be set up again (step 7): Cain's deploy key and Ship
+key, and Keeper's Healthchecks key and the passwords of the backups it made. Cain's Claude sign-in
+may need redoing (step 6). `RELEASING.md` has each.
 
 ## The steps
 
@@ -49,12 +51,22 @@ Unplug the Pi's power, wait 10 seconds, plug it back in, wait 5 minutes.
 
 ### 2. Board or drive? (10 minutes, you)
 
-Try another power supply first: the Pi 5's official one.
+Try another power supply first, the official Pi 5 one if you can get it.
 
 - **The drive is fine and the board is dead:** put the same drive in another Pi 5 and power it.
-  It should come up as it was, with nothing restored and nothing lost *(expected)*. Go to step 6.
+  It should come up as it was, with nothing restored and nothing lost *(expected)*. If the Home
+  Assistant app can't find it after 10 minutes, do "Find the new Pi" below. Then go to step 6.
 - **The drive is dead, or you can't tell:** go to step 3 with a new drive. Keep the old drive
   unplugged (the rules above).
+
+**Find the new Pi.** A new board may get a different address from the router.
+
+1. Check the network cable is in at both ends and its lights are on.
+2. Open the router's list of devices, find the Pi, and open `http://<its address>:8123`.
+3. Not in the list? Try another cable and router port, and restart the Pi. Still not there: put a
+   screen on the Pi, which shows its address or what stopped it.
+4. If things at home still look for the old address, give it to the new Pi: check in the router
+   that nothing else is using it, then reserve it for the new Pi and restart the Pi.
 
 ### 3. Put Home Assistant OS on the new drive (30 minutes or more, you, at a computer)
 
@@ -63,46 +75,60 @@ Try another power supply first: the Pi 5's official one.
    **Write**.
 2. Put the drive in the Pi. Plug in a network cable to the home router (it needs internet), then
    power.
-3. From a phone or computer on the same home network, open `http://homeassistant.local:8123`. If
-   it doesn't open, find the Pi in the router's list of devices and open
-   `http://<its address>:8123`.
-4. A fresh install first shows **Preparing Home Assistant** while it downloads, 20 minutes or more.
-   Wait.
+3. From a phone or computer on the same home network, open `http://homeassistant.local`. If it
+   doesn't open, do "Find the new Pi" in step 2.
+4. A fresh install first shows **Preparing Home Assistant** while it downloads. It often takes 20
+   minutes and can take longer: keep waiting while that screen is up.
 
 **Worked:** the welcome screen shows. Do not select **Create my smart home**: go to step 4.
 
-### 4. Restore the newest good backup (about 45 minutes, you, phone is fine)
+### 4. Restore the newest good backup (about an hour, you)
 
-**First, pick the copy.** There are two off-Pi copies: the cloud one (Home Assistant Link, the
-newest only) and the OneDrive one (several nights). Compare their dates and use the newest one
-that opens. Everything after its date is lost (What you lose, below). If it is older than you
-expected, decide now that you accept that cutoff, and write down what happened since then that
-needs putting back by hand. Then restore.
+**First, list the copies, newest first.** Open the Home Assistant backups folder in OneDrive and
+write down the date of every nightly backup there. The cloud copy (Home Assistant Link) is one more:
+the latest it has, normally the same night as OneDrive's newest. Its date shows once you pick it on
+the welcome screen, before anything is restored.
+
+**Work down that list, newest first**, whichever place each copy is in. For the one you are about
+to restore, write down three things: where it came from, its name, and its date and time. Anything
+on the Pi that changed after that time is not in it (What you lose, below). Accept that cutoff
+before you press Restore, and write down what happened since then that needs putting back by hand.
+If you move on to an older copy, accept the new cutoff again first.
 
 - **The cloud copy:** on the welcome screen, under **Or restore**, select **Home Assistant Link**
-  and sign in. Pick the backup.
-- **The OneDrive copy:** on a computer, download the newest `.tar` from the Home Assistant backups
-  folder in OneDrive to a folder that does not sync. Check its size matches what OneDrive shows.
-  On the welcome screen select **Upload backup**, then **Select backup file**. Upload the `.tar`
-  as it is; never unpack it. Delete the download once the restore is done.
+  and sign in. A phone is fine.
+- **A OneDrive copy:** on a computer, download the `.tar` to a folder that does not sync. Check its
+  size matches what OneDrive shows. On the welcome screen, under **Or restore**, select **Upload
+  backup** and choose the file. Upload the `.tar` as it is; never unpack it. Delete the download
+  once the restore is done.
 
-Then:
+Then, in one visit (after a reload the page asks for the file again):
 
-1. Select every part: settings, history, every App and every folder.
-2. Enter the encryption key from the emergency kit.
-3. Select **Restore backup**. Don't refresh the page and don't unplug: the screen can read
-   "Not found" for a while. That is normal.
+1. Check the date on the screen is the one you wrote down.
+2. Select every part it offers: settings, history, every App and every folder.
+3. Enter the encryption key from the emergency kit.
+4. Select **Restore backup**. Don't refresh the page and don't unplug: the screen can read "Not
+   found" for a while. The practice restore took 17 minutes after the upload; Home Assistant says up
+   to 45.
 
-**Worked:** the sign-in page appears and takes your usual name and password.
+**Worked:** the sign-in page appears. Your usual name and password should work *(expected)*.
 
-**"The provided encryption key was incorrect":** the key and the file can't be told apart here.
+**The key is refused:** nothing has changed, and you can try again.
 1. Check you entered the whole key, from the kit of the old system, not anything the new install
    showed.
-2. If the key was changed after that backup was made, use the kit from before the change.
-3. Try the other off-Pi copy (cloud or OneDrive), or download the same one again. A damaged or
-   half-downloaded file gives this same message.
-4. If no copy opens with any kit you have, try the next older backup on OneDrive and accept its
-   cutoff as above. Never create a new home instead: that leaves nothing restored.
+2. If the key was changed after that backup was made, use the kit from before the change. An older
+   backup only helps if you have the key it was made with.
+3. Download the same copy again, or use the other place's copy of the same night. A damaged or
+   half-downloaded file can give this same message.
+4. Go to the next copy down your list, and accept its cutoff as above.
+
+**"Restore failed":** check the internet connection and try the same copy once more, then go to the
+next copy down your list.
+
+**Every copy tried with every kit you have, and none opens:** stop there. Keep the old drive and
+every backup file exactly as they are. Write down which copies and which kits you tried. Recovery
+stays open, and a laptop session takes it from there, starting with the old drive. Never select
+**Create my smart home** to get past this: that leaves nothing restored.
 
 ### 5. Check Home Assistant (5 minutes, you)
 
@@ -122,80 +148,89 @@ Message Cain in Discord: "Are you there? The Pi was rebuilt."
   your browser; paste the code back). A sign-in older than the backup can lapse.
 - **Still silent:** Settings, Apps, Cain, Restart. Wait 5 minutes and message him again.
 
-### 7. Check the rest (15 minutes, you and Cain)
+### 7. Set the keys up again and check the rest (you, Cain and a laptop session)
 
-An answer from Cain proves Cain only. After a restore (step 4), check:
+An answer from Cain proves Cain only.
 
-1. **The backup's date:** Settings, System, Backups shows the backup you restored with the date you
-   chose in step 4.
-2. **Known records:** a few things you know were there before the cutoff are there (an automation,
+**After step 1 or 2** nothing was restored, so only checks 3 and 5 below are needed.
+
+**After a restore (step 4), set up again first, in this order.** Cain should answer while this is
+open *(expected)*, but nothing can be shipped and Keeper guards nothing until it is done. A laptop
+session does the work; your part is named.
+
+1. **Cain's deploy key.** Backups leave it out, so the rebuilt Pi makes a new one. `RELEASING.md`,
+   "If the deploy key is remade, or GitHub loses it". Yours: an OK at your PC.
+2. **Cain's Ship key**, also remade. `RELEASING.md`, "If the Ship key is remade". Yours: its
+   confirm, with the next point.
+3. **Keeper.** Its Healthchecks key is left out too. `RELEASING.md`, "The Keeper's setup": steps
+   1a, 2 and 3, and any other step Keeper's log asks for *(expected to be all it needs)*. Yours: a
+   new read-only key from Healthchecks, the confirm at the Pi, and the phone test.
+
+**Then check:**
+
+1. **The right backup:** compare the three things you wrote down in step 4 with what came back.
+   The newest entries in Home Assistant's history stop at that date and time, and then start again
+   after the restore. A backup being in the Backups list does not show it was the one restored.
+2. **Known records:** something you know changed shortly before the cutoff is there (an automation,
    a recent calendar receipt in Harness, a recent note Cain should know).
 3. **Harness:** its status page says healthy, and Cain can tell you today's calendar events. A
    read only: change nothing.
-4. **Keeper:** after its setup is redone (After step 7, point 2), its phone test passes as
-   `RELEASING.md` describes it.
+4. **Keeper:** its phone test, from the set-up above, reached your phone and is confirmed.
+5. **Zigbee devices** answer. They stay silent until the Zigbee radio stick is plugged into the
+   new Pi.
 
-**You are done** when all four pass. A check you can't finish yet stays on Cain's list, with who
-owns it, until it does. After step 1 or 2 only point 3 is needed.
+**You are done** when all of them pass. Until then recovery stays open: each unfinished check stays
+on Cain's list, with who owns it.
 
-## After step 7
+**Last, after a restore:**
 
-None of this blocks Cain from answering. A laptop session does the work; your steps are named.
-
-**After any hardware swap (step 2's board swap or step 4):**
-
-- **The address may have changed.** A new board gets a new address from the router. If something
-  at home can't find Home Assistant, give the new Pi the old address in the router.
-
-**Only after a restore (step 4):**
-
-1. **Shipping is paused until two keys are enrolled again.** Backups leave out Cain's deploy key
-   and Ship key on purpose, so the rebuilt Pi makes new ones and no Ship tap can land until they
-   are known again *(expected)*. `RELEASING.md`: "If the deploy key is remade, or GitHub loses it"
-   and "If the Ship key is remade". Yours: an OK at your PC, and the Keeper confirm in the next
-   point.
-2. **Keeper is not armed.** Its Healthchecks key and the passwords of the backups it made are
-   left out of backups too. `RELEASING.md`, "The Keeper's setup": steps 1a and 2, then the phone
-   test *(expected to be all it needs)*. Yours: a new read-only key from Healthchecks, the confirm at
-   the Pi, and the phone test.
-3. **Reconcile** what you wrote down in step 4 as happened after the cutoff.
-4. **The old drive:** once all of step 7 passed, decide whether anything newer needs recovering
-   from it. Until you decide, it stays unplugged and intact.
+- **Reconcile** what you wrote down in step 4 as happened after the cutoff.
+- **The old drive:** decide whether anything newer needs recovering from it. Until you decide, it
+  stays unplugged and intact.
 
 ## What you lose
 
-Everything after the date of the backup you restored. With a nightly backup that is normally
-under a day, but it is whatever gap step 4 showed:
+Whatever changed on the Pi after the backup you restored was made, unless the old drive can still be
+read. With a nightly backup that is normally under a day, but it is whatever gap step 4 showed:
 
-- Home Assistant's history for that time.
-- The calendar specialist's receipts and Undo for changes made in that time. The events
-  themselves are safe in the calendars. A card may arrive a second time: answer the newest.
-- Cain's notes that had not reached the record yet. The record itself lives on GitHub, not on
-  the Pi.
-- Media: check the backup's settings for media. If it is left out, nothing in the media folder
-  comes back.
+- Home Assistant's history for that time, and any settings changed in it.
+- The calendar specialist's receipts and Undo for changes made in that time. The events themselves
+  are in the calendars, not on the Pi. A card may arrive a second time: answer the newest.
+- Cain's notes that had not reached the record yet. The record itself is on GitHub.
+
+Whatever the backup did not hold is gone too, whatever its date. The nightly one holds settings,
+history, the Apps and the share and ssl folders. It does not hold the media folder.
 
 ## What was checked, and what was not
 
-Read from the live system on Dec 12, 2026, read-only:
+**Read from the live system, read-only, on Dec 12 and 13, 2026.** Check again if this page is old.
 
-- A full backup is made every night at about 5 AM, encrypted, and the last one finished that
-  morning. It lists Home Assistant's settings and history, the share and ssl folders, and all 11
-  Apps, Cain, Harness and Keeper among them.
-- Three places hold it: the Pi (seven nights), OneDrive (seven nights) and Home Assistant Link
-  (the newest only, 5 GB at most).
-- The OneDrive copy of that backup is there in the Home Assistant backups folder, about 3 GB, its
-  size matching the Pi's to the byte, and its information file lists the same 11 Apps.
-- Home Assistant pushes to the phone when a nightly backup fails, and a morning check runs one if
-  the night's didn't land.
+- A full backup is made every night at about 5 AM, encrypted. The Dec 12 and 13 ones finished, each
+  with settings and history, the share and ssl folders, and all 11 Apps.
+- Three places hold it: the Pi (seven nights), OneDrive (seven nights) and Home Assistant Link (the
+  latest only, 5 GB at most; the Dec 13 backup is 2.9 GB).
+- The live Pi is a Raspberry Pi 5.
 
-Not verified: whether media is in the backup, and whether any of the above has changed since
-Dec 12. Check the backup's settings before relying on them.
+**Proven by the restore test on Dec 13, 2026** (Home Assistant OS 18.4, in a virtual PC cut off from
+every network):
 
-Owed by the restore test (due Dec 18):
+- The key in use opened the Dec 12 backup, and every part of it could be read. The file came from
+  the Pi; OneDrive lists the same size, to the byte.
+- 73 automations, 14 scripts, 13 areas and 4 people came back, the same counts as the live system,
+  with history up to the minute of the backup, and the data and settings of every App.
+- A wrong key was refused at once and changed nothing.
+- The upload took 3 minutes and the restore 17, on a slow machine.
+- Home Assistant's internet check had to be set aside for the test. A real restore needs the
+  internet.
 
-- Opening each off-Pi copy with the key.
-- Steps 3 to 7 end to end, with the time each takes.
-- Every *(expected)*: tokens coming back, a moved drive booting unchanged, the Apps running after a
-  restore, and the key and Keeper enrolment steps on a rebuilt Pi.
-- Whether Cain's Claude sign-in survives a restore.
+**Read from Home Assistant's own text** for the version in use (2026.12.2): the button and screen
+names in steps 3 and 4.
+
+**Not proven yet.** These need a second Pi 5:
+
+- Cain, Harness and Keeper starting after a restore, and Cain's Claude sign-in surviving one.
+- Signing in to the restored system with the usual password.
+- Restoring from the OneDrive and Home Assistant Link copies themselves. Neither was opened.
+- A moved drive starting unchanged in another Pi 5.
+- The key and Keeper set-up in step 7 on a rebuilt Pi, and whether the router can give the new Pi
+  the old address.
