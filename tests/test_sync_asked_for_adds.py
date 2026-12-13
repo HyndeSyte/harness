@@ -7,7 +7,7 @@ as the App writes them: an asked-for add by ics_edit.build under calendar_change
 builders. No network. All names and addresses are invented."""
 from datetime import date, datetime, timedelta
 
-from harness import caldav, ical, ics_edit, meaning
+from harness import caldav, ical, ics_edit, meaning, sync_plan
 from harness import sync_store as ss
 from harness.sync_model import FAMILY, PERSONAL
 from fake_caldav import FAMILY_PATH
@@ -83,7 +83,7 @@ def test_school_days_he_asked_for_give_both_runs_for_this_week_and_next(w):
     # It is Thursday Dec 10 at noon. This week and next end on Sunday Dec 20: today (read a day back), Friday,
     # and next week's Tuesday, Thursday and Friday. Nothing for Dec 22 or after, though the series goes on.
     assert blocks(w) == [x for d in (10, 11, 15, 17, 18) for x in (
-        (DROP, at(day(d), 8, 15), at(day(d), 8, 30)), (PICK, at(day(d), 14, 45), at(day(d), 15, 15)))]
+        (DROP, at(day(d), 8, 15), at(day(d), 8, 45)), (PICK, at(day(d), 14, 45), at(day(d), 15, 15)))]
     made = [m for m, i in w.g.writes if i.startswith("hs")]
     assert made == ["POST"] * 10
     # Nothing chases anything: the blocks get no copy on Family, and more cycles write nothing more.
@@ -192,6 +192,34 @@ def test_a_school_run_he_cant_do_both_of_is_said_once(w):
     assert [t for t in w.told if "school run" in t] == notices
 
 
+def test_a_drop_off_block_from_before_the_update_gets_the_drive_home_in_place(w, monkeypatch):
+    """0.28.3 ended the block at the school. After the update the same blocks are lengthened, once each: none is
+    taken off and made anew, and the pickups are not touched."""
+    wire(w)
+    path = asked(w, SCHOOL_UID, "Maple Room", at(day(15), 8, 30), at(day(15), 15))
+    judged(w, path, "transport")
+    legs = sync_plan._legs
+
+    def as_before(out, stop, zone):
+        if stop.kind == sync_plan.DROP:
+            stop.back = 0
+        legs(out, stop, zone)
+
+    with monkeypatch.context() as m:
+        m.setattr(sync_plan, "_legs", as_before)
+        activate(w)
+        pick = (PICK, at(day(15), 14, 45), at(day(15), 15, 15))
+        assert blocks(w) == [(DROP, at(day(15), 8, 15), at(day(15), 8, 30)), pick]
+        ids, before = set(w.g.ours()), len(w.g.writes)
+    w.e = w.make()                                                   # the restart the update brings
+    wire(w)
+    settle(w, 20)
+    assert blocks(w) == [(DROP, at(day(15), 8, 15), at(day(15), 8, 45)), pick] and set(w.g.ours()) == ids
+    [drop] = [i for i, b in w.g.ours().items() if b["summary"] == DROP]
+    wrote = [x for x in w.g.writes[before:] if x[1].startswith("hs")]
+    assert [i for _, i in wrote] == [drop] and wrote[0][0] in ("PUT", "PATCH")
+
+
 def test_last_weeks_run_stays_as_it_is_when_a_new_week_starts(w):
     """A Sunday school day: on the Monday its runs are of last week. They stay where they are while the sync
     reads that day, and none is made for it anew."""
@@ -200,7 +228,7 @@ def test_last_weeks_run_stays_as_it_is_when_a_new_week_starts(w):
     path = asked(w, SCHOOL_UID, "Maple Room", sunday, at(day(13), 15))
     judged(w, path, "transport")
     activate(w)
-    mine = [(DROP, at(day(13), 8, 15), sunday), (PICK, at(day(13), 14, 45), at(day(13), 15, 15))]
+    mine = [(DROP, at(day(13), 8, 15), at(day(13), 8, 45)), (PICK, at(day(13), 14, 45), at(day(13), 15, 15))]
     assert blocks(w) == mine
     before = list(w.g.writes)
     w.clock.t = at(day(14), 0, 5)

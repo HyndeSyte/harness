@@ -271,11 +271,46 @@ def test_no_issue_for_an_event_already_started():
 def test_school_runs_from_home():
     school = fam("s", "School", at(16, 8), at(16, 15))
     p = run(family=[school], classes={school.key: "school"}, now=DEC_14)
-    assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8))
+    assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8, 15))
     assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 14, 45), at(16, 15, 15))
     assert p.wants[k(SCHOOL_DROP, school, "drop")].title == "Busy (school drop-off)"
     assert p.wants[k(SCHOOL_PICK, school, "pick")].title == "Busy (school pickup)"
     assert len(p.wants) == 2 and not p.issues
+
+
+def test_a_drop_off_covers_the_drive_home_unless_he_goes_straight_on():
+    """0.28.4 (Dane, Dec 13): the drive home after a drop-off is blocked, as it is after a pickup."""
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    drop, classes = k(SCHOOL_DROP, school, "drop"), {school.key: "school"}
+    # Time to go home first: 10 home and 20 out, with 60 between. Both drives, and no overlap.
+    late = mine("pt", "PT", at(16, 9), at(16, 10), CLINIC)
+    p = run([late], [school], classes, now=DEC_14)
+    assert span(p, drop) == (at(16, 7, 45), at(16, 8, 15))
+    assert span(p, k(DRIVE_THERE, late, "there")) == (at(16, 8, 30), at(16, 9))
+    # 30 between: a round trip home takes exactly that. Rounded up, the drive out waits for the drive home.
+    tight = mine("pt", "PT", at(16, 8, 30), at(16, 9, 30), CLINIC)
+    p = run([tight], [school], classes, now=DEC_14)
+    assert span(p, drop) == (at(16, 7, 45), at(16, 8, 15))
+    assert span(p, k(DRIVE_THERE, tight, "there")) == (at(16, 8, 15), at(16, 8, 30))
+    # 20 between: straight on, so the block ends at the school and his own drive starts no earlier.
+    soon = mine("pt", "PT", at(16, 8, 20), at(16, 9, 30), CLINIC)
+    p = run([soon], [school], classes, now=DEC_14)
+    assert span(p, drop) == (at(16, 7, 45), at(16, 8))
+    assert span(p, k(DRIVE_THERE, soon, "there")) == (at(16, 8, 5), at(16, 8, 20))
+
+
+def test_a_drop_off_with_one_drive_not_known_yet():
+    """No way home kept yet: the block still holds the way there, and it is said. No way there: no block.
+    The pickup is off by hand, so the drop-off is the day's last stop and its way home is looked up."""
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    off = frozenset({(SCHOOL_PICK, "2026-12-16", school.key)})
+    world = World([], [school], {school.key: "school"}, off, CFG, DEC_14)
+    for missing, block in (((SCHOOL, HOME), (at(16, 7, 45), at(16, 8))), ((HOME, SCHOOL), None)):
+        p = plan(world, place=PLACES.get,
+                 drive=lambda a, b: None if (a, b) == missing else DRIVES.get(frozenset({a, b})))
+        key = k(SCHOOL_DROP, school, "drop")
+        assert (span(p, key) if key in p.wants else None) == block
+        assert f"{UNPLACED}|{school.key}" in p.issues
 
 
 def test_school_pickup_from_his_last_stop():
@@ -478,7 +513,7 @@ def test_taking_the_first_run_off_by_hand_gives_him_the_second():
     a, b, classes = two_schools()
     p = run(family=[a, b], classes=classes, now=DEC_14, exceptions={(SCHOOL_DROP, "2026-12-16", a.key)})
     assert k(SCHOOL_DROP, a, "drop") not in p.wants and not p.issues
-    assert span(p, k(SCHOOL_DROP, b, "drop")) == (at(16, 7, 35), at(16, 8, 5))          # from home: 20, so 30
+    assert span(p, k(SCHOOL_DROP, b, "drop")) == (at(16, 7, 35), at(16, 8, 35))         # 20 each way, so 30
 
 
 def test_two_schools_within_reach_or_at_one_place_give_both_runs():
