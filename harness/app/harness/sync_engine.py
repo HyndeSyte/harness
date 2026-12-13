@@ -19,10 +19,10 @@ import logging
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from . import caldav, family_copy, sync_classes, sync_plan, sync_read
+from . import caldav, family_copy, sync_classes, sync_links, sync_plan, sync_read
 from .drive import HOME, LATER, NO_ADDRESS, FAILED, is_online
 from .ledger import Ledger, iso
-from .sync_model import CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, Issue, Plan, Want
+from .sync_model import CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, Issue, Plan, Want
 from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, ROLLED_BACK, SHADOW, SyncStore
 from .sync_write import (CONFLICT, CREATE, DELETE, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter, Op,
                          caldav_block, google_block, hash_of, reconcile)
@@ -355,7 +355,7 @@ class SyncEngine:
             self.drives.begin()
         world = sync_plan.World(personal=planned, family=family, classes=classes,
                                 exceptions=self.store.exceptions(), cfg=self._cfg(), now=now, kept=self._kept(),
-                                held=held)
+                                held=held, linked=sync_links.asked_on_both(self.ledger))
         plan = sync_plan.plan(world, drive=self._drive, place=self._place)
         plan.blind = frozenset(cal for cal in CALENDARS if unmapped[cal])
         sources = {s.key: s for s in personal + family}
@@ -416,10 +416,13 @@ class SyncEngine:
                                                     f"{name} can't be read.", now))
 
     def _kept(self) -> frozenset[str]:
-        """The copies already on Family, for a copy inside a trip (followed if there, never added): the
-        want keys of the copies this keeps live, and the old copier's live copies' keys (family_copy._key)."""
+        """The blocks followed if there, never added. The copies already on Family, for a copy inside a trip:
+        the want keys of the copies this keeps live, and the old copier's live copies' keys (family_copy._key).
+        And the school runs already on Gmail, for a run of last week (0.28.3)."""
         keys = {k for k, r in self.store.owned_in(FAMILY, live_only=True).items() if r.role == COPY}
         keys |= {r["key"] for r in self.ledger.db.execute("SELECT key FROM family_copies WHERE state='live'")}
+        keys |= {k for k, r in self.store.owned_in(PERSONAL, live_only=True).items()
+                 if r.role in (SCHOOL_DROP, SCHOOL_PICK)}
         return frozenset(keys)
 
     def _cycle(self, now: datetime) -> None:

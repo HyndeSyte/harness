@@ -153,7 +153,9 @@ Rules:
 3. **Attend on Personal:** a Family event classed `attend` gives a block "Busy (family)" over the
    event, plus drives.
 4. **School runs on Personal**, for each school-day occurrence (class `school`) not on a trip day
-   that starts before the end of next week (`family_gmail.school_horizon`, his rule of Nov 28; 0.28.3):
+   that starts this week or next: from this Monday at local midnight up to, not including, the Monday after
+   next (`family_gmail.school_horizon`, his rule of Nov 28; 0.28.3). A run of an earlier day is never made
+   anew; one already on Gmail (`World.kept`) is followed while its day is read:
    - Drop-off: "Busy (school drop-off)", arriving at the event start, starting at start minus the
      drive time from home (or from the previous event's place when that event ends nearer than a
      round trip home).
@@ -164,10 +166,15 @@ Rules:
      `sync_plan._in_the_way`): one of his own timed, busy appointments he goes to, or a Family event he
      attends, that is going on at the moment of the run; or ends before it with less time than the drive
      to the school (from its place, or from home when it has none); or, at a place, starts after it sooner
-     than the drive from the school. Never one at the school itself, and a drive time not known takes no
-     run away. That run gives no block and no issue and is no stop in the day's chain, so every other
+     than the drive from the school. What he is taken by is worked out apart from the drive stops: with a
+     place or without, and whatever day it began on. Never one at the school itself, and a drive time not
+     known takes no run away. That run gives no block and no issue and is no stop in the day's chain, so every other
      block comes out as if it weren't there; the day's other run is judged on its own. A run already on
-     Gmail comes off when an appointment is put over it and returns when the appointment moves.
+     Gmail comes off when an appointment is put over it and returns when the appointment moves. A run he
+     took off by hand is no stop either.
+   - Two runs at different places with less time between them than the drive (`_one_run_at_a_time`): the
+     first stays; the later one gives no block, is no stop, and raises `Issue(kind=impossible)`. Taking the
+     first off by hand gives him the later one.
 5. **Drives** for his own in-person Personal events and for `attend` events:
    - "Busy (drive there)" and "Busy (drive back)".
    - Origin and return: home, or the neighbouring event's place when the gap is shorter than a
@@ -181,8 +188,12 @@ Rules:
 6. **Trips:** days inside a trip (from family_copy's stays) get no school runs and no local drives.
 7. **Unclassified:** a timed Family event in work hours with class `""` gives a provisional kids
    block, titled "Maybe busy (family)", and raises `Issue(kind=unclassified)`.
-   An event he asked for on both calendars (0.28.3: a Family UID `hm-…` and a Google id `cm…`, with one
-   title, start and end) is planned from the Google one only: its Family half is left out of rules 2 to 7.
+   An event he asked for on both calendars (0.28.3) is planned from the Google one only: its Family half is
+   left out of rules 2 to 7 while the Google one is there. The link is the request itself
+   (`sync_links.asked_on_both`: two adds of one proposal with one asked title, time and repeat, whose fixed
+   ids `hm-…` and `cm…` come from that proposal), so an edit to either half doesn't break it, and two events
+   no request links are never taken for one. A series is matched day by day; a day taken off Gmail alone
+   leaves its Family day standing by itself.
 8. **Exceptions:** a want whose `(role, day, source)` is in `exceptions` is dropped. An exception is
    made when he deletes one of our Personal blocks by hand (the engine records it from a proven
    tombstone of our own id). Family copies have no exceptions: a deleted copy comes back.

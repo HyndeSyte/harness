@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import random
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -45,9 +45,9 @@ def fam(uid, title, start, end, location="", **kw) -> Src:
     return Src(FAMILY, uid, "", start, end, all_day, title, location, calendar_name="Family", **kw)
 
 
-def run(personal=(), family=(), classes=None, exceptions=(), now=NOW, cfg=CFG, kept=()):
+def run(personal=(), family=(), classes=None, exceptions=(), now=NOW, cfg=CFG, kept=(), linked=None):
     world = World(list(personal), list(family), dict(classes or {}), frozenset(exceptions), cfg, now,
-                  frozenset(kept))
+                  frozenset(kept), linked=dict(linked or {}))
     return plan(world, drive=lambda a, b: DRIVES.get(frozenset({a, b})), place=PLACES.get)
 
 
@@ -319,7 +319,31 @@ def test_school_runs_go_on_for_this_week_and_next_only():
     # Wednesday Dec 9: this week ends Sunday Dec 13 and next week Sunday Dec 20.
     assert run_days(at(9, 12)) == {9, 10, 15, 18, 20}
     assert run_days(at(13, 23, 59)) == {9, 10, 15, 18, 20}      # the same on that Sunday night
-    assert run_days(at(14, 0)) == {9, 10, 15, 18, 20, 21, 22}   # Monday: the week of Dec 21 is next week now
+    assert run_days(at(14, 0)) == {15, 18, 20, 21, 22}   # Monday: the week of Dec 21 is next week, last week is over
+
+
+def test_the_school_window_is_this_monday_up_to_the_monday_after_next_wherever_the_times_are_written():
+    """Half open, by his own midnight: the first moment of this Monday is in, the first of the Monday after
+    next is out, and a school day written in another zone is judged by the same moment."""
+    tokyo = ZoneInfo("Asia/Tokyo")
+    edges = {"last Sunday night": (at(13, 23, 59), False), "this Monday": (at(14, 0), True),
+             "next Sunday night": (at(27, 23, 59), True), "the Monday after next": (at(28, 0), False)}
+    for zone in (Z, UTC, tokyo):
+        for name, (start, wanted) in edges.items():
+            s = fam("s", "School", start.astimezone(zone), (start + timedelta(hours=6)).astimezone(zone))
+            for now in (at(14, 0), at(16, 12), at(20, 23, 59)):
+                p = run(family=[s], classes={s.key: "school"}, now=now)
+                assert bool(p.wants) is wanted and not p.issues, (name, zone, now)
+
+
+def test_a_run_of_last_week_already_on_gmail_is_followed_and_never_a_new_one_made():
+    sunday = fam("s", "School", at(13, 8), at(13, 15))
+    classes, monday = {sunday.key: "school"}, at(14, 0, 5)
+    assert run(family=[sunday], classes=classes, now=monday).wants == {}
+    pick = k(SCHOOL_PICK, sunday, "pick")
+    p = run(family=[sunday], classes=classes, now=monday, kept={pick})
+    assert set(p.wants) == {pick}
+    assert p.wants[pick] == run(family=[sunday], classes=classes, now=at(13, 12)).wants[pick]     # as it was
 
 
 # -- a school run one of his appointments is in the way of: the other parent has it (0.28.3) ---------------
@@ -377,6 +401,84 @@ def test_a_family_event_he_goes_to_in_the_way_counts_too_and_a_declined_one_of_h
     assert {w.role for w in p.wants.values() if w.source == school.key} == {SCHOOL_DROP, SCHOOL_PICK}
 
 
+def test_a_family_event_he_attends_with_no_place_is_in_the_way_too():
+    """He is taken then, whether or not it says where: only its drives need a place."""
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    show = fam("f", "Class show", at(16, 14, 30), at(16, 15, 30))
+    p = run(family=[school, show], classes={school.key: "school", show.key: "attend"}, now=DEC_14)
+    assert [w.role for w in p.wants.values() if w.source == school.key] == [SCHOOL_DROP] and not p.issues
+    # One the kids are at without him, or nothing to him, is in no run's way.
+    for cls in ("kids", "none"):
+        p = run(family=[school, show], classes={school.key: "school", show.key: cls}, now=DEC_14)
+        assert {w.role for w in p.wants.values() if w.source == school.key} == {SCHOOL_DROP, SCHOOL_PICK}
+
+
+@pytest.mark.parametrize("make,end,gone,why", [
+    (mine, (9, 0), True, "still on at drop-off"),
+    (mine, (7, 50), True, "ends 10 minutes before; the drive from there takes 12"),
+    (mine, (6, 0), False, "over in good time"),
+    (fam, (9, 0), True, "a Family event he attends, still on at drop-off"),
+])
+def test_something_that_began_the_day_before_is_in_the_way(make, end, gone, why):
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    night = make("n", "Sleep study", at(15, 21), at(16, *end), CLINIC)
+    family, personal = ([school, night], []) if make is fam else ([school], [night])
+    p = run(personal, family, {school.key: "school", night.key: "attend"}, now=DEC_14)
+    assert {w.role for w in p.wants.values() if w.source == school.key} == \
+        ({SCHOOL_PICK} if gone else {SCHOOL_DROP, SCHOOL_PICK}), why
+    assert not p.issues, why
+
+
+# -- two school runs at different places (0.28.3) ----------------------------------------------------------
+
+def two_schools(second_start=(8, 5), second_end=(16, 0)):
+    """One school day at SCHOOL, one at CLINIC, 12 minutes apart by car."""
+    a = fam("a", "School", at(16, 8), at(16, 15), SCHOOL)
+    b = fam("b", "Preschool", at(16, *second_start), at(16, *second_end), CLINIC)
+    return a, b, {a.key: "school", b.key: "school"}
+
+
+def test_a_second_school_run_he_cant_reach_gives_no_block_and_one_issue():
+    a, b, classes = two_schools()
+    gym = mine("g", "Training", at(16, 9), at(16, 10), GYM)                  # the neighbouring appointment
+    alone = run([gym], [a], classes, now=DEC_14)                             # the day with no second school
+    p = run([gym], [a, b], classes, now=DEC_14)
+    assert k(SCHOOL_DROP, b, "drop") not in p.wants
+    assert [i.kind for i in p.issues.values()] == [IMPOSSIBLE]
+    assert p.issues[f"{IMPOSSIBLE}|{b.key}"].detail == (
+        "No time to get to the school drop-off on Wed Dec 16 at 8:05 AM: the drive from the school drop-off "
+        "takes 12 minutes, and there are 5 minutes between.")
+    # Nothing near it knows it was there: the first drop-off and the appointment's drives are as without it.
+    for key in (k(SCHOOL_DROP, a, "drop"), k(DRIVE_THERE, gym, "there"), k(DRIVE_BACK, gym, "back")):
+        assert p.wants.get(key) == alone.wants.get(key)
+    # The pickups are an hour apart: both are his.
+    assert {k(SCHOOL_PICK, a, "pick"), k(SCHOOL_PICK, b, "pick")} <= set(p.wants)
+
+
+def test_the_issue_names_the_moment_of_the_run_it_is_about():
+    a, b, classes = two_schools((9, 0), (15, 5))
+    p = run(family=[a, b], classes=classes, now=DEC_14)
+    assert k(SCHOOL_PICK, b, "pick") not in p.wants and k(SCHOOL_DROP, b, "drop") in p.wants
+    assert "the school pickup on Wed Dec 16 at 3:05 PM" in p.issues[f"{IMPOSSIBLE}|{b.key}"].detail
+
+
+def test_taking_the_first_run_off_by_hand_gives_him_the_second():
+    a, b, classes = two_schools()
+    p = run(family=[a, b], classes=classes, now=DEC_14, exceptions={(SCHOOL_DROP, "2026-12-16", a.key)})
+    assert k(SCHOOL_DROP, a, "drop") not in p.wants and not p.issues
+    assert span(p, k(SCHOOL_DROP, b, "drop")) == (at(16, 7, 35), at(16, 8, 5))          # from home: 20, so 30
+
+
+def test_two_schools_within_reach_or_at_one_place_give_both_runs():
+    for start in ((8, 12), (8, 30)):
+        a, b, classes = two_schools(start)
+        p = run(family=[a, b], classes=classes, now=DEC_14)
+        assert {k(SCHOOL_DROP, a, "drop"), k(SCHOOL_DROP, b, "drop")} <= set(p.wants) and not p.issues
+    a = fam("a", "School", at(16, 8), at(16, 15), SCHOOL)
+    b = fam("b", "Preschool", at(16, 8, 5), at(16, 15, 5), SCHOOL)
+    assert not run(family=[a, b], classes={a.key: "school", b.key: "school"}, now=DEC_14).issues
+
+
 def test_no_time_is_still_said_for_what_isnt_a_school_run():
     first = mine("a", "Checkup", at(16, 9), at(16, 10), CLINIC)
     second = mine("b", "Training", at(16, 10, 10), at(16, 11), GYM)       # 40 minutes away, 10 to get there
@@ -387,37 +489,71 @@ def test_no_time_is_still_said_for_what_isnt_a_school_run():
 # -- an event he asked for on both calendars ---------------------------------------------------------------
 
 HM, CM = "hm-" + "a1" * 16, "cm" + "b2" * 16         # calendar_change's fixed ids: Family and Gmail
-
-
-def test_an_event_he_asked_for_on_both_calendars_is_planned_from_gmail_only():
-    recital = fam(HM, "Recital", at(16, 18), at(16, 19), GYM)
-    his = mine("u1", " recital ", at(16, 18), at(16, 19), GYM, ext_id=CM)
-    p = run([his], [recital], {recital.key: "attend"})
-    assert {w.source for w in p.wants.values()} == {his.key} and not p.issues
-    assert {w.role for w in p.wants.values()} == {DRIVE_THERE, DRIVE_BACK}       # "Recital" has no copy word
-    assert run([his], [recital]).wants == p.wants               # not judged yet: no "maybe busy" block either
-    # One day of a series he asked for on both: the Gmail day's id starts with its series' id.
-    day = mine("u2", "Recital", at(16, 18), at(16, 19), GYM, ext_id=CM + "_20261216T230000Z")
-    assert {w.source for w in run([day], [recital], {recital.key: "attend"}).wants.values()} == {day.key}
+LINK = {HM: CM}                                      # one request made both (sync_links.py)
 
 
 @pytest.mark.parametrize("his,why", [
-    (mine("u1", "Recital", at(16, 18), at(16, 19), GYM, ext_id="typed1"), "his own Gmail event, not an asked-for add"),
-    (mine("u1", "Recital", at(16, 18), at(16, 19, 30), GYM, ext_id=CM), "another end"),
-    (mine("u1", "Recital rehearsal", at(16, 18), at(16, 19), GYM, ext_id=CM), "another title"),
-    (mine("u1", "Recital", at(16, 18), at(16, 19), GYM, ext_id=CM, cancelled=True), "the Gmail one is cancelled"),
+    (mine("u1", "Recital", at(16, 18), at(16, 19), GYM, ext_id=CM), "as asked"),
+    (mine("u1", "Silas's recital", at(16, 18), at(16, 19), GYM, ext_id=CM), "renamed on Gmail"),
+    (mine("u1", "Recital", at(17, 17), at(17, 19, 30), GYM, ext_id=CM), "moved on Gmail"),
 ])
-def test_only_the_very_same_asked_for_event_counts_as_on_both(his, why):
+def test_an_event_he_asked_for_on_both_calendars_is_planned_from_gmail_only(his, why):
     recital = fam(HM, "Recital", at(16, 18), at(16, 19), GYM)
-    p = run([his], [recital], {recital.key: "attend"})
-    assert k(ATTEND, recital) in p.wants, why
+    p = run([his], [recital], {recital.key: "attend"}, linked=LINK)
+    assert {w.source for w in p.wants.values()} == {his.key} and not p.issues, why
+    assert {w.role for w in p.wants.values()} == {DRIVE_THERE, DRIVE_BACK}, why       # "Recital" has no copy word
+    assert run([his], [recital], linked=LINK).wants == p.wants, why     # not judged yet: no "maybe busy" either
 
 
-def test_someone_elses_family_event_like_his_gmail_one_still_plans():
-    """Only the App's own asked-for add on Family is ever left out: an event anyone else put there is a source."""
-    theirs = fam("typed-on-a-phone", "Recital", at(16, 18), at(16, 19), GYM)
+def test_an_edit_on_the_family_half_changes_nothing_either():
     his = mine("u1", "Recital", at(16, 18), at(16, 19), GYM, ext_id=CM)
-    assert k(ATTEND, theirs) in run([his], [theirs], {theirs.key: "attend"}).wants
+    moved = fam(HM, "Recital (new hall)", at(16, 13), at(16, 14), CLINIC)
+    assert run([his], [moved], {moved.key: "attend"}, linked=LINK).wants == run([his]).wants
+
+
+def test_two_separate_adds_with_the_same_details_both_plan():
+    """Nothing links them, so the Family one is never left out, however alike the two are."""
+    recital = fam(HM, "Recital", at(16, 18), at(16, 19), GYM)
+    his = mine("u1", "Recital", at(16, 18), at(16, 19), GYM, ext_id=CM)
+    for linked in ({}, {"hm-" + "0f" * 16: CM}, {HM: "cm" + "0e" * 16}):
+        p = run([his], [recital], {recital.key: "attend"}, linked=linked)
+        assert k(ATTEND, recital) in p.wants
+    school = fam(HM, "School", at(16, 8), at(16, 15))
+    same = mine("u1", "School", at(16, 8), at(16, 15), SCHOOL, ext_id=CM)
+    p = run([same], [school], {school.key: "school"}, now=DEC_14)
+    assert {w.role for w in p.wants.values() if w.source == school.key} == {SCHOOL_DROP, SCHOOL_PICK}
+
+
+@pytest.mark.parametrize("gone", [[], [mine("u1", "Recital", at(16, 18), at(16, 19), GYM, ext_id=CM, cancelled=True)]])
+def test_with_its_gmail_half_gone_the_family_half_stands_alone(gone):
+    recital = fam(HM, "Recital", at(16, 18), at(16, 19), GYM)
+    assert k(ATTEND, recital) in run(gone, [recital], {recital.key: "attend"}, linked=LINK).wants
+
+
+def _series(make, uid, days, hour=18, **kw):
+    """Days of a series: {the day each was first set for: the day it is on now}, as the readers give them."""
+    out = []
+    for first, now in days.items():
+        inst = at(first, hour).astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+        ext = {"ext_id": CM if first == now else f"{CM}_{inst}"} if make is mine else {}
+        out.append(Src(PERSONAL if make is mine else FAMILY, uid, inst, at(now, hour), at(now, hour + 1), False,
+                       "Choir", GYM, calendar_name=ME if make is mine else "Family", **ext, **kw))
+    return out
+
+
+@pytest.mark.parametrize("gmail,left,why", [
+    ({15: 15, 22: 22, 29: 29}, set(), "every day on both"),
+    ({15: 15, 22: 23, 29: 29}, set(), "one day moved on Gmail"),
+    ({15: 15, 29: 29}, {22}, "one day taken off Gmail: that day stands alone"),
+    ({16: 16, 23: 23, 30: 30}, set(), "the Gmail series put on another weekday"),
+    ({16: 16, 30: 30}, {22}, "another weekday, and one day taken off"),
+    ({}, {15, 22, 29}, "the Gmail series gone"),
+])
+def test_a_series_he_asked_for_on_both_is_matched_day_by_day(gmail, left, why):
+    family = _series(fam, HM, {d: d for d in (15, 22, 29)})
+    his = _series(mine, "u1", gmail)
+    p = run(his, family, {s.key: "attend" for s in family}, linked=LINK)
+    assert {w.start.astimezone(Z).day for w in p.wants.values() if w.role == ATTEND} == left, why
 
 
 # -- rule 8: exceptions ------------------------------------------------------------------------------
