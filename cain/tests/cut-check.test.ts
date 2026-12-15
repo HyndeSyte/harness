@@ -14,7 +14,7 @@ import { DEFAULTS, Runner, loadReview, saveReview, type RunnerConfig } from "../
 import { readRounds } from "../rootfs/opt/cain/review/rounds.ts";
 import type { SeatAnswer, SeatFn, SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
 import { parseReviewed, readReviewed } from "../rootfs/opt/cain/reviewed.ts";
-import { CUT_NAMED, REVIEW_READ, newestReviewedHead } from "../rootfs/opt/cain/link/core";
+import { CUT_EARLIER, CUT_NAMED, REVIEW_EARLIER, REVIEW_READ, newestReviewedHead } from "../rootfs/opt/cain/link/core";
 import { rig as linkRig, NOV11_8AM, MIN, checkRun, passing } from "./link-rig";
 
 const PR = "https://github.com/HyndeSyte/harness/pull/170";
@@ -280,11 +280,12 @@ describe("the Ship card on a cut check", () => {
     await expect(card(fail)).rejects.toThrow("didn't pass, so the change stays held");
     const none = cardRig([]);
     await expect(card(none)).rejects.toThrow("isn't finished, or has no answers");
+    // Any other head stands only when it only adds main to the cut head (0.28.9): the reviewed head R doesn't.
     const other = cardRig([CUT]);
     other.github.facts = { ...structuredClone(FACTS), head: R } as any;
-    await expect(card(other, R)).rejects.toThrow("cut check 2026-11-11-cut was of another head or pull request");
-    // Never through the only-adds-main path either: a merge of main onto the cut head needs its own review.
-    expect(other.github.asked.some((a) => a.startsWith("only main"))).toBe(false);
+    other.github.onlyMain = { result: "no", why: "the reviewed head isn't in this head's history" };
+    await expect(card(other, R)).rejects.toThrow("cut check 2026-11-11-cut was of the cut head, and this head doesn't only add main to it");
+    expect(other.github.asked).toContain(`only main ${C} ${R}`);
     for (const x of [fail, none, other]) expect(x.posts()).toBe(0);
   });
 });
@@ -673,5 +674,84 @@ describe("round 2, fix 5: review.sh cut-check leaves the grants to the runner", 
     rmSync(join(dir, "in", "2026-12-05-pr170-cut.json"));
     const unset = run(undefined);
     expect(unset.status).toBe(0);
+  });
+});
+
+// Cain 0.28.9: a passed cut check stands for a head that only adds main to the cut head (merge.ts onlyMain), the way an
+// ordinary review does for an earlier head: a landing is a fast-forward of main, so a cut left behind by main can land
+// only once caught up. Its checks are read on that head itself, and the landing reads onlyMain again.
+describe("0.28.9: a cut caught up with main", () => {
+  const C = "1".repeat(40), R = "2".repeat(40), D = "3".repeat(40);   // the cut head, the last round's head, the caught-up head
+  const FACTS = { head: D, commits: 6, files: 3, areas: ["the calendar specialist"], title: "x", bumps: [{ app: "Harness", version: "0.27.2" }], merged: false };
+  const CUT = { id: "2026-11-11-cut", line: "Cut checked: OpenAI, pass.", finished_at: new Date(NOV11_8AM - 10 * MIN).toISOString(), pr: CARD_PR, head: C,
+    cut: { pass: true, reviewed: R, last: LAST_LINE } };
+  const cardRig = (list: any[] = [CUT], o: Parameters<typeof cutRecord>[1] = {}) => {
+    const r = linkRig({ facts: true, onlyMain: true }); r.github.facts = structuredClone(FACTS) as any; r.reviews.list = list; return cutRecord(r, o);
+  };
+  const card = (r: ReturnType<typeof linkRig>, head = D) => r.link.ship({ text: "Calendar changes go once.", item: "P64", pr: CARD_PR, head, review: CUT.id });
+  const askedOnlyMain = (r: ReturnType<typeof linkRig>) => r.github.asked.some((a) => a.startsWith("only main"));
+
+  test("a head that only adds main: the cut's lines and one line saying so; his tap lands it with the cut head as reviewed", async () => {
+    const r = cardRig();
+    const id = ((await card(r)) as any).message as string;
+    const lines = String(r.msg(id).content).split("\n");
+    expect(lines.slice(-4)).toEqual([CUT_NAMED, `${LAST_LINE} ${REVIEW_READ}`, "Cut checked: OpenAI, pass.", CUT_EARLIER]);
+    expect(lines).not.toContain(REVIEW_EARLIER);
+    expect(r.github.asked).toContain(`only main ${C} ${D}`);
+    expect(r.github.asked).toContain(`runs ${D}`);
+    expect(r.github.asked).not.toContain(`runs ${C}`);
+    await r.tap(JSON.parse(JSON.stringify(r.msg(id))), r.ids(id)[0]);
+    await r.link.whenLanded();
+    expect(r.github.landings).toEqual([{ pr: CARD_PR, head: D, reviewed: C }]);
+  });
+
+  test("the cut head itself still needs no git reading and carries no such line", async () => {
+    const r = cardRig();
+    r.github.facts = { ...structuredClone(FACTS), head: C } as any;
+    const id = ((await card(r, C)) as any).message as string;
+    expect(String(r.msg(id).content)).not.toContain(CUT_EARLIER);
+    expect(askedOnlyMain(r)).toBe(false);
+    await r.tap(JSON.parse(JSON.stringify(r.msg(id))), r.ids(id)[0]);
+    await r.link.whenLanded();
+    expect(r.github.landings).toEqual([{ pr: CARD_PR, head: C }]);
+  });
+
+  test("a head with anything more than main is refused; so is one git can't read", async () => {
+    const more = cardRig();
+    more.github.onlyMain = { result: "no", why: "it has a commit since the reviewed head that isn't a merge of main or its version step" };
+    await expect(card(more)).rejects.toThrow("cut check 2026-11-11-cut was of the cut head, and this head doesn't only add main to it (it has a commit since the reviewed head that isn't a merge of main or its version step)");
+    const err = cardRig();
+    err.github.onlyMain = { result: "error", why: "the link doesn't have the reviewed head's commit" } as any;
+    await expect(card(err)).rejects.toThrow("whether this head only adds main to it can't be read right now");
+    const none = cardRig();
+    none.github.onlyMain = null;
+    await expect(card(none)).rejects.toThrow("whether this head only adds main to it can't be read right now");
+    for (const x of [more, err, none]) { expect(x.posts()).toBe(0); expect(x.github.landings).toEqual([]); }
+  });
+
+  test("a failed cut check, another pull request's, or an answered decision refuse before git is asked", async () => {
+    const fail = cardRig([{ ...CUT, line: "Cut checked: OpenAI, fail.", cut: { ...CUT.cut, pass: false } }]);
+    await expect(card(fail)).rejects.toThrow("didn't pass, so the change stays held");
+    const other = cardRig([{ ...CUT, pr: "https://github.com/HyndeSyte/harness/pull/99" }]);
+    await expect(card(other)).rejects.toThrow("was of another head or pull request");
+    const answered = cardRig([CUT], { answers: { "pr-5#3": { choice: "Hold it", at: Date.parse(CUT_AT) + 5 * MIN } } });
+    await expect(card(answered)).rejects.toThrow("he answered the held change's decision at the review cap after cut check 2026-11-11-cut was reserved");
+    for (const x of [fail, other, answered]) { expect(x.posts()).toBe(0); expect(askedOnlyMain(x)).toBe(false); }
+  });
+
+  test("checks are judged on the card's head itself, never borrowed from the cut head", async () => {
+    const onCut = cardRig();
+    onCut.github.runs = passing().map((x) => ({ ...x, head_sha: C }));
+    await expect(card(onCut)).rejects.toThrow("doesn't have every required check (pytest, bun, pr not run on it)");
+    const failed = cardRig();
+    failed.github.runs = [checkRun("pytest", "failure"), checkRun("bun"), checkRun("pr")];
+    await expect(card(failed)).rejects.toThrow("(pytest: failure)");
+    const running = cardRig();
+    running.github.runs = [checkRun("pytest", null, "in_progress"), checkRun("bun"), checkRun("pr")];
+    await expect(card(running)).rejects.toThrow("a cut check counts only once every required check on it has passed");
+    for (const x of [onCut, failed, running]) expect(x.posts()).toBe(0);
+    const own = cardRig();
+    own.github.runs = passing().map((x) => ({ ...x, head_sha: D }));
+    expect(((await card(own)) as any).message).toBeTruthy();
   });
 });

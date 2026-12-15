@@ -387,20 +387,23 @@ the owner's tap in Discord now: the open asks and open cards with buttons that C
   or when the stand-ins are more than one or more than a third of its words, or (fix round 2) a stand-in ends the
   excerpt ("Is it filed someone?", "Is the folder someone's?"). A row whose DM and message id the
   link's own records name as one of its notice kinds (rotation, drill, drill page, retry), still listed in Needs you
-  (`listedInNeedsYou` in shared/v5.ts, the feed's and the sweep's own test, judged at the later of the snapshot's
-  made_at and the signing process's own clock, so a made_at in the past never keeps a closed notice's line; made_at
-  stays metadata only), sends that kind's
-  fixed line (`NOTICE_LINES`, a Map in shared/v5.ts). Only the signing path reads those records, itself, at their
-  fixed path (`buildSnapshotForSigning`, which calls lib.ts `linkNotices` with export/link-records.ts `LINK_RECORDS`,
-  `/data/link/state.json` and its second copy, and its own module-private check that the owner is uid 0, which nothing
-  exported holds or can widen; no flag, IO field or argument names them; only `linkNotices` itself, the standalone
-  reader, takes other owners), and
-  uses them only when each copy is a plain file with one link, owned by root, at most 8 MiB, not writable by group or
-  others, in folders all owned by root and not writable by group or others, and names the waiting file's DM;
-  otherwise no row gets a fixed line, and the private report says why (`linkNoticesKey`: the owner, the mode, a link,
-  hard links, a parent folder, the DM, a parse error, the size, or unreadable). The feed keys its uploads on the same
-  reading, so a repaired copy brings the lines back at the next upload. (On Cain's App the exporter runs as the
-  uploader, which can't read the link's folder, so for now no row gets one there.) A `notice` field in the waiting
+  (`listedInNeedsYou` in shared/v5.ts, the feed's and the sweep's own test), sends that kind's fixed line
+  (`NOTICE_LINES`, a Map in shared/v5.ts); a row the filter held whose record is the calendar specialist's card, one of
+  Cain's asks or a Ship card sends that kind's plain line (`HELD_LINES`), with no answer offer. Only the signing path
+  reads those records, itself, at their fixed path (`buildSnapshotForSigning`, which calls lib.ts `linkNotices` with
+  export/link-records.ts `LINK_RECORDS`, `/data/surface-feed/run/link-records.json`, exactly that one file and never a
+  sibling, and its own module-private check that the owner is uid 0, which nothing exported holds or can widen; no flag,
+  IO field or argument names them; only `linkNotices` itself, the standalone reader, takes other owners). That file is
+  root's copy for one run (Cain 0.28.2): the feed works out, at its own clock, which records Needs you lists and what
+  kind each is, and writes only that, a closed projection (`{format, run, dm, messages}`, each record exactly
+  `{kind, open}`, the kind from `COPY_KINDS`): no question, button label or other field of a record. Its `run` must
+  equal the waiting file's own `run`. The reader uses it only when it is a plain file with one link, owned by root, at
+  most 8 MiB, not writable by group or others, in folders all owned by root and not writable by group or others, of
+  exactly that shape, naming the waiting file's DM and run; otherwise no row gets a fixed line, and the private report
+  says why (`linkNoticesKey`: missing, the owner, the mode, a link, hard links, a parent folder, the DM, another run, a
+  parse error or a record outside the shape, the size, or unreadable). The feed keys its uploads on the projection, so
+  a kind that changes uploads again. A copy the feed can't write is taken away and reported in root's report, and the
+  upload goes on with the generic line. A `notice` field in the waiting
   file is ignored. The four lines are reserved: a text that reads exactly like one is sent as the generic line, and
   the signing gate refuses one on any row but the one the link recorded as that very kind. The kinds never travel
   inside the snapshot (a signed row keeps exactly its four fields) nor through the public API: `buildSnapshot` and
@@ -489,8 +492,8 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   Needs you shows Answer from here. One tap asks for a passkey (Face ID or Windows Hello, on `RP_ID`, ES256
   only, no attestation), makes the device key (WebCrypto P-256, not extractable, kept in IndexedDB), signs the
   enrollment with it and posts it to `POST /devices`. What it shows next comes only from the signed snapshot's
-  `pending` (`app/src/answers.ts` `enrollmentOf`): while it is null, "Waiting for home to send the card to
-  Discord"; once it holds this device's id and the code this device worked out, the six-digit code and "Check
+  `pending` (`app/src/answers.ts` `enrollmentOf`): while it is null, "Your code shows here within a minute or
+  two, to check against the card in Discord. This page catches up by itself, so there's no need to start over."; once it holds this device's id and the code this device worked out, the six-digit code and "Check
   Discord: tap Add it on the card showing this same code."; when it holds another id, or this id with another
   code, "Another device is waiting for your OK in Discord. Tap No on that card, then start over here.", with
   Start over; and once this device's own enrollment has left `pending` without being added (his No), or its 30
@@ -514,6 +517,37 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   posts, each answer's line), `app/src/device.ts` (the keys and set-up), `app/src/answering.tsx` (held once for
   the app) and `app/src/components/Answer.tsx` (what he sees). A browser without passkeys or IndexedDB, and the
   native app, see the rows as before.
+
+### Talking to Cain on the site (snapshot version 7, Cain 0.30.0)
+
+The shapes, seals and bytes are `shared/talk.ts` and `shared/v7.ts`. Version 7 is version 6 plus `talk`: the Pi's inbox
+key and the conversation, each entry sealed (AES-GCM) with its key wrapped for every device he added. Nothing in it reads
+without one of those devices' box keys, so no word filter runs on it.
+
+- **One source for where a message is.** Until his entry is in the thread the app shows its own line (Sending, home's
+  plain refusal, Not confirmed yet with Send again under the same id). From then on only home speaks, inside the sealed
+  entry (`got`): "Home has it. Waiting for Cain.", then "Cain has it", the same on every device. There is no failure
+  after home has it, so nothing offers to send it again. Review round 1: one Cain's session has had 10 minutes with no
+  answer threaded to it carries `late: true` in its sealed body (only then, so others seal as before) and shows "No
+  answer here yet. Cain has been reminded; it may be in Discord." until one joins; the link reminds Cain once, and raises
+  the App's alarm once if none joins 10 minutes after that (`cain/rootfs/opt/cain/link/site.ts` answerWatch).
+- **When Send is on.** On a device he added, at once while nothing has been said yet: each message carries the
+  device's box key, so home can seal the answer for it. Once there is a conversation, a device that can't open its newest
+  entry posts a box note and waits until home has sealed the thread for it (home doesn't list the note as a result).
+  `cain/tests/site-first-message.test.ts` runs home's code and the site's rule together.
+- **Nothing expires on the way to Cain.** The link leaves each message in `/data/site-talk/in/<tag>.json`. The broker
+  (`cain/rootfs/opt/cain/discord/site-in.ts`) hands his session the oldest, and its next look 2 seconds later, with the
+  same connection still up, renames the file to `<tag>.got`, the receipt. A connection that ended first had none, so
+  the next one gets the message under the same id. One waiting 10 minutes raises the App's alarm.
+- **Cain's answers are what Discord shows.** A reply that names the message (or an answer in its thread) is noted by id
+  and read back from Discord, one entry per Discord message, so none is cut. Ids not read yet are kept (`owed` in
+  `talk.json`) and tried at every poll; after 10 minutes the entry says to read it in Discord. An edit is read again.
+- **Never his go.** It reaches Cain marked `via="site"`. `keeper.sh answered` needs `--message`: his own Discord message
+  sent after the ask, or the ask's card while his thumbs up or check is on it. The link refuses a site message there, and
+  the calendar specialist acts only on messages he wrote in Discord (the copy is the bot's).
+- **Sizes.** The link keeps the sealed talk under 128 KB (the oldest go first), a quarter of the Worker's 512 KB.
+- **Deploying.** The site first, then the Worker, from `main`: an older site can't read version 7. The App may go before or
+  after: its link makes the inbox key, and so the feed sends version 7, only once the Worker's `x-surface-reads` names 7.
 
 ### Privacy: it fails closed
 

@@ -270,6 +270,16 @@ Worker refuses an older version until the next record change), and the log says 
 nothing stops. A settled answer, a new device, a device waiting for your tap or a new count in the file makes an
 upload due. (surface/README.md, Answering from the site.)
 
+**Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
+The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in
+`/data/site-talk/in` until Cain's session has it: it never expires, and one alarm reaches your phone after 10 minutes.
+Cain's replies to it are read back from Discord and join the conversation, sealed for each device you added (at most
+the last 40 messages, 30 days and 128 KB). Only a reply to that message joins it. If Cain's session has had it 10 minutes
+and no answer is threaded to it, the link reminds Cain once, naming the copy to reply to, and your site says "No answer here
+yet. Cain has been reminded; it may be in Discord." until one joins; still none 10 minutes later, one alarm reaches your
+phone. Both marks are kept in `talk.json`, so a restart neither repeats them nor loses one. It is never your go: what needs your tap still gets its card, and a calendar
+change is still asked for in Discord. (surface/README.md, Talking to Cain on the site.)
+
 **Answering from your site (0.28.0).** A question of Cain's, a Ship card and a calendar card that asks you to
 choose can be answered from your site, on a device you added. Never Stop or Turn back on, and never Cain's own
 notices. Adding a device: your site sends its keys, and a card in Discord asks "Add Safari on iPhone so you can
@@ -327,7 +337,19 @@ a new dry run line for you to turn on, at most one a day. Rows kept only by your
 like rows kept only by the large word list: a word you add to your allow list changes your filter, so it
 already needs a new dry run of yours, and after that only many new rows hold. A dry run you turned on before
 0.24.0 has no row digests: the App runs it once again and its line says so; turn that one on. A
-filter changed meanwhile sends nothing. A failed check runs again at the next change of the record or the
+filter changed meanwhile sends nothing. Since 0.29.1 your dry run covers your filter (your terms, your
+`exporter.json`, the added terms and the exporter's own word lists, every `.txt` under its `export/` and `shared/`;
+the App checks the exporter's code reads no other file, and carries nothing if it does), not the exporter's code,
+which reaches the Pi only through outside review and your Ship tap. When an update moved only the code since the last
+upload, and your enabled file still names what it named then, the new exporter's check uploads under that approval if
+no row the last upload held back would go up (each row known by a digest of its id, so a swap of one held row for a
+new one is caught), it holds the gate above against the last upload, and it sends up no more rows than the list grew
+by; otherwise the dry run line comes as before. The carry is kept only once that upload succeeds, and is checked
+against the filter, the added terms and your enabled file on every use. The App log says when an approval carried;
+writing another id, emptying the file or making it unreadable, or a change of the filter or the added terms, ends it
+and the last upload as its source for good, even once the old value is back. A carry needs an earlier upload made by
+0.29.1 or later (it keeps the digests of the rows it held back), so the first exporter update after installing 0.29.1
+may still ask for a dry run. A failed check runs again at the next change of the record or the
 filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5, given only when the bytes themselves are refused: the same record fails the same
 way); any other failed check (one that crashed, even after its counts, timed out, left no result or gave no approval),
 a failed upload, or a failed run copy, is tried
@@ -473,9 +495,12 @@ dropped once you have answered its decision (or granted rounds) since, and a pas
 refused once you have answered that decision, or granted rounds for the change, since the check was
 reserved. Its verdict
 goes under reviews/ in the record like any review's, with its line ("Cut checked: OpenAI, pass." or
-fail), and it never stands as a review of any other head. A pass lets the link show the Ship card for
-exactly the cut head, naming the cut in one line, with the last round's Reviewed line and the cut
-check's. A fail keeps the change held: no second cut and no second check. The check is reserved and
+fail), and it never stands as a review of any other head but one that only merges main into the cut
+head. A pass lets the link show the Ship card for the cut head, naming the cut in one line, with the last
+round's Reviewed line and the cut check's. Since 0.28.9 the card may also be for a head that only merges
+main into the cut head (with the version step and CHANGELOG order of any catch-up, checked with git as
+for an ordinary review of an earlier head, on the card and again at the landing), with one more line
+saying so; its checks are judged on that head itself. A fail keeps the change held: no second cut and no second check. The check is reserved and
 queued as one step: a restart between the two resumes the same check, never a second, with the usage
 guard and its start count taken again. The privacy check and the usage guard run over it as over any
 review.

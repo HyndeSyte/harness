@@ -356,3 +356,37 @@ describe("round 2: the raw line before any placeholder, every time", () => {
     expect(t).not.toMatch(/\/\/ (due|to|tree) \[/);
   });
 });
+
+// Cain 0.28.8: a line with nothing but whitespace after its marker is never counted as left out.
+describe("blank lines in a diff", () => {
+  const hunk = (path: string, body: string[]) =>
+    `diff --git a/${path} b/${path}\nindex 1234567..7654321 100644\n--- a/${path}\n+++ b/${path}\n@@ -1,4 +1,5 @@\n${body.join("\n")}\n`;
+
+  test("a cut diff with a blank context line and an added blank line passes whole", () => {
+    const d = hunk("cain/x.ts", [" const a = 1;", " ", "-const b = 2;", "+const b = 3;", "+", " const c = 4;"]);
+    const t = diffBody(d, TERMS, DIFF_ROOM, "git diff base..head", { whole: true });
+    expect(t).not.toContain("Left out");
+    expect(t.split("\n")).toContain(" ");
+    expect(t.split("\n")).toContain("+");
+    expect(t).toContain("+const b = 3;");
+    expect(passes(t)).toBe(true);
+  });
+
+  test("a removed blank line and a whitespace-only line are kept too, in a normal review", () => {
+    const d = hunk("cain/x.ts", [" const a = 1;", "-", "+\t  ", "+const b = 3;"]);
+    const t = diffBody(d, TERMS);
+    expect(t).not.toContain("Left out by the privacy check");
+    expect(t.split("\n")).toContain("-");
+    expect(t.split("\n")).toContain("+\t  ");
+  });
+
+  test("a blank line next to a line a term matches still hides that line", () => {
+    const d = hunk("cain/x.ts", [" const a = 1;", " ", "+// Acme Corp owns this", "+", "+const b = 3;"]);
+    const t = diffBody(d, TERMS);
+    expect(t).toContain("Left out by the privacy check: 1 line of cain/x.ts.");
+    expect(t.toLowerCase()).not.toContain("acme");
+    expect(t).toContain("+const b = 3;");
+    expect(passes(t)).toBe(true);
+    expect(() => diffBody(d, TERMS, DIFF_ROOM, "git diff base..head", { whole: true })).toThrow(/1 line of cain\/x\.ts/);
+  });
+});

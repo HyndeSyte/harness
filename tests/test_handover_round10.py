@@ -497,7 +497,8 @@ def test_the_docs_and_cains_rules_name_the_tenth_round():
     for words in ("Start step", "--candidate", "migrate-override", "harness-before-", "held for now",
                   "Test again", "a removal and an edit of one day of a series"):
         assert words in docs, words
-    for words in ("Start step", "--candidate", "migrate-override", "held for now", "Test again"):
+    # 0.28.0: his requests just happen, so Cain's rules no longer describe the smoke run, the gate or retry taps.
+    for words in ("--candidate", "migrate-override"):
         assert words in rules, words
     for words in ("fastpath smoke-step <run id> <step> <gmail|family> <add|move|remove> <YYYY-MM-DD> <title>",
                   "migrate-check [path] [--candidate <path>]", "fastpath migrate-override"):

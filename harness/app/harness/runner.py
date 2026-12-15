@@ -227,6 +227,11 @@ class Runner:
             self._reply(db, job, "I'm stopped, so I didn't act on that.")
 
     def _start(self, job) -> bool:
+        change = self.ledger.get_meta(f"job_change:{job['id']}")
+        if change is not None:
+            # 0.28.0: Cain built the change from his words and handed it over: no model reads his message for it.
+            self._start_change(job, change)
+            return False
         text = self.ledger.job_text(job["id"])
         engine_name = policy.engine_for(job["kind"])
         engine = self.engines.get(engine_name)
@@ -242,11 +247,16 @@ class Runner:
             return False
         now = self.ledger.now()
         fired = rules.active_for_message(self.ledger, policy.MAX_RULES_PER_CALL)
-        family = self.family_add is not None
-        change = self.calendar_change is not None and self.calendar_change.on()
+        # 0.28.0: with Cain in front, a calendar change is never read from his message by a model here: Cain builds
+        # it and hands it over (_start_change). The model only answers, asks, sets a writing rule or says no action.
+        built = self._cain_builds()
+        family = self.family_add is not None and not built
+        change = self.calendar_change is not None and self.calendar_change.on() and not built
         system = prompts.system_prompt(now=now, tz=self.config.timezone, rules=fired,
                                        stage_at_least=self.config.stage_at_least,
                                        family_add=family, calendar_change=change)
+        if built:
+            system += prompts.CAIN_BUILDS_CHANGES
         shape = self.ledger.get_meta(f"job_shape:{job['id']}")
         if shape:
             system += prompts.shape_note(shape)
@@ -295,6 +305,92 @@ class Runner:
                                      monotonic=self.monotonic)
         self._futures[job["id"]] = self.executor.submit(call)
         return True
+
+    # -- a change Cain built and handed over (0.28.0) -------------------------------------------------
+    def _cain_builds(self) -> bool:
+        """0.28.0: Cain is in front and builds every calendar change himself (calendar_change.CAIN_BUILDS)."""
+        from . import calendar_change
+        return self.answers_to_cain and calendar_change.CAIN_BUILDS
+
+    def _start_change(self, job, raw: str) -> None:
+        """His request, as the change Cain built from his words: checked here in plain code, found on a fresh read of
+        his calendars, and done with no card. A card comes only for a decision that is his alone: an event like it
+        already in its slot, or a change that reaches past the day he named when his own words don't say so. At most
+        one card for his message, and its tap acts at once."""
+        receipt = {"engine": "cain", "type": "proposal", "source": "cain"}
+        with self.ledger.tx() as db:
+            self.ledger.transition(job["id"], "running", db=db)
+            self.ledger.job_set(job["id"], db=db, engine="cain", started_at=self.ledger.now())
+        job = self.ledger.job(job["id"])
+        try:
+            self._on_change(job, raw, receipt)
+        except Exception as e:              # a bug here ends the request now, never hangs it
+            log.exception("job %s: a handed-over change failed", job["id"])
+            now = self.ledger.job(job["id"])
+            if now is not None and now["state"] == "running":
+                self._fail(now, "internal_error", "cain", detail=scrubbed(f"{type(e).__name__}: {e}")[:120])
+
+    def _on_change(self, job, raw: str, receipt: dict) -> None:
+        cc = self.calendar_change
+        if cc is None:
+            self._fail(job, "calendar_change_not_wired", "cain")
+            return
+        d = effects.REGISTRY[effects.CALENDAR_CHANGE]
+        try:
+            params = d.validate(json.loads(raw))
+        except (ValueError, TypeError) as e:     # ParamError and its refusals are ValueErrors
+            cc.refuse_in_words(job, receipt, scrubbed(e) if isinstance(e, effects.PlainRefusal)
+                               else "the change handed over didn't have the shape of one")
+            return
+        if cc.refuse(job, receipt, params):
+            return
+        from .calendar_change import scope_guard
+        his = self.ledger.job_text(job["id"]).split(NOTE_HEAD, 1)[0]
+        run, decide, notes = scope_guard(params["changes"], his)
+        if notes:
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(f"job_scope_note:{job['id']}", json.dumps(notes), db)
+        loose_labels = None
+        if run:
+            seen = cc.preview(job, receipt, {"changes": run})
+            if seen is None:
+                return                       # asked which event, or not possible: said in words, nothing more
+            if seen.loose:
+                # An event like one he asked to add is already in its slot: his decision, on the one card.
+                if len(run) == 1 and not decide:
+                    loose_labels = ("Add anyway", "Leave it")
+                    decide, run = run, []
+                else:
+                    still = []
+                    for c in run:
+                        one = cc.preview_quiet(job, {"changes": [c]})
+                        (decide if one is not None and one.loose else still).append(c)
+                    run = still
+        else:
+            seen = None
+        if not run and not decide:
+            cc.refuse_in_words(job, receipt, "there was nothing left to change")
+            return
+        card_job = job
+        if run:
+            if decide:
+                with self.ledger.tx() as db:
+                    card_job = self.ledger.job(self.ledger.part_job(job["id"], db=db))
+                    root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
+                    parts = json.loads(self.ledger.get_meta(f"job_parts:{root}") or "[]")
+                    self.ledger.set_meta(f"job_parts:{root}", json.dumps(parts + [card_job["id"]]), db)
+                seen = cc.preview_quiet(job, {"changes": run}) or seen
+            self._offer(job, d, {"changes": run}, receipt, [], seen.lines if seen else None, seen=seen,
+                        replaced=False, new_family=True)
+        if decide:
+            sub = {"changes": decide}
+            shown = cc.preview_quiet(card_job, sub)
+            why = ("an event like it is already at that time, so it's your choice whether to add a second one."
+                   if loose_labels else
+                   "this reaches past the day you named, and your message didn't say so in words like \u201cevery "
+                   "week\u201d or \u201cfrom now on\u201d, so it's your choice.")
+            self._offer(card_job, d, sub, dict(receipt, decide=True), [why], shown.lines if shown else None,
+                        seen=shown, replaced=False, new_family=True, decide=loose_labels or ("Apply", "Leave it"))
 
     def cards_for(self, job, text: str) -> list[str]:
         """Its own recent cards, as he read them, when his message points at one: the one he
@@ -533,6 +629,12 @@ class Runner:
                 self._reply(db, job, "That reads as a question about what something means, so I "
                                      "didn't change anything.")
             return
+        if self._cain_builds() and body.get("effect_type") in (effects.CALENDAR_CHANGE, effects.FAMILY_ADD):
+            # 0.28.0: a calendar change never comes from a model's read of his message: Cain hands it over built.
+            receipt["reason"] = "change_from_cain"
+            self._to_cain(job, "no_action", receipt, "Not taken: a calendar change comes from you, built, never from "
+                          "my read of his message. Hand it over with --change. Nothing changed.")
+            return
         # From S2 for calendar_hold: before that the schema has no such shape
         # and effects.lookup refuses it. family_event_add has its own switch.
         d = effects.lookup(body["effect_type"], self.config.stage_at_least)
@@ -639,7 +741,7 @@ class Runner:
 
     def _offer_card(self, job, d, params, receipt, warnings, lines, *, seen=None, head=(),
                     replaced: bool | None = None, keep_versions: bool = True, new_family: bool = False,
-                    keys: list[str] | None = None) -> None:
+                    keys: list[str] | None = None, decide: tuple[str, str] | None = None) -> None:
         """The proposal, and the card that tells him about it, or its run with no tap. Only his
         own newest message, under 2 minutes old, with nothing of Cain's and not split, runs with
         no tap: anything else carries a flag (_provenance) and comes on a card."""
@@ -647,7 +749,10 @@ class Runner:
         change = d.name == effects.CALENDAR_CHANGE
         if receipt.get("source") == "mail" and not receipt.get("tapped") and not warnings:
             warnings = ["it comes from your mail, and mail never changes a calendar without your tap."]
-        if change:
+        # 0.28.0: a change he asked for (Cain built it and handed it over, or he chose it on a mail card) runs with no
+        # card; only `decide`, a choice that is his alone, comes on one card with those two buttons.
+        asked = change and self.calendar_change.asked(job["id"])
+        if change and not asked:
             # 0.24.7: its field-by-field lines no longer go on the card; whether any field is Cain's still
             # makes it a card.
             _, cains = self._origin(job, params)
@@ -691,9 +796,14 @@ class Runner:
                     # so the first write landing just before or after this one's can't make two. Not
                     # for the fresh card after a refused write: that one is bound to the event as it is.
                     self.calendar_change.inherit_versions(pid, olds, db)
+            if asked and decide is None:
+                self.calendar_change.auto_approve(pid, job["id"], db)
+                self.ledger.event("proposal", {"job": job["id"], "proposal": pid,
+                                               "receipt": receipt}, db=db)
+                return                      # the controller does it this tick
             # The no-card paths only once the smoke test is recorded as passed (keeper.sh fastpath
             # on, 0.24.0 fourth round); until then this is a normal card.
-            if change and not warnings and self.calendar_change.fast_path_ok():
+            if change and not asked and not warnings and self.calendar_change.fast_path_ok():
                 self.calendar_change.auto_approve(pid, job["id"], db)
                 self.ledger.event("proposal", {"job": job["id"], "proposal": pid,
                                                "receipt": receipt}, db=db)
@@ -705,7 +815,7 @@ class Runner:
             # Eighth round: after an install, a card for a calendar whose check hasn't finished is held:
             # it says so, with no Approve, and comes back on a fresh card once that calendar's gate opens.
             held = self.calendar_change.held_by_gate(params, seen.bound if seen is not None else None,
-                                                     job_id=job["id"]) if change else []
+                                                     job_id=job["id"]) if change and not asked else []
             if held:
                 self.calendar_change.note_held(pid, job["id"], held, db)
                 self.calendar_change.tell_held(held, db)      # tenth round: once per calendar, why and what unblocks
@@ -769,7 +879,8 @@ class Runner:
                     for t in (above if change else [])]
             oid = self.ledger.enqueue(chat_id=job["chat_id"], kind="card", text=card,
                                       job_id=job["id"], buttons=render.proposal_buttons(
-                                          nonce, **({"approve": "Add anyway", "decline": "Leave it"} if loose else {})),
+                                          nonce, **({"approve": decide[0], "decline": decide[1]} if decide else
+                                                    {"approve": "Add anyway", "decline": "Leave it"} if loose else {})),
                                       binds=[{"type": "approval", "nonce": nonce}], db=db)
             if lead:
                 self.ledger.set_meta(f"outbox_after:{oid}", json.dumps(lead), db)

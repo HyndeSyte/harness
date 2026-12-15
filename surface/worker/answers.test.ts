@@ -1,12 +1,14 @@
 // Site answers in the Worker (org/projects/surface/answer-on-site-spec.md): the site's POST /answers and
 // POST /devices on the app hostname, the Pi's GET /answers and POST /answers/ack on the ingest hostname, the
-// queue in the SnapshotStore Durable Object, and snapshot version 6 in the store's order.
+// queue in the SnapshotStore Durable Object, and snapshot versions 6 and 7 in the store's order. Cain 0.29.0
+// (talking to Cain on the site): a message and a box note queue on POST /answers like an answer.
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sign } from "node:crypto";
 import { buildSnapshot, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../export/lib";
-import { signedBytes, toBase64 } from "../shared/canonical";
+import { canonical, signedBytes, toBase64 } from "../shared/canonical";
+import { SIGNED_FIELDS_V6 } from "../shared/v6";
 import { BODY_MAX, type Envelope, type QueueEntry } from "../shared/answer";
 import { DOWNGRADE } from "../shared/v5";
 import { routesFor, wranglerProblems } from "./check-wrangler";
@@ -15,6 +17,7 @@ import {
   CACHE_CONTROL,
   createWorker,
   DOWNGRADE_V6,
+  DOWNGRADE_V7,
   ENROLL_PENDING,
   QUEUE_FULL,
   QUEUE_KEEP_MS,
@@ -162,6 +165,17 @@ const enroll = (): Envelope =>
     sig: "AAAA",
   }) as Envelope;
 
+// Cain 0.29.0: a message (sealed for the Pi) and a box note, in their shapes (shared/talk.ts).
+const raw65 = () => toBase64(new Uint8Array(65).fill(4));
+const message = (): Envelope =>
+  ({
+    kind: "message",
+    message: { v: 1, purpose: "heycain-message", device: DEVICE, box: raw65(), iv: toBase64(new Uint8Array(12).fill(1)), ct: "AAAAAAAAAAAAAAAAAAAAAAAA", at: new Date(clock.now).toISOString(), nonce: nonce() },
+    sig: "AAAA",
+  }) as Envelope;
+const boxNote = (): Envelope =>
+  ({ kind: "box", box: { v: 1, purpose: "heycain-box", device: DEVICE, key: raw65(), at: new Date(clock.now).toISOString(), nonce: nonce() }, sig: "AAAA" }) as Envelope;
+
 const post = async (e: Env, route: "answers" | "devices", body: unknown, over: Record<string, string> = {}) =>
   worker.fetch(new Request(`${APP}/${route}`, { method: "POST", headers: await siteHeaders(route, over), body: typeof body === "string" ? body : JSON.stringify(body) }), e);
 const list = async (e: Env, after: string | number = 0) => worker.fetch(new Request(`${INGEST}/answers?after=${after}`, { headers: await piHeaders() }), e);
@@ -194,6 +208,27 @@ describe("the site's posts queue for the Pi: POST /answers and POST /devices", (
     expect(await res.json()).toEqual(sent.map((body, i) => ({ seq: seqs[i], received: new Date(START).toISOString(), body })));
     expect((await entriesOf(e, seqs[0])).map((x) => x.seq)).toEqual(seqs.slice(1));
     expect(await entriesOf(e, seqs[2])).toEqual([]);
+  });
+
+  test("a message and a box note are queued on /answers as posted, read back by the Pi in order; never on /devices", async () => {
+    at(0);
+    const e = env();
+    const sent = [message(), boxNote()];
+    const seqs: number[] = [];
+    for (const b of sent) {
+      const res = await post(e, "answers", b);
+      const got = await bodyOf(res);
+      expect([res.status, got.queued]).toEqual([202, true]);
+      seqs.push(got.seq as number);
+    }
+    expect(await entriesOf(e)).toEqual(sent.map((body, i) => ({ seq: seqs[i], received: new Date(START).toISOString(), body })));
+    // The index names their kinds, and a later read and write still find it readable.
+    expect((await post(e, "answers", plain())).status).toBe(202);
+    expect((await entriesOf(e)).map((x) => x.body.kind)).toEqual(["message", "box", "answer"]);
+    for (const b of [message(), boxNote()]) {
+      const res = await post(e, "devices", b);
+      expect([res.status, (await bodyOf(res)).error]).toEqual([400, "POST /devices takes an enroll envelope"]);
+    }
   });
 
   test("an enrollment is queued; a second is 409 while the first waits, and taken again once it is acked", async () => {
@@ -323,12 +358,15 @@ describe("the site's posts queue for the Pi: POST /answers and POST /devices", (
       ["not JSON", "answers", "{"],
       ["not JSON", "answers", new Uint8Array([0x7b, 0xff, 0x7d])],
       ["not an object", "answers", "[]"],
-      ["kind: not answer, strong, batch or enroll", "answers", { kind: "other" }],
+      ["kind: not answer, strong, batch, enroll, message or box", "answers", { kind: "other" }],
       ["not exactly an answer envelope", "answers", { ...plain(), extra: 1 }],
       ["sig: not base64", "answers", { ...plain(), sig: "not base64!" }],
       ["nonce: not 32 hex digits", "answers", { kind: "answer", answer: { ...answer(), nonce: "x" }, sig: "AAAA" }],
       ["batch: not 2 to 20 answers", "answers", { kind: "batch", batch: { v: 1, purpose: "heycain-answers", device: DEVICE, answers: [answer()] }, sig: "AAAA" }],
-      ["POST /answers takes an answer, strong or batch envelope", "answers", enroll()],
+      ["POST /answers takes an answer, strong, batch, message or box envelope", "answers", enroll()],
+      ["not exactly a message envelope", "answers", { ...message(), extra: 1 }],
+      ["box: not a raw P-256 key", "answers", { ...message(), message: { ...(message() as { message: object }).message, box: "AAAA" } }],
+      ["key: not a raw P-256 key", "answers", { ...boxNote(), box: { ...(boxNote() as { box: object }).box, key: "AAAA" } }],
       ["POST /devices takes an enroll envelope", "devices", plain()],
       ["POST /devices takes an enroll envelope", "devices", batch()],
       ["not a known browser and system", "devices", { ...enroll(), enroll: { ...(enroll() as { enroll: object }).enroll, browser: "Netscape" } }],
@@ -403,6 +441,13 @@ describe("the Pi's side: GET /answers?after=<seq> and POST /answers/ack {through
       expect(a.status).toBe(403);
     }
     expect((await entriesOf(e)).length).toBe(1);
+  });
+
+  test("the Pi's read says which snapshot versions this Worker reads, so the link sends version 7 only to a Worker that takes it", async () => {
+    at(0);
+    const e = env();
+    const r = await list(e, 0);
+    expect([r.status, r.headers.get("x-surface-reads")]).toEqual([200, "3,4,5,6,7"]);
   });
 });
 
@@ -597,5 +642,83 @@ describe("snapshot version 6 in the store's order", () => {
     expect((await put(f, v5(1))).status).toBe(200);
     const up = await put(f, v6(1, "8".repeat(64)));
     expect([up.status, (await bodyOf(up)).error]).toEqual([409, SAME_REVISION]);
+  });
+});
+
+describe("snapshot version 7 in the store's order", () => {
+  const FIX = join(import.meta.dir, "..", "export", "fixtures");
+  const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
+  const POLICY = "7".repeat(64);
+  const rev = { seq: 7, commit: "c".repeat(40), policy: POLICY };
+  const v4 = (): Record<string, unknown> => ({ ...signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(clock.now), rev).snapshot, privateKey(keys.privatePem), policy) });
+  const signAs = (v: Record<string, unknown>, bytes: (o: object) => Uint8Array) => {
+    const { sig: _s, ...rest } = v;
+    return { ...rest, sig: toBase64(new Uint8Array(sign(null, bytes(rest), privateKey(keys.privatePem)))) };
+  };
+  const v6 = (live: number) => signAs({ ...v4(), version: 6, waiting: [], waiting_more: 0, live, answers: [], devices: [], pending: null }, signedBytes);
+  const talk = (n = 1) => ({
+    inbox: toBase64(new Uint8Array(65).fill(4)),
+    thread: Array.from({ length: n }, (_, i) => ({
+      id: String(300000000000000001n + BigInt(i)),
+      at: new Date(START + i).toISOString(),
+      iv: toBase64(new Uint8Array(12).fill(2)),
+      ct: "AAAAAAAAAAAAAAAAAAAAAAAA",
+      keys: { [DEVICE]: { iv: toBase64(new Uint8Array(12).fill(3)), wrapped: toBase64(new Uint8Array(48).fill(5)) } },
+    })),
+  });
+  const v7 = (live: number, t: unknown = talk()) => signAs({ ...v6(live), version: 7, talk: t }, signedBytes);
+  const put = async (e: Env, s: unknown) => worker.fetch(new Request(`${INGEST}/snapshot`, { method: "PUT", headers: await piHeaders(), body: JSON.stringify(s) }), e);
+  const held = (e: Env & { store: ReturnType<typeof memoryStore> }) => (e.store.raw().get("latest") as { snapshot: { version: number; live?: number; talk?: unknown } }).snapshot;
+
+  test("a version 7 is taken on PUT, stored with its talk as signed, and replaces a version 6 at the same revision and policy", async () => {
+    at(0);
+    const e = env();
+    expect((await put(e, v6(1))).status).toBe(200);
+    const seven = v7(1);
+    expect((await put(e, seven)).status).toBe(200);
+    expect(held(e)).toMatchObject({ version: 7, live: 1, talk: talk() });
+    // Straight from version 4 too.
+    const f = env();
+    expect((await put(f, v4())).status).toBe(200);
+    expect((await put(f, v7(0))).status).toBe(200);
+    expect(held(f).version).toBe(7);
+  });
+
+  test("a version 6 (or older) at the same revision after a version 7 is refused as a downgrade", async () => {
+    at(0);
+    const e = env();
+    expect((await put(e, v7(2))).status).toBe(200);
+    for (const s of [v6(9), v4()]) {
+      const res = await put(e, s);
+      expect([res.status, (await bodyOf(res)).error]).toEqual([409, DOWNGRADE_V7]);
+    }
+    expect(held(e)).toMatchObject({ version: 7, live: 2 });
+  });
+
+  test("between two version 7 snapshots a higher live replaces and a lower one is older", async () => {
+    at(0);
+    const e = env();
+    expect((await put(e, v7(2))).status).toBe(200);
+    expect((await put(e, v7(5, talk(2)))).status).toBe(200);
+    expect(held(e)).toMatchObject({ live: 5, talk: talk(2) });
+    const older = await put(e, v7(4));
+    expect([older.status, (await bodyOf(older)).error]).toEqual([409, "older live rows at the stored snapshot's record revision"]);
+  });
+
+  test("a version 7 whose talk is malformed, or signed over version 6's fields, is refused as a bad signature", async () => {
+    at(0);
+    const e = env();
+    for (const bad of [
+      v7(1, { inbox: "AAAA", thread: [] }),
+      v7(1, { ...talk(), extra: 1 }),
+      v7(1, null),
+      // signed over version 6's fields only, so the talk isn't covered
+      signAs({ ...v6(1), version: 7, talk: talk() }, (x: object) => new TextEncoder().encode(canonical(Object.fromEntries(SIGNED_FIELDS_V6.map((k) => [k, Reflect.get(x, k)]))))),
+      (({ talk: _t, ...r }) => r)(v7(1)),
+    ]) {
+      const res = await put(e, bad);
+      expect(res.status).toBe(403);
+    }
+    expect(e.store.raw().get("latest")).toBeUndefined();
   });
 });

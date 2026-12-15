@@ -26,6 +26,9 @@ import {
   WAITING_FIELDS_V6,
   WHY_MAX,
 } from "./v6";
+// talk.ts imports this file too; nothing here reads talk.ts until a function runs, so the cycle is safe.
+import { talkProblem } from "./talk";
+import { SIGNED_FIELDS_V7, SNAPSHOT_VERSION_7 } from "./v7";
 
 // Sorted keys at every level, no whitespace. JSON.stringify writes strings and numbers.
 export function canonical(value: unknown): string {
@@ -53,8 +56,9 @@ export function canonical(value: unknown): string {
 // built without them. Version 5 has its own schema below (SCHEMA_V5).
 export const SNAPSHOT_VERSION = SNAPSHOT_VERSION_4;
 // Every version a reader (the Worker, the app) takes: version 3, the one before 4, 5, and 6 (shared/v6.ts,
-// Cain 0.28.0: version 5 plus answer offers, settled answers and enrolled devices).
-export const READ_VERSIONS: readonly number[] = [3, SNAPSHOT_VERSION_4, SNAPSHOT_VERSION_5, SNAPSHOT_VERSION_6];
+// Cain 0.28.0: version 5 plus answer offers, settled answers and enrolled devices), and 7 (shared/v7.ts, Cain
+// 0.29.0: version 6 plus the sealed talk from the site).
+export const READ_VERSIONS: readonly number[] = [3, SNAPSHOT_VERSION_4, SNAPSHOT_VERSION_5, SNAPSHOT_VERSION_6, SNAPSHOT_VERSION_7];
 // Fixed identifiers inside the signed bytes: which app the bytes are for and what they are for. A
 // later command envelope gets its own purpose (and its own key), so a snapshot's signature can never
 // be replayed as a command, nor a command's as a snapshot.
@@ -71,7 +75,7 @@ export const SIGNED_FIELDS_V3 = ["version", "app", "purpose", "key_id", "made_at
 // The signed fields of a version, or null for one no reader takes. The version is itself signed, so the
 // same values under another version are other bytes.
 export function signedFieldsOf(version: unknown): readonly string[] | null {
-  return version === SNAPSHOT_VERSION_6 ? SIGNED_FIELDS_V6 : version === SNAPSHOT_VERSION_5 ? SIGNED_FIELDS_V5 : version === SNAPSHOT_VERSION_4 ? SIGNED_FIELDS_V4 : version === 3 ? SIGNED_FIELDS_V3 : null;
+  return version === SNAPSHOT_VERSION_7 ? SIGNED_FIELDS_V7 : version === SNAPSHOT_VERSION_6 ? SIGNED_FIELDS_V6 : version === SNAPSHOT_VERSION_5 ? SIGNED_FIELDS_V5 : version === SNAPSHOT_VERSION_4 ? SIGNED_FIELDS_V4 : version === 3 ? SIGNED_FIELDS_V3 : null;
 }
 // A version 3 thread's fields, every one of them signed. `phase` is one fixed word: "in motion",
 // "next" or "later" (surface/README.md, The roadmap).
@@ -188,7 +192,8 @@ export function itemProblem(t: unknown): string | null {
 // WAITING_FIELDS: a line of text, a link to one Discord message in his DM, a time, and null or the record
 // code of one of the snapshot's own items (itemIds); no message twice; newest posted first.
 export function waitingProblem(v: unknown, itemIds: readonly string[], version: number = SNAPSHOT_VERSION_5): string | null {
-  const fields = version === SNAPSHOT_VERSION_6 ? WAITING_FIELDS_V6 : WAITING_FIELDS;
+  const withOffer = version === SNAPSHOT_VERSION_6 || version === SNAPSHOT_VERSION_7;
+  const fields = withOffer ? WAITING_FIELDS_V6 : WAITING_FIELDS;
   if (!Array.isArray(v) || v.length > WAITING_MAX) return `not a list of at most ${WAITING_MAX} rows`;
   const links = new Set<string>();
   for (let i = 0; i < v.length; i++) {
@@ -201,7 +206,7 @@ export function waitingProblem(v: unknown, itemIds: readonly string[], version: 
     if (!isIsoTime(w.posted)) return `[${i}].posted: not a time`;
     if (w.item !== null && !(typeof w.item === "string" && itemIds.includes(w.item))) return `[${i}].item: not null or one of the snapshot's items`;
     if (i > 0 && Date.parse(w.posted) > Date.parse((v[i - 1] as { posted: string }).posted)) return `[${i}]: not newest first`;
-    if (version === SNAPSHOT_VERSION_6 && w.offer !== null) {
+    if (withOffer && w.offer !== null) {
       const p = offerProblem(w.offer, w.link as string);
       if (p) return `[${i}].offer: ${p}`;
     }
@@ -314,13 +319,15 @@ export function wellFormed(s: unknown): s is WellFormed {
   if (s.version === 3) return Array.isArray(s.threads) && s.threads.every((t) => isPlainObject(t) && hasExactly(t, THREAD_FIELDS));
   if (!Array.isArray(s.items) || !s.items.every((t) => itemProblem(t) === null)) return false;
   if (themesProblem(s.themes) !== null || !isCount(s.unwritten_rows)) return false;
-  if (s.version !== SNAPSHOT_VERSION_5 && s.version !== SNAPSHOT_VERSION_6) return true;
+  if (s.version !== SNAPSHOT_VERSION_5 && s.version !== SNAPSHOT_VERSION_6 && s.version !== SNAPSHOT_VERSION_7) return true;
   const more = waitingMoreOf(s);
   if (!isCount(s.live) || more === null) return false;
   // Rows past WAITING_MAX are only counted, so a count comes only with a full list.
   if (more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
   if (waitingProblem(s.waiting, (s.items as { id: string }[]).map((t) => t.id), s.version) !== null) return false;
-  return s.version !== SNAPSHOT_VERSION_6 || (answersProblem(s.answers) === null && devicesProblem(s.devices) === null && pendingProblem(s.pending) === null);
+  if (s.version === SNAPSHOT_VERSION_5) return true;
+  if (answersProblem(s.answers) !== null || devicesProblem(s.devices) !== null || pendingProblem(s.pending) !== null) return false;
+  return s.version !== SNAPSHOT_VERSION_7 || talkProblem(s.talk) === null;
 }
 
 // --- the key lists ------------------------------------------------------------------------------

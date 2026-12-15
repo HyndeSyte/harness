@@ -16,6 +16,8 @@ from test_plain_commands import (TZ, Morning, ask, at, change,  # noqa: F401
 from test_handover_round14_taps import TOKEN, allow_loopback, post
 from fake_caldav import no_network  # noqa: F401  (autouse)
 
+pytestmark = pytest.mark.cain_builds
+
 DENTIST = change("gmail", "add", "Dentist", dates="", start=at(15).isoformat(), end=at(16).isoformat())
 SITE_ID = 2 ** 52 + 12345
 
@@ -35,7 +37,15 @@ def site_press(m, label, uid=SITE_ID):
     return {"id": str(uid), "token": "", "app": "site", "custom_id": custom, "message_id": str(card)}
 
 
+def like_it(m, title, start, end, uid):
+    """0.28.0: a change he asks for just happens; the one card left for a calendar change is his own choice, such
+    as an event like it already in that slot (Add anyway, Leave it)."""
+    m.gmail.events[uid] = {"id": uid, "summary": f"{title} appointment", "status": "confirmed", "etag": '"5"',
+                           "start": {"dateTime": start, "timeZone": TZ}, "end": {"dateTime": end, "timeZone": TZ}}
+
+
 def dentist_card(m):
+    like_it(m, "Dentist", at(15).isoformat(), at(16).isoformat(), "dentist-own")
     out = m.tells("add the dentist 3 to 4 today", ask(DENTIST))
     assert out["status"] == "waiting for his tap", out
     m.c.outbox.flush()
@@ -76,9 +86,9 @@ def test_a_press_naming_itself_wrongly_is_refused_at_once_and_never_queued(tmp_p
 @pytest.mark.card_only
 def test_a_site_press_on_his_card_is_taken_and_the_reply_says_so(m):
     dentist_card(m)
-    out = m.send(Handover(kind="press", press=site_press(m, "Approve")))
+    out = m.send(Handover(kind="press", press=site_press(m, "Add anyway")))
     assert out["status"] == "ok" and out["press"] == "ok", out
-    assert [e for e in m.gmail.events.values() if e.get("summary") == "Dentist"]
+    assert [e for e in m.gmail.events.values() if e.get("summary") == "Dentist"]   # added, as he chose
     # Nothing answered through an interaction: there is none.
     assert not [a for a in m.link.answers if str(a[0]).startswith("site:")]
 
@@ -86,7 +96,7 @@ def test_a_site_press_on_his_card_is_taken_and_the_reply_says_so(m):
 @pytest.mark.card_only
 def test_a_second_site_press_on_the_same_card_is_refused_with_its_words_in_the_reply_not_his_dm(m):
     dentist_card(m)
-    first = site_press(m, "Approve")
+    first = site_press(m, "Add anyway")
     assert m.send(Handover(kind="press", press=first))["press"] == "ok"
     again = m.send(Handover(kind="press", press={**first, "id": str(SITE_ID + 1)}))
     assert again["status"] == "ok" and again["press"] != "ok"
@@ -115,8 +125,8 @@ def test_his_cards_tell_the_link_which_choices_his_site_may_answer_without_his_p
     card = max(m.link.cards)
     ids = [c["custom_id"] for r in m.link.cards[card]["rows"] for c in r["components"]]
     labels = {c["custom_id"]: c["label"] for r in m.link.cards[card]["rows"] for c in r["components"]}
-    # Approve and Decline of a calendar change are ordinary; Stop is never listed.
-    assert sorted(labels[i] for i in m.link.cards[card]["ordinary"]) == ["Approve", "Decline"]
+    # The two choices on a calendar change's card are ordinary; Stop is never listed.
+    assert sorted(labels[i] for i in m.link.cards[card]["ordinary"]) == ["Add anyway", "Leave it"]
     assert all(i in ids and i.startswith("k:") for i in m.link.cards[card]["ordinary"])
 
 
@@ -187,15 +197,16 @@ def test_every_kind_is_either_ordinary_or_strong_and_an_unknown_kind_is_strong(l
 @pytest.mark.card_only
 def test_a_site_press_that_says_nothing_reports_nothing_after_one_that_said_something(m):
     dentist_card(m)
-    first = site_press(m, "Approve")
+    first = site_press(m, "Add anyway")
     assert m.send(Handover(kind="press", press=first))["press"] == "ok"
     refused = m.send(Handover(kind="press", press={**first, "id": str(SITE_ID + 1)}))
     assert refused["press"] != "ok" and refused["said"]
+    like_it(m, "Vet", at(17).isoformat(), at(18).isoformat(), "vet-own")
     out = m.tells("add the vet 3 to 4 today",
                   ask(change("gmail", "add", "Vet", dates="", start=at(17).isoformat(), end=at(18).isoformat())))
     assert out["status"] == "waiting for his tap", out
     m.c.outbox.flush()
-    second = m.send(Handover(kind="press", press=site_press(m, "Approve", uid=SITE_ID + 2)))
+    second = m.send(Handover(kind="press", press=site_press(m, "Add anyway", uid=SITE_ID + 2)))
     assert second["press"] == "ok" and second["said"] == "", second
 
 
@@ -227,7 +238,7 @@ def test_a_handler_that_answers_a_reason_then_nothing_reports_the_reason_and_the
         return "expired"
 
     monkeypatch.setattr(cb, "handle", reason_then_nothing)
-    first = site_press(m, "Approve")
+    first = site_press(m, "Add anyway")
     out = m.send(Handover(kind="press", press=first))
     assert out["press"] == "expired" and out["said"] == "That change still waits.", out
     monkeypatch.setattr(cb, "handle", real)
@@ -256,7 +267,7 @@ def test_a_late_site_press_sends_its_own_result_once_it_has_one(m):
     dentist_card(m)
     got = []
     m.c.handovers.site_result = lambda callback, press: got.append((callback, press))
-    first = site_press(m, "Approve")
+    first = site_press(m, "Add anyway")
     h = Handover(kind="press", press=first)
     h.on_late = m.c.handovers.site_late
     assert h.mark_late()

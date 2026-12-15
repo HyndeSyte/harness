@@ -13,11 +13,12 @@
 // no GitHub token and no record access, and has no way into the home network: it only checks a
 // signature and keeps one JSON document in a Durable Object, which compares and writes atomically.
 
-import { fromBase64, isIsoTime, isRevision, type Revision } from "../../shared/canonical";
+import { fromBase64, isIsoTime, isRevision, READ_VERSIONS, type Revision } from "../../shared/canonical";
 import { keyList, snapshotId, verifyVerdict, type Snapshot } from "../../shared/snapshot";
 import { DOWNGRADE } from "../../shared/v5";
 import { DOWNGRADE_V6 } from "../../shared/v6";
 import { BODY_MAX, envelopeProblem, type Envelope, type QueueEntry } from "../../shared/answer";
+import { DOWNGRADE_V7 } from "../../shared/v7";
 
 // --- the store: one Durable Object --------------------------------------------------------------
 
@@ -65,8 +66,10 @@ export interface Stored {
 //   "conflict" too (ninth round: one snapshot per revision; different bytes there mean the export
 //   policy changed), except (Cain 0.27.0) at the same policy: a version 5 replaces a version 3 or 4 there
 //   and a version 3 or 4 never replaces a version 5 ("conflict", DOWNGRADE); a version 6 replaces a
-//   version 3, 4 or 5 there and never the reverse ("conflict", DOWNGRADE_V6); between two version 5 (or two
-//   version 6) snapshots a higher `live` (what waits on his tap changed) is written, a lower one is "older";
+//   version 3, 4 or 5 there and never the reverse ("conflict", DOWNGRADE_V6); a version 7 (Cain 0.29.0, the
+//   sealed talk) replaces a version 3 to 6 there and never the reverse ("conflict", DOWNGRADE_V7); between two
+//   version 5 (or two version 6, or two version 7) snapshots a higher `live` (what waits on his tap, or the site
+//   file, changed) is written, a lower one is "older";
 // - otherwise (the held snapshot has none) an older made_at is "older", and anything else is written
 //   (an equal made_at too).
 export type WriteResult =
@@ -121,11 +124,13 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
     // version 3 or 4 never replaces a version 5 there (a rollback is a new revision: --history-reset).
     // Snapshot version 6 (site answers) sits above version 5 the same way: a version 6 replaces a version
     // 3, 4 or 5 at the same revision and policy, and none of those replaces a version 6 there
-    // (DOWNGRADE_V6). Between two version 6 snapshots `live` decides as between two version 5 ones.
+    // (DOWNGRADE_V6). Between two version 6 snapshots `live` decides as between two version 5 ones. Version 7
+    // (the sealed talk, Cain 0.29.0) sits above version 6 the same way (DOWNGRADE_V7), and `live` decides
+    // between two version 7 snapshots.
     if (c.policy === h.policy) {
       const hr = rankOf(versionOf(held)), cr = rankOf(versionOf(candidate));
       if (hr !== null && cr !== null && cr > hr) return null;
-      if (hr !== null && cr !== null && cr < hr) return { result: "conflict", why: hr === RANK_V6 ? DOWNGRADE_V6 : DOWNGRADE };
+      if (hr !== null && cr !== null && cr < hr) return { result: "conflict", why: hr === RANK_V7 ? DOWNGRADE_V7 : hr === RANK_V6 ? DOWNGRADE_V6 : DOWNGRADE };
       const hl = liveOf(held), cl = liveOf(candidate);
       if (hl !== null && cl !== null && hl !== cl)
         return cl > hl ? null : { result: "older", why: "older live rows at the stored snapshot's record revision" };
@@ -149,19 +154,23 @@ export { DOWNGRADE };
 // The same refusal at a stored version 6 snapshot's own revision (shared/v6.ts, so the exporter names it as it
 // names DOWNGRADE).
 export { DOWNGRADE_V6 };
+// And at a stored version 7 snapshot's own revision (./v7.ts until shared/v7.ts holds it).
+export { DOWNGRADE_V7 };
 // A version's place in the upgrade order at one revision: 3 and 4 together (neither replaces the other
-// there), then 5, then 6. Null for any other version, which the order leaves to the rules below it.
+// there), then 5, then 6, then 7. Null for any other version, which the order leaves to the rules below it.
 const RANK_V6 = 2;
+const RANK_V7 = 3;
 function rankOf(v: unknown): number | null {
   if (v === 3 || v === 4) return 0;
   if (v === 5) return 1;
   if (v === 6) return RANK_V6;
+  if (v === 7) return RANK_V7;
   return null;
 }
-// A stored snapshot's `live` (version 5 or 6), or null when it carries none.
+// A stored snapshot's `live` (version 5, 6 or 7), or null when it carries none.
 function liveOf(x: Stored): number | null {
   const version = (x.snapshot as { version?: unknown }).version;
-  const v = version === 5 || version === 6 ? (x.snapshot as { live?: unknown }).live : undefined;
+  const v = version === 5 || version === 6 || version === 7 ? (x.snapshot as { live?: unknown }).live : undefined;
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
 }
 
@@ -241,7 +250,8 @@ export const RATE_WINDOW_MS = 60_000;
 export type QueueRoute = "answers" | "devices";
 export const RATE_LIMITS: Readonly<Record<QueueRoute, number>> = { answers: 30, devices: 5 };
 // The kinds each app route takes.
-export const ROUTE_KINDS: Readonly<Record<QueueRoute, readonly Envelope["kind"][]>> = { answers: ["answer", "strong", "batch"], devices: ["enroll"] };
+// Cain 0.29.0 (talking to Cain on the site): a message and a box note go to /answers too.
+export const ROUTE_KINDS: Readonly<Record<QueueRoute, readonly Envelope["kind"][]>> = { answers: ["answer", "strong", "batch", "message", "box"], devices: ["enroll"] };
 const QUEUE_INDEX = "answers:index";
 const QUEUE_ENTRY = "answers:entry:";
 const RATE_KEY = "answers:rate:";
@@ -251,7 +261,8 @@ interface QueueIndex {
   entries: { seq: number; at: number; kind: Envelope["kind"] }[];
 }
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
-const KINDS: readonly unknown[] = ["answer", "strong", "batch", "enroll"];
+// Every kind a queued entry may have: an index naming any other reads as unreadable.
+const KINDS: readonly unknown[] = ["answer", "strong", "batch", "enroll", "message", "box"];
 function isIndex(v: unknown): v is QueueIndex {
   if (!v || typeof v !== "object") return false;
   const x = v as Partial<QueueIndex>;
@@ -500,11 +511,15 @@ export const SIGNATURE_REFUSED =
 // browser or any cache on the way. One wrapper sets it (noStore, review round 1 of pull request 101,
 // item 7), on every response whatever its status or method; no route sets it itself.
 export const CACHE_CONTROL = "private, no-store";
-const json = (status: number, body: unknown) =>
+const json = (status: number, body: unknown, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers: { "content-type": "application/json; charset=utf-8", ...extra },
   });
+// Cain 0.29.0: the snapshot versions this Worker reads, on its answer to the link's queue read, so the link makes its
+// inbox key (and the feed builds version 7) only once the Worker deployed takes version 7. A Worker from before
+// sends no such header, and an App installed ahead of it keeps uploading version 6.
+export const READS_HEADER = "x-surface-reads";
 
 class Unavailable extends Error {}
 
@@ -979,7 +994,8 @@ async function reset(request: Request, env: Env, deps: Deps): Promise<Response> 
 
 // --- the answer queue's routes ------------------------------------------------------------------
 
-// The site's two posts (app hostname, the owner): POST /answers takes an answer, strong or batch envelope,
+// The site's two posts (app hostname, the owner): POST /answers takes an answer, strong, batch, message or box
+// envelope,
 // POST /devices an enrollment, each with RESET_HEADER set to the route's own name (WRITE_HEADER_VALUES),
 // Content-Type application/json, and at most BODY_MAX bytes (413 before more is read). The body is
 // queued as it parsed; the Worker never judges an answer, it checks the shape only (envelopeProblem).
@@ -1047,7 +1063,7 @@ async function postQueue(route: QueueRoute, request: Request, env: Env, deps: De
   if (problem) return json(400, { error: problem });
   const body = parsed.value as Envelope;
   if (!ROUTE_KINDS[route].includes(body.kind))
-    return json(400, { error: `POST /${route} takes ${route === "answers" ? "an answer, strong or batch envelope" : "an enroll envelope"}` });
+    return json(400, { error: `POST /${route} takes ${route === "answers" ? "an answer, strong, batch, message or box envelope" : "an enroll envelope"}` });
   const r = await askQueue(env, "/answers/append", { route, body, now: deps.now() });
   if (r?.result === "queued") return json(202, { queued: true, seq: r.seq, received: r.received });
   if (r?.result === "limited") {
@@ -1079,7 +1095,7 @@ async function getAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
   if (after === null || [...params.keys()].some((k) => k !== "after") || params.getAll("after").length !== 1)
     return json(400, { error: "the query must be exactly after=<seq>, a whole number (0 for everything)" });
   const r = await askQueue(env, "/answers/list", { after, now: deps.now() });
-  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries);
+  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries, { [READS_HEADER]: READ_VERSIONS.join(",") });
   if (r?.result === "unreadable") throw new Unavailable(QUEUE_UNREADABLE);
   throw new Unavailable("the answer queue could not be read");
 }

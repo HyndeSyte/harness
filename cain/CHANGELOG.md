@@ -1,8 +1,86 @@
 # Changelog
 
-## 0.28.2
+## 0.30.1
 
 - The terminal on Cain's page in Home Assistant works again. Since Nov 27 it showed "502 Bad Gateway", so the box on that page couldn't reach his screen, and a sign-in had to go through the Terminal App with its Protection mode off. The cause: at each start the App waited for its web server to finish speaking, and the web server never closes that line, so the terminal behind the page never started. The App now checks the web server's files first and then starts it without waiting on it. A web server that won't start is still told in the App's log and on your phone, as before.
+
+## 0.30.0
+
+- The last part of talking to Cain from your site: a message you send there now reaches Cain. Your site itself offers it once its own new version is put up, right after this update.
+- A message waits at home until Cain has it, however long that takes, and goes to his next session if one ends first. Your site says where it is: "Home has it. Waiting for Cain.", then "Cain has it". If one waits 10 minutes, your phone tells you once.
+- Cain's answers show on every device you added, word for word as they went out in Discord, however long. If he edits one, your site shows the edit. If Discord won't give an answer's words for 10 minutes, your site says to read it there.
+- If Cain has had a message of yours from your site for 10 minutes and no answer is threaded to it, he is reminded once to answer it there, and your site says "No answer here yet. Cain has been reminded; it may be in Discord." instead of "Cain has it". Still none 10 minutes later, your phone tells you once. An answer that comes later shows as usual.
+- What you write on your site is never your OK: anything that needs your tap still gets its card. A calendar change still has to be asked for in Discord, and Cain says so.
+- When you answer a question of Cain's in words, he now has to name your own Discord message that did it, and the link reads it. A thumbs up or check on the question still works, as long as it's still there.
+
+## 0.29.2
+
+- Nothing you'll notice yet: the first half of the last part of talking to Cain from your site. Your site still doesn't offer it.
+- Ready for when it's on: Cain's answers are read back from Discord, so your site shows each one word for word, however long, with any edit, on every device you added. If Discord won't give an answer's words for 10 minutes, your site says to read it there.
+- Ready for when it's on, too: your site says where each message is ("Home has it. Waiting for Cain.", then "Cain has it") the same on every device, and one that waits 10 minutes for Cain raises an alarm instead of expiring.
+
+## 0.29.1
+
+- A Cain update no longer stops your site from updating. Your OK for the site now covers your privacy filter (your private words, your settings and the word lists Cain checks against), not the exact version of Cain's code. After an update, your site keeps going under the OK you already gave, as long as the update passes the usual check and three more: it sends up no more items than the growth of your list explains, it doesn't suddenly hold back far more, and it lets no burst of new items through on its word lists alone.
+- The carried OK checks which items were held back by the upload right after you last gave your OK, not only how many, on every upload it makes: one that would put up any of them asks you again, even when the totals look the same. So does one where an item held back had no id to tell it by.
+- You're still asked, as before, when your private words or settings change, when an update changes the word lists, or when an update fails that check. Writing a different approval, clearing it, or changing your added words ends the carried OK for good, even if you put the old one back; a failed upload keeps nothing, and the next try checks again.
+- It needs an upload made by 0.29.1 or later right after you gave your OK, so the first update after installing this one may still ask you for a dry run.
+
+## 0.29.0
+
+- Cain now builds each calendar change from your words and hands it to Harness, which makes it straight away. He tells you "Done" with what changed, and shows a card only when the choice is yours alone, at most one per message.
+- Say "undo that" to put your last change back, or name the message whose change to undo.
+- An email that would change your plan comes as one card with Apply and Leave it; an invitation update from the event's own organizer is applied for you.
+- Fixed after review: when your answer to his question is what makes a change repeat, Cain hands it over with that answer, and he passes your message with every undo.
+
+## 0.28.11
+
+- Nothing you'll notice yet: part 7 of 8 of the one calendar sync. Cain's handover tool can now carry a change he built and an undo, but he doesn't use them until part 8.
+- Fixed after review: the handover tool refuses an undo without your message asking for it, and a handover carrying both a change and an undo.
+
+## 0.28.10
+
+- Nothing you'll notice yet: part 4 of 5 of talking to Cain from your site. Cain's link can now take a sealed message from your site and keep the conversation sealed for your devices, but your site doesn't offer it yet: that comes with part 5.
+- Ready for when it's on: a reply of Cain's shows under your site message only when it answers that message; a device removed or lapsed while its message is checked never gets it through; a message that can't reach Cain is tried again apart from everything else, raises the alarm if it keeps failing, and shows as "Couldn't be delivered" if it never goes; a damaged conversation file raises the alarm and is left as it is.
+- Ready for when it's on, too: a device is removed for being unused only if it is still unused, with the same key, at that very moment, so one used or set up again meanwhile stays; a message Discord already took is never posted twice, even when keeping it afterwards fails and is tried again; a conversation file with an entry whose date or other details don't read counts as damaged, raises the alarm and is never written over.
+- The site's message handoff is never written twice.
+
+## 0.28.9
+
+- A held change whose cut passed its outside check can still ship after other changes land first. Once it is caught up with main, its Ship card comes with a line saying the check was of the cut and this version only adds main to it.
+- Nothing else gets looser: anything beyond catching up with main still needs its own review.
+
+## 0.28.8
+
+- A check of what changed since a review no longer gives up on a change just because it adds a blank line or has one nearby. Before, any blank line counted as hidden by the privacy check, so those checks always ended "can't check".
+- Reviews no longer say a blank line was left out by the privacy check. Private words are still hidden as before.
+
+## 0.28.7
+
+- Nothing you'll notice yet: part 2b of 5 of talking to Cain from your site. The site builder's own report and refusals know the new snapshot version; nothing makes one yet.
+
+## 0.28.6
+
+- Nothing you'll notice yet: part 2 of 5 of talking to Cain from your site. The part of Cain that builds your site can now carry the sealed conversation, once home hands it one; nothing does yet.
+
+## 0.28.5
+
+- Nothing you'll notice yet: part 1b of 5 of talking to Cain from your site. Your site's reader now knows the new snapshot version that carries the sealed conversation, and the site's mailbox takes sealed messages, though nothing sends one yet.
+
+## 0.28.4
+
+- Nothing you'll notice yet: part 1 of 5 of talking to Cain from your site. It adds the shared rules for sealing a message from your site for home and Cain's answers for your devices; nothing uses them yet.
+
+## 0.28.3
+
+- A card offering to try an install again now leaves Discord and your site's Needs you by itself once it has done its job: when you tap Ship on a newer Ship card for the same change and it lands. Before, nothing closed it but your tap, so one could sit there for weeks after the change was long installed. One whose change hasn't landed again stays, as before, and a new try that fails brings its own card.
+- Old calendar cards of kinds the calendar specialist no longer sends had no end of their own either. None of those kinds can come back, and the ones still up were taken off by hand.
+
+## 0.28.2
+
+- Every row on your site's Needs you now says what kind of card it is. One whose words can't go on the site (a name, a time or a word the filter can't place) shows a plain line instead of "A question waits in Discord": "A calendar card waits for your tap", "Cain asks you something: answer in Discord" or "A change is ready: its Ship card waits for your tap", still with its link. A question whose own words pass shows them, as before. These lines come only from the link's own records of its cards, read inside the part that signs your site, and a question that merely reads like one of them still shows as "A question waits in Discord".
+- Cain's own notices (an old alert key to revoke, a practice failure to arm or clear, an install to try again) now show their plain line too. The part of Cain that uploads your site runs as its own user and was never allowed into the folder where the link keeps its records, beside its keys, so it couldn't read them. Now the App hands it a copy of just what says which cards are open and what kind each is, with no words of yours, made fresh for each upload and taken away after.
+- Old review cards asking whether to ship a change with a risk, or to grant more review rounds, leave Needs you. Those cards were retired in 0.19.1 and a tap on one does nothing, but two were still listed. The link now takes any still up off at its next sweep, and the card says it's retired.
 
 ## 0.28.1
 

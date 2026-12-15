@@ -108,6 +108,13 @@ class FakeICloud:
         self.drop_response_next = False  # the next write lands, then its answer is lost
         self.status_after_write = None   # the next write lands, then answers this
         self.before_write = None         # called just before a write is decided
+        # The one sync (sync_read.py): a version number moved by every change, kept per path, so
+        # the ctag, the sync token and a sync-collection report can be answered.
+        self.version = 0
+        self.changed_at: dict[str, int] = {}     # path -> the version it last changed (or went) at
+        self.oldest_token = 0            # a sync token older than this is refused (valid-sync-token)
+        self.report_status: dict[str, int] = {}  # REPORT kind -> status, for its next request only
+        self.sync_truncate = 0           # the next sync report answers this many and says 507
 
     # -- what the tests look at ---------------------------------------------------
     def methods(self) -> list[str]:
@@ -123,7 +130,23 @@ class FakeICloud:
     def seed(self, path: str, ics: str) -> str:
         etag = self._etag(ics)
         self.events[path] = (etag, ics)
+        self._touched(path)
         return etag
+
+    def remove(self, path: str) -> None:
+        """Taken off on the phone."""
+        del self.events[path]
+        self._touched(path)
+
+    def _touched(self, path: str) -> None:
+        self.version += 1
+        self.changed_at[path] = self.version
+
+    def ctag(self) -> str:
+        return f'"ctag-{self.version}"'
+
+    def sync_token(self) -> str:
+        return f"https://example.invalid/sync/{self.version}"
 
     def _etag(self, ics: str) -> str:
         self.counter += 1
@@ -145,14 +168,33 @@ class FakeICloud:
         if method == "PROPFIND":
             if path != cal:
                 return HttpResponse(404)
+            more = ""
+            if b"getctag" in (body or b""):
+                more = (f'<CS:getctag xmlns:CS="http://calendarserver.org/ns/">{escape(self.ctag())}'
+                        f"</CS:getctag><D:sync-token>{escape(self.sync_token())}</D:sync-token>")
             xml = ('<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"><D:response>'
                    f"<D:href>{cal}</D:href><D:propstat><D:prop><D:displayname>{self.names[cal]}"
-                   "</D:displayname></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>"
+                   f"</D:displayname>{more}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>"
                    "</D:response></D:multistatus>")
             return HttpResponse(207, {}, xml.encode())
         if method == "REPORT":
             if b"prop-filter" in (body or b""):      # as real iCloud did
                 return HttpResponse(412)
+            kind = next((k for k in ("sync-collection", "calendar-multiget") if k.encode() in (body or b"")),
+                        "calendar-query" if b"calendar-data" not in (body or b"") else "")
+            if kind in self.report_status:
+                return HttpResponse(self.report_status.pop(kind), {}, b"")
+            if kind == "sync-collection":
+                return self._sync_report(cal, body)
+            if kind == "calendar-multiget":
+                return self._multiget(cal, body)
+            if kind == "calendar-query":            # every event, its ETag only (no time range)
+                items = "".join(
+                    f"<D:response><D:href>{p}</D:href><D:propstat><D:prop>"
+                    f"<D:getetag>{escape(etag)}</D:getetag></D:prop>"
+                    "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+                    for p, (etag, _) in self.events.items() if p.startswith(cal))
+                return HttpResponse(207, {}, f'<D:multistatus xmlns:D="DAV:">{items}</D:multistatus>'.encode())
             items = "".join(
                 f"<D:response><D:href>{p}</D:href><D:propstat><D:prop>"
                 f"<D:getetag>{escape(etag)}</D:getetag>"
@@ -185,6 +227,7 @@ class FakeICloud:
             ics = body.decode()
             etag = self._etag(ics)
             self.events[path] = (etag, ics)
+            self._touched(path)
             answer = HttpResponse(201 if cur is None else 204,
                                   {"etag": etag} if self.put_returns_etag else {})
         else:
@@ -193,6 +236,7 @@ class FakeICloud:
             if "If-Match" in headers and cur[0] != headers["If-Match"]:
                 return HttpResponse(412)
             del self.events[path]
+            self._touched(path)
             answer = HttpResponse(204)
         if self.drop_response_next:
             self.drop_response_next = False
@@ -201,3 +245,43 @@ class FakeICloud:
             status, self.status_after_write = self.status_after_write, None
             return HttpResponse(status)
         return answer
+
+    # -- the one sync's reports (RFC 6578 sync-collection, RFC 4791 calendar-multiget) ------------
+    def _sync_report(self, cal: str, body: bytes) -> HttpResponse:
+        assert b"<D:sync-level>1</D:sync-level>" in body
+        m = re.search(rb"<D:sync-token>([^<]*)</D:sync-token>", body)
+        since = re.fullmatch(r"https://example\.invalid/sync/(\d+)", m.group(1).decode()) if m else None
+        if since is None or int(since.group(1)) < self.oldest_token or int(since.group(1)) > self.version:
+            return HttpResponse(403, {}, b'<D:error xmlns:D="DAV:"><D:valid-sync-token/></D:error>')
+        paths = sorted((at, p) for p, at in self.changed_at.items()
+                       if p.startswith(cal) and at > int(since.group(1)))
+        cut = self.sync_truncate and len(paths) > self.sync_truncate
+        if cut:
+            paths, self.sync_truncate = paths[:self.sync_truncate], 0
+        upto = paths[-1][0] if cut else self.version
+        items = "".join(
+            f"<D:response><D:href>{p}</D:href><D:propstat><D:prop><D:getetag>{escape(self.events[p][0])}"
+            "</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+            if p in self.events else
+            f"<D:response><D:href>{p}</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>"
+            for _, p in paths)
+        if cut:
+            items += (f"<D:response><D:href>{cal}</D:href>"
+                      "<D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response>")
+        xml = (f'<D:multistatus xmlns:D="DAV:">{items}'
+               f"<D:sync-token>https://example.invalid/sync/{upto}</D:sync-token></D:multistatus>")
+        return HttpResponse(207, {}, xml.encode())
+
+    def _multiget(self, cal: str, body: bytes) -> HttpResponse:
+        hrefs = [unquote(h.decode()) for h in re.findall(rb"<D:href>([^<]*)</D:href>", body)]
+        assert 1 <= len(hrefs) <= 50, "a multiget asks for at most 50"
+        items = "".join(
+            f"<D:response><D:href>{h}</D:href><D:propstat><D:prop>"
+            f"<D:getetag>{escape(self.events[h][0])}</D:getetag>"
+            f"<C:calendar-data>{escape(self.events[h][1])}</C:calendar-data></D:prop>"
+            "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+            if h in self.events else
+            f"<D:response><D:href>{h}</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>"
+            for h in hrefs if h.startswith(cal))
+        return HttpResponse(207, {}, ('<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:'
+                                      f'xml:ns:caldav">{items}</D:multistatus>').encode())

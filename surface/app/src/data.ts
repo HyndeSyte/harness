@@ -22,7 +22,7 @@ export class LoadError extends Error {
 export const BOARD_KEY = ["board"] as const;
 const DAY = 86_400_000;
 // The cache's own version: bumped whenever Board's shape changes, so an old cache is dropped, never read.
-export const CACHE_BUSTER = "board-v4-1";
+export const CACHE_BUSTER = "board-v4-2";
 
 export async function fetchBoard(): Promise<Board> {
   if (config.fixture) {

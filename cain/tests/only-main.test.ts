@@ -837,3 +837,30 @@ describe("landingLog: the link's landing record on disk", () => {
     expect(log.before(a)).toBe("unreadable");
   });
 });
+
+// Cain 0.28.9: a held change's cut head, caught up with main the way any reviewed head is (Build step 10), lands on its
+// passed cut check: the link's card hands the landing the cut head as reviewed, and the landing reads onlyMain again from
+// its own fetch. Here appRepo's R stands for the cut head.
+describe("0.28.9: a cut head caught up with main, landed on its cut check", () => {
+  const caughtUpCut = (extra?: (g: ReturnType<typeof appRepo>) => void) => {
+    const g = appRepo();
+    g.merge();
+    g.cain("0.19.7", g.caughtUp());
+    ok(g.dir, ["add", "-A"]); ok(g.dir, ["commit", "--quiet", "--no-edit"]);
+    if (extra) { extra(g); g.commit("one more edit"); }
+    return { g, H: ok(g.dir, ["rev-parse", "HEAD"]) };
+  };
+  test("a merge of main with the version step lands as a fast-forward", async () => {
+    const { g, H } = caughtUpCut();
+    const l = landRig(g as any, H);
+    expect(await land(l.d, { ...l.L, reviewed: g.R })).toEqual({ ok: true, already: false });
+    expect(l.main()).toBe(H);
+  });
+  test("the same with an extra edit is refused before the push, and main stays", async () => {
+    const { g, H } = caughtUpCut((x) => x.put("cain/code.ts", "ONE, and more\n"));
+    const l = landRig(g as any, H);
+    expect(await land(l.d, { ...l.L, reviewed: g.R })).toEqual({ ok: false, again: false,
+      why: "its review was of an earlier head, and that review can't stand for this one (it has a commit since the reviewed head that isn't a merge of main or its version step): it needs a review of its own" });
+    expect(l.main()).toBe(g.M2);
+  });
+});

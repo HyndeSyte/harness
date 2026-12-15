@@ -4,13 +4,13 @@
 // the first upload, checks, gates, and only then puts the very bytes it checked, as the uploader. It
 // writes nothing under the assistant's tree, and reads there only as the assistant (side.ts read).
 import { chmodSync, chownSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { dlopen, FFIType, read } from "bun:ffi";
 import * as C from "./core.ts";
 import { exporterEnv, keyIdOf, probe, readNoFollow, type Tokens } from "./side.ts";
 // The exporter's own privacy rules for live text, run here as root (liveFilter).
-import { answerWhy, configProblem, deviceLabelOk, linkNotices, linkNoticesKey, makePolicy, offerFor, parseSite, waitingText, type ExporterConfig, type Policy } from "../surface/export/lib.ts";
+import { answerWhy, configProblem, deviceLabelOk, makePolicy, offerFor, parseSite, waitingText, type ExporterConfig, type Policy } from "../surface/export/lib.ts";
 import type { SiteFile } from "../surface/shared/v6.ts";
 
 export interface Env {
@@ -121,6 +121,62 @@ export function treeHash(root: string, dirs = ["export", "shared"]): string | nu
   try { return dirs.every((d) => walk(d)) ? h.digest("hex") : null; } catch { return null; }
 }
 
+// Cain 0.29.1 (Dane, Dec 11: his site approval binds to his filter, not to the exporter's code): the exporter's own
+// word lists (every .txt under export/ and shared/, the vocabulary and name lists included) count as filter, never as
+// code. Review round 1, point 5: the hash stands only while filterReadsCovered holds (every data file the exporter's
+// code reads is one of those lists); otherwise it is null, and no approval carries. Null on a link or a read error.
+export function wordListHash(root: string): string | null {
+  const h = createHash("sha256");
+  const walk = (rel: string): boolean => {
+    const st = lstatSync(join(root, rel));
+    if (st.isSymbolicLink()) return false;
+    if (st.isDirectory()) return readdirSync(join(root, rel)).sort().every((n) => walk(join(rel, n)));
+    if (!st.isFile()) return false;
+    if (!rel.endsWith(".txt")) return true;
+    const b = readFileSync(join(root, rel));
+    h.update(`${rel}\0${b.length}\0`).update(b);
+    return true;
+  };
+  try {
+    if (filterReadsCovered(root) !== null) return null;
+    return walk("export") && (!existsSync(join(root, "shared")) || walk("shared")) ? h.digest("hex") : null;
+  } catch { return null; }
+}
+// Review round 1, point 5: what the export filter reads besides his three policy files (given on its command line) is
+// only the word lists beside its code, each read as readFileSync(join(import.meta.dir, "<name>.txt")) from a source
+// under export/ or shared/, so wordListHash covers it (and the two folders themselves, lib.ts EXPORTER_DIRS). Any other way to reach a file from the exporter's code (another
+// use of import.meta.dir, __dirname, Bun.file, a text or JSON import) makes this name the file and line, and no approval
+// carries until the digest is taught it. Null when every read is covered.
+export function filterReadsCovered(root: string): string | null {
+  const own = /readFileSync\(join\(import\.meta\.dir, "([A-Za-z0-9._-]+\.txt)"\)/g;
+  const other = /import\.meta\.(?:dir|dirname|path|url|filename)\b|__dirname|__filename|\bBun\.file\(|\bwith\s*\{\s*type:|\bassert\s*\{\s*type:|from\s+["'][^"']+\.(?:json|txt|toml|ya?ml)["']|\brequire\(/g;
+  for (const dir of ["export", "shared"]) {
+    if (!existsSync(join(root, dir))) continue;
+    const files: string[] = [];
+    const walk = (rel: string) => {
+      for (const n of readdirSync(join(root, rel)).sort()) {
+        const r = join(rel, n), st = lstatSync(join(root, r));
+        if (st.isDirectory()) walk(r);
+        else if (/\.[cm]?[jt]sx?$/.test(n)) files.push(r);
+      }
+    };
+    walk(dir);
+    for (const f of files) {
+      const lines = readFileSync(join(root, f), "utf8").split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        // The exporter's own folders (lib.ts EXPORTER_DIRS, hashed into its revision's policy digest, never filtered
+        // against): export/ and shared/ themselves, which wordListHash walks.
+        const l = lines[i].replace(own, "").replace(/\[import\.meta\.dir, join\(import\.meta\.dir, "\.\.", "shared"\)\]/, "[]");
+        for (const m of lines[i].matchAll(own)) if (!existsSync(join(root, dirname(f), m[1]))) return `${f}:${i + 1} reads ${m[1]}, which isn't there`;
+        if (/^\s*\/\//.test(l)) continue;
+        if (other.test(l)) { other.lastIndex = 0; return `${f}:${i + 1} reads a file the filter digest doesn't cover`; }
+        other.lastIndex = 0;
+      }
+    }
+  }
+  return null;
+}
+
 // Root's git (design section 3): no system or global config, an empty home, no hooks or fsmonitor, https
 // only; the token from the askpass helper's environment, never in a URL, an argument or a file.
 function git(e: Env, cwd: string, args: string[], token = "", extra: string[] = []) {
@@ -146,10 +202,24 @@ export function readOptions(e: Env): Options {
     why: ok ? undefined : "the feed's options are not all set" };
 }
 
+// A dry run's record: the owner digest it was made under, whether it passed, its counts and row digests, and when.
+// carried: the enabled id a carried check rested on (Cain 0.29.1).
+export interface Dry { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number; carried?: string }
 export interface State {
   firstStart: number; keyMade?: boolean; addedMade?: boolean; oldTried?: number; nextLook?: number; fetchedAt?: number; force?: string;
   dryFail?: { key: string; at: number; n: number }; setup?: { why: string; since: number };
-  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string };
+  // Cain 0.29.1: filter (the filter digest, C.mayCarry) and enabled (the owner's enabled file) as they stood at the
+  // upload; held, the stable digests of the rows it held back; noCarry, set for good once a tick saw the enabled file,
+  // the filter or the added terms move since (C.endsCarry).
+  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean };
+  // Cain 0.29.1: an approval carried to a new exporter (code only moved): the owner's enabled id, the filter and added
+  // terms digests it was made under, the new exporter's owner digest, and the dry run id its first check made. Kept
+  // only once its upload succeeded; checked on every use (C.carryStands), and any change of those ends it for good.
+  // Its check's record (dry) lives here, never in dry, so a carried check can never stand as one he enabled.
+  carry?: C.Carry & { dry: Dry };
+  // Review round 2: the held rows of the upload that followed his own approval of a dry run (C.baseRefuses); carried
+  // uploads never replace it.
+  base?: C.Base;
   // Cain 0.27.0: what waits on his tap, as last read (its key), the live number for it, and his DM's id.
   // Round 2 of review, point 2: gen, the highest saveGen of the link's records used; a copy below it is never used.
   live?: { key: string; n: number; dm?: string; gen?: number };
@@ -158,7 +228,7 @@ export interface State {
   siteWhy?: string; devicesHeld?: number;
   // Since when the link's records have been unusable (neither copy usable) once a live list was started.
   linkBad?: { since: number };
-  wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number }>;
+  wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, Dry>;
   raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
   // Review round 1 of 0.27.1: a notice notice.sh didn't take (a refusal, a gate hold, its lock), per kind, tried again
   // on the retry backoff while uploads stay held, apart from the upload wait.
@@ -202,8 +272,9 @@ export function readSite(path: string): { site: SiteFile | null; why: string | n
 // are, by the exporter's own rules (which the exporter runs again): an offer only on a row sent whole with every
 // choice label passing (offerFor), each settled answer's why kept or WHY_HELD (answerWhy), only the devices
 // whose label passes (deviceLabelOk), and the pending enrollment as the link wrote it (a device id and six digits,
-// nothing he wrote; parseSite checked its shape). `held` names each offer left off and how many devices, for
-// root's report.
+// nothing he wrote; parseSite checked its shape). Cain 0.30.0: the talk as the link sealed it, untouched: nothing in it
+// reads without his devices' or the Pi's keys, so no word filter applies. `held` names each offer left off and how many
+// devices, for root's report.
 export function siteInput(site: SiteFile, rows: { message: string; t: { text: string; held: boolean; cut?: true } }[], policy: Policy):
   { site: SiteFile; held: string[]; devicesHeld: number } {
   const offers: SiteFile["offers"] = {}, held: string[] = [];
@@ -217,6 +288,7 @@ export function siteInput(site: SiteFile, rows: { message: string; t: { text: st
     site: {
       v: 1, seq: site.seq, offers, answers: site.answers.map((a) => ({ ...a, why: answerWhy(a.why, policy).why })), devices,
       pending: site.pending ? { id: site.pending.id, code: site.pending.code } : null,
+      talk: site.talk ?? null,
     },
     held, devicesHeld: site.devices.length - devices.length,
   };
@@ -370,15 +442,17 @@ export function makeFeed(e: Env) {
   // The owner digest (section 5): his two files and the exporter's code, hashed file by file; the added
   // terms apart (they can only add to the filter: the exporter takes them as plain terms, --added-terms).
   // A reason instead when one can't be read; `added` marks the added terms file (it holds uploads at once).
-  type Digests = { terms: Buffer; config: Buffer; added: Buffer; owner: string; addedHash: string };
+  type Digests = { terms: Buffer; config: Buffer; added: Buffer; owner: string; addedHash: string; filter: string };
   function digests(): Digests | { why: string; added?: boolean } {
     const rd = (f: string, max: number) => readNoFollow(join(e.policy, f), max);
     const terms = rd("private-terms.txt", 1 << 20), config = rd("exporter.json", 1 << 20), added = rd("added-terms.txt", C.ADDED_MAX);
     if (typeof added === "string") return { why: `the added terms file is ${added}`, added: true };
     if (typeof terms === "string" || typeof config === "string") return { why: "the owner's filter files aren't there" };
     const code = treeHash(e.surface);
-    if (!code) return { why: "the exporter's code can't be read" };
-    return { terms, config, added, owner: sha(`${code}\0${sha(terms)}\0${sha(config)}`).slice(0, 16), addedHash: sha(added).slice(0, 16) };
+    const words = wordListHash(e.surface);
+    if (!code || !words) return { why: "the exporter's code can't be read" };
+    return { terms, config, added, owner: sha(`${code}\0${sha(terms)}\0${sha(config)}`).slice(0, 16), addedHash: sha(added).slice(0, 16),
+      filter: sha(`${words}\0${sha(terms)}\0${sha(config)}`).slice(0, 16) };
   }
 
   // The assistant's proposals (section 7, point 14): read as him, validated, only ever added. Point 1: the
@@ -442,7 +516,7 @@ export function makeFeed(e: Env) {
   // new enrollment makes an upload due. Review round 2: the `site` field always goes, C.EMPTY_SITE when the
   // site file is missing or malformed, so the snapshot is version 6 whenever rows go up and never falls back to
   // a version 5 the Worker would refuse at a stored version 6's revision.
-  function waiting(now: number, d: Digests): { key: string; file: string | null; bad?: string; older?: string; held: string[]; offersHeld?: string[] } {
+  function waiting(now: number, d: Digests): { key: string; file: string | null; records?: string; bad?: string; older?: string; held: string[]; offersHeld?: string[] } {
     const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
     const r = C.linkRead(rd(e.link), rd(`${e.link}.2`));
     const hold = (why: string) => ({ key: st.live?.key ?? "none", file: null, bad: why, held: [] });
@@ -458,9 +532,9 @@ export function makeFeed(e: Env) {
     const live = existsSync(join(dirname(e.site ?? join(dirname(e.link), "site.json")), "site-live"));
     if (sr.why !== (st.siteWhy ?? null)) { if (sr.why) log(`no answer offers on the site: ${sr.why}`); else log("the link's site file is read again"); }
     st.siteWhy = sr.why ?? undefined;
-    // Fix round 2 of 0.27.6: the key holds what the exporter's reader gives for these records, read here the same way
-    // (root's owner, at the link's path), so a repaired copy uploads again with its fixed lines.
-    const key = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null, w ? linkNoticesKey(linkNotices(w.dm, e.link, new Set([e.rootUid]), now)) : undefined);
+    // Fix round 2 of 0.27.6: the key holds what the exporter's reader will be given for these records. Fix round 1 of
+    // 0.28.2: that is root's own projection of them (C.recordsProjection), so a kind that changes uploads again.
+    const key = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null, w ? JSON.stringify(C.recordsProjection(r.state, now)) : undefined);
     if (!w) return { key, file: null, held: [], ...(older ? { older } : {}) };
     if (st.live?.key !== key || st.live.dm !== w.dm) st.live = { key, n: C.nextLive(st.live?.n, now), dm: w.dm, gen: st.live?.gen };
     st.live.gen = Math.max(st.live.gen ?? 0, r.gen);
@@ -475,8 +549,8 @@ export function makeFeed(e: Env) {
       return { message: x.message, text: t.held ? null : t.text, posted: x.posted, item: x.item };
     });
     // With no policy every text is held, so nothing of the site file goes either but the pending enrollment
-    // (no words in it): still version 6.
-    let site: SiteFile = { ...C.EMPTY_SITE, pending: sr.site?.pending ?? null }, offersHeld: string[] = [];
+    // and the sealed talk (no words of either can be read there).
+    let site: SiteFile = { ...C.EMPTY_SITE, pending: sr.site?.pending ?? null, talk: sr.site?.talk ?? null }, offersHeld: string[] = [];
     if (sr.site && policy) {
       const s = siteInput(sr.site, checked.map(({ x, t }) => ({ message: x.message, t })), policy);
       site = s.site;
@@ -484,7 +558,12 @@ export function makeFeed(e: Env) {
       if (s.devicesHeld !== (st.devicesHeld ?? 0)) log(`${s.devicesHeld} enrolled device(s) left off the site for their label`);
       st.devicesHeld = s.devicesHeld;
     }
-    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, rows, ...(live ? { site } : {}) }), held, offersHeld: live ? offersHeld : [], ...(older ? { older } : {}) };
+    // Cain 0.28.2: and root's copy of the link's records, for the exporter's reader (export/link-records.ts), from the
+    // very copy these rows came from. Fix round 1: both name one fresh run id, which the reader checks, so a copy left
+    // from another run never speaks for these rows.
+    const runId = randomBytes(16).toString("hex");
+    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, run: runId, rows, ...(live ? { site } : {}) }), records: C.recordsCopy(r.state, w.dm, now, runId),
+      held, offersHeld: live ? offersHeld : [], ...(older ? { older } : {}) };
   }
   // The exporter's rules for live text, on the policy root pinned for this run and the exporter run's own
   // environment (liveFilter).
@@ -492,8 +571,24 @@ export function makeFeed(e: Env) {
   const filterText = (d: Digests) => liveFilter(d, filterEnv());
   // The uploader's input of live rows lasts one tick: removed before the tick and after it, whatever it
   // ended in (an upload, a failure, a skip), so no copy outlives the run that read it.
-  const unpinWaiting = () => { waitingPinned = false; rmSync(join(run, "waiting.json"), { force: true }); };
-  const pinWaiting = (file: string) => { writeAtomic(join(run, "waiting.json"), file, 0o640, SG); waitingPinned = true; };
+  // Cain 0.28.2: root's copy of the link's records (C.recordsCopy) goes and comes with it, at the path the exporter's
+  // signing path reads (export/link-records.ts LINK_RECORDS: this run folder's link-records.json), 0640 root:surface.
+  const unpinWaiting = () => { waitingPinned = false; rmSync(join(run, "waiting.json"), { force: true }); rmSync(join(run, C.RECORDS_COPY), { force: true }); };
+  // Fix round 1: the copy is written in its own try. A failure takes away whatever of it was written, says so in root's
+  // report (recordsWhy), and the waiting file still goes: its rows then show the generic line, and the upload goes on.
+  let recordsWhy: string | null = null;
+  const pinWaiting = (file: string, records?: string) => {
+    recordsWhy = null;
+    if (records !== undefined) {
+      try { writeAtomic(join(run, C.RECORDS_COPY), records, 0o640, SG); }
+      catch (x) {
+        recordsWhy = (x as Error).message;
+        for (const p of [join(run, C.RECORDS_COPY), join(run, `${C.RECORDS_COPY}.tmp`)]) { try { rmSync(p, { force: true }); } catch { /* the reader refuses what is left */ } }
+        log(`root's copy of the link's records wasn't written (${recordsWhy}): held rows show the generic line this run`);
+      }
+    }
+    writeAtomic(join(run, "waiting.json"), file, 0o640, SG); waitingPinned = true;
+  };
   // The check (the dry run): counts, the approval of the exact bytes, and the report root keeps. Point 5:
   // the same reset flag as the put that follows, so the bytes approved are the bytes put.
   function check(reset = false) {
@@ -504,7 +599,7 @@ export function makeFeed(e: Env) {
     rmSync(report, { force: true });
     // The id names the counts too (round 2, point 4): the same report with more rows up only through the
     // vocabulary is another dry run, for the owner to turn on again.
-    return { code: r?.code ?? 99, counts, approval, prints: C.printsOf(text.toString("utf8")), id: sha(Buffer.concat([Buffer.from(`${JSON.stringify(counts)}\0`), text])).slice(0, 16), text, err: r?.err ?? "" };
+    return { code: r?.code ?? 99, counts, approval, prints: C.printsOf(text.toString("utf8")), rows: C.rowsOf(text.toString("utf8")), id: sha(Buffer.concat([Buffer.from(`${JSON.stringify(counts)}\0`), text])).slice(0, 16), text, err: r?.err ?? "" };
   }
   // `again`: the same filter run again because the approved dry run predates row digests (Cain 0.24.0).
   function dryLine(c: ReturnType<typeof check>, owner: string, now: number, again = false) {
@@ -552,6 +647,12 @@ export function makeFeed(e: Env) {
     const d2 = digests();
     if ("why" in d2) return (raise("surface-off", d2.why), `held: ${d2.why}`);
     const en = readNoFollow(p("enabled"), 64), last = st.last, enabled = typeof en === "string" ? "" : en.toString().trim();
+    // Cain 0.29.1, review round 1: a carry rests on the enabled file, the filter and the added terms as they stood. A
+    // tick that sees any of them empty, unreadable or moved ends the carry and the last upload as a carry source, for
+    // good (saved with this tick's state): putting the old value back brings neither back.
+    const live0 = { enabled, filter: d2.filter, added: d2.addedHash, owner: d2.owner };
+    if (st.carry && C.carryStands(st.carry, live0) === "end") { log(`the carried approval ${st.carry.enabled} ended: the enabled file, the filter or the added terms moved`); st.carry = undefined; }
+    if (C.endsCarry(last, live0)) last!.noCarry = true;
     const gone = !!last && g(mirror, ["merge-base", "--is-ancestor", last.commit, tip]) === null;
     // Point 6: no rename detection, paths NUL-delimited, and a diff that fails counts as a change.
     const diff = () => {
@@ -586,6 +687,11 @@ export function makeFeed(e: Env) {
     // dry run once again, for the owner to turn on.
     const stale = !!flag && flag.pass && flag.owner === d2.owner && !flag.prints;
     const enabledOk = !!flag && flag.pass && flag.owner === d2.owner && !!flag.prints;
+    // Cain 0.29.1: the approval in force, the owner's own or one carried to this exporter (C.mayCarry), checked against
+    // all its inputs on every use (above, C.carryStands).
+    const cf = st.carry && C.carryStands(st.carry, live0) === "ok" ? st.carry.dry : undefined;
+    if (enabledOk && st.carry) st.carry = undefined;
+    let appr: Dry | undefined = enabledOk ? flag : cf && cf.pass && cf.prints ? cf : undefined;
     // Round 2 of review, point 6: a change in the live rows is a change for the waits too, so it retries at once.
     const k = [d2.owner, d2.addedHash, enabled, live.key];
     // Cain 0.27.1: no wait is a day. A refused check waits only for the record to change (the same record is refused
@@ -598,27 +704,48 @@ export function makeFeed(e: Env) {
     const retry = () => { st.wait = { key: k.join(), at: now, kind: "retry", n: w?.kind === "retry" && w.key === k.join() ? (w.n ?? 1) + 1 : 1 }; };
     // Only a dry run with row digests holds here: one from before them (0.23.0 and earlier) is run again below,
     // and counting it would block that rerun for good.
-    if (!enabledOk && Object.values(st.dry).some((x) => x.pass && !!x.prints && x.owner === d2.owner && x.at > (st.last?.at ?? 0))) return "uploads are off until the owner enables the dry run";
+    if (!appr && Object.values(st.dry).some((x) => x.pass && !!x.prints && x.owner === d2.owner && x.at > (st.last?.at ?? 0))) return "uploads are off until the owner enables the dry run";
     // Point 4: a failed dry run runs again on the next relevant change, or after its backoff.
     const dk = [tip, d2.owner, d2.addedHash, live.key].join();
-    if (!enabledOk && st.dryFail?.key === dk && now - st.dryFail.at < C.dryBackoff(st.dryFail.n)) return "the dry run failed; it runs again later";
+    if (!appr && st.dryFail?.key === dk && now - st.dryFail.at < C.dryBackoff(st.dryFail.n)) return "the dry run failed; it runs again later";
     beat();
     try {
       pin(tip, d2);
       unpinWaiting();
       // Nothing to pin leaves no waiting.json behind; what is pinned is filtered rows only.
-      if (live.file !== null) pinWaiting(live.file);
+      if (live.file !== null) pinWaiting(live.file, live.records);
     } catch (x) { raise("surface-off", `${(x as Error).message}; ${C.SOON}`, C.RETRYING); retry(); return "the run copy failed"; }
     const c = check(gone);
     // Round 2 of review: the texts root held, with their rule, in root's own report (never the uploader's).
     if (live.held.length) c.text = Buffer.concat([c.text, Buffer.from(`\nlive texts held by the feed (each sent only as the generic line, with its link):\n${live.held.join("\n")}\n`)]);
+    if (recordsWhy) c.text = Buffer.concat([c.text, Buffer.from(`\nroot's copy of the link's records wasn't written (${recordsWhy}): each held row shows the generic line\n`)]);
     if (live.offersHeld?.length) c.text = Buffer.concat([c.text, Buffer.from(`\nanswer offers left off by the feed (each row shown without its buttons):\n${live.offersHeld.join("\n")}\n`)]);
-    if (!enabledOk) {
+    // Cain 0.29.1: only the exporter's code moved since the last upload (the same filter, added terms and enabled
+    // file): the approval carries when this check passes, the gate holds against the last upload, and rows up grow
+    // no faster than rows in (C.carryHolds). Otherwise the dry run ask goes out as before.
+    // Review round 1, point 4: the candidate carry stays local to this tick and is kept only in the write that records a
+    // successful upload; a failed upload leaves the state as it was, so a retry runs this whole check again against the
+    // last successful upload with the inputs as they are then.
+    const may = !appr && C.mayCarry(last, live0, gone);
+    const held = may ? (c.code === 0 && c.counts && c.approval && c.prints ? C.carryHolds(c.counts, c.prints, last!, c.rows) : "the check failed") : null;
+    let cand: C.Carry & { dry: Dry } | undefined;
+    if (may && held === null) {
+      cand = { enabled, owner: d2.owner, id: c.id, filter: d2.filter, added: d2.addedHash,
+        dry: { owner: d2.owner, pass: true, left: C.leftOf(c.counts!), vocab: c.counts!.vocab, prints: c.prints!, at: now, carried: enabled } };
+      appr = cand.dry;
+      log(`the approval ${enabled} may carry to the new exporter (filter unchanged): ${c.counts!.rowsIn} rows in, ${C.leftOf(c.counts!)} left out, ${c.counts!.up} up`);
+    } else if (may) log(`the approval didn't carry to the new exporter: ${held}`);
+    // Review round 2: every upload under a carry, the one that makes it and every later one, is checked against the
+    // baseline; a refusal ends the carry and the dry run ask goes out.
+    const refuse = !enabledOk && appr && c.code === 0 && c.counts && c.approval && c.prints ? C.baseRefuses(st.base, c.rows) : null;
+    if (refuse) { log(`the carried approval ended: ${refuse}`); st.carry = undefined; cand = undefined; appr = undefined; }
+    if (!appr) {
       if (dryLine(c, d2.owner, now, stale)) st.dryFail = undefined;
       else st.dryFail = { key: dk, at: now, n: st.dryFail?.key === dk ? st.dryFail.n + 1 : 1 };
       if (stale) said.push("the approved dry run predates row digests: it ran again");
       return "dry run sent";
     }
+    const flagIn = appr;
     if (c.code !== 0 || !c.counts || !c.approval || !c.prints) {
       // Cain 0.27.1: classified before the notice. Only the exporter's own refusal (its dedicated exit
       // code, EXIT_REFUSED) waits for the next change of the record (its tip in the key; Cain 0.25.4): the same record
@@ -631,11 +758,11 @@ export function makeFeed(e: Env) {
       else retry();
       return "the check failed";
     }
-    const B = flag.at > (last?.at ?? 0) ? flag.left : last!.left;
+    const B = flagIn.at > (last?.at ?? 0) ? flagIn.left : last!.left;
     // Cain 0.24.0: rows already seen (the approved dry run's, the last upload's) never count; the reference is
     // the newer of the two, as B is.
-    const known = [...flag.prints!, ...(last?.prints ?? [])];
-    const ref = (flag.at > (last?.at ?? 0) ? flag.prints! : last?.prints ?? flag.prints!).length;
+    const known = [...flagIn.prints!, ...(last?.prints ?? [])];
+    const ref = (flagIn.at > (last?.at ?? 0) ? flagIn.prints! : last?.prints ?? flagIn.prints!).length;
     const gt = C.gate(c.counts, B, c.prints, known, ref);
     if (gt !== "ok") {
       st.wait = { key: [tip, ...k].join(), at: now, kind: "change" };
@@ -667,7 +794,14 @@ export function makeFeed(e: Env) {
       if (st.last) st.last.waiting = "unknown";
       return "the upload failed";
     }
-    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key };
+    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key, filter: d2.filter, enabled,
+      ...(c.rows ? { held: c.rows.held } : {}) };
+    if (enabledOk && st.base?.id !== enabled) st.base = { id: enabled, held: c.rows?.held, noId: !c.rows || c.rows.noId !== 0 };
+    if (cand) {
+      st.carry = cand;
+      st.dryFail = undefined;
+      log(`the approval ${enabled} carried to the new exporter`);
+    }
     st.started = true;
     st.wait = undefined;
     clearAll();

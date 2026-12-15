@@ -706,8 +706,18 @@ export function closedItems(pending: string | null): Set<string> {
 }
 
 export class Refusal extends Error {}
+// Cain 0.30.0: what the link says when a message from his site is offered where his go is needed.
+export const SITE_NOT_GO = "that is a message from his site: his words, never his go. It can lead to a card, never answer one: leave the card for his tap in Discord";
 
 export interface Meta { item: string; question: string; replyTo?: string }
+
+// Whether a message's reactions, as Discord gives them now, hold a yes of his: a thumbs up or a check that isn't only the
+// bot's own. His DM has only the two of them in it.
+const YES = new Set(["\u{1F44D}", "\u2705", "\u2714", "\u2611"]);
+export function saysYes(reactions: unknown): boolean {
+  return Array.isArray(reactions) && reactions.some((r: any) => YES.has(String(r?.emoji?.name ?? "").replace(/[\u{1F3FB}-\u{1F3FF}\uFE0F]/gu, ""))
+    && Number(r?.count) - (r?.me === true ? 1 : 0) > 0);
+}
 
 function checkMeta(m: { item?: unknown; question?: unknown; replyTo?: unknown }): Meta {
   const item = String(m.item ?? "").trim();
@@ -775,7 +785,9 @@ const live = (m: Shown, now: number) => !!m.buttons && !m.outcome && !(m.expires
 // closes one only when a newer live notice of the same kind for the same install supersedes it: for a retry card,
 // the same keeper attempt (its full attempt id, which names the pull request, the App and that attempt); for a drill
 // card, the same Cain version it arms. His tap, a Stop, its own expiry and the sweep's usual rules close them as
-// before; a drill page, a key rotation and his Stop card are never closed by this rule.
+// before; a drill page, a key rotation and his Stop card are never closed by this rule. Cain 0.28.3: a retry card also
+// closes once his Ship tap on a newer Ship card for its pull request has landed (retryLanded): not because a Ship card
+// exists, but because the one thing its tap was for has happened.
 const NOTICE_SWEEP = /^(drill|retry):/;
 // What a notice is about, for the sweep: null for every record this rule never touches ("drill-page:" is not
 // "drill:"), and for one whose install can't be told from its own record, which then never closes by this rule.
@@ -806,6 +818,26 @@ export function noticeOver(id: string, m: Shown, all: Record<string, Shown>, now
       return { outcome: "replaced", why: `replaced by a newer ${thing.startsWith("drill") ? "drill" : "retry"} card` };
   return null;
 }
+// Cain 0.28.3: a retry card's one use is his tap, which asks Cain for a new Ship card for the same pull request, and his
+// Ship tap on it. Once a Ship tap on a Ship card for that pull request (in a repository Ship cards are for) has landed
+// after the retry card went up, that use is done, so the sweep closes it. Nothing is told to anyone: Cain's install of
+// that landing goes on as any other, and a claim that fails again posts its own retry card (a new attempt). Read from the
+// link's own records only. Not a Ship card merely posted, not one still landing or that didn't land, not a landing from
+// before the retry card, never a drill notice, and never a retry card without its own posted time.
+export const RETRY_LANDED = "his Ship tap on a newer card for that pull request landed it";
+export function retryLanded(m: Shown, all: Record<string, Shown>): boolean {
+  const thing = noticeThing(m);
+  if (!thing?.startsWith("retry\n") || typeof m.posted !== "number" || !Number.isFinite(m.posted)) return false;
+  const pr = RETRY_ATTEMPT.exec(m.retry!.attempt)?.[1];
+  if (!pr) return false;
+  for (const x of Object.values(all)) {
+    if (x.kind !== "ship" || typeof x.ship?.pr !== "string" || x.shipping?.state !== "landed") continue;
+    const p = PULL.exec(x.ship.pr);
+    if (!p || !SHIP_REPOS.has(`${p[1]}/${p[2]}`.toLowerCase()) || Number(p[3]) !== Number(pr)) continue;
+    if (typeof x.shipping.at === "number" && x.shipping.at > m.posted) return true;
+  }
+  return false;
+}
 // The item whose closing, or move to another holder, ends this card: only Cain's own
 // asks and Ship cards have one. A specialist's card is the specialist talking to the
 // owner; the item Cain files it under is a label, for replacing and for the record, so "".
@@ -816,6 +848,18 @@ const about = (item?: string, question?: string) =>
 // What the card says once its buttons are off. A morning message, a notice and a plain
 // message asked nothing: their Stop just goes, and so does an older Stopped notice's
 // Turn back on once a newer notice carries it.
+// Cain 0.28.2, fix round 1: a retired card, by the exact shape its retired poster wrote (0.19.1 stopped both): the review
+// cap's ship-or-hold card (an ask with no question id, its decision bound by id and key) and the grant card (an ask filed
+// under "grant:<its key>"). Nothing else the link posts is either: a Ship card is kind "ship", a specialist's card "card".
+export function retiredCard(m: Shown): "decision" | "grant" | null {
+  if (m.kind !== "ask" || m.ship || m.card !== undefined) return null;
+  const d = m.decision as unknown as Record<string, unknown> | undefined, g = m.grant as unknown as Record<string, unknown> | undefined;
+  if (d && typeof d === "object" && !g && typeof d.id === "string" && typeof d.key === "string" && d.id.startsWith(`${d.key}#`)
+      && m.question === "" && !!m.q) return "decision";
+  if (g && typeof g === "object" && !d && typeof g.key === "string" && g.key !== "" && m.question === `grant:${g.key}`
+      && typeof g.rounds === "number" && !!m.q) return "grant";
+  return null;
+}
 function outcomeLine(m: Shown | undefined): string {
   if (!m) return EXPIRED;
   if (m.kind === "morning" || m.kind === "notice" || m.kind === "plain" || m.why === MOVED || m.why === REPOSTED) return "";
@@ -825,6 +869,8 @@ function outcomeLine(m: Shown | undefined): string {
   if (m.outcome === "replaced" && m.why === STOPPED_AGAIN) return "Stopped again since.";
   if (m.grant && m.outcome === "replaced" && m.why === GRANT_REPLACED) return GRANT_REPLACED;
   if (m.grant && m.why?.startsWith(GRANT_REFUSED)) return m.why;
+  // Cain 0.28.2: a retired card the sweep closed says why, as his tap on it would.
+  if ((m.decision && m.why === RETIRED_DECISION) || (m.grant && m.why === RETIRED_GRANT)) return m.why;
   if (m.outcome === "replaced") return REPLACED;
   return EXPIRED;
 }
@@ -889,6 +935,11 @@ export interface Deps {
   // 0.28.0 review round 2: a site answer pressed earlier whose outcome the specialist's note gives now (site.ts settled).
   siteSettled?: (x: { nonce: string; card: string; label: string; state: SiteVerdict["state"]; why: string | null; open?: boolean }) => Promise<void> | void;
   siteRetryMs?: number;                                            // between tries of a site Ship's card edit and line (tests)
+  // Cain 0.29.0 (talking to Cain on the site, site.ts): each reply of Cain's that went out, by its ids, so one that
+  // answers a message from his site joins the thread his site shows; and whether a Discord id is the copy of a message
+  // from his site the link posted in his DM (his words: the audit, replied and hisAt take it as his).
+  talkSent?: (n: { tool: "reply" | "edit"; ids: string[]; reply_to?: string }) => Promise<unknown> | unknown;
+  siteSaid?: (id: string) => boolean;
   paired: () => string;                                            // who Cain is paired with
   log?: (line: string) => void;
   record?: () => RecordFiles;                                      // PENDING.md and the keeper's holds
@@ -1039,9 +1090,13 @@ export const REVIEW_EARLIER = "The review was of an earlier head of this change,
 // Cain 0.26.0: on the Ship card of a held change's cut head whose one cut check passed (review/cut.ts), above the last
 // round's Reviewed line and the cut check's own line: the cut named in one line.
 export const CUT_NAMED = "After the last review round, the parts its serious finding was about were cut from this change, and one outside check of the cut passed.";
+// Cain 0.28.9: under a cut card's lines, when the card's head isn't the cut head but only adds main to it (merge.ts onlyMain),
+// REVIEW_EARLIER's meaning for the cut.
+export const CUT_EARLIER = "The cut check was of the cut head, and this head only adds main to it.";
 // Cain 0.26.0, review round 2: whether a cut head's checks let its cut card go (null), or why not. Every required check
 // for main (merge.ts CHECKS, the plain card's own set, and pcjobs-windows when the head has it) must be present on
-// exactly the cut head and passed. An empty list, one missing a required check, or one that can't be read refuses it;
+// exactly the cut head and passed. 0.28.9: head is always the card's own head (the cut head, or a head that only adds
+// main to it), never borrowed from the cut head. An empty list, one missing a required check, or one that can't be read refuses it;
 // a failed check is named as failed, never as still running.
 export function cutChecksRefusal(review: string, head: string, runs: HeadChecks | "missing" | null, merged: boolean): string | null {
   if (merged) return `cut check ${review} stands only for an unmerged cut head whose checks passed: this head is merged already`;
@@ -1354,6 +1409,42 @@ export class Link {
     await this.sent({ tool: "reply", ids: [String(msg.id)], question: asksSomething(words), call: `keeper-${String(msg.id)}`,
       ...(replyTo ? { reply_to: replyTo } : {}) }, { background: true });
     return { status: "posted", message: String(msg.id), said: d.would === "fix" ? `Posted, with its wording fixed: ${fixedWhat(d.hits as Hit[])}.` : "Posted." };
+  }
+
+  // -- talking to Cain on the site (0.29.0, site.ts) -----------------------------
+  // A message he sent from his site, posted in his DM as he typed it (never through words(), so nothing of the gate
+  // changes it), silent (his own words: no buzz), with Discord's enforce_nonce on a nonce taken from his message's own
+  // scoped by its device (site.ts passes talk.ts talkKey: review round 1), so a retry after a crash comes back as the message already made. Not remembered among the link's messages: it is
+  // his writing (siteSaid), never a card or notice. Its id is the message's id from here on.
+  async siteTalk(text: string, nonce: string): Promise<{ id: string; chat_id: string; user: string; user_id: string }> {
+    const { owner, dm } = await this.identity();
+    const msg = await this.post(text, [], { nonce: stableNonce("site-talk", nonce), quiet: true });
+    return { id: String(msg.id), chat_id: dm, user: await this.ownerName(owner), user_id: owner };
+  }
+  // A message of Cain's as Discord holds it, for the thread his site shows (site.ts bringOwed): null once it is deleted
+  // there; only the bot's own. Files stay in Discord, and the entry says so.
+  async siteWords(id: string): Promise<string | null> {
+    const { dm, bot } = await this.identity();
+    let msg: any;
+    try { msg = await this.rest("GET", `/channels/${dm}/messages/${id}`); }
+    catch (e) { if (/discord 404/.test(String(e))) return null; throw e; }
+    if (String(msg?.author?.id ?? "") !== bot) return null;
+    const files = Array.isArray(msg.attachments) ? msg.attachments.length : 0;
+    const words = [String(msg.content ?? "").trim(), files ? `(${files === 1 ? "A file is" : `${files} files are`} with this in Discord.)` : ""];
+    return words.filter(Boolean).join("\n") || null;
+  }
+  private nameOf: string | null = null;
+  // His Discord user name, as his plugin's messages carry it (meta.user); his id when Discord doesn't say.
+  private async ownerName(owner: string): Promise<string> {
+    if (this.nameOf) return this.nameOf;
+    try {
+      const u = await this.rest("GET", `/users/${owner}`);
+      if (typeof u?.username === "string" && u.username) return (this.nameOf = u.username);
+    } catch (e) { this.log(`couldn't read his user name: ${String(e).slice(0, 80)}`); }
+    return owner;
+  }
+  private siteSaid(id: string): boolean {
+    try { return !!id && !!this.d.siteSaid?.(id); } catch { return false; }
   }
 
   // -- Stop everything ----------------------------------------------------------
@@ -2780,16 +2871,28 @@ export class Link {
       if (!rev.head) throw new Refusal(`review ${review} wasn't submitted for this pull request's head: submit it with pr and head`);
       if (rev.pr !== null && rev.pr.toLowerCase() !== pr.toLowerCase())
         throw new Refusal(`review ${review} was of another head or pull request: get a review of this head as it is now`);
-      // 0.26.0: a cut check (review/cut.ts) stands only for exactly the cut head it checked, of that very pull request,
-      // and only when it passed. A failed one leaves the change held: no second cut and no second check.
+      // 0.26.0: a cut check (review/cut.ts) stands only for the cut head it checked, of that very pull request, and only
+      // when it passed. A failed one leaves the change held: no second cut and no second check. 0.28.9: or for a head that
+      // only adds main to the cut head (merge.ts onlyMain, as for an ordinary earlier-head review), so a cut can catch up
+      // with main and land; its checks are judged on the card's head itself, and the landing reads onlyMain again.
       if (rev.cut) {
-        if (rev.pr === null || rev.pr.toLowerCase() !== pr.toLowerCase() || rev.head !== head)
-          throw new Refusal(`cut check ${review} was of another head or pull request: a cut check stands only for exactly the cut head it checked`);
+        if (rev.pr === null || rev.pr.toLowerCase() !== pr.toLowerCase())
+          throw new Refusal(`cut check ${review} was of another pull request: a cut check stands only for its own cut head, or a head that only adds main to it`);
         if (!rev.cut.pass)
           throw new Refusal(`cut check ${review} didn't pass, so the change stays held by his review rule: no Ship card, no second cut and no second check. Tell him in one line that it's held and why`);
         const answered = this.cutAnswered(review);
         if (answered) throw new Refusal(answered);
-        cutLines = [CUT_NAMED, `${rev.cut.last} ${REVIEW_READ}`, rev.line];
+        if (rev.head !== head) {
+          if (!this.d.onlyMain)
+            throw new Refusal(`cut check ${review} was of another head: a cut check stands only for its own cut head, or a head that only adds main to it`);
+          const only = await within(this.d.onlyMain(pr, rev.head, head).catch(() => null), this.d.onlyMainMs ?? ONLY_MAIN_MS);
+          if (only?.result === "no")
+            throw new Refusal(`cut check ${review} was of the cut head, and this head doesn't only add main to it (${only.why}): a cut check stands only for its own cut head, or a head that only adds main to it`);
+          if (only?.result !== "yes")
+            throw new Refusal(`cut check ${review} was of the cut head, and whether this head only adds main to it can't be read right now: try again in a minute`);
+          earlier = rev.head;
+        }
+        cutLines = [CUT_NAMED, `${rev.cut.last} ${REVIEW_READ}`, rev.line, ...(earlier ? [CUT_EARLIER] : [])];
       }
       // 0.19.6: a review of an earlier head of this same pull request stands for this head only when this head adds
       // nothing but merges of main to it (merge.ts onlyMain): read with git, the landing reads it again.
@@ -2879,7 +2982,7 @@ export class Link {
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
-      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW]), ...(earlier ? [REVIEW_EARLIER] : [])]), own, ...(earlier ? { reviewed: earlier } : {}) };
+      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])])]), own, ...(earlier ? { reviewed: earlier } : {}) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       // A held change's cut head never goes out on the plain card: without its lines and its checks it would be held.
@@ -2913,14 +3016,38 @@ export class Link {
 
   // He answered an open ask in words: its buttons come off, and the next one goes out.
   // With --item none, it's the open ask about no item (only one ask is ever open).
-  async answered(a: { item?: unknown; question?: unknown }): Promise<{ status: string; said: string }> {
+  // Cain 0.30.0: always on his own answer in Discord, read there now, never on a message from his site (his words, never
+  // his go: it may lead to a card, never satisfy one), whatever its age. `message` is required. It names his own message in
+  // his DM, newer than the ask it closes and not a Discord reply to a question about something else; or that ask's own
+  // card, while his thumbs up or check is on it (saysYes). One he took back, or any other reaction, closes nothing.
+  async answered(a: { item?: unknown; question?: unknown; message?: unknown }): Promise<{ status: string; said: string }> {
     const meta = checkMeta({ item: a.item, question: a.question });
+    const msgId = a.message === undefined || a.message === null ? "" : String(a.message).trim();
+    if (!msgId) throw new Refusal("--message is needed: name his Discord message that answered it, or the card itself when he put a thumbs up or check on it. A message from his site never answers an ask: leave the card for his tap");
+    if (!SNOWFLAKE.test(msgId)) throw new Refusal("--message takes a Discord message id");
+    if (this.siteSaid(msgId)) throw new Refusal(SITE_NOT_GO);
+    const { owner, dm, bot } = await this.identity();
+    let msg: any;
+    try { msg = await this.rest("GET", `/channels/${dm}/messages/${msgId}`); }
+    catch (e) { if (/discord 404/.test(String(e))) throw new Refusal("no message with that id in his DM"); throw e; }
+    const author = String(msg?.author?.id ?? ""), card = this.d.load().messages[msgId];
+    if (author === bot && card?.kind === "ask" && sameAsk(card, meta)) {
+      if (!saysYes(msg?.reactions)) throw new Refusal("his thumbs up or check isn't on that question's card now, so it doesn't answer it: leave the card for his tap");
+    } else if (author !== owner || owner === bot) throw new Refusal("that isn't one of his messages in your DM, nor that question's own card: only his own answer in Discord closes an ask");
+    // A Discord reply of his answers what it replied to: a card or question of yours about anything else isn't this one.
+    const ref = String(msg?.message_reference?.message_id ?? "");
+    const to = ref ? this.d.load().messages[ref] : undefined;
+    if (to && ["ask", "ship", "card"].includes(String(to.kind)) && !(to.kind === "ask" && sameAsk(to, meta)))
+      throw new Refusal("his message replies to another card or question of yours: it doesn't answer this one");
     const ids = await this.serial(async () => {
       const now = this.d.now();
       const s = this.d.load();
       const out: string[] = [];
-      for (const [id, m] of Object.entries(s.messages)) {
-        if (m.kind !== "ask" || !live(m, now) || !sameAsk(m, meta)) continue;
+      const open = Object.entries(s.messages).filter(([, m]) => m.kind === "ask" && live(m, now) && sameAsk(m, meta));
+      // His message must come after the ask it closes (an earlier one can't answer it).
+      if (open.some(([id]) => BigInt(msgId) < BigInt(id)))
+        throw new Refusal("his message came before that question went out, so it can't answer it: name the message of his that did");
+      for (const [id, m] of open) {
         m.outcome = "answered"; m.words = true; m.why = "answered in a message";
         if (m.q) m.q.used = true;
         out.push(id);
@@ -2943,6 +3070,8 @@ export class Link {
   async replied(messageId: unknown): Promise<Record<string, unknown>> {
     const id = String(messageId ?? "").trim();
     if (!SNOWFLAKE.test(id)) throw new Refusal("needs his message's id (message_id in its tag)");
+    // Cain 0.29.0: a message he sent from his site (the link posted its copy in his DM) replies to nothing.
+    if (this.siteSaid(id)) return { status: "ok", reply_to: null, site: true, said: "A message from his site, not a reply to anything: read it on its own." };
     const { owner, dm } = await this.identity();
     const msg = await this.rest("GET", `/channels/${dm}/messages/${id}`);
     if (String(msg?.author?.id ?? "") !== owner) throw new Refusal("that isn't one of his messages in your DM");
@@ -3447,7 +3576,7 @@ export class Link {
   private spoolToldAt = 0;
 
   async sent(n: any, o: { background?: boolean } = {}): Promise<{ status: "ok"; said: string }> {
-    const ids: string[] = (Array.isArray(n?.ids) ? n.ids : []).map(String).filter((x: string) => SNOWFLAKE.test(x)).slice(0, 10);
+    const ids: string[] = (Array.isArray(n?.ids) ? n.ids : []).map(String).filter((x: string) => SNOWFLAKE.test(x)).slice(0, 20);
     if (!ids.length) throw new Refusal("needs the ids of what went out");
     const tool = n?.tool === "edit" ? "edit" : "reply";
     const asking = n?.question === true;
@@ -3464,8 +3593,15 @@ export class Link {
     for (const [id, r] of Object.entries(sent)) if (r.at <= now - REMEMBER_MS) delete sent[id];
     // A reply to a message that is neither the link's nor Cain's: one of his, so he wrote then.
     const replyTo = typeof n?.reply_to === "string" && SNOWFLAKE.test(n.reply_to) ? n.reply_to : "";
-    if (replyTo && !s.messages[replyTo] && !sent[replyTo]) s.hisAt = Math.max(s.hisAt ?? 0, Math.min(now, snowflakeTime(replyTo)));
+    // Cain 0.29.0: the copy of a message from his site is his writing too, though the link posted it.
+    const his = !!replyTo && (this.siteSaid(replyTo) || (!s.messages[replyTo] && !sent[replyTo]));
+    if (his) s.hisAt = Math.max(s.hisAt ?? 0, Math.min(now, snowflakeTime(replyTo)));
     this.d.save(s);
+    // Cain 0.29.0: a reply answering a message from his site joins the thread his site shows (site.ts captured).
+    if (this.d.talkSent) {
+      try { await this.d.talkSent({ tool, ids, ...(replyTo ? { reply_to: replyTo } : {}) }); }
+      catch (e) { this.log(`couldn't add a reply to the thread on his site: ${String(e).slice(0, 80)}`); }
+    }
     // A note sent again (its answer lost) is told once: the bypassed edit, and what the net found.
     // Which send it is comes from its tool call's own id (or a hash of its text): a second edit
     // of the same card is a send of its own, and is told too.
@@ -4528,7 +4664,7 @@ export class Link {
     };
     for (const m of seen) {
       const id = String(m.id), at = snowflakeTime(id), author = String(m?.author?.id ?? "");
-      if (author === owner) { skipped.his++; continue; }
+      if (author === owner || this.siteSaid(id)) { skipped.his++; continue; }   // 0.29.0: his site's messages are his writing
       if (author !== bot) { skipped.others++; continue; }
       if (buttonIds(m.components).some((x) => x.startsWith("perm:"))) { skipped.permission_prompts++; continue; }
       const content = withoutOutcome(String(m.content ?? ""));
@@ -4569,7 +4705,7 @@ export class Link {
           const target = s.messages[ref], there = byId.get(ref);
           // Unknown labels stay unknown; known ones count only while they were up.
           if (target) buttons = target.labels === undefined ? null : target.off != null && target.off <= at ? [] : target.labels;
-          else if (there && String(there.author?.id ?? "") === owner) answersHim = true;
+          else if (this.siteSaid(ref) || (there && String(there.author?.id ?? "") === owner)) answersHim = true;
           else if (there) buttons = labelsOf(there.components);
           else buttons = null;                             // can't tell what it answered
         }
@@ -4851,6 +4987,11 @@ export class Link {
       else if (m.until - DAY <= now) why = "forgetting";
       else if (pulls.has(id)) why = pulls.get(id)!;
       else if (item && closed.has(item.toUpperCase())) why = "item closed";
+      // Cain 0.28.2: a retired grant or ship-or-hold card still up (0.19.1: a tap on one writes nothing) had no end of
+      // its own, so it stayed in Needs you for weeks. It closes here.
+      // Fix round 1: only those two cards, by the exact shape their retired posters wrote (retiredCard).
+      else if (retiredCard(m)) why = retiredCard(m) === "decision" ? RETIRED_DECISION : RETIRED_GRANT;
+      else if (retryLanded(m, s.messages)) why = RETRY_LANDED;    // Cain 0.28.3
       else if (item && holds && heldElsewhere(holds, item)) why = "held elsewhere";
       else { const k = rivalKey(m); if (k && newest.get(k) !== id) why = "replaced"; }
       if (why) closing.set(id, why);

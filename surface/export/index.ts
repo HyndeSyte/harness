@@ -27,6 +27,7 @@ import { DOWNGRADE_V6 } from "../shared/v6";
 import {
   buildSnapshotForSigning,
   configProblem,
+  DOWNGRADE_V7,
   diskSource,
   fetchUpstream,
   isAncestor,
@@ -372,7 +373,7 @@ export async function upload(url: string, body: string, id: string, io: IO, fail
       console.error(`${where}: ${out.status}${out.message ? " " + out.message : ""}`);
       // Round 2 of review: a 409 in a fixed form the Cain App's feed reads (shared/v5.ts): the Worker's
       // DOWNGRADE (or its version 6 twin) by name, any other with the Worker's own words (one line, cut at MESSAGE_MAX).
-      if (out.status === 409) console.error(out.message === oneLine(DOWNGRADE) || out.message === oneLine(DOWNGRADE_V6) ? REFUSED_DOWNGRADE : `${REFUSED_409}${out.message || "(no reason given)"}`);
+      if (out.status === 409) console.error(out.message === oneLine(DOWNGRADE) || out.message === oneLine(DOWNGRADE_V6) || out.message === oneLine(DOWNGRADE_V7) ? REFUSED_DOWNGRADE : `${REFUSED_409}${out.message || "(no reason given)"}`);
       if (unresolved) return settle(url, id, io, `the first attempt's outcome is unresolved, a later try was refused (${out.status})`);
       console.error(`upload: server rejection; nothing stored.`);
       return out;
@@ -492,7 +493,8 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   const configFile = arg(args, "--config");
   // Cain 0.27.0: the link's open asks and cards, as the feed hands them in (lib.ts parseWaiting): read once,
   // refused whole when malformed; with it the snapshot is version 5. Cain 0.28.0: with a "site" field in it too
-  // (the link's site file, lib.ts parseSite), version 6, with the enrollment waiting on his tap signed in it.
+  // (the link's site file, lib.ts parseSite), version 6, with the enrollment waiting on his tap signed in it. Cain
+  // 0.29.0: with the site file's sealed talk set, version 7.
   const waitingFile = flagValue(args, "--waiting");
   const putUrl = arg(args, "--put");
   const dryRun = args.includes("--dry-run");
@@ -708,11 +710,13 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       `Dry run: ${s.items.length} items (${built.stale} stale), ${built.themed} counted by theme, ${s.excluded_rows} rows left out, ${s.skipped_rows} skipped, ${s.unwritten_rows} with no line in state/surface.md yet. Nothing written.`,
     );
     console.error(`Dry run, items per area: ${areaLine(built)}.`);
-    if (s.version === 5 || s.version === 6) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} shown only as "a question waits", ${s.waiting_more} more counted only.`);
-    if (s.version === 6 && built.site)
+    if (s.version === 5 || s.version === 6 || s.version === 7) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} held by the filter (${built.waitingGeneric ?? 0} of them shown only as "a question waits"), ${s.waiting_more} more counted only.`);
+    if ((s.version === 6 || s.version === 7) && built.site)
       console.error(
         `Dry run: ${built.site.offers} answerable from the site, ${built.site.offersHeld.length} offers left off; ${s.answers.length} settled answers (${built.site.whysHeld} with the reason held); ${s.devices.length} devices (${built.site.devicesHeld} left out for their label). ${s.pending ? "One enrollment" : "No enrollment"} waiting on his tap.`,
       );
+    if (s.version === 7 && built.site?.talk)
+      console.error(`Dry run: the sealed conversation from the site, ${built.site.talk.entries} entries (${built.site.talk.dropped} oldest left off for size), copied as sealed.`);
     if (gateRefusal) console.error(`Dry run: the gate would refuse to sign: ${gateRefusal}.`);
     // The approval: the signed-bytes file and the SHA-256 of exactly those canonical signed bytes, only
     // when they can be uploaded (a key, a record revision, the gate passes, nothing fails --strict,
@@ -967,7 +971,13 @@ export function suggestion(l: LeftoverAt, capitalised: boolean): string {
 // The dry run's private report: the warning line, the approval flags, then every strict failure with
 // its place, field and word and a suggested line, then the name-like words.
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
-export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows" | "linkRecords" | "site">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
+// Cain 0.29.1: the stable digests of the rows the filter left out or skipped, and of the rows up (lib.ts rowIdPrint),
+// for the feed's carried approval (a row held back by the approved upload never goes up on a code change alone).
+export const HELD_PRINTS = "held row digests (rows left out or skipped): ";
+export const UP_PRINTS = "up row digests (every row up): ";
+// Review round 2: how many held rows have no stable id, so the feed never rests a carry on their raw-line digests.
+export const HELD_NO_ID = "held rows with no stable id: ";
+export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows" | "linkRecords" | "site" | "heldPrints" | "upPrints" | "heldNoId">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
   const lines = [PRIVATE_REPORT, ""];
   lines.push(
     approval
@@ -989,13 +999,14 @@ export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" |
   // Version 5 (round 1 of review): each live text the filter held, as left-out rows are listed here: its
   // Discord message, the rule, and the text on one line (sent only as "A question waits in Discord").
   if (b.waitingHeldRows?.length) {
-    lines.push("", "live texts held (each shown on the site only as the generic line, with its link):");
+    // Cain 0.28.2: a row the link's records give a card kind shows that kind's plain line instead, named here.
+    lines.push("", "live texts held (each shown on the site as its card's plain line where the link's records give one, else the generic line, with its link):");
     for (const h of b.waitingHeldRows)
-      lines.push(`message ${h.message}: ${h.why}: ${h.text === null ? "(no text)" : JSON.stringify(h.text.replace(/\s+/g, " ").trim().slice(0, 600))}`);
+      lines.push(`message ${h.message}: ${h.why}: ${h.text === null ? "(no text)" : JSON.stringify(h.text.replace(/\s+/g, " ").trim().slice(0, 600))}${h.line ? ` (shown as: ${h.line})` : ""}`);
   }
   // Fix round 2 of 0.27.6: what the signing path's reader of the link's records gave: why it refused them (every notice
   // row then shows the generic line), or the open notices it read.
-  if (b.linkRecords) lines.push("", `the link's records of its notices: ${b.linkRecords}`);
+  if (b.linkRecords) lines.push("", `the link's records of its notices and cards: ${b.linkRecords}`);
   // Version 6: each answer offer left off its row (the row shows, without buttons), with why.
   if (b.site?.offersHeld.length) {
     lines.push("", "answer offers left off (each row shown without its buttons):");
@@ -1003,6 +1014,7 @@ export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" |
   }
   // Unattended (Cain 0.24.0): the digests of the rows up only through the large word list or the allow list.
   if (prints) lines.push("", `${ROW_PRINTS}${prints.join(" ")}`);
+  if (prints && b.heldPrints && b.upPrints) lines.push(`${HELD_PRINTS}${b.heldPrints.join(" ")}`, `${UP_PRINTS}${b.upPrints.join(" ")}`, ...(b.heldNoId === undefined ? [] : [`${HELD_NO_ID}${b.heldNoId}`]));
   return lines.join("\n") + "\n";
 }
 

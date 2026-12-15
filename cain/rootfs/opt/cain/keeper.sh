@@ -1,10 +1,16 @@
 #!/bin/bash
 # Cain's tools for his specialists and for talking to Dane with buttons. Prints JSON.
-#   keeper.sh handover [--message <id>] [--smoke <run id>] [suggestion]
+#   keeper.sh handover [--message <id>] [--change <json>] [--undo <last|message id>] [--smoke <run id>] [suggestion]
 #                                        hand his calendar request to the calendar specialist
 #                                        (it reads his message itself); answers with card ids.
 #                                        --message: the id in the tag of the message it rests on
 #                                        (its last 30 minutes); without it, his newest message.
+#                                        --change: the change built from his words, as
+#                                        {"changes":[...]} (CLAUDE.md, Calendars); done with no card
+#                                        unless only he can decide. --undo: take back his last
+#                                        change ("last"), or the one made from that message id;
+#                                        needs --message, his message asking for it, and never
+#                                        goes with --change
 #                                        --smoke: never makes a request a smoke step's; a handover
 #                                        naming the run is an ordinary request (it cites his own
 #                                        message), held like any other while a gate is closed
@@ -128,8 +134,11 @@
 #                                        the Ship card (Ship / Not now) for that one head: the text says
 #                                        what he'll notice, in one line; the link adds the question, a line
 #                                        from GitHub and that review's Reviewed line (none: "No outside review.")
-#   keeper.sh answered --item P08 [--question Q2]
-#                                        he answered that open ask in words: buttons off
+#   keeper.sh answered --item P08 [--question Q2] --message <his message id>
+#                                        he answered that open ask in words: buttons off. --message is
+#                                        required: his Discord message that answered it, or that ask's own
+#                                        card while his thumbs up or check is on it. A message from his
+#                                        site never answers one (Cain 0.30.0: the link refuses it)
 #   keeper.sh replied <message id>       what a message of his replied to, if anything
 #   keeper.sh morning "text"             post the one morning message (with Stop)
 #   keeper.sh stopped                    whether everything is stopped (Dane's Stop), and since when
@@ -284,6 +293,7 @@ if { [ "$cmd" = meanings ] || [ "$cmd" = places ]; } && [ ! -r "${1:-}" ]; then
   echo '{"status":"error","said":"No table file to send."}'; exit 2
 fi
 item="" question="" reply_to="" pr="" head="" edit="" review="" message="" smoke="" change="" rounds=""
+built="" undo=""
 case "$cmd" in
   handover)
     rest=()
@@ -297,9 +307,24 @@ case "$cmd" in
           [ $# -ge 2 ] || { echo '{"status":"error","said":"--smoke needs the smoke run id"}'; exit 2; }
           [[ "$2" =~ ^[0-9a-f]{6,32}$ ]] || { echo '{"status":"error","said":"--smoke takes the smoke run id that fastpath smoke-start gave"}'; exit 2; }
           smoke="$2"; shift 2 ;;
+        --change)
+          [ $# -ge 2 ] || { echo '{"status":"error","said":"--change needs the change, as JSON"}'; exit 2; }
+          printf '%s' "$2" | jq -e 'type == "object" and (.changes | type == "array")' >/dev/null 2>&1 \
+            || { echo '{"status":"error","said":"--change takes one JSON object with a changes list"}'; exit 2; }
+          built=$(printf '%s' "$2" | jq -c .); shift 2 ;;
+        --undo)
+          [ $# -ge 2 ] || { echo '{"status":"error","said":"--undo needs last or his message id"}'; exit 2; }
+          case "$2" in last) ;; ''|*[!0-9]*) echo '{"status":"error","said":"--undo takes last, or the Discord id of the message whose change to undo"}'; exit 2 ;; esac
+          undo="$2"; shift 2 ;;
         *) rest+=("$1"); shift ;;
       esac
     done
+    if [ -n "$undo" ] && [ -n "$built" ]; then
+      echo '{"status":"error","said":"--change and --undo go in separate handovers"}'; exit 2
+    fi
+    if [ -n "$undo" ] && [ -z "$message" ]; then
+      echo '{"status":"error","said":"--undo needs --message with the id of his message asking for it"}'; exit 2
+    fi
     set -- ${rest[@]+"${rest[@]}"} ;;
 esac
 case "$cmd" in
@@ -307,6 +332,11 @@ case "$cmd" in
     rest=()
     while [ $# -gt 0 ]; do
       case "$1" in
+        --message)
+          [ "$cmd" = answered ] || { rest+=("$1"); shift; continue; }
+          [ $# -ge 2 ] || { echo '{"status":"error","said":"--message needs a value"}'; exit 2; }
+          case "$2" in ''|*[!0-9]*) echo '{"status":"error","said":"--message takes a Discord message id, digits only"}'; exit 2 ;; esac
+          message="$2"; shift 2 ;;
         --item|--question|--reply-to|--pr|--head|--edit|--review)
           [ $# -ge 2 ] || { jq -nc --arg f "$1" '{status: "error", said: ($f + " needs a value")}'; exit 2; }
           case "$1" in
@@ -353,8 +383,11 @@ printf 'X-Harness-Key: %s\nContent-Type: application/json\n' "$key" > "$hdr"
 unset key
 case "$cmd" in
   handover) body=$(jq -nc --arg s "${1:-}" --arg p "$owner" --arg m "$message" --arg k "$smoke" \
+              --arg c "$built" --arg u "$undo" \
               '{suggestion: $s, paired: $p} + (if $m == "" then {} else {message: $m} end)
-               + (if $k == "" then {} else {smoke_run: $k} end)') ;;
+               + (if $k == "" then {} else {smoke_run: $k} end)
+               + (if $c == "" then {} else {change: ($c | fromjson)} end)
+               + (if $u == "" then {} else {undo: $u} end)') ;;
   digest)   body='{}' ;;
   waiting)  if [ "${1:-}" = expire ]; then body=$(jq -nc --arg j "$2" --arg r "$3" '{state: "expire", expire: $j, revision: $r}'); else body='{}'; fi ;;
   fastpath) case "$1" in
@@ -401,7 +434,8 @@ case "$cmd" in
               "$meta"' + {text: $t, options: $ARGS.positional}' --args "$@") ;;
   ship)     body=$(jq -nc --arg t "${1:-}" --arg it "$item" --arg q "" --arg r "$reply_to" --arg p "$pr" --arg h "$head" --arg v "$review" \
               "$meta"' + {text: $t, pr: $p, head: $h} + opt("review"; $v)') ;;
-  answered) body=$(jq -nc --arg it "$item" --arg q "$question" --arg r "" "$meta") ;;
+  answered) [ -n "$message" ] || { echo '{"status":"error","said":"answered needs --message: his Discord message that answered it, or the card he put a thumbs up or check on"}'; exit 2; }
+            body=$(jq -nc --arg it "$item" --arg q "$question" --arg r "" --arg m "$message" "$meta"' + opt("message"; $m)') ;;
   replied)  body=$(jq -nc --arg m "${1:-}" '{m: $m}') ;;
   stopped)  body='{}' ;;
   card)     body=$(jq -nc --arg m "${1:-}" '{m: $m}') ;;

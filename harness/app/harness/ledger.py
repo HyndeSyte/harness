@@ -377,6 +377,72 @@ CREATE TABLE IF NOT EXISTS family_gmail(
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sync_source(
+  cal TEXT NOT NULL,
+  rid TEXT NOT NULL,
+  etag TEXT NOT NULL DEFAULT '',
+  raw TEXT NOT NULL,
+  seen_at TEXT NOT NULL,
+  PRIMARY KEY(cal, rid)
+);
+CREATE TABLE IF NOT EXISTS sync_cursor(
+  cal TEXT PRIMARY KEY,
+  token TEXT NOT NULL DEFAULT '',
+  ctag TEXT NOT NULL DEFAULT '',
+  full_at TEXT NOT NULL DEFAULT '',
+  complete INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sync_owned(
+  key TEXT PRIMARY KEY,
+  cal TEXT NOT NULL,
+  ext_id TEXT NOT NULL,
+  href TEXT NOT NULL DEFAULT '',
+  etag TEXT NOT NULL DEFAULT '',
+  gen INTEGER NOT NULL DEFAULT 0,
+  role TEXT NOT NULL,
+  title TEXT NOT NULL,
+  start TEXT NOT NULL,
+  end TEXT NOT NULL,
+  all_day INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT '',
+  day TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  written_at TEXT NOT NULL,
+  written_hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sync_owned_ext ON sync_owned(ext_id);
+CREATE TABLE IF NOT EXISTS sync_journal(
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL,
+  cal TEXT NOT NULL,
+  op TEXT NOT NULL,
+  ext_id TEXT NOT NULL,
+  gen INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL,
+  before TEXT NOT NULL DEFAULT '',
+  after TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL,
+  fence INTEGER NOT NULL,
+  why TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS sync_journal_state ON sync_journal(state);
+CREATE TABLE IF NOT EXISTS sync_exception(
+  role TEXT NOT NULL,
+  day TEXT NOT NULL,
+  source TEXT NOT NULL,
+  why TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL,
+  PRIMARY KEY(role, day, source)
+);
+CREATE TABLE IF NOT EXISTS sync_health(
+  key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  detail TEXT NOT NULL,
+  first_at TEXT NOT NULL,
+  due TEXT NOT NULL,
+  told_at TEXT,
+  cleared_at TEXT
+);
 """
 
 # Job states and the only transitions allowed between them. Anything else
@@ -413,6 +479,11 @@ OUTBOX_DONE = ("sent", "dead", "dropped")
 # minted, queued, posted or bound (stamp_run_time). waiting.expire takes its age evidence from these alone.
 RUN_TIME = "ledger_uptime_s"            # the one run-time key: migrate.UPTIME is this name, imported from here
 RUN_TIME_STAMP = "waiting_run_time:"    # + the job id: {"proposal": run time, "card": run time}
+# 0.28.2: an approval ever bound to a card send, written with that send and never removed (outbox cleanup and
+# restores leave meta alone), and when this version first opened the ledger (written once): waiting.expire's proof
+# that a card was never sent.
+CARD_QUEUED = "card_ever_queued:"       # + the approval's nonce: "1"
+CARD_MARKS_SINCE = "card_marks_since"   # ISO time: approvals made from then on have a mark if ever queued
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -626,6 +697,7 @@ class Ledger:
                 db.execute("UPDATE family_gmail SET seen=1")
             for sql in FAMILY_COPY_REVS:
                 db.execute(sql)
+            db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)", (CARD_MARKS_SINCE, iso(self.clock())))
         self.copy_revs_problem = self._copy_revs_check()
 
     def _copy_revs_check(self) -> str:
@@ -1118,6 +1190,10 @@ class Ledger:
             oid = int(cur.lastrowid)
             if kind == "card":
                 self.stamp_card_run_time(job_id=job_id, binds=binds, db=conn)   # waiting.expire's age evidence
+                for b in binds or []:       # 0.28.2: each approval it binds, marked ever queued, in this same write
+                    if isinstance(b, dict) and b.get("type") == "approval" and isinstance(b.get("nonce"), str):
+                        conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES(?, '1')",
+                                     (CARD_QUEUED + b["nonce"],))
             if once is not None:
                 self.set_meta(f"outbox_once:{once}", str(oid), conn)
             if outcome is not None:

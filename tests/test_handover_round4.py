@@ -209,11 +209,15 @@ def test_after_install_his_fresh_words_come_on_a_normal_card(m):
 
 
 @pytest.mark.card_only
-def test_a_mail_date_he_sent_to_family_comes_on_a_card_until_the_smoke_test(m):
+@pytest.mark.cain_builds
+def test_a_mail_date_he_sent_to_family_goes_on_at_once_even_before_the_smoke_test(m):
+    """0.28.0: his Apply on the mail card is his choice, so it runs at once: never a second card for his Approve.
+    As shipped (cain_builds): part 7's fix runs a request with no card only once taps_off is on, which part 8 sets."""
     before = set(m.icloud.events)
     assert m.c._mail_to_family("Due: Field trip form", date(2026, 11, 13), None)
-    m.c.tick()
-    assert set(m.icloud.events) == before and "Approve" in m.labels()
+    for _ in range(3):
+        m.c.tick()
+    assert set(m.icloud.events) != before and "Approve" not in m.labels()
 
 
 @pytest.mark.card_only

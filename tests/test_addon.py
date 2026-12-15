@@ -43,12 +43,12 @@ def test_config_denies_every_api_and_mapping():
                                            '  family_school_address: ""\n  calendar_changes: false\n'
                                            '  mail_dates: false\n  meaning_shadow: false\n  meaning_live: false\n'
                                            '  home_location: ""\n  own_drive_days: 3\n  own_drive_dry_run: true\n  remove_all_blocks: false\n'
-                                           '  his_calendar: ""\nschema:\n'
+                                           '  his_calendar: ""\n  sync_mode: "shadow"\n  work_hours: "Mon-Fri 08:00-18:00"\nschema:\n'
                                            "  family_copy_name: str?\n  family_to_gmail: str?\n  family_school: str?\n"
                                            "  family_school_address: str?\n  calendar_changes: bool?\n"
                                            "  mail_dates: bool?\n  meaning_shadow: bool?\n  meaning_live: bool?\n"
                                            "  home_location: str?\n  own_drive_days: int(1,60)?\n  own_drive_dry_run: bool?\n"
-                                           "  remove_all_blocks: bool?\n  his_calendar: str?\n")
+                                           "  remove_all_blocks: bool?\n  his_calendar: str?\n  sync_mode: list(shadow|off)?\n  work_hours: str?\n")
     assert cfg["ingress"] == "true" and cfg["ingress_port"] == "8099"
     assert cfg["panel_admin"] == "true"
     assert cfg["backup"] == "cold"                 # SQLite is copied with the add-on stopped
@@ -1597,7 +1597,12 @@ def test_keeper_sends_cards_with_their_item_question_and_thread(tmp_path):
                         "--head", sha, "Cain 0.7.0 ready.")
     assert url.endswith("/ship") and body == {"item": "P41", "text": "Cain 0.7.0 ready.",
                                               "pr": "https://github.com/HyndeSyte/harness/pull/5", "head": sha}
-    assert call("answered", "--item", "P08", "--question", "Q2")[1] == {"item": "P08", "question": "Q2"}
+    assert call("answered", "--item", "P08", "--question", "Q2", "--message", "1234567890123456789")[1] == {
+        "item": "P08", "question": "Q2", "message": "1234567890123456789"}
+    # Cain 0.30.0: without --message it never reaches the link.
+    (tmp_path / "args").unlink()
+    no = subprocess.run([bash, keeper, "answered", "--item", "P08", "--question", "Q2"], env=env, capture_output=True, text=True, timeout=20)
+    assert no.returncode == 2 and "needs --message" in json.loads(no.stdout)["said"] and not (tmp_path / "args").exists()
     assert call("replied", "1234567890123456789")[1] == {"m": "1234567890123456789"}
     assert call("morning", "## Wed")[1] == {"text": "## Wed", "options": []}
     # Piece D: look at a message now, check a reply against the gate, replay, the connector notice.

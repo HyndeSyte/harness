@@ -76,7 +76,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from . import effects, ingress_filter, migrate, render
-from .ledger import OUTBOX_DONE, RUN_TIME_STAMP, Ledger, iso
+from .ledger import CARD_MARKS_SINCE, CARD_QUEUED, OUTBOX_DONE, RUN_TIME_STAMP, Ledger, iso
 
 log = logging.getLogger("harness.waiting")
 
@@ -556,11 +556,20 @@ def _run_time_refusal(ledger: Ledger, db, job_id: str, pids: tuple) -> str | Non
     now_rt = migrate.heartbeat(ledger, write=False)
     kept = _stamps(db, job_id)
     marks = ",".join("?" * len(pids))
-    approvals = db.execute(f"SELECT nonce, created_at, expires_at FROM approvals WHERE proposal_id IN ({marks})",
+    approvals = db.execute(f"SELECT nonce, created_at, expires_at, message_id FROM approvals WHERE proposal_id IN ({marks})",
                            pids).fetchall() if pids else []
     nonces = {a["nonce"] for a in approvals}
     sends = [r for r in db.execute("SELECT job_id, binds_json FROM outbox WHERE kind='card'").fetchall()
              if r["job_id"] == job_id or _binds(r) & nonces]
+    # An approval sets a card lifetime when it was ever queued on a card (its ever-queued mark, or a send still
+    # binding it) or posted (a message id). One with neither sets none only if it was made after this version
+    # first ran, when every card send leaves its mark; an older one, whose send history can't be shown, is
+    # waited out in full.
+    queued = set().union(*(_binds(r) for r in sends)) if sends else set()
+    since = _marks_since(db)
+    approvals = [a for a in approvals if a["nonce"] in queued or a["message_id"] or _ever_queued(db, a["nonce"])
+                 or not _made_since(a["created_at"], since)]
+    nonces = {a["nonce"] for a in approvals}
     missing = []
     if approvals or sends:
         lifetime = 0.0
@@ -593,6 +602,28 @@ def _run_time_refusal(ledger: Ledger, db, job_id: str, pids: tuple) -> str | Non
                 "before this was kept), so whether its card ran out can't be told; it counts from now, and it can be "
                 "cleared once Harness has run longer than its card's lifetime")
     return None
+
+
+def _marks_since(db) -> datetime | None:
+    row = db.execute("SELECT value FROM meta WHERE key=?", (CARD_MARKS_SINCE,)).fetchone()
+    try:
+        return datetime.fromisoformat(row["value"]) if row and row["value"] else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _ever_queued(db, nonce: str) -> bool:
+    return db.execute("SELECT 1 FROM meta WHERE key=?", (CARD_QUEUED + nonce,)).fetchone() is not None
+
+
+def _made_since(created_at, since: datetime | None) -> bool:
+    """Made at or after the ever-queued marks began; False when either time doesn't read."""
+    if since is None:
+        return False
+    try:
+        return datetime.fromisoformat(created_at) >= since
+    except (ValueError, TypeError):
+        return False
 
 
 def _span(s: float) -> str:
