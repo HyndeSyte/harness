@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.4
+
+- **The drop-off block covers the drive home too.** It used to end when you reach the school, so the drive home showed as free time. Now it runs until you're home, as the pickup block already does. If you go straight from the school to an appointment, the block ends at the school and that appointment's own drive block starts there, as before. Drop-off blocks already on your calendar get the longer time at the first sync after the update.
+
 ## 0.28.3
 
 - **School runs are back on your Gmail calendar.** Since the new calendar sync came on, the school days made no drop-off or pickup blocks. The cause: the sync treated every Family event that you asked Cain to add, the school days among them, as one of its own copies, and made nothing from them. Now an event you asked for is treated like any other event on Family. Only the copies and blocks the sync makes itself are left alone, so a block never makes another block.

@@ -35,6 +35,8 @@ Two things the spec leaves open, settled here:
     rule, family_gmail._ties_him_up and FamilyGmail._too_far, in this planner's measures; see _in_the_way).
     It gives no block and no issue and is no stop: every other block of the day comes out as if that run
     weren't there. The day's other run is judged on its own. So is a run he took off by hand.
+  * A drop-off's block covers the drive home too, as a pickup's does (0.28.4: Dane, Dec 13). When he goes
+    straight on to another stop it ends at the school, and that stop's own drive starts there.
   * Two school runs at different places with less time between them than the drive (0.28.3): which one is his
     can't be told, so the first stays, the later one gets no block and is no stop, and he is told once
     (RUN_OFF, which the engine sends him). Taking the first one off by hand gives him the later one.
@@ -122,7 +124,7 @@ class World:
 
 
 # A day's stops, in time order. A school run is two stops at the school: the drop-off at the start
-# (arriving then) and the pickup at the end (leaving then), each a moment, not a stay.
+# and the pickup at the end, each a moment, not a stay. Each one's block holds the drive there and back.
 EVENT, DROP, PICK = "event", "drop", "pick"
 _ORDER = {DROP: 0, EVENT: 1, PICK: 2}
 _RUN_ROLE = {DROP: SCHOOL_DROP, PICK: SCHOOL_PICK}
@@ -443,8 +445,9 @@ def _legs(out: Plan, stop: _Stop, zone: ZoneInfo) -> None:
         if stop.back > 0:
             put(DRIVE_BACK, "back", BACK_TITLE, stop.end, stop.end + timedelta(minutes=stop.back))
     elif stop.kind == DROP:
-        if stop.there > 0:                                 # the way home after is his own time
-            put(SCHOOL_DROP, "drop", DROP_TITLE, before(stop.start, stop.there), stop.start)
+        if stop.there != _FAIL:                            # a way home not known yet still leaves the way there
+            put(SCHOOL_DROP, "drop", DROP_TITLE, before(stop.start, stop.there),
+                stop.start + timedelta(minutes=max(0, stop.back)))
     elif stop.there != _FAIL and stop.back != _FAIL:
         put(SCHOOL_PICK, "pick", PICK_TITLE, before(stop.end, stop.there),
             stop.end + timedelta(minutes=stop.back))
