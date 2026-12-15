@@ -156,9 +156,11 @@ Rules:
    that starts this week or next: from this Monday at local midnight up to, not including, the Monday after
    next (`family_gmail.school_horizon`, his rule of Nov 28; 0.28.3). A run of an earlier day is never made
    anew; one already on Gmail (`World.kept`) is followed while its day is read:
-   - Drop-off: "Busy (school drop-off)", arriving at the event start, starting at start minus the
-     drive time from home (or from the previous event's place when that event ends nearer than a
-     round trip home).
+   - Drop-off: "Busy (school drop-off)", from the event start minus the drive time from home (or from
+     the previous event's place when that event ends nearer than a round trip home) to the start plus
+     the drive home (0.28.4: his yes of Dec 13). When he goes straight on to the next stop, it ends at
+     the start and that stop's own drive begins there. A drive home not known yet leaves the block
+     ending at the start.
    - Pickup: "Busy (school pickup)", from the event end minus the drive time from where he is to
      the end plus the drive home. When the event just before the end is at the same place
      (`drive.same_place`), there is no drive to the pickup.
