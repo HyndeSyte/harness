@@ -102,6 +102,12 @@ SKIP_KINDS = (
      "subject": SAVE_MARKERS + ["last day to manage", "manage your delivery", "manage your upcoming delivery",
                                 "delivery date has changed"],
      "unless": ["return", "returns"]},
+    # USDA's GovDelivery list for farm programs (FSA enrollment reminders, state newsletters): bulk mail he
+    # said isn't for his calendar. Any subject: the empty subject word is in every subject, so the sender
+    # alone decides. A person at a county office (someone@usda.gov) isn't this sender and still goes through.
+    {"name": "USDA farm program mail",
+     "from": ["usdafarmers@public.govdelivery.com"],
+     "subject": [""]},
 )
 SKIP_FIELDS = ("from", "subject", "unless")
 SKIPPED_META = "mail_skipped"         # {"count", "recent": [{"sender", "subject", "rule"}]}: the status page's

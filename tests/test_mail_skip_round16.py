@@ -70,7 +70,7 @@ def test_the_file_is_capped_and_over_a_cap_it_is_ignored_with_why(tmp_path, make
     good = {"name": "Pet shop points", "from": ["pawsclub.example"], "subject": ["points statement"]}
     (tmp_path / SKIP_FILE).write_text(json.dumps({"skip": make(good)}))
     kinds, problem = skip_file_check(str(tmp_path))
-    assert [k["name"] for k in kinds] == [BUILT_IN] and why in problem
+    assert [k["name"] for k in kinds] == [BUILT_IN, "USDA farm program mail"] and why in problem
 
 
 def test_a_file_at_the_caps_is_taken(tmp_path):
@@ -78,7 +78,7 @@ def test_a_file_at_the_caps_is_taken(tmp_path):
             "subject": [f"phrase {i}" for i in range(mail_dates.SKIP_MAX_WORDS)]}
     (tmp_path / SKIP_FILE).write_text(json.dumps([good] * mail_dates.SKIP_MAX_ENTRIES))
     kinds, problem = skip_file_check(str(tmp_path))
-    assert problem == "" and len(kinds) == 1 + mail_dates.SKIP_MAX_ENTRIES
+    assert problem == "" and len(kinds) == len(mail_dates.SKIP_KINDS) + mail_dates.SKIP_MAX_ENTRIES
 
 
 def test_the_status_pages_skipped_list_stays_capped(g, tmp_path):
