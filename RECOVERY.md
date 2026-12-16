@@ -4,9 +4,11 @@ One page, in order, from "the Pi is dead" to "everything checked". Most of it wo
 phone. Step 3 needs a computer and a drive; restoring a OneDrive copy in step 4 needs a
 computer too.
 
-**What is proven.** On Dec 13, 2026 the Dec 12 nightly backup was restored in full on a practice
-machine (a PC, not a Pi), and the settings, history and every App's data came back. Anything marked
-*(expected)* is what should happen on a new Pi but has not been seen yet.
+**What is proven, and what is not.** On Dec 13, 2026 the Dec 12 nightly backup was restored on a
+practice machine: a PC, not a Pi, with no network. Home Assistant's settings and history, and the
+Apps' stored data and settings, came back. Cain, Harness and Keeper did not start there, so a
+working recovery has not been seen yet. Anything marked *(expected)* is what should happen on a new
+Pi but has not been seen.
 
 **Is this your page?** If the Pi is fine and one App is broken, no: restart that App (Settings,
 Apps, the App, Restart). If that doesn't fix it, restore that App alone (Settings, System,
@@ -26,7 +28,7 @@ Backups, the backup named for its last update).
 | --- | --- |
 | The backup encryption key | The backup emergency kit, the text file Home Assistant had you download, kept outside Home Assistant, or your own saved copy of that key. If the key was ever changed, also the older kit: a backup made before a change opens only with the key from before it. |
 | Your Home Assistant Link sign-in | Only this sign-in shows the cloud copy during a restore. |
-| A Raspberry Pi 5 and a drive of 128 GB or more | Yours to get or borrow. It has to be a Pi 5: the backup holds Cain, Harness and Keeper as programs for its processor. On a PC their data comes back but they can't start. The official Pi 5 power supply is the one to use if you have a choice. |
+| A Raspberry Pi 5 and a drive of 128 GB or more | Yours to get or borrow. Use a Pi 5: the backup holds Cain, Harness and Keeper as programs built for its processor, and on the practice PC they did not start. Whether they would start on other hardware has not been tried. The official Pi 5 power supply is the one to use if you have a choice. |
 | Working internet at the new Pi | Home Assistant refuses to restore without it. |
 | A computer with Raspberry Pi Imager | For step 3, and to download a OneDrive copy in step 4. |
 | Your Home Assistant name and password | Unchanged: they come back with the backup. |
@@ -122,8 +124,14 @@ Then, in one visit (after a reload the page asks for the file again):
    half-downloaded file can give this same message.
 4. Go to the next copy down your list, and accept its cutoff as above.
 
-**"Restore failed":** check the internet connection and try the same copy once more, then go to the
-next copy down your list.
+**"Restore failed":** the cause may be the setup, not the backup. Before going to an older night:
+1. Fix the setup: check the Pi's internet, stay on the same page, and upload or pick the copy again.
+2. Download the same copy again, or use the other place's copy of the same night.
+3. Only when every copy of that night has failed, with the internet working, go to the next night
+   down your list, accept its cutoff, and write down why the newer one failed.
+
+If older nights fail the same way too, it is the setup, not the backups: stop going further back and
+follow the next paragraph.
 
 **Every copy tried with every kit you have, and none opens:** stop there. Keep the old drive and
 every backup file exactly as they are. Write down which copies and which kits you tried. Recovery
