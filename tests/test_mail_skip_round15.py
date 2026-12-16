@@ -17,7 +17,7 @@ from test_family_gmail import g  # noqa: F401
 from test_mail_dates import msg, read
 from test_mail_skip import AMAZON, SAVE, SAVE_DAY, rig_skip, rows
 
-BUILT_IN = ["Amazon delivery management"]
+BUILT_IN = ["Amazon delivery management", "USDA farm program mail"]
 GOOD = {"name": "Pet shop points", "from": ["pawsclub.example"], "subject": ["points statement"]}
 
 
