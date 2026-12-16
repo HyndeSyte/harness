@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.30.2 and Harness 0.28.4 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.30.2 and Harness 0.28.5 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -20,10 +20,10 @@ This change leaves `harness/` alone (another change holds that code). Each line,
 | File and line | Log line | What it carries |
 |---|---|---|
 | `calendar_change.py:6519` | `read back of %s (%s): %s` | The first 40 characters of the title of every event on the days read back after a change or undo, twice per change |
-| `mail_dates.py:1132` | `mail date: %s %s (from %s), already found` | The day, the mail date's title (up to 60 characters taken from the mail) and the mail's subject |
-| `mail_dates.py:1135` | `mail date: %s %s (from %s)` | The same |
-| `mail_dates.py:1196` | `mail date waiting: %s %s` | The day and the mail date's title |
-| `mail_dates.py:1708` | `mail date for %s: %s %s, asked` | The calendar, the day and the mail date's title |
+| `mail_dates.py:1138` | `mail date: %s %s (from %s), already found` | The day, the mail date's title (up to 60 characters taken from the mail) and the mail's subject |
+| `mail_dates.py:1141` | `mail date: %s %s (from %s)` | The same |
+| `mail_dates.py:1202` | `mail date waiting: %s %s` | The day and the mail date's title |
+| `mail_dates.py:1714` | `mail date for %s: %s %s, asked` | The calendar, the day and the mail date's title |
 | `meaning.py:1206` | `%s` (built at `meaning.py:945`, `meaning shadow diff: ... for <event>`) | A Family event's title (up to 40 characters), only while `meaning_shadow` is on, at most 20 lines a score |
 | `meaning_live.py:545` | `no block for %s on %s: %s` | A Family event's title, its day and time |
 | `family_gmail.py:2537` | `family to gmail: no drive blocks for %s on %s (%s)` | The title of his own Gmail appointment or of a Family event |

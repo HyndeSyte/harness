@@ -71,14 +71,15 @@ def test_a_kind_named_in_the_file_is_skipped_without_a_build(g, tmp_path):
              {subject: [{"what": "Points expire", "date": "2026-11-26", "kind": "deadline"}]})
     read(g)
     assert g.engine.asked == [] and rows(g) == []
-    assert [k["name"] for k in skip_kinds(str(tmp_path))] == ["Amazon delivery management", "Pet shop points"]
+    assert [k["name"] for k in skip_kinds(str(tmp_path))] == ["Amazon delivery management", "USDA farm program mail",
+                                                          "Pet shop points"]
 
 
 def test_a_file_that_cant_be_read_keeps_the_built_in_kinds(tmp_path):
     (tmp_path / SKIP_FILE).write_text("{not json")
-    assert [k["name"] for k in skip_kinds(str(tmp_path))] == ["Amazon delivery management"]
+    assert [k["name"] for k in skip_kinds(str(tmp_path))] == ["Amazon delivery management", "USDA farm program mail"]
     (tmp_path / SKIP_FILE).write_text(json.dumps([{"name": "No words"}, "odd", {"from": ["x"], "subject": ["y"]}]))
-    assert [k["name"] for k in skip_kinds(str(tmp_path))] == ["Amazon delivery management"]
+    assert [k["name"] for k in skip_kinds(str(tmp_path))] == ["Amazon delivery management", "USDA farm program mail"]
 
 
 def test_the_digest_never_mentions_skipped_mail(g, tmp_path):
