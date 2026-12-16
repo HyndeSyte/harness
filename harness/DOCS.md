@@ -1474,11 +1474,13 @@ email, where the date reader sends only the mail it picks.
 
 **What is kept.** For each email, a hash of its Message-ID, the call and its score. For the three days until
 a call is scored, Harness also keeps where that email is in your mailbox, when it was judged, what kind of
-mail it was called and whether it was already answered, starred or forwarded; that row is deleted when the
-call is scored. After that only counts are kept. The sender, subject and text are never kept or logged.
+mail it was called and whether it was already answered or starred; that row is deleted when the call is
+scored. If no check gets to it within a few hours after the three days (the trial off or paused, or the
+mailbox unreadable), the call counts as "no sign either way" and the row is deleted all the same. After that
+only counts are kept. The sender, subject and text are never kept or logged.
 
-**How a call is scored.** Three days later each call is checked against the signs you left: a reply, a star
-or a forward that came after the call, or a date the date reader found in the same email. These are hints,
+**How a call is scored.** Three days later each call is checked against the signs you left: a reply or a
+star that came after the call, or a date the date reader found in the same email. These are hints,
 not proof. A sign counts for a call or against it; an email with no sign, one that has left your inbox, or
 one that was already answered or starred when it was judged counts as "no sign either way". The status page
 shows the counts, the last good read and check, how many calls are waiting, and, when the trial isn't
@@ -1490,8 +1492,10 @@ middle of a read, or an attempt gets no answer so its charge can't be known, wha
 counted as spent. Scoring needs no model and goes on after the limit is reached.
 
 **If it stops.** A limit or a pause is shown on the status page. A failure that lasts six hours (Claude not
-answering, a missing key, a mailbox that can't be read) is told to you the same way as any other input that
-stops. A refused Gmail app password is told at once by the mail reader, which uses the same password.
+answering or giving an answer that can't be used, a missing key, a mailbox that can't be read, an
+unexpected problem) is told to you the same way as any other input that stops. An answer that can't be
+used is never counted as a call: what it cost counts, and that email is asked about again on a later read.
+A refused Gmail app password is told at once by the mail reader, which uses the same password.
 
 ## Dates from your mail
 

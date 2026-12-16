@@ -10,11 +10,11 @@ import pytest
 from harness import inputs, mail_dates, policy
 from harness.engines import AnthropicEngine, EngineError, EngineResult
 from harness.mail_dates import Mailbox, Message
-from harness.mail_judge import (CHECK_AFTER, EXCERPT, FRAME_TOKENS, INPUT, MAX_ATTEMPTS, MAX_PER_READ, READ_EVERY,
+from harness.mail_judge import (CHECK_AFTER, EXCERPT, EXPIRE_AFTER, FRAME_TOKENS, INPUT, MAX_ATTEMPTS, MAX_PER_READ, READ_EVERY,
                                 SENDER_MAX, STOPPED, SYSTEM, MailJudge, key_of, output_schema, parse, settle, spec,
                                 user_content, worst_usd)
 from conftest import OWNER
-from fakes import SyncExecutor
+from fakes import FakeTransport, SyncExecutor
 
 ME, SENT = "me@mail.example", datetime(2026, 10, 20, 12, tzinfo=timezone.utc)
 FILE = {"outcome": "file", "kind": "promotion", "sure": True}
@@ -70,6 +70,8 @@ class Engine:
             a = a.pop(0) if len(a) > 1 else a[0]
         if isinstance(a, Exception):
             raise a
+        if isinstance(a, EngineResult):
+            return a
         return EngineResult("ok", a, "claude", "m", 100, 20, 0.01)
 
 
@@ -167,7 +169,7 @@ def test_it_only_reads_and_keeps_only_the_hash_the_call_and_the_score(rig):
     cols = [c["name"] for c in r.ledger.db.execute("PRAGMA table_info(mail_calls)")]
     assert cols == ["key", "outcome", "verdict"]
     assert r.mj.status()["pending"] == 1                               # the lookup row, until it is scored
-    r.clock.advance(days=4)
+    r.clock.advance(days=3)
     r.read()
     assert r.call(1) == ("file", "unsure") and r.mj.status()["pending"] == 0
     assert r.ledger.db.execute("SELECT COUNT(*) FROM mail_pending").fetchone()[0] == 0   # deleted with the score
@@ -198,7 +200,7 @@ def test_unsure_or_anything_outside_the_four_outcomes_is_left_alone(rig):
     assert parse(dict(OWED, sure="yes")).outcome == "leave"
     assert parse({"outcome": "delete", "kind": "person", "sure": True}) is None
     assert parse(dict(FILE, kind="anything")) is None and parse(None) is None
-    r = rig([msg(1, "Odd")], {"Odd": {"outcome": "archive and reply", "kind": "person", "sure": True}})
+    r = rig([msg(1, "Odd")], {"Odd": dict(OWED, sure=False)})
     r.read()
     assert r.call(1)[0] == "leave"
 
@@ -293,11 +295,14 @@ def test_a_restart_mid_read_keeps_all_that_was_set_aside(rig):
     ("file", None, frozenset(), False, ("unsure", "gone")),            # review 1: this was scored a right call
     ("file", frozenset(), frozenset(), False, ("unsure", "untouched")),
     ("file", frozenset({"\\Seen", "\\Answered"}), frozenset(), False, ("against", "acted")),
-    ("file", frozenset({"$Forwarded"}), frozenset(), False, ("against", "acted")),
+    ("file", frozenset({"$Forwarded"}), frozenset(), False, ("unsure", "untouched")),   # round 2: no sign in Gmail
     ("file", frozenset({"\\Flagged"}), frozenset({"\\Flagged"}), False, ("unsure", "acted_before")),
     ("file", frozenset({"\\Flagged", "\\Answered"}), frozenset({"\\Flagged"}), False, ("against", "acted")),
     ("file", frozenset({"\\Seen"}), frozenset(), True, ("against", "date_found")),
-    ("file", None, frozenset(), True, ("against", "date_found")),
+    ("file", None, frozenset(), True, ("unsure", "gone")),             # round 2: a missing email is always unsure
+    ("calendar", None, frozenset(), True, ("unsure", "gone")),
+    ("needs_you", None, frozenset(), True, ("unsure", "gone")),
+    ("leave", None, frozenset(), True, ("unsure", "left")),
     ("needs_you", frozenset({"\\Flagged"}), frozenset(), False, ("fits", "acted")),
     ("needs_you", frozenset({"\\Answered"}), frozenset({"\\Answered"}), False, ("unsure", "acted_before")),
     ("needs_you", frozenset({"\\Seen"}), frozenset(), True, ("unsure", "untouched")),
@@ -318,9 +323,10 @@ def test_calls_are_scored_from_the_signs_he_left_and_only_counts_are_shown(rig):
     r.read()
     assert r.mj.status()["verdicts"] == {} and r.mj.status()["pending"] == 5      # he still has time to act
     r.box.marks = {1: {"\\Seen"}, 2: {"\\Seen", "\\Answered"}, 3: {"\\Answered"}}
-    r.box.gone = {4, 5}                                                # out of his inbox by now
-    r.ledger.db.execute("INSERT INTO mail_dates(key, message_id, what, day, kind, state, event_id, created_at)"
-                        " VALUES('k', '<4@mail.example>', 'w', '2026-11-01', 'deadline', 'found', '', 'x')")
+    r.box.gone = {5}                                                   # out of his inbox by now
+    for mid in ("<4@mail.example>", "<5@mail.example>"):              # review 2: a date found doesn't score 5
+        r.ledger.db.execute("INSERT INTO mail_dates(key, message_id, what, day, kind, state, event_id, created_at)"
+                            " VALUES(?, ?, 'w', '2026-11-01', 'deadline', 'found', '', 'x')", ("k" + mid, mid))
     r.clock.advance(hours=2)
     r.read()
     assert [r.call(u)[1] for u in (1, 2, 3, 4, 5)] == ["unsure", "against", "fits", "against", "unsure"]
@@ -337,7 +343,7 @@ def test_marks_already_on_an_email_when_it_was_judged_are_not_signs(rig):
     r.box.marks = {1: {"\\Flagged"}}
     r.read()
     r.box.marks = {1: {"\\Flagged", "\\Seen"}, 2: {"\\Flagged"}}
-    r.clock.advance(days=4)
+    r.clock.advance(days=3)
     r.read()
     assert r.call(1) == ("file", "unsure") and r.call(2) == ("file", "against")
     assert r.tally() == {"file|promotion|unsure|acted_before": 1, "file|promotion|against|acted": 1}
@@ -348,7 +354,7 @@ def test_a_rebuilt_mailbox_scores_old_calls_as_unsure_never_by_guessing(rig):
     r.read()
     r.box.validity, r.box.messages = "8", [msg(5, "New")]
     r.box.used.clear()
-    r.clock.advance(days=4)
+    r.clock.advance(days=3)
     r.read()
     assert r.call(1) == ("file", "unsure") and r.call(5) == ("file", None)
     assert r.tally() == {"file|promotion|unsure|lost": 1} and r.mj.status()["pending"] == 1
@@ -376,7 +382,7 @@ def test_scoring_goes_on_when_judging_is_stopped(rig):
     r.spend(CAP)                                                       # the month's ceiling is reached
     r.box.messages.append(msg(2, "New"))
     r.box.marks = {1: {"\\Answered"}}
-    r.clock.advance(days=4)
+    r.clock.advance(days=3)
     r.read()
     assert len(r.engine.asked) == 1                                    # nothing new is judged
     assert r.call(1) == ("needs_you", "fits")                          # and what was due is still scored
@@ -459,7 +465,8 @@ def test_the_status_page_shows_the_counts_and_what_stopped_it(tmp_path):
     assert "Last good read of the mailbox: 2026-10-21 13:15 UTC. Last check: 2026-10-21 13:15 UTC." in page
     assert "$0.42 spent and $0.05 set aside for charges that can't be known, of $5.0 this month." in page
     assert "The mail trial isn't judging since 2026-10-21 13:30 UTC: Claude didn&#x27;t answer." in page
-    assert "against the call file (newsletter), you replied, starred or forwarded it: 1" in page
+    assert "against the call file (newsletter), you replied to it or starred it: 1" in page
+    assert "forward" not in page.split("Mail trial")[1].split("Mail skipped")[0]    # round 2: Gmail sets no mark
     assert "no sign either way: no longer in the inbox 6, untouched 30" in page
     assert "right" not in page.split("Mail trial")[1].split("Mail skipped")[0].split("</div>")[1]
 
@@ -477,3 +484,106 @@ def test_the_built_app_gives_it_a_short_answer_limit_and_watches_it_only_while_i
         assert inputs.MAIL_JUDGE in c.inputs.watched()
     finally:
         c.executor.shutdown(wait=False)
+
+
+# -- review 2 ---------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("answer", [
+    EngineResult("refused", None, "claude", "m", 100, 20, 0.01),
+    EngineResult("incomplete", None, "claude", "m", 100, 20, 0.01),
+    EngineResult("bad_output", None, "claude", "m", 100, 20, 0.01),
+    EngineResult("ok", {"outcome": "archive and reply", "kind": "person", "sure": True}, "claude", "m", 100, 20, 0.01),
+    EngineResult("ok", None, "claude", "m", 100, 20, 0.01),
+])
+def test_a_failed_or_malformed_answer_is_a_failure_and_the_email_is_judged_again(rig, answer):
+    """Review 2: every answer that wasn't a valid call was recorded as "leave" and the cursor moved past it."""
+    r = rig([msg(1, "One"), msg(2, "Odd"), msg(3, "Three")], {"Odd": [answer]})
+    watch = inputs.Watch(r.ledger, None, tz="America/New_York", active={inputs.MAIL_JUDGE: lambda: True})
+    r.read()
+    assert r.call(1) == ("file", None) and len(r.calls()) == 1         # not recorded as a call
+    assert r.ledger.get_meta("mail_judge_uid") == "1"                  # the cursor waits before it
+    assert r.mj.status()["spent_usd"] == 0.02 and r.mj.committed_month() == pytest.approx(0.02)   # its charge kept
+    assert r.mj.status()["stopped"]["why"] == STOPPED["answer"] and inputs.down(r.ledger.inputs()[INPUT])
+    for _ in range(26):
+        r.read()
+    assert len(r.calls()) == 1 and watch.tell(OWNER) == 1              # a lasting failure reaches him
+    assert "Claude's answer couldn" in r.ledger.db.execute("SELECT text FROM outbox").fetchone()["text"]
+    r.engine.answers = {}
+    r.read()
+    assert len(r.calls()) == 3 and r.call(2) == ("file", None)         # judged again on a later read
+    assert r.mj.status()["stopped"] is None
+
+
+@pytest.mark.parametrize("why", ["off", "paused", "mail"])
+def test_lookup_rows_never_outlive_the_check_whatever_stops_the_trial(rig, why):
+    """Review 2: a row was deleted only when a read scored it, so off, paused or a lost mailbox kept it for good."""
+    r = rig([msg(1, "Sale"), msg(2, "Ana")], {"Ana": OWED})
+    r.read()
+    assert r.mj.status()["pending"] == 2
+    r.on, paused = why != "off", why == "paused"
+    if why == "mail":
+        r.box.fail = OSError("down")
+    r.box.used.clear()
+    r.clock.advance(seconds=EXPIRE_AFTER.total_seconds() - READ_EVERY.total_seconds() - 60)
+    r.read(paused=paused)
+    assert r.mj.status()["pending"] == 2                               # still within the grace
+    r.clock.advance(seconds=120)
+    r.mj.run(paused=paused)
+    assert r.ledger.db.execute("SELECT COUNT(*) FROM mail_pending").fetchone()[0] == 0
+    assert r.call(1) == ("file", "unsure") and r.call(2) == ("needs_you", "unsure")
+    assert r.tally() == {"file|promotion|unsure|expired": 1, "needs_you|person|unsure|expired": 1}
+    assert "flags" not in r.box.used                                   # no mailbox was needed for it
+    if why != "mail":
+        assert "read" not in r.box.used
+
+
+@pytest.mark.parametrize("where", ["admission", "scheduling", "collection"])
+def test_an_unexpected_failure_is_shown_and_reaches_him_when_it_lasts(rig, where):
+    """Review 2: an exception in run() was only logged, so the trial looked fine and he was never told."""
+    r = rig([msg(1, "One")])
+
+    def boom(*a, **k):
+        raise RuntimeError("bug")
+
+    class Done:
+        def submit(self, fn, *args):
+            f = Future()
+            f.set_result("not a pass")                                 # its collection fails
+            return f
+
+    if where == "admission":
+        r.mj.engine_fn = boom
+    else:
+        r.mj.executor = type("Down", (), {"submit": boom})() if where == "scheduling" else Done()
+    watch = inputs.Watch(r.ledger, None, tz="America/New_York", active={inputs.MAIL_JUDGE: lambda: True})
+    r.read()
+    assert r.mj.status()["stopped"]["why"] == STOPPED["error"] and watch.tell(OWNER) == 0
+    for _ in range(26):
+        r.read()
+    assert watch.tell(OWNER) == 1
+    assert STOPPED["error"] in r.ledger.db.execute("SELECT text FROM outbox").fetchone()["text"]
+
+
+def test_every_request_fits_what_is_set_aside_for_it_retries_included(rig, monkeypatch):
+    """Review 2: the reservation bound was argued, not tested, against the real engine's requests."""
+    monkeypatch.setattr(policy, "HTTP_TIMEOUT_S", 1)                   # so a failed attempt is tried again
+    ok = {"model": spec().model, "stop_reason": "end_turn", "content": [{"type": "text", "text": json.dumps(
+        {"output": FILE})}], "usage": {"input_tokens": 900, "output_tokens": 30}}
+    t = FakeTransport([(500, {}), (529, {}), (200, ok), (200, ok)])
+    r = rig([msg(1, "Ana", "x" * 5000), msg(2, "Bo", "short")])
+    r.engine = AnthropicEngine(spec(), lambda: "k", t)
+    r.read()
+    assert len(t.requests) == 4 and len(r.calls()) == 2
+    for q in t.requests:
+        body = q["json"]
+        assert body["max_tokens"] <= spec().max_output_tokens == policy.MAIL_JUDGE_MAX_OUTPUT
+        thinking = body.get("thinking") or {}
+        assert thinking.get("budget_tokens", 0) <= body["max_tokens"]   # thinking counts within max_tokens
+        assert set(body) <= {"model", "max_tokens", "system", "messages", "output_config", "thinking"}
+        sent = len(json.dumps(body["system"]).encode()) + len(json.dumps(body["messages"]).encode()) \
+            + len(json.dumps(body["output_config"]).encode())
+        assert AnthropicEngine(spec(), lambda: "k", None).cost(
+            {"cache_creation_input_tokens": sent + FRAME_TOKENS, "output_tokens": body["max_tokens"]}) <= EACH
+    first = [q["json"] for q in t.requests[:3]]                        # two retries of the first email
+    assert first[0] == first[1] == first[2]                            # add no prompt text
+    assert t.requests[3]["json"]["system"] == first[0]["system"]

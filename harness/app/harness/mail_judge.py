@@ -10,11 +10,16 @@ characters of its text. Never its subject, and never more of it, whatever the mo
 
 Kept (mail_calls): a hash of its Message-ID, the call and its score. Until a call is scored, CHECK_AFTER
 later, a lookup row is kept too (mail_pending: where it is in the mailbox, when it was judged, its kind and
-the marks already on it); that row is deleted when the call is scored. Beyond that only counts are kept. No
-sender, subject or text is kept or logged.
+the marks already on it); that row is deleted when the call is scored, and one still there EXPIRE_AFTER after
+the call (the trial off, paused or the mailbox lost) is scored unsure and deleted on the next tick, whatever
+else stops. Beyond that only counts are kept. No sender, subject or text is kept or logged.
 
-The score is a set of signs, not proof (settle): a reply, star or forward that came after the call, and a
-date the date reader found in the same email. Mail that left his inbox, or shows no sign, is "unsure".
+The score is a set of signs, not proof (settle): a reply or star that came after the call, and a date the
+date reader found in the same email. Mail that left his inbox, or shows no sign, is "unsure". (Gmail sets no
+mark for a forward, so a forward is no sign.)
+
+A failed or malformed answer is a failure, never a call: its charge is kept, it is reported, and the email is
+asked about again on a later read.
 
 Spend: each read first sets aside, in the ledger, the most its model attempts can cost (worst_usd, retries
 counted), and the model is asked no more often than that. A read the process didn't live to finish, and an
@@ -54,16 +59,18 @@ EXCERPT = 600                         # of an email's text, sent: the same for e
 SENDER_MAX = 200                      # of its From line, sent
 FRAME_TOKENS = 2000                   # allowed for what the provider wraps around a request
 CHECK_AFTER = timedelta(days=3)       # how long he has to act before a call is scored
+EXPIRE_AFTER = CHECK_AFTER + timedelta(hours=2)   # a lookup row still unscored by then is scored unsure, deleted
 MAX_CHECKS = 200                      # calls scored in one read
-ACTED = frozenset({"\\Answered", "\\Flagged", "$Forwarded"})   # he answered it, starred it, or passed it on
+ACTED = frozenset({"\\Answered", "\\Flagged"})   # he answered it or starred it
 FITS, AGAINST, UNSURE = "fits", "against", "unsure"
 # What stopped it, as the status page says it. A limit or a pause is only shown; the others are failures.
 STOPPED = {"paused": "Harness is paused", "limit": "Claude's monthly spending limit is reached",
            "cap": "this month's limit for the trial is reached",
            "no_password": "Gmail's app password isn't set", "no_engine": "no Claude key is set",
            "engine": "Claude didn't answer", "refused": "Claude turned the request down (key or billing)",
+           "answer": "Claude's answer couldn't be used",
            "mail": "your mailbox couldn't be read", "error": "it stopped on an unexpected problem"}
-FAILURES = ("no_password", "no_engine", "engine", "refused", "mail", "error")
+FAILURES = ("no_password", "no_engine", "engine", "refused", "answer", "mail", "error")
 TURNED_DOWN = ("billing", "spend_limit", "auth", "no_key")
 M_AT, M_UID, M_VALIDITY = "mail_judge_at", "mail_judge_uid", "mail_judge_validity"
 M_RESERVED, M_HELD, M_TALLY = "mail_judge_reserved", "mail_judge_held:", "mail_judge_tally"
@@ -147,9 +154,6 @@ class Call:
     sure: bool
 
 
-LEFT = Call("leave", "other", False)   # what an email the model can't answer on gets: nothing happens to it
-
-
 def parse(output: dict | None) -> Call | None:
     """Only what fits the three fields. A call the model wasn't sure of is leave, whatever it named."""
     o = output or {}
@@ -172,13 +176,14 @@ def settle(outcome: str, flags: frozenset | None, then: frozenset, dated: bool) 
     which say nothing about the call. dated: the date reader found a date in the same email; that it found
     none is never read as "no date in it", since it reads only some mail.
 
-    Only a sign counts: a mark that came later, or a date found. No sign, or no email to look at, is unsure."""
+    Only a sign counts: a mark that came later, or a date found. No sign, or no email to look at, is unsure:
+    an email no longer there is unsure whatever else is known of it."""
     if outcome == "leave":
         return UNSURE, "left"
-    if dated and outcome != "needs_you":
-        return (FITS, "date_found") if outcome == "calendar" else (AGAINST, "date_found")
     if flags is None:
         return UNSURE, "gone"
+    if dated and outcome != "needs_you":
+        return (FITS, "date_found") if outcome == "calendar" else (AGAINST, "date_found")
     if (ACTED & flags) - then:
         return {"needs_you": (FITS, "acted"), "file": (AGAINST, "acted")}.get(outcome, (UNSURE, "acted"))
     return UNSURE, ("acted_before" if ACTED & flags else "untouched")
@@ -246,6 +251,7 @@ class MailJudge:
     # -- each tick ------------------------------------------------------------------------
     def run(self, *, paused: bool) -> None:
         try:
+            self._expire()                         # every tick: off, paused or the mailbox lost included
             self._collect()
             if self._future is not None:
                 return
@@ -269,9 +275,13 @@ class MailJudge:
                 self._read, self.address(), self.password(), meter, blocked,
                 int(self.ledger.get_meta(M_UID) or 0), validity,
                 self.ledger.now().astimezone(ZoneInfo(self.tz)).date(), self._seen(), self._due(validity))
-        except Exception as e:                     # a bug here is a record, never a stopped loop
+        except Exception as e:                     # a bug here is a reported failure, never a stopped loop
             log.warning("mail judging failed: %s", type(e).__name__)
-            self.ledger.event("mail_judge_failed", {"error": type(e).__name__})
+            try:
+                self.ledger.event("mail_judge_failed", {"error": type(e).__name__})
+                self._report("error")              # shown as stopped, and told to him when it lasts
+            except Exception as again:
+                log.warning("mail judging couldn't record its failure: %s", type(again).__name__)
 
     # -- spend: set aside before any attempt, in the ledger ---------------------------------------
     def _month(self) -> str:
@@ -373,8 +383,9 @@ class MailJudge:
         return p
 
     def _ask(self, meter: Metered, m: Message, text: str, today: date, p: Pass) -> Call | None:
-        """One email's call, from one request of a fixed size. None when no answer came back at all (the key,
-        billing, the network, or nothing left of what was set aside): nothing is recorded for it."""
+        """One email's call, from one request of a fixed size. None when no valid answer came back (the key,
+        billing, the network, nothing left of what was set aside, or an answer refused, cut off or outside the
+        schema): nothing is recorded for it, and a billed answer's charge is kept like any other."""
         out = call_with_retries(meter, system=SYSTEM, user=user_content(m, text, today), schema=output_schema(),
                                 budget_s=60, sleep=self.sleep, monotonic=self.monotonic)
         if out.result is None:
@@ -382,7 +393,10 @@ class MailJudge:
             if not (reason == "reserve" and out.attempts == 1):    # asked, and no answer
                 p.error, p.detail = ("refused" if reason in TURNED_DOWN else "engine"), reason
             return None
-        return (parse(out.result.output) if out.result.status == "ok" else None) or LEFT
+        call = parse(out.result.output) if out.result.status == "ok" else None
+        if call is None:                                       # a failure, not a call: asked again later
+            p.error, p.detail = "answer", out.result.status
+        return call
 
     # -- back on the main thread ---------------------------------------------------------------
     def _collect(self) -> None:
@@ -408,11 +422,7 @@ class MailJudge:
             tally = self._tally()
 
             def score(key: str, kind: str, outcome: str, verdict: str, why: str) -> None:
-                db.execute("UPDATE mail_calls SET verdict=? WHERE key=?", (verdict, key))
-                db.execute("DELETE FROM mail_pending WHERE key=?", (key,))    # the lookup row goes with the score
-                name = f"{outcome}|{kind}|{verdict}|{why}"
-                tally[name] = tally.get(name, 0) + 1
-                settled[verdict] = settled.get(verdict, 0) + 1
+                self._score(db, tally, settled, key, kind, outcome, verdict, why)
 
             if p.validity:
                 # A rebuilt mailbox numbers its mail afresh: calls made under the old numbers can't be looked
@@ -450,6 +460,31 @@ class MailJudge:
                      f"; stopped: {p.error}" if p.error else "")
             self.ledger.event("mail_judged", {"calls": made, "scored": settled, "error": p.error})
 
+    def _score(self, db, tally: dict, settled: dict, key: str, kind: str, outcome: str, verdict: str,
+               why: str) -> None:
+        db.execute("UPDATE mail_calls SET verdict=? WHERE key=?", (verdict, key))
+        db.execute("DELETE FROM mail_pending WHERE key=?", (key,))    # the lookup row goes with the score
+        name = f"{outcome}|{kind}|{verdict}|{why}"
+        tally[name] = tally.get(name, 0) + 1
+        settled[verdict] = settled.get(verdict, 0) + 1
+
+    def _expire(self) -> None:
+        """Lookup rows no read scored in time (the trial off, paused, or the mailbox lost): scored unsure and
+        deleted, so where an email sits is never kept much past the three days. Reads no mailbox."""
+        before = iso(self.ledger.now() - EXPIRE_AFTER)
+        if not self.ledger.db.execute("SELECT 1 FROM mail_pending WHERE judged_at<=? LIMIT 1", (before,)).fetchone():
+            return
+        settled: dict[str, int] = {}
+        with self.ledger.tx() as db:
+            tally = self._tally()
+            for r in db.execute("SELECT p.key, p.kind, c.outcome FROM mail_pending p JOIN mail_calls c"
+                                " ON c.key=p.key WHERE p.judged_at<=?", (before,)).fetchall():
+                self._score(db, tally, settled, r["key"], r["kind"], r["outcome"], UNSURE, "expired")
+            db.execute("DELETE FROM mail_pending WHERE judged_at<=?", (before,))   # one with no call row too
+            if settled:
+                self.ledger.set_meta(M_TALLY, json.dumps(tally, sort_keys=True), db)
+            self.ledger.event("mail_judge_expired", {"scored": settled}, db)
+
     def _json(self, key: str) -> dict:
         try:
             v = json.loads(self.ledger.get_meta(key) or "{}")
@@ -474,8 +509,8 @@ class MailJudge:
                 self.ledger.input_failed(INPUT, MAIL_WORDS.get(detail, STOPPED["mail"]),
                                          MAIL_KIND.get(detail, detail) or "error")
         elif why in FAILURES:
-            self.ledger.input_failed(INPUT, STOPPED[why], "engine" if why in ("engine", "refused", "no_engine")
-                                     else "error")
+            self.ledger.input_failed(INPUT, STOPPED[why],
+                                     "engine" if why in ("engine", "refused", "answer", "no_engine") else "error")
         elif why != "paused":                      # a read went through: a limit is no failure
             self.ledger.input_ok(INPUT)
 

@@ -193,7 +193,7 @@ def render_page(app: SetupApp, user_id: str, user_name: str, flash: str = "") ->
                      f'{_e(calls.get("calendar", 0))} for the calendar, {_e(calls.get("file", 0))} to file, '
                      f'{_e(calls.get("leave", 0))} left alone.</div>')
         parts.append(f'<div class="muted">Checked {_e(sum(held.values()))} after three days against the signs you '
-                     f'left (a reply, star or forward after the call, or a date found in it). Signs are hints, '
+                     f'left (a reply or star after the call, or a date found in it). Signs are hints, '
                      f'not proof: {_e(held.get("fits", 0))} for the call, {_e(held.get("against", 0))} against it, '
                      f'{_e(held.get("unsure", 0))} with no sign either way. {_e(judged.get("pending", 0))} waiting '
                      f'to be checked.</div>')
@@ -205,9 +205,10 @@ def render_page(app: SetupApp, user_id: str, user_name: str, flash: str = "") ->
         if judged.get("on") and stopped.get("why"):
             parts.append(f'<div class="no">⚠ The mail trial isn\'t judging since {when(stopped.get("since"))}: '
                          f'{_e(stopped["why"])}.</div>')
-        said = {"acted": "you replied, starred or forwarded it", "date_found": "a date was found in it",
-                "untouched": "untouched", "acted_before": "already replied to, starred or forwarded when judged",
-                "gone": "no longer in the inbox", "left": "left alone", "lost": "the mailbox was rebuilt"}
+        said = {"acted": "you replied to it or starred it", "date_found": "a date was found in it",
+                "untouched": "untouched", "acted_before": "already replied to or starred when judged",
+                "gone": "no longer in the inbox", "left": "left alone", "lost": "the mailbox was rebuilt",
+                "expired": "not checked in time"}
         for name, n in sorted(tally.items()):
             outcome, kind, verdict, why = (name.split("|") + [""] * 4)[:4]
             if verdict in ("fits", "against"):
