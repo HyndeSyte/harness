@@ -1,12 +1,16 @@
 # Changelog
 
-## 0.28.5
+## 0.28.6
 
 - **A read-only trial of judging your mail from context.** With the new `mail_judge` setting on (it is off until you turn it on), Harness reads each new email in your inbox and makes one call: it needs you, it belongs on the calendar, it could be filed, or it should be left alone. It judges from who sent it and its first lines. Nothing is done with a call: no label, star, archive, draft, calendar entry or message.
 - **Little leaves the Pi.** For each email: who sent it, the day it was sent and the first 600 characters of its text, to the same pinned Claude model Harness already uses. The subject is not sent, and nothing more of an email is ever sent. Harness keeps a hash, the call and its score, never the sender, subject or text; where an email sits in your mailbox is kept only for the three days until its call is scored.
 - **Every call is checked against the signs you left.** Three days later, a reply, star or forward that came after the call, or a date found in the same email, counts for the call or against it. These are hints, not proof: an email with no sign, or one that has left your inbox, counts as "no sign either way". The status page shows the counts. No email is named there or in the log.
 - **Spend is capped at $5 a month, and held to it.** Before each read Harness sets aside the most that read could cost and asks the model no more often than that; a read cut short by a restart, or an attempt whose charge can't be known, stays counted as spent.
 - **A stopped trial says so.** The status page shows the last good read and check, how many calls are waiting, and why it isn't judging when it isn't. Calls already made are still scored when judging is stopped. A failure that lasts six hours is told to you like any other input that stops.
+
+## 0.28.5
+
+- USDA farm program bulk mail no longer lands on the calendar.
 
 ## 0.28.4
 
