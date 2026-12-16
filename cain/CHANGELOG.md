@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.30.1
+
+- The terminal on Cain's page in Home Assistant works again. Since Nov 27 it showed "502 Bad Gateway", so the box on that page couldn't reach his screen, and a sign-in had to go through the Terminal App with its Protection mode off. The cause: at each start the App waited for its web server to finish speaking, and the web server never closes that line, so the terminal behind the page never started. The App now checks the web server's files first and then starts it without waiting on it. A web server that won't start is still told in the App's log and on your phone, as before.
+
 ## 0.30.0
 
 - The last part of talking to Cain from your site: a message you send there now reaches Cain. Your site itself offers it once its own new version is put up, right after this update.

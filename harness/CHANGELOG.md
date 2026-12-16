@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.5
+
+- USDA farm program bulk mail no longer lands on the calendar.
+
 ## 0.28.4
 
 - **The drop-off block covers the drive home too.** It used to end when you reach the school, so the drive home showed as free time. Now it runs until you're home, as the pickup block already does. If you go straight from the school to an appointment, the block ends at the school and that appointment's own drive block starts there, as before. Drop-off blocks already on your calendar get the longer time at the first sync after the update.
