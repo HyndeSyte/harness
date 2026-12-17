@@ -77,7 +77,8 @@ describe("the grant raises the cap by exactly the rounds it names", () => {
     await threeRounds(t);
     const why = t.runner.admitAndQueue(brief({ id: "k-4" }))!;
     expect(why).toContain("pr-46 has had 3 outside review rounds, and the owner's rule allows at most 3.");
-    expect(why).toContain("only if he himself asks");                          // 0.30.2: his own ask, never Cain's
+    expect(why).not.toContain("review-grant");                                // 0.30.3: the grant command isn't put before Cain when he's blocked
+    expect(why).not.toContain("more rounds come");
     expect(why).toContain("It's held at the cap. Tell him in one line if it's held, and ask him nothing about rounds, risk or cuts.");
     expect(loadReview(t.cfg.queueDir, "k-4")).toBeNull();
     t.grant("pr-46", 2);
@@ -215,14 +216,18 @@ describe("keeper.sh review-grant", () => {
       return { code: await p.exited, out };
     };
     try {
-      // 0.30.2: his own words asking are required, and go to the link with the rest.
-      expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "The rollback keeper")).toMatchObject({ code: 2 });
-      expect((await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "--asked", "Yes, one more round", "The rollback keeper")).code).toBe(0);
-      expect(seen).toEqual([{ path: "/review-grant", keyed: true, body: { item: "P46", change: PRN(46), rounds: 2, text: "The rollback keeper", asked: "Yes, one more round" } }]);
+      // 0.30.3: his own words asking are required, and where he asked (his Discord message, or a laptop session's note).
+      expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "--reply-to", "123456789012345678", "The rollback keeper")).toMatchObject({ code: 2 });
+      expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "--asked", "Yes, one more round", "The rollback keeper")).toMatchObject({ code: 2 });
+      expect((await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "--asked", "Yes, one more round", "--reply-to", "123456789012345678", "The rollback keeper")).code).toBe(0);
+      expect((await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "1", "--asked", "Yes, one more round", "--from", "laptop", "The rollback keeper")).code).toBe(0);
+      expect(seen).toEqual([
+        { path: "/review-grant", keyed: true, body: { item: "P46", change: PRN(46), rounds: 2, text: "The rollback keeper", asked: "Yes, one more round", reply_to: "123456789012345678" } },
+        { path: "/review-grant", keyed: true, body: { item: "P46", change: PRN(46), rounds: 1, text: "The rollback keeper", asked: "Yes, one more round", from: "laptop" } }]);
       expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "4", "x")).toMatchObject({ code: 2 });
       expect(await keeper("review-grant", "--item", "P46", "--rounds", "1", "x")).toMatchObject({ code: 2 });
       expect(await keeper("review-grant", "--item", "P46", "--change")).toMatchObject({ code: 2 });
-      expect(seen.length).toBe(1);
+      expect(seen.length).toBe(2);
     } finally { server.stop(true); }
   }, 30_000);
 });

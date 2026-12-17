@@ -3,8 +3,10 @@
 ## 0.30.3
 
 - When you ask for more review rounds on a change yourself, it now works. Your review rule says extra rounds are your call, but since Nov 26 the review service refused any fourth round, so your "Yes, one more round" on the recovery page on Dec 16 couldn't happen.
-- After you ask, in Discord or on your laptop, you get one card that quotes your words, with "Grant 1 more round" (up to 3) and "No". Only your tap grants the rounds; then the review runs.
-- Cain still never asks or suggests more rounds himself: a card can't go out without your own words asking. Old grant cards from before Nov 27 stay switched off.
+- After you ask, you get one card that quotes your words, with "Grant 1 more round" (up to 3) and "No". Only your Grant tap ever grants rounds; then the review runs.
+- When you asked in Discord, the App checks the quoted words are in your own message, and the card answers that message, saying "You asked". When you asked another way, such as on your laptop, the App can't check that: the card says Cain quotes your words from a laptop session.
+- Your words are shown as you wrote them. An em dash becomes a comma, and the card says nothing else changed.
+- Cain still never asks or suggests more rounds himself, and a card can't go out without words of yours to quote. Old grant cards from before Nov 27 stay switched off.
 
 ## 0.30.2
 

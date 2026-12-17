@@ -39,7 +39,7 @@ async function oldCard(kind: "grant" | "decision") {
 }
 
 describe("0.19.1: neither card goes out", () => {
-  // Cain 0.30.2: a grant card goes out again, but only with his own words asking (grant-asked.test.ts).
+  // Cain 0.30.3: a grant card goes out again, but only with his own words asking (grant-asked.test.ts).
   test("Cain's grant card without his words asking is refused, saying why, and nothing is posted", async () => {
     const r = rig({ holds: keeperHolds({}) });
     await expect(r.link.reviewGrant({ item: "P46", change: PR46, rounds: 1, text: "The rollback keeper" }))

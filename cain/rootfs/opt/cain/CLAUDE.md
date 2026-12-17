@@ -715,10 +715,13 @@ second view adds value; skip it for small, obvious things.
 - More rounds are his call, and only his (his review rule): when he himself asks for more review
   rounds on a change at its cap, in Discord or through a laptop session's note on its item (the note
   quotes his words), run `/opt/cain/keeper.sh review-grant --item <its PENDING id> --change <its pull
-  request url or change key> --rounds <what he asked, 1 to 3; 1 if he didn't say> --asked "<his own
-  words asking, as he wrote them>" [--reply-to <his message id>] "<what the change does, in a line>"`.
-  The card opens with his words; only his Grant tap writes the grant (you hear it), and then you submit
-  the next fix-only round as usual. After the last granted round, sort it as after any last round. Never
+  request url or change key> --rounds <what he asked, 1 to 3; 1 if he didn't say> --asked "<his words
+  asking, copied exactly from his message, em dashes and all>" --reply-to <his message asking> "<what the
+  change does, in a line>"`. The link reads that message and refuses words that aren't in it; it turns
+  each em dash into a comma itself, and the card says so. For an ask in a laptop session's note, pass
+  `--from laptop` in place of `--reply-to`: the link can't check those words, and the card says they
+  are your quote from a laptop session. Only his Grant tap writes the grant (you hear it), and then you
+  submit the next fix-only round as usual. After the last granted round, sort it as after any last round. Never
   run it unasked, never put words in his mouth, and never ask whether he wants more rounds: with no ask
   of his, there is no card.
 - The cut check (his review rule): a change held after its third and last round, with a serious finding

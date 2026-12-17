@@ -535,19 +535,32 @@ writes nothing: its buttons come off with one line saying it's retired. A Ship c
 is refused. The rest of this section, and "More rounds, granted by your tap" below, describe how those
 cards worked before 0.19.1; the code behind them goes in a later release.
 
-**Since 0.30.2** (the same rule: "If Dane himself asks for more rounds, that is his call"): your own ask
+**Since 0.30.3** (the same rule: "If Dane himself asks for more rounds, that is his call"): your own ask
 for more rounds works again. Before, the review service refused round 4 even when you asked, because the
 only way to grant a round, your tap on the grant card, was retired with the card. Now Cain posts the grant
-card only after you asked, in Discord or through a laptop session's note on the item, and only with your
-own words asking (`keeper.sh review-grant --asked "<your words>"`; without them the link refuses it and
-nothing is posted). The card opens with "You asked for more review rounds:" and your words, then what the
-change does, the runner's own count and what its last round left, with "Grant <n> more rounds" (1 to 3)
-and "No". Everything below about the grant card holds (only your tap writes a grant, it is checked again at
+card only after you asked, and only with your own words asking (`keeper.sh review-grant --asked "<your
+words>"`; without them, or with empty ones, the link refuses it and nothing is posted). What the link
+checks depends on where you asked:
+
+- In Discord: Cain names your message (`--reply-to`). The link reads it from your DM, refuses the card
+  unless you wrote that message and the quoted words are in it, and posts the card as a reply to it,
+  opening "You asked for more review rounds, in the message this answers:" and your words.
+- Anywhere else, for example a laptop session's note on the item (`--from laptop`): the link has no way
+  to check those words. The card opens "Cain quotes your words from a laptop session, which the link
+  can't check:" and never says "You asked".
+
+Your words are quoted as you wrote them. The one change: an em dash, which the message gate refuses,
+becomes a comma, and the card then says nothing else changed; words the gate would change any other way
+refuse the card. Then come what the change does, the runner's own count and what its last round left,
+with "Grant <n> more rounds" (1 to 3) and "No". Whatever the source, only your Grant tap ever grants
+rounds: the card itself grants nothing, and the grant is built from the link's own record of the card,
+never from anything else Cain sends. Everything below about the grant card holds (it is checked again at
 your tap, one open card a change, it expires at the next morning check-in), except that it no longer
 mentions shipping with a risk, which stays retired: after the last granted round Cain sorts it by your
-rule as after any last round, and a change with something serious left is held with one line to you. Your
-words are kept with the grant in `/data/review-grants.json`. A grant card from before 0.19.1 carries no
-words of yours and stays retired. Cain still never asks or suggests more rounds.
+rule as after any last round, and a change with something serious left is held with one line to you.
+Your words, where they came from and your Discord message are kept with the grant in
+`/data/review-grants.json`. A grant card from before 0.19.1 carries no words of yours and stays retired.
+Cain still never asks or suggests more rounds.
 
 Before 0.19.1: if the third still leaves something serious, the
 runner itself sends you one card: what the piece is, the serious finding in one line, and "Hold it"

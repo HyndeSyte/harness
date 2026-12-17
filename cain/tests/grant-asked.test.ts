@@ -1,4 +1,4 @@
-// Cain 0.30.2: his own ask for more review rounds works again. His review rule (R-013) caps a change at three
+// Cain 0.30.3: his own ask for more review rounds works again. His review rule (R-013) caps a change at three
 // outside review rounds, says Cain never asks or suggests more, and says "If Dane himself asks for more rounds,
 // that is his call". Since 0.19.1 nothing could carry that call out: the grant card was retired, so the review
 // service refused round 4 even after he asked (Dec 16, the recovery page). Now the grant card goes out only with
@@ -15,12 +15,14 @@ import { countedRounds, emptyRounds, readRounds, type Rounds } from "../rootfs/o
 import { emptyGrants, readGrants, recordGrant, GrantUnsaved, type GrantRec, type Grants } from "../rootfs/opt/cain/review/grants.ts";
 import type { SeatAnswer } from "../rootfs/opt/cain/review/seats/common.ts";
 import { GRANT_REPLACED, GRANT_UNSAVED, RETIRED_GRANT, retiredCard } from "../rootfs/opt/cain/link/core.ts";
-import { DAY, keeperHolds, rig } from "./link-rig";
+import { linkRoutes } from "../rootfs/opt/cain/link/http.ts";
+import { BOT, DAY, DM, keeperHolds, rig } from "./link-rig";
 
 const NOW = new Date("2026-11-21T17:50:00Z");
 const PRN = (n: number) => `https://github.com/HyndeSyte/harness/pull/${n}`;
 const HEAD_A = "a".repeat(40);
 const HIS = "Yes, one more round";
+const HIS_MESSAGE = "Yes, one more round on the rollback keeper please";
 const grantRec = (key: string, rounds: number, over: Partial<GrantRec> = {}): GrantRec =>
   ({ id: `${key}+1${rounds}`, key, rounds, by: "owner", at: NOW.toISOString(), message: `1${rounds}`, reason: "The rollback keeper", item: "P46", pr: null, ...over });
 
@@ -50,8 +52,20 @@ const atCap = (serious = 2, state: "answered" | "lost" | "started" = "answered")
     kind: (n === 1 ? "full" : "fixes") as any, state: n < 3 ? "answered" as const : state, ...(n === 3 && state === "answered" ? { serious } : {}) })) };
   return r;
 };
+// His ask in Discord by default: his own message in the DM, which the card answers. A test that names where he asked
+// (replyTo or from) gives it itself.
 const ask = (r: ReturnType<typeof rig>, over: Record<string, unknown> = {}) => r.link.reviewGrant({ item: "P46", change: PRN(46), rounds: 1,
-  text: "The rollback keeper, which gives every install a way back", asked: HIS, ...over });
+  text: "The rollback keeper, which gives every install a way back", asked: HIS,
+  ...("replyTo" in over || "from" in over ? {} : { replyTo: r.his(HIS_MESSAGE).id }), ...over });
+// The link's own HTTP route, as keeper.sh reaches it.
+async function overHttp(r: ReturnType<typeof rig>, body: Record<string, unknown>): Promise<{ code: number; out: any }> {
+  const routes = linkRoutes({ link: r.link, toHarness: async () => true });
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => routes(req, new URL(req.url), "cain", await req.text()) });
+  try {
+    const res = await fetch(`http://127.0.0.1:${server.port}/review-grant`, { method: "POST", body: JSON.stringify(body) });
+    return { code: res.status, out: await res.json() };
+  } finally { server.stop(true); }
+}
 
 describe("a grant card goes out only after he asked, quoting his words", () => {
   test("without his words asking, it's refused and nothing is posted", async () => {
@@ -72,19 +86,20 @@ describe("a grant card goes out only after he asked, quoting his words", () => {
     const id = (res as any).message;
     expect(t.r.buttons(id)).toEqual(["Grant 1 more round", "No"]);
     const text = String(t.r.msg(id).content);
-    expect(text.startsWith(`You asked for more review rounds: "${HIS}". The rollback keeper, which gives every install a way back (pull request 46).`)).toBe(true);
+    expect(text.startsWith(`You asked for more review rounds, in the message this answers: "${HIS}". The rollback keeper, which gives every install a way back (pull request 46).`)).toBe(true);
+    expect(text).not.toContain("nothing else changed");
     expect(text).toContain("It has used all 3 of its outside review rounds, and its last round still left 2 serious findings.");
     expect(text).toContain("Grant it 1 more fix round, for 4 in all? If the last one still leaves something serious, it stays held.");
     expect(text).not.toContain("rollback armed");
     const m = t.r.state().messages[id];
-    expect(m).toMatchObject({ kind: "ask", item: "P46", grant: { key: "pr-46", rounds: 1, pr: PRN(46), asked: HIS } });
+    expect(m).toMatchObject({ kind: "ask", item: "P46", grant: { key: "pr-46", rounds: 1, pr: PRN(46), asked: HIS, source: "discord" } });
     expect(retiredCard(m)).toBeNull();
     expect(t.written).toEqual([]);                                              // the command wrote nothing
   });
 
   test("his words go through the card gate like any card's", async () => {
     const t = linkRig(atCap(2), emptyGrants());
-    await expect(ask(t.r, { asked: "Yes — one more round" })).rejects.toThrow("didn't pass the card gate");
+    await expect(ask(t.r, { asked: `Yes, one more round on ${HEAD_A}`, replyTo: t.r.his(`Yes, one more round on ${HEAD_A}`).id })).rejects.toThrow("didn't pass the card gate");
     expect(t.r.posts()).toBe(0);
   });
 
@@ -116,7 +131,8 @@ describe("his Grant tap writes the grant; nothing else does", () => {
     const t = linkRig(atCap(2), emptyGrants());
     const id = ((await ask(t.r)) as any).message;
     expect(await t.r.tap(t.r.msg(id), t.r.ids(id)[0])).toBe("to Cain");
-    expect(t.written).toEqual([expect.objectContaining({ id: `pr-46+${id}`, key: "pr-46", rounds: 1, by: "owner", message: id, item: "P46", pr: PRN(46), asked: HIS })]);
+    expect(t.written).toEqual([expect.objectContaining({ id: `pr-46+${id}`, key: "pr-46", rounds: 1, by: "owner", message: id, item: "P46", pr: PRN(46), asked: HIS,
+      source: "discord", asked_in: t.r.msg(id).message_reference.message_id })]);
     expect(t.decided).toEqual([[`grant:pr-46:${id}`, "Grant 1 more round"]]);
     const line = t.r.relayed.find((l) => l.includes('Dane tapped "Grant 1 more round"'))!;
     expect(line).toContain("He granted pr-46 1 more fix round. Its cap is now 4.");
@@ -177,6 +193,19 @@ describe("his Grant tap writes the grant; nothing else does", () => {
     expect(t.written).toEqual([]);
   });
 
+  test("0.30.3: a grant card whose words asking are empty is a retired one too, and his tap on it writes nothing", async () => {
+    for (const empty of ["", "   "]) {
+      const t = linkRig(atCap(2), emptyGrants());
+      const id = ((await ask(t.r)) as any).message;
+      const s = t.r.state();
+      s.messages[id].grant!.asked = empty;
+      t.r.setState(s);
+      expect(retiredCard(t.r.state().messages[id])).toBe("grant");
+      expect(await t.r.tap(t.r.msg(id), t.r.ids(id)[0])).toBe(`refused: ${RETIRED_GRANT}`);
+      expect(t.written).toEqual([]);
+    }
+  });
+
   test("a grant written replaces any other open grant card for the change", async () => {
     const t = linkRig(atCap(2), emptyGrants());
     const a = ((await ask(t.r)) as any).message;
@@ -187,6 +216,107 @@ describe("his Grant tap writes the grant; nothing else does", () => {
     const s2 = t.r.state(); s2.messages[a].grant!.key = "pr-46"; s2.messages[a].outcome = undefined; s2.messages[a].buttons = true; t.r.setState(s2);
     await t.r.tap(t.r.msg(b), t.r.ids(b)[0]);
     expect(t.r.state().messages[a]).toMatchObject({ outcome: "replaced", why: GRANT_REPLACED, buttons: false });
+  });
+});
+
+// Cain 0.30.3, fix 1: the link checks what it can. An ask in Discord is his own message, read from his DM, with the
+// quoted words in it; any other ask is named on the card as Cain's quote, never "You asked".
+describe("0.30.3: where his words asking come from", () => {
+  test("in Discord: the card answers his own message, read by the link, and says he asked", async () => {
+    const t = linkRig(atCap(2), emptyGrants());
+    const his = t.r.his(HIS_MESSAGE);
+    const id = ((await ask(t.r, { replyTo: his.id })) as any).message;
+    expect(t.r.msg(id).message_reference.message_id).toBe(his.id);
+    expect(t.r.calls.some((c) => c.method === "GET" && c.path === `/channels/${DM}/messages/${his.id}`)).toBe(true);
+    expect(String(t.r.msg(id).content).startsWith(`You asked for more review rounds, in the message this answers: "${HIS}".`)).toBe(true);
+    expect(t.r.state().messages[id].grant).toMatchObject({ source: "discord", askedIn: his.id });
+  });
+
+  test("in Discord: words that aren't in his message, or a message that isn't his, are refused and nothing is posted", async () => {
+    const t = linkRig(atCap(2), emptyGrants());
+    await expect(ask(t.r, { replyTo: t.r.his("Hold it, no more rounds").id })).rejects.toThrow("aren't in that message of his");
+    await expect(ask(t.r, { asked: "Yes, three more rounds", replyTo: t.r.his(HIS_MESSAGE).id })).rejects.toThrow("aren't in that message of his");
+    // One of the bot's own messages in his DM, carrying the same words: not his.
+    const bots = t.r.snowflake();
+    t.r.posted[bots] = { id: bots, content: HIS_MESSAGE, components: [], author: { id: BOT } };
+    await expect(ask(t.r, { replyTo: bots })).rejects.toThrow("isn't one of his messages");
+    expect(t.r.posts()).toBe(0);
+  });
+
+  test("another way, from a laptop session: the card names its source and never says he asked", async () => {
+    const t = linkRig(atCap(2), emptyGrants());
+    const id = ((await ask(t.r, { from: "laptop" })) as any).message;
+    const text = String(t.r.msg(id).content);
+    expect(text.startsWith(`Cain quotes your words from a laptop session, which the link can't check: "${HIS}". The rollback keeper`)).toBe(true);
+    expect(text).not.toContain("You asked");
+    expect(t.r.msg(id).message_reference).toBeUndefined();
+    expect(t.r.state().messages[id].grant).toMatchObject({ source: "laptop" });
+    expect(t.r.state().messages[id].grant!.askedIn).toBeUndefined();
+    await t.r.tap(t.r.msg(id), t.r.ids(id)[0]);
+    expect(t.written).toEqual([expect.objectContaining({ asked: HIS, source: "laptop" })]);
+    expect(t.written[0].asked_in).toBeUndefined();
+  });
+
+  test("no source, an unknown one, or both: refused, and nothing is posted", async () => {
+    const t = linkRig(atCap(2), emptyGrants());
+    await expect(ask(t.r, { replyTo: undefined })).rejects.toThrow("say where he asked");
+    await expect(ask(t.r, { from: "page" })).rejects.toThrow("--from takes laptop");
+    await expect(ask(t.r, { from: "laptop", replyTo: t.r.his(HIS_MESSAGE).id })).rejects.toThrow("not both");
+    expect(t.r.posts()).toBe(0);
+  });
+});
+
+// Fix 2: only a string with words in it is an ask, checked before anything else.
+describe("0.30.3: his words asking must be words", () => {
+  test("true, 1, null, an empty and a blank ask are refused over HTTP, and nothing is posted", async () => {
+    for (const asked of [true, 1, null, "", "  "]) {
+      const t = linkRig(atCap(2), emptyGrants());
+      const his = t.r.his(HIS_MESSAGE);
+      const res = await overHttp(t.r, { item: "P46", change: PRN(46), rounds: 1, text: "The rollback keeper", asked, reply_to: his.id });
+      expect([asked, res.code]).not.toEqual([asked, 200]);
+      expect(JSON.stringify(res.out)).toContain("a grant card goes only after Dane himself asked for more review rounds");
+      expect(t.r.posts()).toBe(0);
+      expect(t.r.calls.some((c) => c.path === `/channels/${DM}/messages/${his.id}`)).toBe(false);   // refused before any other check
+    }
+  });
+});
+
+// Fix 3: his words as he wrote them; an em dash becomes a comma, and the card says nothing else changed.
+describe("0.30.3: his words, as he wrote them", () => {
+  test("an em dash in his message is quoted as a comma, the card says so, and nothing else changes", async () => {
+    const t = linkRig(atCap(2), emptyGrants());
+    const his = t.r.his("Yes \u2014 one more round on it");
+    const id = ((await ask(t.r, { asked: "Yes \u2014 one more round", replyTo: his.id })) as any).message;
+    const text = String(t.r.msg(id).content);
+    expect(text.startsWith(`You asked for more review rounds, in the message this answers: "Yes, one more round". (Each dash is shown as a comma; nothing else changed.) The rollback keeper`)).toBe(true);
+    expect(t.r.state().messages[id].grant!.asked).toBe("Yes, one more round");
+  });
+
+  test("words the gate would change another way refuse the card", async () => {
+    const t = linkRig(atCap(2), emptyGrants());
+    await expect(ask(t.r, { asked: "Yes, one more round on the add-on", replyTo: t.r.his("Yes, one more round on the add-on").id })).rejects.toThrow();
+    expect(t.r.posts()).toBe(0);
+  });
+});
+
+// Fix 5: the stored grant is built from the link's state and the normalised words, never from the request.
+describe("0.30.3: extra fields on /review-grant", () => {
+  test("rounds outside 1 to 3 are refused; used, cap and by are ignored, and the grant comes from the link's own state", async () => {
+    for (const rounds of [0, 4, -1, 1.5, "7"]) {
+      const t = linkRig(atCap(2), emptyGrants());
+      const res = await overHttp(t.r, { item: "P46", change: PRN(46), rounds, text: "The rollback keeper", asked: HIS, reply_to: t.r.his(HIS_MESSAGE).id });
+      expect(res.code).not.toBe(200);
+      expect(t.r.posts()).toBe(0);
+    }
+    const t = linkRig(atCap(2), emptyGrants());
+    const res = await overHttp(t.r, { item: "P46", change: PRN(46), rounds: 1, text: "The rollback keeper", asked: `  "${HIS}"  `,
+      reply_to: t.r.his(HIS_MESSAGE).id, used: 0, cap: 99, by: "cain", source: "laptop", asked_in: "1", id: "pr-46+forged", key: "pr-99", reason: "forged" });
+    expect(res.code).toBe(200);
+    const id = res.out.message;
+    expect(t.r.state().messages[id].grant).toMatchObject({ key: "pr-46", rounds: 1, used: 3, cap: 3, asked: HIS, source: "discord" });
+    await t.r.tap(t.r.msg(id), t.r.ids(id)[0]);
+    expect(t.written).toEqual([{ id: `pr-46+${id}`, key: "pr-46", rounds: 1, by: "owner", at: expect.any(String), message: id,
+      reason: "The rollback keeper", item: "P46", pr: PRN(46), asked: HIS, source: "discord", asked_in: t.r.msg(id).message_reference.message_id }]);
   });
 });
 
@@ -203,13 +333,21 @@ describe("end to end: after his tap, the review service runs round 4", () => {
     const brief = (id: string): Brief => ({ id, topic: "The rollback keeper", question: "Is this sound?", body: "Keep a way back.",
       needs_facts: false, consequential: false, seats: ["gemini"], pr: PRN(46), label: "necessary-fix", item: "P46" });
     for (const id of ["k-1", "k-2", "k-3"]) { expect(runner.admitAndQueue(brief(id))).toBeNull(); await runner.tick(); }
-    expect(runner.admitAndQueue(brief("k-4"))).toContain("More rounds come only if he himself asks");
-    // His card and tap, on the runner's own records.
-    const t = linkRig(readRounds(cfg.roundsFile!)!, readGrants(cfg.grantsFile!));
+    const refused = runner.admitAndQueue(brief("k-4"))!;
+    expect(refused).toContain("ask him nothing about rounds, risk or cuts");
+    expect(refused).not.toContain("review-grant");                            // 0.30.3: the command isn't put before him when blocked
+    // His card and tap, on the runner's own files: the link reads its rounds and grants, and its grant writer is the
+    // real one (recordGrant) on the runner's grants file. Nothing else writes that file in this test.
+    const t = linkRig(emptyRounds(), emptyGrants());
+    const own = { sync: () => {}, owner: { uid: process.getuid!(), gid: process.getgid!() } };
+    Object.assign((t.r.link as any).d, {
+      rounds: () => readRounds(cfg.roundsFile!), grants: () => readGrants(cfg.grantsFile!),
+      grant: (rec: GrantRec) => recordGrant(cfg.grantsFile!, rec, own),
+    });
     const id = ((await ask(t.r)) as any).message;
+    expect(runner.admitAndQueue(brief("k-4"))).toContain("refused");          // the card alone admits nothing
     await t.r.tap(t.r.msg(id), t.r.ids(id)[0]);
-    expect(t.written.length).toBe(1);
-    recordGrant(cfg.grantsFile!, t.written[0], { sync: () => {}, owner: { uid: process.getuid!(), gid: process.getgid!() } });
+    expect(readGrants(cfg.grantsFile!)!.grants).toEqual([expect.objectContaining({ key: "pr-46", rounds: 1, by: "owner", message: id, asked: HIS, source: "discord" })]);
     expect(runner.admitAndQueue(brief("k-4"))).toBeNull();
     await runner.tick();
     expect(countedRounds(readRounds(cfg.roundsFile!)!, "pr-46").length).toBe(4);
