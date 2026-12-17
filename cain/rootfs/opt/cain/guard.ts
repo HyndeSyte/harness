@@ -167,7 +167,7 @@ export async function postHold(label: Label, what: string, o: { url?: string; ke
 }
 
 // Round 2 of 0.20.0: root's start counts in the last 24 hours (GET-like POST /guard-count on the link's
-// port, Cain's key), for review.sh guard: ordinary (capped) and urgent (recorded, never capped).
+// port, Cain's key), for review.sh guard: ordinary and urgent, both recorded for visibility (no daily cap since 0.20.3).
 export type Counts = { other: number; urgent: number; urgentFull?: boolean } | { why: string };
 export async function fetchCounts(o: { url?: string; key?: string; keyFile?: string; ms?: number; fetch?: typeof fetch } = {}): Promise<Counts> {
   let key = o.key ?? "";
