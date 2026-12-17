@@ -8,7 +8,8 @@ Kinds of personal data: calendar event titles, places (names, street addresses, 
 names, mail content (sender, subject, body), the owner's messages, and tokens and keys.
 
 Retention outside this repository is unknown for every part: the Supervisor's and the host's App
-logs, Home Assistant backups (each App's `/data` travels in them), and what Anthropic, OpenAI, Google,
+logs, Home Assistant backups (each App's `/data` travels in them; nightly and encrypted, kept in OneDrive
+and Home Assistant's cloud copy, `RECOVERY.md`; how many are kept: unknown), and what Anthropic, OpenAI, Google,
 Discord, Cloudflare, GitHub and the map services keep.
 
 ## Open findings for the next change
