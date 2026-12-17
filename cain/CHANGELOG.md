@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.30.4
+## 0.30.5
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.30.4
+
+- Nothing changes in what Cain does. This is follow-up checking for 0.30.2, which stopped Cain holding ordinary work for a daily count.
+- A new test runs ordinary and urgent Builds and reviews through the real path the App uses to let them start, on a day that already has a dozen starts. Ordinary work goes while your plan and every review seat are above the reserve floor, and is held when the plan is below it, when the plan reading is unknown, or when one review seat is below it. Core, commitment and necessary-fix work goes in all three cases.
+- Cain's instructions and the App's docs now say "no daily cap; the App still counts starts", in place of "no daily count". They also say plainly that a start the App can't count still runs, but an ordinary Build whose hold the link can't log is refused.
+- The test of Cain's instructions now fails if they name a daily limit on starts, runs or reviews in any common wording, not just the one old sentence.
 
 ## 0.30.3
 
