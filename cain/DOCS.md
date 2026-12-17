@@ -446,11 +446,27 @@ for an unbroken run of exactly eight digits that is a valid date written year, m
 to 2099 (`20250305`), whether glued to an identifier (a letter or an underscore right before it, as in
 a web search tool's name ending in a date, `web_search_20250305`) or bare. A bare eight-digit date in
 the findings is accepted on purpose: it can't be told from a date, and it is shorter than any card
-number. Any other run of eight or more digits in the findings still blocks the round: a bare
-`12345678`, a longer or non-date run glued to an identifier (`card_4111111111111111`,
-`account_123456789012`), or a spaced card number; a Luhn-valid run of 13 to 19 digits always blocks.
-A match names its kind (or the list's line), never the text. A blocked round sends nothing and
-doesn't count toward the cap.
+number. Since 0.30.4 any other run the account-or-card pattern matches in a fix-only round's
+earlier findings is blanked to `[number]` instead of blocking the round: a bare `12345678`, a longer
+or non-date run glued to an identifier (`card_4111111111111111` goes as `card_[number]`), a spaced or
+Luhn-valid card number, or a float a reviewer quoted (`$0.30000000000000004` goes as `$0.[number]`).
+The findings are the reviewers' own words and can't be edited, so blocking protected nothing, and the
+digits still never leave. The runner does this at the one place it assembles the earlier findings
+for sending, in three steps. First it runs the email, phone and SSN-shaped patterns and your
+private-terms list over the findings as they were, before anything is blanked (a missing or broken
+list fails closed), so a blanked run can't break up what they would catch: an email address whose
+local part is a run of digits, a phone number, or a private term with digits in it still blocks the
+round, nothing sent, and the round keeps only the reasons, never the findings. Only then does it
+blank the runs, and finally it runs the whole check over the blanked text, so what is checked is
+exactly what is sent. The blanking and the check find the runs with one shared matcher, and look
+for them in each finding on its own, as each is sent (one numbered line each). In a fix-only round
+the earlier findings are therefore sent in normalized form (the canonical form the check reads:
+compatibility characters folded, invisible characters dropped, each run of spaces or line breaks one
+space), with the runs blanked. The round's record keeps how many runs were blanked (`earlier_blanked`,
+and a line in its verdicts.md), never the digits. A brief's own text is checked as before, and the
+cut check is not blanked (it needs the serious findings whole, so a digit run there, even one across
+two findings, still ends it as partly hidden). A match names its kind (or the list's line), never the text. A blocked round sends nothing
+and doesn't count toward the cap.
 
 The earlier findings come only from the runner's own record: it reads the change's previous round
 from the rounds recorded under that change's own key in its rounds file (each round by its id) and the
@@ -534,6 +550,39 @@ review-grant` answers that grants are retired. A tap on an old grant or ship-or-
 writes nothing: its buttons come off with one line saying it's retired. A Ship card for a held change
 is refused. The rest of this section, and "More rounds, granted by your tap" below, describe how those
 cards worked before 0.19.1; the code behind them goes in a later release.
+
+**Since 0.30.3** (the same rule: "If Dane himself asks for more rounds, that is his call"): your own ask
+for more rounds works again. Before, the review service refused round 4 even when you asked, because the
+only way to grant a round, your tap on the grant card, was retired with the card. Posting the grant card
+only when you yourself asked is an instruction to Cain, which he follows; the link can't tell whether a
+message of yours means "more rounds". What the link checks depends on where you asked:
+
+- In Discord: Cain names your message (`keeper.sh review-grant --reply-to <your message>`). The link reads
+  it from your DM and refuses the card unless you wrote it, it is at most 24 hours old (its Discord time
+  against the link's clock), and it isn't already recorded on a grant or on another grant card (the same
+  change may use it again only for the card that replaces its own open card). The card shows your whole
+  message as the link read it, under "Your message in Discord:", and goes as a reply to it. `--asked`
+  isn't taken there: the link refuses it, so the card never shows Cain's words for a Discord ask. A message
+  longer than 300 characters is cut with an ellipsis, and the card says so.
+- Anywhere else, for example a laptop session's note on the item (`--from laptop --asked "<your words>"`):
+  the link has no way to check those words. The card opens "Cain quotes your words from a laptop session,
+  which the link can't check:". `--from` takes only the exact word `laptop`.
+
+No card says "You asked". The message gate refuses em dashes in a card, so the link turns each run of
+them into a comma (one at the very start or end is left out) and runs of spaces and line breaks into one
+space, and the card's note says exactly which of those happened ("Dashes shown as commas, spacing tidied."),
+with no note when nothing changed; if the gate would change the words any other way, the card is refused
+with that reason. Then come what the change does, the runner's own count and what its last round left,
+with "Grant <n> more rounds" (1 to 3) and "No". Whatever the source, only your Grant tap ever grants
+rounds: the card itself grants nothing. In the grant kept in `/data/review-grants.json`, the counts, the
+change key and the ids (the card's message and your Discord message) come from the link's own state; the
+reason, and a laptop quote, come from Cain's request after the checks above. For a Discord ask the grant
+keeps the text the link read from your message. Everything below about the grant card holds (it is
+checked again at your tap, one open card a change, it expires at the next morning check-in), except that
+it no longer mentions shipping with a risk, which stays retired: after the last granted round Cain sorts
+it by your rule as after any last round, and a change with something serious left is held with one line
+to you. A grant card from before 0.19.1 carries no words of yours and stays retired. Cain still never asks
+or suggests more rounds.
 
 Before 0.19.1: if the third still leaves something serious, the
 runner itself sends you one card: what the piece is, the serious finding in one line, and "Hold it"
@@ -675,9 +724,9 @@ only in the tests' own mode (`CAIN_TEST_MODE`), which the App never sets, and th
 every run while that variable is set. `/opt/cain/review.sh guard` prints its reading in two lines, and the morning
 check-in hands Cain the same two lines for his daily usage row.
 
-What holds ordinary work (since 0.20.0; no daily count since 0.20.3). An `other` Build run or review
+What holds ordinary work (since 0.20.0; since 0.20.3 no daily cap; the App still counts starts). An `other` Build run or review
 starts when the usage guard's reserve floor allows it: the plan reading below and each review seat's
-month-to-date spend against its monthly cap. There is no daily count of ordinary runs: until 0.20.3 a
+month-to-date spend against its monthly cap. There is no daily cap; the App still counts starts: until 0.20.3 a
 fifth `other` start in 24 hours was refused whatever the readings said; that limit is gone, and a fifth,
 tenth or fiftieth ordinary start in a day runs when the floor allows it.
 
@@ -699,7 +748,7 @@ tenth or fiftieth ordinary start in a day runs when the floor allows it.
   user, so his own session could write any figure there: Claude Code's permission rules are not the
   boundary here (his managed settings deny his edit tool on the file, but that doesn't stop a shell
   command). So the reading can only hold work: `other` passes only when the reading says more than the
-  floor is left (and each seat is above it too). Since 0.20.3 no daily count stands behind it, so a forged
+  floor is left (and each seat is above it too). Since 0.20.3 no daily cap stands behind it (the App still counts starts), so a forged
   figure could let ordinary Builds through without a daily limit; the seats' monthly caps, which root
   keeps, still bound review spend. It counts as below the floor (holds)
   when the file is missing, isn't a regular file owned by Cain's user (a symlink, a pipe or a device), is

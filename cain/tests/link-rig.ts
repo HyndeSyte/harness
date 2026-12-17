@@ -207,7 +207,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   };
   // Dane's own message in the DM, optionally a Discord reply to one of the bot's.
   const his = (content: string, replyTo?: string) => {
-    const msg = { id: snowflake(), content, components: [], author: { id: OWNER },
+    const msg = { id: snowflake(), content, components: [], author: { id: OWNER }, timestamp: new Date(t.now).toISOString(),
       ...(replyTo ? { message_reference: { type: 0, message_id: replyTo, channel_id: DM } } : {}) };
     posted[msg.id] = msg;
     return msg;
