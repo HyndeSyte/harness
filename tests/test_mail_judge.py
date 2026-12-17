@@ -751,3 +751,49 @@ def test_a_passed_over_email_is_counted_apart_from_the_calls(rig):
     r.read()                                       # no new mail: the failure clears, only the count shows
     st = r.mj.status()
     assert st["stopped"] is None and st["unanswered"] == 1 and not inputs.down(r.ledger.inputs()[INPUT])
+
+
+# -- the outside reviews of pull requests 238 and 239, second round -----------------------------------------
+
+class _Refusing:
+    """imaplib's own connection, as far as a sign-in: it turns the login down with imaplib's own error."""
+    def __init__(self, said):
+        self.said = said
+
+    def login(self, address, password):
+        raise mail_dates.imaplib.IMAP4.error(self.said)
+
+    def logout(self):
+        pass
+
+    def shutdown(self):
+        pass
+
+
+@pytest.mark.parametrize("said, detail", [
+    ("[AUTHENTICATIONFAILED] Invalid credentials (Failure)", "refused"),
+    ("[ALERT] Please log in via your web browser: https://support.example (Failure)", "web"),
+])
+@pytest.mark.parametrize("where", ["factory", "login"])
+def test_a_sign_in_gmail_turns_down_takes_mail_dates_path_and_is_not_told_twice(rig, said, detail, where):
+    """Review of 238, second round: a sign-in Gmail refuses on open is imaplib's own error, not OSError. It is
+    read the way mail_dates reads its own sign-in failures (refused or web), and the mail input tells him that
+    at once, so the trial raises no second notice of it, however long it lasts."""
+    r = rig([msg(1, "One")])
+    assert mail_dates.failure(mail_dates.imaplib.IMAP4.error(said)) == detail     # mail_dates' own reading
+
+    def factory(address, password):
+        if where == "factory":
+            raise mail_dates.imaplib.IMAP4.error(said)
+        return Mailbox(address, password, connect=lambda: _Refusing(said))
+
+    r.mj.mailbox = factory
+    watch = inputs.Watch(r.ledger, None, tz="America/New_York", active={inputs.MAIL_JUDGE: lambda: True})
+    for _ in range(30):                                                # seven and a half hours of them
+        r.read()
+    st = r.mj.status()
+    assert st["stopped"]["why"] == STOPPED["mail"] and r.engine.asked == []
+    assert INPUT not in r.ledger.inputs() or not inputs.down(r.ledger.inputs()[INPUT])
+    assert watch.tell(OWNER) == 0
+    assert r.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind='mail_judge_failed'").fetchone()[0] == 0
+    assert (st["spent_usd"], st["held_usd"]) == (0.0, 0.0)

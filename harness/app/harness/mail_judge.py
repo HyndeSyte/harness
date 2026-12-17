@@ -23,9 +23,10 @@ refused, cut off or malformed, is a failure, never a call: its charge is kept, i
 waits before that email so a later read asks again. One email is asked at most MAX_ANSWER_TRIES reads in a row;
 after that it is recorded as "unanswered" (no call, never scored) and the cursor moves past it, so one email
 can't stall the trial or keep paying. A passed-over email is counted on the status page, apart from the calls
-(status()["unanswered"]), and is not sent to him as a notice: the read that passes it over may still show the
-failure, and the next read that goes through clears it. Only a failure that lasts (a model that answers no
-email usefully) reaches him (inputs.py).
+(status()["unanswered"]), and is not sent to him as a notice. He is told only if every read fails for hours
+(inputs.py): any read with no error, an empty read with no new mail included, clears the failure. So a model
+that fails each email while mail is sparse is never told to him: it shows only in the unanswered count on the
+status page.
 
 Spend: each read first sets aside, in the ledger, the most its model attempts can cost (worst_usd, retries
 counted), and the model is asked no more often than that. A read the process didn't live to finish, and an
