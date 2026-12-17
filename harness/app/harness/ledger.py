@@ -218,6 +218,19 @@ CREATE TABLE IF NOT EXISTS mail_dates(
   created_at TEXT NOT NULL,
   at TEXT
 );
+CREATE TABLE IF NOT EXISTS mail_calls(
+  key TEXT PRIMARY KEY,
+  outcome TEXT NOT NULL,
+  verdict TEXT
+);
+CREATE TABLE IF NOT EXISTS mail_pending(
+  key TEXT PRIMARY KEY,
+  uid INTEGER NOT NULL,
+  validity TEXT NOT NULL,
+  judged_at TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  acted TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS family_rules(
   said TEXT PRIMARY KEY,
   kind TEXT NOT NULL,

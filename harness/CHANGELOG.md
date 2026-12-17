@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.6
+
+- **Nothing you'll notice yet: the mail trial's judging, part 1 of 2.** The read-only trial of what each email asks of you comes back with its fixes, in two parts so each can be reviewed whole. This part adds the judging and its checks, with nothing calling it yet: no setting turns it on, it reads no mail and asks no model. The second part adds the `mail_judge` setting and its line on the status page.
+- **An answer that can't be used is never a call, and one email can't stall it.** Only an answer with exactly the three parts of a call, each of the right sort, is kept as a call. Any other answer is asked again on the next read; after three reads in a row with no usable answer, that email is passed over, counted apart, and the trial goes on. Each call is checked once, and a failure while the trial is off is only logged.
+
 ## 0.28.5
 
 - USDA farm program bulk mail no longer lands on the calendar.
