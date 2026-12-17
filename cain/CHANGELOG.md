@@ -1,10 +1,15 @@
 # Changelog
 
-## 0.30.2
+## 0.30.3
 
 - When you ask for more review rounds on a change yourself, it now works. Your review rule says extra rounds are your call, but since Nov 26 the review service refused any fourth round, so your "Yes, one more round" on the recovery page on Dec 16 couldn't happen.
 - After you ask, in Discord or on your laptop, you get one card that quotes your words, with "Grant 1 more round" (up to 3) and "No". Only your tap grants the rounds; then the review runs.
 - Cain still never asks or suggests more rounds himself: a card can't go out without your own words asking. Old grant cards from before Nov 27 stay switched off.
+
+## 0.30.2
+
+- Cain no longer holds ordinary builds and reviews for the next day. Since 0.20.3 nothing in the App limits them to 4 a day, but Cain's own instructions still said so, and Cain obeyed them: on Dec 17 three review rounds and fix jobs that could have run that morning were queued for the next day. His instructions now say what the App does: only the usage guard's reserve floor holds ordinary work, and the day's count is for his usage line only.
+- A test now ties the two together: it fails if Cain's instructions name a daily limit on ordinary work, and it checks that the guard decides on the floor alone.
 
 ## 0.30.1
 
