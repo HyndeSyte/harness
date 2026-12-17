@@ -709,7 +709,7 @@ describe("Cain 0.28.2: every Needs you row reads as a current question", () => {
     expect(r.buttons(retry)).toEqual(["Try again"]);
     expect(retiredCard(m[retry])).toBeNull();
     expect(m[id(1)]).toMatchObject({ outcome: "expired", why: "This choice is retired: a change with something serious left after its last review is held, and nothing was recorded." });
-    expect(m[id(2)]).toMatchObject({ outcome: "expired", why: "Extra review rounds are retired, so nothing was granted." });
+    expect(m[id(2)]).toMatchObject({ outcome: "expired", why: "This old grant card is retired, so nothing was granted." });
     for (const k of [3, 4, 5, 6, 7, 8]) expect([k, m[id(k)].outcome]).toEqual([k, undefined]);
     expect(Object.entries(r.state().messages).filter(([, x]) => C.listedInNeedsYou(x, r.t.now)).map(([k]) => k).sort()).toEqual([...[3, 4, 5, 6, 7, 8].map(id), retry].sort());
     // The predicate itself, and its place: after the pulls and item-closed checks, so those keep their own reasons.
