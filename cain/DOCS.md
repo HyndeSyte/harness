@@ -465,7 +465,15 @@ compatibility characters folded, invisible characters dropped, each run of space
 space), with the runs blanked. The round's record keeps how many runs were blanked (`earlier_blanked`,
 and a line in its verdicts.md), never the digits. A brief's own text is checked as before, and the
 cut check is not blanked (it needs the serious findings whole, so a digit run there, even one across
-two findings, still ends it as partly hidden). A match names its kind (or the list's line), never the text. A blocked round sends nothing
+two findings, still ends it as partly hidden). A run that also fits the phone or SSN-shaped pattern blocks
+rather than blanks, since those are checked first: a phone number written with spaces, dots, dashes or
+brackets, or with a plus sign (`+1` and the digits), blocks the round. A bare ten-digit run with none of
+those fits neither phone pattern, so it is blanked like any other run. Since 0.30.6 the runner keeps a
+digest of the private-terms list the findings were prepared under, and just before it sends it compares
+that with the list as it is now: when the list changed, it prepares the findings again from the previous
+round's own record, the same three steps, so a term added after the round was taken is checked against the
+findings as they were (a rounds file it can't read, or findings that no longer match what was kept, block
+the round too). A match names its kind (or the list's line), never the text. A blocked round sends nothing
 and doesn't count toward the cap.
 
 The earlier findings come only from the runner's own record: it reads the change's previous round

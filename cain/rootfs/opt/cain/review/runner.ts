@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { CAIN_UID, readOwned } from "../owned.ts";
 import { keptReviewed, type Reviewed, writeReviewed } from "../reviewed.ts";
 import {
-  FINAL, JUDGES, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, prepareEarlier, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
+  FINAL, JUDGES, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, prepareEarlier, termsDigest, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun,
 } from "./core.ts";
 import type { SeatFn } from "./seats/common.ts";
@@ -335,8 +335,9 @@ export class Runner {
     // runSeat sends. Held, the round keeps only the reasons, never the findings, and advance() blocks it as an
     // earlierCheck failure: counted now, then blocked, so it doesn't count.
     if (a.kind === "fixes") {
-      const e = prepareEarlier(this.earlierFindings(rounds, a.key), this.terms());
-      if (e.ok) { r.earlier = e.earlier; r.earlier_blanked = e.blanked; }
+      const terms = this.terms();
+      const e = prepareEarlier(this.earlierFindings(rounds, a.key), terms);
+      if (e.ok) { r.earlier = e.earlier; r.earlier_blanked = e.blanked; r.earlier_terms = termsDigest(terms); }
       else r.earlier_held = e.why;
     }
     // The round is kept before the review is queued: a stop between the two counts a round that never
@@ -532,8 +533,11 @@ export class Runner {
   // Read only from the runner's own files: the rounds recorded under this change's own key in the rounds file
   // (each round by its id; Cain 0.18.1: not a linked change's) and the queue record that round left, which
   // must be that round of this change. Nothing a brief or request carries reaches them.
-  private earlierFindings(rounds: Rounds, key: string): string[] {
-    const own = (rounds.changes[key]?.rounds ?? []).filter((x) => !x.blocked).sort((a, b) => a.at.localeCompare(b.at)).reverse();
+  // before (Cain 0.30.6): a round's own id, to read only the rounds kept before it, as when it was taken.
+  private earlierFindings(rounds: Rounds, key: string, before?: string): string[] {
+    let kept = rounds.changes[key]?.rounds ?? [];
+    if (before !== undefined) { const i = kept.findIndex((x) => x.id === before); kept = i < 0 ? [] : kept.slice(0, i); }
+    const own = kept.filter((x) => !x.blocked).sort((a, b) => a.at.localeCompare(b.at)).reverse();
     for (const x of own) {
       const prev = loadReview(this.cfg.queueDir, x.id);
       if (!prev || prev.id !== x.id || prev.change !== key || prev.status === "blocked: privacy") continue;
@@ -542,6 +546,24 @@ export class Runner {
       if (list.length) return list.slice(0, 30);
     }
     return [];
+  }
+  // Cain 0.30.6: at send time, a fix-only round whose private-terms list changed since its earlier findings were
+  // prepared has them prepared again from the originals (the previous round's own record, read as at admission)
+  // with the list as it is now: every non-account rule over the findings as they were, then the blanking, then the
+  // full check. So a term added after admission that overlaps a digit run blanked there still blocks the round.
+  // Fails closed: a rounds file it can't read, or originals that no longer blank to what was kept, block it too.
+  // null: the findings kept may go (the digest is brought up to date).
+  private recheckEarlier(r: Review): string[] | null {
+    const terms = this.terms();
+    const now = termsDigest(terms);
+    if (r.earlier_terms === now) return null;
+    const rounds = this.cfg.roundsFile ? readRounds(this.cfg.roundsFile) : null;
+    if (!rounds || !r.change) return ["the review rounds file can't be read, so the earlier findings can't be checked again against the private-terms list as it is now"];
+    const e = prepareEarlier(this.earlierFindings(rounds, r.change, r.id), terms);
+    if (!e.ok) return e.why;
+    if (JSON.stringify(e.earlier) !== JSON.stringify(r.earlier ?? [])) return ["the earlier findings changed since the round was taken, so they can't be checked again as they were"];
+    r.earlier_terms = now;
+    return null;
   }
   // A finished round, kept in the rounds file once: answered, or lost (no seat answered: it still counts);
   // a round blocked for privacy sent nothing and doesn't count. The cap's last round owes the owner one
@@ -667,6 +689,10 @@ export class Runner {
     const g = reviewCheck(r, this.terms());
     if (!g.ok) return this.block(r, g.why);
     if (r.round_kind === "fixes" && r.earlier_held?.length) return this.block(r, r.earlier_held);
+    if (r.round_kind === "fixes" && !r.cut) {
+      const why = this.recheckEarlier(r);
+      if (why) return this.block(r, why);
+    }
     const e = earlierCheck(r.round_kind === "fixes" || r.cut ? r.earlier : undefined, this.terms(), { joined: !!r.cut });
     if (!e.ok) return this.block(r, e.why);
     for (let pass = 0; pass < 4; pass++) {

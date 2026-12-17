@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.30.6
+
+- Follow-up checking for 0.30.5. A fix-only review round now reads your private-terms list again just before it sends. If the list changed since the round was taken, the earlier findings are checked again as they were, before any number is replaced, so a term you add in that window still blocks the round, nothing sent.
+- A bare run of ten digits in the earlier findings, with no spaces, dots, dashes, brackets or plus sign, is replaced with [number] like any other long number. Written as a phone number, with spaces, dots, dashes, brackets or a plus sign, it blocks the round. The docs now say so.
+- New tests: each earlier finding goes on its own numbered line, a long number elsewhere in a finding is replaced even when the finding is blocked for something else, and the review tests hold no real-looking email address.
+
 ## 0.30.5
 
 - A fix-only review round no longer stops because an earlier reviewer quoted a long number. Before, a finding like "the total prints $0.30000000000000004" blocked every later round of that pull request for privacy, and those findings can't be edited.

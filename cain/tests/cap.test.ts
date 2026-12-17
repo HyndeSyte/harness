@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LABELS as CORE_LABELS, accountRuns, blankEarlierNumbers, earlierCheck, luhnCard, normalizeText, prompt, parseBrief, resultJson, roundLine, seriousLeft, validateAnswer, verdictsMd, type Brief } from "../rootfs/opt/cain/review/core.ts";
+import { LABELS as CORE_LABELS, accountRuns, blankEarlierNumbers, earlierCheck, luhnCard, normalizeText, outbound, prepareEarlier, prompt, parseBrief, resultJson, roundLine, seriousLeft, validateAnswer, verdictsMd, type Brief } from "../rootfs/opt/cain/review/core.ts";
 import { DEFAULTS, Runner, loadReview, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
 import { admit, countedRounds, decisionOf, emptyRounds, readRounds, type DecisionRec } from "../rootfs/opt/cain/review/rounds.ts";
 import type { SeatAnswer, SeatFn, SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
@@ -58,6 +58,9 @@ const DATE = `${D(2, 1)}${D(0, 1)}${D(2, 1)}${D(5, 1)}${D(0, 1)}${D(3, 1)}${D(0,
 const SPACED = (run: string) => run.match(/.{1,4}/g)!.join(" ");
 const SSN = `${D(1, 3)}-${D(4, 2)}-${D(6, 4)}`;
 const PHONE = `${D(5, 3)}-${D(8, 3)}-${D(7, 4)}`;
+// Cain 0.30.6: the email fixtures are built at runtime too, so this file holds no literal address.
+const AT_SIGN = String.fromCharCode(64);
+const EMAIL = ["someone", "example.com"].join(AT_SIGN);
 const unexcused = (sent: string[]) => sent.flatMap((f) => accountRuns(normalizeText(f)).filter((r) => !r.excused));
 
 describe("A: the runner counts rounds per change and refuses past the cap", () => {
@@ -127,7 +130,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(earlierCheck(["Gemini: the form shows 123-45-6789"], TERMS)).toEqual({ ok: false, why: ["an SSN-shaped number in the earlier findings"] });
   });
   test("earlierCheck still blocks an email address in the earlier findings", () => {
-    expect(earlierCheck(["Gemini: mail someone@example.com"], TERMS)).toEqual({ ok: false, why: ["an email address in the earlier findings"] });
+    expect(earlierCheck([`Gemini: mail ${EMAIL}`], TERMS)).toEqual({ ok: false, why: ["an email address in the earlier findings"] });
   });
   test("earlierCheck still blocks a bare eight-digit run, a run that isn't a date, and a spaced card number", () => {
     const acct = { ok: false, why: ["an account or card number in the earlier findings"] };
@@ -251,7 +254,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
   });
   test("an email, a phone number, an SSN-shaped number or a private term in the earlier findings still blocks, nothing sent, beside a blanked run", async () => {
     const cases = [
-      ["em", `Mail someone@example.com the ${FLOAT} total.`, "an email address in the earlier findings"],
+      ["em", `Mail ${EMAIL} the ${FLOAT} total.`, "an email address in the earlier findings"],
       ["ph", `Call ${PHONE} about the ${FLOAT} total.`, "a phone number in the earlier findings"],
       ["ss", `The form shows ${SSN} and the ${FLOAT} total.`, "an SSN-shaped number in the earlier findings"],
       ["pt", `The note names Acme Corp and the ${FLOAT} total.`, "private term on line 2 of the list, in the earlier findings"],
@@ -277,19 +280,28 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
   const LOCAL = `alice${D(1, 2)}${D(2, 3)}${D(5, 3)}`;                // a local part ending in eight digits
   const TERM = `Vault ${D(3, 9)}`;                                       // a private term with nine digits in it
   const INTL = `+${D(4, 2)} ${D(2, 2)} ${D(7, 4)} ${D(9, 4)}`;
+  // Cain 0.30.6: each overlap fixture also carries a separate float elsewhere in the same finding; the float is
+  // blanked by the blanking step while the overlap still blocks the round.
+  const TAIL = ` and the ${FLOAT} total.`;
   for (const [id, name, words, why, digits] of [
-    ["oe", "an email whose local part ends in a run that is blanked", `Mail ${LOCAL}@example.com about it.`, "an email address in the earlier findings", D(1, 2) + D(2, 3)],
-    ["ot", "a private term whose digits are a run that is blanked", `The config names ${TERM} in full.`, "private term on line 3 of the list, in the earlier findings", D(3, 9)],
-    ["op", "a spaced phone number, itself a run that is blanked", `Call ${D(5, 3)} ${D(8, 3)} ${D(7, 4)} about it.`, "a phone number in the earlier findings", `${D(8, 3)} ${D(7, 4)}`],
-    ["oi", "an international phone number, mostly a run that is blanked", `Call ${INTL} about it.`, "a phone number in the earlier findings", `${D(7, 4)} ${D(9, 4)}`],
+    ["oe", "an email whose local part ends in a run that is blanked", `Mail ${LOCAL}${AT_SIGN}example.com about it${TAIL}`, "an email address in the earlier findings", D(1, 2) + D(2, 3)],
+    ["ot", "a private term whose digits are a run that is blanked", `The config names ${TERM} in full${TAIL}`, "private term on line 3 of the list, in the earlier findings", D(3, 9)],
+    ["op", "a spaced phone number, itself a run that is blanked", `Call ${D(5, 3)} ${D(8, 3)} ${D(7, 4)} about it${TAIL}`, "a phone number in the earlier findings", `${D(8, 3)} ${D(7, 4)}`],
+    ["oi", "an international phone number, mostly a run that is blanked", `Call ${INTL} about it${TAIL}`, "a phone number in the earlier findings", `${D(7, 4)} ${D(9, 4)}`],
     // The account pattern refuses a hyphen beside or inside a run, so no blanked run can reach an SSN-shaped
     // number: this one sits right beside a card number that is blanked.
-    ["os", "an SSN-shaped number beside a blanked card number", `The form shows ${SSN} ${SPACED(CARD)} in full.`, "an SSN-shaped number in the earlier findings", SSN],
+    ["os", "an SSN-shaped number beside a blanked card number", `The form shows ${SSN} ${SPACED(CARD)} in full${TAIL}`, "an SSN-shaped number in the earlier findings", SSN],
   ] as const) {
     test(`${name}: checked before the blanking, it blocks the round, nothing sent to any seat, nothing kept`, async () => {
       const terms = `${TERMS}${TERM}\n`;
       // Checked only after blanking (the bug this guards against), each but the SSN-shaped one would go out.
       if (id !== "os") expect(earlierCheck(blankEarlierNumbers([words]).earlier, terms)).toEqual({ ok: true });
+      // The separate float is blanked by the blanking step, while the overlap still blocks the whole round.
+      const b = blankEarlierNumbers([words]);
+      expect(b.earlier[0]).toContain("the 0.[number] total.");
+      expect(b.earlier[0]).not.toContain(FLOAT.slice(2));
+      expect(b.blanked).toBeGreaterThanOrEqual(1);
+      expect(prepareEarlier([words], terms)).toEqual({ ok: false, why: [why] });
       const t = runnerRig({ seat: answerWith(words) });
       writeFileSync(t.cfg.termsFile, terms);
       t.runner.admitAndQueue(brief({ id: `${id}-1` }));
@@ -302,9 +314,97 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
       expect(t.calls.length).toBe(1);                                   // the first round only: nothing sent to any seat
       expect(r.earlier).toBeUndefined();                                // no findings kept, blanked or not
       expect(JSON.stringify(r)).not.toContain(digits);
+      expect(JSON.stringify(r)).not.toContain(FLOAT.slice(2));
       expect(countedRounds(t.rounds(), "pr-40").length).toBe(1);        // blocked, so it doesn't count, as before
     });
   }
+  // Cain 0.30.6: the private-terms list is read again at send time. A term added after the round was taken is
+  // checked against the earlier findings as they were, not only against the blanked text.
+  test("a term added between admission and send that overlaps a blanked run blocks the round, nothing sent", async () => {
+    const t = runnerRig({ seat: answerWith(`The config names ${TERM} in full.`, `The total prints ${FLOAT}.`) });
+    t.runner.admitAndQueue(brief({ id: "tl-1" }));
+    await t.runner.tick();
+    expect(t.runner.admitAndQueue(brief({ id: "tl-2", body: "Fix: gone." }))).toBeNull();
+    // Admitted under the old list: the run in the term was blanked, so the term alone no longer matches the text kept.
+    expect(t.get("tl-2").earlier).toEqual(["Gemini: The config names Vault [number] in full.", "Gemini: The total prints 0.[number]."]);
+    writeFileSync(t.cfg.termsFile, `${TERMS}${TERM}\n`);
+    expect(earlierCheck(t.get("tl-2").earlier, `${TERMS}${TERM}\n`)).toEqual({ ok: true });   // the blanked text alone would pass
+    await t.runner.tick();
+    const r = t.get("tl-2");
+    expect(r.status).toBe("blocked: privacy");
+    expect(r.blocked_why).toEqual(["private term on line 3 of the list, in the earlier findings"]);
+    expect(t.calls.length).toBe(1);                                     // nothing sent to any seat
+    expect(countedRounds(t.rounds(), "pr-40").length).toBe(1);
+  });
+  test("a list changed between admission and send by an unrelated term: the findings are prepared again and go out as kept", async () => {
+    const t = runnerRig({ seat: answerWith(`The total prints ${FLOAT}.`) });
+    t.runner.admitAndQueue(brief({ id: "tu-1" }));
+    await t.runner.tick();
+    t.runner.admitAndQueue(brief({ id: "tu-2", body: "Fix: rounded." }));
+    const before = t.get("tu-2").earlier_terms;
+    writeFileSync(t.cfg.termsFile, `${TERMS}Globex\n`);
+    await t.runner.tick();
+    const r = t.get("tu-2");
+    expect(r.status).not.toBe("blocked: privacy");
+    expect(t.calls.length).toBe(2);
+    expect(t.calls[1].brief.earlier).toEqual(["Gemini: The total prints 0.[number]."]);
+    expect(r.earlier_terms).not.toBe(before);                           // brought up to date with the list now
+  });
+  test("a list changed between admission and send while the rounds file can't be read: blocked, nothing sent", async () => {
+    const t = runnerRig({ seat: answerWith(`The total prints ${FLOAT}.`) });
+    t.runner.admitAndQueue(brief({ id: "tr-1" }));
+    await t.runner.tick();
+    t.runner.admitAndQueue(brief({ id: "tr-2", body: "Fix: rounded." }));
+    writeFileSync(t.cfg.termsFile, `${TERMS}Globex\n`);
+    writeFileSync(t.cfg.roundsFile!, "not json");
+    await t.runner.tick();
+    expect(t.get("tr-2").status).toBe("blocked: privacy");
+    expect(t.calls.length).toBe(1);
+  });
+  // Cain 0.30.6: a bare ten-digit run (no spaces, dots, dashes or brackets, no +) fits neither phone pattern, so
+  // it is blanked like any other run; the same digits written as a phone number block the round.
+  test("a bare ten-digit run in the earlier findings is blanked, not blocked; written as a phone number it blocks", async () => {
+    const BARE = `${D(5, 3)}${D(8, 3)}${D(7, 4)}`;
+    const t = runnerRig({ seat: answerWith(`Call ${BARE} about it.`) });
+    t.runner.admitAndQueue(brief({ id: "tn-1" }));
+    await t.runner.tick();
+    t.runner.admitAndQueue(brief({ id: "tn-2", body: "Fix: gone." }));
+    await t.runner.tick();
+    expect(t.get("tn-2").status).not.toBe("blocked: privacy");
+    expect(t.calls[1].brief.earlier).toEqual(["Gemini: Call [number] about it."]);
+    expect(t.get("tn-2").earlier_blanked).toBe(1);
+    expect(JSON.stringify(t.calls[1].brief)).not.toContain(BARE);
+    for (const phone of [`+1${BARE}`, `+1 ${BARE}`, `(${D(5, 3)}) ${D(8, 3)}-${D(7, 4)}`, `${D(5, 3)}.${D(8, 3)}.${D(7, 4)}`, `${D(5, 3)} ${D(8, 3)} ${D(7, 4)}`])
+      expect(prepareEarlier([`Call ${phone} about it.`], TERMS)).toEqual({ ok: false, why: ["a phone number in the earlier findings"] });
+  });
+  // Cain 0.30.6: the prompt keeps each earlier finding on its own numbered line, so no digit run can join across two.
+  test("the assembled prompt keeps each earlier finding on its own numbered line", async () => {
+    const t = runnerRig({ seat: answerWith(`It ends with ${D(4, 4)}`, `${D(6, 4)} starts this one`, `Line one\nline two ${D(2, 3)}\r\n${D(3, 3)} more`) });
+    t.runner.admitAndQueue(brief({ id: "nl-1" }));
+    await t.runner.tick();
+    t.runner.admitAndQueue(brief({ id: "nl-2", body: "Fix: gone." }));
+    await t.runner.tick();
+    expect(t.calls.length).toBe(2);
+    const sent = t.calls[1].brief.earlier!;
+    expect(sent.length).toBe(3);
+    for (const role of ["reviewer", "facts", "stand-in", "facts-stand-in"] as const) {
+      const user = prompt(t.calls[1].brief, role).user;
+      const block = /<earlier>\n([\s\S]*)\n<\/earlier>/.exec(user)![1];
+      const lines = block.split("\n");
+      expect(lines).toEqual(sent.map((e, i) => `${i + 1}. ${e}`));
+      lines.forEach((l, i) => expect(l.startsWith(`${i + 1}. Gemini: `)).toBe(true));
+      expect(unexcused(lines)).toEqual([]);
+      expect(unexcused([block.replace(/\n/g, " ")])).toEqual([]);      // read as one text, no run crosses a line
+    }
+    // The same straight from outbound(): one numbered line per finding, whatever the findings hold.
+    const o = outbound(brief(), { earlier: ["a", "b", "c"] });
+    expect(prompt(o, "reviewer").user).toContain("<earlier>\n1. a\n2. b\n3. c\n</earlier>");
+  });
+  // Cain 0.30.6: no literal email address in this file: every email fixture is built at runtime.
+  test("this test file holds no literal email address", () => {
+    const own = readFileSync(import.meta.path, "utf8");
+    expect(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(own)).toBe(false);
+  });
   test("two findings that end and begin with an excused date go out: a run is looked for in each finding, as each is sent", async () => {
     const t = runnerRig({ seat: answerWith(`Pinned to web_search_${DATE}`, `${DATE} is the version.`) });
     t.runner.admitAndQueue(brief({ id: "xd-1" }));

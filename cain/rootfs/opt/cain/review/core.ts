@@ -338,6 +338,14 @@ export function prepareEarlier(earlier: string[], termsText: string | null): { o
   return { ok: true, ...e };
 }
 
+// Cain 0.30.6: the private-terms list as it was when a fix-only round's earlier findings were prepared, as a
+// digest (never the terms). At send time the runner compares it with the list as it is now; when they differ it
+// prepares the findings again from the originals (prepareEarlier), so a term added after admission is checked
+// against the findings as they were, not only against the blanked text. A missing list has its own digest.
+export function termsDigest(termsText: string | null): string {
+  return termsText === null ? "none" : "sha256:" + createHash("sha256").update(termsText).digest("hex");
+}
+
 export const ID_PRIVATE = "the id itself matched";
 export const HIDDEN_ID = "(id withheld)";
 // The id as it may be shown in a log, a relay line or a status: never one that
@@ -618,6 +626,8 @@ export type Review = {
   // Cain 0.30.4, second round: why its earlier findings, checked as they were before any run was blanked,
   // can't go out (prepareEarlier). Set, the round keeps no earlier findings and advance() blocks it.
   earlier_held?: string[];
+  // Cain 0.30.6: the digest of the private-terms list its earlier findings were last prepared under (termsDigest).
+  earlier_terms?: string;
   // Cain 0.18.0: the owner's grants that raised its cap (cap is then base_cap plus their rounds), as the
   // runner read them when it took the brief.
   granted?: { rounds: number; at: string }[]; base_cap?: number;
