@@ -179,6 +179,52 @@ def render_page(app: SetupApp, user_id: str, user_name: str, flash: str = "") ->
         # Round 1 of #117's review: of those, the ones whose plain line to him was refused for good or aged out.
         parts.append(f'<div class="no">⚠ owner_unreachable: {_e(st["owner_unreachable"])}. The line saying a '
                      'request couldn\'t be shown didn\'t reach you either.</div>')
+    judged = st.get("mail_judge") or {}
+    if judged.get("on") or judged.get("outcomes"):
+        # Counts and times only: what each email was judged to ask of him, and what the signs he left say of those
+        # calls. No email is named. What stopped it is said, so "on" never stands for a trial that isn't running.
+        calls, held, tally = judged.get("outcomes") or {}, judged.get("verdicts") or {}, judged.get("tally") or {}
+
+        def when(v) -> str:
+            return f'{_e(str(v)[:16].replace("T", " "))} UTC' if v else "not yet"
+
+        unanswered = calls.get("unanswered", 0)       # passed over after unusable answers: no call, never checked
+        parts.append(f'<div class="muted">Mail trial (read only{"" if judged.get("on") else ", off"}): '
+                     f'{_e(sum(calls.values()) - unanswered)} judged: {_e(calls.get("needs_you", 0))} need you, '
+                     f'{_e(calls.get("calendar", 0))} for the calendar, {_e(calls.get("file", 0))} to file, '
+                     f'{_e(calls.get("leave", 0))} left alone.'
+                     + (f' {_e(unanswered)} passed over: Claude\'s answer couldn\'t be used three reads in a row.'
+                        if unanswered else '') + '</div>')
+        parts.append(f'<div class="muted">Checked {_e(sum(held.values()))} after three days against the signs you '
+                     f'left (a reply or star after the call, or a date found in it). Signs are hints, '
+                     f'not proof: {_e(held.get("fits", 0))} for the call, {_e(held.get("against", 0))} against it, '
+                     f'{_e(held.get("unsure", 0))} with no sign either way. {_e(judged.get("pending", 0))} waiting '
+                     f'to be checked.</div>')
+        parts.append(f'<div class="muted">Last good read of the mailbox: {when(judged.get("read_ok"))}. Last '
+                     f'check: {when(judged.get("scored"))}. ${_e(judged.get("spent_usd", 0))} spent and '
+                     f'${_e(judged.get("held_usd", 0))} set aside for charges that can\'t be known, of '
+                     f'${_e(judged.get("limit_usd", 0))} this month.</div>')
+        stopped = judged.get("stopped") or {}
+        if judged.get("on") and stopped.get("why"):
+            parts.append(f'<div class="no">⚠ The mail trial isn\'t judging since {when(stopped.get("since"))}: '
+                         f'{_e(stopped["why"])}.</div>')
+        said = {"acted": "you replied to it or starred it", "date_found": "a date was found in it",
+                "untouched": "untouched", "acted_before": "already replied to or starred when judged",
+                "gone": "no longer in the inbox", "left": "left alone", "lost": "the mailbox was rebuilt",
+                "expired": "not checked in time"}
+        for name, n in sorted(tally.items()):
+            outcome, kind, verdict, why = (name.split("|") + [""] * 4)[:4]
+            if verdict in ("fits", "against"):
+                parts.append(f'<div class="muted">· {"for" if verdict == "fits" else "against"} the call '
+                             f'{_e(outcome)} ({_e(kind)}), {_e(said.get(why, why))}: {_e(n)}</div>')
+        none: dict = {}
+        for name, n in tally.items():
+            outcome, kind, verdict, why = (name.split("|") + [""] * 4)[:4]
+            if verdict == "unsure":
+                none[why] = none.get(why, 0) + n
+        if none:
+            parts.append('<div class="muted">· no sign either way: '
+                         + ", ".join(f'{_e(said.get(w, w))} {_e(n)}' for w, n in sorted(none.items())) + '</div>')
     skipped = st.get("mail_skipped") or {}
     if skipped.get("count"):
         parts.append(f'<div class="muted">Mail skipped by kind: {_e(skipped["count"])} so far.</div>')
