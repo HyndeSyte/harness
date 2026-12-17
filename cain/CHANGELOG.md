@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.30.5
+## 0.30.6
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,14 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.30.5
+
+- A fix-only review round no longer stops because an earlier reviewer quoted a long number. Before, a finding like "the total prints $0.30000000000000004" blocked every later round of that pull request for privacy, and those findings can't be edited.
+- In a fix-only round, each number-like run in the earlier findings (eight digits or more, spaced or not, a card number included) is now replaced with [number] before they are checked and sent, so the digits never leave. An eight-digit date like 20250305 still goes as it is. The round's record says how many were replaced, never the digits.
+- An email address, a phone number, an SSN-shaped number or a term on your private list in the earlier findings still blocks the round, nothing sent: these are checked on the findings as they were, before any number is replaced, so replacing one can't hide part of an address, a phone number or a private term.
+- In a fix-only round the earlier findings are now sent in normalized form: odd characters folded to plain ones, invisible ones dropped, and spacing and line breaks tidied to single spaces.
+- A brief's own text and the cut check are checked as before.
 
 ## 0.30.4
 
