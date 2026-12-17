@@ -1310,14 +1310,18 @@ class Ledger:
 
     # -- spend (counted locally; prepaid balances are not an instant cutoff) --
     def add_spend(self, *, provider: str, model: str, purpose: str, input_tokens: int,
-                  output_tokens: int, usd: float, job_id: str | None = None) -> None:
+                  output_tokens: int, usd: float, job_id: str | None = None, db=None) -> None:
+        """One charge. With db, inside the caller's transaction (it commits or rolls back with it); else its own."""
+        if db is None:
+            with self.tx() as db:
+                return self.add_spend(provider=provider, model=model, purpose=purpose, input_tokens=input_tokens,
+                                      output_tokens=output_tokens, usd=usd, job_id=job_id, db=db)
         now = self.now()
-        with self.tx() as db:
-            db.execute(
-                "INSERT INTO spend(at, month, provider, model, job_id, purpose,"
-                " input_tokens, output_tokens, usd) VALUES(?,?,?,?,?,?,?,?,?)",
-                (iso(now), now.strftime("%Y-%m"), provider, model, job_id, purpose,
-                 int(input_tokens), int(output_tokens), float(usd)))
+        db.execute(
+            "INSERT INTO spend(at, month, provider, model, job_id, purpose,"
+            " input_tokens, output_tokens, usd) VALUES(?,?,?,?,?,?,?,?,?)",
+            (iso(now), now.strftime("%Y-%m"), provider, model, job_id, purpose,
+             int(input_tokens), int(output_tokens), float(usd)))
 
     def spend_month(self, provider: str, month: str | None = None) -> float:
         month = month or self.now().strftime("%Y-%m")
