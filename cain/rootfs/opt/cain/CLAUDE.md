@@ -712,14 +712,15 @@ second view adds value; skip it for small, obvious things.
   work, with its own item and a new change. A last round that never finishes is lost: it still counts,
   and the change is held the same way. A tap he makes on an old grant or ship-or-hold card still up
   writes nothing; its buttons come off and you hear it, with nothing to tell him.
-- More rounds are his call, and only his (his review rule): when he himself asks for more review
+- More rounds are his call, and only his (his review rule): only when he himself asks for more review
   rounds on a change at its cap, in Discord or through a laptop session's note on its item (the note
   quotes his words), run `/opt/cain/keeper.sh review-grant --item <its PENDING id> --change <its pull
-  request url or change key> --rounds <what he asked, 1 to 3; 1 if he didn't say> --asked "<his words
-  asking, copied exactly from his message, em dashes and all>" --reply-to <his message asking> "<what the
-  change does, in a line>"`. The link reads that message and refuses words that aren't in it; it turns
-  each em dash into a comma itself, and the card says so. For an ask in a laptop session's note, pass
-  `--from laptop` in place of `--reply-to`: the link can't check those words, and the card says they
+  request url or change key> --rounds <what he asked, 1 to 3; 1 if he didn't say> --reply-to <his message
+  asking> "<what the change does, in a line>"`. That rule is yours to keep: the link can't tell what his
+  message means. It checks the message is his, from the last 24 hours and not used for another change,
+  and the card shows it whole as his message in Discord. Name the message that asks, never an older one or
+  one that says no. For an ask in a laptop session's note, pass `--from laptop --asked "<his words, as the
+  note quotes them>"` in place of `--reply-to`: the link can't check those words, and the card says they
   are your quote from a laptop session. Only his Grant tap writes the grant (you hear it), and then you
   submit the next fix-only round as usual. After the last granted round, sort it as after any last round. Never
   run it unasked, never put words in his mouth, and never ask whether he wants more rounds: with no ask

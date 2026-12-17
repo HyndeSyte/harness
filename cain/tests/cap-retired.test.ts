@@ -42,7 +42,10 @@ describe("0.19.1: neither card goes out", () => {
   // Cain 0.30.3: a grant card goes out again, but only with his own words asking (grant-asked.test.ts).
   test("Cain's grant card without his words asking is refused, saying why, and nothing is posted", async () => {
     const r = rig({ holds: keeperHolds({}) });
+    // 0.30.3: no message of his and no quote of his words: refused, saying where his ask must come from.
     await expect(r.link.reviewGrant({ item: "P46", change: PR46, rounds: 1, text: "The rollback keeper" }))
+      .rejects.toThrow("say where he asked");
+    await expect(r.link.reviewGrant({ item: "P46", change: PR46, rounds: 1, text: "The rollback keeper", from: "laptop" }))
       .rejects.toThrow("a grant card goes only after Dane himself asked for more review rounds");
     expect(r.posts()).toBe(0);
   });

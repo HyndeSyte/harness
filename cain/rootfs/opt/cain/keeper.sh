@@ -195,11 +195,12 @@
 #                                        ("forget my iPad"): by its id or tag, or by its label when only one device has it. Only his Remove it
 #                                        tap removes it, and adding a device is only ever his own tap too
 #   keeper.sh review-grant --item P41 --change <pull request url or change key> --rounds <1 to 3>
-#                --asked "<his own words asking for more rounds>" (--reply-to <his message id> | --from laptop) "<what the change does>"
+#                (--reply-to <his message id> | --from laptop --asked "<his words, as the note quotes them>") "<what the change does>"
 #                                        (Cain 0.30.3) only after Dane himself asked for more review rounds: posts the
-#                                        card that quotes his words, and only his Grant tap on it writes the grant.
-#                                        (0.30.3) --reply-to: the link checks the words are in that message of his;
-#                                        --from laptop: a laptop session's note, which the card names and the link can't check.
+#                                        grant card, and only his Grant tap on it writes the grant.
+#                                        --reply-to: the link checks the message is his, from the last 24 hours and not
+#                                        used for another change, and shows it whole (no --asked there);
+#                                        --from laptop: Cain's quote of his words, which the card names and the link can't check.
 #                                        Never run it unasked: you never ask or suggest more rounds
 #   keeper.sh drill-arm <exit-on-start|verdict-fail> <version>
 #                                        (Keeper 0.1.13) posts Dane the drill card for the Keeper App: his tap on it,
@@ -462,11 +463,16 @@ case "$cmd" in
   review-grant)
     [[ "$rounds" =~ ^[1-3]$ ]] || { echo '{"status":"error","said":"--rounds takes 1, 2 or 3"}'; exit 2; }
     [ -n "$change" ] || { echo '{"status":"error","said":"--change takes the pull request url or the change key"}'; exit 2; }
-    [ -n "$asked" ] || { echo '{"status":"error","said":"--asked takes his own words asking for more rounds: a grant card goes only after he asked"}'; exit 2; }
     [ -n "$reply_to" ] || [ -n "$from" ] || { echo '{"status":"error","said":"say where he asked: --reply-to <his Discord message asking>, or --from laptop for a laptop session'"'"'s note quoting him"}'; exit 2; }
+    if [ -n "$reply_to" ] && [ -n "$asked" ]; then
+      echo '{"status":"error","said":"--asked goes only with --from laptop: for an ask in Discord give only --reply-to his message, and the card shows it whole"}'; exit 2
+    fi
+    if [ -n "$from" ] && [ -z "$asked" ]; then
+      echo '{"status":"error","said":"--from laptop takes --asked with his own words asking, as the laptop session'"'"'s note quotes them"}'; exit 2
+    fi
     body=$(jq -nc --arg t "${1:-}" --arg it "$item" --arg c "$change" --arg n "$rounds" --arg r "$reply_to" --arg a "$asked" --arg f "$from" \
-      '{item: $it, change: $c, rounds: ($n | tonumber), text: $t, asked: $a} + (if $r == "" then {} else {reply_to: $r} end)
-        + (if $f == "" then {} else {from: $f} end)') ;;
+      '{item: $it, change: $c, rounds: ($n | tonumber), text: $t} + (if $a == "" then {} else {asked: $a} end)
+        + (if $r == "" then {} else {reply_to: $r} end) + (if $f == "" then {} else {from: $f} end)') ;;
   morning)  text="${1:-}"; shift || true
             body=$(jq -nc --arg t "$text" '{text: $t, options: $ARGS.positional}' --args "$@") ;;
 esac

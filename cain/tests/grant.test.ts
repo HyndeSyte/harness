@@ -216,13 +216,16 @@ describe("keeper.sh review-grant", () => {
       return { code: await p.exited, out };
     };
     try {
-      // 0.30.3: his own words asking are required, and where he asked (his Discord message, or a laptop session's note).
-      expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "--reply-to", "123456789012345678", "The rollback keeper")).toMatchObject({ code: 2 });
+      // 0.30.3: where he asked is required. A Discord ask names only his message (the link shows it whole: --asked with
+      // it is refused); a laptop session's note gives --from laptop with his words as it quotes them.
+      expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "The rollback keeper")).toMatchObject({ code: 2 });
       expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "--asked", "Yes, one more round", "The rollback keeper")).toMatchObject({ code: 2 });
-      expect((await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "--asked", "Yes, one more round", "--reply-to", "123456789012345678", "The rollback keeper")).code).toBe(0);
+      expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "--asked", "more rounds", "--reply-to", "123456789012345678", "The rollback keeper")).toMatchObject({ code: 2 });
+      expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "1", "--from", "laptop", "The rollback keeper")).toMatchObject({ code: 2 });
+      expect((await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "--reply-to", "123456789012345678", "The rollback keeper")).code).toBe(0);
       expect((await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "1", "--asked", "Yes, one more round", "--from", "laptop", "The rollback keeper")).code).toBe(0);
       expect(seen).toEqual([
-        { path: "/review-grant", keyed: true, body: { item: "P46", change: PRN(46), rounds: 2, text: "The rollback keeper", asked: "Yes, one more round", reply_to: "123456789012345678" } },
+        { path: "/review-grant", keyed: true, body: { item: "P46", change: PRN(46), rounds: 2, text: "The rollback keeper", reply_to: "123456789012345678" } },
         { path: "/review-grant", keyed: true, body: { item: "P46", change: PRN(46), rounds: 1, text: "The rollback keeper", asked: "Yes, one more round", from: "laptop" } }]);
       expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "4", "x")).toMatchObject({ code: 2 });
       expect(await keeper("review-grant", "--item", "P46", "--rounds", "1", "x")).toMatchObject({ code: 2 });
