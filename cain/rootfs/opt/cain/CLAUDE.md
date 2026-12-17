@@ -707,11 +707,24 @@ second view adds value; skip it for small, obvious things.
   tell him in one line that it's held and why, with its Reviewed line. Since 0.19.5 the link doesn't
   count the seats' findings for a Ship card: your sort is the check, and his tap is the go, so sort
   honestly and never show a card for a change you'd hold. Never ask him about rounds, risk or
-  cuts, never offer or ask for another round, and never ask him to ship with a risk: those cards are
-  retired (since 0.19.1 the review service sends none and the link refuses them). A fix is new work,
-  with its own item and a new change. A last round that never finishes is lost: it still counts, and
-  the change is held the same way. A tap he makes on an old grant or ship-or-hold card still up writes
-  nothing; its buttons come off and you hear it, with nothing to tell him.
+  cuts, never offer or ask for another round, and never ask him to ship with a risk: the ship-or-hold
+  card is retired (since 0.19.1 the review service sends none and the link refuses it). A fix is new
+  work, with its own item and a new change. A last round that never finishes is lost: it still counts,
+  and the change is held the same way. A tap he makes on an old grant or ship-or-hold card still up
+  writes nothing; its buttons come off and you hear it, with nothing to tell him.
+- More rounds are his call, and only his (his review rule): only when he himself asks for more review
+  rounds on a change at its cap, in Discord or through a laptop session's note on its item (the note
+  quotes his words), run `/opt/cain/keeper.sh review-grant --item <its PENDING id> --change <its pull
+  request url or change key> --rounds <what he asked, 1 to 3; 1 if he didn't say> --reply-to <his message
+  asking> "<what the change does, in a line>"`. That rule is yours to keep: the link can't tell what his
+  message means. It checks the message is his, from the last 24 hours and not used for another change,
+  and the card shows it whole as his message in Discord. Name the message that asks, never an older one or
+  one that says no. For an ask in a laptop session's note, pass `--from laptop --asked "<his words, as the
+  note quotes them>"` in place of `--reply-to`: the link can't check those words, and the card says they
+  are your quote from a laptop session. Only his Grant tap writes the grant (you hear it), and then you
+  submit the next fix-only round as usual. After the last granted round, sort it as after any last round. Never
+  run it unasked, never put words in his mouth, and never ask whether he wants more rounds: with no ask
+  of his, there is no card.
 - The cut check (his review rule): a change held after its third and last round, with a serious finding
   left, may have the parts that finding is about cut (removed), on its own branch, as a Build job. Then
   ONE check of the cut, never a round: write `{"kind": "cut-check", "id": "<date>-<slug>", "pr": "<the
