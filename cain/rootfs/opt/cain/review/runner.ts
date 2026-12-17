@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { CAIN_UID, readOwned } from "../owned.ts";
 import { keptReviewed, type Reviewed, writeReviewed } from "../reviewed.ts";
 import {
-  FINAL, JUDGES, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, blankEarlierNumbers, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
+  FINAL, JUDGES, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, prepareEarlier, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun,
 } from "./core.ts";
 import type { SeatFn } from "./seats/common.ts";
@@ -329,12 +329,15 @@ export class Runner {
     const r = newReview(b, this.now());
     Object.assign(r, { change: a.key, round: a.round, cap: a.cap, round_kind: a.kind,
       ...(a.granted.length ? { granted: a.granted.map((g) => ({ rounds: g.rounds, at: g.at })), base_cap: this.roundCap } : {}) });
-    // Cain 0.30.4: the one place a fix-only round's earlier findings are assembled for sending. Number-like runs
-    // in them are blanked here (blankEarlierNumbers), so what advance() checks is exactly what runSeat sends.
+    // Cain 0.30.4: the one place a fix-only round's earlier findings are assembled for sending. They are
+    // checked as they were (every pattern but the account one, and the list), then number-like runs are blanked
+    // and the whole check runs over what will be sent (prepareEarlier), so what advance() checks is exactly what
+    // runSeat sends. Held, the round keeps only the reasons, never the findings, and advance() blocks it as an
+    // earlierCheck failure: counted now, then blocked, so it doesn't count.
     if (a.kind === "fixes") {
-      const e = blankEarlierNumbers(this.earlierFindings(rounds, a.key));
-      r.earlier = e.earlier;
-      r.earlier_blanked = e.blanked;
+      const e = prepareEarlier(this.earlierFindings(rounds, a.key), this.terms());
+      if (e.ok) { r.earlier = e.earlier; r.earlier_blanked = e.blanked; }
+      else r.earlier_held = e.why;
     }
     // The round is kept before the review is queued: a stop between the two counts a round that never
     // ran (fails safe), never runs one that wasn't counted.
@@ -434,7 +437,7 @@ export class Runner {
     const earlier = last.seats.filter((s) => s.state === "done").flatMap((s) => (s.findings ?? []).filter((f) => readMark(f).severity === "serious")
       .map((f) => `${seatName(s)}: ${oneLine(readMark(f).problem, Number.MAX_SAFE_INTEGER)}`));
     if (earlier.join("\n").length > CUT_EARLIER_MAX) return { partial: `the last round's serious findings don't fit whole (${earlier.join("\n").length} characters, over ${CUT_EARLIER_MAX})` };
-    const e = earlierCheck(earlier, terms);
+    const e = earlierCheck(earlier, terms, { joined: true });
     if (!e.ok) return { partial: `the privacy check would hide part of the last round's serious findings (${e.why.join("; ")})` };
     const got = fetchCutDiff({ dir: this.cfg.cutDir ?? "/data/review-cut", owner: c.owner, repo: c.repo, reviewed: c.reviewed, head: c.head, remote: this.cfg.cutRemote });
     if (!got.ok) return { why: `${got.why}. Nothing was queued; submit it again once that's fixed.` };
@@ -663,7 +666,8 @@ export class Runner {
     // on an open review is refused too.
     const g = reviewCheck(r, this.terms());
     if (!g.ok) return this.block(r, g.why);
-    const e = earlierCheck(r.round_kind === "fixes" || r.cut ? r.earlier : undefined, this.terms());
+    if (r.round_kind === "fixes" && r.earlier_held?.length) return this.block(r, r.earlier_held);
+    const e = earlierCheck(r.round_kind === "fixes" || r.cut ? r.earlier : undefined, this.terms(), { joined: !!r.cut });
     if (!e.ok) return this.block(r, e.why);
     for (let pass = 0; pass < 4; pass++) {
       if (this.isStopped()) break;                       // Stop between passes: the rest waits
