@@ -12,7 +12,8 @@
 ## 0.28.6
 
 - **Nothing you'll notice yet: the mail trial's judging, part 1 of 2.** The read-only trial of what each email asks of you comes back with its fixes, in two parts so each can be reviewed whole. This part adds the judging and its checks, with nothing calling it yet: no setting turns it on, it reads no mail and asks no model. The second part adds the `mail_judge` setting and its line on the status page.
-- **An answer that can't be used is never a call, and one email can't stall it.** Only an answer with exactly the three parts of a call, each of the right sort, is kept as a call. Any other answer is asked again on the next read; after three reads in a row with no usable answer, that email is passed over, counted apart, and the trial goes on. Each call is checked once, and a failure while the trial is off is only logged.
+- **An answer that can't be used is never a call, and one email can't stall it.** Only an answer with exactly the three parts of a call, each of the right sort, is kept as a call. Any other answer is asked again on the next read; after three reads in a row with no usable answer, that email is passed over and the trial goes on. A passed-over email is counted on its own on the status page, apart from the calls, and is not sent to you as a notice; you are told only when no email gets a usable answer for hours. Each call is checked once, and a failure while the trial is off is only logged.
+- **A mailbox that can't be opened, a failed save or a lost note can't cost twice or stall it.** A sign-in or network failure when opening the mailbox is a mail failure and frees what was set aside. The charges and the freeing of what was set aside are saved together, so a failed save never counts a charge twice. Old checks still end on time when their note can't be written, and reading goes on.
 
 ## 0.28.5
 

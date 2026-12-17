@@ -21,9 +21,11 @@ mark for a forward, so a forward is no sign.)
 Only an answer of exactly the three fields, each of its own type, is a call (parse). Anything else, an answer
 refused, cut off or malformed, is a failure, never a call: its charge is kept, it is reported, and the cursor
 waits before that email so a later read asks again. One email is asked at most MAX_ANSWER_TRIES reads in a row;
-after that it is recorded as "unanswered" (no call, never scored, counted on the status page) and the cursor
-moves past it, so one email can't stall the trial or keep paying. The failure stays reported until a later
-email gets a call.
+after that it is recorded as "unanswered" (no call, never scored) and the cursor moves past it, so one email
+can't stall the trial or keep paying. A passed-over email is counted on the status page, apart from the calls
+(status()["unanswered"]), and is not sent to him as a notice: the read that passes it over may still show the
+failure, and the next read that goes through clears it. Only a failure that lasts (a model that answers no
+email usefully) reaches him (inputs.py).
 
 Spend: each read first sets aside, in the ledger, the most its model attempts can cost (worst_usd, retries
 counted), and the model is asked no more often than that. A read the process didn't live to finish, and an
@@ -382,10 +384,11 @@ class MailJudge:
     # -- in a worker: mail and the model both take time; it touches no ledger ------------------
     def _read(self, address, password, meter, blocked, last_uid, validity, today, seen, due,
               stuck=("", 0)) -> Pass:
-        box = self.mailbox(address, password)
         p = Pass(validity or "", last_uid, blocked, stuck=tuple(stuck))
         seen = set(seen)
+        box = None
         try:
+            box = self.mailbox(address, password)      # a connect or login failure is a mail failure too
             p.validity, p.last_uid, messages = box.read(last_uid, validity, today - timedelta(days=FIRST_DAYS))
             p.read_ok = True
             if due and p.validity == validity:
@@ -420,7 +423,8 @@ class MailJudge:
         except Exception as e:
             p.error, p.detail = "error", type(e).__name__
         finally:
-            box.close()
+            if box is not None:
+                box.close()
             if meter is not None:
                 p.spend, p.unknown = list(meter.results), meter.unknown
         return p
@@ -454,12 +458,14 @@ class MailJudge:
             self._keep_orphan()                    # what the lost read was charged can't be known
             return self._report("error")
         s = spec()
-        for res in p.spend:
-            self.ledger.add_spend(provider=s.provider, model=res.model, purpose=PURPOSE,
-                                  input_tokens=res.input_tokens, output_tokens=res.output_tokens, usd=res.usd)
         now = iso(self.ledger.now())
         settled: dict[str, int] = {}
         with self.ledger.tx() as db:
+            # The charges and the freeing of what was set aside for them commit together, or neither does: a
+            # failed collection leaves the reserve whole, to be kept once (_keep_orphan), never counted twice.
+            for res in p.spend:
+                self.ledger.add_spend(provider=s.provider, model=res.model, purpose=PURPOSE, db=db,
+                                      input_tokens=res.input_tokens, output_tokens=res.output_tokens, usd=res.usd)
             if p.unknown:
                 self._hold(self._month(), p.unknown * worst_usd(s), db)
             self.ledger.set_meta(M_RESERVED, "", db)       # the rest of what was set aside is free again
@@ -523,7 +529,9 @@ class MailJudge:
 
     def _expire(self) -> None:
         """Lookup rows no read scored in time (the trial off, paused, or the mailbox lost): scored unsure and
-        deleted, so where an email sits is never kept much past the three days. Reads no mailbox."""
+        deleted, so where an email sits is never kept much past the three days. Reads no mailbox. Its event is
+        written on its own, after: one that can't be kept is reported, and neither undoes the expiry nor stops
+        the tick (a read waiting to be collected is still collected)."""
         before = iso(self.ledger.now() - EXPIRE_AFTER)
         if not self.ledger.db.execute("SELECT 1 FROM mail_pending WHERE judged_at<=? LIMIT 1", (before,)).fetchone():
             return
@@ -536,7 +544,10 @@ class MailJudge:
             db.execute("DELETE FROM mail_pending WHERE judged_at<=?", (before,))   # one with no call row too
             if settled:
                 self.ledger.set_meta(M_TALLY, json.dumps(tally, sort_keys=True), db)
-            self.ledger.event("mail_judge_expired", {"scored": settled}, db)
+        try:
+            self.ledger.event("mail_judge_expired", {"scored": settled})
+        except Exception as e:
+            self._failed(e)
 
     def _json(self, key: str) -> dict:
         try:
@@ -573,7 +584,10 @@ class MailJudge:
         stopped = self._json(M_STOPPED)
         return {"on": bool(self.on_fn()),
                 "outcomes": {r["outcome"]: r["n"] for r in db.execute(
-                    "SELECT outcome, COUNT(*) AS n FROM mail_calls GROUP BY outcome")},
+                    "SELECT outcome, COUNT(*) AS n FROM mail_calls WHERE outcome<>? GROUP BY outcome",
+                    (UNANSWERED,))},
+                "unanswered": db.execute("SELECT COUNT(*) AS n FROM mail_calls WHERE outcome=?",
+                                         (UNANSWERED,)).fetchone()["n"],
                 "verdicts": {r["verdict"]: r["n"] for r in db.execute(
                     "SELECT verdict, COUNT(*) AS n FROM mail_calls WHERE verdict IS NOT NULL GROUP BY verdict")},
                 "tally": self._tally(),

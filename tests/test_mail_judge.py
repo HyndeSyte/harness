@@ -484,7 +484,8 @@ def test_a_failed_or_malformed_answer_is_a_failure_and_the_email_is_judged_again
     assert len([w for w, _ in r.engine.asked if w == "Odd"]) == MAX_ANSWER_TRIES
     assert r.call(2) == ("unanswered", None) and r.call(3) == ("file", None)
     assert r.mj.status()["stopped"] is None and not inputs.down(r.ledger.inputs()[INPUT])
-    assert r.mj.status()["outcomes"] == {"file": 2, "unanswered": 1} and not r.ledger.get_meta("mail_judge_stuck")
+    assert r.mj.status()["outcomes"] == {"file": 2} and r.mj.status()["unanswered"] == 1
+    assert not r.ledger.get_meta("mail_judge_stuck")
     r.read()
     assert len([w for w, _ in r.engine.asked if w == "Odd"]) == MAX_ANSWER_TRIES   # never asked again
     r.clock.advance(seconds=EXPIRE_AFTER.total_seconds())
@@ -656,3 +657,97 @@ def test_every_request_fits_what_is_set_aside_for_it_retries_included(rig, monke
     first = [q["json"] for q in t.requests[:3]]                        # two retries of the first email
     assert first[0] == first[1] == first[2]                            # add no prompt text
     assert t.requests[3]["json"]["system"] == first[0]["system"]
+
+
+# -- the outside review of pull request 238 ----------------------------------------------------------------
+
+def test_a_mailbox_that_cant_be_opened_is_a_mail_failure_and_frees_what_was_set_aside(rig):
+    """Review of 238: opening the mailbox was outside the try, so a login or network failure was an unexpected
+    problem and the whole reserve was kept as spent for a read that never asked the model."""
+    r = rig([msg(1, "One")])
+
+    def down(address, password):
+        raise OSError("no route")
+
+    r.mj.mailbox = down
+    r.read()
+    st = r.mj.status()
+    assert st["stopped"]["why"] == STOPPED["mail"] and r.engine.asked == []
+    assert (st["spent_usd"], st["held_usd"]) == (0.0, 0.0) and r.mj.committed_month() == 0
+    assert not r.ledger.get_meta("mail_judge_reserved")
+    assert r.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind IN"
+                               " ('mail_judge_failed', 'mail_judge_reserve_kept')").fetchone()[0] == 0
+
+
+def test_the_charges_and_the_freed_reserve_commit_together(rig, monkeypatch):
+    """Review of 238: the charges were written before the collection's transaction, so one that failed left
+    them counted and the reserve standing, and the next tick kept the reserve too: paid twice, judged again."""
+    r = rig([msg(1, "One"), msg(2, "Two")])
+    real = r.ledger.set_meta
+
+    def set_meta(key, value, db=None):
+        if key == "mail_judge_uid":                                    # after the charges would be written
+            raise OSError("disk")
+        return real(key, value, db)
+
+    r.clock.advance(seconds=READ_EVERY.total_seconds())
+    r.mj.run(paused=False)                                             # reads and judges
+    reserved = r.ledger.get_meta("mail_judge_reserved")
+    monkeypatch.setattr(r.ledger, "set_meta", set_meta)
+    r.mj.run(paused=False)                                             # its collection fails
+    assert len(r.engine.asked) == 2
+    assert r.ledger.db.execute("SELECT COUNT(*) FROM spend").fetchone()[0] == 0
+    assert r.ledger.get_meta("mail_judge_reserved") == reserved and reserved
+    assert not r.ledger.get_meta("mail_judge_uid") and r.calls() == {}
+    monkeypatch.undo()
+    r.mj.run(paused=False)                                             # the lost read's reserve is kept once
+    assert r.mj.committed_month() == pytest.approx(MAX_ATTEMPTS * EACH)
+
+
+def test_an_expiry_whose_event_cant_be_kept_still_expires_and_reading_goes_on(rig):
+    """Review of 238: the expiry's event was written in its transaction, so an event write that kept failing
+    undid the expiry every tick and run() stopped before collecting: no read ever completed."""
+    r = rig([msg(1, "Ana")], {"Ana": OWED})
+    r.read()
+    held = []
+
+    class Later:                                   # keeps the read until told to run it
+        def submit(self, fn, *args):
+            f = Future()
+            held.append((f, fn, args))
+            return f
+
+    r.mj.executor = Later()
+    r.box.messages.append(msg(2, "Bo"))
+    r.clock.advance(seconds=READ_EVERY.total_seconds())
+    r.mj.run(paused=False)                         # a read goes out
+    (f, fn, args), = held
+    f.set_result(fn(*args))                        # and finishes
+    real = r.ledger.event
+
+    def event(name, *a, **k):
+        if name == "mail_judge_expired":
+            raise OSError("disk")
+        return real(name, *a, **k)
+
+    r.ledger.event = event
+    r.clock.advance(seconds=EXPIRE_AFTER.total_seconds())
+    for _ in range(3):
+        r.mj.run(paused=False)
+    assert r.call(1) == ("needs_you", "unsure") and r.tally() == {"needs_you|person|unsure|expired": 1}
+    assert r.call(2) == ("file", None) and r.ledger.get_meta("mail_judge_uid") == "2"   # the read collected
+    assert r.mj.status()["pending"] == 1                                                # Bo's, not yet due
+    assert r.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind='mail_judge_failed'").fetchone()[0] == 1
+
+
+def test_a_passed_over_email_is_counted_apart_from_the_calls(rig):
+    """Review of 238: the status page counted an email passed over among the calls' outcomes."""
+    bad = EngineResult("bad_output", None, "claude", "m", 100, 20, 0.01)
+    r = rig([msg(1, "One"), msg(2, "Odd")], {"Odd": [bad]})
+    for _ in range(MAX_ANSWER_TRIES):
+        r.read()
+    st = r.mj.status()
+    assert st["outcomes"] == {"file": 1} and st["unanswered"] == 1
+    r.read()                                       # no new mail: the failure clears, only the count shows
+    st = r.mj.status()
+    assert st["stopped"] is None and st["unanswered"] == 1 and not inputs.down(r.ledger.inputs()[INPUT])
