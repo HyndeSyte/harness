@@ -167,7 +167,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(t.calls.length).toBe(0);
   });
 
-  // Cain 0.30.3: in a fix-only round a number-like run in the earlier findings (the reviewers' own words) is
+  // Cain 0.30.4: in a fix-only round a number-like run in the earlier findings (the reviewers' own words) is
   // blanked to [number] before they are checked and sent, instead of blocking the round. Before, these were blocked.
   test("a fix-only round whose earlier findings hold a quoted float goes out, the digits blanked, the count kept", async () => {
     const t = runnerRig({ seat: answerWith("The total prints $0.30000000000000004 instead of $0.30.") });
@@ -199,7 +199,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(t.calls[1].brief.earlier).toEqual(["Gemini: Reference [number] in the log."]);
     expect(t.get("bn-2").earlier_blanked).toBe(1);
   });
-  // Cain 0.18.1, second review: the glued-identifier excuse is narrowed to an eight-digit valid date; 0.30.3: the rest is blanked.
+  // Cain 0.18.1, second review: the glued-identifier excuse is narrowed to an eight-digit valid date; 0.30.4: the rest is blanked.
   test("a Luhn-valid card number in the earlier findings, glued or spaced, is blanked and never sent", async () => {
     const t = runnerRig({ seat: answerWith("The log prints card_4111111111111111 in full.", "The receipt shows 4111 1111 1111 1111.") });
     t.runner.admitAndQueue(brief({ id: "gl-1" }));

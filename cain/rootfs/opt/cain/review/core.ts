@@ -234,7 +234,7 @@ export function reviewCheck(r: Review, termsText: string | null): { ok: true } |
 // eight digits is shorter than any card number. Any other run of eight or more digits, longer or not a date,
 // glued to an identifier or not (a bare 12345678, card_4111111111111111, _123456789012, a spaced card number), still
 // blocks the round, and a Luhn-valid run of 13 to 19 digits always blocks. A missing or broken list still
-// fails closed, and the brief's own check (privacyCheck) is unchanged. Since Cain 0.30.3 a fix-only round's
+// fails closed, and the brief's own check (privacyCheck) is unchanged. Since Cain 0.30.4 a fix-only round's
 // earlier findings reach this check already blanked (blankEarlierNumbers, below), so in such a round no run
 // but an excused date is left to block; the cut check still sends its findings here whole.
 const ACCOUNT = BUILT_IN.find((p) => p.what === "an account or card number")!;
@@ -278,7 +278,7 @@ export function earlierCheck(earlier: string[] | undefined, termsText: string | 
   return why.size ? { ok: false, why: [...why] } : { ok: true };
 }
 
-// Cain 0.30.3: a fix-only round's earlier findings are the outside reviewers' own words, which no one can
+// Cain 0.30.4: a fix-only round's earlier findings are the outside reviewers' own words, which no one can
 // edit, so a digit run the account-or-card pattern matches there (a float a reviewer quoted, "0.30000000000000004")
 // no longer blocks every later round. In a fix-only round only, each such run, except the excused eight-digit
 // dates (excusedRun), is blanked to "[number]" before the findings are checked and sent: nothing matching
@@ -572,7 +572,7 @@ export type Review = {
   // Cain 0.16.0: the change it's a round of, which round (1 for the first), of how many the cap allows,
   // its kind, and for a fix-only round the earlier findings it checks the fixes against.
   change?: string; round?: number; cap?: number; round_kind?: RoundKind; earlier?: string[]; rounded?: boolean;
-  // Cain 0.30.3: for a fix-only round, how many number-like runs in its earlier findings were blanked to
+  // Cain 0.30.4: for a fix-only round, how many number-like runs in its earlier findings were blanked to
   // "[number]" before they were checked and sent (blankEarlierNumbers): a count, never the digits.
   earlier_blanked?: number;
   // Cain 0.18.0: the owner's grants that raised its cap (cap is then base_cap plus their rounds), as the

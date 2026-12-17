@@ -329,7 +329,7 @@ export class Runner {
     const r = newReview(b, this.now());
     Object.assign(r, { change: a.key, round: a.round, cap: a.cap, round_kind: a.kind,
       ...(a.granted.length ? { granted: a.granted.map((g) => ({ rounds: g.rounds, at: g.at })), base_cap: this.roundCap } : {}) });
-    // Cain 0.30.3: the one place a fix-only round's earlier findings are assembled for sending. Number-like runs
+    // Cain 0.30.4: the one place a fix-only round's earlier findings are assembled for sending. Number-like runs
     // in them are blanked here (blankEarlierNumbers), so what advance() checks is exactly what runSeat sends.
     if (a.kind === "fixes") {
       const e = blankEarlierNumbers(this.earlierFindings(rounds, a.key));

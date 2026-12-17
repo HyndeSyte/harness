@@ -1,10 +1,19 @@
 # Changelog
 
-## 0.30.3
+## 0.30.4
 
 - A fix-only review round no longer stops because an earlier reviewer quoted a long number. Before, a finding like "the total prints $0.30000000000000004" blocked every later round of that pull request for privacy, and those findings can't be edited.
 - In a fix-only round, each number-like run in the earlier findings (eight digits or more, spaced or not, a card number included) is now replaced with [number] before they are checked and sent, so the digits never leave. An eight-digit date like 20250305 still goes as it is. The round's record says how many were replaced, never the digits.
 - Nothing else about the privacy check changed: an email address, a phone number, an SSN-shaped number or a term on your private list in the earlier findings still blocks the round, and a brief's own text and the cut check are checked as before.
+
+## 0.30.3
+
+- When you ask for more review rounds on a change yourself, it now works. Your review rule says extra rounds are your call, but since Nov 26 the review service refused any fourth round, so your "Yes, one more round" on the recovery page on Dec 16 couldn't happen.
+- After you ask, Cain posts one card with "Grant 1 more round" (up to 3) and "No". Only your Grant tap ever grants rounds; then the review runs. Posting it only when you yourself asked is a rule Cain follows: the App can't tell what your message means, and the card never says "You asked".
+- When you asked in Discord, the App checks that the message is yours, from the last 24 hours, and not already used for another change, and shows that whole message, as a reply to it, under "Your message in Discord". It can't tell what you meant: the card shows your words so you can.
+- When you asked another way, such as on your laptop, the App can't check it: the card says Cain quotes your words from a laptop session.
+- Em dashes in your words are shown as commas, and the card says exactly what was changed (dashes shown as commas, a dash at the start or end left out, spacing tidied, or cut short for a long message). Words that would change any other way refuse the card.
+- Cain still never asks or suggests more rounds himself, and a card can't go out without your message or a quote of your words. Old grant cards from before Nov 27 stay switched off.
 
 ## 0.30.2
 
