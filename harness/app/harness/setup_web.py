@@ -180,7 +180,7 @@ def render_page(app: SetupApp, user_id: str, user_name: str, flash: str = "") ->
         parts.append(f'<div class="no">⚠ owner_unreachable: {_e(st["owner_unreachable"])}. The line saying a '
                      'request couldn\'t be shown didn\'t reach you either.</div>')
     judged = st.get("mail_judge") or {}
-    if judged.get("on") or judged.get("outcomes"):
+    if judged.get("on") or judged.get("outcomes") or judged.get("unanswered"):
         # Counts and times only: what each email was judged to ask of him, and what the signs he left say of those
         # calls. No email is named. What stopped it is said, so "on" never stands for a trial that isn't running.
         calls, held, tally = judged.get("outcomes") or {}, judged.get("verdicts") or {}, judged.get("tally") or {}
@@ -188,9 +188,9 @@ def render_page(app: SetupApp, user_id: str, user_name: str, flash: str = "") ->
         def when(v) -> str:
             return f'{_e(str(v)[:16].replace("T", " "))} UTC' if v else "not yet"
 
-        unanswered = calls.get("unanswered", 0)       # passed over after unusable answers: no call, never checked
+        unanswered = judged.get("unanswered", 0)      # passed over after unusable answers: no call, never checked
         parts.append(f'<div class="muted">Mail trial (read only{"" if judged.get("on") else ", off"}): '
-                     f'{_e(sum(calls.values()) - unanswered)} judged: {_e(calls.get("needs_you", 0))} need you, '
+                     f'{_e(sum(calls.values()))} judged: {_e(calls.get("needs_you", 0))} need you, '
                      f'{_e(calls.get("calendar", 0))} for the calendar, {_e(calls.get("file", 0))} to file, '
                      f'{_e(calls.get("leave", 0))} left alone.'
                      + (f' {_e(unanswered)} passed over: Claude\'s answer couldn\'t be used three reads in a row.'

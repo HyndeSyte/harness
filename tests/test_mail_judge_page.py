@@ -36,7 +36,7 @@ def test_emails_passed_over_are_shown_apart_from_the_calls(tmp_path):
     from harness.setup_web import SetupApp, render_page
     from harness.vault import Vault
     assert MAX_ANSWER_TRIES == 3                   # the page says "three reads in a row"
-    status = {"mail_judge": {"on": True, "outcomes": {"file": 40, "unanswered": 2}, "verdicts": {}, "pending": 0,
+    status = {"mail_judge": {"on": True, "outcomes": {"file": 40}, "unanswered": 2, "verdicts": {}, "pending": 0,
                              "tally": {}, "spent_usd": 0.1, "held_usd": 0, "limit_usd": 5.0}}
     page = render_page(SetupApp(Vault(str(tmp_path / "s.json")), status, queue.Queue()), "u1", "Owner")
     assert ("Mail trial (read only): 40 judged: 0 need you, 0 for the calendar, 40 to file, 0 left alone. 2 passed "
