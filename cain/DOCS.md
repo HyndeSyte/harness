@@ -733,9 +733,9 @@ only in the tests' own mode (`CAIN_TEST_MODE`), which the App never sets, and th
 every run while that variable is set. `/opt/cain/review.sh guard` prints its reading in two lines, and the morning
 check-in hands Cain the same two lines for his daily usage row.
 
-What holds ordinary work (since 0.20.0; no daily count since 0.20.3). An `other` Build run or review
+What holds ordinary work (since 0.20.0; since 0.20.3 no daily cap; the App still counts starts). An `other` Build run or review
 starts when the usage guard's reserve floor allows it: the plan reading below and each review seat's
-month-to-date spend against its monthly cap. There is no daily count of ordinary runs: until 0.20.3 a
+month-to-date spend against its monthly cap. There is no daily cap; the App still counts starts: until 0.20.3 a
 fifth `other` start in 24 hours was refused whatever the readings said; that limit is gone, and a fifth,
 tenth or fiftieth ordinary start in a day runs when the floor allows it.
 
@@ -757,7 +757,7 @@ tenth or fiftieth ordinary start in a day runs when the floor allows it.
   user, so his own session could write any figure there: Claude Code's permission rules are not the
   boundary here (his managed settings deny his edit tool on the file, but that doesn't stop a shell
   command). So the reading can only hold work: `other` passes only when the reading says more than the
-  floor is left (and each seat is above it too). Since 0.20.3 no daily count stands behind it, so a forged
+  floor is left (and each seat is above it too). Since 0.20.3 no daily cap stands behind it (the App still counts starts), so a forged
   figure could let ordinary Builds through without a daily limit; the seats' monthly caps, which root
   keeps, still bound review spend. It counts as below the floor (holds)
   when the file is missing, isn't a regular file owned by Cain's user (a symlink, a pipe or a device), is

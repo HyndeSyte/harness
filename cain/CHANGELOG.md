@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.30.4
+## 0.30.5
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,13 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.30.4
+
+- Nothing changes in what Cain does. This is follow-up checking for 0.30.2, which stopped Cain holding ordinary work for a daily count.
+- A new test runs ordinary and urgent Builds and reviews through the real path the App uses to let them start, on a day that already has a dozen starts. Ordinary work goes while your plan and every review seat are above the reserve floor, and is held when the plan is below it, when the plan reading is unknown, or when one review seat is below it. Core, commitment and necessary-fix work goes in all three cases.
+- Cain's instructions and the App's docs now say "no daily cap; the App still counts starts", in place of "no daily count". They also say plainly that a start the App can't count still runs, but an ordinary Build whose hold the link can't log is refused.
+- The test of Cain's instructions now fails if they name a daily limit on starts, runs or reviews in any common wording, not just the one old sentence.
 
 ## 0.30.3
 
