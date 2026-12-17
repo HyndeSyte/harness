@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LABELS as CORE_LABELS, earlierCheck, prompt, parseBrief, resultJson, roundLine, seriousLeft, validateAnswer, verdictsMd, type Brief } from "../rootfs/opt/cain/review/core.ts";
+import { LABELS as CORE_LABELS, accountRuns, blankEarlierNumbers, earlierCheck, luhnCard, normalizeText, prompt, parseBrief, resultJson, roundLine, seriousLeft, validateAnswer, verdictsMd, type Brief } from "../rootfs/opt/cain/review/core.ts";
 import { DEFAULTS, Runner, loadReview, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
 import { admit, countedRounds, decisionOf, emptyRounds, readRounds, type DecisionRec } from "../rootfs/opt/cain/review/rounds.ts";
 import type { SeatAnswer, SeatFn, SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
@@ -48,6 +48,17 @@ function runnerRig(o: { seat?: (i: SeatInput) => Promise<SeatAnswer>; guard?: bo
 const finding = (problem: string) => ({ rank: 1, problem, fix: "fix it" });
 const answerWith = (...problems: string[]) => async (): Promise<SeatAnswer> =>
   ({ verdict: problems.length ? "approve_with_changes" : "approve", findings: problems.map(finding), model: "m", cost_usd: 0.01 });
+// Cain 0.30.4, second round: digit fixtures are built at runtime (a repeated digit, a computed Luhn digit), so a
+// fixture means what its test names even after the repository's own privacy tooling has read the file.
+const D = (d: number, n: number) => String(d).repeat(n);
+const FLOAT = `0.${D(3, 1)}${D(0, 15)}4`;                                  // a quoted float, 0.3 then fifteen zeros then 4
+const luhnOf = (body: string) => { for (let c = 0; c < 10; c++) if (luhnCard(body + c)) return body + c; throw new Error("no Luhn digit"); };
+const CARD = luhnOf(`4${D(1, 14)}`);                                         // sixteen digits, Luhn-valid
+const DATE = `${D(2, 1)}${D(0, 1)}${D(2, 1)}${D(5, 1)}${D(0, 1)}${D(3, 1)}${D(0, 1)}${D(5, 1)}`;   // 2025-03-05, a valid date
+const SPACED = (run: string) => run.match(/.{1,4}/g)!.join(" ");
+const SSN = `${D(1, 3)}-${D(4, 2)}-${D(6, 4)}`;
+const PHONE = `${D(5, 3)}-${D(8, 3)}-${D(7, 4)}`;
+const unexcused = (sent: string[]) => sent.flatMap((f) => accountRuns(normalizeText(f)).filter((r) => !r.excused));
 
 describe("A: the runner counts rounds per change and refuses past the cap", () => {
   test("three rounds go, the fourth is refused with the count and the rule, under a new id too", () => {
@@ -167,38 +178,182 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(t.calls.length).toBe(0);
   });
 
-  test("a fix-only round whose earlier findings hold a bare eight-digit run is blocked and doesn't count", async () => {
-    const t = runnerRig({ seat: answerWith("Reference 12345678 in the log.") });
+  // Cain 0.30.4: in a fix-only round a number-like run in the earlier findings (the reviewers' own words) is
+  // blanked to [number] before they are checked and sent, instead of blocking the round. Before, these were blocked.
+  test("a fix-only round whose earlier findings hold a quoted float goes out, the digits blanked, the count kept", async () => {
+    const t = runnerRig({ seat: answerWith(`The total prints $${FLOAT} instead of $0.30.`) });
+    t.runner.admitAndQueue(brief({ id: "fl-1" }));
+    await t.runner.tick();
+    expect(t.runner.admitAndQueue(brief({ id: "fl-2", body: "Fix: the total is rounded to cents." }))).toBeNull();
+    await t.runner.tick();
+    const r = t.get("fl-2");
+    expect(r.status).not.toBe("blocked: privacy");
+    expect(t.calls.length).toBe(2);
+    const sent = t.calls[1].brief.earlier!;
+    expect(sent).toEqual(["Gemini: The total prints $0.[number] instead of $0.30."]);
+    expect(JSON.stringify(sent)).not.toContain(FLOAT.slice(2));
+    expect(JSON.stringify(t.calls[1].brief)).not.toContain(FLOAT.slice(2));
+    expect(r.earlier_blanked).toBe(1);
+    expect(r.earlier).toEqual(sent);                                     // what was checked is what was sent
+    expect(verdictsMd(r)).toContain("Earlier findings: 1 number-like run blanked to [number]");
+    expect(verdictsMd(r).split("| Seat |")[0]).not.toContain(FLOAT.slice(2));   // the count only (this round's own findings follow)
+    expect(countedRounds(t.rounds(), "pr-40").length).toBe(2);
+  });
+  test("a fix-only round whose earlier findings hold a bare eight-digit run goes out with it blanked", async () => {
+    const t = runnerRig({ seat: answerWith(`Reference ${D(1, 2)}${D(2, 3)}${D(5, 3)} in the log.`) });
     t.runner.admitAndQueue(brief({ id: "bn-1" }));
     await t.runner.tick();
     t.runner.admitAndQueue(brief({ id: "bn-2", body: "Fix: the reference is gone." }));
     await t.runner.tick();
-    expect(t.get("bn-2").status).toBe("blocked: privacy");
-    expect(t.get("bn-2").blocked_why).toEqual(["an account or card number in the earlier findings"]);
-    expect(t.calls.length).toBe(1);
+    expect(t.get("bn-2").status).not.toBe("blocked: privacy");
+    expect(t.calls.length).toBe(2);
+    expect(t.calls[1].brief.earlier).toEqual(["Gemini: Reference [number] in the log."]);
+    expect(t.get("bn-2").earlier_blanked).toBe(1);
   });
-
-  // Cain 0.18.1, second review: the glued-identifier excuse is narrowed to an eight-digit valid date.
-  test("a fix-only round whose earlier findings glue a 16-digit Luhn-valid card number to a prefix is blocked, named", async () => {
-    const t = runnerRig({ seat: answerWith("The log prints card_4111111111111111 in full.") });
+  // Cain 0.18.1, second review: the glued-identifier excuse is narrowed to an eight-digit valid date; 0.30.4: the rest is blanked.
+  test("a Luhn-valid card number in the earlier findings, glued or spaced, is blanked and never sent", async () => {
+    const t = runnerRig({ seat: answerWith(`The log prints card_${CARD} in full.`, `The receipt shows ${SPACED(CARD)}.`) });
     t.runner.admitAndQueue(brief({ id: "gl-1" }));
     await t.runner.tick();
     expect(t.runner.admitAndQueue(brief({ id: "gl-2", body: "Fix: the log masks it." }))).toBeNull();
     await t.runner.tick();
-    expect(t.get("gl-2").status).toBe("blocked: privacy");
-    expect(t.get("gl-2").blocked_why).toEqual(["an account or card number in the earlier findings"]);
-    expect(t.calls.length).toBe(1);
-    expect(countedRounds(t.rounds(), "pr-40").length).toBe(1);
+    expect(t.get("gl-2").status).not.toBe("blocked: privacy");
+    expect(t.calls.length).toBe(2);
+    expect(t.calls[1].brief.earlier).toEqual(["Gemini: The log prints card_[number] in full.", "Gemini: The receipt shows [number]."]);
+    const out = JSON.stringify(t.calls.map((c) => c.brief));
+    expect(out).not.toContain(CARD);
+    expect(out).not.toContain(SPACED(CARD).slice(0, 9));
+    expect(unexcused(t.calls[1].brief.earlier!)).toEqual([]);           // no account match left that isn't an excused date
+    expect(luhnCard(CARD)).toBe(true);                                   // the fixture is the card number it names
+    expect(t.get("gl-2").earlier_blanked).toBe(2);
+    expect(JSON.stringify(t.get("gl-2").earlier)).not.toContain(CARD);
   });
-  test("a fix-only round whose earlier findings glue a 12-digit run to an underscore is blocked, named", async () => {
-    const t = runnerRig({ seat: answerWith("The key is account_123456789012 in the config.") });
+  test("a fix-only round whose earlier findings glue a 12-digit run to an underscore goes out with it blanked", async () => {
+    const t = runnerRig({ seat: answerWith(`The key is account_${D(1, 6)}${D(9, 6)} in the config.`) });
     t.runner.admitAndQueue(brief({ id: "gu-1" }));
     await t.runner.tick();
     expect(t.runner.admitAndQueue(brief({ id: "gu-2", body: "Fix: the key is gone." }))).toBeNull();
     await t.runner.tick();
-    expect(t.get("gu-2").status).toBe("blocked: privacy");
-    expect(t.get("gu-2").blocked_why).toEqual(["an account or card number in the earlier findings"]);
-    expect(t.calls.length).toBe(1);
+    expect(t.calls.length).toBe(2);
+    expect(t.calls[1].brief.earlier).toEqual(["Gemini: The key is account_[number] in the config."]);
+  });
+  test("an eight-digit valid date in the earlier findings still passes unblanked, beside a run that is blanked", async () => {
+    const t = runnerRig({ seat: answerWith(`The web_search_${DATE} tool returns ${FLOAT} here.`) });
+    t.runner.admitAndQueue(brief({ id: "dd-1" }));
+    await t.runner.tick();
+    t.runner.admitAndQueue(brief({ id: "dd-2", body: "Fix: rounded." }));
+    await t.runner.tick();
+    expect(t.calls.length).toBe(2);
+    expect(t.calls[1].brief.earlier).toEqual([`Gemini: The web_search_${DATE} tool returns 0.[number] here.`]);
+    expect(t.calls[1].brief.earlier![0]).toContain(`web_search_${DATE} tool`);   // the date itself, verbatim
+    expect(unexcused(t.calls[1].brief.earlier!)).toEqual([]);
+    expect(t.get("dd-2").earlier_blanked).toBe(1);
+  });
+  test("an email, a phone number, an SSN-shaped number or a private term in the earlier findings still blocks, nothing sent, beside a blanked run", async () => {
+    const cases = [
+      ["em", `Mail someone@example.com the ${FLOAT} total.`, "an email address in the earlier findings"],
+      ["ph", `Call ${PHONE} about the ${FLOAT} total.`, "a phone number in the earlier findings"],
+      ["ss", `The form shows ${SSN} and the ${FLOAT} total.`, "an SSN-shaped number in the earlier findings"],
+      ["pt", `The note names Acme Corp and the ${FLOAT} total.`, "private term on line 2 of the list, in the earlier findings"],
+    ] as const;
+    expect(cases.length).toBe(4);
+    for (const [id, words, why] of cases) {
+      const t = runnerRig({ seat: answerWith(words) });
+      t.runner.admitAndQueue(brief({ id: `${id}-1` }));
+      await t.runner.tick();
+      t.runner.admitAndQueue(brief({ id: `${id}-2`, body: "Fix: gone." }));
+      await t.runner.tick();
+      const r = t.get(`${id}-2`);
+      expect(r.status).toBe("blocked: privacy");
+      expect(r.blocked_why).toEqual([why]);                              // the account pattern no longer names it
+      expect(t.calls.length).toBe(1);
+      expect(countedRounds(t.rounds(), "pr-40").length).toBe(1);
+    }
+  });
+  // Cain 0.30.4, second round: every check but the account one runs over the findings as they were, before any
+  // run is blanked, so a blanked run can't break up what it would have caught. Each of these overlaps a run the
+  // account pattern matches (the SSN-shaped one can't: that pattern refuses a hyphen beside or inside a run, so
+  // it sits beside one). Each blocks, the reason named, nothing sent to any seat, no findings kept.
+  const LOCAL = `alice${D(1, 2)}${D(2, 3)}${D(5, 3)}`;                // a local part ending in eight digits
+  const TERM = `Vault ${D(3, 9)}`;                                       // a private term with nine digits in it
+  const INTL = `+${D(4, 2)} ${D(2, 2)} ${D(7, 4)} ${D(9, 4)}`;
+  for (const [id, name, words, why, digits] of [
+    ["oe", "an email whose local part ends in a run that is blanked", `Mail ${LOCAL}@example.com about it.`, "an email address in the earlier findings", D(1, 2) + D(2, 3)],
+    ["ot", "a private term whose digits are a run that is blanked", `The config names ${TERM} in full.`, "private term on line 3 of the list, in the earlier findings", D(3, 9)],
+    ["op", "a spaced phone number, itself a run that is blanked", `Call ${D(5, 3)} ${D(8, 3)} ${D(7, 4)} about it.`, "a phone number in the earlier findings", `${D(8, 3)} ${D(7, 4)}`],
+    ["oi", "an international phone number, mostly a run that is blanked", `Call ${INTL} about it.`, "a phone number in the earlier findings", `${D(7, 4)} ${D(9, 4)}`],
+    // The account pattern refuses a hyphen beside or inside a run, so no blanked run can reach an SSN-shaped
+    // number: this one sits right beside a card number that is blanked.
+    ["os", "an SSN-shaped number beside a blanked card number", `The form shows ${SSN} ${SPACED(CARD)} in full.`, "an SSN-shaped number in the earlier findings", SSN],
+  ] as const) {
+    test(`${name}: checked before the blanking, it blocks the round, nothing sent to any seat, nothing kept`, async () => {
+      const terms = `${TERMS}${TERM}\n`;
+      // Checked only after blanking (the bug this guards against), each but the SSN-shaped one would go out.
+      if (id !== "os") expect(earlierCheck(blankEarlierNumbers([words]).earlier, terms)).toEqual({ ok: true });
+      const t = runnerRig({ seat: answerWith(words) });
+      writeFileSync(t.cfg.termsFile, terms);
+      t.runner.admitAndQueue(brief({ id: `${id}-1` }));
+      await t.runner.tick();
+      expect(t.runner.admitAndQueue(brief({ id: `${id}-2`, body: "Fix: gone." }))).toBeNull();
+      await t.runner.tick();
+      const r = t.get(`${id}-2`);
+      expect(r.status).toBe("blocked: privacy");
+      expect(r.blocked_why).toEqual([why]);
+      expect(t.calls.length).toBe(1);                                   // the first round only: nothing sent to any seat
+      expect(r.earlier).toBeUndefined();                                // no findings kept, blanked or not
+      expect(JSON.stringify(r)).not.toContain(digits);
+      expect(countedRounds(t.rounds(), "pr-40").length).toBe(1);        // blocked, so it doesn't count, as before
+    });
+  }
+  test("two findings that end and begin with an excused date go out: a run is looked for in each finding, as each is sent", async () => {
+    const t = runnerRig({ seat: answerWith(`Pinned to web_search_${DATE}`, `${DATE} is the version.`) });
+    t.runner.admitAndQueue(brief({ id: "xd-1" }));
+    await t.runner.tick();
+    t.runner.admitAndQueue(brief({ id: "xd-2", body: "Fix: read from settings." }));
+    await t.runner.tick();
+    expect(t.get("xd-2").status).not.toBe("blocked: privacy");
+    expect(t.calls[1].brief.earlier).toEqual([`Gemini: Pinned to web_search_${DATE}`, `Gemini: ${DATE} is the version.`]);
+    expect(earlierCheck([`a ${DATE}`, `${DATE} b`], TERMS)).toEqual({ ok: true });
+    // The cut check keeps its joined rule: there the same two still read as one run.
+    expect(earlierCheck([`a ${DATE}`, `${DATE} b`], TERMS, { joined: true })).toMatchObject({ ok: false });
+  });
+  test("one matcher: earlierCheck over blankEarlierNumbers' output never names an account run, and the output is canonical", () => {
+    let seed = 7;
+    const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+    const digits = (n: number) => Array.from({ length: n }, () => String(rnd(10))).join("");
+    const pieces = [
+      () => digits(8 + rnd(12)),                                         // a plain run
+      () => SPACED(digits(8 + rnd(12))),                                 // spaced digits
+      () => `${1900 + rnd(200)}${String(1 + rnd(12)).padStart(2, "0")}${String(1 + rnd(28)).padStart(2, "0")}`,   // a date
+      () => `${digits(4)}0305${digits(8)}`,                              // dates glued to more digits
+      () => `${["tool_", "x", "card_", "_", "v"][rnd(5)]}${digits(8 + rnd(10))}`,   // glued prefixes
+      () => luhnOf(`4${digits(14)}`),                                    // a card number
+      () => SPACED(luhnOf(`5${digits(14)}`)),                            // a spaced card number
+      () => `0.${digits(16)}`,                                           // a float
+      () => `\uFF11\uFF12${digits(7)}`,                                 // fullwidth digits
+      () => `${digits(4)}\u200B${digits(5)}`,                            // a zero-width break
+      () => ["the", "total", "-", ",", ".", "  ", "\t", "\n", "(x)"][rnd(9)],
+    ];
+    let runs = 0;
+    for (let i = 0; i < 2000; i++) {
+      const parts = Array.from({ length: 2 + rnd(6) }, () => pieces[rnd(pieces.length)]());
+      const finding = parts.join(rnd(3) === 0 ? "" : " ");
+      const out = blankEarlierNumbers([finding, parts.reverse().join(" ")]);
+      runs += out.blanked;
+      const e = earlierCheck(out.earlier, TERMS);
+      expect(e.ok || !e.why.includes("an account or card number in the earlier findings")).toBe(true);
+      for (const x of out.earlier) expect(normalizeText(x)).toBe(x);
+      expect(unexcused(out.earlier)).toEqual([]);
+    }
+    expect(runs).toBeGreaterThan(2000);                                  // the generator really made runs
+  });
+  test("a brief's own digit run still blocks: the blanking is the earlier findings' only", async () => {
+    const t = runnerRig();
+    t.runner.admitAndQueue(brief({ id: "bb-1", body: "The total prints 0.30000000000000004." }));
+    await t.runner.tick();
+    expect(t.get("bb-1").status).toBe("blocked: privacy");
+    expect(t.get("bb-1").blocked_why).toEqual(["an account or card number"]);
+    expect(t.calls.length).toBe(0);
   });
   test("earlierCheck: only an eight-digit valid date passes, glued or bare (the bare date on purpose)", () => {
     const acct = { ok: false, why: ["an account or card number in the earlier findings"] };

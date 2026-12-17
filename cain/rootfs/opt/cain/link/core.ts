@@ -138,8 +138,43 @@ export const GRANT_REPLACED = "Replaced by a newer grant";
 const GRANT_REFUSED = "Nothing was granted: ";
 // Cain 0.19.1: grant cards and the review cap's ship-or-hold card are retired by the owner's review rule
 // (R-013, Nov 26, 2026). A tap on one still up writes nothing; the card loses its buttons and says this.
-export const RETIRED_GRANT = "Extra review rounds are retired, so nothing was granted.";
+// Cain 0.30.3: the rule's own exception ("If Dane himself asks for more rounds, that is his call") brings the
+// grant card back, only after he asked and quoting his words (reviewGrant). A grant card from before 0.19.1
+// carries no words of his, and stays retired.
+export const RETIRED_GRANT = "This old grant card is retired, so nothing was granted.";
 export const RETIRED_DECISION = "This choice is retired: a change with something serious left after its last review is held, and nothing was recorded.";
+const ASKED_MAX = 200;              // 0.30.3: a laptop session's quote of his words, at most this long
+const QUOTE_MAX = 300;              // 0.30.3: his Discord message as the card shows it; longer is cut, and the card says so
+const ASK_FRESH_MS = 24 * 3_600_000;   // 0.30.3: his Discord message asking, at most this old (its Discord time, the link's clock)
+// Cain 0.30.3: where his ask comes from. "discord": his own message in the DM, read by the link and shown whole
+// (--reply-to). "laptop": a laptop session's note on the item, which the link can't check, so the card names it as
+// Cain's quote. Only the literal string "laptop" names the laptop (a Map, so inherited names and arrays never match).
+export type AskSource = "discord" | "laptop";
+const ASK_FROM: ReadonlyMap<string, AskSource> = new Map([["laptop", "laptop"]]);
+// A grant card is live only with his words asking: a missing or empty one is a card from before 0.19.1, retired.
+const hasAsk = (g: { asked?: unknown } | undefined): boolean => !!g && typeof g.asked === "string" && g.asked.trim() !== "";
+// His words as the card quotes them, and exactly what was changed for that, so the card can say it. The message gate
+// refuses em dashes in a card, so each run of them (with the spaces around it) becomes a comma, and a run at the very
+// start or end is left out; runs of spaces and line breaks become one space; past max it is cut with an ellipsis.
+const DASH_RUN = /\s*\u2014+(?:\s*\u2014+)*\s*/g;
+export function askWords(raw: string, max = Infinity): { text: string; note: string } {
+  const trimmed = raw.trim();
+  const spaced = trimmed.replace(/\s+/g, " ");
+  let dashes = false, edge = false;
+  let text = spaced.replace(DASH_RUN, (m: string, at: number, all: string) => {
+    if (at === 0 || at + m.length === all.length) { edge = true; return ""; }
+    dashes = true; return ", ";
+  }).trim();
+  let cut = false;
+  const chars = [...text];
+  if (chars.length > max) { text = chars.slice(0, max - 1).join("").trimEnd() + "\u2026"; cut = true; }
+  const parts = [dashes && "dashes shown as commas", edge && "a dash at the start or end left out", spaced !== trimmed && "spacing tidied",
+    cut && "cut short"].filter(Boolean) as string[];
+  const note = parts.length ? `(${parts.join(", ").replace(/^./, (c) => c.toUpperCase())}.)` : "";
+  return { text, note };
+}
+// 0.30.3: the message gate would change his quoted words in a way the card's note doesn't say.
+export const QUOTE_CHANGED = "the message gate would change his words in a way the card can't say (it may only turn dashes into commas and tidy spacing), so the card can't show them as he wrote them";
 const RETIRED_CAP = "the owner's review rule at the cap: a change whose last round left something serious is held, with one line to him, and he is never asked about rounds or risk";
 // Second review of 0.18.0: a passing failure at his Grant tap (the holds file, the runner's records or the pull
 // request's head can't be read just then) keeps the card's buttons, and he's told to try again in a minute.
@@ -482,7 +517,9 @@ export interface Shown {
     used?: number; cap?: number;     // the runner's round count and the change's cap when it was posted: checked again at the tap
     // Second review: the state it was posted on, checked again at the tap: the pull request's head commit (null for a
     // change that isn't a pull request) and the id of the change's newest decision then (null: none). Missing: unbound.
-    head?: string | null; decision?: string | null };
+    head?: string | null; decision?: string | null;
+    asked?: string;                  // 0.30.3: his own words asking for more rounds; a grant card without them is a retired one
+    source?: AskSource; askedIn?: string };  // 0.30.3: where they come from, and his Discord message when that's where
   // 0.28.0: an answer from his site on a specialist's card, sent to the specialist and not settled yet (its nonce, and
   // when): the card offers nothing to the site meanwhile (SITE_PENDING_MS at most), and it reopens once the specialist
   // refuses it. Review round 2: one whose press may still apply (202, or no reply) keeps it until the specialist's
@@ -857,7 +894,7 @@ export function retiredCard(m: Shown): "decision" | "grant" | null {
   if (d && typeof d === "object" && !g && typeof d.id === "string" && typeof d.key === "string" && d.id.startsWith(`${d.key}#`)
       && m.question === "" && !!m.q) return "decision";
   if (g && typeof g === "object" && !d && typeof g.key === "string" && g.key !== "" && m.question === `grant:${g.key}`
-      && typeof g.rounds === "number" && !!m.q) return "grant";
+      && typeof g.rounds === "number" && !hasAsk(g) && !!m.q) return "grant";
   return null;
 }
 function outcomeLine(m: Shown | undefined): string {
@@ -2263,6 +2300,10 @@ export class Link {
   }
 
   // -- extra review rounds for a change, granted by his tap (0.18.0, ../review/grants.ts) --
+  // Cain 0.30.3: only after he himself asked (his review rule: "If Dane himself asks for more rounds, that is his
+  // call"). The command needs his own words asking (asked), and the card opens with them, so a card he never asked
+  // for shows him words he never wrote; his tap is still the only thing that writes a grant. Cain never asks or
+  // suggests more rounds: that is his rule, and this card is how his own ask is carried out.
   // Cain's keeper.sh review-grant: a card asking him whether to grant a change at its cap 1 to 3 more
   // fix rounds. What it says about the change's rounds comes from the runner's record (how many it used,
   // what the last one left), never from Cain's words; Cain's line names what the change does. Two buttons,
@@ -2271,9 +2312,32 @@ export class Link {
   // grant), while its last round is still running, while its item is held by another holder, while Stop
   // holds, and (first review) while another grant card for the same change key is still open, naming
   // when that one went up. His tap checks all of it again before it writes (grantBlock).
-  async reviewGrant(a: { item?: unknown; change?: unknown; rounds?: unknown; text?: unknown; replyTo?: unknown }): Promise<AskResult> {
-    // Cain 0.19.1: retired. No grant card goes out; the checks below stay until the grant code is removed.
-    throw new Refusal(`grant cards are retired by ${RETIRED_CAP}. Never ask him for more rounds`);
+  // Cain 0.30.3: the link checks what it can. An ask in Discord names his message (--reply-to): the link reads it from
+  // his DM, refuses unless he wrote it and the quoted words are in it, and posts the card as a reply to it, saying "You
+  // asked". An ask from a laptop session (--from laptop) can't be checked: the card says Cain quotes his words from a
+  // laptop session. Either way only his Grant tap writes a grant. Only the fields read here count: anything else in
+  // the request (a count, a cap, who it's by) is ignored, and the grant is built from the link's own state.
+  async reviewGrant(a: { item?: unknown; change?: unknown; rounds?: unknown; text?: unknown; asked?: unknown; replyTo?: unknown; from?: unknown }): Promise<AskResult> {
+    // Where he asked, first. Only the literal string "laptop" names a laptop session (ASK_FROM, a Map).
+    const hasReply = !(a.replyTo === undefined || a.replyTo === null || String(a.replyTo).trim() === "");
+    const hasFrom = !(a.from === undefined || a.from === null);
+    if (hasReply && hasFrom) throw new Refusal("give --reply-to (his Discord message asking) or --from laptop, not both");
+    if (!hasReply && !hasFrom) throw new Refusal("say where he asked: --reply-to <his Discord message asking>, or --from laptop for a laptop session's note quoting him");
+    if (hasFrom && !(typeof a.from === "string" && a.from === "laptop" && ASK_FROM.has(a.from)))
+      throw new Refusal("--from takes laptop (a laptop session's note); an ask in Discord takes --reply-to his message");
+    const source: AskSource = hasReply ? "discord" : ASK_FROM.get(a.from as string)!;
+    // In Discord the card shows his whole message as the link reads it, never Cain's words: --asked is refused there.
+    if (source === "discord" && !(a.asked === undefined || a.asked === null))
+      throw new Refusal("--asked goes only with --from laptop: for an ask in Discord, give only --reply-to his message, and the card shows that message whole, as the link reads it");
+    // From a laptop session: Cain's quote of his words, which the link can't check, and the card says so.
+    const NO_ASK = "a grant card goes only after Dane himself asked for more review rounds: for a laptop session's note, give his own words asking with --asked. Never ask or suggest more rounds yourself";
+    let words: { text: string; note: string } = { text: "", note: "" };
+    if (source === "laptop") {
+      if (typeof a.asked !== "string") throw new Refusal(NO_ASK);
+      words = askWords(a.asked.replace(/^\s*["\u201c\u201d]+|["\u201c\u201d]+\s*$/g, ""));
+      if (!words.text) throw new Refusal(NO_ASK);
+      if (words.text.length > ASKED_MAX) throw new Refusal(`his words asking, at most ${ASKED_MAX} characters: the part of his message that asks for more rounds`);
+    }
     const meta = checkMeta({ item: a.item, replyTo: a.replyTo });
     if (meta.item === "none") throw new Refusal("a grant card is filed under the change's item: its PENDING id");
     if (this.stopped().stopped) throw new Refusal("Everything is stopped: Dane tapped Stop, so no grant card until he taps Turn back on. Only he can; don't ask him to.");
@@ -2302,6 +2366,27 @@ export class Link {
     const last = lastRound(rounds, key);
     if (last.state === "running" || last.state === "none") throw new Refusal(`${key}'s last review round hasn't finished yet: ask once it has`);
     this.mayAsk(meta.item);
+    // An ask in Discord: his own message in his DM, read now, at most a day old and not used for another change, shown
+    // whole on the card. The link can't tell what he meant by it: the card shows it, and his tap decides.
+    let askedIn: string | undefined, read = "";
+    if (source === "discord") {
+      const id = String(meta.replyTo ?? "");
+      if (!SNOWFLAKE.test(id)) throw new Refusal("--reply-to takes his Discord message's id");
+      if (this.siteSaid(id)) throw new Refusal("that's a copy of a message from his site, not his own message in Discord: his ask in Discord is what the link checks");
+      const { owner, dm, bot } = await this.identity();
+      let msg: any;
+      try { msg = await this.rest("GET", `/channels/${dm}/messages/${id}`); }
+      catch (e) { if (/discord 404/.test(String(e))) throw new Refusal("no message with that id in his DM"); throw e; }
+      if (String(msg?.author?.id ?? "") !== owner || owner === bot) throw new Refusal("that isn't one of his messages in your DM: a grant card shows only his own message asking");
+      const stamp = Date.parse(String(msg?.timestamp ?? ""));
+      const made = Math.min(snowflakeTime(id), Number.isFinite(stamp) ? stamp : Infinity);
+      if (!(made > 0) || this.d.now() - made > ASK_FRESH_MS) throw new Refusal("that message of his is more than 24 hours old: a grant card answers only a message of his from the last day");
+      this.askUnused(id, key, grants);
+      read = typeof msg?.content === "string" ? msg.content : "";
+      words = askWords(read, QUOTE_MAX);
+      if (!words.text) throw new Refusal("that message of his has no words to show on the card");
+      askedIn = id;
+    }
     // The pull request, from the key or from the change's own record.
     const pm = /^pr-(\d+)$/.exec(key);
     const prUrl = (PULL.test(ref) ? ref : null) ?? rounds.changes[key]?.pr ?? null;
@@ -2319,24 +2404,32 @@ export class Link {
       : last.serious ? `its last round still left ${last.serious === 1 ? "one serious finding" : `${last.serious} serious findings`}`
       : "its last round left nothing serious";
     const prior = had.length ? `, ${grantedRounds(had)} of them granted by you before` : "";
-    const text = `${w.text}${prNum ? ` (pull request ${prNum})` : ""}. It has used all ${used} of its outside review rounds${prior}, and ${left}. `
-      + `Grant it ${n} more fix round${n === 1 ? "" : "s"}, for ${cap + n} in all? A grant only allows more rounds: it never exempts the change from the rule, and shipping it with a risk named still needs the App's rollback armed.`;
+    const asked = words.text;
+    const said = words.note ? ` ${words.note}` : "";
+    const opening = source === "discord" ? `Your message in Discord: "${asked}".${said}`
+      : `Cain quotes your words from a laptop session, which the link can't check: "${asked}".${said}`;
+    const text = `${opening} ${w.text}${prNum ? ` (pull request ${prNum})` : ""}. It has used all ${used} of its outside review rounds${prior}, and ${left}. `
+      + `Grant it ${n} more fix round${n === 1 ? "" : "s"}, for ${cap + n} in all? If the last one still leaves something serious, it stays held.`;
     const shown = this.cardGate("grant", "grant card", text, [grantLabel(n), GRANT_NO]);
-    if (!shown) throw new Refusal("the grant card's words didn't pass the card gate: say what the change does in plain words, with no record codes, counts or machine text");
+    if (!shown) throw new Refusal("the grant card's words didn't pass the card gate: say what the change does in plain words; his words asking can't hold record codes, ids, counts or machine text");
+    // His words go out as he wrote them: a gate that would change them beyond what the card's note says refuses the card.
+    if (!shown.includes(`"${asked}"`)) throw new Refusal(QUOTE_CHANGED);
     const options = [grantLabel(n), GRANT_NO];
     const question = `grant:${key}`;
     const now = this.d.now();
-    const nonce = stableNonce("grant", meta.item, key, String(n), shown, String(cap));
+    const nonce = stableNonce("grant", meta.item, key, String(n), shown, String(cap), asked, source, askedIn ?? "");
     // Under the change key's lock (the one his taps take), then one post at a time: an open card for the key is
     // retired when what it was posted on is stale, and otherwise refuses this one.
     return this.underKey(`grant:${key}`, () => this.serial(async () => {
+      if (askedIn) this.askUnused(askedIn, key, this.d.grants?.() ?? null);    // again, under the lock: one message, one change
       await this.openGrantCard(key, { used, cap, decision, head, pr: prUrl });
       const msg = await this.postCard(shown, rows([options.map((o, i) => [o, `q:${nonce.slice(0, 10)}:${i}`] as [string, string])], "q:"),
         { replyTo: meta.replyTo, nonce });
       const s = this.d.load();
       this.remember(s, msg, { kind: "ask", item: meta.item, question, posted: now, expires: this.askExpiry(now), buttons: true, labels: [...options],
         q: { q: `Grant ${key} ${n} more review round${n === 1 ? "" : "s"}?`, options, used: false },
-        grant: { key, rounds: n, pr: prUrl, reason: w.text, used, cap, head, decision } });
+        grant: { key, rounds: n, pr: prUrl, reason: w.text, used, cap, head, decision, asked: source === "discord" ? read : asked, source,
+          ...(askedIn ? { askedIn } : {}) } });
       const replaced = this.markReplaced(s, String(msg.id));
       this.d.save(s);
       await this.stripAll(replaced);
@@ -2344,6 +2437,20 @@ export class Link {
       return { status: "posted" as const, message: String(msg.id),
         said: `Posted. Only his tap grants the rounds; you'll hear it like any tap. Until then ${key} stays at its cap of ${cap}.` };
     }));
+  }
+
+  // Cain 0.30.3: his Discord message asking counts for one change, once. Refused when a grant already names it, or
+  // when any grant card the link remembers names it, unless that card is the open one for this same change, which
+  // this card replaces (openGrantCard then retires it, or refuses this one while it stands).
+  private askUnused(id: string, key: string, grants: Grants | null): void {
+    if (!grants) throw new Refusal("the review grants file can't be read, so no grant card can go out");
+    if (grants.grants.some((g) => g.asked_in === id)) throw new Refusal("that message of his was already used for a grant: a new ask needs a new message of his");
+    const at = this.d.now();
+    for (const m of Object.values(this.d.load().messages)) {
+      if (m.grant?.askedIn !== id) continue;
+      if (m.grant.key === key && live(m, at) && !m.q?.used) continue;
+      throw new Refusal("that message of his was already used for another grant card: one message of his asks for one change, once");
+    }
   }
 
   // One operation at a time for each key (second review of 0.18.0): his grant taps and a new grant card for the
@@ -2505,7 +2612,8 @@ export class Link {
       return { note: ` No rounds were granted: ${g.key} stays at its cap.`, replaced: [] };
     }
     const rec: GrantRec = { id: `${g.key}+${msgId}`, key: g.key, rounds: g.rounds, by: "owner", at: new Date(at).toISOString(),
-      message: msgId, reason: g.reason, item: m.item && m.item !== "none" ? m.item : null, pr: g.pr };
+      message: msgId, reason: g.reason, item: m.item && m.item !== "none" ? m.item : null, pr: g.pr,
+      ...(g.asked ? { asked: g.asked } : {}), ...(g.source ? { source: g.source } : {}), ...(g.askedIn ? { asked_in: g.askedIn } : {}) };
     let kept: { rec: GrantRec; existed: boolean };
     try {
       if (!this.d.grant) throw new GrantUnsaved("the link has nowhere to keep it");
@@ -2532,7 +2640,7 @@ export class Link {
       const rounds = this.d.rounds?.() ?? null, grants = this.d.grants?.() ?? null;
       if (rounds && grants) cap = ` Its cap is now ${effectiveCap(this.d.roundCap?.() ?? 3, rounds, grants, g.key)}.`;
     } catch { /* said without it */ }
-    return { replaced, note: ` He granted ${g.key} ${g.rounds} more fix round${g.rounds === 1 ? "" : "s"}.${cap} Submit the next fix-only round with review.sh as usual; if the last granted round still leaves something serious, the review service puts the decision to him again.` };
+    return { replaced, note: ` He granted ${g.key} ${g.rounds} more fix round${g.rounds === 1 ? "" : "s"}.${cap} Submit the next fix-only round with review.sh as usual. After the last granted round, sort it by his review rule as after any last round: nothing serious this change causes, the Ship card; otherwise it's held, with one line to him.` };
   }
 
   // -- Cain's own words with buttons ----------------------------------------------
@@ -3947,8 +4055,9 @@ export class Link {
     const i = Number(cid.split(":")[2]);
     if (!m || !q || q.used || !(i >= 0 && i < q.options.length)) return this.deadTap(it, msgId, "answered");
     const tapped = q.options[i];
-    // Cain 0.19.1: a grant card or a cap decision card still up is retired: his tap writes nothing.
-    if (m.grant || m.decision) return this.retiredTap(it, s, msgId, m.grant ? "grant" : "decision", tapped);
+    // Cain 0.19.1: a cap decision card, or a grant card from before 0.19.1 (no words of his), still up is retired: his
+    // tap writes nothing. Cain 0.30.3: a grant card carrying his words asking is live, and goes on below.
+    if (m.decision || (m.grant && !hasAsk(m.grant))) return this.retiredTap(it, s, msgId, m.grant ? "grant" : "decision", tapped);
     // His Grant tap (second review of 0.18.0): under the change key's lock (onInteraction), everything is checked
     // again first, the head read from GitHub included; then the state is read afresh for the write and the card.
     if (m.grant && tapped !== GRANT_NO) {

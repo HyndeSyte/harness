@@ -194,7 +194,14 @@
 #   keeper.sh site-forget <id, tag or label>  asks him, on a card naming it and its tag, to take that device off
 #                                        ("forget my iPad"): by its id or tag, or by its label when only one device has it. Only his Remove it
 #                                        tap removes it, and adding a device is only ever his own tap too
-#   keeper.sh review-grant ...         retired in 0.19.1: the link answers that grants are retired
+#   keeper.sh review-grant --item P41 --change <pull request url or change key> --rounds <1 to 3>
+#                (--reply-to <his message id> | --from laptop --asked "<his words, as the note quotes them>") "<what the change does>"
+#                                        (Cain 0.30.3) only after Dane himself asked for more review rounds: posts the
+#                                        grant card, and only his Grant tap on it writes the grant.
+#                                        --reply-to: the link checks the message is his, from the last 24 hours and not
+#                                        used for another change, and shows it whole (no --asked there);
+#                                        --from laptop: Cain's quote of his words, which the card names and the link can't check.
+#                                        Never run it unasked: you never ask or suggest more rounds
 #   keeper.sh drill-arm <exit-on-start|verdict-fail> <version>
 #                                        (Keeper 0.1.13) posts Dane the drill card for the Keeper App: his tap on it,
 #                                        and only his tap, arms the next install of Cain as a drill that fails on
@@ -292,7 +299,7 @@ fi
 if { [ "$cmd" = meanings ] || [ "$cmd" = places ]; } && [ ! -r "${1:-}" ]; then
   echo '{"status":"error","said":"No table file to send."}'; exit 2
 fi
-item="" question="" reply_to="" pr="" head="" edit="" review="" message="" smoke="" change="" rounds=""
+item="" question="" reply_to="" pr="" head="" edit="" review="" message="" smoke="" change="" rounds="" asked="" from=""
 built="" undo=""
 case "$cmd" in
   handover)
@@ -344,9 +351,9 @@ case "$cmd" in
             --pr) pr="$2" ;; --head) head="$2" ;; --edit) edit="$2" ;; --review) review="$2" ;;
           esac
           shift 2 ;;
-        --change|--rounds)
+        --change|--rounds|--asked|--from)
           [ $# -ge 2 ] || { jq -nc --arg f "$1" '{status: "error", said: ($f + " needs a value")}'; exit 2; }
-          if [ "$1" = --change ]; then change="$2"; else rounds="$2"; fi
+          case "$1" in --change) change="$2" ;; --rounds) rounds="$2" ;; --asked) asked="$2" ;; --from) from="$2" ;; esac
           shift 2 ;;
         *) rest+=("$1"); shift ;;
       esac
@@ -456,8 +463,16 @@ case "$cmd" in
   review-grant)
     [[ "$rounds" =~ ^[1-3]$ ]] || { echo '{"status":"error","said":"--rounds takes 1, 2 or 3"}'; exit 2; }
     [ -n "$change" ] || { echo '{"status":"error","said":"--change takes the pull request url or the change key"}'; exit 2; }
-    body=$(jq -nc --arg t "${1:-}" --arg it "$item" --arg c "$change" --arg n "$rounds" --arg r "$reply_to" \
-      '{item: $it, change: $c, rounds: ($n | tonumber), text: $t} + (if $r == "" then {} else {reply_to: $r} end)') ;;
+    [ -n "$reply_to" ] || [ -n "$from" ] || { echo '{"status":"error","said":"say where he asked: --reply-to <his Discord message asking>, or --from laptop for a laptop session'"'"'s note quoting him"}'; exit 2; }
+    if [ -n "$reply_to" ] && [ -n "$asked" ]; then
+      echo '{"status":"error","said":"--asked goes only with --from laptop: for an ask in Discord give only --reply-to his message, and the card shows it whole"}'; exit 2
+    fi
+    if [ -n "$from" ] && [ -z "$asked" ]; then
+      echo '{"status":"error","said":"--from laptop takes --asked with his own words asking, as the laptop session'"'"'s note quotes them"}'; exit 2
+    fi
+    body=$(jq -nc --arg t "${1:-}" --arg it "$item" --arg c "$change" --arg n "$rounds" --arg r "$reply_to" --arg a "$asked" --arg f "$from" \
+      '{item: $it, change: $c, rounds: ($n | tonumber), text: $t} + (if $a == "" then {} else {asked: $a} end)
+        + (if $r == "" then {} else {reply_to: $r} end) + (if $f == "" then {} else {from: $f} end)') ;;
   morning)  text="${1:-}"; shift || true
             body=$(jq -nc --arg t "$text" '{text: $t, options: $ARGS.positional}' --args "$@") ;;
 esac
