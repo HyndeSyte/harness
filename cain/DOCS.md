@@ -535,6 +535,20 @@ writes nothing: its buttons come off with one line saying it's retired. A Ship c
 is refused. The rest of this section, and "More rounds, granted by your tap" below, describe how those
 cards worked before 0.19.1; the code behind them goes in a later release.
 
+**Since 0.30.2** (the same rule: "If Dane himself asks for more rounds, that is his call"): your own ask
+for more rounds works again. Before, the review service refused round 4 even when you asked, because the
+only way to grant a round, your tap on the grant card, was retired with the card. Now Cain posts the grant
+card only after you asked, in Discord or through a laptop session's note on the item, and only with your
+own words asking (`keeper.sh review-grant --asked "<your words>"`; without them the link refuses it and
+nothing is posted). The card opens with "You asked for more review rounds:" and your words, then what the
+change does, the runner's own count and what its last round left, with "Grant <n> more rounds" (1 to 3)
+and "No". Everything below about the grant card holds (only your tap writes a grant, it is checked again at
+your tap, one open card a change, it expires at the next morning check-in), except that it no longer
+mentions shipping with a risk, which stays retired: after the last granted round Cain sorts it by your
+rule as after any last round, and a change with something serious left is held with one line to you. Your
+words are kept with the grant in `/data/review-grants.json`. A grant card from before 0.19.1 carries no
+words of yours and stays retired. Cain still never asks or suggests more rounds.
+
 Before 0.19.1: if the third still leaves something serious, the
 runner itself sends you one card: what the piece is, the serious finding in one line, and "Hold it"
 or "Ship it with that risk", holding recommended. Cain can't send that card or ask for another

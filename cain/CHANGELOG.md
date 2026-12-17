@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.30.2
+
+- When you ask for more review rounds on a change yourself, it now works. Your review rule says extra rounds are your call, but since Nov 26 the review service refused any fourth round, so your "Yes, one more round" on the recovery page on Dec 16 couldn't happen.
+- After you ask, in Discord or on your laptop, you get one card that quotes your words, with "Grant 1 more round" (up to 3) and "No". Only your tap grants the rounds; then the review runs.
+- Cain still never asks or suggests more rounds himself: a card can't go out without your own words asking. Old grant cards from before Nov 27 stay switched off.
+
 ## 0.30.1
 
 - The terminal on Cain's page in Home Assistant works again. Since Nov 27 it showed "502 Bad Gateway", so the box on that page couldn't reach his screen, and a sign-in had to go through the Terminal App with its Protection mode off. The cause: at each start the App waited for its web server to finish speaking, and the web server never closes that line, so the terminal behind the page never started. The App now checks the web server's files first and then starts it without waiting on it. A web server that won't start is still told in the App's log and on your phone, as before.

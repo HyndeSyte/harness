@@ -77,7 +77,7 @@ describe("the grant raises the cap by exactly the rounds it names", () => {
     await threeRounds(t);
     const why = t.runner.admitAndQueue(brief({ id: "k-4" }))!;
     expect(why).toContain("pr-46 has had 3 outside review rounds, and the owner's rule allows at most 3.");
-    expect(why).not.toContain("review-grant");                                // 0.19.1: grants are retired
+    expect(why).toContain("only if he himself asks");                          // 0.30.2: his own ask, never Cain's
     expect(why).toContain("It's held at the cap. Tell him in one line if it's held, and ask him nothing about rounds, risk or cuts.");
     expect(loadReview(t.cfg.queueDir, "k-4")).toBeNull();
     t.grant("pr-46", 2);
@@ -215,8 +215,10 @@ describe("keeper.sh review-grant", () => {
       return { code: await p.exited, out };
     };
     try {
-      expect((await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "The rollback keeper")).code).toBe(0);
-      expect(seen).toEqual([{ path: "/review-grant", keyed: true, body: { item: "P46", change: PRN(46), rounds: 2, text: "The rollback keeper" } }]);
+      // 0.30.2: his own words asking are required, and go to the link with the rest.
+      expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "The rollback keeper")).toMatchObject({ code: 2 });
+      expect((await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "--asked", "Yes, one more round", "The rollback keeper")).code).toBe(0);
+      expect(seen).toEqual([{ path: "/review-grant", keyed: true, body: { item: "P46", change: PRN(46), rounds: 2, text: "The rollback keeper", asked: "Yes, one more round" } }]);
       expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "4", "x")).toMatchObject({ code: 2 });
       expect(await keeper("review-grant", "--item", "P46", "--rounds", "1", "x")).toMatchObject({ code: 2 });
       expect(await keeper("review-grant", "--item", "P46", "--change")).toMatchObject({ code: 2 });

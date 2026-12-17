@@ -194,7 +194,11 @@
 #   keeper.sh site-forget <id, tag or label>  asks him, on a card naming it and its tag, to take that device off
 #                                        ("forget my iPad"): by its id or tag, or by its label when only one device has it. Only his Remove it
 #                                        tap removes it, and adding a device is only ever his own tap too
-#   keeper.sh review-grant ...         retired in 0.19.1: the link answers that grants are retired
+#   keeper.sh review-grant --item P41 --change <pull request url or change key> --rounds <1 to 3>
+#                --asked "<his own words asking for more rounds>" [--reply-to <his message id>] "<what the change does>"
+#                                        (Cain 0.30.2) only after Dane himself asked for more review rounds: posts the
+#                                        card that quotes his words, and only his Grant tap on it writes the grant.
+#                                        Never run it unasked: you never ask or suggest more rounds
 #   keeper.sh drill-arm <exit-on-start|verdict-fail> <version>
 #                                        (Keeper 0.1.13) posts Dane the drill card for the Keeper App: his tap on it,
 #                                        and only his tap, arms the next install of Cain as a drill that fails on
@@ -292,7 +296,7 @@ fi
 if { [ "$cmd" = meanings ] || [ "$cmd" = places ]; } && [ ! -r "${1:-}" ]; then
   echo '{"status":"error","said":"No table file to send."}'; exit 2
 fi
-item="" question="" reply_to="" pr="" head="" edit="" review="" message="" smoke="" change="" rounds=""
+item="" question="" reply_to="" pr="" head="" edit="" review="" message="" smoke="" change="" rounds="" asked=""
 built="" undo=""
 case "$cmd" in
   handover)
@@ -344,9 +348,9 @@ case "$cmd" in
             --pr) pr="$2" ;; --head) head="$2" ;; --edit) edit="$2" ;; --review) review="$2" ;;
           esac
           shift 2 ;;
-        --change|--rounds)
+        --change|--rounds|--asked)
           [ $# -ge 2 ] || { jq -nc --arg f "$1" '{status: "error", said: ($f + " needs a value")}'; exit 2; }
-          if [ "$1" = --change ]; then change="$2"; else rounds="$2"; fi
+          case "$1" in --change) change="$2" ;; --rounds) rounds="$2" ;; --asked) asked="$2" ;; esac
           shift 2 ;;
         *) rest+=("$1"); shift ;;
       esac
@@ -456,8 +460,9 @@ case "$cmd" in
   review-grant)
     [[ "$rounds" =~ ^[1-3]$ ]] || { echo '{"status":"error","said":"--rounds takes 1, 2 or 3"}'; exit 2; }
     [ -n "$change" ] || { echo '{"status":"error","said":"--change takes the pull request url or the change key"}'; exit 2; }
-    body=$(jq -nc --arg t "${1:-}" --arg it "$item" --arg c "$change" --arg n "$rounds" --arg r "$reply_to" \
-      '{item: $it, change: $c, rounds: ($n | tonumber), text: $t} + (if $r == "" then {} else {reply_to: $r} end)') ;;
+    [ -n "$asked" ] || { echo '{"status":"error","said":"--asked takes his own words asking for more rounds: a grant card goes only after he asked"}'; exit 2; }
+    body=$(jq -nc --arg t "${1:-}" --arg it "$item" --arg c "$change" --arg n "$rounds" --arg r "$reply_to" --arg a "$asked" \
+      '{item: $it, change: $c, rounds: ($n | tonumber), text: $t, asked: $a} + (if $r == "" then {} else {reply_to: $r} end)') ;;
   morning)  text="${1:-}"; shift || true
             body=$(jq -nc --arg t "$text" '{text: $t, options: $ARGS.positional}' --args "$@") ;;
 esac

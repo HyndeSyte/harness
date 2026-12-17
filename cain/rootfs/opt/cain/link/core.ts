@@ -138,8 +138,12 @@ export const GRANT_REPLACED = "Replaced by a newer grant";
 const GRANT_REFUSED = "Nothing was granted: ";
 // Cain 0.19.1: grant cards and the review cap's ship-or-hold card are retired by the owner's review rule
 // (R-013, Nov 26, 2026). A tap on one still up writes nothing; the card loses its buttons and says this.
-export const RETIRED_GRANT = "Extra review rounds are retired, so nothing was granted.";
+// Cain 0.30.2: the rule's own exception ("If Dane himself asks for more rounds, that is his call") brings the
+// grant card back, only after he asked and quoting his words (reviewGrant). A grant card from before 0.19.1
+// carries no words of his, and stays retired.
+export const RETIRED_GRANT = "This old grant card is retired, so nothing was granted.";
 export const RETIRED_DECISION = "This choice is retired: a change with something serious left after its last review is held, and nothing was recorded.";
+const ASKED_MAX = 200;              // 0.30.2: his words asking for more rounds, as the grant card quotes them
 const RETIRED_CAP = "the owner's review rule at the cap: a change whose last round left something serious is held, with one line to him, and he is never asked about rounds or risk";
 // Second review of 0.18.0: a passing failure at his Grant tap (the holds file, the runner's records or the pull
 // request's head can't be read just then) keeps the card's buttons, and he's told to try again in a minute.
@@ -482,7 +486,8 @@ export interface Shown {
     used?: number; cap?: number;     // the runner's round count and the change's cap when it was posted: checked again at the tap
     // Second review: the state it was posted on, checked again at the tap: the pull request's head commit (null for a
     // change that isn't a pull request) and the id of the change's newest decision then (null: none). Missing: unbound.
-    head?: string | null; decision?: string | null };
+    head?: string | null; decision?: string | null;
+    asked?: string };                // 0.30.2: his own words asking for more rounds; a grant card without them is a retired one
   // 0.28.0: an answer from his site on a specialist's card, sent to the specialist and not settled yet (its nonce, and
   // when): the card offers nothing to the site meanwhile (SITE_PENDING_MS at most), and it reopens once the specialist
   // refuses it. Review round 2: one whose press may still apply (202, or no reply) keeps it until the specialist's
@@ -857,7 +862,7 @@ export function retiredCard(m: Shown): "decision" | "grant" | null {
   if (d && typeof d === "object" && !g && typeof d.id === "string" && typeof d.key === "string" && d.id.startsWith(`${d.key}#`)
       && m.question === "" && !!m.q) return "decision";
   if (g && typeof g === "object" && !d && typeof g.key === "string" && g.key !== "" && m.question === `grant:${g.key}`
-      && typeof g.rounds === "number" && !!m.q) return "grant";
+      && typeof g.rounds === "number" && typeof g.asked !== "string" && !!m.q) return "grant";
   return null;
 }
 function outcomeLine(m: Shown | undefined): string {
@@ -2263,6 +2268,10 @@ export class Link {
   }
 
   // -- extra review rounds for a change, granted by his tap (0.18.0, ../review/grants.ts) --
+  // Cain 0.30.2: only after he himself asked (his review rule: "If Dane himself asks for more rounds, that is his
+  // call"). The command needs his own words asking (asked), and the card opens with them, so a card he never asked
+  // for shows him words he never wrote; his tap is still the only thing that writes a grant. Cain never asks or
+  // suggests more rounds: that is his rule, and this card is how his own ask is carried out.
   // Cain's keeper.sh review-grant: a card asking him whether to grant a change at its cap 1 to 3 more
   // fix rounds. What it says about the change's rounds comes from the runner's record (how many it used,
   // what the last one left), never from Cain's words; Cain's line names what the change does. Two buttons,
@@ -2271,9 +2280,10 @@ export class Link {
   // grant), while its last round is still running, while its item is held by another holder, while Stop
   // holds, and (first review) while another grant card for the same change key is still open, naming
   // when that one went up. His tap checks all of it again before it writes (grantBlock).
-  async reviewGrant(a: { item?: unknown; change?: unknown; rounds?: unknown; text?: unknown; replyTo?: unknown }): Promise<AskResult> {
-    // Cain 0.19.1: retired. No grant card goes out; the checks below stay until the grant code is removed.
-    throw new Refusal(`grant cards are retired by ${RETIRED_CAP}. Never ask him for more rounds`);
+  async reviewGrant(a: { item?: unknown; change?: unknown; rounds?: unknown; text?: unknown; asked?: unknown; replyTo?: unknown }): Promise<AskResult> {
+    const asked = String(a.asked ?? "").replace(/\s+/g, " ").trim().replace(/^["\u201c\u201d]+|["\u201c\u201d]+$/g, "").trim();
+    if (!asked) throw new Refusal("a grant card goes only after Dane himself asked for more review rounds: give his own words asking with --asked. Never ask or suggest more rounds yourself");
+    if (asked.length > ASKED_MAX) throw new Refusal(`his words asking, at most ${ASKED_MAX} characters: the part of his message that asks for more rounds`);
     const meta = checkMeta({ item: a.item, replyTo: a.replyTo });
     if (meta.item === "none") throw new Refusal("a grant card is filed under the change's item: its PENDING id");
     if (this.stopped().stopped) throw new Refusal("Everything is stopped: Dane tapped Stop, so no grant card until he taps Turn back on. Only he can; don't ask him to.");
@@ -2319,14 +2329,14 @@ export class Link {
       : last.serious ? `its last round still left ${last.serious === 1 ? "one serious finding" : `${last.serious} serious findings`}`
       : "its last round left nothing serious";
     const prior = had.length ? `, ${grantedRounds(had)} of them granted by you before` : "";
-    const text = `${w.text}${prNum ? ` (pull request ${prNum})` : ""}. It has used all ${used} of its outside review rounds${prior}, and ${left}. `
-      + `Grant it ${n} more fix round${n === 1 ? "" : "s"}, for ${cap + n} in all? A grant only allows more rounds: it never exempts the change from the rule, and shipping it with a risk named still needs the App's rollback armed.`;
+    const text = `You asked for more review rounds: "${asked}". ${w.text}${prNum ? ` (pull request ${prNum})` : ""}. It has used all ${used} of its outside review rounds${prior}, and ${left}. `
+      + `Grant it ${n} more fix round${n === 1 ? "" : "s"}, for ${cap + n} in all? If the last one still leaves something serious, it stays held.`;
     const shown = this.cardGate("grant", "grant card", text, [grantLabel(n), GRANT_NO]);
-    if (!shown) throw new Refusal("the grant card's words didn't pass the card gate: say what the change does in plain words, with no record codes, counts or machine text");
+    if (!shown) throw new Refusal("the grant card's words didn't pass the card gate: say what the change does in plain words, and give his words asking without record codes, counts, machine text or em dashes");
     const options = [grantLabel(n), GRANT_NO];
     const question = `grant:${key}`;
     const now = this.d.now();
-    const nonce = stableNonce("grant", meta.item, key, String(n), shown, String(cap));
+    const nonce = stableNonce("grant", meta.item, key, String(n), shown, String(cap), asked);
     // Under the change key's lock (the one his taps take), then one post at a time: an open card for the key is
     // retired when what it was posted on is stale, and otherwise refuses this one.
     return this.underKey(`grant:${key}`, () => this.serial(async () => {
@@ -2336,7 +2346,7 @@ export class Link {
       const s = this.d.load();
       this.remember(s, msg, { kind: "ask", item: meta.item, question, posted: now, expires: this.askExpiry(now), buttons: true, labels: [...options],
         q: { q: `Grant ${key} ${n} more review round${n === 1 ? "" : "s"}?`, options, used: false },
-        grant: { key, rounds: n, pr: prUrl, reason: w.text, used, cap, head, decision } });
+        grant: { key, rounds: n, pr: prUrl, reason: w.text, used, cap, head, decision, asked } });
       const replaced = this.markReplaced(s, String(msg.id));
       this.d.save(s);
       await this.stripAll(replaced);
@@ -2505,7 +2515,7 @@ export class Link {
       return { note: ` No rounds were granted: ${g.key} stays at its cap.`, replaced: [] };
     }
     const rec: GrantRec = { id: `${g.key}+${msgId}`, key: g.key, rounds: g.rounds, by: "owner", at: new Date(at).toISOString(),
-      message: msgId, reason: g.reason, item: m.item && m.item !== "none" ? m.item : null, pr: g.pr };
+      message: msgId, reason: g.reason, item: m.item && m.item !== "none" ? m.item : null, pr: g.pr, ...(g.asked ? { asked: g.asked } : {}) };
     let kept: { rec: GrantRec; existed: boolean };
     try {
       if (!this.d.grant) throw new GrantUnsaved("the link has nowhere to keep it");
@@ -2532,7 +2542,7 @@ export class Link {
       const rounds = this.d.rounds?.() ?? null, grants = this.d.grants?.() ?? null;
       if (rounds && grants) cap = ` Its cap is now ${effectiveCap(this.d.roundCap?.() ?? 3, rounds, grants, g.key)}.`;
     } catch { /* said without it */ }
-    return { replaced, note: ` He granted ${g.key} ${g.rounds} more fix round${g.rounds === 1 ? "" : "s"}.${cap} Submit the next fix-only round with review.sh as usual; if the last granted round still leaves something serious, the review service puts the decision to him again.` };
+    return { replaced, note: ` He granted ${g.key} ${g.rounds} more fix round${g.rounds === 1 ? "" : "s"}.${cap} Submit the next fix-only round with review.sh as usual. After the last granted round, sort it by his review rule as after any last round: nothing serious this change causes, the Ship card; otherwise it's held, with one line to him.` };
   }
 
   // -- Cain's own words with buttons ----------------------------------------------
@@ -3947,8 +3957,9 @@ export class Link {
     const i = Number(cid.split(":")[2]);
     if (!m || !q || q.used || !(i >= 0 && i < q.options.length)) return this.deadTap(it, msgId, "answered");
     const tapped = q.options[i];
-    // Cain 0.19.1: a grant card or a cap decision card still up is retired: his tap writes nothing.
-    if (m.grant || m.decision) return this.retiredTap(it, s, msgId, m.grant ? "grant" : "decision", tapped);
+    // Cain 0.19.1: a cap decision card, or a grant card from before 0.19.1 (no words of his), still up is retired: his
+    // tap writes nothing. Cain 0.30.2: a grant card carrying his words asking is live, and goes on below.
+    if (m.decision || (m.grant && typeof m.grant.asked !== "string")) return this.retiredTap(it, s, msgId, m.grant ? "grant" : "decision", tapped);
     // His Grant tap (second review of 0.18.0): under the change key's lock (onInteraction), everything is checked
     // again first, the head read from GitHub included; then the state is read afresh for the write and the card.
     if (m.grant && tapped !== GRANT_NO) {
