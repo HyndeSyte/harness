@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.30.5
+## 0.30.6
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.30.5
+
+- A fix-only review round no longer stops because an earlier reviewer quoted a long number. Before, a finding like "the total prints $0.30000000000000004" blocked every later round of that pull request for privacy, and those findings can't be edited.
+- In a fix-only round, each number-like run in the earlier findings (eight digits or more, spaced or not, a card number included) is now replaced with [number] before they are checked and sent, so the digits never leave. An eight-digit date like 20250305 still goes as it is. The round's record says how many were replaced, never the digits.
+- An email address, a phone number, an SSN-shaped number or a term on your private list in the earlier findings still blocks the round, nothing sent: these are checked on the findings as they were, before any number is replaced, so replacing one can't hide part of an address, a phone number or a private term.
+- In a fix-only round the earlier findings are now sent in normalized form: odd characters folded to plain ones, invisible ones dropped, and spacing and line breaks tidied to single spaces.
+- A brief's own text and the cut check are checked as before.
 
 ## 0.30.4
 

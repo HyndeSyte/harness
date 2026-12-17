@@ -234,7 +234,10 @@ export function reviewCheck(r: Review, termsText: string | null): { ok: true } |
 // eight digits is shorter than any card number. Any other run of eight or more digits, longer or not a date,
 // glued to an identifier or not (a bare 12345678, card_4111111111111111, _123456789012, a spaced card number), still
 // blocks the round, and a Luhn-valid run of 13 to 19 digits always blocks. A missing or broken list still
-// fails closed, and the brief's own check (privacyCheck) is unchanged.
+// fails closed, and the brief's own check (privacyCheck) is unchanged. Since Cain 0.30.4 a fix-only round's
+// earlier findings are checked twice (prepareEarlier, below): every other pattern and the list over them as
+// they were, then this whole check over them with the account runs blanked, which is what is sent. The cut
+// check still sends its findings here whole.
 const ACCOUNT = BUILT_IN.find((p) => p.what === "an account or card number")!;
 export function validYmd(d: string): boolean {
   const m = /^(\d{4})(\d{2})(\d{2})$/.exec(d);
@@ -260,7 +263,28 @@ function excusedRun(run: string): boolean {
   if (!/^\d+$/.test(run) || luhnCard(run)) return false;    // spaced digits and card numbers never pass
   return run.length === 8 && validYmd(run);
 }
-export function earlierCheck(earlier: string[] | undefined, termsText: string | null): { ok: true } | { ok: false; why: string[] } {
+// Cain 0.30.4, second round: the one matcher for the account-or-card runs of the earlier findings. earlierCheck
+// (which runs it to block) and blankEarlierNumbers (which runs it to blank) both read the runs and the excuse
+// from here, so the two can't drift: whatever earlierCheck would block on, blankEarlierNumbers blanks.
+// The text given is already in canonical form (normalizeText).
+export function accountRuns(text: string): { run: string; at: number; excused: boolean }[] {
+  const all = new RegExp(ACCOUNT.re.source, ACCOUNT.re.flags.includes("g") ? ACCOUNT.re.flags : ACCOUNT.re.flags + "g");
+  return [...text.matchAll(all)].map((m) => ({ run: m[0], at: m.index!, excused: excusedRun(m[0]) }));
+}
+// Every check of the earlier findings but the account-or-card one: email, phone, SSN-shaped and the owner's
+// private-terms list (a missing or broken list fails closed). Cain 0.30.4, second round: run over the findings
+// as they were, before any run is blanked, so a blanked run can't break up an address, a number or a term
+// that the check would have caught (an email whose local part is digits, a term with digits in it).
+export function earlierOtherCheck(earlier: string[] | undefined, termsText: string | null): { ok: true } | { ok: false; why: string[] } {
+  return earlierWhy(earlier, termsText, false);
+}
+// The account runs are looked for in each finding on its own, as each is sent (one numbered line each, prompt()),
+// so two findings that end and begin with an excused date never make one run between them that no finding has.
+// The cut check keeps its own rule, unchanged since 0.26.0: joined, a run across two findings still ends it.
+export function earlierCheck(earlier: string[] | undefined, termsText: string | null, o: { joined?: boolean } = {}): { ok: true } | { ok: false; why: string[] } {
+  return earlierWhy(earlier, termsText, o.joined ? "joined" : "each");
+}
+function earlierWhy(earlier: string[] | undefined, termsText: string | null, account: false | "each" | "joined"): { ok: true } | { ok: false; why: string[] } {
   if (!earlier?.length) return { ok: true };
   const loaded = loadTerms(termsText);
   if (!loaded.terms) return { ok: false, why: [loaded.error!] };
@@ -270,10 +294,48 @@ export function earlierCheck(earlier: string[] | undefined, termsText: string | 
     if (p === ACCOUNT) continue;
     if (p.re.test(text)) why.add(`${p.what} in the earlier findings`);
   }
-  const all = new RegExp(ACCOUNT.re.source, ACCOUNT.re.flags.includes("g") ? ACCOUNT.re.flags : ACCOUNT.re.flags + "g");
-  for (const m of text.matchAll(all)) if (!excusedRun(m[0])) { why.add(`${ACCOUNT.what} in the earlier findings`); break; }
+  const texts = account === "joined" ? [text] : account === "each" ? earlier.map((e) => normalizeText(String(e))) : [];
+  if (texts.some((t) => accountRuns(t).some((r) => !r.excused))) why.add(`${ACCOUNT.what} in the earlier findings`);
   for (const e of loaded.terms.entries) if (e.re.test(text)) why.add(`private term on line ${e.line} of the list, in the earlier findings`);
   return why.size ? { ok: false, why: [...why] } : { ok: true };
+}
+
+// Cain 0.30.4: a fix-only round's earlier findings are the outside reviewers' own words, which no one can
+// edit, so a digit run the account-or-card pattern matches there (a float a reviewer quoted, "0.30000000000000004")
+// no longer blocks every later round. In a fix-only round only, each such run, except the excused eight-digit
+// dates, is blanked to "[number]" (accountRuns finds them). Each finding is first put in the canonical form
+// the check reads (normalizeText), so the text checked is the text sent, and a fix-only round's earlier findings
+// are sent in that form. The cut check doesn't use this: it needs the serious findings whole. Returns the
+// findings and how many runs were blanked (a count, never digits). Use it only through prepareEarlier, which
+// checks the findings as they were first.
+export const BLANKED = "[number]";
+export function blankEarlierNumbers(earlier: string[]): { earlier: string[]; blanked: number } {
+  let blanked = 0;
+  const out = earlier.map((e) => {
+    const text = normalizeText(String(e));
+    let s = "", last = 0;
+    for (const r of accountRuns(text)) {
+      if (r.excused) continue;
+      s += text.slice(last, r.at) + BLANKED;
+      last = r.at + r.run.length;
+      blanked++;
+    }
+    return s + text.slice(last);
+  });
+  return { earlier: out, blanked };
+}
+// Cain 0.30.4, second round: a fix-only round's earlier findings, made ready to send, in this order: every
+// check but the account one over the findings as they were (earlierOtherCheck), so nothing a blanked run would
+// hide gets past; then the blanking; then the full earlierCheck over the blanked text, which is what is sent.
+// A failure returns only the reasons (never the text): the caller keeps no findings, sends nothing, and blocks
+// the round as an earlierCheck failure does.
+export function prepareEarlier(earlier: string[], termsText: string | null): { ok: true; earlier: string[]; blanked: number } | { ok: false; why: string[] } {
+  const before = earlierOtherCheck(earlier, termsText);
+  if (!before.ok) return before;
+  const e = blankEarlierNumbers(earlier);
+  const after = earlierCheck(e.earlier, termsText);
+  if (!after.ok) return after;
+  return { ok: true, ...e };
 }
 
 export const ID_PRIVATE = "the id itself matched";
@@ -550,6 +612,12 @@ export type Review = {
   // Cain 0.16.0: the change it's a round of, which round (1 for the first), of how many the cap allows,
   // its kind, and for a fix-only round the earlier findings it checks the fixes against.
   change?: string; round?: number; cap?: number; round_kind?: RoundKind; earlier?: string[]; rounded?: boolean;
+  // Cain 0.30.4: for a fix-only round, how many number-like runs in its earlier findings were blanked to
+  // "[number]" before they were checked and sent (blankEarlierNumbers): a count, never the digits.
+  earlier_blanked?: number;
+  // Cain 0.30.4, second round: why its earlier findings, checked as they were before any run was blanked,
+  // can't go out (prepareEarlier). Set, the round keeps no earlier findings and advance() blocks it.
+  earlier_held?: string[];
   // Cain 0.18.0: the owner's grants that raised its cap (cap is then base_cap plus their rounds), as the
   // runner read them when it took the brief.
   granted?: { rounds: number; at: string }[]; base_cap?: number;
@@ -682,6 +750,7 @@ export function verdictsMd(r: Review): string {
     `# Review: ${oneLine(topicOf(r), 120)} (${r.created_at.slice(0, 10)})`, "",
     `Brief: brief.txt. Status: ${r.status}. Digest: ${r.digest}.${r.consequential ? ` Consequential: needs two non-Claude families; got ${ind.length ? ind.map((s) => LABEL[s]).join(" and ") : "none"}.` : ""}`, "",
     ...(roundLine(r) ? [roundLine(r)!, ""] : []),
+    ...(r.earlier_blanked ? [`Earlier findings: ${r.earlier_blanked} number-like ${r.earlier_blanked === 1 ? "run" : "runs"} blanked to ${BLANKED} before they were checked and sent.`, ""] : []),
     ...(r.cut ? [`Cut check of ${r.cut.key} (${r.cut.owner}/${r.cut.repo}, into ${r.cut.base}): the diff from the reviewed head ${r.cut.reviewed} to the cut head ${r.cut.head}, fetched and made by the review runner. The last round (${r.cut.last_id}): ${r.cut.last}`, ""] : []),
     "| Seat | Model | Verdict | Findings | Cost |", "| --- | --- | --- | --- | --- |", ...rows, "",
     ...sections,

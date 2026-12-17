@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.30.5)
+## What Cain keeps, and for how long (since 0.30.6)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -466,11 +466,27 @@ for an unbroken run of exactly eight digits that is a valid date written year, m
 to 2099 (`20250305`), whether glued to an identifier (a letter or an underscore right before it, as in
 a web search tool's name ending in a date, `web_search_20250305`) or bare. A bare eight-digit date in
 the findings is accepted on purpose: it can't be told from a date, and it is shorter than any card
-number. Any other run of eight or more digits in the findings still blocks the round: a bare
-`12345678`, a longer or non-date run glued to an identifier (`card_4111111111111111`,
-`account_123456789012`), or a spaced card number; a Luhn-valid run of 13 to 19 digits always blocks.
-A match names its kind (or the list's line), never the text. A blocked round sends nothing and
-doesn't count toward the cap.
+number. Since 0.30.4 any other run the account-or-card pattern matches in a fix-only round's
+earlier findings is blanked to `[number]` instead of blocking the round: a bare `12345678`, a longer
+or non-date run glued to an identifier (`card_4111111111111111` goes as `card_[number]`), a spaced or
+Luhn-valid card number, or a float a reviewer quoted (`$0.30000000000000004` goes as `$0.[number]`).
+The findings are the reviewers' own words and can't be edited, so blocking protected nothing, and the
+digits still never leave. The runner does this at the one place it assembles the earlier findings
+for sending, in three steps. First it runs the email, phone and SSN-shaped patterns and your
+private-terms list over the findings as they were, before anything is blanked (a missing or broken
+list fails closed), so a blanked run can't break up what they would catch: an email address whose
+local part is a run of digits, a phone number, or a private term with digits in it still blocks the
+round, nothing sent, and the round keeps only the reasons, never the findings. Only then does it
+blank the runs, and finally it runs the whole check over the blanked text, so what is checked is
+exactly what is sent. The blanking and the check find the runs with one shared matcher, and look
+for them in each finding on its own, as each is sent (one numbered line each). In a fix-only round
+the earlier findings are therefore sent in normalized form (the canonical form the check reads:
+compatibility characters folded, invisible characters dropped, each run of spaces or line breaks one
+space), with the runs blanked. The round's record keeps how many runs were blanked (`earlier_blanked`,
+and a line in its verdicts.md), never the digits. A brief's own text is checked as before, and the
+cut check is not blanked (it needs the serious findings whole, so a digit run there, even one across
+two findings, still ends it as partly hidden). A match names its kind (or the list's line), never the text. A blocked round sends nothing
+and doesn't count toward the cap.
 
 The earlier findings come only from the runner's own record: it reads the change's previous round
 from the rounds recorded under that change's own key in its rounds file (each round by its id) and the
