@@ -342,6 +342,18 @@ describe("round 1, fix 1: no pass on a partial view", () => {
     ended(huge, why);
     expect(why).toContain("serious findings don't fit whole");
   });
+  // Cain 0.30.3: the blanking of number-like runs is a fix-only round's; the cut check needs the serious findings
+  // whole, so a digit run in them still ends it, nothing sent.
+  test("a digit run in the last round's serious findings still ends the cut check, never blanked", async () => {
+    const openai = spy();
+    const t = setup({ openai }, { finding: "the total prints 0.30000000000000004" });
+    const why = t.runner.admitCutCheck(t.brief());
+    ended(t, why);
+    expect(why).toContain("the privacy check would hide part of the last round's serious findings (an account or card number in the earlier findings)");
+    expect(why).not.toContain("[number]");
+    await t.runner.tick();
+    expect(openai.calls.length).toBe(0);
+  });
   test("the ending is said plainly to Cain, for him to tell", () => {
     const t = setup({ openai: spy() }, { extra: { "node_modules/x/index.js": "x\n" } });
     const why = t.runner.admitCutCheck(t.brief());

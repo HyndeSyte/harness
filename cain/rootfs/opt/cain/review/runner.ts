@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { CAIN_UID, readOwned } from "../owned.ts";
 import { keptReviewed, type Reviewed, writeReviewed } from "../reviewed.ts";
 import {
-  FINAL, JUDGES, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
+  FINAL, JUDGES, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, blankEarlierNumbers, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun,
 } from "./core.ts";
 import type { SeatFn } from "./seats/common.ts";
@@ -329,7 +329,13 @@ export class Runner {
     const r = newReview(b, this.now());
     Object.assign(r, { change: a.key, round: a.round, cap: a.cap, round_kind: a.kind,
       ...(a.granted.length ? { granted: a.granted.map((g) => ({ rounds: g.rounds, at: g.at })), base_cap: this.roundCap } : {}) });
-    if (a.kind === "fixes") r.earlier = this.earlierFindings(rounds, a.key);
+    // Cain 0.30.3: the one place a fix-only round's earlier findings are assembled for sending. Number-like runs
+    // in them are blanked here (blankEarlierNumbers), so what advance() checks is exactly what runSeat sends.
+    if (a.kind === "fixes") {
+      const e = blankEarlierNumbers(this.earlierFindings(rounds, a.key));
+      r.earlier = e.earlier;
+      r.earlier_blanked = e.blanked;
+    }
     // The round is kept before the review is queued: a stop between the two counts a round that never
     // ran (fails safe), never runs one that wasn't counted.
     addRound(rounds, b, a, this.now().toISOString());

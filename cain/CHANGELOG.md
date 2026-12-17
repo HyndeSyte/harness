@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.30.3
+
+- A fix-only review round no longer stops because an earlier reviewer quoted a long number. Before, a finding like "the total prints $0.30000000000000004" blocked every later round of that pull request for privacy, and those findings can't be edited.
+- In a fix-only round, each number-like run in the earlier findings (eight digits or more, spaced or not, a card number included) is now replaced with [number] before they are checked and sent, so the digits never leave. An eight-digit date like 20250305 still goes as it is. The round's record says how many were replaced, never the digits.
+- Nothing else about the privacy check changed: an email address, a phone number, an SSN-shaped number or a term on your private list in the earlier findings still blocks the round, and a brief's own text and the cut check are checked as before.
+
 ## 0.30.2
 
 - Cain no longer holds ordinary builds and reviews for the next day. Since 0.20.3 nothing in the App limits them to 4 a day, but Cain's own instructions still said so, and Cain obeyed them: on Dec 17 three review rounds and fix jobs that could have run that morning were queued for the next day. His instructions now say what the App does: only the usage guard's reserve floor holds ordinary work, and the day's count is for his usage line only.
