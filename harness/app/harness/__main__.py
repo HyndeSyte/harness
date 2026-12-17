@@ -114,6 +114,8 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     web = serve(SetupApp(vault, status, requests,
                          family=inbox if base.family_entity else None), port=port)
     executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="worker")
+    # The mail trial's own worker (mail_judge.py), kept here so it is shut down with the main executor (main()).
+    mail_judge_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mail-judge")
     # Copies to Family and blocks on Gmail need the feeds read well ahead; the
     # settings that decide it are read on every run.
     calendar = CalendarFeeds(ledger, transport, executor,
@@ -199,7 +201,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                             # What each email asks of him, in shadow (mail_judge.py): it reads and scores, and
                             # changes no mail and no calendar. Off until the mail_judge option is on.
                             mail_judge=MailJudge(
-                                ledger, ThreadPoolExecutor(max_workers=1, thread_name_prefix="mail-judge"),
+                                ledger, mail_judge_executor,
                                 address=family_gmail._address,
                                 password=lambda: "".join((vault.get("gmail_app_password") or "").split()),
                                 engine_fn=lambda: mail_engine, on_fn=lambda: mail_judge_on(data_dir),
@@ -401,6 +403,8 @@ def main() -> int:
     if listener is not None:
         listener.shutdown()
     controller.executor.shutdown(wait=False, cancel_futures=True)
+    if controller.mail_judge is not None:
+        controller.mail_judge.executor.shutdown(wait=False, cancel_futures=True)
     if controller.meaning is not None:
         controller.meaning.executor.shutdown(wait=False, cancel_futures=True)
     # Home Assistant's cold backup stops the add-on before copying /data;
