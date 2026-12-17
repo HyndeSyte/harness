@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.30.2
+## 0.30.3
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,11 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.30.2
+
+- Cain no longer holds ordinary builds and reviews for the next day. Since 0.20.3 nothing in the App limits them to 4 a day, but Cain's own instructions still said so, and Cain obeyed them: on Dec 17 three review rounds and fix jobs that could have run that morning were queued for the next day. His instructions now say what the App does: only the usage guard's reserve floor holds ordinary work, and the day's count is for his usage line only.
+- A test now ties the two together: it fails if Cain's instructions name a daily limit on ordinary work, and it checks that the guard decides on the floor alone.
 
 ## 0.30.1
 
