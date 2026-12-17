@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.30.3
+
+- When you ask for more review rounds on a change yourself, it now works. Your review rule says extra rounds are your call, but since Nov 26 the review service refused any fourth round, so your "Yes, one more round" on the recovery page on Dec 16 couldn't happen.
+- After you ask, Cain posts one card with "Grant 1 more round" (up to 3) and "No". Only your Grant tap ever grants rounds; then the review runs. Posting it only when you yourself asked is a rule Cain follows: the App can't tell what your message means, and the card never says "You asked".
+- When you asked in Discord, the App checks that the message is yours, from the last 24 hours, and not already used for another change, and shows that whole message, as a reply to it, under "Your message in Discord". It can't tell what you meant: the card shows your words so you can.
+- When you asked another way, such as on your laptop, the App can't check it: the card says Cain quotes your words from a laptop session.
+- Em dashes in your words are shown as commas, and the card says exactly what was changed (dashes shown as commas, a dash at the start or end left out, spacing tidied, or cut short for a long message). Words that would change any other way refuse the card.
+- Cain still never asks or suggests more rounds himself, and a card can't go out without your message or a quote of your words. Old grant cards from before Nov 27 stay switched off.
+
+## 0.30.2
+
+- Cain no longer holds ordinary builds and reviews for the next day. Since 0.20.3 nothing in the App limits them to 4 a day, but Cain's own instructions still said so, and Cain obeyed them: on Dec 17 three review rounds and fix jobs that could have run that morning were queued for the next day. His instructions now say what the App does: only the usage guard's reserve floor holds ordinary work, and the day's count is for his usage line only.
+- A test now ties the two together: it fails if Cain's instructions name a daily limit on ordinary work, and it checks that the guard decides on the floor alone.
+
 ## 0.30.1
 
 - The terminal on Cain's page in Home Assistant works again. Since Nov 27 it showed "502 Bad Gateway", so the box on that page couldn't reach his screen, and a sign-in had to go through the Terminal App with its Protection mode off. The cause: at each start the App waited for its web server to finish speaking, and the web server never closes that line, so the terminal behind the page never started. The App now checks the web server's files first and then starts it without waiting on it. A web server that won't start is still told in the App's log and on your phone, as before.
