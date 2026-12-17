@@ -33,7 +33,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ID, LABELS, LIMITS, REVIEW_HEAD, REVIEW_PR, changeKeyOf, safeId, type Label } from "./core.ts";
+import { ID, LABELS, LIMITS, REVIEW_HEAD, REVIEW_PR, changeKeyOf, safeId, type Label, type TermsText } from "./core.ts";
 import { diffBody, readDiff } from "./diff.ts";
 import { countedRounds, decisionOf, groupOf, type ChangeRec, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, grantsFor, type Grants } from "./grants.ts";
@@ -201,6 +201,6 @@ export function fetchCutDiff(o: { dir: string; owner: string; repo: string; revi
 
 // The part of the body that is the diff, with what was left out named (diff.ts), headed for this range.
 // whole: anything left out throws PartialDiff (diff.ts), so the seat never judges a partial view.
-export function cutDiffPart(diff: string, termsText: string | null): string {
+export function cutDiffPart(diff: string, termsText: TermsText): string {
   return diffBody(diff, termsText, CUT_ROOM, "git diff reviewed head..cut head", { whole: true });
 }

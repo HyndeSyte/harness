@@ -473,7 +473,12 @@ digest of the private-terms list the findings were prepared under, and just befo
 that with the list as it is now: when the list changed, it prepares the findings again from the previous
 round's own record, the same three steps, so a term added after the round was taken is checked against the
 findings as they were (a rounds file it can't read, or findings that no longer match what was kept, block
-the round too). A match names its kind (or the list's line), never the text. A blocked round sends nothing
+the round too). Since the second round of 0.30.6 that check runs before every send (a first send, a retry, a
+stand-in, a send picked up after a restart or a backoff), each with one read of the list that all its checks
+use; the earlier findings must come from the same earlier round, matching a digest of them as they were taken
+(before blanking), or the round is blocked as changed since it was taken; a fix-only round taken before that
+was kept is blocked when the list changed. A list that is there but can't be read, or isn't valid UTF-8, blocks
+with its own reason; no list at all blocks as before. A match names its kind (or the list's line), never the text. A blocked round sends nothing
 and doesn't count toward the cap.
 
 The earlier findings come only from the runner's own record: it reads the change's previous round

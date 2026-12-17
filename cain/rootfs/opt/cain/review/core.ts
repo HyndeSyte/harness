@@ -178,7 +178,14 @@ export function normalizeText(s: string): string {
   return s.normalize("NFKC").replace(INVISIBLE, "").replace(/\s+/g, " ");
 }
 
-export function loadTerms(text: string | null): { terms?: Terms; error?: string } {
+// Cain 0.30.6, round 2: a private-terms list that is there but can't be read (a permission, a folder in its
+// place, an I/O error) or isn't valid UTF-8 text. Told apart from a list that is absent (null), so the reason
+// says which; every check fails closed on it with that reason, as it does on an absent list.
+export class TermsUnreadable { constructor(public why: string) {} }
+// The list as the runner read it: its text, null when there is no list file, or a list it couldn't read.
+export type TermsText = string | null | TermsUnreadable;
+export function loadTerms(text: TermsText): { terms?: Terms; error?: string } {
+  if (text instanceof TermsUnreadable) return { error: text.why };
   if (text === null) return { error: "no private-terms list (/data/review-private-terms.txt); Cain writes it before any review goes out" };
   const entries: Terms["entries"] = [];
   const lines = text.split(/\r?\n/);
@@ -202,7 +209,7 @@ export function loadTerms(text: string | null): { terms?: Terms; error?: string 
 // question, body) and the id, which names the record folder, match no private term.
 // Says what matched by kind and line number only, so the private text itself is
 // never repeated into a log, the record or Discord.
-export function privacyCheck(b: Brief, termsText: string | null): { ok: true } | { ok: false; why: string[] } {
+export function privacyCheck(b: Brief, termsText: TermsText): { ok: true } | { ok: false; why: string[] } {
   if (!checkBrief(b).brief) return { ok: false, why: [STORED_BAD] };
   const loaded = loadTerms(termsText);
   if (!loaded.terms) return { ok: false, why: [loaded.error!] };
@@ -217,7 +224,7 @@ export function privacyCheck(b: Brief, termsText: string | null): { ok: true } |
 
 // The same gate for a whole review read back from the queue: a brief in the
 // allowed shape, a safe id that is the brief's own, and no private term.
-export function reviewCheck(r: Review, termsText: string | null): { ok: true } | { ok: false; why: string[] } {
+export function reviewCheck(r: Review, termsText: TermsText): { ok: true } | { ok: false; why: string[] } {
   if (!r.brief || !safeId(r.id) || r.brief.id !== r.id) return { ok: false, why: [STORED_BAD] };
   return privacyCheck(r.brief, termsText);
 }
@@ -275,16 +282,16 @@ export function accountRuns(text: string): { run: string; at: number; excused: b
 // private-terms list (a missing or broken list fails closed). Cain 0.30.4, second round: run over the findings
 // as they were, before any run is blanked, so a blanked run can't break up an address, a number or a term
 // that the check would have caught (an email whose local part is digits, a term with digits in it).
-export function earlierOtherCheck(earlier: string[] | undefined, termsText: string | null): { ok: true } | { ok: false; why: string[] } {
+export function earlierOtherCheck(earlier: string[] | undefined, termsText: TermsText): { ok: true } | { ok: false; why: string[] } {
   return earlierWhy(earlier, termsText, false);
 }
 // The account runs are looked for in each finding on its own, as each is sent (one numbered line each, prompt()),
 // so two findings that end and begin with an excused date never make one run between them that no finding has.
 // The cut check keeps its own rule, unchanged since 0.26.0: joined, a run across two findings still ends it.
-export function earlierCheck(earlier: string[] | undefined, termsText: string | null, o: { joined?: boolean } = {}): { ok: true } | { ok: false; why: string[] } {
+export function earlierCheck(earlier: string[] | undefined, termsText: TermsText, o: { joined?: boolean } = {}): { ok: true } | { ok: false; why: string[] } {
   return earlierWhy(earlier, termsText, o.joined ? "joined" : "each");
 }
-function earlierWhy(earlier: string[] | undefined, termsText: string | null, account: false | "each" | "joined"): { ok: true } | { ok: false; why: string[] } {
+function earlierWhy(earlier: string[] | undefined, termsText: TermsText, account: false | "each" | "joined"): { ok: true } | { ok: false; why: string[] } {
   if (!earlier?.length) return { ok: true };
   const loaded = loadTerms(termsText);
   if (!loaded.terms) return { ok: false, why: [loaded.error!] };
@@ -329,7 +336,7 @@ export function blankEarlierNumbers(earlier: string[]): { earlier: string[]; bla
 // hide gets past; then the blanking; then the full earlierCheck over the blanked text, which is what is sent.
 // A failure returns only the reasons (never the text): the caller keeps no findings, sends nothing, and blocks
 // the round as an earlierCheck failure does.
-export function prepareEarlier(earlier: string[], termsText: string | null): { ok: true; earlier: string[]; blanked: number } | { ok: false; why: string[] } {
+export function prepareEarlier(earlier: string[], termsText: TermsText): { ok: true; earlier: string[]; blanked: number } | { ok: false; why: string[] } {
   const before = earlierOtherCheck(earlier, termsText);
   if (!before.ok) return before;
   const e = blankEarlierNumbers(earlier);
@@ -342,8 +349,19 @@ export function prepareEarlier(earlier: string[], termsText: string | null): { o
 // digest (never the terms). At send time the runner compares it with the list as it is now; when they differ it
 // prepares the findings again from the originals (prepareEarlier), so a term added after admission is checked
 // against the findings as they were, not only against the blanked text. A missing list has its own digest.
-export function termsDigest(termsText: string | null): string {
+// Round 2: a list that can't be read has no digest that could match one kept ("unreadable"), and every check
+// fails closed on it anyway.
+export function termsDigest(termsText: TermsText): string {
+  if (termsText instanceof TermsUnreadable) return "unreadable";
   return termsText === null ? "none" : "sha256:" + createHash("sha256").update(termsText).digest("hex");
+}
+// Cain 0.30.6, round 2: what a fix-only round's earlier findings were prepared from, kept at admission: the source
+// round's id (null when there was none) and a digest of the findings as that round's record held them, before any
+// blanking. The send-time recheck reads them again and goes on only when both still match, so a record edited or
+// removed after admission (even into other digits that blank to the same text) can't stand in for what was taken.
+export type EarlierSource = { id: string | null; digest: string };
+export function earlierSource(id: string | null, earlier: string[]): EarlierSource {
+  return { id, digest: "sha256:" + createHash("sha256").update(JSON.stringify(earlier)).digest("hex") };
 }
 
 export const ID_PRIVATE = "the id itself matched";
@@ -628,6 +646,8 @@ export type Review = {
   earlier_held?: string[];
   // Cain 0.30.6: the digest of the private-terms list its earlier findings were last prepared under (termsDigest).
   earlier_terms?: string;
+  // Cain 0.30.6, round 2: the source its earlier findings were prepared from (earlierSource).
+  earlier_src?: EarlierSource;
   // Cain 0.18.0: the owner's grants that raised its cap (cap is then base_cap plus their rounds), as the
   // runner read them when it took the brief.
   granted?: { rounds: number; at: string }[]; base_cap?: number;
