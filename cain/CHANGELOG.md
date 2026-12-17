@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.30.4
+## 0.30.5
 
 - A fix-only review round no longer stops because an earlier reviewer quoted a long number. Before, a finding like "the total prints $0.30000000000000004" blocked every later round of that pull request for privacy, and those findings can't be edited.
 - In a fix-only round, each number-like run in the earlier findings (eight digits or more, spaced or not, a card number included) is now replaced with [number] before they are checked and sent, so the digits never leave. An eight-digit date like 20250305 still goes as it is. The round's record says how many were replaced, never the digits.
 - An email address, a phone number, an SSN-shaped number or a term on your private list in the earlier findings still blocks the round, nothing sent: these are checked on the findings as they were, before any number is replaced, so replacing one can't hide part of an address, a phone number or a private term.
 - In a fix-only round the earlier findings are now sent in normalized form: odd characters folded to plain ones, invisible ones dropped, and spacing and line breaks tidied to single spaces.
 - A brief's own text and the cut check are checked as before.
+
+## 0.30.4
+
+- Nothing changes in what Cain does. This is follow-up checking for 0.30.2, which stopped Cain holding ordinary work for a daily count.
+- A new test runs ordinary and urgent Builds and reviews through the real path the App uses to let them start, on a day that already has a dozen starts. Ordinary work goes while your plan and every review seat are above the reserve floor, and is held when the plan is below it, when the plan reading is unknown, or when one review seat is below it. Core, commitment and necessary-fix work goes in all three cases.
+- Cain's instructions and the App's docs now say "no daily cap; the App still counts starts", in place of "no daily count". They also say plainly that a start the App can't count still runs, but an ordinary Build whose hold the link can't log is refused.
+- The test of Cain's instructions now fails if they name a daily limit on starts, runs or reviews in any common wording, not just the one old sentence.
 
 ## 0.30.3
 
