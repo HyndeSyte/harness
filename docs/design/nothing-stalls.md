@@ -3,6 +3,7 @@
 Dec 18, 2026. One document, no code. It turns v12 principle 3 ("nothing is lost, shrunk or quietly
 parked: every request has an owner, its full scope, a next step and a date") and the stop rule's
 "overdue promise" into checks the record keeper runs, so a stall is caught by code, not by Dane.
+Revised the same day to adopt an outside review (section 13).
 
 ## 0. What happened (the shown cause)
 
@@ -25,56 +26,131 @@ are mostly hand counts", v12). This design adds the measurement and makes it act
 ## 1. Every open item carries a "next by" date
 
 - The open table gains one column, **Next by**: the day the next step is due.
-- The keeper refuses a `row-add` without it, and a `row` edit that clears it. A `note` that records a
-  step may move it forward (the request carries the new date); a note that records no step cannot.
-- Existing items get a date in one migration pass: the Waits date where the row names one, else
-  today plus 3 days, so the backlog surfaces in a bounded queue rather than all at once.
+- **What the date means.** Next by is the end of that day in the owner's time zone
+  (America/New_York). Weekends count. Only the keeper turns it into "overdue"; nothing else computes it.
+- The keeper refuses a `row-add` without it, and a `row` edit that clears it.
 
-## 2. Overdue is computed, not judged
+## 2. Re-dating can't erase a stall
 
-An item is **overdue** when today is past its Next by. The count is worked out by the keeper's code from
-the record alone, published in the snapshot beside the moving count, and shown on Home. Cain's words in
-a status line never change it.
+- The keeper keeps each item's **original Next by** beside the current one, every re-date with its
+  reason, and a **re-date count**.
+- Overdue age counts from the original date, not the latest one.
+- A **step** is a typed state change with evidence: an outcome recorded, a message sent, a gate
+  closed, a row change. A free-text note alone is never a step, and only a step may move Next by.
+- An item's second re-date shows on its sheet and in the morning check-in's overdue line. Every later
+  slip stays visible on the same item; it doesn't reset.
+- No owner tap for a routine re-date: he must not become the list's maintainer.
 
-## 3. A closed gate opens its waiters the same day
+## 3. Who it waits on
 
-When `row-close` closes an item, the keeper finds every open item whose Waits for or Next step names that
-code, writes a note on each ("its gate P__ closed today"), and sets its Next by to tomorrow if later.
-The roughly 40 items that sat behind closed gates would each have surfaced the day their gate closed.
+- Each item has a **Waiting on**: owner, assistant, or a named third party.
+- Only owner and assistant items count toward overdue enforcement and the freeze (section 6).
+- A third-party item carries a **chase date** instead; when it passes, the assistant's step is to
+  nudge that party.
 
-## 4. Life before the harness (the stop rule, applied)
+## 4. Overdue is computed, and someone hears about it
 
-While any item outside Dry dock is overdue, Cain starts no new Build of his own fixes. Under way work
-finishes; installs and his taps are untouched. Each morning Cain takes the three oldest overdue items
-and, for each, does one of: takes the step, closes it with evidence, re-dates it with the reason, or
-puts one question to the owner (one decision per message, answerable by phone). This is principle 2
-("useful things land") ahead of the harness's own polish.
+- An item is **overdue** when the end of its Next by day (section 1) has passed. The count is worked
+  out by the keeper's code from the record alone, published in the snapshot beside the moving count,
+  and shown on Home. Cain's words in a status line never change it.
+- **A scheduled sweep in the keeper**, independent of the assistant, computes overdue at least hourly
+  and stamps the computation time into the signed snapshot.
+- The app flags a snapshot whose computation time is older than a set threshold as **stale**, so an
+  old count is never shown as current.
+- If the sweep hasn't run in its window, the Cain App's own alarm path tells the owner: it pings the
+  outside heartbeat's failure address (`heartbeat_url`, the Healthchecks.io check in Cain's DOCS),
+  which pages him without going through Cain.
 
-## 5. Follow-ups fold, they don't multiply
+## 5. Gates open safely
 
-A review's follow-ups go into one open item per App (its "follow-ups" item), not a new item per
-review round. Its Next by is set like any other.
+- Each dependency records the **outcome it needs** from its gate (done, decided, delivered, and so on).
+- When `row-close` closes an item, the keeper recomputes readiness for each dependent against all of
+  its gates, not just this one:
+  - a gate closed as cancelled or failed moves the dependent to **Blocked** with a note saying which
+    gate and why, never to ready;
+  - a dependent whose gates are all met goes to **unblocked**, gets a fresh Next by with one grace
+    day, and is collected into the next morning digest (one line for all of them, not an alert each).
+- Closing the same item twice is a no-op. Undoing a close reverts its cascade in the same commit.
 
-## 6. Proof the owner can read
+## 6. Life before the harness (the stop rule, applied)
 
-- Home: how many moving, how many overdue, how many waiting on him.
-- Each item's sheet: last moved, next by.
-- The morning check-in's first line: yesterday's overdue count and today's, so a rising count is seen.
+While any owner or assistant item outside Dry dock is overdue, Cain starts no new Build of his own
+fixes. Under way work finishes; installs and his taps are untouched. Each morning Cain takes the three
+oldest overdue items and, for each, does one of: takes a step, closes it with evidence, re-dates it
+with the reason, or puts one question to the owner (one decision per message, answerable by phone).
+This is principle 2 ("useful things land") ahead of the harness's own polish.
 
-## 7. Against the standards
+**Fixed exemptions, not judgment.** A Build may start during the freeze only for:
+
+- confirmed data loss or corruption;
+- security or secret exposure;
+- a broken writer, keeper, alarm or calendar path;
+- a repair needed to unblock a named overdue item;
+- a fix to the stall machinery itself.
+
+The keeper checks the exemption at Build admission. Each claim is logged on the item with its evidence
+and shown to the owner, who can revoke it. Existing approvals are unchanged.
+
+## 7. Follow-ups fold for display only
+
+- Serious findings stay their own items.
+- Other follow-ups from a review show under one "follow-ups" item per App, but each keeps a stable id
+  per finding, its source link and its own disposition.
+- The parent's Next by is the earliest open entry's. It closes only when every entry is resolved, or
+  dropped on the owner's word.
+
+## 8. Migration preserves commitments
+
+- **Dry run first**, against a pinned record revision, shown as one diff before anything is written.
+- Existing fields are kept verbatim; new fields are only added.
+- The 19 missed dates keep their original dates and count as missed.
+- The roughly 40 closed-gate items are each reconciled by the gate's actual outcome (section 5);
+  ambiguous ones are flagged, not guessed.
+- Items already stale go into **one triage batch**: close, re-gate or date. The assistant works it
+  first and brings the owner one digest holding only his decisions.
+- Overdue enforcement and the freeze (section 6) start after triage, not at migration.
+
+## 9. Proof the owner can read, without the noise
+
+- Home: how many moving, how many overdue, how many waiting on him, and a stale flag (section 4).
+- Each item's sheet: last step, next by, original next by and re-date count once it has slipped twice.
+- **One morning digest** plus urgent exceptions. Its first line: yesterday's overdue count and today's,
+  so a rising count is seen. No more than a set number of taps asked of him a day.
+
+## 10. Measures
+
+Weekly, from the record:
+
+- share of items with a real step (section 2) in 72 hours; baseline 10 of 145 on Dec 18;
+- re-dates;
+- overdue count;
+- oldest unresolved item's age;
+- completed outcomes.
+
+The rules here are reviewed after two weeks against that baseline.
+
+## 11. Against the standards
 
 | Standard (v12) | How this meets it |
 |---|---|
-| Principle 1, takes load off him | Nothing new to tap; asks stay one decision per message, by phone. |
-| Principle 2, useful things land | Section 4 puts overdue life items ahead of Cain's own fixes. |
-| Principle 3, nothing quietly parked; every request has a date | Sections 1 to 3. |
-| Principle 4, does not fail silently | A stall becomes a number on Home and in the check-in (2, 6). |
-| Stop rule, overdue promise | Section 4 is that rule, enforced in code. |
-| Continuous improvement, fix a shown cause and check its effect | Section 0 is the cause; the overdue count over the next two weeks is the check. |
-| Guardrail 7, nothing changes what judges it | The count lives in the keeper and exporter code, which change only through review and his Ship tap. Limit, stated: Cain could still pad notes to reset "moving". Overdue (section 2) cannot be reset by a note without a recorded step and a new date, and every re-date carries its reason in the record, where the weekly review reads it. |
+| Principle 1, takes load off him | No tap for routine re-dates; one morning digest plus urgent exceptions, with a cap on taps a day; triage and unblocked items reach him as one digest each (5, 8, 9). |
+| Principle 2, useful things land | Section 6 puts overdue life items ahead of Cain's own fixes, with fixed exemptions only. |
+| Principle 3, nothing quietly parked; every request has a date | Sections 1 to 3 and 5; migration keeps every existing commitment and missed date (8). |
+| Principle 4, does not fail silently | A stall is a number on Home and in the digest; the keeper's own sweep runs without Cain, a stale snapshot is flagged, and a missed sweep pages him through the outside heartbeat (4, 9). |
+| Stop rule, overdue promise | Section 6 is that rule, enforced in code at Build admission. |
+| Continuous improvement, fix a shown cause and check its effect | Section 0 is the cause; section 10's weekly measures against the Dec 18 baseline are the check, reviewed after two weeks. |
+| Guardrail 7, nothing changes what judges it | The count and the sweep live in keeper and exporter code, which change only through review and his Ship tap. A note can't reset anything: only a typed step moves a date, overdue age counts from the original date, and repeated re-dates stay visible on the item (2). Exemption claims are logged with evidence and revocable by him (6). |
 | Guardrails 1 to 3, 5, 8 | Unchanged: no installs, sends, spending or calendar writes without his tap. |
 
-## 8. Not in this design
+## 12. Not in this design
 
-No new service, account or key. No owner drills. No change to how asks reach him. The record keeper
-code and the exporter change in Builds after this design's review.
+No new service, account or key (the alarm uses the existing outside heartbeat). No owner drills. No
+change to how asks reach him. The record keeper code and the exporter change in Builds after this
+design's review.
+
+## 13. Reviewed
+
+One outside round on Dec 18, three reviewers, advisory. The reviewers read a summary of the design,
+not this file itself. This revision adopts their points: re-dates can't erase a stall, gates open
+safely, someone hears about it, migration preserves commitments, fixed freeze exemptions, follow-ups
+fold for display only, who it waits on, a noise budget with measures, and what the date means.
