@@ -54,7 +54,7 @@ beforeEach(() => {
 describe("Home", () => {
   test("the skeleton in its fixed order, with the prototype's words", () => {
     show(<Home />);
-    expect(text("heading")).toBe("One thing needs you. Cain has the rest.");
+    expect(text("heading")).toBe("One thing needs you. Four haven't moved in three days.");
     expect(text("sub")).toBe("Thursday, December 3");
     expect(text("updated")).toBe("Updated 2:02 PM");
     const order = ["sec-needs", "sec-next", "sec-motion", "sec-areas"].map((id) => screen.getByTestId(id));
@@ -63,7 +63,7 @@ describe("Home", () => {
     expect(text("need-F1-open")).toContain("Should Cain find a sight-in slot this week?");
     expect(text("need-F1-question")).toBe("Your yes or no on Cain finding a sight-in slot.");
     expect(text("need-F1-answer")).toBe("Yes, find one");
-    expect(text("motion-row")).toBe("6 more things of yoursNone of them need you today.");
+    expect(text("motion-row")).toBe("2 moving nowEach moved in the last three days. Four more haven't moved in three days.");
   });
 
   test("a Needs you card says only what the snapshot carries: no made-up default, the waits line as its question", () => {
@@ -123,7 +123,7 @@ describe("Home", () => {
     const open = jest.spyOn(window, "open").mockImplementation(() => null);
     set(withWaiting([wait(1, "Is the business-license packet filed?", 2)]));
     show(<Home />);
-    expect(text("heading")).toBe("A few things need you. Cain has the rest.");
+    expect(text("heading")).toBe("A few things need you. Four haven't moved in three days.");
     const id = "200000000000000001";
     expect(text(`wait-${id}-line`)).toBe("In Discord · asked today");
     expect(text(`wait-${id}`)).toContain("Is the business-license packet filed?");
@@ -138,7 +138,7 @@ describe("Home", () => {
     set(withWaiting([]));
     show(<Home />);
     expect(screen.queryAllByTestId(/^wait-/).length).toBe(0);
-    expect(text("heading")).toBe("One thing needs you. Cain has the rest.");
+    expect(text("heading")).toBe("One thing needs you. Four haven't moved in three days.");
   });
 
   test("a held text shows only the generic line, with its link", () => {
@@ -199,7 +199,7 @@ describe("loading, stale, offline and failing, calmly", () => {
     show(<Home />);
     expect(text("notice-text")).toBe("You're offline. Showing what came in at 2:02 PM.");
     expect(screen.getAllByTestId("retry").length).toBe(1);
-    expect(text("heading")).toBe("One thing needs you. Cain has the rest.");
+    expect(text("heading")).toBe("One thing needs you. Four haven't moved in three days.");
   });
 
   test("nothing yet and offline: one line and Retry, no data invented", () => {
@@ -322,6 +322,13 @@ describe("the other screens", () => {
     expect(text("heading")).toBe("Moving for you");
     expect(text("bar-title")).toBe("In motion");
     expect(screen.getAllByTestId(/^row-/).map((n) => n.getAttribute("data-testid"))).toEqual(["row-F6", "row-F2", "row-F4", "row-F5", "row-F7", "row-F3"]);
+    // Dec 18: split by proof, each row with its last move, and a row not moving never says Cain's on it.
+    expect(text("sec-list")).toBe("Moving now");
+    expect(text("sec-still")).toBe("Not moving");
+    expect(text("moved-F2")).toBe("Last moved 2 days ago");
+    expect(text("moved-F4")).toBe("Last moved 18 days ago");
+    expect(text("row-F4")).toContain("Not moving");
+    expect(text("row-F2")).toContain("Cain's on it");
     expect(text("unwritten")).toBe("2 more being written up.");
     expect(screen.queryByTestId("hidden")).toBeNull();
     fireEvent.click(screen.getByTestId("back"));

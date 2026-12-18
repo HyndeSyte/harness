@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import type { Area } from "../../../shared/v4";
-import { MOVE_LABEL, areaName, moreLine, tile, tileLabel, toDoLine, waitLine } from "../model";
+import { MOVE_LABEL, NOT_MOVING, areaName, moreLine, tile, tileLabel, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, Move, Row } from "../snapshot";
 import { RADIUS, useTheme, type Theme } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
@@ -45,13 +45,15 @@ const chipColors = (theme: Theme, move: Move) =>
         ? { color: theme.queue, backgroundColor: theme.soft, borderColor: theme.line }
         : { color: theme.faint, backgroundColor: theme.soft, borderColor: theme.soft };
 
-export function Chip({ move }: { move: Move }) {
+// `still`: the item has no recorded step in three days, so its Move ("Cain's on it") is not shown as if
+// it were under way; the chip says "Not moving" in the parked colours.
+export function Chip({ move, still = false }: { move: Move; still?: boolean }) {
   const theme = useTheme();
-  const c = chipColors(theme, move);
+  const c = chipColors(theme, still ? "parked" : move);
   return (
     <View style={[styles.chip, { backgroundColor: c.backgroundColor, borderColor: c.borderColor }]}>
       <T variant="footnote" color={c.color} style={{ fontWeight: "600" }} numberOfLines={1}>
-        {MOVE_LABEL[move]}
+        {still ? NOT_MOVING : MOVE_LABEL[move]}
       </T>
     </View>
   );
@@ -71,12 +73,14 @@ export const shadow = (theme: Theme) => ({
 });
 
 // One item: its title, where it stands, and its move. One tap opens its sheet.
-export function ItemRow({ item, onOpen }: { item: Item; onOpen: (item: Item) => void }) {
+// `moved`: the row's proof line ("Last moved 12 days ago"), shown under the status; `still` marks a row
+// with no recorded step in three days (see Chip).
+export function ItemRow({ item, onOpen, moved, still = false }: { item: Item; onOpen: (item: Item) => void; moved?: string; still?: boolean }) {
   const theme = useTheme();
   return (
     <Press
       onPress={() => onOpen(item)}
-      label={`${item.title}. ${MOVE_LABEL[item.move]}. ${item.status}`}
+      label={`${item.title}. ${still ? NOT_MOVING : MOVE_LABEL[item.move]}. ${item.status}${moved ? `. ${moved}` : ""}`}
       hint="Opens where it stands"
       testID={`row-${item.id}`}
       style={[styles.row, { backgroundColor: theme.card, borderColor: theme.line }]}
@@ -86,8 +90,13 @@ export function ItemRow({ item, onOpen }: { item: Item; onOpen: (item: Item) => 
         <T variant="subhead" color={theme.muted} numberOfLines={3}>
           {item.status}
         </T>
+        {moved ? (
+          <T variant="footnote" color={theme.muted} testID={`moved-${item.id}`}>
+            {moved}
+          </T>
+        ) : null}
       </View>
-      <Chip move={item.move} />
+      <Chip move={item.move} still={still} />
     </Press>
   );
 }

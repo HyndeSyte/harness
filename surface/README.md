@@ -866,6 +866,17 @@ key ...", so its answer doesn't say which keys still count). `--verify` and `--k
 form is one module, `shared/canonical.ts`, imported by the exporter, the Worker and the app (the app's
 `metro.config.js` watches `shared/`).
 
+### Moving needs proof (Dec 18)
+
+The app's In motion screen and Home's In motion row count an item as **moving** only when it has a
+recorded step in the three days before the snapshot's `made_at` (its `last_moved`: a note, a hold, a
+change to its row). Its Move (`cain`, `queued`, `parked`) or who has it is not proof: before this, every
+item that didn't need the owner was drawn as moving, and most had sat for weeks. The rest are listed under
+**Not moving**, each row with its proof line ("Last moved 18 days ago") and a "Not moving" chip in place
+of "Cain's on it". The state line says "Cain has it in hand" or "Cain has the rest" only when nothing is
+standing still; otherwise it says how many haven't moved in three days (`model.ts`, `inMotion`,
+`notMoving`, `MOVING_WITHIN_MS`). App only: the snapshot and its signed fields don't change.
+
 ## The app, locally
 
 ```sh

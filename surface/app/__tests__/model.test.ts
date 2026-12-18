@@ -3,6 +3,9 @@ import {
   AREA_LIST,
   dockSub,
   inMotion,
+  notMoving,
+  movedLine,
+  NOT_MOVING,
   motionSummary,
   needsYou,
   nextFromCain,
@@ -29,15 +32,18 @@ const you = (n: number) => {
 };
 
 describe("the state line, in Cain's voice", () => {
-  test("the prototype's line", () => expect(stateLine(fx)).toBe("One thing needs you. Cain has the rest."));
+  test("the prototype's line", () => expect(stateLine(fx)).toBe("One thing needs you. Four haven't moved in three days."));
   test("a few, and several with the first up top; never a long count", () => {
-    expect(stateLine(you(2))).toBe("A few things need you. Cain has the rest.");
-    expect(stateLine(you(5))).toBe("A few things need you. Cain has the rest.");
+    expect(stateLine(you(2))).toBe("A few things need you. Four haven't moved in three days.");
+    expect(stateLine(you(5))).toBe("A few things need you. Four haven't moved in three days.");
     expect(stateLine(you(6))).toBe("Several things need you. The first is up top.");
     expect(stateLine(you(17))).toBe("Several things need you. The first is up top.");
   });
   test("nothing needs him, and nothing open at all", () => {
-    expect(stateLine(board({ items: makeFixture(now).items.slice(1) }))).toBe("Nothing needs you. Cain has it in hand.");
+    expect(stateLine(board({ items: makeFixture(now).items.slice(1) }))).toBe("Nothing needs you. Four haven't moved in three days.");
+    // "Cain has it in hand" only when everything not his moved in the last three days.
+    expect(stateLine(board({ items: makeFixture(now).items.slice(1, 3) }))).toBe("Nothing needs you. Cain has it in hand.");
+    expect(stateLine(board({ items: [fx.items[0], ...makeFixture(now).items.slice(1, 3)] }))).toBe("One thing needs you. Cain has the rest.");
     expect(stateLine(board({ items: [] }))).toBe("Nothing needs you. Cain is working on his own fixes.");
     expect(stateLine(board({ items: [], themes: [] }))).toBe("All clear. Nothing is open.");
     expect(stateLine(board({ items: [fx.items[0]], themes: [] }))).toBe("One thing needs you.");
@@ -49,11 +55,27 @@ describe("the state line, in Cain's voice", () => {
 describe("where items go", () => {
   test("Needs you is every item that is his move", () => expect(needsYou(fx).map((i) => i.title)).toEqual(["Deer season"]));
   test("Next from Cain is Cain's own work for him, outside Dry dock", () => expect(nextFromCain(fx).map((i) => i.title)).toEqual(["Second vehicle"]));
-  test("In motion is everything else, in the order shown", () =>
-    expect(inMotion(fx).map((i) => i.move)).toEqual(["cain", "cain", "queued", "queued", "queued", "parked"]));
+  // Dec 18: moving needs proof, a recorded step in the last three days; who has it is not proof.
+  test("Moving now is what moved in the last three days, in the order shown", () =>
+    expect(inMotion(fx).map((i) => i.id)).toEqual(["F6", "F2"]));
+  test("Not moving is the rest that doesn't need him, Cain's included", () => {
+    expect(notMoving(fx).map((i) => i.move)).toEqual(["queued", "queued", "queued", "parked"]);
+    const stale = { ...fx.items[2], move: "cain" as const, last_moved: new Date(now.getTime() - 3 * 86_400_000 - 60_000).toISOString() };
+    const b = board({ items: [stale] });
+    expect(inMotion(b)).toEqual([]);
+    expect(notMoving(b).map((i) => i.move)).toEqual(["cain"]);
+    const edge = board({ items: [{ ...stale, last_moved: new Date(now.getTime() - 3 * 86_400_000).toISOString() }] });
+    expect(inMotion(edge).length).toBe(1);
+  });
+  test("each row's proof line, and the chip of one not moving", () => {
+    expect(movedLine(fx.items[1], now)).toBe("Last moved today");
+    expect(movedLine(fx.items[3], now)).toBe("Last moved 18 days ago");
+    expect(NOT_MOVING).toBe("Not moving");
+  });
   test("the In motion row, and rows still being written up in neutral words", () => {
-    expect(motionSummary(fx)).toEqual({ title: "6 more things of yours", line: "None of them need you today." });
-    expect(motionSummary(board({ unwritten_rows: 4 })).line).toBe("None of them need you today. 4 more being written up.");
+    expect(motionSummary(fx)).toEqual({ title: "2 moving now", line: "Each moved in the last three days. Four more haven't moved in three days." });
+    expect(motionSummary(board({ items: makeFixture(now).items.slice(3) }))).toEqual({ title: "Nothing moving now", line: "Four more haven't moved in three days." });
+    expect(motionSummary(board({ unwritten_rows: 4 })).line).toBe("Each moved in the last three days. Four more haven't moved in three days. 4 more being written up.");
     expect(motionSummary(board({ items: [], unwritten_rows: 1 }))).toEqual({ title: "More on the way", line: "1 more being written up." });
     expect(motionSummary(board({ items: [] })).line).toBe("");
   });

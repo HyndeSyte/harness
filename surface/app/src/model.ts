@@ -28,6 +28,10 @@ export const MOVE_LABEL: Record<Move, string> = {
   queued: "Queued",
   parked: "Parked",
 };
+// The chip of an item with no recorded step in three days, whatever its Move says.
+export const NOT_MOVING = "Not moving";
+// A row's proof line on the In motion screen: "Last moved today", "Last moved 12 days ago".
+export const movedLine = (item: Item, now: Date) => `Last moved ${daysAgo(item.last_moved, now)}`;
 
 // Dry dock's themes, in plain words, with what each one covers.
 export const THEME_LABEL: Record<Theme, { title: string; about: string }> = {
@@ -67,8 +71,18 @@ export const moreLine = (n: number) => `${cap(things(n))} more ${n === 1 ? "wait
 export const needCount = (b: Board) => liveAsks(b).length + moreAsks(b) + needsYou(b).length;
 // What Cain will bring him next: his own items Cain is working on now, outside Dry dock (Cain's own work).
 export const nextFromCain = (b: Board) => b.items.filter((i) => i.move === "cain" && i.area !== "dock").slice(0, NEXT_ON_HOME);
-// Everything that doesn't need him, in the order shown.
-export const inMotion = (b: Board) => b.items.filter((i) => i.move !== "you");
+// Dec 18 ("I cannot prove the status"): an item is moving only with proof, a recorded step (a note, a
+// hold, a change to its row) in the last three days before the snapshot was made. Who has it, or a Move
+// of "cain", is not proof: most of the open items sat for weeks under those words while the app called
+// them in motion. Everything else that doesn't need him is not moving, each with its last move shown.
+export const MOVING_WITHIN_MS = 3 * 24 * 60 * 60_000;
+const movedRecently = (b: Board, i: Item) => Date.parse(b.madeAt) - Date.parse(i.last_moved) <= MOVING_WITHIN_MS;
+// Moving: doesn't need him and moved in the last three days, in the order shown.
+export const inMotion = (b: Board) => b.items.filter((i) => i.move !== "you" && movedRecently(b, i));
+// Not moving: doesn't need him and has no recorded step in three days, in the order shown.
+export const notMoving = (b: Board) => b.items.filter((i) => i.move !== "you" && !movedRecently(b, i));
+// "Five haven't moved in three days."
+export const stalledLine = (n: number) => `${cap(word(n))} ${n === 1 ? "hasn't" : "haven't"} moved in three days.`;
 export const inArea = (b: Board, area: Area) => b.items.filter((i) => i.area === area);
 
 // The state line, in Cain's voice, from the data alone. Many asks are not counted out loud: one is
@@ -77,12 +91,14 @@ export const inArea = (b: Board, area: Area) => b.items.filter((i) => i.area ===
 export const OWN_FIXES = "Cain is working on his own fixes.";
 export function stateLine(b: Board): string {
   const you = needCount(b);
+  const stalled = notMoving(b).length;
   const rest = inMotion(b).length + b.unwritten;
   const fixes = fixesTotal(b) > 0;
-  if (you === 0) return rest ? "Nothing needs you. Cain has it in hand." : fixes ? `Nothing needs you. ${OWN_FIXES}` : "All clear. Nothing is open.";
+  // "Cain has it" only when nothing of his is standing still; otherwise the line says how many are.
+  if (you === 0) return stalled ? `Nothing needs you. ${stalledLine(stalled)}` : rest ? "Nothing needs you. Cain has it in hand." : fixes ? `Nothing needs you. ${OWN_FIXES}` : "All clear. Nothing is open.";
   if (you > 5) return "Several things need you. The first is up top.";
   const lead = you === 1 ? "One thing needs you." : "A few things need you.";
-  return rest ? `${lead} Cain has the rest.` : fixes ? `${lead} ${OWN_FIXES}` : lead;
+  return stalled ? `${lead} ${stalledLine(stalled)}` : rest ? `${lead} Cain has the rest.` : fixes ? `${lead} ${OWN_FIXES}` : lead;
 }
 
 // How many Needs you cards Home shows in full; past that, one "Show all N" row.
@@ -103,10 +119,13 @@ export function homeLayout(window: number, content: number, fontScale: number) {
 // are said in neutral words.
 export function motionSummary(b: Board): { title: string; line: string } {
   const n = inMotion(b).length;
+  const stalled = notMoving(b).length;
   const parts: string[] = [];
-  if (n) parts.push(n === 1 ? "It doesn't need you today." : "None of them need you today.");
+  if (n) parts.push("Each moved in the last three days.");
+  if (stalled) parts.push(stalledLine(stalled).replace(/^(\S+)/, (w) => `${w} more`));
   if (b.unwritten) parts.push(`${b.unwritten} more being written up.`);
-  return { title: n ? `${n} more ${n === 1 ? "thing" : "things"} of yours` : "More on the way", line: parts.join(" ") };
+  const title = n ? `${n} moving now` : stalled ? "Nothing moving now" : "More on the way";
+  return { title, line: parts.join(" ") };
 }
 
 export const unwrittenLine = (b: Board) => (b.unwritten ? `${b.unwritten} more being written up.` : null);
