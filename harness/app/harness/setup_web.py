@@ -179,6 +179,69 @@ def render_page(app: SetupApp, user_id: str, user_name: str, flash: str = "") ->
         # Round 1 of #117's review: of those, the ones whose plain line to him was refused for good or aged out.
         parts.append(f'<div class="no">⚠ owner_unreachable: {_e(st["owner_unreachable"])}. The line saying a '
                      'request couldn\'t be shown didn\'t reach you either.</div>')
+    judged = st.get("mail_judge") or {}
+    if judged.get("on") or judged.get("outcomes") or judged.get("unanswered"):
+        # Counts and times only: what each email was judged to ask of him, and what the signs he left say of those
+        # calls. No email is named. What stopped it is said, so "on" never stands for a trial that isn't running.
+        from .mail_judge import KINDS, OUTCOMES, STOPPED
+        calls, held, tally = judged.get("outcomes") or {}, judged.get("verdicts") or {}, judged.get("tally") or {}
+        said = {"acted": "you replied to it or starred it", "date_found": "a date was found in it",
+                "untouched": "untouched", "acted_before": "already replied to or starred when judged",
+                "gone": "no longer in the inbox", "left": "left alone", "lost": "the mailbox was rebuilt",
+                "expired": "not checked in time"}
+
+        def fixed(v, known) -> str:
+            """Only through a fixed list: a kind mail_judge accepts, an outcome, a reason the page has words for.
+            Anything else kept in the tally (or brought in by a later version) shows as "other", never as itself."""
+            return v if isinstance(v, str) and v in known else "other"
+
+        def when(v) -> str:
+            return f'{_e(str(v)[:16].replace("T", " "))} UTC' if v else "not yet"
+
+        def money(v) -> str:
+            """Dollars with cents: "$5.00", never "$5.0"."""
+            try:
+                return _e(f"${float(v or 0):.2f}")
+            except (TypeError, ValueError):
+                return "$0.00"
+
+        unanswered = judged.get("unanswered", 0)      # passed over after unusable answers: no call, never checked
+        parts.append(f'<div class="muted">Mail trial (read only{"" if judged.get("on") else ", off"}): '
+                     f'{_e(sum(calls.values()))} judged: {_e(calls.get("needs_you", 0))} need you, '
+                     f'{_e(calls.get("calendar", 0))} for the calendar, {_e(calls.get("file", 0))} to file, '
+                     f'{_e(calls.get("leave", 0))} left alone.'
+                     + (f' {_e(unanswered)} passed over: Claude\'s answer couldn\'t be used three reads in a row.'
+                        if unanswered else '') + '</div>')
+        parts.append(f'<div class="muted">Checked {_e(sum(held.values()))} after three days against the signs you '
+                     f'left (a reply or star after the call, or a date found in it). Signs are hints, '
+                     f'not proof: {_e(held.get("fits", 0))} for the call, {_e(held.get("against", 0))} against it, '
+                     f'{_e(held.get("unsure", 0))} with no sign either way. {_e(judged.get("pending", 0))} waiting '
+                     f'to be checked.</div>')
+        parts.append(f'<div class="muted">Last good read of the mailbox: {when(judged.get("read_ok"))}. Last '
+                     f'check: {when(judged.get("scored"))}. {money(judged.get("spent_usd"))} spent and '
+                     f'{money(judged.get("held_usd"))} set aside for charges that can\'t be known, of '
+                     f'{money(judged.get("limit_usd"))} this month.</div>')
+        stopped = judged.get("stopped") or {}
+        if judged.get("on") and stopped.get("why"):
+            parts.append(f'<div class="no">⚠ The mail trial isn\'t judging since {when(stopped.get("since"))}: '
+                         f'{_e(fixed(stopped["why"], set(STOPPED.values())))}.</div>')
+        lines: dict = {}
+        none: dict = {}
+        for name, n in tally.items():
+            outcome, kind, verdict, why = (str(name).split("|") + [""] * 4)[:4]
+            outcome, kind, why = fixed(outcome, OUTCOMES), fixed(kind, KINDS), said.get(fixed(why, said), "other")
+            n = n if isinstance(n, int) and not isinstance(n, bool) else 0
+            if verdict in ("fits", "against"):
+                line = (verdict, outcome, kind, why)
+                lines[line] = lines.get(line, 0) + n
+            elif verdict == "unsure":
+                none[why] = none.get(why, 0) + n
+        for (verdict, outcome, kind, why), n in sorted(lines.items()):
+            parts.append(f'<div class="muted">· {"for" if verdict == "fits" else "against"} the call '
+                         f'{_e(outcome)} ({_e(kind)}), {_e(why)}: {_e(n)}</div>')
+        if none:
+            parts.append('<div class="muted">· no sign either way: '
+                         + ", ".join(f'{_e(w)} {_e(n)}' for w, n in sorted(none.items())) + '</div>')
     skipped = st.get("mail_skipped") or {}
     if skipped.get("count"):
         parts.append(f'<div class="muted">Mail skipped by kind: {_e(skipped["count"])} so far.</div>')
