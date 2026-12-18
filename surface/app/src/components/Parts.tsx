@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import type { Area } from "../../../shared/v4";
-import { MOVE_LABEL, NOT_MOVING, areaName, moreLine, tile, tileLabel, toDoLine, waitLine } from "../model";
+import { MOVE_LABEL, NOT_MOVING, areaName, isMoving, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, Move, Row } from "../snapshot";
 import { RADIUS, useTheme, type Theme } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
@@ -45,15 +45,23 @@ const chipColors = (theme: Theme, move: Move) =>
         ? { color: theme.queue, backgroundColor: theme.soft, borderColor: theme.line }
         : { color: theme.faint, backgroundColor: theme.soft, borderColor: theme.soft };
 
-// `still`: the item has no recorded step in three days, so its Move ("Cain's on it") is not shown as if
-// it were under way; the chip says "Not moving" in the parked colours.
-export function Chip({ move, still = false }: { move: Move; still?: boolean }) {
+// An item's chip word, by the one proof rule (model.ts, isMoving): his move says "Your move"; an item
+// with a recorded step in three days before the snapshot says its Move ("Cain's on it", "Queued",
+// "Parked"); one without says "Not moving", or "Parked" for a parked one (meant to sit, claiming no
+// motion). So an idle item never says "Cain's on it", on any screen or in the sheet.
+export function chipWord(board: Board, item: Item): { word: string; tone: Move } {
+  if (item.move === "you" || isMoving(board, item)) return { word: MOVE_LABEL[item.move], tone: item.move };
+  return item.move === "parked" ? { word: MOVE_LABEL.parked, tone: "parked" } : { word: NOT_MOVING, tone: "parked" };
+}
+
+export function Chip({ item, board }: { item: Item; board: Board }) {
   const theme = useTheme();
-  const c = chipColors(theme, still ? "parked" : move);
+  const { word, tone } = chipWord(board, item);
+  const c = chipColors(theme, tone);
   return (
-    <View style={[styles.chip, { backgroundColor: c.backgroundColor, borderColor: c.borderColor }]}>
+    <View style={[styles.chip, { backgroundColor: c.backgroundColor, borderColor: c.borderColor }]} testID={`chip-${item.id}`}>
       <T variant="footnote" color={c.color} style={{ fontWeight: "600" }} numberOfLines={1}>
-        {still ? NOT_MOVING : MOVE_LABEL[move]}
+        {word}
       </T>
     </View>
   );
@@ -72,15 +80,15 @@ export const shadow = (theme: Theme) => ({
   elevation: 1,
 });
 
-// One item: its title, where it stands, and its move. One tap opens its sheet.
-// `moved`: the row's proof line ("Last moved 12 days ago"), shown under the status; `still` marks a row
-// with no recorded step in three days (see Chip).
-export function ItemRow({ item, onOpen, moved, still = false }: { item: Item; onOpen: (item: Item) => void; moved?: string; still?: boolean }) {
+// One item: its title, where it stands, its proof line when it isn't his move ("Last moved 12 days ago",
+// against the snapshot's made_at, model.ts movedLine), and its chip (Chip). One tap opens its sheet.
+export function ItemRow({ item, board, onOpen }: { item: Item; board: Board; onOpen: (item: Item, board: Board) => void }) {
   const theme = useTheme();
+  const moved = item.move === "you" ? null : movedLine(board, item);
   return (
     <Press
-      onPress={() => onOpen(item)}
-      label={`${item.title}. ${still ? NOT_MOVING : MOVE_LABEL[item.move]}. ${item.status}${moved ? `. ${moved}` : ""}`}
+      onPress={() => onOpen(item, board)}
+      label={`${item.title}. ${chipWord(board, item).word}. ${item.status}${moved ? `. ${moved}` : ""}`}
       hint="Opens where it stands"
       testID={`row-${item.id}`}
       style={[styles.row, { backgroundColor: theme.card, borderColor: theme.line }]}
@@ -96,7 +104,7 @@ export function ItemRow({ item, onOpen, moved, still = false }: { item: Item; on
           </T>
         ) : null}
       </View>
-      <Chip move={item.move} still={still} />
+      <Chip item={item} board={board} />
     </Press>
   );
 }

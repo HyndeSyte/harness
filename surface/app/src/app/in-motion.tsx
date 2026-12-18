@@ -1,39 +1,42 @@
 import { Empty, ItemRow, List, Section } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
-import { hiddenLine, inMotion, movedLine, notMoving, unwrittenLine } from "../model";
+import { hiddenLine, inMotion, motionTitles, notMoving, unwrittenLine } from "../model";
 import { useSheet } from "../sheet";
 
-// In motion: what doesn't need him, split by proof. Moving now is what had a recorded step in the last
-// three days; Not moving is the rest, each row saying when it last moved, so nothing idle reads as moving.
+// In motion: what doesn't need him, split by proof. Moving now is what had a recorded step in the three
+// days before the snapshot was made; Not moving is the rest, each row saying when it last moved, measured
+// against the same made_at as its section (model.ts), so nothing idle reads as moving. With an old
+// snapshot the section titles say when they were true ("Moving as of Monday").
 export default function InMotion() {
   const state = useBoard();
   const { openItem } = useSheet();
   return (
-    <Screen state={state} barTitle="In motion" heading={() => "Moving for you"} sub={() => "Moving now means a recorded step in the last three days."} testID="in-motion">
+    <Screen state={state} barTitle="In motion" heading={() => "What doesn't need you"} sub={() => "Moving means a recorded step in the three days before this update."} testID="in-motion">
       {(board) => {
         const items = inMotion(board);
         const still = notMoving(board);
+        const titles = motionTitles(board, state.now);
         const more = unwrittenLine(board);
         const left = hiddenLine(board);
         return (
           <>
-            <Section title="Moving now" testID="sec-list" />
+            <Section title={titles.moving} testID="sec-list" />
             {items.length ? (
               <List>
                 {items.map((i) => (
-                  <ItemRow key={i.id} item={i} onOpen={openItem} moved={movedLine(i, state.now)} />
+                  <ItemRow key={i.id} item={i} board={board} onOpen={openItem} />
                 ))}
               </List>
             ) : (
-              <Empty testID="empty-list">Nothing has moved in the last three days.</Empty>
+              <Empty testID="empty-list">Nothing has moved in the three days before this update.</Empty>
             )}
             {still.length ? (
               <>
-                <Section title="Not moving" testID="sec-still" />
+                <Section title={titles.still} testID="sec-still" />
                 <List>
                   {still.map((i) => (
-                    <ItemRow key={i.id} item={i} onOpen={openItem} moved={movedLine(i, state.now)} still />
+                    <ItemRow key={i.id} item={i} board={board} onOpen={openItem} />
                   ))}
                 </List>
               </>

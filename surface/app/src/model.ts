@@ -4,7 +4,7 @@
 import type { Area, Move, Theme } from "../../shared/v4";
 import type { Board, Item, Reason } from "./snapshot";
 import { WIDE_AT } from "./theme";
-import { daysAgo, madeWhen, word } from "./time";
+import { asOf, daysAgo, elapsedAgo, instant, madeWhen, word } from "./time";
 
 // The nine areas, in the fixed order of the tiles. Their places never move.
 export const AREA_LIST: { id: Area; name: string }[] = [
@@ -28,10 +28,9 @@ export const MOVE_LABEL: Record<Move, string> = {
   queued: "Queued",
   parked: "Parked",
 };
-// The chip of an item with no recorded step in three days, whatever its Move says.
+// The chip of an item with no recorded step in three days, whatever its Move says (a parked one keeps
+// "Parked": it is meant to sit, and the word claims no motion).
 export const NOT_MOVING = "Not moving";
-// A row's proof line on the In motion screen: "Last moved today", "Last moved 12 days ago".
-export const movedLine = (item: Item, now: Date) => `Last moved ${daysAgo(item.last_moved, now)}`;
 
 // Dry dock's themes, in plain words, with what each one covers.
 export const THEME_LABEL: Record<Theme, { title: string; about: string }> = {
@@ -69,36 +68,117 @@ export const moreAsks = (b: Board) => (b.dmLink ? (b.waitingMore ?? 0) : 0);
 export const moreLine = (n: number) => `${cap(things(n))} more ${n === 1 ? "waits" : "wait"} on your tap in Discord.`;
 // How many things need him: the live asks (those past the rows sent too) and the things to do.
 export const needCount = (b: Board) => liveAsks(b).length + moreAsks(b) + needsYou(b).length;
-// What Cain will bring him next: his own items Cain is working on now, outside Dry dock (Cain's own work).
-export const nextFromCain = (b: Board) => b.items.filter((i) => i.move === "cain" && i.area !== "dock").slice(0, NEXT_ON_HOME);
 // Dec 18 ("I cannot prove the status"): an item is moving only with proof, a recorded step (a note, a
 // hold, a change to its row) in the last three days before the snapshot was made. Who has it, or a Move
 // of "cain", is not proof: most of the open items sat for weeks under those words while the app called
 // them in motion. Everything else that doesn't need him is not moving, each with its last move shown.
+//
+// One clock: every measure here is against the snapshot's made_at (board.madeAt), never this device's
+// time, so a row's section and its proof line can't disagree however old the snapshot is.
 export const MOVING_WITHIN_MS = 3 * 24 * 60 * 60_000;
-const movedRecently = (b: Board, i: Item) => Date.parse(b.madeAt) - Date.parse(i.last_moved) <= MOVING_WITHIN_MS;
+// A last_moved a little after made_at (the exporter's and Cain's clocks are a few seconds apart) still
+// counts as a step "now"; anything later than this is not believed, and is not proof.
+export const CLOCK_SKEW_MS = 5 * 60_000;
+// How long before made_at the item last moved, in ms (0 for a step inside the skew allowance), or null
+// when that can't be proven: made_at or last_moved missing or not an instant with an offset (time.ts,
+// instant), or last_moved more than CLOCK_SKEW_MS after made_at. An unreadable made_at proves nothing,
+// so every item is then not moving.
+export function movedAgoMs(b: Board, i: Item): number | null {
+  const made = instant(b.madeAt);
+  const moved = instant(i.last_moved);
+  if (!Number.isFinite(made) || !Number.isFinite(moved)) return null;
+  const ms = made - moved;
+  if (ms < -CLOCK_SKEW_MS) return null;
+  return Math.max(0, ms);
+}
+// The proof rule, the one place it lives: a recorded step no more than three days before made_at.
+const proven = (b: Board, i: Item) => {
+  const ms = movedAgoMs(b, i);
+  return ms !== null && ms <= MOVING_WITHIN_MS;
+};
+// Whether an item is drawn as moving, everywhere an item is drawn (rows, chips, the sheet, the counts):
+// it doesn't need him and has its proof. An item that fails this never says "Cain's on it".
+export const isMoving = (b: Board, i: Item) => i.move !== "you" && proven(b, i);
+// A row's proof line, from the same difference against made_at as the section it sits in, so nothing
+// under Moving now reads more than three days and nothing under Not moving reads three days or less:
+// "Last moved 5 hours ago", "Last moved 3 days ago", "Last moved over 3 days ago", "Last moved 18 days
+// ago". With nothing to prove it: "No recorded step"; with an unreadable made_at: "Last move can't be
+// checked".
+export const NO_STEP = "No recorded step";
+export const UNCHECKED = "Last move can't be checked";
+export function movedLine(b: Board, i: Item): string {
+  if (!Number.isFinite(instant(b.madeAt))) return UNCHECKED;
+  const ms = movedAgoMs(b, i);
+  return ms === null ? NO_STEP : `Last moved ${elapsedAgo(ms)}`;
+}
 // Moving: doesn't need him and moved in the last three days, in the order shown.
-export const inMotion = (b: Board) => b.items.filter((i) => i.move !== "you" && movedRecently(b, i));
-// Not moving: doesn't need him and has no recorded step in three days, in the order shown.
-export const notMoving = (b: Board) => b.items.filter((i) => i.move !== "you" && !movedRecently(b, i));
-// "Five haven't moved in three days."
-export const stalledLine = (n: number) => `${cap(word(n))} ${n === 1 ? "hasn't" : "haven't"} moved in three days.`;
+export const inMotion = (b: Board) => b.items.filter((i) => isMoving(b, i));
+// Not moving: doesn't need him and has no proof of a step in three days, in the order shown. With
+// inMotion this covers every item that isn't his move exactly once.
+export const notMoving = (b: Board) => b.items.filter((i) => i.move !== "you" && !isMoving(b, i));
+// Not moving and not parked: what the state line counts as standing still. A parked item is meant to
+// sit; it is still listed under Not moving with its proof line, but it raises no alarm.
+export const stalled = (b: Board) => notMoving(b).filter((i) => i.move !== "parked");
+// A count said in a word up to twelve, past that "many", as the asks line never counts a long list out.
+const countWord = (n: number) => (n > 12 ? "many" : word(n));
+// "Five haven't moved in three days."; "Many haven't moved in three days." past twelve.
+export const stalledLine = (n: number, more = false) =>
+  `${cap(countWord(n))}${more ? " more" : ""} ${n === 1 ? "hasn't" : "haven't"} moved in three days.`;
+// When the snapshot is more than a few hours older than this device's clock, the In motion titles say
+// which time they are true at ("Moving as of Monday"), since "now" would not be.
+export const AS_OF_AFTER = 3 * 60 * 60_000;
+export function motionAsOf(b: Board, now: Date): string | null {
+  const made = instant(b.madeAt);
+  return Number.isFinite(made) && now.getTime() - made > AS_OF_AFTER ? asOf(b.madeAt, now) : null;
+}
+// The In motion screen's two section titles.
+export const motionTitles = (b: Board, now: Date) => {
+  const at = motionAsOf(b, now);
+  return { moving: at ? `Moving ${at}` : "Moving now", still: at ? `Not moving ${at}` : "Not moving" };
+};
+// What Cain will bring him next: his own items, outside Dry dock (Cain's own work), the moving ones
+// first; an idle one is drawn as Not moving, never as "Cain's on it".
+export const nextFromCain = (b: Board) => {
+  const his = b.items.filter((i) => i.move === "cain" && i.area !== "dock");
+  return [...his.filter((i) => isMoving(b, i)), ...his.filter((i) => !isMoving(b, i))].slice(0, NEXT_ON_HOME);
+};
 export const inArea = (b: Board, area: Area) => b.items.filter((i) => i.area === area);
 
 // The state line, in Cain's voice, from the data alone. Many asks are not counted out loud: one is
 // named, two to five are "a few", more are "several", with the first one up top. Dry dock's themes count
 // too: with no items but Cain's own fixes open, it is not "all clear".
 export const OWN_FIXES = "Cain is working on his own fixes.";
+//
+// Dec 18: "Cain has it in hand" / "Cain has the rest" only when every item that isn't his move has its
+// proof (nothing idle, parked included) and no rows are still being written up, since those carry no
+// proof either. Otherwise: how many stand still (parked not counted), or neutral words for what is left.
 export function stateLine(b: Board): string {
   const you = needCount(b);
-  const stalled = notMoving(b).length;
-  const rest = inMotion(b).length + b.unwritten;
+  const still = stalled(b).length;
+  const moving = inMotion(b).length;
+  const parked = notMoving(b).length - still;
+  const unwritten = b.unwritten;
   const fixes = fixesTotal(b) > 0;
-  // "Cain has it" only when nothing of his is standing still; otherwise the line says how many are.
-  if (you === 0) return stalled ? `Nothing needs you. ${stalledLine(stalled)}` : rest ? "Nothing needs you. Cain has it in hand." : fixes ? `Nothing needs you. ${OWN_FIXES}` : "All clear. Nothing is open.";
+  const rest = (whole: string) =>
+    still
+      ? stalledLine(still)
+      : moving && !parked && !unwritten
+        ? whole
+        : moving
+          ? `${cap(countWord(moving))} ${moving === 1 ? "is" : "are"} moving.`
+          : parked
+            ? `${cap(countWord(parked))} ${parked === 1 ? "is" : "are"} parked.`
+            : unwritten
+              ? `${cap(countWord(unwritten))} ${unwritten === 1 ? "is" : "are"} being written up.`
+              : null;
+  if (you === 0) {
+    const tail = rest("Cain has it in hand.") ?? (fixes ? OWN_FIXES : null);
+    return tail ? `Nothing needs you. ${tail}` : "All clear. Nothing is open.";
+  }
   if (you > 5) return "Several things need you. The first is up top.";
   const lead = you === 1 ? "One thing needs you." : "A few things need you.";
-  return stalled ? `${lead} ${stalledLine(stalled)}` : rest ? `${lead} Cain has the rest.` : fixes ? `${lead} ${OWN_FIXES}` : lead;
+  const tail = rest("Cain has the rest.") ?? (fixes ? OWN_FIXES : null);
+  return tail ? `${lead} ${tail}` : lead;
 }
 
 // How many Needs you cards Home shows in full; past that, one "Show all N" row.
@@ -115,16 +195,21 @@ export function homeLayout(window: number, content: number, fontScale: number) {
   return { twoUp, main, side, cols, tileW: Math.floor((side - 8 * (cols - 1)) / cols) };
 }
 
-// The In motion row on Home: how many, and that none of them needs him; rows still being written up
-// are said in neutral words.
-export function motionSummary(b: Board): { title: string; line: string } {
+// The In motion row on Home: how many are moving, how many stand still ("more" only beside some that
+// move), how many are parked, and rows still being written up in neutral words. Measured against made_at;
+// with an old snapshot the title says when it was true ("2 moving as of Monday").
+export function motionSummary(b: Board, now?: Date): { title: string; line: string } {
   const n = inMotion(b).length;
-  const stalled = notMoving(b).length;
+  const still = stalled(b).length;
+  const parked = notMoving(b).length - still;
   const parts: string[] = [];
   if (n) parts.push("Each moved in the last three days.");
-  if (stalled) parts.push(stalledLine(stalled).replace(/^(\S+)/, (w) => `${w} more`));
+  if (still) parts.push(stalledLine(still, n > 0));
+  if (parked) parts.push(`${cap(countWord(parked))} ${parked === 1 ? "is" : "are"} parked.`);
   if (b.unwritten) parts.push(`${b.unwritten} more being written up.`);
-  const title = n ? `${n} moving now` : stalled ? "Nothing moving now" : "More on the way";
+  const at = now ? motionAsOf(b, now) : null;
+  const when = at ? ` ${at}` : " now";
+  const title = n ? `${n} moving${when}` : still || parked ? `Nothing moving${when}` : "More on the way";
   return { title, line: parts.join(" ") };
 }
 
@@ -175,8 +260,10 @@ export const themeCount = (t: { count: number; paused: number }) => (t.paused > 
 export const themeCountSpoken = (t: { count: number; paused: number }) =>
   `${t.count} open${t.paused > 0 ? `, ${t.paused} paused` : ""}`;
 
-// The sheet's line under the title: "Outdoors · You asked 18 days ago · moved 2 days ago".
-export function whenLine(item: Item, now: Date): string {
+// The sheet's line under the title: "Outdoors · You asked 18 days ago · moved 2 days ago". `withMoved`
+// false leaves out the moved part: the sheet of an item that isn't his move shows its proof line instead
+// (movedLine, against made_at), so the two can't disagree.
+export function whenLine(item: Item, now: Date, withMoved = true): string {
   const days = (iso: string) => daysAgo(iso, now);
   const start = item.asked
     ? `You asked ${daysAgo(item.asked, now, true)}`
@@ -185,7 +272,7 @@ export function whenLine(item: Item, now: Date): string {
       : days(item.since) === "yesterday"
         ? "Added yesterday"
         : `On the list ${days(item.since).replace(/ ago$/, "")}`;
-  const moved = item.last_moved !== item.since ? ` · moved ${days(item.last_moved)}` : "";
+  const moved = withMoved && item.last_moved !== item.since ? ` · moved ${days(item.last_moved)}` : "";
   return `${areaName(item.area)} · ${start}${moved}`;
 }
 
