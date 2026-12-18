@@ -15,7 +15,7 @@
 // off as well as on.
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { LIMITS, loadTerms, normalizeText, privacyCheck } from "./core.ts";
+import { LIMITS, loadTerms, normalizeText, privacyCheck, type TermsText } from "./core.ts";
 
 // Of the body's 60,000 characters, leaving room for Cain's short statement of scope above the diff.
 export const DIFF_ROOM = 50_000;
@@ -204,7 +204,7 @@ function shownReach(lines: string[], shown: (string | null)[], terms: RegExp[], 
 // naming what, so a check that saw only part of the cut can never pass.
 export class PartialDiff extends Error {}
 export const BINARY = /^Binary files .* differ$|^GIT binary patch$/m;
-export function diffBody(diff: string, termsText: string | null, room = DIFF_ROOM, what = "git diff base...head", o: { whole?: boolean } = {}): string {
+export function diffBody(diff: string, termsText: TermsText, room = DIFF_ROOM, what = "git diff base...head", o: { whole?: boolean } = {}): string {
   const loaded = loadTerms(termsText).terms;
   if (!loaded) throw new Error("no usable private-terms list, so the diff can't be checked");
   const terms = loaded.entries.map((e) => e.re);
