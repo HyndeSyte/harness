@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.30.6
+## 0.30.7
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,15 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.30.6
+
+- Follow-up checking for 0.30.5. A fix-only review round now reads your private-terms list again just before it sends. If the list changed since the round was taken, the earlier findings are checked again as they were, before any number is replaced, so a term you add in that window still blocks the round, nothing sent.
+- A bare run of ten digits in the earlier findings, with no spaces, dots, dashes, brackets or plus sign, is replaced with [number] like any other long number. Written as a phone number, with spaces, dots, dashes, brackets or a plus sign, it blocks the round. The docs now say so.
+- New tests: each earlier finding goes on its own numbered line, and the review tests hold no real-looking email address. A finding whose email, phone number, private term or SSN-shaped number overlaps a long number is rejected before any number is replaced: the round is blocked and nothing of it is kept. A long number elsewhere in such a finding is shown replaced only by the test of the replacing step on its own.
+- Every send is checked, not only the first. Each call to a reviewer (the first, a retry, a stand-in, one picked up again after a restart or a wait) reads your private-terms list once and checks the round against that one reading. A term you add while one reviewer is answering stops the rest of that round, nothing more sent.
+- A private-terms list that is there but can't be read, or isn't plain text, now blocks the round with its own reason, nothing sent and the round not counted. No list at all blocks it as before ("no private-terms list"), also not counted.
+- When the list changed and the earlier findings are checked again, they must come from the same earlier round, word for word as it was taken, digits included. If that round's record was edited or removed since, the round is blocked as "changed since the round was taken", nothing sent. A fix-only round taken before this version, waiting when it is installed, is checked again the same way when the list changed; it is blocked, nothing sent, since what it was taken from can't be confirmed.
 
 ## 0.30.5
 
