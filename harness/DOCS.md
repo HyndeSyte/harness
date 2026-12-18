@@ -1459,6 +1459,48 @@ waiting on a move; one that isn't stays, counted in the space check, and the lat
 show a staged restore meanwhile. The copies beside the ledger live on the same device: a Home Assistant backup
 is the off-device copy, and one is recommended before installing (the Ship job takes one first).
 
+## What your mail asks of you (a read-only trial)
+
+With the `mail_judge` option on, Harness judges each new email in your inbox from who sent it and its first
+lines: it needs you, it belongs on the calendar, it could be filed, or it should be left alone (always that
+when it isn't sure). Nothing is done with a call: your mail is only read, no calendar is written and no
+message is sent.
+
+**What leaves the Pi when it is on.** For each new email in your inbox, three things go to the same pinned
+Claude model as the rest: who sent it (the From line, up to 200 characters), the day it was sent, and the
+first 600 characters of its text. The subject is not sent. Nothing more of an email is ever sent, whatever
+the model or the email says. The option is off until you turn it on, since this is the first lines of every
+email, where the date reader sends only the mail it picks.
+
+**What is kept.** For each email, a hash of its Message-ID, the call and its score. For the three days until
+a call is scored, Harness also keeps where that email is in your mailbox, when it was judged, what kind of
+mail it was called and whether it was already answered or starred; that row is deleted when the call is
+scored. If no check gets to it within a few hours after the three days (the trial off or paused, or the
+mailbox unreadable), the call counts as "no sign either way" and the row is deleted all the same. After that
+only counts are kept. The sender, subject and text are never kept or logged.
+
+**How a call is scored.** Three days later each call is checked against the signs you left: a reply or a
+star that came after the call, or a date the date reader found in the same email. These are hints,
+not proof. A sign counts for a call or against it; an email with no sign, one that has left your inbox, or
+one that was already answered or starred when it was judged counts as "no sign either way". The status page
+shows the counts, the last good read and check, how many calls are waiting, and, when the trial isn't
+judging, why and since when. No email is named there or in the log.
+
+**Spend.** Judging stops for the month at $5. Before each read, Harness sets aside in its ledger the most
+that read's model attempts could cost, and asks the model no more often than that. If Harness stops in the
+middle of a read, or an attempt gets no answer so its charge can't be known, what was set aside for it stays
+counted as spent. Scoring needs no model and goes on after the limit is reached.
+
+**If it stops.** A limit or a pause is shown on the status page. A failure that lasts six hours (Claude not
+answering or giving an answer that can't be used, a missing key, a mailbox that can't be read, an
+unexpected problem) is told to you the same way as any other input that stops. Only an answer with exactly
+the three parts of a call, each of the right sort, counts as a call. Any other answer (refused, cut off or
+malformed) is never counted as one: what it cost counts, and that email is asked about again on the next
+read. After three reads in a row with no usable answer for it, that email is passed over: it gets no call, is
+never checked, and is counted apart on the status page, and the trial goes on with the mail after it. A
+failure while the trial is off is only logged. A refused Gmail app password is told at once by the mail
+reader, which uses the same password.
+
 ## Dates from your mail
 
 With the `mail_dates` option on, dates in your mail go on your calendar. Deadlines, last
