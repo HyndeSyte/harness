@@ -54,7 +54,7 @@ beforeEach(() => {
 describe("Home", () => {
   test("the skeleton in its fixed order, with the prototype's words", () => {
     show(<Home />);
-    expect(text("heading")).toBe("One thing needs you. Cain has the rest.");
+    expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days.");
     expect(text("sub")).toBe("Thursday, December 3");
     expect(text("updated")).toBe("Updated 2:02 PM");
     const order = ["sec-needs", "sec-next", "sec-motion", "sec-areas"].map((id) => screen.getByTestId(id));
@@ -63,7 +63,7 @@ describe("Home", () => {
     expect(text("need-F1-open")).toContain("Should Cain find a sight-in slot this week?");
     expect(text("need-F1-question")).toBe("Your yes or no on Cain finding a sight-in slot.");
     expect(text("need-F1-answer")).toBe("Yes, find one");
-    expect(text("motion-row")).toBe("6 more things of yoursNone of them need you today.");
+    expect(text("motion-row")).toBe("2 moving nowEach moved in the last three days. Three more haven't moved in three days. One is parked.");
   });
 
   test("a Needs you card says only what the snapshot carries: no made-up default, the waits line as its question", () => {
@@ -123,7 +123,7 @@ describe("Home", () => {
     const open = jest.spyOn(window, "open").mockImplementation(() => null);
     set(withWaiting([wait(1, "Is the business-license packet filed?", 2)]));
     show(<Home />);
-    expect(text("heading")).toBe("A few things need you. Cain has the rest.");
+    expect(text("heading")).toBe("A few things need you. Three haven't moved in three days.");
     const id = "200000000000000001";
     expect(text(`wait-${id}-line`)).toBe("In Discord · asked today");
     expect(text(`wait-${id}`)).toContain("Is the business-license packet filed?");
@@ -138,7 +138,7 @@ describe("Home", () => {
     set(withWaiting([]));
     show(<Home />);
     expect(screen.queryAllByTestId(/^wait-/).length).toBe(0);
-    expect(text("heading")).toBe("One thing needs you. Cain has the rest.");
+    expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days.");
   });
 
   test("a held text shows only the generic line, with its link", () => {
@@ -199,7 +199,7 @@ describe("loading, stale, offline and failing, calmly", () => {
     show(<Home />);
     expect(text("notice-text")).toBe("You're offline. Showing what came in at 2:02 PM.");
     expect(screen.getAllByTestId("retry").length).toBe(1);
-    expect(text("heading")).toBe("One thing needs you. Cain has the rest.");
+    expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days.");
   });
 
   test("nothing yet and offline: one line and Retry, no data invented", () => {
@@ -237,7 +237,10 @@ describe("the sheet", () => {
     const sheet = text("item-sheet")!;
     expect(sheet).toContain("Cain's on it");
     expect(sheet).toContain("Second vehicle");
-    expect(sheet).toContain("Vehicles · You asked 17 days ago · moved 2 days ago");
+    // Its last move is said once, as the proof line against the snapshot's made_at, as its row says it.
+    expect(sheet).toContain("Vehicles · You asked 17 days ago");
+    expect(sheet).not.toContain("· moved");
+    expect(text("sheet-moved")).toBe("Last moved 2 days ago");
     expect(sheet).toContain("Where it stands");
     expect(sheet).toContain("Waiting onCain's answer");
     expect(sheet).toContain("Done whenA vehicle bought on your go, or you drop it.");
@@ -315,13 +318,81 @@ describe("the sheet", () => {
   });
 });
 
+// Dec 18 review: one clock (made_at), and the same proof rule on every screen an item is drawn.
+describe("moving needs proof, on every screen", () => {
+  const DAY = 86_400_000;
+  // F2 (Cain's, vehicles) idle for ten days before the snapshot, and a second Cain item that moved.
+  const idleBoard = () => {
+    const items = makeFixture(now).items.map((i) => (i.id === "F2" ? { ...i, last_moved: new Date(now.getTime() - 10 * DAY).toISOString() } : i));
+    items.push({ ...items.find((i) => i.id === "F2")!, id: "F8", area: "farm", title: "Fence line", last_moved: new Date(now.getTime() - DAY).toISOString() });
+    return fixture({ items });
+  };
+
+  test("a snapshot five days old: every line is measured against made_at, and the titles say as of when", () => {
+    mockState = { board: fixture(), condition: "stale", reason: null, refreshing: false, now: new Date(now.getTime() + 5 * DAY), refresh };
+    show(<InMotion />);
+    expect(text("sec-list")).toBe("Moving as of Thursday");
+    expect(text("sec-still")).toBe("Not moving as of Thursday");
+    const moving = screen.getAllByTestId(/^moved-/).filter((n) => ["moved-F6", "moved-F2"].includes(n.getAttribute("data-testid")!));
+    expect(moving.map((n) => n.textContent)).toEqual(["Last moved 2 hours ago", "Last moved 2 days ago"]);
+    for (const n of moving) {
+      const d = /(\d+) days/.exec(n.textContent ?? "");
+      if (d) expect(Number(d[1])).toBeLessThanOrEqual(3);
+    }
+  });
+
+  test("Home's In motion row says as of when for an old snapshot", () => {
+    mockState = { board: fixture(), condition: "stale", reason: null, refreshing: false, now: new Date(now.getTime() + 5 * DAY), refresh };
+    show(<Home />);
+    expect(text("motion-row")).toContain("2 moving as of Thursday");
+  });
+
+  test("Home's Next from Cain: the moving one first, an idle one says Not moving, never Cain's on it", () => {
+    set(idleBoard());
+    show(<Home />);
+    const rows = screen.getAllByTestId(/^row-/).map((n) => n.getAttribute("data-testid"));
+    expect(rows).toEqual(["row-F8", "row-F2"]);
+    expect(text("chip-F8")).toBe("Cain's on it");
+    expect(text("chip-F2")).toBe("Not moving");
+    expect(text("moved-F2")).toBe("Last moved 10 days ago");
+  });
+
+  test("an area screen and the item sheet follow the same rule", () => {
+    set(idleBoard());
+    mockParams = { id: "vehicles" };
+    show(<AreaScreen />);
+    expect(text("chip-F2")).toBe("Not moving");
+    expect(text("row-F2")).not.toContain("Cain's on it");
+    fireEvent.click(screen.getByTestId("row-F2"));
+    expect(text("item-sheet")).toContain("Not moving");
+    expect(text("item-sheet")).not.toContain("Cain's on it");
+    expect(text("sheet-moved")).toBe("Last moved 10 days ago");
+  });
+
+  test("In motion with nothing moving: no 'more', and the heading doesn't say moving", () => {
+    set(fixture({ items: makeFixture(now).items.slice(3) }));
+    show(<Home />);
+    expect(text("motion-row")).toBe("Nothing moving nowThree haven't moved in three days. One is parked.");
+  });
+});
+
 describe("the other screens", () => {
   test("In motion: everything that doesn't need him, and what is still being written up", () => {
     set(fixture({ unwritten_rows: 2 }));
     show(<InMotion />);
-    expect(text("heading")).toBe("Moving for you");
+    expect(text("heading")).toBe("What doesn't need you");
     expect(text("bar-title")).toBe("In motion");
     expect(screen.getAllByTestId(/^row-/).map((n) => n.getAttribute("data-testid"))).toEqual(["row-F6", "row-F2", "row-F4", "row-F5", "row-F7", "row-F3"]);
+    // Dec 18: split by proof, each row with its last move, and a row not moving never says Cain's on it.
+    expect(text("sec-list")).toBe("Moving now");
+    expect(text("sec-still")).toBe("Not moving");
+    expect(text("moved-F2")).toBe("Last moved 2 days ago");
+    expect(text("moved-F4")).toBe("Last moved 18 days ago");
+    expect(text("row-F4")).toContain("Not moving");
+    expect(text("row-F2")).toContain("Cain's on it");
+    expect(text("moved-F6")).toBe("Last moved 2 hours ago");
+    // A parked one keeps its own word, claiming no motion.
+    expect(text("chip-F3")).toBe("Parked");
     expect(text("unwritten")).toBe("2 more being written up.");
     expect(screen.queryByTestId("hidden")).toBeNull();
     fireEvent.click(screen.getByTestId("back"));

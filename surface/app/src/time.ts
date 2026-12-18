@@ -41,6 +41,36 @@ export function daysAgo(iso: string, now: Date, asDay = false): string {
   return ageInWords(days * DAY) + " ago";
 }
 
+// An instant, only when the string names one: an ISO date and time with its offset ("Z" or "+02:00").
+// One without an offset ("2026-12-03T14:02:00") is read by Date.parse in this device's own time zone, so
+// the same text would be a different instant on another phone: it is not an instant, and gives NaN, as
+// does anything Date.parse can't read.
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+export function instant(iso: unknown): number {
+  return typeof iso === "string" && INSTANT.test(iso) ? Date.parse(iso) : NaN;
+}
+
+// How long before a reference time something happened, in elapsed time (never calendar days, so it
+// reads the same on every phone): "within the hour", "an hour ago", "5 hours ago", "a day ago", "2 days
+// ago", "3 days ago"; then "over 3 days ago" for anything past exactly three days but short of four, so a
+// span just past the three-day mark never reads like one at it; past 59 days its age in words.
+export function elapsedAgo(ms: number): string {
+  if (ms < HOUR) return "within the hour";
+  if (ms < DAY) {
+    const h = Math.floor(ms / HOUR);
+    return h === 1 ? "an hour ago" : `${h} hours ago`;
+  }
+  const days = Math.floor(ms / DAY);
+  if (days === 1) return "a day ago";
+  if (days === 3 && ms > 3 * DAY) return "over 3 days ago";
+  if (days < 60) return `${days} days ago`;
+  return ageInWords(ms) + " ago";
+}
+
+// "as of" a snapshot's time, in the bar's own words: "as of 2:02 PM", "as of yesterday at 2:02 PM", "as
+// of Monday", "as of Nov 20".
+export const asOf = (madeAt: string, now: Date) => `as of ${madeWhen(madeAt, now).replace(/^(at|on) /, "")}`;
+
 export function clock(iso: string): string {
   return new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 }

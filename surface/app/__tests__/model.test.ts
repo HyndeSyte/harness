@@ -3,6 +3,18 @@ import {
   AREA_LIST,
   dockSub,
   inMotion,
+  notMoving,
+  movedLine,
+  movedAgoMs,
+  isMoving,
+  stalled,
+  stalledLine,
+  motionTitles,
+  MOVING_WITHIN_MS,
+  CLOCK_SKEW_MS,
+  NO_STEP,
+  UNCHECKED,
+  NOT_MOVING,
   motionSummary,
   needsYou,
   nextFromCain,
@@ -23,25 +35,30 @@ import { toBoard, type Board } from "../src/snapshot";
 const now = new Date("2026-12-03T14:02:00.000Z");
 const board = (over = {}): Board => toBoard(makeFixture(now, over));
 const fx = board();
+const DAY = 86_400_000, H = 3_600_000, MIN = 60_000;
 const you = (n: number) => {
   const base = fx.items[0];
   return board({ items: [...Array.from({ length: n }, (_, i) => ({ ...base, id: `Y${i}` })), ...makeFixture(now).items.slice(1)] });
 };
 
 describe("the state line, in Cain's voice", () => {
-  test("the prototype's line", () => expect(stateLine(fx)).toBe("One thing needs you. Cain has the rest."));
+  test("the prototype's line", () => expect(stateLine(fx)).toBe("One thing needs you. Three haven't moved in three days."));
   test("a few, and several with the first up top; never a long count", () => {
-    expect(stateLine(you(2))).toBe("A few things need you. Cain has the rest.");
-    expect(stateLine(you(5))).toBe("A few things need you. Cain has the rest.");
+    expect(stateLine(you(2))).toBe("A few things need you. Three haven't moved in three days.");
+    expect(stateLine(you(5))).toBe("A few things need you. Three haven't moved in three days.");
     expect(stateLine(you(6))).toBe("Several things need you. The first is up top.");
     expect(stateLine(you(17))).toBe("Several things need you. The first is up top.");
   });
   test("nothing needs him, and nothing open at all", () => {
-    expect(stateLine(board({ items: makeFixture(now).items.slice(1) }))).toBe("Nothing needs you. Cain has it in hand.");
+    expect(stateLine(board({ items: makeFixture(now).items.slice(1) }))).toBe("Nothing needs you. Three haven't moved in three days.");
+    // "Cain has it in hand" only when everything not his moved in the last three days.
+    expect(stateLine(board({ items: makeFixture(now).items.slice(1, 3) }))).toBe("Nothing needs you. Cain has it in hand.");
+    expect(stateLine(board({ items: [fx.items[0], ...makeFixture(now).items.slice(1, 3)] }))).toBe("One thing needs you. Cain has the rest.");
     expect(stateLine(board({ items: [] }))).toBe("Nothing needs you. Cain is working on his own fixes.");
     expect(stateLine(board({ items: [], themes: [] }))).toBe("All clear. Nothing is open.");
     expect(stateLine(board({ items: [fx.items[0]], themes: [] }))).toBe("One thing needs you.");
-    expect(stateLine(board({ items: [], unwritten_rows: 2 }))).toBe("Nothing needs you. Cain has it in hand.");
+    // Rows still being written up carry no proof: said neutrally, never "Cain has it in hand".
+    expect(stateLine(board({ items: [], unwritten_rows: 2 }))).toBe("Nothing needs you. Two are being written up.");
     expect(stateLine(board({ items: [fx.items[0]] }))).toBe("One thing needs you. Cain is working on his own fixes.");
   });
 });
@@ -49,13 +66,178 @@ describe("the state line, in Cain's voice", () => {
 describe("where items go", () => {
   test("Needs you is every item that is his move", () => expect(needsYou(fx).map((i) => i.title)).toEqual(["Deer season"]));
   test("Next from Cain is Cain's own work for him, outside Dry dock", () => expect(nextFromCain(fx).map((i) => i.title)).toEqual(["Second vehicle"]));
-  test("In motion is everything else, in the order shown", () =>
-    expect(inMotion(fx).map((i) => i.move)).toEqual(["cain", "cain", "queued", "queued", "queued", "parked"]));
+  test("Next from Cain lists the moving ones before the idle ones", () => {
+    const f2 = fx.items[2];
+    const idle = { ...f2, id: "I1", area: "farm" as const, last_moved: new Date(now.getTime() - 9 * DAY).toISOString() };
+    const b = { ...fx, items: [idle, f2] };
+    expect(nextFromCain(b).map((i) => i.id)).toEqual(["F2", "I1"]);
+    expect(isMoving(b, idle)).toBe(false);
+  });
+  // Dec 18: moving needs proof, a recorded step in the last three days; who has it is not proof.
+  test("Moving now is what moved in the last three days, in the order shown", () =>
+    expect(inMotion(fx).map((i) => i.id)).toEqual(["F6", "F2"]));
+  test("Not moving is the rest that doesn't need him, Cain's included", () => {
+    expect(notMoving(fx).map((i) => i.move)).toEqual(["queued", "queued", "queued", "parked"]);
+    const stale = { ...fx.items[2], move: "cain" as const, last_moved: new Date(now.getTime() - 3 * 86_400_000 - 60_000).toISOString() };
+    const b = board({ items: [stale] });
+    expect(inMotion(b)).toEqual([]);
+    expect(notMoving(b).map((i) => i.move)).toEqual(["cain"]);
+    const edge = board({ items: [{ ...stale, last_moved: new Date(now.getTime() - 3 * 86_400_000).toISOString() }] });
+    expect(inMotion(edge).length).toBe(1);
+  });
+  test("each row's proof line, and the chip of one not moving", () => {
+    expect(movedLine(fx, fx.items[1])).toBe("Last moved 2 hours ago");
+    expect(movedLine(fx, fx.items[3])).toBe("Last moved 18 days ago");
+    expect(NOT_MOVING).toBe("Not moving");
+  });
   test("the In motion row, and rows still being written up in neutral words", () => {
-    expect(motionSummary(fx)).toEqual({ title: "6 more things of yours", line: "None of them need you today." });
-    expect(motionSummary(board({ unwritten_rows: 4 })).line).toBe("None of them need you today. 4 more being written up.");
+    expect(motionSummary(fx)).toEqual({ title: "2 moving now", line: "Each moved in the last three days. Three more haven't moved in three days. One is parked." });
+    // Nothing moving: no "more" after "Nothing moving now".
+    expect(motionSummary(board({ items: makeFixture(now).items.slice(3) }))).toEqual({ title: "Nothing moving now", line: "Three haven't moved in three days. One is parked." });
+    expect(motionSummary(board({ unwritten_rows: 4 })).line).toBe("Each moved in the last three days. Three more haven't moved in three days. One is parked. 4 more being written up.");
     expect(motionSummary(board({ items: [], unwritten_rows: 1 }))).toEqual({ title: "More on the way", line: "1 more being written up." });
     expect(motionSummary(board({ items: [] })).line).toBe("");
+  });
+});
+
+// The review fixes of Dec 18: one clock, real proof, labels that agree with their section, the same rule
+// everywhere, honest words.
+const iso = (msBeforeMade: number) => new Date(now.getTime() - msBeforeMade).toISOString();
+// F2 (Cain's, vehicles) with its last_moved replaced, built without toBoard so unreadable values get through.
+const one = (last_moved: unknown, b: Board = fx) => {
+  const item = { ...fx.items[2], last_moved: last_moved as string };
+  return { b: { ...b, items: [item] }, item };
+};
+const section = (b: Board, id: string) => (inMotion(b).some((i) => i.id === id) ? "moving" : notMoving(b).some((i) => i.id === id) ? "still" : "none");
+
+describe("proof must be real", () => {
+  test.each([
+    ["missing", undefined, "still", NO_STEP],
+    ["garbage", "not a time", "still", NO_STEP],
+    ["an ISO time with no offset (a different instant on each phone)", "2026-12-02T14:02:00", "still", NO_STEP],
+    ["one minute after made_at, inside the skew allowance", iso(-MIN), "moving", "Last moved within the hour"],
+    ["just past the skew allowance", iso(-CLOCK_SKEW_MS - 1), "still", NO_STEP],
+    ["five days after made_at", iso(-5 * DAY), "still", NO_STEP],
+    ["exactly three days before", iso(3 * DAY), "moving", "Last moved 3 days ago"],
+    ["three days and 1 ms before", iso(3 * DAY + 1), "still", "Last moved over 3 days ago"],
+  ])("%s", (_name, lm, where, line) => {
+    const { b, item } = one(lm);
+    expect(section(b, "F2")).toBe(where);
+    expect(isMoving(b, item)).toBe(where === "moving");
+    expect(movedLine(b, item)).toBe(line);
+  });
+  test("the window and the allowance are named", () => {
+    expect(MOVING_WITHIN_MS).toBe(3 * DAY);
+    expect(CLOCK_SKEW_MS).toBe(5 * MIN);
+    expect(movedAgoMs(one(iso(-MIN)).b, one(iso(-MIN)).item)).toBe(0);
+  });
+  test("an unreadable made_at proves nothing: every item is Not moving, and its line says it can't be checked", () => {
+    const b = { ...fx, madeAt: "garbage" };
+    expect(inMotion(b)).toEqual([]);
+    expect(notMoving(b).map((i) => i.id)).toEqual(["F6", "F2", "F4", "F5", "F7", "F3"]);
+    expect(movedLine(b, fx.items[1])).toBe(UNCHECKED);
+    expect(stateLine(b)).toBe("One thing needs you. Five haven't moved in three days.");
+    expect(motionSummary(b, new Date(now.getTime() + 5 * DAY)).title).toBe("Nothing moving now");
+  });
+});
+
+describe("the label agrees with its section", () => {
+  test.each([
+    [2 * DAY + 23 * H, "moving", "Last moved 2 days ago"],
+    [3 * DAY, "moving", "Last moved 3 days ago"],
+    [3 * DAY + MIN, "still", "Last moved over 3 days ago"],
+    [4 * DAY, "still", "Last moved 4 days ago"],
+    [5 * H, "moving", "Last moved 5 hours ago"],
+    [H, "moving", "Last moved an hour ago"],
+    [DAY + H, "moving", "Last moved a day ago"],
+  ])("%d ms before made_at", (ms, where, line) => {
+    const { b, item } = one(iso(ms));
+    expect(section(b, "F2")).toBe(where);
+    expect(movedLine(b, item)).toBe(line);
+  });
+  test("swept across ten days: nothing under Moving reads past three days, nothing under Not moving reads three or less", () => {
+    for (let ms = 0; ms <= 10 * DAY; ms += 7 * MIN) {
+      const { b, item } = one(iso(ms));
+      const line = movedLine(b, item);
+      const days = /(\d+) days ago/.exec(line);
+      if (isMoving(b, item)) {
+        expect(line).not.toMatch(/over/);
+        if (days) expect(Number(days[1])).toBeLessThanOrEqual(3);
+      } else {
+        expect(line === "Last moved over 3 days ago" || (!!days && Number(days[1]) >= 4)).toBe(true);
+      }
+    }
+  });
+});
+
+describe("one clock: everything against made_at", () => {
+  const later = (ms: number) => new Date(now.getTime() + ms);
+  test("the section and the line don't move with this device's clock", () => {
+    // Five days on, F2 (moved two days before the snapshot) is still under Moving, and its line still
+    // says two days, not seven.
+    expect(inMotion(fx).map((i) => i.id)).toEqual(["F6", "F2"]);
+    expect(movedLine(fx, fx.items[2])).toBe("Last moved 2 days ago");
+  });
+  test("an old snapshot's titles say when they were true", () => {
+    expect(motionTitles(fx, later(H))).toEqual({ moving: "Moving now", still: "Not moving" });
+    expect(motionTitles(fx, later(4 * H))).toEqual({ moving: "Moving as of 2:02 PM", still: "Not moving as of 2:02 PM" });
+    expect(motionTitles(fx, later(5 * DAY))).toEqual({ moving: "Moving as of Thursday", still: "Not moving as of Thursday" });
+    expect(motionSummary(fx, later(H)).title).toBe("2 moving now");
+    expect(motionSummary(fx, later(5 * DAY)).title).toBe("2 moving as of Thursday");
+    expect(motionSummary(board({ items: makeFixture(now).items.slice(3) }), later(26 * H)).title).toBe("Nothing moving as of yesterday at 2:02 PM");
+  });
+});
+
+describe("the same rule everywhere", () => {
+  test("Moving and Not moving cover every item that isn't his move exactly once", () => {
+    const mixed = {
+      ...fx,
+      items: [
+        ...fx.items,
+        { ...fx.items[2], id: "G1", last_moved: "garbage" },
+        { ...fx.items[2], id: "G2", last_moved: iso(-DAY) },
+        { ...fx.items[2], id: "G3", last_moved: iso(3 * DAY + 1) },
+        { ...fx.items[6], id: "G4", last_moved: iso(H) },
+      ],
+    };
+    for (const b of [fx, mixed, { ...fx, madeAt: "garbage" }]) {
+      const ids = [...inMotion(b), ...notMoving(b)].map((i) => i.id).sort();
+      expect(ids).toEqual(b.items.filter((i) => i.move !== "you").map((i) => i.id).sort());
+      expect(new Set(ids).size).toBe(ids.length);
+      for (const i of b.items) expect(isMoving(b, i)).toBe(inMotion(b).includes(i));
+    }
+  });
+});
+
+describe("honest words", () => {
+  test("rows being written up never make Cain 'have it'", () => {
+    expect(stateLine(board({ items: [fx.items[0]], unwritten_rows: 2 }))).toBe("One thing needs you. Two are being written up.");
+    expect(stateLine(board({ items: [fx.items[0], fx.items[1]], unwritten_rows: 2 }))).toBe("One thing needs you. One is moving.");
+    expect(stateLine(board({ items: makeFixture(now).items.slice(1, 3), unwritten_rows: 1 }))).toBe("Nothing needs you. Two are moving.");
+  });
+  test("long counts are capped as the asks line is", () => {
+    expect(stalledLine(1)).toBe("One hasn't moved in three days.");
+    expect(stalledLine(12)).toBe("Twelve haven't moved in three days.");
+    expect(stalledLine(40)).toBe("Many haven't moved in three days.");
+    expect(stalledLine(40, true)).toBe("Many more haven't moved in three days.");
+    const idle = (n: number) => Array.from({ length: n }, (_, k) => ({ ...fx.items[3], id: `Q${k}` }));
+    for (const [n, w] of [[1, "One hasn't"], [12, "Twelve haven't"], [40, "Many haven't"]] as const) {
+      expect(motionSummary({ ...fx, items: idle(n) }).line).toBe(`${w} moved in three days.`);
+      expect(motionSummary({ ...fx, items: [fx.items[1], ...idle(n)] }).line).toBe(`Each moved in the last three days. ${w.replace(" ", " more ")} moved in three days.`);
+      expect(stateLine({ ...fx, items: idle(n) })).toBe(`Nothing needs you. ${w} moved in three days.`);
+    }
+  });
+  test("parked items are listed under Not moving but raise no alarm", () => {
+    const parked = fx.items[6];
+    expect(parked.move).toBe("parked");
+    const b = { ...fx, items: [fx.items[1], fx.items[2], parked] };
+    expect(notMoving(b).map((i) => i.id)).toEqual(["F3"]);
+    expect(stalled(b)).toEqual([]);
+    expect(movedLine(b, parked)).toBe("Last moved 18 days ago");
+    expect(stateLine(b)).toBe("Nothing needs you. Two are moving.");
+    expect(motionSummary(b).line).toBe("Each moved in the last three days. One is parked.");
+    expect(stateLine({ ...fx, items: [parked] })).toBe("Nothing needs you. One is parked.");
+    expect(stateLine({ ...fx, items: [fx.items[0], parked] })).toBe("One thing needs you. One is parked.");
   });
 });
 

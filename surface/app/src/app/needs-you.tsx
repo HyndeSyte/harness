@@ -32,7 +32,7 @@ export default function NeedsYou() {
                   ))}
                   {more && board.dmLink ? <MoreCard count={more} link={board.dmLink} /> : null}
                   {asks.map((i) => (
-                    <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={openItem} onTalk={openTalk} />
+                    <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
                   ))}
                 </>
               ) : (

@@ -40,7 +40,7 @@ export default function AreaScreen() {
             {items.length ? (
               <List>
                 {items.map((i) => (
-                  <ItemRow key={i.id} item={i} onOpen={openItem} />
+                  <ItemRow key={i.id} item={i} board={board} onOpen={openItem} />
                 ))}
               </List>
             ) : (
@@ -53,7 +53,7 @@ export default function AreaScreen() {
   );
 }
 
-function DryDock({ board, onOpen }: { board: Board; onOpen: (i: Board["items"][number]) => void }) {
+function DryDock({ board, onOpen }: { board: Board; onOpen: (i: Board["items"][number], b: Board) => void }) {
   const theme = useTheme();
   const asked = inArea(board, "dock");
   const themes = board.themes.filter((t) => t.count > 0);
@@ -64,7 +64,7 @@ function DryDock({ board, onOpen }: { board: Board; onOpen: (i: Board["items"][n
       {asked.length ? (
         <List>
           {asked.map((i) => (
-            <ItemRow key={i.id} item={i} onOpen={onOpen} />
+            <ItemRow key={i.id} item={i} board={board} onOpen={onOpen} />
           ))}
         </List>
       ) : (
