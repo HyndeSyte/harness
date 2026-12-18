@@ -1,0 +1,313 @@
+# Design: nothing stalls
+
+Dec 18, 2026. One document, no code. It turns v12 principle 3 ("nothing is lost, shrunk or quietly
+parked: every request has an owner, its full scope, a next step and a date") and the stop rule's
+"overdue promise" into checks the record keeper runs, so a stall is caught by code, not by Dane.
+This is the second version: the first was revised twice the same day after two outside review rounds
+and held after a third; this one answers the six findings the third left (section 13).
+
+## 0. What happened (the shown cause)
+
+On Dec 18 the owner said he could not prove what was with Cain and did not believe the site's in-motion
+count. Measured from the record that day:
+
+- 145 open items; 10 had any recorded step in 72 hours, 35 in seven days.
+- The app drew every item not waiting on him as "in motion" (queued and parked included) and said
+  "Cain has it in hand" (fixed separately: pull request 246, moving needs a step in three days).
+- About 40 items still said "waits for" an item that had already closed. Nothing told anyone the gate
+  had opened.
+- 19 items named a date that had passed with no outcome, some of them in the owner's life rather than
+  the harness, where the cost of waiting was real.
+- Cain's working time went to his own fixes, each of which filed more follow-up items (one fix's
+  review files the next item, whose review files the next).
+
+Principle 3 and the stop rule were already the standard. Nothing measured them ("outcome numbers today
+are mostly hand counts", v12). This design adds the measurement and makes it act.
+
+## 1. Every open item holds commitments, not a date
+
+- Each open item holds a list of **commitments**. A commitment is: what was promised (one step from
+  the typed list in section 2), its **original due date**, who it waits on and its enforcement class
+  (section 3), and, once kept, the evidence.
+- A commitment is **outstanding** until it is kept with evidence or released by the owner's tap. An
+  overdue commitment is still outstanding.
+- **What a date means.** A due date is the end of that day in the owner's time zone
+  (America/New_York). Weekends count. Only the keeper turns it into "overdue"; nothing else computes it.
+- The item's **Next by** is the earliest due date among its outstanding commitments. It is derived and
+  read-only: no `row` edit sets it.
+- **Always an outstanding commitment.** Every open item always holds at least one outstanding
+  commitment with a date. The keeper refuses a `row-add` without a first commitment, and refuses any
+  edit that would leave an open item with none. Keeping or releasing the item's last outstanding
+  commitment is accepted only in the same edit that names the next commitment (its step and date) or
+  closes the item (section 2).
+- **A first date is bounded by kind.** A new commitment is due at most 7 days out for assistant work,
+  14 days for a check on an outside party, and 7 days for a question waiting on the owner. The keeper
+  refuses a later one; a longer piece of work is promised as its next step, not its finish.
+
+## 2. A missed commitment stays missed until it is kept
+
+- **A step is only one of a fixed typed list**, and each type names how the keeper checks it itself,
+  without trusting the assistant's word:
+  - **a gate closed**: the record itself (the gate's close and its outcome value, section 5);
+  - **an owner answer**: the link's own record of his tap or his message, not the assistant's account
+    of it;
+  - **a message sent**: the link's or the mail log's own record of that message id, sent to that
+    party, after the commitment was made (an id from before the commitment, or to someone else, does
+    not count);
+  - **an outcome recorded**: only with a document or message the keeper can open (a file in the
+    record, a mail or message by its id); a free-text source does not count.
+  A step whose evidence the keeper can't check does not count. Cosmetic row edits (wording, tags,
+  order, Next by text) and free-text notes never count.
+- A commitment that passes its date is **overdue**, and stays overdue until the keeper sees its
+  promised step done with that evidence, or the owner releases it by his own tap. Nothing else
+  clears it: not a note, not a re-date, not a change of who it waits on, not closing the item.
+- **Closing never drops a missed commitment.** The keeper closes an item only when every outstanding
+  commitment on it is kept with evidence or released by the owner's tap. That holds for every close:
+  a plain close, a gate's close (section 5), a folded follow-up (section 7) and a triage close
+  (section 8). A missed commitment on an item that was closed before this rule (or by any path that
+  bypassed it) stays in the overdue count until it is kept or released.
+- **Re-dating creates a new commitment.** It never clears the missed one, which keeps its original
+  date and its overdue age, and it never lifts the freeze (section 6). Re-dating before a date has
+  passed doesn't move it either: the earlier commitment stands until it is kept or released.
+- **Every re-date shows**, the first included: on the item's sheet with its reason and its date, and
+  in the morning digest, which lists the day's re-dates in one line.
+- No owner tap for a re-date: he must not become the list's maintainer. His tap is only for
+  releasing a commitment he no longer wants.
+
+## 3. Who it waits on, logged and enforced
+
+- Each commitment waits on one of: the owner, the assistant, or a named third party.
+- **Its enforcement class is fixed when it is made.** A commitment made waiting on the owner or on the
+  assistant is in that class for good; one made waiting on a third party is in the third-party class.
+  Changing Waiting on later never changes the class of a commitment already made, so reassigning an
+  item to a third party never lifts the freeze (section 6) for a commitment already missed.
+- **No outside message without the owner's approval.** Every message to a third party, in any name
+  (his or the assistant's), needs the owner's existing approval tap before it goes. An unapproved
+  nudge is never sent.
+- **Handing to a third party needs evidence of the request.** The keeper refuses a change of Waiting on
+  to a third party without the id of the approved message that asked them, checked as a message sent
+  (section 2): the link's or mail log's own record of that id, to that party.
+- **The chase is the assistant's own commitment.** Handing an item to a third party creates a
+  commitment waiting on the assistant (assistant class): by the chase date (at most 14 days, section
+  1), ask the owner to approve a nudge to that party, or record the party's reply. It is met by asking
+  for that approval on time; the ask is a message sent to the owner, checked from the link's own
+  record. Whether or not he approves, the nudge goes only on his tap. A missed chase is overdue and
+  counts toward the freeze like any other assistant commitment.
+- **A third-party wait always has a next chase.** Each time a chase commitment is kept, the same edit
+  names the next one (section 1), at most 14 days out, until the item closes.
+- **Missed commitments carry across a reassignment.** Changing Waiting on, to anyone, leaves every
+  missed commitment on the item, overdue, with its original date and its class.
+- Third-party items stay visible on Home (a count of what waits on others, with the oldest chase date).
+
+## 4. Overdue is computed, and someone hears about it
+
+- The **overdue count** is the number of overdue commitments, not of open items: an item with two
+  missed commitments counts two, and a missed commitment counts whether its item is open or closed,
+  until it is kept or released (section 2). It is worked out by the keeper's code from the record
+  alone, published in the snapshot beside the moving count, and shown on Home. Cain's words in a
+  status line never change it.
+- **A scheduled sweep in the keeper**, independent of the assistant, computes overdue at least hourly
+  and stamps the computation time into the signed snapshot.
+- The app flags a snapshot whose computation time is older than a set threshold as **stale**, so an
+  old count is never shown as current.
+- **A dead-man switch outside the house.** Each sweep that succeeds and also publishes a fresh signed
+  snapshot pings the success URL of its own Healthchecks.io check: a dedicated check for the sweep, in
+  the account Cain's DOCS already describe, not the App heartbeat (`heartbeat_url`) or the probe's
+  (`probe_heartbeat_url`). When the success ping is missing past the check's window, Healthchecks
+  pages the owner itself. No phone, App or assistant has to be alive for that page to reach him.
+
+## 5. Gates open safely
+
+- Each gate records its **actual outcome value** when it closes (done, cancelled, failed, decided yes,
+  decided no, delivered, and so on). Each dependency records the **value it needs** from its gate.
+- A gate closes under the same rule as any item: every outstanding commitment on it kept with evidence
+  or released by the owner's tap (section 2). A cancelled or failed outcome is no exception.
+- When `row-close` closes a gate, the keeper recomputes readiness only for open dependents still
+  waiting on that gate, each against all of its gates and current records, not just this one:
+  - any mismatch between the value a dependency needs and the gate's actual outcome (a cancelled or
+    failed gate, a decision of no) moves the dependent to **Blocked**, with a note saying which gate
+    and which value, never to ready; it keeps its outstanding commitments;
+  - a dependent whose gates are all met goes to **unblocked**, gets a new commitment for its next step
+    (one grace day past the usual bound), and is collected into the next morning digest (one line for
+    all of them, not an alert each);
+  - a dependent already closed, cancelled or otherwise terminal is left as it is, and so is a block
+    from any other gate or cause: opening one gate never clears another blocker.
+- An item waiting on a gate or Blocked still holds an outstanding commitment with a date (section 1).
+- **Closing the same item twice is a no-op.**
+- **Undoing a close** recomputes against current records. It reverses only those effects of that close
+  that nothing has changed since; a dependent that was changed after the close (stepped, re-dated,
+  re-gated, closed) is flagged on its sheet and in the digest, never overwritten.
+
+## 6. Life before the harness (the stop rule, applied)
+
+**The freeze.** While any overdue commitment of the owner or assistant class (section 3, fixed when it
+was made) sits outside Dry dock, Cain starts no new Build of his own fixes. Installs and his taps are
+untouched. Reassigning the item, closing it by any path that bypassed section 2, or re-dating never
+lifts it.
+
+**Life work first, every day.** Each morning Cain takes the three oldest overdue commitments and, for
+each, does one of:
+
+- takes its promised step, with evidence (section 2);
+- closes its item, with every outstanding commitment on it kept with evidence or released (section 2);
+- puts one question to the owner (one decision per message, answerable by phone; it counts toward
+  the noise budget, section 9).
+
+Re-dating is still allowed, but it is not a way out: the missed commitment stays counted (section 2).
+The routine rotates past a commitment already waiting on an owner answer until that question's next
+check is due, so the same three can't hold the morning while he hasn't answered. A discretionary Build
+(one with no exemption below), even one already under way, continues that day only after the
+morning's life steps are taken. This is principle 2 ("useful things land") ahead of the harness's own
+polish.
+
+**Fixed exemptions, bound to evidence and scope.** A Build may start during the freeze only for:
+
+- data loss or corruption, security or secret exposure, or a broken writer, keeper, alarm or calendar
+  path;
+- a repair to unblock a named overdue item;
+- a fix to the stall machinery.
+
+Every exemption claim is made on an item and names two things:
+
+- **a keeper-checked failure recorded before the claim**: a failed check run, an alarm that fired, or
+  a keeper log line with its time. The keeper finds it in its own records; the assistant's description
+  of a failure is not evidence;
+- **the files the Build may touch.** For the stall-machinery exemption these are only files that
+  implement this design.
+
+The keeper refuses the claim:
+
+- if the item's Next step changed in the 24 hours before the claim (so the item can't be reworded to
+  fit the claim);
+- if the failure is older than the claim's item (so an old failure can't be cited for an item filed
+  after it to fit).
+
+At Ship time the Build's diff is checked against the named files; a diff that touches any other file
+is refused as an exemption Build. Anything the keeper can't verify (a failure it can't find, an
+item created after its failure, files it can't bound) needs the owner's tap before the Build starts.
+
+One exemption Build at a time. The keeper checks each claim at Build admission and logs it on the item
+with its evidence and its named files. Each claim is the first line of the next digest, where the owner
+can revoke it. If the keeper itself is broken and can't admit its own repair, the existing break-glass
+path applies (RELEASING.md, "Break glass": a laptop session at his PC, on his OK).
+
+Existing approvals are unchanged.
+
+## 7. Follow-ups fold for display only
+
+- Serious findings stay their own items.
+- Other follow-ups from a review show under one "follow-ups" item per App, but each folded finding
+  keeps a stable id, its source link, and its own commitments, original dates, enforcement classes,
+  re-date history, evidence and disposition. Everything in sections 1 to 3 applies to it as to any
+  item.
+- The parent's Next by and status are derived from its children and read-only. It closes only when
+  every finding is resolved, or dropped on the owner's word, with every outstanding commitment kept
+  or released (section 2).
+
+## 8. Migration writes only what was reviewed
+
+- **Dry run first**, against a pinned record revision, shown as one diff before anything is written.
+- **The write is atomic and checked.** It applies only if the record still matches the pinned
+  revision. On any mismatch nothing is written: the diff is regenerated, the rows that changed are
+  reconciled and shown again, and only then is it committed.
+- Existing fields are kept verbatim; new fields are only added. Each item's existing date becomes its
+  first commitment, with that date as the original, and its class is set from who the item waited on
+  at migration. An open item with no date gets a first commitment within the bounds of section 1, and
+  is listed in triage.
+- The 19 missed dates keep their original dates and count as missed.
+- The roughly 40 closed-gate items are each reconciled by the gate's actual outcome (section 5);
+  ambiguous ones are flagged, not guessed.
+- **Monitoring and the overdue count start at migration**, for every item.
+- Items already stale are **listed by id in one triage batch**: close, re-gate or re-date. The
+  assistant works it first and brings the owner one digest holding only his decisions.
+- **Triage is bounded.** Deferred enforcement (the freeze, section 6) covers only the listed legacy
+  rows, and for at most 7 days after migration. Then it applies whether or not triage is done, and the
+  digest lists any owner decisions still open.
+- **Triage can't close quietly.** In triage the assistant closes an item only under section 2's close
+  rule. Every triage close, re-gate and re-date is listed in the owner's digest. An item the owner
+  asked for closes only on his word.
+
+## 9. Proof the owner can read, without the noise
+
+- Home: how many moving, how many overdue commitments, how many waiting on him, how many waiting on
+  others, and a stale flag (section 4).
+- Each item's sheet: last step with its evidence, its commitments (kept, outstanding and missed, each
+  with its class), and every re-date with its reason.
+- **One morning digest.** Its first line: any exemption claims, with their evidence and named files
+  (section 6). Then yesterday's overdue count and today's, so a rising count is seen, and the day's
+  re-dates in one line.
+- **The noise budget.** At most 3 taps asked of him a day, plus urgent exceptions: a deadline inside
+  48 hours, money, safety, or something broken now. Asks over the cap queue visibly in the next
+  digest, with a count. An unchanged question is never asked again before its next check. Approval
+  asks for outside nudges (section 3) count toward it.
+
+## 10. Measures
+
+Weekly, from the record:
+
+- share of items with a real step (section 2) in 72 hours; baseline 10 of 145 on Dec 18;
+- re-dates, and missed commitments still outstanding;
+- overdue count (commitments);
+- oldest unresolved missed commitment's age;
+- completed outcomes;
+- taps asked of him, repeated questions and urgent exceptions, against the cap of 3 a day (section 9).
+
+The rules here are reviewed after two weeks against that baseline.
+
+## 11. Against the standards
+
+| Standard (v12) | How this meets it |
+|---|---|
+| Principle 1, takes load off him | No tap for a re-date; at most 3 taps a day plus named urgent exceptions, with asks over the cap queued visibly and no unchanged question repeated; triage and unblocked items reach him as one digest each (5, 8, 9). |
+| Principle 2, useful things land | Section 6 puts overdue life commitments ahead of Cain's own fixes each morning, before any discretionary Build continues, with exemptions bound to keeper-checked evidence and named files. First dates are bounded by kind (1). |
+| Principle 3, nothing quietly parked; every request has a date | Every open item always holds an outstanding commitment with a date; keeping the last one names the next or closes the item; a missed one stays missed until kept with evidence or released by him, closing included; a third-party wait always has a next chase; migration keeps every existing commitment and missed date (1 to 3, 5, 8). |
+| Principle 4, does not fail silently | A stall is a number of overdue commitments on Home and in the digest; the keeper's own sweep runs without Cain, a stale snapshot is flagged, and a dedicated outside check pages him when the sweep's success ping stops, with nothing in the house alive (4, 9). |
+| Stop rule, overdue promise | Section 6 is that rule, enforced in code at Build admission; a re-date, a reassignment or a close never lifts it, since a commitment's class is fixed when made (2, 3). |
+| Continuous improvement, fix a shown cause and check its effect | Section 0 is the cause; section 10's weekly measures against the Dec 18 baseline are the check, reviewed after two weeks. |
+| Guardrail 7, nothing changes what judges it | The count and the sweep live in keeper and exporter code, which change only through review and his Ship tap. Only a typed step whose evidence the keeper checks in its own or the link's records keeps a commitment; notes, cosmetic edits, re-dates, reassignment and closing clear nothing (2, 3). An exemption names a failure recorded before it and the files it may touch, is refused after a fresh Next step change, and its diff is held to those files at Ship; anything unverifiable needs his tap first (6). Migration writes only the reviewed diff (8). |
+| Guardrails 1 to 3, 5, 8 | Unchanged: no installs, sends, spending or calendar writes without his tap; every outside nudge, in any name, needs his approval, and an unapproved one is never sent (3). |
+
+## 12. Not in this design
+
+No new service, account or key. The dead-man switch is one more check in the existing Healthchecks.io
+account, with its own ping URL; the owner makes that check once, when the Build that adds it ships. No
+owner drills. No change to how asks reach him beyond the cap (9). The record keeper code and the
+exporter change in Builds after this design's review.
+
+## 13. Reviewed
+
+Three outside rounds on pull request 247, Dec 18, advisory; it was held after the third. This second
+version answers the six findings the third left.
+
+- **Round 1**, three reviewers, read a summary of the design, not this file. The first revision adopted
+  their points: re-dates can't erase a stall, gates open safely, someone hears about it, migration
+  preserves commitments, fixed freeze exemptions, follow-ups fold for display only, who it waits on, a
+  noise budget with measures, and what the date means.
+- **Round 2** read this file. The second revision adopted its points: commitments instead of dates, so
+  a missed one stays missed until kept or released (1, 2); Waiting on logged and enforced, with the
+  chase date as the assistant's own commitment (3); a real dead-man switch on its own outside check
+  (4); gates recomputed precisely, with undo that never overwrites later changes (5); exemptions the
+  keeper can verify, one at a time, with break glass named (6); follow-ups tracked per finding (7); a
+  migration that writes only what was reviewed, and a triage bounded to 7 days that can't close
+  quietly (8); attention bounded by first-date limits, life work first and rotation (1, 6); and a
+  stated noise budget with its measures (9, 10).
+- **Round 3** read the second revision and left six findings. This version answers them:
+  1. No outside message without the owner's approval: every outside nudge, in any name, needs his
+     approval tap; the chase commitment is met by asking for it on time, and an unapproved nudge is
+     never sent (3, 9, 11).
+  2. A missed commitment never drops out by closing: a close needs every outstanding commitment kept
+     with evidence or released by his tap, and the overdue count counts commitments, not open items
+     (2, 4, 5, 7, 8).
+  3. Freeze eligibility sticks: a commitment's enforcement class is fixed when it is made, and
+     reassigning to a third party never lifts the freeze for one already missed (3, 6).
+  4. Always an outstanding commitment: every open item holds one with a date, keeping the last one
+     names the next or closes the item, and a third-party wait gets a new chase each time one is kept
+     (1, 3, 5).
+  5. Exemptions bound to evidence and scope: each claim names a keeper-checked failure recorded before
+     it and the files the Build may touch; it is refused after a Next step change in the prior 24 hours
+     or when the failure is older than the item; the diff is held to those files at Ship; anything
+     unverifiable needs his tap first (6).
+  6. Evidence the keeper verifies itself: each step type names its check (the record, the link's own
+     record of his tap or message, the link's or mail log's record of that id to that party after the
+     commitment, a document or message the keeper can open), and a step it can't check does not
+     count (2).
