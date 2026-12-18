@@ -148,13 +148,14 @@ class Controller:
                  status_box: dict | None = None, requests: "queue.Queue | None" = None,
                  poll_timeout: int = 25, calendar=None, family=None, mirror=None,
                  family_add=None, family_copy=None, family_gmail=None, calendar_change=None,
-                 mail_dates=None, meaning=None, meaning_live=None, sync=None):
+                 mail_dates=None, meaning=None, meaning_live=None, sync=None, mail_judge=None):
         self.sync = sync                   # the one sync (sync_engine.py), or None
         self.calendar_change = calendar_change   # changes he asks for (calendar_change.py), or None
         self.family_add = family_add       # the one calendar write (family_add.py), or None
         self.family_copy = family_copy     # Family kept true to Gmail (family_copy.py), or None
         self.family_gmail = family_gmail   # Gmail kept true to Family (family_gmail.py), or None
         self.mail_dates = mail_dates       # dates from his mail onto Gmail (mail_dates.py), or None
+        self.mail_judge = mail_judge       # what each email asks of him, in shadow (mail_judge.py), or None
         self.meaning = meaning             # the shadow judging of Family events (meaning.py), or None
         self.meaning_live = meaning_live   # his answers (meaning_live.py), or None
         self.ledger = ledger
@@ -526,6 +527,9 @@ class Controller:
             self._beat()
         if self.mail_dates is not None:
             self.mail_dates.run(paused=commands.is_paused(self.ledger))
+            self._beat()
+        if self.mail_judge is not None:
+            self.mail_judge.run(paused=commands.is_paused(self.ledger))
             self._beat()
         if self.meaning is not None:
             self.meaning.run(paused=commands.is_paused(self.ledger))   # judges; writes no calendar
@@ -4109,6 +4113,7 @@ class Controller:
             "meaning_shadow": self.meaning.status() if self.meaning is not None else None,
             "discord": self._discord_status(),
             # Fifteenth round: mail skipped by kind (sender, subject, rule), and why mail_skip.json was ignored.
+            "mail_judge": self.mail_judge.status() if self.mail_judge is not None else None,
             "mail_skipped": self.mail_dates.skipped_status() if self.mail_dates is not None else None,
             "mail_skip_problem": (getattr(self.mail_dates, "skip_problem", "") or None)
             if self.mail_dates is not None else None,

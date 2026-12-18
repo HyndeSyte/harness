@@ -35,6 +35,7 @@ from .family_gmail import (FamilyGmail, cleanup_from_options, his_calendar_from_
                            school_address_from_options, school_from_options)
 from .ledger import Ledger, TransactionAborted
 from .mail_dates import MailDates, option_on as mail_option_on
+from .mail_judge import MailJudge, option_on as mail_judge_on, spec as mail_judge_spec
 from .mirror_shadow import read_days
 from .net import CalDavTransport, GoogleTransport, MapTransport, UrllibTransport
 from .setup_web import SetupApp, serve
@@ -101,6 +102,9 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     judge_engine = AnthropicEngine(policy.MODELS[policy.engine_for(meaning.PURPOSE)],
                                    lambda: vault.get("anthropic_api_key"), transport,
                                    effort=policy.MEANING_EFFORT)
+    # And for judging mail (mail_judge.py), with a short answer as its limit.
+    mail_engine = AnthropicEngine(mail_judge_spec(), lambda: vault.get("anthropic_api_key"), transport,
+                                  effort=policy.MEANING_EFFORT)
     status: dict = {}
     requests: queue.Queue = queue.Queue()
     # owner_user_id is a placeholder until pairing binds the real one.
@@ -110,6 +114,8 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     web = serve(SetupApp(vault, status, requests,
                          family=inbox if base.family_entity else None), port=port)
     executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="worker")
+    # The mail trial's own worker (mail_judge.py), kept here so it is shut down with the main executor (main()).
+    mail_judge_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mail-judge")
     # Copies to Family and blocks on Gmail need the feeds read well ahead; the
     # settings that decide it are read on every run.
     calendar = CalendarFeeds(ledger, transport, executor,
@@ -191,7 +197,15 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                 writes_on=lambda: mail_option_on(data_dir), tz=base.timezone,
                                 family=client,
                                 budget_ok=lambda provider: controller._budget_ok(provider)),
-                            meaning=judging, meaning_live=live, sync=sync)
+                            meaning=judging, meaning_live=live, sync=sync,
+                            # What each email asks of him, in shadow (mail_judge.py): it reads and scores, and
+                            # changes no mail and no calendar. Off until the mail_judge option is on.
+                            mail_judge=MailJudge(
+                                ledger, mail_judge_executor,
+                                address=family_gmail._address,
+                                password=lambda: "".join((vault.get("gmail_app_password") or "").split()),
+                                engine_fn=lambda: mail_engine, on_fn=lambda: mail_judge_on(data_dir),
+                                tz=base.timezone, budget_ok=lambda provider: controller._budget_ok(provider)))
     # An input that stops is told: what only he can fix at once, anything else after six hours,
     # and the digest names each one down. Only what's set up is watched: mail once its password is
     # in (whatever the feeds say today), and the sorting of Family events only when its judgments
@@ -201,6 +215,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         inputs.FAMILY: client.configured,
         inputs.GOOGLE: google.configured,
         inputs.MEANING: lambda: meaning_live.live_on(data_dir),
+        inputs.MAIL_JUDGE: lambda: mail_judge_on(data_dir),      # the mail trial, while he has it on
     }, feeds=calendar.inputs, account=google.account)
     google.mine = family_gmail._address         # what Google says about his calendar, not another's
     store = KeeperStore(os.path.join(data_dir, "discord.json"))
@@ -388,6 +403,8 @@ def main() -> int:
     if listener is not None:
         listener.shutdown()
     controller.executor.shutdown(wait=False, cancel_futures=True)
+    if controller.mail_judge is not None:
+        controller.mail_judge.executor.shutdown(wait=False, cancel_futures=True)
     if controller.meaning is not None:
         controller.meaning.executor.shutdown(wait=False, cancel_futures=True)
     # Home Assistant's cold backup stops the add-on before copying /data;
