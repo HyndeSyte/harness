@@ -866,6 +866,47 @@ key ...", so its answer doesn't say which keys still count). `--verify` and `--k
 form is one module, `shared/canonical.ts`, imported by the exporter, the Worker and the app (the app's
 `metro.config.js` watches `shared/`).
 
+### Moving needs proof (Dec 18)
+
+The app counts an item as **moving** only when it has a recorded step (its `last_moved`: a note, a hold,
+a change to its row) no more than three days before the snapshot's `made_at`. Its Move (`cain`, `queued`,
+`parked`) or who has it is not proof: before this, every item that didn't need the owner was drawn as
+moving, and most had sat for weeks. The rule lives in one place, `isMoving(board, item)` in `model.ts`,
+and every count, row, chip and sheet uses it (`inMotion`, `notMoving`, `stalled`, `nextFromCain`,
+`stateLine`, `motionSummary`, `ItemRow`, `Chip`, `ItemSheet`); `inMotion` and `notMoving` together hold
+every item that isn't the owner's move exactly once. Area tiles, badges and `hiddenLine` count items or
+rows, never motion.
+
+- **One clock.** Everything is measured against `made_at`, never the phone's clock: the section an item
+  sits in and its proof line ("Last moved 2 days ago") come from the same difference, so an old snapshot
+  can't push a moving row's line past three days. When the phone's clock is more than three hours past
+  `made_at` (`AS_OF_AFTER`), the In motion section titles and Home's In motion row say when they were true,
+  in the bar's words: "Moving as of Thursday", "2 moving as of yesterday at 2:02 PM".
+- **Real proof.** Both times must be ISO instants with an offset (`Z` or `+hh:mm`; one without an offset
+  reads differently on each phone), and `0 <= made_at - last_moved <= MOVING_WITHIN_MS` (three days), with
+  `CLOCK_SKEW_MS` (5 minutes) allowed for a `last_moved` just after `made_at` (said as "within the hour").
+  A `last_moved` missing, unreadable, without an offset or later than that is not proof: Not moving, with
+  the line "No recorded step". An unreadable `made_at` proves nothing: every item is Not moving, each line
+  reads "Last move can't be checked", and no "as of" is shown.
+- **The line agrees with the section.** The day count is whole elapsed days, floored ("within the hour",
+  "5 hours ago", "a day ago", "2 days ago", "3 days ago" at exactly three days), and anything past exactly
+  three days but short of four reads "over 3 days ago", so nothing under Moving reads more than three days
+  and nothing under Not moving reads three or less.
+- **Chips.** An item with its proof shows its Move's word; one without shows "Not moving" (a parked one
+  keeps "Parked": it is meant to sit). So an idle item never says "Cain's on it", on Home's Next from Cain
+  (which lists moving items first), an area screen, the In motion screen or the item sheet. The sheet of
+  an item that isn't the owner's move shows the same proof line as its row, in place of "moved N days ago".
+- **Words.** The state line says "Cain has it in hand" or "Cain has the rest" only when every item that
+  isn't the owner's move is moving and no rows are still being written up (those carry no proof). Otherwise
+  it says how many haven't moved in three days, or neutrally how many are moving, parked or being written
+  up. **Parked items** are listed under Not moving with their proof line but are left out of that stalled
+  count, since they are expected to sit; Home's In motion row names them separately ("One is parked.").
+  Counts are said in words up to twelve and "Many" past that ("Many haven't moved in three days."), and
+  "more" is used only beside items that are moving. The In motion screen's heading is "What doesn't need
+  you".
+
+App only: the snapshot and its signed fields don't change.
+
 ## The app, locally
 
 ```sh

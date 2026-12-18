@@ -6,8 +6,8 @@ import { forwardRef, useContext, useEffect, useState } from "react";
 import { Platform, StyleSheet, TextInput, View, type HostInstance } from "react-native";
 import { TEXT_MAX } from "../../../shared/talk";
 import { gotLine, textProblem, type Line } from "../conversation";
-import { whenLine } from "../model";
-import type { Item } from "../snapshot";
+import { movedLine, whenLine } from "../model";
+import type { Board, Item } from "../snapshot";
 import { useTalking, type BoxState, type TalkMode } from "../talking";
 import { useTheme } from "../theme";
 import { clock } from "../time";
@@ -45,19 +45,27 @@ function Fact({ label, children, note }: { label: string; children: string; note
   );
 }
 
-export function ItemSheet({ item, now, onTalk }: { item: Item; now: Date; onTalk: (item: Item) => void }) {
+// `board`: the snapshot the item was opened from, so its chip and proof line follow the one proof rule
+// (model.ts, isMoving and movedLine), as its row did.
+export function ItemSheet({ item, board, now, onTalk }: { item: Item; board: Board; now: Date; onTalk: (item: Item) => void }) {
   const theme = useTheme();
+  const his = item.move === "you";
   return (
     <View testID="item-sheet">
       <View style={styles.chipRow}>
-        <Chip move={item.move} />
+        <Chip item={item} board={board} />
       </View>
       <T variant="title" nativeID={SHEET_TITLE_ID} role="heading" aria-level={2} accessibilityRole="header" style={styles.title}>
         {item.title}
       </T>
       <T variant="subhead" color={theme.muted}>
-        {whenLine(item, now)}
+        {whenLine(item, now, his)}
       </T>
+      {his ? null : (
+        <T variant="footnote" color={theme.muted} testID="sheet-moved">
+          {movedLine(board, item)}
+        </T>
+      )}
       <View style={[styles.facts, { backgroundColor: theme.card, borderColor: theme.line }]}>
         <Fact label="Where it stands" note={item.fresh ? null : "It has moved since this was written."}>
           {item.status}

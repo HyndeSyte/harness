@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import type { Area } from "../../../shared/v4";
-import { MOVE_LABEL, areaName, moreLine, tile, tileLabel, toDoLine, waitLine } from "../model";
+import { MOVE_LABEL, NOT_MOVING, areaName, isMoving, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, Move, Row } from "../snapshot";
 import { RADIUS, useTheme, type Theme } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
@@ -45,13 +45,23 @@ const chipColors = (theme: Theme, move: Move) =>
         ? { color: theme.queue, backgroundColor: theme.soft, borderColor: theme.line }
         : { color: theme.faint, backgroundColor: theme.soft, borderColor: theme.soft };
 
-export function Chip({ move }: { move: Move }) {
+// An item's chip word, by the one proof rule (model.ts, isMoving): his move says "Your move"; an item
+// with a recorded step in three days before the snapshot says its Move ("Cain's on it", "Queued",
+// "Parked"); one without says "Not moving", or "Parked" for a parked one (meant to sit, claiming no
+// motion). So an idle item never says "Cain's on it", on any screen or in the sheet.
+export function chipWord(board: Board, item: Item): { word: string; tone: Move } {
+  if (item.move === "you" || isMoving(board, item)) return { word: MOVE_LABEL[item.move], tone: item.move };
+  return item.move === "parked" ? { word: MOVE_LABEL.parked, tone: "parked" } : { word: NOT_MOVING, tone: "parked" };
+}
+
+export function Chip({ item, board }: { item: Item; board: Board }) {
   const theme = useTheme();
-  const c = chipColors(theme, move);
+  const { word, tone } = chipWord(board, item);
+  const c = chipColors(theme, tone);
   return (
-    <View style={[styles.chip, { backgroundColor: c.backgroundColor, borderColor: c.borderColor }]}>
+    <View style={[styles.chip, { backgroundColor: c.backgroundColor, borderColor: c.borderColor }]} testID={`chip-${item.id}`}>
       <T variant="footnote" color={c.color} style={{ fontWeight: "600" }} numberOfLines={1}>
-        {MOVE_LABEL[move]}
+        {word}
       </T>
     </View>
   );
@@ -70,13 +80,15 @@ export const shadow = (theme: Theme) => ({
   elevation: 1,
 });
 
-// One item: its title, where it stands, and its move. One tap opens its sheet.
-export function ItemRow({ item, onOpen }: { item: Item; onOpen: (item: Item) => void }) {
+// One item: its title, where it stands, its proof line when it isn't his move ("Last moved 12 days ago",
+// against the snapshot's made_at, model.ts movedLine), and its chip (Chip). One tap opens its sheet.
+export function ItemRow({ item, board, onOpen }: { item: Item; board: Board; onOpen: (item: Item, board: Board) => void }) {
   const theme = useTheme();
+  const moved = item.move === "you" ? null : movedLine(board, item);
   return (
     <Press
-      onPress={() => onOpen(item)}
-      label={`${item.title}. ${MOVE_LABEL[item.move]}. ${item.status}`}
+      onPress={() => onOpen(item, board)}
+      label={`${item.title}. ${chipWord(board, item).word}. ${item.status}${moved ? `. ${moved}` : ""}`}
       hint="Opens where it stands"
       testID={`row-${item.id}`}
       style={[styles.row, { backgroundColor: theme.card, borderColor: theme.line }]}
@@ -86,8 +98,13 @@ export function ItemRow({ item, onOpen }: { item: Item; onOpen: (item: Item) => 
         <T variant="subhead" color={theme.muted} numberOfLines={3}>
           {item.status}
         </T>
+        {moved ? (
+          <T variant="footnote" color={theme.muted} testID={`moved-${item.id}`}>
+            {moved}
+          </T>
+        ) : null}
       </View>
-      <Chip move={item.move} />
+      <Chip item={item} board={board} />
     </Press>
   );
 }
