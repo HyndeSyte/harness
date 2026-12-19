@@ -4,7 +4,7 @@ Dec 18, 2026. One document, no code. It turns v12 principle 3 ("nothing is lost,
 parked: every request has an owner, its full scope, a next step and a date") and the stop rule's
 "overdue promise" into checks the record keeper runs, so a stall is caught by code, not by Dane.
 This is the second version: the first was revised twice the same day after two outside review rounds
-and held after a third; this one answers the findings of the third and fourth rounds (section 13).
+and held after a third; this one answers the findings of the third, fourth and fifth rounds (section 13).
 
 ## 0. What happened (the shown cause)
 
@@ -54,14 +54,16 @@ are mostly hand counts", v12). This design adds the measurement and makes it act
   - **an owner answer**: the link's own record of his tap or his message, not the assistant's account
     of it;
   - **a message sent**: the link's or the mail log's own record of the one message tied to that
-    commitment, whose id was recorded on the commitment when the owner approved it or when it was sent,
-    to that party, after the commitment was made. Any other message, a later one to the same party
-    included, does not count;
-  - **an outcome recorded**: only evidence the assistant did not author: an inbound mail or message by
-    its id, a third-party document, a calendar event by its id, or an owner tap. A record file the
-    assistant wrote, or any free-text source, never counts.
-  Evidence counts only when it matches the promised action, recipient and purpose. When the keeper
-  can't check it or can't establish that match, the step counts only on the owner's tap. Cosmetic row
+    commitment, whose id was recorded on the commitment when the owner approved it (or at send time,
+    only when it equals the id of the draft he approved), to that party, after the commitment was made.
+    Any other message, a later one to the same party included, does not count;
+  - **an outcome recorded**: only ids logged by the link or mail log on arrival (an inbound mail or
+    message in the thread of the commitment's tied message, or from the party named on the commitment,
+    a document counting only as such an inbound attachment), calendar event ids named on the commitment
+    when it was made, or the owner's tap. Nothing else counts, a record file the assistant wrote or any
+    free-text source included.
+  The keeper decides the match by these id and thread rules alone; anything else counts only on the
+  owner's tap. Cosmetic row
   edits (wording, tags, order, Next by text) and free-text notes never count.
 - **A step also refreshes the item's plain line.** The owner's site shows each open item with a
   plain-language line (Status, Waits, Done) from `state/surface.md`, beside "Last moved" taken from
@@ -70,10 +72,11 @@ are mostly hand counts", v12). This design adds the measurement and makes it act
   passed). So a counted step on an item also rewrites that item's plain line, in the same record
   change. The keeper marks a line **not fresh**, from the record itself and never the assistant's word,
   when it was written before the item's latest counted step or latest commitment change (new, kept,
-  missed, re-dated), when it names a date that has passed, or when a rewrite left its text unchanged.
-  Where it can, it also checks the line's factual fields (dates, who it waits on, what is done) against
-  the item's current commitments; a mismatch is not fresh, and a line it can't check keeps an
-  "unchecked" mark. The site shows a not-fresh row so ("This line is out of date"). The keeper never
+  missed, re-dated), when a forward-looking field (Waits, or the next date in Status) names a date that
+  has passed, or when a rewrite left its text unchanged (a change of only whitespace or punctuation
+  counts as unchanged). Where it can, it also checks the line's factual fields (dates, who it waits on,
+  what is done) against the item's current commitments; a mismatch is not fresh, and a line it can't
+  check keeps an "unchecked" mark, counted as its own sub-count beside stale lines. The site shows a not-fresh row so ("This line is out of date"). The keeper never
   refuses or delays a counted step for a missing rewrite; it only marks the line, and after an owner tap
   or a gate close it waits one hour before marking. **Stale lines**, the number of open items whose
   line is not fresh, is its own measure (sections 9, 10), apart from the overdue count, and never
@@ -87,8 +90,10 @@ are mostly hand counts", v12). This design adds the measurement and makes it act
   (section 8). A missed commitment on an item that was closed before this rule (or by any path that
   bypassed it) stays in the overdue count until it is kept or released.
 - **An item the owner asked for closes only on his tap**, on every path, migration included; keeping
-  every recorded commitment does not by itself close it. Every close, by any path, is listed in the
-  next digest.
+  every recorded commitment does not by itself close it. The keeper sets that flag from the link's
+  record of his originating message; the assistant can never clear it. Migration doesn't reopen past
+  closes. Close taps waiting on him fold into one batched digest line, outside the 3-tap cap (section
+  9). Every close, by any path, is listed in the next digest.
 - **Re-dating creates a new commitment.** It never clears the missed one, which keeps its original
   date and its overdue age, and it never lifts the freeze (section 6). Re-dating before a date has
   passed doesn't move it either: the earlier commitment stands until it is kept or released.
@@ -118,12 +123,19 @@ are mostly hand counts", v12). This design adds the measurement and makes it act
 - **Approval is not the chase.** The approval request is tracked on its own; a pending one is reused,
   never duplicated. On his approval the keeper, in the same change, creates a bounded assistant
   commitment, due the next day, to send exactly the approved nudge, settled only by that send's
-  evidence (its id recorded on it, section 2), a qualifying reply from the party, or his release.
-- **A dated chase exists exactly while the outside dependency is outstanding.** Each kept chase names
-  the next, at most 14 days out. When the dependency ends, the next real commitment replaces the chase
-  in the same edit, or the item closes. The keeper enforces this after every transition, release and
-  migration included. After two consecutive chases with no approval or reply, one consolidated "stuck
-  on a third party" line in the digest asks him to keep waiting, release or close.
+  evidence (its id recorded on it, section 2), a qualifying reply from the party, or his release. An
+  approval binds to the current dependency and request version; both are rechecked before that send
+  commitment is created and again before sending. When the party replies or the dependency ends, every
+  pending approval request for it is invalidated in the same change.
+- **A dated chase exists exactly while the outside dependency is outstanding.** The dependency ends
+  only on a qualifying reply (section 2, which keeps the chase with that evidence) or his release tap;
+  otherwise the chase stays outstanding. Each chase needs its own timestamped check of the pending
+  request and any reply, and each kept chase names the next, at most 14 days out. When the dependency
+  ends, the next real commitment replaces the chase in the same edit, or the item closes. The keeper
+  enforces this after every transition, release and migration included. After two consecutive chases
+  with no approval or reply, one consolidated "stuck on a third party" line in the digest asks him to
+  keep waiting, release or close; it advances the chase dates without new approval requests, and
+  repeats at most weekly until he answers.
 - **Missed commitments carry across a reassignment.** Changing Waiting on, to anyone, leaves every
   missed commitment on the item, overdue, with its original date and its class.
 - Third-party items stay visible on Home (a count of what waits on others, with the oldest chase date).
@@ -201,17 +213,25 @@ Every exemption claim is made on an item and names two things:
 - **a named failure, linked**: a named check that failed or an alarm that fired, recorded in the
   keeper's own records before the claim (not an arbitrary log line, nor the assistant's description).
   The item must be created from that failure and linked to it by the failure's id; a claim on an item
-  that predates the failure is refused. An emergency repair (data loss, keeper down, secret leak) may
-  instead cite, on any item, a named failure from the 2 hours before the claim;
+  that predates the failure is refused. Emergency classes are a fixed list of named alarms or checks
+  marked emergency in the keeper itself; a claim never asserts the class. An emergency claim creates a
+  new item linked to that alarm's id, as above, and shows first in the digest as its own emergency
+  line;
 - **the files the Build may touch**, shown beside the failure in the digest. For the stall-machinery
   exemption these are only files that implement this design. Files outside the component the failing
-  check covers need his tap.
+  check covers need his tap, and the failing check's own definition, fixtures, thresholds and CI config
+  are never among them unless he taps.
 
-The keeper also refuses the claim if the item's Next step changed in the 24 hours before it (so the
-item can't be reworded to fit). At Ship the Build's diff is checked against the named files, and the
-failing check must pass on the new head; otherwise it is refused as an exemption Build. Anything the
-keeper can't link (a failure it can't find, an item not linked by its id, files it can't bound) needs
-the owner's tap before the Build starts.
+Each eligible alarm or check names a recovery check and its passing condition; one with none needs his
+tap for both admission and Ship. The keeper refuses the claim if the item's Next step was edited in the
+24 hours before it (creation from the linked failure doesn't count), so the item can't be reworded to
+fit. A failure that cleared by itself before the Build started can't justify one. At Ship the Build's
+diff is checked against the named files; an outside review reads it against the recorded failure and
+rejects any change unrelated to it, inside the named files too; and the failing check runs as recorded
+at claim time, pinned to its version from before the Build, and must pass on the new head. Otherwise it
+is refused as an exemption Build. Anything the keeper can't link or bound (a failure it can't find, an
+item not linked by its id, a scope it can't establish from the failure) needs the owner's tap before
+the Build starts.
 
 One exemption Build at a time. The keeper checks each claim at Build admission and logs it on the item
 with its evidence and its named files. Each claim is the first line of the next digest, where the owner
@@ -263,9 +283,10 @@ Existing approvals are unchanged.
   others, stale lines (section 2), and a stale flag (section 4).
 - Each item's sheet: last step with its evidence, its commitments (kept, outstanding and missed, each
   with its class), and every re-date with its reason.
-- **One morning digest.** Its first line: any exemption claims, with their evidence and named files
-  (section 6). Then yesterday's overdue count and today's, so a rising count is seen, stale lines,
-  the day's re-dates and closes, and the "stuck on a third party" line (section 3).
+- **One morning digest.** First, any emergency claim on its own line, then any other exemption
+  claims, with their evidence and named files (section 6). Then yesterday's overdue count and today's,
+  so a rising count is seen, stale and unchecked lines, the day's re-dates and closes, the batched close
+  taps (section 2), and the "stuck on a third party" line (section 3).
 - **The noise budget.** At most 3 taps asked of him a day, plus urgent exceptions: a deadline inside
   48 hours, money, safety, or something broken now. Asks over the cap queue visibly in the next
   digest, with a count. An unchanged question is never asked again before its next check. Approval
@@ -294,7 +315,7 @@ The rules here are reviewed after two weeks against that baseline.
 | Principle 4, does not fail silently | A stall is a number of overdue commitments on Home and in the digest; the keeper's own sweep runs without Cain, a stale snapshot is flagged, a plain line out of date with the item's steps, commitments or dates is shown as not fresh and counted in stale lines, and a dedicated outside check pages him when the sweep's success ping stops, with nothing in the house alive (2, 4, 9). |
 | Stop rule, overdue promise | Section 6 is that rule, enforced in code at Build admission; a re-date, a reassignment or a close never lifts it, since a commitment's class is fixed when made (2, 3). |
 | Continuous improvement, fix a shown cause and check its effect | Section 0 is the cause; section 10's weekly measures against the Dec 18 baseline are the check, reviewed after two weeks. |
-| Guardrail 7, nothing changes what judges it | The count and the sweep live in keeper and exporter code, which change only through review and his Ship tap. Only a typed step whose evidence the keeper checks in its own or the link's records, matched to the promise and, for an outcome, not written by the assistant, keeps a commitment; notes, cosmetic edits, re-dates, reassignment and closing clear nothing (2, 3). An exemption is linked by id to a named failure recorded before it, names the files it may touch, is refused after a fresh Next step change, and at Ship its diff is held to those files and the failing check must pass; anything unverifiable needs his tap first (6). Migration writes only the reviewed diff (8). |
+| Guardrail 7, nothing changes what judges it | The count and the sweep live in keeper and exporter code, which change only through review and his Ship tap. Only a typed step whose evidence the keeper checks in its own or the link's records, matched to the promise and, for an outcome, not written by the assistant, keeps a commitment; notes, cosmetic edits, re-dates, reassignment and closing clear nothing (2, 3). An exemption is linked by id to a named failure recorded before it, names the files it may touch (never the failing check's own definition), is refused after a fresh Next step change, and at Ship its diff is held to those files, reviewed against the failure, and the failing check, pinned to its pre-Build version, must pass; anything unverifiable needs his tap first (6). Migration writes only the reviewed diff (8). |
 | Guardrails 1 to 3, 5, 8 | Unchanged: no installs, sends, spending or calendar writes without his tap; every outside nudge, in any name, needs his approval, and an unapproved one is never sent (3). |
 
 ## 12. Not in this design
@@ -310,7 +331,8 @@ Three outside rounds on pull request 247, Dec 18, advisory; it was held after th
 version answers the six findings the third left.
 The owner asked for more review rounds on Dec 19, and this version adds the line-freshness rule (2).
 A fourth round on Dec 19 left six serious findings; the owner asked for more rounds until no holes;
-this version answers them.
+this version answers them. A fifth round on Dec 19 left five serious findings; this version answers
+them.
 
 - **Round 1**, three reviewers, read a summary of the design, not this file. The first revision adopted
   their points: re-dates can't erase a stall, gates open safely, someone hears about it, migration
