@@ -1,4 +1,4 @@
-import { ageInWords, calendarDays, daysAgo, isStale, longDate, madeWhen, STALE_AFTER, updatedLabel } from "../src/time";
+import { ageInWords, asOf, calendarDays, elapsedAgo, instant, daysAgo, isStale, longDate, madeWhen, STALE_AFTER, updatedLabel } from "../src/time";
 
 const now = new Date("2026-12-03T14:02:00Z");
 const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
@@ -76,5 +76,34 @@ describe("how old the newest update is, in every bucket", () => {
     expect(madeWhen("2026-12-02T23:00:00Z", now)).toBe("yesterday at 11:00 PM");
     expect(madeWhen("2026-12-01T23:00:00Z", now)).toBe("on Tuesday");
     expect(madeWhen("2026-11-20T09:00:00Z", now)).toBe("on Nov 20");
+  });
+});
+
+// Dec 18: the In motion proof line and its titles (model.ts, movedLine and motionTitles).
+describe("instants, elapsed spans and as of", () => {
+  test("only an ISO time with its offset is an instant", () => {
+    expect(instant("2026-12-03T14:02:00.000Z")).toBe(now.getTime());
+    expect(instant("2026-12-03T09:02:00-05:00")).toBe(now.getTime());
+    expect(instant("2026-12-03T14:02:00")).toBeNaN();
+    expect(instant("Dec 3 2026")).toBeNaN();
+    expect(instant(undefined)).toBeNaN();
+    expect(instant("")).toBeNaN();
+  });
+  test("elapsed, never calendar days", () => {
+    expect(elapsedAgo(0)).toBe("within the hour");
+    expect(elapsedAgo(H)).toBe("an hour ago");
+    expect(elapsedAgo(23 * H)).toBe("23 hours ago");
+    expect(elapsedAgo(D)).toBe("a day ago");
+    expect(elapsedAgo(3 * D - 1)).toBe("2 days ago");
+    expect(elapsedAgo(3 * D)).toBe("3 days ago");
+    expect(elapsedAgo(3 * D + 1)).toBe("over 3 days ago");
+    expect(elapsedAgo(4 * D)).toBe("4 days ago");
+    expect(elapsedAgo(90 * D)).toBe("three months ago");
+  });
+  test("as of, in the bar's words", () => {
+    expect(asOf(ago(4 * H), now)).toBe("as of 10:02 AM");
+    expect(asOf(ago(D), now)).toBe("as of yesterday at 2:02 PM");
+    expect(asOf(ago(5 * D), now)).toBe("as of Saturday");
+    expect(asOf(ago(20 * D), now)).toBe("as of Nov 13");
   });
 });

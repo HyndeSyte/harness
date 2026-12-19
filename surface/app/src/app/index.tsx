@@ -32,7 +32,7 @@ export default function Home() {
         const total = needCount(board);
         const liveShown = live.slice(0, cardsShown);
         const next = nextFromCain(board);
-        const motion = motionSummary(board);
+        const motion = motionSummary(board, state.now);
         const needs = (
           <>
             <Section title="Needs you" need={total > 0} testID="sec-needs" />
@@ -43,7 +43,7 @@ export default function Home() {
                   <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
                 ))}
                 {asks.slice(0, cardsShown - liveShown.length).map((i) => (
-                  <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={openItem} onTalk={openTalk} />
+                  <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
                 ))}
                 {total > cardsShown ? (
                   <LinkRow
@@ -66,7 +66,7 @@ export default function Home() {
             {next.length ? (
               <List>
                 {next.map((i) => (
-                  <ItemRow key={i.id} item={i} onOpen={openItem} />
+                  <ItemRow key={i.id} item={i} board={board} onOpen={openItem} />
                 ))}
               </List>
             ) : (
