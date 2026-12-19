@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.31.0
+
+- First part of "nothing stalls": Cain's record keeper now holds commitments. Each open item can hold promises, each a typed step with a due date, who it waits on (you or Cain) and a class fixed when it is made. Nothing changes in what you see yet: your site, the morning message and the freeze come in later parts.
+- A promise is kept only on proof the keeper checks itself: the item it waited on closed in the record, or your own answer to Cain's question about it, as the link recorded your tap or your message. Cain's word never keeps one. Other kinds of step wait for your tap, and a sent message waits for a later part.
+- Only your tap releases a promise. A re-date makes a new promise and the missed one stays missed. An item can't close while a promise on it is still open, and an open item that holds promises always keeps at least one.
+- The overdue count is worked out by the keeper from these promises, counting promises not items, closed items included, and kept in the keeper's status for the check-in. Cain can read it with `record.sh overdue`.
+- `record.sh migrate-dry-run` shows what moving every open item onto promises would write, from each item's own date and next step, and writes nothing.
+
 ## 0.30.6
 
 - Follow-up checking for 0.30.5. A fix-only review round now reads your private-terms list again just before it sends. If the list changed since the round was taken, the earlier findings are checked again as they were, before any number is replaced, so a term you add in that window still blocks the round, nothing sent.

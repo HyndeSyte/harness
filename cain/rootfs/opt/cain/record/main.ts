@@ -13,12 +13,15 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, chownSync, chmodSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseRequest, plan, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
-  type Downtime, type Holds, type Outcome, type Plan, type Request, type Tree } from "./core.ts";
+  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, migrationDryRun,
+  type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type Tree } from "./core.ts";
+import { linkRead } from "../feed/core.ts";
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
   branch: string; token?: string; hygieneAt: string; tz: string; now?: () => Date;
   holds?: string;   // the keeper's own copy of the holds; default /data/record-holds.json (next to the queue)
+  link?: string;    // the link's records, for his answers and taps (commitments); default /data/link/state.json
 };
 
 const MAX_RAW = 1_000_000;
@@ -156,6 +159,25 @@ function logOutcome(cfg: Config, o: Outcome) {
   appendFileSync(p, JSON.stringify(o) + "\n");
 }
 
+// The link's own records, read only and the way the surface feed reads them (feed/core.ts linkRead: the
+// state file and its second copy, the newer usable one). null when neither can be read: an answer or tap
+// that needs them is then a conflict, sent again later, never taken on Cain's word.
+export function linkRecords(cfg: Config): LinkRecords {
+  const p = cfg.link ?? "/data/link/state.json";
+  const text = (f: string) => { try { return lstatSync(f).isFile() ? readFileSync(f, "utf8") : null; } catch { return null; } };
+  const r = linkRead(text(p), text(`${p}.2`));
+  return r.state ? { messages: r.state.messages as Record<string, any> } : null;
+}
+
+// The overdue count, from the record's commitments as they stand in the keeper's copy.
+export function overdueNow(dir: string, now: Date, tz: string): Overdue | { error: string; at: string } {
+  const f = join(dir, COMMITMENTS_PATH);
+  let text: string | null = null;
+  try { if (existsSync(f)) text = lstatSync(f).isFile() ? readFileSync(f, "utf8") : ""; } catch { text = ""; }
+  const s = parseCommitments(text);
+  return s ? overdue(s, now, tz) : { error: `${COMMITMENTS_PATH} can't be read`, at: now.toISOString() };
+}
+
 const outcomeFile = (cfg: Config, id: string) => join(cfg.outcomes, `${id.replace(/[^A-Za-z0-9._:-]/g, "_")}.json`);
 
 // ---- The keeper's own state, in /data: the holds, takes waiting behind Cain's
@@ -163,7 +185,9 @@ const outcomeFile = (cfg: Config, id: string) => join(cfg.outcomes, `${id.replac
 // commit it pushed. ----
 
 type Waiting = { req: Request; since: string; local: boolean };
-type State = { holds: Holds; waiting: Waiting[]; alive?: string; downtime: Downtime; pushed?: string };
+// overdue: the overdue count, worked out from the record's commitments at the end of each round that
+// finished (docs/design/nothing-stalls.md section 4), for the check-in to read; recomputed every round.
+type State = { holds: Holds; waiting: Waiting[]; alive?: string; downtime: Downtime; pushed?: string; overdue?: Overdue | { error: string; at: string } };
 
 const stateFile = (cfg: Config) => cfg.holds ?? join(dirname(cfg.queue), "record-holds.json");
 
@@ -339,7 +363,9 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         return git(cfg, ["rev-parse", "--short", "HEAD"]);
       };
       const undo = () => { git(cfg, ["checkout", "--quiet", "--", "."]); git(cfg, ["clean", "-qfd", "--", "areas", "state", "archive", "rules", "projects", "reviews"]); };
-      const ctx = (at: Date) => ({ at, holds: st.holds, downtime: st.downtime, tz: cfg.tz });
+      // His answers and taps, as the link recorded them, read once a round that has requests.
+      let link: LinkRecords | undefined;
+      const ctx = (at: Date) => ({ at, holds: st.holds, downtime: st.downtime, tz: cfg.tz, get link() { return link === undefined ? (link = linkRecords(cfg)) : link; } });
       const outcomeOf = (req: Request, at: Date) => ({ id: req.id, from: clean(req.from, 80), kind: req.kind, summary: clean(req.summary, 200), at: at.toISOString() });
       // A planned change: its files, then its holds. A failed write, the holds' included,
       // undoes this request only; the others stand.
@@ -460,6 +486,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
 // Cain's queued requests let go. One that was applied in an earlier round that
 // stopped before writing its status file gets that file from the log.
 function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | null)[], book: Map<string, Outcome>) {
+  st.overdue = overdueNow(cfg.dir, cfg.now?.() ?? new Date(), cfg.tz);
   writeAtomic(stateFile(cfg), JSON.stringify(st));
   mkdirSync(cfg.outcomes, { recursive: true });
   items.forEach((it, i) => {
@@ -541,6 +568,42 @@ export async function keep(cfg: Config, o: {
   }
 }
 
+// record.sh overdue: the overdue count and each missed commitment, from the keeper's copy of the record.
+export function overdueLines(dir: string, now: Date, tz: string): { code: number; text: string } {
+  const o = overdueNow(dir, now, tz);
+  if ("error" in o) return { code: 1, text: `the overdue count can't be worked out: ${o.error}` };
+  return { code: 0, text: [`overdue: ${o.count}`,
+    ...o.list.map((c) => `${c.id} ${c.item} due ${c.due}, ${c.days} day${c.days === 1 ? "" : "s"} over (${c.class}): ${clean(c.text, 200)}`)].join("\n") };
+}
+
+// record.sh migrate-dry-run (section 8): what the migration would write for every open item, against the
+// record's revision as read, written nowhere.
+export function migrateDryRunText(dir: string, now: Date, tz: string): { code: number; text: string } {
+  const read = (p: string) => { const f = join(dir, p); return existsSync(f) && lstatSync(f).isFile() ? readFileSync(f, "utf8") : null; };
+  const s = parseCommitments(read(COMMITMENTS_PATH));
+  if (!s) return { code: 1, text: `${COMMITMENTS_PATH} can't be read` };
+  const pending = read(PENDING_PATH);
+  if (pending === null) return { code: 1, text: `${PENDING_PATH} doesn't exist` };
+  let rev = "unknown";
+  const p = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+  if (p.exitCode === 0) rev = p.stdout.toString().trim();
+  const r = migrationDryRun(pending, s, now, tz);
+  const missed = r.lines.filter((l) => l.commitment.state === "missed").length, triage = r.lines.filter((l) => l.triage).length;
+  return { code: 0, text: [
+    `dry run against record revision ${rev}: ${r.lines.length} open item(s) would get a first commitment (${missed} missed, ${triage} for triage); nothing written`,
+    ...r.lines.map((l) => JSON.stringify(l)),
+    ...(r.skipped.length ? [`already holding commitments, left as they are: ${r.skipped.join(", ")}`] : []),
+  ].join("\n") };
+}
+
+if (import.meta.main && ["overdue", "migrate-dry-run"].includes(process.argv[2] ?? "")) {
+  const dir = process.env.RECORD_DIR ?? "/data/record", tz = process.env.CHECKIN_TZ ?? "America/New_York";
+  const now = process.env.RECORD_NOW ? new Date(process.env.RECORD_NOW) : new Date();
+  const r = process.argv[2] === "overdue" ? overdueLines(dir, now, tz) : migrateDryRunText(dir, now, tz);
+  (r.code ? console.error : console.log)(r.text);
+  process.exit(r.code);
+}
+
 if (import.meta.main) {
   const cfg: Config = {
     remote: process.env.RECORD_REMOTE ?? "https://github.com/HyndeSyte/org.git",
@@ -553,6 +616,7 @@ if (import.meta.main) {
     hygieneAt: process.env.RECORD_CHECK_AT ?? "0230",
     tz: process.env.CHECKIN_TZ ?? "America/New_York",
     holds: process.env.RECORD_HOLDS ?? "/data/record-holds.json",
+    link: process.env.RECORD_LINK_STATE ?? "/data/link/state.json",
   };
   delete process.env.RECORD_TOKEN;   // kept only in cfg, handed to git per call
   if (!cfg.token) {
