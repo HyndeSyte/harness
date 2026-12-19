@@ -60,10 +60,10 @@ are mostly hand counts", v12). This design adds the measurement and makes it act
     to the same party included, does not count;
   - **an outcome recorded**: one of three things, and nothing else:
     - an inbound mail or message from the party, logged by the link or mail log on arrival, in the
-      thread of the commitment's tied message or not, kept only by his confirm tap: no reply keeps a
-      commitment or ends a dependency by itself. The digest lists every such reply in its reply list
+      thread of the commitment's tied message or not, kept only by his "this is the answer" tap on that
+      message: no reply keeps a commitment or ends a dependency by itself. The digest lists every such reply in its reply list
       (section 9 ranks and batches it), and the commitment stays outstanding (and overdue once its date
-      has passed) until he confirms it (or releases it);
+      has passed) until he taps it as the answer (or releases it);
     - a calendar event that the calendar log records as created or changed after the commitment was
       made, whose id is named on the commitment or is an id he approved at the calendar-write tap, and
       whose logged change matches the promised change (the new time, or the removal). Any other
@@ -134,40 +134,52 @@ are mostly hand counts", v12). This design adds the measurement and makes it act
 - **Approval is not the chase.** The approval request is tracked on its own; a pending one is reused,
   never duplicated. On his approval the keeper, in the same change, creates a bounded assistant
   commitment, due the next day, to send exactly the approved nudge, settled only by that send's
-  evidence (its id, section 2), his confirm tap on a listed reply from the party, or his release. An
+  evidence (its id, section 2), his "this is the answer" tap on a listed reply from the party, or his release. An
   approval binds to the current dependency and request version; both are rechecked before that send
   commitment is created and again immediately before sending.
-- **A reply holds the nudge unless it is in the acknowledged set.** Each approval tap and each "send
-  anyway" tap carries, in the tap itself, the ids of the party's messages shown in the signed snapshot
-  it was made against. The keeper keeps the cumulative set of those ids per request version: the
-  **acknowledged set**, an exact set of ids, never a cutoff. The pre-send recheck holds the nudge on any
-  message from the party logged since the request that is not in that set, whatever its id order, and
-  so on every such message while the set is empty. Only reliable evidence of automation lets a message
-  skip the hold (section 9). A message in the set never holds the nudge again.
+- **Every unacknowledged message from the party holds the nudge.** Each approval tap and each "send
+  anyway" tap names the signed snapshot it was made against and carries, in the tap itself, the ids of
+  the party's messages individually shown to him in it. An id enters the keeper's cumulative set per
+  request version, the **acknowledged set** (an exact set of ids, never a cutoff), only if it was
+  individually rendered to him in that snapshot, outside any collapsed block. The keeper checks the
+  tap's ids against that snapshot's rendered reply list for the request version and rejects the tap,
+  with a visible reason, on any mismatch. Messages in a collapsed block are never acknowledged by a tap
+  that didn't open them. The pre-send recheck holds the nudge on any message from the party logged
+  since the request that is not in that set, whatever its id order, and so on every such message while
+  the set is empty. No automatic classification, of any strength, lets a message skip the hold:
+  classification only decides where a message is shown, collapsed or not (section 9). The only way a
+  sender's mail stops holding nudges is the owner's own choice "treat this sender as automatic"
+  (reversible, never asked of him, offered on the group's line); "mark as human" undoes it and re-runs
+  the pre-send recheck for any pending nudge to that party. A message in the set never holds the nudge
+  again.
 - **The recheck and the send are one bounded step.** The step reads the latest logged id among the
   party's messages only, checks every message from the party up to it against the acknowledged set,
   and sends only if that id is still the party's latest at the send. Otherwise it retries, at most
   three times; on the cap it marks the send held, with the visible reason "the party's mail kept
-  arriving during the send". Mail not yet logged by the link or mail log when the step runs is not
-  seen by it: that is an accepted, stated window, and such mail reaches the reply list once logged.
-- **One decision per held request.** On a hold the keeper marks the send commitment held and shows one
+  arriving during the send". The cutoff is the final successful comparison of the party's latest id; a
+  message appended after it and before the send handoff, or not yet logged by the link or mail log, is
+  an accepted, stated window, and such mail reaches the reply list once logged.
+- **One ask per held request.** On a hold the keeper marks the send commitment held and shows one
   decision in the request's group (never collapsed, section 9): every message that triggered the hold
-  together, with the held nudge beside it, counted once against the daily budget. He either confirms
-  the reply, which settles the send commitment and ends the dependency, or taps "send anyway", which
-  adds the ids it shows to the acknowledged set as above and sends the nudge through the same bounded
-  step.
+  together, each individually shown, with the held nudge beside it. That decision replaces every
+  individual or batched confirmation for its triggering messages: those messages leave other asks, and
+  the daily budget is charged once. He either taps "this is the answer" on one of its messages, which
+  settles the send commitment and ends the dependency, or taps "send anyway", which acknowledges the
+  individually shown ids (adds them to the acknowledged set as above) and runs the bounded step now;
+  only if that step holds again does the send commitment return to the assistant, due the next day.
 - **A held send waits on him.** While held, the send commitment waits on the owner: it is excluded
   from the assistant's overdue count (section 4) and from the stop rule (section 6), and shown on its
-  own line, with its age, on Home and in the digest. A "send anyway" tap returns it to the assistant,
-  due the next day.
+  own line, with its age, on Home and in the digest. A "send anyway" tap ends that wait by running the
+  bounded step at once; the commitment returns to the assistant, due the next day, only if that step
+  holds again.
 - **No reply ends anything by itself.** Every inbound reply from the party, logged by the link or mail
   log on arrival, in the thread of the outstanding request's message or not, is listed in the digest's
   reply list (section 9) and ends nothing: the chase stays outstanding (and overdue once its
-  date has passed) until his tap confirms it. It keeps the chase, ends the dependency or invalidates
-  pending approval requests for that dependency only on his confirm tap (or his release tap); nothing
-  else invalidates them.
+  date has passed) until he taps it as the answer. It keeps the chase, ends the dependency or
+  invalidates pending approval requests for that dependency only on his per-message "this is the
+  answer" tap (or his release tap); nothing else invalidates them.
 - **A dated chase exists exactly while the outside dependency is outstanding.** The dependency ends
-  only on his tap confirming a listed reply (which keeps the chase) or his release tap; otherwise the chase stays outstanding. Each chase has its own timestamped
+  only on his "this is the answer" tap on a listed reply (which keeps the chase) or his release tap; otherwise the chase stays outstanding. Each chase has its own timestamped
   check of the pending request and any reply, run and recorded by the keeper from the link and mail
   logs, never reported by the assistant, and each kept chase names the next, at most 14 days out. When the dependency
   ends, the next real commitment replaces the chase in the same edit, or the item closes. The keeper
@@ -345,22 +357,27 @@ Existing approvals are unchanged.
   the "stuck on a third party" line (section 3).
 - **The reply list.** His tap stays the only thing that ends anything (sections 2, 3), but the list is
   ranked and batched, grouped by outstanding request. Within a request's group, human replies in the
-  request's thread come first, each asking for his confirm tap. After them come off-thread human
-  messages from a party with that outstanding request: each one that references the request asks for
-  its own confirm tap; those that don't share one batched confirm per request group, from which he can
-  exclude any message. A held nudge is one decision in its group, all its triggering messages together
-  (section 3).
-- **Automatic mail, on reliable evidence only.** Only Auto-Submitted with the value auto-replied or
-  auto-generated is reliable evidence of automation. Such a message skips the hold and goes in one
-  collapsed group, "automatic replies, no action unless you open it", as information beside any
-  still-scheduled nudge; it asks no tap and does not count against the 3 a day. Weak evidence (a
+  request's thread come first, each asking for his "this is the answer" tap. After them come off-thread
+  human messages from a party with that outstanding request: each one that references the request asks
+  for its own "this is the answer" tap; those that don't share one batched confirm per request group,
+  from which he can exclude any message. A batched off-thread confirm only acknowledges (adds the ids
+  it individually shows to the acknowledged set, section 3) and never ends a dependency; ending one
+  needs a per-message "this is the answer" tap, which each of those messages still offers. A held nudge
+  is one decision in its group, all its triggering messages together, and it replaces every individual
+  or batched confirmation for them (section 3).
+- **Automatic mail is shown apart and still holds.** Classification only decides where a message is
+  shown. A message with Auto-Submitted auto-replied or auto-generated, or with a weaker marker (a
   Precedence, List-Id or List-Unsubscribe header, a no-reply or bulk sender, an out-of-office text
-  pattern) places a message in that collapsed group for noise too, but it still holds the nudge, inside
-  that request's one decision (section 3). Conflicting evidence (Auto-Submitted values that disagree,
-  or Auto-Submitted no beside a weak marker) keeps the message visible as human mail, and it holds.
-  Each request group's line shows the count of automatic messages from that party, outside the
-  collapsed block, and there he can mark a sender as human, after which its later mail is never
-  treated as automatic; the mark is his choice, never asked of him.
+  pattern), goes in one collapsed group per request, "automatic replies, no action unless you open it";
+  it asks no tap of its own and does not count against the 3 a day. Conflicting evidence
+  (Auto-Submitted values that disagree, or Auto-Submitted no beside a weaker marker) keeps the message
+  visible as human mail. Collapsed or not, every unacknowledged message from the party holds an
+  approved nudge, and a hold shows its triggering messages individually in that request's one decision
+  (section 3). Each request group's line shows the count of automatic messages from that party, outside
+  the collapsed block, and offers his own choice "treat this sender as automatic", reversible and never
+  asked of him, after which that sender's mail stops holding nudges; "mark as human" undoes it, keeps
+  the sender's later mail out of the collapsed group and re-runs the pre-send recheck for any pending
+  nudge to that party (section 3).
 - **The noise budget.** At most 3 taps asked of him a day, plus urgent exceptions: a deadline inside
   48 hours, money, safety, or something broken now. Asks over the cap queue visibly in the next
   digest, with a count. An unchanged question is never asked again before its next check. Approval
@@ -413,7 +430,8 @@ this version answers them. A fifth round on Dec 19 left five serious findings; t
 them. A sixth round on Dec 19 left four serious findings; this version answers them. Rounds seven and
 eight on Dec 19 led to removing the automatic reply and alarm paths and to this version. A ninth round
 on Dec 19 left one serious finding; this version answers it. A tenth round on Dec 19 left two serious
-findings; this version answers them.
+findings; this version answers them. An eleventh round on Dec 19 left two serious findings; this version
+answers them.
 
 - **Round 1**, three reviewers, read a summary of the design, not this file. The first revision adopted
   their points: re-dates can't erase a stall, gates open safely, someone hears about it, migration
