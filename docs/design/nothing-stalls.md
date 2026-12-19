@@ -137,18 +137,25 @@ are mostly hand counts", v12). This design adds the measurement and makes it act
   evidence (its id, section 2), his confirm tap on a listed reply from the party, or his release. An
   approval binds to the current dependency and request version; both are rechecked before that send
   commitment is created and again immediately before sending.
-- **A reply holds the nudge, within a defined scope.** His approval tap, and any "send anyway" tap,
-  records the ids of the inbound messages from the party visible to him at that tap. The pre-send
-  recheck holds the nudge only for a message from the party, not classed as automatic (section 9),
-  logged after those ids: newer and unreviewed. A message he already saw at one of those taps never
-  holds it again. The recheck and the send run as one keeper step against the mail log's latest id:
-  the step reads that id, checks every message up to it, and sends only if it is still the latest id
-  at the send, repeating the check otherwise, so nothing can arrive between them unchecked.
+- **A reply holds the nudge unless it is in the acknowledged set.** Each approval tap and each "send
+  anyway" tap carries, in the tap itself, the ids of the party's messages shown in the signed snapshot
+  it was made against. The keeper keeps the cumulative set of those ids per request version: the
+  **acknowledged set**, an exact set of ids, never a cutoff. The pre-send recheck holds the nudge on any
+  message from the party logged since the request that is not in that set, whatever its id order, and
+  so on every such message while the set is empty. Only reliable evidence of automation lets a message
+  skip the hold (section 9). A message in the set never holds the nudge again.
+- **The recheck and the send are one bounded step.** The step reads the latest logged id among the
+  party's messages only, checks every message from the party up to it against the acknowledged set,
+  and sends only if that id is still the party's latest at the send. Otherwise it retries, at most
+  three times; on the cap it marks the send held, with the visible reason "the party's mail kept
+  arriving during the send". Mail not yet logged by the link or mail log when the step runs is not
+  seen by it: that is an accepted, stated window, and such mail reaches the reply list once logged.
 - **One decision per held request.** On a hold the keeper marks the send commitment held and shows one
   decision in the request's group (never collapsed, section 9): every message that triggered the hold
   together, with the held nudge beside it, counted once against the daily budget. He either confirms
   the reply, which settles the send commitment and ends the dependency, or taps "send anyway", which
-  records the visible ids as above and sends the nudge through the same one-step recheck.
+  adds the ids it shows to the acknowledged set as above and sends the nudge through the same bounded
+  step.
 - **A held send waits on him.** While held, the send commitment waits on the owner: it is excluded
   from the assistant's overdue count (section 4) and from the stop rule (section 6), and shown on its
   own line, with its age, on Home and in the digest. A "send anyway" tap returns it to the assistant,
@@ -339,18 +346,27 @@ Existing approvals are unchanged.
 - **The reply list.** His tap stays the only thing that ends anything (sections 2, 3), but the list is
   ranked and batched, grouped by outstanding request. Within a request's group, human replies in the
   request's thread come first, each asking for his confirm tap. After them come off-thread human
-  messages from a party with that outstanding request, each also asking for his confirm tap in that
-  group; one that references the request ranks before one that doesn't. A held nudge is one decision
-  in its group, all its triggering messages together (section 3). Mail is classed as automatic by
-  header value only: Auto-Submitted with any value other than "no", Precedence bulk, list or junk, or a
-  matched out-of-office pattern; ambiguous mail stays visible as human mail. Automatic mail never holds
-  a nudge: it goes in one collapsed group, "automatic replies, no action unless you open it", as
-  information beside any still-scheduled nudge, asks no tap and does not count against the 3 a day.
+  messages from a party with that outstanding request: each one that references the request asks for
+  its own confirm tap; those that don't share one batched confirm per request group, from which he can
+  exclude any message. A held nudge is one decision in its group, all its triggering messages together
+  (section 3).
+- **Automatic mail, on reliable evidence only.** Only Auto-Submitted with the value auto-replied or
+  auto-generated is reliable evidence of automation. Such a message skips the hold and goes in one
+  collapsed group, "automatic replies, no action unless you open it", as information beside any
+  still-scheduled nudge; it asks no tap and does not count against the 3 a day. Weak evidence (a
+  Precedence, List-Id or List-Unsubscribe header, a no-reply or bulk sender, an out-of-office text
+  pattern) places a message in that collapsed group for noise too, but it still holds the nudge, inside
+  that request's one decision (section 3). Conflicting evidence (Auto-Submitted values that disagree,
+  or Auto-Submitted no beside a weak marker) keeps the message visible as human mail, and it holds.
+  Each request group's line shows the count of automatic messages from that party, outside the
+  collapsed block, and there he can mark a sender as human, after which its later mail is never
+  treated as automatic; the mark is his choice, never asked of him.
 - **The noise budget.** At most 3 taps asked of him a day, plus urgent exceptions: a deadline inside
   48 hours, money, safety, or something broken now. Asks over the cap queue visibly in the next
   digest, with a count. An unchanged question is never asked again before its next check. Approval
   asks for outside nudges (section 3) count toward it, and each held request counts once, however many
-  messages triggered it. The batched close line (section 2) is one ask:
+  messages triggered it, and each request group's batched off-thread confirm is one ask. The batched
+  close line (section 2) is one ask:
   approving it, with any exclusions, counts as one tap toward the 3. The migration release batch
   (section 8) is outside the cap.
 
@@ -396,7 +412,8 @@ A fourth round on Dec 19 left six serious findings; the owner asked for more rou
 this version answers them. A fifth round on Dec 19 left five serious findings; this version answers
 them. A sixth round on Dec 19 left four serious findings; this version answers them. Rounds seven and
 eight on Dec 19 led to removing the automatic reply and alarm paths and to this version. A ninth round
-on Dec 19 left one serious finding; this version answers it.
+on Dec 19 left one serious finding; this version answers it. A tenth round on Dec 19 left two serious
+findings; this version answers them.
 
 - **Round 1**, three reviewers, read a summary of the design, not this file. The first revision adopted
   their points: re-dates can't erase a stall, gates open safely, someone hears about it, migration
