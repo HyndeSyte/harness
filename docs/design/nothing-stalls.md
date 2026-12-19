@@ -58,6 +58,16 @@ are mostly hand counts", v12). This design adds the measurement and makes it act
     record, a mail or message by its id); a free-text source does not count.
   A step whose evidence the keeper can't check does not count. Cosmetic row edits (wording, tags,
   order, Next by text) and free-text notes never count.
+- **A step also refreshes the item's plain line.** The owner's site shows each open item with a
+  plain-language line (Status, Waits, Done) from `state/surface.md`, beside "Last moved" taken from
+  the item's recorded steps. Today a note alone can show an item as "Moving now" while its plain line
+  stays weeks old (on Dec 19 three items showed as moving with lines still promising dates that had
+  passed). So recording a counted step on an item also rewrites that item's plain line, in the same
+  record change. When the line was not rewritten at or after the item's latest counted step, the
+  snapshot marks that row's line as **not fresh**, the site shows it so ("This line is older than the
+  last step"), and the row counts in the stalled measure until the line is rewritten. The keeper
+  checks this from the record itself, the line's Written time against the time of the latest counted
+  step, never from the assistant's word.
 - A commitment that passes its date is **overdue**, and stays overdue until the keeper sees its
   promised step done with that evidence, or the owner releases it by his own tap. Nothing else
   clears it: not a note, not a re-date, not a change of who it waits on, not closing the item.
@@ -261,7 +271,7 @@ The rules here are reviewed after two weeks against that baseline.
 | Principle 1, takes load off him | No tap for a re-date; at most 3 taps a day plus named urgent exceptions, with asks over the cap queued visibly and no unchanged question repeated; triage and unblocked items reach him as one digest each (5, 8, 9). |
 | Principle 2, useful things land | Section 6 puts overdue life commitments ahead of Cain's own fixes each morning, before any discretionary Build continues, with exemptions bound to keeper-checked evidence and named files. First dates are bounded by kind (1). |
 | Principle 3, nothing quietly parked; every request has a date | Every open item always holds an outstanding commitment with a date; keeping the last one names the next or closes the item; a missed one stays missed until kept with evidence or released by him, closing included; a third-party wait always has a next chase; migration keeps every existing commitment and missed date (1 to 3, 5, 8). |
-| Principle 4, does not fail silently | A stall is a number of overdue commitments on Home and in the digest; the keeper's own sweep runs without Cain, a stale snapshot is flagged, and a dedicated outside check pages him when the sweep's success ping stops, with nothing in the house alive (4, 9). |
+| Principle 4, does not fail silently | A stall is a number of overdue commitments on Home and in the digest; the keeper's own sweep runs without Cain, a stale snapshot is flagged, a plain line older than the item's last counted step is shown as not fresh and counts as stalled until rewritten, and a dedicated outside check pages him when the sweep's success ping stops, with nothing in the house alive (2, 4, 9). |
 | Stop rule, overdue promise | Section 6 is that rule, enforced in code at Build admission; a re-date, a reassignment or a close never lifts it, since a commitment's class is fixed when made (2, 3). |
 | Continuous improvement, fix a shown cause and check its effect | Section 0 is the cause; section 10's weekly measures against the Dec 18 baseline are the check, reviewed after two weeks. |
 | Guardrail 7, nothing changes what judges it | The count and the sweep live in keeper and exporter code, which change only through review and his Ship tap. Only a typed step whose evidence the keeper checks in its own or the link's records keeps a commitment; notes, cosmetic edits, re-dates, reassignment and closing clear nothing (2, 3). An exemption names a failure recorded before it and the files it may touch, is refused after a fresh Next step change, and its diff is held to those files at Ship; anything unverifiable needs his tap first (6). Migration writes only the reviewed diff (8). |
@@ -278,6 +288,7 @@ exporter change in Builds after this design's review.
 
 Three outside rounds on pull request 247, Dec 18, advisory; it was held after the third. This second
 version answers the six findings the third left.
+The owner asked for more review rounds on Dec 19, and this version adds the line-freshness rule (2).
 
 - **Round 1**, three reviewers, read a summary of the design, not this file. The first revision adopted
   their points: re-dates can't erase a stall, gates open safely, someone hears about it, migration
