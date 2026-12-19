@@ -276,6 +276,9 @@ before Ship. A Ship card says when a change touches GitHub's workflows.
 1. One branch per job: `claude/<short-slug>`. Never commit to `main`.
 2. Make the change, with tests for what it does. Read the code around it first; match
    its style. Keep the change to the job.
+   A test that needs a made-up key, token or secret takes it from `cain/tests/fake-secrets.ts`
+   or `tests/fake_secrets.py` (`FAKE_KEY`, `fakeSecret("...")`) instead of writing one: a
+   key-like literal fails the `secrets` check.
 3. Bump the App's `version` in its `config.yaml` (patch for fixes, minor for new
    behavior) and add a section at the top of its `CHANGELOG.md`: what Dane will notice,
    in plain words, a few bullets, no em dashes. The CHANGELOG is shown in Home Assistant.
@@ -283,6 +286,11 @@ before Ship. A Ship card says when a change touches GitHub's workflows.
    - Python: `python -m pytest -q -p no:cacheprovider` from the repo root.
    - Cain: `bun test cain/tests` (install Bun if missing).
    - Keeper: `bun test keeper/tests`.
+   - Secrets: `.github/scripts/secrets-scan.sh` before every push, the `secrets` check's own
+     scan over the branch's commits not in main. A finding in a commit not yet pushed is
+     fixed in that commit (rewrite it locally, take the value from the fakes above); never
+     list a new made-up value in `.gitleaksignore` to get past it. That file is only for a
+     value already pushed, under the owner's Nov 19 rule.
    - A change to Cain's managed settings (`cain/rootfs/opt/cain/settings.json`) also needs
      the connector check, `cain/tools/connector-check.sh`, which CI can't run (no signed-in
      account; `cain/docs/connector-check.md`). Cain runs it himself on the live server (the
