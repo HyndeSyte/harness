@@ -10,17 +10,18 @@ import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CloseButton, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/Sheets";
 import { tap } from "./haptics";
-import type { Item } from "./snapshot";
+import type { Board, Item } from "./snapshot";
 import { send as sendToCain } from "./talk";
 import { GUTTER, sideOf, useTheme } from "./theme";
 import { useToast } from "./toast";
 
-export type SheetState = { kind: "item"; item: Item } | { kind: "talk"; item: Item | null; prefill?: string };
+// An item opens with the board it was drawn from, so the sheet says what its row said.
+export type SheetState = { kind: "item"; item: Item; board: Board } | { kind: "talk"; item: Item | null; prefill?: string };
 
 interface SheetApi {
   // Whether the sheet is up: the talk bar steps aside while it is.
   open: boolean;
-  openItem: (item: Item) => void;
+  openItem: (item: Item, board: Board) => void;
   openTalk: (item: Item | null, prefill?: string) => void;
   close: () => void;
 }
@@ -52,7 +53,7 @@ export function SheetProvider({ children, now }: { children: ReactNode; now: Dat
     if (el && typeof el.focus === "function") el.focus({ preventScroll: true });
   }, []);
   const api = useMemo<SheetApi>(
-    () => ({ open: state !== null, openItem: (item) => open({ kind: "item", item }), openTalk: (item, prefill) => open({ kind: "talk", item, prefill }), close }),
+    () => ({ open: state !== null, openItem: (item, board) => open({ kind: "item", item, board }), openTalk: (item, prefill) => open({ kind: "talk", item, prefill }), close }),
     [open, close, state],
   );
   const onSend = useCallback(
@@ -72,7 +73,7 @@ export function SheetProvider({ children, now }: { children: ReactNode; now: Dat
       {children}
       <Host sheetRef={ref} onDismiss={dismissed} onClose={close} dialogKey={state ? `${state.kind}-${key}` : "none"}>
         {state?.kind === "item" ? (
-          <ItemSheet item={state.item} now={now} onTalk={(item) => open({ kind: "talk", item })} />
+          <ItemSheet item={state.item} board={state.board} now={now} onTalk={(item) => open({ kind: "talk", item })} />
         ) : state?.kind === "talk" ? (
           <TalkSheet key={key} item={state.item} prefill={state.prefill} onSend={onSend} />
         ) : null}
