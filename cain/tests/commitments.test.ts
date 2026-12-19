@@ -4,10 +4,11 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { COMMITMENTS_PATH, PENDING_PATH, commitmentState, migrationDryRun, nextBy, overdue, parseCommitments, parseRequest, plan,
+import { COMMITMENTS_PATH, PENDING_PATH, commitmentState, migrationDryRun, nextBy, okDay, overdue, parseCommitments, parseRequest, plan, rowHash,
   type Commitment, type Commitments, type LinkRecords, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { blobSha, cycle, migrateDryRunText, overdueLines } from "../rootfs/opt/cain/record/main.ts";
 import { A, PENDING, rig, sh } from "./rig.ts";
+const sh0 = (cmd: string[]) => sh(cmd, tmpdir());
 
 const AT = new Date("2026-12-19T15:00:00Z");           // 10 AM in his time zone, Saturday Dec 19
 const MADE = "2026-12-19T14:00:00.000Z";
@@ -63,7 +64,7 @@ describe("section 1: every open item holds commitments", () => {
 
   test("the class follows who it waits on: owner is his answer, assistant is the assistant's step", () => {
     expect(run([commit({ waits: "owner" })], files()).reason).toContain("owner-answer");
-    expect(run([commit({ waits: "assistant", step: { type: "owner-answer", text: "his call" } })], files())).toMatchObject({ state: "rejected" });
+    expect(run([commit({ waits: "assistant", step: { type: "owner-answer", text: "his call", question: "Q2" } })], files())).toMatchObject({ state: "rejected" });
     const p = run([commit({ waits: "owner", step: { type: "owner-answer", text: "his call", question: "Q2" } })], files());
     expect(written(p).list[0]).toMatchObject({ waits: "owner", class: "owner", step: { question: "Q2" } });
   });
@@ -129,7 +130,7 @@ describe("section 2: kept only with evidence the keeper checks itself", () => {
   });
 
   test("an owner answer: the link's record of his tap or his message on an ask about the item", () => {
-    const f = files(store([{ step: { type: "owner-answer", text: "his call" }, waits: "owner", class: "owner" }, {}]));
+    const f = files(store([{ step: { type: "owner-answer", text: "his call", question: "Q1" }, waits: "owner", class: "owner" }, {}]));
     const keepIt = (m = ASK) => ({ op: "keep", item: "P33", commitment: "K1", evidence: { type: "owner-answer", message: m } });
     const tap = run([keepIt()], f, { link: link({ [ASK]: ask() }) });
     expect(written(tap).list[0].kept!.evidence).toEqual({ type: "owner-answer", message: ASK, via: "tap", label: "Yes" });
@@ -138,7 +139,7 @@ describe("section 2: kept only with evidence the keeper checks itself", () => {
   });
 
   test("an owner answer is never Cain's word: no record, another item, unanswered, an older ask, or no link refuses", () => {
-    const f = files(store([{ step: { type: "owner-answer", text: "his call" }, waits: "owner", class: "owner" }, {}]));
+    const f = files(store([{ step: { type: "owner-answer", text: "his call", question: "Q1" }, waits: "owner", class: "owner" }, {}]));
     const keepIt = { op: "keep", item: "P33", commitment: "K1", evidence: { type: "owner-answer", message: ASK } };
     expect(run([keepIt], f, { link: link({}) }).reason).toContain("no record");
     expect(run([keepIt], f, { link: link({ [ASK]: ask({ kind: "ship" }) }) }).reason).toContain("isn't one of Cain's asks");
@@ -156,9 +157,9 @@ describe("section 2: kept only with evidence the keeper checks itself", () => {
   });
 
   test("one answer of his counts for one commitment", () => {
-    const f = files(store([{ step: { type: "owner-answer", text: "a" }, waits: "owner", class: "owner", state: "kept",
+    const f = files(store([{ step: { type: "owner-answer", text: "a", question: "Q1" }, waits: "owner", class: "owner", state: "kept",
       kept: { at: MADE, late: false, evidence: { type: "owner-answer", message: ASK, via: "tap" } } } as any,
-    { step: { type: "owner-answer", text: "b" }, waits: "owner", class: "owner" }, {}]));
+    { step: { type: "owner-answer", text: "b", question: "Q1" }, waits: "owner", class: "owner" }, {}]));
     expect(run([{ op: "keep", item: "P33", commitment: "K2", evidence: { type: "owner-answer", message: ASK } }], f, { link: link({ [ASK]: ask() }) }).reason)
       .toContain("already counted for K1");
   });
@@ -208,7 +209,7 @@ describe("section 2: kept only with evidence the keeper checks itself", () => {
 
   test("a commitment's class is fixed when made: keeping or re-dating it never changes it", () => {
     const p = run([{ op: "keep", item: "P33", commitment: "K1", evidence: { type: "owner-tap", message: ASK }, class: "owner" },
-      commit({ redates: "K2", reason: "later", waits: "owner", step: { type: "owner-answer", text: "his call" } })], files(store([{}, {}])),
+      commit({ redates: "K2", reason: "later", waits: "owner", step: { type: "owner-answer", text: "his call", question: "Q3" } })], files(store([{}, {}])),
     { link: link({ [ASK]: ask({ question: "K1", label: "Done" }) }) });
     expect(written(p).list.map((c) => [c.id, c.class])).toEqual([["K1", "assistant"], ["K2", "assistant"], ["K3", "owner"]]);
   });
@@ -231,9 +232,10 @@ describe("release: the owner's tap only", () => {
     const p = run([rel], f, { link: link({ [ASK]: ask({ question: "K1", label: "Release it" }) }) });
     const s = written(p);
     expect(s.list[1]).toMatchObject({ id: "K2", step: { type: "next-named" }, due: "2026-12-20", waits: "assistant", class: "assistant", by: "keeper" });
-    // ... kept once the next commitment is named, from the keeper's own records.
+    // ... kept only on his Done tap (point 3 of the first review), never by naming another commitment.
     const after = files(JSON.stringify(s));
-    const named = run([commit(), { op: "keep", item: "P33", commitment: "K2", evidence: { type: "next-named", commitment: "K3" } }], after);
+    const done = link({ [ASK2]: ask({ question: "K2", label: "Done", posted: AT.getTime() + 60_000 }) });
+    const named = run([commit(), { op: "keep", item: "P33", commitment: "K2", evidence: { type: "owner-tap", message: ASK2 } }], after, { link: done });
     expect(written(named).list.map((c) => [c.id, c.state])).toEqual([["K1", "released"], ["K2", "kept"], ["K3", "outstanding"]]);
     // Released and closed in one request: nothing more is named.
     const closed = run([rel, { op: "row-close", item: "P33", evidence: "let go" }], f, { link: link({ [ASK]: ask({ question: "K1", label: "Release it" }) }) });
@@ -262,13 +264,17 @@ describe("section 4: the overdue count", () => {
     expect(commitmentState(s.list[3], AT)).toBe("kept");
   });
 
-  test("record.sh overdue prints it from the keeper's copy", () => {
+  test("record.sh overdue prints the count from the keeper's status, never the working copy (point 8)", () => {
     const dir = mkdtempSync(join(tmpdir(), "overdue-"));
     mkdirSync(join(dir, "state"), { recursive: true });
-    writeFileSync(join(dir, COMMITMENTS_PATH), JSON.stringify(s));
-    const p = Bun.spawnSync(["bash", resolve(import.meta.dir, "../rootfs/opt/cain/record.sh"), "overdue"], {
-      env: { ...process.env, RECORD_DIR: dir, RECORD_NOW: AT.toISOString(), CAIN_RECORD_MAIN: resolve(import.meta.dir, "../rootfs/opt/cain/record/main.ts"),
-        PATH: `${process.execPath.replace(/\/[^/]+$/, "")}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+    // The working copy says nothing is overdue; the status, from the last round, says three.
+    writeFileSync(join(dir, COMMITMENTS_PATH), store([]));
+    const status = join(dir, "record-holds.json");
+    writeFileSync(status, JSON.stringify({ holds: {}, overdue: overdue(s, AT) }));
+    const sh = (env: Record<string, string> = {}) => Bun.spawnSync(["bash", resolve(import.meta.dir, "../rootfs/opt/cain/record.sh"), "overdue"], {
+      env: { ...process.env, RECORD_DIR: dir, RECORD_HOLDS: status, RECORD_NOW: AT.toISOString(), CAIN_RECORD_MAIN: resolve(import.meta.dir, "../rootfs/opt/cain/record/main.ts"),
+        PATH: `${process.execPath.replace(/\/[^/]+$/, "")}:${process.env.PATH}`, ...env }, stdout: "pipe", stderr: "pipe" });
+    const p = sh();
     expect(p.exitCode).toBe(0);
     expect(p.stdout.toString().trim().split("\n")).toEqual([
       "overdue: 3",
@@ -276,15 +282,43 @@ describe("section 4: the overdue count", () => {
       "K1 P33 due 2026-12-15, 4 days over (assistant): ship the fix",
       "K2 P33 due 2026-12-16, 3 days over (assistant): ship the fix",
     ]);
-    // No store yet: nothing overdue. One that can't be read: said, never a zero.
-    expect(overdueLines(mkdtempSync(join(tmpdir(), "none-")), AT, "America/New_York").text).toBe("overdue: 0");
-    writeFileSync(join(dir, COMMITMENTS_PATH), "{");
-    expect(overdueLines(dir, AT, "America/New_York")).toMatchObject({ code: 1 });
-  });
+    // A failed round marks it stale, and the line says so.
+    writeFileSync(status, JSON.stringify({ holds: {}, overdue: { ...overdue(s, AT), stale: { since: "2026-12-19T16:00:00.000Z", why: "the keeper's round stopped" } } }));
+    expect(overdueLines(status, dir, "origin/main", AT, "America/New_York").text.split("\n")[0])
+      .toBe("overdue: 3 (stale: the keeper's round stopped at 2026-12-19T16:00:00.000Z; this is the count from 2026-12-19T15:00:00.000Z)");
+    // An error in the status (a store gone missing): said, never a zero.
+    writeFileSync(status, JSON.stringify({ holds: {}, overdue: { error: "state/commitments.json is missing, though it held 3 commitment(s)", at: AT.toISOString() } }));
+    expect(overdueLines(status, dir, "origin/main", AT, "America/New_York")).toMatchObject({ code: 1, text: expect.stringContaining("is missing") });
+    // No status yet: from the last pushed revision, not the working copy.
+    const r = rig({ [PENDING_PATH]: PENDING, [COMMITMENTS_PATH]: JSON.stringify(s) });
+    sh0(["git", "clone", "--quiet", r.remote, join(dir, "copy")]);
+    writeFileSync(join(dir, "copy", COMMITMENTS_PATH), store([]));
+    const none = overdueLines(join(dir, "absent.json"), join(dir, "copy"), "origin/main", AT, "America/New_York");
+    expect(none.code).toBe(0);
+    expect(none.text.split("\n")[0]).toBe("overdue: 3");
+    expect(none.text).toContain("from the last pushed revision (origin/main)");
+  }, 30_000);
+
+  test("a failed round marks the count stale in the status; the next good round clears it (point 8)", () => {
+    const r = rig({ [PENDING_PATH]: PENDING, [COMMITMENTS_PATH]: store([{ due: "2026-12-15" }]) });
+    r.at(AT);
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(r.kept().overdue).toMatchObject({ count: 1 });
+    expect(r.kept().overdue.stale).toBeUndefined();
+    const remote = r.cfg.remote;
+    r.cfg.remote = join(r.root, "gone.git");
+    sh0(["git", "-C", r.cfg.dir, "remote", "set-url", "origin", r.cfg.remote]);
+    expect(cycle(r.cfg).ok).toBe(false);
+    expect(r.kept().overdue).toMatchObject({ count: 1, stale: { why: expect.any(String) } });
+    r.cfg.remote = remote;
+    sh0(["git", "-C", r.cfg.dir, "remote", "set-url", "origin", remote]);
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(r.kept().overdue.stale).toBeUndefined();
+  }, 30_000);
 
   test("the keeper writes it into its status at the end of each round, and keeps with the link's records", () => {
     const r = rig({ [PENDING_PATH]: PENDING, [COMMITMENTS_PATH]: store([{ due: "2026-12-15" }, { item: "P06", due: "2026-12-10" },
-      { step: { type: "owner-answer", text: "his call" }, waits: "owner", class: "owner" }]) });
+      { step: { type: "owner-answer", text: "his call", question: "Q1" }, waits: "owner", class: "owner" }]) });
     r.at(AT);
     const linkFile = join(r.root, "pi/link-state.json");
     writeFileSync(linkFile, JSON.stringify({ messages: { [ASK]: ask() } }));
@@ -344,4 +378,224 @@ describe("section 8: the migration's dry run", () => {
     expect(sh(["git", "status", "--porcelain"], r.cfg.dir).trim()).toBe("");
     expect(readFileSync(join(r.cfg.dir, PENDING_PATH), "utf8")).toBe(P);
   }, 30_000);
+});
+
+// The first outside review of this part (pull request 249): one test, at least, for each point.
+describe("the first review's fixes", () => {
+  const without = (id: string, text = PENDING) => text.split("\n").filter((l) => !l.startsWith(`| ${id} `)).join("\n");
+  const put = (content: string) => ({ op: "put", path: PENDING_PATH, content, base: blobSha(PENDING) });
+
+  test("1: add, commit and row-close in one request is refused: every item open at any point is checked", () => {
+    const add = { op: "row-add", item: "P45", cells: { Item: "New thing", Who: "Cain", "Next step": "start" } };
+    const p = run([add, commit({ item: "P45" }), { op: "row-close", item: "P45", evidence: "done" }], files());
+    expect(p).toMatchObject({ state: "rejected", reason: expect.stringContaining("P45 still holds outstanding commitments (K1)") });
+    // The same with nothing promised on it closes.
+    expect(run([add, { op: "row-close", item: "P45", evidence: "done" }], files()).state).toBe("ok");
+  });
+
+  test("1: a whole-file put that drops a row with an outstanding commitment is refused, also one made in the same request", () => {
+    expect(run([commit(), put(without("P33"))], files())).toMatchObject({ state: "rejected", reason: expect.stringContaining("P33 still holds") });
+    expect(run([put(without("P33"))], files(store([{}])))).toMatchObject({ state: "rejected", reason: expect.stringContaining("P33 still holds") });
+  });
+
+  test("1: moving a row to another section, or changing its id, is closing it", () => {
+    const row = PENDING.split("\n").find((l) => l.startsWith("| P33 "))!;
+    const moved = without("P33").replace("## Done", ["## Later", "", "| ID | Item | Who | Next step | Waits for | Done when | Since |", "|---|---|---|---|---|---|---|", row, "", "## Done"].join("\n"));
+    expect(run([put(moved)], files(store([{}])))).toMatchObject({ state: "rejected", reason: expect.stringContaining("P33 still holds") });
+    const renamed = PENDING.replace("| P33 |", "| P33X |");
+    expect(run([put(renamed)], files(store([{}])))).toMatchObject({ state: "rejected", reason: expect.stringContaining("P33 still holds") });
+    // A row reopened by a put and closed again in one request is checked too.
+    const reopened = PENDING.replace("| P06 Turkey harvest block on Gmail: made by the specialist 7:26 AM | Nov 10 |\n", "")
+      .replace("| P44 |", "| P06 | Turkey | Cain | x | | y | Nov 10 |\n| P44 |");
+    expect(run([put(reopened), commit({ item: "P06" }), { op: "row-close", item: "P06", evidence: "z" }], files()))
+      .toMatchObject({ state: "rejected", reason: expect.stringContaining("P06 still holds") });
+  });
+
+  const gated = () => files(store([{ item: "P44", step: { type: "gate-closed", text: "after P33", gate: "P33" } }, { item: "P44" }]));
+  const keepGate = { op: "keep", item: "P44", commitment: "K1", evidence: { type: "gate-closed" } };
+
+  test("2: gate evidence is judged on the request's final record: close the gate, keep, restore it is refused", () => {
+    const p = run([{ op: "row-close", item: "P33", evidence: "x" }, keepGate, put(PENDING)], gated());
+    expect(p).toMatchObject({ state: "rejected", reason: expect.stringContaining("K1's gate P33 isn't closed in the record this request leaves") });
+  });
+
+  test("2: a gate dropped from Open without reaching Done, or only mentioned elsewhere, isn't closed", () => {
+    expect(run([put(without("P33")), keepGate], gated())).toMatchObject({ state: "rejected", reason: expect.stringContaining("isn't closed in the record (a row in Done)") });
+    const mentioned = without("P33").replace("## Done", "P33 is finished, by the way.\n\n## Done");
+    expect(run([put(mentioned), keepGate], gated())).toMatchObject({ state: "rejected", reason: expect.stringContaining("isn't closed") });
+    // Closed for real: its row in Done.
+    expect(run([{ op: "row-close", item: "P33", evidence: "x" }, keepGate], gated()).state).toBe("ok");
+  });
+
+  test("2: a gate-closed commitment is made only on a gate that is open", () => {
+    expect(run([commit({ item: "P44", step: { type: "gate-closed", text: "x", gate: "P06" } })], files()))
+      .toMatchObject({ state: "rejected", reason: expect.stringContaining("isn't another open item") });
+  });
+
+  test("3: the keeper's name-the-next commitment is kept only by his Done tap; naming another can't clear it", () => {
+    const s0 = store([{ state: "released", released: { at: MADE, message: ASK3 } } as any,
+      { step: { type: "next-named", text: "name the next commitment, after his release" }, by: "keeper", due: "2026-12-20" }]);
+    // The old next-named evidence is gone from the request format.
+    expect(run([commit(), { op: "keep", item: "P33", commitment: "K2", evidence: { type: "next-named", commitment: "K3" } }], files(s0)))
+      .toMatchObject({ state: "parse", reason: expect.stringContaining("Done tap") });
+    // Naming the next commitment alone leaves it outstanding.
+    const named = written(run([commit()], files(s0)));
+    expect(named.list.map((c) => [c.id, c.state])).toEqual([["K1", "released"], ["K2", "outstanding"], ["K3", "outstanding"]]);
+    // Cain's word of any kind is refused; his Done tap keeps it.
+    expect(run([{ op: "keep", item: "P33", commitment: "K2", evidence: { type: "owner-answer", message: ASK } }], files(JSON.stringify(named)),
+      { link: link({ [ASK]: ask() }) }).reason).toContain("kept only with owner-tap evidence");
+    const ok = run([{ op: "keep", item: "P33", commitment: "K2", evidence: { type: "owner-tap", message: ASK } }], files(JSON.stringify(named)),
+      { link: link({ [ASK]: ask({ question: "K2", label: "Done", posted: AT.getTime() + 60_000 }) }) });
+    expect(written(ok).list[1]).toMatchObject({ state: "kept", kept: { evidence: { type: "owner-tap", label: "Done" } } });
+  });
+
+  test("4: an invalid date is a validation error, never a throw: request, store and dry run", () => {
+    for (const due of ["2026-13-01", "2026-02-30", "2026-00-10", "2026-12-32"]) {
+      expect(okDay(due)).toBe(false);
+      expect(() => run([commit({ due })], files())).not.toThrow();
+      expect(run([commit({ due })], files())).toMatchObject({ state: "parse", reason: expect.stringContaining("due must be a date") });
+      expect(() => parseCommitments(store([{ due }]))).not.toThrow();
+      expect(parseCommitments(store([{ due }]))).toBeNull();
+    }
+    expect(okDay("2028-02-29")).toBe(true);
+    const P = PENDING.replace("| P44 | Calendar specialist fails his plain commands | Build | Hold the Build until P33 lifts | after P33 |",
+      "| P44 | Calendar specialist fails his plain commands | Build | File by 2026-13-01, or Feb 30 | after P33 |");
+    expect(() => migrationDryRun(P, parseCommitments(null)!, AT)).not.toThrow();
+    const l = migrationDryRun(P, parseCommitments(null)!, AT).lines.find((x) => x.item === "P44")!;
+    expect(l).toMatchObject({ date: "none", commitment: { due: "2026-12-26" } });
+  });
+
+  test("5: an owner-answer step carries its question, never a commitment's id", () => {
+    expect(run([commit({ waits: "owner", step: { type: "owner-answer", text: "his call" } })], files()))
+      .toMatchObject({ state: "parse", reason: expect.stringContaining("names its question") });
+    expect(run([commit({ waits: "owner", step: { type: "owner-answer", text: "his call", question: "K2" } })], files()))
+      .toMatchObject({ state: "parse", reason: expect.stringContaining("commitment's id") });
+    // One kept from before without a question can't be kept by any answer: it is re-dated with one.
+    const f = files(store([{ step: { type: "owner-answer", text: "his call" }, waits: "owner", class: "owner" }, {}]));
+    expect(run([{ op: "keep", item: "P33", commitment: "K1", evidence: { type: "owner-answer", message: ASK } }], f, { link: link({ [ASK]: ask() }) }).reason)
+      .toContain("names no question");
+  });
+
+  test("5: his Release tap on one commitment cited to keep another is refused, and stays usable for its own release", () => {
+    const f = files(store([{}, { step: { type: "owner-answer", text: "his call", question: "K1" }, waits: "owner", class: "owner" } as any,
+      { step: { type: "owner-answer", text: "his call", question: "Q1" }, waits: "owner", class: "owner" }, {}]));
+    const l = link({ [ASK]: ask({ question: "K1", label: "Release it" }) });
+    // Even a commitment that (from before) names K1 as its question doesn't take K1's tap as an answer.
+    expect(run([{ op: "keep", item: "P33", commitment: "K2", evidence: { type: "owner-answer", message: ASK } }], f, { link: l }).reason)
+      .toContain("K1's keep or release tap");
+    expect(run([{ op: "keep", item: "P33", commitment: "K3", evidence: { type: "owner-answer", message: ASK } }], f, { link: l }).reason)
+      .toContain("keep or release tap");
+    expect(run([{ op: "keep", item: "P33", commitment: "K4", evidence: { type: "owner-tap", message: ASK } }], f, { link: l }).reason)
+      .toContain("isn't question K4");
+    const rel = run([{ op: "commit-release", item: "P33", commitment: "K1", tap: ASK }], f, { link: l });
+    expect(written(rel).list[0]).toMatchObject({ state: "released", released: { message: ASK } });
+  });
+
+  test("6: the release fallback is due the next local calendar day, across both clock changes", () => {
+    const at = (iso: string) => new Date(iso);
+    const cases: [string, string][] = [
+      ["2026-03-08T04:30:00Z", "2026-03-08"],   // 11:30 PM Mar 7 (EST); clocks go forward that night
+      ["2026-03-08T06:30:00Z", "2026-03-09"],   // 1:30 AM Mar 8 (EST), just before the change
+      ["2026-11-01T04:30:00Z", "2026-11-02"],   // 12:30 AM Nov 1 (EDT); clocks go back that night
+      ["2026-11-01T06:30:00Z", "2026-11-02"],   // 1:30 AM Nov 1, the second time (EST)
+    ];
+    for (const [when, due] of cases) {
+      const t = at(when);
+      const f = files(store([{ made: "2026-01-01T00:00:00.000Z" }]));
+      const p = run([{ op: "commit-release", item: "P33", commitment: "K1", tap: ASK }], f,
+        { at: t, link: link({ [ASK]: ask({ question: "K1", label: "Release it", posted: t.getTime() - 60_000 }) }) });
+      expect([when, written(p).list[1].due]).toEqual([when, due]);
+    }
+  });
+
+  test("7: once the store has existed, a missing or shrunken one refuses closes and commitment ops", () => {
+    const seen = { next: 4, count: 3 };
+    const go = (ops: any[], f: Record<string, string>) => plan(parseRequest(JSON.stringify({ id: "req-r7", from: "cain", kind: "change", summary: "s", ops })).req!,
+      tree(f), { at: AT, tz: "America/New_York", link: null, storeSeen: seen });
+    expect(go([commit()], files())).toMatchObject({ state: "rejected", reason: expect.stringContaining("is missing, though it held 3") });
+    expect(go([{ op: "row-close", item: "P11", evidence: "x" }], files())).toMatchObject({ state: "rejected", reason: expect.stringContaining("no item closes") });
+    const shrunk = store([{}]);
+    expect(go([commit()], files(shrunk))).toMatchObject({ state: "rejected", reason: expect.stringContaining("can't be read") });
+    expect(go([{ op: "row-close", item: "P11", evidence: "x" }], files(shrunk)).state).toBe("rejected");
+    // The store as last seen (or grown) works.
+    expect(go([commit()], files(store([{}, {}, {}]))).state).toBe("ok");
+    // Edits that close nothing still go through.
+    expect(go([{ op: "row", item: "P11", base: rowHash(PENDING.split("\n").find((l) => l.startsWith("| P11 "))!), set: { "Next step": "y" } }], files()).state).toBe("ok");
+  });
+
+  test("7: the keeper records the store in its /data state; a store deleted behind it is an error in the status", () => {
+    const r = rig({ [PENDING_PATH]: PENDING, [COMMITMENTS_PATH]: store([{}, { item: "P11" }]) });
+    r.at(AT);
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(r.kept().commitments).toEqual({ next: 3, count: 2 });
+    r.cain({ id: "cain-c7", ops: [commit({ item: "P44" })] });
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(r.kept().commitments).toEqual({ next: 4, count: 3 });
+    // Someone deletes it on GitHub.
+    r.pull(); r.g("rm", "--quiet", COMMITMENTS_PATH); r.g("commit", "--quiet", "-m", "gone"); r.g("push", "--quiet", "origin", "HEAD:main");
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(r.kept().overdue).toMatchObject({ error: expect.stringContaining("is missing, though it held 3") });
+    expect(r.kept().commitments).toEqual({ next: 4, count: 3 });
+    r.cain({ id: "cain-c7-close", ops: [{ op: "row-close", item: "P11", evidence: "x" }] });
+    cycle(r.cfg);
+    expect(r.states("cain-c7-close")).toEqual(["rejected"]);
+  }, 30_000);
+
+  test("9: the dry run reads both files from one revision, HEAD, not the working copy, and the fixture covers owner, gate and no-date rows", () => {
+    const P = [
+      "# Pending", "", "## Open", "",
+      "| ID | Item | Who | Next step | Waits for | Done when | Since |",
+      "|---|---|---|---|---|---|---|",
+      "| P11 | Calendar watch | Build | Waiting on Dane (Ship) | | Both alert | Nov 7 |",
+      "| P33 | Trust boundary | Cain | Finish the drills by Dec 22 | | Drills pass | Nov 10 |",
+      "| P44 | Plain commands | Cain | Hold until P33 lifts | after P33 | Found by Dec 23 | Nov 11 |",
+      "| P45 | Vet | Cain | Book it | after the vet visit, see P06 | Booked | Nov 12 |",
+      "| P50 | Fence quotes | Cain | Call the second fencer | | Quote in hand | Dec 1 |",
+      "", "## Done", "", "| Item | Date |", "|---|---|", "| P06 Turkey block | Nov 10 |", "",
+    ].join("\n");
+    const r = rig({ [PENDING_PATH]: P });
+    r.at(AT);
+    cycle(r.cfg);
+    // The working copy moves on after HEAD: the dry run doesn't see it.
+    writeFileSync(join(r.cfg.dir, PENDING_PATH), P.replace("| P50 |", "| P51 | x | Cain | y | | z | Dec 2 |\n| P50 |"));
+    writeFileSync(join(r.cfg.dir, COMMITMENTS_PATH), "not json");
+    const out = migrateDryRunText(r.cfg.dir, AT, "America/New_York");
+    expect(out.code).toBe(0);
+    const head = sh(["git", "rev-parse", "HEAD"], r.cfg.dir).trim();
+    const lines = out.text.split("\n");
+    expect(lines[0]).toStartWith(`dry run against record revision ${head}: 5 open item(s)`);
+    const by = Object.fromEntries(lines.slice(1).map((l) => JSON.parse(l)).map((l) => [l.item, l]));
+    expect(Object.keys(by)).toEqual(["P11", "P33", "P44", "P45", "P50"]);
+    expect(by.P11).toMatchObject({ commitment: { step: { type: "owner-answer" }, waits: "owner" }, triage: true, note: expect.stringContaining("its question is named") });
+    expect(by.P44.commitment).toMatchObject({ step: { type: "gate-closed", gate: "P33" }, due: "2026-12-23" });
+    // "after the vet visit, see P06": no open row named, so no gate (P06 is closed).
+    expect(by.P45.commitment.step.type).toBe("outcome-recorded");
+    expect(by.P50).toMatchObject({ date: "none", triage: true, commitment: { due: "2026-12-26" } });
+    // A store the keeper's status says existed, missing at HEAD: refused.
+    expect(migrateDryRunText(r.cfg.dir, AT, "America/New_York", { next: 2, count: 1 })).toMatchObject({ code: 1 });
+  }, 30_000);
+
+  test("10: a tap logged after the round's link read is looked for again once before any refusal", () => {
+    const f = files(store([{}, {}]));
+    const keepIt = { op: "keep", item: "P33", commitment: "K1", evidence: { type: "owner-tap", message: ASK } };
+    const req = parseRequest(JSON.stringify({ id: "req-r10", from: "cain", kind: "change", summary: "s", ops: [keepIt] })).req!;
+    let reads = 0;
+    const later = link({ [ASK]: ask({ question: "K1", label: "Done" }) });
+    expect(plan(req, tree(f), { at: AT, tz: "America/New_York", link: link({}), relink: () => { reads++; return later; } }).state).toBe("ok");
+    expect(reads).toBe(1);
+    reads = 0;
+    expect(plan(req, tree(f), { at: AT, tz: "America/New_York", link: link({}), relink: () => { reads++; return link({}); } }))
+      .toMatchObject({ state: "rejected", reason: expect.stringContaining("no record") });
+    expect(reads).toBe(1);
+    // Unreadable on the second read too: a conflict, sent again.
+    expect(plan(req, tree(f), { at: AT, tz: "America/New_York", link: link({}), relink: () => null }).state).toBe("conflict");
+  });
+
+  test("11: CI's names-and-imports check covers the record keeper, and proves it with a planted undefined name", () => {
+    const cfgText = readFileSync(resolve(import.meta.dir, "../tsconfig.check.json"), "utf8").replace(/^\s*\/\/.*$/gm, "");
+    expect(JSON.parse(cfgText).include).toContain("rootfs/opt/cain/**/*.ts");
+    const wf = readFileSync(resolve(import.meta.dir, "../../.github/workflows/tests.yml"), "utf8");
+    expect(wf).toContain("cain/rootfs/opt/cain/record/names-canary.ts");
+    expect(wf).toContain(String.raw`grep -qE "^cain/rootfs/opt/cain/record/names-canary\.ts\([0-9,]+\): error TS2304" /tmp/tsc-canary.txt`);
+  });
 });

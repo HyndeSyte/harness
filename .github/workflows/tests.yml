@@ -65,6 +65,12 @@ jobs:
           mkdir -p /tmp/tscheck && cd /tmp/tscheck && printf '{"private": true}\n' > package.json
           bun add -d typescript@5.9.3 @types/bun@1.3.1 >/dev/null
           cd "$GITHUB_WORKSPACE"
+          # The check must catch an undefined name in the record keeper (Cain 0.31.0): a planted one fails it.
+          printf 'export const canary = notDefinedAnywhere;\n' > cain/rootfs/opt/cain/record/names-canary.ts
+          /tmp/tscheck/node_modules/.bin/tsc -p cain/tsconfig.check.json > /tmp/tsc-canary.txt || true
+          rm -f cain/rootfs/opt/cain/record/names-canary.ts
+          grep -qE "^cain/rootfs/opt/cain/record/names-canary\.ts\([0-9,]+\): error TS2304" /tmp/tsc-canary.txt \
+            || { echo "the names check missed an undefined name planted in the record keeper"; exit 1; }
           /tmp/tscheck/node_modules/.bin/tsc -p cain/tsconfig.check.json > /tmp/tsc.txt || true
           # TS2300 (a name declared twice, two imports of one name included) and TS2440 (an import that clashes
           # with a local name) are gated too (Cain 0.19.2): Bun binds one of the two silently. The one exception is
