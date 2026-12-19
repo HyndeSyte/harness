@@ -137,11 +137,22 @@ are mostly hand counts", v12). This design adds the measurement and makes it act
   evidence (its id, section 2), his confirm tap on a listed reply from the party, or his release. An
   approval binds to the current dependency and request version; both are rechecked before that send
   commitment is created and again immediately before sending.
-- **A reply holds the nudge.** If the pre-send recheck, run immediately before sending, finds any
-  inbound message from the party logged since the request message (in the thread or not), the keeper
-  does not send the approved nudge. It marks the send commitment held and lists the reply in the digest
-  with the held nudge beside it, in the request's group (never collapsed, section 9). He either confirms
-  the reply, which settles the send commitment and ends the dependency, or taps to send the nudge anyway.
+- **A reply holds the nudge, within a defined scope.** His approval tap, and any "send anyway" tap,
+  records the ids of the inbound messages from the party visible to him at that tap. The pre-send
+  recheck holds the nudge only for a message from the party, not classed as automatic (section 9),
+  logged after those ids: newer and unreviewed. A message he already saw at one of those taps never
+  holds it again. The recheck and the send run as one keeper step against the mail log's latest id:
+  the step reads that id, checks every message up to it, and sends only if it is still the latest id
+  at the send, repeating the check otherwise, so nothing can arrive between them unchecked.
+- **One decision per held request.** On a hold the keeper marks the send commitment held and shows one
+  decision in the request's group (never collapsed, section 9): every message that triggered the hold
+  together, with the held nudge beside it, counted once against the daily budget. He either confirms
+  the reply, which settles the send commitment and ends the dependency, or taps "send anyway", which
+  records the visible ids as above and sends the nudge through the same one-step recheck.
+- **A held send waits on him.** While held, the send commitment waits on the owner: it is excluded
+  from the assistant's overdue count (section 4) and from the stop rule (section 6), and shown on its
+  own line, with its age, on Home and in the digest. A "send anyway" tap returns it to the assistant,
+  due the next day.
 - **No reply ends anything by itself.** Every inbound reply from the party, logged by the link or mail
   log on arrival, in the thread of the outstanding request's message or not, is listed in the digest's
   reply list (section 9) and ends nothing: the chase stays outstanding (and overdue once its
@@ -170,7 +181,7 @@ are mostly hand counts", v12). This design adds the measurement and makes it act
   missed commitments counts two, and a missed commitment counts whether its item is open or closed,
   until it is kept or released (section 2). It is worked out by the keeper's code from the record
   alone, published in the snapshot beside the moving count, and shown on Home. Cain's words in a
-  status line never change it.
+  status line never change it. A held send (section 3) is not in it: it waits on the owner.
 - **A scheduled sweep in the keeper**, independent of the assistant, computes overdue at least hourly
   and stamps the computation time into the signed snapshot.
 - The app flags a snapshot whose computation time is older than a set threshold as **stale**, so an
@@ -206,7 +217,8 @@ are mostly hand counts", v12). This design adds the measurement and makes it act
 ## 6. Life before the harness (the stop rule, applied)
 
 **The freeze.** While any overdue commitment of the owner or assistant class (section 3, fixed when it
-was made) sits outside Dry dock, Cain starts no new Build of his own fixes. Installs and his taps are
+was made) sits outside Dry dock, Cain starts no new Build of his own fixes. A held send (section 3)
+waits on the owner and never counts toward it. Installs and his taps are
 untouched. Reassigning the item, closing it by any path that bypassed section 2, or re-dating never
 lifts it.
 
@@ -260,8 +272,10 @@ rejects any change unrelated to it, inside the named files too.
 - **An alarm claim.** No re-run and no automatic path. At admission the keeper records the alarm's
   current state and its last firing time and shows them beside the request for his tap; it refuses the
   claim automatically if the alarm has been clear longer than its own clear window, unless he taps to
-  override. At Ship the named-files diff check and the outside review still apply; his Ship tap
-  replaces only the pass condition. The Ship record shows his two taps against the alarm claim.
+  override. An alarm with no defined clear window always needs his override tap at admission. At Ship
+  the named-files diff check and the outside review still apply; his Ship tap replaces only the pass
+  condition, and the alarm's current state and last firing time are shown beside that tap too. The
+  Ship record shows his two taps against the alarm claim.
 
 A claim that fails its path is refused as an exemption Build. Anything the keeper can't link or bound
 (a failure it can't find, an item not linked by its id, a scope it can't establish from the failure)
@@ -320,18 +334,23 @@ Existing approvals are unchanged.
 - **One morning digest.** First, any emergency claim on its own line, then any other exemption
   claims, with their evidence and named files (section 6). Then yesterday's overdue count and today's,
   so a rising count is seen, stale and unchecked lines, the day's re-dates and closes, the batched close
-  taps (section 2), the reply list (below; sections 2, 3), and the "stuck on a third party" line
-  (section 3).
+  taps (section 2), held sends with their ages (section 3), the reply list (below; sections 2, 3), and
+  the "stuck on a third party" line (section 3).
 - **The reply list.** His tap stays the only thing that ends anything (sections 2, 3), but the list is
   ranked and batched, grouped by outstanding request. Within a request's group, human replies in the
-  request's thread come first, each asking for his confirm tap. Mail marked as automatic (an
-  Auto-Submitted or Precedence header, or a matched out-of-office pattern) goes in one collapsed group,
-  "automatic replies, no action unless you open it", which asks no tap and does not count against the
-  3 a day. Off-thread mail with no reference to a request is there to open but asks for no tap.
+  request's thread come first, each asking for his confirm tap. After them come off-thread human
+  messages from a party with that outstanding request, each also asking for his confirm tap in that
+  group; one that references the request ranks before one that doesn't. A held nudge is one decision
+  in its group, all its triggering messages together (section 3). Mail is classed as automatic by
+  header value only: Auto-Submitted with any value other than "no", Precedence bulk, list or junk, or a
+  matched out-of-office pattern; ambiguous mail stays visible as human mail. Automatic mail never holds
+  a nudge: it goes in one collapsed group, "automatic replies, no action unless you open it", as
+  information beside any still-scheduled nudge, asks no tap and does not count against the 3 a day.
 - **The noise budget.** At most 3 taps asked of him a day, plus urgent exceptions: a deadline inside
   48 hours, money, safety, or something broken now. Asks over the cap queue visibly in the next
   digest, with a count. An unchanged question is never asked again before its next check. Approval
-  asks for outside nudges (section 3) count toward it. The batched close line (section 2) is one ask:
+  asks for outside nudges (section 3) count toward it, and each held request counts once, however many
+  messages triggered it. The batched close line (section 2) is one ask:
   approving it, with any exclusions, counts as one tap toward the 3. The migration release batch
   (section 8) is outside the cap.
 
@@ -358,7 +377,7 @@ The rules here are reviewed after two weeks against that baseline.
 | Principle 4, does not fail silently | A stall is a number of overdue commitments on Home and in the digest; the keeper's own sweep runs without Cain, a stale snapshot is flagged, a plain line out of date with the item's steps, commitments or dates is shown as not fresh and counted in stale lines, and a dedicated outside check pages him when the sweep's success ping stops, with nothing in the house alive (2, 4, 9). |
 | Stop rule, overdue promise | Section 6 is that rule, enforced in code at Build admission; a re-date, a reassignment or a close never lifts it, since a commitment's class is fixed when made (2, 3). |
 | Continuous improvement, fix a shown cause and check its effect | Section 0 is the cause; section 10's weekly measures against the Dec 18 baseline are the check, reviewed after two weeks. |
-| Guardrail 7, nothing changes what judges it | The count and the sweep live in keeper and exporter code, which change only through review and his Ship tap. Only a typed step whose evidence the keeper checks in its own or the link's records, matched to the promise and, for an outcome, not written by the assistant, keeps a commitment; notes, cosmetic edits, re-dates, reassignment and closing clear nothing (2, 3). An exemption is linked by id to a named failure recorded before it, names the files it may touch (never the failing check's own definition, nor an alarm's definition), is refused after a fresh Next step change, and at Ship its diff is held to those files and reviewed against the failure. A failing-check claim is refused when the check already passes at admission, and ships only when that check, pinned to its pre-Build version, passes on the new head. An alarm claim has no re-run: admission records and shows the alarm's state and last firing beside his tap and refuses one clear longer than its own clear window unless he overrides, and his Ship tap replaces only the pass condition, both taps on the Ship record. Anything unverifiable needs his tap first (6). Migration writes only the reviewed diff (8). |
+| Guardrail 7, nothing changes what judges it | The count and the sweep live in keeper and exporter code, which change only through review and his Ship tap. Only a typed step whose evidence the keeper checks in its own or the link's records, matched to the promise and, for an outcome, not written by the assistant, keeps a commitment; notes, cosmetic edits, re-dates, reassignment and closing clear nothing (2, 3). An exemption is linked by id to a named failure recorded before it, names the files it may touch (never the failing check's own definition, nor an alarm's definition), is refused after a fresh Next step change, and at Ship its diff is held to those files and reviewed against the failure. A failing-check claim is refused when the check already passes at admission, and ships only when that check, pinned to its pre-Build version, passes on the new head. An alarm claim has no re-run: admission records and shows the alarm's state and last firing beside his tap and refuses one clear longer than its own clear window unless he overrides, an alarm with no defined clear window always needs his override, and his Ship tap, with the alarm's state and last firing shown beside it, replaces only the pass condition, both taps on the Ship record. Anything unverifiable needs his tap first (6). Migration writes only the reviewed diff (8). |
 | Guardrails 1 to 3, 5, 8 | Unchanged: no installs, sends, spending or calendar writes without his tap; every outside nudge, in any name, needs his approval, and an unapproved one is never sent (3). |
 
 ## 12. Not in this design
@@ -376,7 +395,8 @@ The owner asked for more review rounds on Dec 19, and this version adds the line
 A fourth round on Dec 19 left six serious findings; the owner asked for more rounds until no holes;
 this version answers them. A fifth round on Dec 19 left five serious findings; this version answers
 them. A sixth round on Dec 19 left four serious findings; this version answers them. Rounds seven and
-eight on Dec 19 led to removing the automatic reply and alarm paths and to this version.
+eight on Dec 19 led to removing the automatic reply and alarm paths and to this version. A ninth round
+on Dec 19 left one serious finding; this version answers it.
 
 - **Round 1**, three reviewers, read a summary of the design, not this file. The first revision adopted
   their points: re-dates can't erase a stall, gates open safely, someone hears about it, migration
