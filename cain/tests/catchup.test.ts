@@ -19,7 +19,14 @@ function waitingAt(o: { now: { t: number }; cap?: string[]; clash?: Clash[] | nu
   const log = changeLog(file, () => {});
   const w = new Waiting({ log, now: () => o.now.t, atCap: (p) => (o.cap ?? []).includes(p),
     clashes: async () => { if (o.clash === null) throw new Error("git didn't answer"); return { found: o.clash ?? [], unread: [] }; },
-    landedHead: (h) => (o.landed ?? []).includes(h), ...(o.pulls ? { pull: async (p: string) => o.pulls![p] ?? null } : {}) });
+    landedHead: (h) => (o.landed ?? []).includes(h), pull: async (p: string) => (o.pulls ?? auto)[p] ?? null });
+  // Without pulls of its own, GitHub's head is the one each ready or ok end names (review round 1, point 4).
+  const auto: Record<string, Pull> = {};
+  const command = w.command.bind(w);
+  w.command = async (b: any) => {
+    if (!o.pulls && b?.head && (b.what === "ready" || (b.what === "end" && b.result === "ok"))) auto[b.pr] = { head: b.head, state: "open", merged: false };
+    return command(b);
+  };
   return { w, log, file };
 }
 
@@ -147,7 +154,8 @@ describe("the landing order", () => {
   test("a clash read that runs past its time lets the card go, saying the order was not checked", async () => {
     const now = { t: Date.UTC(2026, 11, 20, 15) };
     const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
-    const w = new Waiting({ log: changeLog(file, () => {}), now: () => now.t, atCap: (p) => p === pr(7), clashes: () => new Promise(() => {}) });
+    const w = new Waiting({ log: changeLog(file, () => {}), now: () => now.t, atCap: (p) => p === pr(7), clashes: () => new Promise(() => {}),
+      pull: async () => ({ head: SHA2, state: "open", merged: false }) });
     await w.command({ what: "ready", pr: pr(7), head: SHA2 });
     const r = rig({ extra: { waiting: w, onlyMainMs: 30 } });
     const a = (await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any;
@@ -323,5 +331,50 @@ describe("a change stops waiting", () => {
       const r = rig({ extra: { waiting: w } });
       expect(((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).status).toBe("posted");
     }
+  });
+});
+
+// Review round 1, point 4: only this repository's pull requests, only their real heads, and a file that doesn't grow for ever.
+describe("what keeper.sh change takes", () => {
+  test("a pull request in another repository is refused", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w, log } = waitingAt({ now });
+    for (const what of ["ready", "start", "held", "drop", "installed"])
+      expect(await w.command({ what, pr: "https://github.com/someone/else/pull/6", head: SHA1, why: "x" }))
+        .toEqual({ status: "refused", said: "keeper.sh change is only for pull requests in HyndeSyte/harness" });
+    expect(log.read()).toEqual([]);
+  });
+
+  test("ready keeps a head only when it is the pull request's actual head on GitHub", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const pulls: Record<string, Pull | null> = { [pr(6)]: { head: SHA2, state: "open", merged: false }, [pr(7)]: null,
+      [pr(8)]: { head: SHA1, state: "closed", merged: false } };
+    const { w, log } = waitingAt({ now, pulls });
+    expect((await w.command({ what: "ready", pr: pr(6), head: SHA1 })).said).toContain(`${SHA1} isn't that pull request's head on GitHub (its head is ${SHA2})`);
+    expect((await w.command({ what: "ready", pr: pr(7), head: SHA1 })).said).toContain("couldn't be read");
+    expect((await w.command({ what: "ready", pr: pr(8), head: SHA1 })).said).toContain("isn't open");
+    expect(log.read()).toEqual([]);
+    expect((await w.command({ what: "ready", pr: pr(6), head: SHA2 })).status).toBe("ok");
+    expect(log.read().map((l) => [l.event, l.head])).toEqual([["ready", SHA2]]);
+  });
+
+  test("the lines of changes landed or dropped over 30 days ago are left out on write", async () => {
+    const day = 86_400_000;
+    const now = { t: Date.UTC(2026, 10, 1, 12) };
+    const { w, log } = waitingAt({ now });
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    await w.moved(pr(6), SHA1);                                       // pr 6 lands on Nov 1
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    await w.command({ what: "drop", pr: pr(7) });                     // pr 7 dropped on Nov 1
+    await w.command({ what: "ready", pr: pr(8), head: SHA3 });        // pr 8 still waits
+    now.t += 20 * day;
+    await w.command({ what: "ready", pr: pr(9), head: SHA4 });
+    await w.command({ what: "drop", pr: pr(9) });                     // pr 9 dropped on Nov 21
+    expect(new Set(log.read().map((l) => l.pr))).toEqual(new Set([pr(6), pr(7), pr(8), pr(9)]));
+    now.t += 11 * day;
+    await w.command({ what: "installed", pr: pr(5) });
+    const left = log.read();
+    expect(new Set(left.map((l) => l.pr))).toEqual(new Set([pr(6), pr(8), pr(9), pr(5)]));
+    expect(left.filter((l) => l.pr === pr(6)).map((l) => l.event)).toEqual(["main"]);   // the newest main line stays
   });
 });

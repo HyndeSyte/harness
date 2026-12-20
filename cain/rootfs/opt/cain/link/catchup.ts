@@ -4,7 +4,7 @@
 // side, each start and end kept; a change at its review round cap lands before one it clashes with (read with
 // git, before any landing), whose card waits meanwhile; and each change's times are kept in the link's own file
 // (root's, 0600, appended and synced), so they outlast restarts. What his Ship tap approves doesn't change.
-import { closeSync, fsyncSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { syncFolder } from "./auth";
@@ -28,15 +28,38 @@ export type Change = { pr: string; head?: string; branch?: string; waiting: bool
   caughtUp?: number };
 
 // Kept as merge.ts landingLog keeps landings; a cut-off last line is cut away, and a line that doesn't read is
-// skipped: these are times, and one bad line never hides the rest.
+// skipped: these are times, and one bad line never hides the rest. Review round 1, point 4: compacted on write,
+// so it never grows without end: the lines of a change that landed or was dropped more than KEEP_DAYS before the
+// newest line are left out (with every older line saying main moved but the newest), the file rewritten whole
+// and renamed into place.
+export const KEEP_DAYS = 30;
 export function changeLog(path: string, sync: (dir: string) => void = syncFolder) {
+  const parse = (text: string): Line[] => {
+    const out: Line[] = [];
+    const lines = text.split("\n");
+    lines.pop();
+    for (const s of lines) {
+      try { const x = JSON.parse(s); if (EVENTS.includes(x?.event) && typeof x.pr === "string" && !Number.isNaN(Date.parse(x.at))) out.push(x); }
+      catch { /* skipped */ }
+    }
+    return out;
+  };
   return {
     add(...ls: Line[]): void {
-      let made = false;
+      let made = false, text = "";
       try {
-        const text = statSync(path).size > 0 ? readFileSync(path, "utf8") : "";
-        if (text && !text.endsWith("\n")) truncateSync(path, Buffer.byteLength(text.slice(0, text.lastIndexOf("\n") + 1)));
+        text = statSync(path).size > 0 ? readFileSync(path, "utf8") : "";
+        if (text && !text.endsWith("\n")) { text = text.slice(0, text.lastIndexOf("\n") + 1); truncateSync(path, Buffer.byteLength(text)); }
       } catch (e: any) { if (e?.code === "ENOENT") made = true; else throw e; }
+      const kept = compact(parse(text), Math.max(...ls.map((l) => Date.parse(l.at))));
+      if (kept) {
+        const tmp = `${path}.tmp`;
+        const fd = openSync(tmp, "w", 0o600);
+        try { writeSync(fd, [...kept, ...ls].map((l) => `${JSON.stringify(l)}\n`).join("")); fsyncSync(fd); } finally { closeSync(fd); }
+        renameSync(tmp, path);
+        sync(dirname(path));
+        return;
+      }
       const fd = openSync(path, "a", 0o600);
       try { writeSync(fd, ls.map((l) => `${JSON.stringify(l)}\n`).join("")); fsyncSync(fd); } finally { closeSync(fd); }
       if (made) sync(dirname(path));
@@ -44,16 +67,23 @@ export function changeLog(path: string, sync: (dir: string) => void = syncFolder
     read(): Line[] {
       let text: string;
       try { text = readFileSync(path, "utf8"); } catch (e: any) { if (e?.code === "ENOENT") return []; throw e; }
-      const out: Line[] = [];
-      const lines = text.split("\n");
-      lines.pop();
-      for (const s of lines) {
-        try { const x = JSON.parse(s); if (EVENTS.includes(x?.event) && typeof x.pr === "string" && !Number.isNaN(Date.parse(x.at))) out.push(x); }
-        catch { /* skipped */ }
-      }
-      return out;
+      return parse(text);
     },
   };
+}
+
+// The lines to keep when some can go (null: nothing to leave out): a change that landed or was dropped, and has
+// had no line since, more than KEEP_DAYS before now; every line saying main moved but the newest, past the same age.
+function compact(lines: Line[], now: number): Line[] | null {
+  const old = now - KEEP_DAYS * 86_400_000;
+  const { changes } = changesOf(lines);
+  const last = new Map<string, number>();
+  for (const l of lines) if (l.event !== "main") last.set(l.pr, Math.max(last.get(l.pr) ?? 0, Date.parse(l.at)));
+  const gone = new Set([...changes.values()].filter((c) => (c.state === "landed" || c.state === "dropped") && (last.get(c.pr) ?? now) < old).map((c) => c.pr));
+  const mains = lines.filter((l) => l.event === "main");
+  const newest = mains.reduce<Line | null>((a, l) => (!a || Date.parse(l.at) >= Date.parse(a.at) ? l : a), null);
+  const kept = lines.filter((l) => (l.event === "main" ? l === newest || Date.parse(l.at) >= old : !gone.has(l.pr)));
+  return kept.length < lines.length ? kept : null;
 }
 
 // Every change, and when main last moved, from the lines in order.
@@ -165,6 +195,7 @@ export interface WaitingDeps {
   // (null: the record can't be read). pull: the pull request as GitHub has it now (null: no answer).
   landedHead?: (head: string) => boolean | null;
   pull?: (pr: string) => Promise<Pull | null>;
+  repo?: string;                                                  // the one repository /change takes (SHIP_REPO)
 }
 export type Pull = { head: string; state: "open" | "closed"; merged: boolean };
 
@@ -263,7 +294,10 @@ export class Waiting {
     const what = String(b?.what ?? "");
     if (what === "show") return this.show();
     const pr = String(b?.pr ?? "").trim();
-    if (!PULL.exec(pr)) return { status: "refused", said: "--pr takes the pull request's address" };
+    const pm = PULL.exec(pr);
+    if (!pm) return { status: "refused", said: "--pr takes the pull request's address" };
+    const repo = this.d.repo ?? "HyndeSyte/harness";
+    if (`${pm[1]}/${pm[2]}`.toLowerCase() !== repo.toLowerCase()) return { status: "refused", said: `keeper.sh change is only for pull requests in ${repo}` };
     const head = b?.head ? String(b.head).trim().toLowerCase() : "";
     if (head && !SHA.test(head)) return { status: "refused", said: "--head takes the full 40-character head sha" };
     const branch = b?.branch ? String(b.branch).trim() : "";
@@ -278,6 +312,11 @@ export class Waiting {
       switch (what) {
         case "ready": {
           if (!head) return { status: "refused", said: "ready takes --head, the head its review stands for" };
+          // Review round 1, point 4: kept only as the pull request's actual head, read with the link's own GitHub read.
+          const p = this.d.pull ? await this.d.pull(pr).catch(() => null) : null;
+          if (!p) return { status: "refused", said: "GitHub's answer for that pull request couldn't be read, so its head can't be checked: try again in a minute" };
+          if (p.merged || p.state !== "open") return { status: "refused", said: "that pull request isn't open on GitHub, so it doesn't wait to ship" };
+          if (p.head !== head) return { status: "refused", said: `${head} isn't that pull request's head on GitHub (its head is ${p.head}): run ready with the head its review stands for, as it is now` };
           keep({ event: "ready", ...extra });
           const others = [...changes.values()].filter((x) => x.waiting && x.pr !== pr);
           const { found, unchecked } = await this.clashed([{ pr, head, waiting: true }, ...others]);
