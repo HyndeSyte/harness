@@ -888,3 +888,15 @@ def test_a_fetch_that_raises_in_the_rescue_says_the_copy_is_still_behind(m, monk
     monkeypatch.setattr(m.cc.client, "fetch", fetch)
     out = hand(m, m.he_says("move Event A to 4 tomorrow again"), AGAIN)
     assert "still behind" in out["said"] and on_fam(m) == writes, out
+
+
+def test_a_copy_left_behind_is_never_rescued_when_two_current_candidates_could_be_its_copy(m):
+    half_moved_to_tomorrow(m)
+    m.icloud.force_status = None
+    start, end = datetime.fromisoformat(TOMORROW["start"]), datetime.fromisoformat(TOMORROW["end"])
+    for uid in (OTHER_UID, "hm-" + "ef" * 16):                         # two that could be its copy, at its new times
+        on_family(m, start, end, uid=uid)
+    writes, was = on_fam(m), family_times(m)
+    out = hand(m, m.he_says("move Event A to 4 tomorrow again"), AGAIN)
+    assert on_fam(m) == writes and family_times(m) == was, out
+    assert "still at its old time" in out["said"] and "couldn't tell which event on Family" in out["said"], out

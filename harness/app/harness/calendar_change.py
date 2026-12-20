@@ -6985,6 +6985,8 @@ class CalendarChange:
         (if any) names that very copy, neither is in a clashing link, it is the only copy his event would have, no
         unfinished move holds it for another event, and the current read doesn't show it elsewhere. Otherwise it is
         left, and that is said."""
+        if hit.twins:
+            return [], []
         gid = str(hit.raw.get("id") or "") if isinstance(hit.raw, dict) else ""
         have = {x.series for x in hit.copies}
         rows = self._link_rows()
