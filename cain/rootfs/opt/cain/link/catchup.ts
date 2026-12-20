@@ -277,16 +277,32 @@ export class Waiting {
   // Before a Ship card: refused while a waiting change at its round cap clashes with this one and
   // hasn't landed (it must land first). Anything git can't read lets the card go, but never in silence:
   // unchecked says why the order wasn't checked (review round 1, point 3).
+  // Review round 1, point 5: run again inside the landing itself, so the order holds at landing, not only at card
+  // time. Two changes at their cap that clash: the one ready first lands first, and the later one is refused and
+  // held (written here), since no round is left to review its catch-up by hand: it needs a new change.
   async gate(pr: string, head: string): Promise<{ refuse?: string; unchecked?: string }> {
     const { changes } = this.state();
-    if (this.d.atCap(pr)) return {};
+    const mine = this.d.atCap(pr) === true;
+    const me = changes.get(pr);
     const firsts = await this.alive([...changes.values()].filter((c) => c.waiting && c.pr !== pr && c.head && this.d.atCap(c.pr) === true));
     if (!firsts.length) return {};
     const { found, unchecked } = await this.clashed([{ pr, head, waiting: true }, ...firsts]);
-    const hit = found.find((c) => c.a === pr || c.b === pr);
-    if (!hit) return unchecked ? { unchecked } : {};
-    const first = hit.a === pr ? hit.b : hit.a;
-    return { refuse: `${first} must land first: it is at its review round cap and clashes with this change (both change ${hit.paths.slice(0, 3).join(", ")}), so if this one landed first it could never catch up cleanly. Show ${first}'s card first; this one can go once it lands, or once it is held or dropped (keeper.sh change held|drop)` };
+    const ready = (c?: Change) => c?.ready ?? c?.card ?? this.d.now();
+    for (const hit of found.filter((c) => c.a === pr || c.b === pr)) {
+      const first = hit.a === pr ? hit.b : hit.a;
+      const paths = hit.paths.slice(0, 3).join(", ");
+      if (!mine)
+        return { refuse: `${first} must land first: it is at its review round cap and clashes with this change (both change ${paths}), so if this one landed first it could never catch up cleanly. Show ${first}'s card first; this one can go once it lands, or once it is held or dropped (keeper.sh change held|drop)` };
+      const other = changes.get(first);
+      if (ready(other) > ready(me) || (ready(other) === ready(me) && first > pr)) continue;   // this one was ready first: it goes first
+      const why = `both at the review round cap, it clashes with ${short(first)}, ready first`;
+      if (me?.state !== "held") {
+        try { this.d.log.add({ at: new Date(this.d.now()).toISOString(), event: "held", pr, head, why }); }
+        catch (e) { this.d.note?.(`couldn't keep that ${pr} is held: ${String(e).slice(0, 80)}`); }
+      }
+      return { refuse: `${first} lands first, and this change is held: both are at their review round cap and change the same lines (${paths}), and ${short(first)} was ready first. Once it lands, this one's catch-up would be a merge by hand that no round is left to review. Tell Dane now, in one line, that ${short(pr)} is held because it clashes with ${short(first)}, which ships first, and that it needs a new change made after that one lands; nothing is his to do.` };
+    }
+    return unchecked ? { unchecked } : {};
   }
 
   // Cain's keeper.sh change <what> --pr <url> [...]: ready, start, end, installed, held, drop, show.

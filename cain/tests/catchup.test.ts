@@ -378,3 +378,38 @@ describe("what keeper.sh change takes", () => {
     expect(left.filter((l) => l.pr === pr(6)).map((l) => l.event)).toEqual(["main"]);   // the newest main line stays
   });
 });
+
+// Review round 1, point 5: the order holds at landing too.
+describe("the landing order holds at landing", () => {
+  test("a capped clashing change that waits now keeps his tap from landing, and the tap is answered with why", async () => {
+    const now = { t: 0 };
+    const clash: Clash[] = [];
+    const { w } = waitingAt({ now, cap: [pr(7)], clash });
+    const r = rig({ extra: { waiting: w } });
+    now.t = r.t.now;
+    const id = ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message;
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });           // after the card went out
+    clash.push({ a: PR, b: pr(7), paths: ["cain/rootfs/opt/cain/link/core.ts"] });
+    await r.tap(snap(r.msg(id)), r.ids(id)[0]);
+    await r.link.whenLanded();
+    expect(r.github.landings).toEqual([]);
+    expect(r.relayed.find((l) => l.includes("The link didn't land it"))).toContain("another change waiting to ship must land first");
+    expect(r.relayed.find((l) => l.startsWith(`His Ship tap on ${PR} doesn't land, by the landing order`))).toContain(`${pr(7)} must land first`);
+    expect(r.msg(id).content).toContain("Not shipped: another change waiting to ship must land first.");
+  });
+
+  test("two capped changes that clash: the one ready later is refused and held, with the line for Dane", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w, log } = waitingAt({ now, cap: [pr(7), PR], clash: [{ a: PR, b: pr(7), paths: ["cain/rootfs/opt/cain/link/core.ts"] }] });
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    now.t += MIN;
+    await w.command({ what: "ready", pr: PR, head: SHA1 });
+    const later = await w.gate(PR, SHA1);
+    expect(later.refuse).toContain(`${pr(7)} lands first, and this change is held`);
+    expect(later.refuse).toContain("needs a new change made after that one lands");
+    expect(log.read().filter((l) => l.event === "held").map((l) => l.pr)).toEqual([PR]);
+    expect(await w.gate(pr(7), SHA2)).toEqual({});                     // the one ready first goes
+    await w.gate(PR, SHA1);
+    expect(log.read().filter((l) => l.event === "held")).toHaveLength(1);
+  });
+});

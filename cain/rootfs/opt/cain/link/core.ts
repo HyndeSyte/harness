@@ -4277,7 +4277,15 @@ export class Link {
       }
       const tapped = m.shipping.at;
       let r: Landed;
+      // Review round 1, point 5: the landing order is read again here, in the one landing at a time, so a change at its
+      // round cap that clashes and now waits keeps this one from landing; the tap is answered with why.
+      const order = !this.voided(tapped) && this.d.waiting ? await this.landingOrder(m.ship.pr, m.ship.head) : {};
       if (this.voided(tapped)) r = STOPPED_FIRST;
+      else if (order.refuse) {
+        // His card says it plainly; Cain hears which change and what to do (catchup.ts gate's line).
+        this.d.relay(`His Ship tap on ${m.ship.pr} doesn't land, by the landing order: ${order.refuse}`);
+        r = { ok: false, why: "another change waiting to ship must land first", again: false };
+      }
       else {
         try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, ...(m.ship.reviewed ? { reviewed: m.ship.reviewed } : {}), stopped: () => this.voided(tapped) }); }
         catch (e) { r = { ok: false, why: `the link hit an error (${String(e).slice(0, 80)})`, again: true }; }
