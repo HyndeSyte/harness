@@ -726,3 +726,58 @@ def test_a_recurring_copy_with_its_time_zone_still_never_follows(m):
     m.cc._link(EVENT, COPY_UID)
     hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
     assert not on_fam(m)
+
+
+# 2. One to one in the rescue: a copy an unfinished move left behind follows only when nothing else could claim it.
+
+OTHER_UID = "hm-" + "cd" * 16
+AGAIN = dict(TOMORROW, dates="2026-11-12")
+
+
+def left_behind(out, m, writes):
+    assert "still behind" in out["said"], out
+    assert family_times(m) == ("14:00", "15:00") and on_fam(m) == writes
+
+
+@pytest.mark.parametrize("conflict", ["another event's link names it", "his event's link names another copy",
+                                      "a clashing link names it"])
+def test_a_copy_left_behind_that_a_link_ties_elsewhere_stays_and_that_is_said(m, conflict):
+    half_moved_to_tomorrow(m)
+    m.icloud.force_status = None
+    if conflict == "another event's link names it":
+        m.ledger.set_meta(m.cc.LINK + "eventz9", COPY_UID)
+    elif conflict == "his event's link names another copy":
+        m.ledger.set_meta(m.cc.LINK + EVENT, OTHER_UID)
+    else:
+        for gid in (EVENT, "eventy8"):
+            m.ledger.set_meta(m.cc.LINK + gid, COPY_UID)
+    writes = on_fam(m)
+    left_behind(hand(m, m.he_says("move Event A to 4 tomorrow again"), AGAIN), m, writes)
+
+
+def test_a_copy_left_behind_beside_another_copy_his_event_has_now_stays_and_that_is_said(m):
+    half_moved_to_tomorrow(m)
+    m.icloud.force_status = None
+    on_family(m, at(16, day=12), at(17, 30, day=12), uid=OTHER_UID)   # a second copy, at his event's new times
+    writes = on_fam(m)
+    out = hand(m, m.he_says("move Event A to 4 tomorrow again"), AGAIN)
+    left_behind(out, m, writes)
+    assert "more than one event on Family" in out["said"], out
+
+
+def test_a_copy_left_behind_that_another_unfinished_move_holds_stays(m, monkeypatch):
+    half_moved_to_tomorrow(m)
+    m.icloud.force_status = None
+    real = m.cc._unfinished_moves
+    monkeypatch.setattr(m.cc, "_unfinished_moves", lambda: real() + [dict(real()[0], gid="eventz9")])
+    writes = on_fam(m)
+    left_behind(hand(m, m.he_says("move Event A to 4 tomorrow again"), AGAIN), m, writes)
+
+
+def test_a_copy_left_behind_that_the_current_read_shows_elsewhere_stays(m):
+    half_moved_to_tomorrow(m)
+    on_family(m, at(10, day=12), at(11, day=12))                       # moved by hand to his event's new day
+    writes = on_fam(m)
+    out = hand(m, m.he_says("move Event A to 4 tomorrow again"), AGAIN)
+    assert "still behind" in out["said"] and on_fam(m) == writes, out
+    assert "DTSTART:20261112T15" in m.icloud.events[FAMILY_PATH + COPY_UID + ".ics"][1]

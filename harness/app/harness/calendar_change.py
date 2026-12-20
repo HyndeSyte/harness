@@ -6962,22 +6962,47 @@ class CalendarChange:
                 continue
         return out
 
-    def _held_copies(self, hit: Found, start, end) -> tuple[list[Found], list[str]]:
+    def _held_copies(self, hit: Found, start, end, pool: list[Found] | None = None) -> tuple[list[Found], list[str]]:
         """0.28.9, review round 1: his Gmail event is at the time he asks for already, because this App's own change
         moved it there and stopped before its copy (_unfinished_moves), and the copy isn't on the days read (a move to
         another day). The copy is fetched where that change found it, and follows only while it is still that very
         event (UID, title) at the times it had then, with no link of it naming another event. (copies to move, what
-        to say: a copy that can't be confirmed is said to be still behind, and left)."""
+        to say: a copy that can't be confirmed is said to be still behind, and left). Review round 2: one to one, with
+        the current read's candidates (`pool`, and the copies paired to his event in it) joined before that is decided:
+        a recovered copy is used only when no other Gmail event's stored link names it, his event's own stored link
+        (if any) names that very copy, neither is in a clashing link, it is the only copy his event would have, no
+        unfinished move holds it for another event, and the current read doesn't show it elsewhere. Otherwise it is
+        left, and that is said."""
         gid = str(hit.raw.get("id") or "") if isinstance(hit.raw, dict) else ""
         have = {x.series for x in hit.copies}
-        links, stuck = self._links()
-        out, notes, seen = [], [], set()
-        for x in self._unfinished_moves():
+        rows = self._link_rows()
+        _, stuck = self._links()
+        held = self._unfinished_moves()
+        seen_now = {f.series for f in pool or [] if f.calendar == "family"} | {
+            c.series for g in pool or [] if g is not hit for c in g.copies}
+        paired = [x for x in hit.copies if x.link]
+        out, notes, seen, ready = [], [], set(), []
+
+        def behind(why: str) -> None:
+            notes.append(f"Your copy of \u201c{_safe(hit.title)}\u201d on Family is still behind, at its old "
+                         f"time: {why}, so I left it.")
+        for x in held:
             if x["gid"] != gid or x["uid"] in have or x["uid"] in seen or not x["uid"].startswith("hm-") \
                     or not (_same_start(x["to"][0], start) and _same_start(x["to"][1], end)):
                 continue
             seen.add(x["uid"])
-            pair = {"uid": x["uid"], "title": x["title"]}
+            uid = x["uid"]
+            if any(g != gid for g, u in rows.items() if u == uid) or rows.get(gid, uid) != uid \
+                    or uid in stuck or gid in stuck:
+                behind("a link I keep ties it, or your event, to another event")
+                continue
+            if any(y["uid"] == uid and y["gid"] != gid for y in held):
+                behind("another change of yours that didn't finish holds it for another event")
+                continue
+            if uid in seen_now:
+                behind("it is on Family at another time on the day I read, which I didn't move it to")
+                continue
+            pair = {"uid": uid, "title": x["title"]}
             body, etag = "", ""
             try:
                 got, body = self.client.fetch(x["href"]) if x["href"] else (None, "")
@@ -6985,13 +7010,17 @@ class CalendarChange:
                 etag = got.etag if ok else ""
             except (ValueError, TypeError, AttributeError):
                 ok = False
-            free = x["uid"] not in stuck and {gid_ for gid_, uid in links.items() if uid == x["uid"]} <= {gid}
-            if ok and free and self._copy_is(body, pair, start, end):
+            if ok and self._copy_is(body, pair, start, end):
                 continue                                   # it is there already, in step
-            if not (ok and free and self._copy_is(body, pair, *x["copy"])):
-                notes.append(f"Your copy of \u201c{_safe(hit.title)}\u201d on Family is still behind, at its old "
-                             "time: I couldn't confirm it is still that copy, so I left it.")
+            if not (ok and self._copy_is(body, pair, *x["copy"])):
+                behind("I couldn't confirm it is still that copy")
                 continue
+            ready.append((x, body, etag))
+        if ready and len(ready) + len(paired) > 1:
+            for _ in ready:
+                behind("more than one event on Family could be its copy")
+            ready = []
+        for x, body, etag in ready:
             o = self._occurrences(body, x["copy"][0] - timedelta(days=1), x["copy"][1] + timedelta(days=1))[0]
             out.append(Found(o.uid, o.instance, o.summary, *self._span(o.start, o.end), False, o.start,
                              caldav.Item(o, x["href"], etag, body), False, "family", o.end, link=gid))
@@ -7482,7 +7511,7 @@ class CalendarChange:
         twins = self._pair_notes(hit)
         if hit.calendar == "gmail" and there and one:
             # Review round 1: a copy an earlier move of his left on another day, fetched where that move found it.
-            more, said = self._held_copies(hit, start, end)
+            more, said = self._held_copies(hit, start, end, first + rest)
             hit.copies += more
             behind += more
             twins += said
