@@ -1,0 +1,230 @@
+// Golden case: private detail stays out of the public repository. Nothing read the text that goes public beside a
+// diff (commit messages, ref names, tags, a pull request's text). Invented terms only.
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { TermsUnreadable, privacyCheck } from "../rootfs/opt/cain/review/core.ts";
+import { checkPublicText, isPrivateRemote, shown, unsigned } from "../tools/public-text-check.ts";
+import { cleanEnv, sh } from "./rig.ts";
+
+const TOOLS = resolve(import.meta.dir, "../tools");
+const TERMS = "# the owner's list, invented\nAcme Corp\nZoë\nre:zorblax\\d+\n";
+const at = (what: string, text: string) => [{ what, text }];
+const check = (what: string, text: string, terms = TERMS) => checkPublicText(at(what, text), terms);
+const term = (n: number, what = "m") => `${what}: private term on line ${n} of the list`;
+const CLEAN_MESSAGE = "Cain 0.40.1: his move carries the Family copy\n\nThe owner moved a session. Item P300.\n\nCo-Authored-By: A Builder <noreply@builder.example>\n";
+const CLEAN_BODY = "## What changed\n\nReviewed head 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567, on 2026-12-19.\n\n## How it was tested\n\n"
+  + "The replay with invented names (Sam, Example Hall).\n\nChangelog: Cain 0.40.1 0a1b2c3d4e5f\n";
+
+describe("golden: the text a push makes public is checked by the review's privacy rules", () => {
+  test("stand-ins pass; a private term fails wherever it is, named by place and list line, never repeated", () => {
+    expect(checkPublicText([{ what: "a", text: CLEAN_MESSAGE }, { what: "b", text: "Builder <builder@users.noreply.github.com>" },
+      { what: "c", text: "claude/copy-follows-move" }, { what: "d", text: CLEAN_BODY }, { what: "e", text: "  \n" }], TERMS)).toEqual([]);
+    for (const [what, text, n] of [["commit 2222222222, its message", "Fix the move\n\nSeen when Zoë moved it.", 3],
+      ["commit 2222222222, its author", "Zoë <builder@users.noreply.github.com>", 3], ["the branch name", "claude/zorblax7-fix", 4],
+      ["the pull request's title", "Cain 0.40.1: Acme Corp sessions move", 2], ["d", CLEAN_BODY + "\nOn zorblax42's calendar.\n", 4]] as [string, string, number][])
+      expect(check(what, text)).toEqual([term(n, what)]);
+  });
+
+  test("a term can't hide: split over lines, an invisible character, a placeholder, joined words, punctuation, accents", () => {
+    const list = "Acme Corp\nJane Doe\nSmith-Jones Clinic\nSt. Mary Hospital\nO'Brien Co\nÉcole Zoë\nAcmeCorp\nZarvo\n";
+    for (const [text, n] of [["Acme\nCorp", 1], ["Ac\u200bme Corp", 1], ["claude/acme-corp-fix", 1], ["the acme_corp plan", 1], ["as jane.doe wrote", 2],
+      ["janedoe <12345+janedoe@users.noreply.github.com>", 2], ["SmithJones Clinic", 3], ["claude/smith-jonesclinic", 3], ["stmaryhospital", 4],
+      ["the O\u2019Brien Co visit", 5], ["acme:corp", 1], ["Acme\u2013Corp", 1], ["EcoleZoe", 6], ["acme.corp", 7], ["zarvo42", 8],
+      ["claude/zarvofix", 8], ["builder-zar.vo-7", 8]] as [string, number][])
+      expect(checkPublicText(at("m", text), list)).toContain(term(n));
+    for (const text of ["Jane does the filing for a corp that acme owns", "the acme of a corporate plan", "Smith Jonestown Clinic",
+      "a saint, a hospital, a co-op", "a zoetrope", "a zar vo note"]) expect(checkPublicText(at("m", text), list)).toEqual([]);
+    expect(check("m", "Co-Authored-By: X <zorblax9@users.noreply.github.com>")).toEqual([term(4)]);
+    const parts = ["Acme Corp", "Acme Corp", "acmecorp", "acmecorp", "zorblax7", "zorblax8"].map((text, i) => ({ what: `p${i}`, text }));
+    expect(checkPublicText(parts, TERMS)).toHaveLength(6);
+  });
+
+  test("a placeholder is only for what it names; percent-escapes are decoded; the built-in rules hold", () => {
+    for (const a of ["abe1990@mail.example", "sam@abcdef1.example", "sam@users.noreply.github.com.evil.example", "sam@users.noreply.github.com\u200b.evil.example", "sam%40mail.example"])
+      expect(check("m", `ask ${a}`)).toEqual(["m: an email address"]);
+    for (const text of ["account 4000123456789010abcdef1", "ref 12345678abc", "Changelog: Cain 0.40.1 555501012345"])
+      expect(check("m", text)).toContain("m: an account or card number");
+    expect(check("m", "call 555%20010%201234")).toContain("m: a phone number");
+    for (const text of ["Merged at 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567.", "Changelog: Cain 0.40.1 5555010123a5", "by <12345+builder@users.noreply\u200b.github.com>",
+      "digest " + "12345678".repeat(7) + "abcdef12", "100%zz done", "a lone %", "%E2%82 cut"]) expect(check("m", text)).toEqual([]);
+    for (const [text, n] of [["see Acm%65%20Corp", 2], ["for Zo%C3%AB", 3], ["for Zo%25C3%25AB", 3]] as [string, number][]) expect(check("m", text)).toEqual([term(n)]);
+    const brief = (body: string) => privacyCheck({ id: "public-text", topic: "t", question: "q", body, needs_facts: false, consequential: false }, TERMS).ok;
+    expect([brief(shown(CLEAN_MESSAGE)), brief("Fix the move for Acme Corp")]).toEqual([true, false]);
+  });
+
+  test("it fails closed: no list, an empty list, one that can't be read, or a text too long to check", () => {
+    for (const terms of [null, "# nothing\n", new TermsUnreadable("EACCES")]) expect(checkPublicText(at("m", "plain"), terms)[0]).toStartWith("can't be checked: ");
+    expect(check("d", "plain words ".repeat(6000))).toEqual(["d: over 60000 characters, too long to check"]);
+  });
+});
+
+// A git checkout in dir; each commit changes f.txt and returns its short sha.
+function repo(dir: string) {
+  const git = (...a: string[]) => sh(["git", "-c", "user.name=Builder", "-c", "user.email=builder@users.noreply.github.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...a], dir);
+  let n = 0;
+  const commit = (message: string, ...pre: string[]) => { writeFileSync(join(dir, "f.txt"), `${++n}\n`); git("add", "-A"); git(...pre, "commit", "--quiet", "-m", message); return git("rev-parse", "HEAD").slice(0, 10); };
+  return { git, commit };
+}
+
+describe("golden: the CLI over a branch's commits and a pull request's text", () => {
+  test("a term in a commit, its author, a title or a description fails, named; options once; nothing to check is no pass", () => {
+    const dir = mkdtempSync(join(tmpdir(), "public-text-")), { git, commit } = repo(dir);
+    const file = (name: string, text: string) => { writeFileSync(join(dir, name), text); return join(dir, name); };
+    const terms = file("terms.txt", TERMS);
+    const cli = (...a: string[]) => { const p = Bun.spawnSync([process.execPath, join(TOOLS, "public-text-check.ts"), ...a], { cwd: dir, env: cleanEnv() });
+      return { code: p.exitCode, err: p.stderr.toString().trim() }; };
+    git("init", "--quiet", "-b", "main");
+    const base = commit("base");
+    commit(CLEAN_MESSAGE);
+    const range = ["--base", base, "--head", "HEAD", "--terms", terms];
+    expect(cli(...range, "--branch", "claude/copy-follows-move")).toEqual({ code: 0, err: "" });
+    const two = commit("Fix what Acme Corp saw"), three = commit("Tidy", "-c", "user.name=Zoë");
+    expect(cli(...range).err.split("\n")).toEqual([`commit ${three}, its author: ${term(3).slice(3)}`, `commit ${three}, its committer: ${term(3).slice(3)}`,
+      `commit ${two}, its message: ${term(2).slice(3)}`]);
+    const body = file("body.md", CLEAN_BODY), bad = file("bad.md", CLEAN_BODY + "\nThe Acme Corp one.\n"), title = file("title.txt", "A move carries its copy");
+    expect(cli("--title-file", title, "--body-file", body, "--terms", terms).code).toBe(0);
+    expect(cli("--title", "Zoë's move", "--terms", terms)).toEqual({ code: 1, err: term(3, "the pull request's title") });
+    expect(cli("--title", "x", "--body-file", bad, "--terms", terms)).toEqual({ code: 1, err: term(2, "the pull request's description") });
+    for (const args of [["--title", "x", "--title", "y"], ["--body-file", body, "--body-file", bad], ["--body-file", bad, "--body-file", body],
+      ["--title", "x", "--title-file", title], ["--title-file", title, "--title", "x"]])
+      expect(cli(...args, "--terms", terms)).toMatchObject({ code: 2, err: expect.stringMatching(/given twice|two titles/) });
+    for (const args of [["--title", "x"], ["--title", "x", "--terms", join(dir, "none.txt")], ["--terms", terms], ["--title", "", "--terms", terms],
+      ["--title", "x", "--body-file", file("blank.md", " \n"), "--terms", terms], ["--base", "--upload-pack=x", "--head", "HEAD", "--terms", terms],
+      ["--title", "x", "--terms", file("empty.txt", "# empty\n")]]) expect(cli(...args).code).toBe(2);
+    rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+});
+
+// A laptop's checkout of origin (the public repository), as the hook sees it; the hold guard off unless a test sets it.
+function hookRig() {
+  const root = mkdtempSync(join(tmpdir(), "public-hook-")), origin = join(root, "harness.git").replaceAll("\\", "/"), work = join(root, "harness");
+  const bare = (d: string) => { sh(["git", "init", "--quiet", "--bare", "-b", "main", d], root); return d; };
+  sh(["git", "clone", "--quiet", bare(origin), work], root);
+  const { git, commit } = repo(work);
+  commit("base");
+  git("push", "--quiet", "origin", "HEAD:refs/heads/main");
+  git("fetch", "--quiet", "origin");
+  const terms = join(root, "terms.txt");
+  writeFileSync(terms, TERMS);
+  const push = (to: string, ref: string, env: Record<string, string> = {}, drop: string[] = []) => {
+    const e = cleanEnv({ RECORD_GUARDED_REMOTE: "no-such-remote$", PUBLIC_TEXT_TERMS: terms, ...env });
+    for (const k of drop) delete e[k];
+    const p = Bun.spawnSync(["git", "-c", `core.hooksPath=${TOOLS}`, "push", "--quiet", to, ref], { cwd: work, env: e });
+    return { code: p.exitCode, err: p.stderr.toString() };
+  };
+  const pushed = () => sh(["git", "for-each-ref", "--format=%(refname)"], origin).split("\n").filter(Boolean).sort();
+  return { root, origin, work, git, commit, push, pushed, mirror: () => bare(join(root, "mirror.git").replaceAll("\\", "/")), done: () => rmSync(root, { recursive: true, force: true }) };
+}
+const PRIVACY = "push refused: what this push would make public didn't pass the privacy check";
+const refused = (p: { code: number | null; err: string }, line = "its message: private term on line 2 of the list") => {
+  expect(p.code).not.toBe(0);
+  expect(p.err).toContain(PRIVACY);
+  expect(p.err).toContain(line);
+  expect(p.err.toLowerCase()).not.toMatch(/acme|zorblax/);
+};
+
+describe("golden: the pre-push hook checks what a push makes public, on every path", () => {
+  test("a term in a commit or the branch name refuses, before the hold guard's every early exit; reworded, it goes", () => {
+    const h = hookRig();
+    h.commit("Fix what Acme Corp saw");
+    const guard = { RECORD_GUARDED_REMOTE: "harness\\.git/?$", CLAUDE_CODE_SESSION_ID: "s1" };
+    for (const [env, drop] of [[{}, []], [guard, ["CLAUDE_CODE_SESSION_ID"]], [guard, ["RECORD_CLONE"]], [{ ...guard, RECORD_CLONE: join(h.root, "none") }, []]] as
+      [Record<string, string>, string[]][]) refused(h.push("origin", "HEAD:refs/heads/claude/stand-in", env, drop));
+    // A list named but missing, or set blank, refuses; unset, the push goes as before.
+    expect(h.push("origin", "HEAD:refs/heads/claude/stand-in", { PUBLIC_TEXT_TERMS: join(h.root, "none.txt") }).err).toContain("can't be checked");
+    for (const blank of ["", "   "]) expect(h.push("origin", "HEAD:refs/heads/claude/stand-in", { PUBLIC_TEXT_TERMS: blank }).err).toContain("PUBLIC_TEXT_TERMS is set but empty");
+    expect(h.pushed()).toEqual(["refs/heads/main"]);
+    expect(h.push("origin", "HEAD:refs/heads/claude/other", {}, ["PUBLIC_TEXT_TERMS"]).code).toBe(0);
+    h.git("commit", "--quiet", "--amend", "-m", "Fix what the owner saw");
+    expect(h.push("origin", "HEAD:refs/heads/claude/stand-in").code).toBe(0);
+    refused(h.push("origin", "HEAD:refs/heads/claude/zorblax7-fix"), "the branch name: private term on line 4 of the list");
+    h.done();
+  }, 120_000);
+
+  test("a commit on a private mirror is still checked by address, or through a remote that fetches from the mirror", () => {
+    const h = hookRig();
+    h.commit("Fix what Acme Corp saw");
+    const mirror = h.mirror();
+    h.git("remote", "add", "mirror", mirror);
+    h.git("push", "--quiet", "--no-verify", "mirror", "HEAD:refs/heads/claude/stand-in");
+    h.git("fetch", "--quiet", "mirror");
+    refused(h.push(h.origin, "HEAD:refs/heads/claude/stand-in"));
+    refused(h.push("origin", "HEAD:refs/heads/claude/stand-in"));
+    h.git("remote", "add", "pub", mirror);
+    h.git("config", "remote.pub.pushurl", h.origin);
+    h.git("fetch", "--quiet", "pub");
+    refused(h.push("pub", "HEAD:refs/heads/claude/stand-in"));
+    // Once on origin (pushed past the hook), a push by name checks only what is new; by address, everything again.
+    h.git("push", "--quiet", "--no-verify", "origin", "HEAD:refs/heads/claude/other");
+    h.git("fetch", "--quiet", "origin");
+    h.commit("Tidy the move");
+    expect(h.push("origin", "HEAD:refs/heads/claude/stand-in").code).toBe(0);
+    refused(h.push(h.origin, "HEAD:refs/heads/claude/third"));
+    h.done();
+  }, 120_000);
+
+  test("PUBLIC_TEXT_PRIVATE_REMOTE blank or a pattern refuses; a word exempts nothing; the whole URL exempts", () => {
+    const h = hookRig();
+    h.commit("Fix what Acme Corp saw");
+    const go = (v: string) => h.push("origin", "HEAD:refs/heads/claude/stand-in", { PUBLIC_TEXT_PRIVATE_REMOTE: v });
+    for (const blank of ["", "   "]) expect(go(blank).err).toContain("PUBLIC_TEXT_PRIVATE_REMOTE is set but empty");
+    expect(go(".*").err).toContain("PUBLIC_TEXT_PRIVATE_REMOTE looks like a pattern");
+    refused(go("harness.git"));
+    expect(h.pushed()).toEqual(["refs/heads/main"]);
+    expect(go(`${h.origin}/`).code).toBe(0);
+    h.done();
+  }, 120_000);
+});
+
+// The outside review's last round of pull request 258: each test failed on its last head.
+const u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+const str = (s: string | Buffer) => Buffer.concat([u32(Buffer.byteLength(s)), Buffer.from(s)]);
+const SSHSIG = Buffer.concat([Buffer.from("SSHSIG"), u32(1), str(Buffer.alloc(51, 7)), str("git"), str(""), str("sha512"), str(Buffer.alloc(83, 9))]).toString("base64");
+const armor = (kind: string, body: string) => `-----BEGIN ${kind} SIGNATURE-----\n${body}\n-----END ${kind} SIGNATURE-----\n`;
+const SSH = armor("SSH", SSHSIG.match(/.{1,70}/g)!.join("\n"));
+const PGP = armor("PGP", "Version: GnuPG v2\n\niBQFBQUFBQUFBQUFBQUFBQUFBQUFBQ==\n=NZ/d");
+
+describe("golden: a private remote is one exact repository, and only a real signature is left off a tag", () => {
+  test("an exemption never covers another port, path case, scheme, form or ssh user; the record's own forms are listed", () => {
+    const v = "ssh://host.example:2222/Private.git";
+    for (const u of ["ssh://host.example:22/private.git", "ssh://host.example:2222/private.git", "ssh://host.example/Private.git",
+      "https://host.example/Private.git", "host.example:Private.git", "ssh://host.example:2222/Private", "ssh://bob@host.example:2222/Private.git"])
+      expect(isPrivateRemote(v, u)).toBe(false);
+    for (const u of [v, "ssh://HOST.example:2222/Private.git/"]) expect(isPrivateRemote(v, u)).toBe(true);
+    expect(isPrivateRemote("alice@h.example:r.git", "bob@h.example:r.git")).toBe(false);
+    expect(isPrivateRemote("https://h.example/a/B.git", "https://builder@h.example/a/B.git")).toBe(true);
+    for (const u of ["https://github.com/HyndeSyte/org.git", "https://github.com/HyndeSyte/org", "git@github.com:HyndeSyte/org.git"]) expect(isPrivateRemote(undefined, u)).toBe(true);
+    for (const u of ["https://github.com/hyndesyte/org.git", "https://github.com/HyndeSyte/harness.git", "https://github.com/HyndeSyte/org-public", "https://example.com/HyndeSyte/org", ""])
+      expect(isPrivateRemote(undefined, u)).toBe(false);
+    for (const w of ["git", "record", "github.com", "HyndeSyte"]) expect(isPrivateRemote(w, "https://github.com/HyndeSyte/org.git")).toBe(false);
+  });
+
+  test("a signature block is left off only when it is exactly an SSH or PGP signature; a term inside a fake one is checked", () => {
+    for (const sig of [SSH, PGP, PGP.replace("Version: GnuPG v2\n", ""), PGP.replace("\n=NZ/d", "")]) expect(unsigned(`Rel\n${sig}`)).toBe("Rel\n");
+    const lines = SSH.split("\n");
+    for (const fake of [armor("SSH", "Alice"), armor("SSH", "AcmeCorp"), armor("PGP", "\nAcmeCorp"), PGP.replace("=NZ/d", "=AAAA"),
+      PGP.replace("\n\n", "\n"), [...lines.slice(0, 2), "QWxpY2U=", ...lines.slice(2)].join("\n"), SSH.replace("U1NIU0lH", "U1NIU0lI"),
+      armor("PGP", "\nmQENBGD="), SSH + "and after\n", `> ${SSH}`]) expect(unsigned(`Rel\n${fake}`)).toBe(`Rel\n${fake}`);
+    expect(unsigned(`Rel\n-----BEGIN PGP SIGNATURE-----\nAs Acme Corp asked\n${SSH}`)).toContain("Acme");
+  });
+
+  test("through the hook: a tag's message, tagger and a fake or quoted signature block are checked; a real one is left off", () => {
+    const h = hookRig();
+    const head = h.git("rev-parse", "HEAD");
+    const tag = (name: string, message: string) =>
+      h.git("update-ref", `refs/tags/${name}`, sh(["git", "mktag"], h.work, { input: `object ${head}\ntype commit\ntag ${name}\ntagger Builder <b@users.noreply.github.com> 1766000000 +0000\n\n${message}` }));
+    tag("v1", `Rel\n-----BEGIN PGP SIGNATURE-----\nAs Acme Corp asked\n${SSH}`);
+    tag("v2", `Rel\n${armor("SSH", "AcmeCorp")}`);
+    for (const v of ["v1", "v2"]) refused(h.push("origin", `refs/tags/${v}`));
+    h.git("tag", "-a", "v8", "-m", "As Acme Corp asked");
+    refused(h.push("origin", "refs/tags/v8"));
+    h.git("-c", "user.name=Zoë", "tag", "-a", "v9", "-m", "A plain release");
+    refused(h.push("origin", "refs/tags/v9"), "its tagger: private term on line 3 of the list");
+    tag("v10", `A plain release\n${SSH}`);
+    expect(h.push("origin", "refs/tags/v10").code).toBe(0);
+    expect(h.pushed()).toEqual(["refs/heads/main", "refs/tags/v10"]);
+    h.done();
+  }, 120_000);
+});
