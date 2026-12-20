@@ -221,9 +221,10 @@ export interface WaitingDeps {
   atCap: (pr: string) => boolean | null;                         // null: the rounds can't be read (then not at its cap)
   clashes?: (heads: { pr: string; head: string }[], signal?: AbortSignal) => Promise<ClashRead>;
   note?: (line: string) => void;                                  // the link's log
-  // Review round 1, point 2: whether a change still waits. landedHead: that head is in the link's landings record
-  // (null: the record can't be read). pull: the pull request as GitHub has it now (null: no answer).
-  landedHead?: (head: string) => boolean | null;
+  // Review round 1, point 2: whether a change still waits. pull: the pull request as GitHub has it now (null: no answer).
+  // Review round 2, point 2: inMain: that head is in main on GitHub now (null: no answer). Landed is only that, or the
+  // landed line written after the push succeeded; never the landings record, which is written before the push.
+  inMain?: (head: string) => Promise<boolean | null>;
   pull?: (pr: string) => Promise<Pull | null>;
   repo?: string;                                                  // the one repository /change takes (SHIP_REPO)
   main?: () => Promise<string | null>;                            // main's sha on GitHub now (null: no answer)
@@ -234,7 +235,7 @@ export type Pull = { head: string; state: "open" | "closed"; merged: boolean; br
 export class Waiting {
   constructor(private d: WaitingDeps) {}
 
-  // Review round 1, point 2: nothing waits forever. A change the link sees landed (its landings record, or GitHub
+  // Review round 1, point 2: nothing waits forever. A change the link sees landed (main has its head, review round 2, or GitHub
   // says it merged), closed, or whose pull request's head moved off the one recorded (and no catch-up of it runs)
   // waits no more: written so, once, and left out. A read that doesn't answer leaves it waiting.
   private async live(c: Change): Promise<boolean> {
@@ -246,7 +247,7 @@ export class Waiting {
       c.waiting = false;
       return false;
     };
-    if (c.head && this.d.landedHead?.(c.head) === true) return end({ event: "landed" });
+    if (c.head && this.d.inMain && (await this.d.inMain(c.head).catch(() => null)) === true) return end({ event: "landed" });
     const p = this.d.pull ? await this.d.pull(c.pr).catch(() => null) : null;
     if (!p) return true;
     if (p.merged) return end({ event: "drop", why: "merged outside the link" });
@@ -266,12 +267,10 @@ export class Waiting {
     catch (e) { this.d.note?.(`couldn't keep a ${event} time for ${pr}: ${String(e).slice(0, 80)}`); }
   }
 
-  // A change whose head is in the landings record has landed, whatever the lines say.
+  // Review round 2, point 2: landed only by its landed line (written once the push succeeded); one whose head main has
+  // but whose line is missing is found by live() and written then.
   private state() {
-    const st = changesOf(this.d.log.read());
-    for (const c of st.changes.values())
-      if (c.waiting && c.head && this.d.landedHead?.(c.head) === true) { c.waiting = false; c.state = "landed"; c.landed ??= this.d.now(); }
-    return st;
+    return changesOf(this.d.log.read());
   }
 
   // The clashes among these changes, and, when any of it couldn't be read, why (unchecked): the order then
@@ -292,13 +291,13 @@ export class Waiting {
   // Main moved: one line for Cain naming every waiting change to catch up now, in landing order, with
   // the clashes among them. null when nothing waits.
   // Review round 1, point 7: a landing that can't be kept is said back (failed), for the link to tell Cain as well as
-  // log; the landings record still counts it landed.
+  // log; it is counted landed once its head is read in main.
   async moved(landed: string, head: string): Promise<{ text: string | null; failed?: string }> {
     const at = new Date(this.d.now()).toISOString();
     let failed: string | undefined;
     try { this.d.log.add({ at, event: "landed", pr: landed, head }, { at, event: "main", pr: landed, head }); }
     catch (e) {
-      failed = `The link couldn't keep that ${landed} landed and main moved in its record of waiting changes (${String(e).slice(0, 80)}): its times there are short a landing, and the landings record still counts it landed. Nothing to tell him; log a Build item if it repeats.`;
+      failed = `The link couldn't keep that ${landed} landed and main moved in its record of waiting changes (${String(e).slice(0, 80)}): its times there are short a landing, and it is counted landed once the link reads its head in main. Nothing to tell him; log a Build item if it repeats.`;
       this.d.note?.(`couldn't keep the landing of ${landed}: ${String(e).slice(0, 80)}`);
     }
     const text = await this.movedText(landed);

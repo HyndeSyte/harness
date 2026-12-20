@@ -241,8 +241,12 @@ const waiting = new Waiting({ log: changeLog(`${DIR}/changes.jsonl`), now: Date.
   atCap: (pr) => { const r = readRounds(ROUNDS_FILE); return r ? atCapOf(r, readGrants(GRANTS_FILE), roundCapNow(), pr) : null; },
   // Review round 1, point 8: clash reads run in a bare copy of their own, never the landing copy (REPO_DIR).
   clashes: deployKey ? (heads, signal) => clashes({ git: clashGit }, SHIP_REPO, heads, signal) : undefined,
-  // Review round 1, point 2: a change in the landings record has landed; one GitHub says merged, closed or moved on waits no more.
-  landedHead: (head) => { const b = github.landings!.before(head); return b === "unreadable" ? null : b !== null; },
+  // Review round 2, point 2: a change has landed only when main has its head on GitHub (compare: main ahead of it, or the
+  // same), never from the landings record, which is kept before the push; one GitHub says merged, closed or moved on waits no more.
+  inMain: async (head) => { const r = await githubApi(`/repos/${SHIP_REPO}/compare/${head}...main`).catch(() => null);
+    if (r?.status === 404) return false;
+    const st = r?.status === 200 ? r.body?.status : null;
+    return st === "ahead" || st === "identical" ? true : st === "behind" || st === "diverged" ? false : null; },
   pull: (pr) => changePull(pr), repo: SHIP_REPO,
   // Review round 1, point 6: the main a catch-up targets, read when it starts and again when it ends.
   main: async () => { const r = await githubApi(`/repos/${SHIP_REPO}/branches/main`).catch(() => null);

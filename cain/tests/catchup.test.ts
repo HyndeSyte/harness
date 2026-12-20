@@ -7,7 +7,7 @@ import { appendFileSync, mkdtempSync, readFileSync, statSync, writeFileSync } fr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { atCapOf, CATCHUPS_AT_ONCE, changeLog, changesOf, clashes, Waiting, type Clash, type Pull } from "../rootfs/opt/cain/link/catchup";
-import type { MergeDeps } from "../rootfs/opt/cain/link/merge";
+import { landingLog, type MergeDeps } from "../rootfs/opt/cain/link/merge";
 import { emptyRounds } from "../rootfs/opt/cain/review/rounds";
 import { MIN, PR, rig, SHA1, SHA2 } from "./link-rig";
 import { runBounded } from "../rootfs/opt/cain/link/spawn";
@@ -20,7 +20,7 @@ function waitingAt(o: { now: { t: number }; cap?: string[]; clash?: Clash[] | nu
   const log = changeLog(file, () => {});
   const w = new Waiting({ log, now: () => o.now.t, atCap: (p) => (o.cap ?? []).includes(p),
     clashes: async () => { if (o.clash === null) throw new Error("git didn't answer"); return { found: o.clash ?? [], unread: [] }; },
-    landedHead: (h) => (o.landed ?? []).includes(h), pull: async (p: string) => (o.pulls ?? auto)[p] ?? null });
+    inMain: async (h) => (o.landed ?? []).includes(h), pull: async (p: string) => (o.pulls ?? auto)[p] ?? null });
   // Without pulls of its own, GitHub's head is the one each ready or ok end names (review round 1, point 4).
   const auto: Record<string, Pull> = {};
   const command = w.command.bind(w);
@@ -286,7 +286,7 @@ describe("a change stops waiting", () => {
     expect(w.show().changes.find((c: any) => c.pr === pr(7))).toMatchObject({ waiting: false, held: expect.any(String) });
   });
 
-  test("once its head is in the landings record, whatever the lines say", async () => {
+  test("once its head is in main on GitHub, whatever the lines say", async () => {
     const now = { t: Date.UTC(2026, 11, 20, 15) };
     const { w } = waitingAt({ now, landed: [SHA2] });
     await w.command({ what: "ready", pr: pr(7), head: SHA2 });
@@ -500,7 +500,7 @@ describe("each catch-up is a run of its own", () => {
 
 // Review round 1, point 7: failures are heard.
 describe("a landing the record can't keep is heard", () => {
-  test("a landed line that can't be written reaches Cain in one line, and the landings record still counts it landed", async () => {
+  test("a landed line that can't be written reaches Cain in one line, and it counts landed once main has its head", async () => {
     const now = { t: 0 };
     const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
     const base = changeLog(file, () => {});
@@ -508,7 +508,7 @@ describe("a landing the record can't keep is heard", () => {
     const log = { add: (...ls: any[]) => { if (broken) throw new Error("disk full"); base.add(...ls); }, read: () => base.read() };
     const landings: string[] = [];
     const w = new Waiting({ log, now: () => now.t, atCap: () => false, clashes: async () => ({ found: [], unread: [] }),
-      landedHead: (h) => landings.includes(h), pull: async (p) => ({ head: p === PR ? SHA1 : SHA2, state: "open", merged: false }) });
+      inMain: async (h) => landings.includes(h), pull: async (p) => ({ head: p === PR ? SHA1 : SHA2, state: "open", merged: false }) });
     const r = rig({ extra: { waiting: w } });
     now.t = r.t.now;
     await w.command({ what: "ready", pr: PR, head: SHA1 });
@@ -521,11 +521,11 @@ describe("a landing the record can't keep is heard", () => {
     expect(heard).toHaveLength(1);
     expect(r.logs.some((l) => l.includes(`couldn't keep that ${PR} landed`))).toBe(true);
     expect(r.relayed.find((l) => l.startsWith("Main moved"))).toContain(pr(7));
-    // The record of waiting changes never heard it landed; the landings record did.
+    // The record of waiting changes never heard it landed; main has it, so the next read counts it landed.
     broken = false;
     landings.push(SHA1);
-    expect(w.show().changes.find((c: any) => c.pr === PR)).toMatchObject({ waiting: false });
     expect((await w.moved(pr(9), SHA3)).text).not.toContain(PR);
+    expect(w.show().changes.find((c: any) => c.pr === PR)).toMatchObject({ waiting: false, state: "landed" });
   });
 
   test("a main-moved notice that can't be worked out reaches Cain in one line", async () => {
@@ -669,5 +669,42 @@ describe("every head kept is GitHub's", () => {
     seen.length = 0;
     await w.command({ what: "ready", pr: pr(8), head: SHA4 });
     expect(seen.flat()).not.toContain(SHA1);
+  });
+});
+
+// Review round 2, point 2: landed means landed.
+describe("a change is landed only once its landing is confirmed", () => {
+  test("the landings record kept before a push that was refused leaves it waiting", async () => {
+    const now = { t: 0 };
+    const dir = mkdtempSync(join(tmpdir(), "landings-"));
+    const landings = landingLog(join(dir, "landings.jsonl"), () => {});
+    const main = new Set<string>();
+    const file = join(dir, "changes.jsonl");
+    const w = new Waiting({ log: changeLog(file, () => {}), now: () => now.t, atCap: () => false, clashes: async () => ({ found: [], unread: [] }),
+      inMain: async (h) => main.has(h), pull: async (p) => ({ head: p === PR ? SHA1 : SHA2, state: "open", merged: false }) });
+    const r = rig({ extra: { waiting: w } });
+    now.t = r.t.now;
+    await w.command({ what: "ready", pr: PR, head: SHA1 });
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    const id = ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message;
+    landings.keep(SHA1, SHA4);                                          // the record written before the push
+    r.github.answers.push({ ok: false, why: "main moved on while it was landing", again: false });   // and the push refused
+    await r.tap(snap(r.msg(id)), r.ids(id)[0]);
+    await r.link.whenLanded();
+    expect(landings.before(SHA1)).toBe(SHA4);
+    expect(w.show().changes.find((c: any) => c.pr === PR)).toMatchObject({ waiting: true, state: "waiting" });
+    expect((await w.command({ what: "start", pr: PR })).status).toBe("started");
+    expect((await w.moved(pr(9), SHA3)).text).toContain(PR);
+    // Once main has it, it is landed.
+    main.add(SHA1);
+    expect((await w.moved(pr(10), SHA4)).text).not.toContain(PR);
+  });
+
+  test("the link counts a landing only from main on GitHub, never from the landings record kept before the push", () => {
+    const src = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
+    const wiring = src.slice(src.indexOf("const waiting = new Waiting("), src.indexOf("const pullOf ="));
+    expect(wiring).not.toContain("landings!.before");
+    expect(wiring).not.toContain("landedHead");
+    expect(wiring).toContain("/compare/${head}...main");
   });
 });
