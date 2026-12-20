@@ -293,7 +293,7 @@ before Ship. A Ship card says when a change touches GitHub's workflows.
    that expose a private email). Message: `<App> <version>: <what, in a line>`.
 6. Push the branch and open a pull request into `main`. The description follows the
    template's four sections: what changed, how it was tested, what is not verified, and
-   anything Dane must do (for example a new option to switch on), and the round line the
+   anything the owner must do (for example a new option to switch on), and the round line the
    `pr` check asks for (run check_pr.py by hand to get it). Refresh the whole description
    whenever a new round of fixes changes the CHANGELOG. Its title,
    `<App> <version>: <what he'll notice>`, is plain words with no em dashes, shas or ids.
