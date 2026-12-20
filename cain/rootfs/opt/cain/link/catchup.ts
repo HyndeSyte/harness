@@ -265,9 +265,20 @@ export class Waiting {
 
   // Main moved: one line for Cain naming every waiting change to catch up now, in landing order, with
   // the clashes among them. null when nothing waits.
-  async moved(landed: string, head: string): Promise<string | null> {
-    this.track("landed", landed, { head });
-    this.track("main", landed, { head });
+  // Review round 1, point 7: a landing that can't be kept is said back (failed), for the link to tell Cain as well as
+  // log; the landings record still counts it landed.
+  async moved(landed: string, head: string): Promise<{ text: string | null; failed?: string }> {
+    const at = new Date(this.d.now()).toISOString();
+    let failed: string | undefined;
+    try { this.d.log.add({ at, event: "landed", pr: landed, head }, { at, event: "main", pr: landed, head }); }
+    catch (e) {
+      failed = `The link couldn't keep that ${landed} landed and main moved in its record of waiting changes (${String(e).slice(0, 80)}): its times there are short a landing, and the landings record still counts it landed. Nothing to tell him; log a Build item if it repeats.`;
+      this.d.note?.(`couldn't keep the landing of ${landed}: ${String(e).slice(0, 80)}`);
+    }
+    const text = await this.movedText(landed);
+    return { text, ...(failed ? { failed } : {}) };
+  }
+  private async movedText(landed: string): Promise<string | null> {
     const { changes } = this.state();
     const now = this.d.now();
     const waiting = order(await this.alive([...changes.values()].filter((c) => c.waiting && c.pr !== landed)), this.d.atCap);

@@ -4353,8 +4353,16 @@ export class Link {
     this.log(r.ok ? `his Ship tap landed ${m.ship.pr} in main` : `his Ship tap didn't land ${m.ship.pr}: ${r.why}`);
     // 0.32.0: main moved (a fast-forward: main is this head now), so every other waiting change is caught up at once.
     if (r.ok && !r.already && this.d.waiting) {
-      const moved = this.d.waiting.moved(m.ship.pr, m.ship.head).then((t) => { if (t) this.d.relay(t); })
-        .catch((e) => this.log(`couldn't tell Cain which changes to catch up: ${reason(e)}`));
+      // Review round 1, point 7: a landing the waiting changes couldn't keep, or a notice that couldn't be worked out, is
+      // heard: one line to Cain as well as the log.
+      const pr = m.ship.pr;
+      const moved = this.d.waiting.moved(pr, m.ship.head).then((r) => {
+        if (r.failed) { this.log(r.failed); this.d.relay(r.failed); }
+        if (r.text) this.d.relay(r.text);
+      }).catch((e) => {
+        this.log(`couldn't tell Cain which changes to catch up: ${reason(e)}`);
+        this.d.relay(`Main moved: ${pr} landed, but the link couldn't work out which waiting changes to catch up (${reason(e)}). Run keeper.sh change show and catch up every change it lists as waiting, as Cloud jobs step 7 says.`);
+      });
       this.movedNow = this.movedNow.then(() => moved);
     }
     await this.showLanding(msgId);

@@ -279,7 +279,7 @@ describe("a change stops waiting", () => {
     const { w } = waitingAt({ now, landed: [SHA2] });
     await w.command({ what: "ready", pr: pr(7), head: SHA2 });
     await w.command({ what: "ready", pr: pr(8), head: SHA3 });
-    const t = (await w.moved(pr(6), SHA1))!;
+    const t = (await w.moved(pr(6), SHA1)).text!;
     expect(t).toContain(pr(8));
     expect(t).not.toContain(pr(7));
     expect(w.show().changes.find((c: any) => c.pr === pr(7))).toMatchObject({ waiting: false });
@@ -293,7 +293,7 @@ describe("a change stops waiting", () => {
     pulls[pr(6)] = { head: SHA1, state: "closed", merged: false };
     pulls[pr(7)] = { head: SHA2, state: "closed", merged: true };
     pulls[pr(8)] = open(SHA1);
-    const t = (await w.moved(pr(5), SHA4))!;
+    const t = (await w.moved(pr(5), SHA4)).text!;
     expect(t).toContain(`1. ${pr(9)}`);
     expect(t).not.toMatch(/pull\/[678]\b/);
     expect(log.read().filter((l) => l.event === "drop").map((l) => [l.pr, l.why])).toEqual([
@@ -307,7 +307,7 @@ describe("a change stops waiting", () => {
     await w.command({ what: "ready", pr: pr(6), head: SHA1 });
     await w.command({ what: "start", pr: pr(6) });
     pulls[pr(6)] = open(SHA2);
-    expect(await w.moved(pr(5), SHA4)).toContain(pr(6));
+    expect((await w.moved(pr(5), SHA4)).text).toContain(pr(6));
   });
 
   test("his Not now on its Ship card drops it", async () => {
@@ -482,5 +482,44 @@ describe("each catch-up is a run of its own", () => {
     await w.command({ what: "ready", pr: pr(6), head: SHA1 });
     await w.moved(pr(6), SHA1);
     expect(await w.command({ what: "start", pr: pr(6) })).toMatchObject({ status: "refused", said: expect.stringContaining("It is landed") });
+  });
+});
+
+// Review round 1, point 7: failures are heard.
+describe("a landing the record can't keep is heard", () => {
+  test("a landed line that can't be written reaches Cain in one line, and the landings record still counts it landed", async () => {
+    const now = { t: 0 };
+    const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
+    const base = changeLog(file, () => {});
+    let broken = false;
+    const log = { add: (...ls: any[]) => { if (broken) throw new Error("disk full"); base.add(...ls); }, read: () => base.read() };
+    const landings: string[] = [];
+    const w = new Waiting({ log, now: () => now.t, atCap: () => false, clashes: async () => ({ found: [], unread: [] }),
+      landedHead: (h) => landings.includes(h), pull: async (p) => ({ head: p === PR ? SHA1 : SHA2, state: "open", merged: false }) });
+    const r = rig({ extra: { waiting: w } });
+    now.t = r.t.now;
+    await w.command({ what: "ready", pr: PR, head: SHA1 });
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    const id = ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message;
+    broken = true;
+    await r.tap(snap(r.msg(id)), r.ids(id)[0]);
+    await r.link.whenLanded();
+    const heard = r.relayed.filter((l) => l.includes(`couldn't keep that ${PR} landed`));
+    expect(heard).toHaveLength(1);
+    expect(r.logs.some((l) => l.includes(`couldn't keep that ${PR} landed`))).toBe(true);
+    expect(r.relayed.find((l) => l.startsWith("Main moved"))).toContain(pr(7));
+    // The record of waiting changes never heard it landed; the landings record did.
+    broken = false;
+    landings.push(SHA1);
+    expect(w.show().changes.find((c: any) => c.pr === PR)).toMatchObject({ waiting: false });
+    expect((await w.moved(pr(9), SHA3)).text).not.toContain(PR);
+  });
+
+  test("a main-moved notice that can't be worked out reaches Cain in one line", async () => {
+    const r = rig({ extra: { waiting: { track: () => {}, gate: async () => ({}), moved: async () => { throw new Error("boom"); } } } });
+    const id = ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message;
+    await r.tap(snap(r.msg(id)), r.ids(id)[0]);
+    await r.link.whenLanded();
+    expect(r.relayed.filter((l) => l.includes("couldn't work out which waiting changes to catch up"))).toHaveLength(1);
   });
 });
