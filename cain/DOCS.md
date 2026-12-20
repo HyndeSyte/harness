@@ -66,6 +66,14 @@ its own.
   one in Healthchecks.io if you ever think it leaked. Give the check a grace period of 10 to 15 minutes, so
   one late ping doesn't page you. A second check, pinged only while every liveness check of Cain passes,
   is `probe_heartbeat_url` (**What 0.14.0 does**, below).
+- **Overdue promises (0.31.2).** Every check-in tells Cain how many promises are past their date, as the
+  record keeper counted them from the record (never from Cain's words), and the three oldest. He takes
+  those before his own fixes, and starts no new build of his own fixes while one that waits on him or on
+  you is overdue outside Dry dock (the keeper's freeze flag, over the whole list; on while the count is
+  unknown or stale). An overdue promise never authorises anything: one that waits on you gets a question. Your morning message always has one small line with it and the last
+  morning's count ("none" at zero), so a missing line never means zero. A count that can't be worked out
+  is said as unknown, never zero, and a count the keeper hasn't refreshed in 10 minutes is said as stale;
+  your morning line says either one too.
 - **Review spend.** The morning check-in has yesterday's spend per review seat and the month
   so far against each cap, and flags a day that jumps (over 3 times the week before and at
   least $1, once the seat was used on at least 3 of those 7 days; or over a fifth of the month's
@@ -476,9 +484,13 @@ findings as they were (a rounds file it can't read, or findings that no longer m
 the round too). Since the second round of 0.30.6 that check runs before every send (a first send, a retry, a
 stand-in, a send picked up after a restart or a backoff), each with one read of the list that all its checks
 use; the earlier findings must come from the same earlier round, matching a digest of them as they were taken
-(before blanking), or the round is blocked as changed since it was taken; a fix-only round taken before that
-was kept is blocked when the list changed. A list that is there but can't be read, or isn't valid UTF-8, blocks
-with its own reason; no list at all blocks as before. A match names its kind (or the list's line), never the text. A blocked round sends nothing
+(before blanking), or the round is blocked as changed since it was taken. A fix-only round queued under 0.30.5
+and still waiting when 0.30.6 or later is installed was taken before that digest was kept: if it holds earlier
+findings it is blocked once on the upgrade, whatever the terms list says and whether or not the list changed,
+since what it was taken from can't be confirmed, and it should be sent again (the round sent again is taken
+under the new version and goes out). A list that is there but can't be read, or isn't valid UTF-8, blocks
+with its own reason, when the round is taken as well as when it is sent, and `review.sh` reads the list the
+same way (0.31.2); no list at all blocks as before. A match names its kind (or the list's line), never the text. A blocked round sends nothing
 and doesn't count toward the cap.
 
 The earlier findings come only from the runner's own record: it reads the change's previous round

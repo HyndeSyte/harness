@@ -86,7 +86,7 @@ const boardOf = (over: Partial<Board> = {}): Board => ({ ...toBoard(makeFixture(
 // Opens the message about an item, as an item's sheet does.
 function Opener() {
   const { openTalk } = useSheet();
-  return <button data-testid="open-about" onClick={() => openTalk({ ...makeFixture(new Date()).items[0], title: "Deer season" })} />;
+  return <button data-testid="open-about" onClick={() => openTalk({ ...makeFixture(new Date()).items[0], title: "Bike tune-up" })} />;
 }
 
 function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, about = false) {
@@ -247,11 +247,11 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     await flush();
     fireEvent.click(screen.getByTestId("open-about"));
     await flush();
-    expect(text("talk-pin")).toBe("About: Deer season");
-    type("Find me a slot");
+    expect(text("talk-pin")).toBe("About: Bike tune-up");
+    type("Book me a slot");
     fireEvent.click(screen.getByTestId("talk-send"));
     await flush();
-    expect(await openMessage(inbox.privateKey, bodies()[0].message)).toEqual({ about: "Deer season", text: "Find me a slot" });
+    expect(await openMessage(inbox.privateKey, bodies()[0].message)).toEqual({ about: "Bike tune-up", text: "Book me a slot" });
   });
 
   test("a refusal on the signed answers list shows home's plain why; Send again then goes as a new message", async () => {
@@ -276,7 +276,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     const slow = "7".repeat(32), lost = "8".repeat(32);
     const ls = memoryStorage({
       [OUT_PREFIX + slow]: JSON.stringify({ nonce: slow, about: null, text: "Slow one", sent: at(4), state: "sent" } satisfies Sent),
-      [OUT_PREFIX + lost]: JSON.stringify({ nonce: lost, about: "Deer season", text: "Lost one", sent: at(11), state: "sent" } satisfies Sent),
+      [OUT_PREFIX + lost]: JSON.stringify({ nonce: lost, about: "Bike tune-up", text: "Lost one", sent: at(11), state: "sent" } satisfies Sent),
     });
     live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await confirmedTalk(d) }));
     await flush();
@@ -284,14 +284,14 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(text(`talk-sent-${slow}-status`)).toBe("Home hasn't picked this up yet");
     expect(screen.queryByTestId(`talk-sent-${slow}-again`)).toBeNull();
     expect(text(`talk-sent-${lost}-status`)).toBe("Not confirmed yet");
-    expect(text(`talk-sent-${lost}`)).toContain("About Deer season");
+    expect(text(`talk-sent-${lost}`)).toContain("About Bike tune-up");
     expect(getComputedStyle(screen.getByTestId(`talk-sent-${lost}-again`)).minHeight).toBe("44px");
     fireEvent.click(screen.getByTestId(`talk-sent-${lost}-again`));
     await flush();
     const env = bodies()[0];
     expect(env.kind).toBe("message");
     expect(env.message.nonce).toBe(lost);
-    expect(await openMessage(inbox.privateKey, env.message)).toEqual({ about: "Deer season", text: "Lost one" });
+    expect(await openMessage(inbox.privateKey, env.message)).toEqual({ about: "Bike tune-up", text: "Lost one" });
     expect(text(`talk-sent-${lost}-status`)).toBe("Sending");
     expect(outbox(ls)[lost]).toMatchObject({ nonce: lost, text: "Lost one", state: "sent" });
   });

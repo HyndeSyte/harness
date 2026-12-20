@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.31.3
+
+- Third part of "nothing stalls": Cain now hears, at every check-in, how many promises are past their date and which three are oldest, and takes those before any fix of his own. For each he does the promised step, closes the item, or asks you one question. Moving a date is no way out: the missed promise stays counted.
+- The number is the record keeper's own count, worked out from the record every minute. Cain's words never change it. If the keeper could not work it out, or its status is missing or has no count in it, the check-in says so instead of showing zero or saying nothing, and fixing that comes first. A count the keeper has not refreshed in the last 10 minutes is called stale, so a keeper that stopped is never read as current.
+- While a promise that waits on Cain or on you is overdue outside Dry dock, Cain starts no new build of his own fixes. Installs, your taps, core work and repairs that unblock an overdue item go on as before. The record keeper works this freeze out over the whole list, not only the three Cain is shown, and the check-in says plainly whether it is on. While the count is unknown or stale, the freeze is on, except for fixing the count, installs, your taps and core work.
+- An overdue promise never lets Cain act for you. For one that waits on you, he never does your step or takes your go for granted: he asks you one question, unless one is already open. For one that waits on him, he does the step only if it needs no go of yours.
+- A count the keeper got wrong is never read as a number: an error beside it, a zero with promises listed, or a count that doesn't match its own list is said as unknown and never kept for the next morning. The same goes for a check-in whose clock can't be read.
+- Of promises missed on the same day, those in your life come before Dry dock ones.
+- Your morning message now always has one small line about overdue promises, so a missing line never means zero. It shows the count with the last morning's count beside it, so a rising number is seen. At zero it says none. When the count is unknown or stale it says so, and a stale count is never compared with another day's or carried into the next morning.
+- Still to come in later parts: the same count on your site's Home, the outside alarm that reaches you if the counting itself stops, the item sheet's list of promises, grouped follow-ups, and the freeze checked by the App itself rather than by Cain's instructions.
+
+## 0.31.2
+
+- Follow-ups from the second review of 0.30.6, nothing you need to do. When a review round is stopped for privacy while one reviewer's call is still out, what that call cost is now saved with the round at once, and its answer is still thrown away.
+- `review.sh` reads your private-terms list the same way the review runner does. A list that is there but can't be read, or isn't plain text, now stops a submit with that reason; before, it was read as missing, or as whatever of it could be read.
+- The docs and the 0.30.6 note now say what happens to a fix-only round that was waiting when 0.30.6 was installed: if it holds earlier findings it is blocked once, whether or not your list changed. Send it again and it goes out.
+- New tests: two reviewers out at once when the list changes, the exact numbered lines of earlier findings, a list that can't be read when a round is taken, and every reader of the list.
+
 ## 0.31.1
 
 - A held design document can now be cut and checked. Before, the one check of a cut refused any cut that changed only documents ("the diff part keeps no code hunk"), so a held document could never get past its hold.
@@ -24,7 +42,7 @@
 - New tests: each earlier finding goes on its own numbered line, and the review tests hold no real-looking email address. A finding whose email, phone number, private term or SSN-shaped number overlaps a long number is rejected before any number is replaced: the round is blocked and nothing of it is kept. A long number elsewhere in such a finding is shown replaced only by the test of the replacing step on its own.
 - Every send is checked, not only the first. Each call to a reviewer (the first, a retry, a stand-in, one picked up again after a restart or a wait) reads your private-terms list once and checks the round against that one reading. A term you add while one reviewer is answering stops the rest of that round, nothing more sent.
 - A private-terms list that is there but can't be read, or isn't plain text, now blocks the round with its own reason, nothing sent and the round not counted. No list at all blocks it as before ("no private-terms list"), also not counted.
-- When the list changed and the earlier findings are checked again, they must come from the same earlier round, word for word as it was taken, digits included. If that round's record was edited or removed since, the round is blocked as "changed since the round was taken", nothing sent. A fix-only round taken before this version, waiting when it is installed, is checked again the same way when the list changed; it is blocked, nothing sent, since what it was taken from can't be confirmed.
+- When the list changed and the earlier findings are checked again, they must come from the same earlier round, word for word as it was taken, digits included. If that round's record was edited or removed since, the round is blocked as "changed since the round was taken", nothing sent. A fix-only round taken before this version, waiting when it is installed, that holds earlier findings is blocked once, nothing sent, whether or not the list changed, since what it was taken from can't be confirmed; send it again.
 
 ## 0.30.5
 

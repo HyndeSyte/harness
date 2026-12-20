@@ -69,8 +69,8 @@ describe("the state line, in Cain's voice", () => {
 });
 
 describe("where items go", () => {
-  test("Needs you is every item that is his move", () => expect(needsYou(fx).map((i) => i.title)).toEqual(["Deer season"]));
-  test("Next from Cain is Cain's own work for him, outside Dry dock", () => expect(nextFromCain(fx).map((i) => i.title)).toEqual(["Second vehicle"]));
+  test("Needs you is every item that is his move", () => expect(needsYou(fx).map((i) => i.title)).toEqual(["Bike tune-up"]));
+  test("Next from Cain is Cain's own work for him, outside Dry dock", () => expect(nextFromCain(fx).map((i) => i.title)).toEqual(["Roof rack for the car"]));
   test("Next from Cain lists the moving ones before the idle ones", () => {
     const f2 = fx.items[2];
     const idle = { ...f2, id: "I1", area: "farm" as const, last_moved: new Date(now.getTime() - 9 * DAY).toISOString() };
@@ -256,10 +256,10 @@ describe("tiles", () => {
     expect(AREA_LIST.map((a) => tileLabel(fx, a.id))).toEqual([
       "Farm, nothing open",
       "Family, nothing open",
-      "Home, Seltzer on tap instead of cans",
+      "Home, Pick a paint colour for the hall",
       "Money, nothing open",
       "Health, nothing open",
-      "Vehicles, Second vehicle",
+      "Vehicles, Roof rack for the car",
       "Outdoors, needs you",
       "Dry dock, 38 fixes, 2 you asked for",
       "Everything else, 2 things",
@@ -292,15 +292,15 @@ describe("Dry dock", () => {
 });
 
 describe("item words", () => {
-  const deer = fx.items[0];
+  const first = fx.items[0];
   test("the sheet's line and the card's line", () => {
-    expect(whenLine(deer, now)).toBe("Outdoors · You asked 18 days ago · moved 3 days ago");
-    expect(askLine(deer, now)).toBe("Outdoors · you asked 18 days ago");
-    const l3 = fx.items.find((i) => i.title === "Close Limit3Dition")!;
-    expect(whenLine(l3, now)).toBe("Everything else · On the list 18 days");
+    expect(whenLine(first, now)).toBe("Outdoors · You asked 18 days ago · moved 3 days ago");
+    expect(askLine(first, now)).toBe("Outdoors · you asked 18 days ago");
+    const listed = fx.items.find((i) => i.title === "Renew library card")!;
+    expect(whenLine(listed, now)).toBe("Everything else · On the list 18 days");
   });
   test("what Send copies", () => {
-    expect(talkText("Deer season", " Yes, find me a sight-in slot this week. ")).toBe("About Deer season: Yes, find me a sight-in slot this week.");
+    expect(talkText("Bike tune-up", " Yes, book me a tune-up slot this week. ")).toBe("About Bike tune-up: Yes, book me a tune-up slot this week.");
     expect(talkText(null, "Hello")).toBe("Hello");
   });
 });

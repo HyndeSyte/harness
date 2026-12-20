@@ -26,7 +26,7 @@ export const CACHE_BUSTER = "board-v4-2";
 
 export async function fetchBoard(): Promise<Board> {
   if (config.fixture) {
-    // Dev only (src/config.ts): the prototype's items, unsigned.
+    // Dev only (src/config.ts): the sample items, unsigned.
     const { makeFixture, FIXTURE_ASKS } = require("./dev/fixture") as typeof import("./dev/fixture");
     return { ...toBoard(makeFixture(new Date())), asks: FIXTURE_ASKS };
   }

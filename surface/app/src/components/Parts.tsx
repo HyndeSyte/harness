@@ -2,25 +2,28 @@
 // state, the state mark, item rows, the Needs you card and the area tiles. One rule orders every one of
 // them: what it is first, where it stands next, its state and proof on the last line.
 import type { ReactNode } from "react";
-import { Linking, StyleSheet, View } from "react-native";
+import { Linking, StyleSheet, View, useWindowDimensions } from "react-native";
 import type { Area } from "../../../shared/v4";
 import { useNow } from "../data";
 import { MOVE_LABEL, NOT_MOVING, UNKNOWN, areaName, isMoving, isUnchecked, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, Move, Row } from "../snapshot";
-import { RADII, SPACE, TAP_MAIN, tone, useTheme, type Theme, type Tone } from "../theme";
+import { RADII, READ_AT, SPACE, TAP_MAIN, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { T } from "./Text";
 
+// A section's name, in the serif, with a hairline running on from it to the edge: the page reads as a
+// few named bands, not a stack of boxes. Needs you's is in the accent, behind its mark.
 export function Section({ title, right, need, testID }: { title: string; right?: string; need?: boolean; testID?: string }) {
   const theme = useTheme();
   return (
     <View style={styles.section}>
       {need ? <Mark tone="you" /> : null}
-      <T variant="section" role="heading" aria-level={2} accessibilityRole="header" color={need ? theme.accent : theme.ink} style={{ flex: 1 }} testID={testID}>
+      <T variant="section" role="heading" aria-level={2} accessibilityRole="header" color={need ? theme.accent : theme.ink} style={styles.sectionName} testID={testID}>
         {title}
       </T>
+      <View aria-hidden style={[styles.rule, { backgroundColor: need ? theme.accentLine : theme.line }]} />
       {right ? (
         <T variant="footnote" color={theme.muted} style={{ fontVariant: ["tabular-nums"] }}>
           {right}
@@ -39,15 +42,22 @@ export function Empty({ children, testID }: { children: string; testID?: string 
   );
 }
 
-// A state's mark: a filled dot (his move, or moving), a ring (queued) or a short bar (not moving, parked).
-// Decorative: the word beside it says the state.
-export function Mark({ tone: t }: { tone: Tone }) {
+// A state's mark: a diamond (his move), a filled dot (moving), a ring (queued) or a short bar (not moving,
+// parked). Decorative: the word beside it says the state.
+export function Mark({ tone: t, testID }: { tone: Tone; testID?: string }) {
   const c = tone(useTheme(), t);
+  const shape =
+    c.mark === "bar"
+      ? { height: 3, borderRadius: 2, backgroundColor: c.color }
+      : c.mark === "ring"
+        ? { borderWidth: 2, borderColor: c.color }
+        : c.mark === "diamond"
+          ? { width: 9, height: 9, borderRadius: 2, backgroundColor: c.color, transform: [{ rotate: "45deg" }] }
+          : { backgroundColor: c.color };
   return (
-    <View
-      aria-hidden
-      style={[styles.mark, c.mark === "bar" ? { height: 3, borderRadius: 2, backgroundColor: c.color } : c.mark === "ring" ? { borderWidth: 2, borderColor: c.color } : { backgroundColor: c.color }]}
-    />
+    <View aria-hidden style={styles.markBox} testID={testID}>
+      <View style={[styles.mark, shape]} />
+    </View>
   );
 }
 
@@ -78,21 +88,12 @@ export function Chip({ item, board, pill }: { item: Item; board: Board; pill?: b
 
 export function Card({ children, style }: { children: ReactNode; style?: object }) {
   const theme = useTheme();
-  return <View style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.line }, style]}>{children}</View>;
+  return <View style={[styles.card, elevate(theme, 1), style]}>{children}</View>;
 }
 
-export const shadow = (theme: Theme) => ({
-  shadowColor: "#000",
-  shadowOpacity: theme.dark ? 0.3 : 0.07,
-  shadowRadius: 12,
-  shadowOffset: { width: 0, height: 4 },
-  elevation: 1,
-});
-
-// A row's or a tile's look by whether anything is happening in it: live sits raised on the card colour,
+// A row's or a tile's look by whether anything is happening in it: live sits raised (theme.ts, elevate),
 // quiet lies flat on the page with only its hairline, so what moves stands out and what doesn't recedes.
-export const surface = (theme: Theme, live: boolean) =>
-  live ? [shadow(theme), { backgroundColor: theme.card, borderColor: theme.line }] : { backgroundColor: "transparent", borderColor: theme.line };
+export const surface = (theme: Theme, live: boolean) => elevate(theme, live ? 2 : 0);
 
 // One item: its title, where it stands, then one last line with its state (Chip) and, when it isn't his
 // move, its proof ("Last moved 12 days ago", against the snapshot's made_at, model.ts movedLine). The text
@@ -137,7 +138,7 @@ export function LinkRow({ title, line, onPress, label, testID }: { title: string
   return (
     <Press onPress={onPress} role="link" label={label} testID={testID} style={[styles.row, surface(theme, true)]}>
       <View style={styles.rowText}>
-        <T variant="bodyStrong">{title}</T>
+        <T variant="lede">{title}</T>
         {line ? (
           <T variant="subhead" color={theme.muted}>
             {line}
@@ -160,6 +161,11 @@ const sentences = (...lines: (string | null)[]) =>
     .map((l) => (/[.?!]$/.test(l.trim()) ? l.trim() : `${l.trim()}.`))
     .join(" ");
 
+// A card's question is large in the serif; one longer than QUESTION_LONG characters steps down to the
+// lede size, so a long question doesn't push its answer off the first screen.
+export const QUESTION_LONG = 60;
+export const questionSize = (q: string) => (q.length > QUESTION_LONG ? "lede" : "title");
+
 // A thing that needs him: where it is from, its title (or Cain's question), what Cain needs from him,
 // where it stands, and two answers. The card opens the item's sheet; the buttons open the message to Cain.
 export function NeedCard({
@@ -180,6 +186,9 @@ export function NeedCard({
   // What Cain needs from him, in the item's own words (its waits line); nothing is said that the
   // snapshot doesn't carry.
   const question = item.waits?.trim() || null;
+  // On a phone the answers stack, the answer first, each the card's width; from the reading width up they
+  // share a row.
+  const stack = useWindowDimensions().width < READ_AT;
   return (
     <View
       role="group"
@@ -188,7 +197,9 @@ export function NeedCard({
       style={needCard(theme)}
     >
       <Press onPress={() => onOpen(item)} label={sentences(heading, question, item.status)} hint="Opens where it stands" testID={`need-${item.id}-open`} style={styles.cardBody}>
-        <T variant="headline">{heading}</T>
+        <T variant={questionSize(heading)} testID={`need-${item.id}-heading`}>
+          {heading}
+        </T>
         {question ? (
           <T variant="callout" testID={`need-${item.id}-question`}>
             {question}
@@ -201,19 +212,19 @@ export function NeedCard({
           {toDoLine(item, now)}
         </T>
       </Press>
-      <View style={styles.acts}>
+      <View style={[styles.acts, stack ? styles.stack : null]} testID={`need-${item.id}-acts`}>
         <Press
           onPress={() => onTalk(item, ask?.replyText)}
           label={ask ? ask.reply : `Answer Cain about ${item.title}`}
           testID={`need-${item.id}-answer`}
-          containerStyle={styles.grow}
-          style={[styles.btn, styles.main, { backgroundColor: theme.accent }]}
+          containerStyle={stack ? undefined : styles.first}
+          style={[styles.btn, { backgroundColor: theme.accent }]}
         >
           <T variant="bodyStrong" color={theme.onAccent}>
             {ask?.reply ?? "Answer Cain"}
           </T>
         </Press>
-        <Press onPress={() => onTalk(item)} label={`Ask Cain about ${item.title}`} testID={`need-${item.id}-ask`} style={[styles.btn, styles.main, { backgroundColor: theme.soft }]}>
+        <Press onPress={() => onTalk(item)} label={`Ask Cain about ${item.title}`} testID={`need-${item.id}-ask`} containerStyle={stack ? undefined : styles.other} style={[styles.btn, styles.second, { borderColor: theme.accent }]}>
           <T variant="subheadStrong">Ask Cain</T>
         </Press>
       </View>
@@ -246,7 +257,7 @@ export function WaitCard({
       testID={`wait-${id}`}
       style={needCard(theme)}
     >
-      <T variant="headline">{wait.text}</T>
+      <T variant={questionSize(wait.text)}>{wait.text}</T>
       <T variant="footnote" color={theme.muted} testID={`wait-${id}-line`}>
         {waitLine(wait.posted, now)}
       </T>
@@ -257,7 +268,8 @@ export function WaitCard({
           label={`Open in Discord: ${wait.text}`}
           hint="Opens the message in Discord, where you tap your answer"
           testID={`wait-${id}-open`}
-          style={[styles.btn, { backgroundColor: answerable ? theme.soft : theme.accent }]}
+          containerStyle={styles.first}
+          style={answerable ? [styles.btn, styles.second, { borderColor: theme.accent }] : [styles.btn, { backgroundColor: theme.accent }]}
         >
           <T variant="subheadStrong" color={answerable ? theme.ink : theme.onAccent}>
             Open in Discord
@@ -268,8 +280,9 @@ export function WaitCard({
   );
 }
 
-// A card that needs him: raised, with the accent down its leading edge, the only place a card carries it.
-export const needCard = (theme: Theme) => [styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.line, borderLeftWidth: 4, borderLeftColor: theme.accent }];
+// A card that needs him: the one tinted surface on any screen (the accent's soft fill and its thinned
+// hairline), the question large in the serif, and its answer a full-width button under it.
+export const needCard = (theme: Theme) => [styles.card, styles.need, { backgroundColor: theme.accentSoft, borderColor: theme.accentLine }];
 
 // More waiting than the site was sent (round 1 of review): how many, and one button that opens his DM in
 // Discord, where they are.
@@ -277,13 +290,14 @@ export function MoreCard({ count, link, open = (u) => Linking.openURL(u) }: { co
   const theme = useTheme();
   return (
     <View role="group" aria-label={moreLine(count)} testID="wait-more" style={needCard(theme)}>
-      <T variant="headline">{moreLine(count)}</T>
+      <T variant="lede">{moreLine(count)}</T>
       <View style={styles.acts}>
         <Press
           onPress={() => void open(link).catch(() => undefined)}
           label={`Open in Discord: ${moreLine(count)}`}
           hint="Opens your conversation in Discord"
           testID="wait-more-open"
+          containerStyle={styles.first}
           style={[styles.btn, { backgroundColor: theme.accent }]}
         >
           <T variant="subheadStrong" color={theme.onAccent}>
@@ -295,8 +309,8 @@ export function MoreCard({ count, link, open = (u) => Linking.openURL(u) }: { co
   );
 }
 
-// An area tile: its icon and name on one line, then one line of what is in it; a dot when something in it
-// needs him. A quiet one lies flat in the muted grey, in the same place and at the same size, so the tiles
+// An area tile: its icon and name on one line, then one line of what is in it; the "his move" mark when
+// something in it needs him. A quiet one lies flat in the muted grey, in the same place and at the same size, so the tiles
 // never move and the ones with something in them are the ones he sees.
 export function Tile({ board, area, width, onOpen }: { board: Board; area: Area; width: number; onOpen: (area: Area) => void }) {
   const theme = useTheme();
@@ -308,7 +322,7 @@ export function Tile({ board, area, width, onOpen }: { board: Board; area: Area;
         <T variant="subheadStrong" color={t.quiet ? theme.muted : theme.ink} style={{ flex: 1 }}>
           {areaName(area)}
         </T>
-        {t.needsYou ? <View style={[styles.dot, { backgroundColor: theme.accent }]} testID={`dot-${area}`} /> : null}
+        {t.needsYou ? <Mark tone="you" testID={`dot-${area}`} /> : null}
       </View>
       <T variant="footnote" color={theme.muted} numberOfLines={3}>
         {t.line}
@@ -318,9 +332,12 @@ export function Tile({ board, area, width, onOpen }: { board: Board; area: Area;
 }
 
 export const styles = StyleSheet.create({
-  section: { marginTop: SPACE.xxl, marginBottom: SPACE.md, flexDirection: "row", alignItems: "center", gap: SPACE.sm },
+  section: { marginTop: SPACE.xxl + SPACE.xs, marginBottom: SPACE.md, flexDirection: "row", alignItems: "center", gap: SPACE.md },
+  sectionName: { flexShrink: 1 },
+  rule: { flex: 1, minWidth: SPACE.lg, height: 1 },
   empty: { paddingVertical: SPACE.xs },
-  mark: { width: 10, height: 10, borderRadius: 5, flexShrink: 0 },
+  markBox: { width: 12, height: 12, alignItems: "center", justifyContent: "center", flexShrink: 0 },
+  mark: { width: 10, height: 10, borderRadius: 5 },
   chip: { flexDirection: "row", alignItems: "center", gap: 6, borderRadius: RADII.pill, flexShrink: 0, alignSelf: "flex-start" },
   card: { borderWidth: 1, borderRadius: RADII.card, padding: SPACE.lg, gap: SPACE.md },
   row: { flexDirection: "row", alignItems: "center", gap: SPACE.md, borderWidth: 1, borderRadius: RADII.row, paddingVertical: 14, paddingHorizontal: SPACE.lg, minHeight: 60 },
@@ -328,12 +345,15 @@ export const styles = StyleSheet.create({
   foot: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: SPACE.md, rowGap: 2, marginTop: SPACE.xs },
   list: { gap: SPACE.sm },
   cardBody: { gap: SPACE.sm },
-  acts: { flexDirection: "row", gap: SPACE.sm, flexWrap: "wrap" },
-  btn: { borderRadius: RADII.control, paddingVertical: 10, paddingHorizontal: SPACE.lg, alignItems: "center", justifyContent: "center" },
-  // A card's own answers: taller, and the first one takes the room that is left.
-  main: { minHeight: TAP_MAIN },
-  grow: { flexGrow: 1, maxWidth: 420 },
+  need: { borderRadius: RADII.need, padding: SPACE.lg + SPACE.xs, gap: SPACE.lg },
+  // A card's answers fill its width: the answer itself (filled) and a quiet outline, whose edge is the
+  // accent at full strength (a control's boundary reads at 3:1 or better against the card's tint).
+  acts: { flexDirection: "row", flexWrap: "wrap", gap: SPACE.sm },
+  stack: { flexDirection: "column", flexWrap: "nowrap" },
+  first: { flexGrow: 1, flexBasis: 240 },
+  other: { flexGrow: 1, flexBasis: 140 },
+  btn: { borderRadius: RADII.row, paddingVertical: 10, paddingHorizontal: SPACE.lg, alignItems: "center", justifyContent: "center", width: "100%", minHeight: TAP_MAIN },
+  second: { borderWidth: 1.5, backgroundColor: "transparent" },
   tile: { borderWidth: 1, borderRadius: RADII.row, paddingVertical: SPACE.md, paddingHorizontal: SPACE.md, minHeight: 76, gap: SPACE.xs, flexGrow: 1 },
   tileTop: { flexDirection: "row", alignItems: "center", gap: SPACE.sm },
-  dot: { width: 10, height: 10, borderRadius: 5 },
 });

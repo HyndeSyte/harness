@@ -12,14 +12,16 @@ import { useSheet } from "../sheet";
 import { contentWidth } from "../theme";
 import { longDate } from "../time";
 
-// Home: the state line, Needs you, Next from Cain, In motion and the nine areas, always in that order,
-// each section present even when empty.
+// Home reads top to bottom as three things: what needs him (the one tinted card), what Cain is doing
+// (Next from Cain, then In motion) and his life (the nine areas). Always in that order, each section
+// present even when empty.
 export default function Home() {
   const state = useBoard();
   const router = useRouter();
   const { openItem, openTalk } = useSheet();
   const { width } = useWindowDimensions();
-  // Dec 3: on a desktop, two columns, what needs him on the left and the rest on the right.
+  // On a desktop, two columns: what needs him and what Cain is doing down the left, his life on the right,
+  // so neither column is left empty under one card.
   // Sized from the width Screen gives its content (less its hairlines and the safe-area insets).
   const { twoUp, main, side: sideW, tileW } = homeLayout(width, contentWidth(width, true, useSafeAreaInsets()), useContext(FontScale));
   const cardsShown = twoUp ? CARDS_ON_DESKTOP : CARDS_ON_HOME;
@@ -60,7 +62,7 @@ export default function Home() {
             )}
           </>
         );
-        const rest = (
+        const cain = (
           <>
             <Section title="Next from Cain" testID="sec-next" />
             {next.length ? (
@@ -79,7 +81,10 @@ export default function Home() {
             ) : (
               <Empty testID="empty-motion">Nothing is moving right now.</Empty>
             )}
-
+          </>
+        );
+        const life = (
+          <>
             <Section title="Your life" testID="sec-areas" />
             <View style={styles.grid} testID="tiles">
               {AREA_LIST.map((a) => (
@@ -90,13 +95,17 @@ export default function Home() {
         );
         return twoUp ? (
           <View style={styles.split} testID="split">
-            <View style={{ width: main }} testID="split-main">{needs}</View>
-            <View style={{ width: sideW }} testID="split-side">{rest}</View>
+            <View style={{ width: main }} testID="split-main">
+              {needs}
+              {cain}
+            </View>
+            <View style={{ width: sideW }} testID="split-side">{life}</View>
           </View>
         ) : (
           <>
             {needs}
-            {rest}
+            {cain}
+            {life}
           </>
         );
       }}
@@ -109,6 +118,6 @@ const CARDS_ON_DESKTOP = 8;
 
 const styles = StyleSheet.create({
   split: { flexDirection: "row", alignItems: "flex-start", gap: SPLIT_GAP },
-  cards: { gap: 10 },
+  cards: { gap: 12 },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
 });
