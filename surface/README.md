@@ -907,7 +907,8 @@ rows, never motion.
   the shared clock (`useNow`), never `useBoard`, so a list of rows opens no board query each. `toBoard` keeps
   every row it used to (any time `Date.parse` reads): an item whose last move has no offset or an impossible
   date stays on the board as can't be checked, never dropped and counted as hidden, and a waiting row whose
-  posted time has no offset still shows. Only the proof reads times with `instant()`.
+  posted time has no offset still shows. Only the proof reads times with `instant()`. `instant()` refuses years 0000 to 0099 on
+  purpose: nothing written is that old, so such a time reads as can't be checked.
 - **The line agrees with the section.** The day count is whole elapsed days, floored ("within the hour",
   "5 hours ago", "a day ago", "2 days ago", "3 days ago" at exactly three days), and anything past exactly
   three days but short of four reads "over 3 days ago", so nothing under Moving reads more than three days

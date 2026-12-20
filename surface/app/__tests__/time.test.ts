@@ -84,13 +84,42 @@ describe("instants, elapsed spans and as of", () => {
   test("only an ISO time with its offset is an instant", () => {
     expect(instant("2026-12-03T14:02:00.000Z")).toBe(now.getTime());
     expect(instant("2026-12-03T09:02:00-05:00")).toBe(now.getTime());
-    expect(instant("2026-12-03T14:02:00")).toBeNaN();
-    expect(instant("Dec 3 2026")).toBeNaN();
-    expect(instant(undefined)).toBeNaN();
-    expect(instant("")).toBeNaN();
-    // A date the calendar doesn't hold is refused; a leap day is real.
-    for (const bad of ["2026-02-30T10:00:00Z", "2026-02-29T10:00:00Z", "2026-04-31T10:00:00+02:00", "2026-13-01T10:00:00Z", "2026-12-03T24:00:00Z"]) expect(instant(bad)).toBeNaN();
+    // A leap day is real.
     expect(instant("2028-02-29T10:00:00Z")).toBe(Date.UTC(2028, 1, 29, 10));
+    // The first year read: 0100.
+    expect(instant("0100-01-01T00:00:00Z")).toBe(Date.parse("0100-01-01T00:00:00Z"));
+  });
+  // Each refused case on its own line, named.
+  test.each([
+    ["no offset", "2026-12-03T14:02:00"],
+    ["not an ISO time", "Dec 3 2026"],
+    ["missing", undefined],
+    ["empty", ""],
+    ["February 30", "2026-02-30T10:00:00Z"],
+    ["February 29 outside a leap year", "2026-02-29T10:00:00Z"],
+    ["April 31, with an offset", "2026-04-31T10:00:00+02:00"],
+    ["month 13", "2026-13-01T10:00:00Z"],
+    ["hour 24", "2026-12-03T24:00:00Z"],
+    ["year 0000", "0000-06-01T00:00:00Z"],
+    ["year 0050", "0050-06-01T00:00:00Z"],
+    ["year 0099, its last instant", "0099-12-31T23:59:59.999Z"],
+  ])("refused: %s", (_name, bad) => expect(instant(bad)).toBeNaN());
+  // Third follow-ups, item 6: years 0000 to 0099 are refused on purpose, not by Date.UTC's reading of them
+  // as 1900 plus the year: with a Date.UTC that takes them literally, they are still refused.
+  test("refused: years 0000 to 0099, on purpose, even where Date.UTC reads them literally", () => {
+    const real = Date.UTC;
+    const utc = jest.spyOn(Date, "UTC").mockImplementation((y: number, mo = 0, d = 1, h = 0, mi = 0, sec = 0, ms = 0) => {
+      const t = new Date(real(2000, mo, d, h, mi, sec, ms));
+      t.setUTCFullYear(y);
+      return t.getTime();
+    });
+    try {
+      expect(Date.UTC(50, 5, 1)).toBe(Date.parse("0050-06-01T00:00:00Z"));
+      for (const bad of ["0000-06-01T00:00:00Z", "0050-06-01T00:00:00Z", "0099-12-31T23:59:59Z"]) expect([bad, instant(bad)]).toEqual([bad, NaN]);
+      expect(instant("0100-06-01T00:00:00Z")).toBe(Date.parse("0100-06-01T00:00:00Z"));
+    } finally {
+      utc.mockRestore();
+    }
   });
   // Dec 20: each part of the clock and the offset is checked by instant itself, never left to the
   // engine's Date.parse (here made as lenient as the most lenient engine, which reads anything).
@@ -110,7 +139,8 @@ describe("instants, elapsed spans and as of", () => {
       ["hour 24", "2026-12-03T24:00:00Z"],
       ["minute 60", "2026-12-03T10:60:00Z"],
       ["February 30", "2026-02-30T10:00:00Z"],
-    ])("%s", (_name, bad) => expect(instant(bad)).toBeNaN());
+      ["year 0050 (refused on purpose)", "0050-06-01T00:00:00Z"],
+    ])("refused: %s", (_name, bad) => expect(instant(bad)).toBeNaN());
     test.each([
       ["the largest offset, +23:59", "2026-12-03T10:00:00+23:59"],
       ["the last second of a day", "2026-12-03T23:59:59.999Z"],

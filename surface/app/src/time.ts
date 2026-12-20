@@ -54,6 +54,10 @@ export function instant(iso: unknown): number {
   if (!m) return NaN;
   const [y, mo, d, h, mi, sec] = m.slice(1, 7).map((v) => Number(v ?? 0));
   const [offH, offM] = [m[8], m[9]].map((v) => Number(v ?? 0));
+  // Years 0000 to 0099 are refused on purpose: nothing Cain or the exporter writes is that old, so such a
+  // time is a mistake, not a step, and reads as can't be checked. (Date.UTC would also take them as 1900
+  // plus the year, so the calendar check below could never confirm the day.)
+  if (y < 100) return NaN;
   const day = new Date(Date.UTC(y, mo - 1, d));
   const realDay = day.getUTCFullYear() === y && day.getUTCMonth() === mo - 1 && day.getUTCDate() === d;
   const realTime = h <= 23 && mi <= 59 && sec <= 59;
