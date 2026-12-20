@@ -686,14 +686,35 @@ export function commitmentState(c: Commitment, now: Date, tz = "America/New_York
   return isOverdue(c, now, tz) ? "missed" : c.state;
 }
 // Section 4: the overdue count is the number of missed commitments, not of items, on open and closed
-// items alike, from the record alone.
-export type Overdue = { count: number; at: string; list: { id: string; item: string; due: string; class: Party; days: number; text: string }[] };
-export function overdue(s: Commitments, now: Date, tz = "America/New_York"): Overdue {
+// items alike, from the record alone. Each carries its item's area (state/surface.md's Area: "dock" is Dry
+// dock; "" when the item has no line there, read as his life, so a missing line never lifts the freeze).
+// The order (the check-in's jq sorts the same way, checkin.sh): by due date, then his life before Dry dock,
+// then the one made first (K9 before K11). The freeze (section 6) is worked out over the whole list, never
+// only the three a check-in shows: on while any overdue commitment of his or Cain's sits outside Dry dock.
+export type OverdueEntry = { id: string; item: string; due: string; class: Party; days: number; text: string; area: string };
+export type Overdue = { count: number; at: string; freeze: boolean; list: OverdueEntry[] };
+const idNum = (id: string) => { const m = /^K(\d+)$/.exec(id); return m ? Number(m[1]) : 0; };
+export function overdueOrder(a: { due: string; area: string; id: string }, b: { due: string; area: string; id: string }): number {
+  if (a.due !== b.due) return a.due < b.due ? -1 : 1;
+  const da = a.area === "dock" ? 1 : 0, db = b.area === "dock" ? 1 : 0;
+  if (da !== db) return da - db;
+  return idNum(a.id) - idNum(b.id) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+// Each item's Area from state/surface.md's text; an unreadable file gives none (every item read as his life).
+export function areasOf(text: string | null): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!text) return out;
+  try { for (const l of surfaceLines(text) ?? []) if (l.id) out.set(l.id.toUpperCase(), l.area); } catch { /* none */ }
+  return out;
+}
+export function overdue(s: Commitments, now: Date, tz = "America/New_York", areas: Map<string, string> = new Map()): Overdue {
   const today = dayOf(now, tz);
-  const list = s.list.filter((c) => isOverdue(c, now, tz)).sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : a.id.localeCompare(b.id, "en", { numeric: true })))   // of one day's, the one made first: K9 before K11
-    .map((c) => ({ id: c.id, item: c.item, due: c.due, class: c.class, text: c.step.text,
-      days: Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${c.due}T00:00:00Z`)) / 86_400_000) }));
-  return { count: list.length, at: now.toISOString(), list };
+  const list = s.list.filter((c) => isOverdue(c, now, tz))
+    .map((c) => ({ id: c.id, item: c.item, due: c.due, class: c.class, text: c.step.text, area: areas.get(c.item.toUpperCase()) ?? "",
+      days: Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${c.due}T00:00:00Z`)) / 86_400_000) }))
+    .sort(overdueOrder);
+  const freeze = list.some((c) => (c.class === "owner" || c.class === "assistant") && c.area !== "dock");
+  return { count: list.length, at: now.toISOString(), freeze, list };
 }
 // The item's Next by: the earliest due date among its outstanding commitments (derived, never set).
 export function nextBy(s: Commitments, item: string): string | null {

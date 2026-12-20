@@ -69,7 +69,8 @@ its own.
 - **Overdue promises (0.31.2).** Every check-in tells Cain how many promises are past their date, as the
   record keeper counted them from the record (never from Cain's words), and the three oldest. He takes
   those before his own fixes, and starts no new build of his own fixes while one that waits on him or on
-  you is overdue outside Dry dock. Your morning message always has one small line with it and the last
+  you is overdue outside Dry dock (the keeper's freeze flag, over the whole list; on while the count is
+  unknown or stale). An overdue promise never authorises anything: one that waits on you gets a question. Your morning message always has one small line with it and the last
   morning's count ("none" at zero), so a missing line never means zero. A count that can't be worked out
   is said as unknown, never zero, and a count the keeper hasn't refreshed in 10 minutes is said as stale;
   your morning line says either one too.
