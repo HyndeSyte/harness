@@ -1,19 +1,20 @@
-"""Harness 0.28.8: a copy he asked for on Family follows its event, and a later handover finishes a change.
+"""Harness 0.28.8: a copy he asked for on Family follows its event, and a repeat handover only says where a change stands.
 
 His event moved on his Gmail calendar and its copy on Family stayed where it was: the copy was one he had asked this
 App to add (the copiers only copy the kinds of appointment they know), and nothing tied the two. Then the handover
-that would have finished it, on the same message, was answered "already taken". Here, through Cain's handover and
-against fake calendars: the copy moves and goes with its event, only by a stored link or his copy's very title at the
-very times; a repeat finishes only what the first run left, from its record, and nothing is written twice; a change
-he undid or changed since is never made again; and the one sync is told to read again at once so the blocks it keeps
-(copies, drive time) follow on the same turn. All names invented.
+on the same message was answered "already taken". Here, through Cain's handover and against fake calendars: the copy
+moves and goes with its event, only by a stored link (one to one) or his copy's very title at the very times, neither
+recurring, and only while Family still has that very event; a part stops at its first write that failed or can't be
+told; a repeat never writes, and answers from the record of the first run (done, not finished, or can't tell); and
+the one sync is told to read again at once so the blocks it keeps (copies, drive time) follow on the same turn. All
+names invented.
 """
 import re
 from datetime import datetime, timezone
 
 import pytest
 
-from harness import ics_edit
+from harness import caldav, ics_edit
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
 from test_plain_commands import (GMAIL, NY, PT_ID, TZ, Morning, at, change,  # noqa: F401
@@ -177,36 +178,74 @@ def test_the_copy_he_asked_for_goes_with_no_copiers_record_to_keep(m):
     assert len(steps) == 1 and steps[0].rows == []                     # no family_copies row is its own
 
 
-# -- 2. a copy left behind is finished, and nothing is written twice ----------------------------------------------
+# -- 2. a repeat is answered from the record of the first run, and never writes (review round 2) ---------------------
 
-def test_a_second_handover_on_the_same_message_finishes_what_the_first_left(m):
+def half_moved(m, mid=None, move=MOVE):
+    """The first handover: Gmail moves, Family refuses the copy's write."""
     on_gmail(m)
     on_family(m)
-    mid = m.he_says("move Event A to 4, an hour and a half")
-    m.icloud.force_status = 403                                        # Family refuses the copy's write, once
-    first = hand(m, mid, MOVE)
-    assert m.gmail_times(EVENT) == ("16:00", "17:30") and family_times(m) == ("14:00", "15:00"), first
-    gmail_writes = len(m.gmail.log)
-    again = hand(m, mid, MOVE)
-    assert again["status"] == "executed", again                        # never "already taken"
-    assert family_times(m) == ("16:00", "17:30")
-    assert len(m.gmail.log) == gmail_writes                            # the part already done isn't done again
-    third = hand(m, mid, MOVE)
-    assert third["status"] == "already" and "Nothing more was done" in third["said"], third   # all done
-    assert family_times(m) == ("16:00", "17:30") and len(m.gmail.log) == gmail_writes
+    mid = mid or m.he_says("move Event A to 4, an hour and a half")
+    m.icloud.force_status = 403
+    first = hand(m, mid, move)
+    assert first["status"] == "failed" and family_times(m) == ("14:00", "15:00"), first
+    return mid
 
 
-def test_a_later_handover_on_a_message_already_done_does_what_is_missing(m):
+def by_hand_on_gmail(m, start, end, uid=EVENT):
+    m.gmail.events[uid].update(start={"dateTime": start.isoformat(), "timeZone": TZ},
+                               end={"dateTime": end.isoformat(), "timeZone": TZ})
+    m.gmail._bump(uid)
+
+
+def jobs(m):
+    return m.ledger.db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+
+
+COPY_LINE = "Not done: Family: Alex - Event A on Nov 11 moved to today, 4:00 to 5:30."
+
+
+def test_a_repeat_of_a_half_done_change_writes_nothing_and_names_what_is_missing(m):
+    mid = half_moved(m)
+    before, n = writes(m), jobs(m)
+    for _ in range(2):
+        again = hand(m, mid, MOVE)
+        assert again["status"] == "not finished", again                    # never "Done", never "already taken"
+        assert COPY_LINE in again["said"] and "as a new change" in again["said"], again
+        assert "Not done: Gmail" not in again["said"], again                # the Gmail move landed, and stands
+    assert writes(m) == before and jobs(m) == n                            # nothing written, nothing spawned
+    assert m.gmail_times(EVENT) == ("16:00", "17:30") and family_times(m) == ("14:00", "15:00")
+
+
+def test_a_repeat_in_other_words_writes_nothing_either(m):
+    mid = half_moved(m)
+    before = writes(m)
+    other = change("gmail", "move", "event a", start=at(16).isoformat(), end=at(17).isoformat())
+    again = hand(m, mid, other)
+    assert again["status"] == "not finished" and COPY_LINE in again["said"], again
+    assert writes(m) == before and family_times(m) == ("14:00", "15:00") and m.gmail_times(EVENT) == ("16:00", "17:30")
+
+
+def test_a_repeat_with_a_change_added_runs_nothing_new(m):
     mid = m.he_says("PT moved to 11:30 today, and add Event B 3 to 4")
     move = change("gmail", "move", "PT", start=at(11, 30).isoformat(), end=at(12, 30).isoformat())
     assert hand(m, mid, move)["status"] == "executed"
+    before, n = writes(m), jobs(m)
     add = change("gmail", "add", "Event B", dates="", start=at(15).isoformat(), end=at(16).isoformat())
     out = hand(m, mid, move, add)
-    assert out["status"] == "executed" and "Event B" in out["said"], out
-    assert len([e for e in m.gmail.events.values() if e.get("summary") == "Event B"]) == 1
-    assert m.gmail_times(PT_ID) == ("11:30", "12:30") and m.copy_times() == ("11:30", "12:30")
-    hand(m, mid, move, add)                                            # and once more: still one of each
-    assert len([e for e in m.gmail.events.values() if e.get("summary") == "Event B"]) == 1
+    assert out["status"] == "already" and "Nothing more was done" in out["said"], out
+    assert not [e for e in m.gmail.events.values() if e.get("summary") == "Event B"]
+    assert writes(m) == before and jobs(m) == n
+
+
+def test_a_repeat_of_a_change_that_landed_whole_is_done(m):
+    on_gmail(m)
+    on_family(m)
+    mid = m.he_says("move Event A to 4, an hour and a half")
+    assert hand(m, mid, MOVE)["status"] == "executed"
+    before = writes(m)
+    again = hand(m, mid, MOVE)
+    assert again["status"] == "already" and "it's done" in again["said"] and "Nothing more was done" in again["said"]
+    assert writes(m) == before
 
 
 def test_a_later_handover_waits_out_a_card_of_that_message(m):
@@ -246,7 +285,6 @@ def test_a_repeat_waits_while_a_card_of_that_message_is_open_even_with_more_to_d
     move = change("gmail", "move", "PT", start=at(11, 30).isoformat(), end=at(12, 30).isoformat())
     like = change("gmail", "add", "Event B", dates="", start=at(15).isoformat(), end=at(16).isoformat())
     new = change("gmail", "add", "Event C", dates="", start=at(17).isoformat(), end=at(18).isoformat())
-    assert hand(m, mid, move)["status"] == "executed"
     assert hand(m, mid, move, like)["status"] == "waiting for his tap"   # an event like it is there: his choice
     out = hand(m, mid, move, like, new)
     assert out["status"] == "already", out
@@ -267,29 +305,6 @@ def test_a_repeat_is_not_called_done_when_family_cant_be_read(m):
     assert again["status"] == "can't tell" and again["said"] == CANT_TELL, again
 
 
-# -- review round 1: a repeat finishes only what the first run left, from its record --------------------------------
-
-def half_moved(m, mid=None, move=MOVE):
-    """The first handover: Gmail moves, Family refuses the copy's write."""
-    on_gmail(m)
-    on_family(m)
-    mid = mid or m.he_says("move Event A to 4, an hour and a half")
-    m.icloud.force_status = 403
-    first = hand(m, mid, move)
-    assert first["status"] == "failed" and family_times(m) == ("14:00", "15:00"), first
-    return mid
-
-
-def by_hand_on_gmail(m, start, end, uid=EVENT):
-    m.gmail.events[uid].update(start={"dateTime": start.isoformat(), "timeZone": TZ},
-                               end={"dateTime": end.isoformat(), "timeZone": TZ})
-    m.gmail._bump(uid)
-
-
-def jobs(m):
-    return m.ledger.db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-
-
 def test_a_repeat_after_he_moved_it_again_moves_nothing_back(m):
     on_gmail(m)
     on_family(m)
@@ -299,7 +314,7 @@ def test_a_repeat_after_he_moved_it_again_moves_nothing_back(m):
     on_family(m, at(18), at(19))
     before = writes(m)
     again = hand(m, mid, MOVE)
-    assert again["status"] == "already", again
+    assert again["status"] == "not finished" and "Changed since: " in again["said"], again   # never "done"
     assert m.gmail_times(EVENT) == ("18:00", "19:00") and family_times(m) == ("18:00", "19:00")
     assert writes(m) == before
 
@@ -309,7 +324,8 @@ def test_a_half_done_move_he_moved_again_is_not_finished(m):
     by_hand_on_gmail(m, at(18), at(19))
     before = writes(m)
     again = hand(m, mid, MOVE)
-    assert again["status"] == "already" and "changed since" in again["said"], again
+    assert again["status"] == "not finished" and "Changed since: " in again["said"], again
+    assert COPY_LINE in again["said"], again
     assert m.gmail_times(EVENT) == ("18:00", "19:00") and family_times(m) == ("14:00", "15:00")
     assert writes(m) == before
 
@@ -319,8 +335,7 @@ def test_a_copy_he_changed_by_hand_since_is_left_alone(m):
     on_family(m, at(15, 30), at(16, 30))                               # he moved the copy himself
     before = writes(m)
     again = hand(m, mid, MOVE)
-    assert again["status"] == "already", again
-    assert "\u201cAlex - Event A\u201d on Family changed since: it is now at 3:30" in again["said"], again
+    assert again["status"] == "not finished" and COPY_LINE in again["said"], again
     assert family_times(m) == ("15:30", "16:30") and writes(m) == before
 
 
@@ -337,7 +352,7 @@ def test_a_new_event_with_the_same_title_after_a_removal_is_left_alone(m):
     assert m.gmail.events["eventa2"]["status"] == "confirmed" and writes(m) == before
 
 
-def test_a_half_landed_removal_is_finished_from_its_record_and_undo_puts_both_back(m):
+def test_a_half_landed_removal_is_not_finished_by_a_repeat_and_undo_puts_back_what_it_did(m):
     on_gmail(m)
     on_family(m)
     mid = m.he_says("Event A is cancelled")
@@ -345,32 +360,13 @@ def test_a_half_landed_removal_is_finished_from_its_record_and_undo_puts_both_ba
     first = hand(m, mid, change("gmail", "remove", "Event A"))
     assert first["status"] == "failed", first
     assert m.gmail.events[EVENT]["status"] == "cancelled" and FAMILY_PATH + COPY_UID + ".ics" in m.icloud.events
-    gmail_writes = len(m.gmail.log)
+    before = writes(m)
     again = hand(m, mid, change("gmail", "remove", "Event A"))
-    assert again["status"] == "executed" and "Finished: " in again["said"], again
-    assert FAMILY_PATH + COPY_UID + ".ics" not in m.icloud.events and len(m.gmail.log) == gmail_writes
-    assert hand(m, mid, change("gmail", "remove", "Event A"))["status"] == "already"
+    assert again["status"] == "not finished" and "Not done: Family: Alex - Event A" in again["said"], again
+    assert "Done" not in again["said"] and writes(m) == before
+    assert FAMILY_PATH + COPY_UID + ".ics" in m.icloud.events
     assert m.undo()["status"] == "undone"
     assert m.gmail.events[EVENT]["status"] == "confirmed" and family_times(m) == ("14:00", "15:00")
-
-
-def test_a_change_of_length_alone_is_finished_on_family_only(m):
-    longer = change("gmail", "move", "Event A", start=at(14).isoformat(), end=at(15, 30).isoformat())
-    mid = half_moved(m, move=longer)
-    assert m.gmail_times(EVENT) == ("14:00", "15:30")
-    gmail_writes = len(m.gmail.log)
-    again = hand(m, mid, longer)
-    assert again["status"] == "executed", again
-    assert "Finished: Family: Alex - Event A" in again["said"], again
-    assert family_times(m) == ("14:00", "15:30") and len(m.gmail.log) == gmail_writes
-
-
-def test_undo_after_a_finish_puts_back_the_whole_set(m):
-    mid = half_moved(m)
-    assert hand(m, mid, MOVE)["status"] == "executed"
-    assert m.gmail_times(EVENT) == ("16:00", "17:30") and family_times(m) == ("16:00", "17:30")
-    assert m.undo()["status"] == "undone"
-    assert m.gmail_times(EVENT) == ("14:00", "15:00") and family_times(m) == ("14:00", "15:00")
 
 
 def test_a_half_done_change_family_cant_read_is_said_and_spawns_nothing(m):
@@ -390,9 +386,38 @@ def test_a_record_check_that_breaks_is_said_as_cant_tell(m, monkeypatch):
 
     def broken(*a, **k):
         raise RuntimeError("something unexpected")
-    monkeypatch.setattr(m.cc, "_as_left", broken)
+    monkeypatch.setattr(m.cc, "_step_now", broken)
+    before = writes(m)
     again = hand(m, mid, MOVE)
     assert again["status"] == "can't tell" and "nothing more was done" in again["said"], again
+    assert writes(m) == before
+
+
+# -- review round 2: the first run stops a part at its first write that failed or can't be told --------------------
+
+def test_a_gmail_move_turned_down_never_writes_the_copy_and_a_repeat_writes_nothing(m):
+    on_gmail(m)
+    on_family(m)
+    m.gmail.change = lambda address, uid, fields, etag: caldav.Outcome("denied")    # Google won't take it
+    mid = m.he_says("move Event A to 4, an hour and a half")
+    first = hand(m, mid, MOVE)
+    assert first["status"] == "failed" and "Done" not in first["said"].split(".")[0], first
+    assert m.gmail_times(EVENT) == ("14:00", "15:00") and family_times(m) == ("14:00", "15:00")
+    assert not [x for x in m.icloud.log if x[0] in ("PUT", "DELETE")]   # the copy was never written
+    again = hand(m, mid, MOVE)
+    assert again["status"] == "not finished", again
+    assert "Not done: Gmail: Event A" in again["said"] and COPY_LINE in again["said"], again
+    assert not [x for x in m.icloud.log if x[0] in ("PUT", "DELETE")]
+    assert m.gmail_times(EVENT) == ("14:00", "15:00") and family_times(m) == ("14:00", "15:00")
+
+
+def test_a_gmail_move_whose_answer_is_lost_never_writes_the_copy_before_a_read_tells(m):
+    on_gmail(m)
+    on_family(m)
+    m.gmail.change = lambda address, uid, fields, etag: caldav.Outcome("unknown")   # no answer, nothing applied
+    hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert not [x for x in m.icloud.log if x[0] in ("PUT", "DELETE")]
+    assert family_times(m) == ("14:00", "15:00")
 
 
 # -- review round 1: a stored link, or his copy's very title at the very times --------------------------------------
@@ -427,6 +452,37 @@ def test_an_event_asked_for_on_both_is_linked_and_its_copy_follows(m):
                change("gmail", "move", "Event C", start=at(17).isoformat(), end=at(18).isoformat()))
     assert out["status"] == "executed" and m.gmail_times(gid) == ("17:00", "18:00"), out
     assert family_times(m, links[gid]) == ("17:00", "18:00")
+
+
+def test_links_are_one_to_one_both_ways(m):
+    assert m.cc._link(EVENT, COPY_UID) is True
+    assert m.cc._link("eventb1", COPY_UID) is False                    # a second Gmail event never takes that UID
+    assert m.cc._link(EVENT, "hm-" + "cd" * 16) is False               # nor that event a second UID
+    assert m.cc._link(EVENT, COPY_UID) is True
+    assert m.cc._links() == {EVENT: COPY_UID}
+
+
+def test_a_copy_linked_to_another_gmail_event_never_pairs_by_its_title(m):
+    on_gmail(m)
+    on_family(m)
+    m.cc._link("eventz9", COPY_UID)                                    # its own Gmail event, gone from this day
+    out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert out["status"] == "executed" and m.gmail_times(EVENT) == ("16:00", "17:30"), out
+    assert family_times(m) == ("14:00", "15:00")
+
+
+def test_a_copy_is_written_only_when_the_fetched_resource_is_that_very_event(m, monkeypatch):
+    on_gmail(m)
+    on_family(m)
+    real = m.cc.client.fetch
+
+    def swapped(href, *a, **k):
+        out, body = real(href, *a, **k)
+        return out, (body or "").replace(f"UID:{COPY_UID}", "UID:someone-elses-event")
+    monkeypatch.setattr(m.cc.client, "fetch", swapped)
+    out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert out["status"] == "failed" and m.gmail_times(EVENT) == ("16:00", "17:30"), out
+    assert not [x for x in m.icloud.log if x[0] in ("PUT", "DELETE")] and family_times(m) == ("14:00", "15:00")
 
 
 # -- review round 1: a series ----------------------------------------------------------------------------------------
@@ -472,6 +528,33 @@ def test_ending_the_series_never_takes_off_a_copy_of_one_day(m):
     assert [x[:2] for x in m.gmail.log] == [("change", SERIES)], out          # the series ends on Gmail
     assert family_times(m) == ("14:00", "15:00")
     assert not [x for x in m.icloud.log if x[0] in ("PUT", "DELETE")]
+
+
+def test_a_day_of_a_series_with_no_link_never_takes_a_copy_by_its_title(m):
+    series(m)                                                          # the copy's title and times fit today's day
+    out = hand(m, m.he_says("move Event A to 4 today"), MOVE)
+    assert out["status"] == "executed" and m.gmail_times(TODAY) == ("16:00", "17:30"), out
+    assert family_times(m) == ("14:00", "15:00")
+    assert not [x for x in m.icloud.log if x[0] in ("PUT", "DELETE")]
+
+
+def test_a_series_added_on_both_is_never_linked(m):
+    weekly = dict(start=at(15).isoformat(), end=at(16).isoformat(), dates="")
+    out = hand(m, m.he_says("add Event C every Wednesday 3 to 4, on my calendar and on Family"),
+               dict(change("gmail", "add_series", "Event C", **weekly), days="WE", until="2026-12-30"),
+               dict(change("family", "add_series", "Alex - Event C", **weekly), days="WE", until="2026-12-30"))
+    assert out["status"] == "executed", out
+    assert m.cc._links() == {}
+
+
+def test_no_doc_says_asking_again_finishes_a_change():
+    from pathlib import Path
+    addon = Path(__file__).resolve().parents[1] / "harness"
+    for doc in ("CHANGELOG.md", "ONESYNC.md"):
+        text = (addon / doc).read_text(encoding="utf-8")
+        section = text.split("## 0.28.8", 1)[-1].split("\n## ", 1)[0] if doc == "CHANGELOG.md" else text
+        assert not re.search(r"(asking|handed over|ask(ed)?) again[^.]*finish", section, re.I), doc
+        assert "finishes just that part" not in section, doc
 
 
 # -- 3. the one sync follows at once ------------------------------------------------------------------------------
