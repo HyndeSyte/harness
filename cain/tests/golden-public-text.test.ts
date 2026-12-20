@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { TermsUnreadable, privacyCheck } from "../rootfs/opt/cain/review/core.ts";
-import { checkPublicText, isPrivateRemote, pushRecords, shown, unsigned } from "../tools/public-text-check.ts";
+import { PRIVATE_REMOTE_DEFAULT, checkPublicText, isPrivateRemote, pushRecords, remoteId, shown, unsigned } from "../tools/public-text-check.ts";
 import { cleanEnv, sh } from "./rig.ts";
 
 const TOOLS = resolve(import.meta.dir, "../tools");
@@ -342,4 +342,17 @@ describe("golden: the review of 267, a signature hides only its own bytes and th
     expect(h.push("origin", "HEAD:refs/heads/claude/three").err).not.toMatch(notRun);
     h.done();
   }, 60_000);
+
+  test("7. the default exemption is exactly the record's four URL forms; a near miss isn't; a Windows path is never an scp host", () => {
+    const four = ["https://github.com/HyndeSyte/org.git", "https://github.com/HyndeSyte/org", "git@github.com:HyndeSyte/org.git", "ssh://git@github.com/HyndeSyte/org.git"];
+    expect(PRIVATE_REMOTE_DEFAULT.split(" ")).toEqual(four);
+    for (const u of four) expect(isPrivateRemote(undefined, u)).toBe(true);
+    for (const u of ["https://github.com/OtherOwner/org.git", "git@github.com:OtherOwner/org.git", "ssh://git@github.com/OtherOwner/org.git",
+      "https://github.com/HyndeSyte2/org.git", "https://gitlab.com/HyndeSyte/org.git", "git@github.com:HyndeSyte/org", "ssh://git@github.com/HyndeSyte/org",
+      "ssh://other@github.com/HyndeSyte/org.git", "other@github.com:HyndeSyte/org.git", "http://github.com/HyndeSyte/org.git", "https://github.com/HyndeSyte/org.git.evil",
+      "https://github.com/HyndeSyte/org/other.git", "github.com:HyndeSyte/org.git"]) expect(isPrivateRemote(undefined, u)).toBe(false);
+    for (const p of ["C:/repo", "C:\\repo", "c:/Users/b/notes.git"]) expect(remoteId(p)).toBe(p);
+    expect(isPrivateRemote("C:/repo", "C:/repo")).toBe(true);
+    for (const [v, u] of [["C:/repo", "c:/repo"], ["c:/repo", "C:/repo"], ["C:/repo", "D:/repo"], ["C:/repo", "C:/Repo"]]) expect(isPrivateRemote(v, u)).toBe(false);
+  });
 });

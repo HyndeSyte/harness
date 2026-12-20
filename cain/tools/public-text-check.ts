@@ -311,6 +311,7 @@ export function remoteId(u: string): string {
     const scheme = url[1].toLowerCase(), user = /^https?$/.test(scheme) ? "" : url[2] ?? "";
     return `${scheme}://${user ? `${user}@` : ""}${url[3].toLowerCase()}${url[4] ? `:${url[4]}` : ""}${url[5] ?? ""}`;
   }
+  if (/^[A-Za-z]:/.test(s)) return s;   // a Windows drive (C:/repo, C:\\repo) is a path, never an scp host
   const scp = /^(?:([^@\/:]+)@)?([^\/:]+):([^]*)$/.exec(s);
   return scp ? `scp:${scp[1] ? `${scp[1]}@` : ""}${scp[2].toLowerCase()}:${scp[3]}` : s;
 }
