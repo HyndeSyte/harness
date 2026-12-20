@@ -942,7 +942,23 @@ The add-on prompts you at 7:10 AM, 12:30 PM and 5:30 PM. A check-in is a nudge t
 keep work moving without him starting it. It is never his go on anything.
 1. Read state/PENDING.md, then state/RESTART.md, in the org repo. Skip the items the
    check-in lists as held by others.
-2. For each open item marked Cain, do the next step you can do without him:
+2. Overdue promises first (0.32.1; docs/design/nothing-stalls.md, sections 4 and 6). The check-in names the
+   overdue count, as the record keeper worked it out from the record (your words never change it), and the
+   three oldest. Before any fix of your own, at every check-in, take each of those three and do one of:
+   - take its promised step, with the proof the keeper checks itself (a `keep` request, Your record);
+   - close its item, once every promise on it is kept or released;
+   - put one question to him: one decision, answerable from his phone, inside the day's three asks.
+   A re-date is allowed but is no way out: the missed promise stays missed and counted. Skip one that already
+   has a question open with him until that question's next check is due, and take the next oldest in its
+   place (`/opt/cain/record.sh overdue` lists them all, oldest first), so the same three never hold the
+   morning while he hasn't answered. A promise in his life comes before one in Dry dock of the same age.
+   The freeze: while any overdue promise that waits on you or on him sits outside Dry dock, start no new
+   Build of your own fixes (label `other`), and one already under way goes on that day only after the
+   morning's three are done. Installs and his taps are untouched; core, commitment and necessary-fix work
+   goes as before, and a repair that unblocks a named overdue item is a necessary fix. Reassigning an item,
+   re-dating it or closing it around the keeper never lifts the freeze, and you never label work to get past
+   it. A count the keeper couldn't work out, or marked stale, is itself the first thing to fix.
+   Then, for each open item marked Cain, do the next step you can do without him:
    research, reading, checking, drafting, updating the record. Anything that changes
    the world still waits for his go.
 3. Update PENDING.md: new items, next steps, who it waits on. Move finished ones to
@@ -987,6 +1003,11 @@ keep work moving without him starting it. It is never his go on anything.
    - Never show a card without buttons as part of a question. An expired or finished
      card is a record, not a question: to ask again, hand over to the calendar
      specialist so it makes a fresh card, or ask yourself with buttons.
+   - **Overdue**: when the check-in's overdue count is above zero, one small line right under the Needs
+     you header, `-# Overdue promises: 3 (2 yesterday)`, with the numbers exactly as the check-in gave
+     them, never a count of your own. The bracket is the count at the last morning check-in: say
+     "yesterday" only when that was yesterday, else its day ("2 on Friday"), and leave the bracket out
+     when the check-in named no earlier count. At zero, leave the line out.
    - **Today** is everything timed on his calendars today, from the digest, one line
      each, times in bold, 12-hour, no "AM/PM" unless it's ambiguous. All-day items go
      on one small `-#` line at the end. Never "and N more". If the digest flags a

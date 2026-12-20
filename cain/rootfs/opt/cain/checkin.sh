@@ -397,6 +397,37 @@ if [ -f "$holds" ]; then
     && { [ -z "$held" ] || lead="Held by others, skip these: $held. "; } \
     || lead="The holds file can't be read right now: before working an item, check it isn't held by others. "
 fi
+# The overdue count (docs/design/nothing-stalls.md sections 4 and 6), from the record keeper's own status in
+# that same file (its "overdue", worked out by the keeper's code every round, never from Cain's words): how
+# many promises are past their date, and the three oldest, oldest first, each with its item, its days over
+# and who it waits on, so life work comes before Cain's own fixes at every check-in. A count the keeper marked
+# stale says so; one it couldn't work out says that, never zero; before the keeper's first count, nothing. In
+# the morning the count at the last morning check-in is named beside it, so a rising count is seen
+# ($overdue_seen: "<that day> <its count> <this day> <its count>", moved on once a day, the same on a retry).
+overdue_seen="${OVERDUE_SEEN:-/data/overdue.seen}"
+if [ -f "$holds" ] && od=$(jq -r '.overdue | if type != "object" then "none" elif (.count | type) != "number" then "unknown"
+     else "\(.count) \(if .stale then "stale" else "fresh" end) " + ([.list[]?] | sort_by(.due, .id) | .[:3]
+       | map(((.days | numbers) // 0) as $d | "\(.id | tostring | gsub("[^A-Za-z0-9]"; "")) on \(.item | tostring | gsub("[^A-Za-z0-9._-]"; "")), \($d) day\(if $d == 1 then "" else "s" end) over, waits on \(if .class == "owner" then "him" else "you" end)")
+       | join("; ")) end' "$holds" 2>/dev/null); then
+  case "$od" in
+    none|"") ;;
+    unknown) lead="${lead}Overdue promises: the record keeper couldn't work out the count (/opt/cain/record.sh overdue says why). Fixing that comes first. " ;;
+    *) n="${od%% *}"; rest="${od#* }"; fresh="${rest%% *}"; three="${rest#* }"
+       if [[ "$n" =~ ^[0-9]+$ ]]; then
+         was=""
+         if [ "$slot" = 0710 ]; then
+           d1=""; c1=""; d2=""; c2=""; [ -f "$overdue_seen" ] && read -r d1 c1 d2 c2 < "$overdue_seen"
+           if [ "${d2:-}" != "$day" ]; then d1="${d2:-}"; c1="${c2:-}"; fi
+           { printf '%s %s %s %s\n' "${d1:--}" "${c1:--}" "$day" "$n" > "$overdue_seen"; } 2>/dev/null
+           [[ "${c1:-}" =~ ^[0-9]+$ ]] && [[ "${d1:-}" =~ ^[0-9-]+$ ]] && was=", $c1 at the last morning check-in ($d1)"
+         fi
+         [ "$fresh" = stale ] && was="$was, a stale count: the keeper's rounds are failing"
+         if [ "$n" -gt 0 ]; then
+           lead="${lead}Overdue promises: ${n}${was}, counted by the record keeper. Oldest first: ${three}. They come before your own fixes (Check-ins, step 2). "
+         else lead="${lead}Overdue promises: 0${was}. "; fi
+       fi ;;
+  esac
+fi
 # Next to them, the notes others left on Cain's items (every item no one else holds),
 # only those after the newest one a check-in already listed, so none comes twice. The
 # keeper's notes lead each row with its item:  P41 | <when> | <from> | <the note> |

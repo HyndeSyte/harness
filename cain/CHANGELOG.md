@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.32.1
+
+- Third part of "nothing stalls": Cain now hears, at every check-in, how many promises are past their date and which three are oldest, and takes those before any fix of his own. For each he does the promised step, closes the item, or asks you one question. Moving a date is no way out: the missed promise stays counted.
+- The number is the record keeper's own count, worked out from the record every minute. Cain's words never change it. If the keeper could not work it out, or its count has gone stale, the check-in says so instead of showing zero, and fixing that comes first.
+- While a promise that waits on Cain or on you is overdue outside Dry dock, Cain starts no new build of his own fixes. Installs, your taps, core work and repairs that unblock an overdue item go on as before.
+- When any promise is overdue, your morning message has one small line with the count, and the count from the last morning beside it, so a rising number is seen.
+- Still to come in later parts: the same count on your site's Home, the outside alarm that reaches you if the counting itself stops, the item sheet's list of promises, grouped follow-ups, and the freeze checked by the App itself rather than by Cain's instructions.
+
 ## 0.31.0
 
 - First part of "nothing stalls": Cain's record keeper now holds commitments. Each open item can hold promises, each a typed step with a due date, who it waits on (you or Cain) and a class fixed when it is made. Nothing changes in what you see yet: your site, the morning message and the freeze come in later parts.
