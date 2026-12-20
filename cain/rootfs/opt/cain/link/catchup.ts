@@ -1,0 +1,280 @@
+// The changes waiting to ship, and their catch-ups (Cain 0.32.0). A change waits mostly behind landings, not on
+// his tap: each landing leaves every other waiting change behind main, needing a catch-up (RELEASING.md Build
+// step 10). So: a landing tells Cain to catch up every waiting change at once, up to CATCHUPS_AT_ONCE side by
+// side, each start and end kept; a change at its review round cap lands before one it clashes with (read with
+// git, before any landing), whose card waits meanwhile; and each change's times are kept in the link's own file
+// (root's, 0600, appended and synced), so they outlast restarts. What his Ship tap approves doesn't change.
+import { closeSync, fsyncSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { syncFolder } from "./auth";
+import { mergeFileResult, PINNED, PINNED_ENV, remote, versionLine, type MergeDeps } from "./merge";
+import { countedRounds, type Rounds } from "../review/rounds";
+import { effectiveCap, type Grants } from "../review/grants";
+
+export const CATCHUPS_AT_ONCE = 3;
+export const CATCHUP_LOST_MS = 2 * 3_600_000;   // a start with no end this long counts as lost: it holds no slot
+export const EVENTS = ["ready", "card", "tapped", "start", "end", "landed", "installed", "held", "drop", "main"] as const;
+export type Event = typeof EVENTS[number];
+export type Line = { at: string; event: Event; pr: string; head?: string; branch?: string; result?: "ok" | "failed"; why?: string };
+export type Clash = { a: string; b: string; paths: string[] };
+const PULL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)$/;
+const SHA = /^[0-9a-f]{40}$/;
+const BRANCH = /^claude\/[A-Za-z0-9._-]+$/;
+
+// One change as its lines leave it. waiting: made ready or carded, and not landed, held or dropped since.
+export type Change = { pr: string; head?: string; branch?: string; waiting: boolean; ready?: number; card?: number; tapped?: number;
+  landed?: number; installed?: number; held?: number; run?: { start: number; end?: number; result?: "ok" | "failed"; why?: string };
+  caughtUp?: number };
+
+// Kept as merge.ts landingLog keeps landings; a cut-off last line is cut away, and a line that doesn't read is
+// skipped: these are times, and one bad line never hides the rest.
+export function changeLog(path: string, sync: (dir: string) => void = syncFolder) {
+  return {
+    add(l: Line): void {
+      let made = false;
+      try {
+        const text = statSync(path).size > 0 ? readFileSync(path, "utf8") : "";
+        if (text && !text.endsWith("\n")) truncateSync(path, Buffer.byteLength(text.slice(0, text.lastIndexOf("\n") + 1)));
+      } catch (e: any) { if (e?.code === "ENOENT") made = true; else throw e; }
+      const fd = openSync(path, "a", 0o600);
+      try { writeSync(fd, `${JSON.stringify(l)}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+      if (made) sync(dirname(path));
+    },
+    read(): Line[] {
+      let text: string;
+      try { text = readFileSync(path, "utf8"); } catch (e: any) { if (e?.code === "ENOENT") return []; throw e; }
+      const out: Line[] = [];
+      const lines = text.split("\n");
+      lines.pop();
+      for (const s of lines) {
+        try { const x = JSON.parse(s); if (EVENTS.includes(x?.event) && typeof x.pr === "string" && !Number.isNaN(Date.parse(x.at))) out.push(x); }
+        catch { /* skipped */ }
+      }
+      return out;
+    },
+  };
+}
+
+// Every change, and when main last moved, from the lines in order.
+export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved: number } {
+  const changes = new Map<string, Change>();
+  let moved = 0;
+  for (const l of lines) {
+    const t = Date.parse(l.at);
+    if (l.event === "main") { moved = Math.max(moved, t); continue; }
+    const c = changes.get(l.pr) ?? { pr: l.pr, waiting: false };
+    changes.set(l.pr, c);
+    if (l.head && (l.event !== "end" || l.result === "ok")) c.head = l.head;
+    if (l.branch) c.branch = l.branch;
+    if (l.event === "ready" || l.event === "card") { c.waiting = true; c[l.event] = t; }
+    else if (l.event === "tapped" || l.event === "installed") c[l.event] = t;
+    else if (l.event === "landed" || l.event === "held" || l.event === "drop") {
+      c.waiting = false; if (l.event !== "drop") c[l.event] = t; c.run = c.run && !c.run.end ? { ...c.run, end: t } : c.run;
+    } else if (l.event === "start") { c.waiting = true; c.run = { start: t }; }
+    else if (l.event === "end" && c.run && !c.run.end) {
+      c.run = { ...c.run, end: t, result: l.result, ...(l.why ? { why: l.why } : {}) };
+      if (l.result === "ok") c.caughtUp = t;
+    }
+  }
+  return { changes, moved };
+}
+
+const running = (c: Change, now: number) => !!c.run && !c.run.end && now - c.run.start < CATCHUP_LOST_MS;
+// Behind main as far as the lines tell: main moved since it was made ready and since its last catch-up.
+const behind = (c: Change, moved: number) => c.waiting && moved > Math.max(c.ready ?? 0, c.caughtUp ?? 0, c.card ?? 0);
+
+// The order they land in: a change at its round cap first, then the oldest ready. So for any clash the
+// change that lands first is the earlier one here.
+export function order(cs: Change[], atCap: (pr: string) => boolean | null): Change[] {
+  const cap = new Map(cs.map((c) => [c.pr, atCap(c.pr) === true]));
+  return [...cs].sort((x, y) => Number(cap.get(y.pr)) - Number(cap.get(x.pr)) || (x.ready ?? x.card ?? 0) - (y.ready ?? y.card ?? 0) || x.pr.localeCompare(y.pr));
+}
+
+// Which waiting changes clash: each pair's heads merged (git merge-tree), and every path left in conflict that
+// isn't release bookkeeping (an App's CHANGELOG.md, or its config.yaml or Dockerfile that merges clean with its
+// version line set aside). null: git couldn't tell.
+export async function clashes(d: Pick<MergeDeps, "git" | "remote">, repo: string, heads: { pr: string; head: string }[]): Promise<Clash[] | null> {
+  const hs = heads.filter((h) => SHA.test(h.head));
+  if (hs.length < 2) return [];
+  const f = await d.git(["-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", d.remote?.(repo) ?? remote(repo),
+    ...hs.map((h, i) => `+${h.head}:refs/waiting/${i}`)], { ssh: true, timeoutMs: 90_000 });
+  if (f.code !== 0) return null;
+  const git = (args: string[]) => d.git([...PINNED, ...args], { env: PINNED_ENV, timeoutMs: 60_000 });
+  const out: Clash[] = [];
+  for (let i = 0; i < hs.length; i++) for (let j = i + 1; j < hs.length; j++) {
+    const m = await git(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", hs[i].head, hs[j].head]);
+    if (m.code !== 0 && m.code !== 1) return null;
+    if (m.code === 0) continue;
+    const paths: string[] = [];
+    for (const p of m.out.split("\0").slice(1).filter(Boolean)) if (!(await bookkeeping(git, hs[i].head, hs[j].head, p))) paths.push(p);
+    if (paths.length) out.push({ a: hs[i].pr, b: hs[j].pr, paths: [...new Set(paths)].sort() });
+  }
+  return out;
+}
+async function bookkeeping(git: (a: string[]) => Promise<{ code: number; out: string }>, a: string, b: string, path: string): Promise<boolean> {
+  if (/^[^/]+\/CHANGELOG\.md$/.test(path)) return true;
+  const kind = /^[^/]+\/config\.yaml$/.test(path) ? "config.yaml" : /^[^/]+\/Dockerfile$/.test(path) ? "Dockerfile" : null;
+  if (!kind) return false;
+  const base = (await git(["merge-base", a, b])).out.trim();
+  if (!SHA.test(base)) return false;
+  const texts: string[] = [];
+  for (const c of [base, a, b]) {
+    const r = await git(["cat-file", "blob", `${c}:${path}`]);
+    const v = r.code === 0 ? versionLine(r.out, kind) : null;
+    if (!v) return false;
+    texts.push(v.holed);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "waiting-"));
+  try {
+    const [pb, pa, pc] = ["base", "a", "b"].map((x) => join(dir, x));
+    writeFileSync(pb, texts[0]); writeFileSync(pa, texts[1]); writeFileSync(pc, texts[2]);
+    return mergeFileResult((await git(["merge-file", "-p", "-q", pa, pb, pc])).code) === "clean";
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+// Whether a pull request is at its review round cap: its group's rounds counted against the cap and his grants.
+export function atCapOf(r: Rounds, g: Grants | null, base: number, pr: string): boolean {
+  const n = PULL.exec(pr)?.[3];
+  if (!n) return false;
+  const keys = new Set([`pr-${n}`]);
+  for (const [k, c] of Object.entries(r.changes)) if (c.pr && c.pr.toLowerCase() === pr.toLowerCase()) keys.add(k);
+  return [...keys].some((k) => countedRounds(r, k).length > 0 && countedRounds(r, k).length >= effectiveCap(base, r, g, k));
+}
+
+const short = (pr: string) => `#${PULL.exec(pr)?.[3] ?? pr}`;
+const clashWords = (c: Clash, first: string) => {
+  const other = c.a === first ? c.b : c.a;
+  return `${short(first)} and ${short(other)} both change ${c.paths.slice(0, 3).join(", ")}${c.paths.length > 3 ? " and more" : ""}: ${short(first)} lands first, and ${short(other)}'s catch-up after it is resolved by hand, so it needs a fix-only review round before its card`;
+};
+
+export interface WaitingDeps {
+  log: ReturnType<typeof changeLog>;
+  now: () => number;
+  atCap: (pr: string) => boolean | null;                         // null: the rounds can't be read (then not at its cap)
+  clashes?: (heads: { pr: string; head: string }[]) => Promise<Clash[] | null>;
+  note?: (line: string) => void;                                  // the link's log
+}
+
+export class Waiting {
+  constructor(private d: WaitingDeps) {}
+
+  // A time kept by the link itself (card, tapped, landed, main): never stops what it times.
+  track(event: Event, pr: string, extra: Partial<Line> = {}): void {
+    try { this.d.log.add({ at: new Date(this.d.now()).toISOString(), event, pr, ...extra }); }
+    catch (e) { this.d.note?.(`couldn't keep a ${event} time for ${pr}: ${String(e).slice(0, 80)}`); }
+  }
+
+  private state() { return changesOf(this.d.log.read()); }
+
+  private async clashed(cs: Change[]): Promise<Clash[] | null> {
+    const heads = cs.filter((c) => c.head).map((c) => ({ pr: c.pr, head: c.head! }));
+    if (!this.d.clashes || heads.length < 2) return [];
+    try { return await this.d.clashes(heads); } catch { return null; }
+  }
+
+  // Main moved: one line for Cain naming every waiting change to catch up now, in landing order, with
+  // the clashes among them. null when nothing waits.
+  async moved(landed: string, head: string): Promise<string | null> {
+    this.track("landed", landed, { head });
+    this.track("main", landed, { head });
+    const { changes } = this.state();
+    const now = this.d.now();
+    const waiting = order([...changes.values()].filter((c) => c.waiting && c.pr !== landed), this.d.atCap);
+    if (!waiting.length) return null;
+    const found = await this.clashed(waiting);
+    const lines = waiting.map((c, i) => `${i + 1}. ${c.pr}${c.branch ? ` on ${c.branch}` : ""}${this.d.atCap(c.pr) ? " (at its review round cap)" : ""}${running(c, now) ? " (a catch-up already runs: let it end, then start it again)" : ""}`);
+    const rank = new Map(waiting.map((c, i) => [c.pr, i]));
+    const said = found === null ? " Which of them clash couldn't be read with git: they go in this order anyway."
+      : found.length ? ` Clashes found before landing: ${found.map((c) => clashWords(c, rank.get(c.a)! < rank.get(c.b)! ? c.a : c.b)).join("; ")}.` : "";
+    return `Main moved: ${landed} landed. Catch up every change still waiting now, side by side, not one after another: up to ${CATCHUPS_AT_ONCE} Builds at once, each exactly RELEASING.md Build step 10 on its own branch, in this order (it is also the order they land in): ${lines.join(" ")}.${said} Run keeper.sh change start --pr <its url> before each Build, and keeper.sh change end --pr <its url> --result ok --head <new head> (or --result failed --why "<why>") when its report comes; then show its card on its newest review.`;
+  }
+
+  // Before a Ship card: refused while a waiting change at its round cap clashes with this one and
+  // hasn't landed (it must land first). Anything git can't read lets the card go: order is never a stall.
+  async gate(pr: string, head: string): Promise<string | null> {
+    const { changes } = this.state();
+    if (this.d.atCap(pr)) return null;
+    const firsts = [...changes.values()].filter((c) => c.waiting && c.pr !== pr && c.head && this.d.atCap(c.pr) === true);
+    if (!firsts.length) return null;
+    const found = await this.clashed([{ pr, head, waiting: true }, ...firsts]);
+    const hit = (found ?? []).find((c) => c.a === pr || c.b === pr);
+    if (!hit) return null;
+    const first = hit.a === pr ? hit.b : hit.a;
+    return `${first} must land first: it is at its review round cap and clashes with this change (both change ${hit.paths.slice(0, 3).join(", ")}), so if this one landed first it could never catch up cleanly. Show ${first}'s card first; this one can go once it lands, or once it is held or dropped (keeper.sh change held|drop)`;
+  }
+
+  // Cain's keeper.sh change <what> --pr <url> [...]: ready, start, end, installed, held, drop, show.
+  async command(b: any): Promise<{ status: string; said: string; changes?: unknown[] }> {
+    const what = String(b?.what ?? "");
+    if (what === "show") return this.show();
+    const pr = String(b?.pr ?? "").trim();
+    if (!PULL.exec(pr)) return { status: "refused", said: "--pr takes the pull request's address" };
+    const head = b?.head ? String(b.head).trim().toLowerCase() : "";
+    if (head && !SHA.test(head)) return { status: "refused", said: "--head takes the full 40-character head sha" };
+    const branch = b?.branch ? String(b.branch).trim() : "";
+    if (branch && !BRANCH.test(branch)) return { status: "refused", said: "--branch takes the change's claude/<slug> branch" };
+    const why = String(b?.why ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+    const extra = { ...(head ? { head } : {}), ...(branch ? { branch } : {}) };
+    const now = this.d.now();
+    const { changes } = this.state();
+    const c = changes.get(pr);
+    const keep = (l: Partial<Line>) => this.d.log.add({ at: new Date(now).toISOString(), pr, ...l } as Line);
+    try {
+      if (what === "ready") {
+        if (!head) return { status: "refused", said: "ready takes --head, the head its review stands for" };
+        keep({ event: "ready", ...extra });
+        const others = [...changes.values()].filter((x) => x.waiting && x.pr !== pr);
+        const found = await this.clashed([{ pr, head, waiting: true }, ...others]);
+        const mine = (found ?? []).filter((x) => x.a === pr || x.b === pr);
+        const ranked = order([{ pr, head, waiting: true, ready: now }, ...others], this.d.atCap).map((x) => x.pr);
+        return { status: "ok", said: `Kept: ready for its card.${mine.length ? ` Clashes: ${mine.map((x) => clashWords(x, ranked.indexOf(x.a) < ranked.indexOf(x.b) ? x.a : x.b)).join("; ")}.` : ""}${found === null ? " Whether it clashes with the other waiting changes couldn't be read with git; it is read again before its card." : ""}` };
+      }
+      if (what === "start") {
+        const busy = [...changes.values()].filter((x) => x.pr !== pr && running(x, now));
+        if (c && running(c, now)) return { status: "ok", said: `Its catch-up already runs, since ${new Date(c.run!.start).toISOString()}.` };
+        if (busy.length >= CATCHUPS_AT_ONCE)
+          return { status: "refused", said: `${busy.length} catch-ups run now (${busy.map((x) => x.pr).join(", ")}): start this one when one of them ends; that end's answer names it.` };
+        keep({ event: "start", ...extra });
+        return { status: "ok", said: "Kept: its catch-up started. Run its Build now." };
+      }
+      if (what === "end") {
+        const result = b?.result === "ok" || b?.result === "failed" ? b.result : null;
+        if (!result) return { status: "refused", said: "end takes --result ok or --result failed" };
+        if (!c?.run || c.run.end) return { status: "refused", said: "no catch-up of it runs: start one first with keeper.sh change start" };
+        if (result === "ok" && !head) return { status: "refused", said: "an ok end takes --head, the caught-up head" };
+        if (result === "failed" && !why) return { status: "refused", said: "a failed end takes --why, in a few plain words" };
+        keep({ event: "end", result, ...extra, ...(why ? { why } : {}) });
+        const after = this.state();
+        const next = order([...after.changes.values()].filter((x) => behind(x, after.moved) && !running(x, now) && x.pr !== pr), this.d.atCap)[0];
+        const nextLine = next ? ` Start the next catch-up now: ${next.pr}${next.branch ? ` on ${next.branch}` : ""}.` : "";
+        if (result === "ok") return { status: "ok", said: `Kept: caught up at ${head}. Show its card on its newest review once its checks pass.${nextLine}` };
+        const capped = this.d.atCap(pr) === true;
+        return { status: "ok", said: `Kept: its catch-up failed. Tell Dane now, in one line, that ${short(pr)} couldn't catch up with main (${why}) and what you do next: ${capped
+          ? "it is at its review round cap, so a merge by hand can't be reviewed again: it stays held until a cut of the clashing part passes its cut check (Outside reviews), and nothing is his to do"
+          : "a Build on its branch merges main by hand, then it gets a fix-only review round before its card; nothing is his to do"}.${nextLine}` };
+      }
+      if (what === "installed") { keep({ event: "installed", ...extra }); return { status: "ok", said: "Kept: installed." }; }
+      if (what === "held") {
+        if (!why) return { status: "refused", said: "held takes --why, in a few plain words" };
+        keep({ event: "held", ...extra, why });
+        return { status: "ok", said: `Kept: held. Tell Dane now, in one line, that ${short(pr)} is held at its review round cap (${why}) and what happens next: a cut of what the finding is about, as a Build, and one cut check (Outside reviews); nothing is his to do.` };
+      }
+      if (what === "drop") { keep({ event: "drop", ...(why ? { why } : {}) }); return { status: "ok", said: "Kept: no longer waiting." };}
+    } catch (e) { return { status: "error", said: `the link couldn't keep it (${String(e).slice(0, 80)}): try again in a minute` }; }
+    return { status: "refused", said: "keeper.sh change takes ready, start, end, installed, held, drop or show" };
+  }
+
+  // Each change's times, newest first, with how long each wait took: the measure of where changes wait.
+  show(): { status: string; said: string; changes: unknown[] } {
+    const { changes } = this.state();
+    const iso = (t?: number) => (t ? new Date(t).toISOString() : null);
+    const mins = (a?: number, b?: number) => (a && b && b >= a ? Math.round((b - a) / 60_000) : null);
+    const list = [...changes.values()].sort((x, y) => (y.ready ?? y.card ?? 0) - (x.ready ?? x.card ?? 0)).slice(0, 30).map((c) => ({
+      pr: c.pr, waiting: c.waiting, ready: iso(c.ready), card: iso(c.card), tapped: iso(c.tapped), landed: iso(c.landed), installed: iso(c.installed),
+      held: iso(c.held), catchup: c.run ? { start: iso(c.run.start), end: iso(c.run.end), result: c.run.result ?? null } : null,
+      minutes: { ready_to_card: mins(c.ready, c.card), card_to_tap: mins(c.card, c.tapped), tap_to_landed: mins(c.tapped, c.landed),
+        landed_to_installed: mins(c.landed, c.installed), catchup: mins(c.run?.start, c.run?.end) } }));
+    return { status: "ok", said: `${list.filter((c) => c.waiting).length} waiting.`, changes: list };
+  }
+}

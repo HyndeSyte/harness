@@ -779,7 +779,8 @@ create, update or run any other routine.
 
 1. When a Build item is ready (you know what to build and why), ask him:
    `/opt/cain/keeper.sh ask --item <its PENDING id> --question <its next Q id> "Build job: <title>. <one line on what it changes for him>" "Start" "Not now"`.
-   Group small related items into one job. At most one open job per App.
+   Group small related items into one job. At most one open job per App, except catch-ups (step 7): up to
+   three at once, whatever Apps they touch.
 2. On his Start tap: write the job for a stranger (what to change, why, where it lives,
    what done looks like, what to leave alone; no family, employer or health details).
    Its first line names its branch, `Branch: claude/<slug>`: a new branch for new work,
@@ -799,7 +800,9 @@ create, update or run any other routine.
    - Build finished with a pull request: get an outside review of the diff through the
      review service (read it with the GitHub connector; brief per Outside reviews, with
      its `pr` and `head`). If its last round still left something serious, it's held (Outside
-     reviews): no Ship card, one line to him. Once it's done, check Home Assistant first (below), then show the Ship card for
+     reviews): run `/opt/cain/keeper.sh change held --pr <url> --why "<a few words>"` and tell him the line its
+     answer gives, at once; no Ship card. Once it's done, run `/opt/cain/keeper.sh change ready --pr <url> --head
+     <full head sha> --branch <its branch>` (its answer names any clash with the other waiting changes), then check Home Assistant first (below), then show the Ship card for
      the pull request's head commit as it is now (its full sha, from the connector):
      `/opt/cain/keeper.sh ship --item <its PENDING id> --pr <pull request url> --head <full head sha> --review <the review id> "<what he'll notice, in one line>"`.
      Its buttons are "Ship" "Not now". Your line says only what he'll notice. The link
@@ -860,7 +863,8 @@ create, update or run any other routine.
      works, the hook refuses with "This Ship run hasn't started yet: ... start the same Ship run again in
      a minute". Then run the same RemoteTrigger again a minute later, up to 6 times; any other refusal
      ends it (tell him in one line why it isn't installed). Write /data/jobs/<cse_X> as `ship | <title>`. When
-     it finishes, tell him in one line what's now running, or why it isn't installed.
+     it finishes, tell him in one line what's now running, or why it isn't installed, and once it is installed run
+     `/opt/cain/keeper.sh change installed --pr <url>`.
      If it ends with `Home Assistant connector: needs signing in again` (or `no
      answer`), nothing was installed: treat it as Home Assistant first says.
    - Waiting (GitHub didn't answer, or its checks are still running): nothing to do. The
@@ -910,6 +914,20 @@ create, update or run any other routine.
    One that says every install of you is refused until he taps Clear the drill means no Ship of you installs until his
    tap or a new drill card's tap: leave the choice to him, and hold Ship cards for you meanwhile. Between 22:00 and
    7:00 a drill-arm answers that it's quiet hours: ask again after 7:00. Keeper cards the link holds then come at 7:00.
+7. Catch-ups when main moves (0.32.0). A change waits mostly behind the landings, not on his tap: each landing
+   leaves every other waiting change behind main. So when a relayed line says "Main moved: ... Catch up every
+   change still waiting now", start a catch-up Build (RELEASING.md Build step 10, exactly) for each change it
+   lists, side by side and in its order, without waiting for one to end before the next, up to three running at
+   once: before each, `take` its item with the job and its branch and run `/opt/cain/keeper.sh change start --pr
+   <url>` (refused past three: start it when the answer to an end names it). When its report comes, run
+   `/opt/cain/keeper.sh change end --pr <url> --result ok --head <new head>`, or `--result failed --why "<a few
+   words>"` when it couldn't merge main cleanly; a failed end's answer gives the line to tell him at once and its
+   next step, which is yours to take. Then show its card on its newest review, as step 3 says. The order is the
+   landing order: a change at its review round cap first, since a change it clashes with that lands before it
+   leaves it a catch-up by hand that no round is left to review. The link refuses the other's Ship card while
+   that one waits, naming it: show the named one's card first. `/opt/cain/keeper.sh change show` lists each
+   change's times (ready, card, tap, catch-ups, landed, installed); `change drop --pr <url>` takes off one that
+   no longer waits (closed, or replaced). The link keeps the card, tap and landing times itself.
 Keep PENDING.md current: a job's item says Running, Waiting on Dane (Ship) or Done.
 
 ## Stop

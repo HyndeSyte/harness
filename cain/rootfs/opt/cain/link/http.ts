@@ -15,7 +15,8 @@ export interface RouteDeps {
   link: Link;
   toHarness: (path: string, body: unknown) => Promise<boolean>;
   tz?: string;
-  shipPass?: (body: any) => Promise<PassAnswer>; // (0.19.0) the hook's one Ship run per token (ship-pass.ts; async since Keeper 0.1.5: the claim)
+  shipPass?: (body: any) => Promise<PassAnswer>;
+  change?: (body: any) => Promise<unknown>;      // (0.32.0) keeper.sh change: the waiting changes' times and catch-ups (catchup.ts) // (0.19.0) the hook's one Ship run per token (ship-pass.ts; async since Keeper 0.1.5: the claim)
   // (0.28.0 review round 2) the devices that may answer from his site, and "forget my iPad" (site.ts list, find)
   site?: { list: () => { id: string; label: string; tag?: string }[]; find: (who: unknown) => { status: string; said: string; device?: { id: string; label: string; tag?: string }; devices?: { id: string; label: string; tag?: string }[] } };
 }
@@ -61,6 +62,7 @@ export function linkRoutes(d: RouteDeps) {
         case "/guard-hold": return json(link.guardHoldFor(b, caller));
         // Round 2 of 0.20.0: the starts root counted in the last 24 hours, ordinary and urgent, for review.sh guard.
         case "/guard-count": return json(link.guardCounts());
+        case "/change": return json(d.change ? await d.change(b) : { status: "refused", said: "the link isn't keeping the waiting changes" });
         case "/ship-pass": return json(d.shipPass ? await d.shipPass(b) : { status: "refused", said: "the link can't spend Ship tokens" });
         // 0.28.0 review round 2: keeper.sh site-devices and site-forget, Cain's (his "forget my iPad").
         case "/site-devices": return json(d.site ? { status: "ok", devices: d.site.list() } : { status: "refused", said: "answering from his site isn't running" });

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.32.0
+
+- Changes wait less to ship. Most of their wait was behind each other, not on your tap: one change lands at a time, and every other waiting change then needs a catch-up with the new main before its card can land. Now, when a change lands, Cain is told at once to catch up every change still waiting, side by side (up to three at once), instead of one after another.
+- They land in an order that keeps them clean: a change that has used all its review rounds goes before another waiting change that edits the same lines, since the one that lands second has to be merged by hand and reviewed again. The App finds those clashes before anything lands, and holds the other change's card until the first one lands.
+- Each change's times are kept on the Pi (ready, card shown, your tap, each catch-up, landed, installed), so where changes wait can be measured, and they survive restarts.
+- A catch-up that fails, or a change held at its review limit, reaches you at once in one line saying what happens next. Nothing is yours to do, and what your Ship tap approves is unchanged.
+
 ## 0.31.3
 
 - Third part of "nothing stalls": Cain now hears, at every check-in, how many promises are past their date and which three are oldest, and takes those before any fix of his own. For each he does the promised step, closes the item, or asks you one question. Moving a date is no way out: the missed promise stays counted.

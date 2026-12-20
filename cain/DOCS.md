@@ -208,6 +208,19 @@ anywhere else, a changed file type, a criss-cross or very long history, or any g
 nothing in the repository (a `.gitattributes` merge driver, say) can change git's answer. Its checks
 must still pass on the new version itself.
 
+Catch-ups side by side (since 0.32.0). A change waits mostly behind the landings, not on your tap: the App
+lands one change at a time, and each landing leaves every other waiting change behind main, needing a
+catch-up of 10 to 40 minutes before its card can land. So when a landing moves main, the App tells Cain at
+once to catch up every change still waiting, side by side (up to three at once), and in landing order. A
+change that has used all its review rounds goes first when another waiting change edits the same lines: the
+one that lands second has to merge main by hand, which needs another review round, and a change at its cap
+has none left. The App finds those clashes with git when a change is ready, when main moves and before a
+card goes out, and holds the other change's card while the first still waits. It keeps each change's times
+(ready for its card, card shown, your tap, each catch-up's start and end, landed, installed) in its own file
+on the Pi, so they survive restarts and show where changes wait. A catch-up that fails, or a change held at
+its review cap, reaches you at once in one line with what happens next. What your Ship tap approves is
+unchanged: one card for one change.
+
 Both keys are kept by the App and left out of Home Assistant's backups. Cain's tools
 are barred from them, and once his session runs as its own user (the next step) he
 can't reach them at all. Once a day the App checks that GitHub still knows its deploy

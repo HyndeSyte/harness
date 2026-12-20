@@ -707,7 +707,7 @@ const VERSION_LINES = {
   "Dockerfile": { loose: /io\.hass\.version/, strict: /^([ \t]*io\.hass\.version=")(\d+\.\d+\.\d+)("[ \t]*\\?\r?)$/ },
 } as const;
 const HOLE = "@@only-main version line@@";
-function versionLine(text: string, kind: keyof typeof VERSION_LINES): { version: string; line: string; holed: string } | null {
+export function versionLine(text: string, kind: keyof typeof VERSION_LINES): { version: string; line: string; holed: string } | null {
   if (text.includes(HOLE)) return null;
   const lines = text.split("\n");
   const at = lines.map((l, i) => (VERSION_LINES[kind].loose.test(l) ? i : -1)).filter((i) => i >= 0);

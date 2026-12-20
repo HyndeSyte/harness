@@ -202,6 +202,10 @@
 #                                        used for another change, and shows it whole (no --asked there);
 #                                        --from laptop: Cain's quote of his words, which the card names and the link can't check.
 #                                        Never run it unasked: you never ask or suggest more rounds
+#   keeper.sh change <ready|start|end|installed|held|drop|show> --pr <url> [--head <sha>] [--branch claude/<slug>]
+#                                        [--result ok|failed] [--why "<words>"]
+#                                        (0.32.0) a waiting change's times and catch-ups, kept by the link
+#                                        (CLAUDE.md, Cloud jobs step 7); show lists them with each wait's length
 #   keeper.sh drill-arm <exit-on-start|verdict-fail> <version>
 #                                        (Keeper 0.1.13) posts Dane the drill card for the Keeper App: his tap on it,
 #                                        and only his tap, arms the next install of Cain as a drill that fails on
@@ -251,7 +255,7 @@ case "$cmd" in
   fastpath) url="$harness/fastpath"; ctx=harness-handover-v1 ;;
   show|ask|ship|answered|replied|morning|stopped|check|reply|replay|connector|review-grant|drill-arm) url="$link/$cmd"; ctx=harness-relay-v1 ;;
   card) url="$link/look"; ctx=harness-relay-v1 ;;   # the link's /card is the specialist's
-  site-devices|site-forget) url="$link/$cmd"; ctx=harness-relay-v1 ;;
+  site-devices|site-forget|change) url="$link/$cmd"; ctx=harness-relay-v1 ;;
   key-expiry|key-ack) url="$link/key-note"; ctx=harness-relay-v1 ;;
   *) echo '{"status":"error","said":"unknown command"}'; exit 2 ;;
 esac
@@ -300,7 +304,20 @@ if { [ "$cmd" = meanings ] || [ "$cmd" = places ]; } && [ ! -r "${1:-}" ]; then
   echo '{"status":"error","said":"No table file to send."}'; exit 2
 fi
 item="" question="" reply_to="" pr="" head="" edit="" review="" message="" smoke="" change="" rounds="" asked="" from=""
-built="" undo=""
+built="" undo="" branch="" result="" why=""
+if [ "$cmd" = change ]; then
+  what="${1:-}"; shift || true
+  case "$what" in ready|start|end|installed|held|drop|show) ;; *) echo '{"status":"error","said":"change takes ready, start, end, installed, held, drop or show"}'; exit 2 ;; esac
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --pr|--head|--branch|--result|--why)
+        [ $# -ge 2 ] || { jq -nc --arg f "$1" '{status: "error", said: ($f + " needs a value")}'; exit 2; }
+        case "$1" in --pr) pr="$2" ;; --head) head="$2" ;; --branch) branch="$2" ;; --result) result="$2" ;; --why) why="$2" ;; esac
+        shift 2 ;;
+      *) jq -nc --arg f "$1" '{status: "error", said: ("change doesn'"'"'t take " + $f)}'; exit 2 ;;
+    esac
+  done
+fi
 case "$cmd" in
   handover)
     rest=()
@@ -453,6 +470,8 @@ case "$cmd" in
   key-expiry|key-ack) body=$(jq -nc --arg c "$cmd" --arg n "${1:-}" --arg d "${2:-}" '{cmd: $c, name: $n, date: $d}') ;;
   connector) body=$(jq -nc --arg t "${1:-}" --arg it "$item" '{item: $it, text: $t}') ;;
   site-devices) body='{}' ;;
+  change)   body=$(jq -nc --arg w "$what" --arg p "$pr" --arg h "$head" --arg b "$branch" --arg r "$result" --arg y "$why" \
+              '{what: $w} + ([["pr",$p],["head",$h],["branch",$b],["result",$r],["why",$y]] | map(select(.[1] != "") | {(.[0]): .[1]}) | add // {})') ;;
   site-forget)
     [ -n "${1:-}" ] || { echo '{"status":"error","said":"site-forget takes the device: its id, its tag, or its label as site-devices lists it (\"Safari on iPad\")"}'; exit 2; }
     body=$(jq -nc --arg d "$1" '{device: $d}') ;;

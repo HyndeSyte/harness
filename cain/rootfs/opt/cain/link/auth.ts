@@ -60,7 +60,8 @@ export const KEEP_MS = 8 * 24 * 3_600_000;
 export const SPECIALIST_ROUTES = new Set(["/card", "/buttons", "/answer", "/relay", "/card-of"]);
 export const CAIN_ROUTES = new Set(["/show", "/ask", "/morning", "/ship", "/answered", "/replied", "/stopped",
   "/look", "/cards", "/check", "/reply", "/key-note", "/replay", "/connector", "/guard-hold", "/guard-count", "/review-grant", "/ship-pass", "/drill-arm",
-  "/site-devices", "/site-forget"]);
+  "/site-devices", "/site-forget", "/change"]);
+// /change (0.32.0): keeper.sh change, the times of each change waiting to ship and its catch-ups (catchup.ts).
 // /site-devices, /site-forget (0.28.0 review round 2): the devices that may answer from his site, ids and labels only, and
 // his "forget my iPad" (keeper.sh site-devices, site-forget). Forgetting only takes a device off; adding one is his tap alone.
 // /guard-count (0.20.0, round 2): the ordinary and urgent starts root counted in the last 24 hours, read only, for review.sh guard.

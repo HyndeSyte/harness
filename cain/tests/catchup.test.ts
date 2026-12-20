@@ -1,0 +1,183 @@
+// The changes waiting to ship (Cain 0.32.0, link/catchup.ts): their times kept durably, eager catch-ups when main
+// moves (at most three at once, each one's result kept), the landing order (a change at its round cap before one it
+// clashes with, the clash read with git before any landing), and a failed catch-up or a cap hold answered at once.
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { atCapOf, CATCHUPS_AT_ONCE, changeLog, changesOf, clashes, Waiting, type Clash } from "../rootfs/opt/cain/link/catchup";
+import type { MergeDeps } from "../rootfs/opt/cain/link/merge";
+import { emptyRounds } from "../rootfs/opt/cain/review/rounds";
+import { MIN, PR, rig, SHA1, SHA2 } from "./link-rig";
+
+const pr = (n: number) => `https://github.com/HyndeSyte/harness/pull/${n}`;
+const SHA3 = "3".repeat(40), SHA4 = "4".repeat(40);
+const snap = (m: any) => JSON.parse(JSON.stringify(m));
+function waitingAt(o: { now: { t: number }; cap?: string[]; clash?: Clash[] | null }) {
+  const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
+  const log = changeLog(file, () => {});
+  const w = new Waiting({ log, now: () => o.now.t, atCap: (p) => (o.cap ?? []).includes(p),
+    clashes: async () => (o.clash === undefined ? [] : o.clash) });
+  return { w, log, file };
+}
+
+describe("the times of each change, kept outside the link", () => {
+  test("each line is appended and synced; a cut-off last line and a bad line are left out, never the rest", () => {
+    const dir = mkdtempSync(join(tmpdir(), "changes-"));
+    const file = join(dir, "changes.jsonl");
+    const synced: string[] = [];
+    const log = changeLog(file, (d) => synced.push(d));
+    log.add({ at: "2026-12-20T10:00:00.000Z", event: "ready", pr: pr(6), head: SHA1 });
+    expect(synced).toEqual([dir]);                                   // the folder synced when the file is new
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+    appendFileSync(file, "not json\n");
+    log.add({ at: "2026-12-20T10:20:00.000Z", event: "card", pr: pr(6), head: SHA1 });
+    appendFileSync(file, '{"at":"2026-12-20T10:30:00.000Z","event":"tapp');   // cut off mid-write
+    expect(log.read().map((l) => l.event)).toEqual(["ready", "card"]);
+    log.add({ at: "2026-12-20T10:31:00.000Z", event: "tapped", pr: pr(6) });
+    expect(readFileSync(file, "utf8")).not.toContain("tapp\"");         // the cut-off line was cut away first
+    expect(log.read().map((l) => l.event)).toEqual(["ready", "card", "tapped"]);
+  });
+
+  test("show gives each change's times and how long each wait took", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w } = waitingAt({ now });
+    await w.command({ what: "ready", pr: pr(6), head: SHA1, branch: "claude/six" });
+    now.t += 20 * MIN; w.track("card", pr(6), { head: SHA1 });
+    now.t += 3 * MIN; w.track("tapped", pr(6));
+    now.t += 1 * MIN; await w.moved(pr(6), SHA1);
+    now.t += 30 * MIN; await w.command({ what: "installed", pr: pr(6) });
+    const c: any = w.show().changes[0];
+    expect(c).toMatchObject({ pr: pr(6), waiting: false, minutes: { ready_to_card: 20, card_to_tap: 3, tap_to_landed: 1, landed_to_installed: 30 } });
+  });
+});
+
+describe("eager catch-ups when main moves", () => {
+  test("his Ship tap landing tells Cain to catch up every other waiting change at once, the one at its cap first", async () => {
+    const now = { t: 0 };
+    const { w, log } = waitingAt({ now, cap: [pr(8)] });
+    const r = rig({ extra: { waiting: w } });
+    now.t = r.t.now - 60 * MIN;
+    await w.command({ what: "ready", pr: pr(7), head: SHA2, branch: "claude/seven" });
+    now.t += MIN;
+    await w.command({ what: "ready", pr: pr(8), head: SHA3, branch: "claude/eight" });
+    now.t = r.t.now;
+    const id = ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message;
+    await r.tap(snap(r.msg(id)), r.ids(id)[0]);
+    await r.link.whenLanded();
+    const line = r.relayed.find((x) => x.startsWith("Main moved"))!;
+    expect(line).toContain(`1. ${pr(8)} on claude/eight (at its review round cap) 2. ${pr(7)} on claude/seven`);
+    expect(line).toContain(`up to ${CATCHUPS_AT_ONCE} Builds at once`);
+    expect(line).not.toContain(`${PR} on`);                          // the one that landed isn't caught up
+    expect(log.read().filter((l) => l.pr === PR).map((l) => l.event)).toEqual(["card", "tapped", "landed", "main"]);
+  });
+
+  test("at most three run at once; each end is kept with its result and names the next to start", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w, log } = waitingAt({ now });
+    for (const n of [6, 7, 8, 9]) { await w.command({ what: "ready", pr: pr(n), head: SHA1, branch: `claude/c${n}` }); now.t += MIN; }
+    await w.moved(pr(5), SHA4);
+    now.t += MIN;
+    for (const n of [6, 7, 8]) expect((await w.command({ what: "start", pr: pr(n) })).status).toBe("ok");
+    const fourth = await w.command({ what: "start", pr: pr(9) });
+    expect(fourth.status).toBe("refused");
+    expect(fourth.said).toContain("3 catch-ups run now");
+    expect((await w.command({ what: "end", pr: pr(6), result: "ok" })).said).toContain("takes --head");
+    now.t += 12 * MIN;
+    const done = await w.command({ what: "end", pr: pr(6), result: "ok", head: SHA2 });
+    expect(done.said).toContain(`Start the next catch-up now: ${pr(9)} on claude/c9`);
+    expect((await w.command({ what: "start", pr: pr(9) })).status).toBe("ok");
+    const c6 = changesOf(log.read()).changes.get(pr(6))!;
+    expect(c6).toMatchObject({ head: SHA2, run: { result: "ok" } });
+    expect(c6.run!.end! - c6.run!.start).toBe(12 * MIN);
+  });
+
+  test("a failed catch-up and a cap hold are answered at once with the line for Dane and the next step", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w } = waitingAt({ now, cap: [pr(7)] });
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    await w.command({ what: "start", pr: pr(6) });
+    expect((await w.command({ what: "end", pr: pr(6), result: "failed" })).said).toContain("takes --why");
+    const failed = await w.command({ what: "end", pr: pr(6), result: "failed", why: "main changed the same lines" });
+    expect(failed.said).toContain("Tell Dane now, in one line, that #6 couldn't catch up with main (main changed the same lines)");
+    expect(failed.said).toContain("a Build on its branch merges main by hand, then it gets a fix-only review round");
+    await w.command({ what: "start", pr: pr(7) });
+    expect((await w.command({ what: "end", pr: pr(7), result: "failed", why: "a clash" })).said).toContain("it is at its review round cap");
+    const held = await w.command({ what: "held", pr: pr(7), why: "a serious finding left" });
+    expect(held.said).toContain("Tell Dane now, in one line, that #7 is held at its review round cap (a serious finding left)");
+    expect(w.show().changes.find((c: any) => c.pr === pr(7))).toMatchObject({ waiting: false });
+  });
+});
+
+describe("the landing order", () => {
+  test("at its cap counts the change's rounds against the cap and his grants", () => {
+    const r = emptyRounds();
+    const round = (id: string) => ({ id, at: `2026-12-20T1${id}:00:00.000Z`, kind: "full" as const, state: "answered" as const });
+    r.changes["pr-6"] = { rounds: [round("1"), round("2"), round("3")] };
+    r.changes["pr-7"] = { rounds: [round("1")] };
+    expect(atCapOf(r, null, 3, pr(6))).toBe(true);
+    expect(atCapOf(r, null, 3, pr(7))).toBe(false);
+    expect(atCapOf(r, null, 3, pr(9))).toBe(false);
+  });
+
+  test("a Ship card waits while a clashing change at its cap waits; it goes once that one is dropped or held", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w } = waitingAt({ now, cap: [pr(7)], clash: [{ a: PR, b: pr(7), paths: ["cain/rootfs/opt/cain/link/core.ts"] }] });
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    const r = rig({ extra: { waiting: w } });
+    await expect(r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })).rejects.toThrow(`${pr(7)} must land first`);
+    await w.command({ what: "drop", pr: pr(7) });
+    expect(((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).status).toBe("posted");
+  });
+
+  test("a clash read that fails never holds a card", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w } = waitingAt({ now, cap: [pr(7)], clash: null });
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    const r = rig({ extra: { waiting: w } });
+    expect(((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).status).toBe("posted");
+  });
+});
+
+// Real git, in a temp dir: the clashes among waiting changes, the release bookkeeping set aside.
+const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t",
+  GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_TERMINAL_PROMPT: "0" };
+const run = (dir: string, args: string[], env: Record<string, string> = {}) => {
+  const r = spawnSync("git", ["-C", dir, ...args], { env: { ...ENV, ...env }, encoding: "utf8" });
+  return { code: r.status ?? 1, out: r.stdout ?? "", err: r.stderr ?? "" };
+};
+const ok = (dir: string, args: string[]) => { const r = run(dir, args); if (r.code !== 0) throw new Error(`git ${args.join(" ")}: ${r.err}`); return r.out.trim(); };
+
+describe("clashes, read with git before landing", () => {
+  test("two changes to the same lines clash; two version steps of one App and their CHANGELOGs don't", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clash-"));
+    ok(dir, ["init", "--quiet", "-b", "main"]);
+    ok(dir, ["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    const put = (f: string, s: string) => { spawnSync("mkdir", ["-p", join(dir, f, "..")]); writeFileSync(join(dir, f), s); };
+    const commit = () => { ok(dir, ["add", "-A"]); ok(dir, ["commit", "--quiet", "-m", "c"]); return ok(dir, ["rev-parse", "HEAD"]); };
+    const cfg = (v: string, extra = "") => `name: Cain\nversion: "${v}"\nslug: cain\n${extra}`;
+    const log = (v: string, s: string) => `# Changelog\n\n## ${v}\n\n- ${s}\n\n## 0.1.0\n\n- first\n`;
+    put("cain/config.yaml", cfg("0.1.0")); put("cain/CHANGELOG.md", "# Changelog\n\n## 0.1.0\n\n- first\n");
+    put("shared.txt", "one\ntwo\nthree\n"); put("a.txt", "a\n");
+    commit();
+    const branch = (name: string, f: () => void) => { ok(dir, ["checkout", "--quiet", "-b", name, "main"]); f(); return commit(); };
+    const A = branch("a", () => { put("cain/config.yaml", cfg("0.2.0")); put("cain/CHANGELOG.md", log("0.2.0", "a")); put("shared.txt", "ONE\ntwo\nthree\n"); });
+    const B = branch("b", () => { put("cain/config.yaml", cfg("0.2.0")); put("cain/CHANGELOG.md", log("0.2.0", "b")); put("shared.txt", "uno\ntwo\nthree\n"); });
+    const C = branch("c", () => { put("cain/config.yaml", cfg("0.2.0")); put("cain/CHANGELOG.md", log("0.2.0", "c")); put("c.txt", "c\n"); });
+    const D = branch("d", () => { put("cain/config.yaml", cfg("0.1.1", "arch: [aarch64]\n")); put("cain/CHANGELOG.md", log("0.1.1", "d")); });
+    const E = branch("e", () => { put("cain/config.yaml", cfg("0.1.1", "arch: [amd64]\n")); put("cain/CHANGELOG.md", log("0.1.1", "e")); });
+    const d: Pick<MergeDeps, "git" | "remote"> = { git: async (args, o) => run(dir, args, o?.env), remote: () => dir };
+    const found = await clashes(d, "HyndeSyte/harness", [{ pr: pr(1), head: A }, { pr: pr(2), head: B }, { pr: pr(3), head: C }]);
+    expect(found).toEqual([{ a: pr(1), b: pr(2), paths: ["shared.txt"] }]);
+    // A real change to config.yaml beyond the version line is a clash, not bookkeeping.
+    expect(await clashes(d, "HyndeSyte/harness", [{ pr: pr(4), head: D }, { pr: pr(5), head: E }]))
+      .toEqual([{ a: pr(4), b: pr(5), paths: ["cain/config.yaml"] }]);
+    // A copy that can't fetch them can't tell: null, never "no clash".
+    const empty = mkdtempSync(join(tmpdir(), "empty-"));
+    ok(empty, ["init", "--quiet"]);
+    expect(await clashes({ git: async (args, o) => run(empty, args, o?.env), remote: () => mkdtempSync(join(tmpdir(), "not-a-repo-")) },
+      "HyndeSyte/harness", [{ pr: pr(1), head: A }, { pr: pr(2), head: B }])).toBeNull();
+  });
+});

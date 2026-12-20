@@ -76,6 +76,7 @@ import { discordError, Link, Protocol, PULL, type Pull, type State } from "./cor
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
 import { facts, headChecks, inMain, land, landingLog, onlyMainAt, type MergeDeps } from "./merge";
+import { atCapOf, changeLog, clashes, Waiting } from "./catchup";
 import { gateHeadRead, gateState, WATCH_DIR } from "./shipgate";
 import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, stateFile, TRANSCRIPTS, writeReplayReport } from "./publish";
 import { loadShipKey } from "./shipkey";
@@ -232,6 +233,10 @@ const gitRun = makeGit({ repoDir: REPO_DIR, ssh: SSH.join(" "), home: DIR, timeo
 // Cain 0.20.2: the main each landing went onto, kept here (root's, 0600 in the 0700 folder) before main is changed.
 const github: MergeDeps = { api: githubApi, git: gitRun, stopped: () => readStop().stopped, landings: landingLog(`${DIR}/landings.jsonl`) };
 const SHIP_REPO = "HyndeSyte/harness";
+// 0.32.0: the changes waiting to ship, their times and catch-ups (catchup.ts), root's 0600 in the 0700 folder.
+const waiting = new Waiting({ log: changeLog(`${DIR}/changes.jsonl`), now: Date.now, note: (l) => console.log(`[cain] link: ${l}`),
+  atCap: (pr) => { const r = readRounds(ROUNDS_FILE); return r ? atCapOf(r, readGrants(GRANTS_FILE), roundCapNow(), pr) : null; },
+  clashes: deployKey ? (heads) => clashes(github, SHIP_REPO, heads) : undefined });
 const pullOf = (pr: string) => { const m = PULL.exec(pr); return m ? { repo: `${m[1]}/${m[2]}`, pr: Number(m[3]) } : null; };
 
 // The install-time self-check of the review cap's and usage guard's files (0.16.0, round 2,
@@ -284,6 +289,7 @@ const link = new Link({
   // 0.19.6: a review of an earlier head stands for a head that only adds main to it, read with git over the deploy key
   // (merge.ts onlyMainAt); without the key nothing could land, so no such card either.
   onlyMain: deployKey ? async (pr, reviewed, head) => { const p = pullOf(pr); return p ? onlyMainAt(github, p.repo, reviewed, head) : null; } : undefined,
+  waiting,
   landed: deployKey ? async ({ pr, head }) => { const p = pullOf(pr); return p ? inMain(github, p.repo, head) : null; } : undefined,
   facts: async (pr, head) => { const p = pullOf(pr); return p ? facts(github, p.repo, p.pr, head) : null; },
   // A Ship card reads the head's checks as the landing does (merge.ts headChecks, pcjobs-windows
@@ -521,7 +527,7 @@ const shipPassDeps: PassDeps = {
 };
 // Keeper 0.1.15 items 3 and 6: a pass a crash or restart left open is refused and its attempts cancelled; a passed one is read
 void reconcilePasses(shipPassDeps).catch((e) => console.log(`[cain] link: the reconcile at start failed: ${String(e).slice(0, 80)}`));
-const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, shipPass: (b: any) => shipPass(shipPassDeps, b),
+const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, change: (b: any) => waiting.command(b), shipPass: (b: any) => shipPass(shipPassDeps, b),
   site: { list: () => site.list(), find: (who: unknown) => site.find(who) } };
 const route = linkRoutes(routeDeps);
 

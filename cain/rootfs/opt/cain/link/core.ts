@@ -97,6 +97,7 @@ import { ROTATION_ID } from "./rotation";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
+import type { Waiting } from "./catchup";
 import { asksChoice, listedInNeedsYou } from "../feed/core";
 import { isLine } from "../surface/shared/canonical";
 
@@ -994,6 +995,9 @@ export interface Deps {
   // 0.19.6: whether head only adds main to the earlier head its review was of (merge.ts onlyMain); null: can't be read.
   onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
   landed?: (ship: { pr: string; head: string }) => Promise<boolean | null>;   // that head in main now; null: can't tell
+  // 0.32.0 (catchup.ts): the changes waiting to ship. Their times (card, tap, landing) are kept here; a landing tells Cain to
+  // catch every other waiting change up at once; a Ship card waits while a change at its round cap that clashes must land first.
+  waiting?: Pick<Waiting, "track" | "moved" | "gate">;
   facts?: (pr: string, head?: string) => Promise<Facts | null>;    // what GitHub says the pull request changes (its Apps' versions read at head)
   checkRuns?: (pr: string, head: string) => Promise<HeadChecks | "missing" | null>;
   gateWatch?: (pr: string) => string[] | { unknown: string } | { owed: string };     // every unsuperseded head a ship_gate watch of this pull request accepted, the gate state unknown, or (twenty-eighth round) an acceptance with a supersede owed (shipgate.ts gateState)
@@ -2913,6 +2917,9 @@ export class Link {
       { shipWords: true });
     // Without GitHub to read (only the tests' rig has none), the card is his words alone.
     const built: { text: string; own?: string; reviewed?: string } = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
+    // 0.32.0: the landing order, read before the card (catchup.ts gate). A read that fails or runs long lets it go.
+    const first = this.d.waiting ? await within(this.d.waiting.gate(pr, head).catch(() => null), this.d.factsMs ?? FACTS_MS) : null;
+    if (first) throw new Refusal(first);
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");
     const options = ["Ship", "Not now"];
@@ -2925,6 +2932,7 @@ export class Link {
       q: { q: excerpt(text), options, used: false } });
     const replaced = this.markReplaced(s, String(msg.id));
     this.d.save(s);
+    this.d.waiting?.track("card", pr, { head });
     await this.stripAll(replaced);
     return { status: "posted", message: String(msg.id), ...(w.fixed.length ? { said: `Posted. ${fixedSaid(w.fixed)}` } : {}) };
   }
@@ -4130,6 +4138,7 @@ export class Link {
     const content = withLine(words, shown);
     m.digest = digest(content, []);
     this.d.save(s);
+    if (landing && m.ship) this.d.waiting?.track("tapped", m.ship.pr, { head: m.ship.head });
     // Cain hears it the moment it's saved as answered: if the link stopped now, a tap
     // can't be marked answered and never reach him. A landing tells him when it settles
     // (the sweep settles one the link was cut off from).
@@ -4231,7 +4240,8 @@ export class Link {
   }
 
   // Settles once every landing in line now has (for the tests; the sweep never waits).
-  whenLanded(): Promise<void> { return this.landChain.then(() => {}); }
+  whenLanded(): Promise<void> { return this.landChain.then(() => this.movedNow); }
+  private movedNow: Promise<void> = Promise.resolve();
 
   private landShip(msgId: string): Promise<void> {
     return this.queue(msgId, async () => {
@@ -4318,6 +4328,12 @@ export class Link {
     this.d.save(s);
     this.d.relay(line);
     this.log(r.ok ? `his Ship tap landed ${m.ship.pr} in main` : `his Ship tap didn't land ${m.ship.pr}: ${r.why}`);
+    // 0.32.0: main moved (a fast-forward: main is this head now), so every other waiting change is caught up at once.
+    if (r.ok && !r.already && this.d.waiting) {
+      const moved = this.d.waiting.moved(m.ship.pr, m.ship.head).then((t) => { if (t) this.d.relay(t); })
+        .catch((e) => this.log(`couldn't tell Cain which changes to catch up: ${reason(e)}`));
+      this.movedNow = this.movedNow.then(() => moved);
+    }
     await this.showLanding(msgId);
   }
 
