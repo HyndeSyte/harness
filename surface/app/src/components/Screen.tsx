@@ -100,7 +100,7 @@ export function Screen({
             </View>
           )}
         </Animated.ScrollView>
-        <Bar home={home} title={barTitle} scrollY={scrollY} height={barH} board={board} now={now} fresh={condition === "ready"} />
+        <Bar home={home} title={barTitle} scrollY={scrollY} height={barH} board={board} now={now} fresh={condition === "ready"} refresh={refresh} busy={refreshing} />
       </View>
     </View>
   );
@@ -114,6 +114,8 @@ function Bar({
   board,
   now,
   fresh,
+  refresh,
+  busy,
 }: {
   home?: boolean;
   title?: string;
@@ -122,6 +124,8 @@ function Bar({
   board: Board | null;
   now: Date;
   fresh: boolean;
+  refresh: () => Promise<void>;
+  busy: boolean;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -154,12 +158,13 @@ function Bar({
               Cain
             </T>
             {updated ? (
-              <View style={styles.fresh} testID="updated">
+              // When it was updated is also the way to update it: one tap, on any device (a desktop has no pull).
+              <Press onPress={() => void refresh()} label={`${updated}. Update now`} testID="refresh" disabled={busy} style={styles.fresh} containerStyle={{ flexShrink: 1 }}>
                 <View style={[styles.freshDot, { backgroundColor: dot }]} />
-                <T variant="footnote" color={theme.muted}>
+                <T variant="footnote" color={theme.muted} testID="updated">
                   {updated}
                 </T>
-              </View>
+              </Press>
             ) : null}
           </>
         ) : (
@@ -255,8 +260,8 @@ const styles = StyleSheet.create({
   bar: { position: "absolute", top: 0, left: 0, right: 0, zIndex: 5, overflow: "hidden" },
   edge: { position: "absolute", left: 0, right: 0, bottom: 0, height: StyleSheet.hairlineWidth || 1 },
   barRow: { height: BAR, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
-  fresh: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 44, flexShrink: 1 },
-  freshDot: { width: 7, height: 7, borderRadius: 4 },
+  fresh: { flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 10 },
+  freshDot: { width: 8, height: 8, borderRadius: 4 },
   back: { flexDirection: "row", alignItems: "center", gap: 2, paddingRight: 8 },
   mid: { position: "absolute", left: 80, right: 80, alignItems: "center", justifyContent: "center", top: 0, bottom: 0 },
   notice: { flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 12, paddingVertical: 10, paddingLeft: 14, paddingRight: 10, marginTop: 14, flexWrap: "wrap" },
