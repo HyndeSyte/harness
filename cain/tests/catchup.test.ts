@@ -104,7 +104,7 @@ describe("eager catch-ups when main moves", () => {
     expect(c6.run!.end! - c6.run!.start).toBe(12 * MIN);
   });
 
-  test("a failed catch-up and a cap hold are answered at once with the line for Dane and the next step", async () => {
+  test("a failed catch-up and a cap hold are answered at once with the line for him and the next step", async () => {
     const now = { t: Date.UTC(2026, 11, 20, 15) };
     const { w } = waitingAt({ now, cap: [pr(7)] });
     await w.command({ what: "ready", pr: pr(6), head: SHA1 });
@@ -112,12 +112,12 @@ describe("eager catch-ups when main moves", () => {
     await w.command({ what: "start", pr: pr(6) });
     expect((await w.command({ what: "end", pr: pr(6), result: "failed" })).said).toContain("takes --why");
     const failed = await w.command({ what: "end", pr: pr(6), result: "failed", why: "main changed the same lines" });
-    expect(failed.said).toContain("Tell Dane now, in one line, that #6 couldn't catch up with main (main changed the same lines)");
+    expect(failed.said).toContain("Tell him now, in one line, that #6 couldn't catch up with main (main changed the same lines)");
     expect(failed.said).toContain("a Build on its branch merges main by hand, then it gets a fix-only review round");
     await w.command({ what: "start", pr: pr(7) });
     expect((await w.command({ what: "end", pr: pr(7), result: "failed", why: "a clash" })).said).toContain("it is at its review round cap");
     const held = await w.command({ what: "held", pr: pr(7), why: "a serious finding left" });
-    expect(held.said).toContain("Tell Dane now, in one line, that #7 is held at its review round cap (a serious finding left)");
+    expect(held.said).toContain("Tell him now, in one line, that #7 is held at its review round cap (a serious finding left)");
     expect(w.show().changes.find((c: any) => c.pr === pr(7))).toMatchObject({ waiting: false });
   });
 });
@@ -246,7 +246,7 @@ describe("each change command answers for itself", () => {
     await w.command({ what: "start", pr: pr(6) });
     const f = await w.command({ what: "end", pr: pr(6), result: "failed", why: "a clash" });
     expect(f.status).toBe("ok");
-    expect(f.said).toMatch(/^Kept: its catch-up failed\. Tell Dane now, in one line, that #6 couldn't catch up with main \(a clash\) and what you do next: .+\.$/);
+    expect(f.said).toMatch(/^Kept: its catch-up failed\. Tell him now, in one line, that #6 couldn't catch up with main \(a clash\) and what you do next: .+\.$/);
   });
   test("installed", async () => {
     const { w } = fresh();
@@ -257,7 +257,7 @@ describe("each change command answers for itself", () => {
     await w.command({ what: "ready", pr: pr(6), head: SHA1 });
     const one = await w.command({ what: "held", pr: pr(6), why: "a serious finding" });
     expect(one.status).toBe("ok");
-    expect(one.said).toContain("Tell Dane now, in one line, that #6 is held");
+    expect(one.said).toContain("Tell him now, in one line, that #6 is held");
     const two = await w.command({ what: "held", pr: pr(6), why: "a serious finding" });
     expect(two).toEqual(one);
     expect(log.read().filter((l) => l.event === "held")).toHaveLength(1);
@@ -412,7 +412,7 @@ describe("the landing order holds at landing", () => {
     expect(r.msg(id).content).toContain("Not shipped: another change waiting to ship must land first.");
   });
 
-  test("two capped changes that clash: the one ready later is refused and held, with the line for Dane", async () => {
+  test("two capped changes that clash: the one ready later is refused and held, with the line for him", async () => {
     const now = { t: Date.UTC(2026, 11, 20, 15) };
     const { w, log } = waitingAt({ now, cap: [pr(7), PR], clash: [{ a: PR, b: pr(7), paths: ["cain/rootfs/opt/cain/link/core.ts"] }] });
     await w.command({ what: "ready", pr: pr(7), head: SHA2 });

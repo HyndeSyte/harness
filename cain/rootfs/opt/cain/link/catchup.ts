@@ -341,7 +341,7 @@ export class Waiting {
         try { this.d.log.add({ at: new Date(this.d.now()).toISOString(), event: "held", pr, head, why }); }
         catch (e) { this.d.note?.(`couldn't keep that ${pr} is held: ${String(e).slice(0, 80)}`); }
       }
-      return { refuse: `${first} lands first, and this change is held: both are at their review round cap and change the same lines (${paths}), and ${short(first)} was ready first. Once it lands, this one's catch-up would be a merge by hand that no round is left to review. Tell Dane now, in one line, that ${short(pr)} is held because it clashes with ${short(first)}, which ships first, and that it needs a new change made after that one lands; nothing is his to do.` };
+      return { refuse: `${first} lands first, and this change is held: both are at their review round cap and change the same lines (${paths}), and ${short(first)} was ready first. Once it lands, this one's catch-up would be a merge by hand that no round is left to review. Tell him now, in one line, that ${short(pr)} is held because it clashes with ${short(first)}, which ships first, and that it needs a new change made after that one lands; nothing is his to do.` };
     }
     return unchecked ? { unchecked } : {};
   }
@@ -432,7 +432,7 @@ export class Waiting {
           const step = capped
             ? "it is at its review round cap, so a merge by hand can't be reviewed again: it stays held until a cut of the clashing part passes its cut check (Outside reviews), and nothing is his to do"
             : "a Build on its branch merges main by hand, then it gets a fix-only review round before its card; nothing is his to do";
-          return { status: "ok", said: `Kept: its catch-up failed. Tell Dane now, in one line, that ${short(pr)} couldn't catch up with main (${why}) and what you do next: ${step}.${nextLine}` };
+          return { status: "ok", said: `Kept: its catch-up failed. Tell him now, in one line, that ${short(pr)} couldn't catch up with main (${why}) and what you do next: ${step}.${nextLine}` };
         }
         case "installed":
           keep({ event: "installed", ...extra });
@@ -441,7 +441,7 @@ export class Waiting {
           if (!why) return { status: "refused", said: "held takes --why, in a few plain words" };
           // Held already, with nothing since that made it wait again: the line is said again, nothing is written twice.
           if (c?.state !== "held") keep({ event: "held", ...extra, why });
-          return { status: "ok", said: `Kept: held. Tell Dane now, in one line, that ${short(pr)} is held at its review round cap (${why}) and what happens next: a cut of what the finding is about, as a Build, and one cut check (Outside reviews); nothing is his to do.` };
+          return { status: "ok", said: `Kept: held. Tell him now, in one line, that ${short(pr)} is held at its review round cap (${why}) and what happens next: a cut of what the finding is about, as a Build, and one cut check (Outside reviews); nothing is his to do.` };
         }
         case "drop":
           keep({ event: "drop", ...(why ? { why } : {}) });
