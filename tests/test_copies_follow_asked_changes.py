@@ -625,3 +625,69 @@ def test_a_link_is_kept_when_a_read_finds_the_copy_landed(m):
     assert family_times(m) == ("16:00", "17:30")
     assert copy_status(m) == "landed"
     assert m.cc._links() == ({EVENT: COPY_UID}, set())
+
+
+def test_the_built_app_hands_his_name_to_calendar_changes(tmp_path, monkeypatch):
+    import json as _json
+    from harness import __main__ as main
+    monkeypatch.setattr(main, "serve", lambda *a, **k: None)
+    monkeypatch.setattr(main.family, "serve", lambda *a, **k: None)
+    (tmp_path / "options.json").write_text(_json.dumps({"family_copy_name": "Alex"}), encoding="utf-8")
+    controller, _, _ = main.build(str(tmp_path))
+    try:
+        assert main.name_from_options(str(tmp_path)) == "Alex"
+        assert controller.calendar_change.name() == "Alex"
+    finally:
+        controller.executor.shutdown(wait=False)
+        controller.ledger.db.close()
+
+
+def test_two_gmail_events_that_fit_one_copy_take_none_and_that_is_said(m):
+    on_gmail(m)
+    on_gmail(m, uid="eventb2")                                         # another "Event A" at the same times
+    on_family(m)
+    first, rest, _, _ = m.cc._pool("gmail", [at(14).date()], pair="one")
+    mine = [g for g in first if g.calendar == "gmail" and g.title == TITLE]
+    assert len(mine) == 2 and all(g.twins and not g.copies for g in mine), mine
+    assert any(f.series == COPY_UID and not f.link for f in rest)       # left on its own, linked to neither
+    assert all("couldn't tell which event on Family is the copy" in m.cc._pair_notes(g)[0] for g in mine)
+
+
+# Incomplete recurrence markers: any mark of a day of a series needs a link to that very day.
+
+@pytest.mark.parametrize("mark", [{"originalStartTime": {"dateTime": at(14).isoformat()}},
+                                  {"recurringEventId": SERIES}])
+def test_a_gmail_event_with_any_mark_of_a_series_day_never_takes_a_copy_by_its_title(m, mark):
+    on_gmail(m)
+    m.gmail.events[EVENT].update(mark)
+    on_family(m)
+    out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert m.gmail_times(EVENT) == ("16:00", "17:30") and family_times(m) == ("14:00", "15:00"), out
+    assert said_left(out, m), out
+
+
+def test_a_gmail_id_of_a_series_day_never_takes_a_copy_by_its_title(m):
+    on_gmail(m, uid=TODAY)                                             # a day's id, with no other mark
+    on_family(m)
+    out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert m.gmail_times(TODAY) == ("16:00", "17:30") and family_times(m) == ("14:00", "15:00"), out
+
+
+def test_a_marked_gmail_day_follows_by_an_exact_link_to_it(m):
+    on_gmail(m)
+    m.gmail.events[EVENT]["originalStartTime"] = {"dateTime": at(14).isoformat()}
+    on_family(m)
+    m.cc._link(EVENT, COPY_UID)
+    out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert out["status"] == "executed" and family_times(m) == ("16:00", "17:30"), out
+
+
+@pytest.mark.parametrize("line", ["RDATE:20261118T190000Z", "EXDATE:20261118T190000Z"])
+def test_a_family_event_with_any_mark_of_a_series_is_never_its_copy(m, line):
+    on_gmail(m)
+    on_family(m)
+    path = FAMILY_PATH + COPY_UID + ".ics"
+    m.icloud.seed(path, m.icloud.events[path][1].replace("END:VEVENT", f"{line}\r\nEND:VEVENT", 1))
+    m.cc._link(EVENT, COPY_UID)
+    hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert family_times(m) == ("14:00", "15:00")

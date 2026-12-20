@@ -6862,9 +6862,15 @@ class CalendarChange:
 
         def gid_of(g: Found) -> str:
             return str(g.raw.get("id") or "") if isinstance(g.raw, dict) else ""
+
+        def marked(g: Found) -> bool:
+            # Review round 1: any mark of a day of a series (Google's own, or an id of that form), however partial.
+            raw = g.raw if isinstance(g.raw, dict) else {}
+            return bool(g.repeats or raw.get("recurringEventId") or raw.get("originalStartTime")
+                        or raw.get("recurrence") or _gmail_series(gid_of(g)))
         events = [g for g in gmail if not g.block and timed(g) and gid_of(g)]
         copies = [f for f in family if not f.copy_of and not f.repeats and not f.instance and timed(f)
-                  and f.series.startswith("hm-")]
+                  and f.series.startswith("hm-") and not _series_marked(getattr(f.raw, "data", "") or "")]
         links, stuck = self._links()
         by_uid = {uid: gid for gid, uid in links.items()}
         named = self._link_rows()                  # every stored link, a clashing one too
@@ -6895,7 +6901,7 @@ class CalendarChange:
                         continue               # linked: only the very event (or day) its link names
                 elif not titled:
                     continue
-                elif g.repeats:
+                elif marked(g):
                     g.left = g.left or "series"    # a day of a series: only a link to that very day ties a copy
                     continue
                 if g.raw.get("recurrence"):
@@ -8840,7 +8846,7 @@ class CalendarChange:
             occs = self._occurrences(body, start - timedelta(days=1), end + timedelta(days=1))
         except (ValueError, TypeError, ical.Unreadable):
             return False
-        return len(occs) == 1 and all(
+        return len(occs) == 1 and not _series_marked(body) and all(
             o.uid == pair["uid"] and not o.instance and exact_title(o.summary) == exact_title(pair.get("title", ""))
             and _same_start(o.start, start) and _same_start(o.end, end) for o in occs)
 
@@ -10970,6 +10976,15 @@ def _found_back(d: dict) -> Found:
     return Found(d["series"], d["instance"], d["title"], date.fromisoformat(d["first"]),
                  date.fromisoformat(d["last"]), d["repeats"], _when(d["start"]), raw, False, d["calendar"],
                  _when(d["end"]) if d["end"] else None, copy_of=d["copy_of"], block=d["block"])
+
+
+_SERIES_MARK = re.compile(r"^(?:RRULE|RDATE|EXDATE|EXRULE|RECURRENCE-ID)[;:]", re.I | re.M)
+
+
+def _series_marked(ics: str) -> bool:
+    """0.28.9, review round 1: a Family resource with any mark of a series or a day of one, however partial (a rule,
+    an added or left-out date, a day's own override). A copy he asked for is never one, so it never pairs."""
+    return bool(_SERIES_MARK.search(ics or ""))
 
 
 def _gmail_series(event_id: str) -> str:
