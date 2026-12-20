@@ -1506,6 +1506,9 @@ class Found:
     # 0.26.3: on Family, a copy Harness made whose event is over (its record "done"): the record as the read
     # found it ({"key", "uid", "href"}), so a removal takes it off only while it is still that copy.
     ended: dict = field(default_factory=dict)
+    # 0.28.8, review round 1: on Family, a copy he asked for, paired with his Gmail event (_asked_on_both): that
+    # event's id, so the change's step keeps the two linked.
+    link: str = ""
 
 
 @dataclass
@@ -1590,8 +1593,7 @@ class CalendarChange:
                  address: Callable[[], str | None], tz: str, sleep: Callable[[float], None] = time.sleep,
                  name: Callable[[], str] = lambda: ""):
         self.ledger = ledger
-        self.name = name                   # 0.28.8: his first name, as copy titles carry it ("Name - Word")
-        self._unread = False               # 0.28.8: a plan met a calendar it couldn't read (unfinished)
+        self.name = name                   # 0.28.8: his first name, as copy titles carry it ("Name - Title")
         self.sleep = sleep                 # the pause before a read back is read once more
         self.client = client               # caldav.FamilyCalDav
         self.google = google               # google_cal.GoogleCalendar, or None
@@ -1736,18 +1738,219 @@ class CalendarChange:
             return None
         return self._preview_of(parts, self._checks(job, parts), settle)
 
-    def unfinished(self, job, params: dict) -> bool:
-        """0.28.8: whether a change already made from his message has a part the calendar doesn't show yet, on a
-        fresh read of both calendars: some part still has a write to make. All of it there, or no longer to be
-        found (an event taken off is gone) or unclear: nothing is left, so a later handover is answered as
-        already done and asks him nothing. A calendar that couldn't be read proves nothing: then it counts as
-        unfinished, and the request runs and says what it finds. Says nothing and moves no job."""
-        self._unread = False
+    # -- 0.28.8, review round 1: a repeat handover finishes only what the first run left, from its record ---------
+    # Each run of a change keeps its plan before its first write (_execute, _save_plan): every step with the event it
+    # is bound to (the Gmail event's id, the Family event's address and UID), the times the run read it at, the times
+    # it was to write, and whether it landed. A later handover for the same message never plans his words again
+    # against the calendar as it is now: it reads those very events by identity, and writes only a step that didn't
+    # land, only while every event of its part is still as the first run left it (the steps that landed as they
+    # wrote it, the step left over as it was read). Anything else writes nothing and says what changed.
+    FINISH_FNS = frozenset({"gmail_move", "family_move", "gmail_remove", "family_remove_one", "gmail_add",
+                            "family_add"})
+
+    def _message_rows(self, job_ids: list[str]) -> list:
+        marks = ",".join("?" * len(job_ids))
+        return self.ledger.db.execute(f"SELECT * FROM calendar_changes WHERE job_id IN ({marks}) ORDER BY rowid",
+                                      tuple(job_ids)).fetchall() if job_ids else []
+
+    def wrote_for(self, job_ids: list[str]) -> bool:
+        """Whether a change made from this message (its jobs) kept a plan with a write in it."""
+        return any(rec for row in self._message_rows(job_ids)
+                   for part in _plan(row).get("parts") or [] for rec in part.get("steps") or [])
+
+    def unfinished(self, job_ids: list[str]) -> dict:
+        """Whether the change made from this message is "complete", "incomplete" or "cant_tell", from its record
+        and a read of each event it is bound to, by identity, now. Positive evidence only: "complete" needs every
+        one of those events read; a calendar that can't be read, an event that can't be placed, a write whose
+        answer is still being read, or anything unexpected is "cant_tell", which names the calendar. Writes
+        nothing and moves no job. "todo": the steps to write, (proposal, part, step); "changed": a line for each
+        part left as it is because an event of it changed since."""
+        out = {"state": "complete", "todo": [], "changed": [], "unread": []}
         try:
-            parts, _ = self._plan_all(params, "preview", settle=self._settle_of(job["id"]))
-        except (Refuse, ValueError, KeyError, TypeError, ical.Unreadable, ics_edit.Cant):
-            return self._unread
-        return self._unread or any(part.steps for part in parts)
+            for row in self._message_rows(job_ids):
+                if row["undo_state"] not in ("none", "open"):
+                    continue                   # undone, or an undo under way: never made again (the controller)
+                if row["state"] in ("sending", "settling"):
+                    out["unread"].append("")   # its writes are still being read
+                    continue
+                plan = _plan(row)
+                for pi, part in enumerate(plan.get("parts") or []):
+                    self._part_left(row["proposal_id"], pi, part, out)
+        except (Refuse, ValueError, KeyError, TypeError, AttributeError, ical.Unreadable, ics_edit.Cant) as e:
+            log.info("a repeat's record couldn't be read: %s", type(e).__name__)
+            out["unread"].append("")
+        except Exception as e:                 # noqa: BLE001: never a false "done"; logged, and said as can't tell
+            log.warning("a repeat's record check failed: %s", type(e).__name__)
+            out["unread"].append("")
+        if out["unread"]:
+            out["state"] = "cant_tell"
+        elif out["todo"]:
+            out["state"] = "incomplete"
+        return out
+
+    def _part_left(self, pid: str, pi: int, part: dict, out: dict) -> None:
+        steps = part.get("steps") or []
+        if any(r.get("status") in ("trying", "unsure") for r in steps):
+            out["unread"].append("")           # a write whose answer is still unknown: a read settles it first
+            return
+        seen = [self._as_left(r) for r in steps]
+        unread = [cal for (state, _), cal in zip(seen, (self._step_cal(r) for r in steps)) if state == "unread"]
+        if unread:
+            out["unread"] += unread
+            return
+        left = [i for i, r in enumerate(steps) if r.get("status") in ("pending", "failed")]
+        if not left:
+            return                             # all of it landed: complete
+        landed_ok = all(seen[i][0] in ("as_asked", "kept") for i, r in enumerate(steps) if r.get("status") == "landed")
+        left_ok = all(seen[i][0] in ("as_read", "as_asked") for i in left)
+        if landed_ok and left_ok:
+            out["todo"] += [(pid, pi, i) for i in left if seen[i][0] == "as_read"]
+            return
+        bad = next((i for i, r in enumerate(steps) if r.get("status") in ("landed", "pending", "failed")
+                    and not ((r.get("status") == "landed" and seen[i][0] in ("as_asked", "kept"))
+                             or (i in left and seen[i][0] in ("as_read", "as_asked")))), left[0])
+        out["changed"].append(self._changed_words(part, steps[bad], seen[bad]))
+
+    @staticmethod
+    def _step_cal(rec: dict) -> str:
+        fn = str((rec.get("spec") or {}).get("fn") or "")
+        return "Family" if fn.startswith("family") else "your Gmail calendar" if fn.startswith("gmail") else ""
+
+    def _changed_words(self, part: dict, rec: dict, seen: tuple) -> str:
+        spec = rec.get("spec") or {}
+        found = (spec.get("found") or [{}])[0]
+        title = found.get("title") or (spec.get("c") or {}).get("title") or part.get("name") or "that event"
+        where = self._step_cal(rec) or "the calendar"
+        state, now = seen
+        if state == "gone":
+            what = f"\u201c{_safe(title)}\u201d was taken off {where} since"
+        elif state == "fixed":
+            what = (f"\u201c{_safe(title)}\u201d on {where} can't be finished from what I kept "
+                    "(a day of a series, or a kind of change that isn't finished this way)")
+        elif now:
+            what = f"\u201c{_safe(title)}\u201d on {where} changed since: it is now at {self._at_words(*now)}"
+        else:
+            what = f"\u201c{_safe(title)}\u201d on {where} changed since"
+        return f"{what}, so I left {_safe(part.get('name') or title)} as it is and wrote nothing more for it."
+
+    def _as_left(self, rec: dict) -> tuple[str, tuple | None]:
+        """One step's event, read by its identity now: ("as_read", times) when it is as the first run read it
+        (nothing of this step on it), ("as_asked", times) when it shows this step's change, "gone", "changed",
+        "unread", "kept" (a step that landed whose event isn't read this way: its record stands), or "fixed" (a
+        step that isn't finished this way). Times are (start, end) as read now, or None."""
+        spec = rec.get("spec") or {}
+        fn = str(spec.get("fn") or "")
+        landed = rec.get("status") == "landed"
+        if fn not in self.FINISH_FNS:
+            return ("kept", None) if landed or rec.get("status") == "left" else ("fixed", None)
+        if rec.get("status") == "left":
+            return "kept", None
+        if fn.endswith("_add"):
+            c = spec.get("c") or {}
+            if c.get("op") != "add":
+                return ("kept", None) if landed else ("fixed", None)
+            if fn == "gmail_add":
+                kind, ev = self._look_gmail(self._uid(spec["key"], "cm"))
+                if kind == "unread":
+                    return "unread", None
+                if kind == "gone":
+                    return "as_read", None
+                return ("changed", None) if ev.get("status") == "cancelled" else ("as_asked", None)
+            got = self.client.fetch(self.client.href_for(self._uid(spec["key"], "hm-")))[0]
+            return {"gone": ("as_read", None), "ok": ("as_asked", None)}.get(got.kind, ("unread", None))
+        found = (spec.get("found") or [None])[0]
+        if not found:
+            return "fixed", None
+        if fn.startswith("family") and (found.get("instance") or found.get("repeats")):
+            return ("kept", None) if landed else ("fixed", None)
+        now = self._read_times(found)
+        if now == "unread":
+            return "unread", None
+        read = (_when(found["start"]), _when(found["end"]) if found.get("end") else None)
+        if now == "gone":
+            return ("as_asked" if fn.endswith("remove") else "gone"), None
+        if fn.endswith("move") and _same_start(now[0], _when(spec["start"])) and _same_start(now[1], _when(spec["end"])):
+            return "as_asked", now
+        if read[1] is not None and _same_start(now[0], read[0]) and _same_start(now[1], read[1]):
+            return "as_read", now
+        return "changed", now
+
+    def _look_gmail(self, ident: str) -> tuple[str, dict]:
+        if self.google is None or not self.address():
+            return "unread", {}
+        kind, ev = self.google.look(self._gmail_address(), ident)
+        if kind == "ok" and isinstance(ev, dict):
+            return "ok", ev
+        return ("gone", {}) if kind == "gone" else ("unread", {})
+
+    def _read_times(self, found: dict):
+        """The event `found` names, read by its identity now: (start, end), "gone" or "unread"."""
+        if found.get("calendar") == "gmail":
+            kind, ev = self._look_gmail(str((found.get("raw") or {}).get("id") or found.get("instance")
+                                            or found.get("series") or ""))
+            if kind != "ok":
+                return kind
+            if ev.get("status") == "cancelled":
+                return "gone"
+            start, end = self._gmail_when(ev.get("start")), self._gmail_when(ev.get("end"))
+            return (start, end) if start is not None and end is not None else "unread"
+        got, body = self.client.fetch(str((found.get("raw") or {}).get("href") or ""))
+        if got.kind == "gone":
+            return "gone"
+        if got.kind != "ok" or not body or "RRULE" in body.upper():
+            return "unread"                    # unreadable, or a series now: not the one event the record names
+        was = _when(found["start"])
+        if not isinstance(was, datetime):
+            return "unread"
+        occ = self._occurrences(body, was - timedelta(days=400), was + timedelta(days=400))
+        return (occ[0].start, occ[0].end) if len(occ) == 1 else "unread"
+
+    def finish_left(self, job_ids: list[str], todo: list[tuple]) -> tuple[bool, list[str]]:
+        """0.28.8, review round 1: writes the steps unfinished() found left over, each through its own step built
+        again from the record (the same write, reading afresh, bound to the first run's read), into the very
+        change it belongs to: what it writes joins that change's Undo, so Undo puts back the whole set for that
+        message, Gmail and Family together. Whether all of it landed, and a line for each step."""
+        lines, ok = [], True
+        by_pid: dict[str, list[tuple[int, int]]] = {}
+        for pid, pi, si in todo:
+            by_pid.setdefault(pid, []).append((pi, si))
+        for pid, where in by_pid.items():
+            row = self.ledger.db.execute("SELECT * FROM calendar_changes WHERE proposal_id=?", (pid,)).fetchone()
+            plan = _plan(row) if row is not None else {}
+            for pi, si in where:
+                rec = plan["parts"][pi]["steps"][si]
+                try:
+                    step = self._rebuild(rec)
+                except (ValueError, KeyError, TypeError) as e:
+                    log.info("a step left over couldn't be built again: %s", type(e).__name__)
+                    ok = False
+                    lines.append(f"Not finished: {rec.get('label', '')} I couldn't build that write again.")
+                    continue
+                outcome, _, stopped = self._run_step(pid, plan, rec, step)
+                if outcome == "landed":
+                    lines.append(f"Finished: {step.label}")
+                    self.touched = True
+                else:
+                    ok = False
+                    self.touched = self.touched or outcome == "unsure"
+                    why = _safe((stopped.words if stopped else "") or WORDS.get(stopped.kind if stopped else "", "")
+                                or "the calendar refused it")
+                    lines.append(f"Not finished: {step.label} Because {why}."
+                                 if outcome != "unsure" else f"Not confirmed yet: {step.label}")
+            steps = [r for part in plan.get("parts") or [] for r in part.get("steps") or []]
+            done = all(r.get("status") in ("landed", "left") for r in steps)
+            with self.ledger.tx() as db:
+                undo = json.loads(db.execute("SELECT undo_json FROM calendar_changes WHERE proposal_id=?",
+                                             (pid,)).fetchone()[0] or "[]")
+                db.execute("UPDATE calendar_changes SET state=CASE WHEN ? THEN 'done' ELSE state END,"
+                           " undo_state=CASE WHEN undo_state='none' AND ? THEN 'open' ELSE undo_state END,"
+                           " updated_at=? WHERE proposal_id=?", (done, bool(undo), iso(self.ledger.now()), pid))
+                if done:
+                    db.execute("UPDATE proposals SET state='executed' WHERE id=? AND state='failed'", (pid,))
+                    db.execute("DELETE FROM meta WHERE key=?", (PROBLEM,))
+                self._link_adds(plan, db)
+                self._save_plan(pid, plan, db)
+        return ok, lines
 
     def _preview_of(self, parts: list[Part], checks: list[str], settle: dict | None = None) -> Preview:
         """Each part's line, a removal's naming the very events it takes off (calendar, title,
@@ -4834,6 +5037,8 @@ class CalendarChange:
             results.append((part, landed, stopped, at))
         self.touched = self.touched or bool(undo) or unsure
         self._late_probe = False
+        with self.ledger.tx() as db:
+            self._link_adds(plan, db)                # 0.28.8, review round 1: an event he asked for on both, linked
         notes = list(plan["notes"])                  # 0.26.3: the plan's notes are the receipt's, each said once
         if unsure:
             self._wait_for_read(p["id"], plan)       # he hears once a read settles it (_settle)
@@ -5616,6 +5821,9 @@ class CalendarChange:
             rec["back"] = iso(self.ledger.now())     # read back as asked: when (the smoke run's evidence)
             self._note_verified(plan, rec)
         with self.ledger.tx() as db:     # a crash after this still knows what to read or undo
+            link = (rec.get("spec") or {}).get("link")
+            if stopped is None and isinstance(link, list) and len(link) == 2:
+                self._link(str(link[0]), str(link[1]), db)     # 0.28.8, review round 1: the pair, as it landed
             if applied:
                 self._note_kept(plan, self._keep_rows(db, full.get("rows", []), pid))
             self._save_plan(pid, plan, db)
@@ -6781,7 +6989,6 @@ class CalendarChange:
             try:
                 more, bad = self._read(calendar, days)
             except Refuse:
-                self._unread = True            # 0.28.8: a calendar this plan couldn't read (unfinished)
                 if calendar == named:
                     raise
                 unread.append("Family" if calendar == "family" else "your Gmail calendar")
@@ -6844,67 +7051,75 @@ class CalendarChange:
     def _asked_on_both(self, gmail: list[Found], family: list[Found]) -> None:
         """0.28.8: an event of his that he asked for on both calendars is one event, so its Family copy moves or
         goes with it when he names the change on Gmail. The copiers only copy the kinds of appointment they know,
-        so for any other kind the copy on Family is one he asked this App to add, and no record ties the two.
-        Titles alone never pair them (a word in common is not the same event). It counts as the Gmail event's
-        copy only with the times as evidence, on a fresh read: this App added it to Family at his ask (its "hm-"
-        id), it is one event, not a series, titled as a copy is ("Name - Word", with his name), every word after
-        his name is in the Gmail event's title, and either its start and end equal the Gmail event's, or this
-        App's own record shows it moved that Gmail event from the copy's times to where it is now (a change that
-        only half landed, which a later request finishes). The day must have exactly one such pair. Anything
-        else stays his own Family event, changed only by name."""
-        head = (self.name() or "").strip().casefold() + " - "
-        if head == " - ":
-            return
-
+        so for any other kind the copy on Family is one he asked this App to add. Review round 1: a stored link
+        ties the two (_link: the Gmail event's id and the Family event's UID, kept when this App added both or
+        paired them in a change he asked for), and it is used first. A Family event with no link counts as the
+        Gmail event's copy only when this App added it to Family at his ask (its "hm-" id), it is one event, not
+        a series, its whole title is his copy's form ("<his name> - <the Gmail event's title>", compared
+        casefolded as whole strings) and its start and end equal the Gmail event's on this read. A link names one
+        Gmail event by its own id, so a copy linked to one day of a series is never paired with the series, nor
+        with another day of it. The day must have exactly one such pair. Anything else stays his own Family
+        event, changed only by name."""
         def timed(x: Found) -> bool:
             return isinstance(x.start, datetime) and isinstance(x.end, datetime)
 
-        def one(g: Found, f: Found) -> bool:
-            if not matches(f.title[len(head):], g.title):
-                return False
-            return (_same_start(f.start, g.start) and _same_start(f.end, g.end)) or self._moved_from(g, f)
-        copies = [f for f in family if not f.copy_of and not f.repeats and timed(f) and f.series.startswith("hm-")
-                  and f.title.casefold().startswith(head)]
+        def gid_of(g: Found) -> str:
+            return str((g.raw or {}).get("id") or "") if isinstance(g.raw, dict) else ""
         events = [g for g in gmail if not g.block and timed(g)]
-        pairs = [(g, f) for f in copies for g in events if one(g, f)]
+        copies = [f for f in family if not f.copy_of and not f.repeats and timed(f) and f.series.startswith("hm-")]
+        links = self._links()
+        linked_uids = set(links.values())
+        pairs = [(g, f) for g in events for f in copies if links.get(gid_of(g)) == f.series]
+        name = (self.name() or "").strip()
+        if name:
+            for f in copies:
+                if f.series in linked_uids:
+                    continue                   # linked to a Gmail event of its own: only that link pairs it
+                title = f.title.strip().casefold()
+                for g in events:
+                    if gid_of(g) in links:
+                        continue               # its copy is the one its link names
+                    if title == f"{name} - {g.title.strip()}".casefold() \
+                            and _same_start(f.start, g.start) and _same_start(f.end, g.end):
+                        pairs.append((g, f))
         for g, f in pairs:
             if sum(1 for a, b in pairs if a is g or b is f) == 1:
+                f.link = gid_of(g)
                 g.copies.append(f)
                 family.remove(f)
 
-    def _moved_from(self, g: Found, f: Found) -> bool:
-        """0.28.8: whether this App's own record of a change still open to undo shows it moved Gmail event `g`
-        from the very times Family event `f` has now to the times `g` has now. A change undone or past its undo
-        keeps no such record, and then nothing ties the two."""
-        gid = str((g.raw or {}).get("id") or "")
+    LINK = "calendar_change_link:"
 
-        def at(side, want) -> bool:
-            try:
-                return _same_start(datetime.fromisoformat(str((side or {}).get("dateTime"))), want)
-            except (ValueError, TypeError, AttributeError):
-                return False
+    def _links(self) -> dict[str, str]:
+        """0.28.8, review round 1: {Gmail event id: Family UID} for each copy this App tied to his event."""
+        return {r["key"][len(self.LINK):]: r["value"] for r in self.ledger.db.execute(
+            "SELECT key, value FROM meta WHERE key LIKE ?", (self.LINK + "%",)).fetchall() if r["value"]}
 
-        def seen(x) -> bool:
-            if isinstance(x, list):
-                return any(seen(v) for v in x)
-            if not isinstance(x, dict):
-                return False
-            if x.get("cal") == "gmail" and x.get("how") == "change" and x.get("id") == gid:
-                old, new = x.get("fields") or {}, x.get("wrote") or {}
-                if at(old.get("start"), f.start) and at(old.get("end"), f.end) \
-                        and at(new.get("start"), g.start) and at(new.get("end"), g.end):
-                    return True
-            return any(seen(v) for v in x.values())
-        if not gid:
-            return False
-        for row in self.ledger.db.execute("SELECT undo_json FROM calendar_changes WHERE undo_state != 'undone'"
-                                          " AND instr(undo_json, ?) > 0", (gid,)).fetchall():
-            try:
-                if seen(json.loads(row["undo_json"] or "[]")):
-                    return True
-            except ValueError:
-                continue
-        return False
+    def _link(self, gmail_id: str, family_uid: str, db=None) -> None:
+        """0.28.8, review round 1: keeps the Gmail event's id and its Family copy's UID together."""
+        if gmail_id and family_uid:
+            self.ledger.set_meta(self.LINK + gmail_id, family_uid, db)
+
+    def _link_adds(self, plan: dict, db=None) -> None:
+        """0.28.8, review round 1: one event he asked for on both calendars in one message (a Gmail add and a Family
+        add of his copy's title, "<his name> - <title>", at the same start and end, neither a series), both
+        landed: the two are linked, so a later change he names on Gmail takes the copy along."""
+        name = (self.name() or "").strip()
+        if not name:
+            return
+        adds: dict[str, list[dict]] = {"gmail_add": [], "family_add": []}
+        for part in plan.get("parts") or []:
+            for rec in part.get("steps") or []:
+                spec = rec.get("spec") or {}
+                if spec.get("fn") in adds and rec.get("status") == "landed" and (spec.get("c") or {}).get("op") == "add":
+                    adds[spec["fn"]].append(spec)
+        for g in adds["gmail_add"]:
+            twins = [f for f in adds["family_add"]
+                     if str(f["c"].get("title", "")).strip().casefold()
+                     == f"{name} - {str(g['c'].get('title', '')).strip()}".casefold()
+                     and f["c"].get("start") == g["c"].get("start") and f["c"].get("end") == g["c"].get("end")]
+            if len(twins) == 1:
+                self._link(self._uid(g["key"], "cm"), self._uid(twins[0]["key"], "hm-"), db)
 
     def _over_today(self, g: Found) -> bool:
         """0.26.3: a Gmail event that, by its times in this read, ended before now, and ended today (after this
@@ -7350,7 +7565,10 @@ class CalendarChange:
             raise Refuse(f"that day of {hit.title} starts on {_day_words(hit.first)}. Name that day")
         start, end, _ = self._new_times(c)
         there = _same_start(hit.start, start) and hit.end is not None and _same_start(hit.end, end)
-        behind = [x for x in hit.copies if not _same_start(x.start, start)]
+        # Review round 1: a copy is in step only with the same start and the same end (a change of length alone
+        # leaves it behind too).
+        behind = [x for x in hit.copies
+                  if not (_same_start(x.start, start) and x.end is not None and _same_start(x.end, end))]
         if there and not behind:
             # Already at that time (0.24.0, fourth round): the current time is checked again at the
             # apply, so a move that landed already (late, or before a card offering it again was
@@ -8655,6 +8873,8 @@ class CalendarChange:
         back from a read taken before the change."""
         step = self._family_move(f, start, end)
         step.what = "the Family copy"
+        if f.link:
+            step.spec["link"] = [f.link, f.series]     # 0.28.8, review round 1: kept linked once it lands
         row = self.ledger.db.execute("SELECT start, end FROM family_copies WHERE key=? AND state='live'",
                                      (f.copy_of,)).fetchone()
         if row is not None:
@@ -8670,6 +8890,8 @@ class CalendarChange:
             return self._ended_copy_remove(f)
         step = self._family_remove_one(f)
         step.what, step.removed = "the Family copy", []
+        if f.link:
+            step.spec["link"] = [f.link, f.series]     # 0.28.8, review round 1: kept linked, for Undo's sake
         if not f.copy_of:
             return step                    # 0.28.8: a copy he asked for on Family (_asked_on_both): no copier's record
         step.rows = [{"table": "family_copies", "key": f.copy_of, "set": {"state": "asked_off"},

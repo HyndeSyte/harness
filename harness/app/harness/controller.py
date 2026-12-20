@@ -189,6 +189,7 @@ class Controller:
         self._handover_jobs: dict[str, list] = {}
         # 0.28.0: undos he asked Cain for in words: (the change's proposal, its request, the outbox row before it, h).
         self._handover_undos: list[tuple] = []
+        self._handover_finishes: list[tuple] = []     # 0.28.8: repeats finished from their record
         # The mutual watch on Cain's add-on (watch.py, set by __main__), and the last
         # thing Cain's link said about itself, for the settings page.
         self.cain_watch = None
@@ -660,6 +661,7 @@ class Controller:
         self._beat()
         self._finish_handovers()
         self._finish_undos()
+        self._finish_finishes()
         self._wait(0.3 if (self._busy() or self._handover_jobs) else 3)
 
     FENCED = handover.FENCED_TAP
@@ -3414,8 +3416,11 @@ class Controller:
                 return
             job_id = row["id"]
             self.ledger.set_meta(f"job_origin:{job_id}", json.dumps(origin))   # how many after it, now
-            if params is not None and not self._change_again(job_id, params) \
-                    and not self._change_beside(job_id, params, flags):
+            took = self._change_from_record(h, job_id, params, flags) if params is not None else "none"
+            if took == "answered":
+                return
+            if took == "already" or (params is not None and took == "none"
+                                     and not self._change_again(job_id, params)):
                 st = (self.ledger.job(job_id) or {"state": ""})["state"]
                 h.finish("already", "That message's request was already taken ("
                          + {"proposed": "its card is waiting for his choice", "approved": "it's being done",
@@ -3442,31 +3447,96 @@ class Controller:
             self.ledger.event("job_change_again", {"job": job_id}, db=db)
         return True
 
-    def _change_beside(self, job_id: str, params: dict, flags: list[str]) -> bool:
-        """0.28.8: a later handover for a message whose change is done (Dec 19: his event moved, its Family copy
-        didn't, and the handover that would have finished it was answered "already taken"). The change runs as a
-        request of its own for the same message, as a note beside open cards does (_note_for_question), and its
-        answer is this handover's. Only when a fresh read finds a part still to write (calendar_change.unfinished):
-        a change that is all there, or whose event is gone as asked, is answered "already" as before. Nothing is
-        done twice: a part the calendar already shows writes nothing. Never while a card of that message is open
-        or one of its changes is waiting or being done. Whether it was taken."""
+    @staticmethod
+    def _change_key(c: dict) -> tuple:
+        return tuple(str(c.get(k) or "") for k in ("calendar", "op", "title", "dates", "start", "end", "days",
+                                                    "until", "location", "every"))
+
+    def _changes_on_record(self, family: list[str]) -> set:
+        """Every change already asked of this message (each job's change, and each proposal made from it)."""
+        got: set = set()
+        texts = [self.ledger.get_meta(f"job_change:{j}") for j in family]
+        marks = ",".join("?" * len(family))
+        texts += [r[0] for r in self.ledger.db.execute(
+            f"SELECT params_json FROM proposals WHERE job_id IN ({marks})", tuple(family)).fetchall()]
+        for text in texts:
+            try:
+                got |= {self._change_key(c) for c in (json.loads(text or "{}") or {}).get("changes") or []}
+            except (ValueError, TypeError, AttributeError):
+                continue
+        return got
+
+    def _change_from_record(self, h, job_id: str, params: dict, flags: list[str]) -> str:
+        """0.28.8: a later handover for a message whose change was made, in part or in full (Dec 19: his event
+        moved, its Family copy didn't, and the handover that would have finished it was answered "already
+        taken"). Review round 1: his words are never planned again against the calendar as it is now. What the
+        first run left unfinished is finished from its record (calendar_change.unfinished and finish_left): only
+        the writes that didn't land, by the identities that run bound, and only while each event is still as
+        that run left it. Three outcomes: complete ("already", with what changed since, if anything), can't
+        tell (the calendar it couldn't read is named, and nothing moved there), or incomplete (finished, and its
+        receipt is this handover's answer). A change Cain added for the same message that it never asked before
+        runs beside it as a request of its own (at most one per handover, only for those changes). Never while a
+        card of the message is open or one of its changes is waiting or being done; never after he undid it.
+        "none": no change of this message was written, so the handover goes on as before (_change_again);
+        "already"; "answered" (this handover is answered or waits on its own); "beside" (it waits for the request
+        that runs beside)."""
+        cc = self.calendar_change
         job = self.ledger.job(job_id)
         parts = json.loads(self.ledger.get_meta(f"job_parts:{job_id}") or "[]")
         family = [job_id] + parts
+        if cc is None or job is None or not cc.wrote_for(family):
+            return "none"
         states = [(self.ledger.job(j) or {"state": ""})["state"] for j in family]
-        if job is None or job["state"] != "executed" or any(
-                st in ("received", "running", "proposed", "approved", "") for st in states):
-            return False
+        if any(st in ("received", "running", "proposed", "approved", "") for st in states):
+            return "already"
+        if any(st in ("declined", "expired") for st in states):
+            return "already"               # he turned a card of it down, or let it lapse: his answer stands
         undone = self.ledger.db.execute(
             f"SELECT 1 FROM calendar_changes WHERE job_id IN ({','.join('?' * len(family))})"
             " AND undo_state IN ('requested', 'undoing', 'settling', 'undone')", tuple(family)).fetchone()
         if undone is not None:
-            return False                   # he undid it (or an undo is under way): never made again by a repeat
-        if not self.calendar_change.unfinished(job, params):
-            return False                   # all of it is there (or gone, as asked): nothing to finish
+            return "already"               # he undid it (or an undo is under way): never made again by a repeat
+        seen = cc.unfinished(family)
+        if seen["state"] == "cant_tell":
+            names = [x for x in dict.fromkeys(seen["unread"]) if x]
+            where = " or ".join(names) if names else "the calendar"
+            there = " there" if len(names) == 1 else ""
+            h.finish("can't tell", f"I couldn't read {where} just now, so I can't tell whether that message's change "
+                                   f"is finished. Nothing moved{there}, and nothing more was done.")
+            return "answered"
+        known = self._changes_on_record(family)
+        new = [c for c in params.get("changes") or [] if self._change_key(c) not in known]
         marks = ",".join("?" * len(family))
         last = self.ledger.db.execute(f"SELECT COALESCE(MAX(id), 0) FROM outbox WHERE job_id IN ({marks})",
                                       tuple(family)).fetchone()[0]
+        lines, ok = [], True
+        if seen["state"] == "incomplete":
+            ok, lines = cc.finish_left(family, seen["todo"])
+        if lines or (seen["changed"] and new):
+            head = ("<b>Done.</b> What that change had left:" if ok and lines
+                    else "<b>Not finished.</b> What that change had left:" if lines
+                    else "<b>Nothing more of that change was done.</b>")
+            with self.ledger.tx() as db:
+                self.ledger.enqueue(chat_id=job["chat_id"], kind="reply", job_id=job_id, db=db,
+                                    text=render.fit("\n".join([head] + lines + seen["changed"])))
+                self.ledger.release_held(db=db)
+        if new:
+            self._change_beside(job_id, {**params, "changes": new}, flags, last)
+            return "beside"
+        if lines:
+            self._handover_finishes.append((job_id, last, h, "executed" if ok else "failed"))
+            return "answered"
+        if seen["changed"]:
+            h.finish("already", "That message's request was already taken (it's done). Nothing more was done. "
+                     + " ".join(render.plain(x) for x in seen["changed"]))
+            return "answered"
+        return "already"
+
+    def _change_beside(self, job_id: str, params: dict, flags: list[str], last: int) -> None:
+        """A change Cain added for a message already done runs as a request of its own for the same message, as a
+        note beside open cards does (_note_for_question), and its answer is this handover's."""
+        job = self.ledger.job(job_id)
+        parts = json.loads(self.ledger.get_meta(f"job_parts:{job_id}") or "[]")
         flagged = json.loads(self.ledger.get_meta(f"job_flags:{job_id}") or "[]")
         with self.ledger.tx() as db:
             target = self.ledger.made_job(job["chat_id"], self.ledger.job_text(job_id), kind="message", db=db,
@@ -3480,7 +3550,20 @@ class Controller:
             self.ledger.set_meta(f"job_rerun:{job_id}", target, db)
             self.ledger.set_meta(f"job_rerun_after:{job_id}", str(last), db)
             self.ledger.event("job_change_beside", {"job": target}, db=db)
-        return True
+
+    def _finish_finishes(self) -> None:
+        """Answer Cain once what a repeat finished from its record has its receipt out."""
+        for item in list(self._handover_finishes):
+            job_id, last, h, status = item
+            rows = self.ledger.db.execute("SELECT text, state, message_id, buttons_json FROM outbox WHERE job_id=?"
+                                          " AND id>? AND kind!='notice' ORDER BY id", (job_id, last)).fetchall()
+            if any(r["state"] not in ("sent", "dead") for r in rows):
+                continue
+            sent = [r for r in rows if r["state"] == "sent"]
+            h.finish(status, "\n\n".join(render.plain(r["text"]) for r in sent) or "Done.",
+                     cards=[int(r["message_id"]) for r in sent if r["message_id"]],
+                     buttons=[int(r["message_id"]) for r in sent if r["message_id"] and _has_buttons(r)])
+            self._handover_finishes.remove(item)
 
     def _undo_handover(self, h, asked_in: str) -> None:
         """0.28.0: "undo that", said to Cain: the last change of his still open to undo, or the newest one made from
