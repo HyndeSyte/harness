@@ -1058,7 +1058,11 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      is `/opt/cain/record.sh rowsha P08`, the row as you read it.
    - `{"op": "row-add", "item": "P45", "cells": {"Item": "...", "Who": "Cain", "Next step": "..."}}`
    - `{"op": "row-close", "item": "P08", "evidence": "<what shows it's done>"}`: moves
-     it to Done, dated.
+     it to Done, dated. When other open items wait on it, add how it ended, truthfully:
+     `"outcome"`, one of done, cancelled, failed, decided-yes, decided-no, delivered (the
+     keeper refuses the close without it). Items whose waits are all met get a dated promise
+     to name their next step; one that needed another ending is Blocked, with a note on it:
+     never work it as ready. Closing an item already closed changes nothing.
 
    Holds and notes (see Who holds what):
    - `{"op": "take", "item": "P33", "for": "<why>", "branches": ["claude/<slug>"]}`. An

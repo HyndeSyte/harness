@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.32.4
+
+- "Nothing stalls", gates open safely. When an item that others wait on closes, the record keeper now records how it ended (done, cancelled, failed, decided yes, decided no, delivered), and each waiting item says which ending it needs.
+- An item waiting on it moves on only when every item it waits on ended the way it needs. Then the keeper marks those waits as met by itself, gives the item a dated promise to name its next step (eight days out), and lists it for the morning message, all such items together.
+- If the ending is not the one needed (cancelled, failed, a decision of no), the waiting item is marked Blocked with a note on it saying which item and which ending. It is never treated as ready, and it keeps its promises and their dates.
+- Nothing opens on a guess: an item others wait on can no longer close without its ending recorded, by any route, and one that closed before this with no ending recorded counts as Blocked, with the reason said. If the keeper cannot read its own record of endings, it refuses to close anything until it can.
+- Closing an item that is already closed changes nothing and runs nothing twice.
+- Not in this version: undoing a close, and showing these lines in your morning message and on your site.
+
 ## 0.31.1
 
 - A held design document can now be cut and checked. Before, the one check of a cut refused any cut that changed only documents ("the diff part keeps no code hunk"), so a held document could never get past its hold.
