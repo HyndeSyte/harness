@@ -203,7 +203,8 @@
 #                                        --from laptop: Cain's quote of his words, which the card names and the link can't check.
 #                                        Never run it unasked: you never ask or suggest more rounds
 #   keeper.sh change <ready|start|end|installed|held|drop|show> --pr <url> [--head <sha>] [--branch claude/<slug>]
-#                                        [--result ok|failed] [--why "<words>"]
+#                                        [--result ok|failed] [--why "<words>"] [--run <id>]
+#                                        (review round 1) start answers its run id; end names it with --run
 #                                        (0.32.0) a waiting change's times and catch-ups, kept by the link
 #                                        (CLAUDE.md, Cloud jobs step 7); show lists them with each wait's length
 #   keeper.sh drill-arm <exit-on-start|verdict-fail> <version>
@@ -304,15 +305,15 @@ if { [ "$cmd" = meanings ] || [ "$cmd" = places ]; } && [ ! -r "${1:-}" ]; then
   echo '{"status":"error","said":"No table file to send."}'; exit 2
 fi
 item="" question="" reply_to="" pr="" head="" edit="" review="" message="" smoke="" change="" rounds="" asked="" from=""
-built="" undo="" branch="" result="" why=""
+built="" undo="" branch="" result="" why="" run=""
 if [ "$cmd" = change ]; then
   what="${1:-}"; shift || true
   case "$what" in ready|start|end|installed|held|drop|show) ;; *) echo '{"status":"error","said":"change takes ready, start, end, installed, held, drop or show"}'; exit 2 ;; esac
   while [ $# -gt 0 ]; do
     case "$1" in
-      --pr|--head|--branch|--result|--why)
+      --pr|--head|--branch|--result|--why|--run)
         [ $# -ge 2 ] || { jq -nc --arg f "$1" '{status: "error", said: ($f + " needs a value")}'; exit 2; }
-        case "$1" in --pr) pr="$2" ;; --head) head="$2" ;; --branch) branch="$2" ;; --result) result="$2" ;; --why) why="$2" ;; esac
+        case "$1" in --pr) pr="$2" ;; --head) head="$2" ;; --branch) branch="$2" ;; --result) result="$2" ;; --why) why="$2" ;; --run) run="$2" ;; esac
         shift 2 ;;
       *) jq -nc --arg f "$1" '{status: "error", said: ("change doesn'"'"'t take " + $f)}'; exit 2 ;;
     esac
@@ -470,8 +471,8 @@ case "$cmd" in
   key-expiry|key-ack) body=$(jq -nc --arg c "$cmd" --arg n "${1:-}" --arg d "${2:-}" '{cmd: $c, name: $n, date: $d}') ;;
   connector) body=$(jq -nc --arg t "${1:-}" --arg it "$item" '{item: $it, text: $t}') ;;
   site-devices) body='{}' ;;
-  change)   body=$(jq -nc --arg w "$what" --arg p "$pr" --arg h "$head" --arg b "$branch" --arg r "$result" --arg y "$why" \
-              '{what: $w} + ([["pr",$p],["head",$h],["branch",$b],["result",$r],["why",$y]] | map(select(.[1] != "") | {(.[0]): .[1]}) | add // {})') ;;
+  change)   body=$(jq -nc --arg w "$what" --arg p "$pr" --arg h "$head" --arg b "$branch" --arg r "$result" --arg y "$why" --arg u "$run" \
+              '{what: $w} + ([["pr",$p],["head",$h],["branch",$b],["result",$r],["why",$y],["run",$u]] | map(select(.[1] != "") | {(.[0]): .[1]}) | add // {})') ;;
   site-forget)
     [ -n "${1:-}" ] || { echo '{"status":"error","said":"site-forget takes the device: its id, its tag, or its label as site-devices lists it (\"Safari on iPad\")"}'; exit 2; }
     body=$(jq -nc --arg d "$1" '{device: $d}') ;;

@@ -919,10 +919,12 @@ create, update or run any other routine.
    change still waiting now", start a catch-up Build (RELEASING.md Build step 10, exactly) for each change it
    lists, side by side and in its order, without waiting for one to end before the next, up to three running at
    once: before each, `take` its item with the job and its branch and run `/opt/cain/keeper.sh change start --pr
-   <url>` (refused past three: start it when the answer to an end names it). When its report comes, run
-   `/opt/cain/keeper.sh change end --pr <url> --result ok --head <new head>`, or `--result failed --why "<a few
-   words>"` when it couldn't merge main cleanly; a failed end's answer gives the line to tell him at once and its
-   next step, which is yours to take. Then show its card on its newest review, as step 3 says. The order is the
+   <url>` (refused past three: start it when the answer to an end names it). Its answer is "started" with a run id,
+   or "running" when one already runs (start no second Build then). When its report comes, run
+   `/opt/cain/keeper.sh change end --pr <url> --run <its run id> --result ok --head <new head>`, or `--result failed
+   --why "<a few words>"` when it couldn't merge main cleanly; an end for a run that was replaced answers "stale" and
+   changes nothing. If main moved while it ran, the end's answer says it is still behind: start its catch-up again.
+   A failed end's answer gives the line to tell him at once and its next step, which is yours to take. Then show its card on its newest review, as step 3 says. The order is the
    landing order: a change at its review round cap first, since a change it clashes with that lands before it
    leaves it a catch-up by hand that no round is left to review. The link refuses the other's Ship card while
    that one waits, naming it: show the named one's card first. `/opt/cain/keeper.sh change show` lists each

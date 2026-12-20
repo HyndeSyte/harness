@@ -25,6 +25,8 @@ function waitingAt(o: { now: { t: number }; cap?: string[]; clash?: Clash[] | nu
   const command = w.command.bind(w);
   w.command = async (b: any) => {
     if (!o.pulls && b?.head && (b.what === "ready" || (b.what === "end" && b.result === "ok"))) auto[b.pr] = { head: b.head, state: "open", merged: false };
+    // An end that names no run ends its newest start (review round 1, point 6, is tested with the run named).
+    if (b?.what === "end" && b.run === undefined) b = { ...b, run: log.read().filter((l) => l.pr === b.pr && l.event === "start").pop()?.run };
     return command(b);
   };
   return { w, log, file };
@@ -87,7 +89,7 @@ describe("eager catch-ups when main moves", () => {
     for (const n of [6, 7, 8, 9]) { await w.command({ what: "ready", pr: pr(n), head: SHA1, branch: `claude/c${n}` }); now.t += MIN; }
     await w.moved(pr(5), SHA4);
     now.t += MIN;
-    for (const n of [6, 7, 8]) expect((await w.command({ what: "start", pr: pr(n) })).status).toBe("ok");
+    for (const n of [6, 7, 8]) expect((await w.command({ what: "start", pr: pr(n) })).status).toBe("started");
     const fourth = await w.command({ what: "start", pr: pr(9) });
     expect(fourth.status).toBe("refused");
     expect(fourth.said).toContain("3 catch-ups run now");
@@ -95,7 +97,7 @@ describe("eager catch-ups when main moves", () => {
     now.t += 12 * MIN;
     const done = await w.command({ what: "end", pr: pr(6), result: "ok", head: SHA2 });
     expect(done.said).toContain(`Start the next catch-up now: ${pr(9)} on claude/c9`);
-    expect((await w.command({ what: "start", pr: pr(9) })).status).toBe("ok");
+    expect((await w.command({ what: "start", pr: pr(9) })).status).toBe("started");
     const c6 = changesOf(log.read()).changes.get(pr(6))!;
     expect(c6).toMatchObject({ head: SHA2, run: { result: "ok" } });
     expect(c6.run!.end! - c6.run!.start).toBe(12 * MIN);
@@ -411,5 +413,74 @@ describe("the landing order holds at landing", () => {
     expect(await w.gate(pr(7), SHA2)).toEqual({});                     // the one ready first goes
     await w.gate(PR, SHA1);
     expect(log.read().filter((l) => l.event === "held")).toHaveLength(1);
+  });
+});
+
+// Review round 1, point 6: a catch-up has an identity.
+describe("each catch-up is a run of its own", () => {
+  const setup = () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const main = { sha: SHA4 as string | null };
+    let n = 0;
+    const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
+    const log = changeLog(file, () => {});
+    const pulls: Record<string, Pull> = { [pr(6)]: { head: SHA1, state: "open", merged: false } };
+    const w = new Waiting({ log, now: () => now.t, atCap: () => false, clashes: async () => ({ found: [], unread: [] }),
+      pull: async (p) => pulls[p] ?? null, main: async () => main.sha, runId: () => `run${++n}` });
+    return { now, main, log, w, pulls };
+  };
+
+  test("start records its run id and the main it targets, and is an atomic claim", async () => {
+    const { w, log } = setup();
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    const [a, b] = await Promise.all([w.command({ what: "start", pr: pr(6) }), w.command({ what: "start", pr: pr(6) })]);
+    expect(a).toMatchObject({ status: "started", run: "run1" });
+    expect(b).toMatchObject({ status: "running", run: "run1" });
+    expect(b.said).toContain("already runs (run run1)");
+    expect(log.read().filter((l) => l.event === "start").map((l) => [l.run, l.target])).toEqual([["run1", SHA4]]);
+  });
+
+  test("an end must name its run; a stale or replaced run's end changes nothing", async () => {
+    const { w, log, now } = setup();
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    await w.command({ what: "start", pr: pr(6) });
+    expect((await w.command({ what: "end", pr: pr(6), result: "ok", head: SHA2 })).said).toContain("takes --run");
+    now.t += 3 * 3_600_000;                                            // run1 is lost; run2 replaces it
+    expect((await w.command({ what: "start", pr: pr(6) })).run).toBe("run2");
+    const before = log.read().length;
+    expect((await w.command({ what: "end", pr: pr(6), result: "ok", head: SHA2, run: "run1" })).status).toBe("stale");
+    expect(log.read()).toHaveLength(before);
+    expect((await w.command({ what: "end", pr: pr(6), result: "ok", head: SHA2, run: "run2" })).said).toContain("Kept: caught up");
+    expect((await w.command({ what: "end", pr: pr(6), result: "ok", head: SHA2, run: "run2" })).status).toBe("stale");
+  });
+
+  test("if main moved during the run, the change is still behind and offered again", async () => {
+    const { w, main, log, pulls } = setup();
+    pulls[pr(7)] = { head: SHA3, state: "open", merged: false };
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    await w.command({ what: "start", pr: pr(6) });
+    main.sha = SHA3;                                                   // another change landed while it ran
+    pulls[pr(6)] = { head: SHA2, state: "open", merged: false };
+    const end = await w.command({ what: "end", pr: pr(6), result: "ok", head: SHA2, run: "run1" });
+    expect(end.said).toContain("main moved while it ran");
+    expect(log.read().pop()).toMatchObject({ event: "end", behind: true });
+    expect(changesOf(log.read()).changes.get(pr(6))).toMatchObject({ stale: true, head: SHA2 });
+    // Offered again: the next end of another change names it, and it can start again.
+    await w.command({ what: "ready", pr: pr(7), head: SHA3 });
+    await w.command({ what: "start", pr: pr(7) });
+    expect((await w.command({ what: "end", pr: pr(7), result: "failed", why: "x", run: "run2" })).said).toContain(`Start the next catch-up now: ${pr(6)}`);
+    expect((await w.command({ what: "start", pr: pr(6) })).status).toBe("started");
+  });
+
+  test("start refuses a change held, dropped or landed", async () => {
+    const { w } = setup();
+    for (const [how, said] of [["held", "It is held"], ["drop", "It is dropped"]] as const) {
+      await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+      await w.command({ what: how, pr: pr(6), why: "x" });
+      expect(await w.command({ what: "start", pr: pr(6) })).toMatchObject({ status: "refused", said: expect.stringContaining(said) });
+    }
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    await w.moved(pr(6), SHA1);
+    expect(await w.command({ what: "start", pr: pr(6) })).toMatchObject({ status: "refused", said: expect.stringContaining("It is landed") });
   });
 });

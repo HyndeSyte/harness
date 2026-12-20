@@ -239,7 +239,10 @@ const waiting = new Waiting({ log: changeLog(`${DIR}/changes.jsonl`), now: Date.
   clashes: deployKey ? (heads) => clashes(github, SHIP_REPO, heads) : undefined,
   // Review round 1, point 2: a change in the landings record has landed; one GitHub says merged, closed or moved on waits no more.
   landedHead: (head) => { const b = github.landings!.before(head); return b === "unreadable" ? null : b !== null; },
-  pull: (pr) => changePull(pr), repo: SHIP_REPO });
+  pull: (pr) => changePull(pr), repo: SHIP_REPO,
+  // Review round 1, point 6: the main a catch-up targets, read when it starts and again when it ends.
+  main: async () => { const r = await githubApi(`/repos/${SHIP_REPO}/branches/main`).catch(() => null);
+    const sha = String(r?.body?.commit?.sha ?? "").toLowerCase(); return r?.status === 200 && /^[0-9a-f]{40}$/.test(sha) ? sha : null; } });
 const pullOf = (pr: string) => { const m = PULL.exec(pr); return m ? { repo: `${m[1]}/${m[2]}`, pr: Number(m[3]) } : null; };
 // A pull request in SHIP_REPO as GitHub has it now, with the link's own read (pullNow): null when it can't be read whole.
 async function changePull(pr: string): Promise<PullNow | null> {

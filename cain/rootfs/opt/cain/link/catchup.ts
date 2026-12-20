@@ -6,6 +6,7 @@
 // (root's, 0600, appended and synced), so they outlast restarts. What his Ship tap approves doesn't change.
 import { closeSync, fsyncSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { syncFolder } from "./auth";
 import { mergeFileResult, PINNED, PINNED_ENV, remote, versionLine, type MergeDeps } from "./merge";
@@ -16,7 +17,8 @@ export const CATCHUPS_AT_ONCE = 3;
 export const CATCHUP_LOST_MS = 2 * 3_600_000;   // a start with no end this long counts as lost: it holds no slot
 export const EVENTS = ["ready", "card", "tapped", "start", "end", "landed", "installed", "held", "drop", "main"] as const;
 export type Event = typeof EVENTS[number];
-export type Line = { at: string; event: Event; pr: string; head?: string; branch?: string; result?: "ok" | "failed"; why?: string };
+export type Line = { at: string; event: Event; pr: string; head?: string; branch?: string; result?: "ok" | "failed"; why?: string;
+  run?: string; target?: string; behind?: boolean };   // review round 1, point 6: a catch-up's id, the main it targets, and main moving during it
 export type Clash = { a: string; b: string; paths: string[] };
 const PULL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)$/;
 const SHA = /^[0-9a-f]{40}$/;
@@ -24,8 +26,8 @@ const BRANCH = /^claude\/[A-Za-z0-9._-]+$/;
 
 // One change as its lines leave it. waiting: made ready or carded, and not landed, held or dropped since.
 export type Change = { pr: string; head?: string; branch?: string; waiting: boolean; state?: "waiting" | "held" | "dropped" | "landed"; ready?: number; card?: number; tapped?: number;
-  landed?: number; installed?: number; held?: number; run?: { start: number; end?: number; result?: "ok" | "failed"; why?: string };
-  caughtUp?: number };
+  landed?: number; installed?: number; held?: number; run?: Run; caughtUp?: number; stale?: boolean };
+export type Run = { id?: string; target?: string; start: number; end?: number; result?: "ok" | "failed"; why?: string; behind?: boolean };
 
 // Kept as merge.ts landingLog keeps landings; a cut-off last line is cut away, and a line that doesn't read is
 // skipped: these are times, and one bad line never hides the rest. Review round 1, point 4: compacted on write,
@@ -101,10 +103,12 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
     else if (l.event === "tapped" || l.event === "installed") c[l.event] = t;
     else if (l.event === "landed" || l.event === "held" || l.event === "drop") {
       c.waiting = false; c.state = l.event === "drop" ? "dropped" : l.event; if (l.event !== "drop") c[l.event] = t; c.run = c.run && !c.run.end ? { ...c.run, end: t } : c.run;
-    } else if (l.event === "start") { c.waiting = true; c.run = { start: t }; }
-    else if (l.event === "end" && c.run && !c.run.end) {
-      c.run = { ...c.run, end: t, result: l.result, ...(l.why ? { why: l.why } : {}) };
-      if (l.result === "ok") c.caughtUp = t;
+    } else if (l.event === "start") { c.waiting = true; c.state = "waiting"; c.run = { start: t, ...(l.run ? { id: l.run } : {}), ...(l.target ? { target: l.target } : {}) }; }
+    else if (l.event === "end" && c.run && !c.run.end && (l.run ?? null) === (c.run.id ?? null)) {
+      c.run = { ...c.run, end: t, result: l.result, ...(l.why ? { why: l.why } : {}), ...(l.behind ? { behind: true } : {}) };
+      // An ok end while main moved under it is still behind: offered again (review round 1, point 6).
+      if (l.result === "ok" && l.behind) c.stale = true;
+      else if (l.result === "ok") { c.caughtUp = t; c.stale = false; }
     }
   }
   return { changes, moved };
@@ -112,7 +116,7 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
 
 const running = (c: Change, now: number) => !!c.run && !c.run.end && now - c.run.start < CATCHUP_LOST_MS;
 // Behind main as far as the lines tell: main moved since it was made ready and since its last catch-up.
-const behind = (c: Change, moved: number) => c.waiting && moved > Math.max(c.ready ?? 0, c.caughtUp ?? 0, c.card ?? 0);
+const behind = (c: Change, moved: number) => c.waiting && (!!c.stale || moved > Math.max(c.ready ?? 0, c.caughtUp ?? 0, c.card ?? 0));
 
 // The order they land in: a change at its round cap first, then the oldest ready. So for any clash the
 // change that lands first is the earlier one here.
@@ -196,6 +200,8 @@ export interface WaitingDeps {
   landedHead?: (head: string) => boolean | null;
   pull?: (pr: string) => Promise<Pull | null>;
   repo?: string;                                                  // the one repository /change takes (SHIP_REPO)
+  main?: () => Promise<string | null>;                            // main's sha on GitHub now (null: no answer)
+  runId?: () => string;                                           // a new catch-up's id (the tests' own)
 }
 export type Pull = { head: string; state: "open" | "closed"; merged: boolean };
 
@@ -305,8 +311,15 @@ export class Waiting {
     return unchecked ? { unchecked } : {};
   }
 
-  // Cain's keeper.sh change <what> --pr <url> [...]: ready, start, end, installed, held, drop, show.
-  async command(b: any): Promise<{ status: string; said: string; changes?: unknown[] }> {
+  // Cain's keeper.sh change <what> --pr <url> [...]: ready, start, end, installed, held, drop, show. One at a time
+  // (review round 1, point 6), so a start is an atomic claim: two starts of one change can't both win.
+  private chain: Promise<unknown> = Promise.resolve();
+  command(b: any): Promise<{ status: string; said: string; changes?: unknown[]; run?: string }> {
+    const run = this.chain.then(() => this.commandNow(b));
+    this.chain = run.catch(() => {});
+    return run;
+  }
+  private async commandNow(b: any): Promise<{ status: string; said: string; changes?: unknown[]; run?: string }> {
     const what = String(b?.what ?? "");
     if (what === "show") return this.show();
     const pr = String(b?.pr ?? "").trim();
@@ -341,27 +354,45 @@ export class Waiting {
           return { status: "ok", said: `Kept: ready for its card.${mine.length ? ` Clashes: ${mine.map((x) => clashWords(x, ranked.indexOf(x.a) < ranked.indexOf(x.b) ? x.a : x.b)).join("; ")}.` : ""}${unchecked ? ` Whether it clashes with the other waiting changes wasn't checked whole (${unchecked}); it is read again before its card.` : ""}` };
         }
         case "start": {
+          // Review round 1, point 6: an atomic claim with an identity. Already running is said as such, never as a start;
+          // a change held, dropped or landed (or closed on GitHub, or moved on) isn't caught up.
+          if (c && running(c, now))
+            return { status: "running", ...(c.run!.id ? { run: c.run!.id } : {}), said: `Its catch-up already runs${c.run!.id ? ` (run ${c.run!.id})` : ""}, since ${new Date(c.run!.start).toISOString()}: start no other; end that one with its run id.` };
+          if (c?.state === "held" || c?.state === "dropped" || c?.state === "landed")
+            return { status: "refused", said: `It is ${c.state}, so it isn't caught up: a change that waits again starts with keeper.sh change ready.` };
+          if (c && !(await this.live(c))) return { status: "refused", said: "It no longer waits (GitHub says it closed or merged, or its head moved on), so it isn't caught up." };
           const busy = [...changes.values()].filter((x) => x.pr !== pr && running(x, now));
-          if (c && running(c, now)) return { status: "ok", said: `Its catch-up already runs, since ${new Date(c.run!.start).toISOString()}.` };
           if (busy.length >= CATCHUPS_AT_ONCE)
             return { status: "refused", said: `${busy.length} catch-ups run now (${busy.map((x) => x.pr).join(", ")}): start this one when one of them ends; that end's answer names it.` };
-          keep({ event: "start", ...extra });
-          return { status: "ok", said: "Kept: its catch-up started. Run its Build now." };
+          const id = this.d.runId?.() ?? randomBytes(6).toString("hex");
+          const target = this.d.main ? await this.d.main().catch(() => null) : null;
+          keep({ event: "start", ...extra, run: id, ...(target && SHA.test(target) ? { target } : {}) });
+          return { status: "started", run: id, said: `Started: run ${id}${target ? `, catching up with main at ${target}` : ""}. Run its Build now, and when its report comes end it with --run ${id}.` };
         }
         case "end": {
           const result = b?.result === "ok" || b?.result === "failed" ? b.result : null;
           if (!result) return { status: "refused", said: "end takes --result ok or --result failed" };
-          if (!c?.run || c.run.end) return { status: "refused", said: "no catch-up of it runs: start one first with keeper.sh change start" };
+          if (!c?.run) return { status: "refused", said: "no catch-up of it runs: start one first with keeper.sh change start" };
+          // Review round 1, point 6: an end names its run; one that names a run replaced or ended changes nothing.
+          const runId = String(b?.run ?? "").trim();
+          if (!runId) return { status: "refused", said: "end takes --run, the id its start gave" };
+          if (runId !== (c.run.id ?? "") || c.run.end) return { status: "stale", said: `Run ${runId.slice(0, 20)} isn't a catch-up of it that still runs (it was replaced, or already ended): nothing changed.` };
           if (result === "ok" && !head) return { status: "refused", said: "an ok end takes --head, the caught-up head" };
           if (result === "failed" && !why) return { status: "refused", said: "a failed end takes --why, in a few plain words" };
           const capped = this.d.atCap(pr) === true;
           // A change at its cap whose catch-up failed is held in the same write: it can't be caught up by hand.
-          const endLine = { at: new Date(now).toISOString(), pr, event: "end" as const, result, ...extra, ...(why ? { why } : {}) };
+          // Main moved while it ran (a landing since its start, or GitHub's main isn't the one it caught up with): it is
+          // still behind, and offered again.
+          const mainNow = result === "ok" && c.run.target && this.d.main ? await this.d.main().catch(() => null) : null;
+          const stale = result === "ok" && (this.state().moved > c.run.start || (!!mainNow && mainNow !== c.run.target));
+          const endLine = { at: new Date(now).toISOString(), pr, event: "end" as const, result, ...extra, ...(why ? { why } : {}), run: runId, ...(stale ? { behind: true } : {}) };
           if (result === "failed" && capped) this.d.log.add(endLine, { at: endLine.at, pr, event: "held", why: `its catch-up failed: ${why}` });
           else this.d.log.add(endLine);
           const after = this.state();
           const next = order([...after.changes.values()].filter((x) => behind(x, after.moved) && !running(x, now) && x.pr !== pr), this.d.atCap)[0];
           const nextLine = next ? ` Start the next catch-up now: ${next.pr}${next.branch ? ` on ${next.branch}` : ""}.` : "";
+          if (result === "ok" && stale)
+            return { status: "ok", said: `Kept, but main moved while it ran, so ${head} is still behind main: start its catch-up again now (keeper.sh change start), and no card until that one ends.${nextLine}` };
           if (result === "ok") return { status: "ok", said: `Kept: caught up at ${head}. Show its card on its newest review once its checks pass.${nextLine}` };
           const step = capped
             ? "it is at its review round cap, so a merge by hand can't be reviewed again: it stays held until a cut of the clashing part passes its cut check (Outside reviews), and nothing is his to do"
