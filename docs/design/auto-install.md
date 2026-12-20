@@ -1,7 +1,7 @@
 # Design: clean reviews install themselves
 
-Dec 19, 2026. One document, no code; second version, after a security review of the first (its six
-serious findings are closed in sections 1 to 3 and 5). The owner's decision that day ("Yes,
+Dec 19, 2026. One document, no code; third and last version, after two security review rounds (their
+findings are closed in sections 1 to 3 and 5). The owner's decision that day ("Yes,
 auto-install"): a change whose review ends with nothing serious installs itself without his Ship tap,
 rolls back on its own on a failed health check, and he gets one line a day listing what installed. A
 tap stays only where a change can send something outward, spend money, delete his data, or touch
@@ -20,7 +20,7 @@ another person's calendar. Evidence: his Ship tap was yes 75 of 75 times since D
 - The review service (`review/runner.ts`, root's) publishes one line per review to
   `/data/trust/reviewed.json`. But Cain's session writes the brief's topic, question and body, pastes
   the diff, lists the fixes a later round checks, and (since Cain 0.19.5) sorts the findings himself.
-  All fine while his tap is the go; none of it may count without it.
+  Fine while his tap is the go; none of it may count without it.
 - Keeper can roll an install back (`keeper/DOCS.md`), but no install uses it today: `KEEPER_WATCHES` in
   `link/ship-pass.ts` is empty. Harness has no health address or probe.
 
@@ -50,15 +50,17 @@ All five are read again right before the push; a change in any ends it as a norm
   and fix list never reach them. Test `cain_text_never_reaches_auto_seat`.
 - Every round reviews its whole round diff, not a list of fixes. Rounds join end to end from `main`
   to this head (or to a head the existing `onlyMain` check accepts).
-- Clean means: both outside seats (OpenAI and Gemini) answered themselves in every round, no stand-in,
-  no reject; nothing of any diff left out or hidden; the last round has no finding marked serious
-  (unmarked counts as serious) and was sent every earlier serious finding whole.
-- Asking again doesn't help. The runner records each reviewed diff's content id (`git patch-id` of
-  `main` to head, and the head's tree). No auto-go while any review of the same content in 30 days
-  holds a serious mark that this chain's last round wasn't sent. The three-round cap stays.
+- Clean means: both outside seats (OpenAI and Gemini) answered themselves in every round (the owner
+  decided: one down means a card), no stand-in, no reject; nothing of any diff left out or hidden; the
+  last round has no finding marked serious (unmarked counts as serious) and was sent every earlier
+  serious finding whole.
+- Asking again doesn't help. The runner records each reviewed diff's content id (`git patch-id`, the
+  head's tree) and the files it touched. No auto-go while any review in 30 days, of the same content
+  or of a diff touching any of the same files, on any pull request, holds a serious mark that this
+  chain's last round wasn't sent. It only ever produces a card. The three-round cap stays.
 
-Cain's sort can still hold a change or lead to a normal card; it can never clear a seat's serious mark
-for an auto-go. Every auto-go is written to `/data/link/autogo.jsonl` before the push, or nothing lands.
+Cain's sort can still hold a change; it can never clear a seat's serious mark for an auto-go. Every
+auto-go is written to `/data/link/autogo.jsonl` before the push, or nothing lands.
 
 ## 2. The tapped classes
 
@@ -73,49 +75,61 @@ record, `/share`, anything two Apps both read, a migration)? Any `yes`, `unsure`
 from either seat, in any round of the chain, taps.
 
 **A path rule always taps** (`link/tap-paths.ts`, checked with git on `main` to head, both ends of a
-rename). For `cain/` and `keeper/` it is inverted: everything taps except a short allow-list, since
-most of Cain's folder is the boundary between root and Cain's user (the run script, `c1/`, `as-cain`,
-`owned.ts`, `pinned.ts`, `capfiles.ts`, `review.sh`, `keeper.sh`, `probe/`, nginx, `owner-gate.sh`,
-`build.yaml`, `tools/`, the link, the hooks, the review service, the gate, `settings.json`, Cain's
-`CLAUDE.md`). The allow-list: `tests/` (but not this rule's own tests), the CHANGELOG, the version
-step, and source files a test proves the run script starts only as Cain's user. All of `keeper/` taps.
-Elsewhere, named:
+rename). It is inverted for all three Apps: everything under `cain/`, `keeper/` and `harness/` taps
+unless it is on a fixed allow-list written in the installed `tap-paths.ts`, never computed from the
+pull request. What that keeps on his tap, by name:
 
-- `.github/`, `.claude/`, the root `CLAUDE.md`, `RELEASING.md`, `repository.yaml`, `.gitattributes`,
-  `.gitmodules`, dependency manifests and lock files, this document, `tap-paths.ts` and its tests;
-- any `config.yaml` or `Dockerfile` line other than the version step;
-- in Harness, every module on a network or write path: `imip.py`, `outbox.py`, `family_*.py`,
-  `google_cal.py`, `caldav.py`, `calendar_change.py`, `discord_api.py`, `discord_chat.py`, `net.py`,
-  `drive.py`, `cain_relay.py`, `setup_web.py`, the model clients `mail_judge.py` and `mail_dates.py`,
-  and `migrate.py`, `schema.py`.
+- Cain: the boundary between root and Cain's user (the run script, `c1/`, `as-cain`, `owned.ts`,
+  `pinned.ts`, `capfiles.ts`, `review.sh`, `keeper.sh`, `probe/`, nginx, `owner-gate.sh`, `build.yaml`,
+  `tools/`), the link, the hooks, the review service, the gate, `ship-token.ts`, `reviewed.ts`,
+  `stop.ts`, `settings.json`, Cain's `CLAUDE.md`. All of `keeper/`.
+- Harness: `harness/rootfs/` (its run script), whatever serves `/health` and the probe, `watch.py`,
+  `vault.py` (keys), `handover.py` and `callbacks.py` (where his taps arrive), `engines.py` and every
+  model, network, send, calendar-write and migration module (`net.py`, `imip.py`, `outbox.py`,
+  `google_cal.py`, `caldav.py`, `sync_write.py`, `family_*.py`, `discord_*.py`, `drive.py`,
+  `cain_relay.py`, `setup_web.py`, `migrate.py`, `schema.py`).
+- Outside the Apps: `.github/`, `.claude/`, the root `CLAUDE.md`, `RELEASING.md`, `repository.yaml`,
+  `.gitattributes`, `.gitmodules`, dependency manifests and lock files, this document, `tap-paths.ts`
+  and its tests; any `config.yaml` or `Dockerfile` line other than the version step.
 
-The Harness list is kept true by a test: any module that imports a network, send, write or migration
-module must be on it (`test_tap_paths_cover_writers`). Plainly: most of Cain's own code will still ask
-for his tap; what goes alone is mostly Harness logic, tests, docs and site source.
+The allow-list holds tests (not this rule's own), CHANGELOGs, the version step, and logic files. A
+file may be on it only while a test proves, following imports all the way: in Cain, that no root-run
+entry point (the link, the runner, the probe, the run script) reaches it; in Harness, that it reaches
+no boundary file above and uses no `urllib`, `smtplib`, `socket`, `http.client`, `subprocess` or
+dynamic import (`test_tap_paths_cover_writers`, one row per boundary file). Plainly: most of Cain's
+code and Harness's edges still ask for his tap; what goes alone is logic, tests, docs and site source.
+
+**The health check can't be softened alone.** Harness's probe is bound to Keeper's armed record by its
+hash, as Cain's is (`PROBE_FILES` in `link/ship-pass.ts`): a change to it disarms Keeper for Harness
+and falls to a card until the drill is run again.
 
 ## 3. Health check and rollback, App by App
 
 Rule: an App auto-installs only after its automatic rollback has rolled back for real on the device in
-a drill.
+a drill. Harness is built first (the owner decided); Cain's half follows. Keeper stays armed only while
+its 14-day phone test is current: if it lapses, auto-install falls to cards, so Cain reminds him in
+the morning message before it is due, not after.
 
 | App | Today | Missing | Failed means |
 | --- | --- | --- | --- |
 | Harness | Backup, update; rollback by hand | Keeper's watch; `/health`; a probe | Keeper's rules: state error, not started twice, liveness failing three times, probe FAIL, no PASS at 15 minutes |
-| Cain | Same (Keeper's cold backup restarted the link that waited) | A Ship pass kept on disk and resumed after the link restarts | The same; plus, auto only, chat up just before the install and down for most of the watch |
+| Cain | Same (Keeper's cold backup restarted the link that waited) | A Ship pass kept on disk and resumed after the link restarts | The same rules. A chat outage never rolls Cain back, as today (the owner decided) |
 | Keeper | Backup, update; never watched | Nothing proposed | Always his tap |
 | Site | Uploaded by hand from `main` | Nothing proposed | Out of scope: the upload stays his separate yes |
 
 **What a restore cannot undo.** A restore puts back one App's own data and nothing else. Question (e)
-and the path rule keep changes that write elsewhere on his tap; a change that installs nothing (docs,
-tests, site source) has no rollback at all, which is why the files that steer sessions are on the path
-rule. The rollback notice says what was not put back.
+and the path rule keep changes that write elsewhere on his tap; a change that installs nothing has no
+rollback at all, which is why the files that steer sessions are on the path rule. The rollback notice
+says what was not put back.
 
 **A restore of Cain erases the link's own state** made after the backup: his Stop, the pause, the cap
 count, the App hold, `autogo.jsonl`, spent tokens. So: the link mirrors every Stop and Turn back on to
-Keeper as it happens, and Keeper keeps every auto install it accepted. After any restore of Cain (the
-link asks Keeper at start), the link starts paused with the day's cap counted as used, takes Stop
-from Keeper's copy (no answer means stopped), rebuilds the hold and the log from Keeper's record, and
-only his tap resumes auto-install.
+Keeper as it happens (a failed write is retried; while one is unconfirmed, a restore starts stopped),
+and Keeper keeps every auto install it accepted. After any restore of Cain (the link asks Keeper at
+start), the link starts paused with the day's cap counted as used, takes Stop from Keeper's copy (no
+answer means stopped), rebuilds the hold and the log from Keeper's record, and only his tap resumes.
+The link also notices its own state rewound some other way (a full Home Assistant restore: its newest
+log entry is older than Keeper's newest record, or than `main`'s newest auto landing) and starts paused.
 
 **After a rollback `main` still holds the bad version**, and Home Assistant offers it again. The App
 is held: no auto-go for it, the fix included, until a tapped install passes. The same head never goes
@@ -138,7 +152,7 @@ A rollback is said the same day, at once, by the link, and again on the next mor
 
 ## 5. Limits, the switch, and failing closed
 
-- **Five auto-goes a day** (his time zone), counting every one, installs or not; **one at a time**, the
+- **Five auto-goes a day** (his time zone; the owner decided), counting every one, installs or not; **one at a time**, the
   next after the last one's 15 minutes. Over the cap: a normal Ship card, not a queue.
 - **Pause** sits on the daily line and every rollback notice. Anyone can pause; only his tap resumes.
   Stop covers auto-go as it covers everything.
@@ -148,47 +162,52 @@ A rollback is said the same day, at once, by the link, and again on the next mor
 
 ## 6. Migration and tests
 
-Six stacked pull requests, each sized for one outside review, one install card, one tap. Auto-go
+Seven stacked pull requests, each sized for one outside review, one install card, one tap. Auto-go
 starts off for every App and turns on per App from Keeper's own drill record.
 
 1. **The auto review** (`review/`, `reviewed.ts`). Tests: `cain_text_never_reaches_auto_seat`,
    `runner_fetched_diff_only`, `round_reviews_whole_diff`, `partial_diff_never_clean`,
-   `stand_in_never_clean`, `unmarked_finding_is_serious`, `any_round_class_answer_taps`,
-   `rounds_join_end_to_end`, `same_content_new_pull_request_refused`.
+   `stand_in_never_clean`, `one_seat_down_cards`, `unmarked_finding_is_serious`,
+   `any_round_class_answer_taps`, `rounds_join_end_to_end`, `same_content_new_pull_request_refused`,
+   `same_files_unsent_serious_cards`.
 2. **The decision** (`link/autogo.ts`, `link/tap-paths.ts`, kind `auto`). Tests:
    `entry_without_auto_block_cards`, `head_moved_cards`, `checks_red_or_unread_card`,
-   `cain_path_off_allow_list_cards`, `named_path_cards` (a row per entry), `rename_into_tap_path_cards`,
-   `rechecked_before_push`, `stopped_never_auto`, `cap_counts_every_auto_go`,
-   `resume_needs_his_tap`, `test_tap_paths_cover_writers`; and `autogo_replay` over the 75 changes he
+   `off_allow_list_cards` (a row per App), `named_path_cards` (a row per boundary file),
+   `allow_list_is_installed_copy`, `root_entry_point_reaches_file_fails`,
+   `rename_into_tap_path_cards`, `rechecked_before_push`, `stopped_never_auto`,
+   `cap_counts_every_auto_go`, `resume_needs_his_tap`, `test_tap_paths_cover_writers`.
+3. **The replay** (a tool and its result, no shipped code): `autogo_replay` over the 75 changes he
    tapped since Dec 1: how many would have gone alone, each read for a wrong yes.
-3. **Harness under Keeper** (`harness/`, `link/ship-pass.ts`): `/health`, the probe, the watch. Tests:
-   `harness_install_registered`; drill `drill_harness_rolls_back`.
-4. **Cain's pass survives a restart** (`link/ship-pass.ts`). Tests: `pass_resumes_after_restart`,
-   `chat_down_rule_auto_only`; drill `drill_cain_rolls_back`.
-5. **Keeper's side** (`keeper/`): kind `auto`, the Stop mirror, the record of auto installs. Tests:
-   `keeper_accepts_auto_kind`, `restore_starts_paused`, `stop_survives_restore`,
-   `hold_rebuilt_from_keeper`.
+4. **Harness under Keeper, and the Stop mirror** (`harness/`, `link/ship-pass.ts`, `link/core.ts`):
+   `/health`, the probe and its hash binding, the watch, the mirror and the rewound-state check. Tests:
+   `harness_install_registered`, `probe_change_disarms`, `stop_survives_restore`,
+   `mirror_unconfirmed_starts_stopped`, `rewound_state_starts_paused`; drill
+   `drill_harness_rolls_back`.
+5. **Keeper's side** (`keeper/`): kind `auto` and the record of auto installs. Tests:
+   `keeper_accepts_auto_kind`, `restore_starts_paused`, `hold_rebuilt_from_keeper`.
 6. **The line and the limits** (`link/core.ts`, Cain's `CLAUDE.md`, `RELEASING.md`). Tests:
    `daily_line_from_log_only`, `rollback_said_same_day`, `gave_up_has_own_text`,
-   `rollback_holds_app`; and one first use from empty: a no-op Harness patch through the whole path on
-   the device, real review service and real Keeper together.
+   `rollback_holds_app`, `phone_test_reminder_before_lapse`; and one first use from empty: a no-op
+   Harness logic patch through the whole path on the device, real review service and real Keeper.
+7. **Cain's pass survives a restart** (`link/ship-pass.ts`), after Harness is live. Tests:
+   `pass_resumes_after_restart`; drill `drill_cain_rolls_back`.
 
 ## 7. What this exposes, in plain words
 
 A change can reach your Pi without you seeing it first, on the word of two outside reviewers who read
-the real code and a green test run. Text inside the code can itself try to talk the reviewers round,
-and a small rewording makes a refused change look new to the ask-again check; the path rule and the
-five questions are the backstop, not a proof. If both reviewers miss a fault, it runs until the 15
+the real code and a green test run. Text inside the code can itself try to talk the reviewers round;
+the path rule and the five questions are the backstop, not a proof. If both reviewers miss a fault, it runs until the 15
 minute check catches it or you notice; a later fault is rolled back by hand, a rollback loses the few
 minutes the App wrote in between, and it cannot undo what the change did outside that App. Anything
 that could send outward, spend money, delete your data or touch someone else's calendar, and anything
 near these rules, still waits for your tap.
 
-## Open questions
+## Decided, not open
 
-1. Both outside reviewers in every round (one down means a card). Right, or is one enough?
-2. With nearly all of `cain/` on his tap, is the Cain half (part 4) worth building now, or Harness first?
-3. Should a Cain auto-install roll back when chat drops for most of the watch? Today it never does.
-4. Five a day, then a card. Right number?
-5. Is Keeper armed on the device today, and can the drills run without him at the device?
-6. The ask-again check matches identical content only. Enough, with the three-round cap?
+Both outside reviewers in every round, one down means a card. Harness first. Five auto-goes a day,
+counting every one. A chat outage never rolls Cain back.
+
+## Still open
+
+1. Is Keeper armed on the device today, and can the drills run without him at the device? Read at
+   build time; it changes no rule here.
