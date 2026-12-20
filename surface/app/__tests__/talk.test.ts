@@ -26,8 +26,8 @@ import { boxEnvelope, messageEnvelope, send } from "../src/talk";
 describe("the fallback: copy and open Discord", () => {
   test("Send copies the message with its item and opens the talk link", async () => {
     const open = jest.fn(async () => true);
-    expect(await send("Deer season", "Yes, find me a sight-in slot this week.", open)).toEqual({ copied: true, told: "Copied. Paste it to Cain." });
-    expect(Clipboard.setStringAsync).toHaveBeenCalledWith("About Deer season: Yes, find me a sight-in slot this week.");
+    expect(await send("Bike tune-up", "Yes, book me a tune-up slot this week.", open)).toEqual({ copied: true, told: "Copied. Paste it to Cain." });
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith("About Bike tune-up: Yes, book me a tune-up slot this week.");
     expect(open).toHaveBeenCalledWith(config.talkUrl);
   });
 
@@ -56,15 +56,15 @@ describe("the real send path", () => {
     const inbox = await makeBoxPair();
     const at = new Date("2026-12-09T12:00:00.000Z");
     const nonce = "a".repeat(32);
-    const e = await messageEnvelope(d, await rawOf(inbox.publicKey), { about: "Deer season", text: "Find me a slot" }, at, nonce);
+    const e = await messageEnvelope(d, await rawOf(inbox.publicKey), { about: "Bike tune-up", text: "Book me a slot" }, at, nonce);
     expect(envelopeProblem(e)).toBeNull();
     if (e.kind !== "message") throw new Error("not a message");
     const m: Message = e.message;
     expect([m.device, m.at, m.nonce, m.box]).toEqual([d.id, at.toISOString(), nonce, await rawOf(d.box.publicKey)]);
     expect(await verifyDeviceSig(d.raw, messageBytes(m), e.sig)).toBe(true);
     // His words are nowhere in the clear.
-    expect(JSON.stringify(e)).not.toContain("Find me");
-    expect(await openMessage(inbox.privateKey, m)).toEqual({ about: "Deer season", text: "Find me a slot" });
+    expect(JSON.stringify(e)).not.toContain("Book me");
+    expect(await openMessage(inbox.privateKey, m)).toEqual({ about: "Bike tune-up", text: "Book me a slot" });
     expect(await openMessage((await makeBoxPair()).privateKey, m)).toBeNull();
   });
 
@@ -306,7 +306,7 @@ describe("each sent message's line", () => {
   test("what may go: the item as one line of at most 80 characters; text not empty and within one message", () => {
     expect(aboutOf(null)).toBeNull();
     expect(aboutOf("  ")).toBeNull();
-    expect(aboutOf("Deer\nseason")).toBe("Deer season");
+    expect(aboutOf("Bike\ntune-up")).toBe("Bike tune-up");
     expect(Array.from(aboutOf("x".repeat(100))!).length).toBe(80);
     expect(textProblem(" ")).toBe("empty");
     expect(textProblem("x".repeat(TEXT_MAX))).toBeNull();
