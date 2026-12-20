@@ -8,8 +8,8 @@ import { join, resolve } from "node:path";
 import { COMMITMENTS_PATH, PENDING_PATH, overdue, parseRequest, plan, type Commitments, type LinkRecords, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { ANSWER, APPROVE, AUTO, DROP, HUMAN, SEEN, SEND_ANYWAY, askText, collapsed, envelopeOf, excerpt, flagLate, fromParty, holding, parseMail, seal, seedParty, sendStep,
   type Dependency, type Envelope, type Mail, type MailLog, type SendIo } from "../rootfs/opt/cain/record/waiting.ts";
-import { askTextLine, blobSha } from "../rootfs/opt/cain/record/main.ts";
-import { A, PENDING } from "./rig.ts";
+import { askTextLine, blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
+import { A, PENDING, rig, sh } from "./rig.ts";
 
 const AT = new Date("2026-12-19T15:00:00Z"), T1 = new Date("2026-12-19T15:10:00Z"), T2 = new Date("2026-12-19T15:30:00Z");
 const POSTED = Date.parse("2026-12-19T15:05:00Z"), LATER = Date.parse("2026-12-19T15:20:00Z");
@@ -272,15 +272,15 @@ describe("the recheck and the send", () => {
     expect(sendStep(s, "D1", io(() => log([], T1), [], false), T1)).toMatchObject({ state: "held", why: expect.stringContaining("kept arriving") });
     expect(s.deps![0].version).toBe(1);
   });
-  test("his marked sender stops holding only off the thread, logged after the mark, with Auto-Submitted auto-*", () => {
-    const from = "noreply@example.com", after = { thread: "t9", from, logged: "2026-12-19T15:20:00Z" };
+  test("his marked sender stops holding only off the thread, arrived after the mark, with Auto-Submitted auto-*", () => {
+    const from = "noreply@example.com", after = { thread: "t9", from, at: "2026-12-19T15:20:00Z", logged: "2026-12-19T15:20:05Z" };
     const mail = log([inb("m0", { thread: "t9", from })]);
     const f = go([tap(2)], go([replies], handed(mail), { mail }), { mail, at: T1, link: { [TAP(2)]: ask("D1.1", AUTO, { sender: from }) } });
     const d = D(f);
     expect(d.automatic).toEqual([{ address: from, at: "2026-12-19T15:06:00.000Z" }]);   // at his tap's time, as the link recorded it
     expect(holding([inb("m1", { ...after, auto: ["auto-generated"] })], d)).toEqual([]);
     for (const m of [inb("m2", after), inb("m3", { ...after, auto: ["no"] }), inb("m4", { ...after, auto: ["auto-replied", "no"] }),
-      inb("m5", { ...after, auto: ["auto-replied"], thread: "t1" }), inb("m6", { ...after, auto: ["auto-replied"], logged: "2026-12-19T15:05:00Z" })])
+      inb("m5", { ...after, auto: ["auto-replied"], thread: "t1" }), inb("m6", { ...after, auto: ["auto-replied"], at: "2026-12-19T15:05:00Z" })])
       expect(holding([m], d).length).toBe(1);
   });
   test("a reply logged late, with an arrival before the send, flags the nudge; mail exempt at that send does not", () => {
@@ -544,6 +544,75 @@ describe("the send, before it is ever wired", () => {
     const s = S(approved()), sent: string[] = [];
     expect(sendStep(s, "D1", io(() => { throw new Error("no mail"); }, sent), T1)).toMatchObject({ state: "held", why: expect.stringContaining("fresh mail") });
     expect(sent).toEqual([]);
+  });
+});
+
+describe("times", () => {
+  // Fix 8: arrival times (the receiving server's), compared strictly, and freshness bounded both ways.
+  const from = "noreply@example.com", mark = "2026-12-19T15:06:00Z";
+  const marked = { ...D(handed()), automatic: [{ address: from, at: mark }] } as Dependency;
+  const robot = (at: string, logged: string) => inb("r", { thread: "t9", from, auto: ["auto-generated"], at, logged });
+  test("the automatic-sender exemption compares arrival time with the mark, strictly later", () => {
+    expect(holding([robot("2026-12-19T15:07:00Z", "2026-12-19T15:07:05Z")], marked)).toEqual([]);
+    expect(holding([robot("2026-12-19T15:05:00Z", "2026-12-19T15:30:00Z")], marked).length).toBe(1);   // logged after, arrived before: holds
+    expect(holding([robot(mark, "2026-12-19T15:30:00Z")], marked).length).toBe(1);                      // at the mark itself: holds
+  });
+  test("a reply timestamped exactly at the request's send counts as since the request; one before it doesn't", () => {
+    const d = D(handed());
+    expect(fromParty(inb("m1", { at: out().at }), d)).toBe(true);
+    expect(fromParty(inb("m2", { at: "2026-12-18T14:59:59Z" }), d)).toBe(false);
+  });
+  test("in flagLate an unreadable arrival counts as before the send", () => {
+    const s = S(approved());
+    sendStep(s, "D1", io(() => log([], T1)), T1);
+    expect(flagLate(s, [inb("m1", { at: "not a time" })])).toBe(true);
+    expect(s.deps![0].past[0].sent!.late).toEqual(["m1"]);
+  });
+  test("lateness is judged by the party's addresses and domain as they stood at the send", () => {
+    const s = S(approved());
+    sendStep(s, "D1", io(() => log([], T1)), T1);
+    expect(s.deps![0].past[0].sent).toMatchObject({ addresses: ["a@example.com"], domain: "example.com" });
+    s.deps![0].addresses.push("pat@other.example");                     // learned after the send
+    expect(flagLate(s, [inb("m1", { thread: "t9", from: "pat@other.example", at: "2026-12-19T15:09:00Z" })])).toBe(false);
+    expect(flagLate(s, [inb("m2", { thread: "t9", from: "b@example.com", at: "2026-12-19T15:09:00Z" })])).toBe(true);
+  });
+  test("a pull timestamped in the future is not fresh", () => {
+    const s = S(approved()), sent: string[] = [];
+    expect(sendStep(s, "D1", io(() => log([], new Date(T1.getTime() + 60_000)), sent), T1)).toMatchObject({ state: "held", why: expect.stringContaining("fresh mail") });
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("flagLate wherever the mail log is read", () => {
+  // Fix 9: in keepWaiting, and once a keeper round.
+  test("a late reply after the wait ended, with no later wait op, gets flagged by the keeper's round", () => {
+    const s = S(approved());
+    sendStep(s, "D1", io(() => log([], T1)), T1);
+    // His release ends the wait; no waiting op comes after.
+    const ended = go([{ op: "commit-release", item: "P33", commitment: "K1", tap: TAP(4) }], { ...base, [COMMITMENTS_PATH]: JSON.stringify(s) },
+      { at: T2, link: { [TAP(4)]: ask("K1", "Release it", { posted: LATER }) } });
+    expect(D(ended).state).toBe("ended");
+    const r = rig({ [PENDING_PATH]: PENDING, [COMMITMENTS_PATH]: ended[COMMITMENTS_PATH] });
+    r.at(new Date("2026-12-19T20:00:00Z"));
+    const mailFile = join(r.root, "pi/mail-log.json");
+    mkdirSync(join(r.root, "pi"), { recursive: true });
+    writeFileSync(mailFile, JSON.stringify(log([inb("m1", { at: "2026-12-19T15:09:00Z", logged: "2026-12-19T19:59:00Z" })], new Date("2026-12-19T20:00:00Z"))));
+    r.cfg.mail = mailFile;
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(JSON.parse(r.upstream(COMMITMENTS_PATH)!).deps[0].past[0].sent.late).toEqual(["m1"]);
+    // Nothing new to flag: the next round writes nothing.
+    const head = () => sh(["git", "--git-dir", r.remote, "rev-parse", "main"], r.root).trim();
+    const before = head();
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(head()).toBe(before);
+  }, 30_000);
+  test("keeping the send commitment flags a late reply too", () => {
+    const s = S(approved());
+    sendStep(s, "D1", io(() => log([], T1)), T1);
+    const done = out({ id: "sent1", draft: "d1", at: T1.toISOString(), approved: undefined });
+    const keep = { op: "keep", item: "P33", commitment: "K2", evidence: { type: "message-sent", message: "sent1" } };
+    const f = go([keep], { ...base, [COMMITMENTS_PATH]: JSON.stringify(s) }, { mail: log([done, inb("m1", { at: "2026-12-19T15:09:00Z" })], T1), at: T1 });
+    expect(D(f).past[0].sent!.late).toEqual(["m1"]);
   });
 });
 

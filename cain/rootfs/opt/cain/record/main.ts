@@ -13,10 +13,10 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, chownSync, chmodSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseRequest, plan, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
-  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, migrationDryRun, storeWhy,
+  COMMITMENTS_PATH, PENDING_PATH, commitmentsText, parseCommitments, overdue, migrationDryRun, storeWhy,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
-import { askText, parseMail, type MailLog } from "./waiting.ts";
+import { askText, flagLate, parseMail, type MailLog } from "./waiting.ts";
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
@@ -507,6 +507,16 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         outcomes.push(o);
         // A hold that ended or moved may let a waiting take through, before anything newer.
         if (o.state === "done" && st.waiting.length) settle();
+      }
+      // "Sent as a reply arrived", once a round that reads the mail log, whenever a sent reminder is on record:
+      // a reply logged after its wait ended, with no later waiting op, is still flagged. Written like any change.
+      {
+        const s = parseCommitments(t.read(COMMITMENTS_PATH), st.commitments ?? null);
+        const m = s?.deps?.some((d) => d.past.some((n) => n.sent)) ? ctx(clock()).mail : null;
+        if (s && m && flagLate(s, m.messages) && linkFree(cfg, COMMITMENTS_PATH)) {
+          try { writeFileSync(join(cfg.dir, COMMITMENTS_PATH), commitmentsText(s)); commit("Waiting: replies that arrived before a reminder went, flagged"); }
+          catch (e) { undo(); log(`couldn't flag a late reply (${(e as Error).message}); trying again next round`); }
+        }
       }
       if (commits === 0) {
         // Nothing to push: a good round all the same. Cain's requests that were

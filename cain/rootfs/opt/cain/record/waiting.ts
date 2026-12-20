@@ -8,7 +8,9 @@
 import { createHash } from "node:crypto";
 import { addDays, clean, dayOf, isOverdue, okDay, type Commitment, type Commitments, type Evidence } from "./core.ts";
 
-// The mail log's own records, written by the mail pull (a later part), read only here.
+// The mail log's own records, written by the mail pull (a later part), read only here. at: when the message
+// arrived, by the receiving server's own time (never the sender's Date header, which the sender writes);
+// logged: when the mail pull recorded it.
 export type Mail = { id: string; thread: string; dir: "in" | "out"; from: string; to?: string[]; cc?: string[]; at: string; logged: string;
   subject?: string; refs?: string[]; auto?: string[]; weak?: boolean;   // auto: its Auto-Submitted values; weak: a weaker automatic marker
   approved?: string; draft?: string;                                     // out: sent on his approval; the draft it was sent from
@@ -29,7 +31,8 @@ export type Mismatch = { at: string; tap: string; why: string; snap: string | nu
 export type Nudge = { id: string; draft: string; body: string; envelope: Envelope; hash: string;
   state: "asked" | "approved" | "held" | "sending" | "sent" | "dropped"; snap: string; version: number;
   asked: string; commitment?: string; why?: string; sending?: { key: string; at: string };
-  sent?: { message: string; at: string; acked: string[]; automatic: Mark[]; late: string[] } };
+  // sent: the party's addresses and domain as they stood at the send, so lateness is judged by those.
+  sent?: { message: string; at: string; acked: string[]; automatic: Mark[]; late: string[]; addresses: string[]; domain?: string } };
 export type Dependency = { id: string; item: string; party: string; addresses: string[]; domain?: string; request: string; thread: string; subject?: string;
   asked: string; made: string; by: string; state: "outstanding" | "ended"; ended?: { at: string; how: "answer" | "release"; message: string; reply?: string };
   version: number;            // the request version: one more with each message sent to the party
@@ -83,24 +86,25 @@ export function seedParty(request: Mail): { addresses: string[]; domain?: string
 }
 const subj = (s?: string) => (s ?? "").toLowerCase().replace(/^(\s*(re|fwd?|aw)\s*:)+/, "").replace(/\s+/g, " ").trim();
 // A message that cites the request: it answers the request's message id, or carries its subject.
-export const cites = (m: Mail, d: Dependency) => !!m.refs?.includes(d.request) || (subj(d.subject).length >= 8 && subj(m.subject).includes(subj(d.subject)));
+export const cites = (m: Mail, d: Pick<Dependency, "request" | "subject">) => !!m.refs?.includes(d.request) || (subj(d.subject).length >= 8 && subj(m.subject).includes(subj(d.subject)));
 // Who counts as the party, one rule: an inbound message since the request that is in its thread (whoever
-// sent it), from a known address or the party's own domain, or that cites the request. A time that
-// can't be read counts as since the request.
-export function fromParty(m: Mail, d: Dependency): boolean {
-  if (m.dir !== "in" || time(m.at) <= time(d.asked)) return false;
-  const a = addr(m.from);
-  return m.thread === d.thread || d.addresses.includes(a) || (!!d.domain && domainOf(a) === d.domain) || cites(m, d);
+// sent it), from a known address or the party's own domain, or that cites the request. One that arrived
+// at the request's own time, or whose time can't be read, counts as since the request.
+type PartyView = Pick<Dependency, "asked" | "thread" | "request" | "subject" | "addresses" | "domain">;
+export function fromParty(m: Mail, d: PartyView): boolean {
+  if (m.dir !== "in" || time(m.at) < time(d.asked)) return false;
+  return m.thread === d.thread || partyAddress(addr(m.from), d) || cites(m, d);
 }
 const autos = (m: Mail) => [...new Set((m.auto ?? []).map((v) => String(v).trim().toLowerCase()).filter(Boolean))];
 // Auto-Submitted auto-replied or auto-generated, with no value that disagrees.
 export const autoMarked = (m: Mail) => { const v = autos(m); return v.length === 1 && (v[0] === "auto-replied" || v[0] === "auto-generated"); };
 // Where a message is shown, nothing more: conflicting evidence keeps it visible as human mail.
 export const collapsed = (m: Mail) => (autos(m).length ? autoMarked(m) : !!m.weak);
-// His own choice is the only exemption: that sender's mail logged after his mark, out of the request's
-// thread, and only when it carries Auto-Submitted auto-*; a missing header still holds.
-const exempt = (m: Mail, d: Dependency, marks: Mark[]) =>
-  m.thread !== d.thread && autoMarked(m) && marks.some((k) => k.address === addr(m.from) && time(m.logged) > time(k.at));
+// His own choice is the only exemption: that sender's mail that arrived (by the receiving server's time)
+// strictly after his mark, out of the request's thread, and only when it carries Auto-Submitted auto-*; a
+// missing header still holds.
+const exempt = (m: Mail, d: Pick<Dependency, "thread">, marks: Mark[]) =>
+  m.thread !== d.thread && autoMarked(m) && marks.some((k) => k.address === addr(m.from) && time(m.at) > time(k.at));
 // Every unacknowledged message from the party holds a nudge; no classification lets one skip the hold.
 export const holding = (mail: Mail[], d: Dependency, acked = d.acked, marks = d.automatic) =>
   mail.filter((m) => fromParty(m, d) && !acked.includes(m.id) && !exempt(m, d, marks));
@@ -128,16 +132,19 @@ export function charge(s: Commitments, key: string, day: string): boolean {
   l.push({ key, day });
   return true;
 }
-// "Sent as a reply arrived": a message from the party that arrived before a nudge went and would have
-// held it under the acknowledged set and marks in force at that send. Run on every read of the mail
-// log, so one logged hours late is still flagged.
+// "Sent as a reply arrived": a message from the party, as the party stood at that send, that arrived
+// before a nudge went (an arrival time that can't be read counts as before) and would have held it under
+// the acknowledged set and marks in force then. Run wherever the mail log is read, and once a keeper
+// round, so one logged hours late, after the wait ended, is still flagged.
 export function flagLate(s: Commitments, mail: Mail[]): boolean {
   let any = false;
-  for (const d of s.deps ?? []) for (const n of d.past) if (n.sent)
-    for (const m of mail) if (fromParty(m, d) && time(m.at) < time(n.sent.at) && !n.sent.acked.includes(m.id) && !exempt(m, d, n.sent.automatic) && !n.sent.late.includes(m.id)) {
+  for (const d of s.deps ?? []) for (const n of d.past) if (n.sent) {
+    const then = { ...d, addresses: n.sent.addresses, domain: n.sent.domain };
+    for (const m of mail) if (fromParty(m, then) && !(time(m.at) >= time(n.sent.at)) && !n.sent.acked.includes(m.id) && !exempt(m, d, n.sent.automatic) && !n.sent.late.includes(m.id)) {
       n.sent.late.push(m.id);
       any = true;
     }
+  }
   return any;
 }
 
@@ -413,7 +420,7 @@ export function sendStep(s: Commitments, dep: string, io: SendIo, now: Date, tz 
   const done = (sent: { id: string; at: string }, log: MailLog) => {
     n.state = "sent";
     delete n.sending;
-    n.sent = { message: sent.id, at: sent.at, acked: [...d.acked], automatic: [...d.automatic], late: [] };
+    n.sent = { message: sent.id, at: sent.at, acked: [...d.acked], automatic: [...d.automatic], late: [], addresses: [...d.addresses], ...(d.domain ? { domain: d.domain } : {}) };
     d.past.push(n);
     delete d.nudge;
     d.version++;
