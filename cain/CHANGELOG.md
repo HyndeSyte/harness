@@ -11,6 +11,12 @@
 - No reply ends anything by itself. Only your "This is the answer" tap, or your Release tap, ends the wait. "Seen" acknowledges messages and ends nothing. "Drop this nudge" cancels a reminder and keeps waiting.
 - A reply that turns out to have arrived before a reminder went, even if it was logged hours later, marks that reminder as "sent as a reply arrived".
 
+## 0.31.1
+
+- A held design document can now be cut and checked. Before, the one check of a cut refused any cut that changed only documents ("the diff part keeps no code hunk"), so a held document could never get past its hold.
+- When a cut changes documents and no code, the whole document diff is what the outside reviewer checks. Nothing else is looser: the privacy check runs over every line as it does for code, and a cut that is too big, partly hidden, or has nothing changed in it is still refused.
+- An ordinary review's diff is unchanged: it still needs code to show.
+
 ## 0.31.0
 
 - First part of "nothing stalls": Cain's record keeper now holds commitments. Each open item can hold promises, each a typed step with a due date, who it waits on (you or Cain) and a class fixed when it is made. Nothing changes in what you see yet: your site, the morning message and the freeze come in later parts.
