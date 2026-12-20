@@ -460,6 +460,49 @@ describe("moving needs proof, on every screen", () => {
     }
   });
 
+  // Third follow-ups, item 2: the modal's onDismiss for the sheet the gone-effect already cleared may come
+  // after he has opened another row (its close animation still running). That late call leaves the new sheet.
+  test("a late close of a sheet whose item has gone leaves the sheet he opened since", () => {
+    const g = globalThis as { mockSheetLate?: boolean; mockLateDismiss?: (() => void)[] };
+    g.mockSheetLate = true;
+    g.mockLateDismiss = [];
+    try {
+      const tree = () => (
+        <SafeAreaProvider initialMetrics={metrics}>
+          <ToastProvider>
+            <SheetProvider>
+              <InMotion />
+              <TalkBar />
+            </SheetProvider>
+          </ToastProvider>
+        </SafeAreaProvider>
+      );
+      const presented = () => screen.getByTestId("bottom-sheet").getAttribute("data-presented");
+      const view = render(tree());
+      fireEvent.click(screen.getByTestId("row-F2"));
+      set(fixture({ items: makeFixture(now).items.filter((i) => i.id !== "F2") }));
+      view.rerender(tree());
+      expect(screen.queryByTestId("item-sheet")).toBeNull();
+      // He opens another row before the old close has finished.
+      fireEvent.click(screen.getByTestId("row-F4"));
+      const title = makeFixture(now).items.find((i) => i.id === "F4")!.title;
+      expect(text("item-sheet")).toContain(title);
+      const late = g.mockLateDismiss.splice(0);
+      expect(late.length).toBe(1);
+      act(() => late.forEach((f) => f()));
+      expect(text("item-sheet")).toContain(title);
+      expect(screen.queryByTestId("talk-bar")).toBeNull();
+      // His own close of the new sheet still clears it.
+      g.mockSheetLate = false;
+      fireEvent.click(screen.getByTestId("sheet-close"));
+      expect([presented(), screen.queryByTestId("item-sheet")]).toEqual(["false", null]);
+      expect(screen.getByTestId("talk-bar")).toBeTruthy();
+    } finally {
+      g.mockSheetLate = false;
+      g.mockLateDismiss = [];
+    }
+  });
+
   test("with no board loaded, an open sheet shows its item as it was opened", () => {
     const tree = () => <SafeAreaProvider initialMetrics={metrics}><ToastProvider><SheetProvider><InMotion /></SheetProvider></ToastProvider></SafeAreaProvider>;
     const view = render(tree());

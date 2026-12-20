@@ -31,6 +31,10 @@ interface SheetApi {
 const Ctx = createContext<SheetApi>({ open: false, openItem: () => {}, openTalk: () => {}, close: () => {} });
 export const useSheet = () => useContext(Ctx);
 
+// How long after the sheet clears itself (its item left the board) a late onDismiss from the modal is taken
+// as that sheet's, not a newer one's: well past the close animation.
+export const LATE_DISMISS_MS = 1500;
+
 // The sheet reads the board and the clock as every screen does (useBoard), so its words and the rows behind
 // it are measured against one now.
 export function SheetProvider({ children }: { children: ReactNode }) {
@@ -54,19 +58,33 @@ export function SheetProvider({ children }: { children: ReactNode }) {
     if (state) ref.current?.present();
   }, [state, key]);
   const close = useCallback(() => ref.current?.dismiss(), []);
-  const dismissed = useCallback(() => {
+  // The open the gone-effect cleared, and when: the modal may still send that sheet's onDismiss once its
+  // close animation ends, by which time he may have opened another row. That late call is for a sheet
+  // already cleared and is ignored, so the sheet he opened since stays. It is ignored only within
+  // LATE_DISMISS_MS of the clear and only once, so a modal that never sends it can't swallow a real close.
+  const keyRef = useRef(key);
+  keyRef.current = key;
+  const cleared = useRef<{ key: number; at: number } | null>(null);
+  const finish = useCallback(() => {
     setState(null);
     const el = opener.current as HTMLElement | null;
     opener.current = null;
     if (el && typeof el.focus === "function") el.focus({ preventScroll: true });
   }, []);
+  const dismissed = useCallback(() => {
+    const c = cleared.current;
+    cleared.current = null;
+    if (c && c.key !== keyRef.current && Date.now() - c.at < LATE_DISMISS_MS) return;
+    finish();
+  }, [finish]);
   // The item left the board: the sheet closes, and its state is cleared here, not left to the modal's
   // onDismiss (which may not come), so the screen behind is never left blocked by an empty sheet.
   useEffect(() => {
     if (!gone) return;
     ref.current?.dismiss();
-    dismissed();
-  }, [gone, dismissed]);
+    finish();
+    cleared.current = { key: keyRef.current, at: Date.now() };
+  }, [gone, finish]);
   const api = useMemo<SheetApi>(
     () => ({ open: state !== null, openItem: (item, board) => open({ kind: "item", item, board }), openTalk: (item, prefill) => open({ kind: "talk", item, prefill }), close }),
     [open, close, state],

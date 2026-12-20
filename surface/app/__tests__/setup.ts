@@ -36,7 +36,9 @@ jest.mock("expo-clipboard", () => ({ setStringAsync: jest.fn(async () => true) }
 jest.mock("expo-blur", () => ({ BlurView: () => null }));
 // The bottom sheet: its children always render (the published mock's way), and dismiss() calls onDismiss
 // as the real sheet does once its close animation ends. Whether the modal is up shows as data-presented
-// on it; a test that sets globalThis.mockSheetSilent gets a sheet whose dismiss() never calls onDismiss.
+// on it; a test that sets globalThis.mockSheetSilent gets a sheet whose dismiss() never calls onDismiss,
+// and one that sets globalThis.mockSheetLate gets one that keeps each onDismiss in mockLateDismiss for the
+// test to send later (a close animation still running).
 jest.mock("@gorhom/bottom-sheet", () => {
   const React = require("react");
   const { View, TextInput } = require("react-native");
@@ -44,7 +46,9 @@ jest.mock("@gorhom/bottom-sheet", () => {
     const [presented, setPresented] = React.useState(false);
     const dismiss = () => {
       setPresented(false);
-      if (!(globalThis as { mockSheetSilent?: boolean }).mockSheetSilent) props.onDismiss?.();
+      const g = globalThis as { mockSheetSilent?: boolean; mockSheetLate?: boolean; mockLateDismiss?: (() => void)[] };
+      if (g.mockSheetLate) (g.mockLateDismiss ??= []).push(() => props.onDismiss?.());
+      else if (!g.mockSheetSilent) props.onDismiss?.();
     };
     React.useImperativeHandle(ref, () => ({ present: () => setPresented(true), dismiss, close: dismiss }));
     return React.createElement(View, { testID: "bottom-sheet", dataSet: { presented: String(presented) } }, props.children);
