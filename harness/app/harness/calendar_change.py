@@ -6883,7 +6883,7 @@ class CalendarChange:
         reserved: dict[str, set[str]] = {}
         for x in held:
             reserved.setdefault(x["uid"], set()).add(x["gid"])
-        pairs = []
+        pairs, why = [], {}
         for f in copies:
             for g in events:
                 gid = gid_of(g)
@@ -6894,11 +6894,11 @@ class CalendarChange:
                     # Review round 1: a Family event an unfinished move of this App's meant to move with its Gmail
                     # event is that event's, even when that event isn't in this read: never another's, by any title.
                     if tied:
-                        g.left = g.left or "held"
+                        why.setdefault(id(g), "held")
                     continue
                 if f.series in stuck or gid in stuck:
                     if tied:
-                        g.left = g.left or "clash"
+                        why.setdefault(id(g), "clash")
                     continue
                 if f.series in by_uid or gid in links:
                     if not linked:
@@ -6906,20 +6906,20 @@ class CalendarChange:
                 elif not titled:
                     continue
                 elif marked(g):
-                    g.left = g.left or "series"    # a day of a series: only a link to that very day ties a copy
+                    why.setdefault(id(g), "series")    # a day of a series: only a link to that very day ties a copy
                     continue
                 if g.raw.get("recurrence"):
-                    g.left = g.left or "series"    # the series itself never takes a copy of one day
+                    why.setdefault(id(g), "series")    # the series itself never takes a copy of one day
                     continue
                 if not one:
-                    g.left = g.left or "wide"      # a change to more than one day never takes a copy of one day
+                    why.setdefault(id(g), "wide")      # a change to more than one day never takes a copy of one day
                     continue
                 if (_same_start(f.start, g.start) and _same_start(f.end, g.end)) or self._moved_from(gid, f, g, held):
                     pairs.append((g, f))
                 elif any(x["gid"] == gid and x["uid"] == f.series for x in held):
-                    g.left = g.left or "changed"   # review round 2: not as the unfinished move saved it: it stays
+                    why.setdefault(id(g), "changed")   # review round 2: not as the unfinished move saved it: it stays
                 else:
-                    g.left = g.left or "times"     # review round 1: tied, at other times: it stays, and that is said
+                    why.setdefault(id(g), "times")     # review round 1: tied, at other times: it stays, and that is said
         for g, f in pairs:
             if sum(1 for a, b in pairs if a is g or b is f) == 1:
                 f.link = gid_of(g)
@@ -6927,6 +6927,11 @@ class CalendarChange:
                 family.remove(f)
             else:
                 g.twins = True
+        for g in events:
+            # Review round 2: why a tied copy stays is kept per Gmail event and copy, and said only for a Gmail event
+            # that ended with no copy paired, so a card never both moves a copy and says one was left.
+            if id(g) in why and not any(c.link for c in g.copies):
+                g.left = g.left or why[id(g)]
 
     def _moved_from(self, gid: str, f: Found, g: Found, held: list[dict] | None = None) -> bool:
         """0.28.9: whether one part of this App's own change, still open to undo, moved Gmail event `gid` from `f`'s
@@ -7015,8 +7020,9 @@ class CalendarChange:
                 got, body = self.client.fetch(x["href"]) if x["href"] else (None, "")
                 ok = got is not None and got.kind == "ok" and bool(got.etag)
                 etag = got.etag if ok else ""
-            except (ValueError, TypeError, AttributeError):
-                ok = False
+            except (ValueError, TypeError, AttributeError, KeyError, IndexError, OSError, net.TransportError,
+                    ical.Unreadable):
+                ok = False                                 # review round 2: the client's transport or parse errors
             if ok and self._copy_is(body, pair, start, end):
                 continue                                   # it is there already, in step
             if not (ok and self._copy_is(body, pair, *x["copy"])):

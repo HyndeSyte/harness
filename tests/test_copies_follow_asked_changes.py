@@ -861,3 +861,30 @@ def test_a_copy_that_follows_says_nothing_of_being_left_behind(m):
     out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
     assert family_times(m) == ("16:00", "17:30"), out
     assert "couldn't confirm" not in out["said"] and "old time" not in out["said"], out
+
+
+# 5. Small ones: "left" per pair, and a fetch that raises in the rescue.
+
+def test_two_same_title_events_each_with_its_own_copy_never_say_a_copy_was_left(m):
+    on_gmail(m)
+    on_gmail(m, at(16), at(17), uid="eventb2")                         # another "Event A" later that day
+    on_family(m)
+    on_family(m, at(16), at(17), uid=OTHER_UID)                        # each with its own copy, at its times
+    first, rest, _, _ = m.cc._pool("gmail", [at(14).date()], pair="one")
+    mine = {g.raw["id"]: g for g in first if g.calendar == "gmail" and g.title == TITLE}
+    assert [c.series for c in mine[EVENT].copies] == [COPY_UID]
+    assert [c.series for c in mine["eventb2"].copies] == [OTHER_UID]
+    assert all(not g.left and not g.twins and m.cc._pair_notes(g) == [] for g in mine.values()), mine
+
+
+@pytest.mark.parametrize("error", ["transport", "parse"])
+def test_a_fetch_that_raises_in_the_rescue_says_the_copy_is_still_behind(m, monkeypatch, error):
+    from harness import ical, net
+    half_moved_to_tomorrow(m)
+    writes = on_fam(m)
+
+    def fetch(href, *a, **k):
+        raise net.TransportError("timeout") if error == "transport" else ical.Unreadable("garbled")
+    monkeypatch.setattr(m.cc.client, "fetch", fetch)
+    out = hand(m, m.he_says("move Event A to 4 tomorrow again"), AGAIN)
+    assert "still behind" in out["said"] and on_fam(m) == writes, out
