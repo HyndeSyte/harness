@@ -1,12 +1,14 @@
 """0.28.9: a seeded fuzz of the drive-block planner against main's (read from git at BASE, fetched if missing).
 
+BASE is the installed release's commit, the one the Family replay is recorded from (family_replay.RELEASE_COMMIT),
+so the two can't drift apart. If its planner can't be read the test fails: it never skips.
+
 A day with no tight gap and nothing at home between two stops is planned exactly as main plans it. On any other
 day: no block is empty or overlaps another or an event where main's didn't, and every minute busy under main is
 busy still, but those strictly between two things at home in one gap between two kept stops (he is at home).
 Something at home over a gap's edge (from before it, past it, or all day) sends him nowhere: review round 1, 2."""
 from __future__ import annotations
 
-import os
 import random
 import subprocess
 import sys
@@ -20,7 +22,11 @@ import pytest
 from harness import sync_plan as new
 from harness.sync_model import DRIVE_BACK, DRIVE_THERE, FAMILY, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, Src
 
-BASE = "0056745bcaa1de5debf55e51034d7eefa08dd013"
+sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
+
+import family_replay  # noqa: E402
+
+BASE = family_replay.RELEASE_COMMIT
 ROOT = Path(__file__).resolve().parents[1]
 TZ, UTC = "America/New_York", timezone.utc
 Z = ZoneInfo(TZ)
@@ -43,14 +49,22 @@ def _main_planner():
                        capture_output=True)
         got = show()
     if got.returncode:
-        if os.environ.get("CI"):
-            pytest.fail(f"main's planner at {BASE} can't be read: {got.stderr}")
-        pytest.skip("main's planner can't be read from git here")
+        pytest.fail(f"main's planner at {BASE} (the installed release) can't be read from git, nor fetched: "
+                    f"{got.stderr.strip()}")
     mod = types.ModuleType("harness.sync_plan_main")
     mod.__package__ = "harness"                    # its own imports are relative
     sys.modules[mod.__name__] = mod
     exec(compile(got.stdout, "sync_plan_main.py", "exec"), mod.__dict__)
     return mod
+
+
+def _spans(p):
+    """The run and drive blocks, by the calendar each is written to."""
+    by: dict[str, list] = {}
+    for w in p.wants.values():
+        if w.role in BLOCKS:
+            by.setdefault(w.cal, []).append((w.start, w.end))
+    return {cal: sorted(spans) for cal, spans in by.items()}
 
 
 def _drives(rng):
@@ -123,6 +137,20 @@ def _over(spans, events):
     return bad | (seen & _marks(events))
 
 
+def test_the_base_is_the_installed_release():
+    """Review round 1, 6: the planner compared against is the installed release's, the replay fixture's commit."""
+    import json
+    assert BASE == family_replay.RELEASE_COMMIT
+    assert json.loads(family_replay.FIXTURE.read_text(encoding="utf-8"))["recorded_from"]["commit"] == BASE
+    assert _main_planner().__name__ == "harness.sync_plan_main"
+
+
+def test_a_base_that_cant_be_read_fails_and_never_skips(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "BASE", "0" * 40)
+    with pytest.raises(pytest.fail.Exception, match="can't be read"):
+        _main_planner()
+
+
 @pytest.mark.parametrize("seed", range(4))
 def test_the_planner_against_mains(seed, monkeypatch):
     old = _main_planner()
@@ -142,9 +170,9 @@ def test_the_planner_against_mains(seed, monkeypatch):
         kept.clear()
         p_new, p_old = _plan(new, personal, family, drives), _plan(old, personal, family, drives)
         assert kept, "the planner no longer calls _chain through the module: this fuzz would see nothing"
-        new_spans = sorted((w.start, w.end) for w in p_new.wants.values() if w.cal == PERSONAL and w.role in BLOCKS)
-        old_spans = sorted((w.start, w.end) for w in p_old.wants.values() if w.cal == PERSONAL and w.role in BLOCKS)
-        what = f"day {seed}.{n}: {personal} {family} {drives}, blocks then {old_spans}, now {new_spans}"
+        new_by, old_by = _spans(p_new), _spans(p_old)
+        old_all = sorted(x for spans in old_by.values() for x in spans)
+        what = f"day {seed}.{n}: {personal} {family} {drives}, blocks then {old_by}, now {new_by}"
 
         def drive(a, b):
             return drives.get(frozenset({a, b}))
@@ -159,7 +187,7 @@ def test_the_planner_against_mains(seed, monkeypatch):
                 applies |= bool(inside) or tight
                 by_home += inside
                 # Main's drive back, rounded up, can run past the next stop's start: that overrun isn't his drive.
-                free_ok |= _marks([(b, e) for s, e in old_spans if s == a and e > b])
+                free_ok |= _marks([(b, e) for s, e in old_all if s == a and e > b])
                 edge = None
                 for s, e in inside:
                     if edge is not None and s > edge:
@@ -172,15 +200,19 @@ def test_the_planner_against_mains(seed, monkeypatch):
             continue
         counted["rule applies"] += 1
         events = [(s.start.astimezone(UTC), s.end.astimezone(UTC)) for s in personal if s.location != HOME]
-        if any(e <= s for s, e in new_spans):
-            wrong.append(f"an empty block, {what}")
-        # Something at home over a gap's edge is like no event: a block may go over it, as main's may.
-        if not _over(new_spans, events + by_home) <= _over(old_spans, events + by_home):
-            wrong.append(f"blocks that overlap or go over an event, {what}")
-        lost = _marks(old_spans + events + by_home) - _marks(new_spans + events + by_home)
-        if lost - free_ok:
-            wrong.append(f"busy under main, free now at {sorted(lost - free_ok)[:3]}, {what}")
-        counted["free at home"] += bool(lost)
+        freed = False
+        for cal in sorted(set(new_by) | set(old_by)):              # every calendar a block is written to
+            new_spans, old_spans = new_by.get(cal, []), old_by.get(cal, [])
+            if any(e <= s for s, e in new_spans):
+                wrong.append(f"an empty block on {cal}, {what}")
+            # Something at home over a gap's edge is like no event: a block may go over it, as main's may.
+            if not _over(new_spans, events + by_home) <= _over(old_spans, events + by_home):
+                wrong.append(f"blocks on {cal} that overlap or go over an event, {what}")
+            lost = _marks(old_spans + events + by_home) - _marks(new_spans + events + by_home)
+            if lost - free_ok:
+                wrong.append(f"busy on {cal} under main, free now at {sorted(lost - free_ok)[:3]}, {what}")
+            freed |= bool(lost)
+        counted["free at home"] += freed
     print(seed, counted)
     assert counted["same"] and counted["rule applies"]
     assert not wrong, f"{len(wrong)} days:\n" + "\n".join(wrong[:10])
