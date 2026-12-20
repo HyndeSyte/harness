@@ -66,9 +66,9 @@ describe("Home", () => {
     const order = ["sec-needs", "sec-next", "sec-motion", "sec-areas"].map((id) => screen.getByTestId(id));
     for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(order.map((n) => n.textContent)).toEqual(["Needs you", "Next from Cain", "In motion", "Your life"]);
-    expect(text("need-F1-open")).toContain("Should Cain find a sight-in slot this week?");
-    expect(text("need-F1-question")).toBe("Your yes or no on Cain finding a sight-in slot.");
-    expect(text("need-F1-answer")).toBe("Yes, find one");
+    expect(text("need-F1-open")).toContain("Should Cain book a tune-up slot this week?");
+    expect(text("need-F1-question")).toBe("Your yes or no on Cain booking a tune-up slot.");
+    expect(text("need-F1-answer")).toBe("Yes, book one");
     expect(text("motion-row")).toBe("2 moving nowEach moved in the last three days. Three more haven't moved in three days. One is parked.");
   });
 
@@ -154,7 +154,7 @@ describe("Home", () => {
   });
 
   test("a hand-kept row and a live ask for the same item show once, as the ask", () => {
-    set(withWaiting([wait(3, "Find a sight-in slot this week?", 1, "F1")]));
+    set(withWaiting([wait(3, "Book a tune-up slot this week?", 1, "F1")]));
     show(<NeedsYou />);
     expect(screen.queryByTestId("need-F1")).toBeNull();
     expect(screen.getAllByTestId(/^wait-\d+$/).length).toBe(1);
@@ -242,14 +242,14 @@ describe("the sheet", () => {
     expect(screen.getByTestId("sheet").getAttribute("aria-modal")).toBe("true");
     const sheet = text("item-sheet")!;
     expect(sheet).toContain("Cain's on it");
-    expect(sheet).toContain("Second vehicle");
+    expect(sheet).toContain("Roof rack for the car");
     // Its last move is said once, as the proof line against the snapshot's made_at, as its row says it.
     expect(sheet).toContain("Vehicles · You asked 17 days ago");
     expect(sheet).not.toContain("· moved");
     expect(text("sheet-moved")).toBe("Last moved 2 days ago");
     expect(sheet).toContain("Where it stands");
     expect(sheet).toContain("Waiting onCain's answer");
-    expect(sheet).toContain("Done whenA vehicle bought on your go, or you drop it.");
+    expect(sheet).toContain("Done whenA rack bought on your go, or you drop it.");
     expect(screen.queryByTestId("talk-bar")).toBeNull();
   });
 
@@ -257,15 +257,15 @@ describe("the sheet", () => {
     show(<Home />);
     fireEvent.click(screen.getByTestId("row-F2"));
     fireEvent.click(screen.getByTestId("sheet-talk"));
-    expect(text("talk-pin")).toBe("About: Second vehicle");
+    expect(text("talk-pin")).toBe("About: Roof rack for the car");
     const input = screen.getByTestId("talk-input") as HTMLTextAreaElement;
     expect(input.value).toBe("");
     expect(screen.getByTestId("talk-send").getAttribute("aria-disabled")).toBe("true");
-    fireEvent.change(input, { target: { value: "What about a long bed?" } });
+    fireEvent.change(input, { target: { value: "What about a cheaper one?" } });
     await act(async () => {
       fireEvent.click(screen.getByTestId("talk-send"));
     });
-    expect(mockSend).toHaveBeenCalledWith("Second vehicle", "What about a long bed?");
+    expect(mockSend).toHaveBeenCalledWith("Roof rack for the car", "What about a cheaper one?");
     expect(screen.queryByTestId("talk-sheet")).toBeNull();
     expect(text("toast")).toBe("Copied. Paste it to Cain.");
   });
@@ -285,8 +285,8 @@ describe("the sheet", () => {
   test("the card's answer opens the message prefilled; Close shuts the sheet", () => {
     show(<Home />);
     fireEvent.click(screen.getByTestId("need-F1-answer"));
-    expect(text("talk-pin")).toBe("About: Deer season");
-    expect((screen.getByTestId("talk-input") as HTMLTextAreaElement).value).toBe("Yes, find me a sight-in slot this week.");
+    expect(text("talk-pin")).toBe("About: Bike tune-up");
+    expect((screen.getByTestId("talk-input") as HTMLTextAreaElement).value).toBe("Yes, book me a tune-up slot this week.");
     fireEvent.click(screen.getByTestId("sheet-close"));
     expect(screen.queryByTestId("talk-sheet")).toBeNull();
     expect(screen.getByTestId("talk-bar")).toBeTruthy();

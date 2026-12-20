@@ -8,7 +8,10 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LABELS as CORE_LABELS, accountRuns, blankEarlierNumbers, earlierCheck, luhnCard, normalizeText, outbound, prepareEarlier, prompt, parseBrief, resultJson, roundLine, seriousLeft, validateAnswer, verdictsMd, type Brief } from "../rootfs/opt/cain/review/core.ts";
-import { DEFAULTS, RECHECK_CHANGED, RECHECK_NO_ROUNDS, RECHECK_NO_SOURCE, Runner, loadReview, saveReview, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
+import { TermsUnreadable, loadTerms, newReview, privacyCheck, reviewCheck, termsDigest } from "../rootfs/opt/cain/review/core.ts";
+import { diffBody } from "../rootfs/opt/cain/review/diff.ts";
+import { cutDiffPart } from "../rootfs/opt/cain/review/cut.ts";
+import { DEFAULTS, RECHECK_CHANGED, RECHECK_NO_ROUNDS, RECHECK_NO_SOURCE, Runner, loadReview, readTerms, saveReview, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
 import { admit, countedRounds, decisionOf, emptyRounds, readRounds, type DecisionRec } from "../rootfs/opt/cain/review/rounds.ts";
 import type { SeatAnswer, SeatFn, SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
 import { LABELS, decide as guardDecide, guard, guardLines, readings, seatsLeft } from "../rootfs/opt/cain/guard.ts";
@@ -27,7 +30,7 @@ const brief = (over: Partial<Brief> = {}): Brief => ({
 });
 const fresh = (): PlanReading => ({ fraction: 0.1, at: NOW.toISOString(), reason: "test", tokens_week: 1, files: 1 });
 
-function runnerRig(o: { seat?: (i: SeatInput) => Promise<SeatAnswer>; guard?: boolean; cap?: number; plan?: () => PlanReading; claude?: SeatFn } = {}) {
+function runnerRig(o: { seat?: (i: SeatInput) => Promise<SeatAnswer>; guard?: boolean; cap?: number; plan?: () => PlanReading; claude?: SeatFn; openai?: SeatFn } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cap-"));
   const cfg: RunnerConfig = { ...DEFAULTS, queueDir: join(dir, "q"), spendFile: join(dir, "spend.json"), healthFile: join(dir, "health.json"),
     termsFile: join(dir, "terms.txt"), recordQueue: join(dir, "record-queue"), relayFile: join(dir, "relay.queue"),
@@ -38,7 +41,7 @@ function runnerRig(o: { seat?: (i: SeatInput) => Promise<SeatAnswer>; guard?: bo
   const seat: SeatFn = async (i) => { calls.push(i); return (o.seat ?? (async () => ({ verdict: "approve", findings: [], model: "m", cost_usd: 0.01 })))(i); };
   const posted: DecisionRec[] = [];
   let clock = NOW;
-  const runner = new Runner(cfg, { seats: { gemini: seat, ...(o.claude ? { claude: o.claude } : {}) }, now: () => clock, rand: () => 0.5, log: () => {},
+  const runner = new Runner(cfg, { seats: { gemini: seat, ...(o.claude ? { claude: o.claude } : {}), ...(o.openai ? { openai: o.openai } : {}) }, now: () => clock, rand: () => 0.5, log: () => {},
     plan: o.plan ?? fresh });
   runner.writeSettings();
   const relays = () => existsSync(cfg.relayFile) ? readFileSync(cfg.relayFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l).text as string) : [];
@@ -400,7 +403,77 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(t.calls.length).toBe(2);                                     // the first round and the one call out
     expect(countedRounds(t.rounds(), "pr-40").length).toBe(1);
   });
-  test("a fix round resumed after a restart across a list change is blocked, nothing sent", async () => {
+  // Cain 0.31.2: two seats of one round out together. The first call is still out when the list grows; the second
+  // seat's gate then blocks the round. The first call comes back afterwards, with a cost: the cost is kept, in the
+  // review as stored by advance() itself, its answer is not, the seat stays blocked, and nothing more is sent.
+  for (const [id, name, late, findings] of [
+    ["ca", "answers with a finding", async (): Promise<SeatAnswer> => ({ verdict: "approve_with_changes", findings: [finding("A late finding that must not be kept.")], model: "m", cost_usd: 0.25 }), 1],
+    ["cr", "is refused after it was charged", async (): Promise<SeatAnswer> => { throw new SeatError("transient", "cut off after the charge", 0.25); }, 0],
+  ] as const) {
+    test(`a call still out when another seat's gate blocks the round ${name}: the spend is kept and stored, no answer is, nothing more is sent`, async () => {
+      let release!: () => void;
+      const held = new Promise<void>((res) => { release = res; });
+      const openaiCalls: SeatInput[] = [];
+      const t = runnerRig({
+        seat: answerWith(`The config names ${TERM} in full.`),            // Gemini: the first round's answer, and nothing after
+        openai: async (i) => {
+          openaiCalls.push(i);
+          writeFileSync(join(t.dir, "terms.txt"), `${TERMS}${TERM}\n`);   // the list grows while this call is out
+          await held;                                                     // and the call stays out past the other seat's gate
+          return late();
+        },
+      });
+      t.runner.admitAndQueue(brief({ id: `${id}-1` }));
+      await t.runner.tick();
+      expect(t.runner.admitAndQueue(brief({ id: `${id}-2`, body: "Fix: gone.", seats: ["gemini", "openai"] }))).toBeNull();
+      const spent = () => ({ usd: 0, runs: 0, findings: 0, ...t.runner.ledger()[t.runner.month()]?.openai });
+      const before = spent();
+      const r = t.get(`${id}-2`);
+      expect(r.seats.map((s) => s.seat)).toEqual(["openai", "gemini"]);   // the order they go out in
+      const going = t.runner.advance(r);                                  // both seats are due in the one pass
+      // OpenAI's call is out, and Gemini's gate, run after it went, has already blocked the round.
+      expect(openaiCalls.length).toBe(1);
+      expect(openaiCalls[0].brief.earlier).toEqual(["Gemini: The config names Vault [number] in full."]);
+      expect(r.status).toBe("blocked: privacy");
+      expect(r.blocked_why).toEqual(["private term on line 3 of the list, in the earlier findings"]);
+      expect(t.get(`${id}-2`).status).toBe("running");                    // as stored when the first call went out
+      release();
+      await going;
+      // What advance() itself left on disk, read back: no tick has saved anything since.
+      const kept = t.get(`${id}-2`);
+      expect(kept.status).toBe("blocked: privacy");
+      expect(kept.blocked_why).toEqual(["private term on line 3 of the list, in the earlier findings"]);
+      expect(kept.brief).toBeNull();
+      const [openai, gemini] = kept.seats;
+      expect(openai).toMatchObject({ seat: "openai", state: "blocked", attempts: 1, cost_usd: 0.25 });
+      expect(openai.findings).toBeUndefined();                            // the late answer is not kept
+      expect(openai.verdict).toBeUndefined();
+      expect(gemini).toMatchObject({ seat: "gemini", state: "blocked", attempts: 0, cost_usd: 0 });
+      expect(kept.cost_usd).toBe(0.25);
+      expect(JSON.stringify(kept)).not.toContain("A late finding");
+      // The spend file has the charge and the run.
+      expect(spent().usd).toBeCloseTo(before.usd + 0.25, 6);
+      expect(spent().runs).toBe(before.runs + 1);
+      expect(spent().findings).toBe(before.findings + findings);
+      // Nothing more goes: not the other seat, not a stand-in, not a retry, now or hours later.
+      expect(t.calls.length).toBe(1);                                     // Gemini: the first round only
+      await t.runner.tick();
+      t.later(3 * 3600_000);
+      await t.runner.tick();
+      expect(openaiCalls.length).toBe(1);
+      expect(t.calls.length).toBe(1);
+      const after = t.get(`${id}-2`);
+      expect(after.status).toBe("blocked: privacy");
+      expect(after.cost_usd).toBe(0.25);
+      expect(after.seats.map((s) => s.state)).toEqual(["blocked", "blocked"]);
+      expect(countedRounds(t.rounds(), "pr-40").length).toBe(1);          // the blocked round doesn't count
+      expect(t.rounds().changes["pr-40"].rounds.find((x) => x.id === `${id}-2`)?.blocked).toBe(true);
+    });
+  }
+  // Cain 0.31.2: named for what it proves. The seat is left running and the next tick goes through advance(), whose
+  // own gate blocks the round before any pass, so this shows advance()'s gate on a resumed round, not runSeat's gate
+  // before each send (the two tests above show that one: only runSeat's gate can stop a send once a pass is under way).
+  test("a fix round left mid-call by a restart across a list change is blocked by advance's gate on the next tick, nothing sent", async () => {
     const t = runnerRig({ seat: answerWith(`The config names ${TERM} in full.`) });
     t.runner.admitAndQueue(brief({ id: "tz-1" }));
     await t.runner.tick();
@@ -473,8 +546,10 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(t.get("bd-2").blocked_why).toEqual([RECHECK_CHANGED]);
     expect(t.calls.length).toBe(1);
   });
-  test("a queued round with no earlier_terms (taken under 0.30.5) and an overlapping new term is blocked, nothing sent", async () => {
-    for (const [id, add, why] of [["lo", TERM, "private term on line 3 of the list, in the earlier findings"], ["ln", "Globex", RECHECK_NO_SOURCE]] as const) {
+  // Cain 0.31.2: "lu" is the list left exactly as it was. A round kept under 0.30.5 has no digest of the list and no
+  // source, so it is blocked once whatever the list says: changed by an overlapping term, by an unrelated one, or not at all.
+  test("a queued round with no earlier_terms (taken under 0.30.5) is blocked once, nothing sent, whether or not the list changed", async () => {
+    for (const [id, add, why] of [["lo", `${TERM}\n`, "private term on line 3 of the list, in the earlier findings"], ["ln", "Globex\n", RECHECK_NO_SOURCE], ["lu", "", RECHECK_NO_SOURCE]] as const) {
       const t = runnerRig({ seat: answerWith(`The config names ${TERM} in full.`) });
       t.runner.admitAndQueue(brief({ id: `${id}-1` }));
       await t.runner.tick();
@@ -482,12 +557,96 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
       const r0 = t.get(`${id}-2`);
       delete r0.earlier_terms; delete r0.earlier_src;                   // as 0.30.5 kept it
       saveReview(t.cfg.queueDir, r0);
-      writeFileSync(t.cfg.termsFile, `${TERMS}${add}\n`);
+      writeFileSync(t.cfg.termsFile, `${TERMS}${add}`);
+      expect(readFileSync(t.cfg.termsFile, "utf8") === TERMS).toBe(id === "lu");   // "lu": byte for byte the list it was taken under
       await t.runner.tick();
       expect(t.get(`${id}-2`).status).toBe("blocked: privacy");
       expect(t.get(`${id}-2`).blocked_why).toEqual([why]);
       expect(t.calls.length).toBe(1);
+      expect(countedRounds(t.rounds(), "pr-40").length).toBe(1);        // blocked, so it doesn't count
+      // Once: the same change sent again is taken under this version, with its source kept, and goes out.
+      expect(t.runner.admitAndQueue(brief({ id: `${id}-3`, body: "Fix: gone." }))).toBeNull();
+      if (id !== "lo") {
+        expect(t.get(`${id}-3`).earlier_src?.id).toBe(`${id}-1`);
+        await t.runner.tick();
+        expect(t.get(`${id}-3`).status).not.toBe("blocked: privacy");
+        expect(t.calls.length).toBe(2);
+      }
     }
+    expect(RECHECK_NO_SOURCE).toBe("the round was taken before its earlier findings' source was kept, so they can't be checked again as they were");
+  });
+  // Cain 0.31.2: the list unreadable at admission, not only at send. A fix-only round taken then keeps the reason and
+  // none of the findings; it stays blocked for that reason even once the list reads again, and nothing is sent.
+  for (const [id, name, make, why] of [
+    ["ad", "a folder where the list should be", (f: string) => { rmSync(f); mkdirSync(f); }, "the private-terms list (/data/review-private-terms.txt) is there but can't be read (EISDIR), so nothing can be checked against it"],
+    ["au", "a list that isn't valid UTF-8", (f: string) => writeFileSync(f, Buffer.from([0x41, 0x63, 0x6d, 0x65, 0x0a, 0xff, 0xfe, 0x0a])), "the private-terms list (/data/review-private-terms.txt) is there but isn't valid UTF-8 text, so nothing can be checked against it"],
+  ] as const) {
+    test(`${name} when a fix-only round is taken: the reason is held, no finding is kept, and the round is blocked for it, nothing sent`, async () => {
+      const t = runnerRig({ seat: answerWith(`The total prints ${FLOAT}.`) });
+      t.runner.admitAndQueue(brief({ id: `${id}-1` }));
+      await t.runner.tick();
+      make(t.cfg.termsFile);
+      expect(readTerms(t.cfg.termsFile)).toBeInstanceOf(TermsUnreadable);
+      expect(t.runner.admitAndQueue(brief({ id: `${id}-2`, body: "Fix: rounded." }))).toBeNull();
+      const taken = t.get(`${id}-2`);
+      expect(taken.earlier_held).toEqual([why]);
+      expect(taken.earlier).toBeUndefined();                              // none of the findings is kept
+      expect(taken.earlier_terms).toBeUndefined();
+      expect(taken.earlier_src).toBeUndefined();
+      expect(JSON.stringify(taken)).not.toContain("The total prints");
+      // The list reads again before the send: the brief passes, and the held reason alone blocks the round.
+      rmSync(t.cfg.termsFile, { recursive: true, force: true });
+      writeFileSync(t.cfg.termsFile, TERMS);
+      await t.runner.tick();
+      const r = t.get(`${id}-2`);
+      expect(r.status).toBe("blocked: privacy");
+      expect(r.blocked_why).toEqual([why]);
+      expect(t.calls.length).toBe(1);
+      expect(countedRounds(t.rounds(), "pr-40").length).toBe(1);
+    });
+  }
+  // Cain 0.31.2: every reader of the list handles one it can't read. The checks each caller of terms() hands it to
+  // (the brief's, the earlier findings', the diff's, the digest) refuse it with its reason, never throw on it, and
+  // never take it for a list; review.sh reads it the same way the runner does.
+  test("an unreadable list fails closed in every check it is handed to, and review.sh reads the list as the runner does", () => {
+    const why = "the private-terms list (/data/review-private-terms.txt) is there but can't be read (EACCES), so nothing can be checked against it";
+    const bad = new TermsUnreadable(why);
+    expect(loadTerms(bad)).toEqual({ error: why });
+    expect(privacyCheck(brief(), bad)).toEqual({ ok: false, why: [why] });
+    expect(reviewCheck({ ...newReview(brief(), NOW) }, bad)).toEqual({ ok: false, why: [why] });
+    expect(earlierCheck(["Gemini: a finding"], bad)).toEqual({ ok: false, why: [why] });
+    expect(earlierCheck(["Gemini: a finding"], bad, { joined: true })).toEqual({ ok: false, why: [why] });
+    expect(prepareEarlier(["Gemini: a finding"], bad)).toEqual({ ok: false, why: [why] });
+    expect(termsDigest(bad)).toBe("unreadable");
+    expect(() => diffBody("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n", bad)).toThrow("no usable private-terms list");
+    expect(() => cutDiffPart("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n", bad)).toThrow("no usable private-terms list");
+    // The one reading: absent is null, readable is its text, and the two unreadable kinds are told apart.
+    const dir = mkdtempSync(join(tmpdir(), "terms-"));
+    const f = join(dir, "terms.txt");
+    expect(readTerms(f)).toBeNull();
+    writeFileSync(f, TERMS);
+    expect(readTerms(f)).toBe(TERMS);
+    writeFileSync(f, Buffer.from([0x41, 0x63, 0x6d, 0x65, 0x0a, 0xff, 0xfe, 0x0a]));
+    expect((readTerms(f) as TermsUnreadable).why).toContain("isn't valid UTF-8 text");
+    // review.sh submit, with that list: refused with the reason, nothing left in the inbox. (Read as text with
+    // replacement characters, its first line would still have been a usable list and the brief would have passed.)
+    const bf = join(dir, "b.json");
+    writeFileSync(bf, JSON.stringify(brief({ id: "cli-unreadable" })));
+    const env = { ...process.env, REVIEW_QUEUE: join(dir, "q"), REVIEW_INBOX: join(dir, "in"), REVIEW_TERMS: f, REVIEW_SPEND: join(dir, "spend.json"),
+      REVIEW_ROUNDS: join(dir, "rounds.json"), REVIEW_SETTINGS: join(dir, "settings.json") };
+    const cli = (...a: string[]) => spawnSync(process.execPath, [join(import.meta.dir, "../rootfs/opt/cain/review/cli.ts"), ...a], { encoding: "utf8", env });
+    const sub = cli("submit", bf);
+    expect(sub.status).toBe(3);
+    expect(sub.stderr).toContain("blocked: privacy (the private-terms list (/data/review-private-terms.txt) is there but isn't valid UTF-8 text");
+    expect(existsSync(join(dir, "in")) ? readdirSync(join(dir, "in")) : []).toEqual([]);
+    // Every use of the list in the review code goes through the one reading: no other file opens the list itself.
+    const src = join(import.meta.dir, "../rootfs/opt/cain/review");
+    const readers = readdirSync(src, { recursive: true }).map(String).filter((n) => n.endsWith(".ts"))
+      .filter((n) => /readFileSync\([^)]*termsFile/.test(readFileSync(join(src, n), "utf8")));
+    expect(readers).toEqual([]);
+    const runnerSrc = readFileSync(join(src, "runner.ts"), "utf8"), cliSrc = readFileSync(join(src, "cli.ts"), "utf8");
+    expect(runnerSrc).toContain("terms(): TermsText { return readTerms(this.cfg.termsFile); }");
+    expect(cliSrc).toContain("const terms = () => readTerms(cfg.termsFile);");
   });
   // Cain 0.30.6: a bare ten-digit run (no spaces, dots, dashes or brackets, no +) fits neither phone pattern, so
   // it is blanked like any other run; the same digits written as a phone number block the round.
@@ -506,13 +665,20 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
       expect(prepareEarlier([`Call ${phone} about it.`], TERMS)).toEqual({ ok: false, why: ["a phone number in the earlier findings"] });
   });
   // Cain 0.30.6: the prompt keeps each earlier finding on its own numbered line, so no digit run can join across two.
+  const PIECES = [`It ends with ${D(4, 4)}`, `${D(6, 4)} starts this one`, `Line one\nline two ${D(2, 3)}\r\n${D(3, 3)} more`];
+  // Cain 0.31.2: the control on its own. It shows only what the account-run check finds in raw text: the two boundary
+  // pieces make an unexcused run when simply joined, with or without a space, and neither does alone.
+  test("account-run detection: two findings' digits joined raw make a run that neither makes alone", () => {
+    expect(unexcused([PIECES[0] + PIECES[1]]).length).toBe(1);
+    expect(unexcused([`${PIECES[0]} ${PIECES[1]}`]).length).toBe(1);
+    expect(unexcused([PIECES[0]])).toEqual([]);
+    expect(unexcused([PIECES[1]])).toEqual([]);
+    // With the prompt's own separators but no line break the digits no longer join: so the test below can't lean on
+    // this check to show the line breaks are there, and asserts the lines themselves.
+    expect(unexcused([`1. Gemini: ${PIECES[0]} 2. Gemini: ${PIECES[1]}`])).toEqual([]);
+  });
   test("the assembled prompt keeps each earlier finding on its own numbered line", async () => {
-    const pieces = [`It ends with ${D(4, 4)}`, `${D(6, 4)} starts this one`, `Line one\nline two ${D(2, 3)}\r\n${D(3, 3)} more`];
-    // The boundary pieces form an unexcused run when simply concatenated, with or without a space between them.
-    expect(unexcused([pieces[0] + pieces[1]]).length).toBe(1);
-    expect(unexcused([`${pieces[0]} ${pieces[1]}`]).length).toBe(1);
-    expect(unexcused([pieces[0]])).toEqual([]);
-    expect(unexcused([pieces[1]])).toEqual([]);
+    const pieces = PIECES;
     const t = runnerRig({ seat: answerWith(...pieces) });
     t.runner.admitAndQueue(brief({ id: "nl-1" }));
     await t.runner.tick();
@@ -529,6 +695,13 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
       lines.forEach((l, i) => expect(l.startsWith(`${i + 1}. Gemini: `)).toBe(true));
       expect(unexcused(lines)).toEqual([]);
       expect(unexcused([block.replace(/\n/g, " ")])).toEqual([]);      // read as one text, no run crosses a line
+      // Cain 0.31.2: the exact text, line breaks included: three numbered lines between the two tags, each ended by
+      // one newline, a finding's own line breaks flattened, and the block there once.
+      const exact = `<earlier>\n1. Gemini: It ends with ${D(4, 4)}\n2. Gemini: ${D(6, 4)} starts this one\n3. Gemini: Line one line two ${D(2, 3)} ${D(3, 3)} more\n</earlier>`;
+      expect(user.split(exact).length).toBe(2);
+      expect(user.split("<earlier>").length).toBe(2);
+      expect((block.match(/\n/g) ?? []).length).toBe(2);
+      expect(/\r/.test(block)).toBe(false);
     }
     // The same straight from outbound(): one numbered line per finding, whatever the findings hold.
     const o = outbound(brief(), { earlier: ["a", "b", "c"] });
