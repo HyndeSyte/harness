@@ -93,24 +93,31 @@ export function order(cs: Change[], atCap: (pr: string) => boolean | null): Chan
 
 // Which waiting changes clash: each pair's heads merged (git merge-tree), and every path left in conflict that
 // isn't release bookkeeping (an App's CHANGELOG.md, or its config.yaml or Dockerfile that merges clean with its
-// version line set aside). null: git couldn't tell.
-export async function clashes(d: Pick<MergeDeps, "git" | "remote">, repo: string, heads: { pr: string; head: string }[]): Promise<Clash[] | null> {
-  const hs = heads.filter((h) => SHA.test(h.head));
-  if (hs.length < 2) return [];
-  const f = await d.git(["-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", d.remote?.(repo) ?? remote(repo),
-    ...hs.map((h, i) => `+${h.head}:refs/waiting/${i}`)], { ssh: true, timeoutMs: 90_000 });
-  if (f.code !== 0) return null;
+// version line set aside). Review round 1, point 3: only heads of pull requests in repo are read, each fetched on
+// its own, so one that can't be fetched (or a pair git can't merge) is named in unread and spoils nothing else.
+export type ClashRead = { found: Clash[]; unread: string[] };
+export async function clashes(d: Pick<MergeDeps, "git" | "remote">, repo: string, heads: { pr: string; head: string }[]): Promise<ClashRead> {
+  const unread: string[] = [];
+  const ours = (pr: string) => { const m = PULL.exec(pr); return !!m && `${m[1]}/${m[2]}`.toLowerCase() === repo.toLowerCase(); };
+  const hs: { pr: string; head: string }[] = [];
+  for (const h of heads) {
+    if (!SHA.test(h.head) || !ours(h.pr)) { unread.push(`${short(h.pr)} (not a head in ${repo})`); continue; }
+    const f = await d.git(["-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", d.remote?.(repo) ?? remote(repo),
+      `+${h.head}:refs/waiting/${hs.length}`], { ssh: true, timeoutMs: 90_000 });
+    if (f.code !== 0) { unread.push(`${short(h.pr)} (its head couldn't be fetched)`); continue; }
+    hs.push(h);
+  }
   const git = (args: string[]) => d.git([...PINNED, ...args], { env: PINNED_ENV, timeoutMs: 60_000 });
-  const out: Clash[] = [];
+  const found: Clash[] = [];
   for (let i = 0; i < hs.length; i++) for (let j = i + 1; j < hs.length; j++) {
     const m = await git(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", hs[i].head, hs[j].head]);
-    if (m.code !== 0 && m.code !== 1) return null;
+    if (m.code !== 0 && m.code !== 1) { unread.push(`${short(hs[i].pr)} with ${short(hs[j].pr)} (git couldn't merge them)`); continue; }
     if (m.code === 0) continue;
     const paths: string[] = [];
     for (const p of m.out.split("\0").slice(1).filter(Boolean)) if (!(await bookkeeping(git, hs[i].head, hs[j].head, p))) paths.push(p);
-    if (paths.length) out.push({ a: hs[i].pr, b: hs[j].pr, paths: [...new Set(paths)].sort() });
+    if (paths.length) found.push({ a: hs[i].pr, b: hs[j].pr, paths: [...new Set(paths)].sort() });
   }
-  return out;
+  return { found, unread };
 }
 async function bookkeeping(git: (a: string[]) => Promise<{ code: number; out: string }>, a: string, b: string, path: string): Promise<boolean> {
   if (/^[^/]+\/CHANGELOG\.md$/.test(path)) return true;
@@ -152,7 +159,7 @@ export interface WaitingDeps {
   log: ReturnType<typeof changeLog>;
   now: () => number;
   atCap: (pr: string) => boolean | null;                         // null: the rounds can't be read (then not at its cap)
-  clashes?: (heads: { pr: string; head: string }[]) => Promise<Clash[] | null>;
+  clashes?: (heads: { pr: string; head: string }[]) => Promise<ClashRead>;
   note?: (line: string) => void;                                  // the link's log
   // Review round 1, point 2: whether a change still waits. landedHead: that head is in the link's landings record
   // (null: the record can't be read). pull: the pull request as GitHub has it now (null: no answer).
@@ -204,10 +211,19 @@ export class Waiting {
     return st;
   }
 
-  private async clashed(cs: Change[]): Promise<Clash[] | null> {
+  // The clashes among these changes, and, when any of it couldn't be read, why (unchecked): the order then
+  // isn't checked, never "no clash" in silence (review round 1, point 3).
+  private async clashed(cs: Change[]): Promise<{ found: Clash[]; unchecked?: string }> {
     const heads = cs.filter((c) => c.head).map((c) => ({ pr: c.pr, head: c.head! }));
-    if (!this.d.clashes || heads.length < 2) return [];
-    try { return await this.d.clashes(heads); } catch { return null; }
+    if (heads.length < 2) return { found: [] };
+    if (!this.d.clashes) return { found: [], unchecked: "the link has no key to read them with git" };
+    let r: ClashRead;
+    try { r = await this.d.clashes(heads); }
+    catch (e) { return { found: [], unchecked: `the read with git failed (${String(e).slice(0, 80)})` }; }
+    if (!r.unread.length) return { found: r.found };
+    const unchecked = `git couldn't read ${r.unread.join(", ")}`;
+    this.d.note?.(`the landing order wasn't checked whole: ${unchecked}`);
+    return { found: r.found, unchecked };
   }
 
   // Main moved: one line for Cain naming every waiting change to catch up now, in landing order, with
@@ -219,26 +235,27 @@ export class Waiting {
     const now = this.d.now();
     const waiting = order(await this.alive([...changes.values()].filter((c) => c.waiting && c.pr !== landed)), this.d.atCap);
     if (!waiting.length) return null;
-    const found = await this.clashed(waiting);
+    const { found, unchecked } = await this.clashed(waiting);
     const lines = waiting.map((c, i) => `${i + 1}. ${c.pr}${c.branch ? ` on ${c.branch}` : ""}${this.d.atCap(c.pr) ? " (at its review round cap)" : ""}${running(c, now) ? " (a catch-up already runs: let it end, then start it again)" : ""}`);
     const rank = new Map(waiting.map((c, i) => [c.pr, i]));
-    const said = found === null ? " Which of them clash couldn't be read with git: they go in this order anyway."
-      : found.length ? ` Clashes found before landing: ${found.map((c) => clashWords(c, rank.get(c.a)! < rank.get(c.b)! ? c.a : c.b)).join("; ")}.` : "";
+    const said = (found.length ? ` Clashes found before landing: ${found.map((c) => clashWords(c, rank.get(c.a)! < rank.get(c.b)! ? c.a : c.b)).join("; ")}.` : "")
+      + (unchecked ? ` The landing order was not checked whole (${unchecked}): they go in this order anyway.` : "");
     return `Main moved: ${landed} landed. Catch up every change still waiting now, side by side, not one after another: up to ${CATCHUPS_AT_ONCE} Builds at once, each exactly RELEASING.md Build step 10 on its own branch, in this order (it is also the order they land in): ${lines.join(" ")}.${said} Run keeper.sh change start --pr <its url> before each Build, and keeper.sh change end --pr <its url> --result ok --head <new head> (or --result failed --why "<why>") when its report comes; then show its card on its newest review.`;
   }
 
   // Before a Ship card: refused while a waiting change at its round cap clashes with this one and
-  // hasn't landed (it must land first). Anything git can't read lets the card go: order is never a stall.
-  async gate(pr: string, head: string): Promise<string | null> {
+  // hasn't landed (it must land first). Anything git can't read lets the card go, but never in silence:
+  // unchecked says why the order wasn't checked (review round 1, point 3).
+  async gate(pr: string, head: string): Promise<{ refuse?: string; unchecked?: string }> {
     const { changes } = this.state();
-    if (this.d.atCap(pr)) return null;
+    if (this.d.atCap(pr)) return {};
     const firsts = await this.alive([...changes.values()].filter((c) => c.waiting && c.pr !== pr && c.head && this.d.atCap(c.pr) === true));
-    if (!firsts.length) return null;
-    const found = await this.clashed([{ pr, head, waiting: true }, ...firsts]);
-    const hit = (found ?? []).find((c) => c.a === pr || c.b === pr);
-    if (!hit) return null;
+    if (!firsts.length) return {};
+    const { found, unchecked } = await this.clashed([{ pr, head, waiting: true }, ...firsts]);
+    const hit = found.find((c) => c.a === pr || c.b === pr);
+    if (!hit) return unchecked ? { unchecked } : {};
     const first = hit.a === pr ? hit.b : hit.a;
-    return `${first} must land first: it is at its review round cap and clashes with this change (both change ${hit.paths.slice(0, 3).join(", ")}), so if this one landed first it could never catch up cleanly. Show ${first}'s card first; this one can go once it lands, or once it is held or dropped (keeper.sh change held|drop)`;
+    return { refuse: `${first} must land first: it is at its review round cap and clashes with this change (both change ${hit.paths.slice(0, 3).join(", ")}), so if this one landed first it could never catch up cleanly. Show ${first}'s card first; this one can go once it lands, or once it is held or dropped (keeper.sh change held|drop)` };
   }
 
   // Cain's keeper.sh change <what> --pr <url> [...]: ready, start, end, installed, held, drop, show.
@@ -263,10 +280,10 @@ export class Waiting {
           if (!head) return { status: "refused", said: "ready takes --head, the head its review stands for" };
           keep({ event: "ready", ...extra });
           const others = [...changes.values()].filter((x) => x.waiting && x.pr !== pr);
-          const found = await this.clashed([{ pr, head, waiting: true }, ...others]);
-          const mine = (found ?? []).filter((x) => x.a === pr || x.b === pr);
+          const { found, unchecked } = await this.clashed([{ pr, head, waiting: true }, ...others]);
+          const mine = found.filter((x) => x.a === pr || x.b === pr);
           const ranked = order([{ pr, head, waiting: true, ready: now }, ...others], this.d.atCap).map((x) => x.pr);
-          return { status: "ok", said: `Kept: ready for its card.${mine.length ? ` Clashes: ${mine.map((x) => clashWords(x, ranked.indexOf(x.a) < ranked.indexOf(x.b) ? x.a : x.b)).join("; ")}.` : ""}${found === null ? " Whether it clashes with the other waiting changes couldn't be read with git; it is read again before its card." : ""}` };
+          return { status: "ok", said: `Kept: ready for its card.${mine.length ? ` Clashes: ${mine.map((x) => clashWords(x, ranked.indexOf(x.a) < ranked.indexOf(x.b) ? x.a : x.b)).join("; ")}.` : ""}${unchecked ? ` Whether it clashes with the other waiting changes wasn't checked whole (${unchecked}); it is read again before its card.` : ""}` };
         }
         case "start": {
           const busy = [...changes.values()].filter((x) => x.pr !== pr && running(x, now));

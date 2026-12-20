@@ -18,7 +18,7 @@ function waitingAt(o: { now: { t: number }; cap?: string[]; clash?: Clash[] | nu
   const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
   const log = changeLog(file, () => {});
   const w = new Waiting({ log, now: () => o.now.t, atCap: (p) => (o.cap ?? []).includes(p),
-    clashes: async () => (o.clash === undefined ? [] : o.clash),
+    clashes: async () => { if (o.clash === null) throw new Error("git didn't answer"); return { found: o.clash ?? [], unread: [] }; },
     landedHead: (h) => (o.landed ?? []).includes(h), ...(o.pulls ? { pull: async (p: string) => o.pulls![p] ?? null } : {}) });
   return { w, log, file };
 }
@@ -133,12 +133,27 @@ describe("the landing order", () => {
     expect(((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).status).toBe("posted");
   });
 
-  test("a clash read that fails never holds a card", async () => {
+  test("a clash read that fails never holds a card, and never in silence", async () => {
     const now = { t: Date.UTC(2026, 11, 20, 15) };
     const { w } = waitingAt({ now, cap: [pr(7)], clash: null });
     await w.command({ what: "ready", pr: pr(7), head: SHA2 });
     const r = rig({ extra: { waiting: w } });
-    expect(((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).status).toBe("posted");
+    const a = (await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any;
+    expect(a.status).toBe("posted");
+    expect(a.said).toContain("The landing order was not checked (the read with git failed (Error: git didn't answer))");
+    expect(r.logs.some((l) => l.includes(`the landing order for ${PR} was not checked`))).toBe(true);
+  });
+
+  test("a clash read that runs past its time lets the card go, saying the order was not checked", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
+    const w = new Waiting({ log: changeLog(file, () => {}), now: () => now.t, atCap: (p) => p === pr(7), clashes: () => new Promise(() => {}) });
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    const r = rig({ extra: { waiting: w, onlyMainMs: 30 } });
+    const a = (await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any;
+    expect(a.status).toBe("posted");
+    expect(a.said).toContain("The landing order was not checked (the read ran past its time)");
+    expect(r.logs.some((l) => l.includes("was not checked: the read ran past its time"))).toBe(true);
   });
 });
 
@@ -171,15 +186,22 @@ describe("clashes, read with git before landing", () => {
     const E = branch("e", () => { put("cain/config.yaml", cfg("0.1.1", "arch: [amd64]\n")); put("cain/CHANGELOG.md", log("0.1.1", "e")); });
     const d: Pick<MergeDeps, "git" | "remote"> = { git: async (args, o) => run(dir, args, o?.env), remote: () => dir };
     const found = await clashes(d, "HyndeSyte/harness", [{ pr: pr(1), head: A }, { pr: pr(2), head: B }, { pr: pr(3), head: C }]);
-    expect(found).toEqual([{ a: pr(1), b: pr(2), paths: ["shared.txt"] }]);
+    expect(found).toEqual({ found: [{ a: pr(1), b: pr(2), paths: ["shared.txt"] }], unread: [] });
     // A real change to config.yaml beyond the version line is a clash, not bookkeeping.
     expect(await clashes(d, "HyndeSyte/harness", [{ pr: pr(4), head: D }, { pr: pr(5), head: E }]))
-      .toEqual([{ a: pr(4), b: pr(5), paths: ["cain/config.yaml"] }]);
-    // A copy that can't fetch them can't tell: null, never "no clash".
+      .toEqual({ found: [{ a: pr(4), b: pr(5), paths: ["cain/config.yaml"] }], unread: [] });
+    // A copy that can't fetch them can't tell: each is named unread, never "no clash".
     const empty = mkdtempSync(join(tmpdir(), "empty-"));
     ok(empty, ["init", "--quiet"]);
     expect(await clashes({ git: async (args, o) => run(empty, args, o?.env), remote: () => mkdtempSync(join(tmpdir(), "not-a-repo-")) },
-      "HyndeSyte/harness", [{ pr: pr(1), head: A }, { pr: pr(2), head: B }])).toBeNull();
+      "HyndeSyte/harness", [{ pr: pr(1), head: A }, { pr: pr(2), head: B }])).toEqual({ found: [], unread: ["#1 (its head couldn't be fetched)", "#2 (its head couldn't be fetched)"] });
+    // Review round 1, point 3: one head that can't be fetched spoils nothing else, and a head of another repository is never fetched.
+    const fetched: string[] = [];
+    const watch: Pick<MergeDeps, "git" | "remote"> = { git: async (args, o) => { if (args.includes("fetch")) fetched.push(args[args.length - 1]); return run(dir, args, o?.env); }, remote: () => dir };
+    const other = "https://github.com/someone/else/pull/3";
+    expect(await clashes(watch, "HyndeSyte/harness", [{ pr: pr(1), head: A }, { pr: pr(9), head: "9".repeat(40) }, { pr: other, head: C }, { pr: pr(2), head: B }]))
+      .toEqual({ found: [{ a: pr(1), b: pr(2), paths: ["shared.txt"] }], unread: ["#9 (its head couldn't be fetched)", "#3 (not a head in HyndeSyte/harness)"] });
+    expect(fetched.some((f) => f.includes(C))).toBe(false);
   }, 30_000);
 });
 

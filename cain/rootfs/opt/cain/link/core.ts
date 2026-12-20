@@ -2918,9 +2918,10 @@ export class Link {
     // Without GitHub to read (only the tests' rig has none), the card is his words alone.
     const built: { text: string; own?: string; reviewed?: string } = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
     // 0.32.0: the landing order, read before the card with git (catchup.ts gate), as long as onlyMain may take. A read
-    // that fails or runs long lets it go: order is never a stall.
-    const first = this.d.waiting ? await within(this.d.waiting.gate(pr, head).catch(() => null), this.d.onlyMainMs ?? ONLY_MAIN_MS) : null;
-    if (first) throw new Refusal(first);
+    // that fails or runs long lets it go (order is never a stall), but never in silence (review round 1, point 3): the
+    // link logs it, and the answer to Cain says the order was not checked.
+    const order = this.d.waiting ? await this.landingOrder(pr, head) : {};
+    if (order.refuse) throw new Refusal(order.refuse);
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");
     const options = ["Ship", "Not now"];
@@ -2935,7 +2936,18 @@ export class Link {
     this.d.save(s);
     this.d.waiting?.track("card", pr, { head });
     await this.stripAll(replaced);
-    return { status: "posted", message: String(msg.id), ...(w.fixed.length ? { said: `Posted. ${fixedSaid(w.fixed)}` } : {}) };
+    const notes = [...(w.fixed.length ? [fixedSaid(w.fixed)] : []),
+      ...(order.unchecked ? [`The landing order was not checked (${order.unchecked}), so it went out without it: if another waiting change at its review round cap clashes with this one, that one must land first.`] : [])];
+    return { status: "posted", message: String(msg.id), ...(notes.length ? { said: `Posted. ${notes.join(" ")}` } : {}) };
+  }
+
+  // The landing order for a card or a landing (catchup.ts gate), bounded like onlyMain; a read that fails or runs past
+  // its time is logged and comes back as unchecked.
+  private async landingOrder(pr: string, head: string): Promise<{ refuse?: string; unchecked?: string }> {
+    const g = await within(this.d.waiting!.gate(pr, head).catch((e) => ({ unchecked: `the read failed (${reason(e)})` })), this.d.onlyMainMs ?? ONLY_MAIN_MS)
+      ?? { unchecked: "the read ran past its time" };
+    if (g.unchecked) this.log(`the landing order for ${pr} was not checked: ${g.unchecked}`);
+    return g;
   }
 
   // The Ship card's words, built by the link (0.11.0):
