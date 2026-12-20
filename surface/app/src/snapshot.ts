@@ -168,6 +168,11 @@ export function verify(raw: unknown, publicKeys: string): boolean {
 }
 
 const str = (v: unknown): v is string => typeof v === "string";
+// A time a row needs to be drawn: any text Date.parse reads, the rule rows have always been kept by. The
+// stricter check (time.ts, instant: an offset, a real date and clock) is the In motion proof's, not this
+// one's: an item whose last move has no offset or an impossible date stays on the board as can't be checked
+// (model.ts, proofOf), never dropped and counted as hidden. The same holds for a waiting row's posted time:
+// dropping it would hide an ask he used to see.
 const isTime = (v: unknown): v is string => str(v) && !Number.isNaN(Date.parse(v));
 const MOVE_ORDER: Record<Move, number> = { you: 0, cain: 1, queued: 2, parked: 3 };
 

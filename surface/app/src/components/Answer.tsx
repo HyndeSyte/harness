@@ -5,11 +5,10 @@ import { StyleSheet, View } from "react-native";
 import { batchGroups, gone, rowStatus, statusOf, type Enrollment, type Group } from "../answers";
 import { useAnswering, type Answering } from "../answering";
 import type { AnswerResult, Row } from "../snapshot";
-import { RADIUS, useTheme, type Theme } from "../theme";
+import { RADIUS, TAP_MAIN, elevate, useTheme } from "../theme";
 import { Press } from "./Press";
 import { T } from "./Text";
 
-const shadow = (theme: Theme) => ({ shadowColor: "#000", shadowOpacity: theme.dark ? 0.3 : 0.06, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 1 });
 const offered = (rows: readonly Row[]) => rows.some((r) => !!r.offer);
 
 // What set-up says while it waits on Discord, by whose enrollment the signed snapshot shows waiting (answers.ts
@@ -28,7 +27,7 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine }: { ro
   if (a.phase === "waiting" && a.enrollment) {
     const yours = a.enrollment === "yours" && !!a.code;
     return (
-      <View role="group" aria-label="Finish setting up this device" testID={`${id}-setup`} style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}>
+      <View role="group" aria-label="Finish setting up this device" testID={`${id}-setup`} style={[styles.card, elevate(theme, 2), { borderColor: theme.accentLine }]}>
         {yours ? (
           <>
             <T variant="headline">Check Discord: tap Add it on the card showing this same code.</T>
@@ -61,7 +60,7 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine }: { ro
         ? "This device can't answer here any more. Set it up again to answer here."
         : (noneLine ?? "Answer these here instead of in Discord. Set this device up once.");
   return (
-    <View role="group" aria-label="Answer from here" testID={`${id}-setup`} style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}>
+    <View role="group" aria-label="Answer from here" testID={`${id}-setup`} style={[styles.card, elevate(theme, 2), { borderColor: theme.accentLine }]}>
       <T variant="callout" testID={`${id}-setup-line`}>
         {line}
       </T>
@@ -173,8 +172,8 @@ export function ClearCard({ rows, results, now }: { rows: readonly Row[]; result
   const groups = clearGroups(rows, a.pending, results, now);
   if (!groups.length) return null;
   return (
-    <View role="group" aria-label="Clear these" testID="answer-clear" style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.line }]}>
-      <T variant="headline">Clear these</T>
+    <View role="group" aria-label="Clear these" testID="answer-clear" style={[styles.card, elevate(theme, 2)]}>
+      <T variant="lede">Clear these</T>
       <View style={styles.acts}>
         {groups.map((g, i) => (
           <Press
@@ -202,7 +201,7 @@ export function AnsweredCard({ rows, results, now }: { rows: readonly Row[]; res
   const list = gone(rows, a.pending, now);
   if (!list.length) return null;
   return (
-    <View role="group" aria-label="Answered here" testID="answered-here" style={[styles.card, { backgroundColor: theme.soft, borderColor: theme.line }]}>
+    <View role="group" aria-label="Answered here" testID="answered-here" style={[styles.card, elevate(theme, 0)]}>
       <T variant="footnote" color={theme.muted}>
         Answered here
       </T>
@@ -254,8 +253,9 @@ export function AnswerBlock({
 const styles = StyleSheet.create({
   card: { borderWidth: 1, borderRadius: RADIUS, padding: 16, gap: 10 },
   acts: { flexDirection: "row", gap: 8, flexWrap: "wrap" },
-  btn: { borderRadius: 12, paddingVertical: 10, paddingHorizontal: 16, alignItems: "center", justifyContent: "center" },
-  wide: { maxWidth: "100%" },
+  // An answer is as tall as a card's own, and takes the row's width (two short ones share it).
+  btn: { borderRadius: 14, paddingVertical: 10, paddingHorizontal: 16, alignItems: "center", justifyContent: "center", minHeight: TAP_MAIN },
+  wide: { maxWidth: "100%", flexGrow: 1 },
   center: { textAlign: "center" },
   code: { fontVariant: ["tabular-nums"], letterSpacing: 2 },
   note: { gap: 2 },

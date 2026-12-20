@@ -31,6 +31,7 @@ export const MOVE_LABEL: Record<Move, string> = {
 // The chip of an item with no recorded step in three days, whatever its Move says (a parked one keeps
 // "Parked": it is meant to sit, and the word claims no motion).
 export const NOT_MOVING = "Not moving";
+export const UNKNOWN = "Unknown";
 
 // Dry dock's themes, in plain words, with what each one covers.
 export const THEME_LABEL: Record<Theme, { title: string; about: string }> = {
@@ -91,39 +92,60 @@ export function movedAgoMs(b: Board, i: Item): number | null {
   if (ms < -CLOCK_SKEW_MS) return null;
   return Math.max(0, ms);
 }
-// The proof rule, the one place it lives: a recorded step no more than three days before made_at.
-const proven = (b: Board, i: Item) => {
-  const ms = movedAgoMs(b, i);
-  return ms !== null && ms <= MOVING_WITHIN_MS;
-};
+// The proof rule, the one place it lives. "moved": a recorded step no more than three days before made_at.
+// "idle": an older one, the only verified idleness. "future": one dated past the allowance. "unknown":
+// none, or unreadable. The last two are never drawn as moving or idle.
+export function proofOf(b: Board, i: Item): "moved" | "idle" | "future" | "unknown" {
+  const ago = instant(b.madeAt) - instant(i.last_moved);
+  if (!Number.isFinite(ago)) return "unknown";
+  return ago < -CLOCK_SKEW_MS ? "future" : ago <= MOVING_WITHIN_MS ? "moved" : "idle";
+}
 // Whether an item is drawn as moving, everywhere an item is drawn (rows, chips, the sheet, the counts):
-// it doesn't need him and has its proof. An item that fails this never says "Cain's on it".
-export const isMoving = (b: Board, i: Item) => i.move !== "you" && proven(b, i);
+// it doesn't need him, has its proof and isn't parked. An item that fails this never says "Cain's on it".
+export const isMoving = (b: Board, i: Item) => i.move !== "you" && i.move !== "parked" && proofOf(b, i) === "moved";
 // A row's proof line, from the same difference against made_at as the section it sits in, so nothing
 // under Moving now reads more than three days and nothing under Not moving reads three days or less:
 // "Last moved 5 hours ago", "Last moved 3 days ago", "Last moved over 3 days ago", "Last moved 18 days
-// ago". With nothing to prove it: "No recorded step"; with an unreadable made_at: "Last move can't be
-// checked".
+// ago". With no step: "No recorded step"; with one, or a made_at, that can't be read: "Last move can't be
+// checked"; a future step has its own line. `now`: an old snapshot's reads "... 5 hours before this update".
 export const NO_STEP = "No recorded step";
 export const UNCHECKED = "Last move can't be checked";
-export function movedLine(b: Board, i: Item): string {
+export const FUTURE_STEP = "Last step is dated after this update";
+export function movedLine(b: Board, i: Item, now?: Date): string {
   if (!Number.isFinite(instant(b.madeAt))) return UNCHECKED;
+  if (typeof i.last_moved !== "string" || !i.last_moved.trim()) return NO_STEP;
   const ms = movedAgoMs(b, i);
-  return ms === null ? NO_STEP : `Last moved ${elapsedAgo(ms)}`;
+  if (ms === null) return proofOf(b, i) === "future" ? FUTURE_STEP : UNCHECKED;
+  return now && motionAsOf(b, now) ? `Last moved ${elapsedAgo(ms).replace(/ ago$/, "")} before this update` : `Last moved ${elapsedAgo(ms)}`;
 }
 // Moving: doesn't need him and moved in the last three days, in the order shown.
 export const inMotion = (b: Board) => b.items.filter((i) => isMoving(b, i));
-// Not moving: doesn't need him and has no proof of a step in three days, in the order shown. With
-// inMotion this covers every item that isn't his move exactly once.
-export const notMoving = (b: Board) => b.items.filter((i) => i.move !== "you" && !isMoving(b, i));
+// Whether an item's last step can't be told: none, unreadable, or dated past the allowance.
+const unproven = (b: Board, i: Item) => ["future", "unknown"].includes(proofOf(b, i));
+// Can't be checked: doesn't need him and its last step can't be told, parked ones included (a parked one
+// keeps its Parked chip, listed here). Home counts the same items as unknown (unknownCount), so Home and
+// In motion agree on one board.
+export const isUnchecked = (b: Board, i: Item) => i.move !== "you" && unproven(b, i);
+export const unchecked = (b: Board) => b.items.filter((i) => isUnchecked(b, i));
+// Not moving: doesn't need him, and is parked with its last step known, or known to have sat over three
+// days. With inMotion and unchecked this covers every item that isn't his move exactly once.
+export const notMoving = (b: Board) => b.items.filter((i) => i.move !== "you" && !isMoving(b, i) && !isUnchecked(b, i));
 // Not moving and not parked: what the state line counts as standing still. A parked item is meant to
 // sit; it is still listed under Not moving with its proof line, but it raises no alarm.
 export const stalled = (b: Board) => notMoving(b).filter((i) => i.move !== "parked");
+// Dec 20: a parked item whose last step can't be told keeps its Parked chip (with "Last move can't be
+// checked"), but it is counted with the unknown ones and listed under Can't be checked, never as parked:
+// its history is not known.
+const parkedCount = (b: Board) => b.items.filter((i) => i.move === "parked" && !unproven(b, i)).length;
+// Every item that isn't his move and whose last step can't be told, parked ones included: exactly the rows
+// In motion lists under Can't be checked.
+export const unknownCount = (b: Board) => unchecked(b).length;
 // A count said in a word up to twelve, past that "many", as the asks line never counts a long list out.
 const countWord = (n: number) => (n > 12 ? "many" : word(n));
 // "Five haven't moved in three days."; "Many haven't moved in three days." past twelve.
-export const stalledLine = (n: number, more = false) =>
-  `${cap(countWord(n))}${more ? " more" : ""} ${n === 1 ? "hasn't" : "haven't"} moved in three days.`;
+export const stalledLine = (n: number, more = false, old = false) =>
+  `${cap(countWord(n))}${more ? " more" : ""} ${n === 1 ? "hasn't" : "haven't"} moved in ${old ? "the three days before this update" : "three days"}.`;
+export const uncheckedLine = (n: number, more = false, at: string | null = null) => `${cap(countWord(n))}${more ? " more" : ""} can't be checked${at ? ` ${at}` : ""}.`;
 // When the snapshot is more than a few hours older than this device's clock, the In motion titles say
 // which time they are true at ("Moving as of Monday"), since "now" would not be.
 export const AS_OF_AFTER = 3 * 60 * 60_000;
@@ -135,6 +157,13 @@ export function motionAsOf(b: Board, now: Date): string | null {
 export const motionTitles = (b: Board, now: Date) => {
   const at = motionAsOf(b, now);
   return { moving: at ? `Moving ${at}` : "Moving now", still: at ? `Not moving ${at}` : "Not moving" };
+};
+// The empty Moving section, worded by the items that could be under it (not his move, not parked): a parked
+// row may show a recent move below, so then it is "Nothing that isn't parked ...". Any item whose last step
+// can't be told, parked ones included, makes it "is known to have".
+export const motionEmpty = (b: Board) => {
+  const parkedMoved = b.items.some((i) => i.move === "parked" && proofOf(b, i) === "moved");
+  return `Nothing ${parkedMoved ? "that isn't parked " : ""}${unknownCount(b) ? "is known to have" : "has"} moved in the three days before this update.`;
 };
 // What Cain will bring him next: his own items, outside Dry dock (Cain's own work), the moving ones
 // first; an idle one is drawn as Not moving, never as "Cain's on it".
@@ -152,33 +181,46 @@ export const OWN_FIXES = "Cain is working on his own fixes.";
 // Dec 18: "Cain has it in hand" / "Cain has the rest" only when every item that isn't his move has its
 // proof (nothing idle, parked included) and no rows are still being written up, since those carry no
 // proof either. Otherwise: how many stand still (parked not counted), or neutral words for what is left.
-export function stateLine(b: Board): string {
+// Dec 19: one that can't be checked isn't counted as still and bars "in hand"; many asks keep the stalled
+// count; an old snapshot (`now`) says so: "..., as of Monday."
+// Dec 20: the unknown count is never dropped beside the stalled one ("One hasn't moved in three days. Three
+// can't be checked."), on every branch; and every branch of an old snapshot is dated, the asks alone and
+// "All clear" included.
+export function stateLine(b: Board, now?: Date): string {
   const you = needCount(b);
   const still = stalled(b).length;
+  const unknown = unknownCount(b);
   const moving = inMotion(b).length;
-  const parked = notMoving(b).length - still;
+  const parked = parkedCount(b);
   const unwritten = b.unwritten;
   const fixes = fixesTotal(b) > 0;
-  const rest = (whole: string) =>
-    still
-      ? stalledLine(still)
-      : moving && !parked && !unwritten
-        ? whole
-        : moving
-          ? `${cap(countWord(moving))} ${moving === 1 ? "is" : "are"} moving.`
-          : parked
-            ? `${cap(countWord(parked))} ${parked === 1 ? "is" : "are"} parked.`
-            : unwritten
-              ? `${cap(countWord(unwritten))} ${unwritten === 1 ? "is" : "are"} being written up.`
-              : null;
+  const at = now ? motionAsOf(b, now) : null;
+  const dated = (line: string) => (at ? `${line.slice(0, -1)}, ${at}.` : line);
+  const unsure = unknown ? uncheckedLine(unknown) : null;
+  // What stands still, and what can't be told beside it.
+  const idle = still ? [stalledLine(still), unsure].filter(Boolean).join(" ") : null;
+  const known = (whole: string) =>
+    moving && !parked && !unwritten
+      ? whole
+      : moving
+        ? `${cap(countWord(moving))} ${moving === 1 ? "is" : "are"} moving.`
+        : parked
+          ? `${cap(countWord(parked))} ${parked === 1 ? "is" : "are"} parked.`
+          : unwritten
+            ? `${cap(countWord(unwritten))} ${unwritten === 1 ? "is" : "are"} being written up.`
+            : null;
+  const rest = (whole: string) => idle ?? unsure ?? known(whole);
   if (you === 0) {
     const tail = rest("Cain has it in hand.") ?? (fixes ? OWN_FIXES : null);
-    return tail ? `Nothing needs you. ${tail}` : "All clear. Nothing is open.";
+    return dated(tail ? `Nothing needs you. ${tail}` : "All clear. Nothing is open.");
   }
-  if (you > 5) return "Several things need you. The first is up top.";
+  // Many asks: the stalled count with the unknown one beside it, or the unknown one alone (Dec 20, second
+  // review: it was dropped when nothing was known to stand still).
+  const counts = idle ?? unsure;
+  if (you > 5) return dated(`Several things need you. The first is up top.${counts ? ` ${counts}` : ""}`);
   const lead = you === 1 ? "One thing needs you." : "A few things need you.";
   const tail = rest("Cain has the rest.") ?? (fixes ? OWN_FIXES : null);
-  return tail ? `${lead} ${tail}` : lead;
+  return dated(tail ? `${lead} ${tail}` : lead);
 }
 
 // How many Needs you cards Home shows in full; past that, one "Show all N" row.
@@ -196,24 +238,44 @@ export function homeLayout(window: number, content: number, fontScale: number) {
 }
 
 // The In motion row on Home: how many are moving, how many stand still ("more" only beside some that
-// move), how many are parked, and rows still being written up in neutral words. Measured against made_at;
-// with an old snapshot the title says when it was true ("2 moving as of Monday").
+// move), how many can't be checked, how many are parked, and rows still being written up in neutral words.
+// Measured against made_at; with an old snapshot every title and the unchecked line say when they were
+// true ("2 moving as of Monday", "Can't tell what's moving as of Monday").
+// Dec 20: "Can't tell what's moving" only when nothing is moving and nothing is known to stand still; with
+// some known still, the title counts both ("2 not moving, 1 unknown").
 export function motionSummary(b: Board, now?: Date): { title: string; line: string } {
   const n = inMotion(b).length;
   const still = stalled(b).length;
-  const parked = notMoving(b).length - still;
-  const parts: string[] = [];
-  if (n) parts.push("Each moved in the last three days.");
-  if (still) parts.push(stalledLine(still, n > 0));
-  if (parked) parts.push(`${cap(countWord(parked))} ${parked === 1 ? "is" : "are"} parked.`);
-  if (b.unwritten) parts.push(`${b.unwritten} more being written up.`);
+  const unknown = unknownCount(b);
+  const parked = parkedCount(b);
   const at = now ? motionAsOf(b, now) : null;
+  const parts: string[] = [];
+  if (n) parts.push(at ? "Each moved in the three days before this update." : "Each moved in the last three days.");
+  if (still) parts.push(stalledLine(still, n > 0, !!at));
+  if (unknown) parts.push(uncheckedLine(unknown, n > 0, at));
+  if (parked) parts.push(`${cap(countWord(parked))} ${parked === 1 ? "is" : "are"} parked.`);
+  const more = unwrittenLine(b);
+  if (more) parts.push(more);
   const when = at ? ` ${at}` : " now";
-  const title = n ? `${n} moving${when}` : still || parked ? `Nothing moving${when}` : "More on the way";
+  const dated = (title: string) => (at ? `${title} ${at}` : title);
+  const title = n
+    ? `${n} moving${when}`
+    : unknown && still
+      ? dated(`${still} not moving, ${unknown} unknown`)
+      : unknown
+        ? dated("Can't tell what's moving")
+        : still || parked
+          ? `Nothing moving${when}`
+          : dated("More on the way");
   return { title, line: parts.join(" ") };
 }
 
-export const unwrittenLine = (b: Board) => (b.unwritten ? `${b.unwritten} more being written up.` : null);
+// Rows still being written up, counted in words; "more" whenever other items of the board are listed above
+// the line (every item that isn't his move is, on In motion and in the row's counts).
+export const unwrittenLine = (b: Board) =>
+  b.unwritten
+    ? `${cap(countWord(b.unwritten))}${b.items.some((i) => i.move !== "you") ? " more" : ""} ${b.unwritten === 1 ? "is" : "are"} being written up.`
+    : null;
 
 // Rows the snapshot left out, or that couldn't be drawn: counted in one quiet line, never named.
 export const hiddenLine = (b: Board) => (b.hidden > 0 ? `${b.hidden} more ${b.hidden === 1 ? "isn't" : "aren't"} shown here.` : null);

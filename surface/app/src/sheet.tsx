@@ -9,13 +9,15 @@ import { usePathname } from "expo-router";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CloseButton, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/Sheets";
+import { useBoard } from "./data";
 import { tap } from "./haptics";
 import type { Board, Item } from "./snapshot";
 import { send as sendToCain } from "./talk";
-import { GUTTER, sideOf, useTheme } from "./theme";
+import { GUTTER, RADII, sideOf, useTheme } from "./theme";
 import { useToast } from "./toast";
 
-// An item opens with the board it was drawn from, so the sheet says what its row said.
+// An item opens with the board it was drawn from; once a board is loaded the sheet shows the item as the
+// current board has it, so a refresh under an open sheet never leaves it disagreeing with its row.
 export type SheetState = { kind: "item"; item: Item; board: Board } | { kind: "talk"; item: Item | null; prefill?: string };
 
 interface SheetApi {
@@ -29,13 +31,23 @@ interface SheetApi {
 const Ctx = createContext<SheetApi>({ open: false, openItem: () => {}, openTalk: () => {}, close: () => {} });
 export const useSheet = () => useContext(Ctx);
 
-export function SheetProvider({ children, now }: { children: ReactNode; now: Date }) {
+// How long after the sheet clears itself (its item left the board) a late onDismiss from the modal is taken
+// as that sheet's, not a newer one's: well past the close animation.
+export const LATE_DISMISS_MS = 1500;
+
+// The sheet reads the board and the clock as every screen does (useBoard), so its words and the rows behind
+// it are measured against one now.
+export function SheetProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<SheetState | null>(null);
   // Bumped on every open, so a new message starts from its own prefill.
   const [key, setKey] = useState(0);
   const ref = useRef<BottomSheetModal>(null);
   const opener = useRef<Element | null>(null);
   const toast = useToast();
+  const { board: live, now } = useBoard();
+  // With no board loaded (a failed first load), the sheet shows the item as it was opened.
+  const item = state?.kind === "item" ? (live ? live.items.find((i) => i.id === state.item.id) : state.item) : undefined;
+  const gone = state?.kind === "item" && !item;
 
   const open = useCallback((s: SheetState) => {
     if (Platform.OS === "web" && typeof document !== "undefined" && !opener.current) opener.current = document.activeElement;
@@ -46,12 +58,33 @@ export function SheetProvider({ children, now }: { children: ReactNode; now: Dat
     if (state) ref.current?.present();
   }, [state, key]);
   const close = useCallback(() => ref.current?.dismiss(), []);
-  const dismissed = useCallback(() => {
+  // The open the gone-effect cleared, and when: the modal may still send that sheet's onDismiss once its
+  // close animation ends, by which time he may have opened another row. That late call is for a sheet
+  // already cleared and is ignored, so the sheet he opened since stays. It is ignored only within
+  // LATE_DISMISS_MS of the clear and only once, so a modal that never sends it can't swallow a real close.
+  const keyRef = useRef(key);
+  keyRef.current = key;
+  const cleared = useRef<{ key: number; at: number } | null>(null);
+  const finish = useCallback(() => {
     setState(null);
     const el = opener.current as HTMLElement | null;
     opener.current = null;
     if (el && typeof el.focus === "function") el.focus({ preventScroll: true });
   }, []);
+  const dismissed = useCallback(() => {
+    const c = cleared.current;
+    cleared.current = null;
+    if (c && c.key !== keyRef.current && Date.now() - c.at < LATE_DISMISS_MS) return;
+    finish();
+  }, [finish]);
+  // The item left the board: the sheet closes, and its state is cleared here, not left to the modal's
+  // onDismiss (which may not come), so the screen behind is never left blocked by an empty sheet.
+  useEffect(() => {
+    if (!gone) return;
+    ref.current?.dismiss();
+    finish();
+    cleared.current = { key: keyRef.current, at: Date.now() };
+  }, [gone, finish]);
   const api = useMemo<SheetApi>(
     () => ({ open: state !== null, openItem: (item, board) => open({ kind: "item", item, board }), openTalk: (item, prefill) => open({ kind: "talk", item, prefill }), close }),
     [open, close, state],
@@ -72,8 +105,8 @@ export function SheetProvider({ children, now }: { children: ReactNode; now: Dat
     <Ctx.Provider value={api}>
       {children}
       <Host sheetRef={ref} onDismiss={dismissed} onClose={close} dialogKey={state ? `${state.kind}-${key}` : "none"}>
-        {state?.kind === "item" ? (
-          <ItemSheet item={state.item} board={state.board} now={now} onTalk={(item) => open({ kind: "talk", item })} />
+        {state?.kind === "item" && item ? (
+          <ItemSheet item={item} board={live ?? state.board} now={now} onTalk={(item) => open({ kind: "talk", item })} />
         ) : state?.kind === "talk" ? (
           <TalkSheet key={key} item={state.item} prefill={state.prefill} onSend={onSend} />
         ) : null}
@@ -121,7 +154,7 @@ function Host({
       keyboardBlurBehavior="restore"
       android_keyboardInputMode="adjustResize"
       style={{ marginHorizontal: sideOf(width, home) }}
-      backgroundStyle={{ backgroundColor: theme.app, borderTopLeftRadius: 22, borderTopRightRadius: 22 }}
+      backgroundStyle={{ backgroundColor: theme.sheet, borderTopLeftRadius: RADII.need, borderTopRightRadius: RADII.need }}
       handleIndicatorStyle={{ backgroundColor: theme.soft2, width: 40, height: 5 }}
       accessible={false}
     >

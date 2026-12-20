@@ -2,9 +2,8 @@ import { Platform, StyleSheet, View, useWindowDimensions, type ViewStyle } from 
 import { usePathname } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSheet } from "../sheet";
-import { sideOf, useTheme } from "../theme";
+import { elevate, sideOf, useTheme } from "../theme";
 import { Icon } from "./Icon";
-import { shadow } from "./Parts";
 import { Press } from "./Press";
 import { T } from "./Text";
 
@@ -27,8 +26,8 @@ export function TalkBar() {
       aria-label="Talk to Cain"
       style={[styles.wrap, fade, { left: side, right: side, paddingBottom: 12 + insets.bottom, paddingLeft: Math.max(14, insets.left), paddingRight: Math.max(14, insets.right) }]}
     >
-      <Press onPress={() => openTalk(null)} label="Talk to Cain" hint="Opens a message to Cain" testID="talk-bar" containerStyle={{ borderRadius: 24 }} style={[styles.pill, shadow(theme), { backgroundColor: theme.card, borderColor: theme.line }]}>
-        <T variant="callout" color={theme.faint} style={{ flex: 1 }}>
+      <Press onPress={() => openTalk(null)} label="Talk to Cain" hint="Opens a message to Cain" testID="talk-bar" containerStyle={{ borderRadius: 24 }} style={[styles.pill, elevate(theme, 2)]}>
+        <T variant="callout" color={theme.muted} style={{ flex: 1 }}>
           Talk to Cain
         </T>
         <View style={[styles.go, { backgroundColor: theme.ink }]}>
