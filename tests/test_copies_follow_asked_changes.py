@@ -503,3 +503,77 @@ def test_a_copy_left_behind_that_changed_since_is_said_to_be_still_behind(m):
     out = hand(m, m.he_says("move Event A to 4 tomorrow again"), dict(TOMORROW, dates="2026-11-12"))
     assert "still behind" in out["said"], out
     assert family_times(m) == ("14:30", "15:30") and on_fam(m) == writes
+
+
+# 4. Never silent: a copy tied to his event that doesn't follow is said to stay where it is.
+
+def said_left(out, m):
+    return LEFT in (out.get("said") or "") or any(LEFT in x for x in m.seen())
+
+
+def test_a_clashing_link_is_said(m):
+    on_gmail(m)
+    on_family(m)
+    for gid in (EVENT, "eventy8"):                                     # two Gmail events name one UID
+        m.ledger.set_meta(m.cc.LINK + gid, COPY_UID)
+    out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert out["status"] == "executed" and family_times(m) == ("14:00", "15:00"), out
+    assert said_left(out, m) and "clashes" in out["said"], out
+
+
+def test_a_clashing_link_on_a_copy_titled_as_his_is_said(m):
+    on_gmail(m)
+    on_family(m)
+    for gid in ("eventz9", "eventy8"):
+        m.ledger.set_meta(m.cc.LINK + gid, COPY_UID)
+    out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert family_times(m) == ("14:00", "15:00") and said_left(out, m), out
+
+
+@pytest.mark.parametrize("tie", ["link", "title"])
+def test_a_tied_copy_at_other_times_is_said_to_stay(m, tie):
+    on_gmail(m, at(16), at(17, 30))
+    on_family(m)
+    if tie == "link":
+        m.cc._link(EVENT, COPY_UID)
+    out = hand(m, m.he_says("move Event A to 6"),
+               change("gmail", "move", "Event A", start=at(18).isoformat(), end=at(19).isoformat()))
+    assert out["status"] == "executed" and family_times(m) == ("14:00", "15:00"), out
+    assert said_left(out, m) and "isn't at your event's times" in out["said"], out
+
+
+def test_a_removal_says_a_tied_copy_at_other_times_stays(m):
+    on_gmail(m, at(16), at(17, 30))
+    on_family(m)
+    out = hand(m, m.he_says("Event A is cancelled"), change("gmail", "remove", "Event A"))
+    assert m.gmail.events[EVENT]["status"] == "cancelled" and family_times(m) == ("14:00", "15:00"), out
+    assert said_left(out, m), out
+
+
+def test_a_copy_held_by_an_unfinished_move_is_said_to_stay(m):
+    half_moved_to_tomorrow(m)
+    on_gmail(m, uid="eventb2")
+    out = hand(m, m.he_says("Event A is cancelled"), change("gmail", "remove", "Event A"))
+    assert said_left(out, m) and "didn't finish" in out["said"], out
+
+
+def test_a_day_of_a_series_with_only_a_title_says_its_copy_stays(m):
+    series(m)
+    out = hand(m, m.he_says("move Event A to 4 today"), MOVE)
+    assert family_times(m) == ("14:00", "15:00") and said_left(out, m), out
+
+
+def test_a_whole_series_says_its_linked_copy_stays(m):
+    on_gmail(m)
+    m.gmail.events[EVENT]["recurrence"] = ["RRULE:FREQ=WEEKLY"]
+    on_family(m)
+    m.cc._link(EVENT, COPY_UID)
+    out = hand(m, m.he_says("Event A is cancelled"), change("gmail", "remove", "Event A"))
+    assert FAMILY_PATH + COPY_UID + ".ics" in m.icloud.events and said_left(out, m), out
+
+
+def test_a_copy_that_follows_says_nothing_of_staying(m):
+    on_gmail(m)
+    on_family(m)
+    out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert family_times(m) == ("16:00", "17:30") and not said_left(out, m), out

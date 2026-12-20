@@ -3,8 +3,9 @@
 ## 0.28.9
 
 - **A copy you asked for on Family follows its event.** When you ask Cain to move or take off one of your events on your Gmail calendar, the copy you asked Harness to put on Family (titled with your name) now moves or goes with it in the same change. Before, only copies Harness made on its own followed.
-- **Asking again finishes a copy left behind.** If your event moved but Family refused its copy's move, asking for the same move again moves only the copy. A copy left at its old end time counts as behind too, never as "already at that time".
-- **Only the copy itself follows.** A Family event counts as the copy only when it is tied to your event (moved together before, or your copy's exact title) and is at your event's times, or Harness's own change moved your event from there and stopped before the copy. Never a series, and a change you name on Family touches Family only. If more than one Family event could be the copy, none is changed and you are told.
+- **Asking again can finish a copy left behind.** If Harness moved your event but Family refused its copy's move, asking for the same move again moves only the copy, as long as that first change can still be undone and the copy is still unchanged where it was. If the copy can't be confirmed, you are told it is still behind. A copy left at its old end time counts as behind too, never as "already at that time".
+- **Only the copy itself follows.** A Family event counts as the copy only when it is tied to your event (moved together before, or your copy's exact title) and is at your event's times, or Harness's own change moved your event from there and stopped before the copy. Only a change to one day of one event takes it along: never a series, never a change to several days, and a change you name on Family touches Family only. If more than one Family event could be the copy, none is changed and you are told.
+- **You are told when the copy stays.** When a copy tied to your event doesn't follow (other times, a series, a change to several days, a link that clashes), the change says it was left where it is.
 
 ## 0.28.8
 

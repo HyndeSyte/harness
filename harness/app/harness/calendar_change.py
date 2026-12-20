@@ -6848,17 +6848,19 @@ class CalendarChange:
         day of one only by a link to that very day. When an event or a copy could pair more than one way, none
         pairs, and the Gmail event is marked (`twins`) so the change says so. Review round 1: `one`, the
         change acts on one day only; for any change that acts on more (a series, several days), nothing pairs, and a
-        Gmail event with a copy tied to it is marked (`left`) so the change says the copy stays."""
+        Gmail event with a copy tied to it is marked (`left`) so the change says the copy stays. So is one whose tied
+        copy (by a link, a clashing link or the title) doesn't pair for any other reason: never silent."""
         def timed(x: Found) -> bool:
             return isinstance(x.start, datetime) and isinstance(x.end, datetime)
 
         def gid_of(g: Found) -> str:
             return str(g.raw.get("id") or "") if isinstance(g.raw, dict) else ""
-        events = [g for g in gmail if not g.block and timed(g) and gid_of(g) and not g.raw.get("recurrence")]
+        events = [g for g in gmail if not g.block and timed(g) and gid_of(g)]
         copies = [f for f in family if not f.copy_of and not f.repeats and not f.instance and timed(f)
                   and f.series.startswith("hm-")]
         links, stuck = self._links()
         by_uid = {uid: gid for gid, uid in links.items()}
+        named = self._link_rows()                  # every stored link, a clashing one too
         name = (self.name() or "").strip().casefold()
         held = self._unfinished_moves()
         reserved: dict[str, set[str]] = {}
@@ -6868,22 +6870,37 @@ class CalendarChange:
         for f in copies:
             for g in events:
                 gid = gid_of(g)
+                linked = by_uid.get(f.series) == gid
+                titled = bool(name) and f.title.strip().casefold() == f"{name} - {g.title.strip().casefold()}"
+                tied = linked or titled or named.get(gid) == f.series
                 if f.series in reserved and gid not in reserved[f.series]:
                     # Review round 1: a Family event an unfinished move of this App's meant to move with its Gmail
                     # event is that event's, even when that event isn't in this read: never another's, by any title.
+                    if tied:
+                        g.left = g.left or "held"
                     continue
                 if f.series in stuck or gid in stuck:
+                    if tied:
+                        g.left = g.left or "clash"
                     continue
                 if f.series in by_uid or gid in links:
-                    if by_uid.get(f.series) != gid:
+                    if not linked:
                         continue               # linked: only the very event (or day) its link names
-                elif g.repeats or not name or f.title.strip().casefold() != f"{name} - {g.title.strip().casefold()}":
+                elif not titled:
+                    continue
+                elif g.repeats:
+                    g.left = g.left or "series"    # a day of a series: only a link to that very day ties a copy
+                    continue
+                if g.raw.get("recurrence"):
+                    g.left = g.left or "series"    # the series itself never takes a copy of one day
                     continue
                 if not one:
                     g.left = g.left or "wide"      # a change to more than one day never takes a copy of one day
                     continue
                 if (_same_start(f.start, g.start) and _same_start(f.end, g.end)) or self._moved_from(gid, f, g, held):
                     pairs.append((g, f))
+                else:
+                    g.left = g.left or "times"     # review round 1: tied, at other times: it stays, and that is said
         for g, f in pairs:
             if sum(1 for a, b in pairs if a is g or b is f) == 1:
                 f.link = gid_of(g)
@@ -6972,11 +6989,15 @@ class CalendarChange:
     def _links(self) -> tuple[dict[str, str], set[str]]:
         """0.28.9: ({Gmail event id: Family UID}, one to one; every id and UID of a stored link that isn't one to one),
         so neither side of a clash pairs at all, by its link or by a title."""
-        got = {r["key"][len(self.LINK):]: r["value"] for r in self.ledger.db.execute(
-            "SELECT key, value FROM meta WHERE key LIKE ?", (self.LINK + "%",)).fetchall() if r["value"]}
+        got = self._link_rows()
         uids = list(got.values())
         links = {gid: uid for gid, uid in got.items() if gid and uids.count(uid) == 1}
         return links, {x for gid, uid in got.items() if gid not in links for x in (gid, uid) if x}
+
+    def _link_rows(self) -> dict[str, str]:
+        """0.28.9, review round 1: every stored link as kept, {Gmail event id: Family UID}, a clashing one included."""
+        return {r["key"][len(self.LINK):]: r["value"] for r in self.ledger.db.execute(
+            "SELECT key, value FROM meta WHERE key LIKE ?", (self.LINK + "%",)).fetchall() if r["value"]}
 
     def _link(self, gmail_id: str, family_uid: str, db=None) -> bool:
         """0.28.9: keeps the Gmail event's id and its Family copy's UID together, one to one both ways: a Gmail event
@@ -7500,6 +7521,10 @@ class CalendarChange:
 
     LEFT_WORDS = {
         "wide": "this change is to more than one day, and that copy is for one day",
+        "series": "your event is a series or a day of one, and that copy isn't tied to that very day",
+        "clash": "a link I keep between them clashes with another, so I can't be sure it is that copy",
+        "times": "it isn't at your event's times, and nothing of mine moved them apart",
+        "held": "an earlier change of yours that didn't finish is still to move it with another event",
     }
 
     def _pair_notes(self, g: Found) -> list[str]:
