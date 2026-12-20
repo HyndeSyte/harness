@@ -179,9 +179,11 @@ will land, land it as a fast-forward, one at a time.
 
 ### 4.3 What happens to the waiting pull requests
 
-- **265** (side-by-side catch-ups, landing order, change times): land it as it is. Its times file is the
-  baseline this design is measured against, and its side-by-side catch-ups cut today's cost until the
-  lane is installed. The lane then replaces its main-moved fan-out; its times file stays.
+- **265** (side-by-side catch-ups, landing order, change times): held after its third round on Dec 20
+  with six serious findings in run tracking, repair state, pruning and records. It does not land. The
+  lane (4.2) takes over its purpose. Its change-times idea is kept as a small part of piece C, so this
+  design still has a baseline: the times are measured from GitHub's own pull request and check times
+  until the lane records its own.
 - **270 and 271** (the link makes catch-ups; the `Changelog:` line allowance): close as superseded. Their
   reviewed points live on in the lane (4.2) and the stamp check (3.3). The line they protect is removed.
 - **262** (auto-install and one-card designs): close as superseded by section 6, which keeps its safety
@@ -343,7 +345,7 @@ dependency exists, installed in line.
 | --- | --- | --- | --- |
 | A | Change notes and the new `pr` rules, legacy form kept, the stamp check | `.github/scripts/check_pr.py`, `tests/test_check_pr.py`, RELEASING.md | nothing |
 | B | The stamp and `onlyMain`'s note bookkeeping; the drill rule | `link/release.ts`, `link/merge.ts` | the note format (fixed here) |
-| C | The lane: candidate push, pending checks, hand-backs, landing C, the tag | `link/lane.ts`, `link/main.ts` | B, and 265 installed |
+| C | The lane: candidate push, pending checks, hand-backs, landing C, the tag | `link/lane.ts`, `link/main.ts` | B |
 | D | Card from notes; the `install` token kind; Ship job steps 1 and 3 | `link/core.ts`, `ship-token.ts`, `hooks/remote-trigger.ts`, `link/ship-pass.ts` | C |
 | E | Two rounds, the three classes, the class questions, holds name a successor, the design kind | `review/rounds.ts`, `review/core.ts`, Cain's `CLAUDE.md` | nothing |
 | F | Size before build and the size backstop | `hooks/remote-trigger.ts`, `check_pr.py` | A |
