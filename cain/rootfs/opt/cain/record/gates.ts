@@ -12,7 +12,9 @@
 // Fail closed: a gate counts as met only when it is in Done, not open, and its recorded outcome meets
 // the commitment. A gate in Done with no recorded outcome (one that closed before outcomes existed), a
 // gate gone from both tables, or another outcome never makes a dependent ready: it is Blocked, and a
-// keeper note on its sheet and a digest entry say which gate and why, once.
+// keeper note on its sheet and a digest entry say which gate and why, once. What was said is kept in the
+// book (gates.noted), per dependent, commitment and close, so no blocker is ever left unsaid: one from a
+// close made before the wait existed, or before the dependent was open, is said when it is first judged.
 import { createHash } from "node:crypto";
 import { FIRST_DATE_DAYS, ITEM, KID, OUTCOMES, SNOWFLAKE, addDays, dayOf, isOverdue, rowHash,
   type Close, type Commitment, type Commitments, type DigestEntry, type Effect, type GateBook } from "./shared.ts";
@@ -42,7 +44,12 @@ export const gateBookOk = (b: any): boolean => obj(b) && only(b, ["closes", "pas
   && obj(b.closes) && Object.entries(b.closes).every(([k, c]) => id(k) && okClose(c))
   && Array.isArray(b.digest) && b.digest.every(okDigest)
   && (b.past === undefined || (Array.isArray(b.past) && b.past.every((c: any) => okClose(c, ["item", "until"]) && id(c.item) && time(c.until))))
-  && (b.noted === undefined || (Array.isArray(b.noted) && b.noted.every((n: any) => typeof n === "string" && /^[^<]+<[^<]+$/.test(n) && n.split("<").every(id))));
+  && (b.noted === undefined || (Array.isArray(b.noted) && b.noted.every(okNoted)));
+// "<item><<gate><<commitment><<the close it was said for>": that close's time, or why there is none.
+const okNoted = (n: any) => {
+  const p = typeof n === "string" ? n.split("<") : [];
+  return p.length === 4 && id(p[0]) && id(p[1]) && KID.test(p[2]) && (time(p[3]) || ["not-done", "unrecorded"].includes(p[3]));
+};
 
 // ---- Readiness ----
 // "any" for a step made before Cain 0.32.0 (no needs): any recorded outcome meets it.
@@ -67,7 +74,7 @@ export function unmet(s: Commitments, c: Commitment): string | null {
 }
 
 // An item's readiness against all of its gates. Blocked wins: one gate opening never clears another blocker.
-export type Block = { gate: string; kind: "mismatch" | "unrecorded" | "not-done"; why: string };
+export type Block = { gate: string; kind: "mismatch" | "unrecorded" | "not-done"; why: string; c: string };
 export type Readiness = { state: "none" | "waiting" | "blocked" | "ready"; blocks: Block[] };
 export function readiness(s: Commitments, item: string, rec: GateRecord): Readiness {
   const w = waitsOn(s, item, rec.kept);
@@ -78,10 +85,10 @@ export function readiness(s: Commitments, item: string, rec: GateRecord): Readin
     const g = c.step.gate!;
     if (rec.open.has(g)) { waiting = true; continue; }
     if (blocks.some((b) => b.gate === g)) continue;
-    if (!rec.done(g)) blocks.push({ gate: g, kind: "not-done", why: `${g} isn't open and has no row in Done, so it can't be read as closed (${c.id})` });
+    if (!rec.done(g)) blocks.push({ gate: g, kind: "not-done", why: `${g} isn't open and has no row in Done, so it can't be read as closed (${c.id})`, c: c.id });
     else {
       const why = unmet(s, c);
-      if (why) blocks.push({ gate: g, kind: s.gates?.closes[g] ? "mismatch" : "unrecorded", why });
+      if (why) blocks.push({ gate: g, kind: s.gates?.closes[g] ? "mismatch" : "unrecorded", why, c: c.id });
     }
   }
   return { state: blocks.length ? "blocked" : waiting ? "waiting" : "ready", blocks };
@@ -137,12 +144,13 @@ export function settleGates(s: Commitments, closed: { gate: string; outcome?: st
     const r = readiness(s, item, env), e: Effect = { item, did: "waiting", row: "", fp: "" };
     if (r.state === "blocked") {
       e.did = "blocked";
-      // Said once: a block by a gate settled here is new; one by a gate with no recorded outcome, or
-      // gone from Done, is said the first time any dependent of it is judged. A block by an earlier
-      // close's outcome was said when that gate closed.
-      const fresh = r.blocks.filter((b) => installed.has(b.gate) || (b.kind !== "mismatch" && !noted.has(`${item}<${b.gate}`)));
+      // Said once, and never left unsaid: every blocker not yet said for this dependent, commitment and
+      // close is said now, an earlier close's outcome included (it may have closed before this wait
+      // existed, or before the dependent was open, so nothing was said then).
+      const key = (b: Block) => `${item}<${b.gate}<${b.c}<${b.kind === "mismatch" ? book.closes[b.gate].at : b.kind}`;
+      const fresh = r.blocks.filter((b) => !noted.has(key(b)));
       for (const b of fresh) {
-        if (!installed.has(b.gate)) noted.add(`${item}<${b.gate}`);
+        noted.add(key(b));
         book.digest.push({ kind: "blocked", item, gate: b.gate, outcome: book.closes[b.gate]?.outcome ?? null, at: iso });
       }
       if (fresh.length) notes.push({ item, text: `Blocked, not ready: ${fresh.map((b) => b.why).join("; ")}. It keeps its commitments and their dates. It moves on only when each gate it waits on is closed with the outcome it needs, or he releases the commitment.` });

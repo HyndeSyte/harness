@@ -852,6 +852,10 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   const closing = new Map<string, { row: string; outcome?: string }>(), again: string[] = [];
   const recorded: { gate: string; outcome: string; tap: string }[] = [];   // gate-outcome on his tap
   const keptHere = new Set<string>();                 // gate-closed commitments kept by an explicit keep here
+  // One tap, one use: a message an op in this request has accepted is reserved at once, for what it counted
+  // for, so no later op here counts it again, whatever the order (a keep, a release, a gate's outcome).
+  const tapsHere = new Map<string, string>();
+  const spent = (s: Commitments, msg: string) => usedMessage(s, msg) ?? (tapsHere.has(msg) ? { id: tapsHere.get(msg)! } : undefined);
   // Every item open at any point while this request is planned: rows it added or reopened included.
   // The original open rows, parsed once for the whole plan.
   const origOpen = openRows(tree.read(PENDING_PATH));
@@ -965,12 +969,13 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         if (c.state !== "outstanding") return rejected(`${o.op} ${id}: ${c.id} is already ${c.state}`);
         if (o.op === "commit-release") {
           // His tap alone releases: on Cain's ask about this item, question the commitment's id, his "Release it".
-          const used = usedMessage(s, o.tap);
+          const used = spent(s, o.tap);
           if (used) return rejected(`commit-release ${id}: that tap already counted for ${used.id}`);
           const a = answer(o.tap, c, { tap: true, label: RELEASE_LABEL, question: c.id });
           if ("why" in a) return a.retry ? conflict(`commit-release ${id}: ${a.why}`) : rejected(`commit-release ${id}: ${a.why}`);
           c.state = "released";
           c.released = { at: iso, message: o.tap };
+          tapsHere.set(o.tap, c.id);
           released.add(id);
         } else {
           const e = o.evidence;
@@ -986,12 +991,13 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
             ev = { type: "gate-closed", gate: g };
           } else {
             if (e.type === "owner-answer" && !c.step.question) return rejected(`keep ${id}: ${c.id} names no question, so no answer is bound to it; re-date it with its question`);
-            const used = usedMessage(s, e.message);
+            const used = spent(s, e.message);
             if (used) return rejected(`keep ${id}: that answer already counted for ${used.id}`);
             const a = e.type === "owner-answer"
               ? answer(e.message, c, { tap: false, question: c.step.question! })
               : answer(e.message, c, { tap: true, label: DONE_LABEL, question: c.id });
             if ("why" in a) return a.retry ? conflict(`keep ${id}: ${a.why}`) : rejected(`keep ${id}: ${a.why}`);
+            tapsHere.set(e.message, c.id);
             ev = e.type === "owner-answer" ? { type: "owner-answer", message: e.message, via: a.via, ...(a.label ? { label: a.label } : {}) }
               : { type: "owner-tap", message: e.message, label: a.label! };
           }
@@ -1018,12 +1024,13 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       if (was?.outcome) return rejected(`gate-outcome ${id}: its outcome is already recorded (${was.outcome}); undoing a close isn't built yet`);
       const waiting = dependents(store, id, pendOpen);
       if (!waiting.length) return rejected(`gate-outcome ${id}: no open item waits on it, so its outcome isn't needed`);
-      const used = usedMessage(store, o.tap) ?? (recorded.some((r) => r.tap === o.tap) ? { id: "another outcome" } : undefined);
+      const used = spent(store, o.tap);
       if (used) return rejected(`gate-outcome ${id}: that tap already counted for ${used.id}`);
       let a = outcomeTap(link, o.tap, id, o.outcome, waiting);
       if ("why" in a && !reread && ctx.relink) { reread = true; link = ctx.relink(); a = outcomeTap(link, o.tap, id, o.outcome, waiting); }
       if ("why" in a) return a.retry ? conflict(`gate-outcome ${id}: ${a.why}`) : rejected(`gate-outcome ${id}: ${a.why}`);
       recorded.push({ gate: id, outcome: o.outcome, tap: o.tap });
+      tapsHere.set(o.tap, `${id}'s outcome`);
       continue;
     }
 

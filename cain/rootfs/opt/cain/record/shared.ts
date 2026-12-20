@@ -68,5 +68,6 @@ export type PastClose = Close & { item: string; until: string };
 // opened, or blocked by a gate. outcome is the gate's outcome when the entry was made, never looked up
 // later; null when its outcome was never recorded (or the gate isn't in Done).
 export type DigestEntry = { kind: "opened" | "blocked"; item: string; gate: string; outcome: string | null; at: string };
-// noted: "<item><<gate>" for each block by a gate with no recorded outcome already said on the item's sheet.
+// noted: "<item><<gate><<commitment><<close>" for each block already said on the item's sheet and in the digest,
+// the close being its time (a recorded outcome that doesn't meet the commitment), or "unrecorded" or "not-done".
 export type GateBook = { closes: Record<string, Close>; past?: PastClose[]; digest: DigestEntry[]; noted?: string[] };

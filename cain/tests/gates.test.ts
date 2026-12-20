@@ -311,3 +311,44 @@ describe("the first outside review's fixes", () => {
     expect(readFileSync(new URL("../rootfs/opt/cain/record/gates.ts", import.meta.url), "utf8")).not.toMatch(/from "\.\/core\.ts"/);
   });
 });
+
+describe("the second outside review's fixes", () => {
+  test("1: one tap, one use: a tap a request accepts is reserved at once, so no other op in it counts it again, in either order", () => {
+    const TAP = "1312345678901234567";
+    // P44 waits on P33 (closed before outcomes), and also holds an owner-answer bound to the same ask's question.
+    const f0 = { ...waits({ step: { type: "owner-answer", text: "how P33 ended", question: "outcome-P33" }, waits: "owner", class: "owner" }), [PENDING_PATH]: toDone(PENDING, "P33") };
+    const link = { messages: { [TAP]: { kind: "ask", item: "P44", question: "outcome-P33", outcome: "answered", label: "Done", posted: AT.getTime() - 60_000 } } };
+    const outcome = { op: "gate-outcome", item: "P33", outcome: "done", tap: TAP };
+    const keepIt = { op: "keep", item: "P44", commitment: "K2", evidence: { type: "owner-answer", message: TAP } };
+    // Each alone goes through: the same tap would satisfy both.
+    expect(run([outcome], f0, AT, link).state).toBe("ok");
+    expect(run([keepIt], f0, AT, link).state).toBe("ok");
+    // Together, in either order: the second is refused, and the whole request applies nothing.
+    const a = run([outcome, keepIt], f0, AT, link);
+    expect(a).toMatchObject({ state: "rejected", reason: expect.stringContaining("keep P44: that answer already counted for P33's outcome") });
+    expect(a.writes).toBeUndefined();
+    const b = run([keepIt, outcome], f0, AT, link);
+    expect(b).toMatchObject({ state: "rejected", reason: expect.stringContaining("gate-outcome P33: that tap already counted for K2") });
+    expect(b.writes).toBeUndefined();
+  });
+
+  test("2: no silent block: a mismatch from a close made before the wait existed is said on the dependent's sheet and in the digest, once", () => {
+    // P33 closes failed while nothing waits on it.
+    const empty = { [PENDING_PATH]: PENDING, [COMMITMENTS_PATH]: JSON.stringify({ format: 1, next: 1, list: [] }) };
+    const closed = after([close("P33", "failed")], empty);
+    expect(st(closed).gates!.closes.P33).toMatchObject({ outcome: "failed" });
+    // Afterwards P44 gets a gate-closed commitment on P33 and one on P11 (and one on P50, a third gate).
+    const pend = closed[PENDING_PATH].replace(/^(\| P44 .*\n)/m, "$1| P50 | Another gate | Build | x | | x | Dec 1 |\n");
+    const f0 = { ...withBook(waits(gate("P11"), gate("P50")), st(closed).gates), [PENDING_PATH]: pend };
+    const one = after([close("P11", "done")], f0);
+    expect(ready(one)).toBe("blocked");
+    const note = one[notesPath("P44")];
+    expect(note).toContain("Blocked, not ready: P33 closed failed, and K1 needs done");
+    expect(note.split("P33 closed failed").length).toBe(2);
+    expect(gateDigest(st(one))).toEqual({ opened: [], blocked: [{ item: "P44", gate: "P33", outcome: "failed" }] });
+    // Judged again when another gate closes: said once.
+    const two = after([close("P50", "done")], one);
+    expect(two[notesPath("P44")]).toBe(note);
+    expect(gateDigest(st(two)).blocked).toEqual([{ item: "P44", gate: "P33", outcome: "failed" }]);
+  });
+});
