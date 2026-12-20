@@ -12,20 +12,22 @@ import { emptyRounds } from "../rootfs/opt/cain/review/rounds";
 import { MIN, PR, rig, SHA1, SHA2 } from "./link-rig";
 import { runBounded } from "../rootfs/opt/cain/link/spawn";
 
-const pr = (n: number) => `https://github.com/HyndeSyte/harness/pull/${n}`;
+// Review round 2, point 4: every key is the canonical address (owner and repository lower-cased).
+const pr = (n: number) => `https://github.com/hyndesyte/harness/pull/${n}`;
+const PRC = PR.toLowerCase();
 const SHA3 = "3".repeat(40), SHA4 = "4".repeat(40);
 const snap = (m: any) => JSON.parse(JSON.stringify(m));
-function waitingAt(o: { now: { t: number }; cap?: string[]; clash?: Clash[] | null; pulls?: Record<string, Pull | null>; landed?: string[] }) {
+function waitingAt(o: { now: { t: number }; cap?: string[]; clash?: Clash[] | null; pulls?: Record<string, Pull | null>; landed?: string[]; main?: { sha: string | null } }) {
   const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
   const log = changeLog(file, () => {});
-  const w = new Waiting({ log, now: () => o.now.t, atCap: (p) => (o.cap ?? []).includes(p),
+  const w = new Waiting({ log, now: () => o.now.t, atCap: (p) => (o.cap ?? []).map((x) => x.toLowerCase()).includes(p.toLowerCase()),
     clashes: async () => { if (o.clash === null) throw new Error("git didn't answer"); return { found: o.clash ?? [], unread: [] }; },
-    inMain: async (h) => (o.landed ?? []).includes(h), pull: async (p: string) => (o.pulls ?? auto)[p] ?? null });
+    main: async () => (o.main ? o.main.sha : SHA4), inMain: async (h) => (o.landed ?? []).includes(h), pull: async (p: string) => (o.pulls ?? auto)[o.pulls ? p : p.toLowerCase()] ?? null });
   // Without pulls of its own, GitHub's head is the one each ready or ok end names (review round 1, point 4).
   const auto: Record<string, Pull> = {};
   const command = w.command.bind(w);
   w.command = async (b: any) => {
-    if (!o.pulls && b?.head && (b.what === "ready" || (b.what === "end" && b.result === "ok"))) auto[b.pr] = { head: b.head, state: "open", merged: false, ...(b.branch ? { branch: b.branch } : {}) };
+    if (!o.pulls && b?.head && (b.what === "ready" || (b.what === "end" && b.result === "ok"))) auto[String(b.pr).toLowerCase()] = { head: b.head, state: "open", merged: false, ...(b.branch ? { branch: b.branch } : {}) };
     // An end that names no run ends its newest start (review round 1, point 6, is tested with the run named).
     if (b?.what === "end" && b.run === undefined) b = { ...b, run: log.read().filter((l) => l.pr === b.pr && l.event === "start").pop()?.run };
     return command(b);
@@ -80,8 +82,8 @@ describe("eager catch-ups when main moves", () => {
     const line = r.relayed.find((x) => x.startsWith("Main moved"))!;
     expect(line).toContain(`1. ${pr(8)} on claude/eight (at its review round cap) 2. ${pr(7)} on claude/seven`);
     expect(line).toContain(`up to ${CATCHUPS_AT_ONCE} Builds at once`);
-    expect(line).not.toContain(`${PR} on`);                          // the one that landed isn't caught up
-    expect(log.read().filter((l) => l.pr === PR).map((l) => l.event)).toEqual(["card", "tapped", "landed", "main"]);
+    expect(line).not.toContain(`${PRC} on`);                          // the one that landed isn't caught up
+    expect(log.read().filter((l) => l.pr === PRC).map((l) => l.event)).toEqual(["card", "tapped", "landed", "main"]);
   });
 
   test("at most three run at once; each end is kept with its result and names the next to start", async () => {
@@ -135,7 +137,7 @@ describe("the landing order", () => {
 
   test("a Ship card waits while a clashing change at its cap waits; it goes once that one is dropped or held", async () => {
     const now = { t: Date.UTC(2026, 11, 20, 15) };
-    const { w } = waitingAt({ now, cap: [pr(7)], clash: [{ a: PR, b: pr(7), paths: ["cain/rootfs/opt/cain/link/core.ts"] }] });
+    const { w } = waitingAt({ now, cap: [pr(7)], clash: [{ a: PRC, b: pr(7), paths: ["cain/rootfs/opt/cain/link/core.ts"] }] });
     await w.command({ what: "ready", pr: pr(7), head: SHA2 });
     const r = rig({ extra: { waiting: w } });
     await expect(r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })).rejects.toThrow(`${pr(7)} must land first`);
@@ -329,12 +331,12 @@ describe("a change stops waiting", () => {
     now.t = r.t.now;
     const id = ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message;
     await r.tap(snap(r.msg(id)), r.ids(id)[1]);
-    expect(log.read().filter((l) => l.pr === PR).map((l) => [l.event, l.why])).toEqual([["card", undefined], ["drop", "Not now"]]);
+    expect(log.read().filter((l) => l.pr === PRC).map((l) => [l.event, l.why])).toEqual([["card", undefined], ["drop", "Not now"]]);
   });
 
   test("the gate never refuses a card over a capped change that is held, dropped, closed or landed", async () => {
     const now = { t: Date.UTC(2026, 11, 20, 15) };
-    const clash = (b: string) => [{ a: PR, b, paths: ["cain/rootfs/opt/cain/link/core.ts"] }];
+    const clash = (b: string) => [{ a: PRC, b, paths: ["cain/rootfs/opt/cain/link/core.ts"] }];
     const pulls: Record<string, Pull> = { [pr(7)]: open(SHA2) };
     for (const how of ["held", "drop", "closed", "landed", "stranded"] as const) {
       const { w } = waitingAt({ now, cap: [pr(7)], clash: clash(pr(7)), pulls, landed: how === "landed" ? [SHA2] : [] });
@@ -403,7 +405,7 @@ describe("the landing order holds at landing", () => {
     now.t = r.t.now;
     const id = ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message;
     await w.command({ what: "ready", pr: pr(7), head: SHA2 });           // after the card went out
-    clash.push({ a: PR, b: pr(7), paths: ["cain/rootfs/opt/cain/link/core.ts"] });
+    clash.push({ a: PRC, b: pr(7), paths: ["cain/rootfs/opt/cain/link/core.ts"] });
     await r.tap(snap(r.msg(id)), r.ids(id)[0]);
     await r.link.whenLanded();
     expect(r.github.landings).toEqual([]);
@@ -414,14 +416,14 @@ describe("the landing order holds at landing", () => {
 
   test("two capped changes that clash: the one ready later is refused and held, with the line for him", async () => {
     const now = { t: Date.UTC(2026, 11, 20, 15) };
-    const { w, log } = waitingAt({ now, cap: [pr(7), PR], clash: [{ a: PR, b: pr(7), paths: ["cain/rootfs/opt/cain/link/core.ts"] }] });
+    const { w, log } = waitingAt({ now, cap: [pr(7), PR], clash: [{ a: PRC, b: pr(7), paths: ["cain/rootfs/opt/cain/link/core.ts"] }] });
     await w.command({ what: "ready", pr: pr(7), head: SHA2 });
     now.t += MIN;
     await w.command({ what: "ready", pr: PR, head: SHA1 });
     const later = await w.gate(PR, SHA1);
     expect(later.refuse).toContain(`${pr(7)} lands first, and this change is held`);
     expect(later.refuse).toContain("needs a new change made after that one lands");
-    expect(log.read().filter((l) => l.event === "held").map((l) => l.pr)).toEqual([PR]);
+    expect(log.read().filter((l) => l.event === "held").map((l) => l.pr)).toEqual([PRC]);
     expect(await w.gate(pr(7), SHA2)).toEqual({});                     // the one ready first goes
     await w.gate(PR, SHA1);
     expect(log.read().filter((l) => l.event === "held")).toHaveLength(1);
@@ -508,7 +510,7 @@ describe("a landing the record can't keep is heard", () => {
     const log = { add: (...ls: any[]) => { if (broken) throw new Error("disk full"); base.add(...ls); }, read: () => base.read() };
     const landings: string[] = [];
     const w = new Waiting({ log, now: () => now.t, atCap: () => false, clashes: async () => ({ found: [], unread: [] }),
-      inMain: async (h) => landings.includes(h), pull: async (p) => ({ head: p === PR ? SHA1 : SHA2, state: "open", merged: false }) });
+      inMain: async (h) => landings.includes(h), pull: async (p) => ({ head: p.toLowerCase() === PRC ? SHA1 : SHA2, state: "open", merged: false }) });
     const r = rig({ extra: { waiting: w } });
     now.t = r.t.now;
     await w.command({ what: "ready", pr: PR, head: SHA1 });
@@ -517,15 +519,15 @@ describe("a landing the record can't keep is heard", () => {
     broken = true;
     await r.tap(snap(r.msg(id)), r.ids(id)[0]);
     await r.link.whenLanded();
-    const heard = r.relayed.filter((l) => l.includes(`couldn't keep that ${PR} landed`));
+    const heard = r.relayed.filter((l) => l.includes(`couldn't keep that ${PRC} landed`));
     expect(heard).toHaveLength(1);
-    expect(r.logs.some((l) => l.includes(`couldn't keep that ${PR} landed`))).toBe(true);
+    expect(r.logs.some((l) => l.includes(`couldn't keep that ${PRC} landed`))).toBe(true);
     expect(r.relayed.find((l) => l.startsWith("Main moved"))).toContain(pr(7));
     // The record of waiting changes never heard it landed; main has it, so the next read counts it landed.
     broken = false;
     landings.push(SHA1);
-    expect((await w.moved(pr(9), SHA3)).text).not.toContain(PR);
-    expect(w.show().changes.find((c: any) => c.pr === PR)).toMatchObject({ waiting: false, state: "landed" });
+    expect((await w.moved(pr(9), SHA3)).text).not.toContain(PRC);
+    expect(w.show().changes.find((c: any) => c.pr === PRC)).toMatchObject({ waiting: false, state: "landed" });
   });
 
   test("a main-moved notice that can't be worked out reaches Cain in one line", async () => {
@@ -614,7 +616,7 @@ describe("every head kept is GitHub's", () => {
     const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
     const log = changeLog(file, () => {});
     let n = 0;
-    const w = new Waiting({ log, now: () => now.t, atCap: () => false, pull: async (p) => pulls[p] ?? null, runId: () => `run${++n}`,
+    const w = new Waiting({ log, now: () => now.t, atCap: () => false, pull: async (p) => pulls[p] ?? null, runId: () => `run${++n}`, main: async () => SHA4,
       clashes: async (heads) => { seen.push(heads.map((h) => h.head)); return { found: [], unread: [] }; } });
     return { now, pulls, log, w, seen };
   };
@@ -681,7 +683,7 @@ describe("a change is landed only once its landing is confirmed", () => {
     const main = new Set<string>();
     const file = join(dir, "changes.jsonl");
     const w = new Waiting({ log: changeLog(file, () => {}), now: () => now.t, atCap: () => false, clashes: async () => ({ found: [], unread: [] }),
-      inMain: async (h) => main.has(h), pull: async (p) => ({ head: p === PR ? SHA1 : SHA2, state: "open", merged: false }) });
+      main: async () => SHA4, inMain: async (h) => main.has(h), pull: async (p) => ({ head: p.toLowerCase() === PRC ? SHA1 : SHA2, state: "open", merged: false }) });
     const r = rig({ extra: { waiting: w } });
     now.t = r.t.now;
     await w.command({ what: "ready", pr: PR, head: SHA1 });
@@ -692,12 +694,12 @@ describe("a change is landed only once its landing is confirmed", () => {
     await r.tap(snap(r.msg(id)), r.ids(id)[0]);
     await r.link.whenLanded();
     expect(landings.before(SHA1)).toBe(SHA4);
-    expect(w.show().changes.find((c: any) => c.pr === PR)).toMatchObject({ waiting: true, state: "waiting" });
+    expect(w.show().changes.find((c: any) => c.pr === PRC)).toMatchObject({ waiting: true, state: "waiting" });
     expect((await w.command({ what: "start", pr: PR })).status).toBe("started");
-    expect((await w.moved(pr(9), SHA3)).text).toContain(PR);
+    expect((await w.moved(pr(9), SHA3)).text).toContain(PRC);
     // Once main has it, it is landed.
     main.add(SHA1);
-    expect((await w.moved(pr(10), SHA4)).text).not.toContain(PR);
+    expect((await w.moved(pr(10), SHA4)).text).not.toContain(PRC);
   });
 
   test("the link counts a landing only from main on GitHub, never from the landings record kept before the push", () => {
@@ -738,5 +740,65 @@ describe("a failed catch-up waits on its repair by hand", () => {
     await w.moved(pr(2), SHA4);
     now.t += MIN;
     expect((await w.command({ what: "end", pr: pr(8), result: "ok", head: SHA3 })).said).toContain(`Start the next catch-up now: ${pr(6)}`);
+  });
+});
+
+// Review round 2, point 4: a run's identity holds when GitHub can't answer, and one key per pull request.
+describe("run identity when GitHub can't answer", () => {
+  test("start with no readable main is refused, and nothing is written", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const main = { sha: null as string | null };
+    const { w, log } = waitingAt({ now, main });
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    const n = log.read().length;
+    expect(await w.command({ what: "start", pr: pr(6) })).toMatchObject({ status: "refused", said: expect.stringContaining("main on GitHub couldn't be read") });
+    expect(log.read()).toHaveLength(n);
+    main.sha = SHA4;
+    expect((await w.command({ what: "start", pr: pr(6) })).status).toBe("started");
+  });
+
+  test("an ok end whose main can't be read is still behind until a later read finds main where it targeted", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const main = { sha: SHA4 as string | null };
+    const { w, log } = waitingAt({ now, main });
+    for (const n of [6, 7, 8]) await w.command({ what: "ready", pr: pr(n), head: SHA1 });
+    now.t += MIN;
+    for (const n of [6, 7, 8]) await w.command({ what: "start", pr: pr(n) });
+    now.t += MIN;
+    main.sha = null;
+    const e6 = await w.command({ what: "end", pr: pr(6), result: "ok", head: SHA2 });
+    expect(e6.said).toContain("main on GitHub couldn't be read");
+    expect(log.read().pop()).toMatchObject({ event: "end", result: "ok", unverified: true });
+    expect(changesOf(log.read()).changes.get(pr(6))).toMatchObject({ stale: true });
+    // Another end while main still can't be read names it as behind.
+    expect((await w.command({ what: "end", pr: pr(7), result: "failed", why: "x" })).said).toContain(`Start the next catch-up now: ${pr(6)}`);
+    // Main read again, where 6's catch-up targeted: it was caught up after all, and is named no more.
+    main.sha = SHA4;
+    expect((await w.command({ what: "end", pr: pr(8), result: "failed", why: "x" })).said).not.toContain(pr(6));
+    expect(log.read().filter((l) => l.event === "checked").map((l) => l.pr)).toEqual([pr(6)]);
+    expect(changesOf(log.read()).changes.get(pr(6))).toMatchObject({ stale: false, caughtUp: expect.any(Number) });
+  });
+
+  test("an ok end read while main is elsewhere stays behind", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const main = { sha: SHA4 as string | null };
+    const { w, log } = waitingAt({ now, main });
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    await w.command({ what: "start", pr: pr(6) });
+    main.sha = null;
+    await w.command({ what: "end", pr: pr(6), result: "ok", head: SHA2 });
+    main.sha = SHA3;
+    expect((await w.command({ what: "start", pr: pr(6) })).status).toBe("started");
+    expect(log.read().filter((l) => l.event === "checked")).toEqual([]);
+  });
+
+  test("a pull request's address is one key whatever the case of its owner and repository", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w, log } = waitingAt({ now });
+    await w.command({ what: "ready", pr: "https://github.com/HYNDESYTE/Harness/pull/6", head: SHA1 });
+    w.track("card", "https://github.com/HyndeSyte/HARNESS/pull/6", { head: SHA1 });
+    expect((await w.command({ what: "start", pr: "https://github.com/hyndesyte/harness/pull/6" })).status).toBe("started");
+    expect(log.read().map((l) => [l.event, l.pr])).toEqual([["ready", pr(6)], ["card", pr(6)], ["start", pr(6)]]);
+    expect(w.show().changes).toHaveLength(1);
   });
 });

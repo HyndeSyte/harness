@@ -15,12 +15,15 @@ import { effectiveCap, type Grants } from "../review/grants";
 
 export const CATCHUPS_AT_ONCE = 3;
 export const CATCHUP_LOST_MS = 2 * 3_600_000;   // a start with no end this long counts as lost: it holds no slot
-export const EVENTS = ["ready", "card", "tapped", "start", "end", "landed", "installed", "held", "drop", "main"] as const;
+export const EVENTS = ["ready", "card", "tapped", "start", "end", "landed", "installed", "held", "drop", "main", "checked"] as const;
 export type Event = typeof EVENTS[number];
 export type Line = { at: string; event: Event; pr: string; head?: string; branch?: string; result?: "ok" | "failed"; why?: string;
-  run?: string; target?: string; behind?: boolean };   // review round 1, point 6: a catch-up's id, the main it targets, and main moving during it
+  run?: string; target?: string; behind?: boolean;   // review round 1, point 6: a catch-up's id, the main it targets, and main moving during it
+  unverified?: boolean };                             // review round 2, point 4: an ok end whose main couldn't be read (a later "checked" line settles it)
 export type Clash = { a: string; b: string; paths: string[] };
 const PULL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)$/;
+// Review round 2, point 4: one key per pull request, whatever the case of its owner and repository.
+export const canon = (pr: string) => { const m = PULL.exec(pr); return m ? `https://github.com/${m[1].toLowerCase()}/${m[2].toLowerCase()}/pull/${Number(m[3])}` : pr; };
 const SHA = /^[0-9a-f]{40}$/;
 const BRANCH = /^claude\/[A-Za-z0-9._-]+$/;
 const HEADED = new Set<Event>(["ready", "card", "tapped", "start", "end", "landed", "installed"]);
@@ -29,7 +32,7 @@ const HEADED = new Set<Event>(["ready", "card", "tapped", "start", "end", "lande
 export type Change = { pr: string; head?: string; branch?: string; waiting: boolean; state?: "waiting" | "held" | "dropped" | "landed"; ready?: number; card?: number; tapped?: number;
   landed?: number; installed?: number; held?: number; run?: Run; caughtUp?: number; stale?: boolean; repair?: boolean;
   fresh?: number; runs?: Run[]; events?: { event: Event; at: number; why?: string }[] };
-export type Run = { id?: string; target?: string; start: number; end?: number; result?: "ok" | "failed"; why?: string; behind?: boolean };
+export type Run = { id?: string; target?: string; start: number; end?: number; result?: "ok" | "failed"; why?: string; behind?: boolean; unverified?: boolean };
 
 // Kept as merge.ts landingLog keeps landings; a cut-off last line is cut away, and a line that doesn't read is
 // skipped: these are times, and one bad line never hides the rest. Review round 1, point 4: compacted on write,
@@ -97,8 +100,9 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
   for (const l of lines) {
     const t = Date.parse(l.at);
     if (l.event === "main") { moved = Math.max(moved, t); continue; }
-    const c = changes.get(l.pr) ?? { pr: l.pr, waiting: false, runs: [], events: [] };
-    changes.set(l.pr, c);
+    const key = canon(l.pr);
+    const c = changes.get(key) ?? { pr: key, waiting: false, runs: [], events: [] };
+    changes.set(key, c);
     // Review round 2, point 1: a head or branch is taken only from a line whose head GitHub vouched for (a command
     // checked it with the link's own read) or the link's own card, tap and landing; never a held or drop line.
     if (HEADED.has(l.event) && (l.event !== "end" || l.result === "ok")) { if (l.head) c.head = l.head; if (l.branch) c.branch = l.branch; }
@@ -120,13 +124,17 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
       c.runs.push(c.run);
     }
     else if (l.event === "end" && c.run && !c.run.end && (l.run ?? null) === (c.run.id ?? null)) {
-      Object.assign(c.run, { end: t, result: l.result, ...(l.why ? { why: l.why } : {}), ...(l.behind ? { behind: true } : {}) });
+      Object.assign(c.run, { end: t, result: l.result, ...(l.why ? { why: l.why } : {}), ...(l.behind ? { behind: true } : {}), ...(l.unverified ? { unverified: true } : {}) });
       // An ok end while main moved under it is still behind: offered again (review round 1, point 6).
-      if (l.result === "ok" && l.behind) c.stale = true;
+      if (l.result === "ok" && (l.behind || l.unverified)) c.stale = true;
       else if (l.result === "ok") { c.caughtUp = t; c.stale = false; }
       // Review round 2, point 3: a failed catch-up waits on its merge by hand (and its review round): no catch-up is
       // suggested for it until a verified ready, or an explicit start, clears it.
       else if (l.result === "failed") c.repair = true;
+    }
+    // Review round 2, point 4: a later read of main found it where that ok end's catch-up targeted: caught up after all.
+    else if (l.event === "checked" && c.run?.unverified && c.run.end && (l.run ?? null) === (c.run.id ?? null)) {
+      c.run.unverified = false; c.caughtUp = c.run.end; c.stale = false;
     }
   }
   return { changes, moved };
@@ -266,8 +274,21 @@ export class Waiting {
     return out;
   }
 
+  // Review round 2, point 4: an ok end kept while main couldn't be read is caught up only once a later read of main finds
+  // it where that catch-up targeted, with no landing since it started: then a "checked" line says so. true: caught up.
+  private async verify(c: Change, moved: number, mainNow?: string | null): Promise<boolean> {
+    const r = c.run;
+    if (!r?.unverified || !r.target || moved > r.start || !this.d.main) return false;
+    const m = mainNow !== undefined ? mainNow : await this.d.main().catch(() => null);
+    if (!m || m !== r.target) return false;
+    this.d.log.add({ at: new Date(this.d.now()).toISOString(), event: "checked", pr: c.pr, ...(r.id ? { run: r.id } : {}) });
+    r.unverified = false; c.caughtUp = r.end; c.stale = false;
+    return true;
+  }
+
   // A time kept by the link itself (card, tapped, landed, main): never stops what it times.
-  track(event: Event, pr: string, extra: Partial<Line> = {}): void {
+  track(event: Event, raw: string, extra: Partial<Line> = {}): void {
+    const pr = canon(raw);
     try { this.d.log.add({ at: new Date(this.d.now()).toISOString(), event, pr, ...extra }); }
     catch (e) { this.d.note?.(`couldn't keep a ${event} time for ${pr}: ${String(e).slice(0, 80)}`); }
   }
@@ -297,7 +318,8 @@ export class Waiting {
   // the clashes among them. null when nothing waits.
   // Review round 1, point 7: a landing that can't be kept is said back (failed), for the link to tell Cain as well as
   // log; it is counted landed once its head is read in main.
-  async moved(landed: string, head: string): Promise<{ text: string | null; failed?: string }> {
+  async moved(raw: string, head: string): Promise<{ text: string | null; failed?: string }> {
+    const landed = canon(raw);
     const at = new Date(this.d.now()).toISOString();
     let failed: string | undefined;
     try { this.d.log.add({ at, event: "landed", pr: landed, head }, { at, event: "main", pr: landed, head }); }
@@ -331,7 +353,8 @@ export class Waiting {
   // Review round 1, point 5: run again inside the landing itself, so the order holds at landing, not only at card
   // time. Two changes at their cap that clash: the one ready first lands first, and the later one is refused and
   // held (written here), since no round is left to review its catch-up by hand: it needs a new change.
-  async gate(pr: string, head: string, signal?: AbortSignal): Promise<{ refuse?: string; unchecked?: string }> {
+  async gate(raw: string, head: string, signal?: AbortSignal): Promise<{ refuse?: string; unchecked?: string }> {
+    const pr = canon(raw);
     const { changes } = this.state();
     const mine = this.d.atCap(pr) === true;
     const me = changes.get(pr);
@@ -367,9 +390,9 @@ export class Waiting {
   private async commandNow(b: any): Promise<{ status: string; said: string; changes?: unknown[]; run?: string }> {
     const what = String(b?.what ?? "");
     if (what === "show") return this.show();
-    const pr = String(b?.pr ?? "").trim();
-    const pm = PULL.exec(pr);
+    const pm = PULL.exec(String(b?.pr ?? "").trim());
     if (!pm) return { status: "refused", said: "--pr takes the pull request's address" };
+    const pr = canon(pm[0]);
     const repo = this.d.repo ?? "HyndeSyte/harness";
     if (`${pm[1]}/${pm[2]}`.toLowerCase() !== repo.toLowerCase()) return { status: "refused", said: `keeper.sh change is only for pull requests in ${repo}` };
     const head = b?.head ? String(b.head).trim().toLowerCase() : "";
@@ -420,9 +443,13 @@ export class Waiting {
           const busy = [...changes.values()].filter((x) => x.pr !== pr && running(x, now));
           if (busy.length >= CATCHUPS_AT_ONCE)
             return { status: "refused", said: `${busy.length} catch-ups run now (${busy.map((x) => x.pr).join(", ")}): start this one when one of them ends; that end's answer names it.` };
-          const id = this.d.runId?.() ?? randomBytes(6).toString("hex");
+          // Review round 2, point 4: a run's identity holds only with the main it targets; no readable main, no start.
           const target = this.d.main ? await this.d.main().catch(() => null) : null;
-          keep({ event: "start", ...extra, run: id, ...(target && SHA.test(target) ? { target } : {}) });
+          if (!target || !SHA.test(target)) return { status: "refused", said: "main on GitHub couldn't be read, so the main this catch-up targets can't be kept: try again in a minute" };
+          if (c?.run?.unverified && (await this.verify(c, this.state().moved, target)))
+            return { status: "refused", said: "It is caught up already: main is still the one its last catch-up targeted (read now), so no catch-up is needed." };
+          const id = this.d.runId?.() ?? randomBytes(6).toString("hex");
+          keep({ event: "start", ...extra, run: id, target });
           return { status: "started", run: id, said: `Started: run ${id}${target ? `, catching up with main at ${target}` : ""}. Run its Build now, and when its report comes end it with --run ${id}.` };
         }
         case "end": {
@@ -440,14 +467,22 @@ export class Waiting {
           // A change at its cap whose catch-up failed is held in the same write: it can't be caught up by hand.
           // Main moved while it ran (a landing since its start, or GitHub's main isn't the one it caught up with): it is
           // still behind, and offered again.
-          const mainNow = result === "ok" && c.run.target && this.d.main ? await this.d.main().catch(() => null) : null;
+          const mainNow = result === "ok" && this.d.main ? await this.d.main().catch(() => null) : null;
           const stale = result === "ok" && (this.state().moved > c.run.start || (!!mainNow && mainNow !== c.run.target));
-          const endLine = { at: new Date(now).toISOString(), pr, event: "end" as const, result, ...extra, ...(why ? { why } : {}), run: runId, ...(stale ? { behind: true } : {}) };
+          // Review round 2, point 4: main unread (or a run with no target) can't vouch it is caught up: still behind until a
+          // later read of main finds it where the run targeted.
+          const unverified = result === "ok" && !stale && (!mainNow || !SHA.test(mainNow) || !c.run.target);
+          const endLine = { at: new Date(now).toISOString(), pr, event: "end" as const, result, ...extra, ...(why ? { why } : {}), run: runId,
+            ...(stale ? { behind: true } : {}), ...(unverified ? { unverified: true } : {}) };
           if (result === "failed" && capped) this.d.log.add(endLine, { at: endLine.at, pr, event: "held", why: `its catch-up failed: ${why}` });
           else this.d.log.add(endLine);
           const after = this.state();
-          const next = order([...after.changes.values()].filter((x) => behind(x, after.moved) && !running(x, now) && x.pr !== pr), this.d.atCap)[0];
+          const cands = [...after.changes.values()].filter((x) => behind(x, after.moved) && !running(x, now) && x.pr !== pr);
+          for (const x of cands) if (x.run?.unverified) await this.verify(x, after.moved);
+          const next = order(cands.filter((x) => behind(x, after.moved)), this.d.atCap)[0];
           const nextLine = next ? ` Start the next catch-up now: ${next.pr}${next.branch ? ` on ${next.branch}` : ""}.` : "";
+          if (unverified)
+            return { status: "ok", said: `Kept, but main on GitHub couldn't be read, so whether ${head} is caught up isn't known: it counts as still behind until a later read of main finds it where this catch-up targeted. No card until then; start its catch-up again if an end or a main-moved line names it.${nextLine}` };
           if (result === "ok" && stale)
             return { status: "ok", said: `Kept, but main moved while it ran, so ${head} is still behind main: start its catch-up again now (keeper.sh change start), and no card until that one ends.${nextLine}` };
           if (result === "ok") return { status: "ok", said: `Kept: caught up at ${head}. Show its card on its newest review once its checks pass.${nextLine}` };
