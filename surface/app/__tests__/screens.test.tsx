@@ -408,10 +408,9 @@ describe("moving needs proof, on every screen", () => {
 
   test("unknown history has its own title and chip; a parked item with a recent hold stays Parked", () => {
     const at = (ms: number) => new Date(now.getTime() + ms).toISOString();
-    const moved: Record<string, string> = { F2: at(DAY), F3: at(-3_600_000) };
-    const b = fixture({ items: makeFixture(now).items.map((i) => (moved[i.id] ? { ...i, last_moved: moved[i.id] } : i)) });
-    // A time with no offset never gets through toBoard (it is dropped and counted); set on the board as drawn.
-    set({ ...b, items: b.items.map((i) => (i.id === "F4" ? { ...i, last_moved: "2026-11-15T14:02:00" } : i)) });
+    // F4's last move has no offset: it stays on the board (toBoard keeps it) and can't be checked.
+    const moved: Record<string, string> = { F2: at(DAY), F3: at(-3_600_000), F4: "2026-11-15T14:02:00" };
+    set(fixture({ items: makeFixture(now).items.map((i) => (moved[i.id] ? { ...i, last_moved: moved[i.id] } : i)) }));
     show(<InMotion />);
     const ids = screen.getAllByTestId(/^(row-|sec-)/).map((n) => n.getAttribute("data-testid"));
     expect(ids).toEqual(["sec-list", "row-F6", "sec-still", "row-F5", "row-F7", "row-F3", "sec-unknown", "row-F2", "row-F4"]);

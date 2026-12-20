@@ -6,6 +6,7 @@ import { canonical, hex, toBase64 } from "../../shared/canonical";
 import { SIGNED_FIELDS_V4 } from "../../shared/v4";
 import { SIGNED_FIELDS_V7 } from "../../shared/v7";
 import { makeFixture } from "../src/dev/fixture";
+import { movedLine, UNCHECKED, unchecked } from "../src/model";
 import { check, loadSnapshot, signedBytesV4, sortItems, toBoard, verify, wellFormedV4 } from "../src/snapshot";
 
 // Version 4 is signed here with a throwaway key, in the canonical form the exporter uses
@@ -116,13 +117,24 @@ describe("the board", () => {
     expect(b.items.length).toBe(1);
     expect(b.hidden).toBe(6);
   });
-  // Dec 20: toBoard reads a time by the app's own check (time.ts, instant), never by a bare Date.parse,
-  // which reads a time with no offset in this device's zone and differs between engines.
-  test("a time is an instant with its offset, by the app's own check", () => {
-    const at = (last_moved: string) => toBoard({ made_at: "x", items: [{ ...base, last_moved }], themes: [] });
+  // Third follow-ups, item 5: a time toBoard used to keep is kept. One without an offset or with an
+  // impossible date stays on the board and is can't be checked by the proof (time.ts, instant), never dropped
+  // and counted as hidden; only text no Date.parse reads is still left out, as before.
+  test("an item whose last move has no offset stays on the board as can't be checked", () => {
+    const at = (last_moved: string) => toBoard({ made_at: "2026-12-03T14:02:00.000Z", items: [{ ...base, move: "cain", last_moved }], themes: [] });
     expect(at("2026-12-02T14:02:00.000Z").items.length).toBe(1);
     expect(at("2026-12-02T09:02:00.250-05:00").items.length).toBe(1);
-    for (const bad of ["2026-12-02T14:02:00", "2026-02-30T10:00:00Z", "2026-12-02T10:00:00+05:60"]) expect([bad, at(bad).hidden]).toEqual([bad, 1]);
+    for (const kept of ["2026-12-02T14:02:00", "2026-02-30T10:00:00Z"]) {
+      const b = at(kept);
+      expect([kept, b.items.length, b.hidden]).toEqual([kept, 1, 0]);
+      expect([kept, unchecked(b).map((i) => i.id), movedLine(b, b.items[0])]).toEqual([kept, [base.id], UNCHECKED]);
+    }
+    for (const bad of ["garbage", "2026-12-02T10:00:00+05:60"]) expect([bad, at(bad).hidden]).toEqual([bad, 1]);
+  });
+  test("a waiting row whose posted time has no offset is kept", () => {
+    const link = "https://discord.com/channels/@me/100000000000000001/200000000000000001";
+    const b = toBoard({ made_at: "2026-12-03T14:02:00.000Z", items: [], themes: [], waiting: [{ text: "Sight-in slot?", link, posted: "2026-12-03T10:00:00" }] });
+    expect(b.waiting?.length).toBe(1);
   });
   test("every theme is present, zero counts included, and paused is never more than the count", () => {
     const b = toBoard({ made_at: "x", items: [], themes: [{ theme: "checks", count: 2, paused: 9 }] });
