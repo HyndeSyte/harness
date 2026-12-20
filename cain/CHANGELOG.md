@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.30.7
+## 0.31.1
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,17 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.31.0
+
+- First part of "nothing stalls": Cain's record keeper now holds commitments. Each open item can hold promises, each a typed step with a due date, who it waits on (you or Cain) and a class fixed when it is made. Nothing changes in what you see yet: your site, the morning message and the freeze come in later parts.
+- A promise is kept only on proof the keeper checks itself: the item it waited on really closed (in Done, as the change leaves the record), or your own answer to the very question the promise names, as the link recorded your tap or your message. Cain's word never keeps one. Other kinds of step wait for your Done tap, and a sent message waits for a later part.
+- Only your tap releases a promise, and a Release tap counts only for its own promise. After it the keeper asks Cain to name the next step by the next day on your calendar, and that too is kept only by your Done tap. A re-date makes a new promise and the missed one stays missed.
+- An item can't close while a promise on it is still open, however the change closes it: a row added and closed in one go, a rewrite of the whole list, a row moved or renamed. An open item that holds promises always keeps at least one.
+- If the promises file goes missing or loses promises after it existed, the keeper refuses to close items or change promises and says the count can't be worked out, instead of starting from nothing.
+- The overdue count is worked out by the keeper from these promises, counting promises not items, closed items included, and kept in the keeper's status for the check-in, marked out of date while the keeper's rounds fail. Cain reads it with `record.sh overdue`.
+- `record.sh migrate-dry-run` shows what moving every open item onto promises would write, from each item's own date and next step, read from one saved version of the record, and writes nothing. A wrong date like Feb 30 is refused, never a crash.
+- Fixes from the second review: the dry run marks an item as waiting on you when its Who column names you; a Done list with a blank or odd line no longer trips the keeper, and an id written in bold or as a link there counts; the keeper treats a version of the record it can't read as an error, never as no promises; and a round that fails before it reaches GitHub no longer moves its own count of promises on.
 
 ## 0.30.6
 
