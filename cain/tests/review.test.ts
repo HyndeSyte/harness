@@ -460,6 +460,7 @@ describe("runner", () => {
     expect(h.claude).toMatchObject({ ok: true });
     expect(h.perplexity).toMatchObject({ ok: false, kind: "unconfigured" });
     expect(gemini.calls[0].selftest).toBe(true);
+    expect(gemini.calls[0].maxOutputTokens).toBe(2_048);   // Cain 0.31.4: the self-test keeps its own 2,048
     const first = t.relays();
     expect(first).toContain("Review seat Gemini failed its nightly check (auth): key refused: make a new key in Google AI Studio (aistudio.google.com) and put it in the add-on's options (gemini_api_key).");
     expect(first.some((l) => l.includes("OpenAI") && l.includes("ChatGPT sign-in"))).toBe(true);

@@ -103,11 +103,14 @@ SKIP_KINDS = (
                                 "delivery date has changed"],
      "unless": ["return", "returns"]},
     # USDA's GovDelivery list for farm programs (FSA enrollment reminders, state newsletters): bulk mail he
-    # said isn't for his calendar. Any subject: the empty subject word is in every subject, so the sender
-    # alone decides. A person at a county office (someone@usda.gov) isn't this sender and still goes through.
+    # said isn't for his calendar. "address" is a whole sender address, matched exactly against the parsed
+    # From address (0.28.8): a longer local part, a longer domain, or the address quoted in a display name
+    # is another sender. "any_subject" says outright that the sender alone decides (0.28.8; it was an empty
+    # subject word, which only worked because "" is in every string). Both are for built-in kinds only:
+    # mail_skip.json doesn't know them. A person at a county office (someone@usda.gov) still goes through.
     {"name": "USDA farm program mail",
-     "from": ["usdafarmers@public.govdelivery.com"],
-     "subject": [""]},
+     "address": ["usdafarmers@public.govdelivery.com"],
+     "any_subject": True},
 )
 SKIP_FIELDS = ("from", "subject", "unless")
 SKIPPED_META = "mail_skipped"         # {"count", "recent": [{"sender", "subject", "rule"}]}: the status page's
@@ -429,17 +432,24 @@ def marker_placed(text: str, marks) -> bool:
     return not _promotional(lead)
 
 
+def _sender_is(address: str, addresses) -> bool:
+    """Whether the mail's parsed sender address is exactly one of a kind's whole addresses (case ignored)."""
+    return bool(address) and any(address == str(a).strip().casefold() for a in addresses or ())
+
+
 def skipped_kind(sender: str, subject: str, kinds, body=None) -> str:
     """The name of the kind he said no to that this mail is, or "": its sender holds one of the kind's
-    "from" words, its subject one of its "subject" words and none of its "unless" words as a whole word
-    ("returning" isn't "return"); and for a kind with markers, a marker is in the subject or else placed in the
+    "from" words (or its parsed address is exactly one of the kind's "address" entries), its subject one of its
+    "subject" words (any subject at all for a kind marked "any_subject") and none of its "unless" words as a
+    whole word ("returning" isn't "return"); and for a kind with markers, a marker is in the subject or else placed in the
     mail's text where it says what the mail is (marker_placed: a header, or the first block before the order's
     items; never a promotional or quoted section) (`body`: a callable read only then)."""
     who, what = (sender or "").casefold(), (subject or "").casefold()
+    address = parseaddr(sender or "")[1].strip().casefold()
     for k in kinds:
-        if not any(w in who for w in k.get("from") or ()):
+        if not (_sender_is(address, k.get("address")) or any(w in who for w in k.get("from") or ())):
             continue
-        if not any(w in what for w in k.get("subject") or ()):
+        if k.get("any_subject") is not True and not any(w in what for w in k.get("subject") or ()):
             continue
         if any(_has_word(what, w) for w in k.get("unless") or ()):
             continue

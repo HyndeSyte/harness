@@ -60,18 +60,20 @@ export type RunnerConfig = {
 // Cain 0.26.0 review round 2: how long a resumed cut check held by the usage guard waits before it asks the guard again.
 export const CUT_GUARD_RETRY_MS = 30 * 60_000;
 
-// Cain 0.21.0: the Gemini seat's output budget for a fix-only round, which carries every earlier finding and ran
-// out of room at 8,192. Its estimate is checked against the same per-review limit before the call.
-export const GEMINI_FIXES_OUT = 32_768;
-export function maxOutFor(cfg: Pick<RunnerConfig, "maxOut">, seat: SeatName, kind?: string): number {
-  return seat === "gemini" && kind === "fixes" ? Math.max(cfg.maxOut.gemini ?? 0, GEMINI_FIXES_OUT) : cfg.maxOut[seat];
+// Cain 0.21.0: the Gemini seat's output budget, first for a fix-only round, which carries every earlier finding and
+// ran out of room at 8,192. Cain 0.31.4: the same budget on every round kind, since Gemini 3.x counts its thinking
+// toward maxOutputTokens and full rounds of long briefs ran out of room too. Its estimate is checked against the same
+// per-review limit before the call.
+export const GEMINI_OUT = 32_768;
+export function maxOutFor(cfg: Pick<RunnerConfig, "maxOut">, seat: SeatName): number {
+  return seat === "gemini" ? GEMINI_OUT : cfg.maxOut[seat];
 }
 
 export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile" | "termsFile" | "recordQueue" | "relayFile"> = {
   caps: { gemini: 8, perplexity: 4, claude: 30, openaiRuns: 200 },
   reviewLimit: 1.5,
   timeoutS: { openai: 600, gemini: 240, perplexity: 180, claude: 420 },
-  maxOut: { openai: 0, gemini: 8_192, perplexity: 4_000, claude: 16_000 },
+  maxOut: { openai: 0, gemini: GEMINI_OUT, perplexity: 4_000, claude: 16_000 },
   models: { gemini: "gemini-3.8-flash", geminiBig: "gemini-4-argon", perplexity: "perplexity/sonar", claude: "claude-opus-5-5" },
   hourlyS: 3_600, tz: "America/New_York",
   roundCap: DEFAULT_ROUND_CAP, reservePercent: DEFAULT_RESERVE_PERCENT,
@@ -214,7 +216,7 @@ export class Runner {
     return seat === "gemini" ? (b.consequential ? m.geminiBig : m.gemini) : seat === "perplexity" ? m.perplexity : m.claude;
   }
   // Monthly caps per seat, and the per-review limit, checked before every call.
-  capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false, maxOut = this.cfg.maxOut[seat]): Unavailable {
+  capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false, maxOut = maxOutFor(this.cfg, seat)): Unavailable {
     const row = this.ledger()[this.month()]?.[seat];
     if (seat === "openai") {
       return (row?.runs ?? 0) >= this.cfg.caps.openaiRuns ? { kind: "cap", detail: `the monthly cap of ${this.cfg.caps.openaiRuns} Codex runs is reached` } : null;
@@ -771,7 +773,7 @@ export class Runner {
     const b = r.brief!;
     const out = outbound(b, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined,
       r.cut ? { earlier: r.earlier ?? [] } : undefined);   // throws on a wrong kind: nothing is sent
-    const maxOut = maxOutFor(this.cfg, s.seat, r.round_kind);
+    const maxOut = maxOutFor(this.cfg, s.seat);
     const down = this.unavailable(s.seat) ?? this.capCheck(s.seat, out, r.cost_usd, false, maxOut);
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
     s.started_at = this.now().toISOString();
