@@ -27,7 +27,7 @@ const HEADED = new Set<Event>(["ready", "card", "tapped", "start", "end", "lande
 
 // One change as its lines leave it. waiting: made ready or carded, and not landed, held or dropped since.
 export type Change = { pr: string; head?: string; branch?: string; waiting: boolean; state?: "waiting" | "held" | "dropped" | "landed"; ready?: number; card?: number; tapped?: number;
-  landed?: number; installed?: number; held?: number; run?: Run; caughtUp?: number; stale?: boolean;
+  landed?: number; installed?: number; held?: number; run?: Run; caughtUp?: number; stale?: boolean; repair?: boolean;
   fresh?: number; runs?: Run[]; events?: { event: Event; at: number; why?: string }[] };
 export type Run = { id?: string; target?: string; start: number; end?: number; result?: "ok" | "failed"; why?: string; behind?: boolean };
 
@@ -108,13 +108,15 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
       if (!c.waiting) { c.ready = undefined; c.card = undefined; }   // a new waiting period starts afresh
       if (c[l.event] === undefined) c[l.event] = t;
       c.waiting = true; c.state = "waiting"; c.fresh = Math.max(c.fresh ?? 0, t);
+      if (l.event === "ready") c.repair = false;   // review round 2, point 3: a verified ready clears a manual repair
     }
     else if (l.event === "tapped" || l.event === "installed") c[l.event] = t;
     else if (l.event === "landed" || l.event === "held" || l.event === "drop") {
       c.waiting = false; c.state = l.event === "drop" ? "dropped" : l.event; if (l.event !== "drop") c[l.event] = t; c.run = c.run && !c.run.end ? { ...c.run, end: t } : c.run;
       c.events.push({ event: l.event, at: t, ...(l.why ? { why: l.why } : {}) });
     } else if (l.event === "start") {
-      c.waiting = true; c.state = "waiting"; c.run = { start: t, ...(l.run ? { id: l.run } : {}), ...(l.target ? { target: l.target } : {}) };
+      c.waiting = true; c.state = "waiting"; c.repair = false;   // an explicit start is a retry: it clears a manual repair
+      c.run = { start: t, ...(l.run ? { id: l.run } : {}), ...(l.target ? { target: l.target } : {}) };
       c.runs.push(c.run);
     }
     else if (l.event === "end" && c.run && !c.run.end && (l.run ?? null) === (c.run.id ?? null)) {
@@ -122,6 +124,9 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
       // An ok end while main moved under it is still behind: offered again (review round 1, point 6).
       if (l.result === "ok" && l.behind) c.stale = true;
       else if (l.result === "ok") { c.caughtUp = t; c.stale = false; }
+      // Review round 2, point 3: a failed catch-up waits on its merge by hand (and its review round): no catch-up is
+      // suggested for it until a verified ready, or an explicit start, clears it.
+      else if (l.result === "failed") c.repair = true;
     }
   }
   return { changes, moved };
@@ -129,7 +134,7 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
 
 const running = (c: Change, now: number) => !!c.run && !c.run.end && now - c.run.start < CATCHUP_LOST_MS;
 // Behind main as far as the lines tell: main moved since it was made ready and since its last catch-up.
-const behind = (c: Change, moved: number) => c.waiting && (!!c.stale || moved > Math.max(c.fresh ?? c.ready ?? 0, c.caughtUp ?? 0, c.card ?? 0));
+const behind = (c: Change, moved: number) => c.waiting && !c.repair && (!!c.stale || moved > Math.max(c.fresh ?? c.ready ?? 0, c.caughtUp ?? 0, c.card ?? 0));
 
 // The order they land in: a change at its round cap first, then the oldest ready. So for any clash the
 // change that lands first is the earlier one here.
@@ -306,13 +311,17 @@ export class Waiting {
   private async movedText(landed: string): Promise<string | null> {
     const { changes } = this.state();
     const now = this.d.now();
-    const waiting = order(await this.alive([...changes.values()].filter((c) => c.waiting && c.pr !== landed)), this.d.atCap);
+    const all = await this.alive([...changes.values()].filter((c) => c.waiting && c.pr !== landed));
+    // Review round 2, point 3: a change waiting on its merge by hand isn't caught up by a Build now; it is named apart.
+    const repair = all.filter((c) => c.repair);
+    const waiting = order(all.filter((c) => !c.repair), this.d.atCap);
     if (!waiting.length) return null;
     const { found, unchecked } = await this.clashed(waiting);
     const lines = waiting.map((c, i) => `${i + 1}. ${c.pr}${c.branch ? ` on ${c.branch}` : ""}${this.d.atCap(c.pr) ? " (at its review round cap)" : ""}${running(c, now) ? " (a catch-up already runs: let it end, then start it again)" : ""}`);
     const rank = new Map(waiting.map((c, i) => [c.pr, i]));
     const said = (found.length ? ` Clashes found before landing: ${found.map((c) => clashWords(c, rank.get(c.a)! < rank.get(c.b)! ? c.a : c.b)).join("; ")}.` : "")
-      + (unchecked ? ` The landing order was not checked whole (${unchecked}): they go in this order anyway.` : "");
+      + (unchecked ? ` The landing order was not checked whole (${unchecked}): they go in this order anyway.` : "")
+      + (repair.length ? ` Not caught up now: ${repair.map((c) => c.pr).join(", ")} (its catch-up failed, so it waits on its merge by hand and a fix-only review round, then keeper.sh change ready).` : "");
     return `Main moved: ${landed} landed. Catch up every change still waiting now, side by side, not one after another: up to ${CATCHUPS_AT_ONCE} Builds at once, each exactly RELEASING.md Build step 10 on its own branch, in this order (it is also the order they land in): ${lines.join(" ")}.${said} Run keeper.sh change start --pr <its url> before each Build, and keeper.sh change end --pr <its url> --result ok --head <new head> (or --result failed --why "<why>") when its report comes; then show its card on its newest review.`;
   }
 
@@ -477,7 +486,7 @@ export class Waiting {
     const waiting = all.filter((c) => c.waiting).length;
     const newest = (c: Change) => Math.max(c.ready ?? 0, c.card ?? 0, c.fresh ?? 0, ...(c.events ?? []).map((e) => e.at), ...(c.runs ?? []).map((r) => r.start));
     const list = all.sort((x, y) => newest(y) - newest(x)).slice(0, 30).map((c) => ({
-      pr: c.pr, waiting: c.waiting, state: c.state ?? null, ready: iso(c.ready), card: iso(c.card), tapped: iso(c.tapped), landed: iso(c.landed), installed: iso(c.installed),
+      pr: c.pr, waiting: c.waiting, state: c.state ?? null, ...(c.repair ? { repair: true } : {}), ready: iso(c.ready), card: iso(c.card), tapped: iso(c.tapped), landed: iso(c.landed), installed: iso(c.installed),
       held: iso(c.held), catchup: c.run ? { start: iso(c.run.start), end: iso(c.run.end), result: c.run.result ?? null } : null,
       catchups: (c.runs ?? []).map((r) => ({ run: r.id ?? null, start: iso(r.start), end: iso(r.end), result: r.result ?? null, ...(r.behind ? { behind: true } : {}),
         ...(r.why ? { why: r.why } : {}), minutes: mins(r.start, r.end) })),

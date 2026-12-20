@@ -708,3 +708,35 @@ describe("a change is landed only once its landing is confirmed", () => {
     expect(wiring).toContain("/compare/${head}...main");
   });
 });
+
+// Review round 2, point 3: a failed catch-up waits on its repair by hand.
+describe("a failed catch-up waits on its repair by hand", () => {
+  test("another job's end never names it, until a verified ready or a start clears it", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w } = waitingAt({ now });
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    await w.command({ what: "ready", pr: pr(8), head: SHA3 });
+    now.t += MIN;
+    await w.moved(pr(5), SHA4);
+    now.t += MIN;
+    for (const n of [6, 7, 8]) await w.command({ what: "start", pr: pr(n) });
+    now.t += MIN;
+    expect((await w.command({ what: "end", pr: pr(6), result: "failed", why: "a clash" })).said).not.toContain("Start the next catch-up now");
+    now.t += MIN;
+    await w.moved(pr(4), SHA4);                                          // main moves again: 6 is behind, but waits on its repair
+    now.t += MIN;
+    const e7 = await w.command({ what: "end", pr: pr(7), result: "ok", head: SHA2 });
+    expect(e7.said).not.toContain(pr(6));
+    const t = (await w.moved(pr(3), SHA4)).text!;
+    expect(t).toContain(`Not caught up now: ${pr(6)}`);
+    expect(t).not.toContain(`. ${pr(6)}`);
+    expect(w.show().changes.find((c: any) => c.pr === pr(6))).toMatchObject({ repair: true });
+    // A verified ready clears it: the next end names it again.
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    now.t += MIN;
+    await w.moved(pr(2), SHA4);
+    now.t += MIN;
+    expect((await w.command({ what: "end", pr: pr(8), result: "ok", head: SHA3 })).said).toContain(`Start the next catch-up now: ${pr(6)}`);
+  });
+});
