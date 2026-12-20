@@ -32,9 +32,9 @@ export function makeGit(o: GitOpts) {
     GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null",
     GIT_CONFIG_KEY_1: "core.fsmonitor", GIT_CONFIG_VALUE_1: "false" };
   let made = false;
-  const bounded = (args: string[], ms: number, e: Record<string, string>) => runBounded(
-    o.timeoutBin ? [o.timeoutBin, "-k", "5", String(Math.ceil(ms / 1000)), ...args] : args, e, ms + 10_000);
-  return async (args: string[], g: { ssh?: boolean; timeoutMs?: number; env?: Record<string, string> } = {}): Promise<Ran> => {
+  const bounded = (args: string[], ms: number, e: Record<string, string>, signal?: AbortSignal) => runBounded(
+    o.timeoutBin ? [o.timeoutBin, "-k", "5", String(Math.ceil(ms / 1000)), ...args] : args, e, ms + 10_000, signal);
+  return async (args: string[], g: { ssh?: boolean; timeoutMs?: number; env?: Record<string, string>; signal?: AbortSignal } = {}): Promise<Ran> => {
     if (!made) {
       // Repeating init on a copy that's there is harmless; one that fails is tried again next time.
       try { mkdirSync(o.repoDir, { recursive: true, mode: 0o700 }); }
@@ -45,7 +45,7 @@ export function makeGit(o: GitOpts) {
     }
     // g.env (onlyMain's pinned attributes and config, 0.19.6) is added to the link's own, never replaces it.
     const e = { ...(g.env ?? {}), ...env };
-    return bounded(["git", "-C", o.repoDir, ...args], g.timeoutMs ?? 60_000, g.ssh ? { ...e, GIT_SSH_COMMAND: o.ssh } : e);
+    return bounded(["git", "-C", o.repoDir, ...args], g.timeoutMs ?? 60_000, g.ssh ? { ...e, GIT_SSH_COMMAND: o.ssh } : e, g.signal);
   };
 }
 

@@ -33,7 +33,7 @@ const TESTS_YML = ".github/workflows/tests.yml";
 export interface Git { code: number; out: string; err: string }
 export interface MergeDeps {
   api: (path: string) => Promise<{ status: number; body: any; headers?: Record<string, string> }>;     // GET https://api.github.com<path> (headers lower-cased, where read)
-  git: (args: string[], o?: { ssh?: boolean; timeoutMs?: number; env?: Record<string, string> }) => Promise<Git>;   // env: added to its own (onlyMain's PINNED_ENV)
+  git: (args: string[], o?: { ssh?: boolean; timeoutMs?: number; env?: Record<string, string>; signal?: AbortSignal }) => Promise<Git>;   // env: added to its own (onlyMain's PINNED_ENV)
   stopped: () => boolean;
   remote?: (repo: string) => string;   // where git fetches and pushes; GitHub over SSH unless a test says
   landings?: Landings;                 // the link's own landing record (Cain 0.20.2): without it nothing lands

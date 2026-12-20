@@ -10,6 +10,7 @@ import { atCapOf, CATCHUPS_AT_ONCE, changeLog, changesOf, clashes, Waiting, type
 import type { MergeDeps } from "../rootfs/opt/cain/link/merge";
 import { emptyRounds } from "../rootfs/opt/cain/review/rounds";
 import { MIN, PR, rig, SHA1, SHA2 } from "./link-rig";
+import { runBounded } from "../rootfs/opt/cain/link/spawn";
 
 const pr = (n: number) => `https://github.com/HyndeSyte/harness/pull/${n}`;
 const SHA3 = "3".repeat(40), SHA4 = "4".repeat(40);
@@ -212,6 +213,17 @@ describe("clashes, read with git before landing", () => {
     expect(await clashes(watch, "HyndeSyte/harness", [{ pr: pr(1), head: A }, { pr: pr(9), head: "9".repeat(40) }, { pr: other, head: C }, { pr: pr(2), head: B }]))
       .toEqual({ found: [{ a: pr(1), b: pr(2), paths: ["shared.txt"] }], unread: ["#9 (its head couldn't be fetched)", "#3 (not a head in HyndeSyte/harness)"] });
     expect(fetched.some((f) => f.includes(C))).toBe(false);
+    // Review round 1, point 8: each read's own refs are gone after it, even one stopped part way.
+    expect(ok(dir, ["for-each-ref", "refs/waiting"])).toBe("");
+    const stop = new AbortController();
+    const stopping: Pick<MergeDeps, "git" | "remote"> = { git: async (args, o) => {
+      const r = run(dir, args, o?.env);
+      if (args.includes("fetch")) stop.abort();                         // its caller gives up after the first fetch
+      return r;
+    }, remote: () => dir };
+    const cut = await clashes(stopping, "HyndeSyte/harness", [{ pr: pr(1), head: A }, { pr: pr(2), head: B }], stop.signal);
+    expect(cut.unread[0]).toContain("its caller gave up");
+    expect(ok(dir, ["for-each-ref", "refs/waiting"])).toBe("");
   }, 30_000);
 });
 
@@ -521,5 +533,36 @@ describe("a landing the record can't keep is heard", () => {
     await r.tap(snap(r.msg(id)), r.ids(id)[0]);
     await r.link.whenLanded();
     expect(r.relayed.filter((l) => l.includes("couldn't work out which waiting changes to catch up"))).toHaveLength(1);
+  });
+});
+
+// Review round 1, point 8: clash reads never touch the landing copy, and are stopped when the time runs out.
+describe("clash reads stay in their own copy and stop when given up", () => {
+  test("a read past its time is stopped: its signal is aborted", async () => {
+    let seen: AbortSignal | undefined;
+    const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
+    const w = new Waiting({ log: changeLog(file, () => {}), now: Date.now, atCap: (p) => p === pr(7),
+      clashes: (_h, signal) => { seen = signal; return new Promise(() => {}); },
+      pull: async () => ({ head: SHA2, state: "open", merged: false }) });
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    const r = rig({ extra: { waiting: w, onlyMainMs: 30 } });
+    expect(((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).status).toBe("posted");
+    expect(seen?.aborted).toBe(true);
+  });
+
+  test("a command whose caller gives up is stopped at once", async () => {
+    const stop = new AbortController();
+    const t0 = Date.now();
+    setTimeout(() => stop.abort(), 50);
+    const r = await runBounded(["sleep", "30"], { PATH: process.env.PATH ?? "/usr/bin:/bin" }, 60_000, stop.signal);
+    expect(r.code).toBe(124);
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
+  test("the link reads clashes in a bare copy of its own, never the landing copy", () => {
+    const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
+    expect(main).toMatch(/const CLASH_DIR = `\$\{DIR\}\/clash\.git`;/);
+    expect(main).toMatch(/const clashGit = makeGit\(\{ repoDir: CLASH_DIR,/);
+    expect(main).toContain("clashes({ git: clashGit }, SHIP_REPO, heads, signal)");
   });
 });

@@ -129,21 +129,34 @@ export function order(cs: Change[], atCap: (pr: string) => boolean | null): Chan
 // isn't release bookkeeping (an App's CHANGELOG.md, or its config.yaml or Dockerfile that merges clean with its
 // version line set aside). Review round 1, point 3: only heads of pull requests in repo are read, each fetched on
 // its own, so one that can't be fetched (or a pair git can't merge) is named in unread and spoils nothing else.
+// Point 8: d.git is a copy of its own (the link's clash.git, never the landing copy); the heads go under a ref
+// namespace of this read's own, removed after it whatever happened; and signal, once its caller gives up, stops
+// the git that runs and every one after it.
 export type ClashRead = { found: Clash[]; unread: string[] };
-export async function clashes(d: Pick<MergeDeps, "git" | "remote">, repo: string, heads: { pr: string; head: string }[]): Promise<ClashRead> {
+export async function clashes(d: Pick<MergeDeps, "git" | "remote">, repo: string, heads: { pr: string; head: string }[], signal?: AbortSignal): Promise<ClashRead> {
+  const ns = `refs/waiting/${randomBytes(6).toString("hex")}`;
+  try { return await clashesIn(d, repo, heads, ns, signal); }
+  finally {
+    const refs = await d.git(["for-each-ref", "--format=%(refname)", `${ns}/`], { timeoutMs: 30_000 });
+    for (const r of refs.code === 0 ? refs.out.split("\n").filter((x) => x.startsWith(`${ns}/`)) : []) await d.git(["update-ref", "-d", r], { timeoutMs: 30_000 });
+  }
+}
+async function clashesIn(d: Pick<MergeDeps, "git" | "remote">, repo: string, heads: { pr: string; head: string }[], ns: string, signal?: AbortSignal): Promise<ClashRead> {
   const unread: string[] = [];
   const ours = (pr: string) => { const m = PULL.exec(pr); return !!m && `${m[1]}/${m[2]}`.toLowerCase() === repo.toLowerCase(); };
   const hs: { pr: string; head: string }[] = [];
   for (const h of heads) {
+    if (signal?.aborted) return { found: [], unread: ["all of them (its caller gave up)"] };
     if (!SHA.test(h.head) || !ours(h.pr)) { unread.push(`${short(h.pr)} (not a head in ${repo})`); continue; }
     const f = await d.git(["-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", d.remote?.(repo) ?? remote(repo),
-      `+${h.head}:refs/waiting/${hs.length}`], { ssh: true, timeoutMs: 90_000 });
+      `+${h.head}:${ns}/${hs.length}`], { ssh: true, timeoutMs: 90_000, signal });
     if (f.code !== 0) { unread.push(`${short(h.pr)} (its head couldn't be fetched)`); continue; }
     hs.push(h);
   }
-  const git = (args: string[]) => d.git([...PINNED, ...args], { env: PINNED_ENV, timeoutMs: 60_000 });
+  const git = (args: string[]) => d.git([...PINNED, ...args], { env: PINNED_ENV, timeoutMs: 60_000, signal });
   const found: Clash[] = [];
   for (let i = 0; i < hs.length; i++) for (let j = i + 1; j < hs.length; j++) {
+    if (signal?.aborted) return { found, unread: [...unread, "the rest (its caller gave up)"] };
     const m = await git(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", hs[i].head, hs[j].head]);
     if (m.code !== 0 && m.code !== 1) { unread.push(`${short(hs[i].pr)} with ${short(hs[j].pr)} (git couldn't merge them)`); continue; }
     if (m.code === 0) continue;
@@ -193,7 +206,7 @@ export interface WaitingDeps {
   log: ReturnType<typeof changeLog>;
   now: () => number;
   atCap: (pr: string) => boolean | null;                         // null: the rounds can't be read (then not at its cap)
-  clashes?: (heads: { pr: string; head: string }[]) => Promise<ClashRead>;
+  clashes?: (heads: { pr: string; head: string }[], signal?: AbortSignal) => Promise<ClashRead>;
   note?: (line: string) => void;                                  // the link's log
   // Review round 1, point 2: whether a change still waits. landedHead: that head is in the link's landings record
   // (null: the record can't be read). pull: the pull request as GitHub has it now (null: no answer).
@@ -250,12 +263,12 @@ export class Waiting {
 
   // The clashes among these changes, and, when any of it couldn't be read, why (unchecked): the order then
   // isn't checked, never "no clash" in silence (review round 1, point 3).
-  private async clashed(cs: Change[]): Promise<{ found: Clash[]; unchecked?: string }> {
+  private async clashed(cs: Change[], signal?: AbortSignal): Promise<{ found: Clash[]; unchecked?: string }> {
     const heads = cs.filter((c) => c.head).map((c) => ({ pr: c.pr, head: c.head! }));
     if (heads.length < 2) return { found: [] };
     if (!this.d.clashes) return { found: [], unchecked: "the link has no key to read them with git" };
     let r: ClashRead;
-    try { r = await this.d.clashes(heads); }
+    try { r = await this.d.clashes(heads, signal); }
     catch (e) { return { found: [], unchecked: `the read with git failed (${String(e).slice(0, 80)})` }; }
     if (!r.unread.length) return { found: r.found };
     const unchecked = `git couldn't read ${r.unread.join(", ")}`;
@@ -297,13 +310,13 @@ export class Waiting {
   // Review round 1, point 5: run again inside the landing itself, so the order holds at landing, not only at card
   // time. Two changes at their cap that clash: the one ready first lands first, and the later one is refused and
   // held (written here), since no round is left to review its catch-up by hand: it needs a new change.
-  async gate(pr: string, head: string): Promise<{ refuse?: string; unchecked?: string }> {
+  async gate(pr: string, head: string, signal?: AbortSignal): Promise<{ refuse?: string; unchecked?: string }> {
     const { changes } = this.state();
     const mine = this.d.atCap(pr) === true;
     const me = changes.get(pr);
     const firsts = await this.alive([...changes.values()].filter((c) => c.waiting && c.pr !== pr && c.head && this.d.atCap(c.pr) === true));
     if (!firsts.length) return {};
-    const { found, unchecked } = await this.clashed([{ pr, head, waiting: true }, ...firsts]);
+    const { found, unchecked } = await this.clashed([{ pr, head, waiting: true }, ...firsts], signal);
     const ready = (c?: Change) => c?.ready ?? c?.card ?? this.d.now();
     for (const hit of found.filter((c) => c.a === pr || c.b === pr)) {
       const first = hit.a === pr ? hit.b : hit.a;

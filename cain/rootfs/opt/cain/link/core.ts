@@ -2944,8 +2944,10 @@ export class Link {
   // The landing order for a card or a landing (catchup.ts gate), bounded like onlyMain; a read that fails or runs past
   // its time is logged and comes back as unchecked.
   private async landingOrder(pr: string, head: string): Promise<{ refuse?: string; unchecked?: string }> {
-    const g = await within(this.d.waiting!.gate(pr, head).catch((e) => ({ unchecked: `the read failed (${reason(e)})` })), this.d.onlyMainMs ?? ONLY_MAIN_MS)
-      ?? { unchecked: "the read ran past its time" };
+    // Review round 1, point 8: a read that runs past its time is stopped, its git killed, not left running.
+    const stop = new AbortController();
+    const g = await within(this.d.waiting!.gate(pr, head, stop.signal).catch((e) => ({ unchecked: `the read failed (${reason(e)})` })), this.d.onlyMainMs ?? ONLY_MAIN_MS)
+      ?? (stop.abort(), { unchecked: "the read ran past its time" });
     if (g.unchecked) this.log(`the landing order for ${pr} was not checked: ${g.unchecked}`);
     return g;
   }
