@@ -566,3 +566,40 @@ describe("clash reads stay in their own copy and stop when given up", () => {
     expect(main).toContain("clashes({ git: clashGit }, SHIP_REPO, heads, signal)");
   });
 });
+
+// Review round 1, point 9: show keeps the first ready of each waiting period, lists every catch-up and end, and counts first.
+describe("change show", () => {
+  test("keeps the first ready time of a waiting period, and lists every catch-up and terminal event", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w } = waitingAt({ now });
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    const first = new Date(now.t).toISOString();
+    now.t += 10 * MIN;
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });          // ready again: the period's first time stays
+    await w.command({ what: "start", pr: pr(6) });
+    now.t += 5 * MIN;
+    await w.command({ what: "end", pr: pr(6), result: "failed", why: "a clash" });
+    await w.command({ what: "start", pr: pr(6) });
+    now.t += 7 * MIN;
+    await w.command({ what: "end", pr: pr(6), result: "ok", head: SHA2 });
+    let c: any = w.show().changes[0];
+    expect(c.ready).toBe(first);
+    expect(c.catchups.map((r: any) => [r.result, r.minutes])).toEqual([["failed", 5], ["ok", 7]]);
+    await w.command({ what: "held", pr: pr(6), why: "a finding" });
+    now.t += 60 * MIN;
+    await w.command({ what: "ready", pr: pr(6), head: SHA2 });          // a new waiting period
+    await w.command({ what: "drop", pr: pr(6), why: "replaced" });
+    c = w.show().changes[0];
+    expect(c.ready).toBe(new Date(now.t).toISOString());
+    expect(c.events.map((e: any) => [e.event, e.why])).toEqual([["held", "a finding"], ["drop", "replaced"]]);
+  });
+
+  test("counts every waiting change before the list is cut", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w } = waitingAt({ now });
+    for (let n = 100; n < 140; n++) { await w.command({ what: "ready", pr: pr(n), head: SHA1 }); now.t += MIN; }
+    const s = w.show();
+    expect(s.changes).toHaveLength(30);
+    expect(s.said).toBe("40 waiting (the newest 30 of 40 changes listed).");
+  });
+});

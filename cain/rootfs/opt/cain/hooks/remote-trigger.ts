@@ -23,6 +23,9 @@
 //     keeper. (Keeper 0.1.6) Just before it lets the run start, the hook checks each claim's deadline in
 //     code: a claim with under 20 minutes left (or none it can read) refuses the run, and the hook asks the
 //     link to cancel the pass and its claims (POST /ship-pass {token, cancel});
+//   - (Cain 0.32.0, review round 1, point 9) a catch-up Build (its text has a "Kind: catch-up" line) starts only while
+//     fewer than three catch-up jobs are open: the files in /data/jobs whose line starts "catch-up |"; a folder
+//     that can't be read refuses it;
 //   - while everything is stopped (Dane's Stop, ../stop.ts), no run starts at all;
 //   - (Cain 0.16.0) a run carries one label, core, commitment, necessary-fix or other: in its body's
 //     "label" field or on a "Label: <label>" line of its text (both, and they must agree); none is
@@ -38,7 +41,8 @@
 // A refusal goes back to Cain as the reason; anything else is left to the usual
 // permission rules. If the call, the holds, the Ship key or the Stop state can't be
 // read, it's refused.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { parseHolds } from "../link/core.ts";
 import { findToken, publicKey, pullOf, readToken, signedAt } from "../ship-token.ts";
 import { readStop, type StopState, stoppedWhy } from "../stop.ts";
@@ -49,6 +53,8 @@ export const BUILD = "trig_015FTxexzFDZyjYjzw39bPv8";
 export const SHIP = "trig_015NTtUUC5DN82zDJBwmcq1r";
 const ACTIONS = new Set(["run", "list_runs", "get_run_log"]);
 const HOLDS = process.env.CAIN_HOLDS ?? "/data/record-holds.json";
+const JOBS = process.env.CAIN_JOBS ?? "/data/jobs";
+export const CATCHUPS_OPEN_MAX = 3;      // the same as link/catchup.ts CATCHUPS_AT_ONCE
 // The paths can be moved only for the tests: the hook runs in the environment Claude Code
 // was started with, which Cain's session doesn't set.
 const SHIP_PUB = process.env.CAIN_SHIP_PUB ?? "/data/trust/ship.pub";
@@ -57,8 +63,22 @@ const PR_LINK = /github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/i;
 // What a Ship run is checked against: the link's public Ship key (null: none), the Stop
 // state, and the time now.
 // urgent (round 2 of 0.20.0): told of a core, commitment or necessary-fix Build that passes every check.
+// jobs (0.32.0): the line of each open job file in /data/jobs (null: the folder can't be read).
 export interface Env { pub?: string | null; stop?: StopState; now?: number; guard?: (label: Label, what: string) => Verdict;
-  urgent?: (label: Label, what: string) => void }
+  urgent?: (label: Label, what: string) => void; jobs?: string[] | null }
+
+// The open job files' lines, one a file: [] when there's no folder, null when it can't be read.
+export function readJobs(dir: string): string[] | null {
+  let names: string[];
+  try { names = readdirSync(dir); } catch (e: any) { return e?.code === "ENOENT" ? [] : null; }
+  const out: string[] = [];
+  for (const n of names) {
+    try { out.push(readFileSync(join(dir, n), "utf8").split("\n")[0] ?? ""); }
+    catch (e: any) { if (e?.code !== "ENOENT" && e?.code !== "EISDIR") return null; }
+  }
+  return out;
+}
+export const isCatchUp = (text: string) => /^[ \t]*kind:[ \t]*`?catch-up`?[ \t]*$/im.test(text);
 
 // A run's label: its body's "label", or a "Label: <label>" line of its text; both must agree; none is "other".
 export function runLabel(body: any, text: string): { label: Label } | { why: string } {
@@ -129,6 +149,13 @@ export function decide(call: any, holdsText: string | null, env: Env = {}): stri
         && h.branches.map(String).includes(b));
       if (!mine)
         return `${b} isn't in a hold of yours. Take the job's item first, with "job" and that branch, and run Build once the take is done.`;
+    }
+    // At most three catch-ups at once (0.32.0, review round 1, point 9), counted from the open job files.
+    if (isCatchUp(text)) {
+      if (!env.jobs) return "The open cloud jobs in /data/jobs can't be counted, so a catch-up Build can't be checked against its limit of three; try again in a minute.";
+      const open = env.jobs.filter((l) => /^\s*catch-up\s*\|/i.test(l)).length;
+      if (open >= CATCHUPS_OPEN_MAX)
+        return `${open} catch-up Builds are open already (the "catch-up |" files in /data/jobs): start this one when one of them ends and its file is deleted.`;
     }
     // The usage guard, last: only a run that would otherwise start is held, and logged.
     const title = (text.split("\n").find((l) => /^\s*title:/i.test(l)) ?? `Build on ${branches[0]}`).trim().slice(0, 100);
@@ -283,7 +310,7 @@ if (import.meta.main) {
     const now = Date.now();
     const reading = (label: Label, what: string): Verdict => label !== "other" ? { ok: true }
       : guardDecide(label, readings({ settingsFile: p.settings, spendFile: p.spend, tz: p.tz, now: new Date(now) }), new Date(now));
-    try { reason = await decideAll(JSON.parse(await Bun.stdin.text()), read(HOLDS), { pub: read(SHIP_PUB), stop: readStop(), now }, reading, (l, w) => postHold(l, w, { kind: "build" }),
+    try { reason = await decideAll(JSON.parse(await Bun.stdin.text()), read(HOLDS), { pub: read(SHIP_PUB), stop: readStop(), now, jobs: readJobs(JOBS) }, reading, (l, w) => postHold(l, w, { kind: "build" }),
       (tok) => postShipPass(tok), (tok, why) => postShipPassCancel(tok, why)); }
     catch { reason = "couldn't read the RemoteTrigger call, so it's refused"; }
   }

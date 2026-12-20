@@ -26,7 +26,8 @@ const BRANCH = /^claude\/[A-Za-z0-9._-]+$/;
 
 // One change as its lines leave it. waiting: made ready or carded, and not landed, held or dropped since.
 export type Change = { pr: string; head?: string; branch?: string; waiting: boolean; state?: "waiting" | "held" | "dropped" | "landed"; ready?: number; card?: number; tapped?: number;
-  landed?: number; installed?: number; held?: number; run?: Run; caughtUp?: number; stale?: boolean };
+  landed?: number; installed?: number; held?: number; run?: Run; caughtUp?: number; stale?: boolean;
+  fresh?: number; runs?: Run[]; events?: { event: Event; at: number; why?: string }[] };
 export type Run = { id?: string; target?: string; start: number; end?: number; result?: "ok" | "failed"; why?: string; behind?: boolean };
 
 // Kept as merge.ts landingLog keeps landings; a cut-off last line is cut away, and a line that doesn't read is
@@ -95,17 +96,27 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
   for (const l of lines) {
     const t = Date.parse(l.at);
     if (l.event === "main") { moved = Math.max(moved, t); continue; }
-    const c = changes.get(l.pr) ?? { pr: l.pr, waiting: false };
+    const c = changes.get(l.pr) ?? { pr: l.pr, waiting: false, runs: [], events: [] };
     changes.set(l.pr, c);
     if (l.head && (l.event !== "end" || l.result === "ok")) c.head = l.head;
     if (l.branch) c.branch = l.branch;
-    if (l.event === "ready" || l.event === "card") { c.waiting = true; c.state = "waiting"; c[l.event] = t; }
+    // Review round 1, point 9: ready and card keep the first time of each waiting period (a repeat doesn't move
+    // it); fresh is the newest, for whether it is behind main.
+    if (l.event === "ready" || l.event === "card") {
+      if (!c.waiting) { c.ready = undefined; c.card = undefined; }   // a new waiting period starts afresh
+      if (c[l.event] === undefined) c[l.event] = t;
+      c.waiting = true; c.state = "waiting"; c.fresh = Math.max(c.fresh ?? 0, t);
+    }
     else if (l.event === "tapped" || l.event === "installed") c[l.event] = t;
     else if (l.event === "landed" || l.event === "held" || l.event === "drop") {
       c.waiting = false; c.state = l.event === "drop" ? "dropped" : l.event; if (l.event !== "drop") c[l.event] = t; c.run = c.run && !c.run.end ? { ...c.run, end: t } : c.run;
-    } else if (l.event === "start") { c.waiting = true; c.state = "waiting"; c.run = { start: t, ...(l.run ? { id: l.run } : {}), ...(l.target ? { target: l.target } : {}) }; }
+      c.events.push({ event: l.event, at: t, ...(l.why ? { why: l.why } : {}) });
+    } else if (l.event === "start") {
+      c.waiting = true; c.state = "waiting"; c.run = { start: t, ...(l.run ? { id: l.run } : {}), ...(l.target ? { target: l.target } : {}) };
+      c.runs.push(c.run);
+    }
     else if (l.event === "end" && c.run && !c.run.end && (l.run ?? null) === (c.run.id ?? null)) {
-      c.run = { ...c.run, end: t, result: l.result, ...(l.why ? { why: l.why } : {}), ...(l.behind ? { behind: true } : {}) };
+      Object.assign(c.run, { end: t, result: l.result, ...(l.why ? { why: l.why } : {}), ...(l.behind ? { behind: true } : {}) });
       // An ok end while main moved under it is still behind: offered again (review round 1, point 6).
       if (l.result === "ok" && l.behind) c.stale = true;
       else if (l.result === "ok") { c.caughtUp = t; c.stale = false; }
@@ -116,7 +127,7 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
 
 const running = (c: Change, now: number) => !!c.run && !c.run.end && now - c.run.start < CATCHUP_LOST_MS;
 // Behind main as far as the lines tell: main moved since it was made ready and since its last catch-up.
-const behind = (c: Change, moved: number) => c.waiting && (!!c.stale || moved > Math.max(c.ready ?? 0, c.caughtUp ?? 0, c.card ?? 0));
+const behind = (c: Change, moved: number) => c.waiting && (!!c.stale || moved > Math.max(c.fresh ?? c.ready ?? 0, c.caughtUp ?? 0, c.card ?? 0));
 
 // The order they land in: a change at its round cap first, then the oldest ready. So for any clash the
 // change that lands first is the earlier one here.
@@ -446,11 +457,19 @@ export class Waiting {
     const { changes } = this.state();
     const iso = (t?: number) => (t ? new Date(t).toISOString() : null);
     const mins = (a?: number, b?: number) => (a && b && b >= a ? Math.round((b - a) / 60_000) : null);
-    const list = [...changes.values()].sort((x, y) => (y.ready ?? y.card ?? 0) - (x.ready ?? x.card ?? 0)).slice(0, 30).map((c) => ({
-      pr: c.pr, waiting: c.waiting, ready: iso(c.ready), card: iso(c.card), tapped: iso(c.tapped), landed: iso(c.landed), installed: iso(c.installed),
+    const all = [...changes.values()];
+    // Review round 1, point 9: waiting counted over every change before the list is cut to the newest 30, and each
+    // change lists every catch-up and every end of a waiting period (landed, held, dropped), not only the last.
+    const waiting = all.filter((c) => c.waiting).length;
+    const newest = (c: Change) => Math.max(c.ready ?? 0, c.card ?? 0, c.fresh ?? 0, ...(c.events ?? []).map((e) => e.at), ...(c.runs ?? []).map((r) => r.start));
+    const list = all.sort((x, y) => newest(y) - newest(x)).slice(0, 30).map((c) => ({
+      pr: c.pr, waiting: c.waiting, state: c.state ?? null, ready: iso(c.ready), card: iso(c.card), tapped: iso(c.tapped), landed: iso(c.landed), installed: iso(c.installed),
       held: iso(c.held), catchup: c.run ? { start: iso(c.run.start), end: iso(c.run.end), result: c.run.result ?? null } : null,
+      catchups: (c.runs ?? []).map((r) => ({ run: r.id ?? null, start: iso(r.start), end: iso(r.end), result: r.result ?? null, ...(r.behind ? { behind: true } : {}),
+        ...(r.why ? { why: r.why } : {}), minutes: mins(r.start, r.end) })),
+      events: (c.events ?? []).map((e) => ({ event: e.event, at: iso(e.at), ...(e.why ? { why: e.why } : {}) })),
       minutes: { ready_to_card: mins(c.ready, c.card), card_to_tap: mins(c.card, c.tapped), tap_to_landed: mins(c.tapped, c.landed),
         landed_to_installed: mins(c.landed, c.installed), catchup: mins(c.run?.start, c.run?.end) } }));
-    return { status: "ok", said: `${list.filter((c) => c.waiting).length} waiting.`, changes: list };
+    return { status: "ok", said: `${waiting} waiting${all.length > list.length ? ` (the newest ${list.length} of ${all.length} changes listed)` : ""}.`, changes: list };
   }
 }

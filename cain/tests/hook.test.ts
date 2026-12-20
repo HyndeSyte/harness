@@ -4,7 +4,7 @@ import { sign as edSign } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { branchesOf, BUILD, decide, SHIP } from "../rootfs/opt/cain/hooks/remote-trigger";
+import { branchesOf, BUILD, decide, readJobs, SHIP } from "../rootfs/opt/cain/hooks/remote-trigger";
 import { claimFor, makeToken } from "../rootfs/opt/cain/ship-token";
 import { keeperHolds, SHIP_KEYS, SHIP_PUB } from "./link-rig";
 
@@ -132,5 +132,24 @@ describe("the RemoteTrigger hook", () => {
     const rules = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md"), "utf8");
     expect(rules).toContain(`Build: \`${BUILD}\``);
     expect(rules).toContain(`Ship: \`${SHIP}\``);
+  });
+});
+
+// Cain 0.32.0, review round 1, point 9: at most three catch-up Builds open at once, counted from /data/jobs.
+describe("catch-up Builds", () => {
+  const CATCH_UP = "Branch: claude/one-voice-cards\nKind: catch-up\nMerge main, as RELEASING.md Build step 10 says.";
+  test("a fourth is refused while three catch-up job files are open; other Builds are not counted", () => {
+    const three = ["catch-up | a", "catch-up | b", "catch-up | c", "build | d", "ship | e"];
+    expect(decide(run(BUILD, CATCH_UP), holds, { ...RUN, jobs: three.slice(1) })).toBe("");
+    expect(decide(run(BUILD, CATCH_UP), holds, { ...RUN, jobs: three })).toContain("3 catch-up Builds are open already");
+    expect(decide(run(BUILD, GOOD_BUILD), holds, { ...RUN, jobs: three })).toBe("");
+    expect(decide(run(BUILD, CATCH_UP), holds, { ...RUN, jobs: null })).toContain("can't be counted");
+  });
+  test("the job files are read one line each, and a missing folder is none", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jobs-"));
+    writeFileSync(join(dir, "cse_1"), "catch-up | one\n");
+    writeFileSync(join(dir, "cse_2"), "build | two\n");
+    expect(readJobs(dir)!.sort()).toEqual(["build | two", "catch-up | one"]);
+    expect(readJobs(join(dir, "none"))).toEqual([]);
   });
 });

@@ -918,7 +918,8 @@ create, update or run any other routine.
    leaves every other waiting change behind main. So when a relayed line says "Main moved: ... Catch up every
    change still waiting now", start a catch-up Build (RELEASING.md Build step 10, exactly) for each change it
    lists, side by side and in its order, without waiting for one to end before the next, up to three running at
-   once: before each, `take` its item with the job and its branch and run `/opt/cain/keeper.sh change start --pr
+   once. A catch-up job's text has a `Kind: catch-up` line, and its /data/jobs file is `catch-up | <title>` (not
+   `build |`): the hook counts those files and refuses a fourth catch-up Build while three are open. Before each, `take` its item with the job and its branch and run `/opt/cain/keeper.sh change start --pr
    <url>` (refused past three: start it when the answer to an end names it). Its answer is "started" with a run id,
    or "running" when one already runs (start no second Build then). When its report comes, run
    `/opt/cain/keeper.sh change end --pr <url> --run <its run id> --result ok --head <new head>`, or `--result failed
