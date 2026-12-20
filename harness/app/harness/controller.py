@@ -3457,6 +3457,11 @@ class Controller:
         if job is None or job["state"] != "executed" or any(
                 st in ("received", "running", "proposed", "approved", "") for st in states):
             return False
+        undone = self.ledger.db.execute(
+            f"SELECT 1 FROM calendar_changes WHERE job_id IN ({','.join('?' * len(family))})"
+            " AND undo_state IN ('requested', 'undoing', 'settling', 'undone')", tuple(family)).fetchone()
+        if undone is not None:
+            return False                   # he undid it (or an undo is under way): never made again by a repeat
         if not self.calendar_change.unfinished(job, params):
             return False                   # all of it is there (or gone, as asked): nothing to finish
         marks = ",".join("?" * len(family))

@@ -1591,6 +1591,7 @@ class CalendarChange:
                  name: Callable[[], str] = lambda: ""):
         self.ledger = ledger
         self.name = name                   # 0.28.8: his first name, as copy titles carry it ("Name - Word")
+        self._unread = False               # 0.28.8: a plan met a calendar it couldn't read (unfinished)
         self.sleep = sleep                 # the pause before a read back is read once more
         self.client = client               # caldav.FamilyCalDav
         self.google = google               # google_cal.GoogleCalendar, or None
@@ -1739,12 +1740,14 @@ class CalendarChange:
         """0.28.8: whether a change already made from his message has a part the calendar doesn't show yet, on a
         fresh read of both calendars: some part still has a write to make. All of it there, or no longer to be
         found (an event taken off is gone) or unclear: nothing is left, so a later handover is answered as
-        already done and asks him nothing. Says nothing and moves no job."""
+        already done and asks him nothing. A calendar that couldn't be read proves nothing: then it counts as
+        unfinished, and the request runs and says what it finds. Says nothing and moves no job."""
+        self._unread = False
         try:
             parts, _ = self._plan_all(params, "preview", settle=self._settle_of(job["id"]))
         except (Refuse, ValueError, KeyError, TypeError, ical.Unreadable, ics_edit.Cant):
-            return False
-        return any(part.steps for part in parts)
+            return self._unread
+        return self._unread or any(part.steps for part in parts)
 
     def _preview_of(self, parts: list[Part], checks: list[str], settle: dict | None = None) -> Preview:
         """Each part's line, a removal's naming the very events it takes off (calendar, title,
@@ -6778,20 +6781,21 @@ class CalendarChange:
             try:
                 more, bad = self._read(calendar, days)
             except Refuse:
+                self._unread = True            # 0.28.8: a calendar this plan couldn't read (unfinished)
                 if calendar == named:
                     raise
                 unread.append("Family" if calendar == "family" else "your Gmail calendar")
                 continue
             found += more
             unreadable += bad
-        gmail, family = self._fold(found, ended)
+        gmail, family = self._fold(found, ended, named)
         if named == "gmail":
             return gmail + [f for f in family if f.copy_of], [f for f in family if not f.copy_of], \
                 unreadable, unread
         mine = [g for g in gmail if g.copies or g.taken or g.block]
         return family + mine, [g for g in gmail if g not in mine], unreadable, unread
 
-    def _fold(self, found: list[Found], ended: bool = False) -> tuple[list[Found], list[Found]]:
+    def _fold(self, found: list[Found], ended: bool = False, named: str = "") -> tuple[list[Found], list[Found]]:
         """(Gmail events, Family events). A copy Harness keeps of a Gmail event is part of it,
         so "PT" isn't two events. A copy whose Gmail event isn't there stays on its own, marked.
         0.26.3: with `ended` (a removal named on Gmail), a copy Harness made of an event already over (its
@@ -6833,33 +6837,74 @@ class CalendarChange:
                 source.taken.append(f)         # his own, which its sync keeps true: it follows
             else:
                 source.copies.append(f)
-        self._asked_on_both(gmail, family)
+        if named == "gmail":            # 0.28.8: a change he names on Family touches the Family event only
+            self._asked_on_both(gmail, family)
         return gmail, family
 
     def _asked_on_both(self, gmail: list[Found], family: list[Found]) -> None:
         """0.28.8: an event of his that he asked for on both calendars is one event, so its Family copy moves or
-        goes with it. The copiers only copy the kinds of appointment they know, so for any other kind the copy on
-        Family is one he asked this App to add, and no record ties the two. It counts as the Gmail event's copy
-        when all of this holds, on a fresh read: this App added it to Family at his ask (its "hm-" id), it is one
-        event, not a series, titled as a copy is ("Name - Word", with his name), every word after his name is in
-        the Gmail event's title, both are timed and on the same day, and that day has exactly one such pair. The
-        times needn't be equal: a copy left behind by a change that only half landed is still that event's copy,
-        so a later request finishes it. Anything less sure stays his own Family event, changed only by name."""
+        goes with it when he names the change on Gmail. The copiers only copy the kinds of appointment they know,
+        so for any other kind the copy on Family is one he asked this App to add, and no record ties the two.
+        Titles alone never pair them (a word in common is not the same event). It counts as the Gmail event's
+        copy only with the times as evidence, on a fresh read: this App added it to Family at his ask (its "hm-"
+        id), it is one event, not a series, titled as a copy is ("Name - Word", with his name), every word after
+        his name is in the Gmail event's title, and either its start and end equal the Gmail event's, or this
+        App's own record shows it moved that Gmail event from the copy's times to where it is now (a change that
+        only half landed, which a later request finishes). The day must have exactly one such pair. Anything
+        else stays his own Family event, changed only by name."""
         head = (self.name() or "").strip().casefold() + " - "
         if head == " - ":
             return
 
         def timed(x: Found) -> bool:
             return isinstance(x.start, datetime) and isinstance(x.end, datetime)
+
+        def one(g: Found, f: Found) -> bool:
+            if not matches(f.title[len(head):], g.title):
+                return False
+            return (_same_start(f.start, g.start) and _same_start(f.end, g.end)) or self._moved_from(g, f)
         copies = [f for f in family if not f.copy_of and not f.repeats and timed(f) and f.series.startswith("hm-")
                   and f.title.casefold().startswith(head)]
-        events = [g for g in gmail if not g.block and not g.invited and timed(g)]
-        pairs = [(g, f) for f in copies for g in events
-                 if g.first == f.first and matches(f.title[len(head):], g.title)]
+        events = [g for g in gmail if not g.block and timed(g)]
+        pairs = [(g, f) for f in copies for g in events if one(g, f)]
         for g, f in pairs:
             if sum(1 for a, b in pairs if a is g or b is f) == 1:
                 g.copies.append(f)
                 family.remove(f)
+
+    def _moved_from(self, g: Found, f: Found) -> bool:
+        """0.28.8: whether this App's own record of a change still open to undo shows it moved Gmail event `g`
+        from the very times Family event `f` has now to the times `g` has now. A change undone or past its undo
+        keeps no such record, and then nothing ties the two."""
+        gid = str((g.raw or {}).get("id") or "")
+
+        def at(side, want) -> bool:
+            try:
+                return _same_start(datetime.fromisoformat(str((side or {}).get("dateTime"))), want)
+            except (ValueError, TypeError, AttributeError):
+                return False
+
+        def seen(x) -> bool:
+            if isinstance(x, list):
+                return any(seen(v) for v in x)
+            if not isinstance(x, dict):
+                return False
+            if x.get("cal") == "gmail" and x.get("how") == "change" and x.get("id") == gid:
+                old, new = x.get("fields") or {}, x.get("wrote") or {}
+                if at(old.get("start"), f.start) and at(old.get("end"), f.end) \
+                        and at(new.get("start"), g.start) and at(new.get("end"), g.end):
+                    return True
+            return any(seen(v) for v in x.values())
+        if not gid:
+            return False
+        for row in self.ledger.db.execute("SELECT undo_json FROM calendar_changes WHERE undo_state != 'undone'"
+                                          " AND instr(undo_json, ?) > 0", (gid,)).fetchall():
+            try:
+                if seen(json.loads(row["undo_json"] or "[]")):
+                    return True
+            except ValueError:
+                continue
+        return False
 
     def _over_today(self, g: Found) -> bool:
         """0.26.3: a Gmail event that, by its times in this read, ended before now, and ended today (after this
@@ -7305,9 +7350,7 @@ class CalendarChange:
             raise Refuse(f"that day of {hit.title} starts on {_day_words(hit.first)}. Name that day")
         start, end, _ = self._new_times(c)
         there = _same_start(hit.start, start) and hit.end is not None and _same_start(hit.end, end)
-        # 0.28.8: a copy counts as moved only when its end is there too, so one left at its old length is finished.
-        behind = [x for x in hit.copies
-                  if not (_same_start(x.start, start) and (x.end is None or _same_start(x.end, end)))]
+        behind = [x for x in hit.copies if not _same_start(x.start, start)]
         if there and not behind:
             # Already at that time (0.24.0, fourth round): the current time is checked again at the
             # apply, so a move that landed already (late, or before a card offering it again was

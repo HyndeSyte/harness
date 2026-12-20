@@ -194,6 +194,9 @@ Rules:
    An event he asked for on both calendars (0.28.3) is planned from each: nothing the App keeps says the two
    are one event, and a guess could hide a real one. Alike, they give one more "Busy (family)" block over the
    same time and one set of drives.
+   A change he asks for is another matter (0.28.8, `calendar_change._asked_on_both`): named on Gmail, it takes
+   the Family event along only on the evidence of the times (the same start and end, or this App's own record
+   that it moved the Gmail event from them), never on words in the titles. The sync's plan is unchanged.
 8. **Exceptions:** a want whose `(role, day, source)` is in `exceptions` is dropped. An exception is
    made when he deletes one of our Personal blocks by hand (the engine records it from a proven
    tombstone of our own id). Family copies have no exceptions: a deleted copy comes back.
