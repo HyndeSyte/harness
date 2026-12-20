@@ -458,3 +458,48 @@ def test_a_record_that_cant_be_read_is_skipped_never_raised(m, record):
                change("gmail", "move", "Event A", start=at(18).isoformat(), end=at(19).isoformat()))
     assert out["status"] == "executed" and m.gmail_times(EVENT) == ("18:00", "19:00"), out
     assert family_times(m) == ("14:00", "15:00")
+
+
+# 3. Unfinished moves: a copy an open move of his meant to take along is that event's, wherever that event is now.
+
+TOMORROW = change("gmail", "move", "Event A", start=at(16, day=12).isoformat(), end=at(17, 30, day=12).isoformat())
+
+
+def half_moved_to_tomorrow(m):
+    on_gmail(m)
+    on_family(m)
+    m.icloud.force_status = 403                                        # Family refuses the copy's move
+    out = hand(m, m.he_says("move Event A to 4 tomorrow"), TOMORROW)
+    assert out["status"] == "failed" and m.gmail.events[EVENT]["start"]["dateTime"] == at(16, day=12).isoformat(), out
+    assert family_times(m) == ("14:00", "15:00")
+
+
+def test_a_cancellation_in_the_old_slot_never_takes_a_copy_an_unfinished_move_holds(m):
+    half_moved_to_tomorrow(m)
+    on_gmail(m, uid="eventb2")                                         # another "Event A", where Event A was
+    out = hand(m, m.he_says("Event A is cancelled"), change("gmail", "remove", "Event A"))
+    assert m.gmail.events["eventb2"]["status"] == "cancelled", out
+    assert FAMILY_PATH + COPY_UID + ".ics" in m.icloud.events and family_times(m) == ("14:00", "15:00")
+    assert m.gmail.events[EVENT]["status"] == "confirmed"
+
+
+def test_asking_again_for_a_move_to_another_day_moves_the_copy_left_behind(m):
+    half_moved_to_tomorrow(m)
+    before = len(m.gmail.log)
+    again = dict(TOMORROW, dates="2026-11-12")                         # where Event A is now
+    out = hand(m, m.he_says("move Event A to 4 tomorrow again"), again)
+    assert out["status"] == "executed" and "Already at that time" not in out["said"], out
+    assert family_times(m) == ("16:00", "17:30")
+    assert COPY_UID in m.icloud.events[FAMILY_PATH + COPY_UID + ".ics"][1] and "DTSTART:20261112" in \
+        m.icloud.events[FAMILY_PATH + COPY_UID + ".ics"][1]
+    assert len(m.gmail.log) == before                                  # Gmail, already there, isn't written again
+    assert m.cc._links() == ({EVENT: COPY_UID}, set())
+
+
+def test_a_copy_left_behind_that_changed_since_is_said_to_be_still_behind(m):
+    half_moved_to_tomorrow(m)
+    on_family(m, at(14, 30), at(15, 30))                               # moved by hand since
+    writes = on_fam(m)
+    out = hand(m, m.he_says("move Event A to 4 tomorrow again"), dict(TOMORROW, dates="2026-11-12"))
+    assert "still behind" in out["said"], out
+    assert family_times(m) == ("14:30", "15:30") and on_fam(m) == writes

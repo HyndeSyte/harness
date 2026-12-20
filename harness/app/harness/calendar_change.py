@@ -6860,10 +6860,18 @@ class CalendarChange:
         links, stuck = self._links()
         by_uid = {uid: gid for gid, uid in links.items()}
         name = (self.name() or "").strip().casefold()
+        held = self._unfinished_moves()
+        reserved: dict[str, set[str]] = {}
+        for x in held:
+            reserved.setdefault(x["uid"], set()).add(x["gid"])
         pairs = []
         for f in copies:
             for g in events:
                 gid = gid_of(g)
+                if f.series in reserved and gid not in reserved[f.series]:
+                    # Review round 1: a Family event an unfinished move of this App's meant to move with its Gmail
+                    # event is that event's, even when that event isn't in this read: never another's, by any title.
+                    continue
                 if f.series in stuck or gid in stuck:
                     continue
                 if f.series in by_uid or gid in links:
@@ -6874,7 +6882,7 @@ class CalendarChange:
                 if not one:
                     g.left = g.left or "wide"      # a change to more than one day never takes a copy of one day
                     continue
-                if (_same_start(f.start, g.start) and _same_start(f.end, g.end)) or self._moved_from(gid, f, g):
+                if (_same_start(f.start, g.start) and _same_start(f.end, g.end)) or self._moved_from(gid, f, g, held):
                     pairs.append((g, f))
         for g, f in pairs:
             if sum(1 for a, b in pairs if a is g or b is f) == 1:
@@ -6884,30 +6892,80 @@ class CalendarChange:
             else:
                 g.twins = True
 
-    def _moved_from(self, gid: str, f: Found, g: Found) -> bool:
+    def _moved_from(self, gid: str, f: Found, g: Found, held: list[dict] | None = None) -> bool:
         """0.28.9: whether one part of this App's own change, still open to undo, moved Gmail event `gid` from `f`'s
         times to `g`'s and stopped before moving that very Family event (its UID) from them too. A Family event
         added since in the slot the Gmail event left was never in that change, so it is never tied this way."""
-        def at(rec: dict, fn: str, ident: str, times: tuple) -> bool:
-            spec = rec.get("spec") or {}
-            was = (spec.get("found") or [{}])[0] or {}
-            got = (was.get("raw") or {}).get("id") if fn == "gmail_move" else was.get("series")
-            new = [spec.get("start"), spec.get("end")] if fn == "gmail_move" else []
-            return spec.get("fn") == fn and str(got or "") == ident and all(
-                _same_start(_when(a), b) for a, b in zip([was.get("start"), was.get("end")] + new, times))
+        return any(x["gid"] == gid and x["uid"] == f.series and all(
+            _same_start(a, b) for a, b in zip(x["gmail"] + x["to"] + x["copy"],
+                                              (f.start, f.end, g.start, g.end, f.start, f.end)))
+                   for x in (self._unfinished_moves() if held is None else held))
+
+    def _unfinished_moves(self) -> list[dict]:
+        """0.28.9, review round 1: each Family event a part of this App's own change, still open to undo, meant to move
+        with a Gmail event whose move landed, and didn't move: {"gid": the Gmail event's id, "uid", "href", "title": the
+        Family event as planned, "copy": its start and end then, "gmail": the Gmail event's start and end then, "to":
+        where the Gmail event went}. Each record in its own try: one that can't be read is skipped, never raised."""
+        out = []
         rows = self.ledger.db.execute("SELECT settle_json FROM calendar_changes WHERE undo_state='open'").fetchall()
         for row in rows:
-            # Review round 1: one record that can't be read is skipped, inside its own try, never raised.
             try:
                 for part in _plan(row).get("parts") or []:
                     steps = part.get("steps") or []
-                    if any(r.get("status") == "landed" and at(r, "gmail_move", gid, (f.start, f.end, g.start, g.end))
-                           for r in steps) and any(r.get("status") != "landed"
-                                                   and at(r, "family_move", f.series, (f.start, f.end)) for r in steps):
-                        return True
+                    moved = [r for r in steps if r.get("status") == "landed"
+                             and (r.get("spec") or {}).get("fn") == "gmail_move"]
+                    behind = [r for r in steps if r.get("status") != "landed"
+                              and (r.get("spec") or {}).get("fn") == "family_move"]
+                    for gm in moved:
+                        gs = gm["spec"]
+                        gw = (gs.get("found") or [{}])[0] or {}
+                        for fm in behind:
+                            fw = (fm["spec"].get("found") or [{}])[0] or {}
+                            x = {"gid": str((gw.get("raw") or {}).get("id") or ""), "uid": str(fw.get("series") or ""),
+                                 "href": str((fw.get("raw") or {}).get("href") or ""), "title": str(fw.get("title") or ""),
+                                 "copy": (_when(fw["start"]), _when(fw["end"])),
+                                 "gmail": (_when(gw["start"]), _when(gw["end"])),
+                                 "to": (_when(gs["start"]), _when(gs["end"]))}
+                            if x["gid"] and x["uid"]:
+                                out.append(x)
             except (ValueError, TypeError, AttributeError, KeyError, IndexError):
                 continue
-        return False
+        return out
+
+    def _held_copies(self, hit: Found, start, end) -> tuple[list[Found], list[str]]:
+        """0.28.9, review round 1: his Gmail event is at the time he asks for already, because this App's own change
+        moved it there and stopped before its copy (_unfinished_moves), and the copy isn't on the days read (a move to
+        another day). The copy is fetched where that change found it, and follows only while it is still that very
+        event (UID, title) at the times it had then, with no link of it naming another event. (copies to move, what
+        to say: a copy that can't be confirmed is said to be still behind, and left)."""
+        gid = str(hit.raw.get("id") or "") if isinstance(hit.raw, dict) else ""
+        have = {x.series for x in hit.copies}
+        links, stuck = self._links()
+        out, notes, seen = [], [], set()
+        for x in self._unfinished_moves():
+            if x["gid"] != gid or x["uid"] in have or x["uid"] in seen or not x["uid"].startswith("hm-") \
+                    or not (_same_start(x["to"][0], start) and _same_start(x["to"][1], end)):
+                continue
+            seen.add(x["uid"])
+            pair = {"uid": x["uid"], "title": x["title"]}
+            body, etag = "", ""
+            try:
+                got, body = self.client.fetch(x["href"]) if x["href"] else (None, "")
+                ok = got is not None and got.kind == "ok" and bool(got.etag)
+                etag = got.etag if ok else ""
+            except (ValueError, TypeError, AttributeError):
+                ok = False
+            free = x["uid"] not in stuck and {gid_ for gid_, uid in links.items() if uid == x["uid"]} <= {gid}
+            if ok and free and self._copy_is(body, pair, start, end):
+                continue                                   # it is there already, in step
+            if not (ok and free and self._copy_is(body, pair, *x["copy"])):
+                notes.append(f"Your copy of \u201c{_safe(hit.title)}\u201d on Family is still behind, at its old "
+                             "time: I couldn't confirm it is still that copy, so I left it.")
+                continue
+            o = self._occurrences(body, x["copy"][0] - timedelta(days=1), x["copy"][1] + timedelta(days=1))[0]
+            out.append(Found(o.uid, o.instance, o.summary, *self._span(o.start, o.end), False, o.start,
+                             caldav.Item(o, x["href"], etag, body), False, "family", o.end, link=gid))
+        return out, notes
 
     LINK = "calendar_change_link:"
 
@@ -7388,6 +7446,12 @@ class CalendarChange:
         behind = [x for x in hit.copies
                   if not (_same_start(x.start, start) and x.end is not None and _same_start(x.end, end))]
         twins = self._pair_notes(hit)
+        if hit.calendar == "gmail" and there and one:
+            # Review round 1: a copy an earlier move of his left on another day, fetched where that move found it.
+            more, said = self._held_copies(hit, start, end)
+            hit.copies += more
+            behind += more
+            twins += said
         if there and not behind:
             # Already at that time (0.24.0, fourth round): the current time is checked again at the
             # apply, so a move that landed already (late, or before a card offering it again was
