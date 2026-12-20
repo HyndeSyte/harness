@@ -5,11 +5,14 @@ Google of test_sync_engine.py), the real classes (sync_classes.py, from judgment
 nothing here stands in for its answer), the real planner and the real writers. Family events are written exactly
 as the App writes them: an asked-for add by ics_edit.build under calendar_change's "hm-" uid, a copy by caldav's
 builders. No network. All names and addresses are invented."""
-from datetime import date, datetime, timedelta
+from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
 
 from harness import caldav, ical, ics_edit, meaning, sync_plan
 from harness import sync_store as ss
-from harness.sync_model import FAMILY, PERSONAL
+from harness.sync_model import FAMILY, PERSONAL, SCHOOL_DROP
 from fake_caldav import FAMILY_PATH
 from test_sync_engine import START, TOMORROW, TZ, activate, at, settle, store, timed, w  # noqa: F401
 
@@ -192,32 +195,67 @@ def test_a_school_run_he_cant_do_both_of_is_said_once(w):
     assert [t for t in w.told if "school run" in t] == notices
 
 
-def test_a_drop_off_block_from_before_the_update_gets_the_drive_home_in_place(w, monkeypatch):
-    """0.28.3 ended the block at the school. After the update the same blocks are lengthened, once each: none is
-    taken off and made anew, and the pickups are not touched."""
-    wire(w)
-    path = asked(w, SCHOOL_UID, "Maple Room", at(day(15), 8, 30), at(day(15), 15))
+def seeded_as_0_28_3(w, monkeypatch, d: int):
+    """A school day whose two runs are on Gmail as Harness 0.28.3 wrote them: the drop-off block from 8:15 to the
+    school day's start at 8:30, and the pickup. The planner itself is not touched: what it plans is written by
+    the real writers with the drop-off's end set to that recorded time, so the block, its id and the store's row
+    for it are the ones 0.28.3 left. Gives the ids on Gmail and the number of writes so far."""
+    path = asked(w, SCHOOL_UID, "Maple Room", at(day(d), 8, 30), at(day(d), 15))
     judged(w, path, "transport")
-    legs = sync_plan._legs
+    plan = sync_plan.plan
 
-    def as_before(out, stop, zone):
-        if stop.kind == sync_plan.DROP:
-            stop.back = 0
-        legs(out, stop, zone)
+    def as_recorded(world, **kw):
+        out = plan(world, **kw)
+        for key, want in list(out.wants.items()):
+            if want.role == SCHOOL_DROP:
+                out.wants[key] = replace(want, end=at(day(d), 8, 30).astimezone(timezone.utc))
+        return out
 
     with monkeypatch.context() as m:
-        m.setattr(sync_plan, "_legs", as_before)
+        m.setattr(sync_plan, "plan", as_recorded)
         activate(w)
-        pick = (PICK, at(day(15), 14, 45), at(day(15), 15, 15))
-        assert blocks(w) == [(DROP, at(day(15), 8, 15), at(day(15), 8, 30)), pick]
-        ids, before = set(w.g.ours()), len(w.g.writes)
+        assert blocks(w) == [(DROP, at(day(d), 8, 15), at(day(d), 8, 30)), (PICK, at(day(d), 14, 45), at(day(d), 15, 15))]
+    assert sync_plan.plan is plan
+    return set(w.g.ours()), len(w.g.writes)
+
+
+@pytest.mark.parametrize("d,later", [
+    (15, None),                    # a day still to come
+    (10, None),                    # today, its drop-off already over (it is noon)
+    (11, (12, 9, 0)),              # yesterday, still read (the sync reads a day back)
+    (13, (14, 0, 5)),              # a Sunday of last week, on the Monday: kept, and followed while it is read
+])
+def test_a_drop_off_block_from_before_the_update_gets_the_drive_home_in_place(w, monkeypatch, d, later):
+    """0.28.3 ended the block at the school. After the update every such block the sync still reads is lengthened,
+    once, in place: none is taken off and made anew, the pickup is not touched, and nothing more is written after."""
+    wire(w)
+    ids, before = seeded_as_0_28_3(w, monkeypatch, d)
+    if later:
+        w.clock.t = at(day(later[0]), *later[1:])
     w.e = w.make()                                                   # the restart the update brings
     wire(w)
     settle(w, 20)
-    assert blocks(w) == [(DROP, at(day(15), 8, 15), at(day(15), 8, 45)), pick] and set(w.g.ours()) == ids
+    pick = (PICK, at(day(d), 14, 45), at(day(d), 15, 15))
+    assert blocks(w) == [(DROP, at(day(d), 8, 15), at(day(d), 8, 45)), pick] and set(w.g.ours()) == ids
     [drop] = [i for i, b in w.g.ours().items() if b["summary"] == DROP]
     wrote = [x for x in w.g.writes[before:] if x[1].startswith("hs")]
     assert [i for _, i in wrote] == [drop] and wrote[0][0] in ("PUT", "PATCH")
+    settle(w, 20)
+    assert [x for x in w.g.writes[before:] if x[1].startswith("hs")] == wrote
+
+
+def test_a_drop_off_block_of_a_day_no_longer_read_is_never_lengthened(w, monkeypatch):
+    """The sync reads a day back and no further, and takes its blocks of an older day off, as it always has. So
+    a 0.28.3 drop-off block older than that when the update comes is not planned again: it is never written
+    longer, and no short one is left behind either."""
+    wire(w)
+    ids, before = seeded_as_0_28_3(w, monkeypatch, 10)
+    w.clock.t = at(day(14), 9)                                       # four days on
+    w.e = w.make()
+    wire(w)
+    settle(w, 20)
+    wrote = [x for x in w.g.writes[before:] if x[1].startswith("hs")]
+    assert blocks(w) == [] and sorted(wrote) == sorted(("DELETE", i) for i in ids)
 
 
 def test_last_weeks_run_stays_as_it_is_when_a_new_week_starts(w):

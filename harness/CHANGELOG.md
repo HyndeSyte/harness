@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.8
+
+- **A tight gap between two stops no longer shows a drive cut short.** When there is time to drive home and out again but not for the two drive blocks as your calendar shows them (each rounded up to the quarter hour), the plan now has you go straight on to the next stop, with one whole drive block. Before, it showed the drive home and squeezed the drive out into what was left. If the drive straight on isn't known yet or doesn't fit, it still goes by home as before.
+- **After a school drop-off the same holds.** With an appointment soon after, the drop-off block ends at the school and the drive to the appointment is shown whole. With time for both blocks, the drop-off block still covers the drive home.
+- **Which drop-off blocks got the longer time in 0.28.4, said exactly.** Every drop-off block the sync still reads was lengthened in place: today's, yesterday's and those to come. A block of an older day is taken off the calendar as its day passes, as always, so none was left short. The 0.28.4 note below now says so.
+
 ## 0.28.7
 
 - **A read-only trial of judging your mail from context, part 2 of 2: the setting that turns it on.** With the new `mail_judge` setting on (it is off until you turn it on), Harness reads each new email in your inbox and makes one call: it needs you, it belongs on the calendar, it could be filed, or it should be left alone. It judges from who sent it and its first lines. Nothing is done with a call: no label, star, archive, draft, calendar entry or message.
@@ -21,7 +27,7 @@
 
 ## 0.28.4
 
-- **The drop-off block covers the drive home too.** It used to end when you reach the school, so the drive home showed as free time. Now it runs until you're home, as the pickup block already does. If you go straight from the school to an appointment, the block ends at the school and that appointment's own drive block starts there, as before. Drop-off blocks already on your calendar get the longer time at the first sync after the update.
+- **The drop-off block covers the drive home too.** It used to end when you reach the school, so the drive home showed as free time. Now it runs until you're home, as the pickup block already does. If you go straight from the school to an appointment, the block ends at the school and that appointment's own drive block starts there, as before. Drop-off blocks already on your calendar get the longer time at the first sync after the update, where the sync still reads their day: today, yesterday and the days to come.
 
 ## 0.28.3
 

@@ -160,7 +160,8 @@ Rules:
      the previous event's place when that event ends nearer than a round trip home) to the start plus
      the drive home (0.28.4: his yes of Dec 13). When he goes straight on to the next stop, it ends at
      the start and that stop's own drive begins there. A drive home not known yet leaves the block
-     ending at the start.
+     ending at the start. With no drive there (he is at the school already) the block is the drive home
+     alone, and with neither there is no block: one whose start and end are the same moment is never made.
    - Pickup: "Busy (school pickup)", from the event end minus the drive time from where he is to
      the end plus the drive home. When the event just before the end is at the same place
      (`drive.same_place`), there is no drive to the pickup.
@@ -181,12 +182,16 @@ Rules:
 5. **Drives** for his own in-person Personal events and for `attend` events:
    - "Busy (drive there)" and "Busy (drive back)".
    - Origin and return: home, or the neighbouring event's place when the gap is shorter than a
-     round trip home.
+     round trip home. The round trip is measured as its two blocks show it, each drive rounded up to
+     the quarter hour (0.28.8): going home is chosen only when both blocks fit the gap. A gap that
+     holds the two drives as found but not their blocks goes straight on, when the drive straight on
+     is known and fits; when it isn't, he still goes by home (next but one bullet).
    - None for online or call events (`drive.is_a_call`), or between two events at the same place.
    - A gap shorter than the drive gives no block and raises `Issue(kind=impossible)`.
    - A drive there never starts before the previous stop's drive back ends (0.28.1): rounded up to
      the quarter hour, the two can be longer than the gap, so the drive there is cut short, or left
-     out when no time is left.
+     out when no time is left. Since 0.28.8 this is left only for a gap with no known drive straight
+     on that fits.
    - An unresolved place gives no block and raises `Issue(kind=unplaced)`.
 6. **Trips:** days inside a trip (from family_copy's stays) get no school runs and no local drives.
 7. **Unclassified:** a timed Family event in work hours with class `""` gives a provisional kids

@@ -23,9 +23,12 @@ Two things the spec leaves open, settled here:
     clocks, so in that repeated hour 1:30 the second time would count as before 1:45 the first time.
   * Drive times are rounded up to the quarter hour (DRIVE_ROUND), as drive blocks always have been
     (his rule of Nov 9). Whether a drive fits a gap is judged on the time as found, not rounded, and
-    a drive straight on from the last stop starts no earlier than that stop ends. A drive there never
-    starts before the previous stop's drive back ends (0.28.1): in a gap too tight for both rounded
-    drives, the drive there is cut short (or left out) rather than overlapping it.
+    a drive straight on from the last stop starts no earlier than that stop ends. Whether he goes home
+    between two stops is judged on the rounded drives, the ones the blocks show (0.28.8): a gap that
+    holds the round trip as found but not its two blocks is a gap he goes straight on in, so no block
+    is cut short. Only when the drive straight on isn't known, or doesn't fit, does he still go by
+    home there, and then the drive there never starts before the previous stop's drive back ends
+    (0.28.1): it is cut short (or left out) rather than overlapping it.
   * School runs go on for the school days of this week and next only (0.28.3: his rule of Nov 28,
     family_gmail.school_horizon, the one the old copier kept): from this Monday at midnight up to, not
     including, the Monday that follows next week. A later school day gets no run yet, and no issue; its runs
@@ -35,8 +38,12 @@ Two things the spec leaves open, settled here:
     rule, family_gmail._ties_him_up and FamilyGmail._too_far, in this planner's measures; see _in_the_way).
     It gives no block and no issue and is no stop: every other block of the day comes out as if that run
     weren't there. The day's other run is judged on its own. So is a run he took off by hand.
-  * A drop-off's block covers the drive home too, as a pickup's does (0.28.4: Dane, Dec 13). When he goes
-    straight on to another stop it ends at the school, and that stop's own drive starts there.
+  * A drop-off's block runs from the school day's start minus the drive there to the start plus the
+    drive home, as a pickup's block holds both of its drives (0.28.4: his yes of Dec 13).
+  * A drop-off he goes straight on from ends at the school day's start, and the next stop's own drive
+    begins there. So does one whose drive home isn't known yet.
+  * A drop-off with no drive there (he is at the school already) is the drive home alone, and no block
+    at all when there is no drive home either (0.28.4; said here in 0.28.8).
   * Two school runs at different places with less time between them than the drive (0.28.3): which one is his
     can't be told, so the first stays, the later one gets no block and is no stop, and he is told once
     (RUN_OFF, which the engine sends him). Taking the first one off by hand gives him the later one.
@@ -365,8 +372,9 @@ def _one_run_at_a_time(stops: list[_Stop], issues: "_Issues", drive: Callable[[s
 
 def _chain(stops: list[_Stop], issues: "_Issues", home: str, drive: Callable[[str, str], float | None]) -> None:
     """Each stop's drive there and drive back, in minutes. From home, or straight on from the last
-    stop when the gap between them is shorter than a round trip home. None between two stops at
-    one place he stays at."""
+    stop when the gap between them is shorter than a round trip home, measured by its two rounded
+    drives (0.28.8: the blocks' own lengths, so going home is chosen only when both blocks fit). None
+    between two stops at one place he stays at."""
 
     def lookup(origin: str, dest: str) -> float | None:
         found = drive(origin, dest)
@@ -397,24 +405,31 @@ def _chain(stops: list[_Stop], issues: "_Issues", home: str, drive: Callable[[st
         gap = (stop.start - prev.end).total_seconds() / 60
         home_back, home_out = lookup(prev.place, home), lookup(home, stop.place)
         round_trip = None if home_back is None or home_out is None else home_back + home_out
-        if same_place(prev.place, stop.place) and (round_trip is None or gap < round_trip):
+        blocks = None if round_trip is None else _round(home_back) + _round(home_out)   # as the blocks show it
+        if same_place(prev.place, stop.place) and (blocks is None or gap < blocks):
             prev.back, stop.there = 0, 0                   # he stays where he is
         elif round_trip is None:
             to_home(prev, home_back)                       # the one that's known goes by home
             from_home(stop, home_out)
-        elif gap >= round_trip:
+        elif gap >= blocks:
             prev.back, stop.there = _round(home_back), _round(home_out)
         else:
-            prev.back = 0                                  # his way on is this stop's drive there
             straight = lookup(prev.place, stop.place)
-            if straight is None:
+            if gap >= round_trip and not _fits(straight, gap):
+                # The drives home and out fit as found, their blocks don't, and no known drive straight on
+                # fits either: he still goes by home, and the drive there is cut short below (0.28.1).
+                prev.back, stop.there = _round(home_back), _round(home_out)
+            elif straight is None:
+                prev.back = 0
                 unknown(stop)
             elif gap < straight:
+                prev.back = 0
                 issues.add(IMPOSSIBLE, stop.src,
                            f"No time to get to {stop.what} on {issues.at(stop.src.start)}: the drive from "
                            f"{prev.what} takes {math.ceil(straight)} minutes, and there "
                            f"{_minutes_between(gap)}.")
             else:
+                prev.back = 0                              # his way on is this stop's drive there
                 stop.there, stop.floor = _round(straight), prev.end
         if prev.back > 0:
             # The drive there starts no earlier than the drive back from the last stop ends: rounded up,
@@ -510,6 +525,11 @@ def _after_utc(end, start) -> bool:
     if isinstance(end, datetime) and isinstance(start, datetime):
         return _utc(end, _UTC) > _utc(start, _UTC)
     return end > start
+
+
+def _fits(minutes: float | None, gap: float) -> bool:
+    """A drive that is known and no longer, as found, than the gap."""
+    return minutes is not None and minutes <= gap
 
 
 def _round(minutes: float) -> int:
