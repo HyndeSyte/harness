@@ -3,7 +3,7 @@
 ## 0.28.9
 
 - **A tight gap between two stops is one drive block, with nothing in it showing free.** When there is time to drive home and out again but not for the two drive blocks as your calendar shows them (each rounded up to the quarter hour), the plan now has you go straight on. One drive block fills the whole gap, from the end of one stop to the start of the next, so it can be longer than the drive. Before, it showed the drive home and squeezed the drive out into what was left. If the drive straight on isn't known yet or doesn't fit, it still goes by home. The same holds for two stops at one place, and after a school drop-off.
-- **Something at home between two stops is never under a drive block.** In a gap where you'd go straight on, the plan has you go by home instead: the drive home ends when that event begins, and the drive out starts when it ends. If there isn't time to get home for it, or to get on from it, you're told.
+- **In a tight gap between two stops, something at home is never under a drive block.** When something at home lies wholly inside a gap where you'd go straight on, the plan has you go by home instead: the drive home ends when that event begins, and the drive out starts when it ends. If there isn't time to get home for it, or to get on from it, you're told. Something at home that runs over the gap's edges, like a day working from home, changes nothing there.
 
 ## 0.28.8
 
