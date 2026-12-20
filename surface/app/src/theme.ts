@@ -2,22 +2,30 @@ import { useColorScheme } from "react-native";
 
 // The prototype's palette, light and dark (the approved Dec 3 prototype), with four tokens nudged so
 // every text pair reads at 4.5:1 or better (__tests__/theme.test.ts measures each one): light faint,
-// accent and ok, and dark faint. The accent is Needs you's alone: its header, its card, the "Your move"
-// mark and an area tile's dot. Nothing else uses it, and there is no red or amber anywhere.
-// Dark is the same warm paper at night: its greys lean brown, as light's do, never blue.
+// accent and ok, and dark faint. The accent is Needs you's alone: its header, its card (the one tinted
+// surface on any screen), the "Your move" mark and an area tile's mark. Nothing else uses it, and there is
+// no red or amber anywhere. Dark is the same warm paper at night: its greys lean brown, never blue.
+// Surfaces step up in a fixed order: bg (behind the column), app (the page), card (resting), raised (what
+// is live: a moving row, the talk bar); a sheet sits at card height. In light the shadow carries the step;
+// in dark, where a shadow can't show, each step is a lighter fill with a lighter hairline.
 export interface Theme {
   dark: boolean;
   bg: string;
   app: string;
   card: string;
+  raised: string;
+  sheet: string;
   ink: string;
   muted: string;
   faint: string;
   line: string;
+  lineRaised: string;
   soft: string;
   soft2: string;
   accent: string;
   accentSoft: string;
+  // The hairline round the Needs you card: the accent, thinned.
+  accentLine: string;
   onAccent: string;
   ok: string;
   okSoft: string;
@@ -33,14 +41,18 @@ export const light: Theme = {
   bg: "#f3efe8",
   app: "#faf8f4",
   card: "#ffffff",
+  raised: "#ffffff",
+  sheet: "#faf8f4",
   ink: "#1c1f22",
   muted: "#5f646a",
   faint: "#656a70",
   line: "#e6e0d6",
+  lineRaised: "#e6e0d6",
   soft: "#f0ebe3",
   soft2: "#e6dfd4",
   accent: "#a84e28",
   accentSoft: "#f7e7dd",
+  accentLine: "rgba(168, 78, 40, 0.32)",
   onAccent: "#ffffff",
   ok: "#2c744d",
   okSoft: "#e3f1e8",
@@ -52,42 +64,49 @@ export const light: Theme = {
 
 export const dark: Theme = {
   dark: true,
-  bg: "#0f0e0c",
-  app: "#171614",
-  card: "#22201d",
+  bg: "#0c0b0a",
+  app: "#151412",
+  card: "#1f1d1a",
+  raised: "#2b2824",
+  sheet: "#1f1d1a",
   ink: "#efebe4",
   muted: "#b0aaa1",
-  faint: "#98928a",
-  line: "#34312c",
-  soft: "#292623",
-  soft2: "#35322d",
+  faint: "#a29c94",
+  line: "#312e29",
+  lineRaised: "#45403a",
+  soft: "#34302c",
+  soft2: "#423d37",
   accent: "#e58a5f",
   accentSoft: "#3b271d",
+  accentLine: "rgba(229, 138, 95, 0.4)",
   onAccent: "#1a1613",
   ok: "#74c095",
   okSoft: "#1c3026",
   queue: "#b3aea6",
   shadow: "rgba(0, 0, 0, 0.35)",
   scrim: "rgba(0, 0, 0, 0.5)",
-  barFill: "rgba(23, 22, 20, 0.82)",
+  barFill: "rgba(21, 20, 18, 0.82)",
 };
 
 export function useTheme(): Theme {
   return useColorScheme() === "dark" ? dark : light;
 }
 
-// The serif is for the wordmark, the state line and sheet titles only; everything else is the system
-// UI font. These are the names expo-font registers (src/app/_layout.tsx).
+// The serif is the site's voice: the wordmark, the state line, every section's name, the question on a
+// Needs you card, a link row's title and sheet titles. What he reads at length (a row, a status, a
+// button) stays the system UI font. These are the names expo-font registers (src/app/_layout.tsx).
 export const SERIF = "InstrumentSerif_400Regular";
 export const SERIF_ITALIC = "InstrumentSerif_400Regular_Italic";
 
 // The named type ramp, sizes in points at the default text size. Text scales with the OS setting up
 // to MAX_FONT_SCALE (src/components/Text.tsx). Nothing he reads is under 14 points (a phone at arm's
-// length), and a section's name is a plain semibold line, not small capitals.
+// length). A section's name is a serif line with a hairline running on from it.
 export const RAMP = {
   largeTitle: { fontSize: 34, lineHeight: 38, font: "serif" },
   title: { fontSize: 28, lineHeight: 32, font: "serif" },
   wordmark: { fontSize: 26, lineHeight: 30, font: "serifItalic" },
+  // A link row's title, or a card's own name.
+  lede: { fontSize: 22, lineHeight: 27, font: "serif" },
   headline: { fontSize: 20, lineHeight: 26, fontWeight: "600" },
   body: { fontSize: 17, lineHeight: 24 },
   bodyStrong: { fontSize: 17, lineHeight: 23, fontWeight: "600" },
@@ -95,8 +114,8 @@ export const RAMP = {
   subhead: { fontSize: 16, lineHeight: 22 },
   subheadStrong: { fontSize: 16, lineHeight: 21, fontWeight: "600" },
   footnote: { fontSize: 14, lineHeight: 19 },
-  section: { fontSize: 15, lineHeight: 20, fontWeight: "700" },
-  caption: { fontSize: 13, lineHeight: 17, fontWeight: "600", caps: true },
+  section: { fontSize: 24, lineHeight: 28, font: "serif" },
+  caption: { fontSize: 14, lineHeight: 18, fontWeight: "600", caps: true },
 } as const;
 
 export type Variant = keyof typeof RAMP;
@@ -137,17 +156,34 @@ export const GUTTER = 18;
 
 // The one spacing scale (points) and the corner sizes: a control, a row, a card, a pill.
 export const SPACE = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 } as const;
-export const RADII = { control: 12, row: 14, card: RADIUS, pill: 999 } as const;
-// Every control is at least TAP tall; the one answer a card asks for is TAP_MAIN.
+export const RADII = { control: 12, row: 14, card: RADIUS, need: 22, pill: 999 } as const;
+// Every control is at least TAP tall; the one answer a card or a sheet asks for is TAP_MAIN.
 export const TAP = 44;
-export const TAP_MAIN = 50;
+export const TAP_MAIN = 54;
+
+// A surface's fill, hairline and shadow by its step: 0 lies flat on the page (a hairline and nothing
+// else), 1 is a resting card, 2 is raised (what is live).
+export type Level = 0 | 1 | 2;
+export function elevate(theme: Theme, level: Level) {
+  if (level === 0) return { backgroundColor: "transparent", borderColor: theme.line };
+  const up = level === 2;
+  return {
+    backgroundColor: up ? theme.raised : theme.card,
+    borderColor: up ? theme.lineRaised : theme.line,
+    shadowColor: "#000",
+    shadowOpacity: theme.dark ? (up ? 0.45 : 0.25) : up ? 0.09 : 0.04,
+    shadowRadius: up ? 14 : 6,
+    shadowOffset: { width: 0, height: up ? 5 : 2 },
+    elevation: level,
+  };
+}
 
 // The four states a thing can be in, each with its own colour, fill and mark, so a state reads by
-// shape and word as well as by colour: his move (a filled dot, the accent), moving (a filled dot,
-// green), queued (a ring) and not moving or parked (a short bar).
+// shape and word as well as by colour: his move (a diamond, the accent), moving (a filled dot, green),
+// queued (a ring) and not moving or parked (a short bar). No two share a shape.
 export type Tone = "you" | "cain" | "queued" | "parked";
-export function tone(theme: Theme, t: Tone): { color: string; fill: string; mark: "dot" | "ring" | "bar" } {
-  if (t === "you") return { color: theme.accent, fill: theme.accentSoft, mark: "dot" };
+export function tone(theme: Theme, t: Tone): { color: string; fill: string; mark: "diamond" | "dot" | "ring" | "bar" } {
+  if (t === "you") return { color: theme.accent, fill: theme.accentSoft, mark: "diamond" };
   if (t === "cain") return { color: theme.ok, fill: theme.okSoft, mark: "dot" };
   if (t === "queued") return { color: theme.queue, fill: theme.soft, mark: "ring" };
   return { color: theme.faint, fill: theme.soft, mark: "bar" };

@@ -12,7 +12,7 @@ import { CloseButton, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/
 import { tap } from "./haptics";
 import type { Board, Item } from "./snapshot";
 import { send as sendToCain } from "./talk";
-import { GUTTER, sideOf, useTheme } from "./theme";
+import { GUTTER, RADII, sideOf, useTheme } from "./theme";
 import { useToast } from "./toast";
 
 // An item opens with the board it was drawn from, so the sheet says what its row said.
@@ -121,7 +121,7 @@ function Host({
       keyboardBlurBehavior="restore"
       android_keyboardInputMode="adjustResize"
       style={{ marginHorizontal: sideOf(width, home) }}
-      backgroundStyle={{ backgroundColor: theme.app, borderTopLeftRadius: 22, borderTopRightRadius: 22 }}
+      backgroundStyle={{ backgroundColor: theme.sheet, borderTopLeftRadius: RADII.need, borderTopRightRadius: RADII.need }}
       handleIndicatorStyle={{ backgroundColor: theme.soft2, width: 40, height: 5 }}
       accessible={false}
     >

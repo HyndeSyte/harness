@@ -1,4 +1,4 @@
-import { RAMP, TAP, TAP_MAIN, dark, light, tone, type Theme, type Tone } from "../src/theme";
+import { RAMP, TAP, TAP_MAIN, dark, elevate, light, tone, type Theme, type Tone } from "../src/theme";
 
 // Every text colour against every surface it sits on reads at 4.5:1 or better, in both themes.
 const lum = (hex: string) => {
@@ -12,29 +12,48 @@ const ratio = (a: string, b: string) => {
 
 describe.each([["light", light], ["dark", dark]] as [string, Theme][])("%s theme", (_n, t) => {
   const pairs: [keyof Theme, keyof Theme][] = [
-    ...(["ink", "muted", "faint"] as const).flatMap((f) => (["app", "card", "soft"] as const).map((b) => [f, b] as [keyof Theme, keyof Theme])),
+    ...(["ink", "muted", "faint"] as const).flatMap((f) => (["app", "card", "raised", "sheet", "soft"] as const).map((b) => [f, b] as [keyof Theme, keyof Theme])),
     ["accent", "app"], ["accent", "card"], ["accent", "accentSoft"], ["onAccent", "accent"],
     ["ok", "okSoft"], ["queue", "soft"], ["faint", "soft"], ["app", "ink"],
     // A row's state word sits on the row itself, raised (card) or flat (app).
     ["ok", "card"], ["ok", "app"], ["queue", "card"], ["queue", "app"],
+    // Raised (a live row, the talk bar) carries each state word too; a sheet carries the moving pill's.
+    ["accent", "raised"], ["ok", "raised"], ["queue", "raised"], ["accent", "sheet"], ["ok", "sheet"],
+    // The Needs you card is the accent's soft fill: its question, its lines and its outlined button.
+    ["ink", "accentSoft"], ["muted", "accentSoft"],
   ];
   test.each(pairs)("%s on %s is at least 4.5:1", (fg, bg) => {
     expect(ratio(t[fg] as string, t[bg] as string)).toBeGreaterThanOrEqual(4.5);
   });
 });
 
-// A state reads without its colour: his move and moving differ by colour and word, and each of the
-// other two has a mark of its own shape.
-test("each state has its own colour and mark", () => {
+// A state reads without its colour: each of the four has a mark of its own shape.
+test("each state has its own colour and its own mark", () => {
   for (const t of [light, dark]) {
     const all = (["you", "cain", "queued", "parked"] as Tone[]).map((k) => tone(t, k));
     expect(new Set(all.map((c) => c.color)).size).toBe(4);
-    expect(all.map((c) => c.mark)).toEqual(["dot", "dot", "ring", "bar"]);
+    expect(all.map((c) => c.mark)).toEqual(["diamond", "dot", "ring", "bar"]);
   }
 });
 
+// Raised and flat mean something in both themes: flat has no fill; in dark each step up is a lighter fill
+// with a lighter hairline (a shadow can't show there); in light the shadow deepens.
+test("surfaces step up: flat, resting, raised", () => {
+  for (const t of [light, dark]) {
+    expect(elevate(t, 0)).toEqual({ backgroundColor: "transparent", borderColor: t.line });
+    expect(elevate(t, 1).backgroundColor).toBe(t.card);
+    expect(elevate(t, 2).backgroundColor).toBe(t.raised);
+    expect(elevate(t, 2).shadowOpacity ?? 0).toBeGreaterThan(elevate(t, 1).shadowOpacity ?? 0);
+  }
+  const steps = [dark.bg, dark.app, dark.card, dark.raised].map(lum);
+  for (let i = 1; i < steps.length; i++) expect(steps[i]).toBeGreaterThan(steps[i - 1]);
+  expect(ratio(dark.raised, dark.app)).toBeGreaterThanOrEqual(1.2);
+  expect(lum(dark.lineRaised)).toBeGreaterThan(lum(dark.line));
+  expect(dark.sheet).toBe(dark.card);
+});
+
 test("nothing he reads is under 14 points, and a control is at least 44", () => {
-  for (const [name, v] of Object.entries(RAMP)) if (name !== "caption") expect(v.fontSize).toBeGreaterThanOrEqual(14);
+  for (const [name, v] of Object.entries(RAMP)) expect(`${name} ${v.fontSize >= 14}`).toBe(`${name} true`);
   expect(TAP).toBeGreaterThanOrEqual(44);
   expect(TAP_MAIN).toBeGreaterThan(TAP);
 });

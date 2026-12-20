@@ -462,6 +462,60 @@ describe("the other screens", () => {
   });
 });
 
+// The look carries meaning (theme.ts, elevate): what is live sits raised, what is quiet lies flat in the
+// muted colour, and what needs him is the one tinted surface.
+describe("raised, flat and tinted", () => {
+  const { light } = require("../src/theme") as typeof import("../src/theme");
+  // A colour as its channels, however the style sheet wrote it; no fill at all is null.
+  const rgb = (v: string) => {
+    const n = (v.match(/[\d.]+/g) ?? []).map(Number);
+    if (v.startsWith("#")) return [1, 3, 5].map((i) => parseInt(v.slice(i, i + 2), 16));
+    return v === "transparent" || v === "" || n[3] === 0 ? null : n.slice(0, 3);
+  };
+  // A control's look is on the view inside its pressable.
+  const look = (id: string) => getComputedStyle(screen.getByTestId(id).firstElementChild as Element);
+  const fill = (id: string) => rgb(look(id).backgroundColor);
+
+  test("a moving row is raised and one not moving lies flat", () => {
+    show(<InMotion />);
+    expect(fill("row-F2")).toEqual(rgb(light.raised));
+    expect(look("row-F2").boxShadow).not.toBe("");
+    expect(fill("row-F4")).toBeNull();
+    expect(look("row-F4").boxShadow).toBe("");
+  });
+
+  test("a quiet tile lies flat with its name in the muted colour; one with something in it is raised, in ink", () => {
+    show(<Home />);
+    const name = (id: string, word: string) => rgb(getComputedStyle(Array.from(screen.getByTestId(id).querySelectorAll("div")).find((n) => n.textContent === word && !n.children.length) as Element).color);
+    expect(fill("tile-farm")).toBeNull();
+    expect(name("tile-farm", "Farm")).toEqual(rgb(light.muted));
+    expect(fill("tile-outdoors")).toEqual(rgb(light.raised));
+    expect(name("tile-outdoors", "Outdoors")).toEqual(rgb(light.ink));
+  });
+
+  test("what needs him is the one tinted card, its answer taller than any other control", () => {
+    show(<Home />);
+    expect(rgb(getComputedStyle(screen.getByTestId("need-F1")).backgroundColor)).toEqual(rgb(light.accentSoft));
+    expect(fill("need-F1-answer")).toEqual(rgb(light.accent));
+    expect(look("need-F1-answer").minHeight).toBe("54px");
+    expect(look("need-F1-ask").minHeight).toBe("54px");
+    for (const id of ["motion-row", "row-F2", "tile-outdoors"]) expect(fill(id)).not.toEqual(rgb(light.accentSoft));
+  });
+
+  test("the Updated line keeps its full strength while it updates, and its mark has a shape for fresh and one for stale", () => {
+    mockState = { ...mockState, refreshing: true };
+    const { unmount } = show(<Home />);
+    expect(screen.getByTestId("refresh").getAttribute("aria-disabled")).toBe("true");
+    expect(look("refresh").opacity).not.toBe("0.5");
+    expect(screen.getByTestId("fresh-dot")).toBeTruthy();
+    unmount();
+    set(fixture(), "stale");
+    show(<Home />);
+    expect(screen.queryByTestId("fresh-dot")).toBeNull();
+    expect(getComputedStyle(screen.getByTestId("stale-ring")).borderTopWidth).toBe("2px");
+  });
+});
+
 describe("accessibility", () => {
   test("headers are headers, and every control has a name", () => {
     show(<Home />);
