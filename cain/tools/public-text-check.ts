@@ -267,10 +267,10 @@ export function tagTexts(cwd: string, sha: string): PublicText[] | { error: stri
   return { error: `the tag ${sha.slice(0, 10)} points through too many tags` };
 }
 
-// git's pre-push input, read strictly: each non-empty line is exactly four fields split on single ASCII spaces,
-// <local ref> <local object id> <remote ref> <remote object id>, each id 40 or 64 lowercase hex digits. Any other
-// shape (a tab, a doubled or trailing space, a missing field, a short id) is an error the hook refuses on: a field is
-// never guessed at, so a ref name holding other whitespace stays whole.
+// git's pre-push input, read strictly from the right: each non-empty line ends <local object id> <remote ref> <remote
+// object id>, split on single ASCII spaces, each id 40 or 64 lowercase hex digits, and the local ref is everything
+// before (a source expression such as main@{1 day ago} holds spaces). Any other shape (a tab, a trailing space, a
+// missing field, a short id) is an error the hook refuses on: a field is never guessed at.
 export type PushRecord = { localRef: string; localSha: string; remoteRef: string; remoteSha: string };
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export function pushRecords(input: string): PushRecord[] | { error: string } {
@@ -279,9 +279,10 @@ export function pushRecords(input: string): PushRecord[] | { error: string } {
   for (const [n, line] of lines.entries()) {
     if (line === "") continue;
     const f = line.split(" ");
-    if (f.length !== 4 || !f[0] || !f[2] || !OBJECT_ID.test(f[1]) || !OBJECT_ID.test(f[3]))
-      return { error: `git's push input line ${n + 1} isn't <local ref> <object id> <remote ref> <object id>, four fields split by single spaces, so what this push would make public can't be read` };
-    out.push({ localRef: f[0], localSha: f[1], remoteRef: f[2], remoteSha: f[3] });
+    const [remoteSha, remoteRef, localSha] = [f.pop(), f.pop(), f.pop()], localRef = f.join(" ");
+    if (!localRef || !remoteRef || !OBJECT_ID.test(localSha ?? "") || !OBJECT_ID.test(remoteSha ?? ""))
+      return { error: `git's push input line ${n + 1} isn't <local ref> <object id> <remote ref> <object id>, read from the right on single spaces with real ids, so what this push would make public can't be read` };
+    out.push({ localRef, localSha: localSha!, remoteRef: remoteRef!, remoteSha: remoteSha! });
   }
   return out;
 }

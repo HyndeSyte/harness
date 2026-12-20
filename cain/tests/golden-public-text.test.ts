@@ -284,7 +284,9 @@ describe("golden: the review of 267, a signature hides only its own bytes and th
     const [a, z] = ["a".repeat(40), "0".repeat(40)];
     expect(pushRecords(`HEAD ${a} refs/heads/x ${z}\nrefs/tags/v1 ${"b".repeat(64)} refs/tags/v1 ${z}\n\n`)).toEqual([
       { localRef: "HEAD", localSha: a, remoteRef: "refs/heads/x", remoteSha: z }, { localRef: "refs/tags/v1", localSha: "b".repeat(64), remoteRef: "refs/tags/v1", remoteSha: z }]);
-    const bad = [`HEAD\t${a}\trefs/heads/x\t${z}`, `HEAD  ${a} refs/heads/x ${z}`, `HEAD ${a} refs/heads/x ${z} `, ` HEAD ${a} refs/heads/x ${z}`, `HEAD ${a} refs/heads/x`,
+    // Read from the right, spaces in the local ref are part of it (the second review's point 5).
+    for (const local of ["HEAD ", " HEAD"]) expect(pushRecords(`${local} ${a} refs/heads/x ${z}\n`)).toEqual([{ localRef: local, localSha: a, remoteRef: "refs/heads/x", remoteSha: z }]);
+    const bad = [`HEAD\t${a}\trefs/heads/x\t${z}`, `HEAD ${a} refs/heads/x ${z} `, `HEAD ${a} refs/heads/x`, `${a} refs/heads/x ${z}`, `HEAD ${a}  ${z}`,
       `HEAD ${a} refs/heads/x ${z}\r`, `HEAD ${a.slice(1)} refs/heads/x ${z}`, `HEAD ${a.toUpperCase()} refs/heads/x ${z}`, `HEAD ${a} refs/heads/x\u00a0y ${z} extra`, " "];
     for (const line of bad) {
       expect(pushRecords(`HEAD ${a} refs/heads/ok ${z}\n${line}\n`)).toEqual({ error: expect.stringContaining("line 2 isn't <local ref> <object id> <remote ref> <object id>") });
@@ -442,4 +444,16 @@ describe("golden: the second review of 267, the destination read is the destinat
     expect(sh(["cat", args], h.root)).toContain("-o BatchMode=yes");
     h.done();
   }, 45_000);
+
+  test("5. git's lines are read from the right: a source expression holding a space is the local ref, and the push is checked", () => {
+    const [a, z] = ["a".repeat(40), "0".repeat(40)];
+    expect(pushRecords(`main@{1 day ago} ${a} refs/heads/x ${z}\n`)).toEqual([{ localRef: "main@{1 day ago}", localSha: a, remoteRef: "refs/heads/x", remoteSha: z }]);
+    const h = hookRig();
+    h.commit("Fix what Acme Corp saw");
+    refused(h.push("origin", "HEAD^{/Fix what}:refs/heads/claude/stand-in"));
+    h.git("commit", "--quiet", "--amend", "-m", "Fix what the owner saw");
+    expect(h.push("origin", "HEAD^{/Fix what}:refs/heads/claude/stand-in").code).toBe(0);
+    expect(h.pushed()).toEqual(["refs/heads/claude/stand-in", "refs/heads/main"]);
+    h.done();
+  }, 60_000);
 });
