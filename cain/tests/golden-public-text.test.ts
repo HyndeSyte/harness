@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { TermsUnreadable, privacyCheck } from "../rootfs/opt/cain/review/core.ts";
-import { PRIVATE_REMOTE_DEFAULT, checkPublicText, isPrivateRemote, pushRecords, remoteId, shown, unsigned } from "../tools/public-text-check.ts";
+import { PRIVATE_REMOTE_DEFAULT, checkPublicText, destinationReadable, isPrivateRemote, pushRecords, remoteId, shown, unsigned } from "../tools/public-text-check.ts";
 import { cleanEnv, sh } from "./rig.ts";
 
 const TOOLS = resolve(import.meta.dir, "../tools");
@@ -355,4 +355,27 @@ describe("golden: the review of 267, a signature hides only its own bytes and th
     expect(isPrivateRemote("C:/repo", "C:/repo")).toBe(true);
     for (const [v, u] of [["C:/repo", "c:/repo"], ["c:/repo", "C:/repo"], ["C:/repo", "D:/repo"], ["C:/repo", "C:/Repo"]]) expect(isPrivateRemote(v, u)).toBe(false);
   });
+});
+
+// The second outside review of pull request 267: each test fails without its fix.
+describe("golden: the second review of 267, the destination read is the destination and every signer's text is read", () => {
+  test("1. a relative push URL that is also a remote's name is never read as that remote: every commit is checked", () => {
+    const h = hookRig();
+    const mine = h.commit("Fix what Acme Corp saw");
+    const mirror = h.mirror();
+    h.git("push", "--quiet", "--no-verify", mirror, "HEAD:refs/heads/claude/stand-in");
+    // A remote named pub fetches from the private mirror; another remote pushes to the relative path pub.
+    h.git("remote", "add", "pub", mirror);
+    h.git("fetch", "--quiet", "pub");
+    sh(["git", "init", "--quiet", "--bare", "-b", "main", join(h.work, "pub")], h.root);
+    writeFileSync(join(h.work, ".git", "info", "exclude"), "pub/\n");
+    h.git("remote", "add", "out", "pub");
+    const p = h.push("out", "HEAD:refs/heads/claude/stand-in");
+    refused(p);
+    expect(p.err).toContain(`commit ${mine}, its message`);
+    expect(sh(["git", "for-each-ref"], join(h.work, "pub"))).toBe("");
+    for (const u of ["https://h.example/r.git", "ssh://h.example/r.git", "file:///r.git", "git@h.example:r.git", "/srv/r.git", "C:/r.git"]) expect(destinationReadable(u)).toBe(true);
+    for (const u of ["pub", "origin", "../r.git", "r/x.git", "", "--upload-pack=x"]) expect(destinationReadable(u)).toBe(false);
+    h.done();
+  }, 60_000);
 });

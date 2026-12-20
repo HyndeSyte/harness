@@ -275,13 +275,14 @@ export function pushRecords(input: string): PushRecord[] | { error: string } {
 // What a push is about to publish: each ref name, each annotated tag's text, and every commit not known to be on the
 // destination. Known there means only what that destination has: the remote's own object ids git gives on this push's
 // lines, and the refs read from the URL git pushes to, now (git ls-remote). Never a remote name's tracking refs, which
-// may hold what was fetched from a URL it no longer has; a commit on a private mirror is never taken as public. When
-// the destination can't be read, every commit is checked. A deletion publishes nothing.
+// may hold what was fetched from a URL it no longer has; a commit on a private mirror is never taken as public. The
+// URL is read only when it can only be the destination (destinationReadable); otherwise, or when the destination
+// can't be read, every commit is checked. A deletion publishes nothing.
 export function pushTexts(cwd: string, url: string, records: PushRecord[]): PublicText[] | { error: string } {
   const git = (args: string[], input?: string) => spawnSync("git", args, { cwd, encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024, input,
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   const ids = new Set(records.map((r) => r.remoteSha));
-  const listed = url && !url.startsWith("-") ? git(["ls-remote", url]) : null;
+  const listed = destinationReadable(url) && git(["ls-remote", "--get-url", url]).stdout === `${url}\n` ? git(["ls-remote", url]) : null;
   if (listed?.status === 0) for (const l of String(listed.stdout).split("\n")) { const id = l.split("\t")[0]; if (/^[0-9a-f]{40,64}$/.test(id)) ids.add(id); }
   const asked = [...ids].filter((id) => !/^0+$/.test(id));
   const have = asked.length ? git(["cat-file", "--batch-check=%(objectname)"], asked.join("\n") + "\n") : null;
@@ -298,6 +299,14 @@ export function pushTexts(cwd: string, url: string, records: PushRecord[]): Publ
     for (const p of [...t, ...c]) if (!seen.has(p.what)) { seen.add(p.what); out.push(p); }
   }
   return out;
+}
+
+// Whether git's pushed URL names one place whatever remotes are configured: an absolute URL (scheme://...), an scp-style
+// address (host:path, a colon before any slash) or an absolute path. A relative path could be read as a remote's name
+// (git ls-remote pub reads the remote pub, which may fetch from a private mirror), so it is never read; nor is any URL
+// git expands to something else (a remote of that name, an insteadOf), which pushTexts asks git with --get-url.
+export function destinationReadable(url: string): boolean {
+  return !url.startsWith("-") && (/^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^[^\/:]+:/.test(url) || /^(?:\/|[A-Za-z]:[\\\/]|\\\\)/.test(url));
 }
 
 // A remote's identity: its URL exactly as git gives it (never trimmed: a path ending in a space is another
