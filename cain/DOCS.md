@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.31.3)
+## What Cain keeps, and for how long (since 0.31.4)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -86,6 +86,14 @@ its own.
   one in Healthchecks.io if you ever think it leaked. Give the check a grace period of 10 to 15 minutes, so
   one late ping doesn't page you. A second check, pinged only while every liveness check of Cain passes,
   is `probe_heartbeat_url` (**What 0.14.0 does**, below).
+- **Overdue promises (0.31.2).** Every check-in tells Cain how many promises are past their date, as the
+  record keeper counted them from the record (never from Cain's words), and the three oldest. He takes
+  those before his own fixes, and starts no new build of his own fixes while one that waits on him or on
+  you is overdue outside Dry dock (the keeper's freeze flag, over the whole list; on while the count is
+  unknown or stale). An overdue promise never authorises anything: one that waits on you gets a question. Your morning message always has one small line with it and the last
+  morning's count ("none" at zero), so a missing line never means zero. A count that can't be worked out
+  is said as unknown, never zero, and a count the keeper hasn't refreshed in 10 minutes is said as stale;
+  your morning line says either one too.
 - **Review spend.** The morning check-in has yesterday's spend per review seat and the month
   so far against each cap, and flags a day that jumps (over 3 times the week before and at
   least $1, once the seat was used on at least 3 of those 7 days; or over a fifth of the month's

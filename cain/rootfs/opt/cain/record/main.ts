@@ -13,9 +13,10 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, chownSync, chmodSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseRequest, plan, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
-  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, migrationDryRun, storeWhy,
+  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
+import { SURFACE_FILE } from "../surface/export/lib.ts";
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
@@ -204,7 +205,12 @@ export type OverdueStatus = (Overdue | { error: string; at: string }) & { stale?
 export function overdueNow(dir: string, now: Date, tz: string, seen?: StoreSeen | null): OverdueStatus {
   const text = storeText(dir);
   const s = parseCommitments(text, seen);
-  return s ? overdue(s, now, tz) : { error: storeWhy(text, seen), at: now.toISOString() };
+  return s ? overdue(s, now, tz, areasOf(surfaceText(dir))) : { error: storeWhy(text, seen), at: now.toISOString() };
+}
+// state/surface.md in the keeper's copy, for each item's area (Dry dock or his life): null when there is none.
+function surfaceText(dir: string): string | null {
+  const f = join(dir, SURFACE_FILE);
+  try { return existsSync(f) && lstatSync(f).isFile() ? readFileSync(f, "utf8") : null; } catch { return null; }
 }
 // What the keeper saw of the store, never less than before.
 function seenOf(text: string | null, was?: StoreSeen): StoreSeen | undefined {
@@ -354,7 +360,7 @@ const message = (o: Outcome) => o.state === "done"
 function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefined, unreadable: boolean) {
   // Status files are for Cain's own requests, so an inbox file can't overwrite one.
   if (local) writeFileSync(outcomeFile(cfg, o.id), JSON.stringify(o));
-  // Only the request's id, sender and state (Cain 0.31.3): its reason can name a file of the record,
+  // Only the request's id, sender and state (Cain 0.31.4): its reason can name a file of the record,
   // a person or an event, so it stays in the outcome file and the record's log/requests, never here.
   log(`${o.id} from ${o.from}: ${o.state}`);
   if (o.state === "done" && req) {
@@ -602,7 +608,7 @@ export function nightly(cfg: Config): boolean {
   }
 }
 
-// How long a status file of Cain's own requests stays in /data/record-outcomes (Cain 0.31.3). It holds
+// How long a status file of Cain's own requests stays in /data/record-outcomes (Cain 0.31.4). It holds
 // the request's one-line summary and reason, which can name a person or an event; the record's own
 // log/requests keeps the outcome for good. Removed hourly once older than this.
 export const OUTCOME_KEEP_DAYS = 30;
@@ -672,7 +678,8 @@ export function overdueLines(status: string, dir: string, ref: string, now: Date
     const text = f.text;
     const seen = st && st.commitments && Number.isSafeInteger(st.commitments.next) ? st.commitments as StoreSeen : null;
     const s = parseCommitments(text, seen);
-    o = s ? overdue(s, now, tz) : { error: storeWhy(text, seen), at: now.toISOString() };
+    const surf = gitFileAt(dir, ref, SURFACE_FILE);
+    o = s ? overdue(s, now, tz, areasOf("error" in surf ? null : surf.text)) : { error: storeWhy(text, seen), at: now.toISOString() };
     from = `the last pushed revision (${ref})`;
   }
   if ("error" in o) return { code: 1, text: `the overdue count can't be worked out: ${clean(o.error, 200)}` };
