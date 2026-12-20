@@ -152,7 +152,7 @@ export const RECHECK_NO_SOURCE = "the round was taken before its earlier finding
 
 // Cain 0.30.6, round 2: null only when there is no list file at all; a list that is there but can't be read, or
 // isn't valid UTF-8 text, is a TermsUnreadable, and every check fails closed on it with its own reason.
-// Cain 0.31.1: the one reading of the list, for the runner and for review.sh alike (cli.ts), so no caller takes a
+// Cain 0.31.2: the one reading of the list, for the runner and for review.sh alike (cli.ts), so no caller takes a
 // list it couldn't read for an absent one, or a list that isn't valid text for its readable lines.
 export function readTerms(file: string): TermsText {
   let buf: Buffer;
@@ -787,7 +787,7 @@ export class Runner {
       const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: maxOut, day: this.day() }), deadline]);
       const cost = this.addSpend(s.seat, a.cost_usd, a.findings.length, a.searches ?? 0);
       // Round 2: the round was blocked while this call was out (another send's gate): its spend counts, its answer
-      // is not kept, and the seat stays blocked. Cain 0.31.1: kept at once, so the spend and the seat's state are
+      // is not kept, and the seat stays blocked. Cain 0.31.2: kept at once, so the spend and the seat's state are
       // in the stored review whatever its caller does next.
       if (r.status === BLOCKED) { s.cost_usd += cost; r.cost_usd += cost; s.state = "blocked"; saveReview(this.cfg.queueDir, r); return; }
       // A fix-only round's finding a seat didn't mark counts as serious: it fails safe.

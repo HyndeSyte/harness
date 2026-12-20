@@ -403,7 +403,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(t.calls.length).toBe(2);                                     // the first round and the one call out
     expect(countedRounds(t.rounds(), "pr-40").length).toBe(1);
   });
-  // Cain 0.31.1: two seats of one round out together. The first call is still out when the list grows; the second
+  // Cain 0.31.2: two seats of one round out together. The first call is still out when the list grows; the second
   // seat's gate then blocks the round. The first call comes back afterwards, with a cost: the cost is kept, in the
   // review as stored by advance() itself, its answer is not, the seat stays blocked, and nothing more is sent.
   for (const [id, name, late, findings] of [
@@ -470,7 +470,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
       expect(t.rounds().changes["pr-40"].rounds.find((x) => x.id === `${id}-2`)?.blocked).toBe(true);
     });
   }
-  // Cain 0.31.1: named for what it proves. The seat is left running and the next tick goes through advance(), whose
+  // Cain 0.31.2: named for what it proves. The seat is left running and the next tick goes through advance(), whose
   // own gate blocks the round before any pass, so this shows advance()'s gate on a resumed round, not runSeat's gate
   // before each send (the two tests above show that one: only runSeat's gate can stop a send once a pass is under way).
   test("a fix round left mid-call by a restart across a list change is blocked by advance's gate on the next tick, nothing sent", async () => {
@@ -546,7 +546,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(t.get("bd-2").blocked_why).toEqual([RECHECK_CHANGED]);
     expect(t.calls.length).toBe(1);
   });
-  // Cain 0.31.1: "lu" is the list left exactly as it was. A round kept under 0.30.5 has no digest of the list and no
+  // Cain 0.31.2: "lu" is the list left exactly as it was. A round kept under 0.30.5 has no digest of the list and no
   // source, so it is blocked once whatever the list says: changed by an overlapping term, by an unrelated one, or not at all.
   test("a queued round with no earlier_terms (taken under 0.30.5) is blocked once, nothing sent, whether or not the list changed", async () => {
     for (const [id, add, why] of [["lo", `${TERM}\n`, "private term on line 3 of the list, in the earlier findings"], ["ln", "Globex\n", RECHECK_NO_SOURCE], ["lu", "", RECHECK_NO_SOURCE]] as const) {
@@ -575,7 +575,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     }
     expect(RECHECK_NO_SOURCE).toBe("the round was taken before its earlier findings' source was kept, so they can't be checked again as they were");
   });
-  // Cain 0.31.1: the list unreadable at admission, not only at send. A fix-only round taken then keeps the reason and
+  // Cain 0.31.2: the list unreadable at admission, not only at send. A fix-only round taken then keeps the reason and
   // none of the findings; it stays blocked for that reason even once the list reads again, and nothing is sent.
   for (const [id, name, make, why] of [
     ["ad", "a folder where the list should be", (f: string) => { rmSync(f); mkdirSync(f); }, "the private-terms list (/data/review-private-terms.txt) is there but can't be read (EISDIR), so nothing can be checked against it"],
@@ -605,7 +605,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
       expect(countedRounds(t.rounds(), "pr-40").length).toBe(1);
     });
   }
-  // Cain 0.31.1: every reader of the list handles one it can't read. The checks each caller of terms() hands it to
+  // Cain 0.31.2: every reader of the list handles one it can't read. The checks each caller of terms() hands it to
   // (the brief's, the earlier findings', the diff's, the digest) refuse it with its reason, never throw on it, and
   // never take it for a list; review.sh reads it the same way the runner does.
   test("an unreadable list fails closed in every check it is handed to, and review.sh reads the list as the runner does", () => {
@@ -666,7 +666,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
   });
   // Cain 0.30.6: the prompt keeps each earlier finding on its own numbered line, so no digit run can join across two.
   const PIECES = [`It ends with ${D(4, 4)}`, `${D(6, 4)} starts this one`, `Line one\nline two ${D(2, 3)}\r\n${D(3, 3)} more`];
-  // Cain 0.31.1: the control on its own. It shows only what the account-run check finds in raw text: the two boundary
+  // Cain 0.31.2: the control on its own. It shows only what the account-run check finds in raw text: the two boundary
   // pieces make an unexcused run when simply joined, with or without a space, and neither does alone.
   test("account-run detection: two findings' digits joined raw make a run that neither makes alone", () => {
     expect(unexcused([PIECES[0] + PIECES[1]]).length).toBe(1);
@@ -695,7 +695,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
       lines.forEach((l, i) => expect(l.startsWith(`${i + 1}. Gemini: `)).toBe(true));
       expect(unexcused(lines)).toEqual([]);
       expect(unexcused([block.replace(/\n/g, " ")])).toEqual([]);      // read as one text, no run crosses a line
-      // Cain 0.31.1: the exact text, line breaks included: three numbered lines between the two tags, each ended by
+      // Cain 0.31.2: the exact text, line breaks included: three numbered lines between the two tags, each ended by
       // one newline, a finding's own line breaks flattened, and the block there once.
       const exact = `<earlier>\n1. Gemini: It ends with ${D(4, 4)}\n2. Gemini: ${D(6, 4)} starts this one\n3. Gemini: Line one line two ${D(2, 3)} ${D(3, 3)} more\n</earlier>`;
       expect(user.split(exact).length).toBe(2);

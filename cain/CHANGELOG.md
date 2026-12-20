@@ -1,11 +1,17 @@
 # Changelog
 
-## 0.31.1
+## 0.31.2
 
 - Follow-ups from the second review of 0.30.6, nothing you need to do. When a review round is stopped for privacy while one reviewer's call is still out, what that call cost is now saved with the round at once, and its answer is still thrown away.
 - `review.sh` reads your private-terms list the same way the review runner does. A list that is there but can't be read, or isn't plain text, now stops a submit with that reason; before, it was read as missing, or as whatever of it could be read.
 - The docs and the 0.30.6 note now say what happens to a fix-only round that was waiting when 0.30.6 was installed: if it holds earlier findings it is blocked once, whether or not your list changed. Send it again and it goes out.
 - New tests: two reviewers out at once when the list changes, the exact numbered lines of earlier findings, a list that can't be read when a round is taken, and every reader of the list.
+
+## 0.31.1
+
+- A held design document can now be cut and checked. Before, the one check of a cut refused any cut that changed only documents ("the diff part keeps no code hunk"), so a held document could never get past its hold.
+- When a cut changes documents and no code, the whole document diff is what the outside reviewer checks. Nothing else is looser: the privacy check runs over every line as it does for code, and a cut that is too big, partly hidden, or has nothing changed in it is still refused.
+- An ordinary review's diff is unchanged: it still needs code to show.
 
 ## 0.31.0
 

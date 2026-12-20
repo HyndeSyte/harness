@@ -31,7 +31,7 @@ const usefulFile = process.env.REVIEW_USEFUL ?? join(dirname(cfg.spendFile), "re
 const out = (s: string) => console.log(s);
 const fail = (s: string, code = 2): never => { console.error(s); process.exit(code); };
 const [cmd, a1, a2, a3] = process.argv.slice(2);
-// Cain 0.31.1: the runner's own reading (readTerms): a list that is there but can't be read, or isn't valid UTF-8
+// Cain 0.31.2: the runner's own reading (readTerms): a list that is there but can't be read, or isn't valid UTF-8
 // text, refuses here with that reason too, never read as absent or as whatever of it decodes.
 const terms = () => readTerms(cfg.termsFile);
 // Cain 0.16.0: what the runner really uses, as it wrote it (root's file). Never this process's own
