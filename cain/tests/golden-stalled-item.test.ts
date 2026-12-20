@@ -8,9 +8,8 @@
 // It holds what the record can hold today: the item carries a date from the day it starts waiting, the count the
 // check-in reads names it from the day after that date, and nothing but his own tap clears it (not a note, not an
 // edit of the row, not a new date, not Cain's word). The message he then gets is a later part of the design and is
-// not checked here. The step between, the check-in putting the overdue item in front of Cain, is a known gap held by a
-// strict xfail in tests/test_golden_stalled_checkin.py (checkin.sh is driven from Python's stand-in tmux there): today
-// the check-in doesn't read the count. All names are invented.
+// not checked here. The step between, the check-in putting the overdue item in front of Cain, is held by
+// tests/test_golden_stalled_checkin.py (checkin.sh is driven from Python's stand-in tmux there). All names are invented.
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { COMMITMENTS_PATH, PENDING_PATH, nextBy, parseCommitments, parseRequest, rowHash } from "../rootfs/opt/cain/record/core.ts";
