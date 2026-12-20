@@ -288,3 +288,112 @@ def test_copies_and_test_events_stay_the_apps_own_and_an_asked_for_add_is_a_sour
     asked(w, "hm-" + "07" * 16, "Book fair", at(TOMORROW, 13), at(TOMORROW, 14))
     settle(w, 5)
     assert blocks(w) == [("Maybe busy (family)", at(TOMORROW, 13), at(TOMORROW, 14))]
+
+
+def _ids(w) -> dict[tuple, str]:
+    """The blocks on Gmail by (title, start, end), with their ids; no two the same."""
+    got = [((b["summary"], datetime.fromisoformat(b["start"]["dateTime"]), datetime.fromisoformat(b["end"]["dateTime"])), i)
+           for i, b in w.g.ours().items()]
+    assert len({x for x, _ in got}) == len(got), "a block written twice"
+    return dict(got)
+
+
+def _move(w, eid: str, start: datetime, end: datetime) -> None:
+    w.g.edit(eid, start={"dateTime": start.isoformat(), "timeZone": TZ}, end={"dateTime": end.isoformat(), "timeZone": TZ})
+
+
+def _since(w, n: int) -> list[tuple[str, str]]:
+    return [x for x in w.g.writes[n:] if x[1].startswith("hs")]
+
+
+THERE, BACK = "Busy (drive there)", "Busy (drive back)"
+
+
+def test_a_second_stop_moved_across_the_straight_on_line_and_back_then_deleted(w):
+    """0.28.8 through the engine: every drive takes 10 minutes (15 shown), so the round trip home takes 20 and its
+    two blocks 30. Moved 25 minutes after the first stop, he goes straight on: the first stop's drive back comes off
+    once and the second's drive there is the whole gap, the same block patched in place. Moved back, the drive back
+    is made again once and the drive there patched back. Deleted, its own two blocks come off. Each time, nothing
+    stale or doubled is left and another settle writes nothing."""
+    wire(w)
+    d = TOMORROW
+    w.g.put(timed("a1", "Stretch class", at(d, 10), at(d, 11), location=CLINIC))
+    w.g.put(timed("b1", "Eye test", at(d, 11, 40), at(d, 12, 30), location=HALL))
+    activate(w)
+    home_way = [(THERE, at(d, 9, 45), at(d, 10)), (BACK, at(d, 11), at(d, 11, 15)),
+                (THERE, at(d, 11, 25), at(d, 11, 40)), (BACK, at(d, 12, 30), at(d, 12, 45))]
+    assert blocks(w) == home_way
+    ids = _ids(w)
+    there_b = ids[home_way[2]]
+
+    def step(move, want):
+        n = len(w.g.writes)
+        move()
+        settle(w, 5)
+        assert blocks(w) == want
+        wrote = _since(w, n)
+        settle(w, 10)
+        assert _since(w, n) == wrote, "a further settle writes nothing"
+        assert not store(w).open_health(), [h.detail for h in store(w).open_health()]
+        return wrote, _ids(w)
+
+    # Straight on: 25 minutes between.
+    wrote, now = step(lambda: _move(w, "b1", at(d, 11, 25), at(d, 12, 30)),
+                      [home_way[0], (THERE, at(d, 11), at(d, 11, 25)), (BACK, at(d, 12, 30), at(d, 12, 45))])
+    assert now[(THERE, at(d, 11), at(d, 11, 25))] == there_b
+    assert sorted(wrote) == sorted([("DELETE", ids[home_way[1]]), (wrote[[i for _, i in wrote].index(there_b)][0], there_b)])
+    assert [m for m, i in wrote if i == there_b] in (["PATCH"], ["PUT"])
+    # Back to 40 minutes between: by home again.
+    wrote, now = step(lambda: _move(w, "b1", at(d, 11, 40), at(d, 12, 30)), home_way)
+    assert now[home_way[2]] == there_b
+    # Made again once, under its old id: the POST finds the id taken by the deleted block and brings it back.
+    back_a = ids[home_way[1]]
+    assert now[home_way[1]] == back_a
+    assert [m for m, i in wrote if i == back_a] == ["POST", "PUT"]
+    assert [m for m, i in wrote if i == there_b] in (["PATCH"], ["PUT"])
+    assert {i for _, i in wrote} == {back_a, there_b}
+    # Deleted: its drive there and back come off; the first stop's drive back stays.
+    w.g.cancel("b1")
+    wrote, now = step(lambda: None, home_way[:2])
+    assert sorted(wrote) == sorted([("DELETE", there_b), ("DELETE", ids[home_way[3]])])
+
+
+def test_an_appointment_moved_close_to_drop_off_and_back_patches_both_blocks_in_place(w):
+    """The school day from 8:30 with a class at the clinic 45 minutes after: he goes home first, so the drop-off
+    holds the drive home. Moved to 25 minutes after, he goes straight on from the school: the drop-off ends at the
+    school and the class's drive there fills the 25 minutes. Both blocks keep their ids, patched in place, each way."""
+    wire(w)
+    d = 15
+    judged(w, asked(w, SCHOOL_UID, "Maple Room", at(day(d), 8, 30), at(day(d), 15)), "transport")
+    w.g.put(timed("pt", "Stretch class", at(day(d), 9, 15), at(day(d), 10), location=CLINIC))
+    activate(w)
+    pick = [(BACK, at(day(d), 10), at(day(d), 10, 15)), (PICK, at(day(d), 14, 45), at(day(d), 15, 15))]
+    home_way = [(DROP, at(day(d), 8, 15), at(day(d), 8, 45)), (THERE, at(day(d), 9), at(day(d), 9, 15)), *pick]
+    straight = [(DROP, at(day(d), 8, 15), at(day(d), 8, 30)), (THERE, at(day(d), 8, 30), at(day(d), 8, 55)), *pick]
+    assert blocks(w) == home_way
+    ids = _ids(w)
+    drop, there = ids[home_way[0]], ids[home_way[1]]
+    for when, want in (((8, 55), straight), ((9, 15), home_way), ((8, 55), straight)):
+        n = len(w.g.writes)
+        _move(w, "pt", at(day(d), *when), at(day(d), 10))
+        settle(w, 5)
+        assert blocks(w) == want
+        now = _ids(w)
+        assert (now[want[0]], now[want[1]]) == (drop, there)
+        assert set(now.values()) == set(ids.values())
+        wrote = _since(w, n)
+        assert sorted(i for _, i in wrote) == sorted([drop, there]) and {m for m, _ in wrote} <= {"PATCH", "PUT"}
+        settle(w, 10)
+        assert _since(w, n) == wrote
+    # Deleted: its drives come off and the drop-off holds the drive home again, the same block.
+    n = len(w.g.writes)
+    w.g.cancel("pt")
+    settle(w, 5)
+    assert blocks(w) == [home_way[0], pick[1]]
+    assert _ids(w)[home_way[0]] == drop
+    wrote = _since(w, n)
+    assert sorted(wrote, key=lambda x: x[1]) == sorted(
+        [(wrote[[i for _, i in wrote].index(drop)][0], drop), ("DELETE", there), ("DELETE", ids[pick[0]])],
+        key=lambda x: x[1])
+    settle(w, 10)
+    assert _since(w, n) == wrote

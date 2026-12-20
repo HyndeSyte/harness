@@ -182,12 +182,18 @@ Rules:
 5. **Drives** for his own in-person Personal events and for `attend` events:
    - "Busy (drive there)" and "Busy (drive back)".
    - Origin and return: home, or the neighbouring event's place when the gap is shorter than a
-     round trip home. The round trip is measured as its two blocks show it, each drive rounded up to
-     the quarter hour (0.28.8): going home is chosen only when both blocks fit the gap. A gap that
-     holds the two drives as found but not their blocks goes straight on, when the drive straight on
-     is known and fits, and its one block runs from the last stop's end to the next stop's start, so
-     no time between the two shows free; when it isn't, he still goes by home (next but one bullet).
-   - None for online or call events (`drive.is_a_call`), or between two events at the same place.
+     round trip home, as found. A gap that holds the round trip as found but not its two blocks (each
+     drive rounded up to the quarter hour) is tight (0.28.8): he goes straight on when the drive
+     straight on is known and fits, and its one block runs exactly from the last stop's end to the next
+     stop's start, so no time he is out for shows free. It can be longer than the drive itself. When it
+     isn't known or doesn't fit, he still goes by home (next but one bullet).
+   - None for online or call events (`drive.is_a_call`), or between two events at the same place
+     with less time between them than the round trip home as found: he stays. With more, but a tight
+     gap, he goes home and back and the one block fills the gap, as for two places (0.28.8).
+   - Something of his at home in a gap he would go straight on in (0.28.8): he goes by home, whether
+     he can make it or not, and no drive block goes over it. The drive back ends when it begins, the
+     drive there starts when the last one ends, and the two fill the rest of the gap. (A gap that
+     holds both blocks keeps the 0.28.7 rule.)
    - A gap shorter than the drive gives no block and raises `Issue(kind=impossible)`.
    - A drive there never starts before the previous stop's drive back ends (0.28.1): rounded up to
      the quarter hour, the two can be longer than the gap, so the drive there is cut short, or left
