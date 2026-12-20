@@ -781,3 +781,44 @@ def test_a_copy_left_behind_that_the_current_read_shows_elsewhere_stays(m):
     out = hand(m, m.he_says("move Event A to 4 tomorrow again"), AGAIN)
     assert "still behind" in out["said"] and on_fam(m) == writes, out
     assert "DTSTART:20261112T15" in m.icloud.events[FAMILY_PATH + COPY_UID + ".ics"][1]
+
+
+# 3. The whole saved identity: a copy an unfinished move left behind pairs only as that move saved it.
+
+@pytest.mark.parametrize("since", ["renamed", "moved"])
+def test_a_linked_copy_left_behind_that_changed_since_stays_and_that_is_said(m, since):
+    m.cc._link(EVENT, COPY_UID)                                        # moved together once before
+    half_moved(m)
+    if since == "renamed":
+        on_family(m, title="Alex - Event A at the pool")
+    else:
+        on_family(m, at(14), at(15, 30))
+    writes = on_fam(m)
+    out = hand(m, m.he_says("move Event A to 4 again"), MOVE)
+    assert on_fam(m) == writes and said_left(out, m) and "changed on Family since" in out["said"], out
+    assert family_times(m) == (("14:00", "15:00") if since == "renamed" else ("14:00", "15:30"))
+
+
+def test_a_paired_move_keeps_the_copys_title_in_its_stored_check(m):
+    on_gmail(m)
+    on_family(m)
+    parts, _ = m.cc._plan_all(built(MOVE), "preview")                  # as planned, before any run
+    step = next(s for p in parts for s in p.steps if s.what == "the Family copy")
+    check = dict(zip(step.run.__code__.co_freevars, (c.cell_contents for c in step.run.__closure__)))["check"]
+    assert check["title"] == COPY
+    m.icloud.drop_response_next = True                                 # unsure: settled later from what was stored
+    hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    row = m.ledger.db.execute("SELECT settle_json FROM calendar_changes ORDER BY rowid DESC").fetchone()
+    rec = next(x for p in json.loads(row["settle_json"])["parts"] for x in p["steps"]
+               if x.get("what") == "the Family copy")
+    assert rec["entry"]["check"]["title"] == COPY, rec
+
+
+def test_an_exact_expectation_with_no_end_to_read_is_unverified(m):
+    from harness.calendar_change import Found
+    e = {"kind": "moved", "calendar": "family", "series": COPY_UID, "instance": "", "title": COPY,
+         "start": at(16).isoformat(), "end": at(17, 30).isoformat(), "was": at(14).isoformat(), "exact": True}
+    f = Found(COPY_UID, "", COPY, at(16).date(), at(16).date(), False, at(16), None, False, "family", None)
+    assert m.cc._shows(e, [f], "Family")
+    assert m.cc._shows({k: v for k, v in e.items() if k != "exact"}, [f], "Family") == ""
+    assert m.cc._shows(dict(e, end=None), [f], "Family")

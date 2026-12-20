@@ -6623,6 +6623,10 @@ class CalendarChange:
         # moved. 0.28.9, review round 1: a copy he asked for (`exact`) counts only under its own title.
         mine = [f for f in found if (f.series, f.instance) == (e["series"], e["instance"])
                 and (not e.get("exact") or exact_title(f.title) == exact_title(e["title"]))]
+        if e.get("exact") and (end is None or any(f.end is None for f in mine)):
+            # Review round 2: a copy he asked for counts only at its very start and end: one with no end to read is
+            # unverified, never landed.
+            return f"a read of {where} can't confirm it ends at the new time"
         if any(_same_start(f.start, start) and (end is None or f.end is None or _same_start(f.end, end))
                for f in mine):
             return ""
@@ -6912,6 +6916,8 @@ class CalendarChange:
                     continue
                 if (_same_start(f.start, g.start) and _same_start(f.end, g.end)) or self._moved_from(gid, f, g, held):
                     pairs.append((g, f))
+                elif any(x["gid"] == gid and x["uid"] == f.series for x in held):
+                    g.left = g.left or "changed"   # review round 2: not as the unfinished move saved it: it stays
                 else:
                     g.left = g.left or "times"     # review round 1: tied, at other times: it stays, and that is said
         for g, f in pairs:
@@ -6925,8 +6931,9 @@ class CalendarChange:
     def _moved_from(self, gid: str, f: Found, g: Found, held: list[dict] | None = None) -> bool:
         """0.28.9: whether one part of this App's own change, still open to undo, moved Gmail event `gid` from `f`'s
         times to `g`'s and stopped before moving that very Family event (its UID) from them too. A Family event
-        added since in the slot the Gmail event left was never in that change, so it is never tied this way."""
-        return any(x["gid"] == gid and x["uid"] == f.series and all(
+        added since in the slot the Gmail event left was never in that change, so it is never tied this way. Review
+        round 2: the whole saved identity, its title too, so a copy renamed since is never taken for it."""
+        return any(x["gid"] == gid and x["uid"] == f.series and exact_title(f.title) == exact_title(x["title"]) and all(
             _same_start(a, b) for a, b in zip(x["gmail"] + x["to"] + x["copy"],
                                               (f.start, f.end, g.start, g.end, f.start, f.end)))
                    for x in (self._unfinished_moves() if held is None else held))
@@ -7567,6 +7574,8 @@ class CalendarChange:
         "clash": "a link I keep between them clashes with another, so I can't be sure it is that copy",
         "times": "it isn't at your event's times, and nothing of mine moved them apart",
         "held": "an earlier change of yours that didn't finish is still to move it with another event",
+        "changed": "it changed on Family since an earlier change of yours left it behind, so I can't be sure it is "
+                   "that copy",
     }
 
     def _pair_notes(self, g: Found) -> list[str]:
@@ -8834,7 +8843,7 @@ class CalendarChange:
     def _family_move(self, f: Found, start, end) -> Step:
         href = f.raw.href
         check = {"kind": "starts", "start": _text(start), "end": _text(end), "instance": f.instance,
-                 "uid": f.series}
+                 "uid": f.series, **({"title": f.title} if f.link else {})}
 
         def run() -> dict:
             read = self._family_fetch(href)
