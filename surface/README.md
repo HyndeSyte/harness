@@ -900,6 +900,10 @@ rows, never motion.
   (`data.ts`) is every `useNow`, `useBoard`'s included, so rows, titles and the sheet read one now. The
   sheet clears itself when its item leaves the board. `instant()` checks every part of the clock and the
   offset itself, and `toBoard` reads times with it.
+- **Third follow-ups (Dec 20).** With more than five asks the state line still says the unknown count when
+  nothing is known to stand still. A late close from the modal, for a sheet already cleared because its item
+  left, leaves a sheet opened since. A parked item whose step can't be told is listed under "Can't be
+  checked" on In motion (its chip still Parked), as Home counts it with the unknown ones.
 - **The line agrees with the section.** The day count is whole elapsed days, floored ("within the hour",
   "5 hours ago", "a day ago", "2 days ago", "3 days ago" at exactly three days), and anything past exactly
   three days but short of four reads "over 3 days ago", so nothing under Moving reads more than three days

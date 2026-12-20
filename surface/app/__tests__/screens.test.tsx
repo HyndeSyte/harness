@@ -410,6 +410,22 @@ describe("moving needs proof, on every screen", () => {
     expect([text("chip-F3"), text("moved-F3")]).toEqual(["Parked", "Last moved an hour ago"]);
   });
 
+  // Third follow-ups, item 3: Home and In motion agree on a parked item whose step can't be read. Home counts
+  // it as unknown; In motion lists it under Can't be checked, its chip still Parked.
+  test("a parked item whose step can't be read is unknown on Home and under Can't be checked on In motion", () => {
+    const b = fixture();
+    set({ ...b, items: b.items.map((i) => (i.id === "F3" ? { ...i, last_moved: "garbage" } : i)) });
+    const home = show(<Home />);
+    expect(text("motion-row")).toBe("2 moving nowEach moved in the last three days. Three more haven't moved in three days. One more can't be checked.");
+    expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days. One can't be checked.");
+    home.unmount();
+    // The same board on In motion.
+    show(<InMotion />);
+    const ids = screen.getAllByTestId(/^(row-|sec-)/).map((n) => n.getAttribute("data-testid"));
+    expect(ids).toEqual(["sec-list", "row-F6", "row-F2", "sec-still", "row-F4", "row-F5", "row-F7", "sec-unknown", "row-F3"]);
+    expect([text("chip-F3"), text("moved-F3")]).toEqual(["Parked", "Last move can't be checked"]);
+  });
+
   test("an open sheet follows the current board, and closes when its item has gone", () => {
     const tree = () => <SafeAreaProvider initialMetrics={metrics}><ToastProvider><SheetProvider><InMotion /></SheetProvider></ToastProvider></SafeAreaProvider>;
     const view = render(tree());

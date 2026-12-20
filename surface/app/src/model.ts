@@ -122,21 +122,24 @@ export function movedLine(b: Board, i: Item, now?: Date): string {
 export const inMotion = (b: Board) => b.items.filter((i) => isMoving(b, i));
 // Whether an item's last step can't be told: none, unreadable, or dated past the allowance.
 const unproven = (b: Board, i: Item) => ["future", "unknown"].includes(proofOf(b, i));
-// Can't be checked: doesn't need him, isn't parked, and its last step can't be told.
-export const isUnchecked = (b: Board, i: Item) => i.move !== "you" && i.move !== "parked" && unproven(b, i);
+// Can't be checked: doesn't need him and its last step can't be told, parked ones included (a parked one
+// keeps its Parked chip, listed here). Home counts the same items as unknown (unknownCount), so Home and
+// In motion agree on one board.
+export const isUnchecked = (b: Board, i: Item) => i.move !== "you" && unproven(b, i);
 export const unchecked = (b: Board) => b.items.filter((i) => isUnchecked(b, i));
-// Not moving: doesn't need him, and is parked or known to have sat over three days. With inMotion and
-// unchecked this covers every item that isn't his move exactly once.
+// Not moving: doesn't need him, and is parked with its last step known, or known to have sat over three
+// days. With inMotion and unchecked this covers every item that isn't his move exactly once.
 export const notMoving = (b: Board) => b.items.filter((i) => i.move !== "you" && !isMoving(b, i) && !isUnchecked(b, i));
 // Not moving and not parked: what the state line counts as standing still. A parked item is meant to
 // sit; it is still listed under Not moving with its proof line, but it raises no alarm.
 export const stalled = (b: Board) => notMoving(b).filter((i) => i.move !== "parked");
-// Dec 20: a parked item whose last step can't be told is still listed as Parked (with "Last move can't be
-// checked"), but it is counted with the unknown ones, never as parked: its history is not known.
-const parkedUnknown = (b: Board) => b.items.filter((i) => i.move === "parked" && unproven(b, i));
+// Dec 20: a parked item whose last step can't be told keeps its Parked chip (with "Last move can't be
+// checked"), but it is counted with the unknown ones and listed under Can't be checked, never as parked:
+// its history is not known.
 const parkedCount = (b: Board) => b.items.filter((i) => i.move === "parked" && !unproven(b, i)).length;
-// Every item that isn't his move and whose last step can't be told, parked ones included.
-export const unknownCount = (b: Board) => unchecked(b).length + parkedUnknown(b).length;
+// Every item that isn't his move and whose last step can't be told, parked ones included: exactly the rows
+// In motion lists under Can't be checked.
+export const unknownCount = (b: Board) => unchecked(b).length;
 // A count said in a word up to twelve, past that "many", as the asks line never counts a long list out.
 const countWord = (n: number) => (n > 12 ? "many" : word(n));
 // "Five haven't moved in three days."; "Many haven't moved in three days." past twelve.

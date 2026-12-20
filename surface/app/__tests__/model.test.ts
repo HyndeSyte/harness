@@ -33,6 +33,7 @@ import {
   whenLine,
   askLine,
   hiddenLine,
+  unknownCount,
 } from "../src/model";
 import { toBoard, type Board } from "../src/snapshot";
 
@@ -139,8 +140,8 @@ describe("proof must be real", () => {
   test("an unreadable made_at proves nothing: no item is moving or idle, and its line says it can't be checked", () => {
     const b = { ...fx, madeAt: "garbage" };
     expect(inMotion(b)).toEqual([]);
-    expect(notMoving(b).map((i) => i.id)).toEqual(["F3"]);
-    expect(unchecked(b).map((i) => i.id)).toEqual(["F6", "F2", "F4", "F5", "F7"]);
+    expect(notMoving(b).map((i) => i.id)).toEqual([]);
+    expect(unchecked(b).map((i) => i.id)).toEqual(["F6", "F2", "F4", "F5", "F7", "F3"]);
     expect(movedLine(b, fx.items[1])).toBe(UNCHECKED);
     // The parked one's history can't be told either: it is counted with them (Dec 20), never as parked.
     expect(stateLine(b)).toBe("One thing needs you. Six can't be checked.");
@@ -447,12 +448,15 @@ describe("the second follow-ups", () => {
     expect(motionEmpty({ ...fx, items: [row("K2", iso(9 * DAY))] })).toBe("Nothing has moved in the three days before this update.");
   });
 
+  // Third follow-ups, item 3: one rule for Home and In motion. It is listed under Can't be checked (with its
+  // Parked chip), not under Not moving, as Home counts it with the unknown ones.
   test("a parked item whose step can't be read is Parked, can't be checked, and counted as unknown", () => {
     const p = parked("P2", "garbage");
     const b = { ...fx, items: [p, row("K2", iso(9 * DAY))] };
     expect(movedLine(b, p)).toBe(UNCHECKED);
-    expect(notMoving(b).map((i) => i.id)).toEqual(["P2", "K2"]);
-    expect(unchecked(b)).toEqual([]);
+    expect(notMoving(b).map((i) => i.id)).toEqual(["K2"]);
+    expect(unchecked(b).map((i) => i.id)).toEqual(["P2"]);
+    expect(unknownCount(b)).toBe(unchecked(b).length);
     expect(motionSummary(b)).toEqual({ title: "1 not moving, 1 unknown", line: "One hasn't moved in three days. One can't be checked." });
     expect(stateLine({ ...fx, items: [p] })).toBe("Nothing needs you. One can't be checked.");
     expect(motionSummary({ ...fx, items: [p] })).toEqual({ title: "Can't tell what's moving", line: "One can't be checked." });
