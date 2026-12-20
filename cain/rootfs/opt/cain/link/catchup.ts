@@ -40,7 +40,10 @@ export type Run = { id?: string; target?: string; start: number; end?: number; r
 // newest line are left out (with every older line saying main moved but the newest), the file rewritten whole
 // and renamed into place.
 export const KEEP_DAYS = 30;
-export function changeLog(path: string, sync: (dir: string) => void = syncFolder) {
+// Review round 2, point 5: writes are whole. The compacted copy is written until every byte is (a write that makes no
+// progress is refused), synced, and only then renamed into place; an append is one write, checked, and cut back if short.
+// write: writeSync, or the tests' own.
+export function changeLog(path: string, sync: (dir: string) => void = syncFolder, write: (fd: number, b: Buffer, off: number, len: number) => number = writeSync) {
   const parse = (text: string): Line[] => {
     const out: Line[] = [];
     const lines = text.split("\n");
@@ -61,14 +64,29 @@ export function changeLog(path: string, sync: (dir: string) => void = syncFolder
       const kept = compact(parse(text), Math.max(...ls.map((l) => Date.parse(l.at))));
       if (kept) {
         const tmp = `${path}.tmp`;
+        const buf = Buffer.from([...kept, ...ls].map((l) => `${JSON.stringify(l)}\n`).join(""));
         const fd = openSync(tmp, "w", 0o600);
-        try { writeSync(fd, [...kept, ...ls].map((l) => `${JSON.stringify(l)}\n`).join("")); fsyncSync(fd); } finally { closeSync(fd); }
+        try {
+          for (let off = 0; off < buf.length;) {
+            const n = write(fd, buf, off, buf.length - off);
+            if (!(n > 0)) throw new Error("a write of the compacted record made no progress");
+            off += n;
+          }
+          fsyncSync(fd);
+        } catch (e) { closeSync(fd); rmSync(tmp, { force: true }); throw e; }
+        closeSync(fd);
         renameSync(tmp, path);
         sync(dirname(path));
         return;
       }
+      const buf = Buffer.from(ls.map((l) => `${JSON.stringify(l)}\n`).join(""));
+      const size = Buffer.byteLength(text);
       const fd = openSync(path, "a", 0o600);
-      try { writeSync(fd, ls.map((l) => `${JSON.stringify(l)}\n`).join("")); fsyncSync(fd); } finally { closeSync(fd); }
+      try {
+        const n = write(fd, buf, 0, buf.length);
+        if (n !== buf.length) { truncateSync(path, size); throw new Error(`a write of ${buf.length} bytes wrote ${n}`); }
+        fsyncSync(fd);
+      } finally { closeSync(fd); }
       if (made) sync(dirname(path));
     },
     read(): Line[] {

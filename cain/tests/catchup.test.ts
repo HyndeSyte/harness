@@ -3,7 +3,7 @@
 // clashes with, the clash read with git before any landing), and a failed catch-up or a cap hold answered at once.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { atCapOf, CATCHUPS_AT_ONCE, changeLog, changesOf, clashes, Waiting, type Clash, type Pull } from "../rootfs/opt/cain/link/catchup";
@@ -800,5 +800,49 @@ describe("run identity when GitHub can't answer", () => {
     expect((await w.command({ what: "start", pr: "https://github.com/hyndesyte/harness/pull/6" })).status).toBe("started");
     expect(log.read().map((l) => [l.event, l.pr])).toEqual([["ready", pr(6)], ["card", pr(6)], ["start", pr(6)]]);
     expect(w.show().changes).toHaveLength(1);
+  });
+});
+
+// Review round 2, point 5: writes are whole.
+describe("each write of the record is whole", () => {
+  const writeSyncReal = (fd: number, b: Buffer, off: number, len: number) => writeSync(fd, b, off, len);
+  test("an append that writes short is cut back and refused; two lines go in one write", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
+    let short = false, calls = 0;
+    const log = changeLog(file, () => {}, (fd, b, off, len) => { calls++; return writeSyncReal(fd, b, off, short ? Math.max(1, len >> 1) : len); });
+    log.add({ at: "2026-12-20T10:00:00.000Z", event: "ready", pr: pr(6), head: SHA1 });
+    const before = readFileSync(file, "utf8");
+    short = true;
+    calls = 0;
+    expect(() => log.add({ at: "2026-12-20T10:01:00.000Z", event: "landed", pr: pr(6), head: SHA1 }, { at: "2026-12-20T10:01:00.000Z", event: "main", pr: pr(6) }))
+      .toThrow("wrote");
+    expect(calls).toBe(1);
+    expect(readFileSync(file, "utf8")).toBe(before);
+    short = false;
+    calls = 0;
+    log.add({ at: "2026-12-20T10:02:00.000Z", event: "landed", pr: pr(6), head: SHA1 }, { at: "2026-12-20T10:02:00.000Z", event: "main", pr: pr(6) });
+    expect(calls).toBe(1);
+    expect(log.read().map((l) => l.event)).toEqual(["ready", "landed", "main"]);
+  });
+
+  test("compaction writes its copy until every byte is written, and refuses a write that makes no progress", () => {
+    const dir = mkdtempSync(join(tmpdir(), "changes-"));
+    const file = join(dir, "changes.jsonl");
+    let mode: "whole" | "short" | "stuck" = "whole";
+    const log = changeLog(file, () => {}, (fd, b, off, len) => writeSyncReal(fd, b, off, mode === "whole" ? len : mode === "short" ? Math.min(len, 7) : 0));
+    log.add({ at: "2026-11-01T10:00:00.000Z", event: "ready", pr: pr(6), head: SHA1 });
+    log.add({ at: "2026-11-01T10:01:00.000Z", event: "drop", pr: pr(6) });
+    log.add({ at: "2026-12-20T10:00:00.000Z", event: "ready", pr: pr(7), head: SHA2 });   // 6 is compacted away here
+    log.add({ at: "2026-12-20T10:00:00.000Z", event: "ready", pr: pr(8), head: SHA3 });
+    log.add({ at: "2026-11-01T10:00:00.000Z", event: "ready", pr: pr(9), head: SHA1 });
+    log.add({ at: "2026-11-01T10:01:00.000Z", event: "drop", pr: pr(9) });
+    const before = readFileSync(file, "utf8");
+    mode = "stuck";
+    expect(() => log.add({ at: "2026-12-21T10:00:00.000Z", event: "ready", pr: pr(10), head: SHA4 })).toThrow("no progress");
+    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(() => statSync(`${file}.tmp`)).toThrow();
+    mode = "short";                                                       // seven bytes a write: still written whole
+    log.add({ at: "2026-12-21T10:00:00.000Z", event: "ready", pr: pr(10), head: SHA4 });
+    expect(log.read().map((l) => l.pr)).toEqual([pr(7), pr(8), pr(10)]);
   });
 });
