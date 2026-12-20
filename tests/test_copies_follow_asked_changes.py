@@ -443,3 +443,18 @@ def test_the_removal_step_runs_on_the_spec_its_plan_filled(m):
     assert datetime.fromisoformat(pair["start"]) == at(14) and datetime.fromisoformat(pair["end"]) == at(15)
     closure = dict(zip(step.run.__code__.co_freevars, (c.cell_contents for c in step.run.__closure__)))
     assert closure["spec"] is step.spec
+
+
+# 6. Small ones.
+
+@pytest.mark.parametrize("record", ['{"parts": [5]}', '[1]', '{"parts": [{"steps": [7, {"spec": 3}]}]}'])
+def test_a_record_that_cant_be_read_is_skipped_never_raised(m, record):
+    on_gmail(m, at(16), at(17, 30))
+    on_family(m)                                                       # at other times: the records are looked at
+    m.ledger.db.execute("PRAGMA foreign_keys=OFF")                    # a bare record, nothing else of its change
+    m.ledger.db.execute("INSERT INTO calendar_changes(proposal_id, job_id, state, undo_state, undo_json, created_at,"
+                        " updated_at, settle_json) VALUES('bad', 'bad', 'executed', 'open', '[]', '', '', ?)", (record,))
+    out = hand(m, m.he_says("move Event A to 6"),
+               change("gmail", "move", "Event A", start=at(18).isoformat(), end=at(19).isoformat()))
+    assert out["status"] == "executed" and m.gmail_times(EVENT) == ("18:00", "19:00"), out
+    assert family_times(m) == ("14:00", "15:00")

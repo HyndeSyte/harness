@@ -6896,13 +6896,16 @@ class CalendarChange:
             return spec.get("fn") == fn and str(got or "") == ident and all(
                 _same_start(_when(a), b) for a, b in zip([was.get("start"), was.get("end")] + new, times))
         rows = self.ledger.db.execute("SELECT settle_json FROM calendar_changes WHERE undo_state='open'").fetchall()
-        for steps in (part.get("steps") or [] for row in rows for part in _plan(row).get("parts") or []):
+        for row in rows:
+            # Review round 1: one record that can't be read is skipped, inside its own try, never raised.
             try:
-                if any(r.get("status") == "landed" and at(r, "gmail_move", gid, (f.start, f.end, g.start, g.end))
-                       for r in steps) and any(r.get("status") != "landed"
-                                               and at(r, "family_move", f.series, (f.start, f.end)) for r in steps):
-                    return True
-            except (ValueError, TypeError, AttributeError):
+                for part in _plan(row).get("parts") or []:
+                    steps = part.get("steps") or []
+                    if any(r.get("status") == "landed" and at(r, "gmail_move", gid, (f.start, f.end, g.start, g.end))
+                           for r in steps) and any(r.get("status") != "landed"
+                                                   and at(r, "family_move", f.series, (f.start, f.end)) for r in steps):
+                        return True
+            except (ValueError, TypeError, AttributeError, KeyError, IndexError):
                 continue
         return False
 
