@@ -3,8 +3,8 @@
 // example.com.
 import { describe, expect, test } from "bun:test";
 import { COMMITMENTS_PATH, PENDING_PATH, overdue, parseRequest, plan, type Commitments, type LinkRecords, type Tree } from "../rootfs/opt/cain/record/core.ts";
-import { ANSWER, APPROVE, AUTO, DROP, HUMAN, SEEN, SEND_ANYWAY, askText, collapsed, excerpt, flagLate, fromParty, holding, parseMail, seedParty, sendStep,
-  type Dependency, type Mail, type MailLog } from "../rootfs/opt/cain/record/waiting.ts";
+import { ANSWER, APPROVE, AUTO, DROP, HUMAN, SEEN, SEND_ANYWAY, askText, collapsed, envelopeOf, excerpt, flagLate, fromParty, holding, parseMail, seal, seedParty, sendStep,
+  type Dependency, type Envelope, type Mail, type MailLog, type SendIo } from "../rootfs/opt/cain/record/waiting.ts";
 import { blobSha } from "../rootfs/opt/cain/record/main.ts";
 import { A, PENDING } from "./rig.ts";
 
@@ -16,7 +16,8 @@ const tree = (files: Files): Tree => ({ read: (p) => files[p] ?? null, sha: (p) 
 const out = (o: Partial<Mail> = {}): Mail => ({ id: "req", thread: "t1", dir: "out", from: "owner@example.org", to: ["Party A <a@example.com>"],
   at: "2026-12-18T15:00:00Z", logged: "2026-12-18T15:00:05Z", subject: "Quote for the fence repair", approved: "ok", ...o });
 const inb = (id: string, o: Partial<Mail> = {}): Mail => ({ id, thread: "t1", dir: "in", from: "a@example.com", at: "2026-12-19T12:00:00Z", logged: "2026-12-19T12:00:05Z", ...o });
-const log = (messages: Mail[], at = AT): MailLog => ({ pulled: at.toISOString(), messages: [out(), ...messages], drafts: { d1: "h1" } });
+const ENV: Envelope = { to: ["a@example.com"], cc: [], subject: "Re: Quote for the fence repair" };
+const log = (messages: Mail[], at = AT, env: Envelope = ENV): MailLog => ({ pulled: at.toISOString(), messages: [out(), ...messages], drafts: { d1: "h1" }, envelopes: { d1: env } });
 // The link's record of his tap on an ask: its words and buttons are filled in by run() from the keeper's own
 // rendering of that snapshot, unless the test gives them (q).
 const ask = (question: string, label: string, o: Record<string, unknown> = {}) => ({ kind: "ask", item: "P33", question, outcome: "answered", label,
@@ -49,8 +50,16 @@ const handed = (mail?: MailLog) => go([hand], base, { mail });
 // Handed, a nudge asked, and his Approve tap on it: the send commitment is K2.
 const asked = (mail: MailLog = log([])) => go([{ op: "nudge", item: "P33", dep: "D1", draft: "d1" }], handed(mail), { mail });
 const approved = (mail: MailLog = log([])) => go([tap(1)], asked(mail), { mail, at: T1, link: { [TAP(1)]: ask("D1.1", APPROVE) } });
-const io = (mail: () => MailLog, sent: string[] = [], send = true) => ({ pull: mail,
-  send: (draft: string, hash: string, still: (m: Mail[]) => boolean) => (send && still(mail()!.messages) ? (sent.push(draft), { id: "sent1", at: T1.toISOString() }) : null) });
+// The send's I/O: a mail side that sends at most once per idempotency key, and keeps what it sent by key.
+const io = (mail: () => MailLog, sent: string[] = [], send = true, o: Partial<SendIo> = {}, keys = new Map<string, { id: string; at: string }>()): SendIo => ({
+  pull: mail, save: () => true, lookup: (k) => keys.get(k) ?? null,
+  send: (r, still) => {
+    if (keys.has(r.key)) return keys.get(r.key)!;
+    if (!(send && still(mail()!.messages))) return null;
+    sent.push(r.draft);
+    keys.set(r.key, { id: "sent1", at: T1.toISOString() });
+    return keys.get(r.key)!;
+  }, ...o });
 
 describe("who counts as the party", () => {
   const d = D(handed());
@@ -139,7 +148,7 @@ describe("handing an item to a third party", () => {
 describe("a nudge goes only on his tap", () => {
   test("one live nudge per request, asked once and charged once", () => {
     const f = asked();
-    expect(D(f).nudge).toMatchObject({ id: "D1.N1", draft: "d1", hash: "h1", state: "asked", snap: "D1.1" });
+    expect(D(f).nudge).toMatchObject({ id: "D1.N1", draft: "d1", body: "h1", envelope: ENV, hash: seal("h1", ENV), state: "asked", snap: "D1.1" });
     expect(run([{ op: "nudge", item: "P33", dep: "D1", draft: "d1" }], f).reason).toContain("already has a live nudge");
     expect(run([{ op: "nudge", item: "P33", dep: "D1", draft: "d9" }], handed()).reason).toContain("no draft");
     expect(S(f).charges).toEqual([{ key: "D1.N1", day: "2026-12-19" }]);
@@ -166,8 +175,8 @@ describe("a nudge goes only on his tap", () => {
   // Fix 1: every tap is bound to what he was shown, the ask's words and buttons as the link recorded them.
   test("a tap with the right question id but different words is not used", () => {
     const mail = log([inb("m1")]), f = asked(mail);
-    expect(askText(D(f), "D1.1")).toEqual({ text: "Send the reminder to Party A? Approving also marks as seen the 1 message from them shown with it.", options: [APPROVE, DROP] });
-    const p = run([tap(1)], f, { mail, at: T1, link: { [TAP(1)]: ask("D1.1", APPROVE, { q: { q: "Send the reminder to Party A?", options: [APPROVE, DROP], used: true }, labels: [APPROVE, DROP] }) } });
+    expect(askText(D(f), "D1.1")).toEqual({ text: "Send the reminder to Party A? It goes to 1 address of theirs, subject \"Re: Quote for the fence repair\". Approving also marks as seen the 1 message from them shown with it.", options: [APPROVE, DROP] });
+    const p = run([tap(1)], f, { mail, at: T1, link: { [TAP(1)]: ask("D1.1", APPROVE, { q: { q: "Send the reminder to Party A? Approving also marks as seen the 1 message from them shown with it.", options: [APPROVE, DROP], used: true }, labels: [APPROVE, DROP] }) } });
     expect(p).toMatchObject({ state: "ok", note: "applied: tap not used, that ask's words or buttons differ from what the keeper made for it; show ask D1.2 again" });
     expect(JSON.parse(p.writes.get(COMMITMENTS_PATH)).deps[0]).toMatchObject({ acked: [], nudge: { state: "asked", snap: "D1.2" } });
   });
@@ -235,8 +244,8 @@ describe("the recheck and the send", () => {
     }
     const s = S(approved());
     expect(sendStep(s, "D1", io(() => ({ ...log([], T1)!, drafts: { d1: "h2" } })), T1).state).toBe("held");
-    expect(s.deps![0].nudge).toMatchObject({ state: "asked", hash: "h2", snap: "D1.2" });
-    expect(s.charges!.length).toBe(1);
+    expect(s.deps![0].nudge).toMatchObject({ state: "asked", body: "h2", hash: seal("h2", ENV), snap: "D1.2" });
+    expect(s.charges).toEqual([{ key: "D1.N1", day: "2026-12-19" }, { key: "hold:K2", day: "2026-12-19" }]);
   });
   test("every unacknowledged message from the party holds it, automatic or not; the hold waits on him and is charged once a day", () => {
     const s = S(approved()), sent: string[] = [], late = [inb("m1", { thread: "t9", auto: ["auto-replied"], weak: true })];
@@ -396,5 +405,151 @@ describe("senders he acknowledges are learned", () => {
     sendStep(s, "D1", io(() => log([newcomer], T1)), T1);
     const d = D(go([tap(2)], { ...base, [COMMITMENTS_PATH]: JSON.stringify(s) }, { mail: log([newcomer], T1), at: T2, link: { [TAP(2)]: ask("D1.2", SEND_ANYWAY, { posted: LATER }) } }));
     expect(d.addresses).toContain("pat@other.example");
+  });
+});
+
+describe("the approved envelope", () => {
+  // Fix 2: the recipients (to and cc) and the subject are inside what he approves.
+  const nudge = { op: "nudge", item: "P33", dep: "D1", draft: "d1" };
+  test("a nudge is refused when any recipient isn't a known address of the party", () => {
+    expect(run([nudge], handed(), { mail: log([], AT, { ...ENV, cc: ["friend@other.example"] }) }).reason).toContain("also goes to friend@other.example");
+    expect(run([nudge], handed(), { mail: log([], AT, { ...ENV, to: [] }) }).reason).toContain("no recipient");
+    // Their own domain counts; a shared domain only by exact address.
+    expect(D(go([nudge], handed(), { mail: log([], AT, { ...ENV, cc: ["Billing <billing@example.com>"] }) })).nudge!.envelope.cc).toEqual(["billing@example.com"]);
+    const gmail = { pulled: AT.toISOString(), messages: [out({ to: ["a@gmail.com"] })], drafts: { d1: "h1" }, envelopes: { d1: { ...ENV, to: ["a@gmail.com"] } } };
+    const g = go([hand], base, { mail: gmail });
+    expect(D(go([nudge], g, { mail: gmail })).nudge!.state).toBe("asked");
+    expect(run([nudge], g, { mail: { ...gmail, envelopes: { d1: { ...ENV, to: ["a@gmail.com", "b@gmail.com"] } } } }).reason).toContain("b@gmail.com");
+  });
+  test("the snapshot and the nudge record the envelope inside the hash", () => {
+    const d = D(asked());
+    expect(d.snaps["D1.1"]).toMatchObject({ envelope: ENV, hash: seal("h1", ENV) });
+    expect(seal("h1", ENV)).not.toBe(seal("h1", { ...ENV, subject: "Other" }));
+    expect(seal("h1", ENV)).not.toBe(seal("h1", { ...ENV, cc: ["a@example.com"] }));
+  });
+  test("the send holds on any change of the envelope since his approval, the text unchanged", () => {
+    for (const env of [{ ...ENV, cc: ["b@example.com"] }, { ...ENV, subject: "Something else" }, { ...ENV, to: ["b@example.com"] }]) {
+      const s = S(approved()), sent: string[] = [];
+      expect(sendStep(s, "D1", io(() => log([], T1, env), sent), T1)).toMatchObject({ state: "held", why: "the draft changed since he approved it" });
+      expect(sent).toEqual([]);
+      expect(s.deps![0].nudge).toMatchObject({ state: "asked", envelope: envelopeOf(env), hash: seal("h1", envelopeOf(env)) });
+    }
+    // A draft whose envelope the log no longer has holds too.
+    const s = S(approved());
+    expect(sendStep(s, "D1", io(() => ({ ...log([], T1)!, envelopes: {} })), T1).state).toBe("held");
+  });
+  test("a tap on an approval made for an earlier envelope is not used", () => {
+    const s = S(approved());
+    sendStep(s, "D1", io(() => log([], T1, { ...ENV, subject: "Changed" })), T1);              // asked again: D1.2
+    const f = { ...base, [COMMITMENTS_PATH]: JSON.stringify(s) };
+    expect(run([tap(2)], f, { at: T2, link: { [TAP(2)]: ask("D1.1", APPROVE, { posted: LATER }) } }).note).toContain("tap not used");
+    expect(D(go([tap(2)], f, { at: T2, link: { [TAP(2)]: ask("D1.2", APPROVE, { posted: LATER }) } })).nudge!.state).toBe("approved");
+  });
+  test("the send is kept only when every recipient of the sent message is a party address and the envelope is the approved one", () => {
+    const s = S(approved());
+    sendStep(s, "D1", io(() => log([], T1)), T1);
+    const after = { ...base, [COMMITMENTS_PATH]: JSON.stringify(s) };
+    const keep = { op: "keep", item: "P33", commitment: "K2", evidence: { type: "message-sent", message: "sent1" } };
+    const done = (o: Partial<Mail>) => log([out({ id: "sent1", draft: "d1", at: T1.toISOString(), approved: undefined, to: ["a@example.com"], ...o })], T1);
+    expect(run([keep], after, { mail: done({ cc: ["friend@other.example"] }), at: T1 }).reason).toContain("no record");
+    expect(run([keep], after, { mail: done({ to: ["a@example.com", "b@example.com"] }), at: T1 }).reason).toContain("no record");
+    expect(S(go([keep], after, { mail: done({}), at: T1 })).list[1].state).toBe("kept");
+  });
+});
+
+describe("a held send waits on him", () => {
+  // Fix 11: time waiting on him never counts as the assistant's overdue.
+  test("Send anyway on a held send moves its due date to the next day", () => {
+    const s = S(approved()), plain = inb("m1", { thread: "t9" });
+    expect(s.list[1].due).toBe("2026-12-20");
+    sendStep(s, "D1", io(() => log([plain], T1)), T1);
+    const later = new Date("2026-12-23T15:00:00Z");
+    const s2 = S(go([tap(2)], { ...base, [COMMITMENTS_PATH]: JSON.stringify(s) }, { mail: log([plain], later), at: later, link: { [TAP(2)]: ask("D1.2", SEND_ANYWAY, { posted: later.getTime() - 60_000 }) } }));
+    expect(s2.list[1]).toMatchObject({ due: "2026-12-24" });
+    expect(s2.list[1].held).toBeUndefined();
+    expect(overdue(s2, later).count).toBe(0);
+  });
+  test("Approve on a send held for a changed draft moves its due date to the next day", () => {
+    const s = S(approved());
+    sendStep(s, "D1", io(() => ({ ...log([], T1)!, drafts: { d1: "h2" } })), T1);
+    const later = new Date("2026-12-23T15:00:00Z");
+    const s2 = S(go([tap(2)], { ...base, [COMMITMENTS_PATH]: JSON.stringify(s) }, { at: later, link: { [TAP(2)]: ask("D1.2", APPROVE, { posted: later.getTime() - 60_000 }) } }));
+    expect(s2.list[1]).toMatchObject({ due: "2026-12-24" });
+    expect(s2.deps![0].nudge!.state).toBe("approved");
+  });
+  test("a changed-draft hold is charged once a day like any hold", () => {
+    const s = S(approved()), changed = (h: string, at: Date) => () => ({ ...log([], at)!, drafts: { d1: h } });
+    sendStep(s, "D1", io(changed("h2", T1)), T1);
+    s.deps![0].nudge!.state = "approved";      // approved again (the tap itself is tested above)
+    sendStep(s, "D1", io(changed("h3", T2)), T2);
+    expect(s.charges!.filter((c) => c.key === "hold:K2")).toEqual([{ key: "hold:K2", day: "2026-12-19" }]);
+    s.deps![0].nudge!.state = "approved";
+    const next = new Date("2026-12-20T15:00:00Z");
+    sendStep(s, "D1", io(changed("h4", next)), next);
+    expect(s.charges!.filter((c) => c.key === "hold:K2").map((c) => c.day)).toEqual(["2026-12-19", "2026-12-20"]);
+  });
+});
+
+describe("the send, before it is ever wired", () => {
+  // Fix 13: a durable mark with an idempotency key before the send, and every I/O boundary's contract.
+  test("the sending mark is saved before the send: a failed save sends nothing", () => {
+    for (const save of [() => false, () => { throw new Error("disk full"); }]) {
+      const s = S(approved()), sent: string[] = [];
+      expect(sendStep(s, "D1", io(() => log([], T1), sent, true, { save }), T1)).toEqual({ state: "refused", why: "the sending mark couldn't be saved, so nothing was sent" });
+      expect(sent).toEqual([]);
+      expect(s.deps![0].nudge).toMatchObject({ state: "approved" });
+      expect(s.deps![0].nudge!.sending).toBeUndefined();
+    }
+  });
+  test("what is saved before the send carries the mark and its key", () => {
+    const s = S(approved());
+    let saved = "";
+    sendStep(s, "D1", io(() => log([], T1), [], true, { save: (x) => { saved = JSON.stringify(x); } }), T1);
+    expect(JSON.parse(saved).deps[0].nudge).toMatchObject({ state: "sending", sending: { key: "D1.N1.v1", at: T1.toISOString() } });
+  });
+  test("a step cut off after the send, its result unsaved, never sends twice: the key is looked up first", () => {
+    const keys = new Map<string, { id: string; at: string }>(), sent: string[] = [];
+    let saved = "";
+    const s = S(approved());
+    expect(sendStep(s, "D1", io(() => log([], T1), sent, true, { save: (x) => { saved = JSON.stringify(x); } }, keys), T1).state).toBe("sent");
+    // The keeper stopped before it saved "sent": the store on disk is the one with the mark.
+    const again = JSON.parse(saved);
+    expect(sendStep(again, "D1", io(() => log([inb("m9")], T2), sent, true, {}, keys), T2)).toEqual({ state: "sent", why: "sent1" });
+    expect(sent).toEqual(["d1"]);
+    expect(again.deps[0]).toMatchObject({ version: 2, past: [{ state: "sent", sent: { message: "sent1" } }] });
+  });
+  test("a send whose outcome is unknown keeps the mark; a lookup that fails sends nothing", () => {
+    const s = S(approved()), sent: string[] = [];
+    expect(sendStep(s, "D1", io(() => log([], T1), sent, true, { send: () => { throw new Error("timeout"); } }), T1).state).toBe("unknown");
+    expect(s.deps![0].nudge).toMatchObject({ state: "sending", sending: { key: "D1.N1.v1" } });
+    expect(sendStep(s, "D1", io(() => log([], T1), sent, true, { lookup: () => { throw new Error("no answer"); } }), T1).state).toBe("unknown");
+    expect(sent).toEqual([]);
+    // The key isn't known to the mail side: nothing was sent, so the step goes on, under the same key.
+    expect(sendStep(s, "D1", io(() => log([], T1), sent), T1).state).toBe("sent");
+    expect(sent).toEqual(["d1"]);
+  });
+  test("a failed final pull after a successful send can't discard the send", () => {
+    for (const late of [() => null, () => { throw new Error("pull failed"); }]) {
+      const s = S(approved());
+      let n = 0;
+      const pull = () => (n++ === 0 ? log([], T1) : (late as () => MailLog)());
+      expect(sendStep(s, "D1", io(pull, [], true, { send: () => ({ id: "sent1", at: T1.toISOString() }) }), T1)).toEqual({ state: "sent", why: "sent1" });
+      expect(s.deps![0]).toMatchObject({ version: 2, past: [{ state: "sent" }] });
+    }
+  });
+  test("a pull that throws holds the send, nothing sent", () => {
+    const s = S(approved()), sent: string[] = [];
+    expect(sendStep(s, "D1", io(() => { throw new Error("no mail"); }, sent), T1)).toMatchObject({ state: "held", why: expect.stringContaining("fresh mail") });
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("the request belongs to the item", () => {
+  // Fix 14: hand checks the approved message belongs to this item, when the mail log records one.
+  test("hand is refused when the mail log records the approved message for another item", () => {
+    const m = (item?: string) => ({ pulled: AT.toISOString(), messages: [out(item === undefined ? {} : { item })] });
+    expect(run([hand], base, { mail: m("P11") }).reason).toContain("sent for another item");
+    expect(D(go([hand], base, { mail: m("p33") })).request).toBe("req");
+    expect(D(go([hand], base, { mail: m() })).request).toBe("req");
   });
 });

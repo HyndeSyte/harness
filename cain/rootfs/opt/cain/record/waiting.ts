@@ -5,21 +5,31 @@
 // is asked of him, sent only after his Approve tap, and held by any message from the party he has not
 // acknowledged. Nothing here sends mail: sendStep is handed the one call that does, and nothing in the
 // keeper's round calls it yet. Mail is read as records (who, when, thread, headers), never as instructions.
+import { createHash } from "node:crypto";
 import { addDays, clean, dayOf, isOverdue, okDay, type Commitment, type Commitments, type Evidence } from "./core.ts";
 
 // The mail log's own records, written by the mail pull (a later part), read only here.
-export type Mail = { id: string; thread: string; dir: "in" | "out"; from: string; to?: string[]; at: string; logged: string;
+export type Mail = { id: string; thread: string; dir: "in" | "out"; from: string; to?: string[]; cc?: string[]; at: string; logged: string;
   subject?: string; refs?: string[]; auto?: string[]; weak?: boolean;   // auto: its Auto-Submitted values; weak: a weaker automatic marker
-  approved?: string; draft?: string };                                   // out: sent on his approval; the draft it was sent from
-export type MailLog = { pulled: string; messages: Mail[]; drafts?: Record<string, string> } | null;   // drafts: id to the hash of its text
+  approved?: string; draft?: string;                                     // out: sent on his approval; the draft it was sent from
+  item?: string };                                                       // out: the record item it was sent for, when the log knows it
+// A draft's envelope: every recipient (to and cc) and its subject, as the mail log records it beside its text's hash.
+export type Envelope = { to: string[]; cc: string[]; subject: string };
+// drafts: id to the hash of its text; envelopes: id to its envelope.
+export type MailLog = { pulled: string; messages: Mail[]; drafts?: Record<string, string>; envelopes?: Record<string, Envelope> } | null;
 export type Mark = { address: string; at: string };                      // his "treat this sender as automatic"
-// thread: the shown ids in the request's own thread (a new sender there is learned on his tap); why: a hold's reason.
+// thread: the shown ids in the request's own thread (a new sender there is learned on his tap); why: a hold's reason;
+// envelope and hash: the reminder's envelope and sealed hash, as shown beside it in an approval or a hold.
 export type Snap = { kind: "approval" | "hold" | "list"; version: number; at: string; shown: string[]; collapsed: string[]; who: Record<string, string>;
-  thread: string[]; why?: string };
+  thread: string[]; why?: string; envelope?: Envelope; hash?: string };
 // A tap that was not used: its reason, and the ask shown again for it (none when there is nothing live to show).
 export type Mismatch = { at: string; tap: string; why: string; snap: string | null };
-export type Nudge = { id: string; draft: string; hash: string; state: "asked" | "approved" | "held" | "sent" | "dropped"; snap: string; version: number;
-  asked: string; commitment?: string; why?: string; sent?: { message: string; at: string; acked: string[]; automatic: Mark[]; late: string[] } };
+// body: the hash of the draft's text; envelope: its recipients and subject; hash: the two sealed together, what
+// he approves. sending: the durable mark written before the send, with its idempotency key.
+export type Nudge = { id: string; draft: string; body: string; envelope: Envelope; hash: string;
+  state: "asked" | "approved" | "held" | "sending" | "sent" | "dropped"; snap: string; version: number;
+  asked: string; commitment?: string; why?: string; sending?: { key: string; at: string };
+  sent?: { message: string; at: string; acked: string[]; automatic: Mark[]; late: string[] } };
 export type Dependency = { id: string; item: string; party: string; addresses: string[]; domain?: string; request: string; thread: string; subject?: string;
   asked: string; made: string; by: string; state: "outstanding" | "ended"; ended?: { at: string; how: "answer" | "release"; message: string; reply?: string };
   version: number;            // the request version: one more with each message sent to the party
@@ -45,6 +55,14 @@ export const addr = (s: string) => (/<([^<>\s]+)>\s*$/.exec(s ?? "")?.[1] ?? Str
 const domainOf = (a: string) => a.slice(a.lastIndexOf("@") + 1);
 export const sharedDomain = (d: string) => SHARED.has(d) || [...SHARED].some((s) => d.endsWith(`.${s}`));
 const time = (s: string) => Date.parse(s);
+// A party address: a known one, or any at the party's own domain (never a shared one: a domain is
+// recorded only when it isn't shared, so freemail and ticket desks match by exact address).
+export const partyAddress = (a: string, d: { addresses: string[]; domain?: string }) => d.addresses.includes(a) || (!!d.domain && domainOf(a) === d.domain);
+const addrs = (xs: string[] | undefined) => [...new Set((xs ?? []).map(addr))].sort();
+export const envelopeOf = (e: { to?: string[]; cc?: string[]; subject?: string }): Envelope => ({ to: addrs(e.to), cc: addrs(e.cc), subject: e.subject ?? "" });
+const recipients = (e: Envelope) => [...e.to, ...e.cc];
+// The approved envelope inside the hash: his approval is for this text, to exactly these people, under this subject.
+export const seal = (body: string, e: Envelope) => createHash("sha256").update(JSON.stringify([body, e.to, e.cc, e.subject])).digest("hex");
 
 export function parseMail(text: string | null): MailLog {
   let j: any;
@@ -92,12 +110,13 @@ const last = (mail: Mail[], d: Dependency) =>
 // What he is shown, recorded by the keeper so a tap is checked against exactly it. An approval shows
 // every unacknowledged message from the party expanded; a hold shows the messages that triggered it;
 // the reply list folds automatic mail into its collapsed block.
-function snap(d: Dependency, mail: Mail[], kind: Snap["kind"], iso: string, why?: string): string {
+function snap(d: Dependency, mail: Mail[], kind: Snap["kind"], iso: string, why?: string, n = d.nudge): string {
   const pick = kind === "hold" ? holding(mail, d) : mail.filter((m) => fromParty(m, d) && !d.acked.includes(m.id));
   const fold = (m: Mail) => kind === "list" && collapsed(m);
   const id = `${d.id}.${++d.n}`;
   d.snaps[id] = { kind, version: d.version, at: iso, shown: pick.filter((m) => !fold(m)).map((m) => m.id), collapsed: pick.filter(fold).map((m) => m.id),
-    who: Object.fromEntries(pick.map((m) => [m.id, addr(m.from)])), thread: pick.filter((m) => m.thread === d.thread).map((m) => m.id), ...(why ? { why } : {}) };
+    who: Object.fromEntries(pick.map((m) => [m.id, addr(m.from)])), thread: pick.filter((m) => m.thread === d.thread).map((m) => m.id), ...(why ? { why } : {}),
+    ...(kind !== "list" && n ? { envelope: n.envelope, hash: n.hash } : {}) };
   if (kind === "list") d.list = id;
   return id;
 }
@@ -138,7 +157,8 @@ export function askText(d: Dependency, id: string): { text: string; options: str
   const sn = Object.hasOwn(d.snaps, id) ? d.snaps[id] : null;
   if (!sn) return null;
   const n = sn.shown.length, k = sn.collapsed.length;
-  const text = sn.kind === "approval" ? `Send the reminder to ${d.party}?${n ? ` Approving also marks as seen the ${count(n, "message")} from them shown with it.` : ""}`
+  const to = sn.envelope ? ` It goes to ${count(recipients(sn.envelope).length, "address")} of theirs, subject "${sn.envelope.subject}".` : "";
+  const text = sn.kind === "approval" ? `Send the reminder to ${d.party}?${to}${n ? ` Approving also marks as seen the ${count(n, "message")} from them shown with it.` : ""}`
     : sn.kind === "hold" ? `The reminder to ${d.party} is held: ${sn.why ?? "a message from them came in"}. ${count(n, "message")} from them shown here. Send it anyway?`
     : `${count(n, "message")} from ${d.party} since your request${k ? `, and ${k} automatic folded below` : ""}. Mark them seen?`;
   return { text, options: [...LABELS[sn.kind]] };
@@ -220,6 +240,7 @@ export function planWaiting(o: any, e: WaitEnv): Why | Done {
     // Evidence of the request: the mail log's own record of that message, sent on his approval, to that party.
     const m = mail.find((x) => x.id === o.request);
     if (!m || m.dir !== "out" || !m.approved || !m.to?.length) return { why: `${at}: the mail log has no record of ${clean(o.request, 60)} as a message sent on his approval` };
+    if (m.item !== undefined && String(m.item).toUpperCase() !== e.item) return { why: `${at}: the mail log records ${clean(o.request, 60)} as sent for another item` };
     if (deps.some((d) => d.request === m.id)) return { why: `${at}: that message already has its dependency` };
     if (o.chase < today || o.chase > addDays(today, CHASE_DAYS)) return { why: `${at}: the first chase is due at most ${CHASE_DAYS} days out` };
     const d: Dependency = { id: `D${deps.length + 1}`, item: e.item, party: o.party.trim(), ...seedParty(m), request: m.id, thread: m.thread,
@@ -239,9 +260,14 @@ export function planWaiting(o: any, e: WaitEnv): Why | Done {
   if (o.op === "nudge") {
     // One live nudge per request: a pending approval is reused, never duplicated.
     if (d.nudge) return { why: `${at}: ${d.id} already has a live nudge (${d.nudge.state}); its ask is ${d.nudge.snap}` };
-    const hash = e.mail.drafts?.[o.draft];
-    if (typeof hash !== "string") return { why: `${at}: the mail log has no draft ${clean(o.draft, 60)}` };
-    d.nudge = { id: `${d.id}.N${d.past.length + 1}`, draft: o.draft, hash, state: "asked", snap: snap(d, mail, "approval", e.iso), version: d.version, asked: e.iso };
+    const body = e.mail.drafts?.[o.draft], env = e.mail.envelopes?.[o.draft];
+    if (typeof body !== "string" || !env) return { why: `${at}: the mail log has no draft ${clean(o.draft, 60)} with its envelope` };
+    // Every recipient, to and cc, is a known address of the party (a shared domain by exact address).
+    const envelope = envelopeOf(env), others = recipients(envelope).filter((a) => !partyAddress(a, d));
+    if (!envelope.to.length) return { why: `${at}: that draft has no recipient` };
+    if (others.length) return { why: `${at}: that draft also goes to ${clean(others.join(", "), 120)}, not a known address of ${d.party}` };
+    d.nudge = { id: `${d.id}.N${d.past.length + 1}`, draft: o.draft, body, envelope, hash: seal(body, envelope), state: "asked", snap: "", version: d.version, asked: e.iso };
+    d.nudge.snap = snap(d, mail, "approval", e.iso);
     charge(s, d.nudge.id, today);
     return { note: `show ask ${d.nudge.snap}` };
   }
@@ -266,6 +292,7 @@ export function planWaiting(o: any, e: WaitEnv): Why | Done {
     ?? (sn.version !== d.version ? "it was made against an earlier view of this request" : null)
     ?? (sn.kind !== "list" && !(n && n.snap === m.question && n.state === (sn.kind === "approval" ? "asked" : "held")) ? "that ask is no longer the reminder's current one" : null)
     ?? (sn.kind === "list" && d.list !== m.question ? "a newer reply list replaced that one" : null)
+    ?? (sn.kind !== "list" && sn.hash !== n!.hash ? "the reminder changed since that ask" : null)
     ?? (m.label === SEEN && !(Array.isArray(m.excluded) && m.excluded.every((x: unknown) => typeof x === "string" && sn.shown.includes(x))) ? "its list of messages left out isn't one of the messages that view showed him" : null)
     ?? (m.label === ANSWER && !(typeof m.reply === "string" && ids.includes(m.reply)) ? "it names a message that view didn't show him" : null)
     ?? ((m.label === AUTO || m.label === HUMAN) && !Object.values(sn.who).includes(sender) ? "it names a sender that view didn't show him" : null)
@@ -281,6 +308,8 @@ export function planWaiting(o: any, e: WaitEnv): Why | Done {
     d.mismatches.push({ at: e.iso, tap: o.message, why: bad, snap: again });
     return { note: `applied: tap not used, ${bad}; ${again ? `show ask ${again} again` : "nothing waits on his tap now, so nothing is shown again"}` };
   }
+  // A held send goes back to the assistant due the next day: time it waited on him never counts as overdue.
+  const unhold = (k: Commitment) => { if (k.held) { delete k.held; k.due = addDays(today, 1); } };
   const ack = (xs: string[]) => { for (const x of xs) if (!d.acked.includes(x)) d.acked.push(x); };
   // A new sender in the request's thread joins the known addresses only on his tap on its message (a
   // sender at the party's own domain already counts); never because it wrote into the thread.
@@ -290,7 +319,7 @@ export function planWaiting(o: any, e: WaitEnv): Why | Done {
       ack(sn.shown);
       know(sn.shown);
       n!.state = "approved";
-      if (c) delete c.held;
+      if (c) unhold(c);
       else {
         n!.commitment = `K${s.next}`;
         s.list.push({ id: `K${s.next++}`, item: d.item, step: { type: "nudge-send", text: `send the approved nudge to ${d.party}`, dep: d.id },
@@ -302,7 +331,7 @@ export function planWaiting(o: any, e: WaitEnv): Why | Done {
       know(sn.shown);
       n!.state = "approved";
       delete n!.why;
-      if (c) delete c.held;
+      if (c) unhold(c);
       return {};
     case SEEN: {      // acknowledges the batch minus his exclusions; ends nothing
       const seen = sn.shown.filter((x) => !m.excluded.includes(x));
@@ -353,46 +382,92 @@ export function keepWaiting(c: Commitment, o: any, e: WaitEnv): Why | { ev: Evid
   }
   // A message sent: the mail log's record of the one message sent from the draft he approved, to that party.
   const n = d.past.find((x) => x.commitment === c.id), m = e.mail.messages.find((x) => x.id === ev.message);
-  if (!n?.sent || n.sent.message !== ev.message || !m || m.dir !== "out" || m.draft !== n.draft || !(time(m.at) >= time(c.made)) || !m.to?.some((t) => d.addresses.includes(addr(t))))
+  const env = m && envelopeOf(m), all = env ? recipients(env) : [];
+  if (!n?.sent || n.sent.message !== ev.message || !m || m.dir !== "out" || m.draft !== n.draft || !(time(m.at) >= time(c.made))
+    || !env!.to.length || !all.every((t) => partyAddress(t, d)) || JSON.stringify([env!.to, env!.cc]) !== JSON.stringify([n.envelope.to, n.envelope.cc]))
     return { why: `the mail log has no record of ${clean(ev.message, 60)} as the approved nudge sent to ${d.party}` };
   return { ev: { type: "message-sent", message: ev.message } };
 }
 
-// The recheck and the send, one bounded step. pull reads mail fresh; send is the one call that compares
-// and sends: it sends the draft only while its text still has that hash and still(mail) holds for the
-// mail as that call sees it, and returns the sent message, or null when the party's mail moved. The
-// window is made as small as one call allows, not closed: flagLate marks what slips through.
-export type SendIo = { pull: () => MailLog; send: (draft: string, hash: string, still: (mail: Mail[]) => boolean) => { id: string; at: string } | null };
-export function sendStep(s: Commitments, dep: string, io: SendIo, now: Date, tz = "America/New_York"): { state: "sent" | "held" | "refused"; why: string } {
+// The recheck and the send, one bounded step. Nothing calls it yet; its I/O boundaries and their error contracts:
+// - pull: reads mail fresh. null or a throw: mail can't be read now, so the send holds.
+// - save(s): writes the store durably (the keeper's write path), before anything is sent. false or a throw:
+//   nothing is sent and the step is refused, the nudge left approved.
+// - lookup(key): the mail side's record of a send under that idempotency key (null: none). A throw: the
+//   outcome stays unknown, nothing is sent.
+// - send(req, still): the one call that compares and sends. It sends only while the draft's text still has
+//   req.body's hash and its envelope is exactly req.envelope, and still(mail) holds for the mail as that call
+//   sees it; under a key it already sent it never sends again and returns that send. It returns the sent
+//   message, or null when it sent nothing (the party's mail moved). A throw: the outcome is unknown, the
+//   "sending" mark stays, and the next step looks the key up before anything else.
+// The window is made as small as one call allows, not closed: flagLate marks what slips through.
+export type SendReq = { draft: string; body: string; envelope: Envelope; key: string };
+export type SendIo = { pull: () => MailLog; save: (s: Commitments) => boolean | void; lookup: (key: string) => { id: string; at: string } | null;
+  send: (req: SendReq, still: (mail: Mail[]) => boolean) => { id: string; at: string } | null };
+export function sendStep(s: Commitments, dep: string, io: SendIo, now: Date, tz = "America/New_York"): { state: "sent" | "held" | "refused" | "unknown"; why: string } {
   const d = s.deps?.find((x) => x.id === dep), n = d?.nudge, c = s.list.find((x) => x.id === n?.commitment), iso = now.toISOString();
   // His approval binds to the dependency and the request version: both rechecked immediately before sending.
-  if (!d || d.state !== "outstanding" || !n || n.state !== "approved" || n.version !== d.version || !c || c.state !== "outstanding")
+  if (!d || d.state !== "outstanding" || !n || (n.state !== "approved" && n.state !== "sending") || n.version !== d.version || !c || c.state !== "outstanding")
     return { state: "refused", why: "no approved nudge for this request as it stands" };
-  // Every hold waits on him: one decision, its triggering messages individually shown, charged once a day.
-  const hold = (why: string, mail: Mail[], again = false) => {
-    n.state = again ? "asked" : "held";
-    n.why = why;
-    c.held = { at: iso, why };
-    n.snap = snap(d, mail, again ? "approval" : "hold", iso);
-    if (!again) charge(s, `hold:${c.id}`, dayOf(now, tz));
-    return { state: "held" as const, why };
-  };
-  let log: MailLog = null;
-  for (let i = 0; i < SEND_TRIES; i++) {
-    log = io.pull();
-    if (!log || !(now.getTime() - time(log.pulled) <= FRESH_MS)) return hold("fresh mail couldn't be read before the send", log?.messages ?? []);
-    if (log.drafts?.[n.draft] !== n.hash) { n.hash = log.drafts?.[n.draft] ?? ""; return hold("the draft changed since he approved it", log.messages, true); }
-    if (holding(log.messages, d).length) return hold("a message from the party he hasn't acknowledged", log.messages);
-    const latest = last(log.messages, d);
-    const sent = io.send(n.draft, n.hash, (mail) => last(mail, d) === latest && !holding(mail, d).length);
-    if (!sent) continue;
+  const unknown = { state: "unknown" as const, why: "the send's outcome is unknown; the next step looks its key up before anything is sent" };
+  const done = (sent: { id: string; at: string }, log: MailLog) => {
     n.state = "sent";
+    delete n.sending;
     n.sent = { message: sent.id, at: sent.at, acked: [...d.acked], automatic: [...d.automatic], late: [] };
     d.past.push(n);
     delete d.nudge;
     d.version++;
-    flagLate(s, (io.pull() ?? log).messages);
-    return { state: "sent", why: sent.id };
+    // A failed final read never discards the send: lateness is judged on what was read before it.
+    let fresh: MailLog = null;
+    try { fresh = io.pull(); } catch { fresh = null; }
+    const msgs = fresh?.messages ?? log?.messages;
+    if (msgs) flagLate(s, msgs);
+    return { state: "sent" as const, why: sent.id };
+  };
+  // A step cut off after its mark: the mail side's record of that key decides, before anything else.
+  if (n.state === "sending") {
+    let was: { id: string; at: string } | null;
+    try { was = io.lookup(n.sending!.key); } catch { return unknown; }
+    if (was) return done(was, null);
   }
-  return hold("the party's mail kept arriving during the send", (io.pull() ?? log)?.messages ?? []);
+  // Every hold waits on him: one decision, its triggering messages individually shown, charged once a day.
+  const hold = (why: string, mail: Mail[], again = false) => {
+    n.state = again ? "asked" : "held";
+    n.why = why;
+    delete n.sending;
+    c.held = { at: iso, why };
+    n.snap = snap(d, mail, again ? "approval" : "hold", iso, why);
+    charge(s, `hold:${c.id}`, dayOf(now, tz));
+    return { state: "held" as const, why };
+  };
+  let log: MailLog = null;
+  for (let i = 0; i < SEND_TRIES; i++) {
+    try { log = io.pull(); } catch { log = null; }
+    const age = log ? now.getTime() - time(log.pulled) : NaN;
+    if (!log || !(age >= 0 && age <= FRESH_MS)) return hold("fresh mail couldn't be read before the send", log?.messages ?? []);
+    // The whole envelope, with the text, against what he approved.
+    const body = log.drafts?.[n.draft], env = log.envelopes?.[n.draft];
+    const envelope = env ? envelopeOf(env) : null;
+    if (typeof body !== "string" || !envelope || seal(body, envelope) !== n.hash || recipients(envelope).some((a) => !partyAddress(a, d))) {
+      if (typeof body === "string" && envelope) Object.assign(n, { body, envelope, hash: seal(body, envelope) });
+      return hold("the draft changed since he approved it", log.messages, true);
+    }
+    if (holding(log.messages, d).length) return hold("a message from the party he hasn't acknowledged", log.messages);
+    // The durable mark, with its idempotency key, before the first send: a save that fails sends nothing.
+    if (n.state !== "sending") {
+      n.state = "sending";
+      n.sending = { key: `${n.id}.v${d.version}`, at: iso };
+      let saved = false;
+      try { saved = io.save(s) !== false; } catch { saved = false; }
+      if (!saved) { n.state = "approved"; delete n.sending; return { state: "refused", why: "the sending mark couldn't be saved, so nothing was sent" }; }
+    }
+    const latest = last(log.messages, d);
+    let sent: { id: string; at: string } | null;
+    try { sent = io.send({ draft: n.draft, body: n.body, envelope: n.envelope, key: n.sending!.key }, (mail) => last(mail, d) === latest && !holding(mail, d).length); }
+    catch { return unknown; }
+    if (sent) return done(sent, log);
+  }
+  let fresh: MailLog = null;
+  try { fresh = io.pull(); } catch { fresh = null; }
+  return hold("the party's mail kept arriving during the send", (fresh ?? log)?.messages ?? []);
 }
