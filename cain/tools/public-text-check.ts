@@ -300,11 +300,11 @@ export function pushTexts(cwd: string, remote: string, url: string, records: Pus
   return out;
 }
 
-// A remote's identity: its URL as written, less only what can't tell two repositories apart (the host's case, an
-// http(s) login, trailing slashes). Scheme, ssh user, port and the path's case all count, so ssh://host:2222/Private.git
+// A remote's identity: its URL exactly as git gives it (never trimmed: a path ending in a space is another
+// repository), less only what can't tell two repositories apart (the host's case, an http(s) login, trailing slashes). Scheme, ssh user, port and the path's case all count, so ssh://host:2222/Private.git
 // is not ssh://host/private.git, and a URL, its scp-like form (host:path) and its .git-less form are three remotes.
 export function remoteId(u: string): string {
-  const s = u.trim().replace(/(.)\/+$/, "$1");
+  const s = u.replace(/(.)\/+$/, "$1");
   const url = /^([a-z][a-z0-9+.-]*):\/\/(?:([^@\/]*)@)?([^\/:?#@]+)(?::(\d+))?(\/[^?#]*)?$/i.exec(s);
   if (url) {
     const scheme = url[1].toLowerCase(), user = /^https?$/.test(scheme) ? "" : url[2] ?? "";
@@ -316,11 +316,14 @@ export function remoteId(u: string): string {
 
 // Whether the hook's URL is a remote named private (PUBLIC_TEXT_PRIVATE_REMOTE: whole URLs, space or comma separated,
 // each matched to the URL by remoteId, never as part of it; list every form a remote is pushed by). Unset means the
-// record's own forms. Set but blank, or written as a pattern, it names nothing: an error the hook refuses on.
+// record's own forms. Set but blank, written as a pattern, or with whitespace at its start or end (which
+// could be a separator or part of a path), it names nothing for sure: an error the hook refuses on.
 export const PRIVATE_REMOTE_DEFAULT = "https://github.com/HyndeSyte/org.git https://github.com/HyndeSyte/org git@github.com:HyndeSyte/org.git ssh://git@github.com/HyndeSyte/org.git";
 export function isPrivateRemote(value: string | undefined, url: string): boolean | { error: string } {
   const v = value ?? PRIVATE_REMOTE_DEFAULT;
   if (!v.trim()) return { error: "PUBLIC_TEXT_PRIVATE_REMOTE is set but empty, so it names no private remote. Set it to the private remote's whole URL, or unset it for the record." };
+  if (/^\s|\s$/.test(v))
+    return { error: "PUBLIC_TEXT_PRIVATE_REMOTE starts or ends with whitespace, so which remote it names is ambiguous (a path can end in a space). Write each whole URL with nothing before the first or after the last." };
   const entries = v.split(/[\s,]+/).filter(Boolean);
   if (entries.some((e) => /[\\^$*()[\]|?{}]/.test(e)))
     return { error: "PUBLIC_TEXT_PRIVATE_REMOTE looks like a pattern; it takes the private remote's whole URL (space separated for more than one), never a pattern." };

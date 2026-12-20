@@ -295,4 +295,20 @@ describe("golden: the review of 267, a signature hides only its own bytes and th
     expect(h.pushed()).toEqual(["refs/heads/main"]);
     h.done();
   }, 60_000);
+
+  test("4. the destination is exactly what git gives: a path ending in a space is another repository; an exemption with edge whitespace refuses", () => {
+    const h = hookRig();
+    h.commit("Fix what Acme Corp saw");
+    const exempt = join(h.root, "notes.git"), spaced = `${exempt} `;
+    for (const d of [exempt, spaced]) sh(["git", "init", "--quiet", "--bare", "-b", "main", d], h.root);
+    const to = (dest: string, v: string) => h.push(dest, "HEAD:refs/heads/claude/stand-in", { PUBLIC_TEXT_PRIVATE_REMOTE: v });
+    refused(to(spaced, exempt));
+    expect(sh(["git", "for-each-ref"], spaced)).toBe("");
+    expect(to(exempt, exempt).code).toBe(0);
+    for (const v of [spaced, ` ${exempt}`, `${exempt}\t`]) expect(to(spaced, v).err).toContain("PUBLIC_TEXT_PRIVATE_REMOTE starts or ends with whitespace");
+    expect(sh(["git", "for-each-ref"], spaced)).toBe("");
+    expect(isPrivateRemote(exempt, spaced)).toBe(false);
+    expect(isPrivateRemote(exempt, ` ${exempt}`)).toBe(false);
+    h.done();
+  }, 60_000);
 });
