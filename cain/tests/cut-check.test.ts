@@ -30,7 +30,9 @@ const git = (dir: string, args: string[]) => {
 
 // A repository: B (main), R (the reviewed head: adds a risky sender and a safe reader), C (the cut: the sender removed).
 // extra: more files the cut also writes (to make a cut the seat could see only part of).
-function repo(extra: Record<string, string | Buffer> = {}) {
+// docs: the held change is a document instead (R adds a plan with a risky step, C takes the step out; no code in R..C).
+const PLAN = (risky: boolean) => `# Plan\n\nRead the list once.\n${risky ? "\nSend every change twice to be sure.\n" : ""}\nReport what was read.\n`;
+function repo(extra: Record<string, string | Buffer> = {}, docs = false) {
   const dir = mkdtempSync(join(tmpdir(), "cut-src-"));
   git(dir, ["init", "--quiet", "-b", "main"]);
   const put = (f: string, s: string) => writeFileSync(join(dir, f), s);
@@ -38,8 +40,10 @@ function repo(extra: Record<string, string | Buffer> = {}) {
   put("app.ts", "export const base = 1;\n");
   const B = commit("B");
   put("app.ts", "export const base = 1;\nexport function sendTwice() { return 2; }\nexport function read() { return base; }\n");
+  if (docs) put("plan.md", PLAN(true));
   const R = commit("R");
-  put("app.ts", "export const base = 1;\nexport function read() { return base; }\n");
+  if (docs) put("plan.md", PLAN(false));
+  else put("app.ts", "export const base = 1;\nexport function read() { return base; }\n");
   for (const [f, body] of Object.entries(extra)) { mkdirSync(join(dir, f, ".."), { recursive: true }); writeFileSync(join(dir, f), body); }
   const C = commit("C");
   // A commit on another branch, to show only the record's reviewed head is diffed from.
@@ -51,10 +55,10 @@ function repo(extra: Record<string, string | Buffer> = {}) {
 }
 
 type Over = { rounds?: number; serious?: number; lost?: boolean; head?: string | null; pr?: string; extra?: Record<string, string | Buffer>;
-  decisionRound?: number; grants?: any; decided?: any; finding?: string; crash?: boolean };
+  decisionRound?: number; grants?: any; decided?: any; finding?: string; crash?: boolean; docs?: boolean };
 // The runner with a change at its cap: three rounds, the last of R, leaving a serious finding (unless over says).
 function setup(seats: Partial<Record<SeatName, SeatFn>>, over: Over = {}) {
-  const g = repo(over.extra);
+  const g = repo(over.extra, over.docs);
   const dir = mkdtempSync(join(tmpdir(), "cut-run-"));
   const cfg: RunnerConfig = { ...DEFAULTS, queueDir: join(dir, "q"), spendFile: join(dir, "spend.json"), healthFile: join(dir, "health.json"),
     termsFile: join(dir, "terms.txt"), recordQueue: join(dir, "record-queue"), relayFile: join(dir, "relay.queue"),
@@ -190,6 +194,57 @@ describe("one cut check, only after a capped held change", () => {
     // The fetch left nothing behind, and the folder is the runner's alone.
     expect(readdirSync(t.cfg.cutDir!)).toEqual([]);
     expect(statSync(t.cfg.cutDir!).mode & 0o777).toBe(0o700);
+  });
+
+  // Cain 0.31.1: a held document can be cut and checked. Its cut has no code hunk; the docs diff goes whole.
+  test("a cut that only changes a document is checked whole, by the one seat", async () => {
+    const openai = spy();
+    const t = setup({ openai }, { docs: true });
+    expect(t.runner.admitCutCheck(t.brief())).toBeNull();
+    await t.runner.tick();
+    expect(openai.calls.length).toBe(1);
+    const sent = openai.calls[0].brief;
+    expect(sent.cut).toBe(true);
+    expect(sent.body).toContain("The diff (git diff reviewed head..cut head): 1 file.");
+    expect(sent.body).toContain("+++ b/plan.md");
+    expect(sent.body).toContain("-Send every change twice to be sure.");
+    expect(sent.body).not.toContain("Left out");
+    expect(sent.body).not.toContain("app.ts");
+    expect(t.rounds().changes["pr-170"].cut?.state).toBe("pass");
+  });
+
+  test("a document cut is held to the same privacy check and size as code; no hunk at all is still refused", () => {
+    const doc = (path: string, lines: string[]) =>
+      `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,1 +1,${lines.length + 1} @@\n context\n${lines.map((l) => `+${l}`).join("\n")}\n`;
+    const whole = cutDiffPart(doc("docs/plan.md", ["Read the list once.", "", "Report it."]), TERMS);
+    for (const l of ["+Read the list once.", "+", "+Report it."]) expect(whole.split("\n")).toContain(l);
+    // A private term in the document: nothing may be hidden, so the check ends, as for code.
+    expect(() => cutDiffPart(doc("docs/plan.md", ["Read the list.", "Ask Acme Corp first."]), TERMS)).toThrow(PartialDiff);
+    expect(() => cutDiffPart(doc("docs/plan.md", ["Read the list."]), "# terms\nre:Read\\s+the\n")).toThrow(PartialDiff);
+    expect(() => cutDiffPart(doc("docs/Acme Corp.md", ["Read the list."]), TERMS)).toThrow(/blocks by name/);
+    expect(() => cutDiffPart(doc("docs/plan.md", ["Account " + ["1234", "5678", "9012"].join("")]), TERMS)).toThrow(PartialDiff);
+    expect(() => cutDiffPart(doc("docs/plan.md", Array.from({ length: 4000 }, (_, i) => `Step ${i} of the plan, padding for size.`)), TERMS)).toThrow(/over the/);
+    // Mixed and code-only cuts as before: all of it, docs included.
+    const mixed = cutDiffPart(doc("docs/plan.md", ["Read the list."]) + doc("app.ts", ["const a = 1;"]), TERMS);
+    expect(mixed).toContain("+Read the list.");
+    expect(mixed).toContain("+const a = 1;");
+    expect(cutDiffPart(doc("app.ts", ["const a = 1;"]), TERMS)).toContain("+const a = 1;");
+    // Nothing to check: an empty diff, a document with no changed line, tests alone.
+    expect(() => cutDiffPart("", TERMS)).toThrow(/no file to review/);
+    expect(() => cutDiffPart("diff --git a/docs/plan.md b/docs/plan.md\nold mode 100644\nnew mode 100755\n", TERMS)).toThrow(/no code hunk/);
+    expect(() => cutDiffPart(doc("tests/app.test.ts", ["expect(1).toBe(1);"]), TERMS)).toThrow(/no code hunk/);
+  });
+
+  test("an empty cut (the two heads hold the same files) is refused and spends nothing", () => {
+    const t = setup({ openai: spy() }, { docs: true });
+    git(t.g.dir, ["commit", "--quiet", "--allow-empty", "-m", "E"]);
+    const same = git(t.g.dir, ["rev-parse", "HEAD"]);
+    git(t.g.dir, ["checkout", "--quiet", "-b", "back", t.g.R]);
+    git(t.g.dir, ["commit", "--quiet", "--allow-empty", "-m", "same files as R"]);
+    const empty = git(t.g.dir, ["rev-parse", "HEAD"]);
+    expect(same).not.toBe(empty);
+    expect(t.runner.admitCutCheck(t.brief({ cut_head: empty }))).toContain("no cut diff to check");
+    expect(t.rounds().changes["pr-170"].cut).toBeUndefined();
   });
 
   test("the fetch reads no repo-local config and gets only the two heads it was given", () => {

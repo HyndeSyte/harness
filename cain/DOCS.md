@@ -537,7 +537,10 @@ is refused. The runner fetches both heads from GitHub itself, into a folder only
 git config of anyone's honoured, and diffs the reviewed head to the cut head there. The seat sees the
 whole diff and the last round's serious findings in full, or nothing: if anything would be left out
 (privacy, size, vendored or generated files, a file type git shows no content of), the check ends
-"can't check: too big or partly hidden", the change stays held, and Cain tells you so plainly. Cain's
+"can't check: too big or partly hidden", the change stays held, and Cain tells you so plainly. Since
+0.31.1 a cut that changes only documents (a held design document) is checked the same way: its whole
+document diff goes to the seat, under the same privacy check and size limit as code; a cut with no
+changed line of code or document is refused before anything is queued. Cain's
 statement of what was cut is kept in the runner's record only and never reaches the seat: at most 400
 characters, and one with a diff-like line or an angle bracket or tag-like text is refused. One seat
 answers: OpenAI, or Gemini when OpenAI is down, never a Claude stand-in. It answers two questions: does
