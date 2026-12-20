@@ -58,7 +58,7 @@ _START = r"(?:^|(?<=[.!?:;]\s)|(?<=\n))\s*(?-i:Check|Look|Confirm|Verify|Delete|
 _LEAD = (r"\b(?:please|then|be\s+sure\s+to|you\s+(?:can|could|should|may|might|must|need\s+to|have\s+to"
          r"|'ll\s+want\s+to))\s+(?:check|look|confirm|verify|delete|remove|retry|make\s+sure)\b")
 ASK = re.compile(r"""(?imx)
-    \bcheck(?:ing)?\s+(?:the|that|this|these|your|it|its|whether|if|on|first|back|again|before|for|by\s+hand
+    (?<!couldn't\s)(?<!can't\s)(?<!cannot\s)\bcheck(?:ing)?\s+(?:the|that|this|these|your|it|its|whether|if|on|first|back|again|before|for|by\s+hand
                        |family|gmail|google|icloud|home\s+assistant|cain|harness|outlook)\b
   | """ + _START + r"""(?!\s+before\s+approving)
   | """ + _LEAD + r"""

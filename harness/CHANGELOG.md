@@ -2,11 +2,13 @@
 
 ## 0.28.10
 
-- **A date from your mail that's already on your calendar gets no card.** Before a card asks whether a date from your mail goes on Family, Harness reads your Gmail calendar and Family. If something there starts within 15 minutes of it and shares a real word of its name (words like appt, appointment, session and with, and a "Dane - " at the front, don't count), there's no card. Your own events, your Family copies and Harness's own blocks all count.
-- **Apply checks again first.** A tap on Apply, or a reply in words that would add it, reads both calendars again. If it's there by then, nothing is added, the card's buttons come off, and one line says it's already on your calendar, naming the event and the calendar it's on.
+- **A date from your mail that's already on your calendar gets no card.** Before a card asks whether a date from your mail goes on Family, Harness reads your Gmail calendar and Family. A date with a time counts as there when an event starts within 15 minutes of it with most of its name words in the title; a date with no time, when an all-day event that day has them. Words like appt, appointment, session and with don't count, and neither does your own "Dane - " at the front of a title. Harness's own Busy blocks and the date's own note never count.
+- **Apply checks again first.** A tap on Apply, or a plain yes in words ("add it", "apply"), reads both calendars again. If it's there by then, nothing is added, the card's buttons come off, and one line says it's already on your calendar, naming the event and the calendar it's on.
+- **When your calendars can't be read, nothing happens yet.** A card isn't sent until both calendars can be read. An Apply then gets one line, "I couldn't check your calendars, so nothing was added yet; the card stays up.", and the card keeps its buttons. An Apply that still can't be checked an hour later comes back to you as a card with Apply and Leave it, with that same line, once.
 - **A card goes quiet when you add the event yourself.** If the same event turns up on your calendars while its card is still waiting, the card's buttons come off with that same one line.
+- **"It's for me" leaves it off Family.** Replying to the card that it's yours ("it's for me", "that's mine", "mine") works like Leave it: nothing is added to any calendar, the buttons come off, and you get one line, "Left it off Family." Any other reply to the card that isn't a plain yes changes nothing.
 - **No guessing whose it is.** When the email doesn't say whose a date is, the card says just that. It no longer suggests the kids' school or a coach.
-- **"It's for me" makes it your own appointment, not a Family event from the mail.** Replying to the card that it's yours ("it's for me", "that's mine", "mine") puts it on your Gmail calendar with a Family copy titled "Dane - " and a short title, read back as usual. It never adds a Family event titled from the email.
+- **One answer counts.** If you tap and reply at nearly the same moment, or the card goes quiet as you tap, only the first takes effect, and the other says what already happened.
 
 ## 0.28.9
 

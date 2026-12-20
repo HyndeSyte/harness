@@ -3358,21 +3358,13 @@ class Controller:
             return
         text, flags, reply_to = self._discord_words(m, msgs, owner)
         if reply_to and self.mail_dates is not None:
-            # 0.28.10: his words on a Family card from his mail. Already on his calendars: nothing added, the card's
-            # buttons off, one line. "It's for me": his own appointment (Gmail and a "<name> - " Family copy), never a
-            # Family event titled from the mail.
-            got = self.mail_dates.on_words(reply_to, text, can_change=self.calendar_change is not None
-                                           and self.calendar_change.on())
+            # 0.28.10: his words on a live Family card from his mail are decided there, from his whole reply: "it's for
+            # me" is his Leave it, a plain yes his Apply (checked against his calendars), anything else changes
+            # nothing. A change Cain built from those words is never applied.
+            got = self.mail_dates.on_words(reply_to, text)
             if got is not None:
-                status, said, own = got
-                if own is None:
-                    h.finish(status, said)
-                    return
-                try:
-                    params = effects.REGISTRY[effects.CALENDAR_CHANGE].validate(own)
-                except effects.ParamError as e:
-                    h.finish("refused", f"That change doesn't fit: {scrub.scrub(e)[:200]}. Nothing changed.")
-                    return
+                h.finish(*got)
+                return
         later = mine.index(m) if m in mine else 0            # his messages after it, newest first
         if age > FRESH_S:
             flags.append("late")                             # his tap is the go, not the handover
