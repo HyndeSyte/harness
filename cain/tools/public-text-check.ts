@@ -273,20 +273,20 @@ export function pushRecords(input: string): PushRecord[] | { error: string } {
 }
 
 // What a push is about to publish: each ref name, each annotated tag's text, and every commit not known to be on the
-// destination. Known there means only the remote's own shas on this push's lines and, for a push by a remote's name
-// whose fetch URL and one push URL are both the URL git passes, its tracking refs. A push by address, to an unknown
-// name, or to a remote that fetches from elsewhere has every commit checked; a commit on a private mirror is never
-// taken as public. A deletion publishes nothing.
-export function pushTexts(cwd: string, remote: string, url: string, records: PushRecord[]): PublicText[] | { error: string } {
-  const git = (args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8", timeout: 60_000 });
-  const urls = (...a: string[]) => { const g = git(["remote", "get-url", ...a, "--", remote]); return g.status === 0 ? String(g.stdout).split("\n").filter(Boolean) : []; };
-  const named = remote !== url && /^[A-Za-z0-9._-]+$/.test(remote) && !remote.startsWith(".")
-    && git(["config", "--get", `remote.${remote}.url`]).status === 0
-    && urls().join("\n") === url && urls("--push", "--all").join("\n") === url;
+// destination. Known there means only what that destination has: the remote's own object ids git gives on this push's
+// lines, and the refs read from the URL git pushes to, now (git ls-remote). Never a remote name's tracking refs, which
+// may hold what was fetched from a URL it no longer has; a commit on a private mirror is never taken as public. When
+// the destination can't be read, every commit is checked. A deletion publishes nothing.
+export function pushTexts(cwd: string, url: string, records: PushRecord[]): PublicText[] | { error: string } {
+  const git = (args: string[], input?: string) => spawnSync("git", args, { cwd, encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024, input,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const ids = new Set(records.map((r) => r.remoteSha));
+  const listed = url && !url.startsWith("-") ? git(["ls-remote", url]) : null;
+  if (listed?.status === 0) for (const l of String(listed.stdout).split("\n")) { const id = l.split("\t")[0]; if (/^[0-9a-f]{40,64}$/.test(id)) ids.add(id); }
+  const asked = [...ids].filter((id) => !/^0+$/.test(id));
+  const have = asked.length ? git(["cat-file", "--batch-check=%(objectname)"], asked.join("\n") + "\n") : null;
+  const not = have?.status === 0 ? String(have.stdout).split("\n").filter((l) => /^[0-9a-f]{40,64}$/.test(l)) : [];
   const refs = records.map((r) => [r.localRef, r.localSha, r.remoteRef, r.remoteSha]);
-  const known = [...new Set(refs.map((f) => f[3]).filter((sha) => /^[0-9a-f]{40,64}$/.test(sha) && !/^0+$/.test(sha)
-    && git(["cat-file", "-e", sha]).status === 0))];
-  const not = [...known, ...(named ? [`--glob=refs/remotes/${remote}/*`] : [])];
   const out: PublicText[] = [], seen = new Set<string>();
   for (const [, localSha, remoteRef] of refs) {
     if (!localSha || /^0+$/.test(localSha)) continue;
@@ -301,8 +301,9 @@ export function pushTexts(cwd: string, remote: string, url: string, records: Pus
 }
 
 // A remote's identity: its URL exactly as git gives it (never trimmed: a path ending in a space is another
-// repository), less only what can't tell two repositories apart (the host's case, an http(s) login, trailing slashes). Scheme, ssh user, port and the path's case all count, so ssh://host:2222/Private.git
-// is not ssh://host/private.git, and a URL, its scp-like form (host:path) and its .git-less form are three remotes.
+// repository), less only what can't tell two repositories apart (the host's case, an http(s) login, trailing
+// slashes). Scheme, ssh user, port and the path's case all count, so ssh://host:2222/Private.git is not
+// ssh://host/private.git, and a URL, its scp-like form (host:path) and its .git-less form are three remotes.
 export function remoteId(u: string): string {
   const s = u.replace(/(.)\/+$/, "$1");
   const url = /^([a-z][a-z0-9+.-]*):\/\/(?:([^@\/]*)@)?([^\/:?#@]+)(?::(\d+))?(\/[^?#]*)?$/i.exec(s);

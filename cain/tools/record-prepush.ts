@@ -36,7 +36,7 @@ if (termsFile !== undefined) {
   if (exempt !== true) {
     if (!termsFile.trim())
       refuse("PUBLIC_TEXT_TERMS is set but empty, so it names no private-terms list and what this push makes public can't be checked. Set it to the list's path, or unset it to push without the check.");
-    const texts = pushTexts(process.cwd(), process.argv[2] ?? "", url, records);
+    const texts = pushTexts(process.cwd(), url, records);
     const found = Array.isArray(texts) ? checkPublicText(texts, readTerms(termsFile)) : [texts.error];
     if (found.length) refuse(`what this push would make public didn't pass the privacy check: ${found.join("; ")}. Reword it with a stand-in (he, the owner, an invented name) and push again.`);
   }

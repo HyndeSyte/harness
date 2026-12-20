@@ -156,12 +156,11 @@ describe("golden: the pre-push hook checks what a push makes public, on every pa
     h.git("config", "remote.pub.pushurl", h.origin);
     h.git("fetch", "--quiet", "pub");
     refused(h.push("pub", "HEAD:refs/heads/claude/stand-in"));
-    // Once on origin (pushed past the hook), a push by name checks only what is new; by address, everything again.
+    // Once on origin (pushed past the hook), a push checks only what is new, by name or by address: origin has the rest.
     h.git("push", "--quiet", "--no-verify", "origin", "HEAD:refs/heads/claude/other");
-    h.git("fetch", "--quiet", "origin");
     h.commit("Tidy the move");
     expect(h.push("origin", "HEAD:refs/heads/claude/stand-in").code).toBe(0);
-    refused(h.push(h.origin, "HEAD:refs/heads/claude/third"));
+    expect(h.push(h.origin, "HEAD:refs/heads/claude/third").code).toBe(0);
     h.done();
   }, 120_000);
 
@@ -309,6 +308,27 @@ describe("golden: the review of 267, a signature hides only its own bytes and th
     expect(sh(["git", "for-each-ref"], spaced)).toBe("");
     expect(isPrivateRemote(exempt, spaced)).toBe(false);
     expect(isPrivateRemote(exempt, ` ${exempt}`)).toBe(false);
+    h.done();
+  }, 60_000);
+
+  test("5. only what the destination has is left out: a branch fetched from a private origin, pushed once origin points elsewhere, is checked whole", () => {
+    const h = hookRig();
+    const mine = h.commit("Fix what Acme Corp saw");
+    h.git("push", "--quiet", "--no-verify", "origin", "HEAD:refs/heads/claude/private");
+    h.git("fetch", "--quiet", "origin");
+    h.git("reset", "--quiet", "--hard", "HEAD~1");
+    h.git("checkout", "--quiet", "-b", "claude/private", "origin/claude/private");
+    const pub = join(h.root, "public.git").replaceAll("\\", "/");
+    sh(["git", "init", "--quiet", "--bare", "-b", "main", pub], h.root);
+    h.git("remote", "set-url", "origin", pub);
+    const p = h.push("origin", "claude/private:refs/heads/claude/private");
+    refused(p);
+    expect(p.err).toContain(`commit ${mine}, its message`);
+    expect(sh(["git", "for-each-ref"], pub)).toBe("");
+    // The same with a tracking ref of another name pointing at it: still only what the destination has counts.
+    h.git("update-ref", "refs/remotes/origin/main", "claude/private");
+    refused(h.push("origin", "claude/private:refs/heads/claude/private"));
+    expect(sh(["git", "for-each-ref"], pub)).toBe("");
     h.done();
   }, 60_000);
 });
