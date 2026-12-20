@@ -2,8 +2,8 @@
 
 ## 0.28.8
 
-- **A tight gap between two stops no longer shows a drive cut short.** When there is time to drive home and out again but not for the two drive blocks as your calendar shows them (each rounded up to the quarter hour), the plan now has you go straight on to the next stop, with one whole drive block. Before, it showed the drive home and squeezed the drive out into what was left. If the drive straight on isn't known yet or doesn't fit, it still goes by home as before.
-- **After a school drop-off the same holds.** With an appointment soon after, the drop-off block ends at the school and the drive to the appointment is shown whole. With time for both blocks, the drop-off block still covers the drive home.
+- **A tight gap between two stops is one drive block, with nothing in it showing free.** When there is time to drive home and out again but not for the two drive blocks as your calendar shows them (each rounded up to the quarter hour), the plan now has you go straight on to the next stop. One drive block fills the whole gap, from the end of the first stop to the start of the next, so the time you are out never looks free. Before, it showed the drive home and squeezed the drive out into what was left. If the drive straight on isn't known yet or doesn't fit, it still goes by home as before.
+- **After a school drop-off the same holds.** With an appointment soon after, the drop-off block ends at the school and the drive to the appointment runs from there to the appointment. With time for both blocks, the drop-off block still covers the drive home.
 - **Which drop-off blocks got the longer time in 0.28.4, said exactly.** Every drop-off block the sync still reads was lengthened in place: today's, yesterday's and those to come. A block of an older day is taken off the calendar as its day passes, as always, so none was left short. The 0.28.4 note below now says so.
 
 ## 0.28.7

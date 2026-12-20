@@ -25,8 +25,9 @@ Two things the spec leaves open, settled here:
     (his rule of Nov 9). Whether a drive fits a gap is judged on the time as found, not rounded, and
     a drive straight on from the last stop starts no earlier than that stop ends. Whether he goes home
     between two stops is judged on the rounded drives, the ones the blocks show (0.28.8): a gap that
-    holds the round trip as found but not its two blocks is a gap he goes straight on in, so no block
-    is cut short. Only when the drive straight on isn't known, or doesn't fit, does he still go by
+    holds the round trip as found but not its two blocks is a gap he goes straight on in, and the one
+    drive block fills it, from the last stop's end to the next stop's start: he is out for all of it,
+    so nothing between the two shows free, and the block overlaps neither stop. Only when the drive straight on isn't known, or doesn't fit, does he still go by
     home there, and then the drive there never starts before the previous stop's drive back ends
     (0.28.1): it is cut short (or left out) rather than overlapping it.
   * School runs go on for the school days of this week and next only (0.28.3: his rule of Nov 28,
@@ -431,6 +432,11 @@ def _chain(stops: list[_Stop], issues: "_Issues", home: str, drive: Callable[[st
             else:
                 prev.back = 0                              # his way on is this stop's drive there
                 stop.there, stop.floor = _round(straight), prev.end
+                if gap >= round_trip:
+                    # The gap held the round trip as found, so before 0.28.8 its two blocks filled it. He is
+                    # out for all of it: the one block runs from the last stop's end to this stop's start
+                    # (the floor), so nothing between the two shows free.
+                    stop.there = max(stop.there, _round(gap))
         if prev.back > 0:
             # The drive there starts no earlier than the drive back from the last stop ends: rounded up,
             # the two can be longer than the gap even when the drives as found fit it.

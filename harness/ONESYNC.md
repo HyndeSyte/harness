@@ -185,7 +185,8 @@ Rules:
      round trip home. The round trip is measured as its two blocks show it, each drive rounded up to
      the quarter hour (0.28.8): going home is chosen only when both blocks fit the gap. A gap that
      holds the two drives as found but not their blocks goes straight on, when the drive straight on
-     is known and fits; when it isn't, he still goes by home (next but one bullet).
+     is known and fits, and its one block runs from the last stop's end to the next stop's start, so
+     no time between the two shows free; when it isn't, he still goes by home (next but one bullet).
    - None for online or call events (`drive.is_a_call`), or between two events at the same place.
    - A gap shorter than the drive gives no block and raises `Issue(kind=impossible)`.
    - A drive there never starts before the previous stop's drive back ends (0.28.1): rounded up to

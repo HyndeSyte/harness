@@ -230,14 +230,16 @@ def test_chain_goes_home_between_when_there_is_time():
     assert not p.issues
 
 
-@pytest.mark.parametrize("minute", [45, 59])
+@pytest.mark.parametrize("minute", range(45, 60))
 def test_a_gap_that_holds_the_round_trip_but_not_its_two_blocks_goes_straight_on(minute):
     """0.28.8: going home is chosen on the rounded drives, the ones the blocks show. 45 minutes hold the round
-    trip as found (20 + 25) but not its blocks (30 + 30), so he goes straight on and no block is cut short."""
+    trip as found (20 + 25) but not its blocks (30 + 30), so he goes straight on. He is out for the whole gap,
+    so the one block fills it, from the end of PT to the start of the gym: no minute between the two shows free
+    (the two blocks filled it before), and the block overlaps neither stop."""
     gym = mine("g", "Gym", at(14, 11, minute), at(14, 12, 30), GYM)
     p = run([PT, gym])
     assert k(DRIVE_BACK, PT, "back") not in p.wants                # his way on is the gym's drive there
-    assert span(p, k(DRIVE_THERE, gym, "there")) == (at(14, 11, minute) - timedelta(minutes=45), at(14, 11, minute))
+    assert span(p, k(DRIVE_THERE, gym, "there")) == (PT.end, gym.start) == (at(14, 11), at(14, 11, minute))
     assert not p.issues
 
 
@@ -299,11 +301,12 @@ def test_a_drop_off_covers_the_drive_home_unless_he_goes_straight_on():
     assert span(p, drop) == (at(16, 7, 45), at(16, 8, 15))
     assert span(p, k(DRIVE_THERE, late, "there")) == (at(16, 8, 30), at(16, 9))
     # 30 between: a round trip home takes exactly that as found (10 + 20), but its two blocks take 45 (15 + 30).
-    # 0.28.8: he goes straight on, so the block ends at the school and the whole drive to the clinic is shown.
+    # 0.28.8: he goes straight on, so the block ends at the school and the drive to the clinic fills the whole
+    # half hour from there: nothing between the school and the clinic shows free.
     tight = mine("pt", "PT", at(16, 8, 30), at(16, 9, 30), CLINIC)
     p = run([tight], [school], classes, now=DEC_14)
     assert span(p, drop) == (at(16, 7, 45), at(16, 8))
-    assert span(p, k(DRIVE_THERE, tight, "there")) == (at(16, 8, 15), at(16, 8, 30))
+    assert span(p, k(DRIVE_THERE, tight, "there")) == (at(16, 8), at(16, 8, 30))
     # 45 between: both blocks fit exactly, so he goes home first.
     fits = mine("pt", "PT", at(16, 8, 45), at(16, 9, 30), CLINIC)
     p = run([fits], [school], classes, now=DEC_14)
@@ -408,9 +411,13 @@ def test_an_event_at_another_place_right_after_drop_off_never_overlaps_the_drop_
         p = run([pt], [school], {school.key: "school"}, now=DEC_14)
         assert k(SCHOOL_DROP, school, "drop") in p.wants and k(DRIVE_THERE, pt, "there") in p.wants, minute
         assert _apart(p) and not p.issues, (minute, _runs_and_drives(p))
-        # 0.28.8: no drive block is cut short: straight on is 12 minutes (15 shown), from home 20 (30 shown).
+        # Straight on is 12 minutes (15 shown), from home 20 (30 shown), the round trip 30 as found, 45 as blocks.
+        # 0.28.8: from 30 to 44 minutes he goes straight on and the block fills the whole stretch from the school.
         there = p.wants[k(DRIVE_THERE, pt, "there")]
-        assert there.end - there.start == timedelta(minutes=30 if minute >= 45 else min(15, minute)), minute
+        want = 30 if minute >= 45 else minute if minute >= 30 else min(15, minute)
+        assert there.end - there.start == timedelta(minutes=want), minute
+        if 30 <= minute < 45:
+            assert span(p, k(SCHOOL_DROP, school, "drop"))[1] == at(16, 8) == there.start, minute
 
 
 def test_school_pickup_from_his_last_stop():
@@ -764,11 +771,12 @@ def test_a_drive_there_starts_when_the_drive_back_ends(straight):
     assert not [i for i in p.issues if i.startswith((IMPOSSIBLE, UNPLACED))]
 
 
-@pytest.mark.parametrize("minute,there", [(14, (at(14, 11), at(14, 11, 14))), (20, (at(14, 11, 5), at(14, 11, 20))),
-                                          (29, (at(14, 11, 14), at(14, 11, 29)))])
+@pytest.mark.parametrize("minute,there", [(14, (at(14, 11), at(14, 11, 14))), (20, (at(14, 11), at(14, 11, 20))),
+                                          (29, (at(14, 11), at(14, 11, 29)))])
 def test_in_a_tight_gap_with_a_drive_straight_on_that_fits_he_goes_straight_on(minute, there):
     """0.28.8: the same gaps with the 3 minute drive between the two places known. Home and back fits as found,
-    its two blocks (15 + 15) don't, so he goes straight on: one whole drive there, and no drive back to cut."""
+    its two blocks (15 + 15) don't, so he goes straight on: one drive there that fills the whole gap from the first
+    stop's end to the second's start, so no minute between them shows free, and no drive back."""
     first = mine("a", "Haircut", at(14, 10), at(14, 11), NEAR_A)
     second = mine("b", "Bank", at(14, 11, minute), at(14, 12), NEAR_B)
     p = _run_near([first, second])
