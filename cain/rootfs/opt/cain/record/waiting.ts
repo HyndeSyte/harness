@@ -263,7 +263,10 @@ export function waitOpProblem(o: any): string | null {
 export type WaitEnv = { s: Commitments; item: string; open: boolean; at: Date; iso: string; tz: string; mail: MailRead; tap: (id: string) => any;
   release?: () => void };
 export type Why = { why: string; retry?: boolean };
-export type Done = { note?: string };   // applied; note: what the request's status says beyond done
+// A tap that wasn't used, carried on the request's outcome apart from its notes, so Cain always hears it, once:
+// the tap's message id, why it wasn't used, and the snapshot to show again (null: nothing waits on his tap now).
+export type Unused = { tap: string; why: string; again: string | null };
+export type Done = { note?: string; unused?: Unused };   // applied; note: what the request's status says beyond done
 const NOMAIL: Why = { why: "the mail log can't be read now; send it again in a minute", retry: true };
 // No mail log at all: the mail pull isn't installed (true for this whole version). Not a retry.
 const NOPULL: Why = { why: "the mail pull isn't installed yet: there is no mail log to check against" };
@@ -385,7 +388,8 @@ export function planWaiting(o: any, e: WaitEnv): Why | Done {
     if (sn.kind === "list") again = snap(d, mail, "list", e.iso);
     else if (n && (n.state === "asked" || n.state === "held")) again = n.snap = snap(d, mail, n.state === "asked" ? "approval" : "hold", e.iso, n.why);
     d.mismatches.push({ at: e.iso, tap: o.message, why: bad, snap: again });
-    return { note: `applied: tap not used, ${bad}; ${again ? `show ask ${again} again` : "nothing waits on his tap now, so nothing is shown again"}` };
+    return { note: `applied: tap not used, ${bad}; ${again ? `show ask ${again} again` : "nothing waits on his tap now, so nothing is shown again"}`,
+      unused: { tap: o.message, why: bad, again } };
   }
   // A held send goes back to the assistant due the next day: time it waited on him never counts as overdue.
   const unhold = (k: Commitment) => { if (k.held) { delete k.held; k.due = addDays(today, 1); } };

@@ -32,8 +32,8 @@
 #   {"op": "nudge", "item": "P33", "dep": "D1", "draft": "<mail log draft id>"}   its status names the ask to show: "show ask D1.1"
 #   {"op": "replies", "item": "P33", "dep": "D1"}                                 record what he is shown of their replies (the same)
 #   then ask him exactly what `record.sh ask-text P33 D1 D1.1` prints (words and buttons), with question = that snapshot id;
-#   a tap on an ask with other words or buttons is not used. A status "done: applied: tap not used, <why>; show ask <id>
-#   again" means show that new ask.
+#   a tap on an ask with other words or buttons is not used. Each tap not used is relayed to Cain on its own line
+#   ("... his tap on message <id> was not used: <why>; show ask <id> again"), and kept as "unused" in the status.
 #   {"op": "tap", "item": "P33", "dep": "D1", "message": "<the ask he tapped>"}   Approve, Send anyway, Seen, This is the answer, ...
 #   a chase is kept with {"type": "ask-sent", "message": "<the ask>"} and "next": "<the next chase date>"
 #   {"op": "commit-release", "item": "P33", "commitment": "K3", "tap": "<the ask, question K3, he tapped Release it on>"}

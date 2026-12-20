@@ -785,3 +785,83 @@ describe("a missing mail log, and what the store keeps", () => {
     expect(run([replies], shown, { mail: log([inb("m1"), inb("m2")]), at: T1 }).note).toBe("show ask D1.2");
   });
 });
+
+// Second outside review of 0.32.0: a tap that wasn't used is carried on the outcome apart from its notes, and Cain
+// hears each one once, whatever the op order, the notes' length or the way the request came.
+describe("an unused tap is always heard", () => {
+  const mail = log([inb("m1")], T1);
+  // A reply list shown (D1.1), and his Seen tap on an ask whose words differ from it: never used.
+  const listed = () => go([replies], handed(mail), { mail });
+  const wrong = (q: string, n: number, posted = POSTED) => ({ [TAP(n)]: ask(q, SEEN, { posted, buttons: false, digest: "d", until: 0,
+    q: { q: "Other words", options: [SEEN], used: true }, labels: [SEEN] }) });
+  const WHY = "that ask's words or buttons differ from what the keeper made for it";
+  const keeper = (f: Files, link: Record<string, unknown>) => {
+    const r = rig({ [PENDING_PATH]: PENDING, [COMMITMENTS_PATH]: f[COMMITMENTS_PATH] });
+    r.at(T1);
+    mkdirSync(join(r.root, "pi"), { recursive: true });
+    writeFileSync(join(r.root, "pi/link-state.json"), JSON.stringify({ messages: link }));
+    writeFileSync(join(r.root, "pi/mail-log.json"), JSON.stringify(mail));
+    r.cfg.link = join(r.root, "pi/link-state.json");
+    r.cfg.mail = join(r.root, "pi/mail-log.json");
+    return r;
+  };
+  const heard = (r: ReturnType<typeof rig>, n: number) => r.relayed().split(" / ").filter((l) => l.includes(`message ${TAP(n)} was not used`));
+
+  test("the plan carries each unused tap as its own record, in op order, whatever the notes before it", () => {
+    const p = run([{ op: "nudge", item: "P33", dep: "D1", draft: "d1" }, tap(1)], listed(), { mail, at: T1, link: wrong("D1.1", 1) });
+    expect(p.state).toBe("ok");
+    expect(p.note.startsWith("show ask D1.2")).toBe(true);
+    expect(p.unused).toEqual([{ tap: TAP(1), why: WHY, again: "D1.1" }]);   // an unchanged reply list keeps its snapshot
+    expect(run([replies], listed(), { mail, at: T1 }).unused).toBeUndefined();
+  });
+
+  test("a nudge or replies op before a mismatched tap: Cain still hears the tap, with the ask to show again", () => {
+    for (const first of [{ op: "nudge", item: "P33", dep: "D1", draft: "d1" }, replies]) {
+      const r = keeper(listed(), wrong("D1.1", 1));
+      r.cain({ id: "cain-first-then-tap", ops: [first, tap(1)] });
+      expect(cycle(r.cfg).ok).toBe(true);
+      expect(r.states("cain-first-then-tap")).toEqual(["done"]);
+      expect(r.reason("cain-first-then-tap")!.startsWith("show ask")).toBe(true);
+      const again = "D1.1";
+      expect(heard(r, 1)).toEqual([`Record change cain-first-then-tap ("s", from cain) was applied, but his tap on message ${TAP(1)} was not used: ${WHY}; show ask ${again} again.`]);
+      // Persisted with the outcome: in Cain's status file and in the record's log.
+      expect(r.outcome("cain-first-then-tap")!.unused).toEqual([{ tap: TAP(1), why: WHY, again }]);
+      expect(r.log().find((o) => o.id === "cain-first-then-tap")!.unused).toEqual([{ tap: TAP(1), why: WHY, again }]);
+    }
+  }, 60_000);
+
+  test("notes over 300 characters: the cut drops nothing Cain needs to hear", () => {
+    const r = keeper(listed(), wrong("D1.1", 1));
+    r.cain({ id: "cain-long-notes", ops: [...Array.from({ length: 30 }, () => replies), tap(1)] });
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(r.reason("cain-long-notes")!.length).toBeLessThanOrEqual(300);
+    expect(r.reason("cain-long-notes")).not.toContain("tap not used");
+    expect(heard(r, 1)).toEqual([expect.stringContaining(`${WHY}; show ask D1.1 again.`)]);
+    expect(r.outcome("cain-long-notes")!.unused).toEqual([{ tap: TAP(1), why: WHY, again: "D1.1" }]);
+  }, 30_000);
+
+  test("the non-local path: a laptop's request through the inbox is heard too", () => {
+    const r = keeper(listed(), wrong("D1.1", 1));
+    r.inbox(["1.json", { id: "lap-take-p33", from: A, ops: [{ op: "take", item: "P33", for: "dane: chase the fence quote" }] }]);
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(r.states("lap-take-p33")).toEqual(["done"]);
+    r.inbox(["2.json", { id: "lap-tap-1", from: A, ops: [tap(1)] }]);
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(r.states("lap-tap-1")).toEqual(["done"]);
+    expect(heard(r, 1)).toEqual([`Record change lap-tap-1 ("s", from ${A}) was applied, but his tap on message ${TAP(1)} was not used: ${WHY}; show ask D1.1 again.`]);
+    expect(r.log().find((o) => o.id === "lap-tap-1")!.unused).toEqual([{ tap: TAP(1), why: WHY, again: "D1.1" }]);
+    // Heard once: a later round says nothing more of it.
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(heard(r, 1).length).toBe(1);
+  }, 30_000);
+
+  test("two unused taps in one request: each is heard, once, in op order", () => {
+    const r = keeper(listed(), { ...wrong("D1.1", 1), ...wrong("D1.1", 2) });
+    r.cain({ id: "cain-two-taps", ops: [tap(1), tap(2)] });
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(heard(r, 1)).toEqual([expect.stringContaining(`${WHY}; show ask D1.1 again.`)]);
+    expect(heard(r, 2)).toEqual([expect.stringContaining(`${WHY}; show ask D1.1 again.`)]);
+    expect(r.relayed().indexOf(TAP(1))).toBeLessThan(r.relayed().indexOf(TAP(2)));
+    expect(r.outcome("cain-two-taps")!.unused!.map((u) => [u.tap, u.again])).toEqual([[TAP(1), "D1.1"], [TAP(2), "D1.1"]]);
+  }, 30_000);
+});

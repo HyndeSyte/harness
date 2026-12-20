@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { SURFACE_FILE, lineProblem, surfaceLines } from "../surface/export/lib.ts";
 
-import { keepWaiting, onRelease, planWaiting, usedBy, waitOpProblem, waitingStoreOk, type Dependency, type MailRead, type WaitEnv } from "./waiting.ts";
+import { keepWaiting, onRelease, planWaiting, usedBy, waitOpProblem, waitingStoreOk, type Dependency, type MailRead, type Unused, type WaitEnv } from "./waiting.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 
@@ -53,6 +53,7 @@ export type Outcome = {
   // running jobs; a second line with the same id says how it ended.
   state: "done" | "conflict" | "rejected" | "refused" | "waiting" | "relayed";
   reason?: string; at: string; commit?: string;
+  unused?: Unused[];   // done: each tap on a waiting ask that wasn't used, apart from reason (record/waiting.ts)
 };
 
 // One hold per item. holder: "cain" or "laptop:<session id>". for: his words, or
@@ -831,7 +832,7 @@ export type PlanContext = {
   mail?: MailRead;        // the mail log's records (section 3); null: unreadable; "missing": no mail log at all
 };
 export type Plan =
-  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; note?: string }   // note: said with done
+  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; note?: string; unused?: Unused[] }   // note: said with done
   | { state: "conflict" | "rejected" | "refused" | "waiting"; reason: string };
 
 // Checks a change against the record and returns the files to write, or why not.
@@ -877,6 +878,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   const readStore = () => parseCommitments(tree.read(COMMITMENTS_PATH), ctx.storeSeen);
   const released = new Set<string>();                 // items with a commitment his tap released in this request
   const notes: string[] = [];                         // what the request's status says beyond done (waiting on a third party)
+  const unused: Unused[] = [];                        // every tap not used, in op order, whatever the notes say
   const gates: { c: string; item: string; gate: string }[] = [];   // gate-closed evidence used here, judged on the final record
   // Every item open at any point while this request is planned: rows it added or reopened included.
   // The original open rows, parsed once for the whole plan.
@@ -973,6 +975,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         if ("why" in r) return r.retry ? conflict(r.why) : rejected(r.why);
         // A note is an answer Cain needs (the ask to show), even when the store is unchanged (the same reply list).
         if (r.note) { notes.push(r.note); explicit = true; }
+        if (r.unused) unused.push(r.unused);
       } else if (o.op === "commit") {
         if (!open) return conflict(`${id} isn't an open row in ${PENDING_PATH}; a commitment is made only on an open item`);
         const today = dayOf(at, tz);
@@ -1166,7 +1169,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   if (wait) return { state: "waiting", reason: wait };
   // The holder's word on its own row renews its hold.
   for (const id of touched) if (holds[id]?.holder === sender) holds[id].renewed = iso;
-  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(notes.length ? { note: notes.join("; ") } : {}) };
+  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(notes.length ? { note: notes.join("; ") } : {}),
+    ...(unused.length ? { unused } : {}) };
 }
 
 export function frontMatter(text: string): { id?: string; title?: string; sources: string[]; replaces: string[]; aliases: string[] } {

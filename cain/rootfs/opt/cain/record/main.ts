@@ -357,6 +357,11 @@ export function passLines(req: Request, o: Outcome): string[] {
   });
 }
 
+export function unusedLines(o: Outcome): string[] {
+  return (Array.isArray(o.unused) ? o.unused : []).map((u) => `Record change ${o.id} ("${o.summary}", from ${o.from}) was applied, but his tap on message ${u.tap} was not used: ${u.why}; `
+    + (u.again ? `show ask ${u.again} again.` : "nothing waits on his tap now, so nothing is shown again."));
+}
+
 const message = (o: Outcome) => o.state === "done"
   ? `${o.summary} (request ${o.id}, from ${o.from})`
   : `Request ${o.id} ${o.state}: ${o.reason ?? "relayed to Cain"}`;
@@ -366,10 +371,11 @@ function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefine
   // Status files are for Cain's own requests, so an inbox file can't overwrite one.
   if (local) writeFileSync(outcomeFile(cfg, o.id), JSON.stringify(o));
   log(`${o.id} from ${o.from}: ${o.state}${o.reason ? ` (${o.reason})` : ""}`);
+  // Each tap on a waiting ask that wasn't used: Cain hears it once, from the outcome's own record of it, whatever
+  // the request's notes say and whichever way the request came (record/waiting.ts).
+  if (o.state === "done") for (const line of unusedLines(o)) relay(cfg, line);
   if (o.state === "done" && req) {
     for (const line of passLines(req, o)) relay(cfg, line);
-    // A tap on a waiting ask that wasn't used: Cain is told to show the ask again (record/waiting.ts).
-    if (local && o.reason?.startsWith("applied: tap not used")) relay(cfg, `Your record change ${o.id} ("${o.summary}") was ${o.reason}.`);
   } else if (o.state === "relayed" && req?.note) {
     const about = req.note.about ? ` about ${clean(req.note.about, 120)}` : "";
     const text = clean(req.note.text, MAX_NOTE);
@@ -443,7 +449,8 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         // The store's seen marker is not raised here: only once this round's commit is on GitHub (finish,
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
-        return { ...base, state: "done", ...(p.note ? { reason: clean(p.note, 300) } : {}) };
+        return { ...base, state: "done", ...(p.note ? { reason: clean(p.note, 300) } : {}),
+          ...(p.unused?.length ? { unused: p.unused.map((u) => ({ tap: clean(u.tap, 40), why: clean(u.why, 300), again: u.again === null ? null : clean(u.again, 40) })) } : {}) };
       };
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">): Outcome => {
         const p = plan(req, t, ctx(new Date(base.at)));
