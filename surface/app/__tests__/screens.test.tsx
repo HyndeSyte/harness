@@ -57,6 +57,12 @@ describe("Home", () => {
     expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days.");
     expect(text("sub")).toBe("Thursday, December 3");
     expect(text("updated")).toBe("Updated 2:02 PM");
+    // When it was updated is the control that updates it: named, 44 points tall, one tap.
+    const again = screen.getByTestId("refresh");
+    expect(again.getAttribute("aria-label")).toBe("Updated 2:02 PM. Update now");
+    expect(getComputedStyle(again).minHeight).toBe("44px");
+    fireEvent.click(again);
+    expect(mockState.refresh).toHaveBeenCalledTimes(1);
     const order = ["sec-needs", "sec-next", "sec-motion", "sec-areas"].map((id) => screen.getByTestId(id));
     for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(order.map((n) => n.textContent)).toEqual(["Needs you", "Next from Cain", "In motion", "Your life"]);
@@ -144,7 +150,7 @@ describe("Home", () => {
   test("a held text shows only the generic line, with its link", () => {
     set(withWaiting([wait(2, "A question waits in Discord", 30)]));
     show(<NeedsYou />);
-    expect(text("wait-200000000000000002")).toBe("In Discord · asked yesterdayA question waits in DiscordOpen in Discord");
+    expect(text("wait-200000000000000002")).toBe("A question waits in DiscordIn Discord · asked yesterdayOpen in Discord");
   });
 
   test("a hand-kept row and a live ask for the same item show once, as the ask", () => {
