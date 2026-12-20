@@ -147,8 +147,19 @@ export function readTerms(file: string): TermsText {
   catch { return new TermsUnreadable("the private-terms list isn't valid UTF-8 text"); }
 }
 
-// An annotated tag's own text, as git cat-file tag gives it: its name, its tagger and its message (a signature block
-// left off), for the tag object and any tag it points to in turn. Nothing for a commit or anything else.
+// A tag message without its signature: only a complete, recognised block at the very end is left off, from the last
+// BEGIN line (as git reads a signature) through its own END line as the message's last line, every line between them
+// armor (base64 or blank). Anything else, a quoted header, a block with text after it or inside it, is checked whole.
+const SIGNATURE = /(?:^|\n)-----BEGIN (PGP SIGNATURE|PGP MESSAGE|SIGNED MESSAGE|SSH SIGNATURE)-----\n(?:[A-Za-z0-9+\/=]*\n)*-----END \1-----\n?$/;
+export function unsigned(message: string): string {
+  const begin = message.lastIndexOf("-----BEGIN ");
+  if (begin < 0 || (begin > 0 && message[begin - 1] !== "\n")) return message;
+  const m = SIGNATURE.exec(message.slice(begin > 0 ? begin - 1 : 0));
+  return m && m.index === 0 ? message.slice(0, begin) : message;
+}
+
+// An annotated tag's own text, as git cat-file tag gives it: its name, its tagger and its message (a trailing signature
+// block left off, unsigned above), for the tag object and any tag it points to in turn. Nothing for a commit or anything else.
 export function tagTexts(cwd: string, sha: string): PublicText[] | { error: string } {
   const out: PublicText[] = [];
   for (let obj = sha, depth = 0; depth < 10; depth++) {
@@ -163,7 +174,7 @@ export function tagTexts(cwd: string, sha: string): PublicText[] | { error: stri
     const id = `tag ${obj.slice(0, 10)}`;
     out.push({ what: `${id}, its name`, text: field("tag") },
       { what: `${id}, its tagger`, text: field("tagger").replace(/\s+\d+\s+[+-]\d{4}$/, "") },
-      { what: `${id}, its message`, text: body.split(/^-----BEGIN [A-Z ]*SIGNATURE-----$/m)[0] });
+      { what: `${id}, its message`, text: unsigned(body) });
     obj = field("object");
     if (!/^[0-9a-f]{40,64}$/.test(obj)) return out;
   }
@@ -173,14 +184,18 @@ export function tagTexts(cwd: string, sha: string): PublicText[] | { error: stri
 // What a push is about to publish (the hook's args and stdin lines): each pushed ref's name, the text of each
 // annotated tag pushed, and every commit it carries that isn't known to be on the destination already. Known there
 // means only: the remote's own sha on a line of this push (non-zero, and here), and, for a push to a remote named in
-// this checkout's config (git passes its name, not its address), that remote's own tracking refs. A push by address
-// (git passes the address as the name too) or to a name this checkout doesn't know has no tracking refs to trust, so
-// every commit it carries is checked; a commit seen on some other remote (a private mirror) is never taken as public.
-// A deletion publishes nothing.
+// this checkout's config (git passes its name, not its address), that remote's own tracking refs, but only when they
+// were fetched from where this push goes: the remote's fetch URL and its one effective push URL both the URL git passes
+// the hook. A push by address (git passes the address as the name too), to a name this checkout doesn't know, or to a
+// remote that fetches from one place and pushes to another (a private fetch URL, a public pushurl), or whose URLs can't
+// be read, has no tracking refs to trust, so every commit it carries is checked; a commit seen on some other remote (a
+// private mirror) is never taken as public. A deletion publishes nothing.
 export function pushTexts(cwd: string, remote: string, url: string, lines: string[]): PublicText[] | { error: string } {
   const git = (args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8", timeout: 60_000 });
+  const urls = (...a: string[]) => { const g = git(["remote", "get-url", ...a, "--", remote]); return g.status === 0 ? String(g.stdout).split("\n").filter(Boolean) : []; };
   const named = remote !== url && /^[A-Za-z0-9._-]+$/.test(remote) && !remote.startsWith(".")
-    && git(["config", "--get", `remote.${remote}.url`]).status === 0;
+    && git(["config", "--get", `remote.${remote}.url`]).status === 0
+    && urls().join("\n") === url && urls("--push", "--all").join("\n") === url;
   const refs = lines.map((l) => l.trim().split(/\s+/)).filter((f) => f.length >= 4 && f[2]);
   const known = [...new Set(refs.map((f) => f[3]).filter((sha) => /^[0-9a-f]{40,64}$/.test(sha) && !/^0+$/.test(sha)
     && git(["cat-file", "-e", sha]).status === 0))];
@@ -196,6 +211,34 @@ export function pushTexts(cwd: string, remote: string, url: string, lines: strin
     for (const p of [...t, ...c]) if (!seen.has(p.what)) { seen.add(p.what); out.push(p); }
   }
   return out;
+}
+
+// A remote URL as its host and its address: scheme://[user@]host[:port]/path and [user@]host:path read as host/path
+// (lowercase, no trailing / or .git), so one remote in any of its forms is one address; anything else (a local path)
+// is only itself, as written. No host there means "".
+function address(u: string): { host: string; key: string } {
+  const s = u.trim();
+  const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@\/]*@)?([^\/:?#]*)(?::\d*)?(\/[^?#]*)?$/i.exec(s) ?? /^(?:[^@\/:]*@)?([^\/:]+):([^]*)$/.exec(s);
+  if (!m || !m[1]) return { host: "", key: s.replace(/(.)\/+$/, "$1") };
+  const host = m[1].toLowerCase();
+  return { host, key: `${host}/${(m[2] ?? "").replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").toLowerCase()}` };
+}
+
+// Whether the hook's URL is a remote named private (PUBLIC_TEXT_PRIVATE_REMOTE: one or more, space or comma separated).
+// Each is a whole remote, matched as a whole, never as part of a URL: a URL in any form (or host/path), the same
+// address; or a bare host, the URL's whole host. So "git" or "record" is a host no push goes to, and exempts nothing.
+// Unset means the record (github.com/HyndeSyte/org). Set but blank, or written as a pattern, it can't name a remote:
+// an error, which the hook refuses on, never a value that matches every URL.
+export const PRIVATE_REMOTE_DEFAULT = "github.com/HyndeSyte/org";
+export function isPrivateRemote(value: string | undefined, url: string): boolean | { error: string } {
+  const v = value ?? PRIVATE_REMOTE_DEFAULT;
+  if (!v.trim()) return { error: "PUBLIC_TEXT_PRIVATE_REMOTE is set but empty, so it names no private remote. Set it to the private remote's URL or host, or unset it for the record." };
+  const entries = v.split(/[\s,]+/).filter(Boolean);
+  if (entries.some((e) => /[\\^$*()[\]|?{}]/.test(e)))
+    return { error: "PUBLIC_TEXT_PRIVATE_REMOTE looks like a pattern; it takes the private remote's whole URL or host (space separated for more than one), never a pattern." };
+  const to = address(url);
+  return entries.some((e) => !/[\/:]/.test(e) ? to.host !== "" && to.host === e.toLowerCase()
+    : address(/^[^\/.:][^:]*\//.test(e) && !/^[a-z][a-z0-9+.-]*:/i.test(e) ? `https://${e}` : e).key === to.key);
 }
 
 if (import.meta.main) {

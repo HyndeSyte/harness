@@ -14,7 +14,8 @@
 //          GitHub's HyndeSyte/harness), PUBLIC_TEXT_TERMS (optional: the private-terms
 //          list; when set, what each push makes public is checked against it, first),
 //          PUBLIC_TEXT_PRIVATE_REMOTE (which remotes are private, so their pushes aren't
-//          checked; default GitHub's HyndeSyte/org, the record, which record-send.ts pushes)
+//          checked: whole URLs or hosts, never a pattern; default GitHub's HyndeSyte/org, the
+//          record, which record-send.ts pushes; set but blank, the push is refused)
 //
 // Dane pushing by hand from a terminal has no session id: git push --no-verify skips it.
 import { clone, fetch, holdsAt, sessionOf } from "./record-lib.ts";
@@ -31,14 +32,17 @@ const lines = (await Bun.stdin.text()).split("\n");
 // isn't loaded and a push runs as before. Set but empty or blank, or naming a list that is missing or can't be read,
 // the push is refused: a check that was meant to run never counts as a pass.
 const termsFile = process.env.PUBLIC_TEXT_TERMS;
-const privateRemote = new RegExp(process.env.PUBLIC_TEXT_PRIVATE_REMOTE || "github\\.com[:/]HyndeSyte/org(\\.git)?/?$", "i");
-if (termsFile !== undefined && !privateRemote.test(url)) {
-  if (!termsFile.trim())
-    refuse("PUBLIC_TEXT_TERMS is set but empty, so it names no private-terms list and what this push makes public can't be checked. Set it to the list's path, or unset it to push without the check.");
-  const { checkPublicText, pushTexts, readTerms } = await import("./public-text-check.ts");
-  const texts = pushTexts(process.cwd(), process.argv[2] ?? "", url, lines);
-  const found = Array.isArray(texts) ? checkPublicText(texts, readTerms(termsFile)) : [texts.error];
-  if (found.length) refuse(`what this push would make public didn't pass the privacy check: ${found.join("; ")}. Reword it with a stand-in (he, the owner, an invented name) and push again.`);
+if (termsFile !== undefined) {
+  const { checkPublicText, isPrivateRemote, pushTexts, readTerms } = await import("./public-text-check.ts");
+  const exempt = isPrivateRemote(process.env.PUBLIC_TEXT_PRIVATE_REMOTE, url);
+  if (typeof exempt === "object") refuse(exempt.error);
+  if (exempt !== true) {
+    if (!termsFile.trim())
+      refuse("PUBLIC_TEXT_TERMS is set but empty, so it names no private-terms list and what this push makes public can't be checked. Set it to the list's path, or unset it to push without the check.");
+    const texts = pushTexts(process.cwd(), process.argv[2] ?? "", url, lines);
+    const found = Array.isArray(texts) ? checkPublicText(texts, readTerms(termsFile)) : [texts.error];
+    if (found.length) refuse(`what this push would make public didn't pass the privacy check: ${found.join("; ")}. Reword it with a stand-in (he, the owner, an invented name) and push again.`);
+  }
 }
 
 // The hold guard: only pushes to the harness repository, and only from a session.

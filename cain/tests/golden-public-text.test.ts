@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { TermsUnreadable, privacyCheck } from "../rootfs/opt/cain/review/core.ts";
 import { cycle } from "../rootfs/opt/cain/record/main.ts";
-import { checkPublicText, commitTexts, shown } from "../tools/public-text-check.ts";
+import { checkPublicText, commitTexts, isPrivateRemote, shown, unsigned } from "../tools/public-text-check.ts";
 import { SA, cleanEnv, rig, sh } from "./rig.ts";
 
 const TOOLS = resolve(import.meta.dir, "../tools");
@@ -340,7 +340,7 @@ describe("golden: the hook's privacy check runs on every push path", () => {
     }
     expect(h.pushed()).toEqual(["refs/heads/main"]);
     // A remote named private (the record, by default) is left out; any other is checked.
-    expect(h.push("origin", "HEAD:refs/heads/claude/other", { ...withTerms, RECORD_GUARDED_REMOTE: "no-such-remote$", PUBLIC_TEXT_PRIVATE_REMOTE: "harness\\.git$" }).code).toBe(0);
+    expect(h.push("origin", "HEAD:refs/heads/claude/other", { ...withTerms, RECORD_GUARDED_REMOTE: "no-such-remote$", PUBLIC_TEXT_PRIVATE_REMOTE: h.origin }).code).toBe(0);
     h.done();
   }, 120_000);
 
@@ -397,4 +397,83 @@ describe("golden: the hook's privacy check runs on every push path", () => {
     expect(h.pushed()).toEqual(["refs/heads/main"]);
     h.done();
   }, 120_000);
+
+  test("a remote that fetches from a private mirror and pushes to the public one: its tracking refs don't count", () => {
+    const h = hookRig();
+    h.commit("Fix what Acme Corp saw");
+    const mirror = join(h.r.root, "mirror.git");
+    sh(["git", "init", "--quiet", "--bare", "-b", "main", mirror], h.r.root);
+    h.git("push", "--quiet", "--no-verify", mirror, "HEAD:refs/heads/claude/stand-in");
+    h.git("remote", "add", "pub", mirror);
+    h.git("config", "remote.pub.pushurl", h.origin);
+    h.git("fetch", "--quiet", "pub");
+    const p = h.push("pub", "HEAD:refs/heads/claude/stand-in", { PUBLIC_TEXT_TERMS: h.terms, RECORD_GUARDED_REMOTE: "harness\\.git/?$" });
+    expect(p.code).not.toBe(0);
+    expect(p.err).toContain(PRIVACY);
+    expect(p.err).toContain("its message: private term on line 2 of the list");
+    expect(h.pushed()).toEqual(["refs/heads/main"]);
+    h.done();
+  }, 120_000);
+
+  test("a tag message loses only a complete signature block at its very end; a quoted header never hides what follows it", () => {
+    const h = hookRig();
+    const env = { PUBLIC_TEXT_TERMS: h.terms, RECORD_GUARDED_REMOTE: "no-such-remote$" };
+    const head = h.git("rev-parse", "HEAD");
+    const tag = (name: string, message: string) => {
+      const file = join(h.r.root, `${name}.tag`);
+      writeFileSync(file, `object ${head}\ntype commit\ntag ${name}\ntagger Builder <builder@users.noreply.github.com> 1766000000 +0000\n\n${message}`);
+      const sha = sh(["sh", "-c", `git mktag < '${file}'`], h.work);
+      h.git("update-ref", `refs/tags/${name}`, sha);
+    };
+    const SIG = "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg\nQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=\n-----END SSH SIGNATURE-----\n";
+    const QUOTED = "A plain release\n-----BEGIN PGP SIGNATURE-----\nAs Acme Corp asked\n";
+    tag("v1", QUOTED);
+    tag("v2", QUOTED + SIG);
+    tag("v3", "A plain release\n" + SIG + "As Acme Corp asked\n");
+    for (const v of ["v1", "v2", "v3"]) {
+      const p = h.push("origin", `refs/tags/${v}`, env);
+      expect(p.code).not.toBe(0);
+      expect(p.err).toMatch(/tag [0-9a-f]{10}, its message: private term on line 2 of the list/);
+    }
+    // A clean message with a complete signature block at its end goes, the block left off.
+    tag("v4", "A plain release\n" + SIG);
+    expect(h.push("origin", "refs/tags/v4", env)).toMatchObject({ code: 0 });
+    expect(h.pushed()).toEqual(["refs/heads/main", "refs/tags/v4"]);
+    h.done();
+  }, 120_000);
+
+  test("PUBLIC_TEXT_PRIVATE_REMOTE empty, blank or a pattern is refused; a word that is part of a URL exempts nothing", () => {
+    const h = hookRig();
+    h.commit("Fix what Acme Corp saw");
+    const env = { PUBLIC_TEXT_TERMS: h.terms, RECORD_GUARDED_REMOTE: "no-such-remote$" };
+    for (const blank of ["", "   "]) {
+      const p = h.push("origin", "HEAD:refs/heads/claude/stand-in", { ...env, PUBLIC_TEXT_PRIVATE_REMOTE: blank });
+      expect(p.code).not.toBe(0);
+      expect(p.err).toContain("PUBLIC_TEXT_PRIVATE_REMOTE is set but empty");
+    }
+    const pattern = h.push("origin", "HEAD:refs/heads/claude/stand-in", { ...env, PUBLIC_TEXT_PRIVATE_REMOTE: ".*" });
+    expect(pattern.err).toContain("PUBLIC_TEXT_PRIVATE_REMOTE looks like a pattern");
+    for (const broad of ["git", "record", "harness", "harness.git"]) {
+      const p = h.push("origin", "HEAD:refs/heads/claude/stand-in", { ...env, PUBLIC_TEXT_PRIVATE_REMOTE: broad });
+      expect(p.code).not.toBe(0);
+      expect(p.err).toContain(PRIVACY);
+    }
+    expect(h.pushed()).toEqual(["refs/heads/main"]);
+    // The whole URL, as written or with a trailing slash, names it.
+    expect(h.push("origin", "HEAD:refs/heads/claude/stand-in", { ...env, PUBLIC_TEXT_PRIVATE_REMOTE: `${h.origin}/` }).code).toBe(0);
+    h.done();
+  }, 120_000);
+
+  test("the private remote is matched as a whole address or host, in any of its URL forms", () => {
+    const rec = ["https://github.com/HyndeSyte/org.git", "git@github.com:HyndeSyte/org.git", "ssh://git@github.com/hyndesyte/org/"];
+    for (const u of rec) expect(isPrivateRemote(undefined, u)).toBe(true);
+    for (const u of ["https://github.com/HyndeSyte/harness.git", "https://github.com/HyndeSyte/org-public", "https://example.com/HyndeSyte/org"])
+      expect(isPrivateRemote(undefined, u)).toBe(false);
+    for (const v of ["git", "record", "org", "HyndeSyte", "github"]) for (const u of [...rec, "https://github.com/HyndeSyte/harness.git"])
+      expect(isPrivateRemote(v, u)).toBe(false);
+    expect(isPrivateRemote("records.example", "git@records.example:a/b.git")).toBe(true);
+    expect(isPrivateRemote("records.example", "https://git.records.example/a/b.git")).toBe(false);
+    for (const v of ["", " ", "\t"]) expect(isPrivateRemote(v, rec[0])).toMatchObject({ error: expect.stringContaining("empty") });
+    expect(unsigned("Rel\n-----BEGIN PGP SIGNATURE-----\n\nabc+/=\n-----END PGP SIGNATURE-----\n")).toBe("Rel\n");
+  });
 });
