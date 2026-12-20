@@ -13,9 +13,10 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, chownSync, chmodSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseRequest, plan, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
-  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, migrationDryRun, storeWhy,
+  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
+import { SURFACE_FILE } from "../surface/export/lib.ts";
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
@@ -204,7 +205,12 @@ export type OverdueStatus = (Overdue | { error: string; at: string }) & { stale?
 export function overdueNow(dir: string, now: Date, tz: string, seen?: StoreSeen | null): OverdueStatus {
   const text = storeText(dir);
   const s = parseCommitments(text, seen);
-  return s ? overdue(s, now, tz) : { error: storeWhy(text, seen), at: now.toISOString() };
+  return s ? overdue(s, now, tz, areasOf(surfaceText(dir))) : { error: storeWhy(text, seen), at: now.toISOString() };
+}
+// state/surface.md in the keeper's copy, for each item's area (Dry dock or his life): null when there is none.
+function surfaceText(dir: string): string | null {
+  const f = join(dir, SURFACE_FILE);
+  try { return existsSync(f) && lstatSync(f).isFile() ? readFileSync(f, "utf8") : null; } catch { return null; }
 }
 // What the keeper saw of the store, never less than before.
 function seenOf(text: string | null, was?: StoreSeen): StoreSeen | undefined {
@@ -646,7 +652,8 @@ export function overdueLines(status: string, dir: string, ref: string, now: Date
     const text = f.text;
     const seen = st && st.commitments && Number.isSafeInteger(st.commitments.next) ? st.commitments as StoreSeen : null;
     const s = parseCommitments(text, seen);
-    o = s ? overdue(s, now, tz) : { error: storeWhy(text, seen), at: now.toISOString() };
+    const surf = gitFileAt(dir, ref, SURFACE_FILE);
+    o = s ? overdue(s, now, tz, areasOf("error" in surf ? null : surf.text)) : { error: storeWhy(text, seen), at: now.toISOString() };
     from = `the last pushed revision (${ref})`;
   }
   if ("error" in o) return { code: 1, text: `the overdue count can't be worked out: ${clean(o.error, 200)}` };
