@@ -690,7 +690,7 @@ export function commitmentState(c: Commitment, now: Date, tz = "America/New_York
 export type Overdue = { count: number; at: string; list: { id: string; item: string; due: string; class: Party; days: number; text: string }[] };
 export function overdue(s: Commitments, now: Date, tz = "America/New_York"): Overdue {
   const today = dayOf(now, tz);
-  const list = s.list.filter((c) => isOverdue(c, now, tz)).sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : a.id.localeCompare(b.id)))
+  const list = s.list.filter((c) => isOverdue(c, now, tz)).sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : a.id.localeCompare(b.id, "en", { numeric: true })))   // of one day's, the one made first: K9 before K11
     .map((c) => ({ id: c.id, item: c.item, due: c.due, class: c.class, text: c.step.text,
       days: Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${c.due}T00:00:00Z`)) / 86_400_000) }));
   return { count: list.length, at: now.toISOString(), list };

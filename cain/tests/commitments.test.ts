@@ -257,6 +257,11 @@ describe("section 4: the overdue count", () => {
     expect(o.list.map((c) => [c.id, c.item, c.days])).toEqual([["K3", "P06", 9], ["K1", "P33", 4], ["K2", "P33", 3]]);
   });
 
+  test("of the ones missed on one day, the one made first comes first: K9 before K11", () => {
+    const many = parseCommitments(store(Array.from({ length: 11 }, () => ({ due: "2026-12-15" }))))!;
+    expect(overdue(many, AT).list.map((c) => c.id)).toEqual(Array.from({ length: 11 }, (_, i) => `K${i + 1}`));
+  });
+
   test("a due date is the end of that day in his time zone", () => {
     const c = s.list[5];
     expect(commitmentState(c, new Date("2026-12-20T04:59:00Z"))).toBe("outstanding");   // 11:59 PM Dec 19 in New York

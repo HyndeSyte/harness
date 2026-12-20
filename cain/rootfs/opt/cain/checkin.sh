@@ -406,7 +406,7 @@ fi
 # ($overdue_seen: "<that day> <its count> <this day> <its count>", moved on once a day, the same on a retry).
 overdue_seen="${OVERDUE_SEEN:-/data/overdue.seen}"
 if [ -f "$holds" ] && od=$(jq -r '.overdue | if type != "object" then "none" elif (.count | type) != "number" then "unknown"
-     else "\(.count) \(if .stale then "stale" else "fresh" end) " + ([.list[]?] | sort_by(.due, .id) | .[:3]
+     else "\(.count) \(if .stale then "stale" else "fresh" end) " + ([.list[]?] | sort_by(.due, (.id | tostring | ltrimstr("K") | tonumber? // 0)) | .[:3]
        | map(((.days | numbers) // 0) as $d | "\(.id | tostring | gsub("[^A-Za-z0-9]"; "")) on \(.item | tostring | gsub("[^A-Za-z0-9._-]"; "")), \($d) day\(if $d == 1 then "" else "s" end) over, waits on \(if .class == "owner" then "him" else "you" end)")
        | join("; ")) end' "$holds" 2>/dev/null); then
   case "$od" in
