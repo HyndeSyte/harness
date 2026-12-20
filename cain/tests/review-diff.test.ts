@@ -106,7 +106,7 @@ describe("a pull request's diff as a brief's body part", () => {
   });
 
   test("a part with no kept code hunk, or no terms list, is refused", () => {
-    expect(() => diffBody(file("cain/DOCS.md", ["words"]), TERMS)).toThrow(/no code hunk/);
+    expect(() => diffBody(file("cain/DOCS.md", ["words"]), TERMS)).toThrow(/no code hunk/);   // only the cut check takes a document alone
     expect(() => diffBody("diff --git a/x.png b/x.png\nBinary files differ\n", TERMS)).toThrow(/no code hunk/);
     expect(() => diffBody(file("bun.lock", ["x"]), TERMS)).toThrow(/no file to review/);
     expect(() => diffBody(file("cain/x.ts", ["a"]), null)).toThrow(/private-terms/);
