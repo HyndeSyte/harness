@@ -4,8 +4,9 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { COMMITMENTS_PATH, PENDING_PATH, commitmentState, doneId, inDone, migrationDryRun, nextBy, areasOf, overdueOrder, waitsOnOwner, okDay, overdue, parseCommitments, parseRequest, plan, rowHash,
+import { COMMITMENTS_PATH, PENDING_PATH, commitmentState, notesPath, doneId, inDone, migrationDryRun, nextBy, areasOf, overdueOrder, waitsOnOwner, okDay, overdue, parseCommitments, parseRequest, plan, rowHash,
   type Commitment, type Commitments, type LinkRecords, type Tree } from "../rootfs/opt/cain/record/core.ts";
+import { gateDigest } from "../rootfs/opt/cain/record/gates.ts";
 import { blobSha, cycle, gitFileAt, migrateDryRunText, overdueLines } from "../rootfs/opt/cain/record/main.ts";
 import { A, PENDING, rig, sh } from "./rig.ts";
 const sh0 = (cmd: string[]) => sh(cmd, tmpdir());
@@ -124,9 +125,17 @@ describe("section 2: kept only with evidence the keeper checks itself", () => {
     const keepIt = { op: "keep", item: "P44", commitment: "K1", evidence: { type: "gate-closed" } };
     expect(run([keepIt], f).reason).toContain("isn't closed");
     // Closed in the same request, before the keep: the record as it then stands shows it.
-    const ok = run([{ op: "row-close", item: "P33", evidence: "x" }, keepIt], f);
+    // Since section 5 (gates.test.ts) the close carries its outcome: a commitment kept in the same request
+    // still makes P33 a gate.
+    expect(run([{ op: "row-close", item: "P33", evidence: "x" }, keepIt], f).reason).toContain("P33 is a gate (P44 waits on it)");
+    const ok = run([{ op: "row-close", item: "P33", evidence: "x", outcome: "done" }, keepIt], f);
     expect(ok.state).toBe("ok");
-    expect(written(ok).list[0]).toMatchObject({ state: "kept", kept: { evidence: { type: "gate-closed", gate: "P33" }, late: false } });
+    expect(written(ok).list[0]).toMatchObject({ state: "kept", kept: { evidence: { type: "gate-closed", gate: "P33", outcome: "done" }, late: false } });
+    // The explicit keep never hides P44 from section 5: the keeper still names its next step, notes it and
+    // queues it for the digest, as it does when it keeps the commitment itself.
+    expect(written(ok).list[2]).toMatchObject({ id: "K3", item: "P44", step: { type: "next-named" }, by: "keeper", state: "outstanding" });
+    expect(ok.writes.get(notesPath("P44"))).toContain("| keeper | Unblocked:");
+    expect(gateDigest(written(ok)).opened).toEqual(["P44"]);
   });
 
   test("an owner answer: the link's record of his tap or his message on an ask about the item", () => {
@@ -471,7 +480,7 @@ describe("the first review's fixes", () => {
     const mentioned = without("P33").replace("## Done", "P33 is finished, by the way.\n\n## Done");
     expect(run([put(mentioned), keepGate], gated())).toMatchObject({ state: "rejected", reason: expect.stringContaining("isn't closed") });
     // Closed for real: its row in Done.
-    expect(run([{ op: "row-close", item: "P33", evidence: "x" }, keepGate], gated()).state).toBe("ok");
+    expect(run([{ op: "row-close", item: "P33", evidence: "x", outcome: "done" }, keepGate], gated()).state).toBe("ok");
   });
 
   test("2: a gate-closed commitment is made only on a gate that is open", () => {
@@ -709,7 +718,8 @@ describe("the second review's fixes", () => {
     // A keep whose gate closed as a bold row in Done goes through the plan too.
     const pend = PENDING.replace(/^\| P11 .*\n/m, "").replace("| Item | Date |\n|---|---|\n", "| Item | Date |\n|---|---|\n|\n| **P11** | Dec 18 |\n");
     expect(pend).toContain("| **P11** |");
-    const f = files(store([{ step: { type: "gate-closed", text: "after P11", gate: "P11" } }, {}]), pend);
+    const f = files(store([{ step: { type: "gate-closed", text: "after P11", gate: "P11" } }, {}],
+      { gates: { closes: { P11: { outcome: "done", at: MADE, by: "cain", row: "", effects: [] } }, digest: [] } }), pend);
     const p = run([{ op: "keep", item: "P33", commitment: "K1", evidence: { type: "gate-closed" } }], f);
     expect(p.state).toBe("ok");
   });

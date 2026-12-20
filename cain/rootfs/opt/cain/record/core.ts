@@ -8,8 +8,12 @@
 // keeper owns the list of holds (state/holds.json); requests change it only through
 // take, pass and release. Anyone may file a note on any item (state/notes/<item>.md,
 // also the keeper's own), so his words always reach its holder.
-import { createHash } from "node:crypto";
 import { SURFACE_FILE, lineProblem, surfaceLines } from "../surface/export/lib.ts";
+import { dependents, gateBookOk, settleGates, unmet } from "./gates.ts";
+import { FIRST_DATE_DAYS, ITEM, KID, OUTCOMES, OUTCOME_LABELS, SNOWFLAKE, addDays, dayOf, isOverdue, rowHash,
+  type Commitment, type Commitments, type Evidence, type EvidenceIn, type Party, type StepIn, type StepType, type StoreSeen } from "./shared.ts";
+export { FIRST_DATE_DAYS, ITEM, OUTCOMES, addDays, dayOf, isOverdue, rowHash };
+export type { Commitment, Commitments, Evidence, EvidenceIn, Party, StepIn, StepType, StoreSeen } from "./shared.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 
@@ -23,12 +27,15 @@ export type Op =
   | { op: "renew"; item: string }                                     // the holder only: never takes back a hold that moved
   | { op: "row"; item: string; base: string; set: Partial<Record<RowField, string>> }  // base: rowHash of the row as read
   | { op: "row-add"; item: string; cells: Partial<Record<RowField, string>> }
-  | { op: "row-close"; item: string; evidence: string }
+  | { op: "row-close"; item: string; evidence: string; outcome?: string }   // outcome: the value it closed with (record/gates.ts)
   | { op: "note"; item: string; text: string }                        // anyone, any item: kept for its holder
   // Commitments (docs/design/nothing-stalls.md, part 1): state/commitments.json, the keeper's own.
   | { op: "commit"; item: string; step: StepIn; due: string; waits: Party; redates?: string; reason?: string }
   | { op: "keep"; item: string; commitment: string; evidence: EvidenceIn }
-  | { op: "commit-release"; item: string; commitment: string; tap: string };   // his tap only: the link's record of it
+  | { op: "commit-release"; item: string; commitment: string; tap: string }
+  // Section 5: the outcome of an item already in Done that closed with none recorded, only on his tap
+  // (an ask about an open item waiting on it, question "outcome-<item>", the label naming the outcome).
+  | { op: "gate-outcome"; item: string; outcome: string; tap: string };   // his tap only: the link's record of it
 
 export type Request = {
   id: string;          // unique; the receipt Dane or Cain can look up
@@ -126,7 +133,6 @@ export function siteLinesOk(before: string | null, after: string, now: number): 
 const SESSION = /^laptop:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const isHolder = (s: unknown): s is string => s === "cain" || (typeof s === "string" && SESSION.test(s));
 export const knownSender = (s: unknown): boolean => s === "page" || s === "laptop" || s === "claude-code" || isHolder(s);
-export const ITEM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 const NEVER_HELD = new Set(["main", "master", "HEAD"]);
 export function okBranch(b: unknown): b is string {
   return typeof b === "string" && b.length <= 200 && /^[A-Za-z0-9._\/-]+$/.test(b) && !NEVER_HELD.has(b)
@@ -173,7 +179,7 @@ export function parseRequest(raw: string): { req?: Request; error?: string } {
   if (!Array.isArray(j.ops) || j.ops.length === 0 || j.ops.length > 50) return { req, error: "change needs 1 to 50 ops" };
   for (const o of j.ops) {
     if (!o || typeof o !== "object") return { req, error: "an op must be an object" };
-    if (["take", "pass", "release", "renew", "row", "row-add", "row-close", "note", "commit", "keep", "commit-release"].includes(o.op)) {
+    if (["take", "pass", "release", "renew", "row", "row-add", "row-close", "note", "commit", "keep", "commit-release", "gate-outcome"].includes(o.op)) {
       if (typeof o.item !== "string" || !ITEM.test(o.item)) return { req, error: `${o.op}: needs an item id, like P33` };
       o.item = o.item.toUpperCase();   // p33 and P33 are one item, with one hold
       const why = itemOpProblem(o);
@@ -211,6 +217,7 @@ function itemOpProblem(o: any): string | null {
       return cellsProblem(o, "cells", ["Item"]);
     case "row-close": {
       if (typeof o.evidence !== "string" || !o.evidence.trim()) return `row-close ${o.item}: needs evidence`;
+      if (o.outcome !== undefined && !OUTCOMES.includes(o.outcome)) return `row-close ${o.item}: outcome must be one of ${OUTCOMES.join(", ")}`;
       const why = cellProblem(o.evidence);
       return why ? `row-close ${o.item} evidence: ${why}` : null;
     }
@@ -218,6 +225,10 @@ function itemOpProblem(o: any): string | null {
     case "keep":
     case "commit-release":
       return commitOpProblem(o);
+    case "gate-outcome":
+      if (!OUTCOMES.includes(o.outcome)) return `gate-outcome ${o.item}: outcome must be one of ${OUTCOMES.join(", ")}`;
+      if (!(typeof o.tap === "string" && SNOWFLAKE.test(o.tap))) return `gate-outcome ${o.item}: needs tap, the Discord id of the ask he tapped "${OUTCOME_LABELS[o.outcome]}" on`;
+      return Object.keys(o).every((k) => ["op", "item", "outcome", "tap"].includes(k)) ? null : `gate-outcome ${o.item}: has a field it can't hold`;
     case "note": {
       if (typeof o.text !== "string" || !o.text.trim()) return `note ${o.item}: needs text`;
       if (o.text.length > MAX_NOTE_TEXT) return `note ${o.item}: over ${MAX_NOTE_TEXT} characters`;
@@ -282,10 +293,6 @@ const union = (a: string[], b: string[]) => [...new Set([...a, ...b])];
 
 // ---- The open list (state/PENDING.md) ----
 
-// A row's hash, for row edits: sha1 of the row's line as read, without its line ending.
-export function rowHash(line: string): string {
-  return createHash("sha1").update(line.replace(/\r$/, ""), "utf8").digest("hex");
-}
 
 export function cells(line: string): string[] {
   let l = line.replace(/\r$/, "").trim();
@@ -555,42 +562,19 @@ export function shortDate(at: Date, tz = "America/New_York"): string {
 // Not in this part: waiting on a third party, chases, approvals and replies (section 3), gates
 // opening (5), the freeze (6), the exporter, site and digest (9), the sweep and the dead-man check.
 export const COMMITMENTS_PATH = "state/commitments.json";
-export type Party = "owner" | "assistant";
-// The typed steps (section 2). The keeper checks two from its own records today: a gate closed (the
-// record itself) and an owner answer (the link's record of his tap or his message). An outcome
-// recorded is kept only on his tap (the link's record of it). A message sent needs the mail log,
-// a later part, so it is refused for now. next-named is the keeper's own, made only by a release
-// that leaves an open item with nothing outstanding, and kept only on his Done tap, like an outcome:
-// naming another commitment never clears it.
-export type StepType = "gate-closed" | "owner-answer" | "outcome-recorded" | "next-named";
-export type StepIn = { type: StepType; text: string; gate?: string; question?: string };
-export type EvidenceIn = { type: "gate-closed" } | { type: "owner-answer"; message: string } | { type: "owner-tap"; message: string };
-export type Evidence =
-  | { type: "gate-closed"; gate: string }                                   // the gate's row is in Done
-  | { type: "owner-answer"; message: string; via: "tap" | "words"; label?: string }
-  | { type: "owner-tap"; message: string; label: string };
-export type Commitment = {
-  id: string; item: string; step: StepIn; due: string;     // due: YYYY-MM-DD, the end of that day in his time zone
-  waits: Party; class: Party;                               // class: fixed when made, never changed
-  made: string; by: string;                                 // the keeper's time, and who asked for it
-  state: "outstanding" | "kept" | "released";               // missed is outstanding past its date (commitmentState)
-  redates?: string; reason?: string;                        // a re-date: the commitment it follows, and why
-  kept?: { at: string; evidence: Evidence; late: boolean };
-  released?: { at: string; message: string };
-};
-export type Commitments = { format: 1; next: number; enforced?: boolean; list: Commitment[] };
-// What the keeper last saw of the store, kept in its own /data state: once the store has existed, a
-// missing or shrunken one is unreadable, never a fresh empty store.
-export type StoreSeen = { next: number; count: number };
+// The commitment types live in shared.ts (with gates.ts's). The typed steps (section 2): the keeper checks
+// two from its own records today: a gate closed (the record itself, and since section 5 the outcome it
+// closed with) and an owner answer (the link's record of his tap or his message). An outcome recorded is
+// kept only on his tap (the link's record of it). A message sent needs the mail log, a later part, so it
+// is refused for now. next-named is the keeper's own, made by a release that leaves an open item with
+// nothing outstanding or by a gate opening, and kept only on his Done tap, like an outcome: naming
+// another commitment never clears it.
 // enforced: every open item holds a commitment (row-add needs one). Only the migration's write sets
 // it (a later part); until then the rules bind the items that hold commitments.
 
 export const STEP_TYPES: StepType[] = ["gate-closed", "owner-answer", "outcome-recorded"];
-export const FIRST_DATE_DAYS = 7;          // section 1: assistant work, and a question waiting on the owner
 export const RELEASE_LABEL = "Release it"; // the option his release tap carries, on an ask whose question id is the commitment's
 export const DONE_LABEL = "Done";          // the option that records an outcome on his tap, the same way
-const KID = /^K[1-9]\d{0,6}$/;
-const SNOWFLAKE = /^[1-9]\d{14,21}$/;
 const DAY = /^\d{4}-\d\d-\d\d$/;
 const QID = /^[A-Za-z0-9][A-Za-z0-9._:#-]{0,39}$/;
 // A real calendar date: 2026-13-01 and Feb 30 are not, and checking one never throws.
@@ -608,11 +592,12 @@ export function commitOpProblem(o: any): string | null {
     if (s.type === "message-sent") return `${at}: a message sent can't be checked by the keeper yet (it needs the mail log, a later part); promise it as outcome-recorded, kept on his tap`;
     if (!STEP_TYPES.includes(s.type)) return `${at}: step type must be one of ${STEP_TYPES.join(", ")}`;
     if (typeof s.text !== "string" || !s.text.trim() || s.text.length > 300 || cellProblem(s.text)) return `${at}: step text must be one line of at most 300 characters`;
-    for (const k of Object.keys(s)) if (!["type", "text", "gate", "question"].includes(k)) return `${at}: step has a field it can't hold (${clean(k, 30)})`;
+    for (const k of Object.keys(s)) if (!["type", "text", "gate", "question", "needs"].includes(k)) return `${at}: step has a field it can't hold (${clean(k, 30)})`;
     if (s.type === "gate-closed" ? !(typeof s.gate === "string" && ITEM.test(s.gate)) : s.gate !== undefined) return `${at}: a gate-closed step names its gate (an item id), and only it does`;
     if (s.type === "owner-answer" ? !(typeof s.question === "string" && QID.test(s.question)) : s.question !== undefined)
       return `${at}: an owner-answer step names its question (a short id like Q2), and only it does`;
     if (s.type === "owner-answer" && KID.test(s.question)) return `${at}: ${s.question} is a commitment's id, kept for his keep and release taps; name the question he is asked`;
+    if (s.needs !== undefined && (s.type !== "gate-closed" || !OUTCOMES.includes(s.needs))) return `${at}: needs is the outcome a gate-closed step needs of its gate, one of ${OUTCOMES.join(", ")}`;
     if (s.gate) s.gate = s.gate.toUpperCase();
     if (!okDay(o.due)) return `${at}: due must be a date, YYYY-MM-DD`;
     if (o.waits === "third-party" || o.waits === "party") return `${at}: waiting on a third party comes in a later part (chases and approvals)`;
@@ -633,15 +618,6 @@ export function commitOpProblem(o: any): string | null {
   return `${at}: evidence type must be gate-closed, owner-answer or owner-tap`;
 }
 
-// His date, in his time zone: "2026-12-19".
-export function dayOf(at: Date, tz = "America/New_York"): string {
-  return new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: tz }).format(at);
-}
-export function addDays(day: string, n: number): string {
-  const d = new Date(`${day}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
-}
 
 export const emptyCommitments = (): Commitments => ({ format: 1, next: 1, list: [] });
 // The store as written: null when it isn't one (the keeper then refuses commitment ops rather than
@@ -657,6 +633,9 @@ export function parseCommitments(text: string | null, seen?: StoreSeen | null): 
       || !["owner", "assistant"].includes(c.class) || !["owner", "assistant"].includes(c.waits)
       || !["outstanding", "kept", "released"].includes(c.state) || Number.isNaN(Date.parse(c.made))) return null;
   }
+  // A gate book with any entry out of shape makes the store unreadable: the plan's guard on an unreadable
+  // store then refuses every close before anything is written ("no item closes until it can be read").
+  if (j.gates !== undefined && !gateBookOk(j.gates)) return null;
   if (new Set(j.list.map((c: Commitment) => c.id)).size !== j.list.length) return null;
   if (seen && (j.next < seen.next || j.list.length < seen.count)) return null;
   return j as Commitments;
@@ -680,8 +659,6 @@ export function inDone(text: string | null, id: string): boolean {
   return false;
 }
 
-// Missed: outstanding once its day has ended in his time zone (weekends count). Only the keeper computes it.
-export const isOverdue = (c: Commitment, now: Date, tz = "America/New_York") => c.state === "outstanding" && dayOf(now, tz) > c.due;
 export function commitmentState(c: Commitment, now: Date, tz = "America/New_York"): "outstanding" | "missed" | "kept" | "released" {
   return isOverdue(c, now, tz) ? "missed" : c.state;
 }
@@ -752,8 +729,25 @@ function linkAnswer(link: LinkRecords, id: string, c: Commitment, o: { tap: bool
   return { ok: true, via: "tap", label: m.label };
 }
 // A Discord message already counted for a commitment counts for no other.
-const usedMessage = (s: Commitments, id: string) => s.list.find((c) =>
-  c.released?.message === id || (c.kept && "message" in c.kept.evidence && c.kept.evidence.message === id));
+const usedMessage = (s: Commitments, id: string): { id: string } | undefined => s.list.find((c) =>
+  c.released?.message === id || (c.kept && "message" in c.kept.evidence && c.kept.evidence.message === id))
+  ?? [...Object.entries(s.gates?.closes ?? {}), ...(s.gates?.past ?? []).map((c) => [c.item, c] as const)]
+    .filter(([, c]) => c.tap === id).map(([g]) => ({ id: `${g}'s outcome` }))[0];
+// His tap recording a closed gate's outcome (gate-outcome), as the link recorded it. The link asks only
+// about open items, so the ask is about an open item that waits on the gate, with question
+// "outcome-<gate>", and he tapped the label naming that outcome.
+function outcomeTap(link: LinkRecords, id: string, gate: string, outcome: string, waiting: string[]): Answer {
+  if (!link) return { why: "the link's records can't be read now, so his tap can't be checked; send it again in a minute", retry: true };
+  const m = link.messages[id];
+  if (!m || typeof m !== "object") return { why: `the link has no record of message ${id}` };
+  if (m.kind !== "ask") return { why: `message ${id} isn't one of Cain's asks` };
+  const about = String(m.item ?? "").toUpperCase();
+  if (!waiting.includes(about)) return { why: `that ask is about ${clean(m.item ?? "no item", 20)}, not an open item waiting on ${gate}` };
+  if (String(m.question ?? "").toUpperCase() !== `OUTCOME-${gate}`) return { why: `that ask isn't question outcome-${gate}` };
+  if (m.outcome !== "answered" || m.words === true || typeof m.label !== "string") return { why: "the link has no tap of his recorded on that ask" };
+  if (m.label !== OUTCOME_LABELS[outcome]) return { why: `he tapped "${clean(m.label, 40)}", not "${OUTCOME_LABELS[outcome]}"` };
+  return { ok: true, via: "tap", label: m.label };
+}
 
 // ---- The migration's dry run (section 8): what it would write, written nowhere ----
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -875,6 +869,14 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   const readStore = () => parseCommitments(tree.read(COMMITMENTS_PATH), ctx.storeSeen);
   const released = new Set<string>();                 // items with a commitment his tap released in this request
   const gates: { c: string; item: string; gate: string }[] = [];   // gate-closed evidence used here, judged on the final record
+  // Section 5 (record/gates.ts): closes made with row-close here (the row as it was, its outcome), and closes asked for again.
+  const closing = new Map<string, { row: string; outcome?: string }>(), again: string[] = [];
+  const recorded: { gate: string; outcome: string; tap: string }[] = [];   // gate-outcome on his tap
+  const keptHere = new Set<string>();                 // gate-closed commitments kept by an explicit keep here
+  // One tap, one use: a message an op in this request has accepted is reserved at once, for what it counted
+  // for, so no later op here counts it again, whatever the order (a keep, a release, a gate's outcome).
+  const tapsHere = new Map<string, string>();
+  const spent = (s: Commitments, msg: string) => usedMessage(s, msg) ?? (tapsHere.has(msg) ? { id: tapsHere.get(msg)! } : undefined);
   // Every item open at any point while this request is planned: rows it added or reopened included.
   // The original open rows, parsed once for the whole plan.
   const origOpen = openRows(tree.read(PENDING_PATH));
@@ -974,7 +976,10 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
           if (!was || was.item !== id) return rejected(`commit ${id}: ${o.redates} isn't a commitment of ${id}`);
           if (was.state !== "outstanding") return rejected(`commit ${id}: ${o.redates} is ${was.state}; only an outstanding commitment is re-dated`);
         }
-        const step: StepIn = { type: o.step.type, text: o.step.text.trim(), ...(o.step.gate ? { gate: o.step.gate } : {}), ...(o.step.question ? { question: o.step.question } : {}) };
+        const step: StepIn = { type: o.step.type, text: o.step.text.trim(), ...(o.step.gate ? { gate: o.step.gate } : {}), ...(o.step.question ? { question: o.step.question } : {}),
+          // A gate-closed step made now always names the outcome it needs ("done" when Cain names none): one
+          // with no needs was made before Cain 0.32.0, and any recorded outcome meets it (gates.ts needs).
+          ...(o.step.type === "gate-closed" ? { needs: o.step.needs ?? "done" } : {}) };
         // A re-date is a new commitment: the one it follows stays outstanding, with its date, until kept or released.
         s.list.push({ id: `K${s.next}`, item: id, step, due: o.due, waits: o.waits, class: o.waits, made: iso, by: clean(sender, 80), state: "outstanding",
           ...(o.redates ? { redates: o.redates, reason: o.reason!.trim() } : {}) });
@@ -985,12 +990,13 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         if (c.state !== "outstanding") return rejected(`${o.op} ${id}: ${c.id} is already ${c.state}`);
         if (o.op === "commit-release") {
           // His tap alone releases: on Cain's ask about this item, question the commitment's id, his "Release it".
-          const used = usedMessage(s, o.tap);
+          const used = spent(s, o.tap);
           if (used) return rejected(`commit-release ${id}: that tap already counted for ${used.id}`);
           const a = answer(o.tap, c, { tap: true, label: RELEASE_LABEL, question: c.id });
           if ("why" in a) return a.retry ? conflict(`commit-release ${id}: ${a.why}`) : rejected(`commit-release ${id}: ${a.why}`);
           c.state = "released";
           c.released = { at: iso, message: o.tap };
+          tapsHere.set(o.tap, c.id);
           released.add(id);
         } else {
           const e = o.evidence;
@@ -1002,15 +1008,17 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
             const g = c.step.gate!;
             if (pendOpen.has(g) || !inDone(pend, g)) return rejected(`keep ${id}: its gate ${g} isn't closed in the record (a row in Done)`);
             gates.push({ c: c.id, item: id, gate: g });
+            keptHere.add(c.id);
             ev = { type: "gate-closed", gate: g };
           } else {
             if (e.type === "owner-answer" && !c.step.question) return rejected(`keep ${id}: ${c.id} names no question, so no answer is bound to it; re-date it with its question`);
-            const used = usedMessage(s, e.message);
+            const used = spent(s, e.message);
             if (used) return rejected(`keep ${id}: that answer already counted for ${used.id}`);
             const a = e.type === "owner-answer"
               ? answer(e.message, c, { tap: false, question: c.step.question! })
               : answer(e.message, c, { tap: true, label: DONE_LABEL, question: c.id });
             if ("why" in a) return a.retry ? conflict(`keep ${id}: ${a.why}`) : rejected(`keep ${id}: ${a.why}`);
+            tapsHere.set(e.message, c.id);
             ev = e.type === "owner-answer" ? { type: "owner-answer", message: e.message, via: a.via, ...(a.label ? { label: a.label } : {}) }
               : { type: "owner-tap", message: e.message, label: a.label! };
           }
@@ -1023,16 +1031,53 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       continue;
     }
 
+    if (o.op === "gate-outcome") {
+      // Section 5: the outcome of an item already closed with none recorded (before outcomes existed), on
+      // his tap alone, so what waits on it has a way on besides reopening it. Its dependents are judged
+      // with the request's other gates, on the final record.
+      const id = o.item, h = holds[id];
+      if (h && h.holder !== sender) return refused(heldBy(id));
+      const pend = current(PENDING_PATH), pendOpen = openRows(pend);
+      if (pendOpen.has(id) || !inDone(pend, id)) return rejected(`gate-outcome ${id}: it isn't closed (a row in Done); an open item records its outcome with row-close`);
+      if (store === undefined) store = readStore();
+      if (store === null) return rejected(`${storeWhy(tree.read(COMMITMENTS_PATH), ctx.storeSeen)}; nothing is changed until it can be read`);
+      const was = store.gates?.closes[id] ?? (closing.has(id) ? closing.get(id) : undefined) ?? recorded.find((r) => r.gate === id);
+      if (was?.outcome) return rejected(`gate-outcome ${id}: its outcome is already recorded (${was.outcome}); undoing a close isn't built yet`);
+      const waiting = dependents(store, id, pendOpen);
+      if (!waiting.length) return rejected(`gate-outcome ${id}: no open item waits on it, so its outcome isn't needed`);
+      const used = spent(store, o.tap);
+      if (used) return rejected(`gate-outcome ${id}: that tap already counted for ${used.id}`);
+      let a = outcomeTap(link, o.tap, id, o.outcome, waiting);
+      if ("why" in a && !reread && ctx.relink) { reread = true; link = ctx.relink(); a = outcomeTap(link, o.tap, id, o.outcome, waiting); }
+      if ("why" in a) return a.retry ? conflict(`gate-outcome ${id}: ${a.why}`) : rejected(`gate-outcome ${id}: ${a.why}`);
+      recorded.push({ gate: id, outcome: o.outcome, tap: o.tap });
+      tapsHere.set(o.tap, `${id}'s outcome`);
+      continue;
+    }
+
     if (o.op === "row" || o.op === "row-add" || o.op === "row-close") {
       const id = o.item, h = holds[id];
       if (h && h.holder !== sender) return refused(heldBy(id));
       const before = current(PENDING_PATH);
       if (before === null) return rejected(`${PENDING_PATH} doesn't exist`);
+      // Closing the same item twice is a no-op: nothing is written and no dependent is recomputed again.
+      // One naming another outcome than the one recorded is refused, never swallowed beside other ops.
+      if (o.op === "row-close" && !openRows(before).has(id) && inDone(before, id)) {
+        if (o.outcome !== undefined) {
+          if (store === undefined) store = readStore();
+          if (store === null) return rejected(`${storeWhy(tree.read(COMMITMENTS_PATH), ctx.storeSeen)}; nothing is changed until it can be read`);
+          const was = closing.has(id) ? closing.get(id)!.outcome : recorded.find((r) => r.gate === id)?.outcome ?? store.gates?.closes[id]?.outcome;
+          if (was !== o.outcome) return rejected(`row-close ${id}: already closed ${was ? was : "with no outcome recorded"}, so closing it again as ${o.outcome} changes nothing; undoing a close isn't built yet${was ? "" : " (his tap records the outcome: gate-outcome)"}`);
+        }
+        again.push(id);
+        continue;
+      }
       const e = o.op === "row" ? editRow(before, id, o.base, o.set)
         : o.op === "row-add" ? addRow(before, id, o.cells, shortDate(at, ctx.tz))
         : closeRow(before, id, o.evidence, shortDate(at, ctx.tz));
       if ("conflict" in e) return conflict(e.conflict);
       if ("rejected" in e) return rejected(e.rejected);
+      if (o.op === "row-close") closing.set(id, { row: openRow(before, id)!, outcome: o.outcome });
       const why = rowsOk(before, e.text);
       if (why) return refused(why);
       writes.set(PENDING_PATH, e.text);
@@ -1119,9 +1164,28 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         const out = outstanding(id);
         if (out.length) return rejected(`${id} still holds outstanding commitments (${out.map((c) => c.id).join(", ")}): keep each with evidence, or he releases it, before it closes`);
       }
-      // A gate used as evidence must be closed in the final record: a row in Done, and not open again.
-      for (const g of gates)
+      // Section 5, on the record this request leaves (record/gates.ts). An item open dependents wait on
+      // (a commitment kept in this request counts) closes only by row-close with its outcome, on every path.
+      for (const id of left) {
+        const deps = dependents(s, id, now, keptHere);
+        if (deps.length && !closing.get(id)?.outcome) return rejected(`${id} is a gate (${deps.join(", ")} wait${deps.length > 1 ? "" : "s"} on it): close it with row-close and its outcome, the one it truly had (${OUTCOMES.join(", ")})`);
+      }
+      for (const r of recorded) if (now.has(r.gate) || !inDone(after, r.gate)) return rejected(`gate-outcome ${r.gate}: it isn't closed in the record this request leaves (a row in Done)`);
+      // Every close's outcome is installed before any dependent is judged; each affected dependent is then
+      // judged once, against the final book and the final open and Done tables.
+      const settled = settleGates(s, left.map((id) => ({ gate: id, outcome: closing.get(id)?.outcome, row: closing.get(id)?.row ?? "" })), recorded,
+        { open: now, done: (id) => inDone(after, id), kept: keptHere, rowOf: (id) => openRow(after, id), at, tz, by: clean(sender, 80) });
+      for (const n of settled.notes) writes.set(notesPath(n.item), addNote(current(notesPath(n.item)), n.item, iso, "keeper", n.text));
+      if (settled.changed || recorded.length) writes.set(COMMITMENTS_PATH, commitmentsText(s));
+      // A gate used as evidence by an explicit keep must be closed in the final record, a row in Done and
+      // not open again, with a recorded outcome that meets the commitment (as the keeper's own keep is).
+      for (const g of gates) {
         if (now.has(g.gate) || !inDone(after, g.gate)) return rejected(`keep ${g.item}: ${g.c}'s gate ${g.gate} isn't closed in the record this request leaves (a row in Done)`);
+        const c = s.list.find((x) => x.id === g.c)!, why = unmet(s, c);
+        if (why) return rejected(`keep ${g.item}: Blocked, ${why}`);
+        if (c.kept?.evidence.type === "gate-closed") c.kept.evidence.outcome = s.gates!.closes[g.gate].outcome;
+      }
+      if (gates.length) writes.set(COMMITMENTS_PATH, commitmentsText(s));
       // Always an outstanding commitment: every open item this request touched that holds commitments
       // (every one, once the migration has written) still holds one. His release is never refused for
       // it: the keeper names an assistant commitment, due the next day in his time, to name the next.
@@ -1144,7 +1208,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     }
   }
   // A change that changes nothing would be logged as done for nothing.
-  if (!explicit && ![...writes].some(([p, c]) => c !== tree.read(p))) return rejected("changes nothing");
+  if (!explicit && ![...writes].some(([p, c]) => c !== tree.read(p)))
+    return rejected(again.length ? `${again.join(", ")} already closed: closing again changes nothing` : "changes nothing");
   if (wait) return { state: "waiting", reason: wait };
   // The holder's word on its own row renews its hold.
   for (const id of touched) if (holds[id]?.holder === sender) holds[id].renewed = iso;
