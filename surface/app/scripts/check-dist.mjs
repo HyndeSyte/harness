@@ -90,7 +90,7 @@ export const SAMPLE_PATHS = [
   "/area/index.html",
 ];
 
-// The dev fixture's mark (src/dev/fixture.ts): the fixture holds real item text and must never ship.
+// The dev fixture's mark (src/dev/fixture.ts): sample data for dev and tests, which must never ship.
 export const FIXTURE_MARK = "surface-dev-fixture-v4";
 
 export function fixtureFiles(dir) {
