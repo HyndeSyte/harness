@@ -12,6 +12,23 @@
 #   record.sh submit <file>     queue a request (JSON, see CLAUDE.md); prints its id
 #   record.sh status <id>       done / conflict / rejected / refused / relayed, or "waiting"
 #                               (status files are kept 30 days)
+#   record.sh overdue           the overdue count: missed commitments (not items), open and closed items
+#                               alike, as the keeper worked it out at the end of its last round and wrote it
+#                               into its status (/data/record-holds.json, "overdue"); never from the working
+#                               copy. Marked stale while rounds fail; before the first count, from the last
+#                               pushed revision. One line per missed one after the count.
+#   record.sh migrate-dry-run   what the commitments migration would write for every open item (its first
+#                               commitment, from the row's own date and next step), both files read from one
+#                               record revision (HEAD), which it names; writes nothing.
+# Commitments (docs/design/nothing-stalls.md, part 1) change only through the keeper's ops, in a request:
+#   {"op": "commit", "item": "P33", "step": {"type": "gate-closed|owner-answer|outcome-recorded", "text": "...",
+#     "gate": "P12" (gate-closed: an open item), "question": "Q2" (owner-answer: required, never a K id)}, "due": "YYYY-MM-DD",
+#     "waits": "owner|assistant", "redates": "K3", "reason": "..." (a re-date only)}
+#   {"op": "keep", "item": "P33", "commitment": "K3", "evidence": {"type": "gate-closed"}
+#     | {"type": "owner-answer", "message": "<his answered ask's Discord id>"}
+#     | {"type": "owner-tap", "message": "<the ask, question K3, he tapped Done on>"}}
+#     (an outcome-recorded step, and the keeper's own "name the next step", are kept only by owner-tap)
+#   {"op": "commit-release", "item": "P33", "commitment": "K3", "tap": "<the ask, question K3, he tapped Release it on>"}
 set -u
 dir="${RECORD_DIR:-/data/record}"
 queue="${RECORD_QUEUE:-/data/record-queue}"
@@ -74,5 +91,7 @@ case "${1:-}" in
     if [ -f "$f" ]; then jq -r '"\(.state)\(if .reason then ": " + .reason else "" end)"' "$f"
     elif ls "$queue" 2>/dev/null | grep -qF -- "-$(printf '%s' "$id" | tr -c 'A-Za-z0-9._:-' '_').json"; then echo waiting
     else echo "waiting (or settled over 30 days ago: log/requests in the record has it)"; fi ;;
-  *) echo "usage: record.sh sha <path> | rowsha <item> | holds | notes [<item>|-] [<since>] | submit <file> | status <id>" >&2; exit 2 ;;
+  overdue|migrate-dry-run)
+    RECORD_DIR="$dir" exec bun "${CAIN_RECORD_MAIN:-/opt/cain/record/main.ts}" "$1" ;;
+  *) echo "usage: record.sh sha <path> | rowsha <item> | holds | notes [<item>|-] [<since>] | submit <file> | status <id> | overdue | migrate-dry-run" >&2; exit 2 ;;
 esac
