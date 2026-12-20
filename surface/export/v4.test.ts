@@ -699,3 +699,19 @@ describe("the lines check (export/tools/lines-check.ts)", () => {
     expect([lost.exitCode, lost.stdout.toString()]).toEqual([1, "no line: P2\nlines-check: 1 to fix\n"]);
   });
 });
+
+// The app believes a time only in the form its own check takes (surface/app/src/time.ts, instant).
+describe("the times the exporter writes are ones the app reads", () => {
+  test("made_at and every last_moved, as built and after signing", async () => {
+    const { instant } = await import("../app/src/time");
+    const sent = JSON.parse(JSON.stringify(signSnapshot(snap, pk, policy)));
+    expect(snap.items.length).toBeGreaterThan(0);
+    for (const s of [snap, sent]) {
+      expect(instant(s.made_at)).toBe(NOW.getTime());
+      for (const i of s.items) {
+        expect([i.id, instant(i.last_moved)]).toEqual([i.id, Date.parse(i.last_moved)]);
+        expect(instant(i.last_moved)).toBeLessThanOrEqual(NOW.getTime());
+      }
+    }
+  });
+});

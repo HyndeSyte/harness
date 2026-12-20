@@ -1,9 +1,9 @@
 // The pieces every screen is built from: section headers (always present), the quiet one-line empty
 // state, the move chip, item rows, the Needs you card and the area tiles.
-import type { ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import type { Area } from "../../../shared/v4";
-import { MOVE_LABEL, NOT_MOVING, areaName, isMoving, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
+import { MOVE_LABEL, NOT_MOVING, UNKNOWN, areaName, isMoving, isUnchecked, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, Move, Row } from "../snapshot";
 import { RADIUS, useTheme, type Theme } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
@@ -51,7 +51,8 @@ const chipColors = (theme: Theme, move: Move) =>
 // motion). So an idle item never says "Cain's on it", on any screen or in the sheet.
 export function chipWord(board: Board, item: Item): { word: string; tone: Move } {
   if (item.move === "you" || isMoving(board, item)) return { word: MOVE_LABEL[item.move], tone: item.move };
-  return item.move === "parked" ? { word: MOVE_LABEL.parked, tone: "parked" } : { word: NOT_MOVING, tone: "parked" };
+  if (item.move === "parked") return { word: MOVE_LABEL.parked, tone: "parked" };
+  return { word: isUnchecked(board, item) ? UNKNOWN : NOT_MOVING, tone: "parked" };
 }
 
 export function Chip({ item, board }: { item: Item; board: Board }) {
@@ -82,9 +83,12 @@ export const shadow = (theme: Theme) => ({
 
 // One item: its title, where it stands, its proof line when it isn't his move ("Last moved 12 days ago",
 // against the snapshot's made_at, model.ts movedLine), and its chip (Chip). One tap opens its sheet.
+// The clock a row words an old snapshot against: its sheet's (set by SheetProvider), so both agree.
+export const Now = createContext<Date | undefined>(undefined);
 export function ItemRow({ item, board, onOpen }: { item: Item; board: Board; onOpen: (item: Item, board: Board) => void }) {
   const theme = useTheme();
-  const moved = item.move === "you" ? null : movedLine(board, item);
+  const now = useContext(Now);
+  const moved = item.move === "you" ? null : movedLine(board, item, now);
   return (
     <Press
       onPress={() => onOpen(item, board)}

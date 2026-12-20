@@ -8,14 +8,17 @@ import { Platform, View, useWindowDimensions, type HostInstance } from "react-na
 import { usePathname } from "expo-router";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Now } from "./components/Parts";
 import { CloseButton, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/Sheets";
+import { useBoard } from "./data";
 import { tap } from "./haptics";
 import type { Board, Item } from "./snapshot";
 import { send as sendToCain } from "./talk";
 import { GUTTER, sideOf, useTheme } from "./theme";
 import { useToast } from "./toast";
 
-// An item opens with the board it was drawn from, so the sheet says what its row said.
+// An item opens with the board it was drawn from; once a board is loaded the sheet shows the item as the
+// current board has it, so a refresh under an open sheet never leaves it disagreeing with its row.
 export type SheetState = { kind: "item"; item: Item; board: Board } | { kind: "talk"; item: Item | null; prefill?: string };
 
 interface SheetApi {
@@ -36,6 +39,13 @@ export function SheetProvider({ children, now }: { children: ReactNode; now: Dat
   const ref = useRef<BottomSheetModal>(null);
   const opener = useRef<Element | null>(null);
   const toast = useToast();
+  const live = useBoard().board;
+  const item = state?.kind === "item" ? (live ? live.items.find((i) => i.id === state.item.id) : state.item) : undefined;
+  const gone = state?.kind === "item" && !item;
+  // The item left the board: the sheet closes.
+  useEffect(() => {
+    if (gone) ref.current?.dismiss();
+  }, [gone]);
 
   const open = useCallback((s: SheetState) => {
     if (Platform.OS === "web" && typeof document !== "undefined" && !opener.current) opener.current = document.activeElement;
@@ -70,10 +80,10 @@ export function SheetProvider({ children, now }: { children: ReactNode; now: Dat
 
   return (
     <Ctx.Provider value={api}>
-      {children}
+      <Now.Provider value={now}>{children}</Now.Provider>
       <Host sheetRef={ref} onDismiss={dismissed} onClose={close} dialogKey={state ? `${state.kind}-${key}` : "none"}>
-        {state?.kind === "item" ? (
-          <ItemSheet item={state.item} board={state.board} now={now} onTalk={(item) => open({ kind: "talk", item })} />
+        {state?.kind === "item" && item ? (
+          <ItemSheet item={item} board={live ?? state.board} now={now} onTalk={(item) => open({ kind: "talk", item })} />
         ) : state?.kind === "talk" ? (
           <TalkSheet key={key} item={state.item} prefill={state.prefill} onSend={onSend} />
         ) : null}

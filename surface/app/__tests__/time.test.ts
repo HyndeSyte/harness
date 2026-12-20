@@ -88,6 +88,9 @@ describe("instants, elapsed spans and as of", () => {
     expect(instant("Dec 3 2026")).toBeNaN();
     expect(instant(undefined)).toBeNaN();
     expect(instant("")).toBeNaN();
+    // A date the calendar doesn't hold is refused; a leap day is real.
+    for (const bad of ["2026-02-30T10:00:00Z", "2026-02-29T10:00:00Z", "2026-04-31T10:00:00+02:00", "2026-13-01T10:00:00Z", "2026-12-03T24:00:00Z"]) expect(instant(bad)).toBeNaN();
+    expect(instant("2028-02-29T10:00:00Z")).toBe(Date.UTC(2028, 1, 29, 10));
   });
   test("elapsed, never calendar days", () => {
     expect(elapsedAgo(0)).toBe("within the hour");

@@ -873,7 +873,7 @@ a change to its row) no more than three days before the snapshot's `made_at`. It
 `parked`) or who has it is not proof: before this, every item that didn't need the owner was drawn as
 moving, and most had sat for weeks. The rule lives in one place, `isMoving(board, item)` in `model.ts`,
 and every count, row, chip and sheet uses it (`inMotion`, `notMoving`, `stalled`, `nextFromCain`,
-`stateLine`, `motionSummary`, `ItemRow`, `Chip`, `ItemSheet`); `inMotion` and `notMoving` together hold
+`stateLine`, `motionSummary`, `ItemRow`, `Chip`, `ItemSheet`); `inMotion`, `notMoving` and `unchecked` hold
 every item that isn't the owner's move exactly once. Area tiles, badges and `hiddenLine` count items or
 rows, never motion.
 
@@ -885,9 +885,13 @@ rows, never motion.
 - **Real proof.** Both times must be ISO instants with an offset (`Z` or `+hh:mm`; one without an offset
   reads differently on each phone), and `0 <= made_at - last_moved <= MOVING_WITHIN_MS` (three days), with
   `CLOCK_SKEW_MS` (5 minutes) allowed for a `last_moved` just after `made_at` (said as "within the hour").
-  A `last_moved` missing, unreadable, without an offset or later than that is not proof: Not moving, with
-  the line "No recorded step". An unreadable `made_at` proves nothing: every item is Not moving, each line
-  reads "Last move can't be checked", and no "as of" is shown.
+  A `last_moved` missing, unreadable, without an offset or later than that is not proof, and an unreadable
+  `made_at` proves nothing (no "as of" is then shown).
+- **Follow-ups (Dec 19).** Unknown is not idle: `proofOf` answers `moved`, `idle`, `future` or `unknown`
+  (none, unreadable, or a date the calendar doesn't hold). Only `idle` is "Not moving"; the last two read
+  "Unknown" under "Can't be checked". A parked item never counts as moving. Past `AS_OF_AFTER` the state
+  line ends ", as of Thursday." and rows and the sheet read "Last moved 2 hours before this update". An
+  open sheet shows its item as the current board has it.
 - **The line agrees with the section.** The day count is whole elapsed days, floored ("within the hour",
   "5 hours ago", "a day ago", "2 days ago", "3 days ago" at exactly three days), and anything past exactly
   three days but short of four reads "over 3 days ago", so nothing under Moving reads more than three days

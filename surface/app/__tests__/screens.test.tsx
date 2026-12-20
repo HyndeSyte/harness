@@ -36,7 +36,7 @@ const show = (el: ReactElement) =>
   render(
     <SafeAreaProvider initialMetrics={metrics}>
       <ToastProvider>
-        <SheetProvider now={now}>
+        <SheetProvider now={mockState.now}>
           {el}
           <TalkBar />
         </SheetProvider>
@@ -170,7 +170,7 @@ describe("Home", () => {
   test("the In motion row says what is still being written up, in neutral words", () => {
     set(fixture({ unwritten_rows: 3 }));
     show(<Home />);
-    expect(text("motion-row")).toContain("3 more being written up.");
+    expect(text("motion-row")).toContain("Three more are being written up.");
     fireEvent.click(screen.getByTestId("motion-row"));
     expect(mockRouter.push).toHaveBeenCalledWith("/in-motion");
   });
@@ -334,7 +334,7 @@ describe("moving needs proof, on every screen", () => {
     expect(text("sec-list")).toBe("Moving as of Thursday");
     expect(text("sec-still")).toBe("Not moving as of Thursday");
     const moving = screen.getAllByTestId(/^moved-/).filter((n) => ["moved-F6", "moved-F2"].includes(n.getAttribute("data-testid")!));
-    expect(moving.map((n) => n.textContent)).toEqual(["Last moved 2 hours ago", "Last moved 2 days ago"]);
+    expect(moving.map((n) => n.textContent)).toEqual(["Last moved 2 hours before this update", "Last moved 2 days before this update"]);
     for (const n of moving) {
       const d = /(\d+) days/.exec(n.textContent ?? "");
       if (d) expect(Number(d[1])).toBeLessThanOrEqual(3);
@@ -374,6 +374,48 @@ describe("moving needs proof, on every screen", () => {
     show(<Home />);
     expect(text("motion-row")).toBe("Nothing moving nowThree haven't moved in three days. One is parked.");
   });
+
+  test("an old snapshot is said as old on Home, an area row and the sheet", () => {
+    mockState = { board: fixture(), condition: "stale", reason: null, refreshing: false, now: new Date(now.getTime() + 5 * DAY), refresh };
+    const home = show(<Home />);
+    expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days, as of Thursday.");
+    expect(text("moved-F2")).toBe("Last moved 2 days before this update");
+    expect(text("motion-row")).toContain("Each moved in the three days before this update.");
+    home.unmount();
+    mockParams = { id: "vehicles" };
+    show(<AreaScreen />);
+    expect(text("moved-F2")).toBe("Last moved 2 days before this update");
+    fireEvent.click(screen.getByTestId("row-F2"));
+    expect(text("sheet-moved")).toBe("Last moved 2 days before this update");
+  });
+
+  test("unknown history has its own title and chip; a parked item with a recent hold stays Parked", () => {
+    const at = (ms: number) => new Date(now.getTime() + ms).toISOString();
+    const moved: Record<string, string> = { F2: at(DAY), F4: "2026-11-15T14:02:00", F3: at(-3_600_000) };
+    set(fixture({ items: makeFixture(now).items.map((i) => (moved[i.id] ? { ...i, last_moved: moved[i.id] } : i)) }));
+    show(<InMotion />);
+    const ids = screen.getAllByTestId(/^(row-|sec-)/).map((n) => n.getAttribute("data-testid"));
+    expect(ids).toEqual(["sec-list", "row-F6", "sec-still", "row-F5", "row-F7", "row-F3", "sec-unknown", "row-F2", "row-F4"]);
+    expect(text("sec-unknown")).toBe("Can't be checked");
+    expect([text("chip-F2"), text("moved-F2")]).toEqual(["Unknown", "Last step is dated after this update"]);
+    expect([text("chip-F4"), text("moved-F4")]).toEqual(["Unknown", "Last move can't be checked"]);
+    expect([text("chip-F3"), text("moved-F3")]).toEqual(["Parked", "Last moved an hour ago"]);
+  });
+
+  test("an open sheet follows the current board, and closes when its item has gone", () => {
+    const tree = () => <SafeAreaProvider initialMetrics={metrics}><ToastProvider><SheetProvider now={now}><InMotion /></SheetProvider></ToastProvider></SafeAreaProvider>;
+    const view = render(tree());
+    fireEvent.click(screen.getByTestId("row-F2"));
+    expect(text("item-sheet")).toContain("Cain's on it");
+    const idle = new Date(now.getTime() - 9 * DAY).toISOString();
+    set(fixture({ items: makeFixture(now).items.map((i) => (i.id === "F2" ? { ...i, last_moved: idle } : i)) }));
+    view.rerender(tree());
+    expect(screen.getAllByTestId("chip-F2").map((n) => n.textContent)).toEqual(["Not moving", "Not moving"]);
+    expect(text("sheet-moved")).toBe("Last moved 9 days ago");
+    set(fixture({ items: makeFixture(now).items.filter((i) => i.id !== "F2") }));
+    view.rerender(tree());
+    expect(screen.queryByTestId("item-sheet")).toBeNull();
+  });
 });
 
 describe("the other screens", () => {
@@ -393,7 +435,7 @@ describe("the other screens", () => {
     expect(text("moved-F6")).toBe("Last moved 2 hours ago");
     // A parked one keeps its own word, claiming no motion.
     expect(text("chip-F3")).toBe("Parked");
-    expect(text("unwritten")).toBe("2 more being written up.");
+    expect(text("unwritten")).toBe("Two more are being written up.");
     expect(screen.queryByTestId("hidden")).toBeNull();
     fireEvent.click(screen.getByTestId("back"));
     expect(mockRouter.back).toHaveBeenCalled();

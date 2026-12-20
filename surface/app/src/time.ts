@@ -45,9 +45,15 @@ export function daysAgo(iso: string, now: Date, asDay = false): string {
 // One without an offset ("2026-12-03T14:02:00") is read by Date.parse in this device's own time zone, so
 // the same text would be a different instant on another phone: it is not an instant, and gives NaN, as
 // does anything Date.parse can't read.
-const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+// Nor is a date the calendar doesn't hold ("2026-02-30", which some engines roll into March).
+const INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 export function instant(iso: unknown): number {
-  return typeof iso === "string" && INSTANT.test(iso) ? Date.parse(iso) : NaN;
+  const m = typeof iso === "string" ? INSTANT.exec(iso) : null;
+  if (!m) return NaN;
+  const [y, mo, d, h, mi, sec] = m.slice(1, 7).map((v) => Number(v ?? 0));
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  const real = day.getUTCFullYear() === y && day.getUTCMonth() === mo - 1 && day.getUTCDate() === d;
+  return real && h < 24 && mi < 60 && sec < 60 && Number(m[8].slice(1, 3) || 0) < 24 ? Date.parse(m[0]) : NaN;
 }
 
 // How long before a reference time something happened, in elapsed time (never calendar days, so it
