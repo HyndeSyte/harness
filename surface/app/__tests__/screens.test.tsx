@@ -507,7 +507,7 @@ describe("raised, flat and tinted", () => {
     expect(rgb(look("need-F1-ask").borderTopColor)).toEqual(rgb(light.accent));
     expect(screen.getByTestId("need-F1-heading").style.fontSize).toBe("28px");
     unmount();
-    const long = "Should Cain find a sight-in slot this week, or wait until the new scope is mounted?";
+    const long = "Should Cain book a tune-up slot this week, or wait until the new tyres are fitted?";
     set({ ...fixture(), asks: { F1: { ...FIXTURE_ASKS.F1, question: long } } });
     show(<Home />);
     expect(text("need-F1-heading")).toBe(long);
