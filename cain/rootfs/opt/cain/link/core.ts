@@ -2917,8 +2917,9 @@ export class Link {
       { shipWords: true });
     // Without GitHub to read (only the tests' rig has none), the card is his words alone.
     const built: { text: string; own?: string; reviewed?: string } = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
-    // 0.32.0: the landing order, read before the card (catchup.ts gate). A read that fails or runs long lets it go.
-    const first = this.d.waiting ? await within(this.d.waiting.gate(pr, head).catch(() => null), this.d.factsMs ?? FACTS_MS) : null;
+    // 0.32.0: the landing order, read before the card with git (catchup.ts gate), as long as onlyMain may take. A read
+    // that fails or runs long lets it go: order is never a stall.
+    const first = this.d.waiting ? await within(this.d.waiting.gate(pr, head).catch(() => null), this.d.onlyMainMs ?? ONLY_MAIN_MS) : null;
     if (first) throw new Refusal(first);
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");

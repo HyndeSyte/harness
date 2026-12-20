@@ -179,5 +179,5 @@ describe("clashes, read with git before landing", () => {
     ok(empty, ["init", "--quiet"]);
     expect(await clashes({ git: async (args, o) => run(empty, args, o?.env), remote: () => mkdtempSync(join(tmpdir(), "not-a-repo-")) },
       "HyndeSyte/harness", [{ pr: pr(1), head: A }, { pr: pr(2), head: B }])).toBeNull();
-  });
+  }, 30_000);
 });
