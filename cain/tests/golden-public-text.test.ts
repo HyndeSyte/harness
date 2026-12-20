@@ -202,7 +202,7 @@ describe("golden: a private remote is one exact repository, and only a real sign
   });
 
   test("a signature block is left off only when it is exactly an SSH or PGP signature; a term inside a fake one is checked", () => {
-    for (const sig of [SSH, PGP, PGP.replace("Version: GnuPG v2\n", ""), PGP.replace("\n=NZ/d", "")]) expect(unsigned(`Rel\n${sig}`)).toBe("Rel\n");
+    for (const sig of [SSH, PGP.replace("Version: GnuPG v2\n", ""), PGP.replace("Version: GnuPG v2\n", "").replace("\n=NZ/d", "")]) expect(unsigned(`Rel\n${sig}`)).toBe("Rel\n");
     const lines = SSH.split("\n");
     for (const fake of [armor("SSH", "Alice"), armor("SSH", "AcmeCorp"), armor("PGP", "\nAcmeCorp"), PGP.replace("=NZ/d", "=AAAA"),
       PGP.replace("\n\n", "\n"), [...lines.slice(0, 2), "QWxpY2U=", ...lines.slice(2)].join("\n"), SSH.replace("U1NIU0lH", "U1NIU0lI"),
@@ -227,4 +227,16 @@ describe("golden: a private remote is one exact repository, and only a real sign
     expect(h.pushed()).toEqual(["refs/heads/main", "refs/tags/v10"]);
     h.done();
   }, 120_000);
+});
+
+// The first outside review of pull request 267: each test fails without its fix.
+describe("golden: the review of 267, a signature hides only its own bytes and the hook reads only what git gives", () => {
+  test("1. a valid PGP block's armor headers are text: a term in a Comment header is caught; framed bytes hide nothing around them", () => {
+    const signed = (headers: string) => armor("PGP", `${headers}\niBQFBQUFBQUFBQUFBQUFBQUFBQUFBQ==\n=NZ/d`);
+    expect(unsigned(`Rel\n${signed("Version: GnuPG v2\nComment: for Acme Corp\n")}`)).toContain("Comment: for Acme Corp\n");
+    expect(check("m", unsigned(`Rel\n${signed("Comment: for Acme Corp\n")}`))).toEqual([term(2)]);
+    expect(check("m", unsigned(`Rel\n${signed("Version: zorblax7\nComment: x\n")}`))).toEqual([term(4)]);
+    expect(check("m", unsigned(`Rel for Zoë\n${signed("Comment: a plain note\n")}`))).toEqual([term(3)]);
+    expect(unsigned(`Rel\n${signed("Comment: a plain note\n")}`)).toBe("Rel\nComment: a plain note\n");
+  });
 });

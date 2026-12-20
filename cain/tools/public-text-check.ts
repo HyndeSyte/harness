@@ -114,21 +114,23 @@ export function readTerms(file: string): TermsText {
   catch { return new TermsUnreadable("the private-terms list isn't valid UTF-8 text"); }
 }
 
-// A tag message without its signature. Only a trailing block that is exactly a known signature is left off: from
-// the last BEGIN line (as git reads one) to the message's end, either a PGP signature (armor headers, a blank line,
-// base64 of nothing but whole signature packets, an optional =checksum that must match) or an SSH signature (base64
-// of one SSHSIG blob read to its last byte). Anything else, a quoted header, a fake block, text inside or after one,
-// is checked whole.
+// A tag message without its signature's bytes. Only a trailing block that is exactly a known signature loses them:
+// from the last BEGIN line (as git reads one) to the message's end, either a PGP signature (armor headers, a blank
+// line, base64 of nothing but whole signature packets, an optional =checksum that must match) or an SSH signature
+// (base64 of one SSHSIG blob read to its last byte). Only the base64 and the checksum line go: a PGP block's armor
+// headers (Comment:, Version:, any) stay, checked as text. Anything else, a quoted header, a fake block, text inside
+// or after one, is checked whole.
 const ARMOR = /^-----BEGIN (PGP|SSH) SIGNATURE-----\n((?:[^\n]*\n)*?)-----END \1 SIGNATURE-----\n?$/;
 export function unsigned(message: string): string {
   const at = message.lastIndexOf("-----BEGIN ");
   if (at < 0 || (at > 0 && message[at - 1] !== "\n")) return message;
   const m = ARMOR.exec(message.slice(at));
   if (!m) return message;
-  let lines = m[2].split("\n").slice(0, -1), sum: string | undefined;
+  let lines = m[2].split("\n").slice(0, -1), sum: string | undefined, headers = "";
   if (m[1] === "PGP") {
     const blank = lines.indexOf("");
     if (blank < 0 || !lines.slice(0, blank).every((l) => /^[A-Za-z][A-Za-z0-9-]*: \S/.test(l))) return message;
+    headers = lines.slice(0, blank).map((l) => `${l}\n`).join("");
     lines = lines.slice(blank + 1);
     if (/^=[A-Za-z0-9+\/]{4}$/.test(lines.at(-1) ?? "")) sum = lines.pop()!.slice(1);
   }
@@ -137,7 +139,7 @@ export function unsigned(message: string): string {
   const bytes = Buffer.from(b64, "base64");
   if (bytes.toString("base64") !== b64) return message;
   const ok = m[1] === "SSH" ? isSshSig(bytes) : isPgpSigs(bytes) && (sum === undefined || Buffer.from(sum, "base64").readUIntBE(0, 3) === crc24(bytes));
-  return ok ? message.slice(0, at) : message;
+  return ok ? message.slice(0, at) + headers : message;
 }
 // SSHSIG: magic, version 1, five length-prefixed fields.
 function isSshSig(b: Buffer): boolean {
