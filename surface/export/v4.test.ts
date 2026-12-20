@@ -700,7 +700,8 @@ describe("the lines check (export/tools/lines-check.ts)", () => {
   });
 });
 
-// The app believes a time only in the form its own check takes (surface/app/src/time.ts, instant).
+// The app believes a time only in the form its own check takes (surface/app/src/time.ts, instant). That
+// module is plain TypeScript with no imports, so Bun runs it here as it is; the app's own tests run it too.
 describe("the times the exporter writes are ones the app reads", () => {
   test("made_at and every last_moved, as built and after signing", async () => {
     const { instant } = await import("../app/src/time");
@@ -713,5 +714,31 @@ describe("the times the exporter writes are ones the app reads", () => {
         expect(instant(i.last_moved)).toBeLessThanOrEqual(NOW.getTime());
       }
     }
+  });
+
+  // Dec 20. The rule when a time is missing: an item with no recorded step (no note, no hold, no change
+  // seen) takes its Since as its last move, so last_moved is never missing; a row with no readable Since
+  // is skipped and counted, never sent without a time. Every time is written as UTC with milliseconds
+  // (Date.toISOString), whatever offset or fraction the record gave, so the app reads the same instant on
+  // every phone and in every time zone this test runs in (each expected value is a fixed UTC instant).
+  test("an item with no last move, a fractional second and a non-UTC offset", async () => {
+    const { instant } = await import("../app/src/time");
+    const b = one(
+      [row("P301", "Tidy the shed.", "Cain", "", "2026-11-30T08:15:30.250+05:30"), row("P302", "Tidy the shed.", "Cain", "", ""), row("P303", "Tidy the shed.", "Cain", "", "2026-11-28T19:00:00-05:00")],
+      [line("P301"), line("P302"), line("P303")],
+    );
+    const sent = JSON.parse(JSON.stringify(signSnapshot(b.snapshot, pk, policy)));
+    for (const s of [b.snapshot, sent]) {
+      const byId = Object.fromEntries(s.items.map((i: { id: string }) => [i.id, i]));
+      expect(Object.keys(byId).sort()).toEqual(["P301", "P303"]);
+      expect(s.skipped_rows).toBe(1);
+      // No recorded step: the last move is the Since, to the millisecond, in UTC.
+      expect([byId.P301.since, byId.P301.last_moved]).toEqual(["2026-11-30T02:45:30.250Z", "2026-11-30T02:45:30.250Z"]);
+      expect([byId.P303.since, byId.P303.last_moved]).toEqual(["2026-11-29T00:00:00.000Z", "2026-11-29T00:00:00.000Z"]);
+      expect(instant(byId.P301.last_moved)).toBe(Date.UTC(2026, 10, 30, 2, 45, 30, 250));
+      expect(instant(byId.P303.last_moved)).toBe(Date.UTC(2026, 10, 29));
+      for (const i of s.items) expect(itemProblem(i)).toBeNull();
+    }
+    expect(b.warnings.some((w) => /row skipped, no valid Since time$/.test(w))).toBe(true);
   });
 });

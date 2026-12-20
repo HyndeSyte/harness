@@ -50,7 +50,7 @@ const metrics = { frame: { x: 0, y: 0, width: 375, height: 812 }, insets: { top:
 const frame = (el: ReactElement) => (
   <SafeAreaProvider initialMetrics={metrics}>
     <ToastProvider>
-      <SheetProvider now={now}>{el}</SheetProvider>
+      <SheetProvider>{el}</SheetProvider>
     </ToastProvider>
   </SafeAreaProvider>
 );

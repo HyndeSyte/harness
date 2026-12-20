@@ -35,13 +35,19 @@ jest.mock("expo-haptics", () => ({
 jest.mock("expo-clipboard", () => ({ setStringAsync: jest.fn(async () => true) }));
 jest.mock("expo-blur", () => ({ BlurView: () => null }));
 // The bottom sheet: its children always render (the published mock's way), and dismiss() calls onDismiss
-// as the real sheet does once its close animation ends.
+// as the real sheet does once its close animation ends. Whether the modal is up shows as data-presented
+// on it; a test that sets globalThis.mockSheetSilent gets a sheet whose dismiss() never calls onDismiss.
 jest.mock("@gorhom/bottom-sheet", () => {
   const React = require("react");
   const { View, TextInput } = require("react-native");
   const BottomSheetModal = React.forwardRef((props: { children: unknown; onDismiss?: () => void }, ref: unknown) => {
-    React.useImperativeHandle(ref, () => ({ present: () => {}, dismiss: () => props.onDismiss?.(), close: () => props.onDismiss?.() }));
-    return React.createElement(View, { testID: "bottom-sheet" }, props.children);
+    const [presented, setPresented] = React.useState(false);
+    const dismiss = () => {
+      setPresented(false);
+      if (!(globalThis as { mockSheetSilent?: boolean }).mockSheetSilent) props.onDismiss?.();
+    };
+    React.useImperativeHandle(ref, () => ({ present: () => setPresented(true), dismiss, close: dismiss }));
+    return React.createElement(View, { testID: "bottom-sheet", dataSet: { presented: String(presented) } }, props.children);
   });
   const Pass = ({ children }: { children: unknown }) => children;
   return {

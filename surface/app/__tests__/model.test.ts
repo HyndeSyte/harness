@@ -142,8 +142,9 @@ describe("proof must be real", () => {
     expect(notMoving(b).map((i) => i.id)).toEqual(["F3"]);
     expect(unchecked(b).map((i) => i.id)).toEqual(["F6", "F2", "F4", "F5", "F7"]);
     expect(movedLine(b, fx.items[1])).toBe(UNCHECKED);
-    expect(stateLine(b)).toBe("One thing needs you. Five can't be checked.");
-    expect(motionSummary(b, new Date(now.getTime() + 5 * DAY))).toEqual({ title: "Can't tell what's moving", line: "Five can't be checked. One is parked." });
+    // The parked one's history can't be told either: it is counted with them (Dec 20), never as parked.
+    expect(stateLine(b)).toBe("One thing needs you. Six can't be checked.");
+    expect(motionSummary(b, new Date(now.getTime() + 5 * DAY))).toEqual({ title: "Can't tell what's moving", line: "Six can't be checked." });
   });
 });
 
@@ -349,7 +350,7 @@ describe("the follow-ups", () => {
   test("unknown history is kept apart from verified idle", () => {
     const b = { ...fx, items: [fx.items[0], row("K1", iso(H)), row("K2", iso(9 * DAY)), row("U1", undefined), row("U2", "2026-12-02T14:02:00"), row("U3", iso(-DAY))] };
     expect([inMotion(b), stalled(b), unchecked(b)].map((l) => l.map((i) => i.id))).toEqual([["K1"], ["K2"], ["U1", "U2", "U3"]]);
-    expect(stateLine(b)).toBe("One thing needs you. One hasn't moved in three days.");
+    expect(stateLine(b)).toBe("One thing needs you. One hasn't moved in three days. Three can't be checked.");
     expect(motionSummary(b).line).toBe("Each moved in the last three days. One more hasn't moved in three days. Three more can't be checked.");
     expect(motionEmpty({ ...fx, items: [row("U1", "garbage")] })).toBe("Nothing is known to have moved in the three days before this update.");
     expect(stateLine({ ...fx, items: [row("K1", iso(H)), row("U1", "")] })).toBe("Nothing needs you. One can't be checked.");
@@ -373,7 +374,88 @@ describe("the follow-ups", () => {
   test("six asks with nothing known idle add no count; rows being written up are counted in words", () => {
     const asks = Array.from({ length: 6 }, (_, k) => ({ ...fx.items[0], id: `Y${k}` }));
     expect(stateLine({ ...fx, items: [...asks, fx.items[1], row("U", "garbage")] })).toBe("Several things need you. The first is up top.");
-    expect(motionSummary(board({ items: makeFixture(now).items.slice(6), unwritten_rows: 2 })).line).toBe("One is parked. Two are being written up.");
+    expect(motionSummary(board({ items: makeFixture(now).items.slice(6), unwritten_rows: 2 })).line).toBe("One is parked. Two more are being written up.");
     expect(unwrittenLine(board({ unwritten_rows: 40 }))).toBe("Many more are being written up.");
+  });
+});
+
+// Dec 20: the follow-ups to the first outside review of the In motion proof's follow-ups.
+describe("the second follow-ups", () => {
+  const row = (id: string, last_moved: unknown, move = fx.items[2].move) => ({ ...fx.items[2], id, move, last_moved: last_moved as string });
+  const parked = (id: string, last_moved: unknown) => ({ ...fx.items[6], id, last_moved: last_moved as string });
+  const asks = (n: number) => Array.from({ length: n }, (_, k) => ({ ...fx.items[0], id: `Y${k}` }));
+  const later = new Date(now.getTime() + 5 * DAY);
+  // One known idle (K2) and three that can't be checked (U1 to U3).
+  const mixed = [row("K2", iso(9 * DAY)), row("U1", undefined), row("U2", "garbage"), row("U3", iso(-DAY))];
+
+  test("the state line never drops the unknown count beside the stalled one", () => {
+    expect(stateLine({ ...fx, items: mixed })).toBe("Nothing needs you. One hasn't moved in three days. Three can't be checked.");
+    expect(stateLine({ ...fx, items: [fx.items[0], ...mixed] })).toBe("One thing needs you. One hasn't moved in three days. Three can't be checked.");
+    expect(stateLine({ ...fx, items: [...asks(6), ...mixed] })).toBe("Several things need you. The first is up top. One hasn't moved in three days. Three can't be checked.");
+  });
+
+  test("Can't tell what's moving only when nothing is known still; otherwise both counts", () => {
+    expect(motionSummary({ ...fx, items: [row("U1", "garbage")] }).title).toBe("Can't tell what's moving");
+    expect(motionSummary({ ...fx, items: mixed })).toEqual({ title: "1 not moving, 3 unknown", line: "One hasn't moved in three days. Three can't be checked." });
+    expect(motionSummary({ ...fx, items: mixed }, later).title).toBe("1 not moving, 3 unknown as of Thursday");
+  });
+
+  test("an old snapshot dates every branch of the state line", () => {
+    // Asks only.
+    expect(stateLine(board({ items: [fx.items[0]], themes: [] }), later)).toBe("One thing needs you, as of Thursday.");
+    // More than five asks, with and without a count.
+    expect(stateLine({ ...fx, items: asks(6) }, later)).toBe("Several things need you. The first is up top, as of Thursday.");
+    expect(stateLine({ ...fx, items: [...asks(6), ...mixed] }, later)).toBe(
+      "Several things need you. The first is up top. One hasn't moved in three days. Three can't be checked, as of Thursday.",
+    );
+    // Cain's own fixes only.
+    expect(stateLine(board({ items: [] }), later)).toBe("Nothing needs you. Cain is working on his own fixes, as of Thursday.");
+    // Nothing open.
+    expect(stateLine(board({ items: [], themes: [] }), later)).toBe("All clear. Nothing is open, as of Thursday.");
+    // Unknown only.
+    expect(stateLine({ ...fx, items: [row("U1", "garbage")] }, later)).toBe("Nothing needs you. One can't be checked, as of Thursday.");
+  });
+
+  test("an old snapshot dates every title and the unchecked line of the In motion row", () => {
+    expect(motionSummary({ ...fx, items: [row("U1", "garbage")] }, later)).toEqual({ title: "Can't tell what's moving as of Thursday", line: "One can't be checked as of Thursday." });
+    expect(motionSummary(board({ items: [], unwritten_rows: 1 }), later)).toEqual({ title: "More on the way as of Thursday", line: "One is being written up." });
+    expect(motionSummary({ ...fx, items: [fx.items[1], row("U1", "garbage")] }, later)).toEqual({
+      title: "1 moving as of Thursday",
+      line: "Each moved in the three days before this update. One more can't be checked as of Thursday.",
+    });
+    expect(motionSummary({ ...fx, items: [fx.items[3]] }, later).title).toBe("Nothing moving as of Thursday");
+  });
+
+  test("the empty Moving section never says nothing has moved beside a parked row that moved", () => {
+    // A recently parked item, nothing else moving.
+    const held = { ...fx, items: [parked("P1", iso(H)), row("K2", iso(9 * DAY))] };
+    expect(inMotion(held)).toEqual([]);
+    expect(movedLine(held, held.items[0])).toBe("Last moved an hour ago");
+    expect(motionEmpty(held)).toBe("Nothing that isn't parked has moved in the three days before this update.");
+    // An unchecked parked item, nothing else moving: counted as unknown.
+    const blind = { ...fx, items: [parked("P2", "garbage"), row("K2", iso(9 * DAY))] };
+    expect(motionEmpty(blind)).toBe("Nothing is known to have moved in the three days before this update.");
+    // Neither: the plain words.
+    expect(motionEmpty({ ...fx, items: [row("K2", iso(9 * DAY))] })).toBe("Nothing has moved in the three days before this update.");
+  });
+
+  test("a parked item whose step can't be read is Parked, can't be checked, and counted as unknown", () => {
+    const p = parked("P2", "garbage");
+    const b = { ...fx, items: [p, row("K2", iso(9 * DAY))] };
+    expect(movedLine(b, p)).toBe(UNCHECKED);
+    expect(notMoving(b).map((i) => i.id)).toEqual(["P2", "K2"]);
+    expect(unchecked(b)).toEqual([]);
+    expect(motionSummary(b)).toEqual({ title: "1 not moving, 1 unknown", line: "One hasn't moved in three days. One can't be checked." });
+    expect(stateLine({ ...fx, items: [p] })).toBe("Nothing needs you. One can't be checked.");
+    expect(motionSummary({ ...fx, items: [p] })).toEqual({ title: "Can't tell what's moving", line: "One can't be checked." });
+  });
+
+  test("more beside rows being written up whenever any other item is listed above them", () => {
+    expect(unwrittenLine(board({ items: makeFixture(now).items.slice(6), unwritten_rows: 2 }))).toBe("Two more are being written up.");
+    expect(unwrittenLine({ ...fx, items: [fx.items[3]], unwritten: 1 })).toBe("One more is being written up.");
+    expect(unwrittenLine({ ...fx, items: [row("U1", "garbage")], unwritten: 2 })).toBe("Two more are being written up.");
+    // Only his own items, or none: nothing is listed above, so no "more".
+    expect(unwrittenLine({ ...fx, items: [fx.items[0]], unwritten: 2 })).toBe("Two are being written up.");
+    expect(unwrittenLine(board({ items: [], unwritten_rows: 2 }))).toBe("Two are being written up.");
   });
 });

@@ -4,6 +4,7 @@
 // names, never a retired one.
 import * as ed from "@noble/ed25519";
 import { sha256, sha512 } from "@noble/hashes/sha2.js";
+import { instant } from "./time";
 import {
   answersProblem,
   APP_ID,
@@ -168,7 +169,8 @@ export function verify(raw: unknown, publicKeys: string): boolean {
 }
 
 const str = (v: unknown): v is string => typeof v === "string";
-const isTime = (v: unknown): v is string => str(v) && !Number.isNaN(Date.parse(v));
+// A time is an instant with its offset, by the same check the In motion proof uses (time.ts, instant).
+const isTime = (v: unknown): v is string => str(v) && Number.isFinite(instant(v));
 const MOVE_ORDER: Record<Move, number> = { you: 0, cain: 1, queued: 2, parked: 3 };
 
 // Only the known fields, each checked; an item that doesn't fit is left out and counted. An area this

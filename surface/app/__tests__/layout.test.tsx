@@ -32,7 +32,7 @@ const show = (width: number, path = "/") => {
   return render(
     <SafeAreaProvider initialMetrics={metrics}>
       <ToastProvider>
-        <SheetProvider now={now}>
+        <SheetProvider>
           <Home />
           <TalkBar />
         </SheetProvider>

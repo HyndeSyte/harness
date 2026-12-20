@@ -1,8 +1,9 @@
 // The pieces every screen is built from: section headers (always present), the quiet one-line empty
 // state, the move chip, item rows, the Needs you card and the area tiles.
-import { createContext, useContext, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import type { Area } from "../../../shared/v4";
+import { useBoard } from "../data";
 import { MOVE_LABEL, NOT_MOVING, UNKNOWN, areaName, isMoving, isUnchecked, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, Move, Row } from "../snapshot";
 import { RADIUS, useTheme, type Theme } from "../theme";
@@ -83,11 +84,11 @@ export const shadow = (theme: Theme) => ({
 
 // One item: its title, where it stands, its proof line when it isn't his move ("Last moved 12 days ago",
 // against the snapshot's made_at, model.ts movedLine), and its chip (Chip). One tap opens its sheet.
-// The clock a row words an old snapshot against: its sheet's (set by SheetProvider), so both agree.
-export const Now = createContext<Date | undefined>(undefined);
+// The clock a row words an old snapshot against is the board's own (useBoard, the app's one clock), the
+// same the titles and the sheet read, inside a sheet's provider or not.
 export function ItemRow({ item, board, onOpen }: { item: Item; board: Board; onOpen: (item: Item, board: Board) => void }) {
   const theme = useTheme();
-  const now = useContext(Now);
+  const { now } = useBoard();
   const moved = item.move === "you" ? null : movedLine(board, item, now);
   return (
     <Press

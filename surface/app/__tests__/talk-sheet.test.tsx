@@ -105,7 +105,7 @@ function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, a
       <AnsweringProvider env={full}>
         <SafeAreaProvider initialMetrics={metrics}>
           <ToastProvider>
-            <SheetProvider now={new Date()}>
+            <SheetProvider>
               <TalkBar />
               {about ? <Opener /> : null}
             </SheetProvider>

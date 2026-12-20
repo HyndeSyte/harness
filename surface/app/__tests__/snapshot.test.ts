@@ -116,6 +116,14 @@ describe("the board", () => {
     expect(b.items.length).toBe(1);
     expect(b.hidden).toBe(6);
   });
+  // Dec 20: toBoard reads a time by the app's own check (time.ts, instant), never by a bare Date.parse,
+  // which reads a time with no offset in this device's zone and differs between engines.
+  test("a time is an instant with its offset, by the app's own check", () => {
+    const at = (last_moved: string) => toBoard({ made_at: "x", items: [{ ...base, last_moved }], themes: [] });
+    expect(at("2026-12-02T14:02:00.000Z").items.length).toBe(1);
+    expect(at("2026-12-02T09:02:00.250-05:00").items.length).toBe(1);
+    for (const bad of ["2026-12-02T14:02:00", "2026-02-30T10:00:00Z", "2026-12-02T10:00:00+05:60"]) expect([bad, at(bad).hidden]).toEqual([bad, 1]);
+  });
   test("every theme is present, zero counts included, and paused is never more than the count", () => {
     const b = toBoard({ made_at: "x", items: [], themes: [{ theme: "checks", count: 2, paused: 9 }] });
     expect(b.themes).toEqual([

@@ -892,6 +892,14 @@ rows, never motion.
   "Unknown" under "Can't be checked". A parked item never counts as moving. Past `AS_OF_AFTER` the state
   line ends ", as of Thursday." and rows and the sheet read "Last moved 2 hours before this update". An
   open sheet shows its item as the current board has it.
+- **Second follow-ups (Dec 20).** The state line keeps the unknown count beside the stalled one, on every
+  branch, and every branch of it and of Home's In motion row is dated on an old snapshot. "Can't tell
+  what's moving" only when nothing is known to stand still ("1 not moving, 3 unknown" otherwise). A parked
+  item whose step can't be told stays Parked but is counted as unknown. The empty Moving section says
+  "Nothing that isn't parked ..." beside a parked row that moved. One clock: the root's `Clock`
+  (`data.ts`) is every `useNow`, `useBoard`'s included, so rows, titles and the sheet read one now. The
+  sheet clears itself when its item leaves the board. `instant()` checks every part of the clock and the
+  offset itself, and `toBoard` reads times with it.
 - **The line agrees with the section.** The day count is whole elapsed days, floored ("within the hour",
   "5 hours ago", "a day ago", "2 days ago", "3 days ago" at exactly three days), and anything past exactly
   three days but short of four reads "over 3 days ago", so nothing under Moving reads more than three days

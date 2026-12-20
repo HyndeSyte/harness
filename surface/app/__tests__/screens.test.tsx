@@ -36,7 +36,7 @@ const show = (el: ReactElement) =>
   render(
     <SafeAreaProvider initialMetrics={metrics}>
       <ToastProvider>
-        <SheetProvider now={mockState.now}>
+        <SheetProvider>
           {el}
           <TalkBar />
         </SheetProvider>
@@ -391,8 +391,10 @@ describe("moving needs proof, on every screen", () => {
 
   test("unknown history has its own title and chip; a parked item with a recent hold stays Parked", () => {
     const at = (ms: number) => new Date(now.getTime() + ms).toISOString();
-    const moved: Record<string, string> = { F2: at(DAY), F4: "2026-11-15T14:02:00", F3: at(-3_600_000) };
-    set(fixture({ items: makeFixture(now).items.map((i) => (moved[i.id] ? { ...i, last_moved: moved[i.id] } : i)) }));
+    const moved: Record<string, string> = { F2: at(DAY), F3: at(-3_600_000) };
+    const b = fixture({ items: makeFixture(now).items.map((i) => (moved[i.id] ? { ...i, last_moved: moved[i.id] } : i)) });
+    // A time with no offset never gets through toBoard (it is dropped and counted); set on the board as drawn.
+    set({ ...b, items: b.items.map((i) => (i.id === "F4" ? { ...i, last_moved: "2026-11-15T14:02:00" } : i)) });
     show(<InMotion />);
     const ids = screen.getAllByTestId(/^(row-|sec-)/).map((n) => n.getAttribute("data-testid"));
     expect(ids).toEqual(["sec-list", "row-F6", "sec-still", "row-F5", "row-F7", "row-F3", "sec-unknown", "row-F2", "row-F4"]);
@@ -403,7 +405,7 @@ describe("moving needs proof, on every screen", () => {
   });
 
   test("an open sheet follows the current board, and closes when its item has gone", () => {
-    const tree = () => <SafeAreaProvider initialMetrics={metrics}><ToastProvider><SheetProvider now={now}><InMotion /></SheetProvider></ToastProvider></SafeAreaProvider>;
+    const tree = () => <SafeAreaProvider initialMetrics={metrics}><ToastProvider><SheetProvider><InMotion /></SheetProvider></ToastProvider></SafeAreaProvider>;
     const view = render(tree());
     fireEvent.click(screen.getByTestId("row-F2"));
     expect(text("item-sheet")).toContain("Cain's on it");
@@ -415,6 +417,68 @@ describe("moving needs proof, on every screen", () => {
     set(fixture({ items: makeFixture(now).items.filter((i) => i.id !== "F2") }));
     view.rerender(tree());
     expect(screen.queryByTestId("item-sheet")).toBeNull();
+  });
+
+  // Dec 20: the sheet clears itself when its item leaves the board, without waiting on the modal's
+  // onDismiss (here a modal that never sends it), so the screen behind is usable again.
+  test("an open sheet whose item has gone closes, and the screen behind is usable again", () => {
+    const g = globalThis as { mockSheetSilent?: boolean };
+    g.mockSheetSilent = true;
+    try {
+      const tree = () => (
+        <SafeAreaProvider initialMetrics={metrics}>
+          <ToastProvider>
+            <SheetProvider>
+              <InMotion />
+              <TalkBar />
+            </SheetProvider>
+          </ToastProvider>
+        </SafeAreaProvider>
+      );
+      const presented = () => screen.getByTestId("bottom-sheet").getAttribute("data-presented");
+      const view = render(tree());
+      expect(presented()).toBe("false");
+      fireEvent.click(screen.getByTestId("row-F2"));
+      expect([presented(), screen.queryByTestId("talk-bar")]).toEqual(["true", null]);
+      set(fixture({ items: makeFixture(now).items.filter((i) => i.id !== "F2") }));
+      view.rerender(tree());
+      expect(screen.queryByTestId("item-sheet")).toBeNull();
+      expect(presented()).toBe("false");
+      expect(screen.getByTestId("talk-bar")).toBeTruthy();
+      // Another row opens its own sheet.
+      fireEvent.click(screen.getByTestId("row-F4"));
+      expect(presented()).toBe("true");
+      expect(text("item-sheet")).toContain(makeFixture(now).items.find((i) => i.id === "F4")!.title);
+    } finally {
+      g.mockSheetSilent = false;
+    }
+  });
+
+  test("with no board loaded, an open sheet shows its item as it was opened", () => {
+    const tree = () => <SafeAreaProvider initialMetrics={metrics}><ToastProvider><SheetProvider><InMotion /></SheetProvider></ToastProvider></SafeAreaProvider>;
+    const view = render(tree());
+    fireEvent.click(screen.getByTestId("row-F2"));
+    const before = [text("item-sheet"), text("sheet-moved")];
+    set(null, "failed", "offline");
+    view.rerender(tree());
+    expect(screen.queryByTestId("row-F2")).toBeNull();
+    expect([text("item-sheet"), text("sheet-moved")]).toEqual(before);
+    expect(text("sheet-moved")).toBe("Last moved 2 days ago");
+  });
+
+  // Dec 20: one clock. A row reads the board's now (useBoard), so outside any SheetProvider it still words
+  // an old snapshot as old, the same as the titles above it.
+  test("a row outside the sheet's provider reads the board's clock", () => {
+    mockState = { board: fixture(), condition: "stale", reason: null, refreshing: false, now: new Date(now.getTime() + 5 * DAY), refresh };
+    render(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <ToastProvider>
+          <InMotion />
+        </ToastProvider>
+      </SafeAreaProvider>,
+    );
+    expect(text("sec-list")).toBe("Moving as of Thursday");
+    expect(text("moved-F2")).toBe("Last moved 2 days before this update");
   });
 });
 

@@ -92,6 +92,30 @@ describe("instants, elapsed spans and as of", () => {
     for (const bad of ["2026-02-30T10:00:00Z", "2026-02-29T10:00:00Z", "2026-04-31T10:00:00+02:00", "2026-13-01T10:00:00Z", "2026-12-03T24:00:00Z"]) expect(instant(bad)).toBeNaN();
     expect(instant("2028-02-29T10:00:00Z")).toBe(Date.UTC(2028, 1, 29, 10));
   });
+  // Dec 20: each part of the clock and the offset is checked by instant itself, never left to the
+  // engine's Date.parse (here made as lenient as the most lenient engine, which reads anything).
+  describe("refused by instant itself, whatever Date.parse would say", () => {
+    let parse: jest.SpyInstance;
+    beforeEach(() => {
+      parse = jest.spyOn(Date, "parse").mockImplementation(() => 0);
+    });
+    afterEach(() => parse.mockRestore());
+    test.each([
+      ["offset minutes of 60", "2026-12-03T10:00:00+05:60"],
+      ["offset minutes of 99", "2026-12-03T10:00:00-05:99"],
+      ["an offset of 24 hours", "2026-12-03T10:00:00+24:00"],
+      ["an offset of 99 hours", "2026-12-03T10:00:00-99:00"],
+      ["a leap second, T23:59:60", "2026-12-31T23:59:60Z"],
+      ["a second of 60 with an offset", "2026-12-31T18:59:60-05:00"],
+      ["hour 24", "2026-12-03T24:00:00Z"],
+      ["minute 60", "2026-12-03T10:60:00Z"],
+      ["February 30", "2026-02-30T10:00:00Z"],
+    ])("%s", (_name, bad) => expect(instant(bad)).toBeNaN());
+    test.each([
+      ["the largest offset, +23:59", "2026-12-03T10:00:00+23:59"],
+      ["the last second of a day", "2026-12-03T23:59:59.999Z"],
+    ])("%s is read", (_name, good) => expect(instant(good)).toBe(0));
+  });
   test("elapsed, never calendar days", () => {
     expect(elapsedAgo(0)).toBe("within the hour");
     expect(elapsedAgo(H)).toBe("an hour ago");

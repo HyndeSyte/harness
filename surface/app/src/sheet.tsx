@@ -8,7 +8,6 @@ import { Platform, View, useWindowDimensions, type HostInstance } from "react-na
 import { usePathname } from "expo-router";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Now } from "./components/Parts";
 import { CloseButton, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/Sheets";
 import { useBoard } from "./data";
 import { tap } from "./haptics";
@@ -32,20 +31,19 @@ interface SheetApi {
 const Ctx = createContext<SheetApi>({ open: false, openItem: () => {}, openTalk: () => {}, close: () => {} });
 export const useSheet = () => useContext(Ctx);
 
-export function SheetProvider({ children, now }: { children: ReactNode; now: Date }) {
+// The sheet reads the board and the clock as every screen does (useBoard), so its words and the rows behind
+// it are measured against one now.
+export function SheetProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<SheetState | null>(null);
   // Bumped on every open, so a new message starts from its own prefill.
   const [key, setKey] = useState(0);
   const ref = useRef<BottomSheetModal>(null);
   const opener = useRef<Element | null>(null);
   const toast = useToast();
-  const live = useBoard().board;
+  const { board: live, now } = useBoard();
+  // With no board loaded (a failed first load), the sheet shows the item as it was opened.
   const item = state?.kind === "item" ? (live ? live.items.find((i) => i.id === state.item.id) : state.item) : undefined;
   const gone = state?.kind === "item" && !item;
-  // The item left the board: the sheet closes.
-  useEffect(() => {
-    if (gone) ref.current?.dismiss();
-  }, [gone]);
 
   const open = useCallback((s: SheetState) => {
     if (Platform.OS === "web" && typeof document !== "undefined" && !opener.current) opener.current = document.activeElement;
@@ -62,6 +60,13 @@ export function SheetProvider({ children, now }: { children: ReactNode; now: Dat
     opener.current = null;
     if (el && typeof el.focus === "function") el.focus({ preventScroll: true });
   }, []);
+  // The item left the board: the sheet closes, and its state is cleared here, not left to the modal's
+  // onDismiss (which may not come), so the screen behind is never left blocked by an empty sheet.
+  useEffect(() => {
+    if (!gone) return;
+    ref.current?.dismiss();
+    dismissed();
+  }, [gone, dismissed]);
   const api = useMemo<SheetApi>(
     () => ({ open: state !== null, openItem: (item, board) => open({ kind: "item", item, board }), openTalk: (item, prefill) => open({ kind: "talk", item, prefill }), close }),
     [open, close, state],
@@ -80,7 +85,7 @@ export function SheetProvider({ children, now }: { children: ReactNode; now: Dat
 
   return (
     <Ctx.Provider value={api}>
-      <Now.Provider value={now}>{children}</Now.Provider>
+      {children}
       <Host sheetRef={ref} onDismiss={dismissed} onClose={close} dialogKey={state ? `${state.kind}-${key}` : "none"}>
         {state?.kind === "item" && item ? (
           <ItemSheet item={item} board={live ?? state.board} now={now} onTalk={(item) => open({ kind: "talk", item })} />
