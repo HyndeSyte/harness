@@ -296,7 +296,8 @@ export function pushTexts(cwd: string, url: string, records: PushRecord[]): Publ
   const git = (args: string[], input?: string) => spawnSync("git", args, { cwd, encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024, input,
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   const ids = new Set(records.map((r) => r.remoteSha));
-  const listed = destinationReadable(url) && git(["ls-remote", "--get-url", url]).stdout === `${url}\n` ? git(["ls-remote", url]) : null;
+  const listed = destinationReadable(url) && git(["ls-remote", "--get-url", url]).stdout === `${url}\n` ? listRemote(cwd, url) : null;
+  if (listed && listed.status !== 0) console.error("privacy check: the destination's refs couldn't be read, so every commit this push carries was checked");
   if (listed?.status === 0) for (const l of String(listed.stdout).split("\n")) { const id = l.split("\t")[0]; if (/^[0-9a-f]{40,64}$/.test(id)) ids.add(id); }
   const asked = [...ids].filter((id) => !/^0+$/.test(id));
   const have = asked.length ? git(["cat-file", "--batch-check=%(objectname)"], asked.join("\n") + "\n") : null;
@@ -313,6 +314,16 @@ export function pushTexts(cwd: string, url: string, records: PushRecord[]): Publ
     for (const p of [...t, ...c]) if (!seen.has(p.what)) { seen.add(p.what); out.push(p); }
   }
   return out;
+}
+
+// git ls-remote of the pushed URL that can't hang: ssh in batch mode (never a passphrase or host key prompt), with the
+// ssh command git would use otherwise (GIT_SSH_COMMAND, core.sshCommand, GIT_SSH, ssh), and cut off after 15 seconds.
+function listRemote(cwd: string, url: string) {
+  const configured = spawnSync("git", ["config", "--get", "core.sshCommand"], { cwd, encoding: "utf8", timeout: 15_000 });
+  const ssh = process.env.GIT_SSH_COMMAND || (configured.status === 0 ? String(configured.stdout).replace(/\n$/, "") : "")
+    || (process.env.GIT_SSH ? `'${process.env.GIT_SSH.replaceAll("'", "'\\''")}'` : "ssh");
+  return spawnSync("git", ["ls-remote", url], { cwd, encoding: "utf8", timeout: 15_000, maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: `${ssh} -o BatchMode=yes` } });
 }
 
 // Whether git's pushed URL names one place whatever remotes are configured: an absolute URL (scheme://...), an scp-style

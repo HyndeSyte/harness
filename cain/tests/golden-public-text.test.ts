@@ -425,4 +425,21 @@ describe("golden: the second review of 267, the destination read is the destinat
       expect(check("m", unsigned(`Rel\n${sig}`))).toContain(term(2));
     }
   });
+
+  test("4. the destination read can't hang: ssh in batch mode, cut off after about 15 seconds, and a full check said on one line", () => {
+    const h = hookRig();
+    h.commit("Fix what Acme Corp saw");
+    const sha = h.git("rev-parse", "HEAD"), args = join(h.root, "ssh-args"), ssh = join(h.root, "fake-ssh");
+    // An ssh that would wait for a passphrase forever: it notes how it was called and never answers.
+    writeFileSync(ssh, `#!/bin/sh\necho "$@" >> '${args}'\nexec sleep 60 </dev/null >/dev/null 2>&1\n`, { mode: 0o755 });
+    const started = Date.now();
+    const p = Bun.spawnSync([process.execPath, join(TOOLS, "record-prepush.ts"), "origin", "ssh://git@host.example/r.git"],
+      { cwd: h.work, stdin: Buffer.from(`refs/heads/x ${sha} refs/heads/x ${"0".repeat(40)}\n`), env: cleanEnv({ PUBLIC_TEXT_TERMS: join(h.root, "terms.txt"), GIT_SSH_COMMAND: ssh }) });
+    expect(Date.now() - started).toBeLessThan(30_000);
+    const err = p.stderr.toString();
+    refused({ code: p.exitCode, err });
+    expect(err.split("\n").filter((l) => /couldn't be read/.test(l))).toEqual([expect.stringContaining("every commit")]);
+    expect(sh(["cat", args], h.root)).toContain("-o BatchMode=yes");
+    h.done();
+  }, 45_000);
 });
