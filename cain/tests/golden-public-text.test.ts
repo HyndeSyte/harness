@@ -331,4 +331,15 @@ describe("golden: the review of 267, a signature hides only its own bytes and th
     expect(sh(["git", "for-each-ref"], pub)).toBe("");
     h.done();
   }, 60_000);
+
+  test("6. never silently off: with no private-terms list, a push to anything but a private remote says the check did not run", () => {
+    const h = hookRig();
+    const notRun = /^privacy check did not run: PUBLIC_TEXT_TERMS is unset/m;
+    const p = h.push("origin", "HEAD:refs/heads/claude/one", {}, ["PUBLIC_TEXT_TERMS"]);
+    expect(p.code).toBe(0);
+    expect(p.err.split("\n").filter((l) => notRun.test(l))).toHaveLength(1);
+    expect(h.push("origin", "HEAD:refs/heads/claude/two", { PUBLIC_TEXT_PRIVATE_REMOTE: h.origin }, ["PUBLIC_TEXT_TERMS"]).err).not.toMatch(notRun);
+    expect(h.push("origin", "HEAD:refs/heads/claude/three").err).not.toMatch(notRun);
+    h.done();
+  }, 60_000);
 });

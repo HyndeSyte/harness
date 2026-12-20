@@ -15,7 +15,7 @@
 //          PUBLIC_TEXT_PRIVATE_REMOTE (private remotes' whole URLs, not checked; default the record)
 //
 // Dane pushing by hand from a terminal has no session id: git push --no-verify skips it.
-import { pushRecords } from "./public-text-check.ts";
+import { checkPublicText, isPrivateRemote, pushRecords, pushTexts, readTerms } from "./public-text-check.ts";
 import { clone, fetch, holdsAt, sessionOf } from "./record-lib.ts";
 
 const refuse = (why: string): never => { console.error(`push refused: ${why}`); process.exit(1); };
@@ -26,11 +26,14 @@ if ("error" in parsed) refuse(parsed.error);
 const records = parsed as Exclude<typeof parsed, { error: string }>;
 
 // The privacy check of what this push makes public besides its files (public-text-check.ts), before the hold guard
-// so none of its early exits skips it. Unset PUBLIC_TEXT_TERMS: not loaded. Set but blank, or a list that is missing
+// so none of its early exits skips it. Unset PUBLIC_TEXT_TERMS: not run, and a push to anything but a private remote
+// says so on one stderr line (never silently off). Set but blank, or a list that is missing
 // or unreadable, or a bad PUBLIC_TEXT_PRIVATE_REMOTE: refused, since a check meant to run never counts as a pass.
 const termsFile = process.env.PUBLIC_TEXT_TERMS;
-if (termsFile !== undefined) {
-  const { checkPublicText, isPrivateRemote, pushTexts, readTerms } = await import("./public-text-check.ts");
+if (termsFile === undefined) {
+  if (isPrivateRemote(process.env.PUBLIC_TEXT_PRIVATE_REMOTE, url) !== true)
+    console.error("privacy check did not run: PUBLIC_TEXT_TERMS is unset, so the text this push makes public (commit messages, authors, ref and tag names) was not checked");
+} else {
   const exempt = isPrivateRemote(process.env.PUBLIC_TEXT_PRIVATE_REMOTE, url);
   if (typeof exempt === "object") refuse(exempt.error);
   if (exempt !== true) {
