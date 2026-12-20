@@ -3,7 +3,7 @@ import { Platform, Pressable, type HostInstance, type AccessibilityRole, type St
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
 import { tap } from "../haptics";
 import { useKeyboardMode } from "../keyboardMode";
-import { useTheme } from "../theme";
+import { RADII, TAP, useTheme } from "../theme";
 
 // Every control: at least 44 points tall, a spring that settles at 98% while pressed (none when he has
 // asked for less motion), a light haptic, a role and a label for screen readers, and a visible focus ring
@@ -59,14 +59,14 @@ export function Press({
       accessibilityHint={hint}
       accessibilityState={disabled ? { disabled: true } : undefined}
       style={(state) => [
-        { minHeight: 44, borderRadius: 14 },
+        { minHeight: TAP, borderRadius: RADII.row },
         containerStyle,
         Platform.OS === "web" && keyboard && (state as { focused?: boolean }).focused
           ? ({ outlineColor: theme.ink, outlineStyle: "solid", outlineWidth: 2, outlineOffset: 2 } as ViewStyle)
           : null,
       ]}
     >
-      <Animated.View style={[{ minHeight: 44 }, style, anim, disabled ? { opacity: 0.5 } : null]}>{children}</Animated.View>
+      <Animated.View style={[{ minHeight: TAP }, style, anim, disabled ? { opacity: 0.5 } : null]}>{children}</Animated.View>
     </Pressable>
   );
 }

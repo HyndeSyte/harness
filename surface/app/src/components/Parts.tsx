@@ -1,11 +1,12 @@
 // The pieces every screen is built from: section headers (always present), the quiet one-line empty
-// state, the move chip, item rows, the Needs you card and the area tiles.
+// state, the state mark, item rows, the Needs you card and the area tiles. One rule orders every one of
+// them: what it is first, where it stands next, its state and proof on the last line.
 import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import type { Area } from "../../../shared/v4";
 import { MOVE_LABEL, NOT_MOVING, areaName, isMoving, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, Move, Row } from "../snapshot";
-import { RADIUS, useTheme, type Theme } from "../theme";
+import { RADII, SPACE, TAP_MAIN, tone, useTheme, type Theme, type Tone } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
@@ -15,7 +16,8 @@ export function Section({ title, right, need, testID }: { title: string; right?:
   const theme = useTheme();
   return (
     <View style={styles.section}>
-      <T variant="section" role="heading" aria-level={2} accessibilityRole="header" color={need ? theme.accent : theme.muted} testID={testID}>
+      {need ? <Mark tone="you" /> : null}
+      <T variant="section" role="heading" aria-level={2} accessibilityRole="header" color={need ? theme.accent : theme.ink} style={{ flex: 1 }} testID={testID}>
         {title}
       </T>
       {right ? (
@@ -36,14 +38,17 @@ export function Empty({ children, testID }: { children: string; testID?: string 
   );
 }
 
-const chipColors = (theme: Theme, move: Move) =>
-  move === "you"
-    ? { color: theme.accent, backgroundColor: theme.accentSoft, borderColor: theme.accentSoft }
-    : move === "cain"
-      ? { color: theme.ok, backgroundColor: theme.okSoft, borderColor: theme.okSoft }
-      : move === "queued"
-        ? { color: theme.queue, backgroundColor: theme.soft, borderColor: theme.line }
-        : { color: theme.faint, backgroundColor: theme.soft, borderColor: theme.soft };
+// A state's mark: a filled dot (his move, or moving), a ring (queued) or a short bar (not moving, parked).
+// Decorative: the word beside it says the state.
+export function Mark({ tone: t }: { tone: Tone }) {
+  const c = tone(useTheme(), t);
+  return (
+    <View
+      aria-hidden
+      style={[styles.mark, c.mark === "bar" ? { height: 3, borderRadius: 2, backgroundColor: c.color } : c.mark === "ring" ? { borderWidth: 2, borderColor: c.color } : { backgroundColor: c.color }]}
+    />
+  );
+}
 
 // An item's chip word, by the one proof rule (model.ts, isMoving): his move says "Your move"; an item
 // with a recorded step in three days before the snapshot says its Move ("Cain's on it", "Queued",
@@ -54,13 +59,15 @@ export function chipWord(board: Board, item: Item): { word: string; tone: Move }
   return item.move === "parked" ? { word: MOVE_LABEL.parked, tone: "parked" } : { word: NOT_MOVING, tone: "parked" };
 }
 
-export function Chip({ item, board }: { item: Item; board: Board }) {
+// The state, as its mark and its word. `pill` (the sheet's top) puts it on its tone's soft fill.
+export function Chip({ item, board, pill }: { item: Item; board: Board; pill?: boolean }) {
   const theme = useTheme();
-  const { word, tone } = chipWord(board, item);
-  const c = chipColors(theme, tone);
+  const { word, tone: t } = chipWord(board, item);
+  const c = tone(theme, t);
   return (
-    <View style={[styles.chip, { backgroundColor: c.backgroundColor, borderColor: c.borderColor }]} testID={`chip-${item.id}`}>
-      <T variant="footnote" color={c.color} style={{ fontWeight: "600" }} numberOfLines={1}>
+    <View style={[styles.chip, pill ? { backgroundColor: c.fill, paddingHorizontal: 10, paddingVertical: 4 } : null]}>
+      <Mark tone={t} />
+      <T variant="footnote" color={c.color} style={{ fontWeight: "600" }} numberOfLines={1} testID={`chip-${item.id}`}>
         {word}
       </T>
     </View>
@@ -74,37 +81,47 @@ export function Card({ children, style }: { children: ReactNode; style?: object 
 
 export const shadow = (theme: Theme) => ({
   shadowColor: "#000",
-  shadowOpacity: theme.dark ? 0.3 : 0.06,
-  shadowRadius: 10,
-  shadowOffset: { width: 0, height: 3 },
+  shadowOpacity: theme.dark ? 0.3 : 0.07,
+  shadowRadius: 12,
+  shadowOffset: { width: 0, height: 4 },
   elevation: 1,
 });
 
-// One item: its title, where it stands, its proof line when it isn't his move ("Last moved 12 days ago",
-// against the snapshot's made_at, model.ts movedLine), and its chip (Chip). One tap opens its sheet.
+// A row's or a tile's look by whether anything is happening in it: live sits raised on the card colour,
+// quiet lies flat on the page with only its hairline, so what moves stands out and what doesn't recedes.
+export const surface = (theme: Theme, live: boolean) =>
+  live ? [shadow(theme), { backgroundColor: theme.card, borderColor: theme.line }] : { backgroundColor: "transparent", borderColor: theme.line };
+
+// One item: its title, where it stands, then one last line with its state (Chip) and, when it isn't his
+// move, its proof ("Last moved 12 days ago", against the snapshot's made_at, model.ts movedLine). The text
+// has the row's whole width. A row that is his move or moving is raised; the rest lie flat. One tap opens
+// its sheet.
 export function ItemRow({ item, board, onOpen }: { item: Item; board: Board; onOpen: (item: Item, board: Board) => void }) {
   const theme = useTheme();
   const moved = item.move === "you" ? null : movedLine(board, item);
+  const live = item.move === "you" || isMoving(board, item);
   return (
     <Press
       onPress={() => onOpen(item, board)}
       label={`${item.title}. ${chipWord(board, item).word}. ${item.status}${moved ? `. ${moved}` : ""}`}
       hint="Opens where it stands"
       testID={`row-${item.id}`}
-      style={[styles.row, { backgroundColor: theme.card, borderColor: theme.line }]}
+      style={[styles.row, surface(theme, live)]}
     >
       <View style={styles.rowText}>
         <T variant="bodyStrong">{item.title}</T>
         <T variant="subhead" color={theme.muted} numberOfLines={3}>
           {item.status}
         </T>
-        {moved ? (
-          <T variant="footnote" color={theme.muted} testID={`moved-${item.id}`}>
-            {moved}
-          </T>
-        ) : null}
+        <View style={styles.foot}>
+          <Chip item={item} board={board} />
+          {moved ? (
+            <T variant="footnote" color={theme.muted} testID={`moved-${item.id}`}>
+              {moved}
+            </T>
+          ) : null}
+        </View>
       </View>
-      <Chip item={item} board={board} />
     </Press>
   );
 }
@@ -113,7 +130,7 @@ export function ItemRow({ item, board, onOpen }: { item: Item; board: Board; onO
 export function LinkRow({ title, line, onPress, label, testID }: { title: string; line?: string; onPress: () => void; label: string; testID?: string }) {
   const theme = useTheme();
   return (
-    <Press onPress={onPress} role="link" label={label} testID={testID} style={[styles.row, { backgroundColor: theme.card, borderColor: theme.line }]}>
+    <Press onPress={onPress} role="link" label={label} testID={testID} style={[styles.row, surface(theme, true)]}>
       <View style={styles.rowText}>
         <T variant="bodyStrong">{title}</T>
         {line ? (
@@ -122,7 +139,7 @@ export function LinkRow({ title, line, onPress, label, testID }: { title: string
           </T>
         ) : null}
       </View>
-      <Icon name="chev" size={18} color={theme.faint} />
+      <Icon name="chev" size={20} color={theme.muted} />
     </Press>
   );
 }
@@ -163,12 +180,9 @@ export function NeedCard({
       role="group"
       aria-label={`Needs you: ${heading}`}
       testID={`need-${item.id}`}
-      style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}
+      style={needCard(theme)}
     >
       <Press onPress={() => onOpen(item)} label={sentences(heading, question, item.status)} hint="Opens where it stands" testID={`need-${item.id}-open`} style={styles.cardBody}>
-        <T variant="footnote" color={theme.muted} testID={`need-${item.id}-line`}>
-          {toDoLine(item, now)}
-        </T>
         <T variant="headline">{heading}</T>
         {question ? (
           <T variant="callout" testID={`need-${item.id}-question`}>
@@ -178,19 +192,23 @@ export function NeedCard({
         <T variant="callout" color={theme.muted} numberOfLines={4}>
           {item.status}
         </T>
+        <T variant="footnote" color={theme.muted} testID={`need-${item.id}-line`}>
+          {toDoLine(item, now)}
+        </T>
       </Press>
       <View style={styles.acts}>
         <Press
           onPress={() => onTalk(item, ask?.replyText)}
           label={ask ? ask.reply : `Answer Cain about ${item.title}`}
           testID={`need-${item.id}-answer`}
-          style={[styles.btn, { backgroundColor: theme.accent }]}
+          containerStyle={styles.grow}
+          style={[styles.btn, styles.main, { backgroundColor: theme.accent }]}
         >
-          <T variant="subheadStrong" color={theme.onAccent}>
+          <T variant="bodyStrong" color={theme.onAccent}>
             {ask?.reply ?? "Answer Cain"}
           </T>
         </Press>
-        <Press onPress={() => onTalk(item)} label={`Ask Cain about ${item.title}`} testID={`need-${item.id}-ask`} style={[styles.btn, { backgroundColor: theme.soft }]}>
+        <Press onPress={() => onTalk(item)} label={`Ask Cain about ${item.title}`} testID={`need-${item.id}-ask`} style={[styles.btn, styles.main, { backgroundColor: theme.soft }]}>
           <T variant="subheadStrong">Ask Cain</T>
         </Press>
       </View>
@@ -221,12 +239,12 @@ export function WaitCard({
       role="group"
       aria-label={`Waiting on your tap: ${wait.text}`}
       testID={`wait-${id}`}
-      style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}
+      style={needCard(theme)}
     >
+      <T variant="headline">{wait.text}</T>
       <T variant="footnote" color={theme.muted} testID={`wait-${id}-line`}>
         {waitLine(wait.posted, now)}
       </T>
-      <T variant="headline">{wait.text}</T>
       <RowAnswer row={wait} results={results} now={now} />
       <View style={styles.acts}>
         <Press
@@ -245,12 +263,15 @@ export function WaitCard({
   );
 }
 
+// A card that needs him: raised, with the accent down its leading edge, the only place a card carries it.
+export const needCard = (theme: Theme) => [styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.line, borderLeftWidth: 4, borderLeftColor: theme.accent }];
+
 // More waiting than the site was sent (round 1 of review): how many, and one button that opens his DM in
 // Discord, where they are.
 export function MoreCard({ count, link, open = (u) => Linking.openURL(u) }: { count: number; link: string; open?: (url: string) => Promise<unknown> }) {
   const theme = useTheme();
   return (
-    <View role="group" aria-label={moreLine(count)} testID="wait-more" style={[styles.card, shadow(theme), { backgroundColor: theme.card, borderColor: theme.accent + "61" }]}>
+    <View role="group" aria-label={moreLine(count)} testID="wait-more" style={needCard(theme)}>
       <T variant="headline">{moreLine(count)}</T>
       <View style={styles.acts}>
         <Press
@@ -269,27 +290,21 @@ export function MoreCard({ count, link, open = (u) => Linking.openURL(u) }: { co
   );
 }
 
-// An area tile: its icon, name and one line; a dot when something in it needs him; quiet when empty.
+// An area tile: its icon and name on one line, then one line of what is in it; a dot when something in it
+// needs him. A quiet one lies flat in the muted grey, in the same place and at the same size, so the tiles
+// never move and the ones with something in them are the ones he sees.
 export function Tile({ board, area, width, onOpen }: { board: Board; area: Area; width: number; onOpen: (area: Area) => void }) {
   const theme = useTheme();
   const t = tile(board, area);
   return (
-    <Press
-      onPress={() => onOpen(area)}
-      role="link"
-      label={tileLabel(board, area)}
-      testID={`tile-${area}`}
-      containerStyle={{ width }}
-      style={[
-        styles.tile,
-        t.quiet ? { backgroundColor: theme.soft, borderColor: theme.line } : [shadow(theme), { backgroundColor: theme.card, borderColor: theme.line }],
-      ]}
-    >
-      {t.needsYou ? <View style={[styles.dot, { backgroundColor: theme.accent }]} testID={`dot-${area}`} /> : null}
-      <Icon name={area} size={24} color={theme.ink} />
-      <T variant="subheadStrong" style={{ marginTop: 6 }}>
-        {areaName(area)}
-      </T>
+    <Press onPress={() => onOpen(area)} role="link" label={tileLabel(board, area)} testID={`tile-${area}`} containerStyle={{ width }} style={[styles.tile, surface(theme, !t.quiet)]}>
+      <View style={styles.tileTop}>
+        <Icon name={area} size={22} color={t.quiet ? theme.muted : theme.ink} />
+        <T variant="subheadStrong" color={t.quiet ? theme.muted : theme.ink} style={{ flex: 1 }}>
+          {areaName(area)}
+        </T>
+        {t.needsYou ? <View style={[styles.dot, { backgroundColor: theme.accent }]} testID={`dot-${area}`} /> : null}
+      </View>
       <T variant="footnote" color={theme.muted} numberOfLines={3}>
         {t.line}
       </T>
@@ -298,16 +313,22 @@ export function Tile({ board, area, width, onOpen }: { board: Board; area: Area;
 }
 
 export const styles = StyleSheet.create({
-  section: { marginTop: 28, marginBottom: 10, flexDirection: "row", justifyContent: "space-between", alignItems: "baseline", gap: 8 },
-  empty: { paddingVertical: 4 },
-  chip: { borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3, borderWidth: 1, flexShrink: 0, alignSelf: "center" },
-  card: { borderWidth: 1, borderRadius: RADIUS, padding: 16, gap: 10 },
-  row: { flexDirection: "row", alignItems: "center", gap: 12, borderWidth: 1, borderRadius: 14, paddingVertical: 13, paddingHorizontal: 14, minHeight: 60 },
-  rowText: { flex: 1, minWidth: 0, gap: 2 },
-  list: { gap: 8 },
-  cardBody: { gap: 10 },
-  acts: { flexDirection: "row", gap: 8, flexWrap: "wrap" },
-  btn: { borderRadius: 12, paddingVertical: 10, paddingHorizontal: 16, alignItems: "center", justifyContent: "center" },
-  tile: { borderWidth: 1, borderRadius: 14, paddingTop: 12, paddingHorizontal: 10, paddingBottom: 10, minHeight: 104, gap: 3 },
-  dot: { position: "absolute", top: 11, right: 11, width: 9, height: 9, borderRadius: 5 },
+  section: { marginTop: SPACE.xxl, marginBottom: SPACE.md, flexDirection: "row", alignItems: "center", gap: SPACE.sm },
+  empty: { paddingVertical: SPACE.xs },
+  mark: { width: 10, height: 10, borderRadius: 5, flexShrink: 0 },
+  chip: { flexDirection: "row", alignItems: "center", gap: 6, borderRadius: RADII.pill, flexShrink: 0, alignSelf: "flex-start" },
+  card: { borderWidth: 1, borderRadius: RADII.card, padding: SPACE.lg, gap: SPACE.md },
+  row: { flexDirection: "row", alignItems: "center", gap: SPACE.md, borderWidth: 1, borderRadius: RADII.row, paddingVertical: 14, paddingHorizontal: SPACE.lg, minHeight: 60 },
+  rowText: { flex: 1, minWidth: 0, gap: 3 },
+  foot: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: SPACE.md, rowGap: 2, marginTop: SPACE.xs },
+  list: { gap: SPACE.sm },
+  cardBody: { gap: SPACE.sm },
+  acts: { flexDirection: "row", gap: SPACE.sm, flexWrap: "wrap" },
+  btn: { borderRadius: RADII.control, paddingVertical: 10, paddingHorizontal: SPACE.lg, alignItems: "center", justifyContent: "center" },
+  // A card's own answers: taller, and the first one takes the room that is left.
+  main: { minHeight: TAP_MAIN },
+  grow: { flexGrow: 1, maxWidth: 420 },
+  tile: { borderWidth: 1, borderRadius: RADII.row, paddingVertical: SPACE.md, paddingHorizontal: SPACE.md, minHeight: 76, gap: SPACE.xs, flexGrow: 1 },
+  tileTop: { flexDirection: "row", alignItems: "center", gap: SPACE.sm },
+  dot: { width: 10, height: 10, borderRadius: 5 },
 });
