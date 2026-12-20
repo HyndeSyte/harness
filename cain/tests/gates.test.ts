@@ -122,6 +122,12 @@ describe("section 5: row-close recomputes the open dependents still waiting on t
     expect(ready(done)).toBe("blocked");
     expect(run([{ op: "keep", item: "P44", commitment: "K1", evidence: { type: "gate-closed" } }, { op: "commit", item: "P44", step: { type: "outcome-recorded", text: "y" }, due: "2026-12-22", waits: "assistant" }], done))
       .toMatchObject({ state: "rejected", reason: expect.stringContaining("P33 closed with no recorded outcome") });
+    // An outcome recorded for an earlier close of a gate since reopened is not the outcome of this close.
+    const stale = waits();
+    stale[COMMITMENTS_PATH] = JSON.stringify({ ...st(stale), gates: { closes: { P33: { outcome: "done", at: AT.toISOString(), by: "cain", row: "", effects: [] } }, digest: [] } });
+    const next = { op: "commit", item: "P44", step: { type: "outcome-recorded", text: "y" }, due: "2026-12-22", waits: "assistant" };
+    expect(run([close("P33"), { op: "keep", item: "P44", commitment: "K1", evidence: { type: "gate-closed" } }, next], stale))
+      .toMatchObject({ state: "rejected", reason: expect.stringContaining("P33 closed with no recorded outcome") });
     const bad = waits();
     bad[COMMITMENTS_PATH] = JSON.stringify({ ...st(bad), gates: { closes: { P11: { outcome: "fine", at: "x", row: "", effects: [] } }, digest: [] } });
     expect(parseCommitments(bad[COMMITMENTS_PATH])).toBeNull();

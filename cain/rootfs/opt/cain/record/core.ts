@@ -1112,13 +1112,17 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       // by row-close with its outcome, on every path; its dependents are then recomputed against all their gates.
       const env = { open: now, rowOf: (id: string) => openRow(after, id), at, tz, by: clean(sender, 80) };
       const sheet: GateNote[] = [];
+      let gateWrite = false;
       for (const id of left) {
         const c = closing.get(id), deps = dependents(s, id, now);
         if (deps.length && !c?.outcome) return rejected(`${id} is a gate (${deps.join(", ")} wait${deps.length > 1 ? "" : "s"} on it): close it with row-close and its outcome (${OUTCOMES.join(", ")}), so nothing opens on a value nobody recorded`);
+        if (!c?.outcome && !s.gates?.closes[id]) continue;
         if (c?.outcome) sheet.push(...closeGate(s, id, c.outcome, c.row, env));
+        else delete s.gates!.closes[id];   // an earlier close's outcome is not this one's
+        gateWrite = true;
       }
       for (const n of sheet) writes.set(notesPath(n.item), addNote(current(notesPath(n.item)), n.item, iso, "keeper", n.text));
-      if ([...closing.values()].some((c) => c.outcome)) writes.set(COMMITMENTS_PATH, commitmentsText(s));
+      if (gateWrite) writes.set(COMMITMENTS_PATH, commitmentsText(s));
       // A gate used as evidence must be closed in the final record: a row in Done, not open again, and
       // closed with the recorded outcome the commitment needs (a mismatch, or no recorded outcome, never keeps it).
       for (const g of gates) {
