@@ -33,26 +33,30 @@ const NOREPLY = /(?<![A-Z0-9._%+-])(?:noreply@[A-Z0-9.-]+\.[A-Z]{2,}|[A-Z0-9._%+
 // commit or digest (40 or 64 hex digits) or the round line's own hash (Changelog: <App> <version> <hash>): otherwise
 // about four commit ids in ten, written in full, would be findings.
 const HEX_HASH = /(?<![0-9a-z@+_%])(?<![0-9a-z]\.)(?=[0-9]*[a-f])[0-9a-f]{7,64}(?![0-9a-z@+_%]|\.[0-9a-z])/gi;
-const ROUND_HASH = /(?<=Changelog: \w+ \d+\.\d+\.\d+ )[0-9a-f]{12}(?![0-9a-z@+_%]|\.[0-9a-z])/gi;
+const ROUND_HASH = /(?<=Changelog: \w+ \d+\.\d+\.\d+ )(?=[0-9]*[a-f])[0-9a-f]{12}(?![0-9a-z@+_%]|\.[0-9a-z])/gi;
 const noReply = (text: string) => normalizeText(text).replace(NOREPLY, "[no-reply address]");
 // The text in its canonical form first, so nothing invisible splits an address the placeholder would then miss.
 export function shown(text: string): string {
   return noReply(text).replace(ROUND_HASH, "[hash]").replace(HEX_HASH, (h) => (/\d{8}/.test(h) && h.length !== 40 && h.length !== 64 ? h : "[hash]"));
 }
 
-// A term of more than one word, as it is written where spaces can't be (a branch name, an address, a login): its
-// words joined. The list's own patterns (review/core.ts loadTerms) want whitespace between the words, so each term
-// is also read against the text with runs of - _ . / + turned into a space, and a term of two words or more, joined
-// (5 characters or more, so two initials never match everything), is looked for inside each word of the text with
-// those separators taken out: acme-corp, acme_corp, AcmeCorp and claude/acmecorp-fix all read as the term.
-const SEPARATORS = /[-_./+]+/g;
-function joinedTerms(termsText: string): { line: number; joined: string }[] {
-  const out: { line: number; joined: string }[] = [];
+// A term as it is written where its own spacing and punctuation can't be, or just isn't (a branch name, an address,
+// a login, a sentence that drops a full stop): the list's own patterns (review/core.ts loadTerms) want the term's
+// exact characters with whitespace between its words. So each plain term is also read two more ways, both with
+// accents folded and case ignored. As its words in a row, whatever non-letters sit between them on either side:
+// "St. Mary Hospital" is st-mary-hospital, "St Mary Hospital" and st_mary,hospital. And, for a term that holds
+// anything but letters and digits, run together (5 characters or more, so two initials never match everything)
+// inside one word of the text reduced the same way: AcmeCorp, claude/acmecorp-fix, obrienco.
+const SEPARATORS = /[-_./+]+/g;       // for the list's own patterns: read once more with these as a space
+const fold = (t: string) => t.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase();
+const wordsOf = (t: string) => fold(t).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+function looseTerms(termsText: string): { line: number; words: string; joined: string | null }[] {
+  const out: { line: number; words: string; joined: string | null }[] = [];
   termsText.split(/\r?\n/).forEach((l, i) => {
     const t = normalizeText(l).trim();
-    if (!t || t.startsWith("#") || t.startsWith("re:") || !/\s/.test(t)) return;
-    const joined = t.replace(/\s+/g, "").toLowerCase();
-    if (joined.length >= 5) out.push({ line: i + 1, joined });
+    if (!t || t.startsWith("#") || t.startsWith("re:")) return;
+    const w = wordsOf(t), joined = w.join("");
+    if (w.length) out.push({ line: i + 1, words: ` ${w.join(" ")} `, joined: /[^\p{L}\p{N}]/u.test(t) && joined.length >= 5 ? joined : null });
   });
   return out;
 }
@@ -62,15 +66,17 @@ export function checkPublicText(parts: PublicText[], termsText: TermsText): stri
   const loaded = loadTerms(termsText);
   if (termsText === null) return ["can't be checked: there is no private-terms list at the path named (PUBLIC_TEXT_TERMS, or --terms)"];
   if (!loaded.terms) return [`can't be checked: ${loaded.error}`];
-  const joined = typeof termsText === "string" ? joinedTerms(termsText) : [];
+  const loose = typeof termsText === "string" ? looseTerms(termsText) : [];
   const problems: string[] = [];
   for (const p of parts) {
     if (!p.text.trim()) continue;
     const why = new Set<string>();
     const raw = normalizeText(p.text), spaced = raw.replace(SEPARATORS, " ");
     for (const e of loaded.terms.entries) if (e.re.test(raw) || e.re.test(spaced)) why.add(`private term on line ${e.line} of the list`);
-    const words = raw.toLowerCase().split(" ").map((w) => w.replace(SEPARATORS, ""));
-    for (const t of joined) if (words.some((w) => w.includes(t.joined))) why.add(`private term on line ${t.line} of the list`);
+    // A percent-escape (%20) is the character it stands for, never two digits of a word.
+    const open = raw.replace(/%[0-9a-f]{2}/gi, "-");
+    const row = ` ${wordsOf(open).join(" ")} `, words = open.split(" ").map((w) => wordsOf(w).join(""));
+    for (const t of loose) if (row.includes(t.words) || (t.joined && words.some((w) => w.includes(t.joined!)))) why.add(`private term on line ${t.line} of the list`);
     const rules = (body: string) => { const c = privacyCheck({ id: "public-text", topic: "public text", question: "public text", body, needs_facts: false, consequential: false }, termsText);
       return c.ok ? [] : (c as { why: string[] }).why; };
     const plain = noReply(p.text);

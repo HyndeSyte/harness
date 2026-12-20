@@ -76,7 +76,20 @@ describe("golden: the text a push makes public is checked by the review's privac
       ["commit 3333333333, its author", "janedoe <12345+janedoe@users.noreply.github.com>", 5]] as [string, string, number][])
       expect(checkPublicText(at(what, text), terms)).toEqual([`${what}: private term on line ${line} of the list`]);
     // Words that only sit next to each other in a sentence are not the term joined.
-    expect(checkPublicText(at("m", "Jane does the corp filing; acme, corp and others"), terms)).toEqual([]);
+    expect(checkPublicText(at("m", "Jane does the filing for a corp that acme owns"), terms)).toEqual([]);
+  });
+
+  test("a term with its own punctuation or accents is found without them, joined, hyphenated or re-spaced", () => {
+    const terms = "Acme Corp\nJane Doe\nSmith-Jones Clinic\nSt. Mary Hospital\nO'Brien Co\nÉcole Zoë\n";
+    for (const [text, line] of [["claude/smith-jones-clinic", 3], ["smith_jones_clinic", 3], ["fix SmithJonesClinic", 3],
+      ["claude/st-mary-hospital", 4], ["stmaryhospital", 4], ["at St Mary Hospital today", 4],
+      ["claude/obrien-co", 5], ["obrienco", 5], ["the O\u2019Brien Co visit", 5],
+      ["acme,corp", 1], ["acme:corp", 1], ["acme%20corp", 1], ["Acme\u2013Corp", 1], ["claude/ecole-zoe", 6], ["EcoleZoe", 6]] as [string, number][])
+      expect(checkPublicText(at("m", text), terms)).toEqual([`m: private term on line ${line} of the list`]);
+    expect(checkPublicText(at("m", "Jane does the filing; a saint, a hospital, a co-op and a school"), terms)).toEqual([]);
+    // The round line's hash is a hash only with a hex letter in it: twelve digits there are a number.
+    expect(check("m", "Changelog: Cain 0.40.1 555501012345")).toEqual(["m: an account or card number"]);
+    expect(check("m", "Changelog: Cain 0.40.1 5555010123a5")).toEqual([]);
   });
 
   test("a placeholder is only for what it names: a no-reply look-alike, a split address, a number that looks like a hash", () => {
@@ -84,7 +97,7 @@ describe("golden: the text a push makes public is checked by the review's privac
     expect(check("m", "ask sam@users.noreply.github.com\u200b.evil.example")).toEqual(["m: an email address"]);
     expect(check("m", "by <12345+builder@users.noreply\u200b.github.com>")).toEqual([]);
     expect(check("m", "ref 12345678abc")).toEqual(["m: an account or card number"]);
-    expect(check("m", "Changelog: Cain 0.40.1 123456789012 and digest " + "12345678".repeat(7) + "abcdef12")).toEqual([]);
+    expect(check("m", "Changelog: Cain 0.40.1 12345678901a and digest " + "12345678".repeat(7) + "abcdef12")).toEqual([]);
     // No list where the laptop named one: the message names the laptop's setting, not a path on the Pi.
     const none = checkPublicText(at("m", "plain"), null);
     expect(none[0]).toContain("PUBLIC_TEXT_TERMS");
