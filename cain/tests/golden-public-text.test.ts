@@ -185,6 +185,23 @@ const SSHSIG = Buffer.concat([Buffer.from("SSHSIG"), u32(1), str(Buffer.alloc(51
 const armor = (kind: string, body: string) => `-----BEGIN ${kind} SIGNATURE-----\n${body}\n-----END ${kind} SIGNATURE-----\n`;
 const SSH = armor("SSH", SSHSIG.match(/.{1,70}/g)!.join("\n"));
 const PGP = armor("PGP", "Version: GnuPG v2\n\niBQFBQUFBQUFBQUFBQUFBQUFBQUFBQ==\n=NZ/d");
+// A version 4 signature packet built to RFC 9580's shape: a subpacket is its length, its type and its data.
+const sub = (type: number, data: Buffer | string) => { const d = Buffer.from(data); return Buffer.concat([Buffer.from([d.length + 1, type]), d]); };
+const area = (subs: Buffer[]) => { const a = Buffer.concat(subs); return Buffer.concat([Buffer.from([a.length >> 8, a.length & 255]), a]); };
+const mpi = (bytes: number) => Buffer.concat([Buffer.from([(bytes * 8) >> 8, (bytes * 8) & 255, 0x80]), Buffer.alloc(bytes - 1, 0x5a)]);
+const CREATED = sub(2, Buffer.from([0x69, 0x40, 0, 0])), ISSUER = sub(16, Buffer.alloc(8, 0x11));
+function pgpSig(hashed: Buffer[] = [CREATED], unhashed: Buffer[] = [ISSUER], algo = 1, material = mpi(256)) {
+  const body = Buffer.concat([Buffer.from([4, 0, algo, 8]), area(hashed), area(unhashed), Buffer.from([0xab, 0xcd]), material]);
+  const packet = Buffer.concat([Buffer.from(body.length < 192 ? [0xc2, body.length] : [0xc2, 192 + ((body.length - 192) >> 8), (body.length - 192) & 255]), body]);
+  return armor("PGP", `\n${packet.toString("base64").match(/.{1,64}/g)!.join("\n")}\n=${Buffer.from([crc24(packet) >> 16, (crc24(packet) >> 8) & 255, crc24(packet) & 255]).toString("base64")}`);
+}
+function crc24(b: Buffer) {
+  let c = 0xb704ce;
+  for (const x of b) { c ^= x << 16; for (let k = 0; k < 8; k++) { c <<= 1; if (c & 0x1000000) c ^= 0x1864cfb; } }
+  return c & 0xffffff;
+}
+const sshSig = (namespace: string, reserved: string) =>
+  armor("SSH", Buffer.concat([Buffer.from("SSHSIG"), u32(1), str(Buffer.alloc(51, 7)), str(namespace), str(reserved), str("sha512"), str(Buffer.alloc(83, 9))]).toString("base64").match(/.{1,70}/g)!.join("\n"));
 
 describe("golden: a private remote is one exact repository, and only a real signature is left off a tag", () => {
   test("an exemption never covers another port, path case, scheme, form or ssh user; the record's own forms are listed", () => {
@@ -202,10 +219,10 @@ describe("golden: a private remote is one exact repository, and only a real sign
   });
 
   test("a signature block is left off only when it is exactly an SSH or PGP signature; a term inside a fake one is checked", () => {
-    for (const sig of [SSH, PGP.replace("Version: GnuPG v2\n", ""), PGP.replace("Version: GnuPG v2\n", "").replace("\n=NZ/d", "")]) expect(unsigned(`Rel\n${sig}`)).toBe("Rel\n");
+    for (const sig of [SSH, pgpSig(), pgpSig().replace(/\n=.*\n-----END/, "\n-----END")]) expect(unsigned(`Rel\n${sig}`)).toBe("Rel\n");
     const lines = SSH.split("\n");
-    for (const fake of [armor("SSH", "Alice"), armor("SSH", "AcmeCorp"), armor("PGP", "\nAcmeCorp"), PGP.replace("=NZ/d", "=AAAA"),
-      PGP.replace("\n\n", "\n"), [...lines.slice(0, 2), "QWxpY2U=", ...lines.slice(2)].join("\n"), SSH.replace("U1NIU0lH", "U1NIU0lI"),
+    for (const fake of [armor("SSH", "Alice"), armor("SSH", "AcmeCorp"), armor("PGP", "\nAcmeCorp"), pgpSig().replace(/\n=.*\n-----END/, "\n=AAAA\n-----END"),
+      pgpSig().replace("\n\n", "\n"), [...lines.slice(0, 2), "QWxpY2U=", ...lines.slice(2)].join("\n"), SSH.replace("U1NIU0lH", "U1NIU0lI"),
       armor("PGP", "\nmQENBGD="), SSH + "and after\n", `> ${SSH}`]) expect(unsigned(`Rel\n${fake}`)).toBe(`Rel\n${fake}`);
     expect(unsigned(`Rel\n-----BEGIN PGP SIGNATURE-----\nAs Acme Corp asked\n${SSH}`)).toContain("Acme");
   });
@@ -237,6 +254,26 @@ describe("golden: the review of 267, a signature hides only its own bytes and th
     expect(check("m", unsigned(`Rel\n${signed("Comment: for Acme Corp\n")}`))).toEqual([term(2)]);
     expect(check("m", unsigned(`Rel\n${signed("Version: zorblax7\nComment: x\n")}`))).toEqual([term(4)]);
     expect(check("m", unsigned(`Rel for Zoë\n${signed("Comment: a plain note\n")}`))).toEqual([term(3)]);
-    expect(unsigned(`Rel\n${signed("Comment: a plain note\n")}`)).toBe("Rel\nComment: a plain note\n");
+    const real = pgpSig().replace("-----\n\n", "-----\nComment: for Acme Corp\n\n");
+    expect(unsigned(`Rel\n${real}`)).toBe("Rel\nComment: for Acme Corp\n");
+    expect(check("m", unsigned(`Rel\n${real}`))).toEqual([term(2)]);
+  });
+
+  test("2. a PGP signature carrying a notation or a signer's user id, or an SSH one outside git's namespace, is checked whole", () => {
+    expect(unsigned(`Rel\n${pgpSig()}`)).toBe("Rel\n");
+    expect(unsigned(`Rel\n${pgpSig([CREATED, sub(33, Buffer.alloc(21, 4))], [ISSUER], 22, Buffer.concat([mpi(32), mpi(32)]))}`)).toBe("Rel\n");
+    expect(unsigned(`Rel\n${pgpSig([CREATED], [ISSUER], 27, Buffer.alloc(64, 3))}`)).toBe("Rel\n");
+    const notation = (name: string, value: string) => sub(20, Buffer.concat([Buffer.from([0x80, 0, 0, 0, 0, name.length, 0, value.length]), Buffer.from(name + value)]));
+    for (const sig of [pgpSig([CREATED, notation("note@x.example", "for Acme Corp")]), pgpSig([CREATED], [ISSUER, notation("note@x.example", "for Acme Corp")]),
+      pgpSig([CREATED, sub(28 | 0x80, "Acme Corp <a@x.example>")]), pgpSig([CREATED], [ISSUER, sub(28, "Acme Corp <a@x.example>")])]) {
+      expect(unsigned(`Rel\n${sig}`)).toStartWith(`Rel\n${sig}`);
+      expect(check("m", unsigned(`Rel\n${sig}`))).toContain(term(2));
+    }
+    // Framed packets whose insides aren't a signature's shape are text too: the old fixture, no creation time, short numbers.
+    for (const sig of [PGP, pgpSig([], [ISSUER]), pgpSig([CREATED], [ISSUER], 1, mpi(256).subarray(0, 100)), pgpSig([CREATED], [ISSUER], 99)])
+      expect(unsigned(`Rel\n${sig}`)).toBe(`Rel\n${sig}`);
+    expect(unsigned(`Rel\n${sshSig("git", "")}`)).toBe("Rel\n");
+    for (const sig of [sshSig("file", ""), sshSig("Acme Corp", ""), sshSig("git", "Acme Corp")]) expect(unsigned(`Rel\n${sig}`)).toStartWith(`Rel\n${sig}`);
+    for (const [ns, reserved] of [["Acme Corp", ""], ["git", "Acme Corp"]]) expect(check("m", unsigned(`Rel\n${sshSig(ns, reserved)}`))).toContain(term(2));
   });
 });

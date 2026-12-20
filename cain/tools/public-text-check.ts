@@ -119,7 +119,8 @@ export function readTerms(file: string): TermsText {
 // line, base64 of nothing but whole signature packets, an optional =checksum that must match) or an SSH signature
 // (base64 of one SSHSIG blob read to its last byte). Only the base64 and the checksum line go: a PGP block's armor
 // headers (Comment:, Version:, any) stay, checked as text. Anything else, a quoted header, a fake block, text inside
-// or after one, is checked whole.
+// or after one, is checked whole; and text a signer put inside a signature (a PGP notation or signer's user id, an SSH
+// namespace or reserved field) is added to it decoded, since its base64 shows nothing.
 const ARMOR = /^-----BEGIN (PGP|SSH) SIGNATURE-----\n((?:[^\n]*\n)*?)-----END \1 SIGNATURE-----\n?$/;
 export function unsigned(message: string): string {
   const at = message.lastIndexOf("-----BEGIN ");
@@ -138,18 +139,69 @@ export function unsigned(message: string): string {
   if (!lines.every((l) => /^[A-Za-z0-9+\/=]+$/.test(l)) || !/^[A-Za-z0-9+\/]+={0,2}$/.test(b64)) return message;
   const bytes = Buffer.from(b64, "base64");
   if (bytes.toString("base64") !== b64) return message;
-  const ok = m[1] === "SSH" ? isSshSig(bytes) : isPgpSigs(bytes) && (sum === undefined || Buffer.from(sum, "base64").readUIntBE(0, 3) === crc24(bytes));
-  return ok ? message.slice(0, at) + headers : message;
+  const said: string[] = [];
+  const ok = m[1] === "SSH" ? isSshSig(bytes, said) : isPgpSigs(bytes, said) && (sum === undefined || Buffer.from(sum, "base64").readUIntBE(0, 3) === crc24(bytes));
+  return ok ? message.slice(0, at) + headers : message + said.map((t) => `${t}\n`).join("");
 }
-// SSHSIG: magic, version 1, five length-prefixed fields.
-function isSshSig(b: Buffer): boolean {
+// SSHSIG: magic, version 1, five length-prefixed fields (public key, namespace, reserved, hash, signature), with
+// git's namespace and nothing in the reserved field: anything else could carry text, so the block is checked whole.
+function isSshSig(b: Buffer, said: string[]): boolean {
   if (b.length < 10 || b.toString("latin1", 0, 6) !== "SSHSIG" || b.readUInt32BE(6) !== 1) return false;
   let i = 10;
-  for (let f = 0; f < 5; f++) { if (i + 4 > b.length) return false; i += 4 + b.readUInt32BE(i); }
+  const fields: Buffer[] = [];
+  for (let f = 0; f < 5; f++) {
+    if (i + 4 > b.length) return false;
+    const n = b.readUInt32BE(i);
+    if (i + 4 + n > b.length) return false;
+    fields.push(b.subarray(i + 4, i + 4 + n)); i += 4 + n;
+  }
+  if (fields[1].toString("latin1") === "git" && fields[2].length === 0) return i === b.length;
+  said.push(fields[1].toString("utf8"), fields[2].toString("utf8"));
+  return false;
+}
+// A version 4 signature packet's body read to its last byte: its subpacket areas whole, a creation time among the
+// hashed ones, and the signature's own numbers in the shape its algorithm gives. A notation (subpacket 20) or a
+// signer's user id (28), hashed or not, is text a signer chose: then it isn't left off.
+const SIG_SHAPE: Record<number, number[] | number> = { 1: [1], 3: [1], 17: [2], 19: [2], 22: [2], 27: 64, 28: 114 };
+function isPgpSig(b: Buffer, said: string[]): boolean {
+  if (b.length < 6 || b[0] !== 4) return false;
+  const shape = SIG_SHAPE[b[2]];
+  if (shape === undefined) return false;
+  let i = 4, created = false, chosen = false;
+  for (const hashed of [true, false]) {
+    if (i + 2 > b.length) return false;
+    const end = i + 2 + b.readUInt16BE(i);
+    if (end > b.length) return false;
+    for (i += 2; i < end;) {
+      const o = b[i++];
+      let len: number;
+      if (o < 192) len = o;
+      else if (o < 255) { if (i >= end) return false; len = ((o - 192) << 8) + b[i++] + 192; }
+      else { if (i + 4 > end) return false; len = b.readUInt32BE(i); i += 4; }
+      if (len < 1 || i + len > end) return false;
+      const type = b[i] & 0x7f;
+      if (type === 20 || type === 28) {
+        chosen = true;
+        const d = b.subarray(i + 1, i + len), n = d.length >= 8 ? d.readUInt16BE(4) : -1, v = d.length >= 8 ? d.readUInt16BE(6) : -1;
+        said.push(type === 20 && 8 + n + v === d.length ? `${d.toString("utf8", 8, 8 + n)} ${d.toString("utf8", 8 + n)}` : d.toString("utf8"));
+      }
+      if (type === 2 && hashed && len === 5) created = true;
+      i += len;
+    }
+  }
+  if (chosen || !created || i + 2 > b.length) return false;
+  i += 2;   // the hash's first two bytes
+  if (typeof shape === "number") return i + shape === b.length;
+  for (let n = 0; n < shape[0]; n++) {
+    if (i + 2 > b.length) return false;
+    const bits = b.readUInt16BE(i);
+    i += 2 + Math.ceil(bits / 8);
+    if (bits === 0 || i > b.length) return false;
+  }
   return i === b.length;
 }
-// OpenPGP packets, every one a signature (tag 2) of definite length.
-function isPgpSigs(b: Buffer): boolean {
+// OpenPGP packets, every one a signature (tag 2) of definite length that isPgpSig reads whole.
+function isPgpSigs(b: Buffer, said: string[]): boolean {
   let i = 0;
   while (i < b.length) {
     const h = b[i++];
@@ -168,7 +220,7 @@ function isPgpSigs(b: Buffer): boolean {
       if (!n || i + n > b.length) return false;
       len = b.readUIntBE(i, n); i += n;
     }
-    if (tag !== 2 || len === 0 || i + len > b.length) return false;
+    if (tag !== 2 || len === 0 || i + len > b.length || !isPgpSig(b.subarray(i, i + len), said)) return false;
     i += len;
   }
   return b.length > 0;
