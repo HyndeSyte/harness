@@ -183,8 +183,10 @@ Rules:
    - Origin and return: home, or the neighbouring event's place when the gap is shorter than a
      round trip home, as found. In a tight gap (0.28.9: it holds the round trip as found, not its two
      rounded blocks) he goes straight on when that drive is known and fits (at one place, home and
-     back), and the one block is exactly the gap. Something of his at home in a gap he'd go straight
-     on in sends him by home, with no block over it; a leg he can't make is `Issue(kind=impossible)`.
+     back), and the one block is exactly the gap. Something of his at home wholly inside a gap he'd go
+     straight on in sends him by home, with no block over it; a leg he can't make is
+     `Issue(kind=impossible)`. Something at home over the gap's edge (all day, or from before the last
+     stop ends) changes nothing there.
    - None for online or call events (`drive.is_a_call`), or between two events at the same place
      with less time between them than the round trip home as found.
    - A gap shorter than the drive gives no block and raises `Issue(kind=impossible)`.

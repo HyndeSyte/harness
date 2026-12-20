@@ -736,14 +736,39 @@ def test_something_at_home_between_two_stops_is_never_under_a_drive_block(home_a
         span(p, k(DRIVE_THERE, second, "there")) == (at(14, *there), second.start))
 
 
-def test_something_at_home_running_past_the_next_stops_start_gets_no_block_over_either():
+def _run_blocks(p):
+    return {key: (w.cal, w.start, w.end) for key, w in p.wants.items()
+            if w.role in (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK)}
+
+
+@pytest.mark.parametrize("bank_at", [(11, 29), (11, 50)])          # a tight gap, and one he'd go straight on in
+@pytest.mark.parametrize("home_at", [
+    ((9, 0), (17, 0)),                                                 # working from home all day
+    ((10, 30), (11, 10)),                                              # a contractor there from before the haircut ends
+    ((11, 10), (11, 55)),                                              # one there until after the bank starts
+    ((11, 0), (12, 0)),                                                # the whole gap and past it
+])
+def test_something_at_home_over_a_gaps_edge_leaves_the_gap_as_it_is(bank_at, home_at):
+    """Review round 1, 2: only something at home wholly inside the gap sends him by home. One that starts before the
+    last stop ends or runs past the next one's start leaves the gap as it would be without it: its drive blocks, and
+    no issue saying he can't get home for it or on from it."""
     first = mine("a", "Haircut", at(14, 10), at(14, 11), NEAR_A)
-    second = mine("b", "Bank", at(14, 11, 29), at(14, 12), NEAR_B)
-    home = mine("h", "Plumber", at(14, 11, 10), at(14, 11, 40), HOME)
-    p = _run_near([first, second, home])
-    assert span(p, k(DRIVE_BACK, first, "back")) == (at(14, 11), at(14, 11, 10))
-    assert k(DRIVE_THERE, second, "there") not in p.wants and span(p, k(DRIVE_BACK, second, "back"))
-    assert list(p.issues) == [f"{IMPOSSIBLE}|{second.key}"]
+    second = mine("b", "Bank", at(14, *bank_at), at(14, 13), NEAR_B)
+    home = mine("h", "Working from home", at(14, *home_at[0]), at(14, *home_at[1]), HOME)
+    alone, with_it = _run_near([first, second]), _run_near([first, second, home])
+    assert _run_blocks(with_it) == _run_blocks(alone) and _run_blocks(alone)
+    assert with_it.issues == alone.issues == {}
+
+
+@pytest.mark.parametrize("home_at", [((9, 0), (17, 0)), ((10, 30), (11, 10)), ((11, 5), (11, 30))])
+def test_something_at_home_over_the_edge_of_a_gap_between_two_stops_at_one_place_is_not_said(home_at):
+    """Review round 1, 2, at one place: he stays, and something at home spanning the stops says nothing."""
+    first = mine("a", "Parent meeting", at(14, 10), at(14, 11), SCHOOL)
+    second = mine("b", "Book fair", at(14, 11, 15), at(14, 12), SCHOOL)
+    home = mine("h", "Working from home", at(14, *home_at[0]), at(14, *home_at[1]), HOME)
+    p = run([first, second, home])
+    assert k(DRIVE_BACK, first, "back") not in p.wants and k(DRIVE_THERE, second, "there") not in p.wants
+    assert not p.issues
 
 
 def test_something_at_home_between_two_stops_at_one_place_he_stays_at_is_said():
@@ -769,8 +794,9 @@ def test_a_pickup_keeps_its_gap_when_the_drive_on_from_it_cant_be_made():
 
 @pytest.mark.parametrize("ends", [(8, 25), (8, 30)])
 def test_something_at_home_up_to_a_pickup_leaves_its_drive_home(ends):
-    """Something at home up to (or past) the pickup: its block loses only the way there, the drive home stays, and he
-    is told the pickup's own time. (plan() gives such a pickup to the other parent: _in_the_way.)"""
+    """Something at home up to the pickup: its block loses only the way there, the drive home stays, and he is told
+    the pickup's own time. One past the pickup is over the gap's edge (review round 1, 2): the gap is as without it,
+    one block from the drop-off to the pickup and on home. (plan() gives such a pickup to the other parent.)"""
     from harness import sync_plan as sp
     school = fam("s", "School", at(16, 8), at(16, 8, 25))
     parcel = mine("h", "Parcel delivery", at(16, 8, 12), at(16, *ends), HOME)
@@ -783,6 +809,11 @@ def test_something_at_home_up_to_a_pickup_leaves_its_drive_home(ends):
               [(u(parcel.start), u(parcel.end), parcel)])
     for stop in stops:
         sp._legs(out, stop, Z)
+    if ends > (8, 25):
+        assert span(out, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8))
+        assert span(out, k(SCHOOL_PICK, school, "pick")) == (at(16, 8), at(16, 8, 40))
+        assert not out.issues
+        return
     assert span(out, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8, 12))
     assert span(out, k(SCHOOL_PICK, school, "pick")) == (at(16, *ends), at(16, 8, 40))
     assert [i.detail for i in out.issues.values()] == [

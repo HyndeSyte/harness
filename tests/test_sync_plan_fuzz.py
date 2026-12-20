@@ -2,7 +2,8 @@
 
 A day with no tight gap and nothing at home between two stops is planned exactly as main plans it. On any other
 day: no block is empty or overlaps another or an event where main's didn't, and every minute busy under main is
-busy still, but those strictly between two things at home in one gap between two kept stops (he is at home)."""
+busy still, but those strictly between two things at home in one gap between two kept stops (he is at home).
+Something at home over a gap's edge (from before it, past it, or all day) sends him nowhere: review round 1, 2."""
 from __future__ import annotations
 
 import os
@@ -86,6 +87,13 @@ def _day(rng):
             s = rng.randrange(0, gap - 1)
             home.append((a + timedelta(minutes=s), a + timedelta(minutes=rng.randrange(s + 1, gap + 1))))
             here += 1
+        if rng.random() < 0.2:                     # one over the gap's edge: from before it, past it, or both
+            edge = rng.choice(["before", "past", "both"])
+            s = rng.randrange(0, gap + 1) if edge == "past" else -rng.randrange(1, 90)
+            e = rng.randrange(1, gap + 2) if edge == "before" else gap + rng.randrange(1, 90)
+            home.append((a + timedelta(minutes=s), a + timedelta(minutes=e)))
+    if rng.random() < 0.1:                         # working from home all day
+        home.append((DAY - timedelta(hours=1), DAY + timedelta(hours=10)))
     for i, (s, e) in enumerate(home):
         personal.append(Src(PERSONAL, f"h{i}", "", s, e, False, f"At home {i}", HOME, calendar_name="me"))
     return personal, family, [(s.astimezone(UTC), e.astimezone(UTC)) for s, e in home]
@@ -141,14 +149,17 @@ def test_the_planner_against_mains(seed, monkeypatch):
         def drive(a, b):
             return drives.get(frozenset({a, b}))
 
-        applies, free_ok = False, set()
+        applies, free_ok, by_home = False, set(), []
         for stops in kept:
             for (_, a, pa), (b, _, pb) in zip(stops, stops[1:]):
                 gap = (b - a).total_seconds() / 60
-                inside = sorted((s, e) for s, e in at_home if s < b and e > a)
+                inside = sorted((s, e) for s, e in at_home if a <= s < e <= b)     # wholly inside: by home
                 hb, ho = drive(pa, HOME), drive(HOME, pb)
                 tight = hb is not None and ho is not None and hb + ho <= gap < new._round(hb) + new._round(ho)
                 applies |= bool(inside) or tight
+                by_home += inside
+                # Main's drive back, rounded up, can run past the next stop's start: that overrun isn't his drive.
+                free_ok |= _marks([(b, e) for s, e in old_spans if s == a and e > b])
                 edge = None
                 for s, e in inside:
                     if edge is not None and s > edge:
@@ -163,9 +174,10 @@ def test_the_planner_against_mains(seed, monkeypatch):
         events = [(s.start.astimezone(UTC), s.end.astimezone(UTC)) for s in personal if s.location != HOME]
         if any(e <= s for s, e in new_spans):
             wrong.append(f"an empty block, {what}")
-        if not _over(new_spans, events + at_home) <= _over(old_spans, events + at_home):
+        # Something at home over a gap's edge is like no event: a block may go over it, as main's may.
+        if not _over(new_spans, events + by_home) <= _over(old_spans, events + by_home):
             wrong.append(f"blocks that overlap or go over an event, {what}")
-        lost = _marks(old_spans + events + at_home) - _marks(new_spans + events + at_home)
+        lost = _marks(old_spans + events + by_home) - _marks(new_spans + events + by_home)
         if lost - free_ok:
             wrong.append(f"busy under main, free now at {sorted(lost - free_ok)[:3]}, {what}")
         counted["free at home"] += bool(lost)

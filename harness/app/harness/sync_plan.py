@@ -28,8 +28,9 @@ Two things the spec leaves open, settled here:
     that drive is known and fits (at one place, home and back), and the one block is exactly the gap,
     so nothing he is out for shows free. Otherwise he goes by home, and the drive there never starts
     before the previous stop's drive back ends (0.28.1): it is cut short (or left out).
-  * Something of his at home is no stop, but in a gap he'd go straight on (or stay) in he goes by home
-    for it (0.28.9), and no block goes over it. A leg shorter than its drive raises an impossible issue.
+  * Something of his at home is no stop, but when it lies wholly inside a gap he'd go straight on (or stay)
+    in he goes by home for it (0.28.9), and no block goes over it; one over the gap's edge changes nothing.
+    A leg shorter than its drive raises an impossible issue.
     A run's block starts no earlier than its end: a pickup keeps its drive home after it.
   * School runs go on for the school days of this week and next only (0.28.3: his rule of Nov 28,
     family_gmail.school_horizon, the one the old copier kept): from this Monday at midnight up to, not
@@ -413,7 +414,9 @@ def _chain(stops: list[_Stop], issues: "_Issues", home: str, drive: Callable[[st
         here = same_place(prev.place, stop.place)
         home_back, home_out = lookup(prev.place, home), lookup(home, stop.place)
         round_trip = None if home_back is None or home_out is None else home_back + home_out
-        busy = sorted((x for x in at_home if x[0] < stop.start and x[1] > prev.end), key=lambda x: (x[0], x[2].key))
+        # Only what lies wholly inside the gap sends him by home: one over its edge (a day working from home, a
+        # contractor there from before the last stop ends) leaves the gap as it would be without it.
+        busy = sorted((x for x in at_home if prev.end <= x[0] < x[1] <= stop.start), key=lambda x: (x[0], x[2].key))
         if here and (round_trip is None or gap < round_trip):
             prev.back, stop.there = 0, 0                   # he stays where he is
             if busy and round_trip is not None:
