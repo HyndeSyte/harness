@@ -397,3 +397,78 @@ def test_an_appointment_moved_close_to_drop_off_and_back_patches_both_blocks_in_
         key=lambda x: x[1])
     settle(w, 10)
     assert _since(w, n) == wrote
+
+
+def _step(w, move, want):
+    """Make the change, settle, and check the blocks: none stale or doubled, and a further settle writes nothing."""
+    n = len(w.g.writes)
+    move()
+    settle(w, 5)
+    assert blocks(w) == want
+    now = _ids(w)
+    wrote = _since(w, n)
+    settle(w, 10)
+    assert _since(w, n) == wrote, "a further settle writes nothing"
+    assert not store(w).open_health(), [h.detail for h in store(w).open_health()]
+    return wrote, now
+
+
+def test_two_appointments_at_one_place_moved_across_the_round_trip_both_ways(w):
+    """0.28.8 through the engine, two appointments at the hall (10 minutes from home each way: the round trip takes
+    20, its two blocks 30). 40 minutes apart he goes home with both blocks; 25, a tight gap, he goes home and back
+    and the one drive there fills it; 15, under the round trip, he stays with no drive. Moved down and back up
+    again, each block is patched in place or taken off and brought back under its old id, never doubled."""
+    wire(w)
+    d = TOMORROW
+    w.g.put(timed("a1", "Stretch class", at(d, 10), at(d, 11), location=HALL))
+    w.g.put(timed("b1", "Book fair", at(d, 11, 40), at(d, 12, 30), location=HALL))
+    activate(w)
+    ends = [(THERE, at(d, 9, 45), at(d, 10)), (BACK, at(d, 12, 30), at(d, 12, 45))]
+    roomy = [ends[0], (BACK, at(d, 11), at(d, 11, 15)), (THERE, at(d, 11, 25), at(d, 11, 40)), ends[1]]
+    tight = [ends[0], (THERE, at(d, 11), at(d, 11, 25)), ends[1]]
+    stay = ends
+    assert blocks(w) == roomy
+    ids = _ids(w)
+    back_a, there_b = ids[roomy[1]], ids[roomy[2]]
+    for minute, want in ((25, tight), (15, stay), (25, tight), (40, roomy)):
+        wrote, now = _step(w, lambda: _move(w, "b1", at(d, 11, minute), at(d, 12, 30)), want)
+        assert set(now.values()) <= {ids[roomy[0]], back_a, there_b, ids[roomy[3]]}
+        assert {i for _, i in wrote} <= {back_a, there_b}
+        if minute == 25:
+            assert now[tight[1]] == there_b
+    assert _ids(w) == ids
+
+
+def test_something_at_home_added_moved_and_taken_off_in_a_tight_gap(w):
+    """0.28.8 through the engine: a class at the clinic, then an eye test at the hall 25 minutes after (a tight gap:
+    he goes straight on, one drive there from 11:00). A delivery at home from 11:10 to 11:13 is put in the gap: he
+    goes by home for it, the drive back stops when it begins and the drive there starts when it ends. Moved to
+    11:12, both blocks follow it in place. Taken off, the one drive there is the whole gap again and the drive back
+    comes off. Nothing stale or doubled, and a further settle writes nothing."""
+    wire(w)
+    d = TOMORROW
+    w.g.put(timed("a1", "Stretch class", at(d, 10), at(d, 11), location=CLINIC))
+    w.g.put(timed("b1", "Eye test", at(d, 11, 25), at(d, 12, 30), location=HALL))
+    activate(w)
+    ends = [(THERE, at(d, 9, 45), at(d, 10)), (BACK, at(d, 12, 30), at(d, 12, 45))]
+    straight = [ends[0], (THERE, at(d, 11), at(d, 11, 25)), ends[1]]
+    assert blocks(w) == straight
+    ids = _ids(w)
+    there_b = ids[straight[1]]
+
+    def by_home(start, end):
+        return [ends[0], (BACK, at(d, 11), start), (THERE, end, at(d, 11, 25)), ends[1]]
+
+    wrote, now = _step(w, lambda: w.g.put(timed("h1", "Parcel delivery", at(d, 11, 10), at(d, 11, 13), location=HOME)),
+                       by_home(at(d, 11, 10), at(d, 11, 13)))
+    assert now[(THERE, at(d, 11, 13), at(d, 11, 25))] == there_b
+    back_a = now[(BACK, at(d, 11), at(d, 11, 10))]
+    assert [m for m, i in wrote if i == back_a] == ["POST"]
+    assert [m for m, i in wrote if i == there_b] in (["PATCH"], ["PUT"])
+    wrote, now = _step(w, lambda: _move(w, "h1", at(d, 11, 12), at(d, 11, 14)), by_home(at(d, 11, 12), at(d, 11, 14)))
+    assert (now[(BACK, at(d, 11), at(d, 11, 12))], now[(THERE, at(d, 11, 14), at(d, 11, 25))]) == (back_a, there_b)
+    assert sorted(i for _, i in wrote) == sorted([back_a, there_b]) and {m for m, _ in wrote} <= {"PATCH", "PUT"}
+    wrote, now = _step(w, lambda: w.g.cancel("h1"), straight)
+    assert now[straight[1]] == there_b
+    assert ("DELETE", back_a) in wrote and {i for _, i in wrote} == {back_a, there_b}
+    assert not [t for t in w.told if "No time" in t]

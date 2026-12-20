@@ -836,17 +836,18 @@ def test_a_straight_on_block_is_exactly_the_gap_to_the_second():
     assert k(DRIVE_BACK, first, "back") not in p.wants
 
 
-@pytest.mark.parametrize("home_at,back,there", [
-    ((8, 21), (11, 8), (11, 21)),       # he can go home for it (7 minutes each way): blocks fitted around it
-    ((3, 21), (11, 3), (11, 21)),       # he can't be home by its start: left as it is, the drive back stops there
-    ((8, 26), (11, 8), (11, 26)),       # he can't get to the bank from its end in 7: left as it is
-    ((0, 29), None, None),              # it fills the gap: no drive block at all
-    ((12, 14), (11, 12), (11, 14)),     # the drive back, rounded to 15, would run into it: it stops at its start
+@pytest.mark.parametrize("home_at,back,there,late", [
+    ((8, 21), (11, 8), (11, 21), ()),               # he can go home for it (7 minutes each way): blocks fitted around it
+    ((3, 21), (11, 3), (11, 21), ("h",)),           # he can't be home by its start: the drive back stops there, he is told
+    ((8, 26), (11, 8), (11, 26), ("b",)),           # he can't get to the bank from its end in 7: he is told
+    ((0, 29), None, None, ("h", "b")),              # it fills the gap: no drive block at all, and neither leg fits
+    ((12, 14), (11, 12), (11, 14), ()),             # the drive back, rounded to 15, would run into it: it stops at its start
 ])
-def test_something_at_home_between_two_stops_is_never_under_a_drive_block(home_at, back, there):
+def test_something_at_home_between_two_stops_is_never_under_a_drive_block(home_at, back, there, late):
     """0.28.8, after review: 7 minute drives home and out and 3 between the two places, 29 minutes between the stops:
     with nothing at home he goes straight on. With something at home in the gap he goes by home, whether he can
-    make it or not, and no drive block goes over it."""
+    make it or not, and no drive block goes over it. A leg with less time than its 7 minute drive is never silent:
+    he can't be home in time for the plumber ("h"), or can't get to the bank ("b"), and is told."""
     first = mine("a", "Haircut", at(14, 10), at(14, 11), NEAR_A)
     second = mine("b", "Bank", at(14, 11, 29), at(14, 12), NEAR_B)
     home = mine("h", "Plumber", at(14, 11) + timedelta(minutes=home_at[0]), at(14, 11) + timedelta(minutes=home_at[1]),
@@ -855,7 +856,7 @@ def test_something_at_home_between_two_stops_is_never_under_a_drive_block(home_a
     blocks = _drives(p)
     assert _no_overlap(blocks) and all(s < e for s, e in blocks), blocks
     assert not [x for x in blocks if x[0] < home.end and x[1] > home.start], blocks
-    assert not p.issues
+    assert sorted(p.issues) == sorted(f"{IMPOSSIBLE}|personal|{uid}|" for uid in late)
     got_back = span(p, k(DRIVE_BACK, first, "back")) if k(DRIVE_BACK, first, "back") in p.wants else None
     got_there = span(p, k(DRIVE_THERE, second, "there")) if k(DRIVE_THERE, second, "there") in p.wants else None
     assert got_back == ((at(14, 11), at(14, *back)) if back else None)
@@ -864,14 +865,88 @@ def test_something_at_home_between_two_stops_is_never_under_a_drive_block(home_a
 
 def test_something_at_home_between_a_drop_off_and_a_pickup_close_together_is_never_under_a_run():
     """The school day of 25 minutes again, with a parcel at home from 8:08 to 8:13 (in time for the pickup, 10
-    minutes away): the drop-off's drive home stops when it begins, the pickup's block starts when it ends."""
+    minutes away): the drop-off's drive home stops when it begins, the pickup's block starts when it ends. The
+    drive home from the school takes 10 minutes and he has 8: he can't be home for it, and is told."""
     school = fam("s", "School", at(16, 8), at(16, 8, 25))
     parcel = mine("h", "Parcel delivery", at(16, 8, 8), at(16, 8, 13), HOME)
     p = run([parcel], [school], {school.key: "school"}, now=DEC_14)
     assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8, 8))
     assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 8, 13), at(16, 8, 40))
-    assert _apart(p) and not p.issues
+    assert _apart(p)
+    assert list(p.issues) == [f"{IMPOSSIBLE}|{parcel.key}"]
+    assert p.issues[f"{IMPOSSIBLE}|{parcel.key}"].detail == (
+        "No time to get home for Parcel delivery on Wed Dec 16 at 8:08 AM: the drive from the school drop-off "
+        "takes 10 minutes, and there are 8 minutes between.")
 
+
+
+def test_something_at_home_between_two_stops_at_one_place_he_stays_at_is_said():
+    """Two appointments at the school's address 15 minutes apart, under the 20 minute round trip home: he stays, with
+    no drive block, and the delivery at home between them is left clear. He can't be home for it, and is told."""
+    first = mine("a", "Parent meeting", at(14, 10), at(14, 11), SCHOOL)
+    second = mine("b", "Book fair", at(14, 11, 15), at(14, 12), SCHOOL)
+    parcel = mine("h", "Parcel delivery", at(14, 11, 5), at(14, 11, 10), HOME)
+    p = run([first, second, parcel])
+    assert k(DRIVE_BACK, first, "back") not in p.wants and k(DRIVE_THERE, second, "there") not in p.wants
+    assert list(p.issues) == [f"{IMPOSSIBLE}|{parcel.key}"]
+    assert p.issues[f"{IMPOSSIBLE}|{parcel.key}"].detail == (
+        "No time to get home for Parcel delivery on Mon Dec 14 at 11:05 AM: the drive home from Parent meeting and "
+        "back to Book fair takes 20 minutes, and there are 15 minutes between.")
+
+
+def test_a_pickup_keeps_its_gap_when_the_drive_on_from_it_cant_be_made():
+    """Three stops: a school day of 25 minutes (a tight gap at one place: the pickup's block holds all of it), then
+    a delivery at home from 8:28 to 8:40 and a class at the clinic at 8:45. Neither leg by home fits (3 minutes for
+    the 10 minute drive home, 5 for the 20 minute drive on): he is told of both, no block goes over the delivery,
+    and the school day's gap stays covered."""
+    school = fam("s", "School", at(16, 8), at(16, 8, 25))
+    parcel = mine("h", "Parcel delivery", at(16, 8, 28), at(16, 8, 40), HOME)
+    pt = mine("pt", "PT", at(16, 8, 45), at(16, 9, 30), CLINIC)
+    p = run([parcel, pt], [school], {school.key: "school"}, now=DEC_14)
+    assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8))
+    assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 8), at(16, 8, 28))
+    assert span(p, k(DRIVE_THERE, pt, "there")) == (at(16, 8, 40), at(16, 8, 45))
+    assert _covered(p, at(16, 8), at(16, 8, 25)) and _apart(p), _runs_and_drives(p)
+    assert not [x for x in _runs_and_drives(p) if x[0] < parcel.end and x[1] > parcel.start]
+    assert sorted(p.issues) == sorted([f"{IMPOSSIBLE}|{parcel.key}", f"{IMPOSSIBLE}|{pt.key}"])
+    assert p.issues[f"{IMPOSSIBLE}|{pt.key}"].detail == (
+        "No time to get to PT on Wed Dec 16 at 8:45 AM: the drive from home takes 20 minutes, and there are 5 "
+        "minutes between.")
+
+
+def test_something_at_home_running_past_the_next_stops_start_gets_no_block_over_either():
+    """The haircut, then a plumber at home from 11:10 to 11:40, past the bank's start at 11:29: the drive back
+    stops at the plumber, no drive there is written (it would start after the bank does), and he is told."""
+    first = mine("a", "Haircut", at(14, 10), at(14, 11), NEAR_A)
+    second = mine("b", "Bank", at(14, 11, 29), at(14, 12), NEAR_B)
+    home = mine("h", "Plumber", at(14, 11, 10), at(14, 11, 40), HOME)
+    p = _run_near([first, second, home])
+    assert span(p, k(DRIVE_BACK, first, "back")) == (at(14, 11), at(14, 11, 10))
+    assert k(DRIVE_THERE, second, "there") not in p.wants
+    assert not [x for x in _drives(p) if x[0] < max(home.end, second.end) and x[1] > home.start], _drives(p)
+    assert list(p.issues) == [f"{IMPOSSIBLE}|{second.key}"]
+    assert p.issues[f"{IMPOSSIBLE}|{second.key}"].detail.endswith("is no time between.")
+
+
+def test_legs_write_no_run_from_after_its_moment_and_keep_a_pickups_gap():
+    """_legs on its own, for what _chain can leave: a run whose way there would start at or after its moment gets
+    no block (nothing goes over what he has at home), and a pickup that holds a whole gap keeps it though its way
+    on has failed."""
+    from harness import sync_plan as sp
+    school = fam("s", "School", at(16, 8), at(16, 8, 25))
+    utc = lambda x: x.astimezone(UTC)                                      # noqa: E731
+    for kind, moment in ((sp.DROP, at(16, 8)), (sp.PICK, at(16, 8, 25))):
+        for since in (moment, moment + timedelta(minutes=5)):
+            stop = sp._Stop(kind, utc(moment), utc(moment), SCHOOL, school, "the run", there=15, back=15,
+                            since=utc(since))
+            out = sp.Plan()
+            sp._legs(out, stop, Z)
+            assert out.wants == {}, (kind, since)
+    pick = sp._Stop(sp.PICK, utc(at(16, 8, 25)), utc(at(16, 8, 25)), SCHOOL, school, "the school pickup", there=0,
+                    back=sp._FAIL, since=utc(at(16, 8)))
+    out = sp.Plan()
+    sp._legs(out, pick, Z)
+    assert [(w.start, w.end) for w in out.wants.values()] == [(utc(at(16, 8)), utc(at(16, 8, 25)))]
 
 SUNDAY_NIGHT = Cfg(name="Dane", tz=TZ, home=HOME, work_days=frozenset({6}), work_start=time(0),
                    work_end=time(1, 30), school_place=SCHOOL)

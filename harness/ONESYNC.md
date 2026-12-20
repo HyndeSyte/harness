@@ -193,7 +193,9 @@ Rules:
    - Something of his at home in a gap he would go straight on in (0.28.8): he goes by home, whether
      he can make it or not, and no drive block goes over it. The drive back ends when it begins, the
      drive there starts when the last one ends, and the two fill the rest of the gap. (A gap that
-     holds both blocks keeps the 0.28.7 rule.)
+     holds both blocks keeps the 0.28.7 rule.) A leg with less time than its drive, home before it or
+     on after it, raises `Issue(kind=impossible)`, and so does something at home between two stops at
+     one place he stays at. A run whose way there would start at or after its moment gets no block.
    - A gap shorter than the drive gives no block and raises `Issue(kind=impossible)`.
    - A drive there never starts before the previous stop's drive back ends (0.28.1): rounded up to
      the quarter hour, the two can be longer than the gap, so the drive there is cut short, or left

@@ -6,8 +6,10 @@ pickup, drive times that are short, long or not known, and things at home betwee
   * no two blocks overlap and no block goes over a real event (an appointment he drives to, or something at
     home between two stops), but in a minute where 0.28.7's blocks did the same: 0.28.8 leaves its rule alone
     where he goes home with both blocks, or a drive isn't known, and those days are counted, not failed;
-  * the minutes he shows busy (his blocks, his appointments and what he has at home) are at least 0.28.7's,
-    but for the minutes between two things at home in one gap, now left free, where he is at home.
+  * every minute he showed busy under 0.28.7 (his blocks, his appointments and what he has at home) he shows busy
+    still, compared minute by minute, but for the minutes strictly between two things at home inside one gap
+    between two stops the planner kept (where he is at home, now left free). A school run that stays a stop
+    splits the gap: the minutes around it are not exempt.
 Every day that differs from 0.28.7 any other way fails the test, and is listed. Seeded and bounded: fast in CI."""
 from __future__ import annotations
 
@@ -101,17 +103,6 @@ def _spans(p) -> list[tuple[datetime, datetime]]:
     return sorted((w.start, w.end) for w in p.wants.values() if w.cal == PERSONAL and w.role in BLOCKS)
 
 
-def _minutes(spans) -> float:
-    total, edge = 0.0, None
-    for s, e in sorted(spans):
-        if edge is not None and s < edge:
-            s = edge
-        if e > s:
-            total += (e - s).total_seconds() / 60
-            edge = e if edge is None else max(edge, e)
-    return total
-
-
 def _utc(x: datetime) -> datetime:
     return x.astimezone(UTC)
 
@@ -138,25 +129,39 @@ def _over(spans, events) -> set[datetime]:
     return bad | (seen & _marks(events))
 
 
-def _between_home(home, events) -> list[tuple[datetime, datetime]]:
-    """The minutes between two things at home with no appointment between them: he is at home, and 0.28.8 leaves
-    them free. (A school run between them may have gone to the other parent, so they can be in one gap.)"""
-    out = []
-    at_home = sorted((_utc(s), _utc(e)) for gap in home for s, e in gap)
-    for (_, e), (s, _) in zip(at_home, at_home[1:]):
-        if s > e and not any(a < s and b > e for a, b in events):
-            out.append((e, s))
+def _between_home(kept: list[list[tuple[datetime, datetime]]], at_home) -> set[datetime]:
+    """The minutes strictly between two things at home inside one gap between two stops the planner kept (the
+    stops _chain was given): he is at home, and 0.28.8 leaves them free. A school run that went to the other
+    parent is no stop, so the things at home on either side of it are in one gap; one that stays splits it."""
+    out: set[datetime] = set()
+    for stops in kept:
+        for (_, a), (b, _) in zip(stops, stops[1:]):
+            inside = sorted((s, e) for s, e in at_home if s < b and e > a)
+            edge = None
+            for s, e in inside:
+                if edge is not None and s > edge:
+                    out |= _marks([(edge, s)])
+                edge = e if edge is None else max(edge, e)
     return out
 
 
 @pytest.mark.parametrize("seed", range(4))
-def test_the_planner_against_0_28_7(seed):
+def test_the_planner_against_0_28_7(seed, monkeypatch):
     rng = random.Random(8_288 + seed)
     wrong: list[str] = []
     counted = {"kept from 0.28.7": 0, "more busy": 0, "free between two things at home": 0, "same": 0}
+    kept: list[list[tuple[datetime, datetime]]] = []
+    chain = new_plan._chain
+
+    def recording(stops, *args, **kw):
+        kept.append([(s.start, s.end) for s in stops])
+        return chain(stops, *args, **kw)
+
+    monkeypatch.setattr(new_plan, "_chain", recording)
     for n in range(DAYS // 4):
         drives = _drives(rng)
         personal, family, home = _day(rng)
+        kept.clear()
         new = _spans(_plan(new_plan, personal, family, drives))
         was = _spans(_plan(old, personal, family, drives))
         events = [(_utc(s.start), _utc(s.end)) for s in personal if s.location != HOME]
@@ -170,12 +175,13 @@ def test_the_planner_against_0_28_7(seed):
         if not bad_new <= bad_old:
             wrong.append(f"blocks that overlap or go over an event at {sorted(bad_new - bad_old)[:3]}, {what}")
         counted["kept from 0.28.7"] += bool(bad_new)
-        busy_new, busy_old = _minutes(new + events + at_home), _minutes(was + events + at_home)
-        if busy_new < busy_old - 1e-6:
-            if _minutes(new + events + at_home + _between_home(home, events)) < busy_old - 1e-6:
-                wrong.append(f"{busy_old - busy_new:.1f} busy minutes fewer than 0.28.7, {what}")
+        busy_new, busy_old = _marks(new + events + at_home), _marks(was + events + at_home)
+        lost = busy_old - busy_new
+        if lost:
+            if lost - _between_home(kept, at_home):
+                wrong.append(f"busy under 0.28.7, free now, at {sorted(lost)[:3]} ({len(lost)} minutes), {what}")
             counted["free between two things at home"] += 1
-        elif busy_new > busy_old + 1e-6:
+        elif busy_new != busy_old:
             counted["more busy"] += 1
         else:
             counted["same"] += 1
