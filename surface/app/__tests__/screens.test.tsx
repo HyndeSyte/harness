@@ -502,6 +502,18 @@ describe("raised, flat and tinted", () => {
     for (const id of ["motion-row", "row-F2", "tile-outdoors"]) expect(fill(id)).not.toEqual(rgb(light.accentSoft));
   });
 
+  test("an outlined answer is edged in the accent itself, and a long question steps down a size", () => {
+    const { unmount } = show(<Home />);
+    expect(rgb(look("need-F1-ask").borderTopColor)).toEqual(rgb(light.accent));
+    expect(screen.getByTestId("need-F1-heading").style.fontSize).toBe("28px");
+    unmount();
+    const long = "Should Cain find a sight-in slot this week, or wait until the new scope is mounted?";
+    set({ ...fixture(), asks: { F1: { ...FIXTURE_ASKS.F1, question: long } } });
+    show(<Home />);
+    expect(text("need-F1-heading")).toBe(long);
+    expect(screen.getByTestId("need-F1-heading").style.fontSize).toBe("22px");
+  });
+
   test("the Updated line keeps its full strength while it updates, and its mark has a shape for fresh and one for stale", () => {
     mockState = { ...mockState, refreshing: true };
     const { unmount } = show(<Home />);

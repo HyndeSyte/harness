@@ -2,11 +2,11 @@
 // state, the state mark, item rows, the Needs you card and the area tiles. One rule orders every one of
 // them: what it is first, where it stands next, its state and proof on the last line.
 import type { ReactNode } from "react";
-import { Linking, StyleSheet, View } from "react-native";
+import { Linking, StyleSheet, View, useWindowDimensions } from "react-native";
 import type { Area } from "../../../shared/v4";
 import { MOVE_LABEL, NOT_MOVING, areaName, isMoving, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, Move, Row } from "../snapshot";
-import { RADII, SPACE, TAP_MAIN, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
+import { RADII, READ_AT, SPACE, TAP_MAIN, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
@@ -156,6 +156,11 @@ const sentences = (...lines: (string | null)[]) =>
     .map((l) => (/[.?!]$/.test(l.trim()) ? l.trim() : `${l.trim()}.`))
     .join(" ");
 
+// A card's question is large in the serif; one longer than QUESTION_LONG characters steps down to the
+// lede size, so a long question doesn't push its answer off the first screen.
+export const QUESTION_LONG = 60;
+export const questionSize = (q: string) => (q.length > QUESTION_LONG ? "lede" : "title");
+
 // A thing that needs him: where it is from, its title (or Cain's question), what Cain needs from him,
 // where it stands, and two answers. The card opens the item's sheet; the buttons open the message to Cain.
 export function NeedCard({
@@ -176,6 +181,9 @@ export function NeedCard({
   // What Cain needs from him, in the item's own words (its waits line); nothing is said that the
   // snapshot doesn't carry.
   const question = item.waits?.trim() || null;
+  // On a phone the answers stack, the answer first, each the card's width; from the reading width up they
+  // share a row.
+  const stack = useWindowDimensions().width < READ_AT;
   return (
     <View
       role="group"
@@ -184,7 +192,9 @@ export function NeedCard({
       style={needCard(theme)}
     >
       <Press onPress={() => onOpen(item)} label={sentences(heading, question, item.status)} hint="Opens where it stands" testID={`need-${item.id}-open`} style={styles.cardBody}>
-        <T variant="title">{heading}</T>
+        <T variant={questionSize(heading)} testID={`need-${item.id}-heading`}>
+          {heading}
+        </T>
         {question ? (
           <T variant="callout" testID={`need-${item.id}-question`}>
             {question}
@@ -197,19 +207,19 @@ export function NeedCard({
           {toDoLine(item, now)}
         </T>
       </Press>
-      <View style={styles.acts}>
+      <View style={[styles.acts, stack ? styles.stack : null]} testID={`need-${item.id}-acts`}>
         <Press
           onPress={() => onTalk(item, ask?.replyText)}
           label={ask ? ask.reply : `Answer Cain about ${item.title}`}
           testID={`need-${item.id}-answer`}
-          containerStyle={styles.first}
+          containerStyle={stack ? undefined : styles.first}
           style={[styles.btn, { backgroundColor: theme.accent }]}
         >
           <T variant="bodyStrong" color={theme.onAccent}>
             {ask?.reply ?? "Answer Cain"}
           </T>
         </Press>
-        <Press onPress={() => onTalk(item)} label={`Ask Cain about ${item.title}`} testID={`need-${item.id}-ask`} containerStyle={styles.other} style={[styles.btn, styles.second, { borderColor: theme.accentLine }]}>
+        <Press onPress={() => onTalk(item)} label={`Ask Cain about ${item.title}`} testID={`need-${item.id}-ask`} containerStyle={stack ? undefined : styles.other} style={[styles.btn, styles.second, { borderColor: theme.accent }]}>
           <T variant="subheadStrong">Ask Cain</T>
         </Press>
       </View>
@@ -242,7 +252,7 @@ export function WaitCard({
       testID={`wait-${id}`}
       style={needCard(theme)}
     >
-      <T variant="title">{wait.text}</T>
+      <T variant={questionSize(wait.text)}>{wait.text}</T>
       <T variant="footnote" color={theme.muted} testID={`wait-${id}-line`}>
         {waitLine(wait.posted, now)}
       </T>
@@ -254,7 +264,7 @@ export function WaitCard({
           hint="Opens the message in Discord, where you tap your answer"
           testID={`wait-${id}-open`}
           containerStyle={styles.first}
-          style={answerable ? [styles.btn, styles.second, { borderColor: theme.accentLine }] : [styles.btn, { backgroundColor: theme.accent }]}
+          style={answerable ? [styles.btn, styles.second, { borderColor: theme.accent }] : [styles.btn, { backgroundColor: theme.accent }]}
         >
           <T variant="subheadStrong" color={answerable ? theme.ink : theme.onAccent}>
             Open in Discord
@@ -331,9 +341,10 @@ export const styles = StyleSheet.create({
   list: { gap: SPACE.sm },
   cardBody: { gap: SPACE.sm },
   need: { borderRadius: RADII.need, padding: SPACE.lg + SPACE.xs, gap: SPACE.lg },
-  // A card's answers fill its width: the answer itself (filled) and a quiet outline. On a phone they don't
-  // fit side by side, so each wraps to a row of its own, the answer first; on a wider card they share one.
+  // A card's answers fill its width: the answer itself (filled) and a quiet outline, whose edge is the
+  // accent at full strength (a control's boundary reads at 3:1 or better against the card's tint).
   acts: { flexDirection: "row", flexWrap: "wrap", gap: SPACE.sm },
+  stack: { flexDirection: "column", flexWrap: "nowrap" },
   first: { flexGrow: 1, flexBasis: 240 },
   other: { flexGrow: 1, flexBasis: 140 },
   btn: { borderRadius: RADII.row, paddingVertical: 10, paddingHorizontal: SPACE.lg, alignItems: "center", justifyContent: "center", width: "100%", minHeight: TAP_MAIN },

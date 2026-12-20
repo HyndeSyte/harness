@@ -70,6 +70,17 @@ describe("Home's layout by window width", () => {
     expect(tile * perRow + 8 * (perRow - 1)).toBeLessThanOrEqual(side);
   });
 
+  // The answer and Ask Cain stack on a phone by rule (a column, the answer first, neither given a width of
+  // its own), and share a row from the reading width up.
+  test.each([[320, "column"], [390, "column"], [779, "column"], [780, "row"], [1100, "row"]])("at %i points a card's answers lie in a %s", (w, dir) => {
+    show(w);
+    const acts = screen.getByTestId("need-F1-acts");
+    expect(getComputedStyle(acts).flexDirection).toBe(dir);
+    expect(Array.from(acts.children).map((n) => n.getAttribute("data-testid"))).toEqual(["need-F1-answer", "need-F1-ask"]);
+    const basis = getComputedStyle(screen.getByTestId("need-F1-answer")).flexBasis;
+    expect(basis === "240px").toBe(dir === "row");
+  });
+
   test("the talk bar follows Home's column on a desktop, and the reading column elsewhere", () => {
     const left = () => px(getComputedStyle(screen.getByRole("navigation")).left);
     show(1400);

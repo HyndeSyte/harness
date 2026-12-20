@@ -1021,6 +1021,9 @@ cd surface/worker/workerd && bun install --frozen-lockfile --ignore-scripts && b
 cd surface/app && bun run test && bun run typecheck
 ```
 
+The app's tests need `TZ=UTC` (dates and clock times are checked as written): `bun run test` and
+`npm test` set it; a bare `jest` in another time zone fails them.
+
 The exporter's tests include **the strict-mode regression corpus** (`export/corpus.test.ts`):
 every row of the fixture record, exported alone under `--strict`'s rules, must come out as
 `export/fixtures/strict-corpus.json` says (`pass`, `excluded`, or `fail:` with the reason:

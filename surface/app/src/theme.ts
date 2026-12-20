@@ -21,10 +21,12 @@ export interface Theme {
   line: string;
   lineRaised: string;
   soft: string;
+  // Never under text (faint and accent fail on it): the skeleton's bars and the sheet's handle only.
   soft2: string;
   accent: string;
   accentSoft: string;
-  // The hairline round the Needs you card: the accent, thinned.
+  // The hairline round the Needs you card: the accent, thinned. Decoration only (a card's edge, a rule),
+  // never a control's boundary: an outlined button's edge is the accent itself.
   accentLine: string;
   onAccent: string;
   ok: string;

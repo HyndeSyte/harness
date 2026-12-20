@@ -27,6 +27,26 @@ describe.each([["light", light], ["dark", dark]] as [string, Theme][])("%s theme
   });
 });
 
+// A control's boundary reads at 3:1 or better against what it sits on (WCAG 1.4.11): the outlined button
+// on the Needs you card is edged in the accent, on the accent's soft fill.
+test.each([["light", light], ["dark", dark]] as [string, Theme][])("an outlined control's edge is at least 3:1 on its surface, %s", (_n, t) => {
+  expect(ratio(t.accent, t.accentSoft)).toBeGreaterThanOrEqual(3);
+});
+
+// soft2 fails for faint and accent text, so it is never a surface text sits on: outside the theme it is
+// only the skeleton's bars and the sheet's handle.
+test("soft2 is never under text", () => {
+  const fs = require("fs") as typeof import("fs");
+  const path = require("path") as typeof import("path");
+  const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(d, e.name)] : []));
+  const src = path.join(__dirname, "..", "src");
+  const uses = walk(src)
+    .filter((f) => path.basename(f) !== "theme.ts")
+    .flatMap((f) => fs.readFileSync(f, "utf8").split("\n").filter((l) => l.includes("soft2")));
+  expect(uses.length).toBe(2);
+  for (const l of uses) expect(/height: 18, borderRadius: 8|handleIndicatorStyle/.test(l)).toBe(true);
+});
+
 // A state reads without its colour: each of the four has a mark of its own shape.
 test("each state has its own colour and its own mark", () => {
   for (const t of [light, dark]) {
