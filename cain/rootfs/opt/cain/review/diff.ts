@@ -264,7 +264,10 @@ export function diffBody(diff: string, termsText: TermsText, room = DIFF_ROOM, w
     const shown = kept.filter((f) => !out.includes(f));
     const text = [head(out), ...shown.map((f) => f.text)].join("\n") + "\n";
     if (text.length <= room) {
-      if (!shown.some((f) => f.kind === "code" && HUNK.test(f.text + "\n"))) throw new Error("the diff part keeps no code hunk, so it shows no code to review");
+      // Cain 0.31.1: a cut of a held document has no code hunk. In the cut check (whole: nothing is left out, or it
+      // threw above) its docs hunks are what the seat checks, under the same checks below as code.
+      const hunk = (kind: Kind) => shown.some((f) => f.kind === kind && HUNK.test(f.text + "\n"));
+      if (!hunk("code") && !(o.whole && hunk("docs"))) throw new Error("the diff part keeps no code hunk, so it shows no code to review");
       // Round 2: the part as it reads with git's markers off is checked too.
       const c = [clean(text), clean(text.replace(/^[+\- \\]/gm, ""))].find((r) => !r.ok) ?? { ok: true as const };
       if (!c.ok && o.whole) throw new PartialDiff(`the cut diff still fails the privacy check (${c.why.join("; ")}), so part of it would be hidden`);
