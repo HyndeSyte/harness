@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.9
+
+- **A copy you asked for on Family follows its event.** When you ask Cain to move or take off one of your events on your Gmail calendar, the copy you asked Harness to put on Family (titled with your name) now moves or goes with it in the same change. Before, only copies Harness made on its own followed.
+- **Asking again finishes a copy left behind.** If your event moved but Family refused its copy's move, asking for the same move again moves only the copy. A copy left at its old end time counts as behind too, never as "already at that time".
+- **Only the copy itself follows.** A Family event counts as the copy only when it is tied to your event (moved together before, or your copy's exact title) and is at your event's times, or Harness's own change moved your event from there and stopped before the copy. Never a series, and a change you name on Family touches Family only. If more than one Family event could be the copy, none is changed and you are told.
+
 ## 0.28.8
 
 - **All mail from the USDA farm-program mailing list is skipped, whatever its subject.** That was already so since 0.28.5; this says it plainly. It covers every email that list sends, enrollment deadlines and reminders included, so none of them makes a card or a calendar entry. Mail from a person at a USDA office still comes through. Skipped mail is listed on Harness's status page.
