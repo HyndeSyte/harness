@@ -1083,7 +1083,7 @@ export const RESUME_UNSAVED = "Cain's side couldn't save that, so his Build and 
 
 // A pull request as GitHub has it now: its head, and whether it's still open (null
 // when that couldn't be told), and whether it was merged.
-export interface Pull { head: string | null; open: boolean | null; merged?: boolean }
+export interface Pull { head: string | null; open: boolean | null; merged?: boolean; branch?: string }   // branch: its head branch (0.32.0)
 
 // The link's own line on a Ship card, from GitHub, as it was before 0.11.0: what a card
 // shows when the new lines can't be built.

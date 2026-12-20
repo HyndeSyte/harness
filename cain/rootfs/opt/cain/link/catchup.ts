@@ -23,6 +23,7 @@ export type Clash = { a: string; b: string; paths: string[] };
 const PULL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)$/;
 const SHA = /^[0-9a-f]{40}$/;
 const BRANCH = /^claude\/[A-Za-z0-9._-]+$/;
+const HEADED = new Set<Event>(["ready", "card", "tapped", "start", "end", "landed", "installed"]);
 
 // One change as its lines leave it. waiting: made ready or carded, and not landed, held or dropped since.
 export type Change = { pr: string; head?: string; branch?: string; waiting: boolean; state?: "waiting" | "held" | "dropped" | "landed"; ready?: number; card?: number; tapped?: number;
@@ -98,8 +99,9 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
     if (l.event === "main") { moved = Math.max(moved, t); continue; }
     const c = changes.get(l.pr) ?? { pr: l.pr, waiting: false, runs: [], events: [] };
     changes.set(l.pr, c);
-    if (l.head && (l.event !== "end" || l.result === "ok")) c.head = l.head;
-    if (l.branch) c.branch = l.branch;
+    // Review round 2, point 1: a head or branch is taken only from a line whose head GitHub vouched for (a command
+    // checked it with the link's own read) or the link's own card, tap and landing; never a held or drop line.
+    if (HEADED.has(l.event) && (l.event !== "end" || l.result === "ok")) { if (l.head) c.head = l.head; if (l.branch) c.branch = l.branch; }
     // Review round 1, point 9: ready and card keep the first time of each waiting period (a repeat doesn't move
     // it); fresh is the newest, for whether it is behind main.
     if (l.event === "ready" || l.event === "card") {
@@ -227,7 +229,7 @@ export interface WaitingDeps {
   main?: () => Promise<string | null>;                            // main's sha on GitHub now (null: no answer)
   runId?: () => string;                                           // a new catch-up's id (the tests' own)
 }
-export type Pull = { head: string; state: "open" | "closed"; merged: boolean };
+export type Pull = { head: string; state: "open" | "closed"; merged: boolean; branch?: string };
 
 export class Waiting {
   constructor(private d: WaitingDeps) {}
@@ -372,17 +374,27 @@ export class Waiting {
     const { changes } = this.state();
     const c = changes.get(pr);
     const keep = (l: Partial<Line>) => this.d.log.add({ at: new Date(now).toISOString(), pr, ...l } as Line);
+    // Review round 2, point 1: every head is GitHub's. A head or branch named is kept only when it is the pull request's
+    // head (and head branch) as the link's own GitHub read has it now; a pull request that read doesn't know, or a head
+    // or branch that doesn't match, is refused. held and drop keep none (changesOf takes no head from them).
+    const vouch = async (): Promise<{ p?: Pull; no?: string }> => {
+      const p = this.d.pull ? await this.d.pull(pr).catch(() => null) : null;
+      if (!p) return { no: "GitHub's answer for that pull request couldn't be read, so its head can't be checked: try again in a minute" };
+      if (head && p.head !== head) return { no: `${head} isn't that pull request's head on GitHub (its head is ${p.head}): run it with the head as it is now` };
+      if (branch && p.branch !== branch) return { no: `${branch} isn't that pull request's branch on GitHub${p.branch ? ` (its branch is ${p.branch})` : ""}` };
+      return { p };
+    };
     try {
       switch (what) {
         case "ready": {
           if (!head) return { status: "refused", said: "ready takes --head, the head its review stands for" };
           // Review round 1, point 4: kept only as the pull request's actual head, read with the link's own GitHub read.
-          const p = this.d.pull ? await this.d.pull(pr).catch(() => null) : null;
-          if (!p) return { status: "refused", said: "GitHub's answer for that pull request couldn't be read, so its head can't be checked: try again in a minute" };
-          if (p.merged || p.state !== "open") return { status: "refused", said: "that pull request isn't open on GitHub, so it doesn't wait to ship" };
-          if (p.head !== head) return { status: "refused", said: `${head} isn't that pull request's head on GitHub (its head is ${p.head}): run ready with the head its review stands for, as it is now` };
+          const v = await vouch();
+          if (v.no) return { status: "refused", said: v.no };
+          if (v.p!.merged || v.p!.state !== "open") return { status: "refused", said: "that pull request isn't open on GitHub, so it doesn't wait to ship" };
           keep({ event: "ready", ...extra });
-          const others = [...changes.values()].filter((x) => x.waiting && x.pr !== pr);
+          // Review round 2, point 1: the clash read fetches only heads GitHub still has for their pull requests.
+          const others = await this.alive([...changes.values()].filter((x) => x.waiting && x.pr !== pr));
           const { found, unchecked } = await this.clashed([{ pr, head, waiting: true }, ...others]);
           const mine = found.filter((x) => x.a === pr || x.b === pr);
           const ranked = order([{ pr, head, waiting: true, ready: now }, ...others], this.d.atCap).map((x) => x.pr);
@@ -396,6 +408,7 @@ export class Waiting {
           if (c?.state === "held" || c?.state === "dropped" || c?.state === "landed")
             return { status: "refused", said: `It is ${c.state}, so it isn't caught up: a change that waits again starts with keeper.sh change ready.` };
           if (c && !(await this.live(c))) return { status: "refused", said: "It no longer waits (GitHub says it closed or merged, or its head moved on), so it isn't caught up." };
+          if (head || branch) { const v = await vouch(); if (v.no) return { status: "refused", said: v.no }; }
           const busy = [...changes.values()].filter((x) => x.pr !== pr && running(x, now));
           if (busy.length >= CATCHUPS_AT_ONCE)
             return { status: "refused", said: `${busy.length} catch-ups run now (${busy.map((x) => x.pr).join(", ")}): start this one when one of them ends; that end's answer names it.` };
@@ -414,6 +427,7 @@ export class Waiting {
           if (runId !== (c.run.id ?? "") || c.run.end) return { status: "stale", said: `Run ${runId.slice(0, 20)} isn't a catch-up of it that still runs (it was replaced, or already ended): nothing changed.` };
           if (result === "ok" && !head) return { status: "refused", said: "an ok end takes --head, the caught-up head" };
           if (result === "failed" && !why) return { status: "refused", said: "a failed end takes --why, in a few plain words" };
+          if (result === "ok" || branch) { const v = await vouch(); if (v.no) return { status: "refused", said: v.no }; }
           const capped = this.d.atCap(pr) === true;
           // A change at its cap whose catch-up failed is held in the same write: it can't be caught up by hand.
           // Main moved while it ran (a landing since its start, or GitHub's main isn't the one it caught up with): it is
@@ -435,12 +449,13 @@ export class Waiting {
           return { status: "ok", said: `Kept: its catch-up failed. Tell him now, in one line, that ${short(pr)} couldn't catch up with main (${why}) and what you do next: ${step}.${nextLine}` };
         }
         case "installed":
+          if (head || branch) { const v = await vouch(); if (v.no) return { status: "refused", said: v.no }; }
           keep({ event: "installed", ...extra });
           return { status: "ok", said: "Kept: installed." };
         case "held": {
           if (!why) return { status: "refused", said: "held takes --why, in a few plain words" };
           // Held already, with nothing since that made it wait again: the line is said again, nothing is written twice.
-          if (c?.state !== "held") keep({ event: "held", ...extra, why });
+          if (c?.state !== "held") keep({ event: "held", why });
           return { status: "ok", said: `Kept: held. Tell him now, in one line, that ${short(pr)} is held at its review round cap (${why}) and what happens next: a cut of what the finding is about, as a Build, and one cut check (Outside reviews); nothing is his to do.` };
         }
         case "drop":

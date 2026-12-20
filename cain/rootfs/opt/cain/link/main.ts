@@ -197,7 +197,7 @@ async function pullNow(pr: string): Promise<Pull | null> {
       const j: any = await r.json();
       const head = String(j?.head?.sha ?? "");
       return { head: /^[0-9a-f]{40}$/.test(head) ? head : null, open: j?.state === "open" ? true : j?.state === "closed" ? false : null,
-        merged: j?.merged === true };
+        merged: j?.merged === true, ...(typeof j?.head?.ref === "string" ? { branch: j.head.ref } : {}) };
     }
   } catch { /* fall back to the refs */ }
   try {
@@ -254,7 +254,7 @@ async function changePull(pr: string): Promise<PullNow | null> {
   if (!p || p.repo.toLowerCase() !== SHIP_REPO.toLowerCase()) return null;
   const r = await pullNow(pr);
   if (!r?.head || typeof r.open !== "boolean") return null;
-  return { head: r.head.toLowerCase(), state: r.open ? "open" : "closed", merged: r.merged === true };
+  return { head: r.head.toLowerCase(), state: r.open ? "open" : "closed", merged: r.merged === true, ...(r.branch ? { branch: r.branch } : {}) };
 }
 
 // The install-time self-check of the review cap's and usage guard's files (0.16.0, round 2,

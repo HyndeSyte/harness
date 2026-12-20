@@ -25,7 +25,7 @@ function waitingAt(o: { now: { t: number }; cap?: string[]; clash?: Clash[] | nu
   const auto: Record<string, Pull> = {};
   const command = w.command.bind(w);
   w.command = async (b: any) => {
-    if (!o.pulls && b?.head && (b.what === "ready" || (b.what === "end" && b.result === "ok"))) auto[b.pr] = { head: b.head, state: "open", merged: false };
+    if (!o.pulls && b?.head && (b.what === "ready" || (b.what === "end" && b.result === "ok"))) auto[b.pr] = { head: b.head, state: "open", merged: false, ...(b.branch ? { branch: b.branch } : {}) };
     // An end that names no run ends its newest start (review round 1, point 6, is tested with the run named).
     if (b?.what === "end" && b.run === undefined) b = { ...b, run: log.read().filter((l) => l.pr === b.pr && l.event === "start").pop()?.run };
     return command(b);
@@ -453,12 +453,13 @@ describe("each catch-up is a run of its own", () => {
   });
 
   test("an end must name its run; a stale or replaced run's end changes nothing", async () => {
-    const { w, log, now } = setup();
+    const { w, log, now, pulls } = setup();
     await w.command({ what: "ready", pr: pr(6), head: SHA1 });
     await w.command({ what: "start", pr: pr(6) });
     expect((await w.command({ what: "end", pr: pr(6), result: "ok", head: SHA2 })).said).toContain("takes --run");
     now.t += 3 * 3_600_000;                                            // run1 is lost; run2 replaces it
     expect((await w.command({ what: "start", pr: pr(6) })).run).toBe("run2");
+    pulls[pr(6)] = { head: SHA2, state: "open", merged: false };       // its catch-up's head, on GitHub
     const before = log.read().length;
     expect((await w.command({ what: "end", pr: pr(6), result: "ok", head: SHA2, run: "run1" })).status).toBe("stale");
     expect(log.read()).toHaveLength(before);
@@ -601,5 +602,72 @@ describe("change show", () => {
     const s = w.show();
     expect(s.changes).toHaveLength(30);
     expect(s.said).toBe("40 waiting (the newest 30 of 40 changes listed).");
+  });
+});
+
+// Review round 2, point 1: every head is GitHub's.
+describe("every head kept is GitHub's", () => {
+  const at = () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const pulls: Record<string, Pull | null> = { [pr(6)]: { head: SHA1, state: "open", merged: false, branch: "claude/six" } };
+    const seen: string[][] = [];
+    const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
+    const log = changeLog(file, () => {});
+    let n = 0;
+    const w = new Waiting({ log, now: () => now.t, atCap: () => false, pull: async (p) => pulls[p] ?? null, runId: () => `run${++n}`,
+      clashes: async (heads) => { seen.push(heads.map((h) => h.head)); return { found: [], unread: [] }; } });
+    return { now, pulls, log, w, seen };
+  };
+
+  test("start with a head or branch that isn't the pull request's, or a pull request GitHub can't tell, is refused", async () => {
+    const { w, log, pulls } = at();
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    const n = log.read().length;
+    expect((await w.command({ what: "start", pr: pr(6), head: SHA2 })).said).toContain(`${SHA2} isn't that pull request's head on GitHub`);
+    expect((await w.command({ what: "start", pr: pr(6), branch: "claude/other" })).said).toContain("claude/other isn't that pull request's branch on GitHub (its branch is claude/six)");
+    expect((await w.command({ what: "start", pr: pr(9), head: SHA1 })).said).toContain("couldn't be read");
+    expect(log.read()).toHaveLength(n);
+    expect((await w.command({ what: "start", pr: pr(6), head: SHA1, branch: "claude/six" })).status).toBe("started");
+  });
+
+  test("an ok end keeps its head only when it is GitHub's", async () => {
+    const { w, log, pulls } = at();
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    await w.command({ what: "start", pr: pr(6) });
+    expect((await w.command({ what: "end", pr: pr(6), run: "run1", result: "ok", head: SHA2 })).status).toBe("refused");
+    pulls[pr(6)] = null;
+    expect((await w.command({ what: "end", pr: pr(6), run: "run1", result: "ok", head: SHA2 })).said).toContain("couldn't be read");
+    expect(log.read().filter((l) => l.event === "end")).toEqual([]);
+    pulls[pr(6)] = { head: SHA2, state: "open", merged: false, branch: "claude/six" };
+    expect((await w.command({ what: "end", pr: pr(6), run: "run1", result: "ok", head: SHA2 })).said).toContain("Kept: caught up");
+  });
+
+  test("installed keeps a head only when it is GitHub's", async () => {
+    const { w, log, pulls } = at();
+    pulls[pr(6)] = { head: SHA1, state: "closed", merged: true, branch: "claude/six" };
+    expect((await w.command({ what: "installed", pr: pr(6), head: SHA2 })).status).toBe("refused");
+    expect(log.read()).toEqual([]);
+    expect((await w.command({ what: "installed", pr: pr(6), head: SHA1 })).status).toBe("ok");
+  });
+
+  test("a held or drop line's head is never taken, so the clash read never fetches it", async () => {
+    const { w, log, seen, pulls } = at();
+    pulls[pr(7)] = { head: SHA3, state: "open", merged: false };
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    log.add({ at: new Date().toISOString(), event: "held", pr: pr(6), head: SHA4 });
+    log.add({ at: new Date().toISOString(), event: "drop", pr: pr(6), head: SHA4 });
+    expect(changesOf(log.read()).changes.get(pr(6))!.head).toBe(SHA1);
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    await w.command({ what: "held", pr: pr(6), head: SHA4, why: "x" });
+    expect(log.read().pop()!.head).toBeUndefined();
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    await w.command({ what: "ready", pr: pr(7), head: SHA3 });
+    expect(seen.flat()).not.toContain(SHA4);
+    // A waiting change whose head moved on GitHub is not fetched by another's ready.
+    pulls[pr(6)] = { head: SHA2, state: "open", merged: false };
+    pulls[pr(8)] = { head: SHA4, state: "open", merged: false };
+    seen.length = 0;
+    await w.command({ what: "ready", pr: pr(8), head: SHA4 });
+    expect(seen.flat()).not.toContain(SHA1);
   });
 });
