@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.32.0
+
+- Second part of "nothing stalls": Cain's record keeper can now track an item that waits on someone outside, such as a company you wrote to. Nothing changes in what you see yet, and nothing is sent anywhere by this version: the mail reading, the sending and the screens come in later parts.
+- Handing an item to an outside party needs proof of the request: the mail log's own record of the message that went to them on your approval. The keeper takes the party's addresses from that message, never from Cain's word, and gives Cain a dated promise to chase it, at most 14 days out. A promise that was already missed stays missed.
+- A reminder to them is only ever a draft until you tap Approve. One reminder at a time per request. Your tap counts for exactly the messages you were shown. If the request moved on since, or the tap names something you weren't shown, the tap is not used: the reason is recorded, the question is shown again as the same question, and it needs a new tap.
+- Right before a reminder would go, the keeper reads mail fresh. Any message from them you haven't acknowledged holds it, automatic replies included, and so does mail that can't be read or a draft that changed since you approved it. A held reminder waits on you, stays out of Cain's overdue count, and counts once a day toward what is asked of you, however often it is held.
+- Who counts as "them": anything in the request's own thread, their known addresses, their own domain, and a reply from elsewhere that cites the request (a ticket system). A shared domain such as a free mail provider matches by exact address only. Someone new in the thread joins the known addresses only when you tap on their message.
+- "Treat this sender as automatic" stops only that sender's mail that is marked automatic by its own header, outside the thread, after your mark. Anything else from them still holds.
+- No reply ends anything by itself. Only your "This is the answer" tap, or your Release tap, ends the wait. "Seen" acknowledges messages and ends nothing. "Drop this nudge" cancels a reminder and keeps waiting.
+- A reply that turns out to have arrived before a reminder went, even if it was logged hours later, marks that reminder as "sent as a reply arrived".
+
 ## 0.31.0
 
 - First part of "nothing stalls": Cain's record keeper now holds commitments. Each open item can hold promises, each a typed step with a due date, who it waits on (you or Cain) and a class fixed when it is made. Nothing changes in what you see yet: your site, the morning message and the freeze come in later parts.

@@ -11,6 +11,8 @@
 import { createHash } from "node:crypto";
 import { SURFACE_FILE, lineProblem, surfaceLines } from "../surface/export/lib.ts";
 
+import { keepWaiting, onRelease, planWaiting, waitOpProblem, type Dependency, type MailLog, type WaitEnv } from "./waiting.ts";
+
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 
 export type Op =
@@ -27,8 +29,14 @@ export type Op =
   | { op: "note"; item: string; text: string }                        // anyone, any item: kept for its holder
   // Commitments (docs/design/nothing-stalls.md, part 1): state/commitments.json, the keeper's own.
   | { op: "commit"; item: string; step: StepIn; due: string; waits: Party; redates?: string; reason?: string }
-  | { op: "keep"; item: string; commitment: string; evidence: EvidenceIn }
-  | { op: "commit-release"; item: string; commitment: string; tap: string };   // his tap only: the link's record of it
+  | { op: "keep"; item: string; commitment: string; evidence: EvidenceIn; next?: string }   // next: a kept chase's next chase date
+  | { op: "commit-release"; item: string; commitment: string; tap: string }    // his tap only: the link's record of it
+  // Waiting on a third party (part 2, record/waiting.ts): hand an item to a party, ask him to approve a
+  // nudge (a draft), record what he is shown of the party's replies, and his tap on one of those asks.
+  | { op: "hand"; item: string; party: string; request: string; chase: string }
+  | { op: "nudge"; item: string; dep: string; draft: string }
+  | { op: "replies"; item: string; dep: string }
+  | { op: "tap"; item: string; dep: string; message: string };
 
 export type Request = {
   id: string;          // unique; the receipt Dane or Cain can look up
@@ -173,7 +181,7 @@ export function parseRequest(raw: string): { req?: Request; error?: string } {
   if (!Array.isArray(j.ops) || j.ops.length === 0 || j.ops.length > 50) return { req, error: "change needs 1 to 50 ops" };
   for (const o of j.ops) {
     if (!o || typeof o !== "object") return { req, error: "an op must be an object" };
-    if (["take", "pass", "release", "renew", "row", "row-add", "row-close", "note", "commit", "keep", "commit-release"].includes(o.op)) {
+    if (["take", "pass", "release", "renew", "row", "row-add", "row-close", "note", "commit", "keep", "commit-release", ...WAIT_OPS].includes(o.op)) {
       if (typeof o.item !== "string" || !ITEM.test(o.item)) return { req, error: `${o.op}: needs an item id, like P33` };
       o.item = o.item.toUpperCase();   // p33 and P33 are one item, with one hold
       const why = itemOpProblem(o);
@@ -218,6 +226,8 @@ function itemOpProblem(o: any): string | null {
     case "keep":
     case "commit-release":
       return commitOpProblem(o);
+    case "hand": case "nudge": case "replies": case "tap":
+      return waitOpProblem(o);
     case "note": {
       if (typeof o.text !== "string" || !o.text.trim()) return `note ${o.item}: needs text`;
       if (o.text.length > MAX_NOTE_TEXT) return `note ${o.item}: over ${MAX_NOTE_TEXT} characters`;
@@ -552,9 +562,11 @@ export function shortDate(at: Date, tz = "America/New_York"): string {
 // with evidence the keeper checks itself, or released by the owner's tap; an outstanding one past
 // its date is missed (overdue), whether its item is open or closed. Nothing else clears it: not a
 // note, not a re-date (a new commitment that names the one it re-dates), not closing the item.
-// Not in this part: waiting on a third party, chases, approvals and replies (section 3), gates
-// opening (5), the freeze (6), the exporter, site and digest (9), the sweep and the dead-man check.
+// Waiting on a third party, chases, approvals and replies (section 3) are in record/waiting.ts.
+// Not built yet: gates opening (5), the freeze (6), the exporter, site and digest (9), the sweep and
+// the dead-man check.
 export const COMMITMENTS_PATH = "state/commitments.json";
+const WAIT_OPS = ["hand", "nudge", "replies", "tap"];
 export type Party = "owner" | "assistant";
 // The typed steps (section 2). The keeper checks two from its own records today: a gate closed (the
 // record itself) and an owner answer (the link's record of his tap or his message). An outcome
@@ -562,13 +574,18 @@ export type Party = "owner" | "assistant";
 // a later part, so it is refused for now. next-named is the keeper's own, made only by a release
 // that leaves an open item with nothing outstanding, and kept only on his Done tap, like an outcome:
 // naming another commitment never clears it.
-export type StepType = "gate-closed" | "owner-answer" | "outcome-recorded" | "next-named";
-export type StepIn = { type: StepType; text: string; gate?: string; question?: string };
-export type EvidenceIn = { type: "gate-closed" } | { type: "owner-answer"; message: string } | { type: "owner-tap"; message: string };
+// chase and nudge-send are the keeper's own too (section 3): made when an item is handed to a third party
+// and when he approves a nudge, each naming its dependency.
+export type StepType = "gate-closed" | "owner-answer" | "outcome-recorded" | "next-named" | "chase" | "nudge-send";
+export type StepIn = { type: StepType; text: string; gate?: string; question?: string; dep?: string };
+export type EvidenceIn = { type: "gate-closed" } | { type: "owner-answer" | "owner-tap" | "ask-sent" | "message-sent"; message: string };
 export type Evidence =
   | { type: "gate-closed"; gate: string }                                   // the gate's row is in Done
   | { type: "owner-answer"; message: string; via: "tap" | "words"; label?: string }
-  | { type: "owner-tap"; message: string; label: string };
+  | { type: "owner-tap"; message: string; label: string }
+  | { type: "ask-sent"; message: string; check: { at: string; replies: number; nudge: string } }   // a chase: the ask went to him; the keeper's own check
+  | { type: "message-sent"; message: string }                              // the mail log's record of the approved nudge
+  | { type: "answer"; message: string; reply: string };                    // his "this is the answer" tap on a listed reply
 export type Commitment = {
   id: string; item: string; step: StepIn; due: string;     // due: YYYY-MM-DD, the end of that day in his time zone
   waits: Party; class: Party;                               // class: fixed when made, never changed
@@ -577,8 +594,10 @@ export type Commitment = {
   redates?: string; reason?: string;                        // a re-date: the commitment it follows, and why
   kept?: { at: string; evidence: Evidence; late: boolean };
   released?: { at: string; message: string };
+  held?: { at: string; why: string };                       // a held send waits on him: out of the overdue count
 };
-export type Commitments = { format: 1; next: number; enforced?: boolean; list: Commitment[] };
+export type Commitments = { format: 1; next: number; enforced?: boolean; list: Commitment[];
+  deps?: Dependency[]; charges?: { key: string; day: string }[] };   // section 3: dependencies, and asks charged to his day
 // What the keeper last saw of the store, kept in its own /data state: once the store has existed, a
 // missing or shrunken one is unreadable, never a fresh empty store.
 export type StoreSeen = { next: number; count: number };
@@ -627,8 +646,9 @@ export function commitOpProblem(o: any): string | null {
   const e = o.evidence;
   if (!e || typeof e !== "object" || Array.isArray(e)) return `${at}: needs evidence`;
   if (e.type === "gate-closed") return Object.keys(e).length === 1 ? null : `${at}: gate-closed evidence is the record itself; it carries nothing`;
-  if (e.type === "owner-answer" || e.type === "owner-tap")
+  if (e.type === "owner-answer" || e.type === "owner-tap" || e.type === "ask-sent")
     return typeof e.message === "string" && SNOWFLAKE.test(e.message) && Object.keys(e).length === 2 ? null : `${at}: ${e.type} evidence names the Discord id of the ask he answered`;
+  if (e.type === "message-sent") return typeof e.message === "string" && /^[\x21-\x7e]{1,200}$/.test(e.message) && Object.keys(e).length === 2 ? null : `${at}: message-sent evidence names the mail log's id of the sent message`;
   if (e.type === "next-named") return `${at}: naming the next commitment doesn't keep one; it is kept on his Done tap (owner-tap)`;
   return `${at}: evidence type must be gate-closed, owner-answer or owner-tap`;
 }
@@ -658,6 +678,7 @@ export function parseCommitments(text: string | null, seen?: StoreSeen | null): 
       || !["outstanding", "kept", "released"].includes(c.state) || Number.isNaN(Date.parse(c.made))) return null;
   }
   if (new Set(j.list.map((c: Commitment) => c.id)).size !== j.list.length) return null;
+  if (j.deps !== undefined && !(Array.isArray(j.deps) && j.deps.every((d: any) => d && typeof d.id === "string" && Array.isArray(d.acked) && Array.isArray(d.past)))) return null;
   if (seen && (j.next < seen.next || j.list.length < seen.count)) return null;
   return j as Commitments;
 }
@@ -690,7 +711,8 @@ export function commitmentState(c: Commitment, now: Date, tz = "America/New_York
 export type Overdue = { count: number; at: string; list: { id: string; item: string; due: string; class: Party; days: number; text: string }[] };
 export function overdue(s: Commitments, now: Date, tz = "America/New_York"): Overdue {
   const today = dayOf(now, tz);
-  const list = s.list.filter((c) => isOverdue(c, now, tz)).sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : a.id.localeCompare(b.id)))
+  // A held send (section 3) waits on him: it is not in the count.
+  const list = s.list.filter((c) => isOverdue(c, now, tz) && !c.held).sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : a.id.localeCompare(b.id)))
     .map((c) => ({ id: c.id, item: c.item, due: c.due, class: c.class, text: c.step.text,
       days: Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${c.due}T00:00:00Z`)) / 86_400_000) }));
   return { count: list.length, at: now.toISOString(), list };
@@ -806,6 +828,7 @@ export type PlanContext = {
   link?: LinkRecords;     // the link's records, for his answers and taps (commitments); null: unreadable
   relink?: () => LinkRecords;   // read the link's records again (a tap logged after the round's read)
   storeSeen?: StoreSeen | null; // what the keeper last saw of the commitments store (its /data state)
+  mail?: MailLog;         // the mail log's records (section 3); null: unreadable
 };
 export type Plan =
   | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean }
@@ -929,7 +952,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       continue;
     }
 
-    if (o.op === "commit" || o.op === "keep" || o.op === "commit-release") {
+    if (o.op === "commit" || o.op === "keep" || o.op === "commit-release" || WAIT_OPS.includes(o.op)) {
       const id = o.item, h = holds[id];
       if (h && h.holder !== sender) return refused(heldBy(id));
       const pend = current(PENDING_PATH);
@@ -939,7 +962,15 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       if (store === null) return rejected(`${storeWhy(tree.read(COMMITMENTS_PATH), ctx.storeSeen)}; nothing is changed until it can be read`);
       const s = store;
       if (h) touched.add(id);
-      if (o.op === "commit") {
+      // The link's own record of one message, read once more when it isn't there yet.
+      const wenv: WaitEnv = { s, item: id, open, at, iso, tz, mail: ctx.mail ?? null, tap: (m) => {
+        if ((!link || !link.messages[m]) && !reread && ctx.relink) { reread = true; link = ctx.relink(); }
+        return link ? link.messages[m] : null;
+      } };
+      if (o.op !== "commit" && o.op !== "keep" && o.op !== "commit-release") {
+        const r = planWaiting(o, wenv);
+        if (r) return r.retry ? conflict(r.why) : rejected(r.why);
+      } else if (o.op === "commit") {
         if (!open) return conflict(`${id} isn't an open row in ${PENDING_PATH}; a commitment is made only on an open item`);
         const today = dayOf(at, tz);
         if (o.due < today) return rejected(`commit ${id}: due ${o.due} has already passed`);
@@ -971,17 +1002,22 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
           c.state = "released";
           c.released = { at: iso, message: o.tap };
           released.add(id);
+          onRelease(s, c, o.tap, at, tz);
         } else {
           const e = o.evidence;
           let ev: Evidence;
           // The keeper's "name the next step" is kept like an outcome: only on his Done tap.
-          const want = ({ "gate-closed": "gate-closed", "owner-answer": "owner-answer", "outcome-recorded": "owner-tap", "next-named": "owner-tap" } as Record<string, string>)[c.step.type];
+          const want = ({ "gate-closed": "gate-closed", "owner-answer": "owner-answer", "outcome-recorded": "owner-tap", "next-named": "owner-tap", chase: "ask-sent", "nudge-send": "message-sent" } as Record<string, string>)[c.step.type];
           if (e.type !== want) return rejected(`keep ${id}: ${c.id} promised ${c.step.type}, kept only with ${want ?? "no"} evidence`);
           if (e.type === "gate-closed") {
             const g = c.step.gate!;
             if (pendOpen.has(g) || !inDone(pend, g)) return rejected(`keep ${id}: its gate ${g} isn't closed in the record (a row in Done)`);
             gates.push({ c: c.id, item: id, gate: g });
             ev = { type: "gate-closed", gate: g };
+          } else if (e.type === "ask-sent" || e.type === "message-sent") {
+            const r = keepWaiting(c, o, wenv);
+            if ("why" in r) return r.retry ? conflict(`keep ${id}: ${r.why}`) : rejected(`keep ${id}: ${r.why}`);
+            ev = r.ev;
           } else {
             if (e.type === "owner-answer" && !c.step.question) return rejected(`keep ${id}: ${c.id} names no question, so no answer is bound to it; re-date it with its question`);
             const used = usedMessage(s, e.message);
@@ -1105,7 +1141,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       // (every one, once the migration has written) still holds one. His release is never refused for
       // it: the keeper names an assistant commitment, due the next day in his time, to name the next.
       const items = new Set([...changedBetween(origOpen, now), ...[...everOpen].filter((id) => now.has(id) && !origOpen.has(id)),
-        ...(req.ops ?? []).filter((o: any) => ["commit", "keep", "commit-release"].includes(o.op)).map((o: any) => o.item as string)]);
+        ...(req.ops ?? []).filter((o: any) => ["commit", "keep", "commit-release", ...WAIT_OPS].includes(o.op)).map((o: any) => o.item as string)]);
       for (const id of items) {
         if (!now.has(id) || outstanding(id).length) continue;
         if (!s.enforced && !s.list.some((c) => c.item === id)) continue;

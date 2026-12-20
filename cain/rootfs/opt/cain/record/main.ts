@@ -16,12 +16,14 @@ import { parseRequest, plan, hygiene, hygieneReport, clean, expired, idleMs, hol
   COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, migrationDryRun, storeWhy,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
+import { parseMail, type MailLog } from "./waiting.ts";
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
   branch: string; token?: string; hygieneAt: string; tz: string; now?: () => Date;
   holds?: string;   // the keeper's own copy of the holds; default /data/record-holds.json (next to the queue)
   link?: string;    // the link's records, for his answers and taps (commitments); default /data/link/state.json
+  mail?: string;    // the mail log, for waiting on a third party (record/waiting.ts); default /data/mail/log.json
 };
 
 const MAX_RAW = 1_000_000;
@@ -167,6 +169,13 @@ export function linkRecords(cfg: Config): LinkRecords {
   const text = (f: string) => { try { return lstatSync(f).isFile() ? readFileSync(f, "utf8") : null; } catch { return null; } };
   const r = linkRead(text(p), text(`${p}.2`));
   return r.state ? { messages: r.state.messages as Record<string, any> } : null;
+}
+
+// The mail log's own records, read only (record/waiting.ts). null when it isn't there or can't be read as a
+// log: whatever needs it is then a conflict, sent again later.
+export function mailRecords(cfg: Config): MailLog {
+  const p = cfg.mail ?? "/data/mail/log.json";
+  try { return lstatSync(p).isFile() ? parseMail(readFileSync(p, "utf8")) : null; } catch { return null; }
 }
 
 // One file at one revision, read by git: its text; null only when the revision's tree confirms the path
@@ -406,9 +415,10 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       const undo = () => { git(cfg, ["checkout", "--quiet", "--", "."]); git(cfg, ["clean", "-qfd", "--", "areas", "state", "archive", "rules", "projects", "reviews"]); };
       // His answers and taps, as the link recorded them, read once a round that has requests, and again
       // (relink) when one isn't there yet: a tap logged after this round's read.
-      let link: LinkRecords | undefined;
+      let link: LinkRecords | undefined, mail: MailLog | undefined;
       const ctx = (at: Date) => ({ at, holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null,
-        get link() { return link === undefined ? (link = linkRecords(cfg)) : link; }, relink: () => (link = linkRecords(cfg)) });
+        get link() { return link === undefined ? (link = linkRecords(cfg)) : link; }, relink: () => (link = linkRecords(cfg)),
+        get mail() { return mail === undefined ? (mail = mailRecords(cfg)) : mail; } });
       const outcomeOf = (req: Request, at: Date) => ({ id: req.id, from: clean(req.from, 80), kind: req.kind, summary: clean(req.summary, 200), at: at.toISOString() });
       // A planned change: its files, then its holds. A failed write, the holds' included,
       // undoes this request only; the others stand.
@@ -707,6 +717,7 @@ if (import.meta.main) {
     tz: process.env.CHECKIN_TZ ?? "America/New_York",
     holds: process.env.RECORD_HOLDS ?? "/data/record-holds.json",
     link: process.env.RECORD_LINK_STATE ?? "/data/link/state.json",
+    mail: process.env.RECORD_MAIL_LOG ?? "/data/mail/log.json",
   };
   delete process.env.RECORD_TOKEN;   // kept only in cfg, handed to git per call
   if (!cfg.token) {

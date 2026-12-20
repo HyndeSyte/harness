@@ -27,6 +27,12 @@
 #     | {"type": "owner-answer", "message": "<his answered ask's Discord id>"}
 #     | {"type": "owner-tap", "message": "<the ask, question K3, he tapped Done on>"}}
 #     (an outcome-recorded step, and the keeper's own "name the next step", are kept only by owner-tap)
+#   Waiting on a third party (part 2, record/waiting.ts; nothing here sends mail):
+#   {"op": "hand", "item": "P33", "party": "<who>", "request": "<mail log id of the approved message>", "chase": "2026-12-26"}
+#   {"op": "nudge", "item": "P33", "dep": "D1", "draft": "<mail log draft id>"}   then ask him with question = its snapshot id
+#   {"op": "replies", "item": "P33", "dep": "D1"}                                 record what he is shown of their replies
+#   {"op": "tap", "item": "P33", "dep": "D1", "message": "<the ask he tapped>"}   Approve, Send anyway, Seen, This is the answer, ...
+#   a chase is kept with {"type": "ask-sent", "message": "<the ask>"} and "next": "<the next chase date>"
 #   {"op": "commit-release", "item": "P33", "commitment": "K3", "tap": "<the ask, question K3, he tapped Release it on>"}
 set -u
 dir="${RECORD_DIR:-/data/record}"
