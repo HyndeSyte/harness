@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { atCapOf, CATCHUPS_AT_ONCE, changeLog, changesOf, clashes, Waiting, type Clash } from "../rootfs/opt/cain/link/catchup";
+import { atCapOf, CATCHUPS_AT_ONCE, changeLog, changesOf, clashes, Waiting, type Clash, type Pull } from "../rootfs/opt/cain/link/catchup";
 import type { MergeDeps } from "../rootfs/opt/cain/link/merge";
 import { emptyRounds } from "../rootfs/opt/cain/review/rounds";
 import { MIN, PR, rig, SHA1, SHA2 } from "./link-rig";
@@ -14,11 +14,12 @@ import { MIN, PR, rig, SHA1, SHA2 } from "./link-rig";
 const pr = (n: number) => `https://github.com/HyndeSyte/harness/pull/${n}`;
 const SHA3 = "3".repeat(40), SHA4 = "4".repeat(40);
 const snap = (m: any) => JSON.parse(JSON.stringify(m));
-function waitingAt(o: { now: { t: number }; cap?: string[]; clash?: Clash[] | null }) {
+function waitingAt(o: { now: { t: number }; cap?: string[]; clash?: Clash[] | null; pulls?: Record<string, Pull | null>; landed?: string[] }) {
   const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
   const log = changeLog(file, () => {});
   const w = new Waiting({ log, now: () => o.now.t, atCap: (p) => (o.cap ?? []).includes(p),
-    clashes: async () => (o.clash === undefined ? [] : o.clash) });
+    clashes: async () => (o.clash === undefined ? [] : o.clash),
+    landedHead: (h) => (o.landed ?? []).includes(h), ...(o.pulls ? { pull: async (p: string) => o.pulls![p] ?? null } : {}) });
   return { w, log, file };
 }
 
@@ -224,5 +225,81 @@ describe("each change command answers for itself", () => {
   test("anything else is refused by name", async () => {
     const { w } = fresh();
     expect((await w.command({ what: "nope", pr: pr(6) })).said).toContain("takes ready, start, end");
+  });
+});
+
+// Review round 1, point 2: nothing waits forever.
+describe("a change stops waiting", () => {
+  const open = (head: string): Pull => ({ head, state: "open", merged: false });
+  test("a capped change whose catch-up fails is held in the same write", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w, log, file } = waitingAt({ now, cap: [pr(7)] });
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    await w.command({ what: "start", pr: pr(7) });
+    await w.command({ what: "end", pr: pr(7), result: "failed", why: "a clash" });
+    expect(log.read().map((l) => l.event)).toEqual(["ready", "start", "end", "held"]);
+    expect(readFileSync(file, "utf8").trim().split("\n").slice(-2).map((l) => JSON.parse(l).at)).toEqual(Array(2).fill(new Date(now.t).toISOString()));
+    expect(w.show().changes.find((c: any) => c.pr === pr(7))).toMatchObject({ waiting: false, held: expect.any(String) });
+  });
+
+  test("once its head is in the landings record, whatever the lines say", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w } = waitingAt({ now, landed: [SHA2] });
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    await w.command({ what: "ready", pr: pr(8), head: SHA3 });
+    const t = (await w.moved(pr(6), SHA1))!;
+    expect(t).toContain(pr(8));
+    expect(t).not.toContain(pr(7));
+    expect(w.show().changes.find((c: any) => c.pr === pr(7))).toMatchObject({ waiting: false });
+  });
+
+  test("once it is closed, merged outside the link, or its head moved off the recorded one", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const pulls: Record<string, Pull> = { [pr(6)]: open(SHA1), [pr(7)]: open(SHA2), [pr(8)]: open(SHA3), [pr(9)]: open(SHA4) };
+    const { w, log } = waitingAt({ now, pulls });
+    for (const [n, h] of [[6, SHA1], [7, SHA2], [8, SHA3], [9, SHA4]] as const) await w.command({ what: "ready", pr: pr(n), head: h });
+    pulls[pr(6)] = { head: SHA1, state: "closed", merged: false };
+    pulls[pr(7)] = { head: SHA2, state: "closed", merged: true };
+    pulls[pr(8)] = open(SHA1);
+    const t = (await w.moved(pr(5), SHA4))!;
+    expect(t).toContain(`1. ${pr(9)}`);
+    expect(t).not.toMatch(/pull\/[678]\b/);
+    expect(log.read().filter((l) => l.event === "drop").map((l) => [l.pr, l.why])).toEqual([
+      [pr(6), "closed"], [pr(7), "merged outside the link"], [pr(8), "its head moved"]]);
+  });
+
+  test("a head that moves while its catch-up runs is the catch-up's own: it still waits", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const pulls: Record<string, Pull> = { [pr(6)]: open(SHA1) };
+    const { w } = waitingAt({ now, pulls });
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    await w.command({ what: "start", pr: pr(6) });
+    pulls[pr(6)] = open(SHA2);
+    expect(await w.moved(pr(5), SHA4)).toContain(pr(6));
+  });
+
+  test("his Not now on its Ship card drops it", async () => {
+    const now = { t: 0 };
+    const { w, log } = waitingAt({ now });
+    const r = rig({ extra: { waiting: w } });
+    now.t = r.t.now;
+    const id = ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message;
+    await r.tap(snap(r.msg(id)), r.ids(id)[1]);
+    expect(log.read().filter((l) => l.pr === PR).map((l) => [l.event, l.why])).toEqual([["card", undefined], ["drop", "Not now"]]);
+  });
+
+  test("the gate never refuses a card over a capped change that is held, dropped, closed or landed", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const clash = (b: string) => [{ a: PR, b, paths: ["cain/rootfs/opt/cain/link/core.ts"] }];
+    const pulls: Record<string, Pull> = { [pr(7)]: open(SHA2) };
+    for (const how of ["held", "drop", "closed", "landed", "stranded"] as const) {
+      const { w } = waitingAt({ now, cap: [pr(7)], clash: clash(pr(7)), pulls, landed: how === "landed" ? [SHA2] : [] });
+      await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+      if (how === "held") await w.command({ what: "held", pr: pr(7), why: "a finding" });
+      if (how === "drop") await w.command({ what: "drop", pr: pr(7) });
+      pulls[pr(7)] = how === "closed" ? { head: SHA2, state: "closed", merged: false } : how === "stranded" ? open(SHA3) : open(SHA2);
+      const r = rig({ extra: { waiting: w } });
+      expect(((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).status).toBe("posted");
+    }
   });
 });

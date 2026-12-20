@@ -31,14 +31,14 @@ export type Change = { pr: string; head?: string; branch?: string; waiting: bool
 // skipped: these are times, and one bad line never hides the rest.
 export function changeLog(path: string, sync: (dir: string) => void = syncFolder) {
   return {
-    add(l: Line): void {
+    add(...ls: Line[]): void {
       let made = false;
       try {
         const text = statSync(path).size > 0 ? readFileSync(path, "utf8") : "";
         if (text && !text.endsWith("\n")) truncateSync(path, Buffer.byteLength(text.slice(0, text.lastIndexOf("\n") + 1)));
       } catch (e: any) { if (e?.code === "ENOENT") made = true; else throw e; }
       const fd = openSync(path, "a", 0o600);
-      try { writeSync(fd, `${JSON.stringify(l)}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+      try { writeSync(fd, ls.map((l) => `${JSON.stringify(l)}\n`).join("")); fsyncSync(fd); } finally { closeSync(fd); }
       if (made) sync(dirname(path));
     },
     read(): Line[] {
@@ -154,10 +154,41 @@ export interface WaitingDeps {
   atCap: (pr: string) => boolean | null;                         // null: the rounds can't be read (then not at its cap)
   clashes?: (heads: { pr: string; head: string }[]) => Promise<Clash[] | null>;
   note?: (line: string) => void;                                  // the link's log
+  // Review round 1, point 2: whether a change still waits. landedHead: that head is in the link's landings record
+  // (null: the record can't be read). pull: the pull request as GitHub has it now (null: no answer).
+  landedHead?: (head: string) => boolean | null;
+  pull?: (pr: string) => Promise<Pull | null>;
 }
+export type Pull = { head: string; state: "open" | "closed"; merged: boolean };
 
 export class Waiting {
   constructor(private d: WaitingDeps) {}
+
+  // Review round 1, point 2: nothing waits forever. A change the link sees landed (its landings record, or GitHub
+  // says it merged), closed, or whose pull request's head moved off the one recorded (and no catch-up of it runs)
+  // waits no more: written so, once, and left out. A read that doesn't answer leaves it waiting.
+  private async live(c: Change): Promise<boolean> {
+    if (!c.waiting) return false;
+    const at = new Date(this.d.now()).toISOString();
+    const end = (l: Partial<Line>) => {
+      try { this.d.log.add({ at, pr: c.pr, ...(c.head ? { head: c.head } : {}), ...l } as Line); }
+      catch (e) { this.d.note?.(`couldn't keep that ${c.pr} no longer waits: ${String(e).slice(0, 80)}`); }
+      c.waiting = false;
+      return false;
+    };
+    if (c.head && this.d.landedHead?.(c.head) === true) return end({ event: "landed" });
+    const p = this.d.pull ? await this.d.pull(c.pr).catch(() => null) : null;
+    if (!p) return true;
+    if (p.merged) return end({ event: "drop", why: "merged outside the link" });
+    if (p.state === "closed") return end({ event: "drop", why: "closed" });
+    if (c.head && p.head !== c.head && !running(c, this.d.now())) return end({ event: "drop", why: "its head moved" });
+    return true;
+  }
+  private async alive(cs: Change[]): Promise<Change[]> {
+    const out: Change[] = [];
+    for (const c of cs) if (await this.live(c)) out.push(c);
+    return out;
+  }
 
   // A time kept by the link itself (card, tapped, landed, main): never stops what it times.
   track(event: Event, pr: string, extra: Partial<Line> = {}): void {
@@ -165,7 +196,13 @@ export class Waiting {
     catch (e) { this.d.note?.(`couldn't keep a ${event} time for ${pr}: ${String(e).slice(0, 80)}`); }
   }
 
-  private state() { return changesOf(this.d.log.read()); }
+  // A change whose head is in the landings record has landed, whatever the lines say.
+  private state() {
+    const st = changesOf(this.d.log.read());
+    for (const c of st.changes.values())
+      if (c.waiting && c.head && this.d.landedHead?.(c.head) === true) { c.waiting = false; c.state = "landed"; c.landed ??= this.d.now(); }
+    return st;
+  }
 
   private async clashed(cs: Change[]): Promise<Clash[] | null> {
     const heads = cs.filter((c) => c.head).map((c) => ({ pr: c.pr, head: c.head! }));
@@ -180,7 +217,7 @@ export class Waiting {
     this.track("main", landed, { head });
     const { changes } = this.state();
     const now = this.d.now();
-    const waiting = order([...changes.values()].filter((c) => c.waiting && c.pr !== landed), this.d.atCap);
+    const waiting = order(await this.alive([...changes.values()].filter((c) => c.waiting && c.pr !== landed)), this.d.atCap);
     if (!waiting.length) return null;
     const found = await this.clashed(waiting);
     const lines = waiting.map((c, i) => `${i + 1}. ${c.pr}${c.branch ? ` on ${c.branch}` : ""}${this.d.atCap(c.pr) ? " (at its review round cap)" : ""}${running(c, now) ? " (a catch-up already runs: let it end, then start it again)" : ""}`);
@@ -195,7 +232,7 @@ export class Waiting {
   async gate(pr: string, head: string): Promise<string | null> {
     const { changes } = this.state();
     if (this.d.atCap(pr)) return null;
-    const firsts = [...changes.values()].filter((c) => c.waiting && c.pr !== pr && c.head && this.d.atCap(c.pr) === true);
+    const firsts = await this.alive([...changes.values()].filter((c) => c.waiting && c.pr !== pr && c.head && this.d.atCap(c.pr) === true));
     if (!firsts.length) return null;
     const found = await this.clashed([{ pr, head, waiting: true }, ...firsts]);
     const hit = (found ?? []).find((c) => c.a === pr || c.b === pr);
@@ -245,12 +282,15 @@ export class Waiting {
           if (!c?.run || c.run.end) return { status: "refused", said: "no catch-up of it runs: start one first with keeper.sh change start" };
           if (result === "ok" && !head) return { status: "refused", said: "an ok end takes --head, the caught-up head" };
           if (result === "failed" && !why) return { status: "refused", said: "a failed end takes --why, in a few plain words" };
-          keep({ event: "end", result, ...extra, ...(why ? { why } : {}) });
+          const capped = this.d.atCap(pr) === true;
+          // A change at its cap whose catch-up failed is held in the same write: it can't be caught up by hand.
+          const endLine = { at: new Date(now).toISOString(), pr, event: "end" as const, result, ...extra, ...(why ? { why } : {}) };
+          if (result === "failed" && capped) this.d.log.add(endLine, { at: endLine.at, pr, event: "held", why: `its catch-up failed: ${why}` });
+          else this.d.log.add(endLine);
           const after = this.state();
           const next = order([...after.changes.values()].filter((x) => behind(x, after.moved) && !running(x, now) && x.pr !== pr), this.d.atCap)[0];
           const nextLine = next ? ` Start the next catch-up now: ${next.pr}${next.branch ? ` on ${next.branch}` : ""}.` : "";
           if (result === "ok") return { status: "ok", said: `Kept: caught up at ${head}. Show its card on its newest review once its checks pass.${nextLine}` };
-          const capped = this.d.atCap(pr) === true;
           const step = capped
             ? "it is at its review round cap, so a merge by hand can't be reviewed again: it stays held until a cut of the clashing part passes its cut check (Outside reviews), and nothing is his to do"
             : "a Build on its branch merges main by hand, then it gets a fix-only review round before its card; nothing is his to do";

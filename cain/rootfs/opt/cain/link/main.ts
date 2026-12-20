@@ -76,7 +76,7 @@ import { discordError, Link, Protocol, PULL, type Pull, type State } from "./cor
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
 import { facts, headChecks, inMain, land, landingLog, onlyMainAt, type MergeDeps } from "./merge";
-import { atCapOf, changeLog, clashes, Waiting } from "./catchup";
+import { atCapOf, changeLog, clashes, type Pull as PullNow, Waiting } from "./catchup";
 import { gateHeadRead, gateState, WATCH_DIR } from "./shipgate";
 import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, stateFile, TRANSCRIPTS, writeReplayReport } from "./publish";
 import { loadShipKey } from "./shipkey";
@@ -236,8 +236,19 @@ const SHIP_REPO = "HyndeSyte/harness";
 // 0.32.0: the changes waiting to ship, their times and catch-ups (catchup.ts), root's 0600 in the 0700 folder.
 const waiting = new Waiting({ log: changeLog(`${DIR}/changes.jsonl`), now: Date.now, note: (l) => console.log(`[cain] link: ${l}`),
   atCap: (pr) => { const r = readRounds(ROUNDS_FILE); return r ? atCapOf(r, readGrants(GRANTS_FILE), roundCapNow(), pr) : null; },
-  clashes: deployKey ? (heads) => clashes(github, SHIP_REPO, heads) : undefined });
+  clashes: deployKey ? (heads) => clashes(github, SHIP_REPO, heads) : undefined,
+  // Review round 1, point 2: a change in the landings record has landed; one GitHub says merged, closed or moved on waits no more.
+  landedHead: (head) => { const b = github.landings!.before(head); return b === "unreadable" ? null : b !== null; },
+  pull: (pr) => changePull(pr) });
 const pullOf = (pr: string) => { const m = PULL.exec(pr); return m ? { repo: `${m[1]}/${m[2]}`, pr: Number(m[3]) } : null; };
+// A pull request in SHIP_REPO as GitHub has it now, with the link's own read (pullNow): null when it can't be read whole.
+async function changePull(pr: string): Promise<PullNow | null> {
+  const p = pullOf(pr);
+  if (!p || p.repo.toLowerCase() !== SHIP_REPO.toLowerCase()) return null;
+  const r = await pullNow(pr);
+  if (!r?.head || typeof r.open !== "boolean") return null;
+  return { head: r.head.toLowerCase(), state: r.open ? "open" : "closed", merged: r.merged === true };
+}
 
 // The install-time self-check of the review cap's and usage guard's files (0.16.0, round 2,
 // ../capfiles.ts): one wrong turns those features off here, with one alarm naming it. Round 3: run

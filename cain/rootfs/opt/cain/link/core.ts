@@ -4140,6 +4140,8 @@ export class Link {
     m.digest = digest(content, []);
     this.d.save(s);
     if (landing && m.ship) this.d.waiting?.track("tapped", m.ship.pr, { head: m.ship.head });
+    // Review round 1, point 2: his Not now on a Ship card drops the change from the waiting ones (a new card brings it back).
+    if (!already && m.kind === "ship" && m.ship && label === "Not now") this.d.waiting?.track("drop", m.ship.pr, { head: m.ship.head, why: "Not now" });
     // Cain hears it the moment it's saved as answered: if the link stopped now, a tap
     // can't be marked answered and never reach him. A landing tells him when it settles
     // (the sweep settles one the link was cut off from).
