@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.28.8
+
+- **A copy you asked for on Family follows its event.** When you ask Cain to move or take off one of your events, the copy of it on Family now moves or goes with it in the same change, also when that copy is one you asked to be added (titled with your name, like the copies Harness makes itself). Before, only copies Harness had made on its own followed, so an appointment of a kind it doesn't copy by itself moved on your Gmail calendar and stayed at its old time on Family.
+- **Asking again finishes a change.** If part of a change didn't land, the same request handed over again now does what is missing and nothing else: what the calendar already shows is left as it is and said so. Before, a second try on the same message was answered as already done.
+- **Blocks follow at once.** After a change you asked for, the calendar sync reads both calendars again right away, so the copies and drive blocks it keeps follow in the same moment instead of a minute or two later.
+- A Family event is treated as your event's copy only when Harness added it at your ask, it carries your name, its words are in your event's title, it is on the same day, and there is exactly one such pair that day. Anything less sure is left alone, as before.
+
 ## 0.28.7
 
 - **A read-only trial of judging your mail from context, part 2 of 2: the setting that turns it on.** With the new `mail_judge` setting on (it is off until you turn it on), Harness reads each new email in your inbox and makes one call: it needs you, it belongs on the calendar, it could be filed, or it should be left alone. It judges from who sent it and its first lines. Nothing is done with a call: no label, star, archive, draft, calendar entry or message.

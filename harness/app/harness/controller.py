@@ -501,6 +501,10 @@ class Controller:
             self.calendar_change.run_pending(paused=commands.is_paused(self.ledger))
             if self.calendar_change.touched and self.calendar is not None:
                 self.calendar.read_soon()  # so Gmail and work follow in a minute, not half an hour
+            if self.calendar_change.touched and self.sync is not None:
+                # 0.28.8: the one sync reads both calendars again on this very turn (it ticks below), so the
+                # copies and drive blocks it keeps follow a change he asked for now, not at its next read.
+                self.sync.poke()
             self.calendar_change.touched = False
         self._announce_settings()
         self._beat()
@@ -3410,7 +3414,8 @@ class Controller:
                 return
             job_id = row["id"]
             self.ledger.set_meta(f"job_origin:{job_id}", json.dumps(origin))   # how many after it, now
-            if params is not None and not self._change_again(job_id, params):
+            if params is not None and not self._change_again(job_id, params) \
+                    and not self._change_beside(job_id, params, flags):
                 st = (self.ledger.job(job_id) or {"state": ""})["state"]
                 h.finish("already", "That message's request was already taken ("
                          + {"proposed": "its card is waiting for his choice", "approved": "it's being done",
@@ -3435,6 +3440,38 @@ class Controller:
             self.ledger.set_meta(f"job_rerun_after:{job_id}", str(db.execute(
                 "SELECT COALESCE(MAX(id), 0) FROM outbox WHERE job_id=?", (job_id,)).fetchone()[0]), db)
             self.ledger.event("job_change_again", {"job": job_id}, db=db)
+        return True
+
+    def _change_beside(self, job_id: str, params: dict, flags: list[str]) -> bool:
+        """0.28.8: a later handover for a message whose change is done (Dec 19: his event moved, its Family copy
+        didn't, and the handover that would have finished it was answered "already taken"). The change runs as a
+        request of its own for the same message, as a note beside open cards does (_note_for_question), and its
+        answer is this handover's. Nothing is done twice: every change is planned from a fresh read, so a part
+        the calendar already shows writes nothing and says so, and only what is missing is written. Never while a
+        card of that message is open or one of its changes is waiting or being done. Whether it was taken."""
+        job = self.ledger.job(job_id)
+        parts = json.loads(self.ledger.get_meta(f"job_parts:{job_id}") or "[]")
+        family = [job_id] + parts
+        states = [(self.ledger.job(j) or {"state": ""})["state"] for j in family]
+        if job is None or job["state"] != "executed" or any(
+                st in ("received", "running", "proposed", "approved", "") for st in states):
+            return False
+        marks = ",".join("?" * len(family))
+        last = self.ledger.db.execute(f"SELECT COALESCE(MAX(id), 0) FROM outbox WHERE job_id IN ({marks})",
+                                      tuple(family)).fetchone()[0]
+        flagged = json.loads(self.ledger.get_meta(f"job_flags:{job_id}") or "[]")
+        with self.ledger.tx() as db:
+            target = self.ledger.made_job(job["chat_id"], self.ledger.job_text(job_id), kind="message", db=db,
+                                          reply_to=job["reply_to_message_id"], created_at=job["created_at"],
+                                          state="received")
+            self.ledger.set_meta(f"job_change:{target}", json.dumps(params), db)
+            self.ledger.set_meta(f"job_flags:{target}", json.dumps(sorted(set(flagged + flags))), db)
+            self.ledger.set_meta(f"job_origin:{target}", self.ledger.get_meta(f"job_origin:{job_id}") or "{}", db)
+            self.ledger.set_meta(f"job_parent:{target}", self.ledger.get_meta(f"job_parent:{job_id}") or job_id, db)
+            self.ledger.set_meta(f"job_parts:{job_id}", json.dumps(parts + [target]), db)
+            self.ledger.set_meta(f"job_rerun:{job_id}", target, db)
+            self.ledger.set_meta(f"job_rerun_after:{job_id}", str(last), db)
+            self.ledger.event("job_change_beside", {"job": target}, db=db)
         return True
 
     def _undo_handover(self, h, asked_in: str) -> None:

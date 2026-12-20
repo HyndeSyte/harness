@@ -1587,8 +1587,10 @@ class FamilyRead:
 
 class CalendarChange:
     def __init__(self, ledger: Ledger, client, google, *, enabled: Callable[[], bool],
-                 address: Callable[[], str | None], tz: str, sleep: Callable[[float], None] = time.sleep):
+                 address: Callable[[], str | None], tz: str, sleep: Callable[[float], None] = time.sleep,
+                 name: Callable[[], str] = lambda: ""):
         self.ledger = ledger
+        self.name = name                   # 0.28.8: his first name, as copy titles carry it ("Name - Word")
         self.sleep = sleep                 # the pause before a read back is read once more
         self.client = client               # caldav.FamilyCalDav
         self.google = google               # google_cal.GoogleCalendar, or None
@@ -6820,7 +6822,33 @@ class CalendarChange:
                 source.taken.append(f)         # his own, which its sync keeps true: it follows
             else:
                 source.copies.append(f)
+        self._asked_on_both(gmail, family)
         return gmail, family
+
+    def _asked_on_both(self, gmail: list[Found], family: list[Found]) -> None:
+        """0.28.8: an event of his that he asked for on both calendars is one event, so its Family copy moves or
+        goes with it. The copiers only copy the kinds of appointment they know, so for any other kind the copy on
+        Family is one he asked this App to add, and no record ties the two. It counts as the Gmail event's copy
+        when all of this holds, on a fresh read: this App added it to Family at his ask (its "hm-" id), it is one
+        event, not a series, titled as a copy is ("Name - Word", with his name), every word after his name is in
+        the Gmail event's title, both are timed and on the same day, and that day has exactly one such pair. The
+        times needn't be equal: a copy left behind by a change that only half landed is still that event's copy,
+        so a later request finishes it. Anything less sure stays his own Family event, changed only by name."""
+        head = (self.name() or "").strip().casefold() + " - "
+        if head == " - ":
+            return
+
+        def timed(x: Found) -> bool:
+            return isinstance(x.start, datetime) and isinstance(x.end, datetime)
+        copies = [f for f in family if not f.copy_of and not f.repeats and timed(f) and f.series.startswith("hm-")
+                  and f.title.casefold().startswith(head)]
+        events = [g for g in gmail if not g.block and not g.invited and timed(g)]
+        pairs = [(g, f) for f in copies for g in events
+                 if g.first == f.first and matches(f.title[len(head):], g.title)]
+        for g, f in pairs:
+            if sum(1 for a, b in pairs if a is g or b is f) == 1:
+                g.copies.append(f)
+                family.remove(f)
 
     def _over_today(self, g: Found) -> bool:
         """0.26.3: a Gmail event that, by its times in this read, ended before now, and ended today (after this
@@ -7265,8 +7293,11 @@ class CalendarChange:
         if hit.repeats and hit.first != days[0]:
             raise Refuse(f"that day of {hit.title} starts on {_day_words(hit.first)}. Name that day")
         start, end, _ = self._new_times(c)
-        if _same_start(hit.start, start) and hit.end is not None and _same_start(hit.end, end) \
-                and all(_same_start(x.start, start) for x in hit.copies):
+        there = _same_start(hit.start, start) and hit.end is not None and _same_start(hit.end, end)
+        # 0.28.8: a copy counts as moved only when its end is there too, so one left at its old length is finished.
+        behind = [x for x in hit.copies
+                  if not (_same_start(x.start, start) and (x.end is None or _same_start(x.end, end)))]
+        if there and not behind:
             # Already at that time (0.24.0, fourth round): the current time is checked again at the
             # apply, so a move that landed already (late, or before a card offering it again was
             # tapped) is a no-op, never a second write.
@@ -7274,7 +7305,11 @@ class CalendarChange:
             words = (f"Already at that time, nothing moved: \u201c{_safe(hit.title)}\u201d, "
                      f"{self._when_words(start, end)}{self._where(hit, bool(hit.copies))}")
             return [Part(words, words, [], name=name, already=words, bound=self._bound_of(hit, "move"))], []
-        if hit.calendar == "gmail":
+        if hit.calendar == "gmail" and there:
+            # 0.28.8: the event is at that time already and a copy isn't (an earlier change landed in part): only
+            # what is behind is written, so asking again finishes the change and writes nothing twice.
+            steps = [self._copy_move(x, start, end) for x in behind]
+        elif hit.calendar == "gmail":
             steps = [self._gmail_move(hit, start, end)] + [self._copy_move(x, start, end) for x in hit.copies]
             if hit.block and hit.block != "ours":
                 # A block he moves is his now (family_gmail.py would say so a read later); Undo
@@ -8581,6 +8616,8 @@ class CalendarChange:
             return self._ended_copy_remove(f)
         step = self._family_remove_one(f)
         step.what, step.removed = "the Family copy", []
+        if not f.copy_of:
+            return step                    # 0.28.8: a copy he asked for on Family (_asked_on_both): no copier's record
         step.rows = [{"table": "family_copies", "key": f.copy_of, "set": {"state": "asked_off"},
                       "was": {"state": "live", "missing": 0}, "undo_from": ["asked_off", "cancelled"],
                       "gone": True}]
