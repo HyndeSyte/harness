@@ -938,6 +938,26 @@ is "No snapshot could be read". A snapshot dated ahead of the device's
 clock says so, never a negative age. A who or state the app doesn't know is a plain "other"
 label, never dropped.
 
+### The look
+
+One set of tokens in `app/src/theme.ts`, and every screen is built from the pieces in
+`app/src/components/Parts.tsx`:
+
+- **Colour**: warm paper in light, the same paper at night in dark (the system setting picks). One
+  accent, Needs you's alone. Every text pair is measured at 4.5:1 or better (`__tests__/theme.test.ts`).
+- **Type** (`RAMP`): the serif for the wordmark, the state line and sheet titles; the system font for
+  the rest. Nothing he reads is under 14 points, and a section's name is a plain semibold line.
+- **Space and corners**: `SPACE` (4, 8, 12, 16, 24, 32) and `RADII` (control, row, card, pill).
+- **Taps**: every control is at least 44 points tall (`TAP`); a card's own answer is 50 (`TAP_MAIN`) and
+  takes the room that is left.
+- **States** (`tone`): his move (a filled dot in the accent), moving (a filled green dot), queued (a
+  ring), not moving or parked (a short bar). The mark and the word say the state, so it never rests on
+  colour alone. What is his move or moving sits raised on the card colour; what is not lies flat on the
+  page.
+- **One order in every piece**: what it is, where it stands, then its state and proof on the last line.
+  The text always has the full width.
+- When it was updated, at the top of Home, is also the control that updates it (a desktop has no pull).
+
 ### Areas
 
 Home ends with **Your life**, after Needs you, Next and In motion, so their places don't move: one
@@ -948,7 +968,7 @@ whose area is missing, blank or not a string (the loader keeps such an item with
 of dropping it), and its tile shows only when there is something of that kind. A tile shows the
 area's name and one line: the first item that needs the owner, else the first in-motion title, else
 the first next, else the first later. With nothing that needs the owner, nothing in motion and
-nothing next it is drawn in the muted grey. A version 2 item (no phase) is in motion, as on Home. No
+nothing next it lies flat in the muted grey, in the same place and at the same size. A version 2 item (no phase) is in motion, as on Home. No
 counts, no red, no second accent. On a phone a tile fills the width (so large text wraps inside it);
 on a wide screen as many fit as the column allows. Each tile is a link at least 44 points tall, named
 for a screen reader with its line (and "Quiet" when dimmed).
