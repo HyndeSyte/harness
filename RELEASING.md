@@ -28,13 +28,24 @@ branch is up to date with `main` and these checks passed on it:
     and is for this round: for each App that goes up a version it carries the line
     `Changelog: <App> <version> <hash>` (the first 12 hex digits of the SHA-256 of that
     App's newest CHANGELOG section), so a description left from an earlier round of fixes
-    fails until it is refreshed; the failure prints the line to add;
+    fails until it is refreshed; the failure prints the line to add. One allowance, for the
+    catch-ups Cain's link makes itself (it has no token to edit a description,
+    `docs/design/link-catchups.md`): when the head is a link catch-up commit (two parents,
+    exactly the message `Catch up with main`, a blank line, `Reviewed-head: <sha>` and
+    `Main: <sha>`, that `Main:` sha being its second parent), the walk goes back over such
+    commits along first parents (at most 20 in a row) to the change's own last commit, and the
+    line computed there (its version and its newest section) passes too, provided the head's
+    newest section is that one with only its heading line changed. So the line still names a
+    version the branch really carried and the section's words can't change; a round of fixes
+    after a catch-up is a commit of its own and needs the new line;
   - each App whose shipped files changed (anything in its folder but `tests/` and
     `tools/`, a move in or out counting at both ends) goes up exactly one version step
     from `main`, with a matching section at the top of its `CHANGELOG.md`. An App that
     didn't change keeps `main`'s version. A change to `repository.yaml` needs at least
     one App bumped. A `config.yaml` whose `version` is missing, duplicated, unparseable
-    or not a quoted `X.Y.Z` fails, on `main` or the branch;
+    or not a quoted `X.Y.Z` fails, on `main` or the branch. For each App that changed, its
+    `config.yaml` version, its Dockerfile's one `io.hass.version` label and its newest
+    CHANGELOG heading are one version;
   - when the pull request changes the PC worker's guard (its hook `worker.ts`, the pinned
     session settings or the pinned Public Suffix List): the hook's `POLICY_VERSION` steps
     above `main`'s (so a rebase over another pull request that touched the guard bumps it
@@ -314,7 +325,8 @@ before Ship. A Ship card says when a change touches GitHub's workflows.
    `io.hass.version` label of its `Dockerfile`, and resolve its `CHANGELOG.md` by putting the
    change's own section, word for word, on top of `main`'s new ones with its heading renamed to
    that version. No other edit, not even a typo. Then refresh the description's round line
-   (step 6: the heading is part of its hash) and wait for the checks.
+   (step 6: the heading is part of its hash) and wait for the checks. A catch-up Cain's link
+   makes itself keeps the old line: the `pr` check accepts it for a link catch-up commit (above).
 
 ## Ship (only after Dane's go)
 

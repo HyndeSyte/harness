@@ -634,3 +634,207 @@ def test_the_secret_scan_is_required_to_stay_and_always_report():
     w = _workflows()
     w[tests] = w[tests].replace("      - name: Scan\n", "      - name: Scan\n        if: github.event_name == 'pull_request'\n")
     assert any("job secrets step" in p and "`if`" in p for p in check_pr.check_workflows(w))
+
+
+# -- the version agrees: config.yaml, the Dockerfile's label and the newest CHANGELOG heading --
+
+def _dockerfile(v):
+    return f'FROM x\nLABEL \\\n    io.hass.type="addon" \\\n    io.hass.version="{v}" \\\n    org.opencontainers.image.title="X"\n'
+
+
+def test_the_dockerfile_label_must_be_the_apps_version():
+    head = state(cain=("0.4.6", "0.4.5"))
+    assert check_pr.check_versions(["cain/run.sh"], state(), head, {"cain": _dockerfile("0.4.6")}) == []
+    assert check_pr.check_versions(["cain/run.sh"], state(), head, {"cain": _dockerfile("0.4.5")}) == [
+        'cain/Dockerfile\'s io.hass.version label says "0.4.5"; it must be 0.4.6, the version in its '
+        "config.yaml and CHANGELOG."]
+    assert check_pr.check_versions(["cain/run.sh"], state(), head, {"cain": "FROM x\n"}) == [
+        "cain/Dockerfile must carry exactly one io.hass.version label; it has 0."]
+    two = _dockerfile("0.4.6") + 'LABEL io.hass.version="0.4.6"\n'
+    assert check_pr.check_versions(["cain/run.sh"], state(), head, {"cain": two}) == [
+        "cain/Dockerfile must carry exactly one io.hass.version label; it has 2."]
+    # An App with no Dockerfile has no label to agree.
+    assert check_pr.check_versions(["cain/run.sh"], state(), head, {"cain": None}) == []
+
+
+@pytest.mark.parametrize("app", ["harness", "cain", "keeper"])
+def test_this_repos_apps_agree_on_their_version(app):
+    folder = ROOT / app
+    version = check_pr.parse_version((folder / "config.yaml").read_text(encoding="utf-8"))
+    assert check_pr.check_label(app, version, (folder / "Dockerfile").read_text(encoding="utf-8")) == []
+    assert check_pr.changelog_top((folder / "CHANGELOG.md").read_text(encoding="utf-8")) == check_pr.show(version)
+
+
+def test_a_dockerfile_label_that_differs_fails_on_git(repo, capsys):
+    _commit(repo, {"cain/run.sh": "echo hello\n", "cain/config.yaml": cfg("0.4.6"),
+                   "cain/CHANGELOG.md": log("0.4.6", "0.4.5"), "cain/Dockerfile": _dockerfile("0.4.5")})
+    assert check_pr.main(["--base", "main", "--head", "pr"]) == 1
+    assert "cain/Dockerfile's io.hass.version label says \"0.4.5\"" in capsys.readouterr().out
+    _commit(repo, {"cain/Dockerfile": _dockerfile("0.4.6")})
+    assert check_pr.main(["--base", "main", "--head", "pr"]) == 0
+
+
+# -- a link catch-up keeps the Changelog line (docs/design/link-catchups.md) -----------------
+
+OWN = "# Changelog\n\n## 0.4.6\n\n- what this change does\n\n## 0.4.5\n\n- a change\n\n"
+OWN_LINE = check_pr.round_marker("Cain", "0.4.6", OWN)
+
+
+def _rev(repo, ref):
+    return _git(repo, "rev-parse", ref).strip()
+
+
+def _main_lands(repo, version):
+    """Another change to Cain lands on main first, with its own section."""
+    _git(repo, "checkout", "-q", "main")
+    text = (repo / "cain" / "CHANGELOG.md").read_text()
+    text = text.replace("# Changelog\n\n", f"# Changelog\n\n## {version}\n\n- landed first\n\n", 1)
+    _commit(repo, {"cain/config.yaml": cfg(version), "cain/CHANGELOG.md": text,
+                   "harness/notes.md": f"main at {version}\n"})
+    _git(repo, "checkout", "-q", "pr")
+    return text
+
+
+def _catch_up(repo, version, section=OWN.split("## 0.4.5")[0].split("## 0.4.6\n")[1], message=None,
+              more_parents=()):
+    """What Cain's link pushes: git's merge of the branch and main, the version stepped above main's,
+    the branch's own section on top of main's under it, one commit with the link's exact message."""
+    head, main = _rev(repo, "HEAD"), _rev(repo, "main")
+    subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", "main"], cwd=repo, capture_output=True)
+    main_log = _git(repo, "show", "main:cain/CHANGELOG.md")
+    _write(repo, {"cain/config.yaml": cfg(version),
+                  "cain/CHANGELOG.md": main_log.replace("# Changelog\n\n", f"# Changelog\n\n## {version}\n{section}", 1)})
+    _git(repo, "add", "-A")
+    tree = _git(repo, "write-tree").strip()
+    if message is None:
+        message = f"Catch up with main\n\nReviewed-head: {head}\nMain: {main}\n"
+    parents = [head, main, *more_parents]
+    args = ["git", "commit-tree", tree, "-F", "-"] + [x for p in parents for x in ("-p", p)]
+    # Bytes, so the message is exact on every platform (text mode would write CRLF on Windows).
+    new = subprocess.run(args, cwd=repo, input=message.encode(), capture_output=True, check=True).stdout.decode().strip()
+    _git(repo, "reset", "-q", "--hard", new)
+    return new
+
+
+def _own_change(repo, tmp_path):
+    _commit(repo, {"cain/run.sh": "echo hello\n", "cain/config.yaml": cfg("0.4.6"), "cain/CHANGELOG.md": OWN})
+    body = tmp_path / "body.md"
+    body.write_text(marked(GOOD_BODY, OWN_LINE))
+    assert check_pr.main(["--base", "main", "--head", "pr", "--body-file", str(body)]) == 0
+    return body
+
+
+def _check(body):
+    return check_pr.main(["--base", "main", "--head", "pr", "--body-file", str(body)])
+
+
+def test_a_link_catch_up_keeps_the_old_line(repo, tmp_path, capsys):
+    body = _own_change(repo, tmp_path)
+    _main_lands(repo, "0.4.6")
+    _catch_up(repo, "0.4.7")
+    capsys.readouterr()
+    assert _check(body) == 0, capsys.readouterr().out
+    # The line computed at the head passes as before.
+    now = check_pr.round_marker("Cain", "0.4.7", (repo / "cain" / "CHANGELOG.md").read_text())
+    body.write_text(marked(GOOD_BODY, now))
+    assert _check(body) == 0
+
+
+def test_two_link_catch_ups_in_a_row_keep_the_old_line(repo, tmp_path, capsys):
+    body = _own_change(repo, tmp_path)
+    _main_lands(repo, "0.4.6")
+    _catch_up(repo, "0.4.7")
+    _main_lands(repo, "0.4.7")
+    _catch_up(repo, "0.4.8")
+    assert _check(body) == 0, capsys.readouterr().out
+
+
+def test_an_edited_section_gets_no_allowance_and_the_failure_prints_the_line(repo, tmp_path, capsys):
+    body = _own_change(repo, tmp_path)
+    _main_lands(repo, "0.4.6")
+    _catch_up(repo, "0.4.7", section="\n- what this change does, reworded\n\n")
+    capsys.readouterr()
+    assert _check(body) == 1
+    now = check_pr.round_marker("Cain", "0.4.7", (repo / "cain" / "CHANGELOG.md").read_text())
+    out = capsys.readouterr().out
+    assert f'add the line "{now}"' in out
+
+
+def test_a_line_naming_a_version_the_branch_never_carried_fails(repo, tmp_path, capsys):
+    _own_change(repo, tmp_path)
+    _main_lands(repo, "0.4.6")
+    _catch_up(repo, "0.4.7")
+    head_line = check_pr.round_marker("Cain", "0.4.7", (repo / "cain" / "CHANGELOG.md").read_text())
+    body = tmp_path / "forged.md"
+    for line in (OWN_LINE.replace(" 0.4.6 ", " 0.4.7 "), OWN_LINE.replace(" 0.4.6 ", " 0.4.8 "),
+                 head_line.replace(" 0.4.7 ", " 0.4.6 ")):
+        body.write_text(marked(GOOD_BODY, line))
+        capsys.readouterr()
+        assert _check(body) == 1, line
+        assert f'add the line "{head_line}"' in capsys.readouterr().out
+
+
+def test_a_fix_round_after_a_catch_up_needs_the_new_line(repo, tmp_path, capsys):
+    body = _own_change(repo, tmp_path)
+    _main_lands(repo, "0.4.6")
+    _catch_up(repo, "0.4.7")
+    _commit(repo, {"cain/run.sh": "echo fixed\n"})       # a round of fixes: a commit of its own
+    capsys.readouterr()
+    assert _check(body) == 1
+    now = check_pr.round_marker("Cain", "0.4.7", (repo / "cain" / "CHANGELOG.md").read_text())
+    assert f'add the line "{now}"' in capsys.readouterr().out
+    body.write_text(marked(GOOD_BODY, now))
+    assert _check(body) == 0
+
+
+@pytest.mark.parametrize("shape", ["subject", "extra line", "no blank line", "main is the first parent",
+                                   "main is not a parent", "three parents"])
+def test_a_commit_not_in_the_links_shape_gets_no_allowance(repo, tmp_path, capsys, shape):
+    body = _own_change(repo, tmp_path)
+    _main_lands(repo, "0.4.6")
+    head, main = _rev(repo, "HEAD"), _rev(repo, "main")
+    good = f"Catch up with main\n\nReviewed-head: {head}\nMain: {main}\n"
+    message, more = {
+        "subject": (good.replace("Catch up with main", "Merge main"), ()),
+        "extra line": (good + "Signed-off-by: someone\n", ()),
+        "no blank line": (good.replace("main\n\n", "main\n", 1), ()),
+        "main is the first parent": (good.replace(f"Main: {main}", f"Main: {head}"), ()),
+        "main is not a parent": (good.replace(f"Main: {main}", "Main: " + "0" * 40), ()),
+        "three parents": (good, (_rev(repo, "main~1"),)),
+    }[shape]
+    _catch_up(repo, "0.4.7", message=message, more_parents=more)
+    capsys.readouterr()
+    assert _check(body) == 1
+    now = check_pr.round_marker("Cain", "0.4.7", (repo / "cain" / "CHANGELOG.md").read_text())
+    assert f'add the line "{now}"' in capsys.readouterr().out
+
+
+def test_the_shape_and_the_walks_bound(monkeypatch):
+    p, m, r = "a" * 40, "b" * 40, "c" * 40
+    msg = f"Catch up with main\n\nReviewed-head: {r}\nMain: {m}\n"
+    assert check_pr.is_link_catchup([p, m], msg)
+    assert check_pr.is_link_catchup([p, m], msg.rstrip("\n"))
+    assert not check_pr.is_link_catchup([p, m], msg + "\n")
+    assert not check_pr.is_link_catchup([m], msg)
+    assert not check_pr.is_link_catchup([p, m], msg.replace(m, m.upper()))
+    # A chain of link catch-ups: P is found under up to MAX_CATCHUPS of them, never past.
+    for n, found in ((1, True), (check_pr.MAX_CATCHUPS, True), (check_pr.MAX_CATCHUPS + 1, False)):
+        chain = {f"{i:040x}": ([f"{i + 1:040x}", m], msg) for i in range(n)}
+        chain[f"{n:040x}"] = ([f"{n + 1:040x}"], "own work\n")
+        monkeypatch.setattr(check_pr, "commit_parts", lambda sha: chain[sha])
+        assert check_pr.last_own_commit(f"{0:040x}") == (f"{n:040x}" if found else None), n
+    # The head itself not a catch-up: no allowance.
+    monkeypatch.setattr(check_pr, "commit_parts", lambda sha: ([p], "own work\n"))
+    assert check_pr.last_own_commit("d" * 40) is None
+
+
+def test_carried_lines_only_where_the_section_is_word_for_word():
+    base = state(cain=("0.4.6", "0.4.5"))
+    own = {"harness": state()["harness"], "cain": (cfg("0.4.6"), OWN)}
+    caught = OWN.replace("## 0.4.6\n", "## 0.4.7\n").replace("## 0.4.5", "## 0.4.6\n\n- landed first\n\n## 0.4.5")
+    head = {"harness": state()["harness"], "cain": (cfg("0.4.7"), caught)}
+    now = check_pr.round_marker("Cain", "0.4.7", caught)
+    assert check_pr.carried_markers(base, head, own) == {now: OWN_LINE}
+    assert check_pr.check_round(marked(GOOD_BODY, OWN_LINE), [now], {now: OWN_LINE}) == []
+    reworded = {**head, "cain": (cfg("0.4.7"), caught.replace("does", "did"))}
+    assert check_pr.carried_markers(base, reworded, own) == {}

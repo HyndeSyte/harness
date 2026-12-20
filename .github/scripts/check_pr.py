@@ -13,13 +13,24 @@
    (neither can reach the image: tests/test_check_pr.py checks the Dockerfiles).
    A change to a repo-root release file (repository.yaml) needs at least one App
    bumped. Versions fail closed: a config.yaml that exists must parse, with no
-   duplicate keys, and carry a top-level string version X.Y.Z.
+   duplicate keys, and carry a top-level string version X.Y.Z. Where the App has a
+   Dockerfile, its one io.hass.version label is that same version, so config.yaml, the
+   label and the newest CHANGELOG heading are one version.
 4. The description is for this round: for each App that goes up a version, it carries
    the line "Changelog: <App> <version> <hash>", the hash being the first 12 hex digits
    of the SHA-256 of that App's newest CHANGELOG section (its heading through the line
    before the next heading, LF line ends, trailing spaces dropped). Every round of fixes
    changes the newest section, so a description left from an earlier round fails until
    it is refreshed; the failure prints the line to add.
+   One allowance, for the catch-ups Cain's link makes itself (it can't edit a
+   description): when the head is a link catch-up commit (two parents, exactly the
+   message "Catch up with main", a blank line, "Reviewed-head: <sha>" and "Main: <sha>",
+   that Main: sha being its second parent), walk its first parents back over such
+   commits (at most MAX_CATCHUPS of them) to P, the change's own last commit. The line
+   computed at P (P's version and P's newest section) passes too, when the head's newest
+   section is P's with only its heading line changed. So the line still names a version
+   the branch really carried, the section's words can't change, and any round of fixes
+   ends the walk at a commit of its own and needs the new line.
 5. The PC worker's guard is consistent (only when the pull request changes the hook,
    worker.ts, the pinned session settings or the pinned Public Suffix List): the hook's
    policy version (POLICY_VERSION) steps above main's whenever main has one, so a branch
@@ -181,12 +192,11 @@ def round_marker(app: str, version: str, changelog: str | None) -> str | None:
     return f"Changelog: {app} {version} {hashlib.sha256(section.encode('utf-8')).hexdigest()[:12]}"
 
 
-def expected_markers(base: "Snapshot", head: "Snapshot") -> list[str]:
-    """The round marker of every App whose version on the branch differs from main's."""
-    out = []
+def _bumped(base: "Snapshot", head: "Snapshot"):
+    """(app, version on the branch) for every App whose version on the branch differs from main's."""
     for app in sorted(set(APPS) | set(head)):
         old_cfg = base.get(app, (None, None))[0]
-        new_cfg, log = head.get(app, (None, None))
+        new_cfg = head.get(app, (None, None))[0]
         if new_cfg is None:
             continue
         try:
@@ -195,17 +205,91 @@ def expected_markers(base: "Snapshot", head: "Snapshot") -> list[str]:
         except VersionError:
             continue  # check_versions reports it
         if new != old:
-            m = round_marker(APP_NAMES.get(app, app), show(new), log)
-            if m:
-                out.append(m)
+            yield app, new
+
+
+def expected_markers(base: "Snapshot", head: "Snapshot") -> list[str]:
+    """The round marker of every App whose version on the branch differs from main's."""
+    out = []
+    for app, new in _bumped(base, head):
+        m = round_marker(APP_NAMES.get(app, app), show(new), head[app][1])
+        if m:
+            out.append(m)
     return out
 
 
-def check_round(body: str, markers: list[str]) -> list[str]:
+def carried_markers(base: "Snapshot", head: "Snapshot", own: "Snapshot") -> dict[str, str]:
+    """For a head that is a run of link catch-ups on top of the change's own last commit P (own is
+    P's snapshot): each bumped App's marker at the head -> the marker computed at P, where the
+    head's newest section is P's with only its heading line changed. Apps that don't qualify are
+    left out, so only the head's own marker passes for them."""
+    out = {}
+    for app, new in _bumped(base, head):
+        name, log = APP_NAMES.get(app, app), head[app][1]
+        mine = round_marker(name, show(new), log)
+        own_cfg, own_log = own.get(app, (None, None))
+        if mine is None or own_cfg is None:
+            continue
+        try:
+            own_version = parse_version(own_cfg)
+        except VersionError:
+            continue
+        at_head, at_own = changelog_section(log), changelog_section(own_log)
+        if at_head is None or at_own is None:
+            continue
+        if at_head.split("\n", 1)[1:] != at_own.split("\n", 1)[1:]:
+            continue  # the section's words changed: no allowance
+        carried = round_marker(name, show(own_version), own_log)
+        if carried:
+            out[mine] = carried
+    return out
+
+
+def check_round(body: str, markers: list[str], carried: dict[str, str] | None = None) -> list[str]:
+    """markers: the line each bumped App needs at the head. carried: for a link catch-up head, the
+    line computed at the change's own last commit that may stand in for it (carried_markers)."""
     lines = {line.strip() for line in (body or "").replace("\r\n", "\n").split("\n")}
+    carried = carried or {}
     return [f'The description isn\'t for this round of changes: add the line "{m}" (it changes '
             "whenever the newest CHANGELOG section does, so refresh the description with it)."
-            for m in markers if m not in lines]
+            for m in markers if m not in lines and carried.get(m) not in lines]
+
+
+# A commit Cain's link makes when it catches a reviewed change up with main itself
+# (docs/design/link-catchups.md): exactly this message, nothing taken from the branch.
+CATCHUP_MESSAGE = re.compile(r"Catch up with main\n\nReviewed-head: ([0-9a-f]{40})\nMain: ([0-9a-f]{40})\n?")
+# The most link catch-ups in a row the walk back to the change's own last commit goes over.
+MAX_CATCHUPS = 20
+
+
+def is_link_catchup(parents: list[str], message: str) -> bool:
+    """Two parents, exactly the link's message, and its Main: trailer is the second parent."""
+    m = CATCHUP_MESSAGE.fullmatch(message)
+    return bool(m) and len(parents) == 2 and m[2] == parents[1]
+
+
+def commit_parts(sha: str) -> tuple[list[str], str]:
+    """A commit's parents and its message, read raw (no re-encoding, nothing trimmed)."""
+    raw = subprocess.run(["git", "cat-file", "commit", sha], capture_output=True, check=True).stdout
+    headers, _, message = raw.decode("utf-8", errors="replace").partition("\n\n")
+    parents = [line[len("parent "):] for line in headers.split("\n") if line.startswith("parent ")]
+    return parents, message
+
+
+def last_own_commit(head: str) -> str | None:
+    """P, the change's own last commit under a head of link catch-ups: the first commit on the head's
+    first-parent line that isn't one. None when the head isn't a link catch-up, when more than
+    MAX_CATCHUPS of them come in a row, or when git can't read a commit."""
+    sha = head
+    try:
+        for _ in range(MAX_CATCHUPS + 1):
+            parents, message = commit_parts(sha)
+            if not is_link_catchup(parents, message):
+                return sha if sha != head else None
+            sha = parents[0]
+    except (subprocess.CalledProcessError, OSError):
+        return None
+    return None
 
 
 def _policy(text: str | None) -> int | None:
@@ -293,9 +377,27 @@ def check_body(body: str) -> list[str]:
 Snapshot = dict[str, tuple[str | None, str | None]]
 
 
-def check_versions(changed: list[str], base: Snapshot, head: Snapshot) -> list[str]:
+DOCKER_LABEL = re.compile(r'io\.hass\.version\s*=\s*"?([^"\s\\]*)"?')
+
+
+def check_label(app: str, version: Version, dockerfile: str | None) -> list[str]:
+    """The App's Dockerfile, where it has one, carries exactly one io.hass.version label, of version."""
+    if dockerfile is None:
+        return []
+    found = DOCKER_LABEL.findall(dockerfile)
+    if len(found) != 1:
+        return [f"{app}/Dockerfile must carry exactly one io.hass.version label; it has {len(found)}."]
+    if found[0] != show(version):
+        return [f'{app}/Dockerfile\'s io.hass.version label says "{found[0]}"; it must be {show(version)}, '
+                "the version in its config.yaml and CHANGELOG."]
+    return []
+
+
+def check_versions(changed: list[str], base: Snapshot, head: Snapshot,
+                   dockerfiles: dict[str, str | None] | None = None) -> list[str]:
     """base and head: {app: (config.yaml text, CHANGELOG.md text)} on main and in the
-    pull request, None where the file doesn't exist."""
+    pull request, None where the file doesn't exist. dockerfiles: {app: Dockerfile text}
+    in the pull request, to check its version label too."""
     problems = []
     root_changed = sorted(p for p in changed if p in ROOT_RELEASE)
     bumped = []
@@ -333,6 +435,7 @@ def check_versions(changed: list[str], base: Snapshot, head: Snapshot) -> list[s
         if top != show(new):
             problems.append(f'{app}/CHANGELOG.md should open with "## {show(new)}"; '
                             f'its first section is "{top or "missing"}".')
+        problems += check_label(app, new, (dockerfiles or {}).get(app))
         if new != old and new in changelog_versions(base.get(app, (None, None))[1]):
             problems.append(f"{app} {show(new)} is taken: main's {app}/CHANGELOG.md already has it. "
                             "Step the version again.")
@@ -448,6 +551,10 @@ def snapshot(ref: str) -> Snapshot:
             for app in apps}
 
 
+def dockerfiles_at(ref: str, apps) -> dict[str, str | None]:
+    return {app: file_at(ref, f"{app}/Dockerfile") for app in apps}
+
+
 def workflows_at(ref: str) -> dict[str, str | None]:
     paths = {p for p in tree(ref) if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", p)}
     return {p: file_at(ref, p) for p in paths | set(REQUIRED_JOBS)}
@@ -496,9 +603,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         base_snap, head_snap = snapshot(a.base), snapshot(head)
         changed = changed_files(a.base, head)
-        problems += check_versions(changed, base_snap, head_snap)
+        problems += check_versions(changed, base_snap, head_snap, dockerfiles_at(head, head_snap))
         if body is not None:
-            problems += check_round(body, expected_markers(base_snap, head_snap))
+            own = last_own_commit(head)
+            carried = carried_markers(base_snap, head_snap, snapshot(own)) if own else None
+            problems += check_round(body, expected_markers(base_snap, head_snap), carried)
         problems += check_guard(changed, {f: file_at(a.base, f) for f in GUARD_FILES},
                                 {f: file_at(head, f) for f in GUARD_FILES}, body)
         problems += check_workflows(workflows_at(head))
