@@ -29,8 +29,11 @@
 #     (an outcome-recorded step, and the keeper's own "name the next step", are kept only by owner-tap)
 #   Waiting on a third party (part 2, record/waiting.ts; nothing here sends mail):
 #   {"op": "hand", "item": "P33", "party": "<who>", "request": "<mail log id of the approved message>", "chase": "2026-12-26"}
-#   {"op": "nudge", "item": "P33", "dep": "D1", "draft": "<mail log draft id>"}   then ask him with question = its snapshot id
-#   {"op": "replies", "item": "P33", "dep": "D1"}                                 record what he is shown of their replies
+#   {"op": "nudge", "item": "P33", "dep": "D1", "draft": "<mail log draft id>"}   its status names the ask to show: "show ask D1.1"
+#   {"op": "replies", "item": "P33", "dep": "D1"}                                 record what he is shown of their replies (the same)
+#   then ask him exactly what `record.sh ask-text P33 D1 D1.1` prints (words and buttons), with question = that snapshot id;
+#   a tap on an ask with other words or buttons is not used. A status "done: applied: tap not used, <why>; show ask <id>
+#   again" means show that new ask.
 #   {"op": "tap", "item": "P33", "dep": "D1", "message": "<the ask he tapped>"}   Approve, Send anyway, Seen, This is the answer, ...
 #   a chase is kept with {"type": "ask-sent", "message": "<the ask>"} and "next": "<the next chase date>"
 #   {"op": "commit-release", "item": "P33", "commitment": "K3", "tap": "<the ask, question K3, he tapped Release it on>"}
@@ -94,5 +97,7 @@ case "${1:-}" in
     if [ -f "$f" ]; then jq -r '"\(.state)\(if .reason then ": " + .reason else "" end)"' "$f"; else echo waiting; fi ;;
   overdue|migrate-dry-run)
     RECORD_DIR="$dir" exec bun "${CAIN_RECORD_MAIN:-/opt/cain/record/main.ts}" "$1" ;;
-  *) echo "usage: record.sh sha <path> | rowsha <item> | holds | notes [<item>|-] [<since>] | submit <file> | status <id> | overdue | migrate-dry-run" >&2; exit 2 ;;
+  ask-text)
+    RECORD_DIR="$dir" exec bun "${CAIN_RECORD_MAIN:-/opt/cain/record/main.ts}" ask-text "$(upper "${2:?item}")" "${3:?dep}" "${4:?snapshot}" ;;
+  *) echo "usage: record.sh sha <path> | rowsha <item> | holds | notes [<item>|-] [<since>] | submit <file> | status <id> | overdue | migrate-dry-run | ask-text <item> <dep> <snapshot>" >&2; exit 2 ;;
 esac

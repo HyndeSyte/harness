@@ -16,7 +16,7 @@ import { parseRequest, plan, hygiene, hygieneReport, clean, expired, idleMs, hol
   COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, migrationDryRun, storeWhy,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
-import { parseMail, type MailLog } from "./waiting.ts";
+import { askText, parseMail, type MailLog } from "./waiting.ts";
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
@@ -692,16 +692,33 @@ export function migrateDryRunText(dir: string, now: Date, tz: string, seen?: Sto
   ].join("\n") };
 }
 
+// record.sh ask-text <item> <dep> <snapshot> (record/waiting.ts): the exact ask the keeper made for that snapshot, its
+// words and buttons, as JSON for keeper.sh ask. Read from the keeper's copy of the store; a tap counts only on an ask
+// the link recorded with exactly these.
+export function askTextLine(dir: string, item: string, dep: string, id: string, seen?: StoreSeen | null): { code: number; text: string } {
+  let text: string | null = null;
+  try { text = readFileSync(join(dir, COMMITMENTS_PATH), "utf8"); } catch { text = null; }
+  const s = parseCommitments(text, seen);
+  if (!s) return { code: 1, text: `the ask can't be made: ${storeWhy(text, seen ?? null)}` };
+  const d = s.deps?.find((x) => x.id === dep && x.item === item);
+  if (!d) return { code: 1, text: `${clean(dep, 20)} isn't a dependency of ${clean(item, 20)}` };
+  if (d.state !== "outstanding") return { code: 1, text: `${d.id} has ended: nothing to ask` };
+  const r = askText(d, id);
+  return r ? { code: 0, text: JSON.stringify(r) } : { code: 1, text: `${clean(id, 30)} isn't a snapshot the keeper made for ${d.id}` };
+}
+
 // The keeper's status, for the store's seen record (record.sh's readers).
 function statusSeen(status: string): StoreSeen | null {
   try { const c = JSON.parse(readFileSync(status, "utf8")).commitments; return c && Number.isSafeInteger(c.next) && Number.isSafeInteger(c.count) ? c : null; } catch { return null; }
 }
 
-if (import.meta.main && ["overdue", "migrate-dry-run"].includes(process.argv[2] ?? "")) {
+if (import.meta.main && ["overdue", "migrate-dry-run", "ask-text"].includes(process.argv[2] ?? "")) {
   const dir = process.env.RECORD_DIR ?? "/data/record", tz = process.env.CHECKIN_TZ ?? "America/New_York";
   const now = process.env.RECORD_NOW ? new Date(process.env.RECORD_NOW) : new Date();
   const status = process.env.RECORD_HOLDS ?? "/data/record-holds.json", ref = `origin/${process.env.RECORD_BRANCH ?? "main"}`;
-  const r = process.argv[2] === "overdue" ? overdueLines(status, dir, ref, now, tz) : migrateDryRunText(dir, now, tz, statusSeen(status));
+  const [, , cmd, a3 = "", a4 = "", a5 = ""] = process.argv;
+  const r = cmd === "overdue" ? overdueLines(status, dir, ref, now, tz) : cmd === "ask-text" ? askTextLine(dir, a3, a4, a5, statusSeen(status))
+    : migrateDryRunText(dir, now, tz, statusSeen(status));
   (r.code ? console.error : console.log)(r.text);
   process.exit(r.code);
 }

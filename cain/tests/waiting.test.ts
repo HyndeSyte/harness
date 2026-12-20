@@ -2,10 +2,13 @@
 // follow-ups of its last review). Each test names the rule it holds. Fixtures are neutral: Party A at
 // example.com.
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { COMMITMENTS_PATH, PENDING_PATH, overdue, parseRequest, plan, type Commitments, type LinkRecords, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { ANSWER, APPROVE, AUTO, DROP, HUMAN, SEEN, SEND_ANYWAY, askText, collapsed, envelopeOf, excerpt, flagLate, fromParty, holding, parseMail, seal, seedParty, sendStep,
   type Dependency, type Envelope, type Mail, type MailLog, type SendIo } from "../rootfs/opt/cain/record/waiting.ts";
-import { blobSha } from "../rootfs/opt/cain/record/main.ts";
+import { askTextLine, blobSha } from "../rootfs/opt/cain/record/main.ts";
 import { A, PENDING } from "./rig.ts";
 
 const AT = new Date("2026-12-19T15:00:00Z"), T1 = new Date("2026-12-19T15:10:00Z"), T2 = new Date("2026-12-19T15:30:00Z");
@@ -551,5 +554,23 @@ describe("the request belongs to the item", () => {
     expect(run([hand], base, { mail: m("P11") }).reason).toContain("sent for another item");
     expect(D(go([hand], base, { mail: m("p33") })).request).toBe("req");
     expect(D(go([hand], base, { mail: m() })).request).toBe("req");
+  });
+});
+
+describe("record.sh ask-text", () => {
+  // Fix 1: the keeper renders the exact ask for a snapshot, the words and buttons Cain posts.
+  test("it prints the exact words and buttons of a snapshot's ask, and refuses one it didn't make", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ask-text-"));
+    mkdirSync(join(dir, "state"), { recursive: true });
+    writeFileSync(join(dir, COMMITMENTS_PATH), asked(log([inb("m1")]))[COMMITMENTS_PATH]);
+    const want = askText(D(asked(log([inb("m1")]))), "D1.1")!;
+    expect(JSON.parse(askTextLine(dir, "P33", "D1", "D1.1").text)).toEqual(want);
+    expect(askTextLine(dir, "P33", "D1", "D1.9")).toMatchObject({ code: 1, text: expect.stringContaining("isn't a snapshot") });
+    expect(askTextLine(dir, "P11", "D1", "D1.1")).toMatchObject({ code: 1, text: expect.stringContaining("isn't a dependency of P11") });
+    const sh = Bun.spawnSync(["bash", resolve(import.meta.dir, "../rootfs/opt/cain/record.sh"), "ask-text", "p33", "D1", "D1.1"], {
+      env: { ...process.env, RECORD_DIR: dir, RECORD_HOLDS: join(dir, "none.json"), CAIN_RECORD_MAIN: resolve(import.meta.dir, "../rootfs/opt/cain/record/main.ts"),
+        PATH: `${process.execPath.replace(/\/[^/]+$/, "")}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+    expect(sh.exitCode).toBe(0);
+    expect(JSON.parse(sh.stdout.toString())).toEqual(want);
   });
 });
