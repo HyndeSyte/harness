@@ -145,18 +145,17 @@ export function unsigned(message: string): string {
 }
 // SSHSIG: magic, version 1, five length-prefixed fields (public key, namespace, reserved, hash, signature), with
 // git's namespace and nothing in the reserved field: anything else could carry text, so the block is checked whole.
+// The namespace and reserved field are added decoded whenever the block stays, even when the fields after them are cut.
 function isSshSig(b: Buffer, said: string[]): boolean {
   if (b.length < 10 || b.toString("latin1", 0, 6) !== "SSHSIG" || b.readUInt32BE(6) !== 1) return false;
   let i = 10;
   const fields: Buffer[] = [];
-  for (let f = 0; f < 5; f++) {
-    if (i + 4 > b.length) return false;
+  while (fields.length < 5 && i + 4 <= b.length && i + 4 + b.readUInt32BE(i) <= b.length) {
     const n = b.readUInt32BE(i);
-    if (i + 4 + n > b.length) return false;
     fields.push(b.subarray(i + 4, i + 4 + n)); i += 4 + n;
   }
-  if (fields[1].toString("latin1") === "git" && fields[2].length === 0) return i === b.length;
-  said.push(fields[1].toString("utf8"), fields[2].toString("utf8"));
+  if (fields.length === 5 && i === b.length && fields[1].toString("latin1") === "git" && fields[2].length === 0) return true;
+  said.push(...fields.slice(1, 3).map((f) => f.toString("utf8")));
   return false;
 }
 // A version 4 signature packet's body read to its last byte: its subpacket areas whole, a creation time among the
@@ -164,7 +163,8 @@ function isSshSig(b: Buffer, said: string[]): boolean {
 // be one of the plain kinds below at its own size; any other (a notation, a signer's user id, a policy URI, a
 // preferred keyserver, a regular expression, a revocation reason, an embedded signature, an experimental or unknown
 // kind) could carry text a signer chose: then it isn't left off, and its data is added decoded. A version 5 or 6
-// signature, or one by an algorithm not listed, is never left off either.
+// signature, or one by an algorithm not listed, is never left off either. Every subpacket that can be read is decoded,
+// whatever else fails: both areas of a version 4, 5 or 6 signature, the second even when the first's subpackets break.
 const SIG_SHAPE: Record<number, number[] | number> = { 1: [1], 3: [1], 17: [2], 19: [2], 22: [2], 27: 64, 28: 114 };
 // Subpacket kind: the data sizes it may have. Creation and expiry times, exportable, trust level, revocable, key
 // expiry, revocation key, issuer key id, primary user id, key flags, keyserver and feature flags, issuer and intended
@@ -172,32 +172,33 @@ const SIG_SHAPE: Record<number, number[] | number> = { 1: [1], 3: [1], 17: [2], 
 const PLAIN_SUBPACKET: Record<number, number[]> = { 2: [4], 3: [4], 4: [1], 5: [2], 7: [1], 9: [4], 12: [22, 34], 16: [8], 23: [1], 25: [1],
   27: [1, 2], 30: [1], 33: [21, 33], 35: [21, 33] };
 function isPgpSig(b: Buffer, said: string[]): boolean {
-  if (b.length < 6 || b[0] !== 4) return false;
+  const width = b[0] === 4 ? 2 : b[0] === 5 || b[0] === 6 ? 4 : 0;   // an area's length field: 4 bytes from version 5
+  if (!width) return false;
   const shape = SIG_SHAPE[b[2]];
-  if (shape === undefined) return false;
-  let i = 4, created = false, chosen = false;
+  let i = 4, created = false, ok = b[0] === 4 && shape !== undefined;
   for (const hashed of [true, false]) {
-    if (i + 2 > b.length) return false;
-    const end = i + 2 + b.readUInt16BE(i);
+    if (i + width > b.length) return false;
+    const end = i + width + b.readUIntBE(i, width);
     if (end > b.length) return false;
-    for (i += 2; i < end;) {
+    for (i += width; i < end;) {
       const o = b[i++];
-      let len: number;
+      let len = 0;
       if (o < 192) len = o;
-      else if (o < 255) { if (i >= end) return false; len = ((o - 192) << 8) + b[i++] + 192; }
-      else { if (i + 4 > end) return false; len = b.readUInt32BE(i); i += 4; }
-      if (len < 1 || i + len > end) return false;
+      else if (o < 255) { if (i < end) len = ((o - 192) << 8) + b[i++] + 192; }
+      else if (i + 4 <= end) { len = b.readUInt32BE(i); i += 4; }
+      if (len < 1 || i + len > end) { ok = false; break; }
       const type = b[i] & 0x7f;
       if (!PLAIN_SUBPACKET[type]?.includes(len - 1)) {
-        chosen = true;
+        ok = false;
         const d = b.subarray(i + 1, i + len), n = d.length >= 8 ? d.readUInt16BE(4) : -1, v = d.length >= 8 ? d.readUInt16BE(6) : -1;
         said.push(type === 20 && 8 + n + v === d.length ? `${d.toString("utf8", 8, 8 + n)} ${d.toString("utf8", 8 + n)}` : d.toString("utf8"));
       }
       if (type === 2 && hashed && len === 5) created = true;
       i += len;
     }
+    i = end;
   }
-  if (chosen || !created || i + 2 > b.length) return false;
+  if (!ok || !created || i + 2 > b.length) return false;
   i += 2;   // the hash's first two bytes
   if (typeof shape === "number") return i + shape === b.length;
   for (let n = 0; n < shape[0]; n++) {
@@ -208,9 +209,11 @@ function isPgpSig(b: Buffer, said: string[]): boolean {
   }
   return i === b.length;
 }
-// OpenPGP packets, every one a signature (tag 2) of definite length that isPgpSig reads whole.
+// OpenPGP packets, every one a signature (tag 2) of definite length that isPgpSig reads whole. Every packet that can
+// be framed is read, whatever the ones before it were: a signature's subpackets, and any other packet (a user id, a
+// literal) whole, are added decoded.
 function isPgpSigs(b: Buffer, said: string[]): boolean {
-  let i = 0;
+  let i = 0, ok = b.length > 0;
   while (i < b.length) {
     const h = b[i++];
     let tag: number, len: number;
@@ -228,10 +231,13 @@ function isPgpSigs(b: Buffer, said: string[]): boolean {
       if (!n || i + n > b.length) return false;
       len = b.readUIntBE(i, n); i += n;
     }
-    if (tag !== 2 || len === 0 || i + len > b.length || !isPgpSig(b.subarray(i, i + len), said)) return false;
+    if (i + len > b.length) return false;
+    const body = b.subarray(i, i + len);
+    if (tag !== 2) { ok = false; said.push(body.toString("utf8")); }
+    else if (!isPgpSig(body, said)) ok = false;
     i += len;
   }
-  return b.length > 0;
+  return ok;
 }
 function crc24(b: Buffer): number {
   let c = 0xb704ce;

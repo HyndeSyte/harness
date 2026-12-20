@@ -399,4 +399,30 @@ describe("golden: the second review of 267, the destination read is the destinat
       return pgpArmor([Buffer.concat([Buffer.from([v, 0, 27, 10]), u32(a.length), a, u32(0), Buffer.from([0xab, 0xcd, 16]), Buffer.alloc(16, 1), Buffer.alloc(64, 3)])]); };
     for (const sig of [wide(5), wide(6), pgpSig([CREATED], [ISSUER], 99)]) expect(unsigned(`Rel\n${sig}`)).toBe(`Rel\n${sig}`);
   });
+
+  test("3. every readable packet and subpacket is decoded before deciding, so a later one's text is never lost", () => {
+    const notation = (value: string) => sub(20, Buffer.concat([Buffer.from([0x80, 0, 0, 0, 0, 14, 0, value.length]), Buffer.from(`note@x.example${value}`)]));
+    const body = (hashed: Buffer[], unhashed: Buffer[] = [ISSUER], algo = 1) => Buffer.concat([Buffer.from([4, 0, algo, 8]), area(hashed), area(unhashed), Buffer.from([0xab, 0xcd]), mpi(256)]);
+    const wide = (v: number, hashed: Buffer[]) => { const a = Buffer.concat(hashed);
+      return Buffer.concat([Buffer.from([v, 0, 27, 10]), u32(a.length), a, u32(0), Buffer.from([0xab, 0xcd, 16]), Buffer.alloc(16, 1), Buffer.alloc(64, 3)]); };
+    const blocks = [
+      pgpArmor([body([CREATED, notation("a plain note")]), body([CREATED, notation("for Acme Corp")])]),   // the first keeps the block
+      pgpArmor([body([CREATED], [ISSUER], 99), body([CREATED], [ISSUER, sub(28, "Acme Corp <a@x.example>")])]),   // the first fails its shape
+      pgpArmor([body([CREATED]), Buffer.from("Acme Corp <a@x.example>")], [2, 13]),   // a user id packet after a real signature
+      pgpArmor([body([CREATED, Buffer.from([0x50, 2])], [ISSUER, notation("for Acme Corp")])]),   // a broken hashed area, text after it
+      pgpArmor([wide(6, [CREATED, notation("for Acme Corp")])]), pgpArmor([wide(5, [CREATED, sub(28, "Acme Corp")])]),
+      pgpArmor([body([CREATED, notation("for Acme Corp")], [ISSUER], 99)]),
+    ];
+    for (const sig of blocks) {
+      expect(unsigned(`Rel\n${sig}`)).toStartWith(`Rel\n${sig}`);
+      expect(check("m", unsigned(`Rel\n${sig}`))).toContain(term(2));
+    }
+    // SSHSIG: the namespace and reserved field are read even when the fields after them are cut short.
+    const cut = (ns: string, reserved: string) => armor("SSH", Buffer.concat([Buffer.from("SSHSIG"), u32(1), str(Buffer.alloc(51, 7)), str(ns), str(reserved), u32(100), Buffer.from("sha")])
+      .toString("base64").match(/.{1,70}/g)!.join("\n"));
+    for (const sig of [cut("Acme Corp", ""), cut("git", "for Acme Corp")]) {
+      expect(unsigned(`Rel\n${sig}`)).toStartWith(`Rel\n${sig}`);
+      expect(check("m", unsigned(`Rel\n${sig}`))).toContain(term(2));
+    }
+  });
 });
