@@ -1479,7 +1479,7 @@ and `remove`:
 | `release` | `item` | The holder only. The item is free (Cain's) again. |
 | `row` | `item`, `base`, `set` | Changes cells of one open row. `base` is the row's hash as read: sha1 of the row's line, without the line ending (`record.sh rowsha <item>` on the Pi, `record-send.ts --row <item>` on a laptop). A changed row is a conflict; changes to other rows don't matter. `set` covers `Item`, `Who`, `Next step`, `Waits for`, `Done when`. |
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
-| `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
+| `row-close` | `item`, `evidence`, `outcome?` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. `outcome` is how it ended: done, cancelled, failed, decided-yes, decided-no or delivered. It is required when open items wait on this one (a `gate-closed` commitment naming it): each of them moves on only if every item it waits on ended with the value its step `needs` (done when the step names none), and is otherwise Blocked, with a keeper note on it. Closing an item already in Done changes nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. |
 
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is

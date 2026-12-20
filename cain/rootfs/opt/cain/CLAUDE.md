@@ -1063,6 +1063,11 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      keeper refuses the close without it). Items whose waits are all met get a dated promise
      to name their next step; one that needed another ending is Blocked, with a note on it:
      never work it as ready. Closing an item already closed changes nothing.
+     A promise that waits on another item (a `commit` whose step is
+     `{"type": "gate-closed", "text": "...", "gate": "P33"}`) names the ending it needs when
+     that isn't done: add `"needs"` to the step, from the same list (`"needs": "decided-yes"`
+     for a decision that must be yes, `"delivered"` for a delivery). Without it the step
+     needs done, so an item that closes decided-yes or delivered would block it.
 
    Holds and notes (see Who holds what):
    - `{"op": "take", "item": "P33", "for": "<why>", "branches": ["claude/<slug>"]}`. An

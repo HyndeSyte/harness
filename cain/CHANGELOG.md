@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.32.4
+## 0.32.0
 
 - "Nothing stalls", gates open safely. When an item that others wait on closes, the record keeper now records how it ended (done, cancelled, failed, decided yes, decided no, delivered), and each waiting item says which ending it needs.
 - An item waiting on it moves on only when every item it waits on ended the way it needs. Then the keeper marks those waits as met by itself, gives the item a dated promise to name its next step (eight days out), and lists it for the morning message, all such items together.
