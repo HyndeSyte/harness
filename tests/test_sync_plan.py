@@ -905,6 +905,90 @@ def test_a_run_its_way_there_cant_be_made_keeps_its_drive_home_up_to_something_a
     assert f"{IMPOSSIBLE}|{school.key}" in out.issues                  # the 5 minutes from the gym: said
 
 
+def _chained(stops, at_home=(), drive=None):
+    """_chain then _legs over the given stops, as plan() does for a day: (the plan, the stops)."""
+    from harness import sync_plan as sp
+    u = lambda x: x.astimezone(UTC)                                     # noqa: E731
+    out = sp.Plan()
+    sp._chain(stops, sp._Issues(out, DEC_14, Z), HOME, drive or (lambda a, b: DRIVES.get(frozenset({a, b}))),
+              [(u(h.start), u(h.end), h) for h in at_home])
+    for stop in stops:
+        sp._legs(out, stop, Z)
+    return out
+
+
+def _stop(kind, src, start, end, place, what, **kw):
+    from harness import sync_plan as sp
+    return sp._Stop(kind, start.astimezone(UTC), end.astimezone(UTC), place, src, what, **kw)
+
+
+@pytest.mark.parametrize("ends,then", [((8, 0), "alone"), ((8, 0), "stays"), ((8, 5), "alone")])
+def test_chain_a_drop_off_with_something_at_home_up_to_or_past_it(ends, then):
+    """Review round 1, 3. Gym 7:00 to 7:20, then the drop-off at 8:00 (40 between: tight, 25 home and 10 out, 15 on).
+    Something at home from 7:45 up to the drop-off: the drop block runs from the drop-off to it plus its drive back,
+    rounded, and there is none when that is nothing (he stays for the pickup at 8:10); he is told the drop-off's own
+    time. One past the drop-off is over the gap's edge (round 1, 2): the gap is as without it, one block, no issue."""
+    from harness import sync_plan as sp
+    school = fam("s", "School", at(16, 8), at(16, 8, 10))
+    gym = mine("g", "Gym", at(16, 7), at(16, 7, 20), GYM)
+    parcel = mine("h", "Parcel delivery", at(16, 7, 45), at(16, *ends), HOME)
+    drives = {**DRIVES, frozenset({GYM, SCHOOL}): 15}
+    stops = [_stop(sp.EVENT, gym, gym.start, gym.end, GYM, "Gym"),
+             _stop(sp.DROP, school, at(16, 8), at(16, 8), SCHOOL, "the school drop-off")]
+    if then == "stays":
+        stops.append(_stop(sp.PICK, school, at(16, 8, 10), at(16, 8, 10), SCHOOL, "the school pickup"))
+    p = _chained(stops, [parcel], lambda a, b: drives.get(frozenset({a, b})))
+    drop = k(SCHOOL_DROP, school, "drop")
+    assert all(w.start < w.end for w in p.wants.values())
+    if ends > (8, 0):
+        assert k(DRIVE_BACK, gym, "back") not in p.wants
+        assert span(p, drop) == (at(16, 7, 20), at(16, 8, 15))
+        assert not p.issues
+        return
+    assert span(p, k(DRIVE_BACK, gym, "back")) == (at(16, 7, 20), at(16, 7, 45))
+    if then == "stays":
+        assert drop not in p.wants                                     # from 8:00 to 8:00 plus nothing: no block
+    else:
+        assert span(p, drop) == (at(16, 8), at(16, 8, 15))              # the drive back, 10, rounded to 15
+    assert [i.detail for i in p.issues.values()] == [
+        "No time to get to the school drop-off on Wed Dec 16 at 8:00 AM: the drive from home takes 10 minutes, and "
+        "there is no time between."]
+
+
+@pytest.mark.parametrize("late,block", [(0, (0, 15)), (5, (5, 15)), (15, None), (20, None)])
+def test_legs_a_drop_off_whose_way_there_starts_at_or_after_it(late, block):
+    """Review round 1, 3, at _legs: a drop block runs from the later of the drop-off and the moment its way there may
+    start to the drop-off plus its drive back; none when that span is empty."""
+    from harness import sync_plan as sp
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    out = sp.Plan()
+    sp._legs(out, _stop(sp.DROP, school, at(16, 8), at(16, 8), SCHOOL, "the school drop-off", there=15, back=15,
+                        since=(at(16, 8) + timedelta(minutes=late)).astimezone(UTC)), Z)
+    got = [(w.start, w.end) for w in out.wants.values()]
+    assert got == ([] if block is None else [tuple(at(16, 8) + timedelta(minutes=m) for m in block)])
+
+
+def test_legs_never_write_a_block_that_starts_at_or_after_its_end():
+    """Review round 1, 3: whatever a stop's drives, floor, start of its way there and cap, put() writes no block whose
+    start is at or after its end."""
+    import itertools
+    from harness import sync_plan as sp
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    base = at(16, 8)
+    moments = [None] + [(base + timedelta(minutes=m)).astimezone(UTC) for m in (-40, -15, -5, 0, 5, 15, 40)]
+    written = 0
+    for kind, length in ((sp.EVENT, 30), (sp.DROP, 0), (sp.PICK, 0)):
+        for there, back, floor, since, cap in itertools.product((sp._FAIL, 0, 15, 30), (sp._FAIL, 0, 15, 30),
+                                                                 moments, moments, moments):
+            out = sp.Plan()
+            sp._legs(out, _stop(kind, school, base, base + timedelta(minutes=length), SCHOOL, "it", there=there,
+                                back=back, floor=floor, since=since, cap=cap), Z)
+            bad = [(w.role, w.start, w.end) for w in out.wants.values() if not w.start < w.end]
+            assert not bad, (kind, there, back, floor, since, cap, bad)
+            written += len(out.wants)
+    assert written > 1000
+
+
 SUNDAY_NIGHT = Cfg(name="Dane", tz=TZ, home=HOME, work_days=frozenset({6}), work_start=time(0),
                    work_end=time(1, 30), school_place=SCHOOL)
 
