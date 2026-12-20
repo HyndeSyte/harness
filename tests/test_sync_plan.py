@@ -989,6 +989,23 @@ def test_legs_never_write_a_block_that_starts_at_or_after_its_end():
     assert written > 1000
 
 
+def test_chain_a_tight_gap_into_a_pickup_whose_drive_home_is_unknown():
+    """Review round 1, 4. PT to 2:25, the pickup at 3:00: 35 between holds the round trip (20 home, 10 out) but not
+    its blocks (30 + 15), so he goes straight on (12): the pickup block is the whole gap, though its drive home isn't
+    known, and that is said."""
+    from harness import sync_plan as sp
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    pt = mine("pt", "PT", at(16, 14), at(16, 14, 25), CLINIC)
+    one_way = {(HOME, CLINIC): 20, (CLINIC, HOME): 20, (HOME, SCHOOL): 10, (CLINIC, SCHOOL): 12}
+    stops = [_stop(sp.EVENT, pt, pt.start, pt.end, CLINIC, "PT"),
+             _stop(sp.PICK, school, at(16, 15), at(16, 15), SCHOOL, "the school pickup")]
+    p = _chained(stops, drive=lambda a, b: one_way.get((a, b)))
+    assert k(DRIVE_BACK, pt, "back") not in p.wants
+    assert span(p, k(SCHOOL_PICK, school, "pick")) == (pt.end, at(16, 15)) == (at(16, 14, 25), at(16, 15))
+    assert [(i.kind, i.detail) for i in p.issues.values()] == [
+        (UNPLACED, "No drive time for the school pickup on Wed Dec 16 at 8:00 AM: the drive time isn't known yet.")]
+
+
 SUNDAY_NIGHT = Cfg(name="Dane", tz=TZ, home=HOME, work_days=frozenset({6}), work_start=time(0),
                    work_end=time(1, 30), school_place=SCHOOL)
 
