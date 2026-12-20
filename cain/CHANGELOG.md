@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.31.4
+
+- The second outside reviewer now has room to finish its answer on long reviews.
+
 ## 0.31.3
 
 - Third part of "nothing stalls": Cain now hears, at every check-in, how many promises are past their date and which three are oldest, and takes those before any fix of his own. For each he does the promised step, closes the item, or asks you one question. Moving a date is no way out: the missed promise stays counted.
