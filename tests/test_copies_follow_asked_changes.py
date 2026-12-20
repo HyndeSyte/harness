@@ -304,3 +304,51 @@ def test_taking_off_a_whole_series_never_takes_a_copy_linked_to_it(m):
     hand(m, m.he_says("Event A is cancelled"), change("gmail", "remove", "Event A"))
     assert FAMILY_PATH + COPY_UID + ".ics" in m.icloud.events
     assert not on_fam(m)
+
+
+# -- 0.28.9, review round 1 -----------------------------------------------------------------------------------------
+# 1. Scope: a change that acts on more than one day never takes a copy of one day, and says the copy stays.
+
+LEFT = "was left where it is"
+
+
+def family_steps(parts):
+    return [s for part in parts for s in part.steps if s.what in ("Family", "the Family copy")]
+
+
+def test_a_removal_of_more_than_one_day_never_takes_a_linked_copy_of_one_day(m):
+    series(m)
+    m.cc._link(TODAY, COPY_UID)                                        # today's day, linked to its copy
+    out = hand(m, m.he_says("Event A is off today and next week"),
+               change("gmail", "remove", "Event A", dates="2026-11-11,2026-11-18"))
+    assert FAMILY_PATH + COPY_UID + ".ics" in m.icloud.events and not on_fam(m), out
+    assert family_times(m) == ("14:00", "15:00")
+    assert LEFT in out["said"] or any(LEFT in x for x in m.seen()), out
+
+
+def test_a_move_that_reaches_past_one_day_never_takes_a_linked_copy_of_one_day(m):
+    series(m)
+    m.cc._link(TODAY, COPY_UID)
+    wide = dict(MOVE, every="1", kind="")                              # a field that reaches past the one day
+    parts, said = m.cc._plan(wide, "k1")
+    assert not family_steps(parts), [s.label for p in parts for s in p.steps]
+    assert any(LEFT in x for x in said), said
+    one = dict(MOVE, every="", kind="")                                # the same move for the one day still takes it
+    parts, said = m.cc._plan(one, "k2")
+    assert len(family_steps(parts)) == 1 and not any(LEFT in x for x in said), said
+
+
+@pytest.mark.parametrize("op", ["move", "remove"])
+def test_a_linked_copy_step_is_refused_for_a_change_to_more_than_one_day(m, op):
+    on_gmail(m)
+    on_family(m)
+    parts, _ = m.cc._plan(dict(MOVE if op == "move" else change("gmail", "remove", "Event A"), every="", kind=""),
+                          "k")
+    copy = parts[0].found.copies[0]
+    assert copy.link == EVENT
+    from harness.calendar_change import Refuse
+    with pytest.raises(Refuse):
+        if op == "move":
+            m.cc._copy_move(copy, at(16), at(17, 30), one=False)
+        else:
+            m.cc._copy_remove(copy, one=False)

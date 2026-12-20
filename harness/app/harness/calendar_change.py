@@ -1510,6 +1510,9 @@ class Found:
     # change's step keeps the two linked. On Gmail, `twins`: more than one Family event could be its copy, so none is.
     link: str = ""
     twins: bool = False
+    # 0.28.9, review round 1: on Gmail, why a Family event tied to it (by a link or his copy's title) was not paired
+    # and stays where it is ("wide", "series", "clash", "times", "held"), so the change says so. Never silent.
+    left: str = ""
 
 
 @dataclass
@@ -6759,13 +6762,14 @@ class CalendarChange:
             return self.client is not None and self.client.configured()
         return self.google is not None and self.google.configured() and bool(self.address())
 
-    def _pool(self, named: str, days: list[date], ended: bool = False, pair: bool = False
+    def _pool(self, named: str, days: list[date], ended: bool = False, pair: str = ""
               ) -> tuple[list[Found], list[Found], int, list[str]]:
         """What's on those days: first what the named calendar shows, with Harness's copies on
         Family counted as the Gmail events they copy and Harness's blocks on Gmail counted on
         either; then the rest of the other calendar, looked at only if nothing first fits.
         0.26.3: `ended`, for a removal named on Gmail only, on today alone: a copy of an event that ended earlier
-        today goes with it too. 0.28.9: `pair`, a move or removal named on Gmail: _asked_on_both."""
+        today goes with it too. 0.28.9: `pair`, a move or removal named on Gmail: _asked_on_both ("one" when the change
+        acts on one day, so a copy may pair; "wide" when it acts on more, so none does and that is said)."""
         found, unreadable, unread = [], 0, []
         ended = ended and self.ledger.copy_revs_ok and days == [self.ledger.now().astimezone(ZoneInfo(self.tz)).date()]
         for calendar in (named, "family" if named == "gmail" else "gmail"):
@@ -6787,7 +6791,7 @@ class CalendarChange:
         mine = [g for g in gmail if g.copies or g.taken or g.block]
         return family + mine, [g for g in gmail if g not in mine], unreadable, unread
 
-    def _fold(self, found: list[Found], ended: bool = False, pair: bool = False) -> tuple[list[Found], list[Found]]:
+    def _fold(self, found: list[Found], ended: bool = False, pair: str = "") -> tuple[list[Found], list[Found]]:
         """(Gmail events, Family events). A copy Harness keeps of a Gmail event is part of it,
         so "PT" isn't two events. A copy whose Gmail event isn't there stays on its own, marked.
         0.26.3: with `ended` (a removal named on Gmail), a copy Harness made of an event already over (its
@@ -6830,10 +6834,10 @@ class CalendarChange:
             else:
                 source.copies.append(f)
         if pair:                        # 0.28.9: a change he names on Family touches the Family event only
-            self._asked_on_both(gmail, family)
+            self._asked_on_both(gmail, family, one=pair == "one")
         return gmail, family
 
-    def _asked_on_both(self, gmail: list[Found], family: list[Found]) -> None:
+    def _asked_on_both(self, gmail: list[Found], family: list[Found], one: bool = True) -> None:
         """0.28.9: the copy he asked this App to add to Family (its "hm-" id; never a series or a day of one) moves or
         goes with his Gmail event when he names a move or removal of it on Gmail (never a change named on Family).
         A Family event is that copy only when both hold: it is tied to the event, by a stored link (_links, kept
@@ -6841,7 +6845,9 @@ class CalendarChange:
         title>"); and its start and end equal the Gmail event's on this read, or this App's own open change moved
         that event from the copy's times and stopped before the copy (_moved_from). A Gmail series never pairs, and a
         day of one only by a link to that very day. When an event or a copy could pair more than one way, none
-        pairs, and the Gmail event is marked (`twins`) so the change says so."""
+        pairs, and the Gmail event is marked (`twins`) so the change says so. Review round 1: `one`, the
+        change acts on one day only; for any change that acts on more (a series, several days), nothing pairs, and a
+        Gmail event with a copy tied to it is marked (`left`) so the change says the copy stays."""
         def timed(x: Found) -> bool:
             return isinstance(x.start, datetime) and isinstance(x.end, datetime)
 
@@ -6863,6 +6869,9 @@ class CalendarChange:
                     if by_uid.get(f.series) != gid:
                         continue               # linked: only the very event (or day) its link names
                 elif g.repeats or not name or f.title.strip().casefold() != f"{name} - {g.title.strip().casefold()}":
+                    continue
+                if not one:
+                    g.left = g.left or "wide"      # a change to more than one day never takes a copy of one day
                     continue
                 if (_same_start(f.start, g.start) and _same_start(f.end, g.end)) or self._moved_from(gid, f, g):
                     pairs.append((g, f))
@@ -7337,8 +7346,10 @@ class CalendarChange:
         if op == "end_series":
             found, unreadable = self._read(calendar, days, END_AHEAD)
             return self._plan_end(calendar, c["title"], days[0], c["days"], found, unreadable)
+        one = self._one_day(c, days)
+        pair = ("one" if one else "wide") if calendar == "gmail" and op in ("move", "remove") else ""
         first, rest, unreadable, unread = self._pool(calendar, days, ended=op == "remove" and calendar == "gmail",
-                                                     pair=calendar == "gmail" and op in ("move", "remove"))
+                                                     pair=pair)
         try:
             # 0.26.2: his reply or a note naming the event by its id picks it, read just now on that day, with its
             # own fit, so _part_guard and the card's rules see how well his words fit it.
@@ -7352,8 +7363,8 @@ class CalendarChange:
             _which(why, op)
             raise
         if op == "remove":
-            parts, said_here = self._plan_remove(c["title"], days, chosen, first + rest, unreadable, unread)
-            said_here += [self._twins_note(p.found) for p in parts if p.found is not None and p.found.twins]
+            parts, said_here = self._plan_remove(c["title"], days, chosen, first + rest, unreadable, unread, one=one)
+            said_here += [w for p in parts if p.found is not None for w in self._pair_notes(p.found)]
             if pinned:
                 # Round 2: an event picked by its id always comes on a card, never on a path with no tap.
                 for part in parts:
@@ -7372,7 +7383,7 @@ class CalendarChange:
         # 0.28.9: a copy is in step only at the same start and the same end (a change of length alone leaves it behind).
         behind = [x for x in hit.copies
                   if not (_same_start(x.start, start) and x.end is not None and _same_start(x.end, end))]
-        twins = [self._twins_note(hit)] if hit.twins else []
+        twins = self._pair_notes(hit)
         if there and not behind:
             # Already at that time (0.24.0, fourth round): the current time is checked again at the
             # apply, so a move that landed already (late, or before a card offering it again was
@@ -7384,9 +7395,9 @@ class CalendarChange:
         if hit.calendar == "gmail" and there:
             # 0.28.9: the event is at that time already and a copy isn't (an earlier change of his landed only in
             # part): only what is behind is written, so nothing is written twice.
-            steps = [self._copy_move(x, start, end) for x in behind]
+            steps = [self._copy_move(x, start, end, one=one) for x in behind]
         elif hit.calendar == "gmail":
-            steps = [self._gmail_move(hit, start, end)] + [self._copy_move(x, start, end) for x in hit.copies]
+            steps = [self._gmail_move(hit, start, end)] + [self._copy_move(x, start, end, one=one) for x in hit.copies]
             if hit.block and hit.block != "ours":
                 # A block he moves is his now (family_gmail.py would say so a read later); Undo
                 # hands it back to its sync, so it follows school again.
@@ -7416,6 +7427,25 @@ class CalendarChange:
     def _twins_note(g: Found) -> str:
         return (f"I couldn't tell which event on Family is the copy of \u201c{_safe(g.title)}\u201d, "
                 "so nothing changed on Family for it.")
+
+    LEFT_WORDS = {
+        "wide": "this change is to more than one day, and that copy is for one day",
+    }
+
+    def _pair_notes(self, g: Found) -> list[str]:
+        """0.28.9: what the change says of a copy on Family that didn't follow (_asked_on_both): more than one could be
+        it (`twins`), or one tied to the event stays where it is, and why (`left`). Never silent."""
+        out = [self._twins_note(g)] if g.twins else []
+        if g.left and not g.twins:
+            why = self.LEFT_WORDS.get(g.left, "I couldn't be sure it is still that copy")
+            out.append(f"Your copy of \u201c{_safe(g.title)}\u201d on Family was left where it is: {why}.")
+        return out
+
+    @staticmethod
+    def _one_day(c: dict, days: list[date]) -> bool:
+        """0.28.9, review round 1: the change acts on one day only: one date, and no field that reaches past it
+        (`every`, `days`, `until`, `kind`). Only such a move or removal named on Gmail takes a copy along."""
+        return len(days) == 1 and not any(c.get(k) for k in ("every", "days", "until", "kind"))
 
     def _exception_of(self, f: Found) -> str:
         """Round 1: "moved" or "edited" when this day of a series was already changed on its own before (an
@@ -7520,7 +7550,7 @@ class CalendarChange:
         return False
 
     def _plan_remove(self, asked: str, days: list[date], chosen: list[Found], found: list[Found],
-                     unreadable: int, unread: list[str]) -> tuple[list[Part], list[str]]:
+                     unreadable: int, unread: list[str], one: bool = True) -> tuple[list[Part], list[str]]:
         picked, absent = {}, []
         for day in days:
             hits = self._hits(chosen, day, asked)
@@ -7550,7 +7580,7 @@ class CalendarChange:
             if f.calendar == "gmail":
                 # 0.26.3: an ended copy's step comes last in its part, after the Gmail removal it follows, so a
                 # put-back never finds it landed with a step after it (_ended_last).
-                steps = [self._gmail_remove(f)] + [self._copy_remove(x) for x in
+                steps = [self._gmail_remove(f)] + [self._copy_remove(x, one=one) for x in
                                                    sorted(f.copies, key=lambda x: bool(x.ended))]
                 self._ended_last(steps)
             else:
@@ -8685,10 +8715,12 @@ class CalendarChange:
         if spec.get("uid") and caldav._uids(read.body) != {spec["uid"]}:
             raise Stopped("changed", words="it isn't the same event on Family any more")
 
-    def _copy_move(self, f: Found, start, end) -> Step:
+    def _copy_move(self, f: Found, start, end, one: bool = True) -> Step:
         """Harness's copy of a Gmail event, moved with it in the same change (Nov 11: copies follow),
         its record kept true, so its own sync neither takes the move for someone's edit nor moves it
-        back from a read taken before the change."""
+        back from a read taken before the change. 0.28.9, review round 1: a copy he asked for (`link`) never follows a
+        change that acts on more than one day (`one` false): refused before anything is written."""
+        self._one_copy(f, one)
         step = self._family_move(f, start, end)
         step.what = "the Family copy"
         if f.link:
@@ -8703,8 +8735,10 @@ class CalendarChange:
                           "hold": [row["start"], row["end"]]}]
         return step
 
-    def _copy_remove(self, f: Found) -> Step:
-        """The copy goes with its Gmail event, and isn't put back while that's off."""
+    def _copy_remove(self, f: Found, one: bool = True) -> Step:
+        """The copy goes with its Gmail event, and isn't put back while that's off. 0.28.9, review round 1: never a
+        copy he asked for with a change that acts on more than one day (_one_copy)."""
+        self._one_copy(f, one)
         if f.ended:
             return self._ended_copy_remove(f)
         step = self._family_remove_one(f)
@@ -8718,6 +8752,12 @@ class CalendarChange:
                       "was": {"state": "live", "missing": 0}, "undo_from": ["asked_off", "cancelled"],
                       "gone": True}]
         return step
+
+    @staticmethod
+    def _one_copy(f: Found, one: bool) -> None:
+        if f.link and not one:
+            raise Refuse(f"{f.title} on Family is a copy for one day, and this change is to more than one day, "
+                         "so nothing changed")
 
     @staticmethod
     def _ended_last(steps: list[Step]) -> None:
