@@ -952,7 +952,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       continue;
     }
 
-    if (o.op === "commit" || o.op === "keep" || o.op === "commit-release" || WAIT_OPS.includes(o.op)) {
+    if (o.op === "commit" || o.op === "keep" || o.op === "commit-release" || o.op === "hand" || o.op === "nudge" || o.op === "replies" || o.op === "tap") {
       const id = o.item, h = holds[id];
       if (h && h.holder !== sender) return refused(heldBy(id));
       const pend = current(PENDING_PATH);
