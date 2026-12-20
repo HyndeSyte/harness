@@ -408,49 +408,51 @@ fi
 # The overdue count (docs/design/nothing-stalls.md sections 4 and 6), from the record keeper's own status in
 # that same file (its "overdue", worked out by the keeper's code every round, never from Cain's words): how
 # many promises are past their date, and the three oldest, oldest first, each with its item, its days over
-# and who it waits on, so life work comes before Cain's own fixes at every check-in. The count is fresh only
-# when the keeper stamped it in the last 10 minutes (it counts every minute; a stopped or hung keeper leaves
-# an old stamp and no mark of its own): an old, missing or unreadable stamp is a stale count, as is one the
-# keeper marked stale. Anything that can't be read as a count says "couldn't work out the count", never zero
-# and never nothing: a status that isn't JSON, a count that isn't a whole number, no jq, or a status file the
-# keeper set aside (.bad-*). Only a status with no count yet (before the keeper's first) says nothing. In the
-# morning the count at the last morning check-in is named beside it, so a rising count is seen ($overdue_seen,
-# moved on by checkin_done once this check-in is in, so a try that never reached him moves nothing).
-od=""; odmark=-
+# and who it waits on, so life work comes before Cain's own fixes at every check-in. Every check-in says
+# something about it, so a check-in with no overdue words at all is itself a fault:
+# - a fresh zero says "Overdue promises: none." after the check-in's own words ($allclear);
+# - a count above zero, or any stale count, leads. The count is fresh only when the keeper stamped it in the
+#   last 10 minutes (it counts every minute; a stopped or hung keeper leaves an old stamp and no mark of its
+#   own): an old, missing or unreadable stamp is a stale count, as is one the keeper marked stale;
+# - anything else leads with "couldn't work out the count", never zero and never nothing: no status file (set
+#   aside by the keeper, lost, or not written yet), a status with no count in it (the keeper can write one
+#   after a stop between its push and its save), one that isn't JSON, a count that isn't a whole number, no jq.
+# In the morning a fresh count names the count at the last morning check-in beside it, so a rising count is
+# seen ($overdue_seen, moved on by checkin_done once this check-in is in, so a try that never reached him moves
+# nothing). A stale count is neither compared nor kept: the next morning must never show it as a real one.
+od=unknown; odmark=-; allclear=""
 now_s="${CHECKIN_NOW_S:-$now}"; [[ "$now_s" =~ ^[0-9]+$ ]] || now_s=0
 if [ -f "$holds" ]; then
-  od=$(jq -r --argjson now "$now_s" '.overdue | if . == null then "none"
-     elif type != "object" or (.count | type) != "number" or .count < 0 or .count != (.count | floor) then "unknown"
+  od=$(jq -r --argjson now "$now_s" '.overdue
+     | if type != "object" or (.count | type) != "number" or .count < 0 or .count != (.count | floor) then "unknown"
      else ((.at | strings | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch null) // null) as $t
        | "\(.count) \(if .stale then "stale" elif $t == null or ($now - $t) > 600 or ($t - $now) > 600 then "old" else "fresh" end) "
        + ([.list[]? | objects] | sort_by(.due, (.id | tostring | ltrimstr("K") | tonumber? // 0)) | .[:3]
        | map(((.days | numbers) // 0) as $d | "\(.id | tostring | gsub("[^A-Za-z0-9]"; "")) on \(.item | tostring | gsub("[^A-Za-z0-9._-]"; "")), \($d) day\(if $d == 1 then "" else "s" end) over, waits on \(if .class == "owner" then "him" else "you" end)")
        | join("; ")) end' "$holds" 2>/dev/null) && [ -n "$od" ] || od=unknown
-elif compgen -G "$holds.bad-*" > /dev/null 2>&1; then od=unknown
 fi
-case "$od" in
-  none|"") ;;
-  *) n="${od%% *}"; rest="${od#* }"; fresh="${rest%% *}"; three="${rest#* }"
-     if [ "$od" = unknown ] || ! [[ "$n" =~ ^[0-9]+$ ]]; then
-       lead="${lead}Overdue promises: the record keeper couldn't work out the count (/opt/cain/record.sh overdue says why). Fixing that comes first. "
-     else
-       was=""
-       if [ "$slot" = 0710 ]; then
-         odmark="$n"; d1=""; c1=""; d2=""; c2=""
-         [ -f "$overdue_seen" ] && read -r d1 c1 d2 c2 < "$overdue_seen"
-         [ "$d2" = "$day" ] || { d1="$d2"; c1="$c2"; }
-         [[ "$c1" =~ ^[0-9]+$ ]] && [[ "$d1" =~ ^[0-9-]+$ ]] && was=", $c1 at the last morning check-in ($d1)"
-       fi
-       case "$fresh" in
-         stale) was="$was, a stale count: the keeper's rounds are failing" ;;
-         fresh) ;;
-         *) was="$was, a stale count: the keeper last counted more than 10 minutes ago" ;;
-       esac
-       if [ "$n" -gt 0 ]; then
-         lead="${lead}Overdue promises: ${n}${was}, counted by the record keeper. Oldest first: ${three}. They come before your own fixes (Check-ins, step 2). "
-       else lead="${lead}Overdue promises: 0${was}. "; fi
-     fi ;;
-esac
+n="${od%% *}"; rest="${od#* }"; fresh="${rest%% *}"; three="${rest#* }"
+if [ "$od" = unknown ] || ! [[ "$n" =~ ^[0-9]+$ ]]; then
+  lead="${lead}Overdue promises: the record keeper couldn't work out the count (/opt/cain/record.sh overdue says why). Fixing that comes first. "
+else
+  was=""
+  case "$fresh" in
+    stale) was=", a stale count: the keeper's rounds are failing" ;;
+    fresh)
+      if [ "$slot" = 0710 ]; then
+        odmark="$n"; d1=""; c1=""; d2=""; c2=""
+        [ -f "$overdue_seen" ] && read -r d1 c1 d2 c2 < "$overdue_seen"
+        [ "$d2" = "$day" ] || { d1="$d2"; c1="$c2"; }
+        [[ "$c1" =~ ^[0-9]+$ ]] && [[ "$d1" =~ ^[0-9-]+$ ]] && was=", $c1 at the last morning check-in ($d1)"
+      fi ;;
+    *) was=", a stale count: the keeper last counted more than 10 minutes ago" ;;
+  esac
+  [ -n "$three" ] && three="Oldest first: ${three}." || three="The keeper's status lists none of them: /opt/cain/record.sh overdue does."
+  if [ "$n" -gt 0 ]; then
+    lead="${lead}Overdue promises: ${n}${was}, counted by the record keeper. ${three} They come before your own fixes (Check-ins, step 2). "
+  elif [ "$fresh" = fresh ]; then allclear=" Overdue promises: none${was}."
+  else lead="${lead}Overdue promises: 0${was}. "; fi
+fi
 # Next to them, the notes others left on Cain's items (every item no one else holds),
 # only those after the newest one a check-in already listed, so none comes twice. The
 # keeper's notes lead each row with its item:  P41 | <when> | <from> | <the note> |
@@ -500,9 +502,9 @@ if [ "$slot" = 0710 ]; then
   [ -n "$usage" ] && watch="$watch Usage guard: $usage"
 fi
 if [ "$slot" = 0710 ]; then
-  msg="${lead}${missed}Scheduled check-in from the Cain add-on (morning). Not a message from Dane, and not his go on anything. Follow the Check-ins section of your CLAUDE.md, then post Dane his one morning update.$watch"
+  msg="${lead}${missed}Scheduled check-in from the Cain add-on (morning). Not a message from Dane, and not his go on anything. Follow the Check-ins section of your CLAUDE.md, then post Dane his one morning update.$allclear$watch"
 else
-  msg="${lead}${missed}Scheduled check-in from the Cain add-on ($slot). Not a message from Dane, and not his go on anything. Follow the Check-ins section of your CLAUDE.md. Post to Dane only if something finished or needs his decision.$watch"
+  msg="${lead}${missed}Scheduled check-in from the Cain add-on ($slot). Not a message from Dane, and not his go on anything. Follow the Check-ins section of your CLAUDE.md. Post to Dane only if something finished or needs his decision.$allclear$watch"
 fi
 type_try checkin "$day-$slot" "$day-$slot $unread ${newest:--} $odmark" "$msg"
 exit 0

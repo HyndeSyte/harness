@@ -3,9 +3,9 @@
 ## 0.31.2
 
 - Third part of "nothing stalls": Cain now hears, at every check-in, how many promises are past their date and which three are oldest, and takes those before any fix of his own. For each he does the promised step, closes the item, or asks you one question. Moving a date is no way out: the missed promise stays counted.
-- The number is the record keeper's own count, worked out from the record every minute. Cain's words never change it. If the keeper could not work it out, the check-in says so instead of showing zero, and fixing that comes first. A count the keeper has not refreshed in the last 10 minutes is called stale, so a keeper that stopped is never read as current.
+- The number is the record keeper's own count, worked out from the record every minute. Cain's words never change it. If the keeper could not work it out, or its status is missing or has no count in it, the check-in says so instead of showing zero or saying nothing, and fixing that comes first. A count the keeper has not refreshed in the last 10 minutes is called stale, so a keeper that stopped is never read as current.
 - While a promise that waits on Cain or on you is overdue outside Dry dock, Cain starts no new build of his own fixes. Installs, your taps, core work and repairs that unblock an overdue item go on as before.
-- When any promise is overdue, your morning message has one small line with the count, and the count from the last morning beside it, so a rising number is seen. When the count is unknown or stale the line is still there and says so, so neither looks like zero to you.
+- Your morning message now always has one small line about overdue promises, so a missing line never means zero. It shows the count with the last morning's count beside it, so a rising number is seen. At zero it says none. When the count is unknown or stale it says so, and a stale count is never compared with another day's or carried into the next morning.
 - Still to come in later parts: the same count on your site's Home, the outside alarm that reaches you if the counting itself stops, the item sheet's list of promises, grouped follow-ups, and the freeze checked by the App itself rather than by Cain's instructions.
 
 ## 0.31.1

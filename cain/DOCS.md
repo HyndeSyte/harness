@@ -69,9 +69,10 @@ its own.
 - **Overdue promises (0.31.2).** Every check-in tells Cain how many promises are past their date, as the
   record keeper counted them from the record (never from Cain's words), and the three oldest. He takes
   those before his own fixes, and starts no new build of his own fixes while one that waits on him or on
-  you is overdue outside Dry dock. When the count is above zero your morning message has one small line
-  with it and the last morning's count. A count that can't be worked out is said as unknown, never zero, and a count the keeper hasn't
-  refreshed in 10 minutes is said as stale; your morning line says either one too.
+  you is overdue outside Dry dock. Your morning message always has one small line with it and the last
+  morning's count ("none" at zero), so a missing line never means zero. A count that can't be worked out
+  is said as unknown, never zero, and a count the keeper hasn't refreshed in 10 minutes is said as stale;
+  your morning line says either one too.
 - **Review spend.** The morning check-in has yesterday's spend per review seat and the month
   so far against each cap, and flags a day that jumps (over 3 times the week before and at
   least $1, once the seat was used on at least 3 of those 7 days; or over a fifth of the month's
