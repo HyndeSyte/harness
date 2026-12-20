@@ -370,7 +370,14 @@ for 2 hours, without which Cain can't start the job.
    (`git show <sha>:cain/rootfs/opt/cain/settings.json | sha256sum`) must equal that digest.
    Otherwise install nothing and end with
    `Connector check: no passing line for this head and its settings`.
-4. The keeper's acceptance and claim (Keeper 0.1.5 and 0.1.6; no options write). The Ship run doesn't register
+4. The keeper's acceptance and claim (Keeper 0.1.5 and 0.1.6; no options write). **Today this step and step 4a
+   apply to no install.** The keeper watches no App a Ship run installs: not Harness, which is not on its watch
+   list (`WATCHED` in `cain/rootfs/opt/cain/link/ship-pass.ts` does not name it), and not Cain since 0.19.4 (4b).
+   So a Ship run that installs Harness looks for no attempt id, no `accepting` or `claimed` line in the Keeper
+   App's log and no `Ship pass ok` line in Cain's log, and it skips step 6: the missing lines are not a reason
+   to stop. It goes straight from step 3 to the install under "In Home Assistant" below, the update of the
+   Harness App with a backup taken first. The rest of this step and 4a say what a watched App's install needs,
+   and hold again only if an App is put back on the watch list. The Ship run doesn't register
    anything and writes no Keeper options at all. Before Cain's RemoteTrigger hook let this run through,
    Cain's link registered each watched App the tap installs with the Keeper App over the Keeper's own
    service (`POST /attempt`, with Cain's `keeper_token`; `cain/rootfs/opt/cain/link/ship-pass.ts`), polled
@@ -386,8 +393,9 @@ for 2 hours, without which Cain can't start the job.
    inside the claim is watched its full 15 minutes even past the deadline. It goes through Cain's link because the Keeper's
    service is only on Home Assistant's internal App network: this cloud session can't reach it, and the
    Home Assistant connector speaks to Home Assistant, not to an App's port. Before each watched App's
-   install (Cain until 0.19.4; since Cain 0.19.4 no App, see 4b), step 4a:
-   - 4a. Read two lines for this run's exact attempt id, `ship-<pr number>-<app>-<first 8 of the head sha>`
+   install (Cain until 0.19.4; since Cain 0.19.4 no App, so never for Harness and never for Cain, see 4b),
+   step 4a:
+   - 4a. Only for an App on the keeper's watch list (none today: skip this for Harness and for Cain). Read two lines for this run's exact attempt id, `ship-<pr number>-<app>-<first 8 of the head sha>`
      (for Cain `ship-<pr number>-cain-<first 8 of the head sha>`), through the connector:
      - in the Keeper App's log, `accepting <id> <slug> <from> to <to> backup <backup slug> until <time>`,
        followed by `claimed <id> claim <claim id> <slug> <from> to <to> backup <backup slug> until <claim
@@ -428,7 +436,8 @@ for 2 hours, without which Cain can't start the job.
    new version is skipped. Nothing else in Home Assistant: no options, no other Apps,
    no services. Never read Cain's App info (`ha_get_app`): it holds his GitHub token.
 5. Confirm the new version is running from the update result and the App's log.
-6. After each watched install, read the Keeper App's log through the connector until the attempt
+6. After each watched install (none today: a Harness or Cain install has no keeper attempt to read, so skip
+   this step), read the Keeper App's log through the connector until the attempt
    ends (about 15 minutes after the new version first shows, about 5 more after a rollback):
    `<id>: passed (...)`, `<id>: rolled back (...)`, `<id>: gave up (...)`, `<id>: unresolved (...)` or
    `<id>: install never started`. Report that line, with its chat word when it has one ("chat not connected

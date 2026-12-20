@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.8
+
+- **All mail from the USDA farm-program mailing list is skipped, whatever its subject.** That was already so since 0.28.5; this says it plainly. It covers every email that list sends, enrollment deadlines and reminders included, so none of them makes a card or a calendar entry. Mail from a person at a USDA office still comes through. Skipped mail is listed on Harness's status page.
+- **Only that exact sender is skipped.** The list's address is now matched whole, so a different sender whose address merely contains it, or who quotes it in their name, is not skipped by mistake.
+
 ## 0.28.7
 
 - **A read-only trial of judging your mail from context, part 2 of 2: the setting that turns it on.** With the new `mail_judge` setting on (it is off until you turn it on), Harness reads each new email in your inbox and makes one call: it needs you, it belongs on the calendar, it could be filed, or it should be left alone. It judges from who sent it and its first lines. Nothing is done with a call: no label, star, archive, draft, calendar entry or message.
