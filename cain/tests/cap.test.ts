@@ -7,11 +7,11 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LABELS as CORE_LABELS, accountRuns, blankEarlierNumbers, earlierCheck, luhnCard, normalizeText, outbound, prepareEarlier, prompt, parseBrief, resultJson, roundLine, seriousLeft, validateAnswer, verdictsMd, type Brief } from "../rootfs/opt/cain/review/core.ts";
+import { LABELS as CORE_LABELS, accountRuns, blankEarlierNumbers, earlierCheck, estimate, luhnCard, normalizeText, outbound, prepareEarlier, prompt, parseBrief, resultJson, roundLine, seriousLeft, validateAnswer, verdictsMd, type Brief } from "../rootfs/opt/cain/review/core.ts";
 import { TermsUnreadable, loadTerms, newReview, privacyCheck, reviewCheck, termsDigest } from "../rootfs/opt/cain/review/core.ts";
 import { diffBody } from "../rootfs/opt/cain/review/diff.ts";
 import { cutDiffPart } from "../rootfs/opt/cain/review/cut.ts";
-import { DEFAULTS, RECHECK_CHANGED, RECHECK_NO_ROUNDS, RECHECK_NO_SOURCE, Runner, loadReview, readTerms, saveReview, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
+import { DEFAULTS, GEMINI_OUT, RECHECK_CHANGED, RECHECK_NO_ROUNDS, RECHECK_NO_SOURCE, Runner, maxOutFor, loadReview, readTerms, saveReview, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
 import { admit, countedRounds, decisionOf, emptyRounds, readRounds, type DecisionRec } from "../rootfs/opt/cain/review/rounds.ts";
 import type { SeatAnswer, SeatFn, SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
 import { LABELS, decide as guardDecide, guard, guardLines, readings, seatsLeft } from "../rootfs/opt/cain/guard.ts";
@@ -866,13 +866,45 @@ describe("C: fix-only re-reviews, and the serious or follow-up sort", () => {
     expect(second.brief.body).not.toContain("whole design");
     const p = prompt(second.brief, "reviewer");
     expect(p.system).toContain("Check only the listed fixes against the earlier findings");
-    // Cain 0.21.0: the owner's test word for word (review-diff.test.ts holds it), and Gemini's room for a fix-only round.
+    // Cain 0.21.0: the owner's test word for word (review-diff.test.ts holds it). Cain 0.31.4: Gemini's room is the
+    // same 32,768 on a full round and a fix-only round.
     expect(p.system).toContain("A finding holds a piece only if this change itself causes it");
     expect(p.system).not.toContain("widen reach, or fail silently");
-    expect(first.maxOutputTokens).toBe(8_192);
+    expect(first.maxOutputTokens).toBe(32_768);
     expect(second.maxOutputTokens).toBe(32_768);
     expect(p.user).toContain("<earlier>\n1. Gemini: The cap is kept in a file Cain can write.\n</earlier>");
     expect(prompt(first.brief, "reviewer").system).not.toContain("fix-only");
+  });
+
+  test("Cain 0.31.4: Gemini gets 32,768 output tokens on every round kind, its estimate uses it, the self-test keeps 2,048", async () => {
+    expect(GEMINI_OUT).toBe(32_768);
+    expect(DEFAULTS.maxOut.gemini).toBe(32_768);
+    expect(maxOutFor({ maxOut: { ...DEFAULTS.maxOut, gemini: 8_192 } }, "gemini")).toBe(32_768);
+    expect(maxOutFor(DEFAULTS, "claude")).toBe(DEFAULTS.maxOut.claude);
+    const t = runnerRig();
+    const b = outbound(brief({ id: "go-1" }));
+    const day = "2026-11-21";
+    const full = estimate("gemini", DEFAULTS.models.gemini, b, 32_768, day);
+    const old = estimate("gemini", DEFAULTS.models.gemini, b, 8_192, day);
+    const self = estimate("gemini", DEFAULTS.models.gemini, outbound(brief({ id: "go-1" })), 2_048, day);
+    expect(full).toBeGreaterThan(old);
+    // A full round's estimate is the 32,768 one: a per-review limit between the two refuses it, one just above lets it by.
+    t.cfg.reviewLimit = (old + full) / 2;
+    expect(t.runner.capCheck("gemini", b, 0)?.detail).toContain("per-review limit");
+    t.cfg.reviewLimit = full + 1e-6;
+    expect(t.runner.capCheck("gemini", b, 0)).toBeNull();
+    // The self-test still estimates 2,048: a monthly cap between the two lets it by and refuses a full round.
+    t.cfg.caps = { ...t.cfg.caps, gemini: (self + full) / 2 };
+    expect(t.runner.capCheck("gemini", b, 0, true)).toBeNull();
+    expect(t.runner.capCheck("gemini", b, 0)?.kind).toBe("cap");
+    // And a full round's call asks for 32,768.
+    t.cfg.caps = { ...DEFAULTS.caps };
+    t.cfg.reviewLimit = DEFAULTS.reviewLimit;
+    t.runner.admitAndQueue(brief({ id: "go-2" }));
+    await t.runner.tick();
+    expect(t.calls.length).toBe(1);
+    expect(t.calls[0].brief.round_kind).toBeUndefined();
+    expect(t.calls[0].maxOutputTokens).toBe(32_768);
   });
 
   test("the mark is read off each finding and kept in verdicts.md and result.json; an unmarked one counts as serious", async () => {
