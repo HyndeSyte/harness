@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { SURFACE_FILE, lineProblem, surfaceLines } from "../surface/export/lib.ts";
 
-import { keepWaiting, onRelease, planWaiting, waitOpProblem, type Dependency, type MailLog, type WaitEnv } from "./waiting.ts";
+import { keepWaiting, onRelease, planWaiting, usedBy, waitOpProblem, type Dependency, type MailLog, type WaitEnv } from "./waiting.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 
@@ -752,9 +752,8 @@ function linkAnswer(link: LinkRecords, id: string, c: Commitment, o: { tap: bool
   if (o.label !== undefined && m.label !== o.label) return { why: `he tapped "${clean(m.label, 40)}", not "${o.label}"` };
   return { ok: true, via: "tap", label: m.label };
 }
-// A Discord message already counted for a commitment counts for no other.
-const usedMessage = (s: Commitments, id: string) => s.list.find((c) =>
-  c.released?.message === id || (c.kept && "message" in c.kept.evidence && c.kept.evidence.message === id));
+// A Discord message already counted for a commitment, or as a tap on a dependency, counts for no other.
+const usedMessage = (s: Commitments, id: string) => { const u = usedBy(s, id); return u ? { id: u } : undefined; };
 
 // ---- The migration's dry run (section 8): what it would write, written nowhere ----
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -831,7 +830,7 @@ export type PlanContext = {
   mail?: MailLog;         // the mail log's records (section 3); null: unreadable
 };
 export type Plan =
-  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean }
+  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; note?: string }   // note: said with done
   | { state: "conflict" | "rejected" | "refused" | "waiting"; reason: string };
 
 // Checks a change against the record and returns the files to write, or why not.
@@ -876,6 +875,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   let store: Commitments | null | undefined;          // state/commitments.json, read once a request needs it
   const readStore = () => parseCommitments(tree.read(COMMITMENTS_PATH), ctx.storeSeen);
   const released = new Set<string>();                 // items with a commitment his tap released in this request
+  const notes: string[] = [];                         // what the request's status says beyond done (waiting on a third party)
   const gates: { c: string; item: string; gate: string }[] = [];   // gate-closed evidence used here, judged on the final record
   // Every item open at any point while this request is planned: rows it added or reopened included.
   // The original open rows, parsed once for the whole plan.
@@ -966,10 +966,11 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       const wenv: WaitEnv = { s, item: id, open, at, iso, tz, mail: ctx.mail ?? null, tap: (m) => {
         if ((!link || !link.messages[m]) && !reread && ctx.relink) { reread = true; link = ctx.relink(); }
         return link ? link.messages[m] : null;
-      } };
+      }, release: () => released.add(id) };
       if (o.op !== "commit" && o.op !== "keep" && o.op !== "commit-release") {
         const r = planWaiting(o, wenv);
-        if (r) return r.retry ? conflict(r.why) : rejected(r.why);
+        if ("why" in r) return r.retry ? conflict(r.why) : rejected(r.why);
+        if (r.note) notes.push(r.note);
       } else if (o.op === "commit") {
         if (!open) return conflict(`${id} isn't an open row in ${PENDING_PATH}; a commitment is made only on an open item`);
         const today = dayOf(at, tz);
@@ -1163,7 +1164,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   if (wait) return { state: "waiting", reason: wait };
   // The holder's word on its own row renews its hold.
   for (const id of touched) if (holds[id]?.holder === sender) holds[id].renewed = iso;
-  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}) };
+  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(notes.length ? { note: notes.join("; ") } : {}) };
 }
 
 export function frontMatter(text: string): { id?: string; title?: string; sources: string[]; replaces: string[]; aliases: string[] } {

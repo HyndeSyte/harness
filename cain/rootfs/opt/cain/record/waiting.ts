@@ -13,15 +13,23 @@ export type Mail = { id: string; thread: string; dir: "in" | "out"; from: string
   approved?: string; draft?: string };                                   // out: sent on his approval; the draft it was sent from
 export type MailLog = { pulled: string; messages: Mail[]; drafts?: Record<string, string> } | null;   // drafts: id to the hash of its text
 export type Mark = { address: string; at: string };                      // his "treat this sender as automatic"
-export type Snap = { kind: "approval" | "hold" | "list"; version: number; at: string; shown: string[]; collapsed: string[]; who: Record<string, string> };
+// thread: the shown ids in the request's own thread (a new sender there is learned on his tap); why: a hold's reason.
+export type Snap = { kind: "approval" | "hold" | "list"; version: number; at: string; shown: string[]; collapsed: string[]; who: Record<string, string>;
+  thread: string[]; why?: string };
+// A tap that was not used: its reason, and the ask shown again for it (none when there is nothing live to show).
+export type Mismatch = { at: string; tap: string; why: string; snap: string | null };
 export type Nudge = { id: string; draft: string; hash: string; state: "asked" | "approved" | "held" | "sent" | "dropped"; snap: string; version: number;
   asked: string; commitment?: string; why?: string; sent?: { message: string; at: string; acked: string[]; automatic: Mark[]; late: string[] } };
 export type Dependency = { id: string; item: string; party: string; addresses: string[]; domain?: string; request: string; thread: string; subject?: string;
   asked: string; made: string; by: string; state: "outstanding" | "ended"; ended?: { at: string; how: "answer" | "release"; message: string; reply?: string };
   version: number;            // the request version: one more with each message sent to the party
   acked: string[];            // the acknowledged set: exact ids he was individually shown and tapped on
-  automatic: Mark[]; snaps: Record<string, Snap>; n: number; taps: string[];
-  nudge?: Nudge; past: Nudge[]; mismatch?: { at: string; tap: string; why: string } };
+  automatic: Mark[];          // his "treat this sender as automatic" marks in force, each at its tap's time
+  marked: Record<string, string>;   // per address, the link's time of the tap that last changed its mark
+  snaps: Record<string, Snap>; n: number; taps: string[];
+  list?: string;              // the current reply list's snapshot: a tap on an older one is stale
+  nudge?: Nudge; past: Nudge[];
+  mismatches: Mismatch[] };   // append-only: every tap not used, never lost
 
 export const CHASE_DAYS = 14, SEND_TRIES = 3, FRESH_MS = 5 * 60_000;
 export const APPROVE = "Approve", SEND_ANYWAY = "Send anyway", SEEN = "Seen", ANSWER = "This is the answer", DROP = "Drop this nudge",
@@ -84,12 +92,13 @@ const last = (mail: Mail[], d: Dependency) =>
 // What he is shown, recorded by the keeper so a tap is checked against exactly it. An approval shows
 // every unacknowledged message from the party expanded; a hold shows the messages that triggered it;
 // the reply list folds automatic mail into its collapsed block.
-function snap(d: Dependency, mail: Mail[], kind: Snap["kind"], iso: string): string {
+function snap(d: Dependency, mail: Mail[], kind: Snap["kind"], iso: string, why?: string): string {
   const pick = kind === "hold" ? holding(mail, d) : mail.filter((m) => fromParty(m, d) && !d.acked.includes(m.id));
   const fold = (m: Mail) => kind === "list" && collapsed(m);
   const id = `${d.id}.${++d.n}`;
   d.snaps[id] = { kind, version: d.version, at: iso, shown: pick.filter((m) => !fold(m)).map((m) => m.id), collapsed: pick.filter(fold).map((m) => m.id),
-    who: Object.fromEntries(pick.map((m) => [m.id, addr(m.from)])) };
+    who: Object.fromEntries(pick.map((m) => [m.id, addr(m.from)])), thread: pick.filter((m) => m.thread === d.thread).map((m) => m.id), ...(why ? { why } : {}) };
+  if (kind === "list") d.list = id;
   return id;
 }
 // The noise budget's ledger (its count is shown in a later part): an approval ask is charged once, however
@@ -113,6 +122,39 @@ export function flagLate(s: Commitments, mail: Mail[]): boolean {
   return any;
 }
 
+// A Discord message already counted, for a commitment or as a tap on any dependency, counts for no other.
+// A tap may land on the ask that kept a chase (chaseOk): that ask is his to answer.
+export function usedBy(s: Commitments, id: string, chaseOk = false): string | null {
+  const c = s.list.find((x) => x.released?.message === id
+    || (x.kept && "message" in x.kept.evidence && x.kept.evidence.message === id && !(chaseOk && x.kept.evidence.type === "ask-sent")));
+  return c?.id ?? (s.deps ?? []).find((d) => d.taps.includes(id))?.id ?? null;
+}
+
+// The exact ask the keeper makes for a snapshot: its words and its buttons. Cain posts exactly this
+// (record.sh ask-text), and a tap counts only when the link's record of the ask it landed on matches it.
+export const LABELS: Record<Snap["kind"], string[]> = { approval: [APPROVE, DROP], hold: [SEND_ANYWAY, ANSWER, DROP], list: [SEEN, ANSWER, AUTO, HUMAN] };
+const count = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+export function askText(d: Dependency, id: string): { text: string; options: string[] } | null {
+  const sn = Object.hasOwn(d.snaps, id) ? d.snaps[id] : null;
+  if (!sn) return null;
+  const n = sn.shown.length, k = sn.collapsed.length;
+  const text = sn.kind === "approval" ? `Send the reminder to ${d.party}?${n ? ` Approving also marks as seen the ${count(n, "message")} from them shown with it.` : ""}`
+    : sn.kind === "hold" ? `The reminder to ${d.party} is held: ${sn.why ?? "a message from them came in"}. ${count(n, "message")} from them shown here. Send it anyway?`
+    : `${count(n, "message")} from ${d.party} since your request${k ? `, and ${k} automatic folded below` : ""}. Mark them seen?`;
+  return { text, options: [...LABELS[sn.kind]] };
+}
+// The link keeps an ask's words as this excerpt (link/core.ts excerpt): the binding is to that record.
+export const excerpt = (text: string, n = 150) => { const t = (text ?? "").replace(/\s+/g, " ").trim(); return t.length <= n ? t : t.slice(0, n - 3) + "..."; };
+// Its record of the ask matches the keeper's rendering: words and buttons, exactly.
+function asShown(m: any, d: Dependency, id: string): string | null {
+  const r = askText(d, id);
+  if (!r) return "that ask isn't one the keeper made";
+  if (!m.q || typeof m.q.q !== "string" || !m.q.q) return "the link's record of that ask has no words";
+  if (m.q.q !== excerpt(r.text) || !Array.isArray(m.labels) || JSON.stringify(m.labels) !== JSON.stringify(r.options))
+    return "that ask's words or buttons differ from what the keeper made for it";
+  return null;
+}
+
 export function waitOpProblem(o: any): string | null {
   const at = `${o.op} ${o.item}`;
   if (o.op === "hand") {
@@ -127,8 +169,12 @@ export function waitOpProblem(o: any): string | null {
 }
 
 // tap: the link's own record of one message (undefined: none; null: its records can't be read now).
-export type WaitEnv = { s: Commitments; item: string; open: boolean; at: Date; iso: string; tz: string; mail: MailLog; tap: (id: string) => any };
+// release: his tap ended the item's last outstanding commitment here (as his release does): the keeper
+// names the next one.
+export type WaitEnv = { s: Commitments; item: string; open: boolean; at: Date; iso: string; tz: string; mail: MailLog; tap: (id: string) => any;
+  release?: () => void };
 export type Why = { why: string; retry?: boolean };
+export type Done = { note?: string };   // applied; note: what the request's status says beyond done
 const NOMAIL: Why = { why: "the mail log can't be read now; send it again in a minute", retry: true };
 const NOLINK: Why = { why: "the link's records can't be read now, so his tap can't be checked; send it again in a minute", retry: true };
 const posted = (m: any, id: string) => (typeof m.posted === "number" ? m.posted : Number((BigInt(id) >> 22n) + 1420070400000n));
@@ -164,7 +210,7 @@ export function onRelease(s: Commitments, c: Commitment, message: string, at: Da
   else if (d?.nudge?.commitment === c.id) dropNudge(d);
 }
 
-export function planWaiting(o: any, e: WaitEnv): Why | null {
+export function planWaiting(o: any, e: WaitEnv): Why | Done {
   const s = e.s, deps = (s.deps ??= []), today = dayOf(e.at, e.tz), at = `${o.op} ${e.item}`;
   if (!e.mail) return NOMAIL;
   const mail = e.mail.messages;
@@ -177,17 +223,18 @@ export function planWaiting(o: any, e: WaitEnv): Why | null {
     if (deps.some((d) => d.request === m.id)) return { why: `${at}: that message already has its dependency` };
     if (o.chase < today || o.chase > addDays(today, CHASE_DAYS)) return { why: `${at}: the first chase is due at most ${CHASE_DAYS} days out` };
     const d: Dependency = { id: `D${deps.length + 1}`, item: e.item, party: o.party.trim(), ...seedParty(m), request: m.id, thread: m.thread,
-      ...(m.subject ? { subject: m.subject } : {}), asked: m.at, made: e.iso, by: "keeper", state: "outstanding", version: 1, acked: [], automatic: [], snaps: {}, n: 0, taps: [], past: [] };
+      ...(m.subject ? { subject: m.subject } : {}), asked: m.at, made: e.iso, by: "keeper", state: "outstanding", version: 1, acked: [], automatic: [], marked: {},
+      snaps: {}, n: 0, taps: [], past: [], mismatches: [] };
     deps.push(d);
     chase(e, d, o.chase);
-    return null;
+    return {};
   }
   const d = deps.find((x) => x.id === o.dep && x.item === e.item);
   if (!d) return { why: `${at}: ${o.dep} isn't a dependency of ${e.item}` };
   if (d.state !== "outstanding") return { why: `${at}: ${d.id} has ended` };
   if (o.op === "replies") {
-    const sn = d.snaps[snap(d, mail, "list", e.iso)];
-    return sn.shown.length + sn.collapsed.length ? null : { why: `${at}: no unacknowledged message from ${d.party}` };
+    const id = snap(d, mail, "list", e.iso), sn = d.snaps[id];
+    return sn.shown.length + sn.collapsed.length ? { note: `show ask ${id}` } : { why: `${at}: no unacknowledged message from ${d.party}` };
   }
   if (o.op === "nudge") {
     // One live nudge per request: a pending approval is reused, never duplicated.
@@ -196,7 +243,7 @@ export function planWaiting(o: any, e: WaitEnv): Why | null {
     if (typeof hash !== "string") return { why: `${at}: the mail log has no draft ${clean(o.draft, 60)}` };
     d.nudge = { id: `${d.id}.N${d.past.length + 1}`, draft: o.draft, hash, state: "asked", snap: snap(d, mail, "approval", e.iso), version: d.version, asked: e.iso };
     charge(s, d.nudge.id, today);
-    return null;
+    return { note: `show ask ${d.nudge.snap}` };
   }
   // His tap, as the link recorded it on an ask whose question is one of this dependency's snapshots.
   const m = e.tap(o.message);
@@ -206,28 +253,42 @@ export function planWaiting(o: any, e: WaitEnv): Why | null {
   if (!sn) return { why: `${at}: that ask isn't one the keeper made for ${d.id}` };
   if (m.outcome !== "answered" || m.words === true || typeof m.label !== "string") return { why: `${at}: the link has no tap of his recorded on that ask` };
   if (!(posted(m, o.message) >= time(sn.at))) return { why: `${at}: that ask went out before what it shows was recorded` };
-  if (d.taps.includes(o.message)) return { why: `${at}: that tap already counted` };
+  const used = usedBy(s, o.message, true);
+  if (used) return { why: `${at}: that tap already counted (${used})` };
+  if (!LABELS[sn.kind].includes(m.label)) return { why: `${at}: he tapped "${clean(m.label, 40)}", which no waiting request offers` };
   d.taps.push(o.message);
-  const n = d.nudge, c = s.list.find((x) => x.id === n?.commitment), ids = [...sn.shown, ...sn.collapsed];
-  const sends = m.label === APPROVE || m.label === SEND_ANYWAY;
-  const named: unknown[] = m.label === SEEN ? (Array.isArray(m.excluded) ? m.excluded : []) : m.label === ANSWER ? [m.reply] : [];
-  // A mismatched tap is never applied, and never dropped silently: the reason is recorded and the ask is
-  // shown again against the current view, as the same ask (not charged again). It needs a new tap.
-  const bad = sends && (sn.version !== d.version || !n || n.snap !== m.question || n.state !== (m.label === APPROVE ? "asked" : "held")) ? "it was made against an earlier view of this request"
-    : named.some((x) => typeof x !== "string" || !(m.label === SEEN ? sn.shown : ids).includes(x)) || (m.label === SEEN && sn.kind !== "list") ? "it names a message that view didn't show him"
-    : null;
+  const n = d.nudge, c = s.list.find((x) => x.id === n?.commitment && x.state === "outstanding"), ids = [...sn.shown, ...sn.collapsed];
+  const tapped = typeof m.off === "number" ? m.off : NaN;   // the link's time of his tap: when it took the buttons off
+  const sender = typeof m.sender === "string" ? addr(m.sender) : "";
+  // Every tap is checked against the ask it landed on, the snapshot's request version, and where the
+  // request stands now; and what it names against what that ask showed.
+  const bad = asShown(m, d, m.question)
+    ?? (sn.version !== d.version ? "it was made against an earlier view of this request" : null)
+    ?? (sn.kind !== "list" && !(n && n.snap === m.question && n.state === (sn.kind === "approval" ? "asked" : "held")) ? "that ask is no longer the reminder's current one" : null)
+    ?? (sn.kind === "list" && d.list !== m.question ? "a newer reply list replaced that one" : null)
+    ?? (m.label === SEEN && !(Array.isArray(m.excluded) && m.excluded.every((x: unknown) => typeof x === "string" && sn.shown.includes(x))) ? "its list of messages left out isn't one of the messages that view showed him" : null)
+    ?? (m.label === ANSWER && !(typeof m.reply === "string" && ids.includes(m.reply)) ? "it names a message that view didn't show him" : null)
+    ?? ((m.label === AUTO || m.label === HUMAN) && !Object.values(sn.who).includes(sender) ? "it names a sender that view didn't show him" : null)
+    ?? ((m.label === AUTO || m.label === HUMAN) && !(tapped >= posted(m, o.message)) ? "the link has no time for that tap" : null)
+    ?? ((m.label === AUTO || m.label === HUMAN) && Object.hasOwn(d.marked, sender) && !(tapped > time(d.marked[sender])) ? "his later choice for that sender already stands" : null);
   if (bad) {
-    d.mismatch = { at: e.iso, tap: o.message, why: bad };
-    if (n && (n.state === "asked" || n.state === "held")) n.snap = snap(d, mail, n.state === "asked" ? "approval" : "hold", e.iso);
-    return null;
+    // Never applied, never dropped silently: the reason is kept, and the same kind of ask is made again
+    // against the current view (the reminder's own ask while it waits on him; a reply list again as a
+    // reply list), not charged again. Cain is told to show it.
+    let again: string | null = null;
+    if (sn.kind === "list") again = snap(d, mail, "list", e.iso);
+    else if (n && (n.state === "asked" || n.state === "held")) again = n.snap = snap(d, mail, n.state === "asked" ? "approval" : "hold", e.iso, n.why);
+    d.mismatches.push({ at: e.iso, tap: o.message, why: bad, snap: again });
+    return { note: `applied: tap not used, ${bad}; ${again ? `show ask ${again} again` : "nothing waits on his tap now, so nothing is shown again"}` };
   }
   const ack = (xs: string[]) => { for (const x of xs) if (!d.acked.includes(x)) d.acked.push(x); };
-  // A new sender joins the known addresses only on his tap on its message (a sender at the party's own
-  // domain already counts); never because it wrote into the thread.
-  const know = (xs: string[]) => { for (const x of xs) if (sn.who[x] && !d.addresses.includes(sn.who[x])) d.addresses.push(sn.who[x]); };
+  // A new sender in the request's thread joins the known addresses only on his tap on its message (a
+  // sender at the party's own domain already counts); never because it wrote into the thread.
+  const know = (xs: string[]) => { for (const x of xs) if (sn.thread.includes(x) && sn.who[x] && !d.addresses.includes(sn.who[x])) d.addresses.push(sn.who[x]); };
   switch (m.label) {
     case APPROVE:     // acknowledges exactly the ids shown; the send is its own commitment, due the next day
       ack(sn.shown);
+      know(sn.shown);
       n!.state = "approved";
       if (c) delete c.held;
       else {
@@ -235,37 +296,37 @@ export function planWaiting(o: any, e: WaitEnv): Why | null {
         s.list.push({ id: `K${s.next++}`, item: d.item, step: { type: "nudge-send", text: `send the approved nudge to ${d.party}`, dep: d.id },
           due: addDays(today, 1), waits: "assistant", class: "assistant", made: e.iso, by: "keeper", state: "outstanding" });
       }
-      return null;
+      return {};
     case SEND_ANYWAY:
       ack(sn.shown);
+      know(sn.shown);
       n!.state = "approved";
       delete n!.why;
       if (c) delete c.held;
-      return null;
+      return {};
     case SEEN: {      // acknowledges the batch minus his exclusions; ends nothing
-      const seen = sn.shown.filter((x) => !named.includes(x));
+      const seen = sn.shown.filter((x) => !m.excluded.includes(x));
       ack(seen);
       know(seen);
-      return null;
+      return {};
     }
-    case ANSWER:
+    case ANSWER:      // ends the dependency; if that leaves the item with nothing outstanding, the keeper names the next
       know([m.reply]);
       endDep(s, d, "answer", o.message, e.at, e.tz, m.reply);
-      return null;
+      if (!s.list.some((x) => x.item === e.item && x.state === "outstanding")) e.release?.();
+      return {};
     case DROP:        // drop this nudge, keep waiting: the dependency and its chase stay
-      if (!n) return { why: `${at}: ${d.id} has no live nudge to drop` };
-      if (c?.state === "outstanding") { c.state = "released"; c.released = { at: e.iso, message: o.message }; delete c.held; }
+      if (c) { c.state = "released"; c.released = { at: e.iso, message: o.message }; delete c.held; }
       dropNudge(d);
-      return null;
-    case AUTO: case HUMAN: {
-      const a = typeof m.sender === "string" ? addr(m.sender) : "";
-      if (!Object.values(sn.who).includes(a)) return { why: `${at}: that ask showed no message from that sender` };
-      d.automatic = d.automatic.filter((k) => k.address !== a);
-      if (m.label === AUTO) d.automatic.push({ address: a, at: e.iso });
-      return null;
+      return {};
+    default: {        // his sender mark, stored at the time of his tap
+      const when = new Date(tapped).toISOString();
+      d.automatic = d.automatic.filter((k) => k.address !== sender);
+      if (m.label === AUTO) d.automatic.push({ address: sender, at: when });
+      d.marked[sender] = when;
+      return {};
     }
   }
-  return { why: `${at}: he tapped "${clean(m.label, 40)}", which no waiting request offers` };
 }
 
 // Keeping a chase or a send commitment, on evidence the keeper reads itself.
@@ -273,17 +334,22 @@ export function keepWaiting(c: Commitment, o: any, e: WaitEnv): Why | { ev: Evid
   const d = e.s.deps?.find((x) => x.id === c.step.dep), ev = o.evidence, today = dayOf(e.at, e.tz);
   if (!d) return { why: `${c.id} names no dependency` };
   if (!e.mail) return NOMAIL;
+  flagLate(e.s, e.mail.messages);
   if (c.step.type === "chase") {
-    // Met when the ask to approve a nudge went to him in this chase's time, from the link's own record;
-    // the keeper stamps its own check of the request and replies, and the kept chase names the next.
+    // Met only by the ask about the live nudge: its question is the nudge's current snapshot, the nudge
+    // waits on him, the snapshot was made after this chase and the ask posted after both, as the link
+    // recorded it, words and buttons as the keeper made them. One ask keeps at most one chase.
     const m = e.tap(ev.message);
     if (m === null) return NOLINK;
-    const sn = m && typeof m.question === "string" && Object.hasOwn(d.snaps, m.question) ? d.snaps[m.question] : null;
-    if (!m || m.kind !== "ask" || String(m.item ?? "").toUpperCase() !== c.item || sn?.kind !== "approval" || !(posted(m, ev.message) >= time(c.made)))
-      return { why: `the link has no ask to approve a nudge for ${d.id}, sent to him after ${c.id} was made` };
+    const n = d.nudge, sn = n && m && m.question === n.snap && Object.hasOwn(d.snaps, n.snap) ? d.snaps[n.snap] : null, p = m ? posted(m, ev.message) : NaN;
+    if (!m || m.kind !== "ask" || String(m.item ?? "").toUpperCase() !== c.item || !n || (n.state !== "asked" && n.state !== "held") || !sn
+      || !(time(sn.at) >= time(c.made)) || !(p >= time(sn.at) && p >= time(c.made)) || asShown(m, d, n.snap))
+      return { why: `the link has no ask about ${d.id}'s live nudge, made and sent to him after ${c.id} was made` };
+    const used = usedBy(e.s, ev.message);
+    if (used) return { why: `that ask already counted (${used})` };
     if (!okDay(o.next) || o.next < today || o.next > addDays(today, CHASE_DAYS)) return { why: `a kept chase names the next chase date (next), at most ${CHASE_DAYS} days out` };
     chase(e, d, o.next);
-    return { ev: { type: "ask-sent", message: ev.message, check: { at: e.iso, replies: e.mail.messages.filter((x) => fromParty(x, d)).length, nudge: d.nudge?.state ?? "none" } } };
+    return { ev: { type: "ask-sent", message: ev.message, check: { at: e.iso, replies: e.mail.messages.filter((x) => fromParty(x, d)).length, nudge: n.state } } };
   }
   // A message sent: the mail log's record of the one message sent from the draft he approved, to that party.
   const n = d.past.find((x) => x.commitment === c.id), m = e.mail.messages.find((x) => x.id === ev.message);

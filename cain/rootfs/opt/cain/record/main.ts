@@ -366,6 +366,8 @@ function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefine
   log(`${o.id} from ${o.from}: ${o.state}${o.reason ? ` (${o.reason})` : ""}`);
   if (o.state === "done" && req) {
     for (const line of passLines(req, o)) relay(cfg, line);
+    // A tap on a waiting ask that wasn't used: Cain is told to show the ask again (record/waiting.ts).
+    if (local && o.reason?.startsWith("applied: tap not used")) relay(cfg, `Your record change ${o.id} ("${o.summary}") was ${o.reason}.`);
   } else if (o.state === "relayed" && req?.note) {
     const about = req.note.about ? ` about ${clean(req.note.about, 120)}` : "";
     const text = clean(req.note.text, MAX_NOTE);
@@ -439,7 +441,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         // The store's seen marker is not raised here: only once this round's commit is on GitHub (finish,
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
-        return { ...base, state: "done" };
+        return { ...base, state: "done", ...(p.note ? { reason: clean(p.note, 300) } : {}) };
       };
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">): Outcome => {
         const p = plan(req, t, ctx(new Date(base.at)));
