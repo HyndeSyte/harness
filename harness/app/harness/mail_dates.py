@@ -1927,8 +1927,8 @@ class MailDates:
         if seen is None:
             if not mine:
                 return None
-            return ("not a change", "I couldn't read your calendars to check whether it's already there, so nothing "
-                                    "changed. Say it again in a few minutes.", None)
+            return ("not a change", "I couldn't read your calendars just now, so nothing changed. The card is "
+                                    "still up.", None)
         if seen:
             with self.ledger.tx() as db:
                 db.execute("UPDATE mail_dates SET state='known' WHERE key=? AND state='ask'", (row["key"],))
