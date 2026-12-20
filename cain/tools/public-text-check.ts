@@ -160,9 +160,17 @@ function isSshSig(b: Buffer, said: string[]): boolean {
   return false;
 }
 // A version 4 signature packet's body read to its last byte: its subpacket areas whole, a creation time among the
-// hashed ones, and the signature's own numbers in the shape its algorithm gives. A notation (subpacket 20) or a
-// signer's user id (28), hashed or not, is text a signer chose: then it isn't left off.
+// hashed ones, and the signature's own numbers in the shape its algorithm gives. Every subpacket, hashed or not, must
+// be one of the plain kinds below at its own size; any other (a notation, a signer's user id, a policy URI, a
+// preferred keyserver, a regular expression, a revocation reason, an embedded signature, an experimental or unknown
+// kind) could carry text a signer chose: then it isn't left off, and its data is added decoded. A version 5 or 6
+// signature, or one by an algorithm not listed, is never left off either.
 const SIG_SHAPE: Record<number, number[] | number> = { 1: [1], 3: [1], 17: [2], 19: [2], 22: [2], 27: 64, 28: 114 };
+// Subpacket kind: the data sizes it may have. Creation and expiry times, exportable, trust level, revocable, key
+// expiry, revocation key, issuer key id, primary user id, key flags, keyserver and feature flags, issuer and intended
+// recipient fingerprints (version 4 or 6 keys).
+const PLAIN_SUBPACKET: Record<number, number[]> = { 2: [4], 3: [4], 4: [1], 5: [2], 7: [1], 9: [4], 12: [22, 34], 16: [8], 23: [1], 25: [1],
+  27: [1, 2], 30: [1], 33: [21, 33], 35: [21, 33] };
 function isPgpSig(b: Buffer, said: string[]): boolean {
   if (b.length < 6 || b[0] !== 4) return false;
   const shape = SIG_SHAPE[b[2]];
@@ -180,7 +188,7 @@ function isPgpSig(b: Buffer, said: string[]): boolean {
       else { if (i + 4 > end) return false; len = b.readUInt32BE(i); i += 4; }
       if (len < 1 || i + len > end) return false;
       const type = b[i] & 0x7f;
-      if (type === 20 || type === 28) {
+      if (!PLAIN_SUBPACKET[type]?.includes(len - 1)) {
         chosen = true;
         const d = b.subarray(i + 1, i + len), n = d.length >= 8 ? d.readUInt16BE(4) : -1, v = d.length >= 8 ? d.readUInt16BE(6) : -1;
         said.push(type === 20 && 8 + n + v === d.length ? `${d.toString("utf8", 8, 8 + n)} ${d.toString("utf8", 8 + n)}` : d.toString("utf8"));

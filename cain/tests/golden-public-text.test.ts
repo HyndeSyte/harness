@@ -190,8 +190,12 @@ const area = (subs: Buffer[]) => { const a = Buffer.concat(subs); return Buffer.
 const mpi = (bytes: number) => Buffer.concat([Buffer.from([(bytes * 8) >> 8, (bytes * 8) & 255, 0x80]), Buffer.alloc(bytes - 1, 0x5a)]);
 const CREATED = sub(2, Buffer.from([0x69, 0x40, 0, 0])), ISSUER = sub(16, Buffer.alloc(8, 0x11));
 function pgpSig(hashed: Buffer[] = [CREATED], unhashed: Buffer[] = [ISSUER], algo = 1, material = mpi(256)) {
-  const body = Buffer.concat([Buffer.from([4, 0, algo, 8]), area(hashed), area(unhashed), Buffer.from([0xab, 0xcd]), material]);
-  const packet = Buffer.concat([Buffer.from(body.length < 192 ? [0xc2, body.length] : [0xc2, 192 + ((body.length - 192) >> 8), (body.length - 192) & 255]), body]);
+  return pgpArmor([Buffer.concat([Buffer.from([4, 0, algo, 8]), area(hashed), area(unhashed), Buffer.from([0xab, 0xcd]), material])]);
+}
+// Packets (a signature, tag 2, unless tags says otherwise) in one armored block with its checksum.
+function pgpArmor(bodies: Buffer[], tags = bodies.map(() => 2)) {
+  const packet = Buffer.concat(bodies.map((body, n) =>
+    Buffer.concat([Buffer.from(body.length < 192 ? [0xc0 | tags[n], body.length] : [0xc0 | tags[n], 192 + ((body.length - 192) >> 8), (body.length - 192) & 255]), body])));
   return armor("PGP", `\n${packet.toString("base64").match(/.{1,64}/g)!.join("\n")}\n=${Buffer.from([crc24(packet) >> 16, (crc24(packet) >> 8) & 255, crc24(packet) & 255]).toString("base64")}`);
 }
 function crc24(b: Buffer) {
@@ -378,4 +382,21 @@ describe("golden: the second review of 267, the destination read is the destinat
     for (const u of ["pub", "origin", "../r.git", "r/x.git", "", "--upload-pack=x"]) expect(destinationReadable(u)).toBe(false);
     h.done();
   }, 60_000);
+
+  test("2. a PGP signature is left off only when every subpacket is plain fixed-size data; any other kind is checked whole with its text", () => {
+    const plain = [CREATED, sub(3, Buffer.alloc(4, 1)), sub(4, [1]), sub(7, [0]), sub(33, Buffer.alloc(21, 4)), sub(27 | 0x80, [3])];
+    expect(unsigned(`Rel\n${pgpSig(plain, [ISSUER])}`)).toBe("Rel\n");
+    // Policy URI, preferred keyserver, regular expression, revocation reason, embedded signature, experimental, unknown,
+    // and a plain kind at a size that isn't its own.
+    for (const [type, data] of [[26, "https://x.example/for Acme Corp"], [24, "hkps://x.example/Acme Corp"], [6, "Acme Corp\0"], [29, "\0for Acme Corp"],
+      [32, "\x04\0\x01\x08for Acme Corp"], [100, "for Acme Corp"], [50, "for Acme Corp"], [16, "for Acme Corp"], [2, "for Acme Corp"]] as [number, string][])
+      for (const sig of [pgpSig([CREATED, sub(type, data)]), pgpSig([CREATED], [ISSUER, sub(type, data)])]) {
+        expect(unsigned(`Rel\n${sig}`)).toStartWith(`Rel\n${sig}`);
+        expect(check("m", unsigned(`Rel\n${sig}`))).toContain(term(2));
+      }
+    // A version 5 or 6 signature, or one by an unknown algorithm, is never left off.
+    const wide = (v: number) => { const a = Buffer.concat([CREATED, ISSUER]);
+      return pgpArmor([Buffer.concat([Buffer.from([v, 0, 27, 10]), u32(a.length), a, u32(0), Buffer.from([0xab, 0xcd, 16]), Buffer.alloc(16, 1), Buffer.alloc(64, 3)])]); };
+    for (const sig of [wide(5), wide(6), pgpSig([CREATED], [ISSUER], 99)]) expect(unsigned(`Rel\n${sig}`)).toBe(`Rel\n${sig}`);
+  });
 });
