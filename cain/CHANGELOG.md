@@ -1,12 +1,18 @@
 # Changelog
 
-## 0.31.1
+## 0.31.2
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.31.1
+
+- A held design document can now be cut and checked. Before, the one check of a cut refused any cut that changed only documents ("the diff part keeps no code hunk"), so a held document could never get past its hold.
+- When a cut changes documents and no code, the whole document diff is what the outside reviewer checks. Nothing else is looser: the privacy check runs over every line as it does for code, and a cut that is too big, partly hidden, or has nothing changed in it is still refused.
+- An ordinary review's diff is unchanged: it still needs code to show.
 
 ## 0.31.0
 
