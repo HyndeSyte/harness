@@ -69,6 +69,28 @@ describe("golden: the text a push makes public is checked by the review's privac
     expect(check("m", "Merged at 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567.")).toEqual([]);     // a hash ending a sentence is still a hash
   });
 
+  test("a term of more than one word is found where its words are joined: a branch name, a login, an author line", () => {
+    const terms = TERMS + "Jane Doe\n";                                    // line 5
+    for (const [what, text, line] of [["the branch name", "claude/acme-corp-fix", 2], ["m", "the acme_corp calendar", 2], ["m", "fix AcmeCorp sessions", 2],
+      ["the branch name", "claude/acmecorp-fix", 2], ["m", "as jane.doe wrote", 5], ["m", "Jane-Doe's move", 5],
+      ["commit 3333333333, its author", "janedoe <12345+janedoe@users.noreply.github.com>", 5]] as [string, string, number][])
+      expect(checkPublicText(at(what, text), terms)).toEqual([`${what}: private term on line ${line} of the list`]);
+    // Words that only sit next to each other in a sentence are not the term joined.
+    expect(checkPublicText(at("m", "Jane does the corp filing; acme, corp and others"), terms)).toEqual([]);
+  });
+
+  test("a placeholder is only for what it names: a no-reply look-alike, a split address, a number that looks like a hash", () => {
+    expect(check("m", "ask sam@users.noreply.github.com.evil.example")).toEqual(["m: an email address"]);
+    expect(check("m", "ask sam@users.noreply.github.com\u200b.evil.example")).toEqual(["m: an email address"]);
+    expect(check("m", "by <12345+builder@users.noreply\u200b.github.com>")).toEqual([]);
+    expect(check("m", "ref 12345678abc")).toEqual(["m: an account or card number"]);
+    expect(check("m", "Changelog: Cain 0.40.1 123456789012 and digest " + "12345678".repeat(7) + "abcdef12")).toEqual([]);
+    // No list where the laptop named one: the message names the laptop's setting, not a path on the Pi.
+    const none = checkPublicText(at("m", "plain"), null);
+    expect(none[0]).toContain("PUBLIC_TEXT_TERMS");
+    expect(none[0]).not.toContain("/data/");
+  });
+
   test("the built-in rules hold too: a real address or number fails; a no-reply address, a date and a hash don't", () => {
     expect(check("m", "ask sam@mail.example about it")).toEqual(["m: an email address"]);
     expect(check("m", "call 555 010 1234 first")).toContain("m: a phone number");
@@ -145,6 +167,10 @@ describe("golden: the check run over a branch's commits and a pull request's tex
     writeFileSync(c.terms, "# empty\n");
     expect(c.cli("--title", "x", "--terms", c.terms).code).toBe(2);
     expect(c.cli("--terms", c.terms).code).toBe(2);                       // nothing to check is a usage error, not a pass
+    writeFileSync(c.terms, TERMS);
+    writeFileSync(body, " \n");
+    expect(c.cli("--title", "", "--terms", c.terms)).toMatchObject({ code: 2, err: "nothing to check: the pull request's title is empty" });
+    expect(c.cli("--title", "x", "--body-file", body, "--terms", c.terms)).toMatchObject({ code: 2, err: "nothing to check: the pull request's description is empty" });
     expect(c.cli("--base", "--upload-pack=x", "--head", "HEAD", "--terms", c.terms).code).toBe(2);
   }, 60_000);
 });

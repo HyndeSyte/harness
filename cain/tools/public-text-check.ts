@@ -26,25 +26,51 @@ import { LIMITS, TermsUnreadable, loadTerms, normalizeText, privacyCheck, type T
 
 export type PublicText = { what: string; text: string };
 
-const NOREPLY = /(?<![A-Z0-9._%+-])(?:noreply@[A-Z0-9.-]+\.[A-Z]{2,}|[A-Z0-9._%+-]+@users\.noreply\.github\.com)(?![A-Z0-9-])/gi;
-// A hash never touches an address or a longer token (no @ + _ % beside it, no dot joining it to a letter or digit),
-// and never holds 13 digits in a row: those stay as written, for the rules to judge.
-const HEX_HASH = /(?<![0-9a-z@+_%])(?<![0-9a-z]\.)(?=[0-9]*[a-f])(?![0-9a-f]*\d{13})[0-9a-f]{7,64}(?![0-9a-z@+_%]|\.[0-9a-z])/gi;
-const noReply = (text: string) => text.replace(NOREPLY, "[no-reply address]");
+// A no-reply address ends where it ends: nothing joined on after it, so <name>@users.noreply.github.com.<more> isn't one.
+const NOREPLY = /(?<![A-Z0-9._%+-])(?:noreply@[A-Z0-9.-]+\.[A-Z]{2,}|[A-Z0-9._%+-]+@users\.noreply\.github\.com)(?![A-Z0-9-]|\.[A-Z0-9])/gi;
+// A hash never touches an address or a longer token (no @ + _ % beside it, no dot joining it to a letter or digit).
+// One with 8 digits in a row reads as a number and stays as written, for the rules to judge, unless it is a whole
+// commit or digest (40 or 64 hex digits) or the round line's own hash (Changelog: <App> <version> <hash>): otherwise
+// about four commit ids in ten, written in full, would be findings.
+const HEX_HASH = /(?<![0-9a-z@+_%])(?<![0-9a-z]\.)(?=[0-9]*[a-f])[0-9a-f]{7,64}(?![0-9a-z@+_%]|\.[0-9a-z])/gi;
+const ROUND_HASH = /(?<=Changelog: \w+ \d+\.\d+\.\d+ )[0-9a-f]{12}(?![0-9a-z@+_%]|\.[0-9a-z])/gi;
+const noReply = (text: string) => normalizeText(text).replace(NOREPLY, "[no-reply address]");
+// The text in its canonical form first, so nothing invisible splits an address the placeholder would then miss.
 export function shown(text: string): string {
-  return noReply(text).replace(HEX_HASH, "[hash]");
+  return noReply(text).replace(ROUND_HASH, "[hash]").replace(HEX_HASH, (h) => (/\d{8}/.test(h) && h.length !== 40 && h.length !== 64 ? h : "[hash]"));
+}
+
+// A term of more than one word, as it is written where spaces can't be (a branch name, an address, a login): its
+// words joined. The list's own patterns (review/core.ts loadTerms) want whitespace between the words, so each term
+// is also read against the text with runs of - _ . / + turned into a space, and a term of two words or more, joined
+// (5 characters or more, so two initials never match everything), is looked for inside each word of the text with
+// those separators taken out: acme-corp, acme_corp, AcmeCorp and claude/acmecorp-fix all read as the term.
+const SEPARATORS = /[-_./+]+/g;
+function joinedTerms(termsText: string): { line: number; joined: string }[] {
+  const out: { line: number; joined: string }[] = [];
+  termsText.split(/\r?\n/).forEach((l, i) => {
+    const t = normalizeText(l).trim();
+    if (!t || t.startsWith("#") || t.startsWith("re:") || !/\s/.test(t)) return;
+    const joined = t.replace(/\s+/g, "").toLowerCase();
+    if (joined.length >= 5) out.push({ line: i + 1, joined });
+  });
+  return out;
 }
 
 // Every problem in the texts, as "<where>: <which rule>"; none means clean. An empty text has nothing to check.
 export function checkPublicText(parts: PublicText[], termsText: TermsText): string[] {
   const loaded = loadTerms(termsText);
+  if (termsText === null) return ["can't be checked: there is no private-terms list at the path named (PUBLIC_TEXT_TERMS, or --terms)"];
   if (!loaded.terms) return [`can't be checked: ${loaded.error}`];
+  const joined = typeof termsText === "string" ? joinedTerms(termsText) : [];
   const problems: string[] = [];
   for (const p of parts) {
     if (!p.text.trim()) continue;
     const why = new Set<string>();
-    const raw = normalizeText(p.text);
-    for (const e of loaded.terms.entries) if (e.re.test(raw)) why.add(`private term on line ${e.line} of the list`);
+    const raw = normalizeText(p.text), spaced = raw.replace(SEPARATORS, " ");
+    for (const e of loaded.terms.entries) if (e.re.test(raw) || e.re.test(spaced)) why.add(`private term on line ${e.line} of the list`);
+    const words = raw.toLowerCase().split(" ").map((w) => w.replace(SEPARATORS, ""));
+    for (const t of joined) if (words.some((w) => w.includes(t.joined))) why.add(`private term on line ${t.line} of the list`);
     const rules = (body: string) => { const c = privacyCheck({ id: "public-text", topic: "public text", question: "public text", body, needs_facts: false, consequential: false }, termsText);
       return c.ok ? [] : (c as { why: string[] }).why; };
     const plain = noReply(p.text);
@@ -124,6 +150,8 @@ if (import.meta.main) {
   if (opt.title !== undefined || opt["title-file"] !== undefined) parts.push({ what: "the pull request's title", text: opt.title ?? file(opt["title-file"]) });
   if (opt["body-file"] !== undefined) parts.push({ what: "the pull request's description", text: file(opt["body-file"]) });
   if (!parts.length) fail("nothing to check: give --base and --head, --branch, --title or --body-file");
+  const blank = parts.find((p) => !p.what.startsWith("commit ") && !p.text.trim());
+  if (blank) fail(`nothing to check: ${blank.what} is empty`);
   const problems = checkPublicText(parts, readTerms(termsFile!));
   if (problems.length) { console.error(problems.join("\n")); process.exit(problems[0].startsWith("can't be checked") ? 2 : 1); }
   console.log(`clean: ${parts.filter((p) => p.text.trim()).length} text(s) checked`);

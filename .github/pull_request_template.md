@@ -7,5 +7,5 @@
 ## Not verified
 
 
-## Anything Dane must do
+## Anything the owner must do
 
