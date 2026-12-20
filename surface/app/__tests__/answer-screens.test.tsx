@@ -68,7 +68,7 @@ describe("as drawn", () => {
     showWith(ANSWERING_OFF, <NeedsYou />);
     expect(screen.queryByTestId("answer-setup")).toBeNull();
     expect(screen.queryAllByTestId(/choice/).length).toBe(0);
-    expect(text(`wait-${card(1)}`)).toBe("In Discord · asked todayIs the shed layout right?Open in Discord");
+    expect(text(`wait-${card(1)}`)).toBe("Is the shed layout right?In Discord · asked todayOpen in Discord");
   });
 
   test("not set up: one Answer from here above the rows, and the rows stay links until it is done", () => {
