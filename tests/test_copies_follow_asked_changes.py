@@ -691,3 +691,38 @@ def test_a_family_event_with_any_mark_of_a_series_is_never_its_copy(m, line):
     m.cc._link(EVENT, COPY_UID)
     hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
     assert family_times(m) == ("14:00", "15:00")
+
+
+# -- Review round 2 -------------------------------------------------------------------------------------------------
+
+# 1. Series marks are read on the event only, never in its time zone's own rules.
+
+def zoned(m, rule=""):
+    """The copy as iCloud may keep it: its times in his zone, with that zone spelled out (its daylight-saving RRULEs)."""
+    zone = "\r\n".join(ics_edit.vtimezone(TZ, 2026))
+    body = ics_edit.build(COPY_UID, COPY, at(14), at(15), "", rule, TZ, m.clock())
+    if not rule:
+        body = body.replace("PRODID:-//harness//calendar_change//EN", "PRODID:-//harness//calendar_change//EN\r\n"
+                            + zone).replace(f"DTSTART:{at(14).astimezone(timezone.utc):%Y%m%dT%H%M%SZ}",
+                                            f"DTSTART;TZID={TZ}:{at(14):%Y%m%dT%H%M%S}")
+    assert "BEGIN:VTIMEZONE" in body and "RRULE:FREQ=YEARLY" in body
+    m.icloud.seed(FAMILY_PATH + COPY_UID + ".ics", body)
+
+
+def test_a_one_off_copy_whose_time_zone_has_daylight_saving_rules_follows(m):
+    on_gmail(m)
+    zoned(m)
+    out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert out["status"] == "executed" and "Gmail and Family" in out["said"], out
+    body = m.icloud.events[FAMILY_PATH + COPY_UID + ".ics"][1]
+    occ = m.cc._occurrences(body, at(0), at(23))
+    assert [(o.start, o.end) for o in occ] == [(at(16), at(17, 30))], body
+    assert m.cc._links() == ({EVENT: COPY_UID}, set())
+
+
+def test_a_recurring_copy_with_its_time_zone_still_never_follows(m):
+    on_gmail(m)
+    zoned(m, rule="FREQ=WEEKLY")
+    m.cc._link(EVENT, COPY_UID)
+    hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert not on_fam(m)

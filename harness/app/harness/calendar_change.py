@@ -10978,13 +10978,19 @@ def _found_back(d: dict) -> Found:
                  _when(d["end"]) if d["end"] else None, copy_of=d["copy_of"], block=d["block"])
 
 
-_SERIES_MARK = re.compile(r"^(?:RRULE|RDATE|EXDATE|EXRULE|RECURRENCE-ID)[;:]", re.I | re.M)
+_SERIES_MARKS = frozenset({"RRULE", "RDATE", "EXDATE", "EXRULE", "RECURRENCE-ID"})
 
 
 def _series_marked(ics: str) -> bool:
     """0.28.9, review round 1: a Family resource with any mark of a series or a day of one, however partial (a rule,
-    an added or left-out date, a day's own override). A copy he asked for is never one, so it never pairs."""
-    return bool(_SERIES_MARK.search(ics or ""))
+    an added or left-out date, a day's own override). A copy he asked for is never one, so it never pairs. Review
+    round 2: read on its events (VEVENT) only, through the iCalendar parser, never in a VTIMEZONE, whose
+    daylight-saving rules mark no series; a body that can't be parsed counts as marked."""
+    try:
+        _, events = ical.parse_calendar(ics or "")
+    except (ValueError, TypeError, ical.Unreadable):
+        return True
+    return any(p.name in _SERIES_MARKS for ev in events for p in ev.props)
 
 
 def _gmail_series(event_id: str) -> str:
