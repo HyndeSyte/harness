@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { COMMITMENTS_PATH, PENDING_PATH, overdue, parseCommitments, parseRequest, plan, type Commitments, type LinkRecords, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { ANSWER, APPROVE, AUTO, DROP, HUMAN, SEEN, SEND_ANYWAY, askText, collapsed, envelopeOf, excerpt, flagLate, fromParty, holding, parseMail, seal, seedParty, sendStep,
   type Dependency, type Envelope, type Mail, type MailLog, type SendIo } from "../rootfs/opt/cain/record/waiting.ts";
-import { askTextLine, blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
+import { askTextLine, blobSha, cycle, mailRecords } from "../rootfs/opt/cain/record/main.ts";
 import { A, PENDING, rig, sh } from "./rig.ts";
 
 const AT = new Date("2026-12-19T15:00:00Z"), T1 = new Date("2026-12-19T15:10:00Z"), T2 = new Date("2026-12-19T15:30:00Z");
@@ -30,7 +30,7 @@ const rendered = (f: Files, question: string) => {
   const d = f[COMMITMENTS_PATH] ? S(f).deps?.find((x) => Object.hasOwn(x.snaps, question)) : undefined, r = d && askText(d, question);
   return r ? { q: { q: excerpt(r.text), options: r.options, used: true }, labels: r.options } : {};
 };
-type Opts = { mail?: MailLog; link?: Record<string, unknown>; at?: Date; from?: string };
+type Opts = { mail?: MailLog | "missing"; link?: Record<string, unknown>; at?: Date; from?: string };
 function run(ops: any[], f: Files, o: Opts = {}) {
   const p = parseRequest(JSON.stringify({ id: "req-wait-1", from: o.from ?? "cain", kind: "change", summary: "s", ops }));
   if (p.error) return { state: "parse", reason: p.error } as any;
@@ -302,7 +302,7 @@ describe("no reply ends anything by itself", () => {
     expect(d.snaps["D1.1"]).toMatchObject({ kind: "list", shown: ["m1", "m2"], collapsed: ["m3"] });
     expect(d).toMatchObject({ state: "outstanding", acked: ["m1"] });
     expect(holding(mail!.messages, d).map((m) => m.id)).toEqual(["m2", "m3"]);
-    expect(D(listed(SEEN, { excluded: ["m9"] }))).toMatchObject({ acked: [], mismatches: [{ tap: TAP(2), snap: "D1.2" }], list: "D1.2" });
+    expect(D(listed(SEEN, { excluded: ["m9"] }))).toMatchObject({ acked: [], mismatches: [{ tap: TAP(2), snap: "D1.1" }], list: "D1.1" });   // unchanged: the same list, shown again
   });
   test("an outsider in the thread joins the known addresses only on his tap on its message", () => {
     expect(D(handed(mail)).addresses).toEqual(["a@example.com"]);
@@ -336,7 +336,7 @@ describe("a tap that isn't used is never silent", () => {
     for (const excluded of [undefined, "m2", [7], null]) {
       const p = run([tap(2)], shown, { mail, at: T1, link: { [TAP(2)]: ask("D1.1", SEEN, { excluded }) } });
       expect(p.note).toContain("tap not used, its list of messages left out");
-      expect(JSON.parse(p.writes.get(COMMITMENTS_PATH)).deps[0]).toMatchObject({ acked: [], list: "D1.2", mismatches: [{ tap: TAP(2), snap: "D1.2" }] });
+      expect(JSON.parse(p.writes.get(COMMITMENTS_PATH)).deps[0]).toMatchObject({ acked: [], list: "D1.1", mismatches: [{ tap: TAP(2), snap: "D1.1" }] });
     }
   });
   test("an invalid sender-mark tap is recorded as a mismatch, not only refused", () => {
@@ -352,10 +352,12 @@ describe("a tap that isn't used is never silent", () => {
     expect(d).toMatchObject({ state: "outstanding", mismatches: [{ why: "it names a message that view didn't show him" }] });
   });
   test("stale Seen: a tap on an older reply list after a newer one is a mismatch, shown again as a reply list", () => {
-    const newer = go([replies], shown, { mail, at: T1 });
-    const p = run([tap(2)], newer, { mail, at: T2, link: { [TAP(2)]: ask("D1.1", SEEN) } });
-    expect(p.note).toBe("applied: tap not used, a newer reply list replaced that one; show ask D1.3 again");
-    expect(JSON.parse(p.writes.get(COMMITMENTS_PATH)).deps[0].snaps["D1.3"].kind).toBe("list");
+    const more = log([plain, robot, inb("m6", { thread: "t9", at: "2026-12-19T15:08:00Z" })], T1);
+    const newer = go([replies], shown, { mail: more, at: T1 });
+    expect(D(newer).list).toBe("D1.2");
+    const p = run([tap(2)], newer, { mail: more, at: T2, link: { [TAP(2)]: ask("D1.1", SEEN) } });
+    expect(p.note).toBe("applied: tap not used, a newer reply list replaced that one; show ask D1.2 again");
+    expect(JSON.parse(p.writes.get(COMMITMENTS_PATH)).deps[0].mismatches).toMatchObject([{ snap: "D1.2" }]);
   });
   test("stale Seen across two nudges: a reply list from before a nudge went is a mismatch", () => {
     // The list D1.1 at request version 1; a nudge is approved and sent, so the request is at version 2.
@@ -734,5 +736,52 @@ describe("validation", () => {
   test("the commit-evidence error lists the new evidence types", () => {
     const p = parseRequest(JSON.stringify({ id: "req-wait-2", from: "cain", kind: "change", summary: "s", ops: [{ op: "keep", item: "P33", commitment: "K1", evidence: { type: "sent" } }] }));
     expect(p.error).toContain("ask-sent (a chase) or message-sent (a sent reminder)");
+  });
+});
+
+describe("a missing mail log, and what the store keeps", () => {
+  // Fix 12.
+  test("a missing mail log is a rejection: the mail pull isn't installed yet; an unreadable one is sent again", () => {
+    for (const ops of [[hand], [{ op: "nudge", item: "P33", dep: "D1", draft: "d1" }], [replies], [tap(1)]]) {
+      const f = ops[0] === hand ? base : asked();
+      expect(run(ops, f, { mail: "missing" as any, link: { [TAP(1)]: ask("D1.1", APPROVE) } })).toMatchObject({ state: "rejected", reason: expect.stringContaining("the mail pull isn't installed yet") });
+      expect(run(ops, f, { mail: null, link: { [TAP(1)]: ask("D1.1", APPROVE) } })).toMatchObject({ state: "conflict" });
+    }
+    const keep = { op: "keep", item: "P33", commitment: "K1", evidence: { type: "ask-sent", message: TAP(2) }, next: "2026-12-30" };
+    expect(run([keep], asked(), { mail: "missing" as any }).reason).toContain("the mail pull isn't installed yet");
+  });
+  test("the keeper reads no mail log file as missing, and an unreadable one as unreadable", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mail-log-")), f = join(dir, "log.json");
+    const cfg = { mail: f } as any;
+    expect(mailRecords(cfg)).toBe("missing");
+    writeFileSync(f, "{");
+    expect(mailRecords(cfg)).toBeNull();
+    writeFileSync(f, JSON.stringify(log([])));
+    expect((mailRecords(cfg) as any).messages.length).toBe(1);
+  });
+  test("charges older than the budget window are pruned; a live nudge's own charge stays", () => {
+    const old = { key: "D1.N0", day: "2026-12-01" }, recent = { key: "hold:K9", day: "2026-12-15" };
+    const f = asked(), s = S(f);
+    s.charges = [old, recent, ...s.charges!];
+    const s2 = S(go([replies], { ...base, [COMMITMENTS_PATH]: JSON.stringify(s) }, { mail: log([inb("m1")]) }));
+    expect(s2.charges).toEqual([recent, { key: "D1.N1", day: "2026-12-19" }]);
+    s.charges = [{ key: "D1.N1", day: "2026-12-01" }];
+    expect(S(go([replies], { ...base, [COMMITMENTS_PATH]: JSON.stringify(s) }, { mail: log([inb("m1")]) })).charges).toEqual([{ key: "D1.N1", day: "2026-12-01" }]);
+  });
+  test("an ended dependency keeps no snapshots or taps", () => {
+    const mail = log([inb("m1")]), shown = go([replies], handed(mail), { mail });
+    const d = D(go([tap(2)], shown, { mail, at: T1, link: { [TAP(2)]: ask("D1.1", ANSWER, { reply: "m1" }) } }));
+    expect(d).toMatchObject({ state: "ended", snaps: {}, taps: [] });
+    expect(d.list).toBeUndefined();
+    // His answer tap still counts once: it is the kept chase's evidence.
+    const s = S(go([tap(2)], shown, { mail, at: T1, link: { [TAP(2)]: ask("D1.1", ANSWER, { reply: "m1" }) } }));
+    expect(s.list[0].kept!.evidence).toMatchObject({ type: "answer", message: TAP(2) });
+  });
+  test("one reply-list snapshot while the shown set is unchanged; a new one when it changes", () => {
+    const mail = log([inb("m1")]), shown = go([replies], handed(mail), { mail });
+    const again = run([replies], shown, { mail, at: T1 });
+    expect(again).toMatchObject({ state: "ok", note: "show ask D1.1" });
+    expect(Object.keys(JSON.parse(again.writes.get(COMMITMENTS_PATH)).deps[0].snaps)).toEqual(["D1.1"]);
+    expect(run([replies], shown, { mail: log([inb("m1"), inb("m2")]), at: T1 }).note).toBe("show ask D1.2");
   });
 });

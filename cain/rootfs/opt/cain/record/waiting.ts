@@ -169,6 +169,10 @@ const last = (mail: Mail[], d: Dependency) =>
 function snap(d: Dependency, mail: Mail[], kind: Snap["kind"], iso: string, why?: string, n = d.nudge): string {
   const pick = kind === "hold" ? holding(mail, d) : mail.filter((m) => fromParty(m, d) && !d.acked.includes(m.id));
   const fold = (m: Mail) => kind === "list" && collapsed(m);
+  // One reply list while what it shows is unchanged: the same snapshot, so its ask stands.
+  const cur = kind === "list" && d.list ? d.snaps[d.list] : undefined;
+  if (cur && cur.version === d.version && JSON.stringify([cur.shown, cur.collapsed]) === JSON.stringify([pick.filter((m) => !fold(m)).map((m) => m.id), pick.filter(fold).map((m) => m.id)]))
+    return d.list!;
   const id = `${d.id}.${++d.n}`;
   d.snaps[id] = { kind, version: d.version, at: iso, shown: pick.filter((m) => !fold(m)).map((m) => m.id), collapsed: pick.filter(fold).map((m) => m.id),
     who: Object.fromEntries(pick.map((m) => [m.id, addr(m.from)])), thread: pick.filter((m) => m.thread === d.thread).map((m) => m.id), ...(why ? { why } : {}),
@@ -178,6 +182,12 @@ function snap(d: Dependency, mail: Mail[], kind: Snap["kind"], iso: string, why?
 }
 // The noise budget's ledger (its count is shown in a later part): an approval ask is charged once, however
 // often it is shown again; a held send once a day, however many messages or repeat holds.
+// The ledger keeps the budget window only (a live nudge's own charge stays while it is live).
+export const CHARGE_DAYS = 7;
+function prune(s: Commitments, today: string) {
+  const live = new Set((s.deps ?? []).flatMap((d) => (d.nudge ? [d.nudge.id] : [])));
+  if (s.charges) s.charges = s.charges.filter((x) => x.day >= addDays(today, -CHARGE_DAYS) || live.has(x.key));
+}
 export function charge(s: Commitments, key: string, day: string): boolean {
   const l = (s.charges ??= []);
   if (l.some((x) => x.key === key && (x.day === day || !key.startsWith("hold:")))) return false;
@@ -250,11 +260,16 @@ export function waitOpProblem(o: any): string | null {
 // tap: the link's own record of one message (undefined: none; null: its records can't be read now).
 // release: his tap ended the item's last outstanding commitment here (as his release does): the keeper
 // names the next one.
-export type WaitEnv = { s: Commitments; item: string; open: boolean; at: Date; iso: string; tz: string; mail: MailLog; tap: (id: string) => any;
+export type WaitEnv = { s: Commitments; item: string; open: boolean; at: Date; iso: string; tz: string; mail: MailRead; tap: (id: string) => any;
   release?: () => void };
 export type Why = { why: string; retry?: boolean };
 export type Done = { note?: string };   // applied; note: what the request's status says beyond done
 const NOMAIL: Why = { why: "the mail log can't be read now; send it again in a minute", retry: true };
+// No mail log at all: the mail pull isn't installed (true for this whole version). Not a retry.
+const NOPULL: Why = { why: "the mail pull isn't installed yet: there is no mail log to check against" };
+// The mail log as the keeper hands it over: its records, null when it can't be read, "missing" when there is none.
+export type MailRead = MailLog | "missing";
+const noMail = (m: MailRead): m is null | "missing" => m === null || m === "missing";
 const NOLINK: Why = { why: "the link's records can't be read now, so his tap can't be checked; send it again in a minute", retry: true };
 const posted = (m: any, id: string) => (typeof m.posted === "number" ? m.posted : Number((BigInt(id) >> 22n) + 1420070400000n));
 
@@ -281,6 +296,10 @@ function endDep(s: Commitments, d: Dependency, how: "answer" | "release", messag
     else { c.state = "released"; c.released = { at: iso, message }; }
   }
   dropNudge(d);
+  // What an ended request no longer needs: its snapshots and taps (a tap on it is refused as ended).
+  d.snaps = {};
+  d.taps = [];
+  delete d.list;
 }
 // His Release tap on a chase ends its dependency; on a send commitment it drops that nudge.
 export function onRelease(s: Commitments, c: Commitment, message: string, at: Date, tz: string) {
@@ -291,9 +310,10 @@ export function onRelease(s: Commitments, c: Commitment, message: string, at: Da
 
 export function planWaiting(o: any, e: WaitEnv): Why | Done {
   const s = e.s, deps = (s.deps ??= []), today = dayOf(e.at, e.tz), at = `${o.op} ${e.item}`;
-  if (!e.mail) return NOMAIL;
+  if (noMail(e.mail)) return e.mail === "missing" ? NOPULL : NOMAIL;
   const mail = e.mail.messages;
   flagLate(s, mail);
+  prune(s, today);
   if (o.op === "hand") {
     if (!e.open) return { why: `${at}: only an open item is handed to a third party` };
     // Evidence of the request: the mail log's own record of that message, sent on his approval, to that party.
@@ -421,8 +441,9 @@ export function planWaiting(o: any, e: WaitEnv): Why | Done {
 export function keepWaiting(c: Commitment, o: any, e: WaitEnv): Why | { ev: Evidence } {
   const d = e.s.deps?.find((x) => x.id === c.step.dep), ev = o.evidence, today = dayOf(e.at, e.tz);
   if (!d) return { why: `${c.id} names no dependency` };
-  if (!e.mail) return NOMAIL;
+  if (noMail(e.mail)) return e.mail === "missing" ? NOPULL : NOMAIL;
   flagLate(e.s, e.mail.messages);
+  prune(e.s, today);
   if (c.step.type === "chase") {
     // Met only by the ask about the live nudge: its question is the nudge's current snapshot, the nudge
     // waits on him, the snapshot was made after this chase and the ask posted after both, as the link

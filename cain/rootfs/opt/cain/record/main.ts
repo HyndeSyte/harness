@@ -16,7 +16,7 @@ import { parseRequest, plan, hygiene, hygieneReport, clean, expired, idleMs, hol
   COMMITMENTS_PATH, PENDING_PATH, commitmentsText, parseCommitments, overdue, migrationDryRun, storeWhy,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
-import { askText, flagLate, parseMail, type MailLog } from "./waiting.ts";
+import { askText, flagLate, parseMail, type MailRead } from "./waiting.ts";
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
@@ -171,11 +171,13 @@ export function linkRecords(cfg: Config): LinkRecords {
   return r.state ? { messages: r.state.messages as Record<string, any> } : null;
 }
 
-// The mail log's own records, read only (record/waiting.ts). null when it isn't there or can't be read as a
-// log: whatever needs it is then a conflict, sent again later.
-export function mailRecords(cfg: Config): MailLog {
+// The mail log's own records, read only (record/waiting.ts). "missing" when there is none at all (the mail
+// pull isn't installed: whatever needs it is rejected); null when it can't be read as a log (a conflict, sent
+// again later).
+export function mailRecords(cfg: Config): MailRead {
   const p = cfg.mail ?? "/data/mail/log.json";
-  try { return lstatSync(p).isFile() ? parseMail(readFileSync(p, "utf8")) : null; } catch { return null; }
+  try { return lstatSync(p).isFile() ? parseMail(readFileSync(p, "utf8")) : null; }
+  catch (e) { return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? "missing" : null; }
 }
 
 // One file at one revision, read by git: its text; null only when the revision's tree confirms the path
@@ -417,7 +419,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       const undo = () => { git(cfg, ["checkout", "--quiet", "--", "."]); git(cfg, ["clean", "-qfd", "--", "areas", "state", "archive", "rules", "projects", "reviews"]); };
       // His answers and taps, as the link recorded them, read once a round that has requests, and again
       // (relink) when one isn't there yet: a tap logged after this round's read.
-      let link: LinkRecords | undefined, mail: MailLog | undefined;
+      let link: LinkRecords | undefined, mail: MailRead | undefined;
       const ctx = (at: Date) => ({ at, holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null,
         get link() { return link === undefined ? (link = linkRecords(cfg)) : link; }, relink: () => (link = linkRecords(cfg)),
         get mail() { return mail === undefined ? (mail = mailRecords(cfg)) : mail; } });
@@ -513,7 +515,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       {
         const s = parseCommitments(t.read(COMMITMENTS_PATH), st.commitments ?? null);
         const m = s?.deps?.some((d) => d.past.some((n) => n.sent)) ? ctx(clock()).mail : null;
-        if (s && m && flagLate(s, m.messages) && linkFree(cfg, COMMITMENTS_PATH)) {
+        if (s && m && m !== "missing" && flagLate(s, m.messages) && linkFree(cfg, COMMITMENTS_PATH)) {
           try { writeFileSync(join(cfg.dir, COMMITMENTS_PATH), commitmentsText(s)); commit("Waiting: replies that arrived before a reminder went, flagged"); }
           catch (e) { undo(); log(`couldn't flag a late reply (${(e as Error).message}); trying again next round`); }
         }
