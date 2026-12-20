@@ -338,12 +338,12 @@ describe("a change stops waiting", () => {
     const now = { t: Date.UTC(2026, 11, 20, 15) };
     const clash = (b: string) => [{ a: PRC, b, paths: ["cain/rootfs/opt/cain/link/core.ts"] }];
     const pulls: Record<string, Pull> = { [pr(7)]: open(SHA2) };
-    for (const how of ["held", "drop", "closed", "landed", "stranded"] as const) {
+    for (const how of ["held", "drop", "closed", "landed"] as const) {
       const { w } = waitingAt({ now, cap: [pr(7)], clash: clash(pr(7)), pulls, landed: how === "landed" ? [SHA2] : [] });
       await w.command({ what: "ready", pr: pr(7), head: SHA2 });
       if (how === "held") await w.command({ what: "held", pr: pr(7), why: "a finding" });
       if (how === "drop") await w.command({ what: "drop", pr: pr(7) });
-      pulls[pr(7)] = how === "closed" ? { head: SHA2, state: "closed", merged: false } : how === "stranded" ? open(SHA3) : open(SHA2);
+      pulls[pr(7)] = how === "closed" ? { head: SHA2, state: "closed", merged: false } : open(SHA2);
       const r = rig({ extra: { waiting: w } });
       expect(((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).status).toBe("posted");
     }
@@ -895,5 +895,32 @@ describe("what the record can't keep, and an order not checked at landing, is he
     pulls[pr(7)] = { head: SHA2, state: "closed", merged: false };
     await w.moved(pr(5), SHA3);
     expect(told.some((l) => l.includes(`couldn't keep that ${pr(7)} no longer waits (closed)`))).toBe(true);
+  });
+});
+
+// Review round 2, point 7: a capped change whose head moved without a run stays protected.
+describe("a capped change whose head moved stays protected", () => {
+  test("it is marked as needing a ready, still counts in the gate, and its clash is read at GitHub's head", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const pulls: Record<string, Pull> = { [pr(7)]: { head: SHA2, state: "open", merged: false }, [pr(8)]: { head: SHA3, state: "open", merged: false } };
+    const read: string[][] = [];
+    const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
+    const log = changeLog(file, () => {});
+    const w = new Waiting({ log, now: () => now.t, atCap: (p) => p === pr(7), pull: async (p) => pulls[p] ?? null, main: async () => SHA4,
+      clashes: async (heads) => { read.push(heads.map((h) => h.head)); return { found: [{ a: PRC, b: pr(7), paths: ["core.ts"] }], unread: [] }; } });
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    await w.command({ what: "ready", pr: pr(8), head: SHA3 });
+    pulls[pr(7)] = { head: SHA4, state: "open", merged: false };         // pushed to by hand, no catch-up run
+    pulls[pr(8)] = { head: SHA1, state: "open", merged: false };         // not capped: it waits no more
+    expect((await w.gate(PR, SHA1)).refuse).toContain(`${pr(7)} must land first`);
+    expect(read.pop()).toEqual([SHA1, SHA4]);
+    await w.gate(PR, SHA1);
+    expect(log.read().filter((l) => l.event === "unready").map((l) => l.pr)).toEqual([pr(7)]);   // written once
+    const t = (await w.moved(pr(5), SHA3)).text!;
+    expect(t).toContain(`${pr(7)} (at its review round cap) (its head moved without a catch-up: run keeper.sh change ready`);
+    expect(t).not.toContain(pr(8));
+    expect(w.show().changes.find((c: any) => c.pr === pr(7))).toMatchObject({ waiting: true, needs_ready: true });
+    await w.command({ what: "ready", pr: pr(7), head: SHA4 });
+    expect(w.show().changes.find((c: any) => c.pr === pr(7))).not.toHaveProperty("needs_ready");
   });
 });

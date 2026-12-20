@@ -15,7 +15,7 @@ import { effectiveCap, type Grants } from "../review/grants";
 
 export const CATCHUPS_AT_ONCE = 3;
 export const CATCHUP_LOST_MS = 2 * 3_600_000;   // a start with no end this long counts as lost: it holds no slot
-export const EVENTS = ["ready", "card", "tapped", "start", "end", "landed", "installed", "held", "drop", "main", "checked"] as const;
+export const EVENTS = ["ready", "card", "tapped", "start", "end", "landed", "installed", "held", "drop", "main", "checked", "unready"] as const;
 export type Event = typeof EVENTS[number];
 export type Line = { at: string; event: Event; pr: string; head?: string; branch?: string; result?: "ok" | "failed"; why?: string;
   run?: string; target?: string; behind?: boolean;   // review round 1, point 6: a catch-up's id, the main it targets, and main moving during it
@@ -30,7 +30,7 @@ const HEADED = new Set<Event>(["ready", "card", "tapped", "start", "end", "lande
 
 // One change as its lines leave it. waiting: made ready or carded, and not landed, held or dropped since.
 export type Change = { pr: string; head?: string; branch?: string; waiting: boolean; state?: "waiting" | "held" | "dropped" | "landed"; ready?: number; card?: number; tapped?: number;
-  landed?: number; installed?: number; held?: number; run?: Run; caughtUp?: number; stale?: boolean; repair?: boolean;
+  landed?: number; installed?: number; held?: number; run?: Run; caughtUp?: number; stale?: boolean; repair?: boolean; needsReady?: boolean;
   fresh?: number; runs?: Run[]; events?: { event: Event; at: number; why?: string }[] };
 export type Run = { id?: string; target?: string; start: number; end?: number; result?: "ok" | "failed"; why?: string; behind?: boolean; unverified?: boolean };
 
@@ -130,7 +130,7 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
       if (!c.waiting) { c.ready = undefined; c.card = undefined; }   // a new waiting period starts afresh
       if (c[l.event] === undefined) c[l.event] = t;
       c.waiting = true; c.state = "waiting"; c.fresh = Math.max(c.fresh ?? 0, t);
-      if (l.event === "ready") c.repair = false;   // review round 2, point 3: a verified ready clears a manual repair
+      if (l.event === "ready") { c.repair = false; c.needsReady = false; }   // review round 2, points 3 and 7: a verified ready clears both
     }
     else if (l.event === "tapped" || l.event === "installed") c[l.event] = t;
     else if (l.event === "landed" || l.event === "held" || l.event === "drop") {
@@ -150,6 +150,8 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
       // suggested for it until a verified ready, or an explicit start, clears it.
       else if (l.result === "failed") c.repair = true;
     }
+    // Review round 2, point 7: a capped change whose head moved without a catch-up still waits, needing a ready.
+    else if (l.event === "unready" && c.waiting) c.needsReady = true;
     // Review round 2, point 4: a later read of main found it where that ok end's catch-up targeted: caught up after all.
     else if (l.event === "checked" && c.run?.unverified && c.run.end && (l.run ?? null) === (c.run.id ?? null)) {
       c.run.unverified = false; c.caughtUp = c.run.end; c.stale = false;
@@ -284,7 +286,17 @@ export class Waiting {
     if (!p) return true;
     if (p.merged) return end({ event: "drop", why: "merged outside the link" });
     if (p.state === "closed") return end({ event: "drop", why: "closed" });
-    if (c.head && p.head !== c.head && !running(c, this.d.now())) return end({ event: "drop", why: "its head moved" });
+    if (c.head && p.head !== c.head && !running(c, this.d.now())) {
+      // Review round 2, point 7: a change at its round cap stays protected: it is marked as needing a ready (once) and still
+      // counts in the gate, its clash read with GitHub's head now; any other change waits no more.
+      if (this.d.atCap(c.pr) !== true) return end({ event: "drop", why: "its head moved" });
+      if (!c.needsReady) {
+        try { this.d.log.add({ at, event: "unready", pr: c.pr, why: "its head moved without a catch-up" }); }
+        catch (e) { this.d.note?.(`couldn't keep that ${c.pr} needs a ready: ${String(e).slice(0, 80)}`); }
+        c.needsReady = true;
+      }
+      c.head = p.head;
+    }
     return true;
   }
   private async alive(cs: Change[]): Promise<Change[]> {
@@ -369,7 +381,7 @@ export class Waiting {
     const waiting = order(all.filter((c) => !c.repair), this.d.atCap);
     if (!waiting.length) return null;
     const { found, unchecked } = await this.clashed(waiting);
-    const lines = waiting.map((c, i) => `${i + 1}. ${c.pr}${c.branch ? ` on ${c.branch}` : ""}${this.d.atCap(c.pr) ? " (at its review round cap)" : ""}${running(c, now) ? " (a catch-up already runs: let it end, then start it again)" : ""}`);
+    const lines = waiting.map((c, i) => `${i + 1}. ${c.pr}${c.branch ? ` on ${c.branch}` : ""}${this.d.atCap(c.pr) ? " (at its review round cap)" : ""}${running(c, now) ? " (a catch-up already runs: let it end, then start it again)" : ""}${c.needsReady ? " (its head moved without a catch-up: run keeper.sh change ready with its head now before its card)" : ""}`);
     const rank = new Map(waiting.map((c, i) => [c.pr, i]));
     const said = (found.length ? ` Clashes found before landing: ${found.map((c) => clashWords(c, rank.get(c.a)! < rank.get(c.b)! ? c.a : c.b)).join("; ")}.` : "")
       + (unchecked ? ` The landing order was not checked whole (${unchecked}): they go in this order anyway.` : "")
@@ -551,7 +563,7 @@ export class Waiting {
     const waiting = all.filter((c) => c.waiting).length;
     const newest = (c: Change) => Math.max(c.ready ?? 0, c.card ?? 0, c.fresh ?? 0, ...(c.events ?? []).map((e) => e.at), ...(c.runs ?? []).map((r) => r.start));
     const list = all.sort((x, y) => newest(y) - newest(x)).slice(0, 30).map((c) => ({
-      pr: c.pr, waiting: c.waiting, state: c.state ?? null, ...(c.repair ? { repair: true } : {}), ready: iso(c.ready), card: iso(c.card), tapped: iso(c.tapped), landed: iso(c.landed), installed: iso(c.installed),
+      pr: c.pr, waiting: c.waiting, state: c.state ?? null, ...(c.repair ? { repair: true } : {}), ...(c.needsReady ? { needs_ready: true } : {}), ready: iso(c.ready), card: iso(c.card), tapped: iso(c.tapped), landed: iso(c.landed), installed: iso(c.installed),
       held: iso(c.held), catchup: c.run ? { start: iso(c.run.start), end: iso(c.run.end), result: c.run.result ?? null } : null,
       catchups: (c.runs ?? []).map((r) => ({ run: r.id ?? null, start: iso(r.start), end: iso(r.end), result: r.result ?? null, ...(r.behind ? { behind: true } : {}),
         ...(r.why ? { why: r.why } : {}), minutes: mins(r.start, r.end) })),
