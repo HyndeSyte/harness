@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { COMMITMENTS_PATH, PENDING_PATH, overdue, parseRequest, plan, type Commitments, type LinkRecords, type Tree } from "../rootfs/opt/cain/record/core.ts";
+import { COMMITMENTS_PATH, PENDING_PATH, overdue, parseCommitments, parseRequest, plan, type Commitments, type LinkRecords, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { ANSWER, APPROVE, AUTO, DROP, HUMAN, SEEN, SEND_ANYWAY, askText, collapsed, envelopeOf, excerpt, flagLate, fromParty, holding, parseMail, seal, seedParty, sendStep,
   type Dependency, type Envelope, type Mail, type MailLog, type SendIo } from "../rootfs/opt/cain/record/waiting.ts";
 import { askTextLine, blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
@@ -641,5 +641,98 @@ describe("record.sh ask-text", () => {
         PATH: `${process.execPath.replace(/\/[^/]+$/, "")}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
     expect(sh.exitCode).toBe(0);
     expect(JSON.parse(sh.stdout.toString())).toEqual(want);
+  });
+});
+
+describe("validation", () => {
+  // Fix 10: every field of the mail log and of the store's waiting part is checked; any failure is unreadable.
+  const good = () => JSON.parse(JSON.stringify(log([inb("m1", { to: ["owner@example.org"], cc: [], refs: ["req"], auto: ["auto-replied"], subject: "Re: x", weak: false }),
+    out({ id: "o2", draft: "d1", item: "P33" })])));
+  // Every way to break one field: wrong types, unreadable times, over-long text and lists.
+  const bad: unknown[] = [undefined, null, 7, true, "", {}, [], "x".repeat(5_000), ["x".repeat(5_000)], [7], "not a time"];
+  test("a good mail log reads", () => {
+    expect(parseMail(JSON.stringify(good()))?.messages.length).toBe(3);
+  });
+  test("a malformed mail record makes the whole log unreadable", () => {
+    const fields: Record<string, (v: unknown) => boolean> = {
+      id: (v) => v !== "m1", thread: (v) => typeof v !== "string" || v === "" || v.length > 1000, dir: () => true, from: (v) => typeof v !== "string" || v.length > 1000,
+      at: (v) => typeof v !== "string" || Number.isNaN(Date.parse(v)), logged: (v) => typeof v !== "string" || Number.isNaN(Date.parse(v)),
+      to: (v) => v !== undefined && !(Array.isArray(v) && v.every((x) => typeof x === "string" && x.length <= 1000)),
+      cc: (v) => v !== undefined && !(Array.isArray(v) && v.every((x) => typeof x === "string" && x.length <= 1000)),
+      refs: (v) => v !== undefined && !(Array.isArray(v) && v.every((x) => typeof x === "string" && x.length <= 1000)),
+      auto: (v) => v !== undefined && !(Array.isArray(v) && v.every((x) => typeof x === "string" && x.length <= 1000)),
+      subject: (v) => v !== undefined && !(typeof v === "string" && v.length <= 1000), weak: (v) => v !== undefined && typeof v !== "boolean",
+    };
+    for (const [k, isBad] of Object.entries(fields)) for (const v of bad) {
+      const j = good();
+      j.messages[1][k] = v;
+      if (v === undefined) delete j.messages[1][k];
+      if (isBad(v)) expect([k, parseMail(JSON.stringify(j))]).toEqual([k, null]);
+    }
+    for (const [k, v] of [["draft", 7], ["draft", "has space"], ["approved", 7], ["item", ["P33"]]] as [string, unknown][]) {
+      const j = good();
+      j.messages[2][k] = v;
+      expect([k, parseMail(JSON.stringify(j))]).toEqual([k, null]);
+    }
+    for (const top of [{ pulled: "soon" }, { pulled: 7 }, { messages: {} }, { drafts: { d1: 7 } }, { drafts: [] }, { envelopes: { d1: { to: "a@example.com", cc: [], subject: "" } } },
+      { envelopes: { d1: { to: [], cc: [7], subject: "" } } }, { envelopes: { d1: { to: [], cc: [] } } }]) {
+      expect([top, parseMail(JSON.stringify({ ...good(), ...top }))]).toEqual([top, null]);
+    }
+    expect(parseMail(JSON.stringify({ ...good(), messages: Array.from({ length: 20_001 }, (_, i) => inb(`m${i}`)) }))).toBeNull();
+  });
+  test("duplicate mail ids make the log unreadable", () => {
+    const j = good();
+    j.messages.push({ ...j.messages[1] });
+    expect(parseMail(JSON.stringify(j))).toBeNull();
+  });
+  // A store with every part of the waiting code in it: a sent nudge, a live one, a reply list, a mismatch, marks, charges.
+  const full = (): any => {
+    const mail = log([inb("m1"), inb("m2", { thread: "t9", from: "noreply@example.com" })]);
+    const s = S(approved(mail));
+    sendStep(s, "D1", io(() => log([inb("m1"), inb("m2", { thread: "t9", from: "noreply@example.com" })], T1)), T1);
+    const mail2 = log([inb("m1"), inb("m2", { thread: "t9", from: "noreply@example.com" }), inb("m3", { thread: "t9", from: "noreply@example.com", at: "2026-12-19T15:12:00Z", weak: true })], T1);
+    const f1 = go([replies], { ...base, [COMMITMENTS_PATH]: JSON.stringify(s) }, { mail: mail2, at: T1 });
+    const f2 = go([tap(3)], f1, { mail: mail2, at: T2, link: { [TAP(3)]: ask(D(f1).list!, AUTO, { sender: "noreply@example.com", posted: LATER }) } });
+    const f3 = go([tap(4)], f2, { mail: mail2, at: T2, link: { [TAP(4)]: ask(D(f2).list!, SEEN, { excluded: "m2", posted: LATER }) } });
+    return go([{ op: "nudge", item: "P33", dep: "D1", draft: "d1" }], f3, { mail: mail2, at: T2 });
+  };
+  test("a good store with every waiting part in it reads", () => {
+    const f = full(), s = S(f);
+    expect(s.deps![0]).toMatchObject({ past: [{ state: "sent" }], nudge: { state: "asked" }, automatic: [{ address: "noreply@example.com" }] });
+    expect(s.deps![0].mismatches.length).toBe(1);
+    expect(parseCommitments(f[COMMITMENTS_PATH])).not.toBeNull();
+  });
+  test("a malformed dependency, nudge, snapshot, tap or charge field makes the store unreadable", () => {
+    const paths: [string, unknown][] = [
+      ["deps.0.id", "X1"], ["deps.0.party", ""], ["deps.0.addresses", "a@example.com"], ["deps.0.request", "has space"], ["deps.0.asked", "never"],
+      ["deps.0.state", "open"], ["deps.0.version", 0], ["deps.0.acked", [7]], ["deps.0.automatic.0.at", "later"], ["deps.0.marked", []], ["deps.0.n", -1],
+      ["deps.0.taps", "x"], ["deps.0.list", "D1.99"], ["deps.0.mismatches", {}], ["deps.0.mismatches.0.snap", 7], ["deps.0.ended", "yes"],
+      ["deps.0.snaps.D1.1.kind", "other"], ["deps.0.snaps.D1.1.shown", "m1"], ["deps.0.snaps.D1.1.who", []], ["deps.0.snaps.D1.1.thread", undefined], ["deps.0.snaps.D1.1.at", ""],
+      ["deps.0.nudge.state", "pending"], ["deps.0.nudge.envelope", { to: [], cc: [] }], ["deps.0.nudge.body", 7], ["deps.0.nudge.asked", "x"], ["deps.0.nudge.sending", { key: "", at: "x" }],
+      ["deps.0.past.0.sent", undefined], ["deps.0.past.0.sent.late", "m1"], ["deps.0.past.0.sent.addresses", undefined], ["deps.0.past.0.sent.at", "x"],
+      ["charges.0.day", "2026-13-01"], ["charges.0.key", ""], ["charges", {}], ["deps", {}], ["list.1.held", { at: "x", why: "y" }], ["list.0.step.dep", "D9"],
+    ];
+    for (const [path, v] of paths) {
+      const j = JSON.parse(full()[COMMITMENTS_PATH]);
+      const keys = path.replace("D1.1", "D1\u00001").split(".").map((k) => k.replace("\u0000", "."));
+      let o = j;
+      for (const k of keys.slice(0, -1)) o = o[k];
+      if (v === undefined) delete o[keys[keys.length - 1]]; else o[keys[keys.length - 1]] = v;
+      expect([path, parseCommitments(JSON.stringify(j))]).toEqual([path, null]);
+    }
+  });
+  test("duplicate dependency ids make the store unreadable", () => {
+    const j = JSON.parse(full()[COMMITMENTS_PATH]);
+    j.deps.push({ ...j.deps[0] });
+    expect(parseCommitments(JSON.stringify(j))).toBeNull();
+  });
+  test("an unreadable store refuses every waiting op, never starts over", () => {
+    const j = JSON.parse(full()[COMMITMENTS_PATH]);
+    j.deps[0].snaps["D1.1"].who = [];
+    expect(run([replies], { ...base, [COMMITMENTS_PATH]: JSON.stringify(j) })).toMatchObject({ state: "rejected", reason: expect.stringContaining("can't be read") });
+  });
+  test("the commit-evidence error lists the new evidence types", () => {
+    const p = parseRequest(JSON.stringify({ id: "req-wait-2", from: "cain", kind: "change", summary: "s", ops: [{ op: "keep", item: "P33", commitment: "K1", evidence: { type: "sent" } }] }));
+    expect(p.error).toContain("ask-sent (a chase) or message-sent (a sent reminder)");
   });
 });

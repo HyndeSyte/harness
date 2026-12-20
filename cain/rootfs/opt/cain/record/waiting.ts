@@ -67,14 +67,66 @@ const recipients = (e: Envelope) => [...e.to, ...e.cc];
 // The approved envelope inside the hash: his approval is for this text, to exactly these people, under this subject.
 export const seal = (body: string, e: Envelope) => createHash("sha256").update(JSON.stringify([body, e.to, e.cc, e.subject])).digest("hex");
 
+// Bounds on what the mail log and the store may hold: anything past them is unreadable, never cut.
+const MAX_MESSAGES = 20_000, MAX_LIST = 200, MAX_TEXT = 1_000, MAX_KEYS = 2_000;
+const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
+const str = (v: unknown, n = MAX_TEXT): v is string => typeof v === "string" && v.length <= n;
+const strs = (v: unknown, n = MAX_LIST): v is string[] => Array.isArray(v) && v.length <= n && v.every((x) => str(x));
+const opt = (v: unknown, ok: (x: unknown) => boolean) => v === undefined || ok(v);
+const when = (v: unknown): v is string => str(v, 64) && !Number.isNaN(Date.parse(v));
+const count0 = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0;
+const envelopeOk = (v: unknown) => obj(v) && strs(v.to) && strs(v.cc) && str(v.subject);
+const dict = (v: unknown, ok: (k: string, x: any) => boolean) => obj(v) && Object.keys(v).length <= MAX_KEYS && Object.entries(v).every(([k, x]) => ok(k, x));
+
+// The mail log, every field checked: unique ids, readable times, the address and header lists as lists of
+// strings, drafts as strings, lengths and counts bounded. Any failure: the log can't be read (null), never
+// a shorter log.
 export function parseMail(text: string | null): MailLog {
   let j: any;
   try { j = JSON.parse(text ?? ""); } catch { return null; }
-  const str = (v: unknown) => typeof v === "string";
-  if (!j || !str(j.pulled) || !Array.isArray(j.messages)) return null;
-  for (const m of j.messages)
-    if (!m || !mid(m.id) || !str(m.thread) || !["in", "out"].includes(m.dir) || !str(m.from) || !str(m.at) || !str(m.logged)) return null;
+  if (!obj(j) || !when(j.pulled) || !Array.isArray(j.messages) || j.messages.length > MAX_MESSAGES) return null;
+  const ids = new Set<string>();
+  for (const m of j.messages) {
+    if (!obj(m) || !mid(m.id) || ids.has(m.id) || !str(m.thread) || !m.thread || !["in", "out"].includes(m.dir) || !str(m.from) || !when(m.at) || !when(m.logged)
+      || !opt(m.to, strs) || !opt(m.cc, strs) || !opt(m.refs, strs) || !opt(m.auto, (v) => strs(v, 20)) || !opt(m.subject, str) || !opt(m.weak, (v) => typeof v === "boolean")
+      || !opt(m.approved, (v) => str(v, 200)) || !opt(m.draft, mid) || !opt(m.item, (v) => str(v, 20))) return null;
+    ids.add(m.id);
+  }
+  if (!opt(j.drafts, (v) => dict(v, (k, x) => mid(k) && str(x, 200)))) return null;
+  if (!opt(j.envelopes, (v) => dict(v, (k, x) => mid(k) && envelopeOk(x)))) return null;
   return j;
+}
+
+// The store's waiting part, every field checked (parseCommitments): any failure makes the whole store
+// unreadable, so nothing is changed on a guess.
+const markOk = (v: unknown) => obj(v) && str(v.address, 320) && when(v.at);
+const snapOk = (v: unknown) => obj(v) && ["approval", "hold", "list"].includes(v.kind) && Number.isSafeInteger(v.version) && v.version >= 1 && when(v.at)
+  && strs(v.shown, MAX_KEYS) && strs(v.collapsed, MAX_KEYS) && strs(v.thread, MAX_KEYS) && dict(v.who, (k, x) => mid(k) && str(x, 320))
+  && opt(v.why, str) && opt(v.envelope, envelopeOk) && opt(v.hash, (x) => str(x, 200));
+const nudgeOk = (v: unknown) => obj(v) && str(v.id, 40) && !!v.id && mid(v.draft) && str(v.body, 200) && envelopeOk(v.envelope) && str(v.hash, 200)
+  && ["asked", "approved", "held", "sending", "sent", "dropped"].includes(v.state) && str(v.snap, 40) && Number.isSafeInteger(v.version) && v.version >= 1
+  && when(v.asked) && opt(v.commitment, (x) => str(x, 20)) && opt(v.why, str) && opt(v.sending, (x) => obj(x) && str(x.key, 120) && !!x.key && when(x.at))
+  && (v.state !== "sending" || obj(v.sending))
+  && opt(v.sent, (x) => obj(x) && mid(x.message) && when(x.at) && strs(x.acked, MAX_KEYS) && Array.isArray(x.automatic) && x.automatic.every(markOk)
+    && strs(x.late, MAX_KEYS) && strs(x.addresses) && opt(x.domain, (y) => str(y, 255)))
+  && (v.state !== "sent" || obj(v.sent));
+const depOk = (v: unknown) => obj(v) && DID.test(v.id) && str(v.item, 20) && str(v.party, 80) && !!v.party && strs(v.addresses) && opt(v.domain, (x) => str(x, 255))
+  && mid(v.request) && str(v.thread) && opt(v.subject, str) && when(v.asked) && when(v.made) && str(v.by, 80) && ["outstanding", "ended"].includes(v.state)
+  && opt(v.ended, (x) => obj(x) && when(x.at) && ["answer", "release"].includes(x.how) && str(x.message, 40) && opt(x.reply, mid))
+  && (v.state !== "ended" || obj(v.ended))
+  && Number.isSafeInteger(v.version) && v.version >= 1 && strs(v.acked, MAX_KEYS) && Array.isArray(v.automatic) && v.automatic.length <= MAX_LIST && v.automatic.every(markOk)
+  && dict(v.marked, (k, x) => str(k, 320) && when(x)) && dict(v.snaps, (k, x) => str(k, 40) && snapOk(x)) && count0(v.n) && strs(v.taps, MAX_KEYS)
+  && opt(v.list, (x) => str(x, 40) && Object.hasOwn(v.snaps, x as string)) && opt(v.nudge, nudgeOk) && Array.isArray(v.past) && v.past.length <= MAX_KEYS && v.past.every(nudgeOk)
+  && Array.isArray(v.mismatches) && v.mismatches.length <= MAX_KEYS
+  && v.mismatches.every((x: any) => obj(x) && when(x.at) && str(x.tap, 40) && str(x.why) && (x.snap === null || str(x.snap, 40)));
+export function waitingStoreOk(j: any): boolean {
+  if (!opt(j.deps, (v) => Array.isArray(v) && v.length <= MAX_KEYS && v.every(depOk))) return false;
+  const deps: any[] = j.deps ?? [];
+  if (new Set(deps.map((d) => d.id)).size !== deps.length) return false;
+  if (!opt(j.charges, (v) => Array.isArray(v) && v.length <= MAX_MESSAGES && v.every((x: any) => obj(x) && str(x.key, 60) && !!x.key && okDay(x.day)))) return false;
+  // The commitments that belong to this part: a chase or a send names a dependency on record; a hold is dated.
+  return j.list.every((c: any) => opt(c.held, (x) => obj(x) && when(x.at) && str(x.why))
+    && (!["chase", "nudge-send"].includes(c.step.type) || deps.some((d) => d.id === c.step.dep)));
 }
 
 // The known addresses and domain of a party, from the recipients of the request the mail log recorded

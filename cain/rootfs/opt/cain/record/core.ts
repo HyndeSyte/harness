@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { SURFACE_FILE, lineProblem, surfaceLines } from "../surface/export/lib.ts";
 
-import { keepWaiting, onRelease, planWaiting, usedBy, waitOpProblem, type Dependency, type MailLog, type WaitEnv } from "./waiting.ts";
+import { keepWaiting, onRelease, planWaiting, usedBy, waitOpProblem, waitingStoreOk, type Dependency, type MailLog, type WaitEnv } from "./waiting.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 
@@ -650,7 +650,7 @@ export function commitOpProblem(o: any): string | null {
     return typeof e.message === "string" && SNOWFLAKE.test(e.message) && Object.keys(e).length === 2 ? null : `${at}: ${e.type} evidence names the Discord id of the ask he answered`;
   if (e.type === "message-sent") return typeof e.message === "string" && /^[\x21-\x7e]{1,200}$/.test(e.message) && Object.keys(e).length === 2 ? null : `${at}: message-sent evidence names the mail log's id of the sent message`;
   if (e.type === "next-named") return `${at}: naming the next commitment doesn't keep one; it is kept on his Done tap (owner-tap)`;
-  return `${at}: evidence type must be gate-closed, owner-answer or owner-tap`;
+  return `${at}: evidence type must be gate-closed, owner-answer, owner-tap, ask-sent (a chase) or message-sent (a sent reminder)`;
 }
 
 // His date, in his time zone: "2026-12-19".
@@ -678,7 +678,8 @@ export function parseCommitments(text: string | null, seen?: StoreSeen | null): 
       || !["outstanding", "kept", "released"].includes(c.state) || Number.isNaN(Date.parse(c.made))) return null;
   }
   if (new Set(j.list.map((c: Commitment) => c.id)).size !== j.list.length) return null;
-  if (j.deps !== undefined && !(Array.isArray(j.deps) && j.deps.every((d: any) => d && typeof d.id === "string" && Array.isArray(d.acked) && Array.isArray(d.past)))) return null;
+  // Dependencies, nudges, snapshots, taps and charges (record/waiting.ts), every field: any failure, unreadable.
+  if (!waitingStoreOk(j)) return null;
   if (seen && (j.next < seen.next || j.list.length < seen.count)) return null;
   return j as Commitments;
 }
