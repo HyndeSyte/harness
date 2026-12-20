@@ -63,7 +63,7 @@ export function ItemSheet({ item, board, now, onTalk }: { item: Item; board: Boa
       </T>
       {his ? null : (
         <T variant="footnote" color={theme.muted} testID="sheet-moved">
-          {movedLine(board, item)}
+          {movedLine(board, item, now)}
         </T>
       )}
       <View style={[styles.facts, elevate(theme, 2)]}>

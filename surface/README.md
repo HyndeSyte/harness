@@ -873,7 +873,7 @@ a change to its row) no more than three days before the snapshot's `made_at`. It
 `parked`) or who has it is not proof: before this, every item that didn't need the owner was drawn as
 moving, and most had sat for weeks. The rule lives in one place, `isMoving(board, item)` in `model.ts`,
 and every count, row, chip and sheet uses it (`inMotion`, `notMoving`, `stalled`, `nextFromCain`,
-`stateLine`, `motionSummary`, `ItemRow`, `Chip`, `ItemSheet`); `inMotion` and `notMoving` together hold
+`stateLine`, `motionSummary`, `ItemRow`, `Chip`, `ItemSheet`); `inMotion`, `notMoving` and `unchecked` hold
 every item that isn't the owner's move exactly once. Area tiles, badges and `hiddenLine` count items or
 rows, never motion.
 
@@ -885,9 +885,30 @@ rows, never motion.
 - **Real proof.** Both times must be ISO instants with an offset (`Z` or `+hh:mm`; one without an offset
   reads differently on each phone), and `0 <= made_at - last_moved <= MOVING_WITHIN_MS` (three days), with
   `CLOCK_SKEW_MS` (5 minutes) allowed for a `last_moved` just after `made_at` (said as "within the hour").
-  A `last_moved` missing, unreadable, without an offset or later than that is not proof: Not moving, with
-  the line "No recorded step". An unreadable `made_at` proves nothing: every item is Not moving, each line
-  reads "Last move can't be checked", and no "as of" is shown.
+  A `last_moved` missing, unreadable, without an offset or later than that is not proof, and an unreadable
+  `made_at` proves nothing (no "as of" is then shown).
+- **Follow-ups (Dec 19).** Unknown is not idle: `proofOf` answers `moved`, `idle`, `future` or `unknown`
+  (none, unreadable, or a date the calendar doesn't hold). Only `idle` is "Not moving"; the last two read
+  "Unknown" under "Can't be checked". A parked item never counts as moving. Past `AS_OF_AFTER` the state
+  line ends ", as of Thursday." and rows and the sheet read "Last moved 2 hours before this update". An
+  open sheet shows its item as the current board has it.
+- **Second follow-ups (Dec 20).** The state line keeps the unknown count beside the stalled one, on every
+  branch, and every branch of it and of Home's In motion row is dated on an old snapshot. "Can't tell
+  what's moving" only when nothing is known to stand still ("1 not moving, 3 unknown" otherwise). A parked
+  item whose step can't be told stays Parked but is counted as unknown. The empty Moving section says
+  "Nothing that isn't parked ..." beside a parked row that moved. One clock: the root's `Clock`
+  (`data.ts`) is every `useNow`, `useBoard`'s included, so rows, titles and the sheet read one now. The
+  sheet clears itself when its item leaves the board. `instant()` checks every part of the clock and the
+  offset itself.
+- **Third follow-ups (Dec 20).** With more than five asks the state line still says the unknown count when
+  nothing is known to stand still. A late close from the modal, for a sheet already cleared because its item
+  left, leaves a sheet opened since. A parked item whose step can't be told is listed under "Can't be
+  checked" on In motion (its chip still Parked), as Home counts it with the unknown ones. A row reads only
+  the shared clock (`useNow`), never `useBoard`, so a list of rows opens no board query each. `toBoard` keeps
+  every row it used to (any time `Date.parse` reads): an item whose last move has no offset or an impossible
+  date stays on the board as can't be checked, never dropped and counted as hidden, and a waiting row whose
+  posted time has no offset still shows. Only the proof reads times with `instant()`. `instant()` refuses years 0000 to 0099 on
+  purpose: nothing written is that old, so such a time reads as can't be checked.
 - **The line agrees with the section.** The day count is whole elapsed days, floored ("within the hour",
   "5 hours ago", "a day ago", "2 days ago", "3 days ago" at exactly three days), and anything past exactly
   three days but short of four reads "over 3 days ago", so nothing under Moving reads more than three days

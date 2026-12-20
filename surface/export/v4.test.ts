@@ -699,3 +699,71 @@ describe("the lines check (export/tools/lines-check.ts)", () => {
     expect([lost.exitCode, lost.stdout.toString()]).toEqual([1, "no line: P2\nlines-check: 1 to fix\n"]);
   });
 });
+
+// The app believes a time only in the form its own check takes (surface/app/src/time.ts, instant). That
+// module is plain TypeScript with no imports, so Bun runs it here as it is; the app's own tests run it too.
+const TIME_MODULE = new URL("../app/src/time.ts", import.meta.url);
+// The missing-time rule, by name (Dec 20, below): every item the exporter sends carries a last_moved, an
+// instant the app reads, no later than made_at. Each break is named, never left to a NaN comparison.
+type Instant = (iso: unknown) => number;
+const timeRuleBreak = (instant: Instant, made: number, i: { id?: unknown; last_moved?: unknown }): string | null => {
+  if (typeof i.last_moved !== "string" || !i.last_moved) return `${i.id}: no last_moved (the missing-time rule: Since stands in)`;
+  const at = instant(i.last_moved);
+  if (!Number.isFinite(at)) return `${i.id}: last_moved ${JSON.stringify(i.last_moved)} is not an instant the app reads`;
+  return at > made ? `${i.id}: last_moved is after made_at` : null;
+};
+describe("the times the exporter writes are ones the app reads", () => {
+  test("the shared time module loads in the exporter's own Bun, with no imports of its own", async () => {
+    expect(readFileSync(TIME_MODULE, "utf8")).not.toMatch(/^\s*(import|export\s+\*\s+from|export\s+\{[^}]*\}\s+from)\b/m);
+    const { instant } = await import("../app/src/time");
+    expect(typeof instant).toBe("function");
+  });
+
+  test("the missing-time rule names each break", async () => {
+    const { instant } = await import("../app/src/time");
+    const made = NOW.getTime();
+    expect(timeRuleBreak(instant, made, { id: "P9" })).toBe("P9: no last_moved (the missing-time rule: Since stands in)");
+    expect(timeRuleBreak(instant, made, { id: "P9", last_moved: "" })).toBe("P9: no last_moved (the missing-time rule: Since stands in)");
+    expect(timeRuleBreak(instant, made, { id: "P9", last_moved: "2026-12-01T10:00:00" })).toBe('P9: last_moved "2026-12-01T10:00:00" is not an instant the app reads');
+    expect(timeRuleBreak(instant, made, { id: "P9", last_moved: new Date(made + 1).toISOString() })).toBe("P9: last_moved is after made_at");
+    expect(timeRuleBreak(instant, made, { id: "P9", last_moved: new Date(made).toISOString() })).toBeNull();
+  });
+
+  test("made_at and every last_moved, as built and after signing", async () => {
+    const { instant } = await import("../app/src/time");
+    const sent = JSON.parse(JSON.stringify(signSnapshot(snap, pk, policy)));
+    expect(snap.items.length).toBeGreaterThan(0);
+    for (const s of [snap, sent]) {
+      expect(instant(s.made_at)).toBe(NOW.getTime());
+      expect(s.items.map((i: { id: string }) => timeRuleBreak(instant, NOW.getTime(), i)).filter(Boolean)).toEqual([]);
+      for (const i of s.items) expect([i.id, instant(i.last_moved)]).toEqual([i.id, Date.parse(i.last_moved)]);
+    }
+  });
+
+  // Dec 20. The rule when a time is missing: an item with no recorded step (no note, no hold, no change
+  // seen) takes its Since as its last move, so last_moved is never missing; a row with no readable Since
+  // is skipped and counted, never sent without a time. Every time is written as UTC with milliseconds
+  // (Date.toISOString), whatever offset or fraction the record gave, so the app reads the same instant on
+  // every phone and in every time zone this test runs in (each expected value is a fixed UTC instant).
+  test("an item with no last move, a fractional second and a non-UTC offset", async () => {
+    const { instant } = await import("../app/src/time");
+    const b = one(
+      [row("P301", "Tidy the shed.", "Cain", "", "2026-11-30T08:15:30.250+05:30"), row("P302", "Tidy the shed.", "Cain", "", ""), row("P303", "Tidy the shed.", "Cain", "", "2026-11-28T19:00:00-05:00")],
+      [line("P301"), line("P302"), line("P303")],
+    );
+    const sent = JSON.parse(JSON.stringify(signSnapshot(b.snapshot, pk, policy)));
+    for (const s of [b.snapshot, sent]) {
+      const byId = Object.fromEntries(s.items.map((i: { id: string }) => [i.id, i]));
+      expect(Object.keys(byId).sort()).toEqual(["P301", "P303"]);
+      expect(s.skipped_rows).toBe(1);
+      // No recorded step: the last move is the Since, to the millisecond, in UTC.
+      expect([byId.P301.since, byId.P301.last_moved]).toEqual(["2026-11-30T02:45:30.250Z", "2026-11-30T02:45:30.250Z"]);
+      expect([byId.P303.since, byId.P303.last_moved]).toEqual(["2026-11-29T00:00:00.000Z", "2026-11-29T00:00:00.000Z"]);
+      expect(instant(byId.P301.last_moved)).toBe(Date.UTC(2026, 10, 30, 2, 45, 30, 250));
+      expect(instant(byId.P303.last_moved)).toBe(Date.UTC(2026, 10, 29));
+      expect(s.items.map((i: { id: string }) => timeRuleBreak(instant, NOW.getTime(), i)).filter(Boolean)).toEqual([]);
+      for (const i of s.items) expect(itemProblem(i)).toBeNull();
+    }
+    expect(b.warnings.some((w) => /row skipped, no valid Since time$/.test(w))).toBe(true);
+  });
+});

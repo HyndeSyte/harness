@@ -15,7 +15,8 @@ Object.defineProperty(document.documentElement, "clientHeight", { configurable: 
 jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), usePathname: () => mockPath, Redirect: () => null }));
 const now = new Date("2026-12-03T14:02:00.000Z");
 const mockState: BoardState = { board: { ...toBoard(makeFixture(now)), asks: FIXTURE_ASKS }, condition: "ready", reason: null, refreshing: false, now, refresh: async () => {} };
-jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState }));
+// The board and the app's one clock (a row reads only the clock: useNow).
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
 import Home from "../src/app/index";
 import { TalkBar } from "../src/components/TalkBar";
@@ -32,7 +33,7 @@ const show = (width: number, path = "/") => {
   return render(
     <SafeAreaProvider initialMetrics={metrics}>
       <ToastProvider>
-        <SheetProvider now={now}>
+        <SheetProvider>
           <Home />
           <TalkBar />
         </SheetProvider>

@@ -26,7 +26,7 @@ export default function Home() {
   const { twoUp, main, side: sideW, tileW } = homeLayout(width, contentWidth(width, true, useSafeAreaInsets()), useContext(FontScale));
   const cardsShown = twoUp ? CARDS_ON_DESKTOP : CARDS_ON_HOME;
   return (
-    <Screen state={state} home heading={stateLine} sub={() => longDate(state.now)} testID="home">
+    <Screen state={state} home heading={(b) => stateLine(b, state.now)} sub={() => longDate(state.now)} testID="home">
       {(board) => {
         // Live asks first (what waits on his tap in Discord), then the things to do; one count for both.
         const live = liveAsks(board);
