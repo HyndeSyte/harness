@@ -68,7 +68,9 @@ APP_NAMES = {"harness": "Harness", "cain": "Cain"}
 GUARD_HOOK = "cain/rootfs/opt/cain/pcjobs/worker.ts"
 GUARD_SETTINGS = "cain/docs/pc-worker/session-settings.json"
 GUARD_FILES = (GUARD_HOOK, GUARD_SETTINGS, "cain/rootfs/opt/cain/pcjobs/public_suffix_list.dat")
-HEADINGS = ("What changed", "How it was tested", "Not verified", "Anything Dane must do")
+HEADINGS = ("What changed", "How it was tested", "Not verified", "Anything the owner must do")
+# A heading's earlier wording, still accepted so a description written before the rename passes.
+EARLIER_HEADINGS = {"Anything the owner must do": "Anything Dane must do"}
 SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 # The required checks (RELEASING.md): workflow file -> job ids that must stay as they are.
 # secrets (Cain 0.13.0): the secret scan. GitHub's rulesets don't require it yet, so this keeps
@@ -278,6 +280,8 @@ def check_body(body: str) -> list[str]:
             sections[current].append(line)
     problems = []
     for h in HEADINGS:
+        if h not in sections and EARLIER_HEADINGS.get(h) in sections:
+            sections[h] = sections[EARLIER_HEADINGS[h]]
         if h not in sections:
             problems.append(f'The description has no "## {h}" section '
                             "(see .github/pull_request_template.md).")
