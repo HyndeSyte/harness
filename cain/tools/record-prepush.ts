@@ -10,7 +10,8 @@
 //   stdin: <local ref> <local sha> <remote ref> <remote sha>, one line per ref pushed
 //   env:   CLAUDE_CODE_SESSION_ID (Claude Code sets it), RECORD_CLONE (a clone of the
 //          record on main), RECORD_GUARDED_REMOTE (which remotes are guarded; default
-//          GitHub's HyndeSyte/harness)
+//          GitHub's HyndeSyte/harness), PUBLIC_TEXT_TERMS (optional: the private-terms
+//          list; when set, the commits' text and the branch name are checked against it)
 //
 // Dane pushing by hand from a terminal has no session id: git push --no-verify skips it.
 import { clone, fetch, holdsAt, sessionOf } from "./record-lib.ts";
@@ -31,7 +32,8 @@ const holds = holdsAt(rec);
 const me = `laptop:${session}`;
 const mine = new Set(Object.values(holds).filter((h) => h.holder === me).flatMap((h) => h.branches));
 const problems: string[] = [];
-for (const line of (await Bun.stdin.text()).split("\n")) {
+const lines = (await Bun.stdin.text()).split("\n");
+for (const line of lines) {
   const remoteRef = line.trim().split(/\s+/)[2];
   if (!remoteRef) continue;
   const branch = remoteRef.startsWith("refs/heads/") ? remoteRef.slice("refs/heads/".length) : null;
@@ -42,3 +44,15 @@ for (const line of (await Bun.stdin.text()).split("\n")) {
 }
 if (problems.length)
   refuse(`${problems.join("; ")}. A session takes an item only when Dane asks it to, or when it made the item: then take it naming the branch (record-send.ts), and push once the take comes back done.`);
+
+// The privacy check over what this push makes public besides its files: the commits' messages, authors and
+// committers, and the branch name (public-text-check.ts). Only when this laptop names its copy of the
+// private-terms list in PUBLIC_TEXT_TERMS; the check is loaded only then, so without it a push runs as before.
+// With it set, a list that is missing or can't be read refuses the push.
+const termsFile = process.env.PUBLIC_TEXT_TERMS;
+if (termsFile) {
+  const { checkPublicText, pushTexts, readTerms } = await import("./public-text-check.ts");
+  const texts = pushTexts(process.cwd(), lines);
+  const found = Array.isArray(texts) ? checkPublicText(texts, readTerms(termsFile)) : [texts.error];
+  if (found.length) refuse(`what this push would make public didn't pass the privacy check: ${found.join("; ")}. Reword it with a stand-in (he, the owner, an invented name) and push again.`);
+}

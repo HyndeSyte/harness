@@ -1,0 +1,123 @@
+// The privacy check for what a push makes public besides the files themselves: each commit's message and its
+// author and committer lines, the branch name, and a pull request's title and description. The review service
+// already runs its privacy check over a pull request's diff (review/diff.ts); nothing read this text. The rules are
+// the same ones (review/core.ts privacyCheck): the owner's private-terms list, and the built-in patterns for an
+// email address, a phone number, an account number and an SSN-shaped number. It fails closed: no list, an
+// unreadable list or a text too long to check is a problem, never a pass.
+//
+// As in the diff, a span the check blocks that carries nothing private is replaced with a placeholder first, and the
+// owner's terms run on the text as written, before any placeholder, so a placeholder can never hide one. Two kinds
+// only: a hex hash (a commit, a digest: 7 to 64 hex digits with at least one letter, so a run of digits alone still
+// counts as a number), and a no-reply address (noreply@<host>, <name>@users.noreply.github.com). Any other email
+// address is a finding here: the diff's placeholder for one is for a reviewer's eyes, and this text goes public.
+//
+// A finding names where it is and the rule's kind or the list's line number, never the text that matched.
+//
+//   bun cain/tools/public-text-check.ts [--dir <checkout>] [--base <ref> --head <ref>] [--branch <name>]
+//       [--title <text> | --title-file <file>] [--body-file <file>] [--terms <file>]
+//   The list: --terms, or PUBLIC_TEXT_TERMS (a copy of Cain's /data/review-private-terms.txt kept outside any
+//   repository). Exit 0 clean, 1 a finding (on stderr), 2 it couldn't check.
+//
+// Laptop only, like everything in cain/tools/. The pre-push hook (record-prepush.ts) runs it over the commits and
+// the branch name of each push to the harness repository when PUBLIC_TEXT_TERMS is set.
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { LIMITS, TermsUnreadable, loadTerms, normalizeText, privacyCheck, type TermsText } from "../rootfs/opt/cain/review/core.ts";
+
+export type PublicText = { what: string; text: string };
+
+const NOREPLY = /(?<![A-Z0-9._%+-])(?:noreply@[A-Z0-9.-]+\.[A-Z]{2,}|[A-Z0-9._%+-]+@users\.noreply\.github\.com)(?![A-Z0-9-])/gi;
+const HEX_HASH = /(?<![0-9a-z])(?=[0-9]*[a-f])[0-9a-f]{7,64}(?![0-9a-z])/gi;
+export function shown(text: string): string {
+  return text.replace(NOREPLY, "[no-reply address]").replace(HEX_HASH, "[hash]");
+}
+
+// Every problem in the texts, as "<where>: <which rule>"; none means clean. An empty text has nothing to check.
+export function checkPublicText(parts: PublicText[], termsText: TermsText): string[] {
+  const loaded = loadTerms(termsText);
+  if (!loaded.terms) return [`can't be checked: ${loaded.error}`];
+  const problems: string[] = [];
+  for (const p of parts) {
+    if (!p.text.trim()) continue;
+    const why = new Set<string>();
+    const raw = normalizeText(p.text);
+    for (const e of loaded.terms.entries) if (e.re.test(raw)) why.add(`private term on line ${e.line} of the list`);
+    const body = shown(p.text);
+    if (body.length > LIMITS.body) why.add(`over ${LIMITS.body} characters, too long to check`);
+    else {
+      const c = privacyCheck({ id: "public-text", topic: "public text", question: "public text", body, needs_facts: false, consequential: false }, termsText);
+      if (!c.ok) for (const w of (c as { why: string[] }).why) why.add(w);
+    }
+    for (const w of why) problems.push(`${p.what}: ${w}`);
+  }
+  return problems;
+}
+
+// The commits git lists for these arguments (a range, or a commit with --not ...), each as its message and its
+// author and committer lines. cwd is the repository; a hook's own GIT_DIR, when git set one, names the same one.
+export function commitTexts(cwd: string, revs: string[]): PublicText[] | { error: string } {
+  const g = spawnSync("git", ["log", "-z", "--format=%H%n%an <%ae>%n%cn <%ce>%n%B", ...revs, "--"], { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 60_000 });
+  if (g.status !== 0) return { error: `git couldn't list the commits (${revs.join(" ")})` };
+  const out: PublicText[] = [];
+  for (const rec of String(g.stdout).split("\0")) {
+    if (!rec.trim()) continue;
+    const [sha, author, committer, ...message] = rec.split("\n");
+    const id = `commit ${sha.slice(0, 10)}`;
+    out.push({ what: `${id}, its message`, text: message.join("\n") }, { what: `${id}, its author`, text: author }, { what: `${id}, its committer`, text: committer });
+  }
+  return out;
+}
+
+export function readTerms(file: string): TermsText {
+  let raw: Buffer;
+  try { raw = readFileSync(file); }
+  catch (e) { return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? null : new TermsUnreadable(`the private-terms list is there but can't be read (${(e as NodeJS.ErrnoException)?.code ?? "error"})`); }
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(raw); }
+  catch { return new TermsUnreadable("the private-terms list isn't valid UTF-8 text"); }
+}
+
+// What a push is about to publish (the hook's stdin lines): each pushed branch's name, and the commits this checkout
+// hasn't seen on any remote branch yet (so a push by address, with no remote name, reads the same). A deletion
+// publishes nothing.
+export function pushTexts(cwd: string, lines: string[]): PublicText[] | { error: string } {
+  const out: PublicText[] = [];
+  for (const line of lines) {
+    const [, localSha, remoteRef] = line.trim().split(/\s+/);
+    if (!remoteRef || !localSha || /^0+$/.test(localSha)) continue;
+    out.push({ what: "the branch name", text: remoteRef.replace(/^refs\/(heads|tags)\//, "") });
+    const c = commitTexts(cwd, [localSha, "--not", "--remotes"]);
+    if ("error" in c) return c;
+    out.push(...c);
+  }
+  return out;
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2), opt: Record<string, string> = {};
+  const fail = (m: string): never => { console.error(m); process.exit(2); };
+  for (let i = 0; i < args.length; i += 2) {
+    const k = args[i];
+    if (!/^--(dir|base|head|branch|title|title-file|body-file|terms)$/.test(k) || args[i + 1] === undefined)
+      fail("usage: public-text-check.ts [--dir <checkout>] [--base <ref> --head <ref>] [--branch <name>] [--title <text> | --title-file <file>] [--body-file <file>] [--terms <file>]");
+    opt[k.slice(2)] = args[i + 1];
+  }
+  const termsFile = opt.terms ?? process.env.PUBLIC_TEXT_TERMS;
+  if (!termsFile) fail("no private-terms list named (--terms <file> or PUBLIC_TEXT_TERMS), so nothing can be checked");
+  const ref = /^(?!-)[A-Za-z0-9._\/~^-]{1,200}$/;
+  const file = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return fail(`${f} can't be read`); } };
+  const parts: PublicText[] = [];
+  if ((opt.base === undefined) !== (opt.head === undefined)) fail("--base and --head go together");
+  if (opt.base !== undefined) {
+    if (!ref.test(opt.base) || !ref.test(opt.head)) fail("--base and --head must be plain refs");
+    const c = commitTexts(opt.dir ?? ".", [`${opt.base}..${opt.head}`]);
+    if ("error" in c) fail(c.error);
+    parts.push(...(c as PublicText[]));
+  }
+  if (opt.branch !== undefined) parts.push({ what: "the branch name", text: opt.branch });
+  if (opt.title !== undefined || opt["title-file"] !== undefined) parts.push({ what: "the pull request's title", text: opt.title ?? file(opt["title-file"]) });
+  if (opt["body-file"] !== undefined) parts.push({ what: "the pull request's description", text: file(opt["body-file"]) });
+  if (!parts.length) fail("nothing to check: give --base and --head, --branch, --title or --body-file");
+  const problems = checkPublicText(parts, readTerms(termsFile!));
+  if (problems.length) { console.error(problems.join("\n")); process.exit(problems[0].startsWith("can't be checked") ? 2 : 1); }
+  console.log(`clean: ${parts.filter((p) => p.text.trim()).length} text(s) checked`);
+}

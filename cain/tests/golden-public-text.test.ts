@@ -1,0 +1,192 @@
+// Golden case: private detail stays out of the public repository.
+//
+// The gap: the review service's privacy check reads a pull request's diff, but nothing read the text that goes public
+// beside the files: commit messages, the branch name, the pull request's title and description. A fix built from a
+// real event could name a real person in a commit subject and nothing would say so.
+//
+// These tests fail on the old behaviour: before this change no check read that text at all, so a private term in a
+// commit message or a pull request's text passed, and a push carrying one went through the pre-push hook. The terms
+// here are the invented ones the review tests use; no real name, place or address is in this file.
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { TermsUnreadable, privacyCheck } from "../rootfs/opt/cain/review/core.ts";
+import { cycle } from "../rootfs/opt/cain/record/main.ts";
+import { checkPublicText, commitTexts, shown } from "../tools/public-text-check.ts";
+import { SA, cleanEnv, rig, sh } from "./rig.ts";
+
+const TOOLS = resolve(import.meta.dir, "../tools");
+const TERMS = "# the owner's list, invented\nAcme Corp\nZoë\nre:zorblax\\d+\n";
+const at = (what: string, text: string) => [{ what, text }];
+const check = (what: string, text: string, terms = TERMS) => checkPublicText(at(what, text), terms);
+
+const CLEAN_MESSAGE = "Cain 0.40.1: his move carries the Family copy\n\nThe owner moved a session and the copy stayed behind. Item P300.\n\n"
+  + "Co-Authored-By: A Builder <noreply@builder.example>\n";
+const CLEAN_BODY = ["## What changed", "", "A move he asks for carries its copy. Reviewed head 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567, on 2026-12-19.", "",
+  "## How it was tested", "", "The replay with invented names (Sam, Example Hall).", "", "## Not verified", "", "Nothing.", "",
+  "Changelog: Cain 0.40.1 0a1b2c3d4e5f", ""].join("\n");
+
+describe("golden: the text a push makes public is checked by the review's privacy rules", () => {
+  test("stand-ins pass: a commit message, a branch name, a title and a description with no private term", () => {
+    expect(checkPublicText([
+      { what: "commit 1111111111, its message", text: CLEAN_MESSAGE },
+      { what: "commit 1111111111, its author", text: "Builder <builder@users.noreply.github.com>" },
+      { what: "the branch name", text: "claude/copy-follows-move" },
+      { what: "the pull request's title", text: "Cain 0.40.1: a move you ask for carries its Family copy" },
+      { what: "the pull request's description", text: CLEAN_BODY },
+      { what: "an empty description", text: "  \n" },
+    ], TERMS)).toEqual([]);
+  });
+
+  test("a private term fails wherever it is, named by place and list line, never repeated", () => {
+    const cases: [string, string, number][] = [
+      ["commit 2222222222, its message", "Fix the move for Acme Corp", 2],
+      ["commit 2222222222, its message", "Fix the move\n\nSeen when Zoë moved a session.", 3],
+      ["commit 2222222222, its author", "Zoë <builder@users.noreply.github.com>", 3],
+      ["the branch name", "claude/zorblax7-fix", 4],
+      ["the pull request's title", "Cain 0.40.1: Acme Corp sessions move with their copy", 2],
+      ["the pull request's description", CLEAN_BODY + "\nFound on zorblax42's calendar.\n", 4],
+    ];
+    for (const [what, text, line] of cases) {
+      const found = check(what, text);
+      expect(found).toEqual([`${what}: private term on line ${line} of the list`]);
+      expect(found.join(" ").toLowerCase()).not.toMatch(/acme|zoë|zorblax/);
+    }
+  });
+
+  test("a term can't hide: split over lines, behind an invisible character, or inside what a placeholder replaces", () => {
+    expect(check("m", "the visit to Acme\nCorp moved")).toEqual(["m: private term on line 2 of the list"]);
+    expect(check("m", "the visit to Ac\u200bme Corp moved")).toEqual(["m: private term on line 2 of the list"]);
+    expect(check("m", "Co-Authored-By: X <zorblax9@users.noreply.github.com>")).toEqual(["m: private term on line 4 of the list"]);
+    expect(shown("Co-Authored-By: X <zorblax9@users.noreply.github.com>")).not.toContain("zorblax");
+  });
+
+  test("the built-in rules hold too: a real address or number fails; a no-reply address, a date and a hash don't", () => {
+    expect(check("m", "ask sam@mail.example about it")).toEqual(["m: an email address"]);
+    expect(check("m", "call 555 010 1234 first")).toContain("m: a phone number");
+    expect(check("m", "account 4000 1234 5678 9010")).toContain("m: an account or card number");
+    expect(check("m", "a run of digits alone, 1234567890123456, is still a number")).toContain("m: an account or card number");
+    expect(check("m", "Merged at 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 on 2026-12-19 by <12345+builder@users.noreply.github.com>")).toEqual([]);
+    // The same rules as a brief: what passes here passes the review's own check, and what fails there fails here.
+    const brief = (body: string) => privacyCheck({ id: "public-text", topic: "t", question: "q", body, needs_facts: false, consequential: false }, TERMS).ok;
+    expect(brief(shown(CLEAN_MESSAGE))).toBe(true);
+    expect(brief("Fix the move for Acme Corp")).toBe(false);
+  });
+
+  test("it fails closed: no list, an empty list, a list that can't be read, or a text too long to check", () => {
+    for (const terms of [null, "# nothing yet\n", new TermsUnreadable("the private-terms list is there but can't be read (EACCES)")]) {
+      const found = checkPublicText(at("m", "a plain message"), terms);
+      expect(found).toHaveLength(1);
+      expect(found[0]).toStartWith("can't be checked: ");
+    }
+    expect(check("the pull request's description", "plain words ".repeat(6000))).toEqual(["the pull request's description: over 60000 characters, too long to check"]);
+  });
+});
+
+// A checkout with a base commit and a branch on top, as a build leaves it.
+function checkout() {
+  const dir = mkdtempSync(join(tmpdir(), "public-text-"));
+  const git = (...a: string[]) => sh(["git", "-c", "user.name=Builder", "-c", "user.email=builder@users.noreply.github.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", ...a], dir);
+  git("init", "--quiet", "-b", "main");
+  let n = 0;
+  const commit = (message: string, ...pre: string[]) => { writeFileSync(join(dir, "f.txt"), `${++n}\n`); git("add", "-A"); git(...pre, "commit", "--quiet", "-m", message); return git("rev-parse", "HEAD"); };
+  const terms = join(dir, "..", `${dir.split(/[\\/]/).pop()}-terms.txt`);
+  writeFileSync(terms, TERMS);
+  const base = commit("base");
+  const cli = (...a: string[]) => {
+    const p = Bun.spawnSync([process.execPath, join(TOOLS, "public-text-check.ts"), ...a], { cwd: dir, env: cleanEnv(), stdout: "pipe", stderr: "pipe" });
+    return { code: p.exitCode, out: p.stdout.toString().trim(), err: p.stderr.toString().trim() };
+  };
+  return { dir, git, commit, terms, base, cli };
+}
+
+describe("golden: the check run over a branch's commits and a pull request's text", () => {
+  test("commit messages from base to head: a private term in a subject or a body fails, naming the commit; stand-ins pass", () => {
+    const c = checkout();
+    const one = c.commit("Cain 0.40.1: his move carries the copy\n\nItem P300.\n\nCo-Authored-By: A Builder <noreply@builder.example>");
+    const range = ["--dir", c.dir, "--base", c.base, "--head", "HEAD", "--terms", c.terms];
+    expect(c.cli(...range, "--branch", "claude/copy-follows-move")).toEqual({ code: 0, out: "clean: 4 text(s) checked", err: "" });
+    const two = c.commit("Fix what Acme Corp saw");
+    const three = c.commit("Tidy\n\nAs zorblax7 said this morning.");
+    const bad = c.cli(...range);
+    expect(bad.code).toBe(1);
+    expect(bad.err.split("\n").sort()).toEqual([`commit ${two.slice(0, 10)}, its message: private term on line 2 of the list`,
+      `commit ${three.slice(0, 10)}, its message: private term on line 4 of the list`].sort());
+    expect((bad.out + bad.err).toLowerCase()).not.toMatch(/acme|zorblax/);
+    expect(bad.err).not.toContain(one.slice(0, 10));
+    // The author line is public too.
+    const four = c.commit("Plain words", "-c", "user.name=Zoë");
+    expect(c.cli("--dir", c.dir, "--base", three, "--head", "HEAD", "--terms", c.terms).err.split("\n"))
+      .toEqual([`commit ${four.slice(0, 10)}, its author: private term on line 3 of the list`, `commit ${four.slice(0, 10)}, its committer: private term on line 3 of the list`]);
+    expect(commitTexts(c.dir, [`${c.base}..HEAD`])).toHaveLength(12);
+  }, 60_000);
+
+  test("a pull request's title and description: a private term fails, stand-ins pass, and no list is never a pass", () => {
+    const c = checkout();
+    const body = join(c.dir, "..", `${c.dir.split(/[\\/]/).pop()}-body.md`);
+    writeFileSync(body, CLEAN_BODY);
+    expect(c.cli("--title", "Cain 0.40.1: a move you ask for carries its Family copy", "--body-file", body, "--terms", c.terms).code).toBe(0);
+    const title = c.cli("--title", "Cain 0.40.1: Zoë's move carries its copy", "--body-file", body, "--terms", c.terms);
+    expect(title).toMatchObject({ code: 1, err: "the pull request's title: private term on line 3 of the list" });
+    writeFileSync(body, CLEAN_BODY + "\nHe said: \"the Acme Corp one was left behind\".\n");
+    const text = c.cli("--title", "Cain 0.40.1: a move carries its copy", "--body-file", body, "--terms", c.terms);
+    expect(text).toMatchObject({ code: 1, err: "the pull request's description: private term on line 2 of the list" });
+    // No list named, a list that isn't there, an empty one: it couldn't check, and says so.
+    expect(c.cli("--title", "x").code).toBe(2);
+    expect(c.cli("--title", "x", "--terms", join(c.dir, "no-such-list.txt"))).toMatchObject({ code: 2, err: expect.stringContaining("can't be checked") });
+    writeFileSync(c.terms, "# empty\n");
+    expect(c.cli("--title", "x", "--terms", c.terms).code).toBe(2);
+    expect(c.cli("--terms", c.terms).code).toBe(2);                       // nothing to check is a usage error, not a pass
+    expect(c.cli("--base", "--upload-pack=x", "--head", "HEAD", "--terms", c.terms).code).toBe(2);
+  }, 60_000);
+});
+
+describe("golden: the pre-push hook checks what a push makes public", () => {
+  test("with the list named, a push with a private term in a commit or the branch name is refused; reworded, it goes", () => {
+    const r = rig();
+    r.at(new Date());
+    const record = join(r.root, "laptop");
+    sh(["git", "-c", "core.autocrlf=false", "clone", "--quiet", r.remote, record], r.root);
+    r.inbox(["1.json", { id: "lap-take-1", from: `laptop:${SA}`, ops: [{ op: "take", item: "P33", for: "chat: x", branches: ["claude/stand-in", "claude/zorblax7-fix", "claude/no-list"] }] }]);
+    cycle(r.cfg);
+    const origin = join(r.root, "harness.git"), work = join(r.root, "harness");
+    sh(["git", "init", "--quiet", "--bare", "-b", "main", origin], r.root);
+    sh(["git", "clone", "--quiet", origin, work], r.root);
+    const git = (...a: string[]) => sh(["git", "-c", "user.name=Builder", "-c", "user.email=builder@users.noreply.github.com", "-c", "commit.gpgsign=false", ...a], work);
+    let n = 0;
+    const commit = (message: string, ...flags: string[]) => { writeFileSync(join(work, "f.txt"), `${++n}\n`); git("add", "-A"); git("commit", "--quiet", ...flags, "-m", message); };
+    commit("base");
+    git("push", "--quiet", "origin", "HEAD:refs/heads/main");          // no hook: main as it already is
+    git("fetch", "--quiet", "origin");
+    const terms = join(r.root, "terms.txt");
+    writeFileSync(terms, TERMS);
+    const guard = { CLAUDE_CODE_SESSION_ID: SA, RECORD_CLONE: record, RECORD_GUARDED_REMOTE: "harness\\.git$", RECORD_HOLDS_FETCH_S: "0" };
+    const push = (branch: string, env: Record<string, string>) => {
+      const p = Bun.spawnSync(["git", "-c", `core.hooksPath=${TOOLS}`, "push", "--quiet", "origin", `HEAD:refs/heads/${branch}`], { cwd: work, stdout: "pipe", stderr: "pipe", env: cleanEnv({ ...guard, ...env }) });
+      return { code: p.exitCode, err: p.stderr.toString() };
+    };
+    const pushed = () => sh(["git", "branch", "--list", "--format=%(refname:short)"], origin).split("\n").sort();
+
+    commit("Fix what Acme Corp saw");
+    const refused = push("claude/stand-in", { PUBLIC_TEXT_TERMS: terms });
+    expect(refused.code).not.toBe(0);
+    expect(refused.err).toContain("push refused: what this push would make public didn't pass the privacy check");
+    expect(refused.err).toContain("its message: private term on line 2 of the list");
+    expect(refused.err.toLowerCase()).not.toContain("acme");
+    expect(pushed()).toEqual(["main"]);
+    // The old behaviour, still what happens when the laptop names no list: the same push goes through.
+    expect(push("claude/no-list", {}).code).toBe(0);
+    // A list named but not there refuses: it never counts as a pass.
+    expect(push("claude/stand-in", { PUBLIC_TEXT_TERMS: join(r.root, "no-such-list.txt") }).err).toContain("can't be checked");
+    // Reworded with a stand-in, the push goes.
+    commit("Fix what the owner saw", "--amend");
+    expect(push("claude/stand-in", { PUBLIC_TEXT_TERMS: terms })).toMatchObject({ code: 0 });
+    // The branch's own name is checked too.
+    const named = push("claude/zorblax7-fix", { PUBLIC_TEXT_TERMS: terms });
+    expect(named.code).not.toBe(0);
+    expect(named.err).toContain("the branch name: private term on line 4 of the list");
+    expect(pushed()).toEqual(["claude/no-list", "claude/stand-in", "main"]);
+    rmSync(r.root, { recursive: true, force: true });
+  }, 120_000);
+});
