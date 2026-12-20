@@ -945,18 +945,29 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
 
 - **Colour**: warm paper in light, the same paper at night in dark (the system setting picks). One
   accent, Needs you's alone. Every text pair is measured at 4.5:1 or better (`__tests__/theme.test.ts`).
-- **Type** (`RAMP`): the serif for the wordmark, the state line and sheet titles; the system font for
-  the rest. Nothing he reads is under 14 points, and a section's name is a plain semibold line.
-- **Space and corners**: `SPACE` (4, 8, 12, 16, 24, 32) and `RADII` (control, row, card, pill).
-- **Taps**: every control is at least 44 points tall (`TAP`); a card's own answer is 50 (`TAP_MAIN`) and
-  takes the room that is left.
-- **States** (`tone`): his move (a filled dot in the accent), moving (a filled green dot), queued (a
-  ring), not moving or parked (a short bar). The mark and the word say the state, so it never rests on
-  colour alone. What is his move or moving sits raised on the card colour; what is not lies flat on the
-  page.
+- **Surfaces** (`elevate`): three steps. Flat lies on the page with a hairline and no fill; a resting
+  card; raised, for what is live. In light the shadow carries the step; in dark each step is a lighter
+  fill with a lighter hairline, since a shadow can't show there. A sheet sits at card height.
+- **Needs you** is the one tinted surface on any screen: the accent's soft fill, the question large in
+  the serif, and its answer a full-width button 54 points tall (side by side with Ask Cain only where
+  the card is wide enough).
+- **Type** (`RAMP`): the serif is the site's voice: the wordmark, the state line, every section's name
+  (with a hairline running on from it), the question on a Needs you card, a link row's title and sheet
+  titles. What he reads at length stays the system font. Nothing he reads is under 14 points.
+- **Space and corners**: `SPACE` (4, 8, 12, 16, 24, 32) and `RADII` (control, row, card, need, pill).
+- **Taps**: every control is at least 44 points tall (`TAP`); a card's or a sheet's own answer is 54
+  (`TAP_MAIN`).
+- **States** (`tone`): his move (a diamond in the accent), moving (a filled green dot), queued (a
+  ring), not moving or parked (a short bar): four shapes, so a state never rests on colour alone, and
+  the word beside the mark says it too. What is his move or moving sits raised; what is not lies flat
+  on the page.
+- **Home** reads top to bottom as what needs him, what Cain is doing (Next from Cain, In motion) and his
+  life. On a desktop the first two run down the left column and his life down the right.
 - **One order in every piece**: what it is, where it stands, then its state and proof on the last line.
   The text always has the full width.
 - When it was updated, at the top of Home, is also the control that updates it (a desktop has no pull).
+  Its mark is a filled green dot when the read is good and a grey ring when it isn't, and the line keeps
+  its full strength while it updates.
 
 ### Areas
 
@@ -1009,6 +1020,9 @@ bun surface/check-casts.ts
 cd surface/worker/workerd && bun install --frozen-lockfile --ignore-scripts && bun test ./suite.workerd.ts
 cd surface/app && bun run test && bun run typecheck
 ```
+
+The app's tests need `TZ=UTC` (dates and clock times are checked as written): `bun run test` and
+`npm test` set it; a bare `jest` in another time zone fails them.
 
 The exporter's tests include **the strict-mode regression corpus** (`export/corpus.test.ts`):
 every row of the fixture record, exported alone under `--strict`'s rules, must come out as
