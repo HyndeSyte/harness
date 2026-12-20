@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.32.0
+
+- "Nothing stalls", gates open safely. When an item that others wait on closes, the record keeper now records how it ended (done, cancelled, failed, decided yes, decided no, delivered), and each new wait says which ending it needs.
+- An item waiting on others moves on only when every item it waits on closed the way it needs. Then the keeper marks those waits as met by itself, gives the item a dated promise to name its next step (eight days out), and leaves a note on it.
+- If an ending is not the one needed (cancelled, failed, a decision of no), the waiting item is marked Blocked with a note on it saying which item and which ending. It is never treated as ready, and it keeps its promises and their dates.
+- Waits made before this version still move on when the item they wait on closes, however it ended. An item that closed before endings were recorded leaves what waits on it Blocked, with a note saying so once; your tap on Cain's question about how it ended records the ending and lets them move on.
+- Nothing opens on a guess: an item others wait on can't close without its ending recorded, by any route, and if the keeper can't read its own record of endings it refuses to close anything until it can.
+- Closing an item that is already closed changes nothing; naming a different ending then is refused.
+- Not in this version: undoing a close, and the morning digest that will list these moves (the keeper queues them for it; until it is built, the notes on each item are where they show).
+
 ## 0.31.3
 
 - Third part of "nothing stalls": Cain now hears, at every check-in, how many promises are past their date and which three are oldest, and takes those before any fix of his own. For each he does the promised step, closes the item, or asks you one question. Moving a date is no way out: the missed promise stays counted.
