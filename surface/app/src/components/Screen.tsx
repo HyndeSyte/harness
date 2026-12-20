@@ -139,7 +139,6 @@ function Bar({
       ? ({ backgroundColor: theme.barFill, backdropFilter: "saturate(1.6) blur(18px)", WebkitBackdropFilter: "saturate(1.6) blur(18px)" } as ViewStyle)
       : {};
   const updated = board ? updatedLabel(board.madeAt, now) : null;
-  const dot = fresh ? theme.ok : theme.faint;
   return (
     <View style={[styles.bar, { height }]} testID="bar">
       {Platform.OS === "web" ? (
@@ -159,8 +158,10 @@ function Bar({
             </T>
             {updated ? (
               // When it was updated is also the way to update it: one tap, on any device (a desktop has no pull).
-              <Press onPress={() => void refresh()} label={`${updated}. Update now`} testID="refresh" disabled={busy} style={styles.fresh} containerStyle={{ flexShrink: 1 }}>
-                <View style={[styles.freshDot, { backgroundColor: dot }]} />
+              // Its mark is a filled green dot when the read is good and a grey ring when it isn't, so the two
+              // differ by shape; while it updates the line stays at full strength (it is still what he reads).
+              <Press onPress={() => void refresh()} label={`${updated}. Update now`} testID="refresh" disabled={busy} dim={false} style={styles.fresh} containerStyle={{ flexShrink: 1 }}>
+                <View style={[styles.freshDot, fresh ? { backgroundColor: theme.ok } : { borderWidth: 2, borderColor: theme.muted }]} testID={fresh ? "fresh-dot" : "stale-ring"} />
                 <T variant="footnote" color={theme.muted} testID="updated">
                   {updated}
                 </T>
@@ -261,7 +262,7 @@ const styles = StyleSheet.create({
   edge: { position: "absolute", left: 0, right: 0, bottom: 0, height: StyleSheet.hairlineWidth || 1 },
   barRow: { height: BAR, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   fresh: { flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 10 },
-  freshDot: { width: 8, height: 8, borderRadius: 4 },
+  freshDot: { width: 10, height: 10, borderRadius: 5 },
   back: { flexDirection: "row", alignItems: "center", gap: 2, paddingRight: 8 },
   mid: { position: "absolute", left: 80, right: 80, alignItems: "center", justifyContent: "center", top: 0, bottom: 0 },
   notice: { flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 12, paddingVertical: 10, paddingLeft: 14, paddingRight: 10, marginTop: 14, flexWrap: "wrap" },

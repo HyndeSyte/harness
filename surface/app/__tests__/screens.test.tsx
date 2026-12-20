@@ -19,7 +19,17 @@ let mockState: BoardState;
 const set = (board: Board | null, condition: Condition = "ready", reason: Reason | null = null) => {
   mockState = { board, condition, reason, refreshing: false, now, refresh };
 };
-jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState }));
+// The board and the app's one clock (a row reads only the clock: useNow). A test that sets mockNoBoard has a
+// useBoard that throws, so whatever calls it shows.
+let mockNoBoard = false;
+jest.mock("../src/data", () => ({
+  ...jest.requireActual("../src/data"),
+  useBoard: () => {
+    if (mockNoBoard) throw new Error("useBoard called");
+    return mockState;
+  },
+  useNow: () => mockState.now,
+}));
 const mockSend = jest.fn(async () => ({ copied: true, told: "Copied. Paste it to Cain." }));
 jest.mock("../src/talk", () => ({ send: (...a: unknown[]) => mockSend(...(a as [])) }));
 
@@ -27,6 +37,7 @@ import AreaScreen from "../src/app/area/[id]";
 import Home from "../src/app/index";
 import InMotion from "../src/app/in-motion";
 import NeedsYou from "../src/app/needs-you";
+import { ItemRow } from "../src/components/Parts";
 import { TalkBar } from "../src/components/TalkBar";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -36,7 +47,7 @@ const show = (el: ReactElement) =>
   render(
     <SafeAreaProvider initialMetrics={metrics}>
       <ToastProvider>
-        <SheetProvider now={now}>
+        <SheetProvider>
           {el}
           <TalkBar />
         </SheetProvider>
@@ -66,9 +77,9 @@ describe("Home", () => {
     const order = ["sec-needs", "sec-next", "sec-motion", "sec-areas"].map((id) => screen.getByTestId(id));
     for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(order.map((n) => n.textContent)).toEqual(["Needs you", "Next from Cain", "In motion", "Your life"]);
-    expect(text("need-F1-open")).toContain("Should Cain find a sight-in slot this week?");
-    expect(text("need-F1-question")).toBe("Your yes or no on Cain finding a sight-in slot.");
-    expect(text("need-F1-answer")).toBe("Yes, find one");
+    expect(text("need-F1-open")).toContain("Should Cain book a tune-up slot this week?");
+    expect(text("need-F1-question")).toBe("Your yes or no on Cain booking a tune-up slot.");
+    expect(text("need-F1-answer")).toBe("Yes, book one");
     expect(text("motion-row")).toBe("2 moving nowEach moved in the last three days. Three more haven't moved in three days. One is parked.");
   });
 
@@ -154,7 +165,7 @@ describe("Home", () => {
   });
 
   test("a hand-kept row and a live ask for the same item show once, as the ask", () => {
-    set(withWaiting([wait(3, "Find a sight-in slot this week?", 1, "F1")]));
+    set(withWaiting([wait(3, "Book a tune-up slot this week?", 1, "F1")]));
     show(<NeedsYou />);
     expect(screen.queryByTestId("need-F1")).toBeNull();
     expect(screen.getAllByTestId(/^wait-\d+$/).length).toBe(1);
@@ -176,7 +187,7 @@ describe("Home", () => {
   test("the In motion row says what is still being written up, in neutral words", () => {
     set(fixture({ unwritten_rows: 3 }));
     show(<Home />);
-    expect(text("motion-row")).toContain("3 more being written up.");
+    expect(text("motion-row")).toContain("Three more are being written up.");
     fireEvent.click(screen.getByTestId("motion-row"));
     expect(mockRouter.push).toHaveBeenCalledWith("/in-motion");
   });
@@ -242,14 +253,14 @@ describe("the sheet", () => {
     expect(screen.getByTestId("sheet").getAttribute("aria-modal")).toBe("true");
     const sheet = text("item-sheet")!;
     expect(sheet).toContain("Cain's on it");
-    expect(sheet).toContain("Second vehicle");
+    expect(sheet).toContain("Roof rack for the car");
     // Its last move is said once, as the proof line against the snapshot's made_at, as its row says it.
     expect(sheet).toContain("Vehicles · You asked 17 days ago");
     expect(sheet).not.toContain("· moved");
     expect(text("sheet-moved")).toBe("Last moved 2 days ago");
     expect(sheet).toContain("Where it stands");
     expect(sheet).toContain("Waiting onCain's answer");
-    expect(sheet).toContain("Done whenA vehicle bought on your go, or you drop it.");
+    expect(sheet).toContain("Done whenA rack bought on your go, or you drop it.");
     expect(screen.queryByTestId("talk-bar")).toBeNull();
   });
 
@@ -257,15 +268,15 @@ describe("the sheet", () => {
     show(<Home />);
     fireEvent.click(screen.getByTestId("row-F2"));
     fireEvent.click(screen.getByTestId("sheet-talk"));
-    expect(text("talk-pin")).toBe("About: Second vehicle");
+    expect(text("talk-pin")).toBe("About: Roof rack for the car");
     const input = screen.getByTestId("talk-input") as HTMLTextAreaElement;
     expect(input.value).toBe("");
     expect(screen.getByTestId("talk-send").getAttribute("aria-disabled")).toBe("true");
-    fireEvent.change(input, { target: { value: "What about a long bed?" } });
+    fireEvent.change(input, { target: { value: "What about a cheaper one?" } });
     await act(async () => {
       fireEvent.click(screen.getByTestId("talk-send"));
     });
-    expect(mockSend).toHaveBeenCalledWith("Second vehicle", "What about a long bed?");
+    expect(mockSend).toHaveBeenCalledWith("Roof rack for the car", "What about a cheaper one?");
     expect(screen.queryByTestId("talk-sheet")).toBeNull();
     expect(text("toast")).toBe("Copied. Paste it to Cain.");
   });
@@ -285,8 +296,8 @@ describe("the sheet", () => {
   test("the card's answer opens the message prefilled; Close shuts the sheet", () => {
     show(<Home />);
     fireEvent.click(screen.getByTestId("need-F1-answer"));
-    expect(text("talk-pin")).toBe("About: Deer season");
-    expect((screen.getByTestId("talk-input") as HTMLTextAreaElement).value).toBe("Yes, find me a sight-in slot this week.");
+    expect(text("talk-pin")).toBe("About: Bike tune-up");
+    expect((screen.getByTestId("talk-input") as HTMLTextAreaElement).value).toBe("Yes, book me a tune-up slot this week.");
     fireEvent.click(screen.getByTestId("sheet-close"));
     expect(screen.queryByTestId("talk-sheet")).toBeNull();
     expect(screen.getByTestId("talk-bar")).toBeTruthy();
@@ -340,7 +351,7 @@ describe("moving needs proof, on every screen", () => {
     expect(text("sec-list")).toBe("Moving as of Thursday");
     expect(text("sec-still")).toBe("Not moving as of Thursday");
     const moving = screen.getAllByTestId(/^moved-/).filter((n) => ["moved-F6", "moved-F2"].includes(n.getAttribute("data-testid")!));
-    expect(moving.map((n) => n.textContent)).toEqual(["Last moved 2 hours ago", "Last moved 2 days ago"]);
+    expect(moving.map((n) => n.textContent)).toEqual(["Last moved 2 hours before this update", "Last moved 2 days before this update"]);
     for (const n of moving) {
       const d = /(\d+) days/.exec(n.textContent ?? "");
       if (d) expect(Number(d[1])).toBeLessThanOrEqual(3);
@@ -380,6 +391,189 @@ describe("moving needs proof, on every screen", () => {
     show(<Home />);
     expect(text("motion-row")).toBe("Nothing moving nowThree haven't moved in three days. One is parked.");
   });
+
+  test("an old snapshot is said as old on Home, an area row and the sheet", () => {
+    mockState = { board: fixture(), condition: "stale", reason: null, refreshing: false, now: new Date(now.getTime() + 5 * DAY), refresh };
+    const home = show(<Home />);
+    expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days, as of Thursday.");
+    expect(text("moved-F2")).toBe("Last moved 2 days before this update");
+    expect(text("motion-row")).toContain("Each moved in the three days before this update.");
+    home.unmount();
+    mockParams = { id: "vehicles" };
+    show(<AreaScreen />);
+    expect(text("moved-F2")).toBe("Last moved 2 days before this update");
+    fireEvent.click(screen.getByTestId("row-F2"));
+    expect(text("sheet-moved")).toBe("Last moved 2 days before this update");
+  });
+
+  test("unknown history has its own title and chip; a parked item with a recent hold stays Parked", () => {
+    const at = (ms: number) => new Date(now.getTime() + ms).toISOString();
+    // F4's last move has no offset: it stays on the board (toBoard keeps it) and can't be checked.
+    const moved: Record<string, string> = { F2: at(DAY), F3: at(-3_600_000), F4: "2026-11-15T14:02:00" };
+    set(fixture({ items: makeFixture(now).items.map((i) => (moved[i.id] ? { ...i, last_moved: moved[i.id] } : i)) }));
+    show(<InMotion />);
+    const ids = screen.getAllByTestId(/^(row-|sec-)/).map((n) => n.getAttribute("data-testid"));
+    expect(ids).toEqual(["sec-list", "row-F6", "sec-still", "row-F5", "row-F7", "row-F3", "sec-unknown", "row-F2", "row-F4"]);
+    expect(text("sec-unknown")).toBe("Can't be checked");
+    expect([text("chip-F2"), text("moved-F2")]).toEqual(["Unknown", "Last step is dated after this update"]);
+    expect([text("chip-F4"), text("moved-F4")]).toEqual(["Unknown", "Last move can't be checked"]);
+    expect([text("chip-F3"), text("moved-F3")]).toEqual(["Parked", "Last moved an hour ago"]);
+  });
+
+  // Third follow-ups, item 3: Home and In motion agree on a parked item whose step can't be read. Home counts
+  // it as unknown; In motion lists it under Can't be checked, its chip still Parked.
+  test("a parked item whose step can't be read is unknown on Home and under Can't be checked on In motion", () => {
+    const b = fixture();
+    set({ ...b, items: b.items.map((i) => (i.id === "F3" ? { ...i, last_moved: "garbage" } : i)) });
+    const home = show(<Home />);
+    expect(text("motion-row")).toBe("2 moving nowEach moved in the last three days. Three more haven't moved in three days. One more can't be checked.");
+    expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days. One can't be checked.");
+    home.unmount();
+    // The same board on In motion.
+    show(<InMotion />);
+    const ids = screen.getAllByTestId(/^(row-|sec-)/).map((n) => n.getAttribute("data-testid"));
+    expect(ids).toEqual(["sec-list", "row-F6", "row-F2", "sec-still", "row-F4", "row-F5", "row-F7", "sec-unknown", "row-F3"]);
+    expect([text("chip-F3"), text("moved-F3")]).toEqual(["Parked", "Last move can't be checked"]);
+  });
+
+  test("an open sheet follows the current board, and closes when its item has gone", () => {
+    const tree = () => <SafeAreaProvider initialMetrics={metrics}><ToastProvider><SheetProvider><InMotion /></SheetProvider></ToastProvider></SafeAreaProvider>;
+    const view = render(tree());
+    fireEvent.click(screen.getByTestId("row-F2"));
+    expect(text("item-sheet")).toContain("Cain's on it");
+    const idle = new Date(now.getTime() - 9 * DAY).toISOString();
+    set(fixture({ items: makeFixture(now).items.map((i) => (i.id === "F2" ? { ...i, last_moved: idle } : i)) }));
+    view.rerender(tree());
+    expect(screen.getAllByTestId("chip-F2").map((n) => n.textContent)).toEqual(["Not moving", "Not moving"]);
+    expect(text("sheet-moved")).toBe("Last moved 9 days ago");
+    set(fixture({ items: makeFixture(now).items.filter((i) => i.id !== "F2") }));
+    view.rerender(tree());
+    expect(screen.queryByTestId("item-sheet")).toBeNull();
+  });
+
+  // Dec 20: the sheet clears itself when its item leaves the board, without waiting on the modal's
+  // onDismiss (here a modal that never sends it), so the screen behind is usable again.
+  test("an open sheet whose item has gone closes, and the screen behind is usable again", () => {
+    const g = globalThis as { mockSheetSilent?: boolean };
+    g.mockSheetSilent = true;
+    try {
+      const tree = () => (
+        <SafeAreaProvider initialMetrics={metrics}>
+          <ToastProvider>
+            <SheetProvider>
+              <InMotion />
+              <TalkBar />
+            </SheetProvider>
+          </ToastProvider>
+        </SafeAreaProvider>
+      );
+      const presented = () => screen.getByTestId("bottom-sheet").getAttribute("data-presented");
+      const view = render(tree());
+      expect(presented()).toBe("false");
+      fireEvent.click(screen.getByTestId("row-F2"));
+      expect([presented(), screen.queryByTestId("talk-bar")]).toEqual(["true", null]);
+      set(fixture({ items: makeFixture(now).items.filter((i) => i.id !== "F2") }));
+      view.rerender(tree());
+      expect(screen.queryByTestId("item-sheet")).toBeNull();
+      expect(presented()).toBe("false");
+      expect(screen.getByTestId("talk-bar")).toBeTruthy();
+      // Another row opens its own sheet.
+      fireEvent.click(screen.getByTestId("row-F4"));
+      expect(presented()).toBe("true");
+      expect(text("item-sheet")).toContain(makeFixture(now).items.find((i) => i.id === "F4")!.title);
+    } finally {
+      g.mockSheetSilent = false;
+    }
+  });
+
+  // Third follow-ups, item 2: the modal's onDismiss for the sheet the gone-effect already cleared may come
+  // after he has opened another row (its close animation still running). That late call leaves the new sheet.
+  test("a late close of a sheet whose item has gone leaves the sheet he opened since", () => {
+    const g = globalThis as { mockSheetLate?: boolean; mockLateDismiss?: (() => void)[] };
+    g.mockSheetLate = true;
+    g.mockLateDismiss = [];
+    try {
+      const tree = () => (
+        <SafeAreaProvider initialMetrics={metrics}>
+          <ToastProvider>
+            <SheetProvider>
+              <InMotion />
+              <TalkBar />
+            </SheetProvider>
+          </ToastProvider>
+        </SafeAreaProvider>
+      );
+      const presented = () => screen.getByTestId("bottom-sheet").getAttribute("data-presented");
+      const view = render(tree());
+      fireEvent.click(screen.getByTestId("row-F2"));
+      set(fixture({ items: makeFixture(now).items.filter((i) => i.id !== "F2") }));
+      view.rerender(tree());
+      expect(screen.queryByTestId("item-sheet")).toBeNull();
+      // He opens another row before the old close has finished.
+      fireEvent.click(screen.getByTestId("row-F4"));
+      const title = makeFixture(now).items.find((i) => i.id === "F4")!.title;
+      expect(text("item-sheet")).toContain(title);
+      const late = g.mockLateDismiss.splice(0);
+      expect(late.length).toBe(1);
+      act(() => late.forEach((f) => f()));
+      expect(text("item-sheet")).toContain(title);
+      expect(screen.queryByTestId("talk-bar")).toBeNull();
+      // His own close of the new sheet still clears it.
+      g.mockSheetLate = false;
+      fireEvent.click(screen.getByTestId("sheet-close"));
+      expect([presented(), screen.queryByTestId("item-sheet")]).toEqual(["false", null]);
+      expect(screen.getByTestId("talk-bar")).toBeTruthy();
+    } finally {
+      g.mockSheetLate = false;
+      g.mockLateDismiss = [];
+    }
+  });
+
+  test("with no board loaded, an open sheet shows its item as it was opened", () => {
+    const tree = () => <SafeAreaProvider initialMetrics={metrics}><ToastProvider><SheetProvider><InMotion /></SheetProvider></ToastProvider></SafeAreaProvider>;
+    const view = render(tree());
+    fireEvent.click(screen.getByTestId("row-F2"));
+    const before = [text("item-sheet"), text("sheet-moved")];
+    set(null, "failed", "offline");
+    view.rerender(tree());
+    expect(screen.queryByTestId("row-F2")).toBeNull();
+    expect([text("item-sheet"), text("sheet-moved")]).toEqual(before);
+    expect(text("sheet-moved")).toBe("Last moved 2 days ago");
+  });
+
+  // Dec 20: one clock. A row reads the app's one clock (useNow), so outside any SheetProvider it still words
+  // an old snapshot as old, the same as the titles above it.
+  test("a row outside the sheet's provider reads the board's clock", () => {
+    mockState = { board: fixture(), condition: "stale", reason: null, refreshing: false, now: new Date(now.getTime() + 5 * DAY), refresh };
+    render(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <ToastProvider>
+          <InMotion />
+        </ToastProvider>
+      </SafeAreaProvider>,
+    );
+    expect(text("sec-list")).toBe("Moving as of Thursday");
+    expect(text("moved-F2")).toBe("Last moved 2 days before this update");
+  });
+});
+
+// Third follow-ups, item 4: a row reads the shared clock (useNow), never useBoard, so a list of rows doesn't
+// open a board query each.
+test("a row reads only the shared clock, not the board query", () => {
+  const later = new Date(now.getTime() + 5 * 86_400_000);
+  mockState = { board: fixture(), condition: "stale", reason: null, refreshing: false, now: later, refresh };
+  const b = fixture();
+  mockNoBoard = true;
+  try {
+    render(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <ItemRow item={b.items.find((i) => i.id === "F2")!} board={b} onOpen={() => {}} />
+      </SafeAreaProvider>,
+    );
+    expect(text("moved-F2")).toBe("Last moved 2 days before this update");
+  } finally {
+    mockNoBoard = false;
+  }
 });
 
 describe("the other screens", () => {
@@ -399,7 +593,7 @@ describe("the other screens", () => {
     expect(text("moved-F6")).toBe("Last moved 2 hours ago");
     // A parked one keeps its own word, claiming no motion.
     expect(text("chip-F3")).toBe("Parked");
-    expect(text("unwritten")).toBe("2 more being written up.");
+    expect(text("unwritten")).toBe("Two more are being written up.");
     expect(screen.queryByTestId("hidden")).toBeNull();
     fireEvent.click(screen.getByTestId("back"));
     expect(mockRouter.back).toHaveBeenCalled();
@@ -459,6 +653,72 @@ describe("the other screens", () => {
     show(<NeedsYou />);
     expect(text("sub")).toBe("Seven things waiting on you.");
     expect(screen.getAllByTestId(/^need-Y\d+$/).length).toBe(7);
+  });
+});
+
+// The look carries meaning (theme.ts, elevate): what is live sits raised, what is quiet lies flat in the
+// muted colour, and what needs him is the one tinted surface.
+describe("raised, flat and tinted", () => {
+  const { light } = require("../src/theme") as typeof import("../src/theme");
+  // A colour as its channels, however the style sheet wrote it; no fill at all is null.
+  const rgb = (v: string) => {
+    const n = (v.match(/[\d.]+/g) ?? []).map(Number);
+    if (v.startsWith("#")) return [1, 3, 5].map((i) => parseInt(v.slice(i, i + 2), 16));
+    return v === "transparent" || v === "" || n[3] === 0 ? null : n.slice(0, 3);
+  };
+  // A control's look is on the view inside its pressable.
+  const look = (id: string) => getComputedStyle(screen.getByTestId(id).firstElementChild as Element);
+  const fill = (id: string) => rgb(look(id).backgroundColor);
+
+  test("a moving row is raised and one not moving lies flat", () => {
+    show(<InMotion />);
+    expect(fill("row-F2")).toEqual(rgb(light.raised));
+    expect(look("row-F2").boxShadow).not.toBe("");
+    expect(fill("row-F4")).toBeNull();
+    expect(look("row-F4").boxShadow).toBe("");
+  });
+
+  test("a quiet tile lies flat with its name in the muted colour; one with something in it is raised, in ink", () => {
+    show(<Home />);
+    const name = (id: string, word: string) => rgb(getComputedStyle(Array.from(screen.getByTestId(id).querySelectorAll("div")).find((n) => n.textContent === word && !n.children.length) as Element).color);
+    expect(fill("tile-farm")).toBeNull();
+    expect(name("tile-farm", "Farm")).toEqual(rgb(light.muted));
+    expect(fill("tile-outdoors")).toEqual(rgb(light.raised));
+    expect(name("tile-outdoors", "Outdoors")).toEqual(rgb(light.ink));
+  });
+
+  test("what needs him is the one tinted card, its answer taller than any other control", () => {
+    show(<Home />);
+    expect(rgb(getComputedStyle(screen.getByTestId("need-F1")).backgroundColor)).toEqual(rgb(light.accentSoft));
+    expect(fill("need-F1-answer")).toEqual(rgb(light.accent));
+    expect(look("need-F1-answer").minHeight).toBe("54px");
+    expect(look("need-F1-ask").minHeight).toBe("54px");
+    for (const id of ["motion-row", "row-F2", "tile-outdoors"]) expect(fill(id)).not.toEqual(rgb(light.accentSoft));
+  });
+
+  test("an outlined answer is edged in the accent itself, and a long question steps down a size", () => {
+    const { unmount } = show(<Home />);
+    expect(rgb(look("need-F1-ask").borderTopColor)).toEqual(rgb(light.accent));
+    expect(screen.getByTestId("need-F1-heading").style.fontSize).toBe("28px");
+    unmount();
+    const long = "Should Cain book a tune-up slot this week, or wait until the new tyres are fitted?";
+    set({ ...fixture(), asks: { F1: { ...FIXTURE_ASKS.F1, question: long } } });
+    show(<Home />);
+    expect(text("need-F1-heading")).toBe(long);
+    expect(screen.getByTestId("need-F1-heading").style.fontSize).toBe("22px");
+  });
+
+  test("the Updated line keeps its full strength while it updates, and its mark has a shape for fresh and one for stale", () => {
+    mockState = { ...mockState, refreshing: true };
+    const { unmount } = show(<Home />);
+    expect(screen.getByTestId("refresh").getAttribute("aria-disabled")).toBe("true");
+    expect(look("refresh").opacity).not.toBe("0.5");
+    expect(screen.getByTestId("fresh-dot")).toBeTruthy();
+    unmount();
+    set(fixture(), "stale");
+    show(<Home />);
+    expect(screen.queryByTestId("fresh-dot")).toBeNull();
+    expect(getComputedStyle(screen.getByTestId("stale-ring")).borderTopWidth).toBe("2px");
   });
 });
 

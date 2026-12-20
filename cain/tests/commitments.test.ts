@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { COMMITMENTS_PATH, PENDING_PATH, commitmentState, doneId, inDone, migrationDryRun, nextBy, waitsOnOwner, okDay, overdue, parseCommitments, parseRequest, plan, rowHash,
+import { COMMITMENTS_PATH, PENDING_PATH, commitmentState, doneId, inDone, migrationDryRun, nextBy, areasOf, overdueOrder, waitsOnOwner, okDay, overdue, parseCommitments, parseRequest, plan, rowHash,
   type Commitment, type Commitments, type LinkRecords, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { blobSha, cycle, gitFileAt, migrateDryRunText, overdueLines } from "../rootfs/opt/cain/record/main.ts";
 import { A, PENDING, rig, sh } from "./rig.ts";
@@ -255,6 +255,53 @@ describe("section 4: the overdue count", () => {
     const o = overdue(s, AT);
     expect(o.count).toBe(3);
     expect(o.list.map((c) => [c.id, c.item, c.days])).toEqual([["K3", "P06", 9], ["K1", "P33", 4], ["K2", "P33", 3]]);
+  });
+
+  test("of the ones missed on one day, the one made first comes first: K9 before K11", () => {
+    const many = parseCommitments(store(Array.from({ length: 11 }, () => ({ due: "2026-12-15" }))))!;
+    expect(overdue(many, AT).list.map((c) => c.id)).toEqual(Array.from({ length: 11 }, (_, i) => `K${i + 1}`));
+  });
+
+  // Review of 0.31.2, points 1 and 4: each entry carries its item's area, the order puts his life before Dry
+  // dock on one day (resolved before any cut), and the freeze is worked out over the whole list.
+  const SURFACE = ["| Id | Area | Theme | Title | Status | Waits | Done | Move | Asked | Written |",
+    "|---|---|---|---|---|---|---|---|---|---|",
+    "| P40 | dock | checks | Fix a check | Under way. | | It passes. | cain | | |",
+    "| P41 | dock | checks | Fix another | Under way. | | It passes. | cain | | |",
+    "| P42 | dock | checks | Fix a third | Under way. | | It passes. | cain | | |",
+    "| P50 | home | | Call the plumber | Asked. | | Booked. | you | | |", ""].join("\n");
+
+  test("the areas come from state/surface.md; an unreadable file gives none", () => {
+    expect([...areasOf(SURFACE)]).toEqual([["P40", "dock"], ["P41", "dock"], ["P42", "dock"], ["P50", "home"]]);
+    expect(areasOf(null).size).toBe(0);
+    expect(areasOf(SURFACE + "\n" + SURFACE).size).toBe(0);   // two tables: refused, so every item reads as his life
+  });
+
+  test("of one day's, his life comes before Dry dock, then the one made first, before the three are cut", () => {
+    const tie = parseCommitments(store([
+      { item: "P40", due: "2026-12-14" }, { item: "P41", due: "2026-12-15" }, { item: "P42", due: "2026-12-15" },
+      { item: "P50", due: "2026-12-15", class: "owner", waits: "owner" },
+    ]))!;
+    const o = overdue(tie, AT, "America/New_York", areasOf(SURFACE));
+    expect(o.list.map((c) => [c.id, c.area])).toEqual([["K1", "dock"], ["K4", "home"], ["K2", "dock"], ["K3", "dock"]]);
+    expect(o.list.slice(0, 3).map((c) => c.id)).toContain("K4");
+    expect(overdueOrder({ due: "d", area: "", id: "K11" }, { due: "d", area: "", id: "K9" })).toBeGreaterThan(0);
+    expect(o.freeze).toBe(true);
+  });
+
+  test("the freeze: three Dry dock promises shown and a fourth of his life overdue is on; Dry dock alone is off", () => {
+    const four = parseCommitments(store([
+      { item: "P40", due: "2026-12-10" }, { item: "P41", due: "2026-12-10" }, { item: "P42", due: "2026-12-11" },
+      { item: "P50", due: "2026-12-16", class: "owner", waits: "owner" },
+    ]))!;
+    const o = overdue(four, AT, "America/New_York", areasOf(SURFACE));
+    expect(o.list.slice(0, 3).every((c) => c.area === "dock")).toBe(true);
+    expect(o.freeze).toBe(true);
+    const dock = parseCommitments(store([{ item: "P40", due: "2026-12-10" }, { item: "P41", due: "2026-12-11" }]))!;
+    expect(overdue(dock, AT, "America/New_York", areasOf(SURFACE)).freeze).toBe(false);
+    // An item with no line in state/surface.md is read as his life: the freeze never lifts for a missing line.
+    expect(overdue(dock, AT).freeze).toBe(true);
+    expect(overdue(parseCommitments(store([]))!, AT).freeze).toBe(false);
   });
 
   test("a due date is the end of that day in his time zone", () => {

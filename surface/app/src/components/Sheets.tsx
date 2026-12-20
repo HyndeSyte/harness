@@ -9,7 +9,7 @@ import { gotLine, textProblem, type Line } from "../conversation";
 import { movedLine, whenLine } from "../model";
 import type { Board, Item } from "../snapshot";
 import { useTalking, type BoxState, type TalkMode } from "../talking";
-import { useTheme } from "../theme";
+import { TAP_MAIN, elevate, useTheme } from "../theme";
 import { clock } from "../time";
 import { SetupCard } from "./Answer";
 import { Icon } from "./Icon";
@@ -31,7 +31,7 @@ export const CloseButton = forwardRef<HostInstance, { onClose: () => void }>(fun
 function Fact({ label, children, note }: { label: string; children: string; note?: string | null }) {
   const theme = useTheme();
   return (
-    <View style={[styles.fact, { borderTopColor: theme.line }]}>
+    <View style={[styles.fact, { borderTopColor: theme.lineRaised }]}>
       <T variant="caption" color={theme.faint} role="heading" aria-level={3} accessibilityRole="header">
         {label}
       </T>
@@ -63,10 +63,10 @@ export function ItemSheet({ item, board, now, onTalk }: { item: Item; board: Boa
       </T>
       {his ? null : (
         <T variant="footnote" color={theme.muted} testID="sheet-moved">
-          {movedLine(board, item)}
+          {movedLine(board, item, now)}
         </T>
       )}
-      <View style={[styles.facts, { backgroundColor: theme.card, borderColor: theme.line }]}>
+      <View style={[styles.facts, elevate(theme, 2)]}>
         <Fact label="Where it stands" note={item.fresh ? null : "It has moved since this was written."}>
           {item.status}
         </Fact>
@@ -167,7 +167,7 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
         maxFontSizeMultiplier={1.4}
         style={[
           styles.input,
-          { color: theme.ink, backgroundColor: theme.card, borderColor: theme.line, fontSize: 17 * (Platform.OS === "web" ? scale : 1) },
+          { color: theme.ink, backgroundColor: theme.raised, borderColor: theme.lineRaised, fontSize: 17 * (Platform.OS === "web" ? scale : 1) },
         ]}
       />
       {mode !== "copy" && problem === "long" ? (
@@ -282,7 +282,7 @@ function ThreadLine({ line, onAgain, canAgain }: { line: Line; onAgain: (nonce: 
     <View role="listitem" testID={id} style={[styles.lineWrap, yours ? styles.right : styles.left]}>
       <View
         aria-label={`${who}, ${clock(at)}${about ? `, about ${about}` : ""}: ${words}${status ? `. ${status}` : ""}`}
-        style={[styles.bubble, yours ? { backgroundColor: theme.accentSoft, borderColor: theme.accent + "40" } : { backgroundColor: theme.card, borderColor: theme.line }]}
+        style={[styles.bubble, yours ? { backgroundColor: theme.accentSoft, borderColor: theme.accentLine } : { backgroundColor: theme.raised, borderColor: theme.lineRaised }]}
       >
         <T variant="caption" color={theme.faint}>{`${who} · ${clock(at)}`}</T>
         {about ? (
@@ -321,7 +321,7 @@ const styles = StyleSheet.create({
   title: { marginTop: 6, marginBottom: 4, paddingRight: 44 },
   facts: { marginVertical: 16, borderWidth: 1, borderRadius: 14, overflow: "hidden" },
   fact: { paddingVertical: 12, paddingHorizontal: 14, gap: 2, borderTopWidth: 1, marginTop: -1 },
-  wide: { borderRadius: 12, paddingVertical: 12, paddingHorizontal: 16, alignItems: "center", justifyContent: "center", width: "100%" },
+  wide: { minHeight: TAP_MAIN, borderRadius: 14, paddingVertical: 12, paddingHorizontal: 16, alignItems: "center", justifyContent: "center", width: "100%" },
   btnRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   pin: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12, marginVertical: 12 },
   input: { minHeight: 120, borderWidth: 1, borderRadius: 14, paddingVertical: 12, paddingHorizontal: 14, textAlignVertical: "top" },

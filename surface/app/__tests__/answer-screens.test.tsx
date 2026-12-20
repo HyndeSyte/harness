@@ -17,7 +17,8 @@ import { toBoard, type Board, type Row } from "../src/snapshot";
 const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: jest.fn(() => true) };
 jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
 let mockState: BoardState;
-jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState }));
+// The board and the app's one clock (a row reads only the clock: useNow).
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
 import Home from "../src/app/index";
 import NeedsYou from "../src/app/needs-you";
@@ -50,7 +51,7 @@ const metrics = { frame: { x: 0, y: 0, width: 375, height: 812 }, insets: { top:
 const frame = (el: ReactElement) => (
   <SafeAreaProvider initialMetrics={metrics}>
     <ToastProvider>
-      <SheetProvider now={now}>{el}</SheetProvider>
+      <SheetProvider>{el}</SheetProvider>
     </ToastProvider>
   </SafeAreaProvider>
 );
