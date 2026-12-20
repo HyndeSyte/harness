@@ -3446,9 +3446,10 @@ class Controller:
         """0.28.8: a later handover for a message whose change is done (Dec 19: his event moved, its Family copy
         didn't, and the handover that would have finished it was answered "already taken"). The change runs as a
         request of its own for the same message, as a note beside open cards does (_note_for_question), and its
-        answer is this handover's. Nothing is done twice: every change is planned from a fresh read, so a part
-        the calendar already shows writes nothing and says so, and only what is missing is written. Never while a
-        card of that message is open or one of its changes is waiting or being done. Whether it was taken."""
+        answer is this handover's. Only when a fresh read finds a part still to write (calendar_change.unfinished):
+        a change that is all there, or whose event is gone as asked, is answered "already" as before. Nothing is
+        done twice: a part the calendar already shows writes nothing. Never while a card of that message is open
+        or one of its changes is waiting or being done. Whether it was taken."""
         job = self.ledger.job(job_id)
         parts = json.loads(self.ledger.get_meta(f"job_parts:{job_id}") or "[]")
         family = [job_id] + parts
@@ -3456,6 +3457,8 @@ class Controller:
         if job is None or job["state"] != "executed" or any(
                 st in ("received", "running", "proposed", "approved", "") for st in states):
             return False
+        if not self.calendar_change.unfinished(job, params):
+            return False                   # all of it is there (or gone, as asked): nothing to finish
         marks = ",".join("?" * len(family))
         last = self.ledger.db.execute(f"SELECT COALESCE(MAX(id), 0) FROM outbox WHERE job_id IN ({marks})",
                                       tuple(family)).fetchone()[0]

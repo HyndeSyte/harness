@@ -147,7 +147,7 @@ def test_a_second_handover_on_the_same_message_finishes_what_the_first_left(m):
     assert family_times(m) == ("16:00", "17:30")
     assert len(m.gmail.log) == gmail_writes                            # the part already done isn't done again
     third = hand(m, mid, MOVE)
-    assert "Already at that time" in third["said"], third              # all done: said, nothing written
+    assert third["status"] == "already" and "Nothing more was done" in third["said"], third   # all done
     assert family_times(m) == ("16:00", "17:30") and len(m.gmail.log) == gmail_writes
 
 
@@ -171,6 +171,17 @@ def test_a_later_handover_waits_out_a_card_of_that_message(m):
     assert hand(m, mid, add)["status"] == "waiting for his tap"        # an event like it is there: his choice
     out = hand(m, mid, add)
     assert out["status"] == "already" and "Nothing more was done" in out["said"], out
+
+
+def test_a_removal_already_done_handed_over_again_asks_nothing(m):
+    on_gmail(m)
+    on_family(m)
+    mid = m.he_says("Event A is cancelled")
+    assert hand(m, mid, change("gmail", "remove", "Event A"))["status"] == "executed"
+    before = writes(m)
+    again = hand(m, mid, change("gmail", "remove", "Event A"))
+    assert again["status"] == "already" and "Nothing more was done" in again["said"], again   # no "which one?"
+    assert writes(m) == before
 
 
 # -- 3. the one sync follows at once ------------------------------------------------------------------------------

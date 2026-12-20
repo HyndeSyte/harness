@@ -1735,6 +1735,17 @@ class CalendarChange:
             return None
         return self._preview_of(parts, self._checks(job, parts), settle)
 
+    def unfinished(self, job, params: dict) -> bool:
+        """0.28.8: whether a change already made from his message has a part the calendar doesn't show yet, on a
+        fresh read of both calendars: some part still has a write to make. All of it there, or no longer to be
+        found (an event taken off is gone) or unclear: nothing is left, so a later handover is answered as
+        already done and asks him nothing. Says nothing and moves no job."""
+        try:
+            parts, _ = self._plan_all(params, "preview", settle=self._settle_of(job["id"]))
+        except (Refuse, ValueError, KeyError, TypeError, ical.Unreadable, ics_edit.Cant):
+            return False
+        return any(part.steps for part in parts)
+
     def _preview_of(self, parts: list[Part], checks: list[str], settle: dict | None = None) -> Preview:
         """Each part's line, a removal's naming the very events it takes off (calendar, title,
         time, id), so what he approves is those events and nothing a later read finds instead."""
