@@ -603,3 +603,25 @@ def test_undoing_a_partial_move_with_nothing_after_it_says_nothing_of_the_copy(m
     out = m.undo(ref=first)
     assert m.gmail_times(EVENT) == ("14:00", "15:00") and family_times(m) == ("14:00", "15:00")
     assert "stays where it is" not in (out.get("said") or "") + " ".join(m.seen()[-1:]), out
+
+
+def test_a_link_is_kept_beside_an_automatic_copy_that_moved_too(m):
+    from test_plain_commands import MOVE_PT, PT_TITLE
+    asked = "hm-" + "ef" * 16
+    on_family(m, at(12), at(13), uid=asked, title=f"Alex - {PT_TITLE}")   # his own copy of PT, beside Harness's
+    out = hand(m, m.he_says("move PT to 11:30"), MOVE_PT)
+    assert out["status"] == "executed", out
+    assert m.copy_times() == ("11:30", "12:30") and family_times(m, asked) == ("11:30", "12:30")
+    assert m.cc._links() == ({PT_ID: asked}, set())
+
+
+def test_a_link_is_kept_when_a_read_finds_the_copy_landed(m):
+    on_gmail(m)
+    on_family(m)
+    m.icloud.drop_response_next = True                                 # the copy's write lands, its answer is lost
+    hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    for _ in range(3):
+        later(m, 2)
+    assert family_times(m) == ("16:00", "17:30")
+    assert copy_status(m) == "landed"
+    assert m.cc._links() == ({EVENT: COPY_UID}, set())

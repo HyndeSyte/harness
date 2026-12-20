@@ -5556,6 +5556,7 @@ class CalendarChange:
                     key = ((rec.get("spec") or {}).get("ended") or {}).get("key")
                     if key:
                         family_copy.clear_inflight(self.ledger, key, db)   # 0.26.3, round 2: nothing of ours moved
+                    self._keep_link(rec, db)   # 0.28.9, review round 1: landed as asked, so the pair is kept too
                     self._save_plan(pid, plan, db)
                 return "landed", None, None
             entry, stopped = s.undo or (rec["entry"] if rec["status"] == "trying" else None), s
@@ -5609,9 +5610,8 @@ class CalendarChange:
             rec["back"] = iso(self.ledger.now())     # read back as asked: when (the smoke run's evidence)
             self._note_verified(plan, rec)
         with self.ledger.tx() as db:     # a crash after this still knows what to read or undo
-            link = (rec.get("spec") or {}).get("link")
-            if stopped is None and isinstance(link, list) and len(link) == 2:
-                self._link(str(link[0]), str(link[1]), db)     # 0.28.9: the pair, as it landed
+            if stopped is None:
+                self._keep_link(rec, db)       # 0.28.9: the pair, as it landed
             if applied:
                 self._note_kept(plan, self._keep_rows(db, full.get("rows", []), pid))
             self._save_plan(pid, plan, db)
@@ -5622,6 +5622,13 @@ class CalendarChange:
                 db.execute("UPDATE calendar_changes SET undo_json=? WHERE proposal_id=?",
                            (json.dumps(undo + [full]), pid))
         return ("landed", full, None) if stopped is None else ("unsure", full, stopped)
+
+    def _keep_link(self, rec: dict, db) -> None:
+        """0.28.9: a landed step that carries a pair (_pair_spec) keeps its Gmail event and Family copy linked. Review
+        round 1: every landed step, however it was found landed (its own read back, as asked, or a later read)."""
+        link = (rec.get("spec") or {}).get("link")
+        if isinstance(link, list) and len(link) == 2:
+            self._link(str(link[0]), str(link[1]), db)
 
     def _unanswered_copies(self, plan: dict, rec: dict) -> None:
         """0.26.3, round 2: a Gmail removal Gmail answered as gone (404 or 410) is never its success, so each ended
@@ -9339,6 +9346,7 @@ class CalendarChange:
         rec["by_read"] = True              # 0.26.3 cut: a read says it is gone, not that this If-Match delete did it
         self._note_verified(plan, rec)
         with self.ledger.tx() as db:
+            self._keep_link(rec, db)           # 0.28.9, review round 1: a step a read finds landed keeps its pair too
             if not rec.get("applied"):
                 self._note_removed(db, rec.get("removed", []))
                 self._note_kept(plan, self._keep_rows(db, entry.get("rows", []), pid))
