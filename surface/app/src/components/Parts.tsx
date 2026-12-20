@@ -4,7 +4,7 @@
 import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import type { Area } from "../../../shared/v4";
-import { useBoard } from "../data";
+import { useNow } from "../data";
 import { MOVE_LABEL, NOT_MOVING, UNKNOWN, areaName, isMoving, isUnchecked, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, Move, Row } from "../snapshot";
 import { RADII, SPACE, TAP_MAIN, tone, useTheme, type Theme, type Tone } from "../theme";
@@ -97,11 +97,12 @@ export const surface = (theme: Theme, live: boolean) =>
 // One item: its title, where it stands, then one last line with its state (Chip) and, when it isn't his
 // move, its proof ("Last moved 12 days ago", against the snapshot's made_at, model.ts movedLine). The text
 // has the row's whole width. A row that is his move or moving is raised; the rest lie flat. One tap opens
-// its sheet. The clock a row words an old snapshot against is the board's own (useBoard, the app's one
-// clock), the same the titles and the sheet read, inside a sheet's provider or not.
+// its sheet. The clock a row words an old snapshot against is the app's one clock (useNow, the root's Clock),
+// the same the titles and the sheet read, inside a sheet's provider or not. A row reads only the clock, never
+// useBoard, so a list of rows doesn't open a board query each.
 export function ItemRow({ item, board, onOpen }: { item: Item; board: Board; onOpen: (item: Item, board: Board) => void }) {
   const theme = useTheme();
-  const { now } = useBoard();
+  const now = useNow();
   const moved = item.move === "you" ? null : movedLine(board, item, now);
   const live = item.move === "you" || isMoving(board, item);
   return (

@@ -19,7 +19,17 @@ let mockState: BoardState;
 const set = (board: Board | null, condition: Condition = "ready", reason: Reason | null = null) => {
   mockState = { board, condition, reason, refreshing: false, now, refresh };
 };
-jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState }));
+// The board and the app's one clock (a row reads only the clock: useNow). A test that sets mockNoBoard has a
+// useBoard that throws, so whatever calls it shows.
+let mockNoBoard = false;
+jest.mock("../src/data", () => ({
+  ...jest.requireActual("../src/data"),
+  useBoard: () => {
+    if (mockNoBoard) throw new Error("useBoard called");
+    return mockState;
+  },
+  useNow: () => mockState.now,
+}));
 const mockSend = jest.fn(async () => ({ copied: true, told: "Copied. Paste it to Cain." }));
 jest.mock("../src/talk", () => ({ send: (...a: unknown[]) => mockSend(...(a as [])) }));
 
@@ -27,6 +37,7 @@ import AreaScreen from "../src/app/area/[id]";
 import Home from "../src/app/index";
 import InMotion from "../src/app/in-motion";
 import NeedsYou from "../src/app/needs-you";
+import { ItemRow } from "../src/components/Parts";
 import { TalkBar } from "../src/components/TalkBar";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -531,7 +542,7 @@ describe("moving needs proof, on every screen", () => {
     expect(text("sheet-moved")).toBe("Last moved 2 days ago");
   });
 
-  // Dec 20: one clock. A row reads the board's now (useBoard), so outside any SheetProvider it still words
+  // Dec 20: one clock. A row reads the app's one clock (useNow), so outside any SheetProvider it still words
   // an old snapshot as old, the same as the titles above it.
   test("a row outside the sheet's provider reads the board's clock", () => {
     mockState = { board: fixture(), condition: "stale", reason: null, refreshing: false, now: new Date(now.getTime() + 5 * DAY), refresh };
@@ -545,6 +556,25 @@ describe("moving needs proof, on every screen", () => {
     expect(text("sec-list")).toBe("Moving as of Thursday");
     expect(text("moved-F2")).toBe("Last moved 2 days before this update");
   });
+});
+
+// Third follow-ups, item 4: a row reads the shared clock (useNow), never useBoard, so a list of rows doesn't
+// open a board query each.
+test("a row reads only the shared clock, not the board query", () => {
+  const later = new Date(now.getTime() + 5 * 86_400_000);
+  mockState = { board: fixture(), condition: "stale", reason: null, refreshing: false, now: later, refresh };
+  const b = fixture();
+  mockNoBoard = true;
+  try {
+    render(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <ItemRow item={b.items.find((i) => i.id === "F2")!} board={b} onOpen={() => {}} />
+      </SafeAreaProvider>,
+    );
+    expect(text("moved-F2")).toBe("Last moved 2 days before this update");
+  } finally {
+    mockNoBoard = false;
+  }
 });
 
 describe("the other screens", () => {
