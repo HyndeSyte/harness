@@ -1006,6 +1006,49 @@ def test_chain_a_tight_gap_into_a_pickup_whose_drive_home_is_unknown():
         (UNPLACED, "No drive time for the school pickup on Wed Dec 16 at 8:00 AM: the drive time isn't known yet.")]
 
 
+@pytest.mark.parametrize("parcel_at,said", [
+    (((11, 3), (11, 10)), {"h": "No time to get home for Parcel delivery on Mon Dec 14 at 11:03 AM: the drive from "
+                                "Haircut takes 7 minutes, and there are 3 minutes between."}),
+    (((11, 8), (11, 25)), {"b": "No time to get to Bank on Mon Dec 14 at 11:29 AM: the drive from home takes 7 "
+                                "minutes, and there are 4 minutes between."}),
+    (((11, 2), (11, 27)), {"h": "No time to get home for Parcel delivery on Mon Dec 14 at 11:02 AM: the drive from "
+                                "Haircut takes 7 minutes, and there are 2 minutes between.",
+                           "b": "No time to get to Bank on Mon Dec 14 at 11:29 AM: the drive from home takes 7 "
+                                "minutes, and there are 2 minutes between."}),
+    (((11, 0), (11, 29)), {"h": "No time to get home for Parcel delivery on Mon Dec 14 at 11:00 AM: the drive from "
+                                "Haircut takes 7 minutes, and there is no time between.",
+                           "b": "No time to get to Bank on Mon Dec 14 at 11:29 AM: the drive from home takes 7 "
+                                "minutes, and there is no time between."}),
+    (((11, 7), (11, 22)), {}),                                         # 7 and 7: both legs made, nothing said
+])
+def test_chain_every_leg_he_cant_make_for_something_at_home_is_said(parcel_at, said):
+    """Review round 1, 5: in the at-home split each leg shorter than its drive raises its own issue, either or both."""
+    from harness import sync_plan as sp
+    first = mine("a", "Haircut", at(14, 10), at(14, 11), NEAR_A)
+    second = mine("b", "Bank", at(14, 11, 29), at(14, 12), NEAR_B)
+    parcel = mine("h", "Parcel delivery", at(14, *parcel_at[0]), at(14, *parcel_at[1]), HOME)
+    drives = {frozenset({HOME, NEAR_A}): 7, frozenset({HOME, NEAR_B}): 7, frozenset({NEAR_A, NEAR_B}): 3}
+    stops = [_stop(sp.EVENT, first, first.start, first.end, NEAR_A, "Haircut"),
+             _stop(sp.EVENT, second, second.start, second.end, NEAR_B, "Bank")]
+    p = _chained(stops, [parcel], lambda a, b: drives.get(frozenset({a, b})))
+    assert {key: i.detail for key, i in p.issues.items()} == {f"{IMPOSSIBLE}|personal|{uid}|": d
+                                                               for uid, d in said.items()}
+
+
+def test_chain_something_at_home_between_two_stops_he_stays_at_is_said():
+    """Review round 1, 5, at one place: the round trip home doesn't fit, and that is said."""
+    from harness import sync_plan as sp
+    first = mine("a", "Parent meeting", at(14, 10), at(14, 11), SCHOOL)
+    second = mine("b", "Book fair", at(14, 11, 15), at(14, 12), SCHOOL)
+    parcel = mine("h", "Parcel delivery", at(14, 11, 5), at(14, 11, 10), HOME)
+    stops = [_stop(sp.EVENT, first, first.start, first.end, SCHOOL, "Parent meeting"),
+             _stop(sp.EVENT, second, second.start, second.end, SCHOOL, "Book fair")]
+    p = _chained(stops, [parcel])
+    assert [(i.kind, i.detail) for i in p.issues.values()] == [
+        (IMPOSSIBLE, "No time to get home for Parcel delivery on Mon Dec 14 at 11:05 AM: the drive home from Parent "
+                     "meeting and back to Book fair takes 20 minutes, and there are 15 minutes between.")]
+
+
 SUNDAY_NIGHT = Cfg(name="Dane", tz=TZ, home=HOME, work_days=frozenset({6}), work_start=time(0),
                    work_end=time(1, 30), school_place=SCHOOL)
 
