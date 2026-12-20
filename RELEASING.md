@@ -298,6 +298,7 @@ before Ship. A Ship card says when a change touches GitHub's workflows.
    whenever a new round of fixes changes the CHANGELOG. Its title,
    `<App> <version>: <what he'll notice>`, is plain words with no em dashes, shas or ids.
    Dane's Ship card doesn't show it: the link writes every line there but Cain's own.
+   Before opening or editing one, run `bun cain/tools/public-text-check.ts --title-file <title> --body-file <description>` on its title and description.
 7. Wait for the `pytest`, `bun` and `pr` checks on the pull request to pass. Fix until
    they do.
 8. Never merge, never push `main`, never force-push. GitHub refuses it anyway: shipping

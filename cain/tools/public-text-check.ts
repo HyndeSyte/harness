@@ -18,8 +18,11 @@
 //   The list: --terms, or PUBLIC_TEXT_TERMS (a copy of Cain's /data/review-private-terms.txt kept outside any
 //   repository). Exit 0 clean, 1 a finding (on stderr), 2 it couldn't check.
 //
-// Laptop only, like everything in cain/tools/. The pre-push hook (record-prepush.ts) runs it over the commits and
-// the branch name of each push to the harness repository when PUBLIC_TEXT_TERMS is set.
+// Each option once: a repeated option, or --title with --title-file, is a usage error (exit 2).
+//
+// Laptop only, like everything in cain/tools/. The pre-push hook (record-prepush.ts) runs it first on every push
+// (all but one to a remote named private) when PUBLIC_TEXT_TERMS is set: the commits not known to be on the
+// destination, annotated tags' text and the ref names.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { LIMITS, TermsUnreadable, loadTerms, normalizeText, privacyCheck, type TermsText } from "../rootfs/opt/cain/review/core.ts";
@@ -42,49 +45,79 @@ export function shown(text: string): string {
 
 // A term as it is written where its own spacing and punctuation can't be, or just isn't (a branch name, an address,
 // a login, a sentence that drops a full stop): the list's own patterns (review/core.ts loadTerms) want the term's
-// exact characters with whitespace between its words. So each plain term is also read two more ways, both with
-// accents folded and case ignored. As its words in a row, whatever non-letters sit between them on either side:
-// "St. Mary Hospital" is st-mary-hospital, "St Mary Hospital" and st_mary,hospital. And, for a term that holds
-// anything but letters and digits, run together (5 characters or more, so two initials never match everything)
-// inside one word of the text reduced the same way: AcmeCorp, claude/acmecorp-fix, obrienco.
-const SEPARATORS = /[-_./+]+/g;       // for the list's own patterns: read once more with these as a space
+// exact characters with whitespace between its words. So each plain term is also read as its words (its runs of
+// letters and digits), accents folded and case ignored, two more ways. Bounded, as a word of its own: between two
+// of its words any run of non-letters or none at all, so every mix of joined and separated words counts ("Smith-Jones
+// Clinic" is also SmithJones Clinic, smith_jonesclinic, St Mary Hospital is st-mary-hospital), and inside one of its
+// words punctuation but no space ("AcmeCorp" is also Acme-Corp, a.c.m.e.corp). And, once its words run together are 5
+// characters or more (so two initials never match everything), anywhere, inside a longer token too, its words run
+// together with punctuation but no space between letters: jane42 and claude/janefix for "Janef", AcmeCorp42.
+// None of these is a global pattern, so a test never carries a position over from one text to the next.
+const SEPARATORS = /[-_./+]+/g;       // for the list's own patterns: read once more with these as a space (replace only)
 const fold = (t: string) => t.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase();
 const wordsOf = (t: string) => fold(t).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-function looseTerms(termsText: string): { line: number; words: string; joined: string | null }[] {
-  const out: { line: number; words: string; joined: string | null }[] = [];
+const AN = "\\p{L}\\p{N}";
+const escRe = (c: string) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const inWord = (w: string) => [...w].map(escRe).join(`[^${AN}\\s]*`);
+export type LooseTerm = { line: number; bounded: RegExp; inside: RegExp | null };
+export function looseTerms(termsText: string): LooseTerm[] {
+  const out: LooseTerm[] = [];
   termsText.split(/\r?\n/).forEach((l, i) => {
     const t = normalizeText(l).trim();
     if (!t || t.startsWith("#") || t.startsWith("re:")) return;
     const w = wordsOf(t), joined = w.join("");
-    if (w.length) out.push({ line: i + 1, words: ` ${w.join(" ")} `, joined: /[^\p{L}\p{N}]/u.test(t) && joined.length >= 5 ? joined : null });
+    if (!w.length) return;
+    out.push({ line: i + 1, bounded: new RegExp(`(?<![${AN}])${w.map(inWord).join(`[^${AN}]*`)}(?![${AN}])`, "u"),
+      inside: joined.length >= 5 ? new RegExp(inWord(joined), "u") : null });
   });
   return out;
 }
 
-// Every problem in the texts, as "<where>: <which rule>"; none means clean. An empty text has nothing to check.
+// The text with its percent-escapes read as the UTF-8 they stand for (Acm%65%20Corp is Acme Corp, Zo%C3%AB is Zoë),
+// read again up to twice more for an escape escaped once more. A run that isn't valid UTF-8 reads as U+FFFD where it
+// breaks, and anything that isn't a %XX escape (%zz, a lone %) stays as written: it never throws.
+export function percentDecoded(text: string): string {
+  let out = text;
+  for (let i = 0; i < 3; i++) {
+    const next = out.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) =>
+      new TextDecoder("utf-8").decode(Uint8Array.from(run.slice(1).split("%"), (h) => parseInt(h, 16))));
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+// Every problem in the texts, as "<where>: <which rule>"; none means clean. An empty text has nothing to check. Each
+// text is read as written and, when it holds percent-escapes, as they decode, and every rule runs on both readings.
 export function checkPublicText(parts: PublicText[], termsText: TermsText): string[] {
   const loaded = loadTerms(termsText);
   if (termsText === null) return ["can't be checked: there is no private-terms list at the path named (PUBLIC_TEXT_TERMS, or --terms)"];
   if (!loaded.terms) return [`can't be checked: ${loaded.error}`];
   const loose = typeof termsText === "string" ? looseTerms(termsText) : [];
+  const rules = (body: string) => { const c = privacyCheck({ id: "public-text", topic: "public text", question: "public text", body, needs_facts: false, consequential: false }, termsText);
+    return c.ok ? [] : (c as { why: string[] }).why; };
   const problems: string[] = [];
   for (const p of parts) {
     if (!p.text.trim()) continue;
     const why = new Set<string>();
-    const raw = normalizeText(p.text), spaced = raw.replace(SEPARATORS, " ");
-    for (const e of loaded.terms.entries) if (e.re.test(raw) || e.re.test(spaced)) why.add(`private term on line ${e.line} of the list`);
-    // A percent-escape (%20) is the character it stands for, never two digits of a word.
-    const open = raw.replace(/%[0-9a-f]{2}/gi, "-");
-    const row = ` ${wordsOf(open).join(" ")} `, words = open.split(" ").map((w) => wordsOf(w).join(""));
-    for (const t of loose) if (row.includes(t.words) || (t.joined && words.some((w) => w.includes(t.joined!)))) why.add(`private term on line ${t.line} of the list`);
-    const rules = (body: string) => { const c = privacyCheck({ id: "public-text", topic: "public text", question: "public text", body, needs_facts: false, consequential: false }, termsText);
-      return c.ok ? [] : (c as { why: string[] }).why; };
-    const plain = noReply(p.text);
-    if (plain.length > LIMITS.body) why.add(`over ${LIMITS.body} characters, too long to check`);
-    else {
-      // The email rule first, on the text before any hash placeholder, so a placeholder can never hide an address.
-      for (const w of rules(plain)) if (w === "an email address") why.add(w);
-      for (const w of rules(shown(p.text))) why.add(w);
+    for (const reading of new Set([p.text, percentDecoded(p.text)])) {
+      const raw = normalizeText(reading), spaced = raw.replace(SEPARATORS, " ");
+      for (const e of loaded.terms.entries) {
+        e.re.lastIndex = 0;
+        const hit = e.re.test(raw);
+        e.re.lastIndex = 0;
+        if (hit || e.re.test(spaced)) why.add(`private term on line ${e.line} of the list`);
+        e.re.lastIndex = 0;
+      }
+      const folded = fold(raw);
+      for (const t of loose) if (t.bounded.test(folded) || t.inside?.test(folded)) why.add(`private term on line ${t.line} of the list`);
+      const plain = noReply(reading);
+      if (plain.length > LIMITS.body) why.add(`over ${LIMITS.body} characters, too long to check`);
+      else {
+        // The email rule first, on the text before any hash placeholder, so a placeholder can never hide an address.
+        for (const w of rules(plain)) if (w === "an email address") why.add(w);
+        for (const w of rules(shown(reading))) why.add(w);
+      }
     }
     for (const w of why) problems.push(`${p.what}: ${w}`);
   }
@@ -114,19 +147,53 @@ export function readTerms(file: string): TermsText {
   catch { return new TermsUnreadable("the private-terms list isn't valid UTF-8 text"); }
 }
 
-// What a push is about to publish (the hook's stdin lines): each pushed branch's name, and the commits this checkout
-// hasn't seen on a branch of the remote being pushed to (a commit already on another remote is still new there). A
-// push by address has no remote name: then the commits not seen on any remote. A deletion publishes nothing.
-export function pushTexts(cwd: string, remote: string, lines: string[]): PublicText[] | { error: string } {
-  const seen = /^[A-Za-z0-9._-]+$/.test(remote) ? `--remotes=${remote}` : "--remotes";
+// An annotated tag's own text, as git cat-file tag gives it: its name, its tagger and its message (a signature block
+// left off), for the tag object and any tag it points to in turn. Nothing for a commit or anything else.
+export function tagTexts(cwd: string, sha: string): PublicText[] | { error: string } {
   const out: PublicText[] = [];
-  for (const line of lines) {
-    const [, localSha, remoteRef] = line.trim().split(/\s+/);
-    if (!remoteRef || !localSha || /^0+$/.test(localSha)) continue;
-    out.push({ what: "the branch name", text: remoteRef.replace(/^refs\/(heads|tags)\//, "") });
-    const c = commitTexts(cwd, [localSha, "--not", seen]);
+  for (let obj = sha, depth = 0; depth < 10; depth++) {
+    const kind = spawnSync("git", ["cat-file", "-t", obj], { cwd, encoding: "utf8", timeout: 60_000 });
+    if (kind.status !== 0) return { error: `git couldn't read the object ${obj.slice(0, 10)}` };
+    if (String(kind.stdout).trim() !== "tag") return out;
+    const g = spawnSync("git", ["cat-file", "tag", obj], { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 60_000 });
+    if (g.status !== 0) return { error: `git couldn't read the tag ${obj.slice(0, 10)}` };
+    const text = String(g.stdout), cut = text.indexOf("\n\n");
+    const head = (cut < 0 ? text : text.slice(0, cut)).split("\n"), body = cut < 0 ? "" : text.slice(cut + 2);
+    const field = (k: string) => head.find((l) => l.startsWith(`${k} `))?.slice(k.length + 1) ?? "";
+    const id = `tag ${obj.slice(0, 10)}`;
+    out.push({ what: `${id}, its name`, text: field("tag") },
+      { what: `${id}, its tagger`, text: field("tagger").replace(/\s+\d+\s+[+-]\d{4}$/, "") },
+      { what: `${id}, its message`, text: body.split(/^-----BEGIN [A-Z ]*SIGNATURE-----$/m)[0] });
+    obj = field("object");
+    if (!/^[0-9a-f]{40,64}$/.test(obj)) return out;
+  }
+  return { error: `the tag ${sha.slice(0, 10)} points through too many tags` };
+}
+
+// What a push is about to publish (the hook's args and stdin lines): each pushed ref's name, the text of each
+// annotated tag pushed, and every commit it carries that isn't known to be on the destination already. Known there
+// means only: the remote's own sha on a line of this push (non-zero, and here), and, for a push to a remote named in
+// this checkout's config (git passes its name, not its address), that remote's own tracking refs. A push by address
+// (git passes the address as the name too) or to a name this checkout doesn't know has no tracking refs to trust, so
+// every commit it carries is checked; a commit seen on some other remote (a private mirror) is never taken as public.
+// A deletion publishes nothing.
+export function pushTexts(cwd: string, remote: string, url: string, lines: string[]): PublicText[] | { error: string } {
+  const git = (args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8", timeout: 60_000 });
+  const named = remote !== url && /^[A-Za-z0-9._-]+$/.test(remote) && !remote.startsWith(".")
+    && git(["config", "--get", `remote.${remote}.url`]).status === 0;
+  const refs = lines.map((l) => l.trim().split(/\s+/)).filter((f) => f.length >= 4 && f[2]);
+  const known = [...new Set(refs.map((f) => f[3]).filter((sha) => /^[0-9a-f]{40,64}$/.test(sha) && !/^0+$/.test(sha)
+    && git(["cat-file", "-e", sha]).status === 0))];
+  const not = [...known, ...(named ? [`--glob=refs/remotes/${remote}/*`] : [])];
+  const out: PublicText[] = [], seen = new Set<string>();
+  for (const [, localSha, remoteRef] of refs) {
+    if (!localSha || /^0+$/.test(localSha)) continue;
+    out.push({ what: remoteRef.startsWith("refs/tags/") ? "the tag's ref name" : "the branch name", text: remoteRef.replace(/^refs\/(heads|tags)\//, "") });
+    const t = tagTexts(cwd, localSha);
+    if ("error" in t) return t;
+    const c = commitTexts(cwd, [localSha, ...(not.length ? ["--not", ...not] : [])]);
     if ("error" in c) return c;
-    out.push(...c);
+    for (const p of [...t, ...c]) if (!seen.has(p.what)) { seen.add(p.what); out.push(p); }
   }
   return out;
 }
@@ -134,12 +201,15 @@ export function pushTexts(cwd: string, remote: string, lines: string[]): PublicT
 if (import.meta.main) {
   const args = process.argv.slice(2), opt: Record<string, string> = {};
   const fail = (m: string): never => { console.error(m); process.exit(2); };
+  const usage = "usage: public-text-check.ts [--dir <checkout>] [--base <ref> --head <ref>] [--branch <name>] [--title <text> | --title-file <file>] [--body-file <file>] [--terms <file>]";
   for (let i = 0; i < args.length; i += 2) {
     const k = args[i];
-    if (!/^--(dir|base|head|branch|title|title-file|body-file|terms)$/.test(k) || args[i + 1] === undefined)
-      fail("usage: public-text-check.ts [--dir <checkout>] [--base <ref> --head <ref>] [--branch <name>] [--title <text> | --title-file <file>] [--body-file <file>] [--terms <file>]");
+    if (!/^--(dir|base|head|branch|title|title-file|body-file|terms)$/.test(k) || args[i + 1] === undefined) fail(usage);
+    // Each option once: a second one would silently replace the first, so what was checked wouldn't be what was given.
+    if (Object.hasOwn(opt, k.slice(2))) fail(`${k} is given twice; give it once. ${usage}`);
     opt[k.slice(2)] = args[i + 1];
   }
+  if (opt.title !== undefined && opt["title-file"] !== undefined) fail(`--title and --title-file are two titles; give one. ${usage}`);
   const termsFile = opt.terms ?? process.env.PUBLIC_TEXT_TERMS;
   if (!termsFile) fail("no private-terms list named (--terms <file> or PUBLIC_TEXT_TERMS), so nothing can be checked");
   const ref = /^(?!-)[A-Za-z0-9._\/~^-]{1,200}$/;

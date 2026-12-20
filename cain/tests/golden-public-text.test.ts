@@ -244,3 +244,157 @@ describe("golden: the pre-push hook checks what a push makes public", () => {
     rmSync(r.root, { recursive: true, force: true });
   }, 120_000);
 });
+
+// The outside review's first round (pull request 258): the gaps it found in the check, each with a test that failed
+// on the head it reviewed.
+describe("golden: the check finds a term in every form a push can carry it", () => {
+  const LIST = "Acme Corp\nZoë\nSmith-Jones Clinic\nAcmeCorp\nZarvo\nre:zorblax\\d+\n";
+  const line = (text: string) => checkPublicText(at("m", text), LIST);
+
+  test("joined and separated words in any mix, punctuation inside a one-word term, and a long one-word term inside a token", () => {
+    for (const [text, n] of [["SmithJones Clinic", 3], ["Smith JonesClinic", 3], ["smithjones-clinic", 3], ["claude/smith-jonesclinic", 3],
+      ["Acme-Corp", 4], ["acme.corp", 4], ["claude/acme_corp-fix", 1], ["zarvo42", 5], ["claude/zarvofix", 5], ["ZarvoBuild", 5],
+      ["builder-zar.vo-7", 5]] as [string, number][])
+      expect(line(text)).toContain(`m: private term on line ${n} of the list`);
+    // Ordinary words around them aren't the terms.
+    for (const text of ["the acme of a corporate plan", "acme corporate", "smith, jones and a clinic", "Smith Jonestown Clinic",
+      "a zoetrope", "a zar vo note", "the zarv on the shelf"])
+      expect(line(text)).toEqual([]);
+  });
+
+  test("percent-escapes are read as what they stand for, the built-in rules too, and a broken escape is only text", () => {
+    expect(line("see Acm%65%20Corp")).toEqual(["m: private term on line 1 of the list"]);
+    expect(line("for Zo%C3%AB")).toEqual(["m: private term on line 2 of the list"]);
+    expect(line("for Zo%25C3%25AB")).toEqual(["m: private term on line 2 of the list"]);   // escaped twice
+    expect(line("ask sam%40mail.example")).toEqual(["m: an email address"]);
+    expect(line("call 555%20010%201234")).toContain("m: a phone number");
+    for (const text of ["100%zz done", "a lone % sign", "half an escape %C3 here", "%E2%82 cut", "%"]) expect(line(text)).toEqual([]);
+  });
+
+  test("the same term in parts one after another is found in each, whatever form it takes", () => {
+    const parts = ["Acme Corp", "Acme Corp", "acmecorp", "acmecorp", "Zarvo1", "zarvo2", "zorblax7", "zorblax8", "Zoë", "Zoë"]
+      .map((text, i) => ({ what: `part ${i}`, text }));
+    const found = checkPublicText(parts, LIST);
+    for (const p of parts) expect(found.some((f) => f.startsWith(`${p.what}: private term`))).toBe(true);
+  });
+});
+
+describe("golden: the CLI takes each option once", () => {
+  test("a repeated option, or a title given two ways, is a usage error in either order", () => {
+    const c = checkout();
+    const f = (name: string, text: string) => { const p = join(c.dir, "..", `${c.dir.split(/[\\/]/).pop()}-${name}`); writeFileSync(p, text); return p; };
+    const title = f("title.txt", "Cain 0.40.1: a move carries its copy"), one = f("one.md", CLEAN_BODY), two = f("two.md", CLEAN_BODY + "\nAcme Corp\n");
+    for (const args of [["--title", "x", "--title", "y"], ["--body-file", one, "--body-file", two], ["--body-file", two, "--body-file", one],
+      ["--title", "x", "--title-file", title], ["--title-file", title, "--title", "x"], ["--title-file", title, "--title-file", title],
+      ["--title", "x", "--terms", c.terms, "--terms", c.terms], ["--branch", "a", "--branch", "b"]]) {
+      const r = c.cli(...args, ...(args.includes("--terms") ? [] : ["--terms", c.terms]));
+      expect(r.code).toBe(2);
+      expect(r.err).toMatch(/given twice|two titles/);
+    }
+    expect(c.cli("--title-file", title, "--body-file", one, "--terms", c.terms).code).toBe(0);
+  }, 60_000);
+});
+
+// A laptop's checkout with origin (the public repository, harness.git) and a record of holds, as the hook sees them.
+function hookRig() {
+  const r = rig();
+  r.at(new Date());
+  const record = join(r.root, "laptop");
+  sh(["git", "-c", "core.autocrlf=false", "clone", "--quiet", r.remote, record], r.root);
+  r.inbox(["1.json", { id: "lap-take-1", from: `laptop:${SA}`, ops: [{ op: "take", item: "P33", for: "chat: x", branches: ["claude/stand-in", "claude/other"] }] }]);
+  cycle(r.cfg);
+  const origin = join(r.root, "harness.git"), work = join(r.root, "harness");
+  sh(["git", "init", "--quiet", "--bare", "-b", "main", origin], r.root);
+  sh(["git", "clone", "--quiet", origin, work], r.root);
+  const git = (...a: string[]) => sh(["git", "-c", "user.name=Builder", "-c", "user.email=builder@users.noreply.github.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...a], work);
+  let n = 0;
+  const commit = (message: string, ...flags: string[]) => { writeFileSync(join(work, "f.txt"), `${++n}\n`); git("add", "-A"); git("commit", "--quiet", ...flags, "-m", message); };
+  commit("base");
+  git("push", "--quiet", "origin", "HEAD:refs/heads/main");
+  git("fetch", "--quiet", "origin");
+  const terms = join(r.root, "terms.txt");
+  writeFileSync(terms, TERMS);
+  const guard = { CLAUDE_CODE_SESSION_ID: SA, RECORD_CLONE: record, RECORD_GUARDED_REMOTE: "harness\\.git$", RECORD_HOLDS_FETCH_S: "0" };
+  const push = (to: string, ref: string, env: Record<string, string>, drop: string[] = []) => {
+    const e = cleanEnv({ ...guard, ...env });
+    for (const k of drop) delete e[k];
+    const p = Bun.spawnSync(["git", "-c", `core.hooksPath=${TOOLS}`, "push", "--quiet", to, ref], { cwd: work, stdout: "pipe", stderr: "pipe", env: e });
+    return { code: p.exitCode, err: p.stderr.toString() };
+  };
+  const pushed = () => sh(["git", "for-each-ref", "--format=%(refname)"], origin).split("\n").filter(Boolean).sort();
+  return { r, origin, work, git, commit, terms, push, pushed, done: () => rmSync(r.root, { recursive: true, force: true }) };
+}
+const PRIVACY = "push refused: what this push would make public didn't pass the privacy check";
+
+describe("golden: the hook's privacy check runs on every push path", () => {
+  test("first, before the hold guard: no session id, a remote the guard doesn't cover, or no record clone never skips it", () => {
+    const h = hookRig();
+    h.commit("Fix what Acme Corp saw");
+    const withTerms = { PUBLIC_TEXT_TERMS: h.terms };
+    for (const [env, drop] of [[withTerms, ["CLAUDE_CODE_SESSION_ID"]], [{ ...withTerms, RECORD_GUARDED_REMOTE: "no-such-remote$" }, []],
+      [withTerms, ["RECORD_CLONE"]], [{ ...withTerms, RECORD_CLONE: join(h.r.root, "no-such-clone") }, []]] as [Record<string, string>, string[]][]) {
+      const p = h.push("origin", "HEAD:refs/heads/claude/stand-in", env, drop);
+      expect(p.code).not.toBe(0);
+      expect(p.err).toContain(PRIVACY);
+      expect(p.err).toContain("its message: private term on line 2 of the list");
+    }
+    expect(h.pushed()).toEqual(["refs/heads/main"]);
+    // A remote named private (the record, by default) is left out; any other is checked.
+    expect(h.push("origin", "HEAD:refs/heads/claude/other", { ...withTerms, RECORD_GUARDED_REMOTE: "no-such-remote$", PUBLIC_TEXT_PRIVATE_REMOTE: "harness\\.git$" }).code).toBe(0);
+    h.done();
+  }, 120_000);
+
+  test("a list variable set but empty or blank refuses the push, saying so; unset, the push goes as before", () => {
+    const h = hookRig();
+    h.commit("Fix what the owner saw");
+    for (const blank of ["", "   "]) {
+      const p = h.push("origin", "HEAD:refs/heads/claude/stand-in", { PUBLIC_TEXT_TERMS: blank });
+      expect(p.code).not.toBe(0);
+      expect(p.err).toContain("PUBLIC_TEXT_TERMS is set but empty");
+    }
+    expect(h.pushed()).toEqual(["refs/heads/main"]);
+    expect(h.push("origin", "HEAD:refs/heads/claude/stand-in", {}).code).toBe(0);
+    h.done();
+  }, 120_000);
+
+  test("a commit already on a private mirror is still checked when pushed by address; by name only the remote's own refs count", () => {
+    const h = hookRig();
+    h.commit("Fix what Acme Corp saw");
+    const mirror = join(h.r.root, "mirror.git");
+    sh(["git", "init", "--quiet", "--bare", "-b", "main", mirror], h.r.root);
+    h.git("remote", "add", "mirror", mirror);
+    h.git("push", "--quiet", "--no-verify", "mirror", "HEAD:refs/heads/kept");
+    h.git("fetch", "--quiet", "mirror");
+    const env = { PUBLIC_TEXT_TERMS: h.terms, RECORD_GUARDED_REMOTE: "harness\\.git/?$" };
+    const byUrl = h.push(h.origin, "HEAD:refs/heads/claude/stand-in", env);
+    expect(byUrl.code).not.toBe(0);
+    expect(byUrl.err).toContain(PRIVACY);
+    expect(byUrl.err).toContain("its message: private term on line 2 of the list");
+    expect(h.push("origin", "HEAD:refs/heads/claude/stand-in", env).err).toContain(PRIVACY);
+    // Once the commit is on origin (pushed past the hook), a later push by name checks only what is new.
+    h.git("push", "--quiet", "--no-verify", "origin", "HEAD:refs/heads/claude/other");
+    h.git("fetch", "--quiet", "origin");
+    h.commit("Tidy the move");
+    expect(h.push("origin", "HEAD:refs/heads/claude/stand-in", env)).toMatchObject({ code: 0 });
+    // The same commits pushed by address to a new branch: nothing there is known to be public, so all of them are checked.
+    const again = h.push(h.origin, "HEAD:refs/heads/claude/third", env);
+    expect(again.code).not.toBe(0);
+    expect(again.err).toContain("its message: private term on line 2 of the list");
+    h.done();
+  }, 120_000);
+
+  test("an annotated tag's message and tagger are checked, not only its name", () => {
+    const h = hookRig();
+    const env = { PUBLIC_TEXT_TERMS: h.terms };
+    h.git("tag", "-a", "v1", "-m", "As Acme Corp asked");
+    const message = h.push("origin", "refs/tags/v1", env);
+    expect(message.code).not.toBe(0);
+    expect(message.err).toMatch(/tag [0-9a-f]{10}, its message: private term on line 2 of the list/);
+    h.git("-c", "user.name=Zoë", "tag", "-a", "v2", "-m", "A plain release");
+    const tagger = h.push("origin", "refs/tags/v2", env);
+    expect(tagger.err).toMatch(/tag [0-9a-f]{10}, its tagger: private term on line 3 of the list/);
+    expect(tagger.err).not.toContain("its message");
+    expect(h.pushed()).toEqual(["refs/heads/main"]);
+    h.done();
+  }, 120_000);
+});
