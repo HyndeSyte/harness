@@ -53,7 +53,7 @@ export function ItemSheet({ item, board, now, onTalk }: { item: Item; board: Boa
   return (
     <View testID="item-sheet">
       <View style={styles.chipRow}>
-        <Chip item={item} board={board} />
+        <Chip item={item} board={board} pill />
       </View>
       <T variant="title" nativeID={SHEET_TITLE_ID} role="heading" aria-level={2} accessibilityRole="header" style={styles.title}>
         {item.title}
