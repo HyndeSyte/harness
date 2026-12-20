@@ -9,6 +9,7 @@
 - If the promises file goes missing or loses promises after it existed, the keeper refuses to close items or change promises and says the count can't be worked out, instead of starting from nothing.
 - The overdue count is worked out by the keeper from these promises, counting promises not items, closed items included, and kept in the keeper's status for the check-in, marked out of date while the keeper's rounds fail. Cain reads it with `record.sh overdue`.
 - `record.sh migrate-dry-run` shows what moving every open item onto promises would write, from each item's own date and next step, read from one saved version of the record, and writes nothing. A wrong date like Feb 30 is refused, never a crash.
+- Fixes from the second review: the dry run marks an item as waiting on you when its Who column names you; a Done list with a blank or odd line no longer trips the keeper, and an id written in bold or as a link there counts; the keeper treats a version of the record it can't read as an error, never as no promises; and a round that fails before it reaches GitHub no longer moves its own count of promises on.
 
 ## 0.30.6
 

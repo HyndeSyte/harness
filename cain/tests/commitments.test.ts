@@ -1,12 +1,12 @@
 // Commitments in the record keeper (docs/design/nothing-stalls.md, part 1: sections 1, 2 and 4, and
 // section 8's dry run). Each test names the design rule it holds.
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { COMMITMENTS_PATH, PENDING_PATH, commitmentState, migrationDryRun, nextBy, okDay, overdue, parseCommitments, parseRequest, plan, rowHash,
+import { COMMITMENTS_PATH, PENDING_PATH, commitmentState, doneId, inDone, migrationDryRun, nextBy, waitsOnOwner, okDay, overdue, parseCommitments, parseRequest, plan, rowHash,
   type Commitment, type Commitments, type LinkRecords, type Tree } from "../rootfs/opt/cain/record/core.ts";
-import { blobSha, cycle, migrateDryRunText, overdueLines } from "../rootfs/opt/cain/record/main.ts";
+import { blobSha, cycle, gitFileAt, migrateDryRunText, overdueLines } from "../rootfs/opt/cain/record/main.ts";
 import { A, PENDING, rig, sh } from "./rig.ts";
 const sh0 = (cmd: string[]) => sh(cmd, tmpdir());
 
@@ -598,4 +598,167 @@ describe("the first review's fixes", () => {
     expect(wf).toContain("cain/rootfs/opt/cain/record/names-canary.ts");
     expect(wf).toContain(String.raw`grep -qE "^cain/rootfs/opt/cain/record/names-canary\.ts\([0-9,]+\): error TS2304" /tmp/tsc-canary.txt`);
   });
+});
+
+// The second outside review of this part (pull request 249): one test, at least, for each point.
+describe("the second review's fixes", () => {
+  const P = [
+    "# Pending", "", "## Open", "",
+    "| ID | Item | Who | Next step | Waits for | Done when | Since |",
+    "|---|---|---|---|---|---|---|",
+    "| P20 | Paint the fence | Cain | Paint it by Dec 23 | | Painted | Dec 1 |",
+    "| P21 | Sign the lease | Dane | Read it and sign it by Dec 22 | | Signed | Dec 1 |",
+    "| P22 | Hang the gate | Cain | Hang it | after P20 | Hung by Dec 24 | Dec 1 |",
+    "| P23 | Call the vet | Cain | Call the vet | | Called | Dec 1 |",
+    "", "## Done", "", "| Item | Date |", "|---|---|", "| P06 Turkey block | Nov 10 |", "",
+  ].join("\n");
+
+  test("1: the dry run's owner is the row's Who cell against the owner's role: open, owner, gate and no-date items", () => {
+    expect(waitsOnOwner("Dane")).toBe(true);
+    expect(waitsOnOwner("owner")).toBe(true);
+    expect(waitsOnOwner("Cain", "Paint it")).toBe(false);
+    expect(waitsOnOwner("Build", "Waiting on Dane (Ship)")).toBe(true);
+    const { lines, skipped } = migrationDryRun(P, parseCommitments(store([]))!, AT);
+    expect(skipped).toEqual([]);
+    const by = Object.fromEntries(lines.map((l) => [l.item, l]));
+    expect(Object.keys(by)).toEqual(["P20", "P21", "P22", "P23"]);
+    // An open item with no gate, the assistant's: its own date, not triage.
+    expect(by.P20).toMatchObject({ commitment: { step: { type: "outcome-recorded" }, waits: "assistant", class: "assistant", due: "2026-12-23", state: "outstanding" },
+      date: `from "Dec 23"`, triage: false });
+    // The owner's item, by its Who cell alone (nothing else on the row names him).
+    expect(by.P21).toMatchObject({ commitment: { step: { type: "owner-answer" }, waits: "owner", class: "owner", due: "2026-12-22" }, triage: true });
+    // A gate item: another open row in Waits for.
+    expect(by.P22).toMatchObject({ commitment: { step: { type: "gate-closed", gate: "P20" }, waits: "assistant", due: "2026-12-24" } });
+    // No date anywhere: the 7-day bound, listed in triage.
+    expect(by.P23).toMatchObject({ commitment: { due: "2026-12-26", class: "assistant" }, date: "none", triage: true, note: expect.stringContaining("listed in triage") });
+    // The same through record.sh's reader, from one revision.
+    const r = rig({ [PENDING_PATH]: P });
+    r.at(AT);
+    cycle(r.cfg);
+    const out = migrateDryRunText(r.cfg.dir, AT, "America/New_York");
+    expect(out.code).toBe(0);
+    expect(out.text.split("\n").slice(1).map((l) => [JSON.parse(l).item, JSON.parse(l).commitment.class]))
+      .toEqual([["P20", "assistant"], ["P21", "owner"], ["P22", "assistant"], ["P23", "assistant"]]);
+  }, 30_000);
+
+  test("2: a Done table with a blank or malformed line is skipped, never a throw; bold and linked ids count, in any case", () => {
+    const done = (...rows: string[]) => ["# Pending", "", "## Open", "", "| ID | Item |", "|---|---|", "| P33 | x |", "", "## Done", "", "| Item | Date |", "|---|---|", ...rows, ""].join("\n");
+    for (const bad of ["|", "||", "| |", "|   |   |", "|\r", "| : | Dec 1 |"]) {
+      expect(() => inDone(done(bad), "P12")).not.toThrow();
+      expect(inDone(done(bad), "P12")).toBe(false);
+      expect(inDone(done(bad, "| P12 Fence | Dec 2 |"), "P12")).toBe(true);
+    }
+    expect(doneId(undefined)).toBe("");
+    expect(doneId("")).toBe("");
+    expect(inDone(done("| **P12** | Dec 2 |"), "P12")).toBe(true);
+    expect(inDone(done("| [P12](https://example.com/p12) | Dec 2 |"), "P12")).toBe(true);
+    expect(inDone(done("| [p12](x) fence | Dec 2 |"), "P12")).toBe(true);
+    expect(inDone(done("| **[P12](x)** | Dec 2 |"), "p12")).toBe(true);
+    expect(inDone(done("| p12: fence | Dec 2 |"), "P12")).toBe(true);
+    // Only the id itself: a longer id, or one named later in the cell, isn't it.
+    expect(inDone(done("| **P120** | Dec 2 |"), "P12")).toBe(false);
+    expect(inDone(done("| Fence, see P12 | Dec 2 |"), "P12")).toBe(false);
+    expect(inDone(done("| P12 | Dec 2 |"), "")).toBe(false);
+    // A keep whose gate closed as a bold row in Done goes through the plan too.
+    const pend = PENDING.replace(/^\| P11 .*\n/m, "").replace("| Item | Date |\n|---|---|\n", "| Item | Date |\n|---|---|\n|\n| **P11** | Dec 18 |\n");
+    expect(pend).toContain("| **P11** |");
+    const f = files(store([{ step: { type: "gate-closed", text: "after P11", gate: "P11" } }, {}]), pend);
+    const p = run([{ op: "keep", item: "P33", commitment: "K1", evidence: { type: "gate-closed" } }], f);
+    expect(p.state).toBe("ok");
+  });
+
+  test("3: CI's names check fails on an undefined name anywhere in Cain's code, tsc never swallowed", () => {
+    const wf = readFileSync(resolve(import.meta.dir, "../../.github/workflows/tests.yml"), "utf8");
+    const step = wf.slice(wf.indexOf("- name: Names and imports in Cain's code resolve"), wf.indexOf("# C1's image test"));
+    expect(step).not.toContain("|| true");
+    expect(step).toContain(`if grep -qE "error TS2304:" /tmp/tsc.txt; then`);
+    expect(step).toMatch(/if grep -E "error TS\(2304\|2552\|2580\|2581\|2582\|2583\|2584\|2662\|2663\|18004\):" \/tmp\/tsc\.txt; then [^\n]*exit 1; fi/);
+    // The worker.ts exception filters only TS2300 lines, never an undefined name.
+    const filtered = step.split("\n").find((l) => l.includes("grep -vE"))!;
+    expect(filtered).not.toContain("2304");
+    // tsc's own exit is checked: 0 or 2 with diagnostics, anything else fails.
+    expect(step).toContain(`tsc didn't run on $1 (exit $rc)`);
+  });
+
+  test("4: the original open rows are parsed once per plan: a long list plans in linear time", () => {
+    const rows = Array.from({ length: 3000 }, (_, i) => `| Q${i} | Item ${i} | Cain | step | | done | Dec 1 |`);
+    const big = PENDING.replace(/^(\|---\|.*\n)/m, `$1${rows.join("\n")}\n`);
+    expect(big.split("\n").length).toBeGreaterThan(3000);
+    const line = PENDING.split("\n").find((l) => l.startsWith("| P11 "))!;
+    const t0 = performance.now();
+    const p = run([{ op: "row", item: "P11", base: rowHash(line), set: { "Next step": "y" } }], files(store([{}]), big));
+    const ms = performance.now() - t0;
+    expect(p.state).toBe("ok");
+    expect(ms).toBeLessThan(2_000);
+  }, 30_000);
+
+  test("5: the git readers tell a confirmed absent path from a failed revision, tree or blob read", () => {
+    const dir = mkdtempSync(join(tmpdir(), "gitread-"));
+    const g = (...a: string[]) => sh(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a], dir);
+    g("init", "--quiet", "-b", "main");
+    mkdirSync(join(dir, "state"), { recursive: true });
+    writeFileSync(join(dir, PENDING_PATH), PENDING);
+    writeFileSync(join(dir, COMMITMENTS_PATH), store([{ due: "2026-12-15" }]));
+    g("add", "-A"); g("commit", "--quiet", "-m", "seed");
+    g("update-ref", "refs/remotes/origin/main", "HEAD");
+    expect(gitFileAt(dir, "HEAD", COMMITMENTS_PATH)).toEqual({ text: store([{ due: "2026-12-15" }]) });
+    expect(gitFileAt(dir, "HEAD", "state/none.json")).toEqual({ text: null });
+    expect(gitFileAt(dir, "HEAD", "nowhere/none.json")).toEqual({ text: null });
+    expect(gitFileAt(dir, "origin/gone", COMMITMENTS_PATH)).toMatchObject({ error: expect.stringContaining("revision") });
+    expect(gitFileAt(join(dir, "not-a-repo"), "HEAD", COMMITMENTS_PATH)).toMatchObject({ error: expect.any(String) });
+    // No status yet and an unknown ref: an error, never "overdue: 0".
+    const noStatus = join(dir, "absent.json");
+    expect(overdueLines(noStatus, dir, "origin/gone", AT, "America/New_York")).toMatchObject({ code: 1, text: expect.stringContaining("can't be worked out") });
+    expect(overdueLines(noStatus, dir, "origin/main", AT, "America/New_York")).toMatchObject({ code: 0, text: expect.stringMatching(/^overdue: 1\n/) });
+    // The store's blob lost: an error from both readers, never an empty store.
+    const blob = g("rev-parse", `HEAD:${COMMITMENTS_PATH}`);
+    const obj = join(dir, ".git/objects", blob.slice(0, 2), blob.slice(2));
+    expect(existsSync(obj)).toBe(true);
+    chmodSync(obj, 0o644); rmSync(obj);
+    expect(gitFileAt(dir, "HEAD", COMMITMENTS_PATH)).toMatchObject({ error: expect.stringContaining("blob") });
+    const o = overdueLines(noStatus, dir, "origin/main", AT, "America/New_York");
+    expect(o.code).toBe(1);
+    expect(o.text).not.toContain("overdue: 0");
+    expect(migrateDryRunText(dir, AT, "America/New_York")).toMatchObject({ code: 1, text: expect.stringContaining("blob") });
+    // The state folder's tree lost: an error too, never "absent".
+    const tr = g("rev-parse", "HEAD:state");
+    const tobj = join(dir, ".git/objects", tr.slice(0, 2), tr.slice(2));
+    chmodSync(tobj, 0o644); rmSync(tobj);
+    expect(gitFileAt(dir, "HEAD", COMMITMENTS_PATH)).toMatchObject({ error: expect.stringContaining("tree") });
+    expect(migrateDryRunText(dir, AT, "America/New_York").code).toBe(1);
+  }, 30_000);
+
+  test("6: the seen marker rises only after the round's commit is pushed: a round that fails after planning leaves it", () => {
+    const r = rig({ [PENDING_PATH]: PENDING, [COMMITMENTS_PATH]: store([{}]) });
+    r.at(AT);
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(r.kept().commitments).toEqual({ next: 2, count: 1 });
+    // A commitment is planned and committed locally, then GitHub refuses every push.
+    const hook = join(r.remote, "hooks/pre-receive");
+    writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    r.cain({ id: "cain-r6", ops: [commit({ item: "P44" })] });
+    expect(cycle(r.cfg).ok).toBe(false);
+    expect(JSON.parse(r.upstream(COMMITMENTS_PATH)!).list.length).toBe(1);
+    expect(r.kept().commitments).toEqual({ next: 2, count: 1 });
+    // The real store, as it stands, never looks shrunken: the request set aside, a good round counts it.
+    rmSync(hook);
+    for (const f of require("node:fs").readdirSync(r.cfg.queue)) rmSync(join(r.cfg.queue, f));
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(r.kept().overdue).toMatchObject({ count: 0 });
+    expect(r.kept().overdue.error).toBeUndefined();
+    expect(r.kept().commitments).toEqual({ next: 2, count: 1 });
+    // A round that stops after planning and committing, before the push (its record of what it pushes
+    // can't be written), leaves it too.
+    const nextFile = `${r.cfg.holds}.next`;
+    mkdirSync(join(nextFile, "blocked"), { recursive: true });
+    r.cain({ id: "cain-r6b", ops: [commit({ item: "P44" })] });
+    expect(cycle(r.cfg).ok).toBe(false);
+    expect(r.kept().commitments).toEqual({ next: 2, count: 1 });
+    expect(JSON.parse(r.upstream(COMMITMENTS_PATH)!).list.length).toBe(1);
+    rmSync(nextFile, { recursive: true });
+    // Once pushed, it rises.
+    expect(cycle(r.cfg).ok).toBe(true);
+    expect(r.states("cain-r6b")).toEqual(["done"]);
+    expect(r.kept().commitments).toEqual({ next: 3, count: 2 });
+  }, 60_000);
 });

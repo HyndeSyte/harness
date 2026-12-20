@@ -169,6 +169,29 @@ export function linkRecords(cfg: Config): LinkRecords {
   return r.state ? { messages: r.state.messages as Record<string, any> } : null;
 }
 
+// One file at one revision, read by git: its text; null only when the revision's tree confirms the path
+// is absent; an error when the revision, its tree or the file's blob can't be read. A read failure is
+// never taken for an absent (empty) store.
+export type GitFile = { text: string | null } | { error: string };
+export function gitFileAt(dir: string, rev: string, path: string): GitFile {
+  const run = (args: string[]) => {
+    try { const r = Bun.spawnSync(["git", "-C", dir, ...args], { stdout: "pipe", stderr: "pipe" }); return { code: r.exitCode, out: r.stdout.toString() }; }
+    catch (e) { return { code: -1, out: "" }; }
+  };
+  const c = run(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
+  const sha = c.out.trim();
+  if (c.code !== 0 || !/^[0-9a-f]{40}$/.test(sha)) return { error: `the record's revision ${clean(rev, 60)} can't be read` };
+  const t = run(["ls-tree", "-z", "--full-tree", sha, "--", path]);
+  if (t.code !== 0) return { error: `the record's tree at ${sha} can't be read` };
+  if (t.out === "") return { text: null };
+  const m = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t([^\0]*)\0?$/.exec(t.out);
+  if (!m || m[4] !== path) return { error: `${path} at ${sha} can't be read: unexpected tree entry` };
+  if (m[2] !== "blob") return { error: `${path} at ${sha} isn't a file` };
+  const b = run(["cat-file", "blob", m[3]]);
+  if (b.code !== 0) return { error: `${path} at ${sha} can't be read (its blob is missing or unreadable)` };
+  return { text: b.out };
+}
+
 // The store's text in the keeper's copy: null when there is none.
 function storeText(dir: string): string | null {
   const f = join(dir, COMMITMENTS_PATH);
@@ -403,7 +426,9 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
           return { ...base, state: "rejected", reason: clean(`couldn't write: ${(e as Error).message}`) };
         }
         if (p.holdsChanged) st.holds = p.holds;
-        if (p.writes.has(COMMITMENTS_PATH)) st.commitments = seenOf(p.writes.get(COMMITMENTS_PATH) ?? null, st.commitments);
+        // The store's seen marker is not raised here: only once this round's commit is on GitHub (finish,
+        // or the .next record a later start honours only when its commit landed), so a round undone after
+        // planning never makes the real store look shrunken.
         return { ...base, state: "done" };
       };
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">): Outcome => {
@@ -478,7 +503,9 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         return { applied: items.length, ok: true };
       }
       // What this round pushes, in case it stops before saving it below.
-      writeAtomic(`${stateFile(cfg)}.next`, JSON.stringify({ commit: git(cfg, ["rev-parse", "HEAD"]), state: st }));
+      // Its seen marker is the store as committed; loadState takes this record only once that commit is on GitHub.
+      writeAtomic(`${stateFile(cfg)}.next`, JSON.stringify({ commit: git(cfg, ["rev-parse", "HEAD"]),
+        state: { ...st, commitments: seenOf(storeText(cfg.dir), st.commitments) } }));
     } catch (e) {
       log(`stopped this round, nothing let go: ${(e as Error).message}`);
       markStale(cfg, "the keeper's round stopped");
@@ -614,10 +641,9 @@ export function overdueLines(status: string, dir: string, ref: string, now: Date
   let o: OverdueStatus | undefined = st && typeof st.overdue === "object" ? st.overdue : undefined;
   let from = "the keeper's status";
   if (!o) {
-    const p = Bun.spawnSync(["git", "-C", dir, "show", `${ref}:${COMMITMENTS_PATH}`], { stdout: "pipe", stderr: "pipe" });
-    const known = Bun.spawnSync(["git", "-C", dir, "rev-parse", "--verify", "--quiet", ref], { stdout: "pipe", stderr: "pipe" }).exitCode === 0;
-    if (!known) return { code: 1, text: `the overdue count can't be worked out: neither the keeper's status nor its last pushed revision (${ref}) can be read` };
-    const text = p.exitCode === 0 ? p.stdout.toString() : null;
+    const f = gitFileAt(dir, ref, COMMITMENTS_PATH);
+    if ("error" in f) return { code: 1, text: `the overdue count can't be worked out: the keeper's status has no count, and ${f.error}` };
+    const text = f.text;
     const seen = st && st.commitments && Number.isSafeInteger(st.commitments.next) ? st.commitments as StoreSeen : null;
     const s = parseCommitments(text, seen);
     o = s ? overdue(s, now, tz) : { error: storeWhy(text, seen), at: now.toISOString() };
@@ -636,14 +662,14 @@ export function migrateDryRunText(dir: string, now: Date, tz: string, seen?: Sto
   const head = Bun.spawnSync(["git", "-C", dir, "rev-parse", "--verify", "HEAD^{commit}"], { stdout: "pipe", stderr: "pipe" });
   const rev = head.stdout.toString().trim();
   if (head.exitCode !== 0 || !/^[0-9a-f]{40}$/.test(rev)) return { code: 1, text: "the record's revision can't be read" };
-  const at = (p: string): string | null => {
-    const r = Bun.spawnSync(["git", "-C", dir, "show", `${rev}:${p}`], { stdout: "pipe", stderr: "pipe" });
-    return r.exitCode === 0 ? r.stdout.toString() : null;
-  };
-  const text = at(COMMITMENTS_PATH);
+  const store = gitFileAt(dir, rev, COMMITMENTS_PATH);
+  if ("error" in store) return { code: 1, text: store.error };
+  const text = store.text;
   const s = parseCommitments(text, seen);
   if (!s) return { code: 1, text: storeWhy(text, seen) };
-  const pending = at(PENDING_PATH);
+  const pend = gitFileAt(dir, rev, PENDING_PATH);
+  if ("error" in pend) return { code: 1, text: pend.error };
+  const pending = pend.text;
   if (pending === null) return { code: 1, text: `${PENDING_PATH} doesn't exist at ${rev}` };
   const r = migrationDryRun(pending, s, now, tz);
   const missed = r.lines.filter((l) => l.commitment.state === "missed").length, triage = r.lines.filter((l) => l.triage).length;

@@ -335,7 +335,9 @@ export function openRows(text: string | null): Map<string, string[]> {
 
 // The IDs whose open row is added, removed or edited between two versions.
 export function changedRows(before: string | null, after: string | null): string[] {
-  const a = openRows(before), b = openRows(after);
+  return changedBetween(openRows(before), openRows(after));
+}
+export function changedBetween(a: Map<string, string[]>, b: Map<string, string[]>): string[] {
   return [...new Set([...a.keys(), ...b.keys()])].filter((id) => (a.get(id) ?? []).join("\n") !== (b.get(id) ?? []).join("\n"));
 }
 
@@ -664,13 +666,17 @@ export const storeWhy = (text: string | null, seen?: StoreSeen | null) =>
   text === null && seen ? `${COMMITMENTS_PATH} is missing, though it held ${seen.count} commitment(s)`
     : `${COMMITMENTS_PATH} can't be read as the keeper wrote it${seen ? ` (it last held ${seen.count} commitment(s), next K${seen.next})` : ""}`;
 // A row of the Done table: the item really closed (not just gone from the open list, or named elsewhere).
+// The first cell may carry the id plain, in bold ("**P12**") or as a link ("[P12](...)"), in any case.
+// A blank or malformed line (no cells) is skipped, never a throw.
+export function doneId(line: string | undefined): string {
+  let first = (typeof line === "string" ? cells(line)[0] : undefined) ?? "";
+  first = first.trim().replace(/^\*\*([^*]*)\*\*/, "$1").replace(/^\[([^\]]*)\]\([^)]*\)/, "$1").replace(/^\*\*([^*]*)\*\*/, "$1").trim();
+  return (/^[^\s:]+/.exec(first)?.[0] ?? "").toUpperCase();
+}
 export function inDone(text: string | null, id: string): boolean {
-  if (text === null) return false;
-  const d = parsePending(text);
-  if (d.done) for (let i = d.done.body; i < d.done.end; i++) {
-    const first = cells(d.lines[i])[0];
-    if (first === id || first.startsWith(`${id} `) || first.startsWith(`${id}:`)) return true;
-  }
+  if (text === null || typeof id !== "string" || !id) return false;
+  const d = parsePending(text), want = id.toUpperCase();
+  if (d.done) for (let i = d.done.body; i < d.done.end; i++) if (doneId(d.lines[i]) === want) return true;
   return false;
 }
 
@@ -746,6 +752,12 @@ export function rowDate(cellsText: string[], today: string): { due: string; said
   }
   return null;
 }
+// The owner's role as the record names it in a row's Who cell ("Dane", "owner", "Dane (Ship)").
+export const OWNER_ROLE = /^\s*(dane|owner)\b/i;
+export function waitsOnOwner(who: string, next = "", waitsFor = ""): boolean {
+  if (OWNER_ROLE.test(who ?? "")) return true;
+  return /\b(dane|owner)\b|waiting on (him|his)\b|\bhis (tap|go|answer|ship)\b/i.test(`${next ?? ""} ${waitsFor ?? ""}`);
+}
 export type MigrationLine = { item: string; commitment: Omit<Commitment, "id" | "made" | "by" | "state"> & { state: "outstanding" | "missed" };
   date: string; triage: boolean; note?: string };
 export function migrationDryRun(pending: string | null, s: Commitments, now: Date, tz = "America/New_York"): { lines: MigrationLine[]; skipped: string[] } {
@@ -760,7 +772,9 @@ export function migrationDryRun(pending: string | null, s: Commitments, now: Dat
     if (!id) continue;
     if (s.list.some((c) => c.item === id)) { skipped.push(id); continue; }
     const next = cell(cs, "Next step"), waitsFor = cell(cs, "Waits for"), who = cell(cs, "Who");
-    const owner = /\b(dane|owner)\b|waiting on (him|his)\b|\bhis (tap|go|answer|ship)\b/i.test(`${who} ${next} ${waitsFor}`);
+    // Section 8: its class from who the item waits on at migration: the owner when its Who cell names the
+    // owner's role, or its Next step or Waits for says it waits on him.
+    const owner = waitsOnOwner(who, next, waitsFor);
     // Its gate: a word of Waits for in the record's item id form that is another open row now.
     const gate = waitsFor.split(/[\s,;:()]+/).map((w) => w.replace(/[.!?]+$/, "").toUpperCase())
       .find((w) => w !== id && ITEM.test(w) && /\d/.test(w) && open.has(w));
@@ -841,7 +855,9 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   const released = new Set<string>();                 // items with a commitment his tap released in this request
   const gates: { c: string; item: string; gate: string }[] = [];   // gate-closed evidence used here, judged on the final record
   // Every item open at any point while this request is planned: rows it added or reopened included.
-  const everOpen = new Set<string>(openRows(tree.read(PENDING_PATH)).keys());
+  // The original open rows, parsed once for the whole plan.
+  const origOpen = openRows(tree.read(PENDING_PATH));
+  const everOpen = new Set<string>(origOpen.keys());
   const sawOpen = () => { for (const k of openRows(current(PENDING_PATH)).keys()) everOpen.add(k); };
   // His answer or tap, from the link's records; read once more before refusing, since a tap logged
   // after the round's read is a reason to look again, not to refuse.
@@ -917,7 +933,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       const id = o.item, h = holds[id];
       if (h && h.holder !== sender) return refused(heldBy(id));
       const pend = current(PENDING_PATH);
-      const open = openRows(pend).has(id);
+      const pendOpen = openRows(pend), open = pendOpen.has(id);
       if (!h && open && sender !== "cain") return refused(`${id} is Cain's (nobody holds it); take it first`);
       if (store === undefined) store = readStore();
       if (store === null) return rejected(`${storeWhy(tree.read(COMMITMENTS_PATH), ctx.storeSeen)}; nothing is changed until it can be read`);
@@ -930,7 +946,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         if (o.due > addDays(today, FIRST_DATE_DAYS)) return rejected(`commit ${id}: due at most ${FIRST_DATE_DAYS} days out (${addDays(today, FIRST_DATE_DAYS)}); promise the next step, not the finish`);
         if (o.waits === "owner" && o.step.type !== "owner-answer") return rejected(`commit ${id}: a commitment waiting on the owner is his answer (owner-answer)`);
         if (o.waits === "assistant" && o.step.type === "owner-answer") return rejected(`commit ${id}: an owner answer waits on the owner`);
-        if (o.step.type === "gate-closed" && (o.step.gate === id || !openRows(pend).has(o.step.gate!)))
+        if (o.step.type === "gate-closed" && (o.step.gate === id || !pendOpen.has(o.step.gate!)))
           return rejected(`commit ${id}: its gate ${o.step.gate} isn't another open item in the record`);
         if (o.redates !== undefined) {
           const was = s.list.find((c) => c.id === o.redates);
@@ -963,7 +979,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
           if (e.type !== want) return rejected(`keep ${id}: ${c.id} promised ${c.step.type}, kept only with ${want ?? "no"} evidence`);
           if (e.type === "gate-closed") {
             const g = c.step.gate!;
-            if (openRows(pend).has(g) || !inDone(pend, g)) return rejected(`keep ${id}: its gate ${g} isn't closed in the record (a row in Done)`);
+            if (pendOpen.has(g) || !inDone(pend, g)) return rejected(`keep ${id}: its gate ${g} isn't closed in the record (a row in Done)`);
             gates.push({ c: c.id, item: id, gate: g });
             ev = { type: "gate-closed", gate: g };
           } else {
@@ -1065,7 +1081,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   // Commitments, once every op is in (docs/design/nothing-stalls.md, sections 1 and 2), judged on the
   // request's final record. Whenever the open list is written, every item that was open at any point
   // while planning (added or reopened in this request included) is checked.
-  const before = tree.read(PENDING_PATH), after = current(PENDING_PATH);
+  const after = current(PENDING_PATH);
   if (store !== undefined || writes.has(PENDING_PATH)) {
     if (store === undefined) store = readStore();
     const now = openRows(after);
@@ -1088,7 +1104,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       // Always an outstanding commitment: every open item this request touched that holds commitments
       // (every one, once the migration has written) still holds one. His release is never refused for
       // it: the keeper names an assistant commitment, due the next day in his time, to name the next.
-      const items = new Set([...changedRows(before, after), ...[...everOpen].filter((id) => now.has(id) && !openRows(before).has(id)),
+      const items = new Set([...changedBetween(origOpen, now), ...[...everOpen].filter((id) => now.has(id) && !origOpen.has(id)),
         ...(req.ops ?? []).filter((o: any) => ["commit", "keep", "commit-release"].includes(o.op)).map((o: any) => o.item as string)]);
       for (const id of items) {
         if (!now.has(id) || outstanding(id).length) continue;
