@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { TermsUnreadable, privacyCheck } from "../rootfs/opt/cain/review/core.ts";
-import { checkPublicText, isPrivateRemote, shown, unsigned } from "../tools/public-text-check.ts";
+import { checkPublicText, isPrivateRemote, pushRecords, shown, unsigned } from "../tools/public-text-check.ts";
 import { cleanEnv, sh } from "./rig.ts";
 
 const TOOLS = resolve(import.meta.dir, "../tools");
@@ -276,4 +276,23 @@ describe("golden: the review of 267, a signature hides only its own bytes and th
     for (const sig of [sshSig("file", ""), sshSig("Acme Corp", ""), sshSig("git", "Acme Corp")]) expect(unsigned(`Rel\n${sig}`)).toStartWith(`Rel\n${sig}`);
     for (const [ns, reserved] of [["Acme Corp", ""], ["git", "Acme Corp"]]) expect(check("m", unsigned(`Rel\n${sshSig(ns, reserved)}`))).toContain(term(2));
   });
+
+  test("3. the hook reads git's input strictly: four fields split by single spaces with real ids, or the push is refused", () => {
+    const [a, z] = ["a".repeat(40), "0".repeat(40)];
+    expect(pushRecords(`HEAD ${a} refs/heads/x ${z}\nrefs/tags/v1 ${"b".repeat(64)} refs/tags/v1 ${z}\n\n`)).toEqual([
+      { localRef: "HEAD", localSha: a, remoteRef: "refs/heads/x", remoteSha: z }, { localRef: "refs/tags/v1", localSha: "b".repeat(64), remoteRef: "refs/tags/v1", remoteSha: z }]);
+    const bad = [`HEAD\t${a}\trefs/heads/x\t${z}`, `HEAD  ${a} refs/heads/x ${z}`, `HEAD ${a} refs/heads/x ${z} `, ` HEAD ${a} refs/heads/x ${z}`, `HEAD ${a} refs/heads/x`,
+      `HEAD ${a} refs/heads/x ${z}\r`, `HEAD ${a.slice(1)} refs/heads/x ${z}`, `HEAD ${a.toUpperCase()} refs/heads/x ${z}`, `HEAD ${a} refs/heads/x\u00a0y ${z} extra`, " "];
+    for (const line of bad) {
+      expect(pushRecords(`HEAD ${a} refs/heads/ok ${z}\n${line}\n`)).toEqual({ error: expect.stringContaining("line 2 isn't <local ref> <object id> <remote ref> <object id>") });
+      const p = Bun.spawnSync([process.execPath, join(TOOLS, "record-prepush.ts"), "origin", "/elsewhere/notes.git"], { stdin: Buffer.from(`${line}\n`), env: cleanEnv() });
+      expect(p.exitCode).toBe(1);
+      expect(p.stderr.toString()).toContain("push refused: git's push input line 1 isn't <local ref>");
+    }
+    // A ref name with a non-breaking space is one field, so the term after it is read.
+    const h = hookRig();
+    refused(h.push("origin", "HEAD:refs/heads/claude/fix\u00a0zorblax7"), "the branch name: private term on line 4 of the list");
+    expect(h.pushed()).toEqual(["refs/heads/main"]);
+    h.done();
+  }, 60_000);
 });

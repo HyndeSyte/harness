@@ -253,18 +253,37 @@ export function tagTexts(cwd: string, sha: string): PublicText[] | { error: stri
   return { error: `the tag ${sha.slice(0, 10)} points through too many tags` };
 }
 
+// git's pre-push input, read strictly: each non-empty line is exactly four fields split on single ASCII spaces,
+// <local ref> <local object id> <remote ref> <remote object id>, each id 40 or 64 lowercase hex digits. Any other
+// shape (a tab, a doubled or trailing space, a missing field, a short id) is an error the hook refuses on: a field is
+// never guessed at, so a ref name holding other whitespace stays whole.
+export type PushRecord = { localRef: string; localSha: string; remoteRef: string; remoteSha: string };
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export function pushRecords(input: string): PushRecord[] | { error: string } {
+  const out: PushRecord[] = [];
+  const lines = input.split("\n");
+  for (const [n, line] of lines.entries()) {
+    if (line === "") continue;
+    const f = line.split(" ");
+    if (f.length !== 4 || !f[0] || !f[2] || !OBJECT_ID.test(f[1]) || !OBJECT_ID.test(f[3]))
+      return { error: `git's push input line ${n + 1} isn't <local ref> <object id> <remote ref> <object id>, four fields split by single spaces, so what this push would make public can't be read` };
+    out.push({ localRef: f[0], localSha: f[1], remoteRef: f[2], remoteSha: f[3] });
+  }
+  return out;
+}
+
 // What a push is about to publish: each ref name, each annotated tag's text, and every commit not known to be on the
 // destination. Known there means only the remote's own shas on this push's lines and, for a push by a remote's name
 // whose fetch URL and one push URL are both the URL git passes, its tracking refs. A push by address, to an unknown
 // name, or to a remote that fetches from elsewhere has every commit checked; a commit on a private mirror is never
 // taken as public. A deletion publishes nothing.
-export function pushTexts(cwd: string, remote: string, url: string, lines: string[]): PublicText[] | { error: string } {
+export function pushTexts(cwd: string, remote: string, url: string, records: PushRecord[]): PublicText[] | { error: string } {
   const git = (args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8", timeout: 60_000 });
   const urls = (...a: string[]) => { const g = git(["remote", "get-url", ...a, "--", remote]); return g.status === 0 ? String(g.stdout).split("\n").filter(Boolean) : []; };
   const named = remote !== url && /^[A-Za-z0-9._-]+$/.test(remote) && !remote.startsWith(".")
     && git(["config", "--get", `remote.${remote}.url`]).status === 0
     && urls().join("\n") === url && urls("--push", "--all").join("\n") === url;
-  const refs = lines.map((l) => l.trim().split(/\s+/)).filter((f) => f.length >= 4 && f[2]);
+  const refs = records.map((r) => [r.localRef, r.localSha, r.remoteRef, r.remoteSha]);
   const known = [...new Set(refs.map((f) => f[3]).filter((sha) => /^[0-9a-f]{40,64}$/.test(sha) && !/^0+$/.test(sha)
     && git(["cat-file", "-e", sha]).status === 0))];
   const not = [...known, ...(named ? [`--glob=refs/remotes/${remote}/*`] : [])];

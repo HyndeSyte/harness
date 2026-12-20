@@ -15,11 +15,15 @@
 //          PUBLIC_TEXT_PRIVATE_REMOTE (private remotes' whole URLs, not checked; default the record)
 //
 // Dane pushing by hand from a terminal has no session id: git push --no-verify skips it.
+import { pushRecords } from "./public-text-check.ts";
 import { clone, fetch, holdsAt, sessionOf } from "./record-lib.ts";
 
 const refuse = (why: string): never => { console.error(`push refused: ${why}`); process.exit(1); };
 const url = process.argv[3] ?? "";
-const lines = (await Bun.stdin.text()).split("\n");
+// git's input, read strictly before anything else: a line of any other shape refuses the push.
+const parsed = pushRecords(await Bun.stdin.text());
+if ("error" in parsed) refuse(parsed.error);
+const records = parsed as Exclude<typeof parsed, { error: string }>;
 
 // The privacy check of what this push makes public besides its files (public-text-check.ts), before the hold guard
 // so none of its early exits skips it. Unset PUBLIC_TEXT_TERMS: not loaded. Set but blank, or a list that is missing
@@ -32,7 +36,7 @@ if (termsFile !== undefined) {
   if (exempt !== true) {
     if (!termsFile.trim())
       refuse("PUBLIC_TEXT_TERMS is set but empty, so it names no private-terms list and what this push makes public can't be checked. Set it to the list's path, or unset it to push without the check.");
-    const texts = pushTexts(process.cwd(), process.argv[2] ?? "", url, lines);
+    const texts = pushTexts(process.cwd(), process.argv[2] ?? "", url, records);
     const found = Array.isArray(texts) ? checkPublicText(texts, readTerms(termsFile)) : [texts.error];
     if (found.length) refuse(`what this push would make public didn't pass the privacy check: ${found.join("; ")}. Reword it with a stand-in (he, the owner, an invented name) and push again.`);
   }
@@ -53,9 +57,7 @@ const holds = holdsAt(rec);
 const me = `laptop:${session}`;
 const mine = new Set(Object.values(holds).filter((h) => h.holder === me).flatMap((h) => h.branches));
 const problems: string[] = [];
-for (const line of lines) {
-  const remoteRef = line.trim().split(/\s+/)[2];
-  if (!remoteRef) continue;
+for (const { remoteRef } of records) {
   const branch = remoteRef.startsWith("refs/heads/") ? remoteRef.slice("refs/heads/".length) : null;
   if (!branch) { problems.push(`${remoteRef} isn't a branch; a session pushes only branches it holds`); continue; }
   if (mine.has(branch)) continue;
