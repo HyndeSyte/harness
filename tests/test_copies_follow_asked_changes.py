@@ -822,3 +822,42 @@ def test_an_exact_expectation_with_no_end_to_read_is_unverified(m):
     assert m.cc._shows(e, [f], "Family")
     assert m.cc._shows({k: v for k, v in e.items() if k != "exact"}, [f], "Family") == ""
     assert m.cc._shows(dict(e, end=None), [f], "Family")
+
+
+# 4. A linked copy that can't be found is said, and so is one an unfinished move left at its old time.
+
+def test_a_linked_copy_moved_by_hand_to_another_day_is_said_to_be_left(m):
+    on_gmail(m)
+    on_family(m, at(14, day=13), at(15, day=13))                       # out of the read
+    m.cc._link(EVENT, COPY_UID)
+    out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert out["status"] == "executed" and m.gmail_times(EVENT) == ("16:00", "17:30"), out
+    assert not on_fam(m) and "couldn't confirm your copy" in out["said"], out
+
+
+def test_a_removal_says_a_linked_copy_it_cant_find_was_left(m):
+    on_gmail(m)
+    on_family(m, at(14, day=13), at(15, day=13))
+    m.cc._link(EVENT, COPY_UID)
+    out = hand(m, m.he_says("Event A is cancelled"), change("gmail", "remove", "Event A"))
+    assert m.gmail.events[EVENT]["status"] == "cancelled" and not on_fam(m), out
+    assert "couldn't confirm your copy" in (out["said"] + " ".join(m.seen())), out
+
+
+def test_a_move_elsewhere_after_an_unfinished_one_says_the_copy_is_still_at_its_old_time(m):
+    half_moved_to_tomorrow(m)
+    writes = on_fam(m)
+    out = hand(m, m.he_says("move Event A to 6 tomorrow"), dict(TOMORROW, dates="2026-11-12",
+               start=at(18, day=12).isoformat(), end=at(19, day=12).isoformat()))
+    assert out["status"] == "executed" and on_fam(m) == writes, out
+    assert "still at its old time" in out["said"], out
+    assert family_times(m) == ("14:00", "15:00")
+
+
+def test_a_copy_that_follows_says_nothing_of_being_left_behind(m):
+    on_gmail(m)
+    on_family(m)
+    m.cc._link(EVENT, COPY_UID)
+    out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert family_times(m) == ("16:00", "17:30"), out
+    assert "couldn't confirm" not in out["said"] and "old time" not in out["said"], out

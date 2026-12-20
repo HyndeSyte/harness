@@ -7497,6 +7497,8 @@ class CalendarChange:
         if op == "remove":
             parts, said_here = self._plan_remove(c["title"], days, chosen, first + rest, unreadable, unread, one=one)
             said_here += [w for p in parts if p.found is not None for w in self._pair_notes(p.found)]
+            if pair:
+                said_here += [w for p in parts if p.found is not None for w in self._unseen_notes(p.found, first + rest)]
             if pinned:
                 # Round 2: an event picked by its id always comes on a card, never on a path with no tap.
                 for part in parts:
@@ -7515,13 +7517,15 @@ class CalendarChange:
         # 0.28.9: a copy is in step only at the same start and the same end (a change of length alone leaves it behind).
         behind = [x for x in hit.copies
                   if not (_same_start(x.start, start) and x.end is not None and _same_start(x.end, end))]
-        twins = self._pair_notes(hit)
+        twins, said = self._pair_notes(hit), []
         if hit.calendar == "gmail" and there and one:
             # Review round 1: a copy an earlier move of his left on another day, fetched where that move found it.
             more, said = self._held_copies(hit, start, end, first + rest)
             hit.copies += more
             behind += more
             twins += said
+        if hit.calendar == "gmail" and pair:
+            twins += self._unseen_notes(hit, first + rest, quiet=bool(said))
         if there and not behind:
             # Already at that time (0.24.0, fourth round): the current time is checked again at the
             # apply, so a move that landed already (late, or before a card offering it again was
@@ -7585,6 +7589,31 @@ class CalendarChange:
         if g.left and not g.twins:
             why = self.LEFT_WORDS.get(g.left, "I couldn't be sure it is still that copy")
             out.append(f"Your copy of \u201c{_safe(g.title)}\u201d on Family was left where it is: {why}.")
+        return out
+
+    def _unseen_notes(self, g: Found, pool: list[Found], quiet: bool = False) -> list[str]:
+        """Review round 2: what the change says of a copy tied to Gmail event `g` that it doesn't act on and the read
+        didn't show (`pool`, the Family events read, and every copy paired in it). An unfinished move of this App's
+        meant to take a copy along and this change doesn't move it: the copy is still at its old time. Else a stored
+        link names a copy not among them (moved by hand to another day, out of the read): it couldn't be confirmed
+        and was left. `quiet`: something was said of its copies already, so the unfinished move isn't said twice."""
+        if g.calendar != "gmail" or not isinstance(g.raw, dict):
+            return []
+        gid = str(g.raw.get("id") or "")
+        if not gid:
+            return []
+        acted = {c.series for c in g.copies}
+        seen = {f.series for f in pool if f.calendar == "family"} | {c.series for x in pool for c in x.copies}
+        held = {x["uid"] for x in self._unfinished_moves() if x["gid"] == gid} - acted
+        out = []
+        title = _safe(g.title)
+        if held and not quiet:
+            out.append(f"Your copy of \u201c{title}\u201d on Family is still at its old time: an earlier change of "
+                       "yours didn't move it, and this one doesn't either.")
+        uid = self._link_rows().get(gid, "")
+        if uid and uid not in acted and uid not in seen and uid not in held:
+            out.append(f"I couldn't confirm your copy of \u201c{title}\u201d on Family, so I left it: it isn't on the "
+                       "day I read.")
         return out
 
     @staticmethod
