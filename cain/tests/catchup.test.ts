@@ -181,3 +181,48 @@ describe("clashes, read with git before landing", () => {
       "HyndeSyte/harness", [{ pr: pr(1), head: A }, { pr: pr(2), head: B }])).toBeNull();
   }, 30_000);
 });
+
+// Review round 1, point 1: every branch of keeper.sh change answers for itself; none falls through to the refusal.
+describe("each change command answers for itself", () => {
+  const fresh = () => { const now = { t: Date.UTC(2026, 11, 20, 15) }; return { now, ...waitingAt({ now }) }; };
+  test("ready", async () => {
+    const { w } = fresh();
+    expect(await w.command({ what: "ready", pr: pr(6), head: SHA1 })).toMatchObject({ status: "ok", said: expect.stringContaining("Kept: ready") });
+  });
+  test("start", async () => {
+    const { w } = fresh();
+    expect((await w.command({ what: "start", pr: pr(6) })).status).not.toBe("refused");
+  });
+  test("end ok and end failed", async () => {
+    const { w } = fresh();
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    await w.command({ what: "start", pr: pr(6) });
+    expect(await w.command({ what: "end", pr: pr(6), result: "ok", head: SHA2 })).toMatchObject({ status: "ok", said: expect.stringContaining("Kept: caught up") });
+    await w.command({ what: "start", pr: pr(6) });
+    const f = await w.command({ what: "end", pr: pr(6), result: "failed", why: "a clash" });
+    expect(f.status).toBe("ok");
+    expect(f.said).toMatch(/^Kept: its catch-up failed\. Tell Dane now, in one line, that #6 couldn't catch up with main \(a clash\) and what you do next: .+\.$/);
+  });
+  test("installed", async () => {
+    const { w } = fresh();
+    expect(await w.command({ what: "installed", pr: pr(6) })).toEqual({ status: "ok", said: "Kept: installed." });
+  });
+  test("held answers with the line for the owner, and a repeated held writes one line", async () => {
+    const { w, log } = fresh();
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    const one = await w.command({ what: "held", pr: pr(6), why: "a serious finding" });
+    expect(one.status).toBe("ok");
+    expect(one.said).toContain("Tell Dane now, in one line, that #6 is held");
+    const two = await w.command({ what: "held", pr: pr(6), why: "a serious finding" });
+    expect(two).toEqual(one);
+    expect(log.read().filter((l) => l.event === "held")).toHaveLength(1);
+  });
+  test("drop", async () => {
+    const { w } = fresh();
+    expect(await w.command({ what: "drop", pr: pr(6) })).toEqual({ status: "ok", said: "Kept: no longer waiting." });
+  });
+  test("anything else is refused by name", async () => {
+    const { w } = fresh();
+    expect((await w.command({ what: "nope", pr: pr(6) })).said).toContain("takes ready, start, end");
+  });
+});

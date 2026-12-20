@@ -23,7 +23,7 @@ const SHA = /^[0-9a-f]{40}$/;
 const BRANCH = /^claude\/[A-Za-z0-9._-]+$/;
 
 // One change as its lines leave it. waiting: made ready or carded, and not landed, held or dropped since.
-export type Change = { pr: string; head?: string; branch?: string; waiting: boolean; ready?: number; card?: number; tapped?: number;
+export type Change = { pr: string; head?: string; branch?: string; waiting: boolean; state?: "waiting" | "held" | "dropped" | "landed"; ready?: number; card?: number; tapped?: number;
   landed?: number; installed?: number; held?: number; run?: { start: number; end?: number; result?: "ok" | "failed"; why?: string };
   caughtUp?: number };
 
@@ -67,10 +67,10 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
     changes.set(l.pr, c);
     if (l.head && (l.event !== "end" || l.result === "ok")) c.head = l.head;
     if (l.branch) c.branch = l.branch;
-    if (l.event === "ready" || l.event === "card") { c.waiting = true; c[l.event] = t; }
+    if (l.event === "ready" || l.event === "card") { c.waiting = true; c.state = "waiting"; c[l.event] = t; }
     else if (l.event === "tapped" || l.event === "installed") c[l.event] = t;
     else if (l.event === "landed" || l.event === "held" || l.event === "drop") {
-      c.waiting = false; if (l.event !== "drop") c[l.event] = t; c.run = c.run && !c.run.end ? { ...c.run, end: t } : c.run;
+      c.waiting = false; c.state = l.event === "drop" ? "dropped" : l.event; if (l.event !== "drop") c[l.event] = t; c.run = c.run && !c.run.end ? { ...c.run, end: t } : c.run;
     } else if (l.event === "start") { c.waiting = true; c.run = { start: t }; }
     else if (l.event === "end" && c.run && !c.run.end) {
       c.run = { ...c.run, end: t, result: l.result, ...(l.why ? { why: l.why } : {}) };
@@ -221,48 +221,57 @@ export class Waiting {
     const c = changes.get(pr);
     const keep = (l: Partial<Line>) => this.d.log.add({ at: new Date(now).toISOString(), pr, ...l } as Line);
     try {
-      if (what === "ready") {
-        if (!head) return { status: "refused", said: "ready takes --head, the head its review stands for" };
-        keep({ event: "ready", ...extra });
-        const others = [...changes.values()].filter((x) => x.waiting && x.pr !== pr);
-        const found = await this.clashed([{ pr, head, waiting: true }, ...others]);
-        const mine = (found ?? []).filter((x) => x.a === pr || x.b === pr);
-        const ranked = order([{ pr, head, waiting: true, ready: now }, ...others], this.d.atCap).map((x) => x.pr);
-        return { status: "ok", said: `Kept: ready for its card.${mine.length ? ` Clashes: ${mine.map((x) => clashWords(x, ranked.indexOf(x.a) < ranked.indexOf(x.b) ? x.a : x.b)).join("; ")}.` : ""}${found === null ? " Whether it clashes with the other waiting changes couldn't be read with git; it is read again before its card." : ""}` };
+      switch (what) {
+        case "ready": {
+          if (!head) return { status: "refused", said: "ready takes --head, the head its review stands for" };
+          keep({ event: "ready", ...extra });
+          const others = [...changes.values()].filter((x) => x.waiting && x.pr !== pr);
+          const found = await this.clashed([{ pr, head, waiting: true }, ...others]);
+          const mine = (found ?? []).filter((x) => x.a === pr || x.b === pr);
+          const ranked = order([{ pr, head, waiting: true, ready: now }, ...others], this.d.atCap).map((x) => x.pr);
+          return { status: "ok", said: `Kept: ready for its card.${mine.length ? ` Clashes: ${mine.map((x) => clashWords(x, ranked.indexOf(x.a) < ranked.indexOf(x.b) ? x.a : x.b)).join("; ")}.` : ""}${found === null ? " Whether it clashes with the other waiting changes couldn't be read with git; it is read again before its card." : ""}` };
+        }
+        case "start": {
+          const busy = [...changes.values()].filter((x) => x.pr !== pr && running(x, now));
+          if (c && running(c, now)) return { status: "ok", said: `Its catch-up already runs, since ${new Date(c.run!.start).toISOString()}.` };
+          if (busy.length >= CATCHUPS_AT_ONCE)
+            return { status: "refused", said: `${busy.length} catch-ups run now (${busy.map((x) => x.pr).join(", ")}): start this one when one of them ends; that end's answer names it.` };
+          keep({ event: "start", ...extra });
+          return { status: "ok", said: "Kept: its catch-up started. Run its Build now." };
+        }
+        case "end": {
+          const result = b?.result === "ok" || b?.result === "failed" ? b.result : null;
+          if (!result) return { status: "refused", said: "end takes --result ok or --result failed" };
+          if (!c?.run || c.run.end) return { status: "refused", said: "no catch-up of it runs: start one first with keeper.sh change start" };
+          if (result === "ok" && !head) return { status: "refused", said: "an ok end takes --head, the caught-up head" };
+          if (result === "failed" && !why) return { status: "refused", said: "a failed end takes --why, in a few plain words" };
+          keep({ event: "end", result, ...extra, ...(why ? { why } : {}) });
+          const after = this.state();
+          const next = order([...after.changes.values()].filter((x) => behind(x, after.moved) && !running(x, now) && x.pr !== pr), this.d.atCap)[0];
+          const nextLine = next ? ` Start the next catch-up now: ${next.pr}${next.branch ? ` on ${next.branch}` : ""}.` : "";
+          if (result === "ok") return { status: "ok", said: `Kept: caught up at ${head}. Show its card on its newest review once its checks pass.${nextLine}` };
+          const capped = this.d.atCap(pr) === true;
+          const step = capped
+            ? "it is at its review round cap, so a merge by hand can't be reviewed again: it stays held until a cut of the clashing part passes its cut check (Outside reviews), and nothing is his to do"
+            : "a Build on its branch merges main by hand, then it gets a fix-only review round before its card; nothing is his to do";
+          return { status: "ok", said: `Kept: its catch-up failed. Tell Dane now, in one line, that ${short(pr)} couldn't catch up with main (${why}) and what you do next: ${step}.${nextLine}` };
+        }
+        case "installed":
+          keep({ event: "installed", ...extra });
+          return { status: "ok", said: "Kept: installed." };
+        case "held": {
+          if (!why) return { status: "refused", said: "held takes --why, in a few plain words" };
+          // Held already, with nothing since that made it wait again: the line is said again, nothing is written twice.
+          if (c?.state !== "held") keep({ event: "held", ...extra, why });
+          return { status: "ok", said: `Kept: held. Tell Dane now, in one line, that ${short(pr)} is held at its review round cap (${why}) and what happens next: a cut of what the finding is about, as a Build, and one cut check (Outside reviews); nothing is his to do.` };
+        }
+        case "drop":
+          keep({ event: "drop", ...(why ? { why } : {}) });
+          return { status: "ok", said: "Kept: no longer waiting." };
+        default:
+          return { status: "refused", said: "keeper.sh change takes ready, start, end, installed, held, drop or show" };
       }
-      if (what === "start") {
-        const busy = [...changes.values()].filter((x) => x.pr !== pr && running(x, now));
-        if (c && running(c, now)) return { status: "ok", said: `Its catch-up already runs, since ${new Date(c.run!.start).toISOString()}.` };
-        if (busy.length >= CATCHUPS_AT_ONCE)
-          return { status: "refused", said: `${busy.length} catch-ups run now (${busy.map((x) => x.pr).join(", ")}): start this one when one of them ends; that end's answer names it.` };
-        keep({ event: "start", ...extra });
-        return { status: "ok", said: "Kept: its catch-up started. Run its Build now." };
-      }
-      if (what === "end") {
-        const result = b?.result === "ok" || b?.result === "failed" ? b.result : null;
-        if (!result) return { status: "refused", said: "end takes --result ok or --result failed" };
-        if (!c?.run || c.run.end) return { status: "refused", said: "no catch-up of it runs: start one first with keeper.sh change start" };
-        if (result === "ok" && !head) return { status: "refused", said: "an ok end takes --head, the caught-up head" };
-        if (result === "failed" && !why) return { status: "refused", said: "a failed end takes --why, in a few plain words" };
-        keep({ event: "end", result, ...extra, ...(why ? { why } : {}) });
-        const after = this.state();
-        const next = order([...after.changes.values()].filter((x) => behind(x, after.moved) && !running(x, now) && x.pr !== pr), this.d.atCap)[0];
-        const nextLine = next ? ` Start the next catch-up now: ${next.pr}${next.branch ? ` on ${next.branch}` : ""}.` : "";
-        if (result === "ok") return { status: "ok", said: `Kept: caught up at ${head}. Show its card on its newest review once its checks pass.${nextLine}` };
-        const capped = this.d.atCap(pr) === true;
-        return { status: "ok", said: `Kept: its catch-up failed. Tell Dane now, in one line, that ${short(pr)} couldn't catch up with main (${why}) and what you do next: ${capped
-          ? "it is at its review round cap, so a merge by hand can't be reviewed again: it stays held until a cut of the clashing part passes its cut check (Outside reviews), and nothing is his to do"
-          : "a Build on its branch merges main by hand, then it gets a fix-only review round before its card; nothing is his to do"}.${nextLine}` };
-      }
-      if (what === "installed") { keep({ event: "installed", ...extra }); return { status: "ok", said: "Kept: installed." }; }
-      if (what === "held") {
-        if (!why) return { status: "refused", said: "held takes --why, in a few plain words" };
-        keep({ event: "held", ...extra, why });
-        return { status: "ok", said: `Kept: held. Tell Dane now, in one line, that ${short(pr)} is held at its review round cap (${why}) and what happens next: a cut of what the finding is about, as a Build, and one cut check (Outside reviews); nothing is his to do.` };
-      }
-      if (what === "drop") { keep({ event: "drop", ...(why ? { why } : {}) }); return { status: "ok", said: "Kept: no longer waiting." };}
     } catch (e) { return { status: "error", said: `the link couldn't keep it (${String(e).slice(0, 80)}): try again in a minute` }; }
-    return { status: "refused", said: "keeper.sh change takes ready, start, end, installed, held, drop or show" };
   }
 
   // Each change's times, newest first, with how long each wait took: the measure of where changes wait.
