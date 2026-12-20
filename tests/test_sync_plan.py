@@ -806,6 +806,74 @@ def test_legs_keep_a_runs_way_home_and_an_events_drive_back_when_the_way_there_h
         assert [(w.role, w.start, w.end) for w in out.wants.values()] == [(role, start, end + timedelta(minutes=15))]
 
 
+def _minutes(spans):
+    out = set()
+    for s, e in spans:
+        while s < e:
+            out.add(s)
+            s += timedelta(minutes=1)
+    return out
+
+
+def _main_and_this(personal, family, classes, drive, now=DEC_14):
+    """The run and drive blocks (every calendar) of main's planner (the installed release, read from git) and this one."""
+    from test_sync_plan_fuzz import _main_planner
+    from harness import sync_plan as this
+    got = []
+    for module in (_main_planner(), this):
+        world = module.World(list(personal), list(family), dict(classes), frozenset(), CFG, now, frozenset())
+        p = module.plan(world, drive=drive, place=PLACES.get)
+        got.append((p, sorted((w.start, w.end) for w in p.wants.values()
+                              if w.role in (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK))))
+    return got
+
+
+def test_a_run_whose_way_there_is_unknown_keeps_its_drive_home_up_to_something_at_home():
+    """Review round 1, 1: the drive to the school isn't known, the drive home from it is. In a gap he'd go straight on
+    from the drop-off, a delivery at home sends him by home: the drop-off's block is its drive home alone, from the
+    drop-off up to the delivery, so nothing main covered shows free, and the unknown drive is still said."""
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    parcel = mine("h", "Parcel delivery", at(16, 8, 35), at(16, 8, 40), HOME)
+    pt = mine("pt", "PT", at(16, 8, 55), at(16, 9, 30), CLINIC)
+    one_way = {(SCHOOL, HOME): 30, (HOME, CLINIC): 30, (CLINIC, HOME): 30, (SCHOOL, CLINIC): 20,
+               (CLINIC, SCHOOL): 20}
+    drive = lambda a, b: one_way.get((a, b))                            # noqa: E731
+    (_, then), (p, now) = _main_and_this([parcel, pt], [school], {school.key: "school"}, drive)
+    home = [(parcel.start.astimezone(UTC), parcel.end.astimezone(UTC))]
+    assert not _minutes(then) - _minutes(now + home), (then, now)
+    assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(16, 8), at(16, 8, 35))
+    assert span(p, k(DRIVE_THERE, pt, "there")) == (at(16, 8, 40), at(16, 8, 55))
+    assert f"{UNPLACED}|{school.key}" in p.issues                      # no way to the school yet: said
+    assert f"{IMPOSSIBLE}|{pt.key}" in p.issues                         # 15 minutes from the delivery, the drive is 30
+
+
+@pytest.mark.parametrize("pickup", [False, True])
+def test_a_run_its_way_there_cant_be_made_keeps_its_drive_home_up_to_something_at_home(pickup):
+    """Review round 1, 1, at _chain: the run can't be reached from the stop before it (plan() gives such a run to the
+    other parent, so this calls _chain itself). Its drive home is drawn alone, from its moment up to the delivery."""
+    from harness import sync_plan as sp
+    school = fam("s", "School", at(16, 8), at(16, 8))
+    gym = mine("g", "Gym", at(16, 7), at(16, 7, 55), GYM)
+    parcel = mine("h", "Parcel delivery", at(16, 8, 35), at(16, 8, 40), HOME)
+    pt = mine("pt", "PT", at(16, 8, 55), at(16, 9, 30), CLINIC)
+    drives = {**DRIVES, frozenset({GYM, SCHOOL}): 30, frozenset({SCHOOL, HOME}): 30, frozenset({HOME, CLINIC}): 30,
+              frozenset({SCHOOL, CLINIC}): 20}
+    u = lambda x: x.astimezone(UTC)                                     # noqa: E731
+    kind, role, leg, what = ((sp.PICK, SCHOOL_PICK, "pick", "the school pickup") if pickup
+                             else (sp.DROP, SCHOOL_DROP, "drop", "the school drop-off"))
+    stops = [sp._Stop(sp.EVENT, u(gym.start), u(gym.end), GYM, gym, "Gym"),
+             sp._Stop(kind, u(at(16, 8)), u(at(16, 8)), SCHOOL, school, what),
+             sp._Stop(sp.EVENT, u(pt.start), u(pt.end), CLINIC, pt, "PT")]
+    out = sp.Plan()
+    sp._chain(stops, sp._Issues(out, DEC_14, Z), HOME, lambda a, b: drives.get(frozenset({a, b})),
+              [(u(parcel.start), u(parcel.end), parcel)])
+    for stop in stops:
+        sp._legs(out, stop, Z)
+    assert stops[1].there == sp._FAIL
+    assert span(out, k(role, school, leg)) == (at(16, 8), at(16, 8, 35))
+    assert f"{IMPOSSIBLE}|{school.key}" in out.issues                  # the 5 minutes from the gym: said
+
+
 SUNDAY_NIGHT = Cfg(name="Dane", tz=TZ, home=HOME, work_days=frozenset({6}), work_start=time(0),
                    work_end=time(1, 30), school_place=SCHOOL)
 

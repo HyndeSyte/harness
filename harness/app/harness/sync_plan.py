@@ -498,10 +498,16 @@ def _legs(out: Plan, stop: _Stop, zone: ZoneInfo) -> None:
             put(DRIVE_THERE, "there", THERE_TITLE, before(stop.start, stop.there), stop.start)
         if stop.back > 0:
             put(DRIVE_BACK, "back", BACK_TITLE, stop.end, after(stop.end, stop.back))
-    elif stop.kind == DROP:
-        if stop.there != _FAIL:                            # a way home not known yet still leaves the way there
-            put(SCHOOL_DROP, "drop", DROP_TITLE, before(stop.start, stop.there), after(stop.start, max(0, stop.back)))
-    elif stop.there != _FAIL and (stop.back != _FAIL or stop.since is not None):
+    elif stop.there == _FAIL:
+        if stop.cap is not None and stop.back > 0:
+            # No way there (said), but a gap split for something at home gave it a way home: that alone is drawn,
+            # from the run's moment up to what he has at home (review round 1 of 0.28.9).
+            moment = stop.start if stop.kind == DROP else stop.end
+            put(_RUN_ROLE[stop.kind], _RUN_LEG[stop.kind], DROP_TITLE if stop.kind == DROP else PICK_TITLE,
+                moment, after(moment, stop.back))
+    elif stop.kind == DROP:                                # a way home not known yet still leaves the way there
+        put(SCHOOL_DROP, "drop", DROP_TITLE, before(stop.start, stop.there), after(stop.start, max(0, stop.back)))
+    elif stop.back != _FAIL or stop.since is not None:
         # A pickup that holds a whole gap keeps it though its way on fails: that gap is his drive to it (0.28.9).
         put(SCHOOL_PICK, "pick", PICK_TITLE, before(stop.end, stop.there), after(stop.end, max(0, stop.back)))
 
