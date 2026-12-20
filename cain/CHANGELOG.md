@@ -2,12 +2,13 @@
 
 ## 0.32.0
 
-- "Nothing stalls", gates open safely. When an item that others wait on closes, the record keeper now records how it ended (done, cancelled, failed, decided yes, decided no, delivered), and each waiting item says which ending it needs.
-- An item waiting on it moves on only when every item it waits on ended the way it needs. Then the keeper marks those waits as met by itself, gives the item a dated promise to name its next step (eight days out), and lists it for the morning message, all such items together.
-- If the ending is not the one needed (cancelled, failed, a decision of no), the waiting item is marked Blocked with a note on it saying which item and which ending. It is never treated as ready, and it keeps its promises and their dates.
-- Nothing opens on a guess: an item others wait on can no longer close without its ending recorded, by any route, and one that closed before this with no ending recorded counts as Blocked, with the reason said. If the keeper cannot read its own record of endings, it refuses to close anything until it can.
-- Closing an item that is already closed changes nothing and runs nothing twice.
-- Not in this version: undoing a close, and showing these lines in your morning message and on your site.
+- "Nothing stalls", gates open safely. When an item that others wait on closes, the record keeper now records how it ended (done, cancelled, failed, decided yes, decided no, delivered), and each new wait says which ending it needs.
+- An item waiting on others moves on only when every item it waits on closed the way it needs. Then the keeper marks those waits as met by itself, gives the item a dated promise to name its next step (eight days out), and leaves a note on it.
+- If an ending is not the one needed (cancelled, failed, a decision of no), the waiting item is marked Blocked with a note on it saying which item and which ending. It is never treated as ready, and it keeps its promises and their dates.
+- Waits made before this version still move on when the item they wait on closes, however it ended. An item that closed before endings were recorded leaves what waits on it Blocked, with a note saying so once; your tap on Cain's question about how it ended records the ending and lets them move on.
+- Nothing opens on a guess: an item others wait on can't close without its ending recorded, by any route, and if the keeper can't read its own record of endings it refuses to close anything until it can.
+- Closing an item that is already closed changes nothing; naming a different ending then is refused.
+- Not in this version: undoing a close, and the morning digest that will list these moves (the keeper queues them for it; until it is built, the notes on each item are where they show).
 
 ## 0.31.1
 

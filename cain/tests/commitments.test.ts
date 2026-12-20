@@ -4,8 +4,9 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { COMMITMENTS_PATH, PENDING_PATH, commitmentState, doneId, inDone, migrationDryRun, nextBy, waitsOnOwner, okDay, overdue, parseCommitments, parseRequest, plan, rowHash,
+import { COMMITMENTS_PATH, PENDING_PATH, commitmentState, notesPath, doneId, inDone, migrationDryRun, nextBy, waitsOnOwner, okDay, overdue, parseCommitments, parseRequest, plan, rowHash,
   type Commitment, type Commitments, type LinkRecords, type Tree } from "../rootfs/opt/cain/record/core.ts";
+import { gateDigest } from "../rootfs/opt/cain/record/gates.ts";
 import { blobSha, cycle, gitFileAt, migrateDryRunText, overdueLines } from "../rootfs/opt/cain/record/main.ts";
 import { A, PENDING, rig, sh } from "./rig.ts";
 const sh0 = (cmd: string[]) => sh(cmd, tmpdir());
@@ -124,11 +125,17 @@ describe("section 2: kept only with evidence the keeper checks itself", () => {
     const keepIt = { op: "keep", item: "P44", commitment: "K1", evidence: { type: "gate-closed" } };
     expect(run([keepIt], f).reason).toContain("isn't closed");
     // Closed in the same request, before the keep: the record as it then stands shows it.
-    // Since section 5 (gates.test.ts) the close carries the outcome the commitment needs.
-    expect(run([{ op: "row-close", item: "P33", evidence: "x" }, keepIt], f).reason).toContain("no recorded outcome");
+    // Since section 5 (gates.test.ts) the close carries its outcome: a commitment kept in the same request
+    // still makes P33 a gate.
+    expect(run([{ op: "row-close", item: "P33", evidence: "x" }, keepIt], f).reason).toContain("P33 is a gate (P44 waits on it)");
     const ok = run([{ op: "row-close", item: "P33", evidence: "x", outcome: "done" }, keepIt], f);
     expect(ok.state).toBe("ok");
-    expect(written(ok).list[0]).toMatchObject({ state: "kept", kept: { evidence: { type: "gate-closed", gate: "P33" }, late: false } });
+    expect(written(ok).list[0]).toMatchObject({ state: "kept", kept: { evidence: { type: "gate-closed", gate: "P33", outcome: "done" }, late: false } });
+    // The explicit keep never hides P44 from section 5: the keeper still names its next step, notes it and
+    // queues it for the digest, as it does when it keeps the commitment itself.
+    expect(written(ok).list[2]).toMatchObject({ id: "K3", item: "P44", step: { type: "next-named" }, by: "keeper", state: "outstanding" });
+    expect(ok.writes.get(notesPath("P44"))).toContain("| keeper | Unblocked:");
+    expect(gateDigest(written(ok)).opened).toEqual(["P44"]);
   });
 
   test("an owner answer: the link's record of his tap or his message on an ask about the item", () => {
