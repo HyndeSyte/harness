@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.28.10
+
+- **A date from your mail that's already on your calendar gets no card.** Before a card asks whether a date from your mail goes on Family, Harness reads your Gmail calendar and Family. If something there starts within 15 minutes of it and shares a real word of its name (words like appt, appointment, session and with, and a "Dane - " at the front, don't count), there's no card. Your own events, your Family copies and Harness's own blocks all count.
+- **Apply checks again first.** A tap on Apply, or a reply in words that would add it, reads both calendars again. If it's there by then, nothing is added, the card's buttons come off, and one line says it's already on your calendar, naming the event and the calendar it's on.
+- **A card goes quiet when you add the event yourself.** If the same event turns up on your calendars while its card is still waiting, the card's buttons come off with that same one line.
+- **No guessing whose it is.** When the email doesn't say whose a date is, the card says just that. It no longer suggests the kids' school or a coach.
+- **"It's for me" makes it your own appointment, not a Family event from the mail.** Replying to the card that it's yours ("it's for me", "that's mine", "mine") puts it on your Gmail calendar with a Family copy titled "Dane - " and a short title, read back as usual. It never adds a Family event titled from the email.
+
 ## 0.28.9
 
 - **A tight gap between two stops is one drive block, with nothing in it showing free.** When there is time to drive home and out again but not for the two drive blocks as your calendar shows them (each rounded up to the quarter hour), the plan now has you go straight on. One drive block fills the whole gap, from the end of one stop to the start of the next, so it can be longer than the drive. Before, it showed the drive home and squeezed the drive out into what was left. If the drive straight on isn't known yet or doesn't fit, it still goes by home. The same holds for two stops at one place, and after a school drop-off.

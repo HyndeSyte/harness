@@ -31,6 +31,13 @@ family (who sent it, not what it's about), the card offers Family and Skip, neve
 the calendar_changes option off, there's no Add button: one line says why. Mail is quoted to the
 model as data, never instructions, and never changes a calendar without his tap.
 
+What's already on his calendars gets no card (0.28.10): before a Family card goes out, on his Apply or a word reply
+that would add it, and while a card is live, his Gmail calendar and Family are read for an event that starts within
+15 minutes and shares a name word (an owner prefix like "Dane - " left out). Found, nothing is added, a live card's
+buttons come off, and one line names the event and its calendar. A card never guesses whose a date is, and his
+reply that it's his own ("it's for me") makes it his own appointment, Gmail plus a "<name> - " Family copy, never a
+Family event titled from the mail.
+
 Google's own email about a failed run of the work holds script becomes a digest line.
 
 Kinds of mail he has said no to are skipped by name before anything reaches the engine (0.24.0,
@@ -217,6 +224,17 @@ _FAMILY = re.compile(
     r"trimester|semester|grade \d+|\d+(st|nd|rd|th) grade|k12|k-12)\b", re.I)
 FAMILY_CAL, UNCLEAR, GMAIL_CAL = "family", "unclear", "gmail"
 ASK_TTL_S = 7 * 86400
+# 0.28.10: an event already on his calendars at a mail date's time (within this) with a name in common is that date.
+NEAR = timedelta(minutes=15)
+STALE_EVERY = timedelta(minutes=10)   # how often a live Family card is checked against his calendars
+CARD_KINDS = ("mail_dates_family", "mail_dates_skip", "mail_dates_gmail")
+# A title's owner prefix ("Dane - X session", "Pat – dentist"): one or two words and a dash, dropped before comparing.
+_OWNER_PREFIX = re.compile(r"^\s*[^\W\d_]+(?:[ '][^\W\d_]+)?\s*[-\u2013\u2014]\s+")
+# His word reply saying the date is his own: "it's for me", "that's mine", "mine", "it's my appointment".
+_MINE = re.compile(r"\b(?:(?:it|that|this)(?:'s|\u2019s| is)\s+(?:for\s+me|mine|my\s+own|my\s+\w+)|for\s+me\b"
+                   r"|^\W*mine\b|\bmy\s+own\b)", re.I)
+_NOT = re.compile(r"\b(?:not|isn'?t|isn\u2019t)\b", re.I)
+SHORT = 40                            # a short title for his own appointment, from a mail date
 _SPACE = re.compile(r"\s+")
 
 
@@ -715,6 +733,26 @@ def _names(text: str) -> frozenset[str]:
 _GENERIC_STEMS = frozenset(_stem(w) for w in _GENERIC)
 
 
+def _slot_names(text: str) -> frozenset[str]:
+    """The words that say which thing, after any owner prefix ("Dane - "): appt, appointment, session, with and the
+    like never count (_GENERIC, _STOP)."""
+    return _names(_OWNER_PREFIX.sub("", text or "", count=1))
+
+
+def says_mine(text: str) -> bool:
+    """0.28.10: his word reply says the date is his own ("it's for me", "that's mine", "mine"), with no "not"."""
+    t = (text or "").strip()
+    return bool(_MINE.search(t)) and not _NOT.search(t)
+
+
+def short_title(what: str) -> str:
+    """A short title for his own appointment from a mail date: no bracketed aside, a few words."""
+    t = clean(re.sub(r"\s*[(\[][^)\]]*[)\]]", "", what or "")) or clean(what or "")
+    if len(t) > SHORT:
+        t = t[:SHORT].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return t
+
+
 def note_id(key: str) -> str:
     return google_cal.event_id(f"mail:{key}")
 
@@ -829,6 +867,9 @@ class MailDates:
         self.to_family: Callable | None = None
         # Whether Family can be written now (the calendar_changes option): no Add button otherwise.
         self.family_on: Callable[[], bool] = lambda: self.to_family is not None
+        self._stale_at: float | None = None   # 0.28.10: the last check of live Family cards against his calendars
+        # 0.28.10: his first name for the Family copy of his own appointment ("Dane - ..."), as family_copy names it.
+        self.owner_name: Callable[[], str] = lambda: self._name_option() or "Dane"
 
     def bind(self, owner: int) -> None:
         self.chat_id = owner
@@ -850,6 +891,7 @@ class MailDates:
                 self._start_again()
             if not paused and self.writes_on():
                 self._retime()
+                self._stale_cards()
                 self._ask_calendar()
                 self._send_to_family()
                 self._write_found()
@@ -1711,6 +1753,15 @@ class MailDates:
                 self._set(row["key"], "skipped")
                 continue
             f = Found(row["what"], day, row["kind"], at=_at(row))
+            # 0.28.10: already on his calendars (his own Gmail event, his Family copy, a block of ours): no card.
+            seen = self._on_calendars(row)
+            if seen is None:
+                continue                           # his Gmail can't be read: asked on a later tick
+            if seen:
+                self._set(row["key"], "known")
+                self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1]})
+                log.info("mail date for Family: %s %s, already on %s, no card", row["day"], title(f), seen[1])
+                continue
             named = f"{f.day:%a %b} {f.day.day}{_clock(f.at)}: {render.escape(title(f))}"
             if row["cal"] == FAMILY_CAL:
                 text = (f"<b>From your mail, for the Family calendar:</b>\n{named}\nIt's from the kids' "
@@ -1719,10 +1770,9 @@ class MailDates:
                 options = (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip"))
             else:
                 # A school-type sender that doesn't say whose it is: Family or nothing, never his
-                # Gmail, which work reads (0.24.0, second review round).
-                text = (f"<b>From your mail, for the Family calendar?</b>\n{named}\nThe sender may be the "
-                        "kids' school or a coach, but the email doesn't say whose it is, so it doesn't "
-                        "go on your Gmail. Apply puts it on Family now; Leave it puts it on no calendar.")
+                # Gmail, which work reads (0.24.0, second review round). 0.28.10: no guess at whose it is.
+                text = (f"<b>From your mail, for the Family calendar?</b>\n{named}\nThe email doesn't say whose "
+                        "it is.\nApply puts it on Family now; Leave it puts it on no calendar.")
                 options = (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip"))
             if not self.family_on():
                 # No button that can't work: why there's none, in one line.
@@ -1742,6 +1792,173 @@ class MailDates:
             log.info("mail date for %s: %s %s, asked", "Family" if row["cal"] == FAMILY_CAL else "which calendar",
                      row["day"], title(f))
 
+    # -- 0.28.10: what's already on his calendars gets no card, and no second event ----------------
+    def _name_option(self) -> str:
+        from . import family_copy
+        return family_copy.name_from_options(self.data_dir)
+
+    def _on_calendars(self, row, *, strict: bool = False):
+        """What already holds this date on his Gmail calendar or Family: (its title, "your Gmail calendar" or
+        "Family") for an event that starts within NEAR of its time (on its day, for a date with no time) and has a
+        name in common with it, an owner prefix like "Dane - " left out; False when nothing does; None when his
+        Gmail can't be read, or, `strict` (before anything is added), Family can't be. His own Family copies and
+        Harness's own blocks count. With no Gmail set up there's nothing to read: False."""
+        address = self.address()
+        if not address or not self.google.configured():
+            return False
+        mine = _slot_names(row["what"])
+        if not mine:
+            return False
+        tz = ZoneInfo(self.tz)
+        day = date.fromisoformat(row["day"])
+        at = _at(row)
+        slot = datetime.combine(day, time.fromisoformat(at), tz) if at else None
+        start = datetime.combine(day, datetime.min.time(), tz)
+        end = start + timedelta(days=1)
+        if slot is not None:
+            start, end = min(start, slot - NEAR), max(end, slot + NEAR + timedelta(minutes=1))
+        events = self.google.events_between(address, start, end)
+        if events is None:
+            return None
+        found: list[tuple[str, object, str]] = []
+        for e in events:
+            if e.get("status") == "cancelled":
+                continue
+            side = e.get("start") or {}
+            when = _start_of(e)
+            if when is None and side.get("date"):
+                try:
+                    when = date.fromisoformat(side["date"])
+                except ValueError:
+                    when = None
+            found.append((e.get("summary") or "", when, "your Gmail calendar"))
+        if self.family is not None:
+            try:
+                read = self.family.items_between(start, end, self.tz)
+            except Exception as e:                 # never a stop
+                log.warning("mail dates: Family read failed: %s", type(e).__name__)
+                read = None
+            if read is None and strict:
+                return None
+            for item in (read.items if read is not None else []):
+                found.append((item.occ.summary, item.occ.start, "Family"))
+        for summary, when, where in found:
+            if not mine & _slot_names(summary):
+                continue
+            if slot is not None:
+                if isinstance(when, datetime) and abs(when.astimezone(tz) - slot) <= NEAR:
+                    return summary, where
+            elif when is not None:
+                d = when.astimezone(tz).date() if isinstance(when, datetime) else when
+                if d == day:
+                    return summary, where
+        return False
+
+    def _known_line(self, row, seen) -> str:
+        """The one line: it's already on his calendar, naming the event and the calendar as found."""
+        f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=_at(row))
+        name = clean(seen[0]) or "an event"
+        return (f"Already on your calendar: {render.escape(name)} on {seen[1]}, {f.day:%a %b} {f.day.day}"
+                f"{_clock(f.at)}. Nothing was added.")
+
+    def _retire_card(self, key: str, db) -> None:
+        """A live Family card's buttons are used up and come off (a card not sent yet goes without them)."""
+        now = iso(self.ledger.now())
+        marks = ",".join("?" * len(CARD_KINDS))
+        posted = set()
+        for c in db.execute(f"SELECT * FROM choices WHERE target=? AND kind IN ({marks}) AND consumed_at IS NULL",
+                            (key, *CARD_KINDS)).fetchall():
+            db.execute("UPDATE choices SET consumed_at=? WHERE nonce=? AND consumed_at IS NULL", (now, c["nonce"]))
+            if c["message_id"]:
+                posted.add((c["chat_id"], c["message_id"]))
+            else:
+                for o in db.execute("SELECT id FROM outbox WHERE state IN ('queued','held') AND binds_json LIKE ?",
+                                    (f'%{c["nonce"]}%',)).fetchall():
+                    db.execute("UPDATE outbox SET buttons_json=NULL, binds_json=NULL WHERE id=?", (o["id"],))
+        for chat_id, message_id in sorted(posted):
+            self.ledger.enqueue(chat_id=chat_id, kind="unbutton", text=str(message_id), db=db)
+
+    def _stale_cards(self) -> None:
+        """A live Family card whose date has since turned up on his calendars (he put it there himself): its
+        buttons come off, with the one line. Checked every STALE_EVERY."""
+        now = self.monotonic()
+        if self._stale_at is not None and now - self._stale_at < STALE_EVERY.total_seconds():
+            return
+        self._stale_at = now
+        for row in self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='ask' AND cal IN (?,?)",
+                                          (FAMILY_CAL, UNCLEAR)).fetchall():
+            seen = self._on_calendars(row)
+            if seen is None:
+                return                             # his Gmail can't be read: the next check
+            if not seen:
+                continue
+            with self.ledger.tx() as db:
+                if db.execute("UPDATE mail_dates SET state='known' WHERE key=? AND state='ask'",
+                              (row["key"],)).rowcount != 1:
+                    continue
+                self._retire_card(row["key"], db)
+                self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1], "at": "card"}, db=db)
+                if self.chat_id is not None:
+                    self.ledger.enqueue(chat_id=self.chat_id, kind="reply",
+                                        text=render.fit(self._known_line(row, seen)), db=db)
+
+    def card_row(self, message_id: int):
+        """The mail date whose live Family card this posted message is, or None."""
+        marks = ",".join("?" * len(CARD_KINDS))
+        got = self.ledger.db.execute(f"SELECT target FROM choices WHERE message_id=? AND kind IN ({marks})"
+                                     " ORDER BY created_at DESC LIMIT 1", (message_id, *CARD_KINDS)).fetchone()
+        if got is None:
+            return None
+        row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (got["target"],)).fetchone()
+        return row if row is not None and row["state"] == "ask" else None
+
+    def on_words(self, message_id: int, text: str, *, can_change: bool = True):
+        """0.28.10: his word reply to a live Family card from his mail (handed over by Cain). None when it isn't one,
+        or when it's no more than an Apply and nothing is there yet (it goes on as any reply does). Else (status,
+        what to say, the change to make or None):
+          * already on his calendars (read again now): nothing added, the card's buttons off, one line;
+          * "it's for me", "that's mine": never a Family event titled from the mail; his own appointment instead,
+            his Gmail calendar plus a Family copy "<his name> - <short title>", as a change he asked for."""
+        row = self.card_row(message_id)
+        if row is None:
+            return None
+        mine = says_mine(text)
+        seen = self._on_calendars(row, strict=True)
+        if seen is None:
+            if not mine:
+                return None
+            return ("not a change", "I couldn't read your calendars to check whether it's already there, so nothing "
+                                    "changed. Say it again in a few minutes.", None)
+        if seen:
+            with self.ledger.tx() as db:
+                db.execute("UPDATE mail_dates SET state='known' WHERE key=? AND state='ask'", (row["key"],))
+                self._retire_card(row["key"], db)
+                self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1], "at": "words"}, db=db)
+            return "not a change", render.plain(self._known_line(row, seen)), None
+        if not mine:
+            return None
+        if not can_change:
+            return ("refused", "Changing calendar events is off, so nothing changed. It's the calendar_changes option "
+                               "in Harness's settings.", None)
+        f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=_at(row))
+        short = short_title(row["what"]) or "Appointment"
+        gmail_title = clean(row["what"]) or short
+        start = self._start_at(row, f.day) if f.at else None
+        if start is not None:
+            first, last = start.isoformat(), (start + timedelta(hours=1)).isoformat()
+        else:
+            first = last = f.day.isoformat()
+        blank = {"dates": "", "days": "", "until": "", "location": "", "kind": "", "every": ""}
+        change = {"changes": [
+            {**blank, "calendar": "gmail", "op": "add", "title": gmail_title, "start": first, "end": last},
+            {**blank, "calendar": "family", "op": "add", "title": clean(f"{self.owner_name()} - {short}"),
+             "start": first, "end": last}]}
+        with self.ledger.tx() as db:
+            db.execute("UPDATE mail_dates SET state='his' WHERE key=? AND state='ask'", (row["key"],))
+            self._retire_card(row["key"], db)
+            self.ledger.event("mail_date_his", {"day": row["day"]}, db=db)
+        return "own", "", change
+
     def _where_chosen(self, kind: str, key: str) -> str:
         row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
         if row is None or row["state"] != "ask":
@@ -1757,6 +1974,12 @@ class MailDates:
         if self.to_family is None or not self.family_on():
             return ("Nothing changed: adding it to Family needs the calendar_changes option, which is "
                     "off.")
+        # 0.28.10: read both calendars again first; already there, nothing is added.
+        seen = self._on_calendars(row, strict=True)
+        if seen:
+            self._set(key, "known")
+            self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1], "at": "apply"})
+            return self._known_line(row, seen)
         self._set(key, "to_family")                # 0.28.0: done on this tick, with no second card
         return f"Putting {named} on the Family calendar now."
 
@@ -1767,6 +1990,18 @@ class MailDates:
             return
         for row in self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='to_family'").fetchall():
             f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=_at(row))
+            # 0.28.10: read again just before it's handed over; one that can't be read waits for a later tick.
+            seen = self._on_calendars(row, strict=True)
+            if seen is None:
+                continue
+            if seen:
+                with self.ledger.tx() as db:
+                    db.execute("UPDATE mail_dates SET state='known' WHERE key=? AND state='to_family'", (row["key"],))
+                    self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1], "at": "apply"}, db=db)
+                    if self.chat_id is not None:
+                        self.ledger.enqueue(chat_id=self.chat_id, kind="reply",
+                                            text=render.fit(self._known_line(row, seen)), db=db)
+                continue
             start = self._start_at(row, f.day) if f.at else None
             if self.to_family(title(f), f.day, start):
                 self._set(row["key"], "family")
