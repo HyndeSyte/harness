@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { APP_SLUGS, KEEPER_WATCHES, WATCHED } from "../rootfs/opt/cain/link/ship-pass";
 
 const releasing = readFileSync(join(import.meta.dir, "../../RELEASING.md"), "utf8").replace(/\r\n/g, "\n");
 const rules = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md"), "utf8").replace(/\r\n/g, "\n");
@@ -35,6 +36,22 @@ describe("RELEASING.md", () => {
     expect(build).toContain("gets an outside review of the diff through his review service");
     expect(build).not.toContain("that CI passed, and how it was reviewed");
     expect(build).toContain("Dane's Ship card doesn't show it");
+  });
+
+  test("a Ship run that installs Harness looks for no keeper claim: 4a and step 6 are for watched Apps, and none is watched", () => {
+    const flat = ship.replace(/\s+/g, " ");
+    for (const must of ["**Today this step and step 4a apply to no install.**", "not Harness, which is not on its watch list",
+      "a Ship run that installs Harness looks for no attempt id, no `accepting` or `claimed` line in the Keeper App's log and no `Ship pass ok` line in Cain's log",
+      "the missing lines are not a reason to stop", "It goes straight from step 3 to the install under \"In Home Assistant\" below",
+      "4a. Only for an App on the keeper's watch list (none today: skip this for Harness and for Cain).",
+      "After each watched install (none today: a Harness or Cain install has no keeper attempt to read, so skip this step)"])
+      expect(flat).toContain(must);
+    // The exemption comes before the first mention of the lines a run would otherwise go looking for.
+    expect(flat.indexOf("apply to no install")).toBeLessThan(flat.indexOf("Read two lines for this run's exact attempt id"));
+    expect(flat.indexOf("apply to no install")).toBeLessThan(flat.indexOf("POST /attempt"));
+    // And the code agrees: Harness is not on the keeper's watch list, and the link asks the keeper to watch nothing.
+    expect(WATCHED.has(APP_SLUGS.Harness)).toBe(false);
+    expect([...KEEPER_WATCHES]).toEqual([]);
   });
 
   test("a section says what happens when the connector lapses, with no report-back tap", () => {

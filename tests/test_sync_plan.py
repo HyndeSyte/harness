@@ -223,11 +223,21 @@ def test_chain_goes_straight_on_when_there_is_no_time_for_home():
 
 
 def test_chain_goes_home_between_when_there_is_time():
-    gym = mine("g", "Gym", at(14, 11, 45), at(14, 12, 30), GYM)
+    gym = mine("g", "Gym", at(14, 12), at(14, 12, 45), GYM)      # an hour after PT: 20 home and 25 out, 30 + 30 rounded
     p = run([PT, gym])
     assert span(p, k(DRIVE_BACK, PT, "back")) == (at(14, 11), at(14, 11, 30))
-    # 0.28.1: the drive there starts no earlier than the drive back ends (rounded, they'd overlap).
-    assert span(p, k(DRIVE_THERE, gym, "there")) == (at(14, 11, 30), at(14, 11, 45))
+    assert span(p, k(DRIVE_THERE, gym, "there")) == (at(14, 11, 30), at(14, 12))
+    assert not p.issues
+
+
+@pytest.mark.parametrize("minute", range(45, 60))
+def test_a_gap_that_holds_the_round_trip_but_not_its_two_blocks_goes_straight_on(minute):
+    """0.28.9: the round trip as found (20 + 25) fits, its blocks (30 + 30) don't: one block fills the gap."""
+    gym = mine("g", "Gym", at(14, 11, minute), at(14, 12, 30), GYM)
+    p = run([PT, gym])
+    assert k(DRIVE_BACK, PT, "back") not in p.wants
+    assert span(p, k(DRIVE_THERE, gym, "there")) == (PT.end, gym.start) == (at(14, 11), at(14, 11, minute))
+    assert not p.issues
 
 
 def test_impossible_transfer_gives_no_block_and_an_issue():
@@ -287,11 +297,16 @@ def test_a_drop_off_covers_the_drive_home_unless_he_goes_straight_on():
     p = run([late], [school], classes, now=DEC_14)
     assert span(p, drop) == (at(16, 7, 45), at(16, 8, 15))
     assert span(p, k(DRIVE_THERE, late, "there")) == (at(16, 8, 30), at(16, 9))
-    # 30 between: a round trip home takes exactly that. Rounded up, the drive out waits for the drive home.
+    # 30 between: the round trip as found (10 + 20), not its blocks (15 + 30). 0.28.9: straight on, filling the gap.
     tight = mine("pt", "PT", at(16, 8, 30), at(16, 9, 30), CLINIC)
     p = run([tight], [school], classes, now=DEC_14)
+    assert span(p, drop) == (at(16, 7, 45), at(16, 8))
+    assert span(p, k(DRIVE_THERE, tight, "there")) == (at(16, 8), at(16, 8, 30))
+    # 45 between: both blocks fit exactly, so he goes home first.
+    fits = mine("pt", "PT", at(16, 8, 45), at(16, 9, 30), CLINIC)
+    p = run([fits], [school], classes, now=DEC_14)
     assert span(p, drop) == (at(16, 7, 45), at(16, 8, 15))
-    assert span(p, k(DRIVE_THERE, tight, "there")) == (at(16, 8, 15), at(16, 8, 30))
+    assert span(p, k(DRIVE_THERE, fits, "there")) == (at(16, 8, 15), at(16, 8, 45))
     # 20 between: straight on, so the block ends at the school and his own drive starts no earlier.
     soon = mine("pt", "PT", at(16, 8, 20), at(16, 9, 30), CLINIC)
     p = run([soon], [school], classes, now=DEC_14)
@@ -625,8 +640,8 @@ NEAR_A = "3 Near Ln, Town, VA"
 NEAR_B = "4 Near Ln, Town, VA"
 
 
-def _run_near(personal, now=NOW):
-    drives = {frozenset({HOME, NEAR_A}): 7, frozenset({HOME, NEAR_B}): 7, frozenset({NEAR_A, NEAR_B}): 3}
+def _run_near(personal, now=NOW, straight=3):
+    drives = {frozenset({HOME, NEAR_A}): 7, frozenset({HOME, NEAR_B}): 7, frozenset({NEAR_A, NEAR_B}): straight}
     places = {**PLACES, NEAR_A: NEAR_A, NEAR_B: NEAR_B}
     world = World(list(personal), [], {}, frozenset(), CFG, now, frozenset())
     return plan(world, drive=lambda a, b: drives.get(frozenset({a, b})), place=places.get)
@@ -640,23 +655,398 @@ def _no_overlap(spans):
     return all(a[1] <= b[0] for a, b in zip(spans, spans[1:]))
 
 
-def test_a_gap_shorter_than_both_rounded_drives_never_overlaps_them():
-    # Home and back fits the 14 minutes as found (7 + 7), but each drive rounds up to 15.
+@pytest.mark.parametrize("straight", [None, 30])
+def test_a_gap_shorter_than_both_rounded_drives_never_overlaps_them(straight):
+    # Home and back fits the 14 minutes as found (7 + 7), but each drive rounds up to 15. With no drive straight
+    # on that is known (None) or fits (30), he still goes by home (0.28.9), and the drive there is left out.
     first = mine("a", "Haircut", at(14, 10), at(14, 11), NEAR_A)
     second = mine("b", "Bank", at(14, 11, 14), at(14, 12), NEAR_B)
-    p = _run_near([first, second])
+    p = _run_near([first, second], straight=straight)
     assert span(p, k(DRIVE_BACK, first, "back")) == (at(14, 11), at(14, 11, 15))
     assert k(DRIVE_THERE, second, "there") not in p.wants      # no room left after the drive back
     assert _no_overlap(_drives(p)), _drives(p)
 
 
-def test_a_drive_there_starts_when_the_drive_back_ends():
+@pytest.mark.parametrize("straight", [None, 30])
+def test_a_drive_there_starts_when_the_drive_back_ends(straight):
     first = mine("a", "Haircut", at(14, 10), at(14, 11), NEAR_A)
     second = mine("b", "Bank", at(14, 11, 20), at(14, 12), NEAR_B)
-    p = _run_near([first, second])
+    p = _run_near([first, second], straight=straight)
     assert span(p, k(DRIVE_BACK, first, "back")) == (at(14, 11), at(14, 11, 15))
     assert span(p, k(DRIVE_THERE, second, "there")) == (at(14, 11, 15), at(14, 11, 20))
     assert _no_overlap(_drives(p)), _drives(p)
+
+
+def _blocks(p):
+    return sorted((w.start, w.end) for w in p.wants.values()
+                  if w.role in (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK))
+
+
+def _apart(p):
+    """No two of the day's run and drive blocks overlap, and none is empty."""
+    spans = _blocks(p)
+    return all(s < e for s, e in spans) and _no_overlap(spans)
+
+
+def _covered(p, lo, hi):
+    """Every minute from lo to hi is under one of the day's run or drive blocks."""
+    for s, e in _blocks(p):
+        if s <= lo < e:
+            lo = e
+    return lo >= hi
+
+
+@pytest.mark.parametrize("minute", range(19, 31))
+def test_two_appointments_at_one_place_with_a_tight_gap_leave_nothing_free(minute):
+    """10 minutes from home: under 20 he stays; from 20 to 29 the one block fills the gap; from 30 both fit."""
+    first = mine("a", "Parent meeting", at(14, 10), at(14, 11), SCHOOL)
+    second = mine("b", "Book fair", at(14, 11, minute), at(14, 12), SCHOOL)
+    p = run([first, second])
+    assert _apart(p) and not p.issues, _blocks(p)
+    if minute < 20:
+        assert k(DRIVE_BACK, first, "back") not in p.wants and k(DRIVE_THERE, second, "there") not in p.wants
+        return
+    assert _covered(p, first.end, second.start), _blocks(p)
+    if minute < 30:
+        assert k(DRIVE_BACK, first, "back") not in p.wants
+        assert span(p, k(DRIVE_THERE, second, "there")) == (first.end, second.start)
+    else:
+        assert span(p, k(DRIVE_BACK, first, "back")) == (at(14, 11), at(14, 11, 15))
+
+
+@pytest.mark.parametrize("home_at,back,there,late", [
+    ((8, 21), (11, 8), (11, 21), ()),               # he can go home for it (7 minutes each way): blocks around it
+    ((3, 21), (11, 3), (11, 21), ("h",)),           # he can't be home by its start: told
+    ((8, 26), (11, 8), (11, 26), ("b",)),           # he can't get to the bank from its end in 7: told
+    ((0, 29), None, None, ("h", "b")),              # it fills the gap: no drive block, and neither leg fits
+    ((12, 14), (11, 12), (11, 14), ()),             # the drive back, rounded to 15, would run into it: it stops there
+])
+def test_something_at_home_between_two_stops_is_never_under_a_drive_block(home_at, back, there, late):
+    """29 minutes between: he'd go straight on, but goes by home for it; a leg shorter than its drive is said."""
+    first = mine("a", "Haircut", at(14, 10), at(14, 11), NEAR_A)
+    second = mine("b", "Bank", at(14, 11, 29), at(14, 12), NEAR_B)
+    home = mine("h", "Plumber", at(14, 11) + timedelta(minutes=home_at[0]), at(14, 11) + timedelta(minutes=home_at[1]),
+                HOME)
+    p = _run_near([first, second, home])
+    assert _apart(p) and not [x for x in _drives(p) if x[0] < home.end and x[1] > home.start], _drives(p)
+    assert sorted(p.issues) == sorted(f"{IMPOSSIBLE}|personal|{uid}|" for uid in late)
+    assert p.wants.get(k(DRIVE_BACK, first, "back")) is None if back is None else (
+        span(p, k(DRIVE_BACK, first, "back")) == (at(14, 11), at(14, *back)))
+    assert p.wants.get(k(DRIVE_THERE, second, "there")) is None if there is None else (
+        span(p, k(DRIVE_THERE, second, "there")) == (at(14, *there), second.start))
+
+
+def _run_blocks(p):
+    return {key: (w.cal, w.start, w.end) for key, w in p.wants.items()
+            if w.role in (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK)}
+
+
+@pytest.mark.parametrize("bank_at", [(11, 29), (11, 50)])          # a tight gap, and one he'd go straight on in
+@pytest.mark.parametrize("home_at", [
+    ((9, 0), (17, 0)),                                                 # working from home all day
+    ((10, 30), (11, 10)),                                              # a contractor there from before the haircut ends
+    ((11, 10), (11, 55)),                                              # one there until after the bank starts
+    ((11, 0), (12, 0)),                                                # the whole gap and past it
+])
+def test_something_at_home_over_a_gaps_edge_leaves_the_gap_as_it_is(bank_at, home_at):
+    """Review round 1, 2: only something at home wholly inside the gap sends him by home. One that starts before the
+    last stop ends or runs past the next one's start leaves the gap as it would be without it: its drive blocks, and
+    no issue saying he can't get home for it or on from it."""
+    first = mine("a", "Haircut", at(14, 10), at(14, 11), NEAR_A)
+    second = mine("b", "Bank", at(14, *bank_at), at(14, 13), NEAR_B)
+    home = mine("h", "Working from home", at(14, *home_at[0]), at(14, *home_at[1]), HOME)
+    alone, with_it = _run_near([first, second]), _run_near([first, second, home])
+    assert _run_blocks(with_it) == _run_blocks(alone) and _run_blocks(alone)
+    assert with_it.issues == alone.issues == {}
+
+
+@pytest.mark.parametrize("home_at", [((9, 0), (17, 0)), ((10, 30), (11, 10)), ((11, 5), (11, 30))])
+def test_something_at_home_over_the_edge_of_a_gap_between_two_stops_at_one_place_is_not_said(home_at):
+    """Review round 1, 2, at one place: he stays, and something at home spanning the stops says nothing."""
+    first = mine("a", "Parent meeting", at(14, 10), at(14, 11), SCHOOL)
+    second = mine("b", "Book fair", at(14, 11, 15), at(14, 12), SCHOOL)
+    home = mine("h", "Working from home", at(14, *home_at[0]), at(14, *home_at[1]), HOME)
+    p = run([first, second, home])
+    assert k(DRIVE_BACK, first, "back") not in p.wants and k(DRIVE_THERE, second, "there") not in p.wants
+    assert not p.issues
+
+
+def test_something_at_home_between_two_stops_at_one_place_he_stays_at_is_said():
+    first = mine("a", "Parent meeting", at(14, 10), at(14, 11), SCHOOL)
+    second = mine("b", "Book fair", at(14, 11, 15), at(14, 12), SCHOOL)
+    parcel = mine("h", "Parcel delivery", at(14, 11, 5), at(14, 11, 10), HOME)
+    p = run([first, second, parcel])
+    assert k(DRIVE_BACK, first, "back") not in p.wants and k(DRIVE_THERE, second, "there") not in p.wants
+    assert list(p.issues) == [f"{IMPOSSIBLE}|{parcel.key}"]
+
+
+def test_a_pickup_keeps_its_gap_when_the_drive_on_from_it_cant_be_made():
+    """A 25 minute school day (a tight gap: the pickup's block holds it), then a delivery and PT: neither leg fits."""
+    school = fam("s", "School", at(16, 8), at(16, 8, 25))
+    parcel = mine("h", "Parcel delivery", at(16, 8, 28), at(16, 8, 40), HOME)
+    pt = mine("pt", "PT", at(16, 8, 45), at(16, 9, 30), CLINIC)
+    p = run([parcel, pt], [school], {school.key: "school"}, now=DEC_14)
+    assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8))
+    assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 8), at(16, 8, 28))
+    assert span(p, k(DRIVE_THERE, pt, "there")) == (at(16, 8, 40), at(16, 8, 45))
+    assert sorted(p.issues) == sorted([f"{IMPOSSIBLE}|{parcel.key}", f"{IMPOSSIBLE}|{pt.key}"])
+
+
+@pytest.mark.parametrize("ends", [(8, 25), (8, 30)])
+def test_something_at_home_up_to_a_pickup_leaves_its_drive_home(ends):
+    """Something at home up to the pickup: its block loses only the way there, the drive home stays, and he is told
+    the pickup's own time. One past the pickup is over the gap's edge (review round 1, 2): the gap is as without it,
+    one block from the drop-off to the pickup and on home. (plan() gives such a pickup to the other parent.)"""
+    from harness import sync_plan as sp
+    school = fam("s", "School", at(16, 8), at(16, 8, 25))
+    parcel = mine("h", "Parcel delivery", at(16, 8, 12), at(16, *ends), HOME)
+    u = lambda x: x.astimezone(UTC)                                     # noqa: E731
+    stops = [sp._Stop(sp.DROP, u(at(16, 8)), u(at(16, 8)), SCHOOL, school, "the school drop-off"),
+             sp._Stop(sp.PICK, u(at(16, 8, 25)), u(at(16, 8, 25)), SCHOOL, school, "the school pickup")]
+    out = sp.Plan()
+    issues = sp._Issues(out, DEC_14, Z)
+    sp._chain(stops, issues, HOME, lambda a, b: DRIVES.get(frozenset({a, b})),
+              [(u(parcel.start), u(parcel.end), parcel)])
+    for stop in stops:
+        sp._legs(out, stop, Z)
+    if ends > (8, 25):
+        assert span(out, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8))
+        assert span(out, k(SCHOOL_PICK, school, "pick")) == (at(16, 8), at(16, 8, 40))
+        assert not out.issues
+        return
+    assert span(out, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8, 12))
+    assert span(out, k(SCHOOL_PICK, school, "pick")) == (at(16, *ends), at(16, 8, 40))
+    assert [i.detail for i in out.issues.values()] == [
+        "No time to get to the school pickup on Wed Dec 16 at 8:25 AM: the drive from home takes 10 minutes, and "
+        "there is no time between."]
+
+
+@pytest.mark.parametrize("late", [0, 5])
+def test_legs_keep_a_runs_way_home_and_an_events_drive_back_when_the_way_there_has_no_time(late):
+    from harness import sync_plan as sp
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    u = lambda x: x.astimezone(UTC)                                     # noqa: E731
+    for kind, moment, role in ((sp.DROP, at(16, 8), SCHOOL_DROP), (sp.PICK, at(16, 15), SCHOOL_PICK),
+                               (sp.EVENT, at(16, 8), DRIVE_BACK)):
+        end = moment + timedelta(minutes=30 if kind == sp.EVENT else 0)
+        stop = sp._Stop(kind, u(moment), u(end), SCHOOL, school, "it", there=15, back=15,
+                        since=u(moment + timedelta(minutes=late)))
+        out = sp.Plan()
+        sp._legs(out, stop, Z)
+        start = end if kind == sp.EVENT else moment + timedelta(minutes=late)
+        assert [(w.role, w.start, w.end) for w in out.wants.values()] == [(role, start, end + timedelta(minutes=15))]
+
+
+def _minutes(spans):
+    out = set()
+    for s, e in spans:
+        while s < e:
+            out.add(s)
+            s += timedelta(minutes=1)
+    return out
+
+
+def _main_and_this(personal, family, classes, drive, now=DEC_14):
+    """The run and drive blocks (every calendar) of main's planner (the installed release, read from git) and this one."""
+    from test_sync_plan_fuzz import _main_planner
+    from harness import sync_plan as this
+    got = []
+    for module in (_main_planner(), this):
+        world = module.World(list(personal), list(family), dict(classes), frozenset(), CFG, now, frozenset())
+        p = module.plan(world, drive=drive, place=PLACES.get)
+        got.append((p, sorted((w.start, w.end) for w in p.wants.values()
+                              if w.role in (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK))))
+    return got
+
+
+def test_a_run_whose_way_there_is_unknown_keeps_its_drive_home_up_to_something_at_home():
+    """Review round 1, 1: the drive to the school isn't known, the drive home from it is. In a gap he'd go straight on
+    from the drop-off, a delivery at home sends him by home: the drop-off's block is its drive home alone, from the
+    drop-off up to the delivery, so nothing main covered shows free, and the unknown drive is still said."""
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    parcel = mine("h", "Parcel delivery", at(16, 8, 35), at(16, 8, 40), HOME)
+    pt = mine("pt", "PT", at(16, 8, 55), at(16, 9, 30), CLINIC)
+    one_way = {(SCHOOL, HOME): 30, (HOME, CLINIC): 30, (CLINIC, HOME): 30, (SCHOOL, CLINIC): 20,
+               (CLINIC, SCHOOL): 20}
+    drive = lambda a, b: one_way.get((a, b))                            # noqa: E731
+    (_, then), (p, now) = _main_and_this([parcel, pt], [school], {school.key: "school"}, drive)
+    home = [(parcel.start.astimezone(UTC), parcel.end.astimezone(UTC))]
+    assert not _minutes(then) - _minutes(now + home), (then, now)
+    assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(16, 8), at(16, 8, 35))
+    assert span(p, k(DRIVE_THERE, pt, "there")) == (at(16, 8, 40), at(16, 8, 55))
+    assert f"{UNPLACED}|{school.key}" in p.issues                      # no way to the school yet: said
+    assert f"{IMPOSSIBLE}|{pt.key}" in p.issues                         # 15 minutes from the delivery, the drive is 30
+
+
+@pytest.mark.parametrize("pickup", [False, True])
+def test_a_run_its_way_there_cant_be_made_keeps_its_drive_home_up_to_something_at_home(pickup):
+    """Review round 1, 1, at _chain: the run can't be reached from the stop before it (plan() gives such a run to the
+    other parent, so this calls _chain itself). Its drive home is drawn alone, from its moment up to the delivery."""
+    from harness import sync_plan as sp
+    school = fam("s", "School", at(16, 8), at(16, 8))
+    gym = mine("g", "Gym", at(16, 7), at(16, 7, 55), GYM)
+    parcel = mine("h", "Parcel delivery", at(16, 8, 35), at(16, 8, 40), HOME)
+    pt = mine("pt", "PT", at(16, 8, 55), at(16, 9, 30), CLINIC)
+    drives = {**DRIVES, frozenset({GYM, SCHOOL}): 30, frozenset({SCHOOL, HOME}): 30, frozenset({HOME, CLINIC}): 30,
+              frozenset({SCHOOL, CLINIC}): 20}
+    u = lambda x: x.astimezone(UTC)                                     # noqa: E731
+    kind, role, leg, what = ((sp.PICK, SCHOOL_PICK, "pick", "the school pickup") if pickup
+                             else (sp.DROP, SCHOOL_DROP, "drop", "the school drop-off"))
+    stops = [sp._Stop(sp.EVENT, u(gym.start), u(gym.end), GYM, gym, "Gym"),
+             sp._Stop(kind, u(at(16, 8)), u(at(16, 8)), SCHOOL, school, what),
+             sp._Stop(sp.EVENT, u(pt.start), u(pt.end), CLINIC, pt, "PT")]
+    out = sp.Plan()
+    sp._chain(stops, sp._Issues(out, DEC_14, Z), HOME, lambda a, b: drives.get(frozenset({a, b})),
+              [(u(parcel.start), u(parcel.end), parcel)])
+    for stop in stops:
+        sp._legs(out, stop, Z)
+    assert stops[1].there == sp._FAIL
+    assert span(out, k(role, school, leg)) == (at(16, 8), at(16, 8, 35))
+    assert f"{IMPOSSIBLE}|{school.key}" in out.issues                  # the 5 minutes from the gym: said
+
+
+def _chained(stops, at_home=(), drive=None):
+    """_chain then _legs over the given stops, as plan() does for a day: (the plan, the stops)."""
+    from harness import sync_plan as sp
+    u = lambda x: x.astimezone(UTC)                                     # noqa: E731
+    out = sp.Plan()
+    sp._chain(stops, sp._Issues(out, DEC_14, Z), HOME, drive or (lambda a, b: DRIVES.get(frozenset({a, b}))),
+              [(u(h.start), u(h.end), h) for h in at_home])
+    for stop in stops:
+        sp._legs(out, stop, Z)
+    return out
+
+
+def _stop(kind, src, start, end, place, what, **kw):
+    from harness import sync_plan as sp
+    return sp._Stop(kind, start.astimezone(UTC), end.astimezone(UTC), place, src, what, **kw)
+
+
+@pytest.mark.parametrize("ends,then", [((8, 0), "alone"), ((8, 0), "stays"), ((8, 5), "alone")])
+def test_chain_a_drop_off_with_something_at_home_up_to_or_past_it(ends, then):
+    """Review round 1, 3. Gym 7:00 to 7:20, then the drop-off at 8:00 (40 between: tight, 25 home and 10 out, 15 on).
+    Something at home from 7:45 up to the drop-off: the drop block runs from the drop-off to it plus its drive back,
+    rounded, and there is none when that is nothing (he stays for the pickup at 8:10); he is told the drop-off's own
+    time. One past the drop-off is over the gap's edge (round 1, 2): the gap is as without it, one block, no issue."""
+    from harness import sync_plan as sp
+    school = fam("s", "School", at(16, 8), at(16, 8, 10))
+    gym = mine("g", "Gym", at(16, 7), at(16, 7, 20), GYM)
+    parcel = mine("h", "Parcel delivery", at(16, 7, 45), at(16, *ends), HOME)
+    drives = {**DRIVES, frozenset({GYM, SCHOOL}): 15}
+    stops = [_stop(sp.EVENT, gym, gym.start, gym.end, GYM, "Gym"),
+             _stop(sp.DROP, school, at(16, 8), at(16, 8), SCHOOL, "the school drop-off")]
+    if then == "stays":
+        stops.append(_stop(sp.PICK, school, at(16, 8, 10), at(16, 8, 10), SCHOOL, "the school pickup"))
+    p = _chained(stops, [parcel], lambda a, b: drives.get(frozenset({a, b})))
+    drop = k(SCHOOL_DROP, school, "drop")
+    assert all(w.start < w.end for w in p.wants.values())
+    if ends > (8, 0):
+        assert k(DRIVE_BACK, gym, "back") not in p.wants
+        assert span(p, drop) == (at(16, 7, 20), at(16, 8, 15))
+        assert not p.issues
+        return
+    assert span(p, k(DRIVE_BACK, gym, "back")) == (at(16, 7, 20), at(16, 7, 45))
+    if then == "stays":
+        assert drop not in p.wants                                     # from 8:00 to 8:00 plus nothing: no block
+    else:
+        assert span(p, drop) == (at(16, 8), at(16, 8, 15))              # the drive back, 10, rounded to 15
+    assert [i.detail for i in p.issues.values()] == [
+        "No time to get to the school drop-off on Wed Dec 16 at 8:00 AM: the drive from home takes 10 minutes, and "
+        "there is no time between."]
+
+
+@pytest.mark.parametrize("late,block", [(0, (0, 15)), (5, (5, 15)), (15, None), (20, None)])
+def test_legs_a_drop_off_whose_way_there_starts_at_or_after_it(late, block):
+    """Review round 1, 3, at _legs: a drop block runs from the later of the drop-off and the moment its way there may
+    start to the drop-off plus its drive back; none when that span is empty."""
+    from harness import sync_plan as sp
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    out = sp.Plan()
+    sp._legs(out, _stop(sp.DROP, school, at(16, 8), at(16, 8), SCHOOL, "the school drop-off", there=15, back=15,
+                        since=(at(16, 8) + timedelta(minutes=late)).astimezone(UTC)), Z)
+    got = [(w.start, w.end) for w in out.wants.values()]
+    assert got == ([] if block is None else [tuple(at(16, 8) + timedelta(minutes=m) for m in block)])
+
+
+def test_legs_never_write_a_block_that_starts_at_or_after_its_end():
+    """Review round 1, 3: whatever a stop's drives, floor, start of its way there and cap, put() writes no block whose
+    start is at or after its end."""
+    import itertools
+    from harness import sync_plan as sp
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    base = at(16, 8)
+    moments = [None] + [(base + timedelta(minutes=m)).astimezone(UTC) for m in (-40, -15, -5, 0, 5, 15, 40)]
+    written = 0
+    for kind, length in ((sp.EVENT, 30), (sp.DROP, 0), (sp.PICK, 0)):
+        for there, back, floor, since, cap in itertools.product((sp._FAIL, 0, 15, 30), (sp._FAIL, 0, 15, 30),
+                                                                 moments, moments, moments):
+            out = sp.Plan()
+            sp._legs(out, _stop(kind, school, base, base + timedelta(minutes=length), SCHOOL, "it", there=there,
+                                back=back, floor=floor, since=since, cap=cap), Z)
+            bad = [(w.role, w.start, w.end) for w in out.wants.values() if not w.start < w.end]
+            assert not bad, (kind, there, back, floor, since, cap, bad)
+            written += len(out.wants)
+    assert written > 1000
+
+
+def test_chain_a_tight_gap_into_a_pickup_whose_drive_home_is_unknown():
+    """Review round 1, 4. PT to 2:25, the pickup at 3:00: 35 between holds the round trip (20 home, 10 out) but not
+    its blocks (30 + 15), so he goes straight on (12): the pickup block is the whole gap, though its drive home isn't
+    known, and that is said."""
+    from harness import sync_plan as sp
+    school = fam("s", "School", at(16, 8), at(16, 15))
+    pt = mine("pt", "PT", at(16, 14), at(16, 14, 25), CLINIC)
+    one_way = {(HOME, CLINIC): 20, (CLINIC, HOME): 20, (HOME, SCHOOL): 10, (CLINIC, SCHOOL): 12}
+    stops = [_stop(sp.EVENT, pt, pt.start, pt.end, CLINIC, "PT"),
+             _stop(sp.PICK, school, at(16, 15), at(16, 15), SCHOOL, "the school pickup")]
+    p = _chained(stops, drive=lambda a, b: one_way.get((a, b)))
+    assert k(DRIVE_BACK, pt, "back") not in p.wants
+    assert span(p, k(SCHOOL_PICK, school, "pick")) == (pt.end, at(16, 15)) == (at(16, 14, 25), at(16, 15))
+    assert [(i.kind, i.detail) for i in p.issues.values()] == [
+        (UNPLACED, "No drive time for the school pickup on Wed Dec 16 at 8:00 AM: the drive time isn't known yet.")]
+
+
+@pytest.mark.parametrize("parcel_at,said", [
+    (((11, 3), (11, 10)), {"h": "No time to get home for Parcel delivery on Mon Dec 14 at 11:03 AM: the drive from "
+                                "Haircut takes 7 minutes, and there are 3 minutes between."}),
+    (((11, 8), (11, 25)), {"b": "No time to get to Bank on Mon Dec 14 at 11:29 AM: the drive from home takes 7 "
+                                "minutes, and there are 4 minutes between."}),
+    (((11, 2), (11, 27)), {"h": "No time to get home for Parcel delivery on Mon Dec 14 at 11:02 AM: the drive from "
+                                "Haircut takes 7 minutes, and there are 2 minutes between.",
+                           "b": "No time to get to Bank on Mon Dec 14 at 11:29 AM: the drive from home takes 7 "
+                                "minutes, and there are 2 minutes between."}),
+    (((11, 0), (11, 29)), {"h": "No time to get home for Parcel delivery on Mon Dec 14 at 11:00 AM: the drive from "
+                                "Haircut takes 7 minutes, and there is no time between.",
+                           "b": "No time to get to Bank on Mon Dec 14 at 11:29 AM: the drive from home takes 7 "
+                                "minutes, and there is no time between."}),
+    (((11, 7), (11, 22)), {}),                                         # 7 and 7: both legs made, nothing said
+])
+def test_chain_every_leg_he_cant_make_for_something_at_home_is_said(parcel_at, said):
+    """Review round 1, 5: in the at-home split each leg shorter than its drive raises its own issue, either or both."""
+    from harness import sync_plan as sp
+    first = mine("a", "Haircut", at(14, 10), at(14, 11), NEAR_A)
+    second = mine("b", "Bank", at(14, 11, 29), at(14, 12), NEAR_B)
+    parcel = mine("h", "Parcel delivery", at(14, *parcel_at[0]), at(14, *parcel_at[1]), HOME)
+    drives = {frozenset({HOME, NEAR_A}): 7, frozenset({HOME, NEAR_B}): 7, frozenset({NEAR_A, NEAR_B}): 3}
+    stops = [_stop(sp.EVENT, first, first.start, first.end, NEAR_A, "Haircut"),
+             _stop(sp.EVENT, second, second.start, second.end, NEAR_B, "Bank")]
+    p = _chained(stops, [parcel], lambda a, b: drives.get(frozenset({a, b})))
+    assert {key: i.detail for key, i in p.issues.items()} == {f"{IMPOSSIBLE}|personal|{uid}|": d
+                                                               for uid, d in said.items()}
+
+
+def test_chain_something_at_home_between_two_stops_he_stays_at_is_said():
+    """Review round 1, 5, at one place: the round trip home doesn't fit, and that is said."""
+    from harness import sync_plan as sp
+    first = mine("a", "Parent meeting", at(14, 10), at(14, 11), SCHOOL)
+    second = mine("b", "Book fair", at(14, 11, 15), at(14, 12), SCHOOL)
+    parcel = mine("h", "Parcel delivery", at(14, 11, 5), at(14, 11, 10), HOME)
+    stops = [_stop(sp.EVENT, first, first.start, first.end, SCHOOL, "Parent meeting"),
+             _stop(sp.EVENT, second, second.start, second.end, SCHOOL, "Book fair")]
+    p = _chained(stops, [parcel])
+    assert [(i.kind, i.detail) for i in p.issues.values()] == [
+        (IMPOSSIBLE, "No time to get home for Parcel delivery on Mon Dec 14 at 11:05 AM: the drive home from Parent "
+                     "meeting and back to Book fair takes 20 minutes, and there are 15 minutes between.")]
 
 
 SUNDAY_NIGHT = Cfg(name="Dane", tz=TZ, home=HOME, work_days=frozenset({6}), work_start=time(0),

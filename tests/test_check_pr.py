@@ -30,7 +30,7 @@ pytest and bun.
 
 Nothing ran on the Pi.
 
-## Anything Dane must do
+## Anything the owner must do
 
 Nothing.
 """
@@ -69,7 +69,14 @@ def test_a_missing_section_is_named():
 def test_an_empty_section_is_named_and_windows_line_ends_are_fine():
     body = GOOD_BODY.replace("Nothing.\n", "").replace("\n", "\r\n")
     assert check_pr.check_body(body) == [
-        'The "## Anything Dane must do" section is empty. Write something, even "Nothing."']
+        'The "## Anything the owner must do" section is empty. Write something, even "Nothing."']
+
+
+def test_the_last_headings_earlier_wording_still_passes():
+    earlier = GOOD_BODY.replace("## Anything the owner must do", "## Anything Dane must do")
+    assert earlier != GOOD_BODY and check_pr.check_body(earlier) == []
+    assert check_pr.check_body(earlier.replace("Nothing.\n", "")) == [
+        'The "## Anything the owner must do" section is empty. Write something, even "Nothing."']
 
 
 def test_no_description_at_all():

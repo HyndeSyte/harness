@@ -12,9 +12,8 @@ from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import g  # noqa: F401
 from test_mail_dates import msg, read
-from test_mail_skip import AMAZON, SAVE_DAY, rig_skip, rows
+from test_mail_skip import AMAZON, AMAZON_KIND, SAVE_DAY, rig_skip, rows
 
-BUILT_IN = "Amazon delivery management"
 DELAY = "Your delivery date has changed"
 GREETING = ("Hello Alex,\n\nYour Subscribe & Save delivery moves to Dec 3.\n\nItems in this delivery:\n"
             "Coffee beans  Qty: 2\n")
@@ -45,7 +44,7 @@ def test_a_greeting_then_the_marker_is_skipped_end_to_end(g, tmp_path):
 
 
 def test_genuine_subscription_text_with_a_promotion_word_is_skipped(g, tmp_path):
-    assert skipped_kind(AMAZON, DELAY, skip_kinds(None), body=lambda: WORDY) == BUILT_IN
+    assert skipped_kind(AMAZON, DELAY, skip_kinds(None), body=lambda: WORDY) == AMAZON_KIND
     rig_skip(g, tmp_path, [msg(1, DELAY, WORDY, sender=AMAZON)], {DELAY: SAVE_DAY})
     read(g)
     assert g.engine.asked == [] and rows(g) == []
