@@ -1852,7 +1852,9 @@ def test_checkin_lists_items_held_by_others_first(tmp_path):
         assert "Held by others" not in _checkin(tmp_path, "1240", IDLE)
         (tmp_path / "sent.txt").unlink()
         holds.write_text("{broken")
-        assert "holds file can't be read" in _checkin(tmp_path, "1740", IDLE)
+        # A status that can't be read says so for the holds and for the overdue count (two lines: too long to type, so a file).
+        said = _said(tmp_path, _checkin(tmp_path, "1740", IDLE).splitlines()[-2])
+        assert "holds file can't be read" in said and "couldn't work out the count" in said
     finally:
         del os.environ["HOLDS_FILE"]
     fresh = tmp_path / "fresh"
