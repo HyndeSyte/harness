@@ -181,12 +181,18 @@ Rules:
 5. **Drives** for his own in-person Personal events and for `attend` events:
    - "Busy (drive there)" and "Busy (drive back)".
    - Origin and return: home, or the neighbouring event's place when the gap is shorter than a
-     round trip home.
-   - None for online or call events (`drive.is_a_call`), or between two events at the same place.
+     round trip home, as found. In a tight gap (0.28.9: it holds the round trip as found, not its two
+     rounded blocks) he goes straight on when that drive is known and fits (at one place, home and
+     back), and the one block is exactly the gap. Something of his at home wholly inside a gap he'd go
+     straight on in sends him by home, with no block over it; a leg he can't make is
+     `Issue(kind=impossible)`. Something at home over the gap's edge (all day, or from before the last
+     stop ends) changes nothing there.
+   - None for online or call events (`drive.is_a_call`), or between two events at the same place
+     with less time between them than the round trip home as found.
    - A gap shorter than the drive gives no block and raises `Issue(kind=impossible)`.
    - A drive there never starts before the previous stop's drive back ends (0.28.1): rounded up to
      the quarter hour, the two can be longer than the gap, so the drive there is cut short, or left
-     out when no time is left.
+     out when no time is left: since 0.28.9, only where no known drive straight on fits.
    - An unresolved place gives no block and raises `Issue(kind=unplaced)`.
 6. **Trips:** days inside a trip (from family_copy's stays) get no school runs and no local drives.
 7. **Unclassified:** a timed Family event in work hours with class `""` gives a provisional kids

@@ -21,7 +21,8 @@ import { boxRetryMs, postTimed, TALK_TIMING } from "../src/talking";
 // is its own tap; only with no talk in the snapshot (a Pi not updated yet) does Send copy and open Discord.
 jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
 let mockState: BoardState;
-jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState }));
+// The board and the app's one clock (a row reads only the clock: useNow).
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 const mockCopy = jest.fn(async () => ({ copied: true, told: "Copied. Paste it to Cain." }));
 jest.mock("../src/talk", () => ({ ...jest.requireActual("../src/talk"), send: (...a: unknown[]) => mockCopy(...(a as [])) }));
 
@@ -105,7 +106,7 @@ function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, a
       <AnsweringProvider env={full}>
         <SafeAreaProvider initialMetrics={metrics}>
           <ToastProvider>
-            <SheetProvider now={new Date()}>
+            <SheetProvider>
               <TalkBar />
               {about ? <Opener /> : null}
             </SheetProvider>

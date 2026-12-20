@@ -1,7 +1,7 @@
 import { Empty, ItemRow, List, Section } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
-import { hiddenLine, inMotion, motionTitles, notMoving, unwrittenLine } from "../model";
+import { hiddenLine, inMotion, motionEmpty, motionTitles, notMoving, unchecked, unwrittenLine } from "../model";
 import { useSheet } from "../sheet";
 
 // In motion: what doesn't need him, split by proof. Moving now is what had a recorded step in the three
@@ -16,6 +16,7 @@ export default function InMotion() {
       {(board) => {
         const items = inMotion(board);
         const still = notMoving(board);
+        const unknown = unchecked(board);
         const titles = motionTitles(board, state.now);
         const more = unwrittenLine(board);
         const left = hiddenLine(board);
@@ -29,13 +30,23 @@ export default function InMotion() {
                 ))}
               </List>
             ) : (
-              <Empty testID="empty-list">Nothing has moved in the three days before this update.</Empty>
+              <Empty testID="empty-list">{motionEmpty(board)}</Empty>
             )}
             {still.length ? (
               <>
                 <Section title={titles.still} testID="sec-still" />
                 <List>
                   {still.map((i) => (
+                    <ItemRow key={i.id} item={i} board={board} onOpen={openItem} />
+                  ))}
+                </List>
+              </>
+            ) : null}
+            {unknown.length ? (
+              <>
+                <Section title="Can't be checked" testID="sec-unknown" />
+                <List>
+                  {unknown.map((i) => (
                     <ItemRow key={i.id} item={i} board={board} onOpen={openItem} />
                   ))}
                 </List>

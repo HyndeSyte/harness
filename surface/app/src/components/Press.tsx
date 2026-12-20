@@ -19,6 +19,7 @@ export function Press({
   testID,
   disabled,
   haptic = true,
+  dim = true,
   pressRef,
 }: {
   onPress: () => void;
@@ -31,6 +32,8 @@ export function Press({
   testID?: string;
   disabled?: boolean;
   haptic?: boolean;
+  // false: a disabled control keeps its full colour (one that is only busy, and still read).
+  dim?: boolean;
   pressRef?: React.Ref<HostInstance>;
 }) {
   const theme = useTheme();
@@ -66,7 +69,7 @@ export function Press({
           : null,
       ]}
     >
-      <Animated.View style={[{ minHeight: TAP }, style, anim, disabled ? { opacity: 0.5 } : null]}>{children}</Animated.View>
+      <Animated.View style={[{ minHeight: TAP }, style, anim, disabled && dim ? { opacity: 0.5 } : null]}>{children}</Animated.View>
     </Pressable>
   );
 }

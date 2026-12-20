@@ -10,7 +10,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AnsweringProvider } from "../answering";
 import { TalkBar } from "../components/TalkBar";
 import { FontScale } from "../components/Text";
-import { makeQueryClient, persistOptions, useNow, wireDevice } from "../data";
+import { Clock, makeQueryClient, persistOptions, useNow, wireDevice } from "../data";
 import { useFontScale } from "../fontScale";
 import { SheetProvider } from "../sheet";
 import { SERIF, SERIF_ITALIC, useTheme } from "../theme";
@@ -21,7 +21,9 @@ wireDevice();
 // The app: the data cache (persisted, so it opens on the last good snapshot), answering from the site
 // (this device's keys and the answers it sent: src/answering.tsx), the type scale, the toast,
 // the one bottom sheet, the screens in a native stack (swipe back on iOS), and the talk bar over all of
-// them, so it never moves between screens.
+// them, so it never moves between screens. One clock (Clock) holds every "now" under it: the board's
+// (useBoard), the titles', every row's and the sheet's. The sheet sits inside the data cache, since it reads
+// the board.
 export default function Layout() {
   const theme = useTheme();
   const scale = useFontScale();
@@ -34,37 +36,39 @@ export default function Layout() {
     [SERIF_ITALIC]: require("../../assets/fonts/InstrumentSerif_400Regular_Italic.ttf"),
   });
   return (
-    <GestureHandlerRootView style={{ flex: 1, backgroundColor: theme.bg }}>
-      <SafeAreaProvider>
-        <PersistQueryClientProvider client={client} persistOptions={persistOptions}>
-          <AnsweringProvider>
-            <FontScale.Provider value={scale}>
-              <ToastProvider>
-                <BottomSheetModalProvider>
-                  <SheetProvider now={now}>
-                    <StatusBar style={theme.dark ? "light" : "dark"} />
-                    {fontsLoaded || fontError ? (
-                      <>
-                        <Stack
-                          screenOptions={{
-                            headerShown: false,
-                            gestureEnabled: true,
-                            fullScreenGestureEnabled: true,
-                            contentStyle: { backgroundColor: theme.bg },
-                          }}
-                        />
-                        <TalkBar />
-                      </>
-                    ) : (
-                      <View style={{ flex: 1, backgroundColor: theme.bg }} />
-                    )}
-                  </SheetProvider>
-                </BottomSheetModalProvider>
-              </ToastProvider>
-            </FontScale.Provider>
-          </AnsweringProvider>
-        </PersistQueryClientProvider>
-      </SafeAreaProvider>
-    </GestureHandlerRootView>
+    <Clock.Provider value={now}>
+      <GestureHandlerRootView style={{ flex: 1, backgroundColor: theme.bg }}>
+        <SafeAreaProvider>
+          <PersistQueryClientProvider client={client} persistOptions={persistOptions}>
+            <AnsweringProvider>
+              <FontScale.Provider value={scale}>
+                <ToastProvider>
+                  <BottomSheetModalProvider>
+                    <SheetProvider>
+                      <StatusBar style={theme.dark ? "light" : "dark"} />
+                      {fontsLoaded || fontError ? (
+                        <>
+                          <Stack
+                            screenOptions={{
+                              headerShown: false,
+                              gestureEnabled: true,
+                              fullScreenGestureEnabled: true,
+                              contentStyle: { backgroundColor: theme.bg },
+                            }}
+                          />
+                          <TalkBar />
+                        </>
+                      ) : (
+                        <View style={{ flex: 1, backgroundColor: theme.bg }} />
+                      )}
+                    </SheetProvider>
+                  </BottomSheetModalProvider>
+                </ToastProvider>
+              </FontScale.Provider>
+            </AnsweringProvider>
+          </PersistQueryClientProvider>
+        </SafeAreaProvider>
+      </GestureHandlerRootView>
+    </Clock.Provider>
   );
 }
