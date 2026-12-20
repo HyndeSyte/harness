@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.31.2
+## 0.31.3
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,13 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.31.2
+
+- Follow-ups from the second review of 0.30.6, nothing you need to do. When a review round is stopped for privacy while one reviewer's call is still out, what that call cost is now saved with the round at once, and its answer is still thrown away.
+- `review.sh` reads your private-terms list the same way the review runner does. A list that is there but can't be read, or isn't plain text, now stops a submit with that reason; before, it was read as missing, or as whatever of it could be read.
+- The docs and the 0.30.6 note now say what happens to a fix-only round that was waiting when 0.30.6 was installed: if it holds earlier findings it is blocked once, whether or not your list changed. Send it again and it goes out.
+- New tests: two reviewers out at once when the list changes, the exact numbered lines of earlier findings, a list that can't be read when a round is taken, and every reader of the list.
 
 ## 0.31.1
 
@@ -33,7 +40,7 @@
 - New tests: each earlier finding goes on its own numbered line, and the review tests hold no real-looking email address. A finding whose email, phone number, private term or SSN-shaped number overlaps a long number is rejected before any number is replaced: the round is blocked and nothing of it is kept. A long number elsewhere in such a finding is shown replaced only by the test of the replacing step on its own.
 - Every send is checked, not only the first. Each call to a reviewer (the first, a retry, a stand-in, one picked up again after a restart or a wait) reads your private-terms list once and checks the round against that one reading. A term you add while one reviewer is answering stops the rest of that round, nothing more sent.
 - A private-terms list that is there but can't be read, or isn't plain text, now blocks the round with its own reason, nothing sent and the round not counted. No list at all blocks it as before ("no private-terms list"), also not counted.
-- When the list changed and the earlier findings are checked again, they must come from the same earlier round, word for word as it was taken, digits included. If that round's record was edited or removed since, the round is blocked as "changed since the round was taken", nothing sent. A fix-only round taken before this version, waiting when it is installed, is checked again the same way when the list changed; it is blocked, nothing sent, since what it was taken from can't be confirmed.
+- When the list changed and the earlier findings are checked again, they must come from the same earlier round, word for word as it was taken, digits included. If that round's record was edited or removed since, the round is blocked as "changed since the round was taken", nothing sent. A fix-only round taken before this version, waiting when it is installed, that holds earlier findings is blocked once, nothing sent, whether or not the list changed, since what it was taken from can't be confirmed; send it again.
 
 ## 0.30.5
 
