@@ -7,6 +7,7 @@ one to one, stored when the two moved together, or his copy's very title) and is
 or this App's own open change moved the event from the copy's times; never a series; never when more than one pairing
 could be made (and that is said); and only while Family still has that very event. All names invented.
 """
+import json
 import re
 from datetime import datetime, timezone
 
@@ -15,7 +16,7 @@ import pytest
 from harness import caldav, ics_edit
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
-from test_plain_commands import (GMAIL, NY, PT_ID, TZ, Morning, at, change,  # noqa: F401
+from test_plain_commands import (GMAIL, NY, PT_ID, TZ, Morning, at, change, later,  # noqa: F401
                                  nothing_he_shouldnt_see, plain_prompt)  # noqa: F401  (autouse)
 
 pytestmark = pytest.mark.cain_builds
@@ -352,3 +353,93 @@ def test_a_linked_copy_step_is_refused_for_a_change_to_more_than_one_day(m, op):
             m.cc._copy_move(copy, at(16), at(17, 30), one=False)
         else:
             m.cc._copy_remove(copy, one=False)
+
+
+# 2. Identity: the copy is written, and counted landed, only while it is the very event the plan found.
+
+def fetch_as(m, monkeypatch, edit, after_write=False):
+    """Family's answer to a fetch, edited: before any write (changed between the plan and the run), or only after one
+    (what the address holds when it is read back)."""
+    real = m.cc.client.fetch
+
+    def fetch(href, *a, **k):
+        out, body = real(href, *a, **k)
+        return out, (edit(body or "") if not after_write or on_fam(m) else body)
+    monkeypatch.setattr(m.cc.client, "fetch", fetch)
+
+
+def copy_status(m):
+    row = m.ledger.db.execute("SELECT settle_json FROM calendar_changes ORDER BY rowid DESC").fetchone()
+    return next((x.get("status") or "" for p in json.loads(row["settle_json"])["parts"] for x in p["steps"]
+                 if x.get("what") == "the Family copy"), "")
+
+
+def moved_body(m, start, end, uid=COPY_UID, title=COPY):
+    return lambda body: ics_edit.build(uid, title, start, end, "", "", TZ, m.clock())
+
+
+@pytest.mark.parametrize("why", ["renamed", "moved"])
+def test_a_copy_renamed_or_moved_since_the_plan_is_left_and_that_is_said(m, monkeypatch, why):
+    on_gmail(m)
+    on_family(m)
+    fetch_as(m, monkeypatch, (lambda b: b.replace(f"SUMMARY:{COPY}", "SUMMARY:Alex - Other")) if why == "renamed"
+             else moved_body(m, at(14, 30), at(15, 30)))
+    out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert out["status"] == "failed" and not on_fam(m), out
+    assert family_times(m) == ("14:00", "15:00")
+    assert "changed on Family since" in out["said"], out
+    assert m.cc._links() == ({}, set())
+
+
+@pytest.mark.parametrize("why", ["another title", "another UID"])
+def test_the_address_at_the_new_times_holding_another_event_is_never_counted_landed(m, monkeypatch, why):
+    on_gmail(m)
+    on_family(m)
+    fetch_as(m, monkeypatch, (lambda b: b.replace(f"SUMMARY:{COPY}", "SUMMARY:Alex - Other")) if why == "another title"
+             else (lambda b: b.replace(f"UID:{COPY_UID}", "UID:someone-elses-event")), after_write=True)
+    out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
+    assert out.get("status") != "executed", out
+    for _ in range(3):
+        later(m, 2)                                                    # its reads settle it, never as landed
+    assert copy_status(m) not in ("", "landed"), copy_status(m)
+    assert m.cc._links() == ({}, set())                                # never linked to what it can't confirm
+
+
+def test_the_family_shows_check_needs_the_copys_own_title(m):
+    body = ics_edit.build(COPY_UID, "Alex - Other", at(16), at(17, 30), "", "", TZ, m.clock())
+    check = {"kind": "starts", "start": at(16).isoformat(), "end": at(17, 30).isoformat(), "instance": "",
+             "uid": COPY_UID}
+    assert m.cc._family_shows(check, body)
+    assert not m.cc._family_shows({**check, "title": COPY}, body)
+
+
+def test_a_removal_never_takes_off_another_event_at_the_copys_address(m, monkeypatch):
+    on_gmail(m)
+    on_family(m)
+    fetch_as(m, monkeypatch, lambda b: b.replace(f"UID:{COPY_UID}", "UID:someone-elses-event"))
+    out = hand(m, m.he_says("Event A is cancelled"), change("gmail", "remove", "Event A"))
+    assert out["status"] == "failed", out
+    assert FAMILY_PATH + COPY_UID + ".ics" in m.icloud.events and not on_fam(m)
+
+
+@pytest.mark.parametrize("why", ["renamed", "moved"])
+def test_a_removal_leaves_a_copy_renamed_or_moved_since_the_plan(m, monkeypatch, why):
+    on_gmail(m)
+    on_family(m)
+    fetch_as(m, monkeypatch, (lambda b: b.replace(f"SUMMARY:{COPY}", "SUMMARY:Alex - Other")) if why == "renamed"
+             else moved_body(m, at(14, 30), at(15, 30)))
+    out = hand(m, m.he_says("Event A is cancelled"), change("gmail", "remove", "Event A"))
+    assert out["status"] == "failed" and FAMILY_PATH + COPY_UID + ".ics" in m.icloud.events, out
+    assert not on_fam(m)
+
+
+def test_the_removal_step_runs_on_the_spec_its_plan_filled(m):
+    on_gmail(m)
+    on_family(m)
+    parts, _ = m.cc._plan(dict(change("gmail", "remove", "Event A"), every="", kind=""), "k")
+    step = next(s for s in parts[0].steps if s.what == "the Family copy")
+    pair = step.spec["pair"]
+    assert (pair["uid"], pair["title"]) == (COPY_UID, COPY)
+    assert datetime.fromisoformat(pair["start"]) == at(14) and datetime.fromisoformat(pair["end"]) == at(15)
+    closure = dict(zip(step.run.__code__.co_freevars, (c.cell_contents for c in step.run.__closure__)))
+    assert closure["spec"] is step.spec

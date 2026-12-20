@@ -6613,8 +6613,9 @@ class CalendarChange:
                 return (f"a read of {where} doesn't show it at that time; it shows "
                         + ", ".join(f"\u201c{_safe(f.title)}\u201d" for f in near[:3]))
             return f"a read of {where} doesn't show it on that day"
-        # moved
-        mine = [f for f in found if (f.series, f.instance) == (e["series"], e["instance"])]
+        # moved. 0.28.9, review round 1: a copy he asked for (`exact`) counts only under its own title.
+        mine = [f for f in found if (f.series, f.instance) == (e["series"], e["instance"])
+                and (not e.get("exact") or exact_title(f.title) == exact_title(e["title"]))]
         if any(_same_start(f.start, start) and (end is None or f.end is None or _same_start(f.end, end))
                for f in mine):
             return ""
@@ -7411,8 +7412,10 @@ class CalendarChange:
         # Bound to the event the read found, by calendar and id, as a removal is (0.24.0, third
         # round), and read back at its new time before Done.
         bound = self._bound_of(hit, "move")
+        paired = {x.series for x in hit.copies if x.link}
         expect = [{"kind": "moved", "calendar": b["calendar"], "series": b["series"], "instance": b["instance"],
-                   "title": b["title"], "start": _text(start), "end": _text(end), "was": b["start"]}
+                   "title": b["title"], "start": _text(start), "end": _text(end), "was": b["start"],
+                   **({"exact": True} if b["calendar"] == "family" and b["series"] in paired else {})}
                   for b in bound]
         part = Part(will, done, steps, (targets, ("move", _moment(start), _moment(end))), name=name,
                     bound=bound, expect=expect)
@@ -8501,7 +8504,9 @@ class CalendarChange:
                 return any(_same_start(o.start, start) for o in moved)
             # The occurrence it moved, by its own key (its RECURRENCE-ID, or "" for a one-off), at
             # its new start and end: not another occurrence that happens to start then.
+            # 0.28.9, review round 1: a copy he asked for (`title` kept) counts only under its own title too.
             return any(o.instance == check["instance"] and (not check.get("uid") or o.uid == check["uid"])
+                       and (not check.get("title") or exact_title(o.summary) == exact_title(check["title"]))
                        and _same_start(o.start, start) and _same_start(o.end, end) for o in moved)
         return bool(ical.parse_calendar(body)[1])           # "there": a new event
 
@@ -8587,7 +8592,7 @@ class CalendarChange:
                 self._ended_still(ended, f.title)
                 return self._family_delete(self._ended_read(ended, f), f.title)
             read = self._family_fetch(f.raw.href)
-            self._same_uid(read, spec)
+            self._same_copy(read, spec)
             if ics_edit.people(read.body):
                 raise ics_edit.Cant("it has invitees, and changing it could message them")
             return self._family_delete(read, f.title)
@@ -8699,21 +8704,55 @@ class CalendarChange:
 
         def run() -> dict:
             read = self._family_fetch(href)
-            self._same_uid(read, spec)
+            self._same_copy(read, spec)
             now = self.ledger.now()
+            pair = spec.get("pair") or {}
+            # 0.28.9, review round 1: a copy he asked for is read back, and counted landed, only under its own UID
+            # and title at the new times.
+            wants = {**check, "title": pair["title"]} if pair.get("title") else check
             return self._family_write(read, lambda body: ics_edit.move_day(body, f.instance, start, end, self.tz, now)
                                       if f.instance else ics_edit.move_one(body, start, end, self.tz, now),
-                                      check, f.title)
+                                      wants, f.title)
         spec = {"fn": "family_move", "found": [_found_json(f)], "start": _text(start), "end": _text(end)}
         return Step(f"Family: {_safe(f.title)} on {_day_words(f.first)} moved to {self._when_words(start, end)}.",
                     run, what="Family", spec=spec)
 
-    @staticmethod
-    def _same_uid(read: "FamilyRead", spec: dict) -> None:
+    def _same_copy(self, read: "FamilyRead", spec: dict) -> None:
         """0.28.9: a paired copy (_asked_on_both) is written only when the resource just fetched is that very event
-        (its UID inside the body), never whatever sits at its address now."""
-        if spec.get("uid") and caldav._uids(read.body) != {spec["uid"]}:
+        (its UID inside the body), never whatever sits at its address now. Review round 1: and only while it still
+        has the title and the start and end the plan found it with (`pair`), so a copy renamed or moved since is
+        left as it is and the change says so."""
+        pair = spec.get("pair") or {}
+        uid = pair.get("uid") or spec.get("uid")
+        if not uid:
+            return
+        if caldav._uids(read.body) != {uid}:
             raise Stopped("changed", words="it isn't the same event on Family any more")
+        if pair and not self._copy_is(read.body, pair, _when(pair["start"]), _when(pair["end"])):
+            raise Stopped("changed", words="it changed on Family since I planned this, so I left it")
+
+    def _copy_is(self, body: str, pair: dict, start, end) -> bool:
+        """0.28.9, review round 1: the body holds the paired copy itself, one plain event (no series, no day of one),
+        under its UID and title, at exactly that start and end."""
+        try:
+            if caldav._uids(body) != {pair.get("uid")} or not isinstance(start, datetime) \
+                    or not isinstance(end, datetime):
+                return False
+            occs = self._occurrences(body, start - timedelta(days=1), end + timedelta(days=1))
+        except (ValueError, TypeError, ical.Unreadable):
+            return False
+        return len(occs) == 1 and all(
+            o.uid == pair["uid"] and not o.instance and exact_title(o.summary) == exact_title(pair.get("title", ""))
+            and _same_start(o.start, start) and _same_start(o.end, end) for o in occs)
+
+    @staticmethod
+    def _pair_spec(step: Step, f: Found) -> None:
+        """0.28.9: a copy he asked for, paired (_asked_on_both): kept linked once it lands, and its identity as the
+        plan found it (UID, title, start, end), checked in the fetched body before anything is written."""
+        if f.link:
+            step.spec["link"] = [f.link, f.series]
+            step.spec["uid"] = f.series
+            step.spec["pair"] = {"uid": f.series, "title": f.title, "start": _text(f.start), "end": _text(f.end)}
 
     def _copy_move(self, f: Found, start, end, one: bool = True) -> Step:
         """Harness's copy of a Gmail event, moved with it in the same change (Nov 11: copies follow),
@@ -8723,9 +8762,7 @@ class CalendarChange:
         self._one_copy(f, one)
         step = self._family_move(f, start, end)
         step.what = "the Family copy"
-        if f.link:
-            step.spec["link"] = [f.link, f.series]     # 0.28.9: kept linked once it lands
-            step.spec["uid"] = f.series                # its UID checked in the fetched body first
+        self._pair_spec(step, f)
         row = self.ledger.db.execute("SELECT start, end FROM family_copies WHERE key=? AND state='live'",
                                      (f.copy_of,)).fetchone()
         if row is not None:
@@ -8743,9 +8780,7 @@ class CalendarChange:
             return self._ended_copy_remove(f)
         step = self._family_remove_one(f)
         step.what, step.removed = "the Family copy", []
-        if f.link:
-            step.spec["link"] = [f.link, f.series]     # 0.28.9: kept linked, for Undo's sake
-            step.spec["uid"] = f.series                # its UID checked in the fetched body first
+        self._pair_spec(step, f)                   # the same spec object its run reads
         if not f.copy_of:
             return step                    # 0.28.9: a copy he asked for on Family (_asked_on_both): no copier's record
         step.rows = [{"table": "family_copies", "key": f.copy_of, "set": {"state": "asked_off"},
@@ -9471,7 +9506,7 @@ class CalendarChange:
         else:
             raise ValueError(f"no step called {fn}")
         step.what, step.rows = rec["what"], rec["rows"]
-        step.spec.update({k: spec[k] for k in ("link", "uid") if k in spec})   # 0.28.9: a paired copy stays checked
+        step.spec.update({k: spec[k] for k in ("link", "uid", "pair") if k in spec})   # 0.28.9: a paired copy stays checked
         step.removed = [(c, u, i, t, date.fromisoformat(d)) for c, u, i, t, d in rec["removed"]]
         return step
 
