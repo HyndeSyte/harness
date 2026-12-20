@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.28.9
+
+- **A tight gap between two stops is one drive block, with nothing in it showing free.** When there is time to drive home and out again but not for the two drive blocks as your calendar shows them (each rounded up to the quarter hour), the plan now has you go straight on. One drive block fills the whole gap, from the end of one stop to the start of the next, so it can be longer than the drive. Before, it showed the drive home and squeezed the drive out into what was left. If the drive straight on isn't known yet or doesn't fit, it still goes by home. The same holds for two stops at one place, and after a school drop-off.
+- **In a tight gap between two stops, something at home is never under a drive block.** When something at home lies wholly inside a gap where you'd go straight on, the plan has you go by home instead: the drive home ends when that event begins, and the drive out starts when it ends. If there isn't time to get home for it, or to get on from it, you're told. Something at home that runs over the gap's edges, like a day working from home, changes nothing there.
+
+## 0.28.8
+
+- **All mail from the USDA farm-program mailing list is skipped, whatever its subject.** That was already so since 0.28.5; this says it plainly. It covers every email that list sends, enrollment deadlines and reminders included, so none of them makes a card or a calendar entry. Mail from a person at a USDA office still comes through. Skipped mail is listed on Harness's status page.
+- **Only that exact sender is skipped.** The list's address is now matched whole, so a different sender whose address merely contains it, or who quotes it in their name, is not skipped by mistake.
+
 ## 0.28.7
 
 - **A read-only trial of judging your mail from context, part 2 of 2: the setting that turns it on.** With the new `mail_judge` setting on (it is off until you turn it on), Harness reads each new email in your inbox and makes one call: it needs you, it belongs on the calendar, it could be filed, or it should be left alone. It judges from who sent it and its first lines. Nothing is done with a call: no label, star, archive, draft, calendar entry or message.

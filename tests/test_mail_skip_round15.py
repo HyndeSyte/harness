@@ -15,9 +15,8 @@ from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import g  # noqa: F401
 from test_mail_dates import msg, read
-from test_mail_skip import AMAZON, SAVE, SAVE_DAY, rig_skip, rows
+from test_mail_skip import AMAZON, BUILT_IN, SAVE, SAVE_DAY, rig_skip, rows
 
-BUILT_IN = ["Amazon delivery management", "USDA farm program mail"]
 GOOD = {"name": "Pet shop points", "from": ["pawsclub.example"], "subject": ["points statement"]}
 
 

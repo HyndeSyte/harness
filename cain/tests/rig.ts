@@ -36,7 +36,7 @@ export const PENDING = [
 // Children never see this session's own Claude Code or record settings.
 export function cleanEnv(extra: Record<string, string> = {}): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !["CLAUDE_CODE_SESSION_ID", "RECORD_CLONE", "CAIN_TOOLS"].includes(k)) env[k] = v;
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !["CLAUDE_CODE_SESSION_ID", "RECORD_CLONE", "CAIN_TOOLS", "PUBLIC_TEXT_TERMS", "PUBLIC_TEXT_PRIVATE_REMOTE"].includes(k)) env[k] = v;
   return { ...env, ...extra };
 }
 
