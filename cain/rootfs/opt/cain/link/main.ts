@@ -76,7 +76,7 @@ import { discordError, Link, Protocol, PULL, type Pull, type State } from "./cor
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
 import { facts, headChecks, inMain, land, landingLog, onlyMainAt, type MergeDeps } from "./merge";
-import { atCapOf, changeLog, clashes, type Pull as PullNow, Waiting } from "./catchup";
+import { atCapOf, changeLog, clashes, pruneClash, type Pull as PullNow, Waiting } from "./catchup";
 import { gateHeadRead, gateState, WATCH_DIR } from "./shipgate";
 import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, stateFile, TRANSCRIPTS, writeReplayReport } from "./publish";
 import { loadShipKey } from "./shipkey";
@@ -242,7 +242,10 @@ const waiting = new Waiting({ log: changeLog(`${DIR}/changes.jsonl`), now: Date.
   tell: (l) => link.relayLine(l),
   atCap: (pr) => { const r = readRounds(ROUNDS_FILE); return r ? atCapOf(r, readGrants(GRANTS_FILE), roundCapNow(), pr) : null; },
   // Review round 1, point 8: clash reads run in a bare copy of their own, never the landing copy (REPO_DIR).
-  clashes: deployKey ? (heads, signal) => clashes({ git: clashGit }, SHIP_REPO, heads, signal) : undefined,
+  clashes: deployKey ? (heads, signal) => clashes({ git: clashGit }, SHIP_REPO, heads, signal)
+    // Review round 2, point 8: pruned after each read once it is past its size (or made again), never left to grow.
+    // (not awaited: the read's answer never waits on it).
+    .finally(() => { void pruneClash(clashGit, CLASH_DIR).then((r) => { if (r !== "kept") console.log(`[cain] link: the clash reads' copy was ${r}`); }, () => {}); }) : undefined,
   // Review round 2, point 2: a change has landed only when main has its head on GitHub (compare: main ahead of it, or the
   // same), never from the landings record, which is kept before the push; one GitHub says merged, closed or moved on waits no more.
   inMain: async (head) => { const r = await githubApi(`/repos/${SHIP_REPO}/compare/${head}...main`).catch(() => null);

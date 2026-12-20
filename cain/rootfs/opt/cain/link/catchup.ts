@@ -4,7 +4,7 @@
 // side, each start and end kept; a change at its review round cap lands before one it clashes with (read with
 // git, before any landing), whose card waits meanwhile; and each change's times are kept in the link's own file
 // (root's, 0600, appended and synced), so they outlast restarts. What his Ship tap approves doesn't change.
-import { closeSync, fsyncSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -134,7 +134,8 @@ export function changesOf(lines: Line[]): { changes: Map<string, Change>; moved:
     }
     else if (l.event === "tapped" || l.event === "installed") c[l.event] = t;
     else if (l.event === "landed" || l.event === "held" || l.event === "drop") {
-      c.waiting = false; c.state = l.event === "drop" ? "dropped" : l.event; if (l.event !== "drop") c[l.event] = t; c.run = c.run && !c.run.end ? { ...c.run, end: t } : c.run;
+      c.waiting = false; c.state = l.event === "drop" ? "dropped" : l.event; if (l.event !== "drop") c[l.event] = t;
+      if (c.run && !c.run.end) c.run.end = t;   // review round 2, point 8: the same run as in its history, never a copy
       c.events.push({ event: l.event, at: t, ...(l.why ? { why: l.why } : {}) });
     } else if (l.event === "start") {
       c.waiting = true; c.state = "waiting"; c.repair = false;   // an explicit start is a retry: it clears a manual repair
@@ -231,6 +232,30 @@ async function bookkeeping(git: (a: string[]) => Promise<{ code: number; out: st
     writeFileSync(pb, texts[0]); writeFileSync(pa, texts[1]); writeFileSync(pc, texts[2]);
     return mergeFileResult((await git(["merge-file", "-p", "-q", pa, pb, pc])).code) === "clean";
   } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+// Review round 2, point 8: the clash reads' own copy doesn't grow without end. After a read, once it holds more than
+// CLASH_KEEP_BYTES, it is pruned (git gc --prune=now: the read's refs are gone, so what it fetched goes); if that fails
+// or leaves it over the size, it is removed whole and made again, empty (git init --bare in the same folder).
+export const CLASH_KEEP_BYTES = 512 * 1024 * 1024;
+export function sizeOf(dir: string): number {
+  let n = 0;
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return 0; }
+  for (const x of names) {
+    const p = join(dir, x);
+    try { const st = lstatSync(p); n += st.isDirectory() ? sizeOf(p) : st.size; } catch { /* gone meanwhile */ }
+  }
+  return n;
+}
+export async function pruneClash(git: MergeDeps["git"], dir: string, limit = CLASH_KEEP_BYTES): Promise<"kept" | "pruned" | "removed"> {
+  if (sizeOf(dir) <= limit) return "kept";
+  const r = await git(["gc", "--prune=now", "--quiet"], { timeoutMs: 300_000 }).catch(() => ({ code: 1 }));
+  if (r.code === 0 && sizeOf(dir) <= limit) return "pruned";
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  await git(["init", "--bare", "--quiet"], { timeoutMs: 30_000 }).catch(() => null);
+  return "removed";
 }
 
 // Whether a pull request is at its review round cap: its group's rounds counted against the cap and his grants.
@@ -470,7 +495,8 @@ export class Waiting {
           const others = await this.alive([...changes.values()].filter((x) => x.waiting && x.pr !== pr));
           const { found, unchecked } = await this.clashed([{ pr, head, waiting: true }, ...others]);
           const mine = found.filter((x) => x.a === pr || x.b === pr);
-          const ranked = order([{ pr, head, waiting: true, ready: now }, ...others], this.d.atCap).map((x) => x.pr);
+          // Review round 2, point 8: a repeated ready keeps its place, by the first ready time of its waiting period.
+          const ranked = order([{ pr, head, waiting: true, ready: c?.waiting ? (c.ready ?? c.card ?? now) : now }, ...others], this.d.atCap).map((x) => x.pr);
           return { status: "ok", said: `Kept: ready for its card.${mine.length ? ` Clashes: ${mine.map((x) => clashWords(x, ranked.indexOf(x.a) < ranked.indexOf(x.b) ? x.a : x.b)).join("; ")}.` : ""}${unchecked ? ` Whether it clashes with the other waiting changes wasn't checked whole (${unchecked}); it is read again before its card.` : ""}` };
         }
         case "start": {

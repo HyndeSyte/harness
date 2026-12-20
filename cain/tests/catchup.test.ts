@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readFileSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { atCapOf, CATCHUPS_AT_ONCE, changeLog, changesOf, clashes, Waiting, type Clash, type Pull } from "../rootfs/opt/cain/link/catchup";
+import { atCapOf, CATCHUPS_AT_ONCE, changeLog, changesOf, clashes, pruneClash, sizeOf, Waiting, type Clash, type Pull } from "../rootfs/opt/cain/link/catchup";
 import { landingLog, type MergeDeps } from "../rootfs/opt/cain/link/merge";
 import { emptyRounds } from "../rootfs/opt/cain/review/rounds";
 import { MIN, PR, rig, SHA1, SHA2 } from "./link-rig";
@@ -922,5 +922,53 @@ describe("a capped change whose head moved stays protected", () => {
     expect(w.show().changes.find((c: any) => c.pr === pr(7))).toMatchObject({ waiting: true, needs_ready: true });
     await w.command({ what: "ready", pr: pr(7), head: SHA4 });
     expect(w.show().changes.find((c: any) => c.pr === pr(7))).not.toHaveProperty("needs_ready");
+  });
+});
+
+// Review round 2, point 8.
+describe("small things kept right", () => {
+  test("held, dropped or landed ends the run in its history too, with no unfinished copy", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w, log } = waitingAt({ now });
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    await w.command({ what: "start", pr: pr(6) });
+    now.t += 5 * MIN;
+    await w.command({ what: "held", pr: pr(6), why: "a finding" });
+    const c = changesOf(log.read()).changes.get(pr(6))!;
+    expect(c.runs).toHaveLength(1);
+    expect(c.runs![0]).toBe(c.run!);
+    expect((w.show().changes[0] as any).catchups[0]).toMatchObject({ end: new Date(now.t).toISOString(), minutes: 5 });
+  });
+
+  test("a repeated ready keeps its place in the order by its first ready time", async () => {
+    const now = { t: Date.UTC(2026, 11, 20, 15) };
+    const { w } = waitingAt({ now, clash: [{ a: pr(6), b: pr(7), paths: ["x.ts"] }] });
+    await w.command({ what: "ready", pr: pr(6), head: SHA1 });
+    now.t += MIN;
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    now.t += MIN;
+    expect((await w.command({ what: "ready", pr: pr(6), head: SHA1 })).said).toContain("#6 lands first");
+  });
+
+  test("the clash reads' copy is pruned once past its size, and made again when that isn't enough", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clash-"));
+    ok(dir, ["init", "--bare", "--quiet"]);
+    const calls: string[][] = [];
+    const git: MergeDeps["git"] = async (args) => { calls.push(args); return run(dir, args); };
+    expect(await pruneClash(git, dir, 10 * 1024 * 1024)).toBe("kept");
+    expect(calls).toEqual([]);
+    expect(await pruneClash(git, dir, 1)).toBe("removed");                // gc can't take a copy under one byte: made again
+    expect(calls.map((a) => a[0])).toEqual(["gc", "init"]);
+    expect(ok(dir, ["rev-parse", "--is-bare-repository"])).toBe("true");
+    writeFileSync(join(dir, "big"), Buffer.alloc(4096));
+    calls.length = 0;
+    const pruning: MergeDeps["git"] = async (args) => { calls.push(args); if (args[0] === "gc") spawnSync("rm", ["-f", join(dir, "big")]); return { code: 0, out: "", err: "" }; };
+    expect(await pruneClash(pruning, dir, sizeOf(dir) - 1)).toBe("pruned");
+    expect(calls).toEqual([["gc", "--prune=now", "--quiet"]]);
+  });
+
+  test("the link prunes its clash copy after each read", () => {
+    const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
+    expect(main).toContain("void pruneClash(clashGit, CLASH_DIR)");
   });
 });
