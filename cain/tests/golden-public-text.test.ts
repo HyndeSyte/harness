@@ -60,6 +60,13 @@ describe("golden: the text a push makes public is checked by the review's privac
     expect(check("m", "the visit to Ac\u200bme Corp moved")).toEqual(["m: private term on line 2 of the list"]);
     expect(check("m", "Co-Authored-By: X <zorblax9@users.noreply.github.com>")).toEqual(["m: private term on line 4 of the list"]);
     expect(shown("Co-Authored-By: X <zorblax9@users.noreply.github.com>")).not.toContain("zorblax");
+    // The hash placeholder never hides an address made of hex letters and digits, or a long number glued to them.
+    for (const address of ["abe1990@mail.example", "sam.abcdef0@mail.example", "sam@abcdef1.example"]) {
+      expect(check("m", `ask ${address} about it`)).toEqual(["m: an email address"]);
+      expect(shown(`ask ${address} about it`)).toContain(address);
+    }
+    expect(check("m", "account 4000123456789010abcdef1")).toEqual(["m: an account or card number"]);
+    expect(check("m", "Merged at 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567.")).toEqual([]);     // a hash ending a sentence is still a hash
   });
 
   test("the built-in rules hold too: a real address or number fails; a no-reply address, a date and a hash don't", () => {
@@ -169,6 +176,12 @@ describe("golden: the pre-push hook checks what a push makes public", () => {
     const pushed = () => sh(["git", "branch", "--list", "--format=%(refname:short)"], origin).split("\n").sort();
 
     commit("Fix what Acme Corp saw");
+    // Already on another remote of this checkout, it is still new to the one being pushed to.
+    const mirror = join(r.root, "mirror.git");
+    sh(["git", "init", "--quiet", "--bare", "-b", "main", mirror], r.root);
+    git("remote", "add", "mirror", mirror);
+    git("push", "--quiet", "mirror", "HEAD:refs/heads/kept");
+    git("fetch", "--quiet", "mirror");
     const refused = push("claude/stand-in", { PUBLIC_TEXT_TERMS: terms });
     expect(refused.code).not.toBe(0);
     expect(refused.err).toContain("push refused: what this push would make public didn't pass the privacy check");
@@ -178,7 +191,9 @@ describe("golden: the pre-push hook checks what a push makes public", () => {
     // The old behaviour, still what happens when the laptop names no list: the same push goes through.
     expect(push("claude/no-list", {}).code).toBe(0);
     // A list named but not there refuses: it never counts as a pass.
-    expect(push("claude/stand-in", { PUBLIC_TEXT_TERMS: join(r.root, "no-such-list.txt") }).err).toContain("can't be checked");
+    const noList = push("claude/stand-in", { PUBLIC_TEXT_TERMS: join(r.root, "no-such-list.txt") });
+    expect(noList.code).not.toBe(0);
+    expect(noList.err).toContain("can't be checked");
     // Reworded with a stand-in, the push goes.
     commit("Fix what the owner saw", "--amend");
     expect(push("claude/stand-in", { PUBLIC_TEXT_TERMS: terms })).toMatchObject({ code: 0 });

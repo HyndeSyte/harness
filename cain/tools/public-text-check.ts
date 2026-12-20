@@ -27,9 +27,12 @@ import { LIMITS, TermsUnreadable, loadTerms, normalizeText, privacyCheck, type T
 export type PublicText = { what: string; text: string };
 
 const NOREPLY = /(?<![A-Z0-9._%+-])(?:noreply@[A-Z0-9.-]+\.[A-Z]{2,}|[A-Z0-9._%+-]+@users\.noreply\.github\.com)(?![A-Z0-9-])/gi;
-const HEX_HASH = /(?<![0-9a-z])(?=[0-9]*[a-f])[0-9a-f]{7,64}(?![0-9a-z])/gi;
+// A hash never touches an address or a longer token (no @ + _ % beside it, no dot joining it to a letter or digit),
+// and never holds 13 digits in a row: those stay as written, for the rules to judge.
+const HEX_HASH = /(?<![0-9a-z@+_%])(?<![0-9a-z]\.)(?=[0-9]*[a-f])(?![0-9a-f]*\d{13})[0-9a-f]{7,64}(?![0-9a-z@+_%]|\.[0-9a-z])/gi;
+const noReply = (text: string) => text.replace(NOREPLY, "[no-reply address]");
 export function shown(text: string): string {
-  return text.replace(NOREPLY, "[no-reply address]").replace(HEX_HASH, "[hash]");
+  return noReply(text).replace(HEX_HASH, "[hash]");
 }
 
 // Every problem in the texts, as "<where>: <which rule>"; none means clean. An empty text has nothing to check.
@@ -42,11 +45,14 @@ export function checkPublicText(parts: PublicText[], termsText: TermsText): stri
     const why = new Set<string>();
     const raw = normalizeText(p.text);
     for (const e of loaded.terms.entries) if (e.re.test(raw)) why.add(`private term on line ${e.line} of the list`);
-    const body = shown(p.text);
-    if (body.length > LIMITS.body) why.add(`over ${LIMITS.body} characters, too long to check`);
+    const rules = (body: string) => { const c = privacyCheck({ id: "public-text", topic: "public text", question: "public text", body, needs_facts: false, consequential: false }, termsText);
+      return c.ok ? [] : (c as { why: string[] }).why; };
+    const plain = noReply(p.text);
+    if (plain.length > LIMITS.body) why.add(`over ${LIMITS.body} characters, too long to check`);
     else {
-      const c = privacyCheck({ id: "public-text", topic: "public text", question: "public text", body, needs_facts: false, consequential: false }, termsText);
-      if (!c.ok) for (const w of (c as { why: string[] }).why) why.add(w);
+      // The email rule first, on the text before any hash placeholder, so a placeholder can never hide an address.
+      for (const w of rules(plain)) if (w === "an email address") why.add(w);
+      for (const w of rules(shown(p.text))) why.add(w);
     }
     for (const w of why) problems.push(`${p.what}: ${w}`);
   }
@@ -77,15 +83,16 @@ export function readTerms(file: string): TermsText {
 }
 
 // What a push is about to publish (the hook's stdin lines): each pushed branch's name, and the commits this checkout
-// hasn't seen on any remote branch yet (so a push by address, with no remote name, reads the same). A deletion
-// publishes nothing.
-export function pushTexts(cwd: string, lines: string[]): PublicText[] | { error: string } {
+// hasn't seen on a branch of the remote being pushed to (a commit already on another remote is still new there). A
+// push by address has no remote name: then the commits not seen on any remote. A deletion publishes nothing.
+export function pushTexts(cwd: string, remote: string, lines: string[]): PublicText[] | { error: string } {
+  const seen = /^[A-Za-z0-9._-]+$/.test(remote) ? `--remotes=${remote}` : "--remotes";
   const out: PublicText[] = [];
   for (const line of lines) {
     const [, localSha, remoteRef] = line.trim().split(/\s+/);
     if (!remoteRef || !localSha || /^0+$/.test(localSha)) continue;
     out.push({ what: "the branch name", text: remoteRef.replace(/^refs\/(heads|tags)\//, "") });
-    const c = commitTexts(cwd, [localSha, "--not", "--remotes"]);
+    const c = commitTexts(cwd, [localSha, "--not", seen]);
     if ("error" in c) return c;
     out.push(...c);
   }

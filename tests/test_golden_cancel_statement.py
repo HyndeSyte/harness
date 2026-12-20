@@ -115,7 +115,7 @@ def test_with_no_day_in_his_words_it_is_asked_once_and_his_one_answer_settles_it
     assert sum("Which did you mean?" in t for t in m.seen()) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="known gap: the same session entered a second time from his mail, at the same "
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="known gap: the same session entered a second time from his mail, at the same "
                                        "time that day, is still offered as a rival and he is asked which one")
 def test_the_same_session_under_a_mail_made_title_is_not_a_rival(m):
     """The entry his mail made for the same session ("Appt: ...", same day, same time) is the session itself under

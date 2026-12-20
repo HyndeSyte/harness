@@ -52,7 +52,7 @@ if (problems.length)
 const termsFile = process.env.PUBLIC_TEXT_TERMS;
 if (termsFile) {
   const { checkPublicText, pushTexts, readTerms } = await import("./public-text-check.ts");
-  const texts = pushTexts(process.cwd(), lines);
+  const texts = pushTexts(process.cwd(), process.argv[2] ?? "", lines);
   const found = Array.isArray(texts) ? checkPublicText(texts, readTerms(termsFile)) : [texts.error];
   if (found.length) refuse(`what this push would make public didn't pass the privacy check: ${found.join("; ")}. Reword it with a stand-in (he, the owner, an invented name) and push again.`);
 }
