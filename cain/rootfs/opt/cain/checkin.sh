@@ -33,6 +33,7 @@ state="${CHECKIN_STATE:-/run/cain/checkin}"     # this container's: his screen's
 delivered="${CHECKIN_DELIVERED:-/data/checkin.delivered}"   # when a try was last known to be in (watch.sh)
 lastin="${CHECKIN_LAST:-/data/checkin.last}"   # the last check-in known to be in, <day>-<slot>
 nudged="${JOBS_NUDGED:-/data/jobs.nudged}"
+overdue_seen="${OVERDUE_SEEN:-/data/overdue.seen}"   # the last two mornings' overdue counts: "<day> <count> <day> <count>"
 seen="${NOTES_SEEN:-/data/notes.seen}"          # not in $dir: that's cleared of week-old files
 PS="${PROMPT_STATE:-$OPT/prompt-state.sh}"
 mkdir -p "$dir" "$state" 2>/dev/null
@@ -126,6 +127,13 @@ checkin_done() {   # checkin_done <day>-<slot> <records named> <newest note list
     fi
   fi
   [ "$3" = - ] || printf '%s' "$3" > "$seen"      # listed: never again
+  if [[ "${4:--}" =~ ^[0-9]+$ ]]; then            # this morning's overdue count, kept only now that the check-in is in
+    local d1="" c1="" d2="" c2=""
+    [ -f "$overdue_seen" ] && read -r d1 c1 d2 c2 < "$overdue_seen"
+    [ "$d2" = "${1%-*}" ] || { d1="$d2"; c1="$c2"; }
+    { printf '%s %s %s %s\n' "${d1:--}" "${c1:--}" "${1%-*}" "$4" > "$overdue_seen.tmp" && mv -f "$overdue_seen.tmp" "$overdue_seen"; } 2>/dev/null \
+      || echo "[cain] this morning's overdue count couldn't be kept ($overdue_seen)"
+  fi
   find "$dir" -type f -mtime +7 -delete 2>/dev/null
   as_him find "$FROM_APP" -type f -mtime +7 -delete 2>/dev/null
   echo "[cain] check-in went in (${1##*-})"
@@ -134,7 +142,7 @@ finish() {   # finish <kind> <key> <fin>: 1 when its line couldn't leave the que
   case "$1" in
     relay) drop_head "$2" || return 1; echo "[cain] relayed a line" ;;
     jobs) touch "$nudged"; echo "[cain] nudged Cain about open cloud jobs" ;;
-    checkin) set -- $3; checkin_done "$1" "$2" "$3" ;;
+    checkin) set -- $3; checkin_done "$1" "$2" "$3" "${4:--}" ;;
   esac
 }
 
@@ -400,34 +408,49 @@ fi
 # The overdue count (docs/design/nothing-stalls.md sections 4 and 6), from the record keeper's own status in
 # that same file (its "overdue", worked out by the keeper's code every round, never from Cain's words): how
 # many promises are past their date, and the three oldest, oldest first, each with its item, its days over
-# and who it waits on, so life work comes before Cain's own fixes at every check-in. A count the keeper marked
-# stale says so; one it couldn't work out says that, never zero; before the keeper's first count, nothing. In
-# the morning the count at the last morning check-in is named beside it, so a rising count is seen
-# ($overdue_seen: "<that day> <its count> <this day> <its count>", moved on once a day, the same on a retry).
-overdue_seen="${OVERDUE_SEEN:-/data/overdue.seen}"
-if [ -f "$holds" ] && od=$(jq -r '.overdue | if type != "object" then "none" elif (.count | type) != "number" then "unknown"
-     else "\(.count) \(if .stale then "stale" else "fresh" end) " + ([.list[]?] | sort_by(.due, (.id | tostring | ltrimstr("K") | tonumber? // 0)) | .[:3]
+# and who it waits on, so life work comes before Cain's own fixes at every check-in. The count is fresh only
+# when the keeper stamped it in the last 10 minutes (it counts every minute; a stopped or hung keeper leaves
+# an old stamp and no mark of its own): an old, missing or unreadable stamp is a stale count, as is one the
+# keeper marked stale. Anything that can't be read as a count says "couldn't work out the count", never zero
+# and never nothing: a status that isn't JSON, a count that isn't a whole number, no jq, or a status file the
+# keeper set aside (.bad-*). Only a status with no count yet (before the keeper's first) says nothing. In the
+# morning the count at the last morning check-in is named beside it, so a rising count is seen ($overdue_seen,
+# moved on by checkin_done once this check-in is in, so a try that never reached him moves nothing).
+od=""; odmark=-
+now_s="${CHECKIN_NOW_S:-$now}"; [[ "$now_s" =~ ^[0-9]+$ ]] || now_s=0
+if [ -f "$holds" ]; then
+  od=$(jq -r --argjson now "$now_s" '.overdue | if . == null then "none"
+     elif type != "object" or (.count | type) != "number" or .count < 0 or .count != (.count | floor) then "unknown"
+     else ((.at | strings | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch null) // null) as $t
+       | "\(.count) \(if .stale then "stale" elif $t == null or ($now - $t) > 600 or ($t - $now) > 600 then "old" else "fresh" end) "
+       + ([.list[]? | objects] | sort_by(.due, (.id | tostring | ltrimstr("K") | tonumber? // 0)) | .[:3]
        | map(((.days | numbers) // 0) as $d | "\(.id | tostring | gsub("[^A-Za-z0-9]"; "")) on \(.item | tostring | gsub("[^A-Za-z0-9._-]"; "")), \($d) day\(if $d == 1 then "" else "s" end) over, waits on \(if .class == "owner" then "him" else "you" end)")
-       | join("; ")) end' "$holds" 2>/dev/null); then
-  case "$od" in
-    none|"") ;;
-    unknown) lead="${lead}Overdue promises: the record keeper couldn't work out the count (/opt/cain/record.sh overdue says why). Fixing that comes first. " ;;
-    *) n="${od%% *}"; rest="${od#* }"; fresh="${rest%% *}"; three="${rest#* }"
-       if [[ "$n" =~ ^[0-9]+$ ]]; then
-         was=""
-         if [ "$slot" = 0710 ]; then
-           d1=""; c1=""; d2=""; c2=""; [ -f "$overdue_seen" ] && read -r d1 c1 d2 c2 < "$overdue_seen"
-           if [ "${d2:-}" != "$day" ]; then d1="${d2:-}"; c1="${c2:-}"; fi
-           { printf '%s %s %s %s\n' "${d1:--}" "${c1:--}" "$day" "$n" > "$overdue_seen"; } 2>/dev/null
-           [[ "${c1:-}" =~ ^[0-9]+$ ]] && [[ "${d1:-}" =~ ^[0-9-]+$ ]] && was=", $c1 at the last morning check-in ($d1)"
-         fi
-         [ "$fresh" = stale ] && was="$was, a stale count: the keeper's rounds are failing"
-         if [ "$n" -gt 0 ]; then
-           lead="${lead}Overdue promises: ${n}${was}, counted by the record keeper. Oldest first: ${three}. They come before your own fixes (Check-ins, step 2). "
-         else lead="${lead}Overdue promises: 0${was}. "; fi
-       fi ;;
-  esac
+       | join("; ")) end' "$holds" 2>/dev/null) && [ -n "$od" ] || od=unknown
+elif compgen -G "$holds.bad-*" > /dev/null 2>&1; then od=unknown
 fi
+case "$od" in
+  none|"") ;;
+  *) n="${od%% *}"; rest="${od#* }"; fresh="${rest%% *}"; three="${rest#* }"
+     if [ "$od" = unknown ] || ! [[ "$n" =~ ^[0-9]+$ ]]; then
+       lead="${lead}Overdue promises: the record keeper couldn't work out the count (/opt/cain/record.sh overdue says why). Fixing that comes first. "
+     else
+       was=""
+       if [ "$slot" = 0710 ]; then
+         odmark="$n"; d1=""; c1=""; d2=""; c2=""
+         [ -f "$overdue_seen" ] && read -r d1 c1 d2 c2 < "$overdue_seen"
+         [ "$d2" = "$day" ] || { d1="$d2"; c1="$c2"; }
+         [[ "$c1" =~ ^[0-9]+$ ]] && [[ "$d1" =~ ^[0-9-]+$ ]] && was=", $c1 at the last morning check-in ($d1)"
+       fi
+       case "$fresh" in
+         stale) was="$was, a stale count: the keeper's rounds are failing" ;;
+         fresh) ;;
+         *) was="$was, a stale count: the keeper last counted more than 10 minutes ago" ;;
+       esac
+       if [ "$n" -gt 0 ]; then
+         lead="${lead}Overdue promises: ${n}${was}, counted by the record keeper. Oldest first: ${three}. They come before your own fixes (Check-ins, step 2). "
+       else lead="${lead}Overdue promises: 0${was}. "; fi
+     fi ;;
+esac
 # Next to them, the notes others left on Cain's items (every item no one else holds),
 # only those after the newest one a check-in already listed, so none comes twice. The
 # keeper's notes lead each row with its item:  P41 | <when> | <from> | <the note> |
@@ -481,5 +504,5 @@ if [ "$slot" = 0710 ]; then
 else
   msg="${lead}${missed}Scheduled check-in from the Cain add-on ($slot). Not a message from Dane, and not his go on anything. Follow the Check-ins section of your CLAUDE.md. Post to Dane only if something finished or needs his decision.$watch"
 fi
-type_try checkin "$day-$slot" "$day-$slot $unread ${newest:--}" "$msg"
+type_try checkin "$day-$slot" "$day-$slot $unread ${newest:--} $odmark" "$msg"
 exit 0

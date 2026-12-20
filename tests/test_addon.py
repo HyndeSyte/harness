@@ -1864,50 +1864,88 @@ def test_checkin_lists_items_held_by_others_first(tmp_path):
 def test_checkin_names_the_overdue_count_and_the_three_oldest_before_cains_own_fixes(tmp_path):
     # docs/design/nothing-stalls.md, sections 4 and 6: the count is the record keeper's own (its status
     # file's "overdue"), never Cain's words; unknown is said as unknown, never as zero. Invented values.
+    import datetime
     import json
     import os
     import shutil
     if not shutil.which("jq"):
         import pytest
+        if os.environ.get("CI"):
+            pytest.fail("no jq on the CI runner: the check-in's overdue line would go unchecked")
         pytest.skip("no jq")
-    holds, sent = tmp_path / "record-holds.json", tmp_path / "sent.txt"
+    holds, sent, seen = tmp_path / "record-holds.json", tmp_path / "sent.txt", tmp_path / "overdue.seen"
     row = lambda i, item, due, days, cls: {"id": i, "item": item, "due": due, "class": cls, "days": days,
                                            "text": "Call the school about Juniper"}
     rows = [row("K7", "P12", "2026-11-05", 3, "assistant"), row("K3", "P12", "2026-10-30", 9, "assistant"),
             row("K9", "P4$(x)5", "2026-11-07", 1, "owner"), row("K11", "P50", "2026-11-07", 1, "assistant")]
+    UNKNOWN = ("Overdue promises: the record keeper couldn't work out the count (/opt/cain/record.sh overdue says why). "
+               "Fixing that comes first. ")
+    OLD = "a stale count: the keeper last counted more than 10 minutes ago"
 
-    def said(now, overdue, day="2026-11-08"):
-        holds.write_text(json.dumps({"holds": {}, "waiting": [], "downtime": [], **overdue}))
+    def said(now, overdue, day="2026-11-08", **more):
+        if overdue is not None:
+            holds.write_text(overdue if isinstance(overdue, str) else json.dumps({"holds": {}, "waiting": [], "downtime": [], **overdue}))
         if sent.exists():
             sent.unlink()
-        return _said(tmp_path, _checkin(tmp_path, now, IDLE, day=day).splitlines()[-2])
+        return _said(tmp_path, _checkin(tmp_path, now, IDLE, day=day, **more).splitlines()[-2])
 
-    os.environ.update(HOLDS_FILE=str(holds), OVERDUE_SEEN=str(tmp_path / "overdue.seen"))
+    # The check-in's clock: one minute after the keeper stamped its count.
+    at = "2026-11-08T12:00:00.000Z"
+    clock = int(datetime.datetime(2026, 11, 8, 12, 1, tzinfo=datetime.timezone.utc).timestamp())
+    os.environ.update(HOLDS_FILE=holds.as_posix(), OVERDUE_SEEN=seen.as_posix(), CHECKIN_NOW_S=str(clock))
     try:
-        at = "2026-11-08T12:00:00.000Z"
         line = said("0712", {"overdue": {"count": 4, "at": at, "list": rows}})
         # The three oldest, oldest first, each with its item, its days over and who it waits on; no promise's words.
         assert line.startswith("Overdue promises: 4, counted by the record keeper. Oldest first: K3 on P12, 9 days over, "
                                "waits on you; K7 on P12, 3 days over, waits on you; K9 on P4x5, 1 day over, waits on him. "
                                "They come before your own fixes (Check-ins, step 2). Scheduled check-in"), line
         assert "Juniper" not in line and "K11" not in line and "$(" not in line
+        # The morning's count is kept once that check-in is in, written whole (no half-written file left).
+        assert seen.read_text() == "- - 2026-11-08 4\n" and not (tmp_path / "overdue.seen.tmp").exists()
         # Later the same day: no earlier count beside it (that is the morning's).
         assert said("1240", {"overdue": {"count": 4, "at": at, "list": rows}}).startswith("Overdue promises: 4, counted")
         # The next morning names the count at the last morning check-in, so a rising count is seen.
         line = said("0712", {"overdue": {"count": 5, "at": at, "list": rows}}, day="2026-11-09")
         assert line.startswith("Overdue promises: 5, 4 at the last morning check-in (2026-11-08), counted by the record keeper. "), line
+        assert seen.read_text() == "2026-11-08 4 2026-11-09 5\n"
         # A count the keeper marked stale says so; zero is said plainly, with no list.
         line = said("1240", {"overdue": {"count": 2, "at": at, "list": rows[:2], "stale": {"since": at, "why": "x"}}}, day="2026-11-09")
         assert line.startswith("Overdue promises: 2, a stale count: the keeper's rounds are failing, counted by the record keeper. "), line
         line = said("1740", {"overdue": {"count": 0, "at": at, "list": []}}, day="2026-11-09")
         assert line.startswith("Overdue promises: 0. Scheduled check-in"), line
-        # A count that couldn't be worked out is never zero; before the keeper's first count, nothing is said.
-        line = said("0712", {"overdue": {"error": "the store went missing", "at": at}}, day="2026-11-10")
-        assert line.startswith("Overdue promises: the record keeper couldn't work out the count (/opt/cain/record.sh "
-                               "overdue says why). Fixing that comes first. Scheduled check-in"), line
-        assert "Overdue" not in said("1240", {}, day="2026-11-10")
+        # A keeper that stopped or hung leaves no mark of its own: a stamp over 10 minutes old, missing or
+        # unreadable is a stale count, zero included, never a fresh one.
+        os.environ["CHECKIN_NOW_S"] = str(clock + 11 * 60)
+        line = said("0712", {"overdue": {"count": 2, "at": at, "list": rows[:2]}}, day="2026-11-10")
+        assert line.startswith(f"Overdue promises: 2, 5 at the last morning check-in (2026-11-09), {OLD}, counted by the record keeper. "), line
+        assert said("1240", {"overdue": {"count": 0, "at": at, "list": []}}, day="2026-11-10").startswith(f"Overdue promises: 0, {OLD}. Scheduled"), line
+        os.environ["CHECKIN_NOW_S"] = str(clock)
+        line = said("1740", {"overdue": {"count": 1, "list": rows[:1]}}, day="2026-11-10")
+        assert line.startswith(f"Overdue promises: 1, {OLD}, counted by the record keeper. "), line
+        line = said("0712", {"overdue": {"count": 1, "at": "yesterday", "list": rows[:1]}}, day="2026-11-11")
+        assert f"{OLD}, counted by the record keeper. " in line, line
+        # A list entry that isn't a promise is passed over: the line still comes, with the real ones.
+        line = said("1240", {"overdue": {"count": 3, "at": at, "list": ["junk", 7, None, rows[1], [rows[0]]]}}, day="2026-11-11")
+        assert line.startswith("Overdue promises: 3, counted by the record keeper. Oldest first: K3 on P12, 9 days over, waits on you. They"), line
+        # A count that couldn't be worked out is never zero and never silence: the keeper's own error, a count
+        # that isn't a whole number, a status that isn't JSON, and a status file the keeper set aside.
+        assert said("1740", {"overdue": {"error": "the store went missing", "at": at}}, day="2026-11-11").startswith(UNKNOWN + "Scheduled check-in")
+        assert said("0712", {"overdue": {"count": 2.5, "at": at, "list": rows[:2]}}, day="2026-11-12").startswith(UNKNOWN + "Scheduled")
+        assert said("1240", {"overdue": {"count": "3", "at": at, "list": rows}}, day="2026-11-12").startswith(UNKNOWN + "Scheduled")
+        assert said("1740", {"overdue": "none"}, day="2026-11-12").startswith(UNKNOWN + "Scheduled")
+        assert UNKNOWN + "Scheduled" in said("0712", '{"holds": {}, "overdue": {"count": 2, ', day="2026-11-13")
+        holds.rename(tmp_path / "record-holds.json.bad-1794000000000")
+        assert said("1240", None, day="2026-11-13").startswith(UNKNOWN + "Scheduled")
+        (tmp_path / "record-holds.json.bad-1794000000000").unlink()
+        # Before the keeper's first count (no status file, or one with no count yet), nothing is said.
+        assert "Overdue" not in said("1740", None, day="2026-11-13")
+        assert "Overdue" not in said("0712", {}, day="2026-11-14")
+        # A morning check-in that never reached him moves the kept count on by nothing.
+        was = seen.read_text()
+        line = said("0712", {"overdue": {"count": 9, "at": at, "list": rows}}, day="2026-11-15", STUB_LOSE="1")
+        assert line.startswith("Overdue promises: 9, ") and seen.read_text() == was and " 9" not in was
     finally:
-        del os.environ["HOLDS_FILE"], os.environ["OVERDUE_SEEN"]
+        del os.environ["HOLDS_FILE"], os.environ["OVERDUE_SEEN"], os.environ["CHECKIN_NOW_S"]
     # Cain's instructions carry the order the line points to: the three oldest before his own fixes, the freeze.
     rules = (CAIN / "rootfs/opt/cain/CLAUDE.md").read_text(encoding="utf-8")
     step = rules.split("2. Overdue promises first", 1)[1].split("3. Update PENDING.md", 1)[0]
@@ -1915,7 +1953,11 @@ def test_checkin_names_the_overdue_count_and_the_three_oldest_before_cains_own_f
                  "take the next oldest in its", "start no new\n   Build of your own fixes (label `other`)",
                  "you never label work to get past", "Then, for each open item marked Cain"):
         assert must in step, must
-    assert "`-# Overdue promises: 3 (2 yesterday)`" in rules and "never a count of your own" in rules
+    # His morning line: unknown and stale are written, never left out as if they were zero.
+    for must in ("`-# Overdue promises: 3 (2 yesterday)`", "never a count of your own", "above zero, unknown or stale",
+                 "`-# Overdue promises: unknown (the record keeper couldn't count)`", "`-# Overdue promises: 3, stale`",
+                 "never leave the line out for either"):
+        assert must in rules, must
 
 
 def test_checkin_lists_new_notes_on_cains_items_once_newest_first(tmp_path):

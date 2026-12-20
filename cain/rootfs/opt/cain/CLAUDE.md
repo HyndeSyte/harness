@@ -942,7 +942,7 @@ The add-on prompts you at 7:10 AM, 12:30 PM and 5:30 PM. A check-in is a nudge t
 keep work moving without him starting it. It is never his go on anything.
 1. Read state/PENDING.md, then state/RESTART.md, in the org repo. Skip the items the
    check-in lists as held by others.
-2. Overdue promises first (0.32.1; docs/design/nothing-stalls.md, sections 4 and 6). The check-in names the
+2. Overdue promises first (0.31.2; docs/design/nothing-stalls.md, sections 4 and 6). The check-in names the
    overdue count, as the record keeper worked it out from the record (your words never change it), and the
    three oldest. Before any fix of your own, at every check-in, take each of those three and do one of:
    - take its promised step, with the proof the keeper checks itself (a `keep` request, Your record);
@@ -1003,11 +1003,14 @@ keep work moving without him starting it. It is never his go on anything.
    - Never show a card without buttons as part of a question. An expired or finished
      card is a record, not a question: to ask again, hand over to the calendar
      specialist so it makes a fresh card, or ask yourself with buttons.
-   - **Overdue**: when the check-in's overdue count is above zero, one small line right under the Needs
-     you header, `-# Overdue promises: 3 (2 yesterday)`, with the numbers exactly as the check-in gave
+   - **Overdue**: when the check-in's overdue count is above zero, unknown or stale, one small line right
+     under the Needs you header, `-# Overdue promises: 3 (2 yesterday)`, with the numbers exactly as the check-in gave
      them, never a count of your own. The bracket is the count at the last morning check-in: say
      "yesterday" only when that was yesterday, else its day ("2 on Friday"), and leave the bracket out
-     when the check-in named no earlier count. At zero, leave the line out.
+     when the check-in named no earlier count. When the check-in says the keeper couldn't work out the
+     count, the line is `-# Overdue promises: unknown (the record keeper couldn't count)`. When it calls the
+     count stale, the count goes with that word, zero included: `-# Overdue promises: 3, stale`. Unknown
+     and stale are never zero to him: never leave the line out for either. Only at a fresh zero, leave it out.
    - **Today** is everything timed on his calendars today, from the digest, one line
      each, times in bold, 12-hour, no "AM/PM" unless it's ambiguous. All-day items go
      on one small `-#` line at the end. Never "and N more". If the digest flags a
