@@ -150,6 +150,22 @@ export const RECHECK_NO_ROUNDS = "the review rounds file can't be read, so the e
 export const RECHECK_CHANGED = "the earlier findings changed since the round was taken, so they can't be checked again as they were";
 export const RECHECK_NO_SOURCE = "the round was taken before its earlier findings' source was kept, so they can't be checked again as they were";
 
+// Cain 0.30.6, round 2: null only when there is no list file at all; a list that is there but can't be read, or
+// isn't valid UTF-8 text, is a TermsUnreadable, and every check fails closed on it with its own reason.
+// Cain 0.31.2: the one reading of the list, for the runner and for review.sh alike (cli.ts), so no caller takes a
+// list it couldn't read for an absent one, or a list that isn't valid text for its readable lines.
+export function readTerms(file: string): TermsText {
+  let buf: Buffer;
+  try { buf = readFileSync(file); }
+  catch (e) {
+    const code = String((e as NodeJS.ErrnoException)?.code ?? "an error");
+    if (code === "ENOENT") return null;
+    return new TermsUnreadable(`the private-terms list (/data/review-private-terms.txt) is there but can't be read (${code}), so nothing can be checked against it`);
+  }
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(buf); }
+  catch { return new TermsUnreadable("the private-terms list (/data/review-private-terms.txt) is there but isn't valid UTF-8 text, so nothing can be checked against it"); }
+}
+
 export class Runner {
   private now: () => Date; private rand: () => number; private log: (m: string) => void;
   constructor(public cfg: RunnerConfig, public deps: RunnerDeps) {
@@ -159,19 +175,7 @@ export class Runner {
   }
 
   // ---- reading and writing ----
-  // Cain 0.30.6, round 2: null only when there is no list file at all; a list that is there but can't be read, or
-  // isn't valid UTF-8 text, is a TermsUnreadable, and every check fails closed on it with its own reason.
-  terms(): TermsText {
-    let buf: Buffer;
-    try { buf = readFileSync(this.cfg.termsFile); }
-    catch (e) {
-      const code = String((e as NodeJS.ErrnoException)?.code ?? "an error");
-      if (code === "ENOENT") return null;
-      return new TermsUnreadable(`the private-terms list (/data/review-private-terms.txt) is there but can't be read (${code}), so nothing can be checked against it`);
-    }
-    try { return new TextDecoder("utf-8", { fatal: true }).decode(buf); }
-    catch { return new TermsUnreadable("the private-terms list (/data/review-private-terms.txt) is there but isn't valid UTF-8 text, so nothing can be checked against it"); }
-  }
+  terms(): TermsText { return readTerms(this.cfg.termsFile); }
   month(): string { return this.now().toLocaleDateString("en-CA", { timeZone: this.cfg.tz }).slice(0, 7); }
   day(): string { return this.now().toLocaleDateString("en-CA", { timeZone: this.cfg.tz }); }
   ledger(): Ledger { return readJson<Ledger>(this.cfg.spendFile, {}); }
@@ -783,8 +787,9 @@ export class Runner {
       const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: maxOut, day: this.day() }), deadline]);
       const cost = this.addSpend(s.seat, a.cost_usd, a.findings.length, a.searches ?? 0);
       // Round 2: the round was blocked while this call was out (another send's gate): its spend counts, its answer
-      // is not kept, and the seat stays blocked.
-      if (r.status === BLOCKED) { s.cost_usd += cost; r.cost_usd += cost; s.state = "blocked"; return; }
+      // is not kept, and the seat stays blocked. Cain 0.31.2: kept at once, so the spend and the seat's state are
+      // in the stored review whatever its caller does next.
+      if (r.status === BLOCKED) { s.cost_usd += cost; r.cost_usd += cost; s.state = "blocked"; saveReview(this.cfg.queueDir, r); return; }
       // A fix-only round's finding a seat didn't mark counts as serious: it fails safe.
       if (r.round_kind === "fixes" || r.cut) a.findings = a.findings.map((f) => { const m = readMark(f); return m.severity ? m : { ...m, severity: "serious" as const }; });
       Object.assign(s, { state: "done", verdict: a.verdict, findings: a.findings, model: a.model, tokens: a.tokens,
@@ -796,7 +801,7 @@ export class Runner {
       const err = e instanceof SeatError ? e : new SeatError("transient", String((e as Error)?.message ?? e).slice(0, 200));
       if (err.cost_usd) { const c = this.addSpend(s.seat, err.cost_usd, 0); s.cost_usd += c; r.cost_usd += c; }
       else if (s.seat === "openai") this.addSpend("openai", 0, 0);   // a Codex run counts against the run cap either way
-      if (r.status === BLOCKED) { s.state = "blocked"; return; }
+      if (r.status === BLOCKED) { s.state = "blocked"; saveReview(this.cfg.queueDir, r); return; }
       s.state = prev;
       this.fail(r, s, err.kind, err.message, hourly, s.attempts, err.auth_version);
     } finally { clearTimeout(timer); }
