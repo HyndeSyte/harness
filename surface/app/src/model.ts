@@ -211,7 +211,10 @@ export function stateLine(b: Board, now?: Date): string {
     const tail = rest("Cain has it in hand.") ?? (fixes ? OWN_FIXES : null);
     return dated(tail ? `Nothing needs you. ${tail}` : "All clear. Nothing is open.");
   }
-  if (you > 5) return dated(`Several things need you. The first is up top.${idle ? ` ${idle}` : ""}`);
+  // Many asks: the stalled count with the unknown one beside it, or the unknown one alone (Dec 20, second
+  // review: it was dropped when nothing was known to stand still).
+  const counts = idle ?? unsure;
+  if (you > 5) return dated(`Several things need you. The first is up top.${counts ? ` ${counts}` : ""}`);
   const lead = you === 1 ? "One thing needs you." : "A few things need you.";
   const tail = rest("Cain has the rest.") ?? (fixes ? OWN_FIXES : null);
   return dated(tail ? `${lead} ${tail}` : lead);

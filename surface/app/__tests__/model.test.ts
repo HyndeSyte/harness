@@ -371,9 +371,10 @@ describe("the follow-ups", () => {
     expect(movedLine(fx, row("K", iso(10 * MIN)), later)).toBe("Last moved within the hour before this update");
   });
 
-  test("six asks with nothing known idle add no count; rows being written up are counted in words", () => {
+  test("six asks with nothing known idle still say what can't be checked; rows being written up are counted in words", () => {
     const asks = Array.from({ length: 6 }, (_, k) => ({ ...fx.items[0], id: `Y${k}` }));
-    expect(stateLine({ ...fx, items: [...asks, fx.items[1], row("U", "garbage")] })).toBe("Several things need you. The first is up top.");
+    expect(stateLine({ ...fx, items: [...asks, fx.items[1], row("U", "garbage")] })).toBe("Several things need you. The first is up top. One can't be checked.");
+    expect(stateLine({ ...fx, items: [...asks, fx.items[1]] })).toBe("Several things need you. The first is up top.");
     expect(motionSummary(board({ items: makeFixture(now).items.slice(6), unwritten_rows: 2 })).line).toBe("One is parked. Two more are being written up.");
     expect(unwrittenLine(board({ unwritten_rows: 40 }))).toBe("Many more are being written up.");
   });
@@ -392,6 +393,13 @@ describe("the second follow-ups", () => {
     expect(stateLine({ ...fx, items: mixed })).toBe("Nothing needs you. One hasn't moved in three days. Three can't be checked.");
     expect(stateLine({ ...fx, items: [fx.items[0], ...mixed] })).toBe("One thing needs you. One hasn't moved in three days. Three can't be checked.");
     expect(stateLine({ ...fx, items: [...asks(6), ...mixed] })).toBe("Several things need you. The first is up top. One hasn't moved in three days. Three can't be checked.");
+  });
+
+  // Third follow-ups, item 1: six asks, none verified stalled, three that can't be checked.
+  test("many asks with nothing stalled still say the unknown count", () => {
+    const unknownOnly = [row("U1", undefined), row("U2", "garbage"), row("U3", iso(-DAY))];
+    expect(stateLine({ ...fx, items: [...asks(6), ...unknownOnly] })).toBe("Several things need you. The first is up top. Three can't be checked.");
+    expect(stateLine({ ...fx, items: [...asks(6), ...unknownOnly] }, later)).toBe("Several things need you. The first is up top. Three can't be checked, as of Thursday.");
   });
 
   test("Can't tell what's moving only when nothing is known still; otherwise both counts", () => {
