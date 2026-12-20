@@ -189,7 +189,8 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                             calendar_change=CalendarChange(
                                 ledger, client, google,
                                 enabled=lambda: changes_from_options(data_dir),
-                                address=family_gmail._address, tz=base.timezone),
+                                address=family_gmail._address, tz=base.timezone,
+                                name=lambda: name_from_options(data_dir)),
                             mail_dates=MailDates(
                                 ledger, google, executor, address=family_gmail._address,
                                 password=lambda: "".join((vault.get("gmail_app_password") or "").split()),
