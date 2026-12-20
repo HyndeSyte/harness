@@ -577,3 +577,29 @@ def test_a_copy_that_follows_says_nothing_of_staying(m):
     on_family(m)
     out = hand(m, m.he_says("move Event A to 4, an hour and a half"), MOVE)
     assert family_times(m) == ("16:00", "17:30") and not said_left(out, m), out
+
+
+# 5. An undo of the earlier change, after the copy-only change landed, says the copy stays.
+
+def test_undoing_the_first_move_after_the_copy_was_finished_says_the_copy_stays(m):
+    on_gmail(m)
+    on_family(m)
+    m.icloud.force_status = 403
+    first = m.he_says("move Event A to 4, an hour and a half")
+    assert hand(m, first, MOVE)["status"] == "failed"
+    assert hand(m, m.he_says("move Event A to 4 again"), MOVE)["status"] == "executed"
+    assert family_times(m) == ("16:00", "17:30")
+    out = m.undo(ref=first)
+    assert m.gmail_times(EVENT) == ("14:00", "15:00") and family_times(m) == ("16:00", "17:30")
+    assert "stays where it is" in (out.get("said") or "") + " ".join(m.seen()[-1:]), out
+
+
+def test_undoing_a_partial_move_with_nothing_after_it_says_nothing_of_the_copy(m):
+    on_gmail(m)
+    on_family(m)
+    m.icloud.force_status = 403
+    first = m.he_says("move Event A to 4, an hour and a half")
+    assert hand(m, first, MOVE)["status"] == "failed"
+    out = m.undo(ref=first)
+    assert m.gmail_times(EVENT) == ("14:00", "15:00") and family_times(m) == ("14:00", "15:00")
+    assert "stays where it is" not in (out.get("said") or "") + " ".join(m.seen()[-1:]), out

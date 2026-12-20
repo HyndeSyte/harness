@@ -10033,7 +10033,7 @@ class CalendarChange:
                                    " WHERE proposal_id=?", (json.dumps(plan) if plan else "", iso(self.ledger.now()),
                                                             row["proposal_id"]))
                         self._say(db, self.chat_id, row["job_id"], words + self._ended_undo_words(family_left, kept_rows)
-                                  + self._rcw_words())
+                                  + self._copy_stays_words(row) + self._rcw_words())
                 if failed:
                     self._reopen(row, words + " Undo tries the dates not put back again." + self._rcw_words())
                 return
@@ -10058,7 +10058,8 @@ class CalendarChange:
                 elif family_left:
                     words = "<b>Undone on Gmail only.</b>"     # 0.26.3: an ended copy left off Family
                 self._say(db, self.chat_id, row["job_id"], words + self._runs_rule_words(steps)
-                          + self._ended_undo_words(family_left, kept_rows) + self._rcw_words())
+                          + self._ended_undo_words(family_left, kept_rows) + self._copy_stays_words(row)
+                          + self._rcw_words())
             return
         if problem == "unknown":
             self._undo_not_yet(row)
@@ -10074,6 +10075,37 @@ class CalendarChange:
             self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't finish", db)
         self._reopen(row, f"<b>Not fully undone:</b> {_safe(WORDS.get(problem, 'the calendar refused it'))}. "
                           "Undo tries what's left again.")
+
+    def _copy_stays_words(self, row) -> str:
+        """0.28.9, review round 1: this change moved his Gmail event and stopped before its copy on Family, and a later
+        change moved that copy on its own (he asked again). This undo puts only the Gmail event back, so it says the
+        copy stays where it is now, never leaving the two apart without a word. "" otherwise."""
+        def uid_of(spec: dict) -> str:
+            return str(((spec.get("found") or [{}])[0] or {}).get("series") or "")
+        try:
+            moved_later: set[str] = set()
+            for other in self.ledger.db.execute(
+                    "SELECT settle_json FROM calendar_changes WHERE rowid>(SELECT rowid FROM calendar_changes WHERE"
+                    " proposal_id=?) AND COALESCE(undo_state,'')!='undone'", (row["proposal_id"],)).fetchall():
+                try:
+                    moved_later |= {uid_of(st.get("spec") or {}) for part in _plan(other).get("parts") or []
+                                    for st in part.get("steps") or [] if st.get("status") == "landed"
+                                    and (st.get("spec") or {}).get("fn") == "family_move"}
+                except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+                    continue
+            names = []
+            for part in _plan(row).get("parts") or []:
+                steps = part.get("steps") or []
+                if not any(st.get("status") == "landed" and (st.get("spec") or {}).get("fn") == "gmail_move"
+                           for st in steps):
+                    continue
+                if any(st.get("status") != "landed" and (st.get("spec") or {}).get("fn") == "family_move"
+                       and uid_of(st.get("spec") or {}) in moved_later for st in steps):
+                    names.append(str(part.get("name") or "your event"))
+        except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+            return ""
+        return "".join(f" Your copy of \u201c{_safe(n)}\u201d on Family stays where it is now: a later change of yours "
+                       "moved it, and this undo doesn't move it back." for n in dict.fromkeys(names))
 
     @staticmethod
     def _undo_order(pairs: list[tuple]) -> list[tuple]:
