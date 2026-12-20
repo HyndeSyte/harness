@@ -15,7 +15,8 @@ Object.defineProperty(document.documentElement, "clientHeight", { configurable: 
 jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), usePathname: () => mockPath, Redirect: () => null }));
 const now = new Date("2026-12-03T14:02:00.000Z");
 const mockState: BoardState = { board: { ...toBoard(makeFixture(now)), asks: FIXTURE_ASKS }, condition: "ready", reason: null, refreshing: false, now, refresh: async () => {} };
-jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState }));
+// The board and the app's one clock (a row reads only the clock: useNow).
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
 import Home from "../src/app/index";
 import { TalkBar } from "../src/components/TalkBar";
@@ -32,7 +33,7 @@ const show = (width: number, path = "/") => {
   return render(
     <SafeAreaProvider initialMetrics={metrics}>
       <ToastProvider>
-        <SheetProvider now={now}>
+        <SheetProvider>
           <Home />
           <TalkBar />
         </SheetProvider>
@@ -68,6 +69,17 @@ describe("Home's layout by window width", () => {
     const tile = tileWidth();
     expect(Math.floor((side + 8) / (tile + 8))).toBe(perRow);
     expect(tile * perRow + 8 * (perRow - 1)).toBeLessThanOrEqual(side);
+  });
+
+  // The answer and Ask Cain stack on a phone by rule (a column, the answer first, neither given a width of
+  // its own), and share a row from the reading width up.
+  test.each([[320, "column"], [390, "column"], [779, "column"], [780, "row"], [1100, "row"]])("at %i points a card's answers lie in a %s", (w, dir) => {
+    show(w);
+    const acts = screen.getByTestId("need-F1-acts");
+    expect(getComputedStyle(acts).flexDirection).toBe(dir);
+    expect(Array.from(acts.children).map((n) => n.getAttribute("data-testid"))).toEqual(["need-F1-answer", "need-F1-ask"]);
+    const basis = getComputedStyle(screen.getByTestId("need-F1-answer")).flexBasis;
+    expect(basis === "240px").toBe(dir === "row");
   });
 
   test("the talk bar follows Home's column on a desktop, and the reading column elsewhere", () => {

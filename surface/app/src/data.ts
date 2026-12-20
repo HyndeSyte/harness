@@ -6,7 +6,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo, { useNetInfo } from "@react-native-community/netinfo";
 import { createAsyncStoragePersister } from "@tanstack/query-async-storage-persister";
 import { focusManager, onlineManager, QueryClient, useQuery, type Query } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { AppState, Platform } from "react-native";
 import { config } from "./config";
 import { loadSnapshot, toBoard, type Board, type Reason } from "./snapshot";
@@ -26,7 +26,7 @@ export const CACHE_BUSTER = "board-v4-2";
 
 export async function fetchBoard(): Promise<Board> {
   if (config.fixture) {
-    // Dev only (src/config.ts): the prototype's items, unsigned.
+    // Dev only (src/config.ts): the sample items, unsigned.
     const { makeFixture, FIXTURE_ASKS } = require("./dev/fixture") as typeof import("./dev/fixture");
     return { ...toBoard(makeFixture(new Date())), asks: FIXTURE_ASKS };
   }
@@ -83,9 +83,16 @@ export function wireDevice() {
 // The minute clock, for "Updated", the date and every "N days ago". It also ticks the moment the app
 // comes back (the page shown again or focused on web, the app active on native), so a PWA reopened the
 // next morning shows today at once, not after the next minute.
+// One clock for the whole app (Dec 20): the root holds it (Clock, set in _layout.tsx) and every useNow
+// under it, useBoard's included, reads that same value, so the bar, the titles, every row and the sheet
+// word an old snapshot against one now. Outside a Clock, useNow keeps its own.
+export const Clock = createContext<Date | null>(null);
 export function useNow(): Date {
+  const shared = useContext(Clock);
+  const own = shared === null;
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
+    if (!own) return;
     const tick = () => setNow(new Date());
     const t = setInterval(tick, 60_000);
     if (Platform.OS === "web" && typeof window !== "undefined") {
@@ -109,8 +116,8 @@ export function useNow(): Date {
       clearInterval(t);
       sub.remove();
     };
-  }, []);
-  return now;
+  }, [own]);
+  return shared ?? now;
 }
 
 // What the screens need: the board (the last good one, even after a failed refresh), and one word for

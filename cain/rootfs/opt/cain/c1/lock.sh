@@ -144,7 +144,7 @@ pc-jobs pc-jobs-queue pc-jobs-outcomes pc-jobs-reuse-used.jsonl.told.json"
     [ -e "$D/$f" ] || : > "$D/$f"
     own "$D/$f" root:cain 0660
   done
-  for f in relay.queue relay.queue.work checkins notes.seen jobs.nudged meanings.sent meanings.tried places.sent places.tried alerted-login; do
+  for f in relay.queue relay.queue.work checkins notes.seen overdue.seen jobs.nudged meanings.sent meanings.tried places.sent places.tried alerted-login; do
     [ -e "$D/$f" ] && { chown root:root "$D/$f"; chmod go-rwx "$D/$f"; }
   done
   # The record keeper's copy, and the PC job keeper's copy of its queue (pcjobs.sh list, result
