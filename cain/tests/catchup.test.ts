@@ -846,3 +846,54 @@ describe("each write of the record is whole", () => {
     expect(log.read().map((l) => l.pr)).toEqual([pr(7), pr(8), pr(10)]);
   });
 });
+
+// Review round 2, point 6: heard, not only logged.
+describe("what the record can't keep, and an order not checked at landing, is heard", () => {
+  test("an order that couldn't be checked at landing is said in the tap's answer", async () => {
+    const r = rig({ extra: { waiting: { track: () => {}, gate: async () => ({ unchecked: "git couldn't read #7" }), moved: async () => ({ text: null }) } } });
+    const id = ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message;
+    await r.tap(snap(r.msg(id)), r.ids(id)[0]);
+    await r.link.whenLanded();
+    expect(r.relayed.find((l) => l.includes("The link landed it"))).toContain("The landing order was not checked at this landing (git couldn't read #7), so it landed without it");
+  });
+
+  const broken = () => {
+    const now = { t: 0 };
+    const file = join(mkdtempSync(join(tmpdir(), "changes-")), "changes.jsonl");
+    const base = changeLog(file, () => {});
+    const st = { broken: false };
+    const told: string[] = [];
+    const pulls: Record<string, Pull> = {};
+    const log = { add: (...ls: any[]) => { if (st.broken) throw new Error("disk full"); base.add(...ls); }, read: () => base.read() };
+    const w = new Waiting({ log, now: () => now.t, atCap: (p) => p === pr(7) || p === PRC, clashes: async () => ({ found: [{ a: PRC, b: pr(7), paths: ["x"] }], unread: [] }),
+      pull: async (p) => pulls[p] ?? null, main: async () => SHA4, tell: (l) => told.push(l) });
+    return { now, st, told, pulls, w };
+  };
+
+  test("his Not now drop that can't be written reaches Cain", async () => {
+    const { now, st, told, w } = broken();
+    const r = rig({ extra: { waiting: w } });
+    now.t = r.t.now;
+    const id = ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message;
+    st.broken = true;
+    await r.tap(snap(r.msg(id)), r.ids(id)[1]);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain(`couldn't keep that ${PRC} was dropped (Not now)`);
+  });
+
+  test("a hold the gate can't write, and a drop found by a read, reach Cain", async () => {
+    const { now, st, told, pulls, w } = broken();
+    now.t = Date.UTC(2026, 11, 20, 15);
+    pulls[pr(7)] = { head: SHA2, state: "open", merged: false };
+    pulls[PRC] = { head: SHA1, state: "open", merged: false };
+    await w.command({ what: "ready", pr: pr(7), head: SHA2 });
+    now.t += MIN;
+    await w.command({ what: "ready", pr: PRC, head: SHA1 });
+    st.broken = true;
+    expect((await w.gate(PRC, SHA1)).refuse).toContain("this change is held");
+    expect(told.pop()).toContain(`couldn't keep that ${PRC} is held`);
+    pulls[pr(7)] = { head: SHA2, state: "closed", merged: false };
+    await w.moved(pr(5), SHA3);
+    expect(told.some((l) => l.includes(`couldn't keep that ${pr(7)} no longer waits (closed)`))).toBe(true);
+  });
+});

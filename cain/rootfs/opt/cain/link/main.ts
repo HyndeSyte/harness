@@ -238,6 +238,8 @@ const github: MergeDeps = { api: githubApi, git: gitRun, stopped: () => readStop
 const SHIP_REPO = "HyndeSyte/harness";
 // 0.32.0: the changes waiting to ship, their times and catch-ups (catchup.ts), root's 0600 in the 0700 folder.
 const waiting = new Waiting({ log: changeLog(`${DIR}/changes.jsonl`), now: Date.now, note: (l) => console.log(`[cain] link: ${l}`),
+  // Review round 2, point 6: a hold or drop the record couldn't keep reaches Cain through the link's notice path.
+  tell: (l) => link.relayLine(l),
   atCap: (pr) => { const r = readRounds(ROUNDS_FILE); return r ? atCapOf(r, readGrants(GRANTS_FILE), roundCapNow(), pr) : null; },
   // Review round 1, point 8: clash reads run in a bare copy of their own, never the landing copy (REPO_DIR).
   clashes: deployKey ? (heads, signal) => clashes({ git: clashGit }, SHIP_REPO, heads, signal) : undefined,

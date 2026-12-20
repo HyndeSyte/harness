@@ -4292,7 +4292,8 @@ export class Link {
         try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, ...(m.ship.reviewed ? { reviewed: m.ship.reviewed } : {}), stopped: () => this.voided(tapped) }); }
         catch (e) { r = { ok: false, why: `the link hit an error (${String(e).slice(0, 80)})`, again: true }; }
       }
-      await this.settleLanding(msgId, r);
+      // Review round 2, point 6: an order that couldn't be checked at landing is said in the tap's answer, not only logged.
+      await this.settleLanding(msgId, r, order.unchecked);
     });
   }
 
@@ -4300,7 +4301,7 @@ export class Link {
   // install, unless a Stop came since his tap (then a new tap installs it). While GitHub
   // doesn't answer, or its checks are still running, it's tried again (the sweep), for
   // up to 2 hours after his tap, and his card says what it waits on.
-  private async settleLanding(msgId: string, r: Landed): Promise<void> {
+  private async settleLanding(msgId: string, r: Landed, unchecked?: string): Promise<void> {
     const s = this.d.load();
     const m = s.messages[msgId];
     if (!m?.ship || m.shipping?.state !== "landing") return;
@@ -4311,6 +4312,7 @@ export class Link {
     if (!r.ok && (r.stopped || this.voided(tapped))) r = STOPPED_FIRST;   // a Stop since his tap ends it, even one undone since
     // Its lines on his card are the link's own words, fixed (a reason can come from GitHub).
     const own = (t: string) => this.words("ship line", "link", t, { rules: AT.link }).text;
+    const order = unchecked ? ` The landing order was not checked at this landing (${unchecked})${r.ok ? ", so it landed without it: if a waiting change at its review round cap clashes with it, that one's catch-up is a merge by hand" : ""}.` : "";
     if (!r.ok && r.again && now - tapped < LANDING_TRY_MS) {
       const tries = (m.shipping.tries ?? 0) + 1;
       const waiting = own(`You tapped Ship. Waiting: ${r.why}. It lands by itself as soon as it can.`);
@@ -4321,7 +4323,7 @@ export class Link {
       this.d.save(s);
       this.log(`his Ship tap is waiting (${r.why}); trying again`);
       if (tries === 1)
-        this.d.relay(`${tap} It can't land yet (${r.why}), so the link keeps trying for up to 2 hours and lands it by itself; you'll hear when it settles. Nothing to tell him: his card says so.`);
+        this.d.relay(`${tap} It can't land yet (${r.why}), so the link keeps trying for up to 2 hours and lands it by itself; you'll hear when it settles. Nothing to tell him: his card says so.${order}`);
       if (changed) await this.showLanding(msgId);
       return;
     }
@@ -4351,7 +4353,7 @@ export class Link {
     }
     m.digest = digest(withLine(words, shown), []);
     this.d.save(s);
-    this.d.relay(line);
+    this.d.relay(line + order);
     this.log(r.ok ? `his Ship tap landed ${m.ship.pr} in main` : `his Ship tap didn't land ${m.ship.pr}: ${r.why}`);
     // 0.32.0: main moved (a fast-forward: main is this head now), so every other waiting change is caught up at once.
     if (r.ok && !r.already && this.d.waiting) {

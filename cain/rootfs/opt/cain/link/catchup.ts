@@ -252,6 +252,7 @@ export interface WaitingDeps {
   atCap: (pr: string) => boolean | null;                         // null: the rounds can't be read (then not at its cap)
   clashes?: (heads: { pr: string; head: string }[], signal?: AbortSignal) => Promise<ClashRead>;
   note?: (line: string) => void;                                  // the link's log
+  tell?: (line: string) => void;                                  // review round 2, point 6: a line to Cain (the link's notice path)
   // Review round 1, point 2: whether a change still waits. pull: the pull request as GitHub has it now (null: no answer).
   // Review round 2, point 2: inMain: that head is in main on GitHub now (null: no answer). Landed is only that, or the
   // landed line written after the push succeeded; never the landings record, which is written before the push.
@@ -274,7 +275,7 @@ export class Waiting {
     const at = new Date(this.d.now()).toISOString();
     const end = (l: Partial<Line>) => {
       try { this.d.log.add({ at, pr: c.pr, ...(c.head ? { head: c.head } : {}), ...l } as Line); }
-      catch (e) { this.d.note?.(`couldn't keep that ${c.pr} no longer waits: ${String(e).slice(0, 80)}`); }
+      catch (e) { this.unkept(`that ${c.pr} no longer waits (${l.event === "landed" ? "landed" : l.why})`, e); }
       c.waiting = false;
       return false;
     };
@@ -308,7 +309,18 @@ export class Waiting {
   track(event: Event, raw: string, extra: Partial<Line> = {}): void {
     const pr = canon(raw);
     try { this.d.log.add({ at: new Date(this.d.now()).toISOString(), event, pr, ...extra }); }
-    catch (e) { this.d.note?.(`couldn't keep a ${event} time for ${pr}: ${String(e).slice(0, 80)}`); }
+    catch (e) {
+      // Review round 2, point 6: a drop (his Not now) or a hold the record can't keep is heard, not only logged; a time is logged.
+      if (event === "drop" || event === "held") this.unkept(`that ${pr} ${event === "drop" ? `was dropped${extra.why ? ` (${extra.why})` : ""}` : "is held"}`, e);
+      else this.d.note?.(`couldn't keep a ${event} time for ${pr}: ${String(e).slice(0, 80)}`);
+    }
+  }
+
+  // Review round 2, point 6: a hold or a drop the record couldn't keep, logged and said to Cain in one line.
+  private unkept(what: string, e: unknown): void {
+    const why = String(e).slice(0, 80);
+    this.d.note?.(`couldn't keep ${what}: ${why}`);
+    this.d.tell?.(`The link couldn't keep ${what} in its record of waiting changes (${why}), so that record may still count it as waiting. Run keeper.sh change held or drop for it again once the Pi can write; nothing to tell him unless it repeats.`);
   }
 
   // Review round 2, point 2: landed only by its landed line (written once the push succeeded); one whose head main has
@@ -390,7 +402,7 @@ export class Waiting {
       const why = `both at the review round cap, it clashes with ${short(first)}, ready first`;
       if (me?.state !== "held") {
         try { this.d.log.add({ at: new Date(this.d.now()).toISOString(), event: "held", pr, head, why }); }
-        catch (e) { this.d.note?.(`couldn't keep that ${pr} is held: ${String(e).slice(0, 80)}`); }
+        catch (e) { this.unkept(`that ${pr} is held (${why})`, e); }
       }
       return { refuse: `${first} lands first, and this change is held: both are at their review round cap and change the same lines (${paths}), and ${short(first)} was ready first. Once it lands, this one's catch-up would be a merge by hand that no round is left to review. Tell him now, in one line, that ${short(pr)} is held because it clashes with ${short(first)}, which ships first, and that it needs a new change made after that one lands; nothing is his to do.` };
     }
