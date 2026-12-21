@@ -3,11 +3,11 @@
 // reads it on every poll and writes what it sees to its log. That is all it does: nothing here registers, backs up,
 // restores, stops, pages or changes an attempt, and nothing is kept in the state. It is apart from core.ts on purpose,
 // with no way to reach a restore: the install check and the rollback don't read it (that is the next piece).
-//   report: Harness runs 0.30.0 build 0123456789abcdef (status ok; outbox_queued 0, ...); read only
+//   report: Harness runs 0.29.0 build 0123456789abcdef (status ok; outbox_queued 0, ...); read only
 //   report: Harness didn't answer (read only: nothing is done)
 //   report: Harness unreadable (read only: nothing is done)
 //   report: Harness status ok to stuck (read only: nothing is done)
-//   report: Harness answers as 0.29.0 while Home Assistant has 0.30.0 installed (read only: nothing is done)
+//   report: Harness answers as 0.29.0 while Home Assistant has 0.29.1 installed (read only: nothing is done)
 //   report: Harness errors 3 to 9 (read only: nothing is done)
 export const REPORT_FORMAT = 1;
 export const REPORT_RISE_MS = 60 * 60_000;       // a rising count is logged at most this often per App

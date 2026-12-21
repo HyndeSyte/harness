@@ -1010,7 +1010,7 @@ until it is deleted, right after the check and at every start after an interrupt
 | `drill_followups_open` | (0.1.14) Default `true`: Keeper reads not armed while the drill plan's follow-up items are open (The drill runbook). Set it `false` once they have landed. Not in the drill records' binding: changing it drops nothing. |
 | `report` | (0.2.0) Each App's own report address on the internal network, `slug=host:port/path`. Default `0fcc2575_harness=0fcc2575-harness:8098/report`. Read and logged only (below). |
 
-**Reading an App's report (0.2.0).** Harness (0.30.0 and later) answers `GET /report` with the version and build id
+**Reading an App's report (0.2.0).** Harness (0.29.0 and later) answers `GET /report` with the version and build id
 it runs and a few counts: messages not sent yet, messages given up on, requests queued, error lines since it started,
 and sends or calendar writes with no known outcome. Keeper reads it on every poll and writes to its log, on a line
 starting `report:`, the version and build when they first show or change, a changed status word, a report that
