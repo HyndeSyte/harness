@@ -630,6 +630,18 @@ drills and the conditions). The cap is the option
 `review_round_cap` (default 3); the rounds are kept in `/data/review-rounds.json`, your taps on the
 card in the link's `/data/link/review-decisions.json`.
 
+The two-round rules (0.32.0) are off until the option `review_rules` is set to `two-round` (it starts at
+`today`: a brief, a finding's mark and the cut check are read exactly as before). It can't be set yet: the
+option takes only `today` until the follow-up piece, which enforces one second version per held change: it
+binds the successor to trusted pull request and branch identity and stores that lineage apart from the hold
+decisions. Set `review_round_cap` to 2 with it (one full round, one fix-only
+round): the cap stays what that option says. On, only six classes of finding are serious, and the reviewers
+mark each with its class. The last round's brief names `successor` (a second version's branch) or `close`
+(the one-line reason the item closes); a hold keeps what the round that caused it named, or a closure if it
+named nothing, and Cain is told which. A held change has no cut check. `review.sh` and Cain's instructions
+don't carry the two fields yet (the follow-up piece adds them), so switched on early, every last round is
+refused.
+
 Since the second round of fixes in 0.16.0:
 - Your tap on that card is written to disk first, and the card counts as answered only once it is.
   If the write fails, the card stays up and you get one line saying your answer couldn't be saved and

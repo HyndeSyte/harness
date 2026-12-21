@@ -1,10 +1,17 @@
 # Changelog
 
-## 0.34.0
+## 0.35.0
 
 - The nightly check that reopens stalled items can now prove who it is, so it can be switched on. The record keeper makes a key of its own on its first start with this version, and lends an item someone is working on only to a change signed with that key. Anything else that uses the check's name without that key is refused. Nothing changes until that key is also given to the nightly check, which is a separate step.
 - What the check may do to such an item is narrower than before: only the one change it is built to make, when an item waited for a date that has come or for other items that are all done. It empties the wait and puts a dated line in front of the next step, keeping the old step word for word. Any other wait, however it is worded, is never touched.
 - Your morning message says the check did not run whenever it is switched on and left no new report, and never repeats a night's other lines on a later morning.
+
+## 0.34.0
+
+- New review rules are in, switched off. The App's new `review_rules` option takes only `today` for now, so reviews run exactly as before; a later version adds `two-round`.
+- They wait for one more piece: one second version per held change is not enforced by this version. The follow-up piece enforces it: it ties the second version to its real pull request and branch, and keeps that link apart from the hold records.
+- When on, only six kinds of finding can hold a change: losing something of yours, a privacy leak, a wrong action outward, a silent failure that leads to one of those, the wrong change landing or installing, and a landing or install that gets stuck.
+- When on, a held change never just sits. Its last review round says up front what a hold does next: a second version on a different design, or the item closes with a one-line reason. Cain hears which in the same message, and there is no cut check for it. Set `review_round_cap` to 2 with the rules: the number of rounds stays what that option says.
 
 ## 0.33.0
 
