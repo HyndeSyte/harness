@@ -663,6 +663,28 @@ describe("review round 1: the stop during a restore, taps at the stop, the bound
     expect(w.mem.file).toEqual({});
   });
 
+  test("drain also waits for a tap-again reply that starts after it began, within the same bound", async () => {
+    const w = world();
+    const open = await ask(w, "P08");
+    await w.r.link.pauseCards("stop", 50);                           // the stop: taps from here on are turned away
+    const h = hold(w, (m, p) => m === "POST" && p.startsWith("/interactions/"));
+    const first = w.r.tap(w.r.msg(open), w.r.ids(open)[0]);
+    await h.reached;
+    const drained = w.r.link.drain(2_000);                           // began with one reply out
+    const h2 = hold(w, (m, p) => m === "POST" && p.startsWith("/interactions/"));
+    const late = w.r.tap(w.r.msg(open), w.r.ids(open)[0]);          // a second one, after the drain began
+    await h2.reached;
+    let done = false;
+    void drained.then(() => { done = true; });
+    h.release();
+    await first;
+    await new Promise((r) => setTimeout(r, 100));
+    expect(done).toBe(false);                                        // still waiting for the later reply
+    h2.release();
+    await late;
+    expect(await drained).toBe(0);
+  });
+
   test("drain ends as soon as the taps being answered finish", async () => {
     const w = world();
     const open = await ask(w, "P08");

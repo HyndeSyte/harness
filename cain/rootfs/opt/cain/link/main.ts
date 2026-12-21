@@ -736,8 +736,10 @@ process.on("SIGTERM", () => {
   // A backstop past the bound, should anything in the pause hold the exit.
   setTimeout(() => process.exit(0), PAUSE_STOP_MS + 500);
   // pauseCards first: it marks the stop before anything else runs, so no new tap is taken from here on.
+  // Then one more drain in what is left of the bound, for a tap-again reply that began after the first drain ended.
+  const end = Date.now() + PAUSE_STOP_MS;
   void Promise.allSettled([
     link.pauseCards("stop", PAUSE_STOP_MS).catch((e) => console.log(`[cain] link: couldn't grey the cards for the stop: ${String(e).slice(0, 80)}`)),
     link.drain(PAUSE_STOP_MS),
-  ]).finally(() => process.exit(0));
+  ]).then(() => link.drain(Math.max(0, end - Date.now()))).finally(() => process.exit(0));
 });

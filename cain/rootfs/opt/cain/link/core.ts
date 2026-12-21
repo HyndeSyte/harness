@@ -4984,12 +4984,18 @@ export class Link {
     this.d.paused!.save(p);
   }
   get restarting(): boolean { return this.stopping; }
-  // The taps being answered when the stop came, for at most ms.
+  // The taps being answered when the stop came, and any tap-again reply that starts while they finish, for at most ms
+  // in all: each pass waits for what is in flight then, and the next takes up what arrived meanwhile.
   async drain(ms: number): Promise<number> {
-    const now = [...this.inflight];
-    if (now.length) await within(Promise.allSettled(now).then(() => true), ms);
-    const left = now.filter((p) => this.inflight.has(p)).length;
-    if (now.length) this.log(`at the stop, ${now.length - left} of ${now.length} tap${now.length === 1 ? "" : "s"} being answered finished${left ? `; ${left} didn't within ${ms} ms` : ""}`);
+    const end = Date.now() + ms, all = new Set<Promise<unknown>>();
+    while (this.inflight.size && Date.now() < end) {
+      const now = [...this.inflight];
+      for (const p of now) all.add(p);
+      await within(Promise.allSettled(now).then(() => true), Math.max(0, end - Date.now()));
+    }
+    for (const p of this.inflight) all.add(p);
+    const left = [...all].filter((p) => this.inflight.has(p)).length;
+    if (all.size) this.log(`at the stop, ${all.size - left} of ${all.size} tap${all.size === 1 ? "" : "s"} being answered finished${left ? `; ${left} didn't within ${ms} ms` : ""}`);
     return left;
   }
   private tracked<T>(p: Promise<T>): Promise<T> {
