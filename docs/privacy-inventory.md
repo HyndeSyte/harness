@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.35.1 and Harness 0.28.10 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.35.1 and Harness 0.29.0 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -35,8 +35,8 @@ Lighter ones that name an appointment's kind (PT, Dentist, Doctor, Vet and the l
 names the Google service account's address (`family_gmail.py:2720`).
 
 Unknown: these log raw exception text, which is scrubbed of secrets but not of titles, and whether a
-title can reach them wasn't proved: `__main__.py:241`, `__main__.py:295`, `__main__.py:393`,
-`controller.py:319`, `controller.py:710`, `controller.py:3156`, `callbacks.py:196`, `callbacks.py:202`, `outbox.py:1072`.
+title can reach them wasn't proved: `__main__.py:247`, `__main__.py:301`, `__main__.py:400`,
+`controller.py:319`, `controller.py:712`, `controller.py:3158`, `callbacks.py:196`, `callbacks.py:202`, `outbox.py:1135`.
 
 The Ship run reads the Harness App's log (RELEASING.md, Ship step 5), so these lines can reach a cloud
 session's transcript.
@@ -107,15 +107,16 @@ drives those paths with invented names and titles and fails if any reaches the l
 ## Harness (`harness/`)
 
 Its log is stdout through one handler (`__main__.py:53-59`) at INFO, passed through a secret scrubber
-(`scrub.py:308-314`, `net.py:66-77`) that does not remove titles, places or names (see the open
-findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:35-459`), with no general pruning.
+(`scrub.py:308-314`, `net.py:68-79`) that does not remove titles, places or names (see the open
+findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:36-460`), with no general pruning.
 
 | Data | Where | For how long, and what removes it | Why |
 |---|---|---|---|
-| His Discord messages | `job_text.text` (`ledger.py:117-120`) | No expiry found | Every request ends in a receipt |
-| One calendar sync (since Harness 0.27.3, its store only, not used yet): each event as read (`sync_source.raw`), the blocks it makes with title, start and end (`sync_owned`), and its journal of writes with before and after (`sync_journal`) | `sync_source`, `sync_owned`, `sync_journal` (`ledger.py:393-458`, `sync_store.py`) | A read event's row goes when it leaves its calendar or the calendar is dropped; blocks and the journal: no expiry found | Keeping one calendar in step |
-| The mail trial (since Harness 0.28.7, off until the `mail_judge` option is on): for each new inbox email, the sender (up to 200 characters), the day and the first 600 characters of its text go to Claude (the subject doesn't) | Kept: `mail_calls` (a hash of the Message-ID, the call and its score) and `mail_pending` (where the email is in the mailbox, when judged, its kind, whether answered or starred) (`ledger.py:221-233`) | `mail_pending` rows deleted when the call is scored, about three days on; `mail_calls`: no expiry found. The sender, subject and text are not kept or logged | Judging what mail needs him |
-| Card and message text (titles, times, places) | `outbound.text`, `outbox.text` (`ledger.py:68-93`) | No expiry found; an unsent card is marked dead after 7 days, text kept | Delivery and retry |
+| His Discord messages | `job_text.text` (`ledger.py:118-121`) | No expiry found | Every request ends in a receipt |
+| One calendar sync (since Harness 0.27.3, its store only, not used yet): each event as read (`sync_source.raw`), the blocks it makes with title, start and end (`sync_owned`), and its journal of writes with before and after (`sync_journal`) | `sync_source`, `sync_owned`, `sync_journal` (`ledger.py:394-459`, `sync_store.py`) | A read event's row goes when it leaves its calendar or the calendar is dropped; blocks and the journal: no expiry found | Keeping one calendar in step |
+| The mail trial (since Harness 0.28.7, off until the `mail_judge` option is on): for each new inbox email, the sender (up to 200 characters), the day and the first 600 characters of its text go to Claude (the subject doesn't) | Kept: `mail_calls` (a hash of the Message-ID, the call and its score) and `mail_pending` (where the email is in the mailbox, when judged, its kind, whether answered or starred) (`ledger.py:222-234`) | `mail_pending` rows deleted when the call is scored, about three days on; `mail_calls`: no expiry found. The sender, subject and text are not kept or logged | Judging what mail needs him |
+| Card and message text (titles, times, places) | `outbound.text`, `outbox.text` (`ledger.py:69-94`) | No expiry found; an unsent card is marked dead after 7 days, text kept | Delivery and retry |
+| The outward record (since Harness 0.29.0): for each message to him and each calendar write or delete, a random id, a time and an outcome, never text or an address | `/data/outward.jsonl` (`outward.py`) | A line with an outcome: 400 days, dropped at a start; a line with no outcome yet: never dropped | Never sending a message twice after the store is set back |
 | The last digest (today's titles) | meta `last_digest_text` | Overwritten daily | Status page |
 | Proposed changes: titles, locations, times | `proposals.params_json`, `calendar_changes.undo_json`, and since Harness 0.26.3 `calendar_changes.settle_json` (the plan of a change's writes; its steps can carry the event entries written) | No expiry found | Approval, Undo, read back |
 | Snapshot of each card's event: title, location, attendee addresses and replies, organizer | meta `calendar_change_bound:<id>` | No expiry found | Refuse a stale write |
