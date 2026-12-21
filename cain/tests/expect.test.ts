@@ -49,6 +49,10 @@ describe("expect", () => {
     expect(r(want("P33", {}))).toContain("needs hash");
     expect(r(want("P33", { hash: "a".repeat(40), state: "open" }))).toContain("one of them");
     expect(r(want("P33", { hash: "xyz" }))).toContain("hash must be");
+    // Upper-case hex is the same hash: read in lower case.
+    const up = parseRequest(JSON.stringify({ id: "abc123", from: A, kind: "change", summary: "s", ops: [want("P33", { hash: "AB".repeat(20) })] }));
+    expect(up.error).toBeUndefined();
+    expect((up.req!.ops![0] as any).hash).toBe("ab".repeat(20));
     expect(r(want("P33", { state: "closed" }))).toContain("state must be open or done");
     expect(r({ op: "expect", hash: "a".repeat(40) })).toContain("needs an item id");
   });
@@ -87,6 +91,27 @@ describe("expect", () => {
     expect(w.run("cain", [{ op: "row", item: "P44", base: was, set: { "Waits for": "" } }, want("P44", { hash: was })]).state).toBe("conflict");
     expect(w.run("cain", [want("P44", { state: "open" }), { op: "row-close", item: "P44", evidence: "done" }, want("P44", { state: "done" })]).state).toBe("ok");
     expect(w.run("cain", [want("P44", { state: "open" }), note("P44")]).state).toBe("conflict");
+  });
+
+  test("ids that differ only in case are one item: a doubled row or a variant still open is a conflict", () => {
+    const twin = PENDING.replace("| P44 |", "| p44 | A twin in lower case | Build | x | | y | Nov 11 |\n| P44 |");
+    let w = world(twin);
+    const hash = rowHash(openRow(twin, "P44")!);
+    expect(w.run(A, [want("P44", { hash }), note("P33")])).toEqual({ state: "conflict", reason: "expect P44: more than one open row has that id (in any case)" });
+    expect(w.run(A, [want("P44", { state: "open" }), note("P33")])).toEqual({ state: "conflict", reason: "expect P44: more than one open row has that id (in any case)" });
+    // The held row is not lent either, whatever the expect.
+    w = world(twin, { P44: hold(B) });
+    expect(w.run(STALL, [want("P44", { hash }), { op: "row", item: "P44", base: hash, set: { "Waits for": "" } }]).state).toBe("conflict");
+    expect(w.files[P]).toBe(twin);
+    // In Done, and open again in lower case: not done.
+    const back = PENDING.replace("| P44 |", "| p06 | Open again in lower case | Build | x | | y | Nov 11 |\n| P44 |");
+    w = world(back);
+    expect(w.run(A, [want("P06", { state: "done" }), note("P33")])).toEqual({ state: "conflict", reason: "expect P06: it isn't in Done" });
+    expect(w.run(A, [want("P06", { state: "open" }), note("P33")]).state).toBe("ok");
+    // A sole row written in lower case is that item's row; an upper-case hash is the same hash.
+    const lower = PENDING.replace("| P44 |", "| p44 |");
+    w = world(lower);
+    expect(w.run(A, [want("P44", { hash: rowHash(openRow(lower, "p44")!).toUpperCase() }), want("p44", { state: "open" }), note("P33")]).state).toBe("ok");
   });
 
   test("alone it is a request that changes nothing; anyone may send one, held item or not", () => {
@@ -171,6 +196,22 @@ describe("a held row and the stall check", () => {
       "The nightly stall check changed P44, which you hold (request stall-1): it set Waits for or Next step, nothing else. Read the row again before your next step on it.",
     ]);
   });
+
+  test("end to end: a request that waited behind one of Cain's jobs still tells him when it goes through", () => {
+    const r = rig();
+    r.cain({ id: "cain-take-44", ops: [take("P44", "his Start tap")] });
+    r.cain({ id: "cain-job-33", ops: [{ ...take("P33", "his Start tap"), job: "build one" }] });
+    cycle(r.cfg);
+    const base = rowHash(openRow(PENDING, "P44")!);
+    r.inbox(["1.json", { id: "stall-wait-0001", from: STALL, ops: [take("P33", "nightly stall check"), want("P44", { hash: base }), { op: "row", item: "P44", base, set: { "Waits for": "" } }] }]);
+    cycle(r.cfg);
+    expect(r.states("stall-wait-0001")).toEqual(["waiting"]);
+    expect(r.relayed()).not.toContain("nightly stall check changed");
+    r.cain({ id: "cain-job-done", ops: [{ op: "release", item: "P33" }] });
+    cycle(r.cfg);
+    expect(r.states("stall-wait-0001")).toEqual(["waiting", "done"]);
+    expect(r.relayed().match(/The nightly stall check changed P44, which you hold \(request stall-wait-0001\)/g)).toHaveLength(1);
+  }, 30_000);
 
   test("end to end: the keeper applies it, keeps Cain's hold, and tells him once", () => {
     const r = rig();

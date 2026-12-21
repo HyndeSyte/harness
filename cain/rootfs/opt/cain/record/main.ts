@@ -440,6 +440,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
           return { ...base, state: "rejected", reason: clean(`couldn't write: ${(e as Error).message}`) };
         }
         if (p.holdsChanged) st.holds = p.holds;
+        told.set(base.id, lentLines({ ...base, state: "done" }, p.lent));
         // The store's seen marker is not raised here: only once this round's commit is on GitHub (finish,
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
@@ -447,11 +448,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       };
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">): Outcome => {
         const p = plan(req, t, ctx(new Date(base.at)));
-        if (p.state === "ok") {
-          const o = apply(p, base);
-          if (o.state === "done") told.set(o.id, lentLines(o, p.lent));
-          return o;
-        }
+        if (p.state === "ok") return apply(p, base);
         if (p.state === "waiting") st.waiting.push({ req, since: base.at, local });
         return { ...base, state: p.state, reason: clean(p.reason) };
       };
@@ -542,7 +539,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
     finish(cfg, st!, items, outcomes, book);
     rmSync(`${stateFile(cfg)}.next`, { force: true });
     items.forEach((it, i) => { const o = outcomes[i]; if (o) report(cfg, o, !!it.local, it.req, !!it.error, told.get(o.id)); });
-    for (const s of settled) report(cfg, s.o, s.local, s.req, false);
+    for (const s of settled) report(cfg, s.o, s.local, s.req, false, told.get(s.o.id));
     return { applied: items.length, ok: true };
   }
   log("gave up this round after three tries; will try again");

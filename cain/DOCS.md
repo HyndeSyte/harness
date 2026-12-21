@@ -1492,14 +1492,16 @@ and `remove`:
 | `row` | `item`, `base`, `set` | Changes cells of one open row. `base` is the row's hash as read: sha1 of the row's line, without the line ending (`record.sh rowsha <item>` on the Pi, `record-send.ts --row <item>` on a laptop). A changed row is a conflict; changes to other rows don't matter. `set` covers `Item`, `Who`, `Next step`, `Waits for`, `Done when`. |
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
 | `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
-| `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`), `state` is `open` (an open row) or `done` (a row in Done, and not open). Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
+| `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. |
 
 - One sender may change a row someone else holds: the nightly stall check
   (`laptop:stall-check`), with a `row` op that sets only `Waits for` and `Next step`, after an
   `expect` of that row's hash (equal to the op's `base`) earlier in the same request, and never
-  when the row's `Waits for` starts as an approval or a safety hold (`approval`, `his approval`,
-  `hold`, `safety hold`: the stall check's own list). The hold is not moved or renewed. When
+  when the row's `Waits for` starts, in any case, with the word `approval` (alone, or after `his`,
+  `her`, `their`, `the owner's` or `owner`) or the word `hold` (alone, or after `safety`): `NEVER` in
+  `core.ts`, the stall check's own pattern, copied exactly. No other wording counts, so
+  `after his approval` or `my approval` is not caught. The hold is not moved or renewed. When
   the holder is Cain, he is told in one line once the change is on GitHub. Every other op on a
   held row is refused as before, from this sender too.
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is

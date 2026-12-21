@@ -219,7 +219,8 @@ function itemOpProblem(o: any): string | null {
     }
     case "expect":
       if ((o.hash === undefined) === (o.state === undefined)) return `expect ${o.item}: needs hash (the row's hash as read) or state (open or done), one of them`;
-      if (o.hash !== undefined && !(typeof o.hash === "string" && /^[0-9a-f]{40}$/.test(o.hash))) return `expect ${o.item}: hash must be the row's hash as read`;
+      if (o.hash !== undefined && !(typeof o.hash === "string" && /^[0-9a-f]{40}$/i.test(o.hash))) return `expect ${o.item}: hash must be the row's hash as read`;
+      if (o.hash !== undefined) o.hash = o.hash.toLowerCase();
       if (o.state !== undefined && o.state !== "open" && o.state !== "done") return `expect ${o.item}: state must be open or done`;
       return null;
     case "commit":
@@ -374,6 +375,14 @@ export function openRow(text: string | null, id: string): string | null {
   const d = parsePending(text);
   const i = findRow(d, id);
   return typeof i === "number" ? d.lines[i].replace(/\r$/, "") : null;
+}
+
+// The open rows whose ID is this one in any case (P44 and p44 are one item to a request). Only expect
+// and the stall check's lend read rows this way; the other ops look a row up as they always did.
+export function openAnyCase(text: string | null, id: string): string[] {
+  const out: string[] = [], want = id.toUpperCase();
+  for (const [k, lines] of openRows(text)) if (k.toUpperCase() === want) out.push(...lines);
+  return out;
 }
 
 // One cell of an open row as it stands; null when the row isn't there exactly once, has no such
@@ -857,7 +866,7 @@ const LENDABLE = ["Waits for", "Next step"];
 function stallMay(sender: string, o: { item: string; base: string; set: object }, expected: string | undefined, pending: string | null): boolean {
   if (sender !== STALL || expected !== o.base || !Object.keys(o.set).every((k) => LENDABLE.includes(k))) return false;
   const waits = openCell(pending, o.item, "Waits for");
-  return waits !== null && !NEVER.test(waits);
+  return waits !== null && openAnyCase(pending, o.item).length === 1 && !NEVER.test(waits);
 }
 
 // lent: held rows the stall check changed under the rule above, each with its holder (main.ts tells Cain of his).
@@ -976,14 +985,19 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
 
     if (o.op === "expect") {
       // Read against the record as the ops before it in this request leave it. It writes nothing.
-      const id = o.item, pend = current(PENDING_PATH), open = openRows(pend).has(id);
-      if (o.hash !== undefined) {
-        const line = openRow(pend, id);
-        if (line === null) return conflict(`expect ${id}: it isn't an open row in ${PENDING_PATH}`);
-        if (rowHash(line) !== o.hash) return conflict(`expect ${id}: its row changed since it was read`);
+      // IDs are matched in any case, so a row that differs only in case never slips past a check.
+      const id = o.item, pend = current(PENDING_PATH), rows = openAnyCase(pend, id);
+      if (o.state === "done") {
+        if (rows.length || !inDone(pend, id)) return conflict(`expect ${id}: it isn't in Done`);
+        continue;
+      }
+      if (rows.length > 1) return conflict(`expect ${id}: more than one open row has that id (in any case)`);
+      if (o.hash === undefined) {
+        if (!rows.length) return conflict(`expect ${id}: it isn't open`);
+      } else {
+        if (!rows.length) return conflict(`expect ${id}: it isn't an open row in ${PENDING_PATH}`);
+        if (rowHash(rows[0]) !== o.hash) return conflict(`expect ${id}: its row changed since it was read`);
         expected.set(id, o.hash);
-      } else if (o.state === "open" ? !open : open || !inDone(pend, id)) {
-        return conflict(`expect ${id}: it isn't ${o.state === "open" ? "open" : "in Done"}`);
       }
       continue;
     }
