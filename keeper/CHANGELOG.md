@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- Keeper now reads what the calendar App (Harness, from 0.30.0) reports about itself: the version and build it runs, and a few counts, such as messages not sent yet and messages given up on.
+- It only reads and writes to its own log, on lines starting `report:`. It checks no install of Harness, rolls nothing back, stops nothing and pages nothing. Rolling back from these readings comes in a later version.
+- Nothing for you to do. The new `report` option is filled in already; emptying it switches the reading off.
+
 ## 0.1.18
 
 - Fixed: `backup-check` on your Pi stopped at a compressed system log inside Keeper's own software image (`eipp.log.xz`,
