@@ -8,8 +8,8 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { digest, emptyState, Link, type State } from "../rootfs/opt/cain/link/core";
-import { answerable, greyedComponents, PAUSE_BOUND_MS, PAUSE_STOP_MS, pauseFile, type Paused, shapeOf } from "../rootfs/opt/cain/link/pause";
+import { digest, emptyState, Link, RESUME, STOP, type State } from "../rootfs/opt/cain/link/core";
+import { answerable, greyedComponents, greyIds, NEVER_GREYED, PAUSE_BOUND_MS, PAUSE_EARLY_MS, PAUSE_EXIT_MS, PAUSE_PENDING_GRACE_MS, PAUSE_STOP_MS, PAUSE_STUCK_MS, pauseFile, type Paused, shapeOf } from "../rootfs/opt/cain/link/pause";
 import { registerInstalls, KEEPER_WATCHES } from "../rootfs/opt/cain/link/ship-pass";
 import { claimFor } from "../rootfs/opt/cain/ship-token";
 import { BOT, DAY, DM, keeperHolds, MIN, OWNER, pendingWith, rig } from "./link-rig";
@@ -17,6 +17,8 @@ import { BOT, DAY, DM, keeperHolds, MIN, OWNER, pendingWith, rig } from "./link-
 const ROOT = join(import.meta.dir, "..");
 const src = (p: string) => readFileSync(join(ROOT, p), "utf8");
 const copy = <T>(o: T): T => JSON.parse(JSON.stringify(o));
+// The custom ids a grey of these components disables: all an entry keeps of them (PR 284 review round 1).
+const idsOf = (components: any[]) => greyIds(components);
 
 // The link's record of greyed cards, kept in memory as paused.json would keep it. broken: it can't be read.
 function memory() {
@@ -98,7 +100,7 @@ describe("before a planned stop: only open cards, only their answer buttons", ()
     expect(snap(w, closed)).toEqual(before.closed);
     // What each was is kept, before its edit: its buttons as they were, with a token of that grey's own.
     expect(Object.keys(w.mem.file).sort()).toEqual([both, open].sort());
-    expect(w.mem.file[open]).toMatchObject({ components: before.open.components, why: "stop", state: "greyed" });
+    expect(w.mem.file[open]).toMatchObject({ ids: idsOf(before.open.components), why: "stop", state: "greyed" });
     expect(w.mem.file[open].token).not.toBe(w.mem.file[both].token);
   });
 
@@ -110,7 +112,7 @@ describe("before a planned stop: only open cards, only their answer buttons", ()
     const n = patches(w, open).length;
     expect(await w.r.link.pauseCards("stop", PAUSE_STOP_MS)).toBe(1);
     expect(patches(w, open).length).toBe(n);                          // no second edit
-    expect(w.mem.file[open].components).toEqual(before.components);  // never the greyed buttons as its own
+    expect(w.mem.file[open].ids).toEqual(idsOf(before.components));  // never the greyed buttons as its own
     expect(w.mem.file[open].why).toBe("update");
   });
 
@@ -237,8 +239,8 @@ describe("a second restart in the middle of the restore", () => {
     expect(await first.pauseCards("stop", PAUSE_STOP_MS)).toBe(2);
     expect(disabled(w, a)).toEqual([true, true, true]);
     expect(w.mem.file[bId].why).toBe("update");                      // still the first grey
-    expect(w.mem.file[bId].components).toEqual(before.b.components);
-    expect(w.mem.file[a].components).toEqual(before.a.components);
+    expect(w.mem.file[bId].ids).toEqual(idsOf(before.b.components));
+    expect(w.mem.file[a].ids).toEqual(idsOf(before.a.components));
     expect(await first.unpauseCards()).toBe(0);                      // a stopping link puts nothing back
     expect(await w.r.restart().unpauseCards()).toBe(2);
     expect(snap(w, a)).toEqual(before.a);
@@ -248,17 +250,18 @@ describe("a second restart in the middle of the restore", () => {
 });
 
 describe("the early grey, when a Ship run that installs Cain is let through", () => {
-  test("no restart follows: this run of the link puts the cards back after 10 minutes, not before", async () => {
+  test("no restart follows: this run of the link puts the cards back after its bound (2 minutes), not before", async () => {
     const w = world();
     const open = await ask(w, "P08");
     const before = snap(w, open);
     await w.r.link.pauseCards("update", PAUSE_STOP_MS);
     expect(w.r.msg(open).content).toBe(before.content);
     expect(disabled(w, open)).toEqual([true, true, true]);
-    w.r.later(5 * MIN);
+    expect(PAUSE_BOUND_MS).toBe(2 * MIN);
+    w.r.later(MIN);
     expect(await w.r.link.unpauseCards()).toBe(0);                   // the install may still come
     expect(disabled(w, open)).toEqual([true, true, true]);
-    w.r.later(PAUSE_BOUND_MS - 5 * MIN);
+    w.r.later(PAUSE_BOUND_MS - MIN);
     expect(await w.r.link.unpauseCards()).toBe(1);
     expect(snap(w, open)).toEqual(before);
   });
@@ -334,7 +337,11 @@ describe("the stop itself: bounded, whatever Discord does", () => {
     expect(Object.keys(w.mem.file)).toEqual([open]);
     w.r.failing.clear();
     const n = patches(w, open).length;
-    expect(await w.r.restart().unpauseCards()).toBe(0);
+    const next = w.r.restart();
+    expect(await next.unpauseCards()).toBe(0);
+    expect(Object.keys(w.mem.file)).toEqual([open]);                 // PR 284 round 1: a pending entry waits out a grace first
+    w.r.later(PAUSE_PENDING_GRACE_MS);
+    expect(await next.unpauseCards()).toBe(0);
     expect(patches(w, open).length).toBe(n);
     expect(snap(w, open)).toEqual(before);
     expect(w.mem.file).toEqual({});
@@ -345,7 +352,10 @@ describe("the stop itself: bounded, whatever Discord does", () => {
     expect(main).toContain('process.on("SIGTERM", () => {');
     expect(main).toContain('link.pauseCards("stop", PAUSE_STOP_MS)');
     expect(main).toContain("link.drain(PAUSE_STOP_MS)");               // the taps already taken get the same bound
-    expect(main).toContain("setTimeout(() => process.exit(0), PAUSE_STOP_MS + 500);");
+    expect(main).toContain("setTimeout(exit, PAUSE_EXIT_MS);");         // PR 284 round 1: before s6's kill at 3 seconds
+    expect(PAUSE_EXIT_MS).toBeGreaterThan(PAUSE_STOP_MS);
+    expect(PAUSE_EXIT_MS).toBeLessThanOrEqual(2_700);
+    expect(main).toContain("exiting while a tap was still being answered: ${what}");
     expect(main).toMatch(/ready: \(\) => \{[\s\S]{0,300}link\.unpauseCards\(\)/);
     const run = src("rootfs/etc/services.d/cain/run");
     expect(run).toContain("trap 'term_caught=1; link_stop; stop_asked; trap - TERM; kill -TERM $$' TERM");
@@ -520,7 +530,7 @@ describe("review round 2: the grey and the restore are each one operation in the
     await Promise.all([a, b]);
     expect(await pause).toBe(1);
     expect(w.r.msg(id).components[0].components.map((x: any) => [x.label, x.disabled])).toEqual([["Undo all 3", true]]);
-    expect(w.mem.file[id].components).toEqual(three);                // never the buttons the first edit had
+    expect(w.mem.file[id].ids).toEqual(idsOf(three));                // never the buttons the first edit had
     expect(w.r.msg(id).content).toBe(words);
     expect(await w.r.restart().unpauseCards()).toBe(1);
     expect(w.r.msg(id).components).toEqual(three);
@@ -545,7 +555,7 @@ describe("review round 2: the grey and the restore are each one operation in the
     expect(w.mem.file).toEqual({});
   });
 
-  test("a tap answered while the restore's read is out: the card stays as the tap left it, nothing is put back", async () => {
+  test("a tap that comes while the restore's read is out waits for the restore (PR 284 round 1: it holds the tap lock), then is answered last", async () => {
     const w = world();
     const open = await ask(w, "P08");
     const msg = w.r.msg(open), id0 = w.r.ids(open)[0];
@@ -554,12 +564,16 @@ describe("review round 2: the grey and the restore are each one operation in the
     const h = hold(w, on("GET", open), true);
     const restore = w.r.link.unpauseCards();
     await h.reached;
-    expect(await w.r.tap(msg, id0)).toBe("to Cain");                  // the restore doesn't hold the tap key: answered now
-    const after = snap(w, open);
+    let tapped = false;
+    const tap = w.r.tap(msg, id0).then((r) => { tapped = true; return r; });
+    await settle();
+    expect(tapped).toBe(false);                                      // behind the restore, never between its read and its edit
     h.release();
-    expect(await restore).toBe(0);
-    expect(snap(w, open)).toEqual(after);                            // the tap's answer stands
-    expect(w.r.msg(open).components).toEqual([]);
+    expect(await restore).toBe(1);
+    expect(await tap).toBe("to Cain");
+    await settle();
+    expect(w.r.msg(open).components).toEqual([]);                    // the tap's answer went last: no buttons put back over it
+    expect(w.r.state().messages[open].outcome).toBe("answered");
     expect(w.mem.file).toEqual({});
   });
 
@@ -646,7 +660,7 @@ describe("review round 1: the stop during a restore, taps at the stop, the bound
     expect(await stop).toBe(1);                                      // still greyed: counted, its first buttons kept
     expect(performance.now() - t0).toBeLessThan(1_000);
     expect(disabled(w, open)).toEqual([true, true, true]);
-    expect(w.mem.file[open].components).toEqual(before.components);
+    expect(w.mem.file[open].ids).toEqual(idsOf(before.components));
     expect(await link.unpauseCards()).toBe(0);
     expect(await w.r.restart().unpauseCards()).toBe(1);
     expect(snap(w, open)).toEqual(before);
@@ -785,14 +799,306 @@ describe("paused.json", () => {
     const path = join(dir, "paused.json");
     const f = pauseFile(path);
     expect(f.load()).toEqual({});
-    const e = { components: [], at: 1, boot: "b", why: "stop" as const, token: "t1", state: "greyed" as const };
+    const e = { ids: [{ id: "k:a:1", was: false }], shape: "s", at: 1, boot: "b", why: "stop" as const, token: "t1", state: "greyed" as const };
     f.save({ "123": e });
     expect(f.load()).toEqual({ "123": e });
     expect(existsSync(`${path}.tmp`)).toBe(false);
     for (const bad of ["{", "[]", JSON.stringify({ cards: { "123": e, "x": e } }), JSON.stringify({ cards: { "456": { ...e, why: "other" } } }),
-      JSON.stringify({ cards: { "456": { ...e, state: undefined } } }), JSON.stringify({ cards: { "456": { ...e, token: "" } } })]) {
+      JSON.stringify({ cards: { "456": { ...e, state: undefined } } }), JSON.stringify({ cards: { "456": { ...e, token: "" } } }),
+      JSON.stringify({ cards: { "456": { ...e, ids: [{ id: 1 }] } } }), JSON.stringify({ cards: { "456": { ...e, shape: undefined } } })]) {
       writeFileSync(path, bad);
       expect(() => f.load()).toThrow();
     }
+  });
+});
+
+// PR 284 review round 1: Stop stays tappable, the restore works on what Discord shows now under the tap lock, a pending
+// entry waits out a grace, a stuck card is told, the stop's saves fit its bound, the early bound holds at its deadline,
+// and the edit counter is pruned.
+function custom(w: World, components: any[], content = "Pick one.") {
+  const id = w.r.snowflake();
+  w.r.posted[id] = { id, content, components: copy(components), author: { id: BOT } };
+  const s = w.r.state();
+  s.dm ??= DM; s.bot ??= BOT; s.owner ??= OWNER;                     // as the link knows them once it has posted
+  s.messages[id] = { digest: digest(content, components), until: w.r.t.now + 30 * DAY, kind: "notice", item: "none", question: "note",
+    posted: w.r.t.now, expires: null, buttons: true, labels: [] };
+  w.r.setState(s);
+  return id;
+}
+const withStop = [
+  { type: 1, components: [{ type: 2, style: 1, label: "Got it", custom_id: "k:n:gotit" }] },
+  { type: 1, components: [{ type: 2, style: 4, label: "Stop", custom_id: STOP }] },
+];
+const stopOf = (w: World, id: string) => w.r.msg(id).components.flatMap((r: any) => r.components).find((b: any) => b.custom_id === STOP);
+
+describe("review round 1 of PR 284: Stop and Resume stay tappable", () => {
+  test("never greyed, early or at the stop; only the answer buttons are kept in the entry; core's ids are the ones kept", async () => {
+    expect([...NEVER_GREYED].sort()).toEqual([RESUME, STOP].sort());
+    const w = world();
+    const id = custom(w, withStop);
+    const onlyStop = custom(w, [withStop[1]]);
+    expect(await w.r.link.pauseCards("update", PAUSE_STOP_MS)).toBe(1);
+    expect(stopOf(w, id).disabled).toBeUndefined();
+    expect(w.r.msg(id).components[0].components[0].disabled).toBe(true);
+    expect(w.mem.file[id].ids).toEqual([{ id: "k:n:gotit", was: false }]);
+    expect(patches(w, onlyStop)).toEqual([]);                         // nothing on it to grey
+    expect(await w.r.link.pauseCards("stop", PAUSE_STOP_MS)).toBe(1);
+    expect(stopOf(w, id).disabled).toBeUndefined();
+  });
+
+  test("a Stop tap during the early window is taken, and one during the stop itself too", async () => {
+    const w = world();
+    const id = custom(w, withStop);
+    await w.r.link.pauseCards("update", PAUSE_EARLY_MS);
+    await w.r.tap(w.r.msg(id), STOP);
+    expect(w.r.stop.stopped).toBe(true);
+    expect(w.r.ephemerals().some((b: any) => String(b?.content ?? "").includes("restarting"))).toBe(false);
+    const w2 = world();
+    const id2 = custom(w2, withStop);
+    await w2.r.link.pauseCards("stop", PAUSE_STOP_MS);
+    expect(await w2.r.tap(w2.r.msg(id2), STOP)).not.toBe("refused: restarting");
+    expect(w2.r.stop.stopped).toBe(true);
+    // Any other tap at the stop is still turned away.
+    expect(await w2.r.tap(w2.r.msg(id2), "k:n:gotit")).toBe("refused: restarting");
+  });
+
+  test("the early grey's Ship run cancelled by the hook: the cards come back at once, not after the bound", async () => {
+    const w = world();
+    const open = await ask(w, "P08");
+    const before = snap(w, open);
+    await w.r.link.pauseCards("update", PAUSE_EARLY_MS);
+    expect(await w.r.link.unpauseCards()).toBe(0);
+    expect(await w.r.link.endEarly()).toBe(1);
+    expect(snap(w, open)).toEqual(before);
+    expect(w.mem.file).toEqual({});
+    expect(src("rootfs/opt/cain/link/main.ts")).toMatch(/b\?\.cancel[\s\S]{0,120}link\.endEarly\(\)/);
+  });
+});
+
+describe("review round 1 of PR 284: the restore un-greys what Discord shows now", () => {
+  const rowsOf = () => [
+    { type: 1, components: [{ type: 2, style: 1, label: "Apply", custom_id: "k:a:1", emoji: { name: "✅" } }, { type: 2, style: 2, label: "Leave it", custom_id: "k:c:1" }] },
+    { type: 1, components: [{ type: 3, custom_id: "k:s:1", placeholder: "Pick", options: [{ label: "One", value: "1" }, { label: "Two", value: "2" }] }] },
+  ];
+  const changes: [string, (c: any[]) => void][] = [
+    ["label", (c) => { c[0].components[1].label = "Leave it as is"; }],
+    ["emoji", (c) => { c[0].components[0].emoji = { name: "👍" }; }],
+    ["options", (c) => { c[1].components[0].options.push({ label: "Three", value: "3" }); }],
+  ];
+  for (const [what, change] of changes) {
+    test(`a card whose ${what} changed while greyed is not rolled back`, async () => {
+      const w = world();
+      const id = custom(w, rowsOf());
+      await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
+      const now = copy(w.r.msg(id).components);
+      change(now);
+      w.r.posted[id].components = copy(now);
+      const n = patches(w, id).length;
+      expect(await w.r.restart().unpauseCards()).toBe(0);
+      expect(patches(w, id).length).toBe(n);                         // nothing sent: the card changed, left as it is
+      expect(w.r.msg(id).components).toEqual(now);
+      expect(w.mem.file).toEqual({});
+    });
+  }
+
+  test("what Discord added itself doesn't count, and is kept: only disabled comes back on exactly the greyed ids", async () => {
+    const w = world();
+    const rows = rowsOf();
+    rows[0].components[1] = { ...rows[0].components[1], disabled: true } as any;   // off before the grey: stays off
+    const id = custom(w, rows);
+    await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
+    expect(w.mem.file[id].ids.map((x) => x.id)).toEqual(["k:a:1", "k:s:1"]);
+    let n = 100;
+    const added = (v: any): any => Array.isArray(v) ? v.map(added) : v && typeof v === "object"
+      ? { ...Object.fromEntries(Object.entries(v).map(([k, x]) => [k, added(x)])), ...(v.type ? { id: n++ } : {}), ...(v.type === 3 ? { min_values: 1, max_values: 1 } : {}) } : v;
+    w.r.posted[id].components = added(w.r.msg(id).components);
+    const shown = copy(w.r.msg(id).components);
+    expect(await w.r.restart().unpauseCards()).toBe(1);
+    const back = w.r.msg(id).components;
+    expect(typeof back[0].id).toBe("number");
+    expect(back[0].id).toBe(shown[0].id);                              // Discord's own fields as Discord has them now
+    expect(back[1].components[0].max_values).toBe(1);
+    expect(back[0].components.map((b: any) => b.disabled)).toEqual([undefined, true]);
+    expect(back[1].components[0].disabled).toBeUndefined();
+    expect(back[1].components[0].options).toEqual(rowsOf()[1].components[0].options);
+    expect(shapeOf(back)).toBe(shapeOf(rows));
+  });
+});
+
+describe("review round 1 of PR 284: the restore takes the card's tap lock", () => {
+  test("a tap already being answered when the restore starts: the restore waits, and the answered card never gets its buttons back", async () => {
+    const w = world();
+    const open = await ask(w, "P08");
+    const msg = w.r.msg(open), id0 = w.r.ids(open)[0];
+    await w.r.link.pauseCards("update", PAUSE_STOP_MS);
+    w.r.later(PAUSE_BOUND_MS + MIN);
+    const h = hold(w, (m, p) => m === "POST" && p.startsWith("/interactions/"));
+    const tap = w.r.tap(msg, id0);
+    await h.reached;                                                 // his answer is out at Discord
+    const reads = w.r.calls.filter((c) => c.method === "GET" && c.path.endsWith(`/messages/${open}`)).length;
+    const restore = w.r.link.unpauseCards();
+    await settle();
+    expect(w.r.calls.filter((c) => c.method === "GET" && c.path.endsWith(`/messages/${open}`)).length).toBe(reads);   // waits for the tap
+    h.release();
+    expect(await tap).toBe("to Cain");
+    expect(await restore).toBe(0);
+    expect(w.r.msg(open).components).toEqual([]);
+    expect(w.r.state().messages[open].outcome).toBe("answered");
+    expect(w.mem.file).toEqual({});
+  });
+
+  test("an answer from his site that comes while the restore is out waits for it, and lands last", async () => {
+    const w = world();
+    const open = await ask(w, "P08");
+    await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
+    const link = w.r.restart();
+    const h = hold(w, on("GET", open), true);
+    const restore = link.unpauseCards();
+    await h.reached;
+    let done = false;
+    const site = link.siteTap({ card: open, rev: "x", revOf: () => "x", choice: 0, label: "Filed", strong: true, nonce: "n1", id: 1, at: w.r.t.now })
+      .then((v) => { done = true; return v; });
+    await settle();
+    expect(done).toBe(false);
+    h.release();
+    expect(await restore).toBe(1);
+    expect((await site).state).toBe("applied");
+    expect(w.r.state().messages[open].outcome).toBe("answered");
+    expect(answerable(w.r.msg(open).components)).toBe(false);        // never given its buttons back after his answer
+    expect(w.mem.file).toEqual({});
+  });
+});
+
+describe("review round 1 of PR 284: a pending entry waits out a grace", () => {
+  test("the old grey lands after the new run's first read: the entry was kept, and the card ends up with its buttons back", async () => {
+    const w = world();
+    const open = await ask(w, "P08");
+    const before = snap(w, open);
+    w.r.failing.add(`PATCH /channels/${DM}/messages/${open}`);       // the grey's answer never came: it may still land
+    await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
+    expect(w.mem.file[open].state).toBe("pending");
+    w.r.failing.clear();
+    const link = w.r.restart();
+    expect(await link.unpauseCards()).toBe(0);                       // shows its buttons: kept, looked at again
+    expect(Object.keys(w.mem.file)).toEqual([open]);
+    w.r.posted[open].components = greyedComponents(before.components); // the old process's grey lands late
+    w.r.later(MIN);
+    expect(await link.unpauseCards()).toBe(1);
+    expect(snap(w, open)).toEqual(before);
+    expect(w.mem.file).toEqual({});
+  });
+});
+
+describe("review round 1 of PR 284: cards never stay greyed silently", () => {
+  const told = (w: World) => w.r.cards().filter((m: any) => /greyed for Cain's restart|greyed for a restart/.test(String(m.content)));
+  test("a card that can't be put back for 30 minutes is told once by what it asked, no ids, and its entry dropped", async () => {
+    const w = world();
+    const open = await ask(w, "P08");
+    await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
+    const link = w.r.restart();
+    w.r.failing.add(`GET /channels/${DM}/messages/${open}`);
+    expect(await link.unpauseCards()).toBe(0);
+    w.r.later(29 * MIN);
+    expect(await link.unpauseCards()).toBe(0);
+    expect(told(w)).toEqual([]);
+    expect(w.mem.file[open].failing).toBeDefined();
+    w.r.later(MIN);
+    await link.unpauseCards();
+    const lines = told(w);
+    expect(lines.length).toBe(1);
+    expect(lines[0].content).toContain("Is the business-license packet filed?");
+    expect(lines[0].content).not.toContain(open);
+    expect(w.mem.file).toEqual({});
+    w.r.later(MIN);
+    await link.unpauseCards();
+    expect(told(w).length).toBe(1);                                  // once
+  });
+
+  test("a specialist's card dropped at the cap gets its buttons back from the link's own record", async () => {
+    const w = world();
+    const id = custom(w, [{ type: 1, components: [{ type: 2, style: 1, label: "Apply", custom_id: "k:a:7" }, { type: 2, style: 2, label: "Leave it", custom_id: "k:c:7" }] }]);
+    const s = w.r.state();
+    s.cards["7"] = { text: "Move the dentist to Thursday?", rows: copy(w.r.msg(id).components), kind: "approval", created: w.r.t.now, shown: id } as any;
+    s.messages[id] = { ...s.messages[id], kind: "card", card: 7, labels: ["Apply", "Leave it"] };
+    w.r.setState(s);
+    await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
+    const link = w.r.restart();
+    w.r.failing.add(`GET /channels/${DM}/messages/${id}`);
+    await link.unpauseCards();
+    w.r.later(PAUSE_STUCK_MS);
+    await link.unpauseCards();
+    expect(told(w)[0].content).toContain("Move the dentist to Thursday?");
+    expect(answerable(w.r.msg(id).components)).toBe(true);
+    expect(w.mem.file).toEqual({});
+  });
+
+  test("a record that can't be read for 30 minutes is told once", async () => {
+    const w = world();
+    await ask(w, "P08");
+    await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
+    const link = w.r.restart();
+    w.mem.broken = true;
+    await link.unpauseCards();
+    w.r.later(PAUSE_STUCK_MS);
+    await link.unpauseCards();
+    w.r.later(MIN);
+    await link.unpauseCards();
+    expect(w.r.cards().filter((m: any) => String(m.content).includes("can't read his note of the cards he greyed")).length).toBe(1);
+  });
+});
+
+describe("review round 1 of PR 284: the stop's bound, the early bound, the edit counter", () => {
+  test("ten open cards and a slow save (200 ms): one pending save and one confirming save, all greyed inside PAUSE_STOP_MS", async () => {
+    const mem = memory();
+    const slow = { load: mem.store.load, save: (p: Paused) => { Bun.sleepSync(200); mem.store.save(p); } };
+    const r = rig({ pending: pendingWith(["P08", "P09"], []), holds: keeperHolds({}), extra: { paused: slow } });
+    const w = { r, mem };
+    const st = r.state();
+    st.dm = DM; st.bot = BOT; st.owner = OWNER;
+    r.setState(st);
+    const ids = Array.from({ length: 10 }, () => mixed(w));
+    const t0 = performance.now();
+    expect(await r.link.pauseCards("stop", PAUSE_STOP_MS)).toBe(10);
+    expect(performance.now() - t0).toBeLessThan(PAUSE_STOP_MS);
+    expect(mem.saves).toBe(2);
+    for (const id of ids) expect(disabled(w, id)).toEqual([true, false]);
+    expect(Object.values(mem.file).every((e) => e.state === "greyed")).toBe(true);
+  });
+
+  test("the early bound is checked at the entry's own deadline, not only on the minute's tick", async () => {
+    const mem = memory(), timers: { ms: number; f: () => void }[] = [];
+    const r = rig({ pending: pendingWith(["P08", "P09"], []), holds: keeperHolds({}), extra: { paused: mem.store, after: (ms: number, f: () => void) => timers.push({ ms, f }) } });
+    const w = { r, mem };
+    const open = await ask(w, "P08");
+    const before = snap(w, open);
+    await r.link.pauseCards("update", PAUSE_EARLY_MS);
+    expect(timers.length).toBe(1);
+    expect(timers[0].ms).toBeGreaterThan(PAUSE_BOUND_MS);
+    expect(timers[0].ms).toBeLessThan(PAUSE_BOUND_MS + 5_000);
+    r.later(timers[0].ms);
+    timers[0].f();
+    await settle();
+    expect(snap(w, open)).toEqual(before);
+    expect(mem.file).toEqual({});
+  });
+
+  test("the per-message edit counter is pruned once a card closes", async () => {
+    const w = world();
+    const open = await ask(w, "P08");
+    await w.r.link.pauseCards("update", PAUSE_EARLY_MS);
+    const count = (w.r.link as any).editCount as Map<string, number>;
+    expect(count.has(open)).toBe(true);
+    await w.r.link.answered({ item: "P08", question: "Q1", message: w.r.his("Filed it.").id });
+    await w.r.link.sweep();
+    expect(count.has(open)).toBe(false);
+  });
+
+  test("at exit each tap still being answered is named in the log: its card and button", async () => {
+    const w = world();
+    const open = await ask(w, "P08");
+    w.r.hang.interactions = true;
+    void w.r.tap(w.r.msg(open), w.r.ids(open)[0]);
+    await settle();
+    expect(w.r.link.unfinished()).toEqual([`card ${open} button ${w.r.ids(open)[0]}`]);
   });
 });

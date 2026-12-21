@@ -94,6 +94,8 @@ link_loop=""
 link_stop() { [ -z "${link_loop:-}" ] || kill -TERM "$link_loop" 2>/dev/null || true; }
 trap 'term_caught=1; link_stop; stop_asked; trap - TERM; kill -TERM $$' TERM
 nap() { sleep "$1" & wait $! 2>/dev/null || true; }
+# A long step of the main loop, waited for as nap is, so a TERM runs the trap at once (Cain 0.34.1).
+bg_wait() { "$@" & wait $!; }
 
 relay() { printf '%s\n' "$(jq -cn --arg t "$1" '{text: $t}')" >> /data/relay.queue; }
 # Each failed try of the switch reaches Dane from root (notice.sh; C1 second review: the first
@@ -1107,13 +1109,15 @@ while session_up; do
   # both run from that recorded start. The owner is told only when the fresh start doesn't bring him back,
   # when it can't be made in time, or when one was already made within the hour before this freeze.
   if [ -e /run/cain/probe/fresh ]; then
-    fresh_for="$(timeout 30 bun "$OPT/probe/main.ts" fresh-take "${run_id:-}" "$mode" 2>/dev/null | tail -n 1)" || true
+    fresh_out="${TMPDIR:-/run/cain/root-tmp}/fresh-take.$$"
+    bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-take "${run_id:-}" "$mode" > "$fresh_out" 2>/dev/null || true
+    fresh_for="$(tail -n 1 "$fresh_out" 2>/dev/null)" || true; rm -f "$fresh_out"
     case "$fresh_for" in
       "end "*)
         fresh_pass="$(printf '%s' "$fresh_for" | cut -d ' ' -f 2 | tr -cd '0-9a-f' | head -c 16)"
         bashio::log.warning "His session didn't answer the liveness check and nothing moved (probe, above): starting his session fresh"
         end_his_session || fail_closed
-        timeout 30 bun "$OPT/probe/main.ts" fresh-done "${run_id:-}" "$fresh_pass" >/dev/null 2>&1 || true
+        bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-done "${run_id:-}" "$fresh_pass" >/dev/null 2>&1 || true
         break ;;
       ""|"wait: "*|"declined: "*) ;;
       *) bashio::log.info "The probe's fresh mark wasn't used: $(printf '%s' "$fresh_for" | tr -cd 'a-z :' | head -c 80)" ;;
@@ -1122,14 +1126,17 @@ while session_up; do
   # A question waiting on his screen, where no one answers it (unstick.sh): Esc after 5 minutes;
   # still there 5 minutes later, his session starts fresh, at most once an hour (Dane hears of one
   # that comes back sooner).
-  if [ "$(timeout -k 5 90 "$OPT/unstick.sh" || true)" = restart ]; then
+  unstick_out="${TMPDIR:-/run/cain/root-tmp}/unstick.$$"
+  bg_wait timeout -k 5 90 "$OPT/unstick.sh" > "$unstick_out" || true
+  unstick_said="$(cat "$unstick_out" 2>/dev/null)" || true; rm -f "$unstick_out"
+  if [ "$unstick_said" = restart ]; then
     bashio::log.warning "His screen stayed stuck (unstick.sh, above): starting his session fresh"
     end_his_session || fail_closed
     break
   fi
   # The watchdog over what the App types into his session (watch.sh): Dane hears, from root, when
   # nothing goes in.
-  timeout -k 5 60 "$OPT/watch.sh" || true
+  bg_wait timeout -k 5 60 "$OPT/watch.sh" || true
   # His check passed, but its mark couldn't be kept: tried again.
   if [ -n "$checked" ] && [ ! -s "$SESSION_CHECKED" ]; then checked_now; fi
   # The new way counts a session as running only while its Discord channel is up, with no channel

@@ -2,9 +2,11 @@
 
 ## 0.34.1
 
-- Fewer taps lost to an update. While Cain restarts for an update (a few minutes), the buttons on his open cards show greyed out. Once he is back they come back by themselves, exactly as they were, and your tap works as before. Only the buttons change: the words on a card stay as they are. This is done as far as the few seconds of a stop allow: a card Discord is too slow to grey in time stays as it was.
+- Fewer taps lost to an update. While Cain restarts for an update (a few minutes), the buttons on his open cards show greyed out. Once he is back they come back by themselves, and your tap works as before. Anything else on the card that changed meanwhile stays as it is now. Only the buttons change: the words on a card stay as they are. This is done as far as the few seconds of a stop allow: a card Discord is too slow to grey in time stays as it was.
 - A tap that comes while Cain is stopping isn't taken, and Discord shows you a short line saying so: tap again in a few minutes. A tap he was already answering gets the same few seconds to finish.
-- When you tap Ship on an update of Cain, the buttons grey out right then, since the restart is about a minute away. If the install doesn't happen after all, they come back by themselves within 10 minutes.
+- When you tap Ship on an update of Cain, the buttons grey out right then, since the restart is about a minute away. If the install doesn't happen after all, they come back by themselves within about 2 minutes, or at once when the Ship run doesn't start.
+- Stop always stays tappable: Stop and Turn back on are never greyed, and a Stop tap counts even while Cain is stopping.
+- A stuck card is told: if a card's buttons can't be put back within 30 minutes, you get one line saying which card, by what it asked.
 - A card you answered in words, or one that was replaced, changed or expired while Cain was away, stays as it is now: its old buttons don't come back.
 - An answer from your site on a greyed card waits too: the site says Cain is restarting and to answer again in a few minutes.
 

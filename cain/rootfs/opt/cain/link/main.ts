@@ -95,7 +95,7 @@ import { guard, paths as guardPaths } from "../guard";
 import { gatewayHealthy, writeGatewayMark } from "./health-gate";
 import { KEEPER_URL, keeperCall, probeHash } from "../probe/keeper";
 import { check, CHECK_MS, every, fileStore as watchFileStore, healthBody, hmacKey, NOTICE_TIMEOUT_MS, PeerWatch, probeHarness } from "./watch";
-import { PAUSE_EARLY_MS, PAUSE_STOP_MS, pauseFile } from "./pause";
+import { PAUSE_EARLY_MS, PAUSE_EXIT_MS, PAUSE_STOP_MS, pauseFile } from "./pause";
 
 // The bot token and the plugin's allowlist, root's since C1 (the run script points these at
 // their old places only for the old way of starting, before the first cutover).
@@ -526,10 +526,12 @@ const shipPassDeps: PassDeps = {
 void reconcilePasses(shipPassDeps).catch((e) => console.log(`[cain] link: the reconcile at start failed: ${String(e).slice(0, 80)}`));
 // 0.34.1: a Ship run let through that installs Cain stops this App within about a minute: the open cards' buttons are greyed
 // now, not only at the stop itself (core.ts pauseCards). Not awaited: the hook has its answer at once. If the install
-// never comes, this run of the link puts them back after 10 minutes (pause.ts PAUSE_BOUND_MS).
+// never comes, this run of the link puts them back after 2 minutes (pause.ts PAUSE_BOUND_MS), or once the hook cancels it.
 const passAndPause = async (b: any) => {
   const a = await shipPass(shipPassDeps, b);
-  if (a.status === "ok" && a.installs?.includes("Cain"))
+  if (typeof b?.cancel === "string" && b.cancel)
+    void link.endEarly().catch((e) => console.log(`[cain] link: couldn't put greyed buttons back: ${String(e).slice(0, 80)}`));
+  else if (a.status === "ok" && a.installs?.includes("Cain"))
     void link.pauseCards("update", PAUSE_EARLY_MS).catch((e) => console.log(`[cain] link: couldn't grey the cards for the update: ${String(e).slice(0, 80)}`));
   return a;
 };
@@ -726,20 +728,24 @@ writeGatewayMark(false);
 // way: the open cards' answer buttons are greyed, side by side, and the taps being answered when it came finish, both
 // within PAUSE_STOP_MS in all (a new tap is turned away meanwhile, to tap again once back), then the link exits.
 // The next start puts them back once its gateway is ready (above), and every minute after while it is connected, which
-// also puts back an early grey of this run's own once its 10 minutes pass with no stop.
+// also puts back an early grey of this run's own once its 2 minutes pass with no stop.
 setInterval(() => { if (connected) void link.unpauseCards().catch(() => 0); }, 60_000);
 let stopping = false;
 process.on("SIGTERM", () => {
   if (stopping) return;
   stopping = true;
   console.log("[cain] link: stopping: greying the open cards' buttons first");
-  // A backstop past the bound, should anything in the pause hold the exit.
-  setTimeout(() => process.exit(0), PAUSE_STOP_MS + 500);
+  // A backstop past the bound, should anything in the pause hold the exit; each tap still being answered is logged.
+  const exit = () => {
+    for (const what of link.unfinished()) console.log(`[cain] link: exiting while a tap was still being answered: ${what}`);
+    process.exit(0);
+  };
+  setTimeout(exit, PAUSE_EXIT_MS);
   // pauseCards first: it marks the stop before anything else runs, so no new tap is taken from here on.
   // Then one more drain in what is left of the bound, for a tap-again reply that began after the first drain ended.
   const end = Date.now() + PAUSE_STOP_MS;
   void Promise.allSettled([
     link.pauseCards("stop", PAUSE_STOP_MS).catch((e) => console.log(`[cain] link: couldn't grey the cards for the stop: ${String(e).slice(0, 80)}`)),
     link.drain(PAUSE_STOP_MS),
-  ]).then(() => link.drain(Math.max(0, end - Date.now()))).finally(() => process.exit(0));
+  ]).then(() => link.drain(Math.max(0, end - Date.now()))).finally(exit);
 });
