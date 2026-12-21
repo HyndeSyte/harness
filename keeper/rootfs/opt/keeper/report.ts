@@ -11,12 +11,17 @@
 //   report: Harness unreadable (read only: nothing is done)
 //   report: Harness status ok to stuck (read only: nothing is done)
 //   report: Harness answers as 0.29.0 while Home Assistant has 0.29.1 installed (read only: nothing is done)
+//   report: Harness answers as 0.29.1, the version Home Assistant has installed (read only: nothing is done)
 //   report: Harness errors 3 to 9 (read only: nothing is done)
 //   report: an entry is not a known report and is not read (read only: nothing is done)
 export const REPORT_FORMAT = 1;
 export const REPORT_RISE_MS = 60 * 60_000;       // a rising count is logged at most this often per App
 export const REPORT_MAX_BYTES = 8192;
 export const REPORT_LOOKUP_MS = 5_000;           // the installed version's lookup is waited for this long at most
+// Final review fix: an answer of the installed version is asked again once it is this old, and a lookup that failed (or
+// timed out) is asked again at most this often, so a failing Supervisor is asked at most once a minute.
+export const REPORT_LOOKUP_FRESH_MS = 10 * 60_000;
+export const REPORT_LOOKUP_RETRY_MS = 60_000;
 export const REPORT_READ_MS = 5_000;             // the whole read, headers and body, is given up on after this
 // Review fix: the only Apps whose report is read, with each one's default port. Any other slug is not a known report.
 export const REPORT_APPS: ReadonlyMap<string, number> = new Map([["0fcc2575_harness", 8098]]);
@@ -40,7 +45,8 @@ const portOk = (p: unknown): p is number => Number.isInteger(p) && (p as number)
 // One entry of the option: "slug" or "slug:port", the slug on REPORT_APPS and the port 1 to 65535. Anything else is null.
 export function parseReportEntry(entry: unknown): [string, number] | null {
   if (typeof entry !== "string") return null;
-  const m = /^([a-z0-9_]{1,64})(?::([0-9]{1,5}))?$/.exec(entry.trim());
+  // Final review fix: exactly config.yaml's schema: no surrounding whitespace, and no port with a leading zero.
+  const m = /^([a-z0-9_]{1,64})(?::([1-9][0-9]{0,4}))?$/.exec(entry);
   if (!m || !REPORT_APPS.has(m[1])) return null;
   const port = m[2] === undefined ? REPORT_APPS.get(m[1])! : PORT.test(m[2]) ? Number(m[2]) : NaN;
   return portOk(port) ? [m[1], port] : null;
@@ -95,8 +101,10 @@ export async function readReport(url: string | null, ms = REPORT_READ_MS): Promi
 
 export interface ReportDeps { read: (url: string | null) => Promise<unknown>; installed: (slug: string) => Promise<string | null>; log: (line: string) => void; now: () => number; name: (slug: string) => string;
   lookupMs?: number }
+// lookId: the version and build the last lookup was made for; lookAt: when it was started; installed: its answer (null:
+// none yet, or it failed); mis: the mismatch line last said ("" once the versions agree again).
 interface Seen { said: string; report: AppReport | null; riseAt: number; base: Record<string, number>; id: string; status: string;
-  lookId: string; installed: string | null }
+  lookId: string; lookAt: number; installed: string | null; looked: boolean; mis: string }
 
 export class ReportWatch {
   // Review fix: a Map, so a slug such as "constructor" or "__proto__" is only ever its own entry.
@@ -118,14 +126,21 @@ export class ReportWatch {
       }
     } finally { this.busy = false; }
   }
-  // The version Home Assistant has installed. Looked up only when a version and build is first seen, never while an
-  // earlier lookup for the App is outstanding, and waited for at most lookupMs: a lookup that hangs is never stacked and
-  // holds up nothing (its answer is used if it comes; until then the version is unknown).
-  private async installed(slug: string, s: Seen, id: string): Promise<string | null> {
-    if (s.lookId !== id && !this.looking.has(slug)) {
-      s.lookId = id; s.installed = null; this.looking.add(slug);
+  // The version Home Assistant has installed. Final review fix: never two lookups for an App at once (single flight), and
+  // when none is outstanding it is looked up again for a new version or build, once the last answer is over 10 minutes
+  // old, while the last answer differs from the reported version, or (at most once a minute) after a lookup that failed
+  // or timed out. Each is waited for at most lookupMs: a lookup that hangs holds up nothing (its answer is used if it
+  // comes; until then the last answer for this version and build stands, or the version is unknown).
+  private async installed(slug: string, s: Seen, id: string, version: string): Promise<string | null> {
+    const now = this.d.now();
+    const ok = s.looked && s.installed !== null;
+    const due = s.lookId !== id || !s.looked || (ok ? s.installed !== version || now - s.lookAt >= REPORT_LOOKUP_FRESH_MS : now - s.lookAt >= REPORT_LOOKUP_RETRY_MS);
+    if (due && !this.looking.has(slug)) {
+      if (s.lookId !== id) { s.installed = null; s.looked = false; }
+      s.lookId = id; s.lookAt = now; this.looking.add(slug);
       const p = Promise.resolve().then(() => this.d.installed(slug)).catch(() => null)
-        .then((v) => { s.installed = v; }).finally(() => this.looking.delete(slug));
+        .then((v) => { if (s.lookId === id) { s.installed = typeof v === "string" && VERSION.test(v) ? v : null; s.looked = true; } })
+        .finally(() => this.looking.delete(slug));
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<void>((r) => { timer = setTimeout(r, this.d.lookupMs ?? REPORT_LOOKUP_MS); });
       await Promise.race([p, late]).finally(() => clearTimeout(timer));
@@ -134,7 +149,7 @@ export class ReportWatch {
   }
   private async one(slug: string, port: number): Promise<void> {
     let s = this.seen.get(slug);
-    if (!s) this.seen.set(slug, s = { said: "", report: null, riseAt: -Infinity, base: {}, id: "", status: "", lookId: "", installed: null });
+    if (!s) this.seen.set(slug, s = { said: "", report: null, riseAt: -Infinity, base: {}, id: "", status: "", lookId: "", lookAt: 0, installed: null, looked: false, mis: "" });
     const only = "(read only: nothing is done)";
     // Said once while it lasts; s.id is cleared so the version and build are said again when a whole report is back.
     const gap = (line: string) => { s.id = ""; if (s.said !== line) { s.said = line; this.d.log(`report: ${line}`); } };
@@ -146,8 +161,13 @@ export class ReportWatch {
     s.report = rep;
     if (raw === null || raw === undefined) return gap(`${who} didn't answer ${only}`);
     if (!rep) return gap(`${who} unreadable ${only}`);       // fixed words: nothing of what it held
-    const installed = await this.installed(slug, s, `${rep.version} ${rep.build}`);
-    if (installed && VERSION.test(installed) && installed !== rep.version) return gap(`${who} answers as ${rep.version} while Home Assistant has ${installed} installed ${only}`);
+    // Final review fix: the installed version is said apart from the rest, once per pair and once when it agrees again, and
+    // never stops the version and build, a status change or a rising count below from being said.
+    const installed = await this.installed(slug, s, `${rep.version} ${rep.build}`, rep.version);
+    if (installed && installed !== rep.version) {
+      const line = `${who} answers as ${rep.version} while Home Assistant has ${installed} installed ${only}`;
+      if (s.mis !== line) { s.mis = line; this.d.log(`report: ${line}`); }
+    } else if (installed && s.mis) { s.mis = ""; this.d.log(`report: ${who} answers as ${rep.version}, the version Home Assistant has installed ${only}`); }
     const num = (k: string) => typeof rep.invariants[k] === "number";
     if (s.id !== `${rep.version} ${rep.build}`) {             // a first reading, a new build, or back after a gap: said once, and the counts' base
       s.id = `${rep.version} ${rep.build}`; s.status = rep.status; s.said = ""; s.base = {};

@@ -3,15 +3,17 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Keeper, parseOptions } from "../rootfs/opt/keeper/core.ts";
-import { parseReport, parseReportEntry, readReport, REPORT_MAX_BYTES, REPORT_READ_MS, REPORT_RISE_MS, reportUrl, ReportWatch, UNREADABLE } from "../rootfs/opt/keeper/report.ts";
+import { parseReport, parseReportEntry, readReport, REPORT_LOOKUP_FRESH_MS, REPORT_LOOKUP_RETRY_MS, REPORT_MAX_BYTES, REPORT_READ_MS, REPORT_RISE_MS, reportUrl, ReportWatch,
+  UNREADABLE } from "../rootfs/opt/keeper/report.ts";
 
 const HARNESS = "0fcc2575_harness";
 const APPS = { [HARNESS]: 8098 };
 const rep = (over: any = {}, inv: any = {}) => ({ format: 1, app: "harness", version: "0.30.0", build: "0123456789abcdef", status: "ok", uptime_s: 5,
   invariants: { outbox_queued: 0, outbox_dead: 0, handover_queue: 0, errors: 0, outward_unsettled: 0, record_errors: 0, counts_age_s: 1, ...inv }, ...over });
 function rig(installed: string | null = "0.30.0") {
-  const f = { answer: rep() as unknown, installed, now: 1_000_000, logs: [] as string[], urls: [] as (string | null)[] };
-  const w = new ReportWatch({ read: async (url) => { f.urls.push(url); return f.answer; }, installed: async () => f.installed, log: (l) => f.logs.push(l), now: () => f.now,
+  const f = { answer: rep() as unknown, installed, fail: false, lookups: 0, now: 1_000_000, logs: [] as string[], urls: [] as (string | null)[] };
+  const w = new ReportWatch({ read: async (url) => { f.urls.push(url); return f.answer; },
+    installed: async () => { f.lookups++; if (f.fail) throw new Error("supervisor down"); return f.installed; }, log: (l) => f.logs.push(l), now: () => f.now,
     name: () => "Harness" });
   return { f, w, poll: () => w.poll(APPS) };
 }
@@ -70,11 +72,14 @@ describe("0.2.0: the watch reads and logs, and says each thing once", () => {
   test("the old version still answering after an install is named, and proves nothing", async () => {
     const { f, poll } = rig("0.30.1");
     await poll(); await poll();
-    expect(f.logs).toEqual(["report: Harness answers as 0.30.0 while Home Assistant has 0.30.1 installed (read only: nothing is done)"]);
+    expect(f.logs[0]).toBe("report: Harness answers as 0.30.0 while Home Assistant has 0.30.1 installed (read only: nothing is done)");
+    expect(f.logs[1]).toStartWith("report: Harness runs 0.30.0 build 0123456789abcdef");
+    expect(f.logs.length).toBe(2);                                  // said once while it lasts
     f.answer = rep({ version: "0.30.1", build: "aaaaaaaaaaaaaaaa" }); await poll();
-    expect(f.logs[1]).toStartWith("report: Harness runs 0.30.1 build aaaaaaaaaaaaaaaa");
+    expect(f.logs[2]).toBe("report: Harness answers as 0.30.1, the version Home Assistant has installed (read only: nothing is done)");
+    expect(f.logs[3]).toStartWith("report: Harness runs 0.30.1 build aaaaaaaaaaaaaaaa");
     f.installed = null; await poll();                               // Home Assistant not answering: the report alone is read
-    expect(f.logs.length).toBe(2);
+    expect(f.logs.length).toBe(4);
   });
   test("a count of trouble that rises is said, at most once an hour, against the last one said", async () => {
     const { f, poll } = rig();
@@ -191,7 +196,8 @@ describe("fix round: one poll at a time, bounded lookups, resets and status chan
 // Review fix 1: the option names only a known App's slug (and port); the host and path are never the option's.
 const REFUSED = ["127.0.0.1:8097/x", "localhost:8097", "supervisor:80/addons", "homeassistant:8123", "example.com:80", "10.0.0.5:8098", "[::1]:8098",
   "0fcc2575-harness.local:8098", "0fcc2575.harness:8098", "0fcc2575_cain:8098", "0fcc2575_keeper", `${HARNESS}:0`, `${HARNESS}:70000`, `${HARNESS}:65536`,
-  `${HARNESS}:08098x`, `${HARNESS}=0fcc2575-harness:8098/report`, `${HARNESS}:8098/report`, `${HARNESS}:8098/x`, "constructor", "__proto__", ""];
+  `${HARNESS}:08098x`, `${HARNESS}:08098`, `${HARNESS}:01`, ` ${HARNESS}`, `${HARNESS} `, ` ${HARNESS}:8098 `, `\t${HARNESS}:8098`,
+  `${HARNESS}=0fcc2575-harness:8098/report`, `${HARNESS}:8098/report`, `${HARNESS}:8098/x`, "constructor", "__proto__", ""];
 const SLUGS: [string, number][] = [["127.0.0.1", 8097], ["localhost", 8097], ["supervisor", 80], ["homeassistant", 8123], ["example.com", 80], ["10.0.0.5", 8098],
   ["0fcc2575-harness", 8098], ["0fcc2575.harness", 8098], ["0fcc2575_cain", 8098], ["constructor", 8098], ["__proto__", 8098], [HARNESS, 0], [HARNESS, 70000],
   [HARNESS, 1.5], [HARNESS, NaN], [HARNESS, -1]];
@@ -278,19 +284,19 @@ describe("review fix 2: the seen list is a Map", () => {
 });
 
 describe("review fix 3: the installed version's lookup", () => {
-  test("is made only when a version or build is first seen", async () => {
+  test("is made once for each new version or build, and not again while its answer is fresh and agrees", async () => {
     let calls = 0;
     const logs: string[] = [];
     let answer: unknown = rep();
     const w = new ReportWatch({ read: async () => answer, installed: async () => { calls++; return "0.30.0"; }, log: (l) => logs.push(l), now: () => 0, name: () => "Harness" });
-    for (let i = 0; i < 5; i++) await w.poll(APPS);
-    expect(calls).toBe(1);
-    answer = null; await w.poll(APPS); answer = rep(); await w.poll(APPS);   // back after a gap with the same build: no new lookup
-    expect(calls).toBe(1);
-    answer = rep({ build: "fedcba9876543210" }); await w.poll(APPS); await w.poll(APPS);
-    expect(calls).toBe(2);
-    answer = rep({ version: "0.30.1", build: "fedcba9876543210" }); await w.poll(APPS);
-    expect(calls).toBe(3);
+    expect(calls).toBe(0);
+    await w.poll(APPS); expect(calls).toBe(1);                             // first seen: the one lookup
+    for (let i = 0; i < 4; i++) { await w.poll(APPS); expect(calls).toBe(1); }   // the same build: none
+    answer = null; await w.poll(APPS); expect(calls).toBe(1);              // no answer: none
+    answer = rep(); await w.poll(APPS); expect(calls).toBe(1);             // back after a gap with the same build: none
+    answer = rep({ build: "fedcba9876543210" }); await w.poll(APPS); expect(calls).toBe(2);   // a new build: one more
+    await w.poll(APPS); expect(calls).toBe(2);                             // the same build again: none
+    answer = rep({ version: "0.30.1", build: "1111111111111111" }); await w.poll(APPS); expect(calls).toBe(3);   // a new version and build: one more
   });
   test("a hanging lookup is never stacked, holds up no later poll, and doesn't delay the install tick", async () => {
     let calls = 0, release = (_v: any) => {};
@@ -301,26 +307,102 @@ describe("review fix 3: the installed version's lookup", () => {
       name: () => "Harness", lookupMs: 200 });
     const k = minimalKeeper(appInfo, []);
     k.useOptions({ watch: ["0fcc2575_cain"], report: [HARNESS] });
+    expect(calls).toBe(0);
     let t = Date.now();
     await w.poll(APPS);                                                    // the first waits at most lookupMs
     expect(Date.now() - t).toBeLessThan(1_000);
+    expect(calls).toBe(1);
     expect(logs[0]).toStartWith("report: Harness runs 0.30.0");
     t = Date.now();
-    for (let i = 0; i < 5; i++) await w.poll(APPS);
+    for (let i = 0; i < 3; i++) { await w.poll(APPS); expect(calls).toBe(1); }   // the same build while it hangs: none
     answer = rep({ build: "fedcba9876543210" });                          // a new build while the lookup still hangs
-    for (let i = 0; i < 5; i++) await w.poll(APPS);
+    await w.poll(APPS); expect(calls).toBe(1);                             // would be looked up, but one is outstanding: none
+    for (let i = 0; i < 3; i++) { await w.poll(APPS); expect(calls).toBe(1); }
     expect(Date.now() - t).toBeLessThan(150);                             // no later poll waits on it
-    expect(calls).toBe(1);
     expect(logs[1]).toStartWith("report: Harness runs 0.30.0 build fedcba9876543210");
     // the install tick, with the lookup still outstanding, runs through as it would without the report
     t = Date.now();
     await k.poll();
     expect(Date.now() - t).toBeLessThan(1_000);
     expect(calls).toBe(1);
-    // once it settles, the next new build is looked up again, and its answer used
+    // once it settles, the next poll looks up again (the build it was for is gone), and the one after makes none
     release({ version: "0.30.0" }); await new Promise((r) => setTimeout(r, 0));
-    answer = rep({ version: "0.30.0", build: "1111111111111111" }); await w.poll(APPS);
-    expect(calls).toBe(2);
+    expect(calls).toBe(1);
+    answer = rep({ version: "0.30.0", build: "1111111111111111" }); await w.poll(APPS); expect(calls).toBe(2);
+    release({ version: "0.30.0" }); await new Promise((r) => setTimeout(r, 0));
+    await w.poll(APPS); expect(calls).toBe(2);
+  });
+});
+
+describe("final review fix: the installed version is asked again, never cached for ever", () => {
+  const MIS = "report: Harness answers as 0.30.0 while Home Assistant has 0.30.1 installed (read only: nothing is done)";
+  const BACK = "report: Harness answers as 0.30.0, the version Home Assistant has installed (read only: nothing is done)";
+  test("a mismatch is asked again on the next poll, and the installed version catching up is said (the build unchanged)", async () => {
+    const { f, poll } = rig("0.30.1");
+    await poll(); expect(f.lookups).toBe(1);
+    expect(f.logs).toEqual([MIS, expect.stringMatching(/^report: Harness runs 0\.30\.0 build 0123456789abcdef/)]);
+    await poll(); expect(f.lookups).toBe(2);                              // still a mismatch: asked again, said once
+    expect(f.logs.length).toBe(2);
+    f.installed = "0.30.0"; await poll(); expect(f.lookups).toBe(3);      // Home Assistant caught up, the report unchanged
+    expect(f.logs[2]).toBe(BACK);
+    await poll(); expect(f.lookups).toBe(3);                              // agrees and fresh: not asked
+    expect(f.logs.length).toBe(3);
+  });
+  test("an answer over 10 minutes old is asked again", async () => {
+    const { f, poll } = rig();
+    await poll(); expect(f.lookups).toBe(1);
+    f.now += REPORT_LOOKUP_FRESH_MS - 1; await poll(); expect(f.lookups).toBe(1);
+    f.now += 1; await poll(); expect(f.lookups).toBe(2);
+    f.installed = "0.30.1"; f.now += REPORT_LOOKUP_FRESH_MS; await poll(); expect(f.lookups).toBe(3);
+    expect(f.logs[1]).toBe(MIS);
+  });
+  test("a failed lookup is asked again at most once a minute, and then its answer is said", async () => {
+    const { f, poll } = rig("0.30.1");
+    f.fail = true;
+    await poll(); expect(f.lookups).toBe(1);
+    expect(f.logs.length).toBe(1);                                        // the version unknown: the report alone
+    expect(f.logs[0]).toStartWith("report: Harness runs 0.30.0");
+    f.now += REPORT_LOOKUP_RETRY_MS - 1; await poll(); expect(f.lookups).toBe(1);   // inside the minute: not asked
+    f.now += 1; await poll(); expect(f.lookups).toBe(2);                  // still failing: asked once more
+    f.fail = false;
+    f.now += 1_000; await poll(); expect(f.lookups).toBe(2);
+    f.now += REPORT_LOOKUP_RETRY_MS; await poll(); expect(f.lookups).toBe(3);
+    expect(f.logs[1]).toBe(MIS);
+  });
+  test("a lookup that answers nothing counts as failed, and is asked again", async () => {
+    const { f, poll } = rig(null);
+    await poll(); expect(f.lookups).toBe(1);
+    await poll(); expect(f.lookups).toBe(1);
+    f.installed = "0.30.1"; f.now += REPORT_LOOKUP_RETRY_MS; await poll(); expect(f.lookups).toBe(2);
+    expect(f.logs[1]).toBe(MIS);
+  });
+  test("a lookup that timed out is asked again once it has settled, a minute after it began", async () => {
+    let calls = 0, release = (_v: string | null) => {};
+    const logs: string[] = [];
+    let now = 0;
+    const w = new ReportWatch({ read: async () => rep(), installed: () => (calls++, new Promise((r) => { release = r; })), log: (l) => logs.push(l), now: () => now,
+      name: () => "Harness", lookupMs: 20 });
+    await w.poll(APPS); expect(calls).toBe(1);
+    now += REPORT_LOOKUP_RETRY_MS; await w.poll(APPS); expect(calls).toBe(1);   // still outstanding: never a second
+    release(null); await new Promise((r) => setTimeout(r, 0));
+    await w.poll(APPS); expect(calls).toBe(2);
+    release("0.30.1"); await new Promise((r) => setTimeout(r, 0));
+    expect(logs).toEqual([expect.stringMatching(/^report: Harness runs 0\.30\.0/)]);
+    await w.poll(APPS); expect(calls).toBe(3);                            // a mismatch is asked again
+    expect(logs[1]).toBe(MIS);
+  });
+  test("status changes and rising counts after a mismatch are still said", async () => {
+    const { f, poll } = rig("0.30.1");
+    await poll();
+    expect(f.logs[0]).toBe(MIS);
+    f.answer = rep({ status: "stuck" }); await poll();
+    expect(f.logs[2]).toBe("report: Harness status ok to stuck (read only: nothing is done)");
+    f.answer = rep({ status: "stuck" }, { errors: 3 }); await poll();
+    expect(f.logs[3]).toBe("report: Harness errors 0 to 3 (read only: nothing is done)");
+    f.now += REPORT_RISE_MS; f.answer = rep({ status: "stuck" }, { errors: 7 }); await poll();
+    expect(f.logs[4]).toBe("report: Harness errors 3 to 7 (read only: nothing is done)");
+    expect(f.logs.filter((l) => l === MIS).length).toBe(1);
+    expect(f.lookups).toBe(4);                                            // asked on every poll while it differs
   });
 });
 

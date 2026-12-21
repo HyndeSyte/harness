@@ -1026,7 +1026,10 @@ itself, the Supervisor, Home Assistant, an IP address or a public host. Any othe
 port outside 1 to 65535) is refused by the option's schema, and if one reaches Keeper anyway it is dropped and never
 read, with the fixed line `report: an entry is not a known report and is not read` and nothing of the entry in it. The
 whole read, headers and body, is given up on after 5 seconds, as no answer. The version Home Assistant has installed is
-looked up only when a version or build first shows, never twice at once, and waited for at most 5 seconds.
+looked up never twice at once, and waited for at most 5 seconds: when a version or build first shows, again once its
+answer is 10 minutes old, on every poll while it differs from the reported version, and after a lookup that failed or
+timed out, at most once a minute. A difference is logged once, and again in words when the two agree; it never stops a
+status change or a rising count from being logged.
 Empty the option to switch the reading off.
 
 The Healthchecks key is not an option since 0.1.7: it is entered once with `hc-key` (What you must set, 2).
