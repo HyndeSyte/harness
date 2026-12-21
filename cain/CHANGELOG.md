@@ -2,10 +2,10 @@
 
 ## 0.33.1
 
-- Fewer taps lost to an update. While Cain restarts for an update (a few minutes), the buttons on his open cards show greyed out, with one line saying he is restarting and the buttons come back in a few minutes. Once he is back they come back by themselves, exactly as they were, and your tap works as before. This is done as far as the few seconds of a stop allow: a card Discord is too slow to grey in time stays as it was.
-- A tap that comes while Cain is stopping isn't taken, and Discord shows you a line saying so: tap again in a few minutes. A tap he was already answering gets the same few seconds to finish.
+- Fewer taps lost to an update. While Cain restarts for an update (a few minutes), the buttons on his open cards show greyed out. Once he is back they come back by themselves, exactly as they were, and your tap works as before. Only the buttons change: the words on a card stay as they are. This is done as far as the few seconds of a stop allow: a card Discord is too slow to grey in time stays as it was.
+- A tap that comes while Cain is stopping isn't taken, and Discord shows you a short line saying so: tap again in a few minutes. A tap he was already answering gets the same few seconds to finish.
 - When you tap Ship on an update of Cain, the buttons grey out right then, since the restart is about a minute away. If the install doesn't happen after all, they come back by themselves within 10 minutes.
-- A card you answered in words, or one that was replaced or expired while Cain was away, stays closed: only the restart line comes off it.
+- A card you answered in words, or one that was replaced, changed or expired while Cain was away, stays as it is now: its old buttons don't come back.
 - An answer from your site on a greyed card waits too: the site says Cain is restarting and to answer again in a few minutes.
 
 ## 0.33.0

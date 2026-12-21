@@ -111,8 +111,8 @@ its own.
   to that card.
 - Stop is red wherever it is.
 - While Cain restarts for an update or a restart from Home Assistant (a few minutes), the
-  buttons on his open cards show greyed out, with a line saying he is restarting. They
-  come back by themselves once he is back. It's done as far as the few seconds of a stop
+  buttons on his open cards show greyed out (the card's words don't change). They come
+  back by themselves once he is back. It's done as far as the few seconds of a stop
   allow; a tap that comes while he is stopping gets a line to tap again in a few minutes.
   Tapping Ship on an update of Cain greys them right then; if no restart follows, they
   come back within 10 minutes. A card answered or closed meanwhile stays closed. Link
