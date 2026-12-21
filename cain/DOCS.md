@@ -1493,17 +1493,26 @@ and `remove`:
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
 | `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
 | `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
-| `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. |
+| `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 
-- One sender may change a row someone else holds: the nightly stall check
-  (`laptop:stall-check`), with a `row` op that sets only `Waits for` and `Next step`, after an
-  `expect` of that row's hash (equal to the op's `base`) earlier in the same request, and never
-  when the row's `Waits for` starts, in any case, with the word `approval` (alone, or after `his`,
-  `her`, `their`, `the owner's` or `owner`) or the word `hold` (alone, or after `safety`): `NEVER` in
-  `core.ts`, the stall check's own pattern, copied exactly. No other wording counts, so
-  `after his approval` or `my approval` is not caught. The hold is not moved or renewed. When
-  the holder is Cain, he is told in one line once the change is on GitHub. Every other op on a
-  held row is refused as before, from this sender too.
+- The lend of a held row to the nightly stall check is off: `LEND_ON = false` in `core.ts`. A
+  request's `from` is taken as said, and the inbox is shared by every laptop session and Dane's page,
+  so nothing tells the real stall check from a writer that only writes `laptop:stall-check`. Until a
+  later piece binds that name to a source only the stall check can use, a request from it is refused
+  on a held row exactly as any other sender's is. The `expect` op is on.
+- Once switched on, the rule is this. Only `laptop:stall-check` may change a row someone else holds,
+  with one `row` op that sets only `Waits for` and `Next step`, after an `expect` of that row's hash
+  (equal to the op's `base`) earlier in the same request, and only once in a request: a second row op
+  or a `put` touching that row later in the same request is refused. It is refused when the row's
+  `Waits for` or `Next step` contains, anywhere, in any case, at the start of a word, `approv`
+  (approve, approval, approved), `hold` or `go-ahead` (`NEVER` in `core.ts`); this catches "awaiting
+  his approval", "your approval", "Dane's approval", "on hold" and "holding pattern" alike, and false
+  refusals are accepted. When it clears or rewrites a `Waits for` that names another item (any word
+  with a letter and a digit, like `after P33`), the same request must first `expect` that item with
+  `state` `done`, and the keeper checks it is still done at the row op; otherwise it is refused. The
+  hold is not moved or renewed. Its holder, whoever holds it, gets a note on the item through the
+  notes channel, and when the holder is Cain he is also told in one line once the change is on
+  GitHub. A refusal of the stall check's lend says why after `not lent to the stall check:`.
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is
   changed only with a `put` of the whole file.
 - Every change to `state/PENDING.md`, `put` included, is checked row by row: a row

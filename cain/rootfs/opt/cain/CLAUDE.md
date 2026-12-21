@@ -1121,8 +1121,9 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    - `{"op": "expect", "item": "P33", "hash": "<row sha>"}`, or `"state": "open"` or
      `"state": "done"` in place of the hash: changes nothing, and the whole request is a
      conflict unless it holds when the keeper applies it.
-   The nightly stall check may set Waits for and Next step on a row you hold, when its wait
-   has closed; the keeper tells you at once. Read the row again before your next step on it.
+   The nightly stall check can't change a row you hold yet (switched off in the keeper). Once it
+   can, it sets only Waits for and Next step, the keeper tells you at once and leaves a note on the
+   item: read the row again before your next step on it.
    An open row nobody holds is yours; ids are upper-cased (P08, not p08).
    `/opt/cain/record.sh holds` prints who holds what, as the keeper last pushed it;
    `/opt/cain/record.sh notes <item>` an item's notes, and `/opt/cain/record.sh notes -`

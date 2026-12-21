@@ -23,6 +23,7 @@ export type Config = {
   branch: string; token?: string; hygieneAt: string; tz: string; now?: () => Date;
   holds?: string;   // the keeper's own copy of the holds; default /data/record-holds.json (next to the queue)
   link?: string;    // the link's records, for his answers and taps (commitments); default /data/link/state.json
+  lend?: boolean;   // tests only: plan as if core.ts's LEND_ON were true. Never read from the options or the environment.
 };
 
 const MAX_RAW = 1_000_000;
@@ -352,7 +353,7 @@ export function passLines(req: Request, o: Outcome): string[] {
   });
 }
 
-// A row Cain holds that the nightly stall check changed (core.ts stallMay): he hears it at once,
+// A row Cain holds that the nightly stall check changed (core.ts lendProblem; off while LEND_ON is false): he hears it at once,
 // one line a row, the way a pass is told.
 export function lentLines(o: Outcome, lent: { item: string; holder: string }[] = []): string[] {
   return lent.filter((l) => l.holder === "cain").map((l) =>
@@ -421,7 +422,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       // His answers and taps, as the link recorded them, read once a round that has requests, and again
       // (relink) when one isn't there yet: a tap logged after this round's read.
       let link: LinkRecords | undefined;
-      const ctx = (at: Date) => ({ at, holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null,
+      const ctx = (at: Date) => ({ at, holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null, ...(cfg.lend === true ? { lend: true } : {}),
         get link() { return link === undefined ? (link = linkRecords(cfg)) : link; }, relink: () => (link = linkRecords(cfg)) });
       const outcomeOf = (req: Request, at: Date) => ({ id: req.id, from: clean(req.from, 80), kind: req.kind, summary: clean(req.summary, 200), at: at.toISOString() });
       // A planned change: its files, then its holds. A failed write, the holds' included,

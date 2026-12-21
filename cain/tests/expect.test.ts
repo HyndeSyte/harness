@@ -3,7 +3,7 @@
 // (core.ts), then one round end to end for what Cain hears (main.ts).
 import { describe, expect, test } from "bun:test";
 import {
-  NEVER, STALL, openCell, openRow, parseRequest, plan, rowHash,
+  LEND_ON, NEVER, STALL, namedItems, openCell, openRow, parseRequest, plan, rowHash,
   type Holds, type Plan, type Request, type Tree,
 } from "../rootfs/opt/cain/record/core.ts";
 import { cycle, lentLines } from "../rootfs/opt/cain/record/main.ts";
@@ -14,8 +14,11 @@ const take = (item: string, f: string) => ({ op: "take", item, for: f });
 const want = (item: string, x: Record<string, unknown>) => ({ op: "expect", item, ...x });
 const note = (item: string, text = "a word") => ({ op: "note", item, text });
 const hold = (holder: string) => ({ holder, for: "x", branches: [], taken: T0.toISOString(), renewed: T0.toISOString() });
+// P44 as a row the stall check may be lent: no hold or approval in its cells, no other item in its wait.
+const FREE = PENDING.replace("| Hold the Build until P33 lifts | after P33 |", "| Start the Build on Nov 11 | Nov 11 |");
 
-function world(text = PENDING, held: Holds = {}) {
+// lend: plan as if LEND_ON were true (the App plans with it false).
+function world(text = PENDING, held: Holds = {}, lend = true) {
   const files: Record<string, string> = { [P]: text };
   let holds = held, n = 0;
   const t: Tree = { read: (p) => files[p] ?? null, sha: () => null };
@@ -25,7 +28,7 @@ function world(text = PENDING, held: Holds = {}) {
     run(from: string, ops: any[]): Plan {
       const parsed = parseRequest(JSON.stringify({ id: `req-${++n}-abcd`, from, kind: "change", summary: "s", ops }));
       if (parsed.error) return { state: "rejected", reason: parsed.error };
-      const p = plan(parsed.req as Request, t, { at: T0, holds, tz: "America/New_York" });
+      const p = plan(parsed.req as Request, t, { at: T0, holds, tz: "America/New_York", ...(lend ? { lend: true } : {}) });
       if (p.state === "ok") {
         for (const [k, v] of p.writes) { if (v === null) delete files[k]; else files[k] = v; }
         holds = p.holds;
@@ -37,7 +40,7 @@ function world(text = PENDING, held: Holds = {}) {
   };
 }
 // The reopen the stall check sends for a held row: the expect, then the two cells.
-const reopen = (w: ReturnType<typeof world>, id: string, set: Record<string, string> = { "Waits for": "", "Next step": "Reopened 2026-11-11: P33 is closed. Start the Build" }) =>
+const reopen = (w: ReturnType<typeof world>, id: string, set: Record<string, string> = { "Waits for": "", "Next step": "Reopened 2026-11-11: the day has come. Start the Build" }) =>
   [want(id, { hash: w.base(id) }), { op: "row", item: id, base: w.base(id), set }];
 
 describe("expect", () => {
@@ -115,7 +118,7 @@ describe("expect", () => {
   });
 
   test("the hash is of the line as it stands, trailing spaces included: the hash from before they came is stale", () => {
-    const w = world(PENDING, { P44: hold(B) });
+    const w = world(FREE, { P44: hold(B) });
     const old = reopen(w, "P44");
     w.files[P] = w.files[P].replace("| Nov 11 |\n\n## Done", "| Nov 11 |  \n\n## Done");
     expect(w.row("P44").endsWith("|  ")).toBe(true);
@@ -124,7 +127,7 @@ describe("expect", () => {
     expect(w.run(A, [want("P44", { hash: w.base("P44") }), note("P33")]).state).toBe("ok");
     // The lend reads the same line: the current hash lends, and the edit lands on that row.
     expect(w.run(STALL, reopen(w, "P44"))).toMatchObject({ state: "ok", lent: [{ item: "P44", holder: B }] });
-    expect(w.row("P44")).toContain("| Reopened 2026-11-11: P33 is closed. Start the Build | |");
+    expect(w.row("P44")).toContain("| Reopened 2026-11-11: the day has come. Start the Build | |");
   });
 
   test("alone it is a request that changes nothing; anyone may send one, held item or not", () => {
@@ -135,70 +138,161 @@ describe("expect", () => {
   });
 });
 
-describe("a held row and the stall check", () => {
-  test("it sets Waits for and Next step on a row someone else holds, with the expect; the hold stays as it was", () => {
+describe("a held row and the stall check, with the lend off (as the App runs)", () => {
+  test("LEND_ON is false: a request from that name is refused on a held row exactly as before", () => {
+    expect(LEND_ON).toBe(false);
+    for (const text of [PENDING, FREE]) {
+      const w = world(text, { P44: hold(B) }, false);
+      expect(w.run(STALL, reopen(w, "P44"))).toEqual({ state: "refused", reason: `P44 is held by ${B}` });
+      expect(w.files).toEqual({ [P]: text });
+    }
+  });
+
+  test("end to end: an inbox request that writes that from value gets no lend, and Cain hears nothing of it", () => {
+    const r = rig({ [P]: FREE });
+    expect(r.cfg.lend).toBeUndefined();
+    r.cain({ id: "cain-take-44", ops: [take("P44", "his Start tap")] });
+    cycle(r.cfg);
+    const base = rowHash(openRow(FREE, "P44")!);
+    r.inbox(["1.json", { id: "stall-claimed-0001", from: STALL, ops: [want("P44", { hash: base }), { op: "row", item: "P44", base, set: { "Waits for": "", "Next step": "x" } }] }]);
+    cycle(r.cfg);
+    expect(r.states("stall-claimed-0001")).toEqual(["refused"]);
+    expect(openRow(r.upstream(P)!, "P44")).toBe(openRow(FREE, "P44"));
+    expect(r.upstream("state/notes/P44.md")).toBeNull();
+    expect(r.relayed()).not.toContain("stall check");
+    expect(r.holds().P44).toMatchObject({ holder: "cain" });
+  }, 30_000);
+});
+
+describe("a held row and the stall check, with the lend on (tests only, for the piece that binds it)", () => {
+  const not = (why: string) => ({ state: "refused", reason: `P44 is held by ${B}; not lent to the stall check: ${why}` });
+
+  test("it sets Waits for and Next step on a row someone else holds, with the expect; the hold stays, and its holder gets a note", () => {
     const held = { P44: { ...hold(B), renewed: "2026-11-11T09:00:00.000Z" } };
-    const w = world(PENDING, held);
+    const w = world(FREE, held);
     const p = w.run(STALL, reopen(w, "P44"));
     expect(p).toMatchObject({ state: "ok", holdsChanged: false, lent: [{ item: "P44", holder: B }] });
-    expect(w.row("P44")).toBe("| P44 | Calendar specialist fails his plain commands | Build | Reopened 2026-11-11: P33 is closed. Start the Build | | His words find his PT event | Nov 11 |");
+    expect(w.row("P44")).toBe("| P44 | Calendar specialist fails his plain commands | Build | Reopened 2026-11-11: the day has come. Start the Build | | His words find his PT event | Nov 11 |");
     expect(w.holds).toEqual(held);
+    // The note is for its holder, whoever that is (here a laptop session, not Cain).
+    expect(w.files["state/notes/P44.md"]).toContain(`| ${STALL} | The nightly stall check changed this row (request req-1-abcd): it set Waits for or Next step, nothing else. Read the row again before your next step on it. |`);
     // One cell alone is the same rule.
-    const one = world(PENDING, held);
+    const one = world(FREE, held);
     expect(one.run(STALL, reopen(one, "P44", { "Waits for": "" })).state).toBe("ok");
+    expect(one.files["state/notes/P44.md"]).toContain("The nightly stall check changed this row");
   });
 
-  test("refused as before: no expect, an expect of another hash or item, or after the row op", () => {
-    const refused = { state: "refused", reason: `P44 is held by ${B}` };
+  test("refused: no expect, an expect of another hash or item, or after the row op", () => {
     const edit = (w: ReturnType<typeof world>) => ({ op: "row", item: "P44", base: w.base("P44"), set: { "Waits for": "" } });
-    let w = world(PENDING, { P44: hold(B) });
-    expect(w.run(STALL, [edit(w)])).toEqual(refused);
-    expect(w.run(STALL, [want("P44", { state: "open" }), edit(w)])).toEqual(refused);
-    expect(w.run(STALL, [want("P33", { hash: w.base("P33") }), edit(w)])).toEqual(refused);
-    expect(w.run(STALL, [edit(w), want("P44", { hash: w.base("P44") })])).toEqual(refused);
+    const noExpect = not("no expect of the row's hash, equal to the op's base, before it");
+    let w = world(FREE, { P44: hold(B) });
+    expect(w.run(STALL, [edit(w)])).toEqual(noExpect);
+    expect(w.run(STALL, [want("P44", { state: "open" }), edit(w)])).toEqual(noExpect);
+    expect(w.run(STALL, [want("P33", { hash: w.base("P33") }), edit(w)])).toEqual(noExpect);
+    expect(w.run(STALL, [edit(w), want("P44", { hash: w.base("P44") })])).toEqual(noExpect);
     // A row that changed after it was read: the expect itself stops it.
-    w = world(PENDING, { P44: hold(B) });
+    w = world(FREE, { P44: hold(B) });
     const stale = reopen(w, "P44");
-    w.files[P] = w.files[P].replace("Hold the Build until P33 lifts", "Hold the Build");
+    w.files[P] = w.files[P].replace("Start the Build on Nov 11", "Start the Build");
     expect(w.run(STALL, stale)).toEqual({ state: "conflict", reason: "expect P44: its row changed since it was read" });
-    expect(w.row("P44")).toContain("| Hold the Build | after P33 |");
+    expect(w.row("P44")).toContain("| Start the Build | Nov 11 |");
+    expect(w.files["state/notes/P44.md"]).toBeUndefined();
   });
 
-  test("refused as before: any other cell, any other sender, a take, a close, a put of the list", () => {
-    const refused = { state: "refused", reason: `P44 is held by ${B}` };
-    const w = world(PENDING, { P44: hold(B) });
+  test("refused: any other cell, any other sender, a take, a close, a put of the list", () => {
+    const w = world(FREE, { P44: hold(B) });
     for (const set of [{ Who: "Cain" }, { "Waits for": "", "Done when": "x" }, { Item: "x", "Next step": "y" }])
-      expect(w.run(STALL, reopen(w, "P44", set))).toEqual(refused);
-    for (const from of [A, "cain", "laptop", "laptop:stall-check-2"]) expect(w.run(from, reopen(w, "P44")).state).toBe("refused");
+      expect(w.run(STALL, reopen(w, "P44", set))).toEqual(not("only Waits for and Next step"));
+    for (const from of [A, "cain", "laptop", "laptop:stall-check-2"]) expect(w.run(from, reopen(w, "P44"))).toEqual({ state: "refused", reason: `P44 is held by ${B}` });
     const ok = want("P44", { hash: w.base("P44") });
-    expect(w.run(STALL, [ok, take("P44", "nightly stall check")])).toEqual(refused);
-    expect(w.run(STALL, [ok, { op: "row-close", item: "P44", evidence: "x" }])).toEqual(refused);
-    expect(w.run(STALL, [ok, { op: "put", path: P, content: PENDING.replace("after P33", ""), base: "new" }]).state).toBe("refused");
-    // The allowed edit doesn't open the row to the ops after it.
-    expect(w.run(STALL, [...reopen(w, "P44"), { op: "put", path: P, content: PENDING.replace("His words find his PT event", "x"), base: "new" }]).state).toBe("refused");
-    expect(w.files[P]).toBe(PENDING);
+    expect(w.run(STALL, [ok, take("P44", "nightly stall check")])).toEqual({ state: "refused", reason: `P44 is held by ${B}` });
+    expect(w.run(STALL, [ok, { op: "row-close", item: "P44", evidence: "x" }])).toEqual(not("only a row op"));
+    expect(w.run(STALL, [ok, { op: "put", path: P, content: FREE.replace("Nov 11 | His", " | His"), base: "new" }]).state).toBe("refused");
+    expect(w.files).toEqual({ [P]: FREE });
   });
 
-  test("never when Waits for starts as an approval or a safety hold, the stall check's own list", () => {
-    for (const waits of ["approval", "his approval of the plan", "Owner approval", "the owner's approval", "hold", "Safety hold: the drill", "HOLD until spring"]) {
-      expect(NEVER.test(waits)).toBe(true);
-      const w = world(PENDING.replace("| after P33 |", `| ${waits} |`), { P44: hold(B) });
-      expect(openCell(w.files[P], "P44", "Waits for")).toBe(waits);
-      expect(w.run(STALL, reopen(w, "P44"))).toEqual({ state: "refused", reason: `P44 is held by ${B}` });
+  test("later in the same request, a second row op or a put on the lent row is refused, and nothing is applied", () => {
+    const w = world(FREE, { P44: hold(B) });
+    const first = reopen(w, "P44");
+    const after = FREE.replace("| Start the Build on Nov 11 | Nov 11 |", "| Reopened 2026-11-11: the day has come. Start the Build | |");
+    const mid = rowHash(openRow(after, "P44")!);
+    // Even with an expect of the row as the first edit left it.
+    expect(w.run(STALL, [...first, want("P44", { hash: mid }), { op: "row", item: "P44", base: mid, set: { "Next step": "again" } }]))
+      .toEqual(not("one change of a lent row a request"));
+    expect(w.run(STALL, [...first, { op: "put", path: P, content: after.replace("His words find his PT event", "x"), base: "new" }]).state).toBe("refused");
+    expect(w.files).toEqual({ [P]: FREE });
+  });
+
+  test("never when Waits for or Next step speaks of an approval, a hold or a go-ahead, anywhere, in any case", () => {
+    const said = ["awaiting his approval", "needs approval", "your approval", "pending approval", "after his approval", "on hold",
+      "Dane's approval", "Pat's approval", "approval", "Owner approval", "approve the plan", "Approved by him first", "HOLD until spring",
+      "Safety hold: the drill", "his go-ahead", "Go-ahead from him", "holding pattern"];
+    for (const words of said) {
+      expect(NEVER.test(words)).toBe(true);
+      for (const cell of ["waits", "next"]) {
+        const row = cell === "waits" ? `| Start the Build on Nov 11 | ${words} |` : `| Start once there is ${words} | Nov 11 |`;
+        const w = world(FREE.replace("| Start the Build on Nov 11 | Nov 11 |", row), { P44: hold(B) });
+        expect(w.run(STALL, reopen(w, "P44"))).toEqual(not("its Waits for or Next step speaks of an approval, a hold or a go-ahead"));
+        expect(w.files["state/notes/P44.md"]).toBeUndefined();
+      }
     }
-    for (const waits of ["after P33", "approvals from the county", "holding pattern", "after his approval"]) expect(NEVER.test(waits)).toBe(false);
+    // The real P44 row: its Next step says Hold.
+    const w = world(PENDING, { P44: hold(B) });
+    expect(w.run(STALL, reopen(w, "P44", { "Next step": "x" }))).toEqual(not("its Waits for or Next step speaks of an approval, a hold or a go-ahead"));
+    for (const words of ["after P33", "household chores", "behold the county", "Nov 11"]) expect(NEVER.test(words)).toBe(false);
     // A row whose cells can't be told apart safely is never lent.
-    const w = world(PENDING.replace("Hold the Build until P33 lifts", "Hold \\| wait"), { P44: hold(B) });
-    expect(openCell(w.files[P], "P44", "Waits for")).toBeNull();
-    expect(w.run(STALL, reopen(w, "P44")).state).toBe("refused");
+    const pipe = world(FREE.replace("Start the Build on Nov 11", "Start \\| wait"), { P44: hold(B) });
+    expect(openCell(pipe.files[P], "P44", "Waits for")).toBeNull();
+    expect(pipe.run(STALL, reopen(pipe, "P44"))).toEqual(not("its row can't be read safely"));
+  });
+
+  test("a wait on another item clears only with an expect, earlier in the request, that the item is done", () => {
+    expect(namedItems("after P33", "P44")).toEqual(["P33"]);
+    expect(namedItems("after p33 and D2.", "P44")).toEqual(["P33", "D2"]);
+    expect(namedItems("P44 itself, on Nov 11", "p44")).toEqual([]);
+    const AFTER = FREE.replace("| Start the Build on Nov 11 | Nov 11 |", "| Start the Build | after P33 |");
+    const set = { "Waits for": "", "Next step": "Reopened: P33 is done. Start the Build" };
+    const blocked = not("its wait names P33, and no expect earlier in the request holds that P33 is done");
+    // P44 waits "after P33", P33 open: refused, with or without an expect.
+    let w = world(AFTER, { P44: hold(B) });
+    expect(w.run(STALL, reopen(w, "P44", set))).toEqual(blocked);
+    expect(w.run(STALL, [want("P33", { state: "open" }), ...reopen(w, "P44", set)])).toEqual(blocked);
+    expect(w.run(STALL, [want("P33", { state: "done" }), ...reopen(w, "P44", set)])).toEqual({ state: "conflict", reason: "expect P33: it isn't in Done" });
+    // Rewriting the wait is the same rule as clearing it.
+    expect(w.run(STALL, reopen(w, "P44", { "Waits for": "after P33, then Nov 20" }))).toEqual(blocked);
+    // Only the Next step: the wait stays as it is, so no expect is needed.
+    expect(w.run(STALL, reopen(w, "P44", { "Next step": "Start the Build once P33 is done" })).state).toBe("ok");
+    // P33 done: without the expect, still refused; expected done, allowed.
+    w = world(AFTER, { P44: hold(B) });
+    expect(w.run("cain", [{ op: "row-close", item: "P33", evidence: "landed" }]).state).toBe("ok");
+    expect(w.run(STALL, reopen(w, "P44", set))).toEqual(blocked);
+    expect(w.run(STALL, [want("P33", { state: "done" }), ...reopen(w, "P44", set)])).toMatchObject({ state: "ok", lent: [{ item: "P44", holder: B }] });
+    expect(w.row("P44")).toContain("| Reopened: P33 is done. Start the Build | |");
+    // A word that is no item can't be expected done: refused.
+    w = world(FREE.replace("| Start the Build on Nov 11 | Nov 11 |", "| Start the Build | after Z9 |"), { P44: hold(B) });
+    expect(w.run(STALL, [want("Z9", { state: "done" }), ...reopen(w, "P44", set)]).state).toBe("conflict");
+    expect(w.run(STALL, reopen(w, "P44", set))).toEqual(not("its wait names Z9, and no expect earlier in the request holds that Z9 is done"));
+  });
+
+  test("a sole row written in lower case, with a hold: refused, the same with the lend on or off, nothing changed", () => {
+    const lower = FREE.replace("| P44 |", "| p44 |");
+    for (const lend of [true, false]) {
+      const w = world(lower, { P44: hold(B) }, lend);
+      const base = rowHash(openRow(lower, "p44")!);
+      const p = w.run(STALL, [want("P44", { hash: base }), { op: "row", item: "P44", base, set: { "Waits for": "" } }]);
+      expect(p.state).toBe("refused");
+      expect((p as any).reason).toStartWith(`P44 is held by ${B}`);
+      expect(w.files).toEqual({ [P]: lower });
+    }
   });
 
   test("a free row is still taken first, and its own held row is edited as any holder's", () => {
-    const w = world();
+    const w = world(FREE);
     expect(w.run(STALL, reopen(w, "P44"))).toEqual({ state: "refused", reason: "P44 is Cain's (nobody holds it); take it first" });
     const p = w.run(STALL, [take("P44", "nightly stall check"), ...reopen(w, "P44"), { op: "release", item: "P44" }]);
     expect(p.state).toBe("ok");
     expect((p as any).lent).toBeUndefined();
+    expect(w.files["state/notes/P44.md"]).toBeUndefined();
   });
 
   test("Cain hears of his own row only: one line for each", () => {
@@ -211,11 +305,12 @@ describe("a held row and the stall check", () => {
   });
 
   test("end to end: a request that waited behind one of Cain's jobs still tells him when it goes through", () => {
-    const r = rig();
+    const r = rig({ [P]: FREE });
+    r.cfg.lend = true;
     r.cain({ id: "cain-take-44", ops: [take("P44", "his Start tap")] });
     r.cain({ id: "cain-job-33", ops: [{ ...take("P33", "his Start tap"), job: "build one" }] });
     cycle(r.cfg);
-    const base = rowHash(openRow(PENDING, "P44")!);
+    const base = rowHash(openRow(FREE, "P44")!);
     r.inbox(["1.json", { id: "stall-wait-0001", from: STALL, ops: [take("P33", "nightly stall check"), want("P44", { hash: base }), { op: "row", item: "P44", base, set: { "Waits for": "" } }] }]);
     cycle(r.cfg);
     expect(r.states("stall-wait-0001")).toEqual(["waiting"]);
@@ -226,16 +321,18 @@ describe("a held row and the stall check", () => {
     expect(r.relayed().match(/The nightly stall check changed P44, which you hold \(request stall-wait-0001\)/g)).toHaveLength(1);
   }, 30_000);
 
-  test("end to end: the keeper applies it, keeps Cain's hold, and tells him once", () => {
-    const r = rig();
+  test("end to end: the keeper applies it, keeps Cain's hold, notes it, and tells him once", () => {
+    const r = rig({ [P]: FREE });
+    r.cfg.lend = true;
     r.cain({ id: "cain-take-44", ops: [take("P44", "his Start tap")] });
     cycle(r.cfg);
-    const base = rowHash(openRow(PENDING, "P44")!);
+    const base = rowHash(openRow(FREE, "P44")!);
     const ops = [want("P44", { hash: base }), want("P33", { state: "open" }), { op: "row", item: "P44", base, set: { "Waits for": "", "Next step": "Reopened 2026-11-11: Nov 11 has come. Start the Build" } }];
     r.inbox(["1.json", { id: "stall-20261111T081700-001", from: STALL, ops }]);
     expect(cycle(r.cfg)).toEqual({ applied: 1, ok: true });
     expect(r.states("stall-20261111T081700-001")).toEqual(["done"]);
     expect(openRow(r.upstream(P)!, "P44")).toContain("| Reopened 2026-11-11: Nov 11 has come. Start the Build | |");
+    expect(r.upstream("state/notes/P44.md")).toContain("The nightly stall check changed this row (request stall-20261111T081700-001)");
     expect(r.holds().P44).toMatchObject({ holder: "cain" });
     expect(r.relayed().match(/The nightly stall check changed P44, which you hold \(request stall-20261111T081700-001\)/g)).toHaveLength(1);
     // The same edit again: the row moved on, so the expect stops it and Cain hears nothing more.
