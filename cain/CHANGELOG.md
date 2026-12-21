@@ -3,7 +3,7 @@
 ## 0.32.0
 
 - New review rules are in, switched off. The App's new `review_rules` option takes only `today` for now, so reviews run exactly as before; a later version adds `two-round`.
-- Do not switch them on yet. One second version per held change is not enforced by this version. The follow-up piece enforces it: it ties the second version to its real pull request and branch, and keeps that link apart from the hold records.
+- They wait for one more piece: one second version per held change is not enforced by this version. The follow-up piece enforces it: it ties the second version to its real pull request and branch, and keeps that link apart from the hold records.
 - When on, only six kinds of finding can hold a change: losing something of yours, a privacy leak, a wrong action outward, a silent failure that leads to one of those, the wrong change landing or installing, and a landing or install that gets stuck.
 - When on, a held change never just sits. Its last review round says up front what a hold does next: a second version on a different design, or the item closes with a one-line reason. Cain hears which in the same message, and there is no cut check for it. Set `review_round_cap` to 2 with the rules: the number of rounds stays what that option says.
 
