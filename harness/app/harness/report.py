@@ -5,6 +5,11 @@ before and after an install. Numbers and fixed words only: no message, name, add
 outbox_queued: messages not sent yet. outbox_dead: messages given up on, ever. handover_queue: requests and
 taps taken, not yet worked. errors: error lines since this process started. outward_unsettled and
 record_errors: outward.py. counts_age_s: the outbox counts' age (read once a minute; null until the first).
+
+status is one word of STATUSES, from Inbox.health(), which only reads; any other value is "unknown", so no reason
+or error text can ever be in it. A report only reads: it writes nothing, queues nothing and moves no count or time.
+Port 8098 has no "ports:" entry in config.yaml, so it is never mapped to the host: only Apps on the internal App
+network reach it.
 """
 from __future__ import annotations
 
@@ -15,6 +20,12 @@ from . import __version__
 
 FORMAT = 1
 READ_EVERY_S = 60
+STATUSES = frozenset({"ok", "starting", "stuck", "degraded"})
+
+
+def status_word(value) -> str:
+    """One of STATUSES, or "unknown": never free text."""
+    return value if type(value) is str and value in STATUSES else "unknown"
 
 
 class _Errors(logging.Handler):
@@ -61,10 +72,13 @@ class Reporter:
     def report(self, inbox=None) -> dict:
         from .calendar_change import app_build
         rec, now = self.record, self.monotonic()
-        health = inbox.health() if inbox is not None else {}
+        try:
+            health = inbox.health() if inbox is not None else {}
+        except Exception:                      # noqa: BLE001: a report never fails on it; the word says so
+            health = {}
         return {
             "format": FORMAT, "app": "harness", "version": __version__, "build": app_build(),
-            "status": str(health.get("status", "unknown")), "uptime_s": int(now - self.started),
+            "status": status_word(health.get("status")), "uptime_s": int(now - self.started),
             "invariants": {
                 "outbox_queued": self.counts.get("outbox_queued"), "outbox_dead": self.counts.get("outbox_dead"),
                 "handover_queue": inbox.pending() if inbox is not None else None,

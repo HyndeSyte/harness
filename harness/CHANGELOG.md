@@ -3,7 +3,7 @@
 ## 0.29.0
 
 - **Nothing you'll notice.** Harness now says which version and build it is running, with a few counts (messages not sent yet, messages given up on, requests queued, errors), so the Keeper App can read them. Numbers only: no message, name or address is in it. Keeper only reads and logs them for now.
-- **What Harness sends is also written down apart from its records.** Each message to you, and each write or delete on a calendar, is noted in a small file of its own before it goes and again when its outcome is known. If Harness's records are ever set back, a message the file shows sent is not sent again. This holds only for versions that read the file, from this one on: 0.28.10 and earlier don't, so putting one of those back relies on Cain's own check for repeats, as today. The file holds no text, only ids, times and outcomes.
+- **What Harness sends is also written down apart from its records.** Each message to you, and each write or delete on a calendar, is noted in a small file of its own before it goes and again when its outcome is known. If Harness's records are ever set back, a message the file shows sent is not sent again, for 400 days after it went, and a new message is never mistaken for an old one. This holds only for versions that read the file, from this one on: 0.28.10 and earlier don't, so putting one of those back relies on Cain's own check for repeats, as today. The file holds no text, only ids, times and outcomes.
 
 ## 0.28.10
 

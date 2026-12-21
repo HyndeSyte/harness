@@ -1828,13 +1828,20 @@ stays. Uninstalling the add-on also starts over, and deletes the ledger.
 
 ## What it tells the Keeper App (0.29.0)
 
-`GET /report` on port 8098 (the internal App network only, no key): the version and build id running, and a few
-counts. Numbers and fixed words only. The Keeper App (0.2.0) reads and logs it; nothing else is done with it yet.
+`GET /report` on port 8098, no key: the version and build id running, and a few counts. Port 8098 is not mapped to
+the host (`config.yaml` has no `ports:` entry for it), so only Apps on the internal App network reach it. Numbers and
+fixed words only: its `status` is one of `ok`, `starting`, `stuck`, `degraded` or `unknown`, never a reason or error
+text. Asking for it only reads; it changes nothing. The Keeper App (0.2.0) reads and logs it; nothing else is done
+with it yet.
 
 **The outward record.** Each message to you and each calendar write or delete is noted in `/data/outward.jsonl`
-before it goes and with its outcome: an id, a time, an outcome, never text or an address. When the ledger alone
-is set back, a message the file shows sent is not sent again. That holds only for versions that read the file,
-0.29.0 and later; with 0.28.10 or earlier put back, Cain's own check for a repeated send is the only guard, as
+before it goes and with its outcome: an id, a time, an outcome, never text or an address. A message's id is a random
+token given to it when it is queued, so after the ledger is set back the same message matches its line and a new
+message never does. When the ledger alone is set back, a message the file shows sent is not sent again, and a
+line once showing a message sent is never undone by a later timeout or refusal for it. A line with an outcome
+(sent or refused) is kept for 400 days after it was written, then dropped at a start; a line with no outcome yet
+is never dropped, and nothing is dropped at a start whose clock reads past all of the file by more than that.
+The guard holds only in versions that read the file, 0.29.0 and later; with 0.28.10 or earlier put back, Cain's own check for a repeated send is the only guard, as
 before. A Home Assistant restore of the whole App sets this file back too. A line that can't be read is ignored
 and counted, and a file that can't be written never stops a send.
 

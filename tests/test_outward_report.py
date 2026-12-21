@@ -52,6 +52,7 @@ def test_old_lines_are_dropped_at_a_start_and_lines_it_cannot_read_are_kept(tmp_
         f.write("not json\n")
         f.write(json.dumps({"f": 2, "key": "new", "state": "done", "at": int(now.t), "more": 1}) + "\n")
     now.t += outward.KEEP_S + 5
+    outward.Record(path, now).note("recent", "done", "message", 3)   # the newest line is inside the horizon
     rec = outward.Record(path, now)
     rec.note("fresh", "done", "message", 2)
     text = open(path, encoding="utf-8").read()
@@ -134,7 +135,9 @@ def test_a_send_is_noted_and_a_row_set_back_is_not_sent_again(ledger, tmp_path):
     mid = bot.sent[0][3]
     assert [(x["kind"], x["state"], x.get("ref")) for x in lines(path)] == [("message", "pending", None),
                                                                            ("message", "done", mid)]
-    assert lines(path)[0]["key"] == bot.ops[0] and "words" not in open(path, encoding="utf-8").read()
+    token = ledger.outbox_row(rid)["token"]
+    assert len(token) == 32 and lines(path)[0]["key"] == f"outbox-{token}"   # the row's own token, not the link's op
+    assert "words" not in open(path, encoding="utf-8").read()
     # the records set back to before the send (a restore, or older code that reads the row as unsent), then a new start
     with ledger.tx() as db:
         db.execute("UPDATE outbox SET state='queued', sent_at=NULL, message_id=NULL WHERE id=?", (rid,))
@@ -273,12 +276,12 @@ def test_a_done_line_without_a_real_message_id_is_not_sent_already(ledger, tmp_p
     rid = enqueue(ledger, "must go")
     row = ledger.outbox_row(rid)
     path = tmp_path / outward.NAME
-    line = {"f": 1, "at": int(Now().t), "key": f"outbox-{rid}-{row['created_at']}", "kind": "message", "state": "done"}
+    line = {"f": 1, "at": int(Now().t), "key": f"outbox-{row['token']}", "kind": "message", "state": "done"}
     path.write_bytes((json.dumps({**line, "ref": ref}) + "\n").encode())
     ob = Outbox(ledger, bot, sleep=lambda s: None)
     ob.record = outward.Record(str(path), Now())
     assert ob.record.done(line["key"]) == (False, None)
-    assert ob.flush() == 1 and bot.texts() == ["must go"] and bot.ops == [line["key"]]   # delivered as normal
+    assert ob.flush() == 1 and bot.texts() == ["must go"] and lines(path)[-1]["key"] == line["key"]   # delivered as normal
     assert ledger.outbox_row(rid)["message_id"] == bot.sent[0][3]
 
 
@@ -326,7 +329,7 @@ def test_a_time_that_is_not_finite_is_malformed(tmp_path):
 
 def test_a_message_id_past_what_the_records_can_hold_is_malformed_and_the_send_settles(ledger, tmp_path):
     rid = enqueue(ledger, "settles")
-    key = f"outbox-{rid}-{ledger.outbox_row(rid)['created_at']}"
+    key = f"outbox-{ledger.outbox_row(rid)['token']}"
     bot, ob = FakeBot(), None
     ob = Outbox(ledger, bot, sleep=lambda s: None)
     ob.record = loaded(tmp_path, raw(key=key, ref=2 ** 63), raw(key="top", ref=2 ** 63 - 1))
@@ -378,3 +381,305 @@ def test_harness_never_writes_a_line_it_would_not_read_back(ledger, tmp_path):
     ob.flush()
     assert bot.texts() == ["no id"] and [x["state"] for x in lines(path)] == ["pending", "unknown"]
     assert outward.Record(str(path), Now()).malformed == 0
+
+
+# -- review round 1 of #282 --------------------------------------------------------------------------
+
+def test_a_new_message_given_a_sent_rows_id_after_a_rewind_is_sent(ledger, tmp_path):
+    """Serious 1: the record's key is the row's own random token, never its row id, its queueing time or a counter."""
+    path = str(tmp_path / outward.NAME)
+    bot = FakeBot()
+    first = enqueue(ledger, "first words")
+    ob = Outbox(ledger, bot, sleep=lambda s: None)
+    ob.record = outward.Record(path)
+    assert ob.flush() == 1
+    before = ledger.outbox_row(first)
+    # the ledger rewound to before that row was queued: the row, its send and the id counter all set back
+    with ledger.tx() as db:
+        db.execute("DELETE FROM outbound")
+        db.execute("DELETE FROM outbox WHERE id=?", (first,))
+        db.execute("UPDATE sqlite_sequence SET seq=seq-1 WHERE name='outbox'")
+    second = enqueue(ledger, "second words")
+    after = ledger.outbox_row(second)
+    assert second == first and after["created_at"] == before["created_at"]   # the link's op would be the same
+    assert after["token"] != before["token"]
+    ob = Outbox(ledger, bot, sleep=lambda s: None)
+    ob.record = outward.Record(path)
+    assert ob.flush() == 1 and bot.texts() == ["first words", "second words"]   # sent, never taken as the first
+    assert ledger.outbox_row(second)["message_id"] == bot.sent[1][3]
+
+
+def test_a_row_with_no_token_is_never_skipped_by_the_record(ledger, tmp_path):
+    """A row queued by an earlier version has no token: nothing records it, so nothing can skip it."""
+    path = str(tmp_path / outward.NAME)
+    rid = enqueue(ledger, "from before")
+    row = ledger.outbox_row(rid)
+    with ledger.tx() as db:
+        db.execute("UPDATE outbox SET token='' WHERE id=?", (rid,))
+    for key in (f"outbox-{rid}-{row['created_at']}", "outbox-", "outbox-None"):
+        (tmp_path / outward.NAME).open("ab").write(good(key, "done", 77))
+    bot = FakeBot()
+    ob = Outbox(ledger, bot, sleep=lambda s: None)
+    ob.record = outward.Record(path)
+    assert ob.flush() == 1 and bot.texts() == ["from before"] and len(lines(path)) == 3   # sent, nothing noted
+
+
+def test_a_part_sent_again_on_purpose_is_never_taken_as_sent(ledger, tmp_path):
+    rid = enqueue(ledger, "a part")
+    ob = Outbox(ledger, FakeBot(), sleep=lambda s: None)
+    row = ledger.outbox_row(rid)
+    base = ob._mark(row)
+    ledger.set_meta(f"outbox_again:{rid}", "1")
+    assert ob._mark(ledger.outbox_row(rid)) == base + "-again1"
+
+
+def bare_chat_error():
+    from harness.chat import ChatError
+    return ChatError.__new__(ChatError)                          # neither code nor retryable can be read
+
+
+class Raising(outward.Record):
+    def note(self, *a, **kw):
+        raise RuntimeError("the record broke")
+
+    def done(self, key):
+        raise RuntimeError("the record broke")
+
+
+@pytest.mark.parametrize("make", [lambda p: outward.Record(p), lambda p: Raising(p)])
+def test_the_senders_own_error_always_reaches_the_caller_unchanged(ledger, tmp_path, make):
+    """Serious 2: a bare ChatError, and a record that raises, never replace or mask the send's own error."""
+    err = bare_chat_error()
+    rid = enqueue(ledger, "x")
+    ob = Outbox(ledger, FakeBot(), sleep=lambda s: None)
+    ob.record = make(str(tmp_path / outward.NAME))
+
+    def post(*a, **kw):
+        raise err
+    ob._post = post
+    with pytest.raises(type(err)) as got:
+        ob._deliver(OWNER, "x", None, "reply", mark=ob._mark(ledger.outbox_row(rid)))
+    assert got.value is err
+    if type(ob.record) is outward.Record:
+        assert [x["state"] for x in lines(tmp_path / outward.NAME)] == ["pending", "unknown"]
+
+
+def test_a_bare_chat_error_is_handled_by_the_caller_exactly_as_with_no_record(tmp_path, clock):
+    from harness.ledger import Ledger
+
+    def run(with_record):
+        led = Ledger(str(tmp_path / f"l{with_record}.sqlite"), clock=clock)
+        rid = enqueue(led, "y")
+        bot = FakeBot()
+        bot.fail_sends = [bare_chat_error()]
+        ob = Outbox(led, bot, sleep=lambda s: None)
+        if with_record:
+            ob.record = outward.Record(str(tmp_path / outward.NAME))
+        try:
+            out = ("returned", ob.flush())
+        except BaseException as e:                               # noqa: BLE001: whatever main did, compared
+            out = ("raised", type(e))
+        row = led.outbox_row(rid)
+        return out, row["state"], row["attempts"], row["last_error"]
+    assert run(True) == run(False)
+
+
+def test_the_report_status_is_a_fixed_word(ledger):
+    class Box:
+        def __init__(self, status):
+            self.status = status
+
+        def health(self):
+            return {"status": self.status, "why": "secret reason"}
+
+        def pending(self):
+            return 0
+    for word in ("ok", "starting", "stuck", "degraded"):
+        assert report.Reporter().report(Box(word))["status"] == word
+    for other in ("ok because", "the ledger is gone at /data", "", None, 3, ["ok"], "OK"):
+        assert report.Reporter().report(Box(other))["status"] == "unknown"
+
+    class Broken(Box):
+        def health(self):
+            raise RuntimeError("why text")
+    got = report.Reporter().report(Broken("ok"))
+    assert got["status"] == "unknown" and "why" not in json.dumps(got)
+
+
+def test_a_report_changes_nothing(ledger, tmp_path):
+    import copy
+    inbox = handover.Inbox.for_tests(lambda: "tok", threading.Event())
+    path = tmp_path / outward.NAME
+    inbox.reporter.record = outward.Record(str(path))
+    inbox.reporter.record.note("k", "pending", "google")
+    enqueue(ledger, "waiting")
+    inbox.reporter.read(ledger)
+    inbox.beat()
+    file_before = path.read_bytes()
+    ledger_before = ledger.db.execute("SELECT * FROM outbox").fetchall()
+    state_before = copy.deepcopy((vars(inbox.reporter) | {"record": None}, inbox.reporter.record._last,
+                                  inbox.reporter.record.errors, inbox.beat_at, inbox.pending(), inbox.health()))
+    srv = handover.serve(inbox, port=0, host="127.0.0.1")
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}/report"
+        for _ in range(3):
+            urllib.request.urlopen(url, timeout=5).read()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    after = (vars(inbox.reporter) | {"record": None}, inbox.reporter.record._last,
+             inbox.reporter.record.errors, inbox.beat_at, inbox.pending(), inbox.health())
+    assert after[:5] == state_before[:5] and after[5]["status"] == state_before[5]["status"]
+    assert path.read_bytes() == file_before
+    assert [tuple(r) for r in ledger.db.execute("SELECT * FROM outbox").fetchall()] == [tuple(r) for r in ledger_before]
+
+
+def test_port_8098_is_not_mapped_to_the_host():
+    import pathlib
+    import yaml
+    config = yaml.safe_load((pathlib.Path(harness.__file__).parents[2] / "config.yaml").read_text())
+    assert "ports" not in config and "ports_description" not in config and config.get("host_network") is not True
+    assert handover.PORT == 8098
+
+
+# -- item 4: the horizon -----------------------------------------------------------------------------
+
+def test_settled_lines_are_kept_400_days_and_open_ones_are_never_dropped(tmp_path):
+    assert outward.KEEP_S == 400 * 86400
+    path, now = str(tmp_path / outward.NAME), Now()
+    rec = outward.Record(path, now)
+    rec.note("sent", "done", "message", 4)
+    rec.note("no", "refused", "message")
+    rec.note("open", "pending", "message")
+    rec.note("lost", "unknown", "google")
+    now.t += 31 * 86400
+    outward.Record(path, now).note("fresh", "done", "message", 5)
+    assert outward.Record(path, now).done("sent") == (True, 4)     # well past 30 days: still kept
+    now.t += outward.KEEP_S - 31 * 86400 + 5
+    outward.Record(path, now)                                       # the tidy: "fresh" is inside the horizon
+    keys = [x["key"] for x in lines(path)]
+    assert keys == ["open", "lost", "fresh"]                        # settled lines go; open ones stay
+
+
+def test_a_clock_that_jumped_forward_tidies_nothing(tmp_path):
+    path, now = str(tmp_path / outward.NAME), Now()
+    rec = outward.Record(path, now)
+    rec.note("a", "done", "message", 4)
+    rec.note("b", "refused", "message")
+    before = open(path, "rb").read()
+    now.t += outward.KEEP_S + 86400
+    assert outward.Record(path, now).done("a") == (True, 4)
+    assert open(path, "rb").read() == before
+
+
+# -- item 5: a confirmed done holds ------------------------------------------------------------------
+
+@pytest.mark.parametrize("late", ["unknown", "refused", "pending"])
+def test_a_done_is_never_undone_by_an_overlapping_attempt(tmp_path, late):
+    path, now = str(tmp_path / outward.NAME), Now()
+    one, two = outward.Record(path, now), outward.Record(path, now)
+    one.note("k", "pending", "message")
+    two.note("k", "pending", "message")
+    one.note("k", "done", "message", 42)                        # one attempt succeeds
+    one.note("k", late, "message")                              # the overlapping one times out (or is refused) after
+    two.note("k", late, "message")
+    assert one.done("k") == (True, 42)
+    assert outward.Record(path, now).done("k") == (True, 42)    # and on replay
+    assert outward.Record(path, now).unsettled() == 0
+
+
+def test_overlapping_sends_one_success_one_timeout_leave_it_sent(ledger, tmp_path):
+    path = str(tmp_path / outward.NAME)
+    rid = enqueue(ledger, "once")
+    mark = Outbox(ledger, FakeBot(), sleep=lambda s: None)._mark(ledger.outbox_row(rid))
+    rec = outward.Record(path)
+    gate, inside = threading.Event(), threading.Event()
+    slow = Outbox(ledger, FakeBot(), sleep=lambda s: None)
+    slow.record = rec
+
+    def timeout(*a, **kw):
+        inside.set()
+        gate.wait(5)
+        raise chat_error(0, "network: timeout")
+    slow._post = timeout
+    caught = []
+    t = threading.Thread(target=lambda: caught.append(pytest.raises(Exception, slow._deliver, OWNER, "once", None,
+                                                                    "reply", mark=mark)))
+    t.start()
+    inside.wait(5)
+    fast = Outbox(ledger, FakeBot(), sleep=lambda s: None)
+    fast.record = rec
+    assert fast._deliver(OWNER, "once", None, "reply", mark=mark) == 501
+    gate.set()
+    t.join(5)
+    assert caught and rec.done(mark) == (True, 501)
+    assert outward.Record(path).done(mark) == (True, 501)
+    assert [x["state"] for x in lines(path)][-1] == "unknown"   # the timeout is written, and never undoes the send
+
+
+# -- item 6: a torn tail -----------------------------------------------------------------------------
+
+def test_a_torn_last_line_never_swallows_the_next_record(tmp_path):
+    path = tmp_path / outward.NAME
+    path.write_bytes(good("a", "done", 3) + b'{"f":1,"at":1800000000,"key":"tor')
+    rec = outward.Record(str(path), Now())
+    assert rec.malformed == 1
+    rec.note("b", "done", "message", 9)
+    again = outward.Record(str(path), Now())
+    assert again.done("b") == (True, 9) and again.done("a") == (True, 3) and again.malformed == 1
+    rec.note("c", "done", "message", 10)                        # later appends add no blank lines
+    assert path.read_bytes().count(b"\n\n") == 0 and outward.Record(str(path), Now()).done("c") == (True, 10)
+
+
+def test_an_empty_or_whole_file_gets_no_extra_newline(tmp_path):
+    path = tmp_path / outward.NAME
+    path.write_bytes(b"")
+    outward.Record(str(path), Now()).note("a", "pending", "message")
+    path2 = tmp_path / "two.jsonl"
+    path2.write_bytes(good("a", "done", 3))
+    outward.Record(str(path2), Now()).note("b", "pending", "message")
+    assert not path.read_bytes().startswith(b"\n") and b"\n\n" not in path2.read_bytes()
+
+
+# -- item 7: each malformed line is skipped and a valid line after it still loads -----------------------
+
+NESTED = b"[" * 100_000 + b"]" * 100_000
+MALFORMED = {
+    "1e400": b'{"f":1,"at":1e400,"key":"x","kind":"message","state":"done","ref":5}',
+    "-1": b'{"f":1,"at":-1,"key":"x","kind":"message","state":"done","ref":5}',
+    "NaN": b'{"f":1,"at":NaN,"key":"x","kind":"message","state":"done","ref":5}',
+    "Infinity": b'{"f":1,"at":Infinity,"key":"x","kind":"message","state":"done","ref":5}',
+    "at=true": b'{"f":1,"at":true,"key":"x","kind":"message","state":"done","ref":5}',
+    "f=true": b'{"f":true,"at":1800000000,"key":"x","kind":"message","state":"done","ref":5}',
+    "f=1.0": b'{"f":1.0,"at":1800000000,"key":"x","kind":"message","state":"done","ref":5}',
+    "key=int": b'{"f":1,"at":1800000000,"key":7,"kind":"message","state":"done","ref":5}',
+    "key=null": b'{"f":1,"at":1800000000,"key":null,"kind":"message","state":"done","ref":5}',
+    "ref=2**63": b'{"f":1,"at":1800000000,"key":"x","kind":"message","state":"done","ref":9223372036854775808}',
+    "nested": NESTED,
+    "nested-object": b'{"f":1,"at":1800000000,"key":"x","kind":"message","state":"done","ref":' + NESTED + b"}",
+    "not-utf8": b'{"f":1,"at":1800000000,"key":"x\xff","kind":"message","state":"done","ref":5}',
+    "duplicate": b'{"f":1,"at":1800000000,"key":"y","kind":"message","state":"done","ref":5,"ref":6}',
+    "duplicate-key": b'{"f":1,"at":1800000000,"key":"x","key":"ok","kind":"message","state":"done","ref":5}',
+}
+
+
+@pytest.mark.parametrize("name", sorted(MALFORMED))
+def test_each_malformed_line_is_skipped_and_the_next_valid_line_loads(tmp_path, name):
+    path = tmp_path / outward.NAME
+    path.write_bytes(MALFORMED[name] + b"\n" + good("ok", "done", 501))
+    rec = outward.Record(str(path), Now())
+    assert rec.malformed == 1 and rec.done("ok") == (True, 501)
+    assert rec.done("x") == (False, None) and rec.done("y") == (False, None) and rec.unsettled() == 0
+
+
+def test_a_duplicate_field_rejects_the_line_even_when_both_values_agree(tmp_path):
+    rec = loaded(tmp_path, b'{"f":1,"at":1800000000,"key":"k","kind":"message","state":"done","ref":5,"ref":5}\n',
+                 good("ok", "pending"))
+    assert rec.malformed == 1 and rec.done("k") == (False, None) and rec.unsettled() == 1
+
+
+def test_a_newer_format_line_is_kept_unused_and_the_next_line_loads(tmp_path):
+    newer = json.dumps({"f": 2, "at": 1_800_000_000, "key": "k", "kind": "message", "state": "done", "ref": 5})
+    rec = loaded(tmp_path, newer.encode() + b"\n", good("ok", "done", 501))
+    assert rec.malformed == 0 and rec.done("k") == (False, None) and rec.done("ok") == (True, 501)
+    assert newer in (tmp_path / outward.NAME).read_text()

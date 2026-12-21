@@ -7,7 +7,17 @@ is not sent again (Outbox._deliver asks here first). Earlier versions don't read
 
 A line: {"f": 1, "at": <seconds>, "key": ..., "kind": "message"|"google"|"caldav", "state": ..., "ref": ...}.
 States: pending, done, refused (answered no), unknown (no answer: it may have gone); a key's newest line is its
-state. No text, address or URL is written: a key is the link's operation id, or a hash for a calendar write.
+state, except that a done line is never replaced by a later non-done one for the same key (in memory and when
+the file is read again), so an overlapping attempt that timed out can't undo a confirmed send. No text, address or
+URL is written: a message's key is "outbox-" and the random token minted with its outbox row when the row was
+queued (Outbox._mark), so a rewound ledger queuing that same row again matches it and a new row never does; a
+calendar write's key is a hash.
+
+Horizon: at each start, a settled line (done or refused) whose time is more than KEEP_S (400 days) before now is
+dropped; pending and unknown lines, and lines that aren't whole records, are never dropped. The tidy is skipped
+when its cutoff would be later than the newest line's time (a clock that jumped forward). So a message is guarded
+against a resend for 400 days after its outcome was noted, and never less.
+
 Recording never stops a start or a send: what can't be read or written is counted, logged in fixed words, and
 the action goes on as before.
 """
@@ -25,10 +35,11 @@ log = logging.getLogger("harness.outward")
 
 FORMAT = 1
 NAME = "outward.jsonl"
-KEEP_S = 30 * 86400          # a settled line older than this is dropped at the next start
+KEEP_S = 400 * 86400         # a settled (done or refused) line older than this is dropped at the next start
 RECENT_S = 86400             # unsettled() counts only what was noted this recently
 READS = frozenset({"GET", "HEAD", "PROPFIND", "REPORT"})
 OPEN = ("pending", "unknown")
+SETTLED = ("done", "refused")
 STATES = ("pending", "done", "refused", "unknown")
 KINDS = ("message", "google", "caldav")
 MAX_ID = 2 ** 63 - 1          # the largest whole number SQLite holds
@@ -58,6 +69,34 @@ def _whole(line: Any) -> bool:
     return (type(ref) is int and 100 <= ref <= 599) if state in ("done", "refused") else ref is None
 
 
+class _Duplicate(ValueError):
+    pass
+
+
+def _pairs(pairs: list) -> dict:
+    """A JSON object with a field named twice is not a record: which value counts would be a guess."""
+    out: dict = {}
+    for k, v in pairs:
+        if k in out:
+            raise _Duplicate(k)
+        out[k] = v
+    return out
+
+
+def _constant(name: str):
+    raise ValueError(name)                   # NaN, Infinity, -Infinity: never a time or an id
+
+
+def _parse(text: bytes) -> Any:
+    return json.loads(text.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_constant)
+
+
+def _keeps(old: dict | None, new: dict) -> bool:
+    """Whether `new` takes the place of `old` as its key's state: anything does, except that a done line is never
+    replaced by one that isn't done (an overlapping attempt's timeout or refusal after a confirmed send)."""
+    return not (old is not None and old["state"] == "done" and new["state"] != "done")
+
+
 def _newer(line: Any) -> bool:
     f = line.get("f") if isinstance(line, dict) else None
     return isinstance(f, int) and not isinstance(f, bool) and f > FORMAT
@@ -70,6 +109,7 @@ class Record:
         self.malformed = 0                   # lines at the last start that aren't whole records
         self._lock = threading.Lock()
         self._last: dict[str, dict] = {}
+        self._tail_checked = False           # the file's last byte is looked at before this run's first append
         try:
             self._load()
         except Exception as e:               # noqa: BLE001: whatever the file holds, the start goes on
@@ -78,7 +118,8 @@ class Record:
 
     def _load(self) -> None:
         """Only whole records are used (_whole). A newer format's line is kept unused; a line that isn't a record
-        (garbled, not UTF-8, a field of the wrong sort) is kept, counted, never shown. Past KEEP_S: dropped."""
+        (garbled, not UTF-8, a field of the wrong sort or named twice) is kept, counted, never shown. A settled
+        line older than KEEP_S is dropped, unless the newest line is older than that cutoff (the clock jumped)."""
         tmp = self.path + ".tmp"
         try:
             os.remove(tmp)                   # a rewrite cut short at an earlier start
@@ -91,21 +132,29 @@ class Record:
             return
         except OSError as e:
             return self._failed("read", e)
-        keep, dropped, cutoff = [], 0, self.now() - KEEP_S
+        read: list[tuple[bytes, Any, bool]] = []
         for text in raw:
             if not text.strip():
                 continue
             try:                             # one line's failure never stops the lines after it
-                line = json.loads(text.decode("utf-8"))
+                line = _parse(text)
                 ok = _whole(line)
-            except Exception:                # noqa: BLE001: not JSON, not UTF-8, or too deep to read
+            except Exception:                # noqa: BLE001: not JSON, not UTF-8, a field twice, or too deep to read
                 line, ok = None, False
-            if ok and line["at"] < cutoff:
+            read.append((text, line, ok))
+        cutoff = self.now() - KEEP_S
+        newest = max((line["at"] for _, line, ok in read if ok), default=None)
+        if newest is not None and cutoff > newest:
+            cutoff = None                    # every line would go: the clock jumped forward, so nothing is tidied
+        keep, dropped = [], 0
+        for text, line, ok in read:
+            if ok and cutoff is not None and line["state"] in SETTLED and line["at"] < cutoff:
                 dropped += 1
                 continue
             keep.append(text)
             if ok:
-                self._last[line["key"]] = line
+                if _keeps(self._last.get(line["key"]), line):
+                    self._last[line["key"]] = line
             elif not _newer(line):
                 self.malformed += 1
         if self.malformed:
@@ -133,14 +182,31 @@ class Record:
             self.errors += 1
             return
         with self._lock:
-            self._last[key] = line
+            if _keeps(self._last.get(key), line):
+                self._last[key] = line
             try:
+                text = json.dumps(line, separators=(",", ":")) + "\n"
+                if not self._tail_checked:
+                    text = self._mend_tail() + text
                 with open(self.path, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(line, separators=(",", ":")) + "\n")
+                    f.write(text)
                     f.flush()
                     os.fsync(f.fileno())
+                self._tail_checked = True
             except OSError as e:
                 self._failed("written", e)
+
+    def _mend_tail(self) -> str:
+        """Before this run's first append: a file whose last line was cut short (no newline at its end) gets one
+        first, so the torn line never swallows the next record. Looked at until an append succeeds."""
+        try:
+            with open(self.path, "rb") as f:
+                if f.seek(0, os.SEEK_END) == 0:
+                    return ""
+                f.seek(-1, os.SEEK_END)
+                return "" if f.read(1) == b"\n" else "\n"
+        except FileNotFoundError:
+            return ""
 
     def done(self, key: str) -> tuple[bool, Any]:
         """(True, the message id) when that key's newest whole line is a message's, done, with a real message id.
