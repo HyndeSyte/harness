@@ -6,8 +6,8 @@
 - A tap that comes while Cain is stopping isn't taken, and Discord shows you a short line saying so: tap again in a few minutes. A tap he was already answering gets the same few seconds to finish.
 - When you tap Ship on an update of Cain, the buttons grey out right then, since the restart is about a minute away. If the install doesn't happen after all, they come back by themselves within about 2 minutes, or at once when the Ship run doesn't start.
 - Stop always stays tappable: Stop and Turn back on are never greyed, and a Stop tap counts even while Cain is stopping.
-- A stuck card is told: if a card's buttons can't be put back within 30 minutes, you get one line saying which card, by what it asked.
-- A card you answered in words, or one that was replaced, changed or expired while Cain was away, stays as it is now: its old buttons don't come back.
+- A stuck card is told: if a card's buttons can't be put back within 30 minutes, you get one line saying which card, by what it asked. The card itself stays as it is, greyed: answer in words or ask Cain for a fresh one.
+- A card you answered in words, or one that was replaced, expired or lost its buttons while Cain was away, stays as it is now: its old buttons don't come back. A card still open whose words or button looks changed meanwhile gets its buttons back, with those changes kept.
 - An answer from your site on a greyed card waits too: the site says Cain is restarting and to answer again in a few minutes.
 
 ## 0.35.0

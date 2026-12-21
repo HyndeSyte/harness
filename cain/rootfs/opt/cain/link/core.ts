@@ -99,7 +99,7 @@ import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
 import { asksChoice, listedInNeedsYou } from "../feed/core";
 import { isLine } from "../surface/shared/canonical";
-import { answerable, greyedComponents, greyIds, PAUSE_BOUND_MS, PAUSE_PENDING_GRACE_MS, PAUSE_STUCK_MS, pauseDue, type Paused, type PausedCard,
+import { answerable, greyedComponents, greyedState, greyIds, PAUSE_BOUND_MS, PAUSE_PENDING_GRACE_MS, PAUSE_STUCK_MS, pauseDue, type Paused, type PausedCard,
   type PauseStore, type PauseWhy, shapeOf, stillGreyed, ungreyed } from "./pause";
 const REPLY = 4;                                       // an interaction's answer as a message of its own (ephemeral here)
 const RESTART_TAP_LINE = "Cain is restarting, so that tap wasn't taken. Tap again in a few minutes.";
@@ -4479,8 +4479,12 @@ export class Link {
   // the answer goes through the same path as his tap there (tapLocked), as a synthetic interaction marked `site`.
   async siteTap(a: { card: string; rev: string; revOf: (digest: string) => string; choice: number; label: string;
       strong: boolean; nonce: string; id: number; at: number }): Promise<SiteVerdict> {
-    // 0.34.1: during a planned stop nothing from his site is taken either; the card stays open for after.
-    if (this.stopping) return { state: "refused", why: SITE_RESTART_WHY, open: true };
+    // 0.34.1: during a planned stop nothing from his site is taken either; the card stays open for after. Review round 2
+    // of PR 284: but Stop and Turn back on are, as on Discord, so the chosen id is looked at first.
+    if (this.stopping) {
+      const chosen = siteChoices(this.d.load(), a.card, this.d.now())?.choices[a.choice]?.id;
+      if (chosen !== STOP && chosen !== RESUME) return { state: "refused", why: SITE_RESTART_WHY, open: true };
+    }
     return this.tracked(this.siteTapNow(a), `an answer from his site on card ${a.card}`);
   }
   private async siteTapNow(a: { card: string; rev: string; revOf: (digest: string) => string; choice: number; label: string;
@@ -5147,16 +5151,23 @@ export class Link {
       if (this.stopping) return "skip";
       const e = this.pausedNow()[id];
       if (!e || !pauseDue(e, this.boot, this.d.now(), this.earlyEnded)) return "skip";   // settled already, or greyed again since by this run
-      const drop = () => { this.keepPaused((p) => { if (p[id]?.token === e.token) delete p[id]; }); this.editCount.delete(id); };
+      // Review round 2 of PR 284: the edit counter is kept while the card is open (the sweep prunes it once closed).
+      const drop = () => { this.keepPaused((p) => { if (p[id]?.token === e.token) delete p[id]; }); };
       const seen = this.editsOf(id);
       let msg: any;
       try { msg = await this.send("GET", path); }
       catch (err) { if (/discord 404/.test(String(err))) { drop(); return "left"; } throw err; }
       const comps: any[] = Array.isArray(msg?.components) ? msg.components : [];
+      // Answered or closed meanwhile: left as it is.
+      if (!this.openCard(id)) { drop(); return "left"; }
+      // Review round 2 of PR 284: judged by the recorded ids on the card as Discord shows it now, not the whole tree.
+      const now = greyedState(comps, e.ids);
+      if (now === "none") { drop(); return "left"; }                 // its answer buttons were replaced or taken off
       // A pending grey (sent just before an old process died) can land late: looked at again for a few minutes.
-      if (this.openCard(id) && !stillGreyed(comps, e) && e.state === "pending" && this.d.now() - Math.max(e.at, this.startedAt) < PAUSE_PENDING_GRACE_MS) return "skip";
-      // Never greyed (a pending entry whose edit didn't land), or answered, closed or changed meanwhile: left as it is.
-      if (!this.openCard(id) || !stillGreyed(comps, e)) { drop(); return "left"; }
+      if (now !== "greyed" && e.state === "pending" && this.d.now() - Math.max(e.at, this.startedAt) < PAUSE_PENDING_GRACE_MS) return "skip";
+      if (now === "clear") { drop(); return "left"; }                // never greyed (its edit didn't land), or back already
+      // Only some of them still there, or some on again: not put back safely. Kept, so the stuck-card notice reaches him.
+      if (now === "mixed") throw new Error("its greyed buttons changed meanwhile, so they can't be put back safely");
       // Right before the edit: no stop begun, and no tap's answer changed the card since the read.
       if (this.stopping || this.editsOf(id) !== seen) return "skip";
       this.edited(id);
@@ -5165,8 +5176,7 @@ export class Link {
       return "back";
     }));
   }
-  // Cards never stay greyed silently: one stuck PAUSE_STUCK_MS is told to him once, by what it asked, then dropped, and a
-  // specialist's card gets its kept buttons back.
+  // Cards never stay greyed silently: one stuck PAUSE_STUCK_MS is told to him once, by what it asked, then dropped.
   private async stuck(ids: string[]): Promise<number> {
     const now = this.d.now(), over: [string, PausedCard][] = [];
     try { this.keepPaused((p) => { for (const id of ids) if (p[id] && now - (p[id].failing ??= now) >= PAUSE_STUCK_MS) over.push([id, p[id]]); }); }
@@ -5175,12 +5185,8 @@ export class Link {
     const name = (id: string) => { const m = s.messages[id], t = m?.q?.q ?? (m?.card != null ? s.cards[String(m.card)]?.text : "");
       return t ? `"${excerpt(String(t).split("\n")[0], 80).replace(/"/g, "'")}"` : "a card"; };
     if (fresh.length && !await this.tell(`${fresh.length === 1 ? "A card" : `${fresh.length} cards`} greyed for Cain's restart couldn't get its buttons back: ${fresh.map(([id]) => name(id)).join("; ")}. Answer in words, or ask Cain for a fresh card.`)) return 0;
-    for (const [id, e] of over) {
-      this.told.add(e.token);
-      const m = s.messages[id], c = m?.card != null ? s.cards[String(m.card)] : undefined;
-      if (c?.rows && c.shown === id && s.dm && JSON.stringify(labelsOf(c.rows)) === JSON.stringify(m.labels ?? []))
-        await this.underKey(`tap:${id}`, () => this.queueEdit(id, async () => { if (this.openCard(id)) await this.send("PATCH", `/channels/${s.dm}/messages/${id}`, { components: c.rows }); })).catch(() => 0);
-    }
+    // Review round 2 of PR 284: only the line; a card is never edited from an old copy of its buttons.
+    for (const [, e] of over) this.told.add(e.token);
     try { this.keepPaused((p) => { for (const [id, e] of over) if (p[id]?.token === e.token) delete p[id]; }); } catch { }
     return 0;
   }

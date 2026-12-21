@@ -12,9 +12,10 @@
 // was and only drops it; only a confirmed grey turns his site's answers away. A record that can't be read (anything
 // but no file yet) blocks every change to it: nothing is greyed or put back, and it is never written over.
 //
-// The restore puts a card's buttons back only while Discord still shows exactly the greyed buttons and the card is
-// still open in the link's record; a card answered, replaced, stripped or removed meanwhile is left as it is, and its
-// entry goes. It runs again until each entry is settled, so a second restart in the middle of it loses nothing.
+// The restore puts a card's buttons back only while the card is still open in the link's record and Discord still shows
+// every id the grey disabled, still disabled (review round 2 of PR 284: whatever else on it changed, which stays as it
+// is now); a card answered, closed, removed or with none of those ids left is left as it is, and its entry goes. One
+// that can't be put back safely (only some of them left, or some on again) is kept, so the stuck-card line reaches him. It runs again until each entry is settled, so a second restart in the middle of it loses nothing.
 // Review round 1 of PR 284: the restore sets disabled back on those ids in the card as Discord shows it now, never an
 // old copy. Stop and Resume are never greyed. A pending entry is dropped only after a grace (its grey may land late).
 import { createHash } from "node:crypto";
@@ -69,6 +70,18 @@ export function greyIds(components: any[]): { id: string; was: boolean }[] {
 export function ungreyed(components: any[], ids: { id: string; was: boolean }[]): any[] {
   const was = new Map(ids.map((x) => [x.id, x.was]));
   return walk(components ?? [], (c) => (interactive(c) && was.has(c.custom_id) ? { ...c, disabled: was.get(c.custom_id) || undefined } : c));
+}
+// Review round 2 of PR 284: where the recorded ids stand on the card as Discord shows it now. greyed: every one is there
+// and disabled (put back, whatever else changed); clear: every one is there and on (never greyed, or back already);
+// none: none of them is there (replaced or taken off); mixed: anything else (not put back safely).
+export function greyedState(components: any[] | undefined, ids: { id: string }[]): "greyed" | "clear" | "none" | "mixed" {
+  const found = new Map<string, boolean>();
+  each(components ?? [], (c) => { if (interactive(c)) found.set(c.custom_id, c.disabled === true); });
+  const on = ids.filter((x) => found.has(x.id));
+  if (!on.length) return "none";
+  if (on.length < ids.length) return "mixed";
+  if (on.every((x) => found.get(x.id))) return "greyed";
+  return on.every((x) => !found.get(x.id)) ? "clear" : "mixed";
 }
 // Whether a message has an answer button still to tap (Stop and Resume aside).
 export function answerable(components: any[] | undefined): boolean {

@@ -754,7 +754,7 @@ def test_no_stop_is_silent(tmp_path):
     assert 'nap "${C1_SELF_STOP_WAIT_S:-120}"' in self_fn and "timeout: 30" in (CAIN / "config.yaml").read_text()
     # And the self-restart mark (with the health page's) is cleared at the very top, before both traps.
     top = run.index("rm -f /run/cain/self-restart /run/cain-web/www/health-down")
-    assert top < run.index("trap 'rc=$?;") < run.index("trap 'term_caught=1; link_stop; stop_asked;")
+    assert top < run.index("trap 'rc=$?;") < run.index("trap 'term_caught=1; link_stop; bg_stop; stop_asked;")
     fin = (CAIN / "rootfs/etc/services.d/cain/finish").read_text()
     assert fin.index("[ -e /run/cain/self-restart ]") < fin.index("rm -f /run/cain/self-restart") < fin.index("heartbeat_fail \"restarting itself")
     assert run.count("self_exit\n") == 1 and "drill-exit-route" in run
@@ -2972,7 +2972,13 @@ def test_the_switch_waits_until_the_alarm_channel_is_shown_to_work():
     assert loop.index('"$OPT/unstick.sh"') < loop.index('"$OPT/watch.sh"')
     # Cain 0.34.1 (PR 284 review round 1): each long step of the main loop runs as "& wait" (bg_wait, as nap), so a TERM
     # runs the trap at once and the stop reaches the link in time.
-    assert 'bg_wait() { "$@" & wait $!; }' in run
+    assert 'bg_wait() { local rc=0; "$@" & bg_pid=$!; wait "$bg_pid" || rc=$?; bg_pid=""; return "$rc"; }' in run
+    # PR 284 review round 2: the TERM trap ends bg_wait's child right after the link, and the work files' folder is made
+    # before the main loop.
+    assert "trap 'term_caught=1; link_stop; bg_stop; stop_asked; trap - TERM; kill -TERM $$' TERM" in run
+    assert 'bg_stop() { [ -z "${bg_pid:-}" ] || kill -TERM "$bg_pid" 2>/dev/null || true; }' in run
+    assert run.index('mkdir -p "${TMPDIR:-/run/cain/root-tmp}"') < run.index("\nwhile true; do\nif [ -n \"$held\" ]; then hold; fi")
+    assert 'out_file "$fresh_out"' in run and 'out_file "$unstick_out"' in run
     for step in ('bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-take', 'bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-done',
                  'bg_wait timeout -k 5 90 "$OPT/unstick.sh"', 'bg_wait timeout -k 5 60 "$OPT/watch.sh" || true'):
         assert step in loop, step

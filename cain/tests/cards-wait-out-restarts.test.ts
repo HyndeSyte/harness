@@ -347,6 +347,47 @@ describe("the stop itself: bounded, whatever Discord does", () => {
     expect(w.mem.file).toEqual({});
   });
 
+  test("review round 2: the run script's TERM trap ends bg_wait's child right after the link, run for real", async () => {
+    const run = src("rootfs/etc/services.d/cain/run").replace(/\r\n/g, "\n");
+    const line = (re: RegExp) => re.exec(run)![0];
+    const dir = mkdtempSync(join(tmpdir(), "bgwait-"));
+    writeFileSync(join(dir, "child.sh"), `#!/bin/bash
+echo $$ > "${dir}/child.pid"
+trap 'echo term > "${dir}/child.term"; exit 0' TERM
+while true; do sleep 1 & wait $!; done
+`, { mode: 0o755 });
+    writeFileSync(join(dir, "t.sh"), `#!/bin/bash
+set -o errexit -o nounset
+echo $$ > "${dir}/run.pid"
+link_loop=""
+term_caught=""
+stop_asked() { :; }
+${line(/^link_stop\(\) \{.*\}$/m)}
+${line(/^bg_pid=""$/m)}
+${line(/^bg_stop\(\) \{.*\}$/m)}
+${line(/^trap 'term_caught=1; link_stop; bg_stop;.*$/m)}
+${line(/^bg_wait\(\) \{.*\}$/m)}
+bg_wait "${dir}/child.sh" || true
+echo after > "${dir}/after"
+`);
+    const p = Bun.spawn(["bash", join(dir, "t.sh")], { stdout: "ignore", stderr: "ignore" });
+    try {
+      for (let i = 0; i < 100 && !existsSync(join(dir, "child.pid")); i++) await Bun.sleep(50);
+      await Bun.spawn(["bash", "-c", `kill -TERM ${readFileSync(join(dir, "run.pid"), "utf8").trim()}`]).exited;
+      await p.exited;
+      for (let i = 0; i < 40 && !existsSync(join(dir, "child.term")); i++) await Bun.sleep(50);
+      expect(existsSync(join(dir, "child.term"))).toBe(true);        // the child had the TERM
+      expect(existsSync(join(dir, "after"))).toBe(false);            // the script ended on the TERM, not after the step
+      const alive = () => Bun.spawn(["bash", "-c", `kill -0 ${readFileSync(join(dir, "child.pid"), "utf8").trim()} 2>/dev/null`]).exited;
+      let gone = false;
+      for (let i = 0; i < 40 && !gone; i++) { gone = (await alive()) !== 0; if (!gone) await Bun.sleep(50); }
+      expect(gone).toBe(true);                                         // nothing of the step left running
+    } finally {
+      p.kill();
+      if (existsSync(join(dir, "child.pid"))) await Bun.spawn(["bash", "-c", `kill -KILL ${readFileSync(join(dir, "child.pid"), "utf8").trim()} 2>/dev/null; true`], { stdout: "ignore", stderr: "ignore" }).exited;
+    }
+  }, 15_000);
+
   test("main.ts exits on SIGTERM after the bounded pause; the run script hands the stop to the link first", () => {
     const main = src("rootfs/opt/cain/link/main.ts");
     expect(main).toContain('process.on("SIGTERM", () => {');
@@ -358,7 +399,7 @@ describe("the stop itself: bounded, whatever Discord does", () => {
     expect(main).toContain("exiting while a tap was still being answered: ${what}");
     expect(main).toMatch(/ready: \(\) => \{[\s\S]{0,300}link\.unpauseCards\(\)/);
     const run = src("rootfs/etc/services.d/cain/run");
-    expect(run).toContain("trap 'term_caught=1; link_stop; stop_asked; trap - TERM; kill -TERM $$' TERM");
+    expect(run).toContain("trap 'term_caught=1; link_stop; bg_stop; stop_asked; trap - TERM; kill -TERM $$' TERM");
     expect(run.indexOf("link_loop=$!")).toBeGreaterThan(run.indexOf('bun "$OPT/link/main.ts" 2>&1 &'));
     // The Supervisor's limit (config.yaml timeout) and s6's last grace stay what the bound was measured against.
     expect(src("config.yaml")).toMatch(/^timeout: 30$/m);
@@ -846,6 +887,22 @@ describe("review round 1 of PR 284: Stop and Resume stay tappable", () => {
     expect(stopOf(w, id).disabled).toBeUndefined();
   });
 
+  test("review round 2: an answer from his site during the stop is looked at by its chosen id first; only Stop and Turn back on go on", async () => {
+    const w = world();
+    const open = await ask(w, "P08");
+    await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
+    const v = await w.r.link.siteTap({ card: open, rev: "x", revOf: () => "x", choice: 0, label: "Filed", strong: true, nonce: "n9", id: 9, at: w.r.t.now });
+    expect(v).toMatchObject({ state: "refused", open: true });
+    expect(v.why).toContain("Cain is restarting");
+    expect(w.r.calls.filter((c) => c.method === "GET" && c.path.endsWith(`/messages/${open}`)).length).toBe(1);   // only the grey's read
+    // The site offers no Stop or Turn back on choice today (siteChoices leaves them out), so the order is pinned here: the
+    // chosen id is read before the stopping refusal, and those two go on to the ordinary path, as a tap on Discord does.
+    const core = src("rootfs/opt/cain/link/core.ts");
+    const at = core.indexOf("  async siteTap(a:");
+    const body = core.slice(at, core.indexOf("  private async siteTapNow(", at));
+    expect(body).toMatch(/if \(this\.stopping\) \{\s+const chosen = siteChoices\(this\.d\.load\(\), a\.card, this\.d\.now\(\)\)\?\.choices\[a\.choice\]\?\.id;\s+if \(chosen !== STOP && chosen !== RESUME\) return \{ state: "refused", why: SITE_RESTART_WHY, open: true \};\s+\}\s+return this\.tracked\(this\.siteTapNow\(a\)/);
+  });
+
   test("a Stop tap during the early window is taken, and one during the stop itself too", async () => {
     const w = world();
     const id = custom(w, withStop);
@@ -880,26 +937,69 @@ describe("review round 1 of PR 284: the restore un-greys what Discord shows now"
     { type: 1, components: [{ type: 2, style: 1, label: "Apply", custom_id: "k:a:1", emoji: { name: "✅" } }, { type: 2, style: 2, label: "Leave it", custom_id: "k:c:1" }] },
     { type: 1, components: [{ type: 3, custom_id: "k:s:1", placeholder: "Pick", options: [{ label: "One", value: "1" }, { label: "Two", value: "2" }] }] },
   ];
+  // Review round 2 of PR 284: an open card whose greyed ids are all still there and still off gets them back, whatever
+  // else on it changed meanwhile (that stays as Discord shows it now); a closed one stays as it is.
   const changes: [string, (c: any[]) => void][] = [
     ["label", (c) => { c[0].components[1].label = "Leave it as is"; }],
     ["emoji", (c) => { c[0].components[0].emoji = { name: "👍" }; }],
     ["options", (c) => { c[1].components[0].options.push({ label: "Three", value: "3" }); }],
+    ["text display", (c) => { c.unshift({ type: 10, content: "Moved to Thursday." }); }],
   ];
+  const on = (c: any[]) => c.flatMap((r: any) => r.components ?? []).filter((b: any) => b.custom_id).map((b: any) => [b.custom_id, b.disabled === true]);
   for (const [what, change] of changes) {
-    test(`a card whose ${what} changed while greyed is not rolled back`, async () => {
+    test(`an open card whose ${what} changed while greyed gets its buttons back, the change kept`, async () => {
       const w = world();
       const id = custom(w, rowsOf());
       await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
       const now = copy(w.r.msg(id).components);
       change(now);
       w.r.posted[id].components = copy(now);
+      expect(await w.r.restart().unpauseCards()).toBe(1);
+      const back = w.r.msg(id).components;
+      expect(on(back)).toEqual([["k:a:1", false], ["k:c:1", false], ["k:s:1", false]]);
+      const want = copy(now);
+      change(rowsOf());                                                // the change itself stays as Discord shows it now
+      expect(JSON.stringify(back).replace(/,"disabled":true/g, "")).toBe(JSON.stringify(want).replace(/,"disabled":true/g, ""));
+      expect(w.mem.file).toEqual({});
+    });
+    test(`a closed card whose ${what} changed while greyed stays as it is`, async () => {
+      const w = world();
+      const id = custom(w, rowsOf());
+      await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
+      const now = copy(w.r.msg(id).components);
+      change(now);
+      w.r.posted[id].components = copy(now);
+      const s = w.r.state();
+      Object.assign(s.messages[id], { outcome: "replaced", why: "replaced" });
+      w.r.setState(s);
       const n = patches(w, id).length;
       expect(await w.r.restart().unpauseCards()).toBe(0);
-      expect(patches(w, id).length).toBe(n);                         // nothing sent: the card changed, left as it is
+      expect(patches(w, id).length).toBe(n);
       expect(w.r.msg(id).components).toEqual(now);
       expect(w.mem.file).toEqual({});
     });
   }
+
+  test("an open card that can't be put back safely (only some greyed ids left) keeps its entry, and the stuck line reaches him", async () => {
+    const w = world();
+    const id = custom(w, rowsOf(), "Move the dentist to Thursday?");
+    const s = w.r.state();
+    s.messages[id].q = { q: "Move the dentist to Thursday?" } as any;
+    w.r.setState(s);
+    await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
+    const now = copy(w.r.msg(id).components);
+    now[0].components.splice(1, 1);                                  // "Leave it" taken off, the rest still greyed
+    w.r.posted[id].components = copy(now);
+    const link = w.r.restart();
+    expect(await link.unpauseCards()).toBe(0);
+    expect(Object.keys(w.mem.file)).toEqual([id]);                   // kept
+    expect(w.r.msg(id).components).toEqual(now);                     // nothing edited
+    w.r.later(PAUSE_STUCK_MS);
+    await link.unpauseCards();
+    expect(w.r.cards().filter((m: any) => /greyed for Cain's restart/.test(String(m.content))).length).toBe(1);
+    expect(w.r.msg(id).components).toEqual(now);                     // still never edited from a copy
+    expect(w.mem.file).toEqual({});
+  });
 
   test("what Discord added itself doesn't count, and is kept: only disabled comes back on exactly the greyed ids", async () => {
     const w = world();
@@ -1014,7 +1114,7 @@ describe("review round 1 of PR 284: cards never stay greyed silently", () => {
     expect(told(w).length).toBe(1);                                  // once
   });
 
-  test("a specialist's card dropped at the cap gets its buttons back from the link's own record", async () => {
+  test("review round 2: a specialist's card dropped at the cap is only told of, never edited from the link's stored copy", async () => {
     const w = world();
     const id = custom(w, [{ type: 1, components: [{ type: 2, style: 1, label: "Apply", custom_id: "k:a:7" }, { type: 2, style: 2, label: "Leave it", custom_id: "k:c:7" }] }]);
     const s = w.r.state();
@@ -1028,7 +1128,8 @@ describe("review round 1 of PR 284: cards never stay greyed silently", () => {
     w.r.later(PAUSE_STUCK_MS);
     await link.unpauseCards();
     expect(told(w)[0].content).toContain("Move the dentist to Thursday?");
-    expect(answerable(w.r.msg(id).components)).toBe(true);
+    expect(answerable(w.r.msg(id).components)).toBe(false);          // still greyed: no edit from an old copy
+    expect(patches(w, id).length).toBe(1);                            // only the grey
     expect(w.mem.file).toEqual({});
   });
 
@@ -1091,6 +1192,33 @@ describe("review round 1 of PR 284: the stop's bound, the early bound, the edit 
     await w.r.link.answered({ item: "P08", question: "Q1", message: w.r.his("Filed it.").id });
     await w.r.link.sweep();
     expect(count.has(open)).toBe(false);
+  });
+
+  test("review round 2: the restore doesn't reset an open card's edit counter, so an edit after it is still seen", async () => {
+    const w = world();
+    const btn = (label: string, custom_id: string) => ({ type: 2, style: 2, label, custom_id });
+    const c = await w.r.link.addCard({ text: "Moved Swim to 4:30.", rows: [{ type: 1, components: [btn("Undo", "k:c:u1")] }], kind: "card" });
+    const id = await w.r.link.show(c, { item: "none" });
+    await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
+    const link = w.r.restart();
+    const count = (link as any).editCount as Map<string, number>;
+    expect(await link.unpauseCards()).toBe(1);
+    const after = count.get(id);
+    expect(after).toBeGreaterThan(0);                                 // kept while the card is open
+    // An edit made after the restore, while a new grey's read is out: the grey sees it and stands down.
+    const h = hold(w, on("GET", id), true);
+    const pause = link.pauseCards("update", PAUSE_STOP_MS);
+    await h.reached;
+    const fresh = [{ type: 1, components: [btn("Undo all 3", "k:c:u3")] }];
+    const edit = link.editButtons(c, fresh);
+    await settle();
+    h.release();
+    expect(await pause).toBe(0);
+    await edit;
+    expect(count.get(id)).toBeGreaterThan(after!);
+    expect(w.r.msg(id).components).toEqual(fresh);
+    await link.sweep();
+    expect(count.has(id)).toBe(true);                                 // still open: not pruned
   });
 
   test("at exit each tap still being answered is named in the log: its card and button", async () => {
