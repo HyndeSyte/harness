@@ -153,16 +153,16 @@ const stallReq = (id: string, ops: any[]) => ({ id, from: STALL, kind: "change",
 
 describe("the stall check's mark", () => {
   const at = new Date("2026-11-11T09:00:00Z"), id = "stall-20261111T081700-001";
-  const raw = marked(stallReq(id, [note("P44")]));
+  const signed = marked(stallReq(id, [note("P44")]));
 
   test("good only under its key, for its own ids of the last 36 hours", () => {
-    expect(stallMark(raw, KEY, id, at)).toBe("good");
-    expect(stallMark(raw, ` ${KEY}\n`, id, at)).toBe("good");   // the key file's line ending
-    expect(stallMark(raw, KEY + "x", id, at)).toBe("bad");
-    expect(stallMark(raw, "", id, at)).toBe("bad");
-    expect(stallMark(raw, KEY, id, new Date("2026-11-12T20:17:01Z"))).toBe("bad");   // 36 hours and a second
-    expect(stallMark(raw, KEY, id, new Date("2026-11-12T20:16:59Z"))).toBe("good");
-    expect(stallMark(raw, KEY, id, new Date("2026-11-11T08:06:00Z"))).toBe("bad");   // more than 10 minutes ahead
+    expect(stallMark(signed, KEY, id, at)).toBe("good");
+    expect(stallMark(signed, ` ${KEY}\n`, id, at)).toBe("good");   // the key file's line ending
+    expect(stallMark(signed, KEY + "x", id, at)).toBe("bad");
+    expect(stallMark(signed, "", id, at)).toBe("bad");
+    expect(stallMark(signed, KEY, id, new Date("2026-11-12T20:17:01Z"))).toBe("bad");   // 36 hours and a second
+    expect(stallMark(signed, KEY, id, new Date("2026-11-12T20:16:59Z"))).toBe("good");
+    expect(stallMark(signed, KEY, id, new Date("2026-11-11T08:06:00Z"))).toBe("bad");   // more than 10 minutes ahead
     for (const other of ["stall-claimed-0001", "req-1-abcd", "stall-20261111T081700-1"]) {
       const r = marked(stallReq(other, [note("P44")]));
       expect(stallMark(r, KEY, other, at)).toBe("bad");
@@ -170,17 +170,17 @@ describe("the stall check's mark", () => {
   });
 
   test("any change to the file's bytes, before or after the mark, spoils it; no mark member at all is none", () => {
-    expect(stallMark(raw.replace("P44", "P45"), KEY, id, at)).toBe("bad");
-    expect(stallMark(raw.replace('"ops": [', '"ops":  ['), KEY, id, at)).toBe("bad");
-    expect(stallMark(raw.replace(/\n$/, ""), KEY, id, at)).toBe("good");   // its last line ending is optional
-    expect(stallMark(raw + "\n", KEY, id, at)).toBe("bad");   // a mark member not where it belongs
-    expect(stallMark(raw.replace('"mark": "v1:', '"mark": "v2:'), KEY, id, at)).toBe("bad");
+    expect(stallMark(signed.replace("P44", "P45"), KEY, id, at)).toBe("bad");
+    expect(stallMark(signed.replace('"ops": [', '"ops":  ['), KEY, id, at)).toBe("bad");
+    expect(stallMark(signed.replace(/\n$/, ""), KEY, id, at)).toBe("good");   // its last line ending is optional
+    expect(stallMark(signed + "\n", KEY, id, at)).toBe("bad");   // a mark member not where it belongs
+    expect(stallMark(signed.replace('"mark": "v1:', '"mark": "v2:'), KEY, id, at)).toBe("bad");
     expect(stallMark(JSON.stringify(stallReq(id, [note("P44")]), null, 1), KEY, id, at)).toBe("none");
     // The mark member anywhere else is bad, not none: a writer can't hide a spoiled one.
     const moved = JSON.stringify({ mark: "v1:" + "0".repeat(64), ...stallReq(id, [note("P44")]) }, null, 1);
     expect(stallMark(moved, KEY, id, at)).toBe("bad");
     // The parsed request is the same with or without its mark.
-    expect(parseRequest(raw).req).toMatchObject(stallReq(id, [note("P44")]));
+    expect(parseRequest(signed).req).toMatchObject(stallReq(id, [note("P44")]));
   });
 
   test("the same bytes and key give the same mark in Python (stall_check.py's sign)", () => {

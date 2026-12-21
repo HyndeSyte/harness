@@ -1497,7 +1497,7 @@ and `remove`:
 
 - The nightly stall check (`laptop:stall-check`) is lent a row someone else holds only when its request
   carries a good mark (`stallMark` in `core.ts`). A request's `from` is taken as said, and the inbox is
-  shared by every laptop session and Dane's page, so the name alone proves nothing. The mark: the file as
+  shared by every laptop session and the owner's page, so the name alone proves nothing. The mark: the file as
   the check wrote it (`json.dumps`, indent 1, ending `\n}`), then before the closing brace one more member,
   `,\n "mark": "v1:<hex>"`, where hex is HMAC-SHA256, under the keeper's key, of `harness-stall-check-v1`, a
   new line and the file's text without that member. It is checked as bytes, never re-serialized. The key

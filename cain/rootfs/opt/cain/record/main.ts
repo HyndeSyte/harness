@@ -103,12 +103,12 @@ function tree(cfg: Config): Tree {
 
 type Pending = { req?: Request; error?: string; local?: string; repoPath?: string; name: string; keyed?: boolean };
 
-function readRequest(file: string): { req?: Request; error?: string; raw?: string } {
+function readRequest(file: string): { req?: Request; error?: string; body?: string } {
   const st = lstatSync(file);
   if (!st.isFile()) return { error: "not a file" };
   if (st.size > MAX_RAW) return { error: "over 1 MB" };
-  const raw = readFileSync(file, "utf8");
-  return { ...parseRequest(raw), raw };
+  const body = readFileSync(file, "utf8");
+  return { ...parseRequest(body), body };
 }
 
 const stallKeyFile = (cfg: Config) => cfg.stallKey ?? "/data/record-stall.key";
@@ -146,13 +146,13 @@ function pending(cfg: Config): Pending[] {
   const inbox = join(cfg.dir, "inbox");
   const key = existsSync(inbox) ? readStallKey(cfg) : "", now = cfg.now?.() ?? new Date();
   if (existsSync(inbox) && linkFree(cfg, "inbox")) for (const name of jsonNames(inbox)) {
-    const { raw, ...r } = readRequest(join(inbox, name));
+    const { body, ...r } = readRequest(join(inbox, name));
     let keyed = false;
     if (r.req && (r.req.from === "cain" || r.req.id.startsWith("cain-"))) r.error = "requests in inbox/ can't speak for Cain";
     else if (r.req?.kind === "note" && r.req.from !== "page") r.error = "notes come only from Dane's page";
-    else if (r.req && !r.error && r.req.from === STALL && raw !== undefined) {
+    else if (r.req && !r.error && r.req.from === STALL && body !== undefined) {
       // Unmarked: planned as any sender's (no lend). A mark that doesn't hold: refused whole.
-      const m = stallMark(raw, key, r.req.id, now);
+      const m = stallMark(body, key, r.req.id, now);
       if (m === "bad") r.error = "its stall check mark doesn't match the keeper's key (or its id isn't one of the last 36 hours')";
       keyed = m === "good";
     }

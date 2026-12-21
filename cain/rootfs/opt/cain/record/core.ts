@@ -868,7 +868,7 @@ export type PlanContext = {
 // that item done.
 //
 // The lend is bound to a key only the stall check holds. A request's from is taken as said, and the
-// inbox is shared by every laptop session and Dane's page, so the name alone proves nothing: the lend
+// inbox is shared by every laptop session and the owner's page, so the name alone proves nothing: the lend
 // is given only when main.ts finds the request's mark good (stallMark) and plans it with keyed set. A
 // request that writes that from value without a good mark is planned as any other sender's.
 export const STALL = "laptop:stall-check";
@@ -894,9 +894,9 @@ const LENDABLE = ["Waits for", "Next step"];
 export const MARK_CONTEXT = "harness-stall-check-v1";
 const MARKED = /^([\s\S]*),\n "mark": "v1:([0-9a-f]{64})"\n\}\n?$/;
 export const MARK_WINDOW_MS = 36 * 3_600_000;
-export function stallMark(raw: string, key: string, id: string, at: Date): "none" | "good" | "bad" {
-  const m = MARKED.exec(raw);
-  if (!m) return /"mark"\s*:/.test(raw) ? "bad" : "none";
+export function stallMark(file: string, key: string, id: string, at: Date): "none" | "good" | "bad" {
+  const m = MARKED.exec(file);
+  if (!m) return /"mark"\s*:/.test(file) ? "bad" : "none";
   const k = key.trim();
   if (!k) return "bad";
   const want = createHmac("sha256", k).update(`${MARK_CONTEXT}\n${m[1]}\n}`, "utf8").digest();
