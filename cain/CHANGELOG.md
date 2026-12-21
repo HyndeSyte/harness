@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.32.0
+
+- New review rules are in, switched off. Nothing changes until the App's new `review_rules` option is set to `two-round`. It starts at `today`, and reviews run exactly as before.
+- When switched on, only six kinds of finding can hold a change: losing something of yours, a privacy leak, a wrong action outward, a silent failure that leads to one of those, the wrong change landing or installing, and a landing or install that gets stuck.
+- When switched on, a held change never just sits. Its last review round says up front what a hold does next: a second version on a different design starts at once, or the item closes with a one-line reason. A second version gets its own rounds, once. If it is held too, its item closes and you get one line.
+- For one full review and one round that checks only the fixes, set `review_round_cap` to 2 when you switch the rules on. The number of rounds stays what that option says.
+
 ## 0.31.4
 
 - The second outside reviewer now has room to finish its answer on long reviews.

@@ -24,6 +24,7 @@ import { PartialDiff } from "./diff.ts";
 import { readDecided } from "../link/cap.ts";
 import { recordStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
+import { holdNext } from "./rounds.ts";
 
 export type RunnerConfig = {
   queueDir: string; spendFile: string; healthFile: string; termsFile: string; recordQueue: string; relayFile: string;
@@ -44,6 +45,7 @@ export type RunnerConfig = {
   // where the rounds are kept, where the runner writes the settings it really uses (for review.sh and
   // the Build hook), and the guard's log. Absent files: the cap and guard aren't kept (tests that queue directly).
   roundCap?: number; reservePercent?: number;
+  rules?: "today" | "two-round";     // Cain 0.32.0: the review rules in force (the App's review_rules option); absent: today's
   roundsFile?: string; settingsFile?: string; guardLog?: string; otherStartsFile?: string;
   // Cain 0.18.0: the owner's grants of extra rounds (grants.ts), written by the link on his tap only.
   // Absent: no grants count.
@@ -331,7 +333,7 @@ export class Runner {
     if (this.capOff) return `the review cap's files aren't right (${this.capOff}), so no round can be counted: the App's alarm says so, and it's logged for a Build item. Nothing was queued.`;
     const rounds = readRounds(file);
     if (!rounds) return "the review rounds file (/data/review-rounds.json) can't be read, so no round can be counted: it's logged for a Build item. Nothing was queued.";
-    const a = admit(rounds, b, this.roundCap, this.grants(), this.cfg.tz);
+    const a = admit(rounds, b, this.roundCap, this.grants(), this.cfg.tz, this.cfg.rules);
     if (!a.ok) return a.why;
     // A round id is one change's (Cain 0.18.1): an id already kept as a round of another change is refused,
     // so no round's record can stand for two changes and a fix-only round never reads another's findings.
@@ -666,6 +668,8 @@ export class Runner {
     // Cain 0.19.1: no card to him (the owner's review rule, R-013): the change is held, and Cain tells him.
     // Relayed by the caller only after the rounds file holding the hold is written (heldOwed).
     this.heldOwed.push(`The review cap is reached for ${key}: ${d.lost ? "its last round was lost (it never produced a result)" : `its last round left ${d.serious} serious finding${d.serious === 1 ? "" : "s"}`}, so by his review rule it's held: no Ship card for it. Tell him in one line that it's held and why, with its Reviewed line, and ask him nothing about rounds, risk or cuts.`);
+    // Cain 0.32.0, the two-round rules: the hold keeps what it does next, and Cain hears it in the same line.
+    if (this.cfg.rules === "two-round") this.heldOwed[this.heldOwed.length - 1] += holdNext(rounds, key);
   }
   private heldOwed: string[] = [];
   private relayHeld(): void { for (const l of this.heldOwed.splice(0)) this.relay(l); }
@@ -773,6 +777,7 @@ export class Runner {
     const b = r.brief!;
     const out = outbound(b, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined,
       r.cut ? { earlier: r.earlier ?? [] } : undefined);   // throws on a wrong kind: nothing is sent
+    if (this.cfg.rules === "two-round") out.rules = "two-round";
     const maxOut = maxOutFor(this.cfg, s.seat);
     const down = this.unavailable(s.seat) ?? this.capCheck(s.seat, out, r.cost_usd, false, maxOut);
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);

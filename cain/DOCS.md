@@ -630,6 +630,15 @@ drills and the conditions). The cap is the option
 `review_round_cap` (default 3); the rounds are kept in `/data/review-rounds.json`, your taps on the
 card in the link's `/data/link/review-decisions.json`.
 
+The two-round rules (0.32.0) are off until the option `review_rules` is set to `two-round` (it starts at
+`today`: nothing changes). They are one full round and one fix-only round, so set `review_round_cap` to 2
+with it: the cap stays what that option says. On, only six classes of finding are serious (data loss,
+privacy leak, wrong outward action, a silent failure that leads to one of those, the wrong change landing
+or installing, a stuck landing or install), and the reviewers mark each serious finding with its class. The
+last round's brief names what a hold does next, a second version's branch or the reason the item closes,
+and the runner keeps no hold without one of the two. A second version counts its own rounds, once, and its
+hold can only close its item.
+
 Since the second round of fixes in 0.16.0:
 - Your tap on that card is written to disk first, and the card counts as answered only once it is.
   If the write fails, the card stays up and you get one line saying your answer couldn't be saved and
