@@ -1,6 +1,7 @@
 // Where the review service keeps things, and its limits, from the environment the
 // run script gives it (the add-on's options). Shared by the runner and review.sh.
 import { DEFAULTS, type RunnerConfig } from "./runner.ts";
+import { TWO_ROUND_CAP } from "./rounds.ts";
 import { capPaths } from "../capfiles.ts";
 
 const num = (v: string | undefined, d: number) => {
@@ -40,7 +41,9 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     // Cain 0.16.0: set by the run script from the App's options (root's /data/options.json) in the
     // runner's environment only. review.sh, run as Cain, never trusts its own environment for these:
     // it reads what the runner wrote to settingsFile (../guard.ts readSettings).
-    roundCap: Math.max(1, Math.floor(num(env.REVIEW_ROUND_CAP, d.roundCap!))) || d.roundCap,
+    // Cain 0.32.0: the App's review_rules option. Two-round: the cap is 2 unless the round cap option gives one.
+    rules: env.REVIEW_RULES === "two-round" ? "two-round" : "today",
+    roundCap: Math.max(1, Math.floor(num(env.REVIEW_ROUND_CAP, env.REVIEW_RULES === "two-round" ? TWO_ROUND_CAP : d.roundCap!))) || d.roundCap,
     reservePercent: Math.min(100, num(env.USAGE_RESERVE_PERCENT, d.reservePercent!)),
     // Round 2: the cap's and guard's paths are constants (../capfiles.ts), overridden only in test mode.
     roundsFile: capPaths(env).rounds,

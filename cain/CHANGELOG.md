@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.33.1
+## 0.34.1
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.34.0
+
+- New review rules are in, switched off. The App's new `review_rules` option takes only `today` for now, so reviews run exactly as before; a later version adds `two-round`.
+- They wait for one more piece: one second version per held change is not enforced by this version. The follow-up piece enforces it: it ties the second version to its real pull request and branch, and keeps that link apart from the hold records.
+- When on, only six kinds of finding can hold a change: losing something of yours, a privacy leak, a wrong action outward, a silent failure that leads to one of those, the wrong change landing or installing, and a landing or install that gets stuck.
+- When on, a held change never just sits. Its last review round says up front what a hold does next: a second version on a different design, or the item closes with a one-line reason. Cain hears which in the same message, and there is no cut check for it. Set `review_round_cap` to 2 with the rules: the number of rounds stays what that option says.
 
 ## 0.33.0
 
