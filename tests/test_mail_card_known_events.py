@@ -7,7 +7,9 @@ and four days after that he replied to it in words, "It's for me": a second Fami
 added, with its "Busy (family)" block. These replay it through Cain's handover against fake calendars. All names
 are invented. Review round 1: "it's for me" is his Leave it (nothing is written anywhere), the check has three
 answers (present, absent, unknown: only absent sends a card or adds), the match needs most of the date's name words,
-and one decision wins.
+and one decision wins. Review round 2: the match is the same name words exactly; nothing to compare with for good
+sends the card with CANT_COMPARE, and a read that keeps failing holds a card at most an hour; a word decision counts
+only on the date's live card; an all-day Family item counts by its dates.
 """
 from datetime import date, datetime, timedelta, timezone
 
@@ -18,7 +20,8 @@ import json
 from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates
 from harness.handover import Handover
 from harness.ledger import iso
-from harness.mail_dates import CLARIFY, LEFT_OFF, UNCHECKED, MailDates, says_apply, says_mine
+from harness.mail_dates import (CANT_COMPARE, CLARIFY, LEFT_OFF, NOT_CURRENT, UNCHECKED, MailDates, says_apply,
+                                says_mine)
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from fakes import SyncExecutor
 from test_discord_keeper import OWNER
@@ -149,7 +152,12 @@ def test_the_case_already_on_gmail_and_on_family_as_his_copy_sends_no_card(m):
     assert m.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind='mail_date_known'").fetchone()[0] == 1
 
 
-def test_his_family_copy_alone_within_fifteen_minutes_is_enough_when_it_names_it(m):
+def his_name(tmp_path, name="Dane"):
+    (tmp_path / "options.json").write_text(json.dumps({"family_copy_name": name}))
+
+
+def test_his_family_copy_alone_within_fifteen_minutes_is_enough_when_it_names_it(m, tmp_path):
+    his_name(tmp_path)
     his_family_copy(m, title="Dane - Patel telehealth", start=at(8, 15))
     found(m)
     m.c.tick()
@@ -185,6 +193,47 @@ def test_one_shared_word_of_three_is_not_the_same_event(m):
     assert card_out(m)
 
 
+def test_another_childs_lesson_at_the_same_time_is_not_the_same(m):
+    his_gmail_event(m, title="Sam piano lesson")
+    key = found(m, what="Alex piano lesson")
+    assert card_out(m) and state(m, key) == "ask"
+
+
+def test_a_one_word_title_inside_a_longer_one_is_not_the_same(m):
+    his_gmail_event(m, title="Patel follow up consult")
+    key = found(m, what="Patel")
+    assert card_out(m) and state(m, key) == "ask"
+
+
+def test_the_original_case_with_its_appt_lead_still_sends_no_card(m):
+    his_gmail_event(m)                                  # "Session with Dr. Patel (telehealth)", 8:00
+    key = found(m, what="Appt: " + WHAT)
+    m.c.tick()
+    m.c.outbox.flush()
+    assert mail_cards(m) == [] and state(m, key) == "known"
+
+
+def test_an_all_day_family_item_counts_on_its_day(m):
+    m.icloud.seed(FAMILY_PATH + "soccer.ics", "\r\n".join([
+        "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:soccer", "DTSTAMP:20261101T120000Z",
+        "DTSTART;VALUE=DATE:20261119", "DTEND;VALUE=DATE:20261120", "SUMMARY:Soccer game", "END:VEVENT",
+        "END:VCALENDAR", ""]))
+    key = found(m, what="Soccer game", hour="")
+    m.c.tick()
+    m.c.outbox.flush()
+    assert mail_cards(m) == [] and state(m, key) == "known"
+
+
+def test_an_all_day_family_item_given_as_datetimes_counts_by_its_dates(m):
+    start = datetime(2026, 11, 19, tzinfo=NY)
+    occ = ical.Occurrence(start, start + timedelta(days=1), True, "Soccer game", "Family", False, "soccer")
+    m.client.items_between = lambda *a, **k: caldav.Read([caldav.Item(occ, "h", "e")], 0)
+    key = found(m, what="Soccer game", hour="")
+    m.c.tick()
+    m.c.outbox.flush()
+    assert mail_cards(m) == [] and state(m, key) == "known"
+
+
 def test_another_soccer_event_that_day_is_not_the_same(m):
     his_all_day(m, "Soccer practice")
     found(m, what="Soccer game", hour="")
@@ -206,7 +255,7 @@ def test_a_timed_event_on_the_day_of_a_date_with_no_time_is_not_it(m):
 
 
 def test_a_name_before_a_dash_is_kept_unless_it_is_his(m):
-    his_gmail_event(m, title="Patel visit")
+    his_gmail_event(m, title="Patel appointment")
     key = found(m, what="Patel - appointment")
     m.c.tick()
     m.c.outbox.flush()
@@ -218,7 +267,7 @@ def test_a_name_before_a_dash_is_kept_unless_it_is_his(m):
 
 
 def test_his_own_prefix_is_taken_from_his_setting(m, tmp_path):
-    (tmp_path / "options.json").write_text(json.dumps({"family_copy_name": "Dane"}))
+    his_name(tmp_path)
     assert m.md._name_option() == "Dane"
     his_family_copy(m, title="Dane - Telehealth with Patel")
     found(m)
@@ -262,16 +311,76 @@ def test_no_card_while_family_cant_be_read(m):
     assert mail_cards(m) == [] and state(m, key) == "found"
 
 
-def test_no_card_with_no_family_client_or_no_name_words(m):
+# -- review round 2: never silent. Nothing to compare with for good sends the card, saying so ----------------
+
+def says_it_cant_compare(m, cid):
+    return CANT_COMPARE in m.link.cards[cid]["text"].split("\n")         # on its own line
+
+
+def no_gmail(m):
+    m.gmail.configured = lambda: False
+
+
+def no_address(m):
+    m.md.address = lambda: ""
+
+
+def no_family_client(m):
+    m.md.family = None
+
+
+@pytest.mark.parametrize("why", [no_gmail, no_address, no_family_client])
+def test_a_date_that_cant_be_compared_still_gets_its_card_saying_so(m, why):
+    his_gmail_event(m)
+    why(m)
+    key = found(m)
+    cid = card_out(m)
+    assert says_it_cant_compare(m, cid) and labels_on(m, cid)[:2] == ["Apply", "Leave it"] and state(m, key) == "ask"
+
+
+def test_a_title_with_no_name_words_gets_its_card_saying_so_and_apply_adds_it(m):
     key = found(m, what="Appointment")
+    cid = card_out(m)
+    assert says_it_cant_compare(m, cid) and state(m, key) == "ask"
+    m.tap("Apply")                                     # his tap, as before this change
+    m.c.tick()
+    assert state(m, key) == "family" and "Appt: Appointment" in family_titles(m)
+
+
+def test_apply_on_a_card_that_cant_be_compared_adds_it_as_before(m):
+    no_family_client(m)
+    key = found(m, what="Bake sale")
+    cid = card_out(m)
+    assert says_it_cant_compare(m, cid)
+    m.tap("Apply")
+    m.c.tick()
+    assert state(m, key) == "family" and "Appt: Bake sale" in family_titles(m)
+
+
+def test_a_card_held_by_failed_reads_goes_out_an_hour_after_it_was_due_saying_so(m):
+    key = found(m)
+    gmail_down(m)
     m.c.tick()
     m.c.outbox.flush()
     assert mail_cards(m) == [] and state(m, key) == "found"
-    found(m, key="j" * 32)
-    m.md.family = None
+    m.clock.t += timedelta(minutes=59)
     m.c.tick()
     m.c.outbox.flush()
-    assert mail_cards(m) == []
+    assert mail_cards(m) == [] and state(m, key) == "found"
+    m.clock.t += timedelta(minutes=2)
+    cid = card_out(m)
+    assert says_it_cant_compare(m, cid) and state(m, key) == "ask"
+    before = everything(m)
+    m.tap("Apply")                                     # still can't be read: today's behaviour, the card stays up
+    m.c.tick()
+    m.c.outbox.flush()
+    assert UNCHECKED in m.seen() and state(m, key) == "ask" and everything(m) == before and live(m, cid)
+
+
+def test_a_card_read_in_time_says_nothing_about_comparing(m):
+    found(m)
+    cid = card_out(m)
+    assert CANT_COMPARE not in m.link.cards[cid]["text"]
 
 
 def test_a_tap_on_apply_that_cant_be_checked_keeps_the_card_live(m):
@@ -340,7 +449,8 @@ def test_add_it_on_a_card_whose_event_is_now_on_his_calendars_adds_nothing(m):
     assert state(m, key) == "known"
 
 
-def test_a_tap_on_apply_after_he_added_it_himself_adds_nothing(m):
+def test_a_tap_on_apply_after_he_added_it_himself_adds_nothing(m, tmp_path):
+    his_name(tmp_path)
     key = found(m)
     card_out(m)
     his_family_copy(m, title="Dane - Patel telehealth")
@@ -523,9 +633,74 @@ def test_a_second_tap_after_leave_it_reports_it_left(m):
     assert m.md.on_choice("mail_dates_skip", key).startswith("Left it:")
     assert m.md.on_choice("mail_dates_family", key) == "That one's already settled."
     cid = mail_cards(m)[0]
-    assert m.md.on_words(cid, "add it") == ("not a change", "Left it off Family; nothing was added.")
+    assert m.md.on_words(cid, "add it") == ("not a change", NOT_CURRENT)
     m.c.tick()
     assert "Appt: Bake sale" not in family_titles(m)
+
+
+# -- review round 2: words bind to the live card ------------------------------------------------------------
+
+def replaced(m):
+    """A card whose Apply couldn't be checked for an hour went back as a new card: (old card, new card, key)."""
+    key = found(m, what="Bake sale")
+    old = card_out(m)
+    with m.ledger.tx() as db:                          # his Apply went through; then the reads failed
+        db.execute("UPDATE mail_dates SET state='to_family' WHERE key=?", (key,))
+    gmail_down(m)
+    m.c.tick()
+    m.clock.t += timedelta(minutes=61)
+    m.c.tick()
+    m.c.outbox.flush()
+    gmail_up(m)
+    [new] = [cid for cid in mail_cards(m) if cid != old]
+    assert state(m, key) == "ask" and live(m, new)
+    return old, new, key
+
+
+def test_a_yes_on_the_old_card_after_a_new_one_went_out_adds_nothing(m):
+    old, new, key = replaced(m)
+    before = everything(m)
+    out = he_replies(m, old, "yes")
+    assert out == {"status": "not a change", "said": NOT_CURRENT}
+    m.c.tick()
+    m.c.outbox.flush()
+    assert everything(m) == before and state(m, key) == "ask" and live(m, new)
+
+
+def test_mine_on_the_old_card_leaves_the_new_card_up(m):
+    old, new, key = replaced(m)
+    out = he_replies(m, old, "mine")
+    assert out == {"status": "not a change", "said": NOT_CURRENT}
+    m.c.outbox.flush()
+    assert state(m, key) == "ask" and live(m, new)
+
+
+def test_a_yes_on_an_expired_card_adds_nothing(m):
+    key = found(m, what="Bake sale")
+    cid = card_out(m)
+    with m.ledger.tx() as db:
+        db.execute("UPDATE choices SET expires_at=? WHERE target=?", (iso(m.ledger.now() - timedelta(minutes=1)), key))
+    before = everything(m)
+    assert he_replies(m, cid, "add it") == {"status": "not a change", "said": NOT_CURRENT}
+    m.c.tick()
+    assert everything(m) == before and state(m, key) == "ask"
+
+
+# -- review round 2: the ask scan's exemption stays narrow ---------------------------------------------------
+
+@pytest.mark.parametrize("words", ["I couldn't check your calendars; please check them",
+                                   "I couldn't check your calendars. Check them by hand",
+                                   "Can't check your calendar?", "Can\u2019t check your calendar?"])
+def test_the_ask_scan_still_flags_a_check_ask_beside_its_own_couldnt(words):
+    from conftest import asks_in
+    assert asks_in(words), words
+
+
+@pytest.mark.parametrize("words", [UNCHECKED, UNCHECKED.replace("'", "\u2019"),
+                                   "I can\u2019t check your calendars now, so nothing was added yet."])
+def test_the_ask_scan_lets_its_own_couldnt_check_stand(words):
+    from conftest import asks_in
+    assert asks_in(words) == [], words
 
 
 # -- the Busy (family) block still follows a Family event added any other way -----------------------------

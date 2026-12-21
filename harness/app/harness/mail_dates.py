@@ -35,9 +35,12 @@ What's already on his calendars gets no card (0.28.10): before a Family card goe
 plain yes in words) and while a card is live, his Gmail calendar and Family are read. The check has three answers:
 present (an event matches), absent (both read, nothing matches) and unknown (a read failed, or there's nothing to
 compare). Only absent sends a card or adds; unknown changes nothing and the card stays up. A timed date matches an
-event starting within 15 minutes, an untimed one an all-day event that day, each only when most of the date's name
-words are in the event's title (his own "<name> - " prefix left out); the row's own note and Harness's blocks never
-count. Present: nothing is added, the card's buttons come off, and one line names the event and its calendar. A
+event starting within 15 minutes, an untimed one an all-day event that day, each only when the date's name words and
+the event title's are the same set (his own "<name> - " prefix left out); the row's own note and Harness's blocks
+never count. Review round 2: nothing to compare with for good (no Gmail set up, no address, no Family client, no name
+words) counts as absent and the card says so on its own line (CANT_COMPARE); a read that keeps failing holds a card
+at most an hour from when it was first due, then it goes out with that line. A word decision counts only on the
+date's live card. Present: nothing is added, the card's buttons come off, and one line names the event and its calendar. A
 card never guesses whose a date is. His reply that it's his own ("it's for me") is his Leave it: nothing is added
 anywhere. Any other reply to a live card changes nothing. Every decision is one conditional change of the row's
 state, so only one of a tap, a reply and the stale check acts.
@@ -243,6 +246,24 @@ _APPLY_REPLIES = frozenset({"apply", "apply it", "yes", "yep", "yeah", "ok", "ok
                             "put it on the family calendar", "yes add it", "yes add it to family",
                             "yes put it on family", "please add it", "please apply"})
 UNCHECKED = "I couldn't check your calendars, so nothing was added yet; the card stays up."
+# Review round 2: a date that can't be compared with his calendars still gets its card, with this line on its own.
+CANT_COMPARE = "I can't compare this one with your calendars."
+NOT_CURRENT = "That card isn't current any more, so nothing changed."
+DUE = "mail_card_due_at:"             # + a row's key: when its card was first due while his calendars couldn't be read
+
+
+class _NoCompare:
+    """The check's fourth answer (review round 2): nothing to compare with, for good (no Gmail set up, no address,
+    no Family client, no name words). Falsy, so it's treated as absent: the card goes out with CANT_COMPARE."""
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "NO_COMPARE"
+
+
+NO_COMPARE = _NoCompare()
 LEFT_OFF = "Left it off Family."
 CLARIFY = "Nothing changed. That card asks whether it goes on Family: tap Apply or Leave it."
 _SPACE = re.compile(r"\s+")
@@ -1788,16 +1809,28 @@ class MailDates:
             f = Found(row["what"], day, row["kind"], at=_at(row))
             # 0.28.10: already on his calendars (his own Gmail event, his Family copy): no card.
             seen = self._on_calendars(row)
+            cant = seen is NO_COMPARE
             if seen is None:
-                continue                           # unknown: asked on a later tick
+                # A read failed: asked again on a later tick, but held at most CHECK_WAIT from when it was first due.
+                since = self.ledger.get_meta(DUE + row["key"])
+                if not since:
+                    with self.ledger.tx() as db:
+                        self.ledger.set_meta(DUE + row["key"], iso(self.ledger.now()), db)
+                    continue
+                if self.ledger.now() - datetime.fromisoformat(since) < CHECK_WAIT:
+                    continue
+                cant = True
             if seen:
                 with self.ledger.tx() as db:
                     if not self._move_state(row["key"], "found", "known", db):
                         continue
+                    db.execute("DELETE FROM meta WHERE key=?", (DUE + row["key"],))
                     self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1]}, db=db)
                 log.info("mail date for Family: %s %s, already on %s, no card", row["day"], title(f), seen[1])
                 continue
             named = f"{f.day:%a %b} {f.day.day}{_clock(f.at)}: {render.escape(title(f))}"
+            if cant:
+                named += f"\n{CANT_COMPARE}"
             if row["cal"] == FAMILY_CAL:
                 text = (f"<b>From your mail, for the Family calendar:</b>\n{named}\nIt's from the kids' "
                         "school, a teacher, a coach or their doctor, so it goes on Family, not your "
@@ -1817,6 +1850,7 @@ class MailDates:
             with self.ledger.tx() as db:
                 if not self._move_state(row["key"], "found", "ask", db):
                     continue
+                db.execute("DELETE FROM meta WHERE key=?", (DUE + row["key"],))
                 self._post_card(row, text, options, db)
             log.info("mail date for %s: %s %s, asked", "Family" if row["cal"] == FAMILY_CAL else "which calendar",
                      row["day"], title(f))
@@ -1829,17 +1863,18 @@ class MailDates:
     def _on_calendars(self, row):
         """Whether this date is already on his Gmail calendar or Family, in three answers: (its title, "your Gmail
         calendar" or "Family") when an event matches; False when both calendars were read and nothing matches; None
-        (unknown) when either read failed, Gmail isn't set up, there's no address or no Family client, or the date's
-        title has no name words to compare. A timed date matches an event starting within NEAR of it; a date with no
-        time, an all-day event that day. Either way only when most of the date's name words (at least one) are in the
-        event's title, his own "<name> - " prefix left out. The row's own note and Harness's blocks never match."""
+        (unknown) when either read failed; NO_COMPARE (falsy) when Gmail isn't set up, there's no address or no Family
+        client, or the date's title has no name words to compare. A timed date matches an event starting within NEAR
+        of it; a date with no time, an all-day event that day. Either way only when the date's name words and the
+        event title's are the same set, his own "<name> - " prefix left out. The row's own note and Harness's blocks
+        never match."""
         address = self.address()
         if not address or not self.google.configured() or self.family is None:
-            return None
+            return NO_COMPARE
         owner = self._name_option()
         mine = _slot_names(row["what"], owner)
         if not mine:
-            return None
+            return NO_COMPARE
         tz = ZoneInfo(self.tz)
         day = date.fromisoformat(row["day"])
         at = _at(row)
@@ -1875,10 +1910,14 @@ class MailDates:
             return None
         for item in read.items:
             occ = item.occ
-            found.append((occ.summary, occ.start, occ.end if occ.all_day else None, "Family"))
+            when, until = occ.start, occ.end if occ.all_day else None
+            if occ.all_day:                        # an all-day item given as datetimes: its dates
+                when = when.date() if isinstance(when, datetime) else when
+                until = until.date() if isinstance(until, datetime) else until
+            found.append((occ.summary, when, until, "Family"))
         for summary, when, until, where in found:
-            if when is None or 2 * len(mine & _slot_names(summary, owner)) <= len(mine):
-                continue                           # most of its name words, or it isn't this date
+            if when is None or mine != _slot_names(summary, owner):
+                continue                           # the same name words exactly, or it isn't this date
             if slot is not None:
                 if isinstance(when, datetime) and abs(when.astimezone(tz) - slot) <= NEAR:
                     return summary, where
@@ -1969,13 +2008,27 @@ class MailDates:
                                         text=render.fit(self._known_line(row, seen)), db=db)
 
     def card_row(self, message_id: int):
-        """The mail date whose Family card this posted message is, in whatever state, or None."""
+        """The mail date whose Family card this posted message in his chat is, in whatever state, or None."""
         marks = ",".join("?" * len(CARD_KINDS))
-        got = self.ledger.db.execute(f"SELECT target FROM choices WHERE message_id=? AND kind IN ({marks})"
-                                     " ORDER BY created_at DESC LIMIT 1", (message_id, *CARD_KINDS)).fetchone()
+        got = self.ledger.db.execute(f"SELECT target FROM choices WHERE chat_id=? AND message_id=? AND kind IN ({marks})"
+                                     " ORDER BY created_at DESC LIMIT 1",
+                                     (self.chat_id, message_id, *CARD_KINDS)).fetchone()
         if got is None:
             return None
         return self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (got["target"],)).fetchone()
+
+    def _offers(self, db, key: str, message_id: int, kind: str | None = None) -> bool:
+        """Review round 2: whether this posted message is the date's live card (his chat, not used up, not expired),
+        offering this choice when one is named. Read in the transaction that acts on it."""
+        kinds = (kind,) if kind else CARD_KINDS
+        marks = ",".join("?" * len(kinds))
+        now = self.ledger.now()
+        for c in db.execute(f"SELECT expires_at FROM choices WHERE target=? AND chat_id=? AND message_id=?"
+                            f" AND kind IN ({marks}) AND consumed_at IS NULL",
+                            (key, self.chat_id, message_id, *kinds)).fetchall():
+            if datetime.fromisoformat(c["expires_at"]) > now:
+                return True
+        return False
 
     def on_words(self, message_id: int, text: str):
         """0.28.10: his word reply to a Family card from his mail (handed over by Cain): (status, what to say), or None
@@ -1983,15 +2036,25 @@ class MailDates:
         reply does). On a live card, only his whole reply decides; nothing Cain built from it is ever applied:
           * "it's for me", "that's mine" and the like: his Leave it, LEFT_OFF, nothing added anywhere;
           * a plain yes ("apply", "add it"): his Apply, checked against his calendars as a tap is;
-          * anything else: CLARIFY, nothing changes."""
+          * anything else: CLARIFY, nothing changes.
+        Review round 2: "mine" or a yes counts only when the message is the date's live card offering that choice
+        (Leave it, Apply), checked in the transaction that decides; on a retired, replaced or expired card nothing
+        changes and NOT_CURRENT says so."""
         row = self.card_row(message_id)
         if row is None:
             return None
         mine, yes = says_mine(text), says_apply(text)
-        if row["state"] != "ask":
-            return ("not a change", render.plain(self._outcome(row["key"]))) if mine or yes else None
+        if mine or yes:
+            with self.ledger.tx() as db:
+                live = self._offers(db, row["key"], message_id)
+            if not live:
+                return "not a change", NOT_CURRENT
+        elif row["state"] != "ask":
+            return None
         if mine:
             with self.ledger.tx() as db:
+                if not self._offers(db, row["key"], message_id, "mail_dates_skip"):
+                    return "not a change", NOT_CURRENT
                 if not self._move_state(row["key"], "ask", "skipped", db):
                     return "not a change", render.plain(self._outcome(row["key"]))
                 self._retire_card(row["key"], db)
@@ -1999,12 +2062,13 @@ class MailDates:
             return "not a change", LEFT_OFF
         if not yes:
             return "not a change", CLARIFY
-        said, added = self._apply(row)
+        said, added = self._apply(row, card=message_id)
         return ("ok" if added else "not a change"), render.plain(said)
 
-    def _apply(self, row) -> tuple[str, bool]:
+    def _apply(self, row, card: int | None = None) -> tuple[str, bool]:
         """His Apply, by tap or in words: what to say, and whether it's now going on Family. Both calendars are read
-        first: there, nothing is added and the card's buttons come off; unknown, nothing changes (UNCHECKED)."""
+        first: there, nothing is added and the card's buttons come off; unknown, nothing changes (UNCHECKED). `card`:
+        the posted message his words replied to, which must still be the live card offering Apply."""
         key = row["key"]
         f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=_at(row))
         named = f"{title(f)}, {f.day:%a %b} {f.day.day}"
@@ -2015,6 +2079,8 @@ class MailDates:
         if seen is None:
             return KeepCard(UNCHECKED), False
         with self.ledger.tx() as db:
+            if card is not None and not self._offers(db, key, card, "mail_dates_family"):
+                return NOT_CURRENT, False
             if not self._move_state(key, "ask", "known" if seen else "to_family", db):
                 return self._outcome(key), False
             self._retire_card(key, db)
