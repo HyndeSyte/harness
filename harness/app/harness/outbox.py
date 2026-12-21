@@ -220,6 +220,7 @@ class Outbox:
         # made (attempt token -> when), so a wall clock step can't lapse a live send or keep a dead one; a mark from
         # another run is taken back at the start anyway, and one with no reading here falls back to the ledger's time.
         self._inflight: dict[str, float] = {}
+        self.record = None               # 0.30.0: the outward record (outward.py), set at the start; None: none kept
 
     # Twentieth round: the fixed card for a refusal: fixed words only, no quoted message and nothing the model or a
     # calendar wrote, checked in tests against every label the link knows (refused_spans), so it can't be refused.
@@ -856,7 +857,8 @@ class Outbox:
                 self.ledger.event("link_refused_card", {"outbox": row["id"], "labels": labels[:5],
                                                         "said": e.description[:200], "template": bool(templated)})
             try:
-                mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds), after=lead)
+                mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds), after=lead,
+                                    mark=self._op(row))
             except ChatError as e2:
                 again = refused_labels(e2)
                 if not again or templated:
@@ -872,7 +874,7 @@ class Outbox:
                                                             "second": True})
                 try:
                     mid = self._deliver(row["chat_id"], render.fit(self._template(row)), buttons, row["kind"],
-                                        self._expires(binds), after=lead)
+                                        self._expires(binds), after=lead, mark=self._op(row))
                 except ChatError as e3:
                     self._failed(row, e3, attempt)
                     return False
@@ -1005,7 +1007,30 @@ class Outbox:
             return []
 
     def _deliver(self, chat_id: int, text: str, buttons, kind: str | None = None,
-                 expires: str | None = None, op: str | None = None, after=None) -> int:
+                 expires: str | None = None, op: str | None = None, after=None, mark: str | None = None) -> int:
+        """0.30.0: a row's send is noted in the outward record (outward.py) under its operation id (`mark` when the
+        send itself carries none), before it goes and with its outcome. A row the record already shows sent is not
+        sent again: its message id is answered from the record, as the link would for a repeated operation."""
+        key = op or mark
+        rec = self.record if key else None
+        if rec is None:
+            return self._post(chat_id, text, buttons, kind, expires, op, after)
+        was, mid = rec.done(key)
+        if was:
+            log.warning("a message was already sent, by the outward record: not sent again")
+            return mid
+        rec.note(key, "pending", "message")
+        try:
+            mid = self._post(chat_id, text, buttons, kind, expires, op, after)
+        except BaseException as e:
+            refused = isinstance(e, ChatError) and not e.retryable and e.code != 409
+            rec.note(key, "refused" if refused else "unknown", "message")
+            raise
+        rec.note(key, "done", "message", mid)
+        return mid
+
+    def _post(self, chat_id: int, text: str, buttons, kind: str | None = None,
+              expires: str | None = None, op: str | None = None, after=None) -> int:
         lapse = {"expires": expires} if expires else {}
         # Harness 0.27.1: what the card is (choices.card_role, from what its buttons do), for Cain's link to keep with
         # the message; his site's Needs you lists only the cards that ask him to choose (Cain 0.27.5).

@@ -1826,6 +1826,20 @@ applied until you approve it on its card (15 minutes to tap). An install paired 
 *Reset* in the panel (type `RESET`) forgets the keys and the owner; the ledger
 stays. Uninstalling the add-on also starts over, and deletes the ledger.
 
+## What it tells the Keeper App (0.30.0)
+
+`GET /report` on the handover port (8098, the internal App network only, no key) answers with the version and
+build id this process runs and a few counts: messages not sent yet, messages given up on, requests queued, error
+lines since it started, and sends or calendar writes with no known outcome. Numbers and fixed words only. The
+Keeper App (0.2.0) reads and logs it; nothing else is done with it yet.
+
+**The outward record.** Each message to you, and each write or delete on a calendar, is noted in
+`/data/outward.jsonl` before it goes and again once its outcome is known: an id, a time and an outcome, never
+text or an address. It is apart from the ledger, in one fixed format. Putting the previous version's code back
+leaves `/data` alone, and setting the ledger alone back leaves this file, so a message it shows sent is not sent
+again. A Home Assistant restore of the whole App still sets `/data` back, this file included. If the file can't
+be written, sends go on as before and the report counts it.
+
 ## Backups
 
 Backups include `/data` (the ledger, the keys, the app-specific password, the calendar

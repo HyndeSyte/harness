@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.30.0
+
+- **Nothing you'll notice.** Harness now says which version and build it is running, with a few counts (messages not sent yet, messages given up on, requests queued, errors), so the Keeper App can read them. Numbers only: no message, name or address is in it. Keeper only reads and logs them for now.
+- **What Harness sends is also written down apart from its records.** Each message to you, and each write or delete on a calendar, is noted in a small file of its own before it goes and again when its outcome is known. If the previous version of Harness is ever put back, or its records are set back, a message already sent is not sent again. The file holds no text, only ids, times and outcomes.
+
 ## 0.28.10
 
 - **A date from your mail that's already on your calendar gets no card.** Before a card asks whether a date from your mail goes on Family, Harness reads your Gmail calendar and Family. A date with a time counts as there when an event starts within 15 minutes of it with exactly the same name words in its title; a date with no time, when an all-day event that day has them. Anything less, like "Alex piano lesson" beside "Sam piano lesson", still gets its card, and you decide. Words like appt, appointment, session and with don't count, and neither does your own "Dane - " at the front of a title. Harness's own Busy blocks and the date's own note never count.
