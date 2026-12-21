@@ -9,10 +9,10 @@
 // request id is applied at most once; nothing is written through a link.
 // Holds (who holds which item) are the keeper's own: its copy in /data is the one
 // that counts, and the record's state/holds.json is put back to it if it drifts.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, chownSync, chmodSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { parseRequest, plan, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
+import { parseRequest, plan, stallMark, STALL, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
   COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
@@ -23,7 +23,7 @@ export type Config = {
   branch: string; token?: string; hygieneAt: string; tz: string; now?: () => Date;
   holds?: string;   // the keeper's own copy of the holds; default /data/record-holds.json (next to the queue)
   link?: string;    // the link's records, for his answers and taps (commitments); default /data/link/state.json
-  lend?: boolean;   // tests only: plan as if core.ts's LEND_ON were true. Never read from the options or the environment.
+  stallKey?: string;   // the stall check's key (core.ts stallMark); default /data/record-stall.key, root's 0600
 };
 
 const MAX_RAW = 1_000_000;
@@ -101,13 +101,32 @@ function tree(cfg: Config): Tree {
     isDir: (p) => { const f = join(cfg.dir, p); return existsSync(f) && lstatSync(f).isDirectory(); } };
 }
 
-type Pending = { req?: Request; error?: string; local?: string; repoPath?: string; name: string };
+type Pending = { req?: Request; error?: string; local?: string; repoPath?: string; name: string; keyed?: boolean };
 
-function readRequest(file: string): { req?: Request; error?: string } {
+function readRequest(file: string): { req?: Request; error?: string; raw?: string } {
   const st = lstatSync(file);
   if (!st.isFile()) return { error: "not a file" };
   if (st.size > MAX_RAW) return { error: "over 1 MB" };
-  return parseRequest(readFileSync(file, "utf8"));
+  const raw = readFileSync(file, "utf8");
+  return { ...parseRequest(raw), raw };
+}
+
+const stallKeyFile = (cfg: Config) => cfg.stallKey ?? "/data/record-stall.key";
+// The stall check's key, read each round (a new one needs no restart). "" when there is none.
+export function readStallKey(cfg: Config): string {
+  try {
+    const f = stallKeyFile(cfg), st = lstatSync(f);
+    return st.isFile() && st.size <= 256 ? readFileSync(f, "utf8").trim() : "";
+  } catch { return ""; }
+}
+// Made once, on the keeper's first start with this build: 32 random bytes as hex, root's alone. Nothing
+// is lent until the same key is set as the record repository's STALL_CHECK_KEY secret and the stall
+// check marks its requests with it.
+export function ensureStallKey(cfg: Config) {
+  const f = stallKeyFile(cfg);
+  if (existsSync(f)) return;
+  mkdirSync(dirname(f), { recursive: true });
+  writeFileSync(f, randomBytes(32).toString("hex") + "\n", { mode: 0o600, flag: "wx" });
 }
 
 const jsonNames = (d: string) => readdirSync(d).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort();
@@ -125,11 +144,19 @@ function pending(cfg: Config): Pending[] {
     out.push({ ...(r.error ? { error: r.error, req: r.req } : r), local, name });
   }
   const inbox = join(cfg.dir, "inbox");
+  const key = existsSync(inbox) ? readStallKey(cfg) : "", now = cfg.now?.() ?? new Date();
   if (existsSync(inbox) && linkFree(cfg, "inbox")) for (const name of jsonNames(inbox)) {
-    const r = readRequest(join(inbox, name));
+    const { raw, ...r } = readRequest(join(inbox, name));
+    let keyed = false;
     if (r.req && (r.req.from === "cain" || r.req.id.startsWith("cain-"))) r.error = "requests in inbox/ can't speak for Cain";
     else if (r.req?.kind === "note" && r.req.from !== "page") r.error = "notes come only from Dane's page";
-    out.push({ ...(r.error ? { error: r.error, req: r.req } : r), repoPath: `inbox/${name}`, name });
+    else if (r.req && !r.error && r.req.from === STALL && raw !== undefined) {
+      // Unmarked: planned as any sender's (no lend). A mark that doesn't hold: refused whole.
+      const m = stallMark(raw, key, r.req.id, now);
+      if (m === "bad") r.error = "its stall check mark doesn't match the keeper's key (or its id isn't one of the last 36 hours')";
+      keyed = m === "good";
+    }
+    out.push({ ...(r.error ? { error: r.error, req: r.req } : r), repoPath: `inbox/${name}`, name, ...(keyed ? { keyed } : {}) });
   }
   return out;
 }
@@ -353,7 +380,7 @@ export function passLines(req: Request, o: Outcome): string[] {
   });
 }
 
-// A row Cain holds that the nightly stall check changed (core.ts lendProblem; off while LEND_ON is false): he hears it at once,
+// A row Cain holds that the nightly stall check changed (core.ts lendProblem; only with its good mark): he hears it at once,
 // one line a row, the way a pass is told.
 export function lentLines(o: Outcome, lent: { item: string; holder: string }[] = []): string[] {
   return lent.filter((l) => l.holder === "cain").map((l) =>
@@ -422,7 +449,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       // His answers and taps, as the link recorded them, read once a round that has requests, and again
       // (relink) when one isn't there yet: a tap logged after this round's read.
       let link: LinkRecords | undefined;
-      const ctx = (at: Date) => ({ at, holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null, ...(cfg.lend === true ? { lend: true } : {}),
+      const ctx = (at: Date, keyed = false) => ({ at, ...(keyed ? { keyed } : {}), holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null,
         get link() { return link === undefined ? (link = linkRecords(cfg)) : link; }, relink: () => (link = linkRecords(cfg)) });
       const outcomeOf = (req: Request, at: Date) => ({ id: req.id, from: clean(req.from, 80), kind: req.kind, summary: clean(req.summary, 200), at: at.toISOString() });
       // A planned change: its files, then its holds. A failed write, the holds' included,
@@ -447,8 +474,9 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         // planning never makes the real store look shrunken.
         return { ...base, state: "done" };
       };
-      const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">): Outcome => {
-        const p = plan(req, t, ctx(new Date(base.at)));
+      // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
+      const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">, keyed = false): Outcome => {
+        const p = plan(req, t, ctx(new Date(base.at), keyed));
         if (p.state === "ok") return apply(p, base);
         if (p.state === "waiting") st.waiting.push({ req, since: base.at, local });
         return { ...base, state: p.state, reason: clean(p.reason) };
@@ -503,7 +531,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         if (it.error) o = { ...base, state: "rejected", reason: clean(it.error) };
         else if (seen.has(id)) o = { ...base, state: "rejected", reason: "an id that was already used" };
         else if (it.req!.kind === "note") o = { ...base, state: "relayed" };
-        else o = decide(it.req!, !!it.local, base);
+        else o = decide(it.req!, !!it.local, base, !it.local && it.keyed === true);
         if (it.repoPath && existsSync(join(cfg.dir, it.repoPath))) rmSync(join(cfg.dir, it.repoPath), { force: true });
         logOutcome(cfg, o);
         seen.add(id);
@@ -730,6 +758,7 @@ if (import.meta.main) {
     log("no GitHub token in the add-on's options yet; the record keeper is waiting");
     while (true) await Bun.sleep(3_600_000);
   }
+  try { ensureStallKey(cfg); } catch (e) { log(`couldn't make the stall check's key: ${(e as Error).message}`); }
   log("keeping the record");
   await keep(cfg, { fullMs: Number(process.env.RECORD_INTERVAL_S ?? 60) * 1000, pollMs: Number(process.env.RECORD_POLL_MS ?? 2000) });
 }

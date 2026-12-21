@@ -3,10 +3,11 @@
 // (core.ts), then one round end to end for what Cain hears (main.ts).
 import { describe, expect, test } from "bun:test";
 import {
-  LEND_ON, NEVER, STALL, namedItems, openCell, openRow, parseRequest, plan, rowHash,
+  MARK_CONTEXT, NEVER, SAFE_WAIT, STALL, namedItems, openCell, openRow, parseRequest, plan, rowHash, stallMark,
   type Holds, type Plan, type Request, type Tree,
 } from "../rootfs/opt/cain/record/core.ts";
-import { cycle, lentLines } from "../rootfs/opt/cain/record/main.ts";
+import { createHmac } from "node:crypto";
+import { cycle, ensureStallKey, lentLines, readStallKey } from "../rootfs/opt/cain/record/main.ts";
 import { A, B, PENDING, T0, rig } from "./rig.ts";
 
 const P = "state/PENDING.md";
@@ -14,11 +15,13 @@ const take = (item: string, f: string) => ({ op: "take", item, for: f });
 const want = (item: string, x: Record<string, unknown>) => ({ op: "expect", item, ...x });
 const note = (item: string, text = "a word") => ({ op: "note", item, text });
 const hold = (holder: string) => ({ holder, for: "x", branches: [], taken: T0.toISOString(), renewed: T0.toISOString() });
-// P44 as a row the stall check may be lent: no hold or approval in its cells, no other item in its wait.
-const FREE = PENDING.replace("| Hold the Build until P33 lifts | after P33 |", "| Start the Build on Nov 11 | Nov 11 |");
+// P44 as a row the stall check may be lent: a dated wait, no hold or approval in its cells, no other item.
+const FREE = PENDING.replace("| Hold the Build until P33 lifts | after P33 |", "| Start the Build on Nov 11 | after Nov 11 |");
+// The reopen of FREE's P44, as the stall check writes it on Nov 11: the old step kept word for word.
+const STEP = "Reopened 2026-11-11: Nov 11 has come. Start the Build on Nov 11";
 
-// lend: plan as if LEND_ON were true (the App plans with it false).
-function world(text = PENDING, held: Holds = {}, lend = true) {
+// keyed: plan as main.ts does a request from the stall check whose mark is good.
+function world(text = PENDING, held: Holds = {}, keyed = true) {
   const files: Record<string, string> = { [P]: text };
   let holds = held, n = 0;
   const t: Tree = { read: (p) => files[p] ?? null, sha: () => null };
@@ -28,7 +31,7 @@ function world(text = PENDING, held: Holds = {}, lend = true) {
     run(from: string, ops: any[]): Plan {
       const parsed = parseRequest(JSON.stringify({ id: `req-${++n}-abcd`, from, kind: "change", summary: "s", ops }));
       if (parsed.error) return { state: "rejected", reason: parsed.error };
-      const p = plan(parsed.req as Request, t, { at: T0, holds, tz: "America/New_York", ...(lend ? { lend: true } : {}) });
+      const p = plan(parsed.req as Request, t, { at: T0, holds, tz: "America/New_York", ...(keyed ? { keyed: true } : {}) });
       if (p.state === "ok") {
         for (const [k, v] of p.writes) { if (v === null) delete files[k]; else files[k] = v; }
         holds = p.holds;
@@ -40,7 +43,7 @@ function world(text = PENDING, held: Holds = {}, lend = true) {
   };
 }
 // The reopen the stall check sends for a held row: the expect, then the two cells.
-const reopen = (w: ReturnType<typeof world>, id: string, set: Record<string, string> = { "Waits for": "", "Next step": "Reopened 2026-11-11: the day has come. Start the Build" }) =>
+const reopen = (w: ReturnType<typeof world>, id: string, set: Record<string, string> = { "Waits for": "", "Next step": STEP }) =>
   [want(id, { hash: w.base(id) }), { op: "row", item: id, base: w.base(id), set }];
 
 describe("expect", () => {
@@ -127,7 +130,7 @@ describe("expect", () => {
     expect(w.run(A, [want("P44", { hash: w.base("P44") }), note("P33")]).state).toBe("ok");
     // The lend reads the same line: the current hash lends, and the edit lands on that row.
     expect(w.run(STALL, reopen(w, "P44"))).toMatchObject({ state: "ok", lent: [{ item: "P44", holder: B }] });
-    expect(w.row("P44")).toContain("| Reopened 2026-11-11: the day has come. Start the Build | |");
+    expect(w.row("P44")).toContain(`| ${STEP} | |`);
   });
 
   test("alone it is a request that changes nothing; anyone may send one, held item or not", () => {
@@ -138,9 +141,67 @@ describe("expect", () => {
   });
 });
 
-describe("a held row and the stall check, with the lend off (as the App runs)", () => {
-  test("LEND_ON is false: a request from that name is refused on a held row exactly as before", () => {
-    expect(LEND_ON).toBe(false);
+// A made-up key, built here so no scan reads it as one.
+const KEY = ["test", "only", "stall", "check", "key"].join("-");
+// A request file as the stall check writes it: json.dumps(req, indent=1), then the mark before the closing brace.
+function marked(req: Record<string, unknown>, key = KEY): string {
+  const text = JSON.stringify(req, null, 1);
+  const mac = createHmac("sha256", key).update(`${MARK_CONTEXT}\n${text}`, "utf8").digest("hex");
+  return `${text.slice(0, -2)},\n "mark": "v1:${mac}"\n}\n`;
+}
+const stallReq = (id: string, ops: any[]) => ({ id, from: STALL, kind: "change", summary: "Stall check: P44 reopened", ops });
+
+describe("the stall check's mark", () => {
+  const at = new Date("2026-11-11T09:00:00Z"), id = "stall-20261111T081700-001";
+  const raw = marked(stallReq(id, [note("P44")]));
+
+  test("good only under its key, for its own ids of the last 36 hours", () => {
+    expect(stallMark(raw, KEY, id, at)).toBe("good");
+    expect(stallMark(raw, ` ${KEY}\n`, id, at)).toBe("good");   // the key file's line ending
+    expect(stallMark(raw, KEY + "x", id, at)).toBe("bad");
+    expect(stallMark(raw, "", id, at)).toBe("bad");
+    expect(stallMark(raw, KEY, id, new Date("2026-11-12T20:17:01Z"))).toBe("bad");   // 36 hours and a second
+    expect(stallMark(raw, KEY, id, new Date("2026-11-12T20:16:59Z"))).toBe("good");
+    expect(stallMark(raw, KEY, id, new Date("2026-11-11T08:06:00Z"))).toBe("bad");   // more than 10 minutes ahead
+    for (const other of ["stall-claimed-0001", "req-1-abcd", "stall-20261111T081700-1"]) {
+      const r = marked(stallReq(other, [note("P44")]));
+      expect(stallMark(r, KEY, other, at)).toBe("bad");
+    }
+  });
+
+  test("any change to the file's bytes, before or after the mark, spoils it; no mark member at all is none", () => {
+    expect(stallMark(raw.replace("P44", "P45"), KEY, id, at)).toBe("bad");
+    expect(stallMark(raw.replace('"ops": [', '"ops":  ['), KEY, id, at)).toBe("bad");
+    expect(stallMark(raw.replace(/\n$/, ""), KEY, id, at)).toBe("good");   // its last line ending is optional
+    expect(stallMark(raw + "\n", KEY, id, at)).toBe("bad");   // a mark member not where it belongs
+    expect(stallMark(raw.replace('"mark": "v1:', '"mark": "v2:'), KEY, id, at)).toBe("bad");
+    expect(stallMark(JSON.stringify(stallReq(id, [note("P44")]), null, 1), KEY, id, at)).toBe("none");
+    // The mark member anywhere else is bad, not none: a writer can't hide a spoiled one.
+    const moved = JSON.stringify({ mark: "v1:" + "0".repeat(64), ...stallReq(id, [note("P44")]) }, null, 1);
+    expect(stallMark(moved, KEY, id, at)).toBe("bad");
+    // The parsed request is the same with or without its mark.
+    expect(parseRequest(raw).req).toMatchObject(stallReq(id, [note("P44")]));
+  });
+
+  test("the same bytes and key give the same mark in Python (stall_check.py's sign)", () => {
+    // Made with: python -c 'import hmac,hashlib; ...' over this exact text (see stall_check.py sign()).
+    const text = '{\n "id": "stall-20261111T081700-001",\n "from": "laptop:stall-check",\n "kind": "change",\n "summary": "Stall check: caf\u00e9",\n "ops": []\n}';
+    expect(createHmac("sha256", KEY).update(`${MARK_CONTEXT}\n${text}`, "utf8").digest("hex")).toBe("65de3006dba07e793baeb6b8c4fc07a12b7c3e7c82c988487979dd61dff0e221");
+  });
+
+  test("the keeper makes its key once, root's alone, and reads it back each round", () => {
+    const r = rig({ [P]: FREE });
+    expect(readStallKey(r.cfg)).toBe("");
+    ensureStallKey(r.cfg);
+    const k = readStallKey(r.cfg);
+    expect(k).toMatch(/^[0-9a-f]{64}$/);
+    ensureStallKey(r.cfg);
+    expect(readStallKey(r.cfg)).toBe(k);
+  });
+});
+
+describe("a held row and the stall check without its good mark", () => {
+  test("unmarked: refused on a held row exactly as any other sender's", () => {
     for (const text of [PENDING, FREE]) {
       const w = world(text, { P44: hold(B) }, false);
       expect(w.run(STALL, reopen(w, "P44"))).toEqual({ state: "refused", reason: `P44 is held by ${B}` });
@@ -148,42 +209,87 @@ describe("a held row and the stall check, with the lend off (as the App runs)", 
     }
   });
 
-  test("end to end: an inbox request that writes that from value gets no lend, and Cain hears nothing of it", () => {
+  test("end to end: unmarked, marked under another key, or a mark on another sender: no lend, and Cain hears nothing", () => {
     const r = rig({ [P]: FREE });
-    expect(r.cfg.lend).toBeUndefined();
+    ensureStallKey(r.cfg);
     r.cain({ id: "cain-take-44", ops: [take("P44", "his Start tap")] });
     cycle(r.cfg);
     const base = rowHash(openRow(FREE, "P44")!);
-    r.inbox(["1.json", { id: "stall-claimed-0001", from: STALL, ops: [want("P44", { hash: base }), { op: "row", item: "P44", base, set: { "Waits for": "", "Next step": "x" } }] }]);
+    const ops = [want("P44", { hash: base }), { op: "row", item: "P44", base, set: { "Waits for": "", "Next step": STEP } }];
+    r.inbox(["1.json", { id: "stall-20261111T081700-001", from: STALL, ops }]);
+    r.inboxRaw("2.json", marked(stallReq("stall-20261111T081700-002", ops)));   // the test key, not the keeper's
+    r.inboxRaw("3.json", marked({ ...stallReq("stall-20261111T081700-003", ops), from: A }, readStallKey(r.cfg)));
     cycle(r.cfg);
-    expect(r.states("stall-claimed-0001")).toEqual(["refused"]);
+    expect(r.states("stall-20261111T081700-001")).toEqual(["refused"]);
+    expect(r.states("stall-20261111T081700-002")).toEqual(["rejected"]);
+    expect(r.reason("stall-20261111T081700-002")).toContain("its stall check mark doesn't match the keeper's key");
+    expect(r.states("stall-20261111T081700-003")).toEqual(["refused"]);
     expect(openRow(r.upstream(P)!, "P44")).toBe(openRow(FREE, "P44"));
     expect(r.upstream("state/notes/P44.md")).toBeNull();
     expect(r.relayed()).not.toContain("stall check");
     expect(r.holds().P44).toMatchObject({ holder: "cain" });
   }, 30_000);
+
+  test("end to end: no key on the keeper: every marked request is refused whole", () => {
+    const r = rig({ [P]: FREE });
+    r.inboxRaw("1.json", marked(stallReq("stall-20261111T081700-001", [note("P44")]), ""));
+    cycle(r.cfg);
+    expect(r.states("stall-20261111T081700-001")).toEqual(["rejected"]);
+  }, 30_000);
 });
 
-describe("a held row and the stall check, with the lend on (tests only, for the piece that binds it)", () => {
+describe("a held row and the stall check with its good mark", () => {
   const not = (why: string) => ({ state: "refused", reason: `P44 is held by ${B}; not lent to the stall check: ${why}` });
+  const ONLY = not("only its reopen: Waits for emptied and Next step prefixed");
 
-  test("it sets Waits for and Next step on a row someone else holds, with the expect; the hold stays, and its holder gets a note", () => {
+  test("it reopens a row someone else holds, with the expect; the hold stays, and its holder gets a note", () => {
     const held = { P44: { ...hold(B), renewed: "2026-11-11T09:00:00.000Z" } };
     const w = world(FREE, held);
     const p = w.run(STALL, reopen(w, "P44"));
     expect(p).toMatchObject({ state: "ok", holdsChanged: false, lent: [{ item: "P44", holder: B }] });
-    expect(w.row("P44")).toBe("| P44 | Calendar specialist fails his plain commands | Build | Reopened 2026-11-11: the day has come. Start the Build | | His words find his PT event | Nov 11 |");
+    expect(w.row("P44")).toBe(`| P44 | Calendar specialist fails his plain commands | Build | ${STEP} | | His words find his PT event | Nov 11 |`);
     expect(w.holds).toEqual(held);
     // The note is for its holder, whoever that is (here a laptop session, not Cain).
     expect(w.files["state/notes/P44.md"]).toContain(`| ${STALL} | The nightly stall check changed this row (request req-1-abcd): it set Waits for or Next step, nothing else. Read the row again before your next step on it. |`);
-    // One cell alone is the same rule.
-    const one = world(FREE, held);
-    expect(one.run(STALL, reopen(one, "P44", { "Waits for": "" })).state).toBe("ok");
-    expect(one.files["state/notes/P44.md"]).toContain("The nightly stall check changed this row");
+  });
+
+  test("only the reopen form: both cells, the wait emptied, today's date, the old step word for word at the end", () => {
+    const w = world(FREE, { P44: hold(B) });
+    for (const set of [{ Who: "Cain" }, { "Waits for": "", "Done when": "x" }, { Item: "x", "Next step": "y" }, { "Waits for": "" },
+      { "Next step": STEP }, { "Waits for": "after Nov 20", "Next step": STEP }, { "Waits for": "", "Next step": "Start the Build on Nov 11" },
+      { "Waits for": "", "Next step": "Reopened on 2026-11-11: the day. Start the Build on Nov 11" }])
+      expect(w.run(STALL, reopen(w, "P44", set))).toEqual(ONLY);
+    expect(w.run(STALL, reopen(w, "P44", { "Waits for": "", "Next step": STEP.replace("2026-11-11", "2026-11-14") })))
+      .toEqual(not("its reopen is dated 2026-11-14, not today"));
+    for (const step of ["Reopened 2026-11-11: Nov 11 has come. Start it", "Reopened 2026-11-11: Nov 11 has come. Start the Build on Nov 11 now",
+      "Reopened 2026-11-11: Start the Build on Nov 11", "Reopened 2026-11-11: x.Start the Build on Nov 11"])
+      expect(w.run(STALL, reopen(w, "P44", { "Waits for": "", "Next step": step }))).toEqual(not("its reopen doesn't keep the Next step word for word"));
+    expect(w.run(STALL, reopen(w, "P44", { "Waits for": "", "Next step": "Reopened 2026-11-11: his approval came. Start the Build on Nov 11" })))
+      .toEqual(not("its reopen's reason speaks of an approval, a hold or a go-ahead"));
+    // A day either side is today somewhere between the check's clock and the keeper's.
+    for (const d of ["2026-11-10", "2026-11-12"]) {
+      const w2 = world(FREE, { P44: hold(B) });
+      expect(w2.run(STALL, reopen(w2, "P44", { "Waits for": "", "Next step": STEP.replace("2026-11-11", d) })).state).toBe("ok");
+    }
+    // An empty Next step: the reopen is the prefix alone.
+    const empty = world(FREE.replace("| Start the Build on Nov 11 | after Nov 11 |", "|  | after Nov 11 |"), { P44: hold(B) });
+    expect(empty.run(STALL, reopen(empty, "P44", { "Waits for": "", "Next step": "Reopened 2026-11-11: Nov 11 has come." })).state).toBe("ok");
+    expect(w.files).toEqual({ [P]: FREE });
+  });
+
+  test("only a wait it reopens: after a date, or after named items", () => {
+    for (const wait of ["after 2026-11-11", "after Nov 11", "after Nov. 11, 2026", "After november 11.", "after P33", "after P33, D2 and T1", "after P33 + T1"])
+      expect(SAFE_WAIT.test(wait)).toBe(true);
+    for (const wait of ["Nov 11", "after P33 lands", "after Pat calls", "when P33 is done", "after the drill", "after P33 or Dec 1", "someone, some day", ""])
+      expect(SAFE_WAIT.test(wait)).toBe(false);
+    for (const wait of ["Nov 11", "after the drill", "his word", "after Pat calls"]) {
+      const w = world(FREE.replace("| Start the Build on Nov 11 | after Nov 11 |", `| Start the Build on Nov 11 | ${wait} |`), { P44: hold(B) });
+      expect(w.run(STALL, reopen(w, "P44"))).toEqual(not("its Waits for isn't a wait the stall check reopens (after a date, or after named items)"));
+    }
   });
 
   test("refused: no expect, an expect of another hash or item, or after the row op", () => {
-    const edit = (w: ReturnType<typeof world>) => ({ op: "row", item: "P44", base: w.base("P44"), set: { "Waits for": "" } });
+    const edit = (w: ReturnType<typeof world>) => reopen(w, "P44")[1];
     const noExpect = not("no expect of the row's hash, equal to the op's base, before it");
     let w = world(FREE, { P44: hold(B) });
     expect(w.run(STALL, [edit(w)])).toEqual(noExpect);
@@ -195,29 +301,27 @@ describe("a held row and the stall check, with the lend on (tests only, for the 
     const stale = reopen(w, "P44");
     w.files[P] = w.files[P].replace("Start the Build on Nov 11", "Start the Build");
     expect(w.run(STALL, stale)).toEqual({ state: "conflict", reason: "expect P44: its row changed since it was read" });
-    expect(w.row("P44")).toContain("| Start the Build | Nov 11 |");
+    expect(w.row("P44")).toContain("| Start the Build | after Nov 11 |");
     expect(w.files["state/notes/P44.md"]).toBeUndefined();
   });
 
-  test("refused: any other cell, any other sender, a take, a close, a put of the list", () => {
+  test("refused: any other sender, a take, a close, a put of the list", () => {
     const w = world(FREE, { P44: hold(B) });
-    for (const set of [{ Who: "Cain" }, { "Waits for": "", "Done when": "x" }, { Item: "x", "Next step": "y" }])
-      expect(w.run(STALL, reopen(w, "P44", set))).toEqual(not("only Waits for and Next step"));
     for (const from of [A, "cain", "laptop", "laptop:stall-check-2"]) expect(w.run(from, reopen(w, "P44"))).toEqual({ state: "refused", reason: `P44 is held by ${B}` });
     const ok = want("P44", { hash: w.base("P44") });
     expect(w.run(STALL, [ok, take("P44", "nightly stall check")])).toEqual({ state: "refused", reason: `P44 is held by ${B}` });
     expect(w.run(STALL, [ok, { op: "row-close", item: "P44", evidence: "x" }])).toEqual(not("only a row op"));
-    expect(w.run(STALL, [ok, { op: "put", path: P, content: FREE.replace("Nov 11 | His", " | His"), base: "new" }]).state).toBe("refused");
+    expect(w.run(STALL, [ok, { op: "put", path: P, content: FREE.replace("after Nov 11 | His", " | His"), base: "new" }]).state).toBe("refused");
     expect(w.files).toEqual({ [P]: FREE });
   });
 
   test("later in the same request, a second row op or a put on the lent row is refused, and nothing is applied", () => {
     const w = world(FREE, { P44: hold(B) });
     const first = reopen(w, "P44");
-    const after = FREE.replace("| Start the Build on Nov 11 | Nov 11 |", "| Reopened 2026-11-11: the day has come. Start the Build | |");
+    const after = FREE.replace("| Start the Build on Nov 11 | after Nov 11 |", `| ${STEP} | |`);
     const mid = rowHash(openRow(after, "P44")!);
     // Even with an expect of the row as the first edit left it.
-    expect(w.run(STALL, [...first, want("P44", { hash: mid }), { op: "row", item: "P44", base: mid, set: { "Next step": "again" } }]))
+    expect(w.run(STALL, [...first, want("P44", { hash: mid }), { op: "row", item: "P44", base: mid, set: { "Waits for": "", "Next step": `Reopened 2026-11-11: again. ${STEP}` } }]))
       .toEqual(not("one change of a lent row a request"));
     expect(w.run(STALL, [...first, { op: "put", path: P, content: after.replace("His words find his PT event", "x"), base: "new" }]).state).toBe("refused");
     expect(w.files).toEqual({ [P]: FREE });
@@ -230,15 +334,16 @@ describe("a held row and the stall check, with the lend on (tests only, for the 
     for (const words of said) {
       expect(NEVER.test(words)).toBe(true);
       for (const cell of ["waits", "next"]) {
-        const row = cell === "waits" ? `| Start the Build on Nov 11 | ${words} |` : `| Start once there is ${words} | Nov 11 |`;
-        const w = world(FREE.replace("| Start the Build on Nov 11 | Nov 11 |", row), { P44: hold(B) });
-        expect(w.run(STALL, reopen(w, "P44"))).toEqual(not("its Waits for or Next step speaks of an approval, a hold or a go-ahead"));
+        const row = cell === "waits" ? `| Start the Build on Nov 11 | ${words} |` : `| Start once there is ${words} | after Nov 11 |`;
+        const w = world(FREE.replace("| Start the Build on Nov 11 | after Nov 11 |", row), { P44: hold(B) });
+        const step = cell === "waits" ? STEP : `Reopened 2026-11-11: Nov 11 has come. Start once there is ${words}`;
+        expect(w.run(STALL, reopen(w, "P44", { "Waits for": "", "Next step": step }))).toEqual(not("its Waits for or Next step speaks of an approval, a hold or a go-ahead"));
         expect(w.files["state/notes/P44.md"]).toBeUndefined();
       }
     }
     // The real P44 row: its Next step says Hold.
     const w = world(PENDING, { P44: hold(B) });
-    expect(w.run(STALL, reopen(w, "P44", { "Next step": "x" }))).toEqual(not("its Waits for or Next step speaks of an approval, a hold or a go-ahead"));
+    expect(w.run(STALL, reopen(w, "P44"))).toEqual(not("its Waits for or Next step speaks of an approval, a hold or a go-ahead"));
     for (const words of ["after P33", "household chores", "behold the county", "Nov 11"]) expect(NEVER.test(words)).toBe(false);
     // A row whose cells can't be told apart safely is never lent.
     const pipe = world(FREE.replace("Start the Build on Nov 11", "Start \\| wait"), { P44: hold(B) });
@@ -246,40 +351,43 @@ describe("a held row and the stall check, with the lend on (tests only, for the 
     expect(pipe.run(STALL, reopen(pipe, "P44"))).toEqual(not("its row can't be read safely"));
   });
 
-  test("a wait on another item clears only with an expect, earlier in the request, that the item is done", () => {
+  test("a wait on other items clears only when every one of them is expected done earlier in the request", () => {
     expect(namedItems("after P33", "P44")).toEqual(["P33"]);
     expect(namedItems("after p33 and D2.", "P44")).toEqual(["P33", "D2"]);
     expect(namedItems("P44 itself, on Nov 11", "p44")).toEqual([]);
-    const AFTER = FREE.replace("| Start the Build on Nov 11 | Nov 11 |", "| Start the Build | after P33 |");
-    const set = { "Waits for": "", "Next step": "Reopened: P33 is done. Start the Build" };
-    const blocked = not("its wait names P33, and no expect earlier in the request holds that P33 is done");
+    const AFTER = FREE.replace("| Start the Build on Nov 11 | after Nov 11 |", "| Start the Build | after P33 |");
+    const set = { "Waits for": "", "Next step": "Reopened 2026-11-11: P33 is done. Start the Build" };
+    const blocked = (id: string) => not(`its wait names ${id}, and no expect earlier in the request holds that ${id} is done`);
     // P44 waits "after P33", P33 open: refused, with or without an expect.
     let w = world(AFTER, { P44: hold(B) });
-    expect(w.run(STALL, reopen(w, "P44", set))).toEqual(blocked);
-    expect(w.run(STALL, [want("P33", { state: "open" }), ...reopen(w, "P44", set)])).toEqual(blocked);
+    expect(w.run(STALL, reopen(w, "P44", set))).toEqual(blocked("P33"));
+    expect(w.run(STALL, [want("P33", { state: "open" }), ...reopen(w, "P44", set)])).toEqual(blocked("P33"));
     expect(w.run(STALL, [want("P33", { state: "done" }), ...reopen(w, "P44", set)])).toEqual({ state: "conflict", reason: "expect P33: it isn't in Done" });
-    // Rewriting the wait is the same rule as clearing it.
-    expect(w.run(STALL, reopen(w, "P44", { "Waits for": "after P33, then Nov 20" }))).toEqual(blocked);
-    // Only the Next step: the wait stays as it is, so no expect is needed.
-    expect(w.run(STALL, reopen(w, "P44", { "Next step": "Start the Build once P33 is done" })).state).toBe("ok");
     // P33 done: without the expect, still refused; expected done, allowed.
     w = world(AFTER, { P44: hold(B) });
     expect(w.run("cain", [{ op: "row-close", item: "P33", evidence: "landed" }]).state).toBe("ok");
-    expect(w.run(STALL, reopen(w, "P44", set))).toEqual(blocked);
+    expect(w.run(STALL, reopen(w, "P44", set))).toEqual(blocked("P33"));
     expect(w.run(STALL, [want("P33", { state: "done" }), ...reopen(w, "P44", set)])).toMatchObject({ state: "ok", lent: [{ item: "P44", holder: B }] });
-    expect(w.row("P44")).toContain("| Reopened: P33 is done. Start the Build | |");
-    // A word that is no item can't be expected done: refused.
-    w = world(FREE.replace("| Start the Build on Nov 11 | Nov 11 |", "| Start the Build | after Z9 |"), { P44: hold(B) });
-    expect(w.run(STALL, [want("Z9", { state: "done" }), ...reopen(w, "P44", set)]).state).toBe("conflict");
-    expect(w.run(STALL, reopen(w, "P44", set))).toEqual(not("its wait names Z9, and no expect earlier in the request holds that Z9 is done"));
+    expect(w.row("P44")).toContain("| Reopened 2026-11-11: P33 is done. Start the Build | |");
+    // Two items named, P33 done and expected, D2 still open: refused for D2, with or without an expect of it.
+    const TWO = AFTER.replace("| after P33 |", "| after P33 and D2 |").replace("| P44 |", "| D2 | Second wait | Build | x | | y | Nov 11 |\n| P44 |");
+    w = world(TWO, { P44: hold(B) });
+    expect(w.run("cain", [{ op: "row-close", item: "P33", evidence: "landed" }]).state).toBe("ok");
+    expect(w.run(STALL, [want("P33", { state: "done" }), ...reopen(w, "P44", set)])).toEqual(blocked("D2"));
+    expect(w.run(STALL, [want("P33", { state: "done" }), want("D2", { state: "open" }), ...reopen(w, "P44", set)])).toEqual(blocked("D2"));
+    expect(w.run(STALL, [want("P33", { state: "done" }), want("D2", { state: "done" }), ...reopen(w, "P44", set)]).state).toBe("conflict");
+    // D2 done too and both expected: allowed.
+    expect(w.run("cain", [{ op: "row-close", item: "D2", evidence: "done" }]).state).toBe("ok");
+    expect(w.run(STALL, [want("P33", { state: "done" }), ...reopen(w, "P44", set)])).toEqual(blocked("D2"));
+    expect(w.run(STALL, [want("P33", { state: "done" }), want("D2", { state: "done" }), ...reopen(w, "P44", set)]).state).toBe("ok");
   });
 
-  test("a sole row written in lower case, with a hold: refused, the same with the lend on or off, nothing changed", () => {
+  test("a sole row written in lower case, with a hold: refused, marked or not, nothing changed", () => {
     const lower = FREE.replace("| P44 |", "| p44 |");
-    for (const lend of [true, false]) {
-      const w = world(lower, { P44: hold(B) }, lend);
+    for (const keyed of [true, false]) {
+      const w = world(lower, { P44: hold(B) }, keyed);
       const base = rowHash(openRow(lower, "p44")!);
-      const p = w.run(STALL, [want("P44", { hash: base }), { op: "row", item: "P44", base, set: { "Waits for": "" } }]);
+      const p = w.run(STALL, [want("P44", { hash: base }), { op: "row", item: "P44", base, set: { "Waits for": "", "Next step": STEP } }]);
       expect(p.state).toBe("refused");
       expect((p as any).reason).toStartWith(`P44 is held by ${B}`);
       expect(w.files).toEqual({ [P]: lower });
@@ -304,41 +412,46 @@ describe("a held row and the stall check, with the lend on (tests only, for the 
     ]);
   });
 
-  test("end to end: a request that waited behind one of Cain's jobs still tells him when it goes through", () => {
+  test("end to end: a marked request that waits behind one of Cain's jobs is planned again unmarked, so the lend is refused", () => {
     const r = rig({ [P]: FREE });
-    r.cfg.lend = true;
+    ensureStallKey(r.cfg);
     r.cain({ id: "cain-take-44", ops: [take("P44", "his Start tap")] });
     r.cain({ id: "cain-job-33", ops: [{ ...take("P33", "his Start tap"), job: "build one" }] });
     cycle(r.cfg);
     const base = rowHash(openRow(FREE, "P44")!);
-    r.inbox(["1.json", { id: "stall-wait-0001", from: STALL, ops: [take("P33", "nightly stall check"), want("P44", { hash: base }), { op: "row", item: "P44", base, set: { "Waits for": "" } }] }]);
+    r.inboxRaw("1.json", marked(stallReq("stall-20261111T081700-001", [take("P33", "nightly stall check"), want("P44", { hash: base }),
+      { op: "row", item: "P44", base, set: { "Waits for": "", "Next step": STEP } }]), readStallKey(r.cfg)));
     cycle(r.cfg);
-    expect(r.states("stall-wait-0001")).toEqual(["waiting"]);
-    expect(r.relayed()).not.toContain("nightly stall check changed");
+    expect(r.states("stall-20261111T081700-001")).toEqual(["waiting"]);
     r.cain({ id: "cain-job-done", ops: [{ op: "release", item: "P33" }] });
     cycle(r.cfg);
-    expect(r.states("stall-wait-0001")).toEqual(["waiting", "done"]);
-    expect(r.relayed().match(/The nightly stall check changed P44, which you hold \(request stall-wait-0001\)/g)).toHaveLength(1);
+    expect(r.states("stall-20261111T081700-001")).toEqual(["waiting", "refused"]);
+    expect(openRow(r.upstream(P)!, "P44")).toBe(openRow(FREE, "P44"));
+    expect(r.relayed()).not.toContain("nightly stall check changed");
   }, 30_000);
 
   test("end to end: the keeper applies it, keeps Cain's hold, notes it, and tells him once", () => {
     const r = rig({ [P]: FREE });
-    r.cfg.lend = true;
+    ensureStallKey(r.cfg);
     r.cain({ id: "cain-take-44", ops: [take("P44", "his Start tap")] });
     cycle(r.cfg);
     const base = rowHash(openRow(FREE, "P44")!);
-    const ops = [want("P44", { hash: base }), want("P33", { state: "open" }), { op: "row", item: "P44", base, set: { "Waits for": "", "Next step": "Reopened 2026-11-11: Nov 11 has come. Start the Build" } }];
-    r.inbox(["1.json", { id: "stall-20261111T081700-001", from: STALL, ops }]);
+    const ops = [want("P44", { hash: base }), want("P33", { state: "open" }), { op: "row", item: "P44", base, set: { "Waits for": "", "Next step": STEP } }];
+    r.inboxRaw("1.json", marked(stallReq("stall-20261111T081700-001", ops), readStallKey(r.cfg)));
     expect(cycle(r.cfg)).toEqual({ applied: 1, ok: true });
     expect(r.states("stall-20261111T081700-001")).toEqual(["done"]);
-    expect(openRow(r.upstream(P)!, "P44")).toContain("| Reopened 2026-11-11: Nov 11 has come. Start the Build | |");
+    expect(openRow(r.upstream(P)!, "P44")).toContain(`| ${STEP} | |`);
     expect(r.upstream("state/notes/P44.md")).toContain("The nightly stall check changed this row (request stall-20261111T081700-001)");
     expect(r.holds().P44).toMatchObject({ holder: "cain" });
     expect(r.relayed().match(/The nightly stall check changed P44, which you hold \(request stall-20261111T081700-001\)/g)).toHaveLength(1);
-    // The same edit again: the row moved on, so the expect stops it and Cain hears nothing more.
-    r.inbox(["2.json", { id: "stall-20261112T081700-001", from: STALL, ops }]);
+    // The same edit again under a new id: the row moved on, so the expect stops it and Cain hears nothing more.
+    r.inboxRaw("2.json", marked(stallReq("stall-20261111T081700-002", ops), readStallKey(r.cfg)));
     cycle(r.cfg);
-    expect(r.states("stall-20261112T081700-001")).toEqual(["conflict"]);
+    expect(r.states("stall-20261111T081700-002")).toEqual(["conflict"]);
+    // The same file again, as it was: its id was used.
+    r.inboxRaw("3.json", marked(stallReq("stall-20261111T081700-001", ops), readStallKey(r.cfg)));
+    cycle(r.cfg);
+    expect(r.states("stall-20261111T081700-001")).toEqual(["done", "rejected"]);
     expect(r.relayed().match(/nightly stall check/g)).toHaveLength(1);
   }, 30_000);
 });

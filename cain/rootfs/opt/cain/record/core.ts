@@ -8,7 +8,7 @@
 // keeper owns the list of holds (state/holds.json); requests change it only through
 // take, pass and release. Anyone may file a note on any item (state/notes/<item>.md,
 // also the keeper's own), so his words always reach its holder.
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { SURFACE_FILE, lineProblem, surfaceLines } from "../surface/export/lib.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
@@ -858,24 +858,55 @@ export type PlanContext = {
   link?: LinkRecords;     // the link's records, for his answers and taps (commitments); null: unreadable
   relink?: () => LinkRecords;   // read the link's records again (a tap logged after the round's read)
   storeSeen?: StoreSeen | null; // what the keeper last saw of the commitments store (its /data state)
-  lend?: boolean;         // tests only: plan as if LEND_ON were true. The App never sets it.
+  keyed?: boolean;        // main.ts: this inbox request is from the stall check and carries its good mark (stallMark)
 };
 // The nightly stall check (build-and-ship design, section 8) runs outside every session, so it can't
-// wait for a holder. Once switched on, it alone may change a row someone else holds, and only this
-// much: the Waits for and Next step cells, in a request that first expects that row's hash, once per
-// row per request, never when either cell speaks of an approval, a hold or a go-ahead, and never
-// clearing a wait on another item unless the same request first expects that item done.
+// wait for a holder. It alone may change a row someone else holds, and only this much: the one edit
+// it makes when a dated or item wait has come due (the reopen form below), in a request that first
+// expects that row's hash, once per row per request, never when either cell speaks of an approval, a
+// hold or a go-ahead, and never clearing a wait on another item unless the same request first expects
+// that item done.
 //
-// LEND_ON is false: no request is lent a row. A request's from is taken as said, and the inbox is
-// shared by every laptop session and Dane's page, so nothing here tells the real stall check from a
-// writer that only names it. The lend waits for a later piece that binds that identity to a source
-// only the stall check can use. Until then a request from that name is refused on a held row exactly
-// as any other sender is. The expect op is on regardless.
-export const LEND_ON = false;
+// The lend is bound to a key only the stall check holds. A request's from is taken as said, and the
+// inbox is shared by every laptop session and Dane's page, so the name alone proves nothing: the lend
+// is given only when main.ts finds the request's mark good (stallMark) and plans it with keyed set. A
+// request that writes that from value without a good mark is planned as any other sender's.
 export const STALL = "laptop:stall-check";
 // Fail closed: anywhere in Waits for or Next step, any case, at a word boundary. Accepts false refusals.
 export const NEVER = /\b(approv|hold|go-ahead)/i;
+// The waits the stall check reopens, as its own AFTER_DATE and AFTER_ITEMS read them (stall_check.py):
+// "after 2026-12-21", "after Dec 21", "after Dec 21, 2026", "after P33", "after P33, P40 and D2".
+// Any other wait is never lent, whatever words it holds.
+const S_MONTH = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const S_DATE = `(?:\\d{4}-\\d\\d-\\d\\d|${S_MONTH}\\.? \\d{1,2}(?:,? \\d{4})?)`;
+const S_ITEM = "[A-Za-z]{1,8}\\d{1,6}";
+export const SAFE_WAIT = new RegExp(`^after (?:${S_DATE}|${S_ITEM}(?:(?:, | and | \\+ )${S_ITEM})*)\\.?$`, "i");
+// The Next step it writes: "Reopened <its date>: <why>. <the step as it stood, word for word>".
+const REOPENED = /^Reopened (\d{4}-\d\d-\d\d): /;
 const LENDABLE = ["Waits for", "Next step"];
+
+// The stall check's mark: the request file as it wrote it (json.dumps, indent 1), then before its closing
+// brace one more member, ,\n "mark": "v1:<hex>", where hex is HMAC-SHA256 under its key of MARK_CONTEXT, a
+// new line and the file's text without that member (ending "\n}"). Signed as bytes, so nothing is
+// re-serialized: Python and the keeper hash the same text. "none": no mark member at the end; "bad": a
+// mark that doesn't match, an empty key, or a request id that isn't one of its own from the last 36 hours
+// (stall-YYYYMMDDTHHMMSS-NNN, UTC), so an old marked file can't be sent again under a new name.
+export const MARK_CONTEXT = "harness-stall-check-v1";
+const MARKED = /^([\s\S]*),\n "mark": "v1:([0-9a-f]{64})"\n\}\n?$/;
+export const MARK_WINDOW_MS = 36 * 3_600_000;
+export function stallMark(raw: string, key: string, id: string, at: Date): "none" | "good" | "bad" {
+  const m = MARKED.exec(raw);
+  if (!m) return /"mark"\s*:/.test(raw) ? "bad" : "none";
+  const k = key.trim();
+  if (!k) return "bad";
+  const want = createHmac("sha256", k).update(`${MARK_CONTEXT}\n${m[1]}\n}`, "utf8").digest();
+  const got = Buffer.from(m[2], "hex");
+  if (got.length !== want.length || !timingSafeEqual(got, want)) return "bad";
+  const t = /^stall-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)-\d{3}$/.exec(id);
+  if (!t) return "bad";
+  const when = Date.UTC(+t[1], +t[2] - 1, +t[3], +t[4], +t[5], +t[6]);
+  return when <= at.getTime() + 10 * 60_000 && at.getTime() - when <= MARK_WINDOW_MS ? "good" : "bad";
+}
 // Words in a Waits for that may name another item (P33, d2): any word with a letter and a digit.
 // A word that is no item at all can't be expected done, so it refuses too: false refusals, never a
 // cleared dependency.
@@ -890,18 +921,25 @@ export function namedItems(waits: string, self: string): string[] {
 // Why the stall check may not be lent this row, or null when it may. Only for that sender, with the
 // lend on, on a row someone else holds.
 function lendProblem(o: { item: string; base: string; set: Record<string, string> }, expected: string | undefined,
-  done: Set<string>, already: boolean, pending: string | null): string | null {
+  done: Set<string>, already: boolean, pending: string | null, today: string): string | null {
   if (already) return "one change of a lent row a request";
-  if (!Object.keys(o.set).every((k) => LENDABLE.includes(k))) return "only Waits for and Next step";
+  const keys = Object.keys(o.set);
+  if (!keys.every((k) => LENDABLE.includes(k)) || keys.length !== 2) return "only its reopen: Waits for emptied and Next step prefixed";
   if (expected !== o.base) return "no expect of the row's hash, equal to the op's base, before it";
   const waits = openCell(pending, o.item, "Waits for"), next = openCell(pending, o.item, "Next step");
   if (waits === null || next === null || openAnyCase(pending, o.item).length !== 1) return "its row can't be read safely";
   if (NEVER.test(waits) || NEVER.test(next)) return "its Waits for or Next step speaks of an approval, a hold or a go-ahead";
-  if ("Waits for" in o.set && o.set["Waits for"] !== waits) {
-    for (const id of namedItems(waits, o.item))
-      if (!done.has(id) || openAnyCase(pending, id).length || !inDone(pending, id))
-        return `its wait names ${id}, and no expect earlier in the request holds that ${id} is done`;
-  }
+  if (!SAFE_WAIT.test(waits.trim())) return "its Waits for isn't a wait the stall check reopens (after a date, or after named items)";
+  const step = o.set["Next step"], r = REOPENED.exec(step);
+  if (o.set["Waits for"] !== "" || !r) return "only its reopen: Waits for emptied and Next step prefixed";
+  if (Math.abs(Date.parse(`${r[1]}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) > 86_400_000)
+    return `its reopen is dated ${r[1]}, not today`;
+  const kept = next.trim();
+  if (kept && !(step.endsWith(` ${kept}`) && step.length > kept.length + r[0].length)) return "its reopen doesn't keep the Next step word for word";
+  if (NEVER.test(kept ? step.slice(0, step.length - kept.length) : step)) return "its reopen's reason speaks of an approval, a hold or a go-ahead";
+  for (const id of namedItems(waits, o.item))
+    if (!done.has(id) || openAnyCase(pending, id).length || !inDone(pending, id))
+      return `its wait names ${id}, and no expect earlier in the request holds that ${id} is done`;
   return null;
 }
 
@@ -954,7 +992,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   const released = new Set<string>();                 // items with a commitment his tap released in this request
   const expected = new Map<string, string>();        // row hashes an expect op of this request has checked
   const expectedDone = new Set<string>();             // items an expect op of this request found done
-  const lendOn = LEND_ON || ctx.lend === true;
+  const lendOn = ctx.keyed === true;
   const lentOnce = new Set<string>();                 // rows lent once in this request: never again in it
   const lent: { item: string; holder: string }[] = [];
   const gates: { c: string; item: string; gate: string }[] = [];   // gate-closed evidence used here, judged on the final record
@@ -1132,7 +1170,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       let lend = false;
       if (h && h.holder !== sender) {
         const why = lendOn && sender === STALL
-          ? (o.op === "row" ? lendProblem(o, expected.get(id), expectedDone, lentOnce.has(id), before) : `only a row op`)
+          ? (o.op === "row" ? lendProblem(o, expected.get(id), expectedDone, lentOnce.has(id), before, dayOf(at, ctx.tz)) : `only a row op`)
           : "";
         if (why !== null) return refused(why ? `${heldBy(id)}; not lent to the stall check: ${why}` : heldBy(id));
         lend = true;
