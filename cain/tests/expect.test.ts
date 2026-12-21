@@ -114,6 +114,19 @@ describe("expect", () => {
     expect(w.run(A, [want("P44", { hash: rowHash(openRow(lower, "p44")!).toUpperCase() }), want("p44", { state: "open" }), note("P33")]).state).toBe("ok");
   });
 
+  test("the hash is of the line as it stands, trailing spaces included: the hash from before they came is stale", () => {
+    const w = world(PENDING, { P44: hold(B) });
+    const old = reopen(w, "P44");
+    w.files[P] = w.files[P].replace("| Nov 11 |\n\n## Done", "| Nov 11 |  \n\n## Done");
+    expect(w.row("P44").endsWith("|  ")).toBe(true);
+    expect(w.run(A, [want("P44", { hash: (old[0] as any).hash }), note("P33")])).toEqual({ state: "conflict", reason: "expect P44: its row changed since it was read" });
+    expect(w.run(STALL, old).state).toBe("conflict");
+    expect(w.run(A, [want("P44", { hash: w.base("P44") }), note("P33")]).state).toBe("ok");
+    // The lend reads the same line: the current hash lends, and the edit lands on that row.
+    expect(w.run(STALL, reopen(w, "P44"))).toMatchObject({ state: "ok", lent: [{ item: "P44", holder: B }] });
+    expect(w.row("P44")).toContain("| Reopened 2026-11-11: P33 is closed. Start the Build | |");
+  });
+
   test("alone it is a request that changes nothing; anyone may send one, held item or not", () => {
     const w = world(PENDING, { P33: hold(B) });
     expect(w.run(A, [want("P33", { state: "open" })])).toEqual({ state: "rejected", reason: "changes nothing" });

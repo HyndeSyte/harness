@@ -379,9 +379,12 @@ export function openRow(text: string | null, id: string): string | null {
 
 // The open rows whose ID is this one in any case (P44 and p44 are one item to a request). Only expect
 // and the stall check's lend read rows this way; the other ops look a row up as they always did.
+// Each line is as it stands, less only its line ending: what rowHash is taken of (openRows trims more).
 export function openAnyCase(text: string | null, id: string): string[] {
   const out: string[] = [], want = id.toUpperCase();
-  for (const [k, lines] of openRows(text)) if (k.toUpperCase() === want) out.push(...lines);
+  const d = text === null ? null : parsePending(text);
+  if (d?.open) for (let i = d.open.body; i < d.open.end; i++)
+    if (cells(d.lines[i])[0].toUpperCase() === want) out.push(d.lines[i].replace(/\r$/, ""));
   return out;
 }
 
