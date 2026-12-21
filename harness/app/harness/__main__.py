@@ -86,7 +86,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         if os.path.exists(path + migrate.SWAP_MARKER):
             raise migrate.SwapRefused(f"a restore swap couldn't finish ({type(e).__name__})") from e
     ledger = Ledger(path)
-    # 0.30.0: what goes out is noted beside the ledger, apart from it (outward.py)
+    # 0.29.0: what goes out is noted beside the ledger, apart from it (outward.py)
     sent = outward.Record(os.path.join(data_dir, outward.NAME))
     transport = UrllibTransport()
     # Discord, through Cain: cards go to Cain's link, which shows them when Cain says;
@@ -357,7 +357,7 @@ def main() -> int:
     scrub_environment()
     os.umask(0o077)            # the ledger holds his words: owner-only files
     configure_logging()
-    report.count_errors()      # 0.30.0: error lines counted for GET /report
+    report.count_errors()      # 0.29.0: error lines counted for GET /report
     log = logging.getLogger("harness")
     data_dir = os.environ.get("HARNESS_DATA", "/data")
     port = int(os.environ.get("HARNESS_PORT", "8099"))

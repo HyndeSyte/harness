@@ -497,7 +497,7 @@ class Inbox:
         # hears it through the link's answer route; never queued.
         self.refusing = refusing
         self.beat_at: float | None = None    # the controller loop's last turn; None: not yet
-        self.reporter = report.Reporter()    # 0.30.0: GET /report, for the Keeper App (report.py)
+        self.reporter = report.Reporter()    # 0.29.0: GET /report, for the Keeper App (report.py)
         self.migration: dict = {}            # twelfth round: the ledger waiting for its move (migrate.waiting_summary)
         self.degraded = ""                   # thirteenth round: why it started without its records, or ""
         self.storage = ""                    # twenty-fifth round: taps' progress can't be saved anywhere, or ""
@@ -1271,7 +1271,7 @@ def _handler(inbox: Inbox, wait_s: float):
             return self._reply(200, h.result)
 
         def do_GET(self):
-            if self.path == "/report":       # 0.30.0: version, build and counts; no key (report.py)
+            if self.path == "/report":       # 0.29.0: version, build and counts; no key (report.py)
                 return self._reply(200, inbox.reporter.report(inbox))
             if self.path != "/health":
                 return self._reply(404, {"status": "not found"})

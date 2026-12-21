@@ -220,7 +220,7 @@ class Outbox:
         # made (attempt token -> when), so a wall clock step can't lapse a live send or keep a dead one; a mark from
         # another run is taken back at the start anyway, and one with no reading here falls back to the ledger's time.
         self._inflight: dict[str, float] = {}
-        self.record = None               # 0.30.0: the outward record (outward.py), set at the start; None: none kept
+        self.record = None               # 0.29.0: the outward record (outward.py), set at the start; None: none kept
 
     # Twentieth round: the fixed card for a refusal: fixed words only, no quoted message and nothing the model or a
     # calendar wrote, checked in tests against every label the link knows (refused_spans), so it can't be refused.
@@ -1008,7 +1008,7 @@ class Outbox:
 
     def _deliver(self, chat_id: int, text: str, buttons, kind: str | None = None,
                  expires: str | None = None, op: str | None = None, after=None, mark: str | None = None) -> int:
-        """0.30.0: a row's send is noted in the outward record (outward.py) under its operation id (`mark` when the
+        """0.29.0: a row's send is noted in the outward record (outward.py) under its operation id (`mark` when the
         send itself carries none), before it goes and with its outcome. A row the record already shows sent is not
         sent again: its message id is answered from the record, as the link would for a repeated operation."""
         key = op or mark

@@ -1,4 +1,4 @@
-"""What this build says about itself, for the Keeper App (0.30.0): GET /report on the handover port (the
+"""What this build says about itself, for the Keeper App (0.29.0): GET /report on the handover port (the
 internal App network only, no key). The version and build id this process runs, and cheap counts to compare
 before and after an install. Numbers and fixed words only: no message, name, address or reason text.
 

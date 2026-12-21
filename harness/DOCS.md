@@ -1826,7 +1826,7 @@ applied until you approve it on its card (15 minutes to tap). An install paired 
 *Reset* in the panel (type `RESET`) forgets the keys and the owner; the ledger
 stays. Uninstalling the add-on also starts over, and deletes the ledger.
 
-## What it tells the Keeper App (0.30.0)
+## What it tells the Keeper App (0.29.0)
 
 `GET /report` on port 8098 (the internal App network only, no key): the version and build id running, and a few
 counts. Numbers and fixed words only. The Keeper App (0.2.0) reads and logs it; nothing else is done with it yet.
@@ -1834,7 +1834,7 @@ counts. Numbers and fixed words only. The Keeper App (0.2.0) reads and logs it; 
 **The outward record.** Each message to you and each calendar write or delete is noted in `/data/outward.jsonl`
 before it goes and with its outcome: an id, a time, an outcome, never text or an address. When the ledger alone
 is set back, a message the file shows sent is not sent again. That holds only for versions that read the file,
-0.30.0 and later; with 0.28.10 or earlier put back, Cain's own check for a repeated send is the only guard, as
+0.29.0 and later; with 0.28.10 or earlier put back, Cain's own check for a repeated send is the only guard, as
 before. A Home Assistant restore of the whole App sets this file back too. A line that can't be read is ignored
 and counted, and a file that can't be written never stops a send.
 

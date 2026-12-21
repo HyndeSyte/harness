@@ -1,4 +1,4 @@
-"""0.30.0: the outward record (outward.py) and the report for the Keeper App (report.py)."""
+"""0.29.0: the outward record (outward.py) and the report for the Keeper App (report.py)."""
 import json
 import logging
 import threading

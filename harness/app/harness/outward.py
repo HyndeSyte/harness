@@ -1,8 +1,8 @@
-"""Outward actions, recorded apart from the ledger (0.30.0).
+"""Outward actions, recorded apart from the ledger (0.29.0).
 
 What Harness sends out (a message to him through Cain's link, a write or delete on a calendar) is noted in one
 append-only file beside the ledger, before it goes and again with its outcome. Nothing that rewinds or swaps the
-ledger rewinds it, and every version from 0.30.0 reads its one line shape (FORMAT): there a message it shows sent
+ledger rewinds it, and every version from 0.29.0 reads its one line shape (FORMAT): there a message it shows sent
 is not sent again (Outbox._deliver asks here first). Earlier versions don't read it; the link's own check stands.
 
 A line: {"f": 1, "at": <seconds>, "key": ..., "kind": "message"|"google"|"caldav", "state": ..., "ref": ...}.
