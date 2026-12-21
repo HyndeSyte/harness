@@ -191,6 +191,13 @@ describe("the record for Cain shows the effective cap and the grants", () => {
     mkdirSync(join(t.dir, "home"), { recursive: true });
     const cli = (...a: string[]) => spawnSync("bun", [join(import.meta.dir, "../rootfs/opt/cain/review/cli.ts"), ...a], { encoding: "utf8", env });
     expect(cli("status", "k-4").stdout).toContain("pr-46: round 4 of 5, 2 granted by Dane on Nov 21 (fix-only)");
+    // spend counts a change as open by the wall clock (a round in the last 30 days), as the live runner does
+    // with its own clock; so the rounds' times move to now (the grants keep theirs), or this fails a month on.
+    const shift = Date.now() - NOW.getTime();
+    const rf = JSON.parse(readFileSync(t.cfg.roundsFile, "utf8"));
+    for (const c of Object.values(rf.changes) as { rounds?: { at: string }[] }[])
+      for (const x of c.rounds ?? []) x.at = new Date(Date.parse(x.at) + shift).toISOString();
+    writeFileSync(t.cfg.roundsFile, JSON.stringify(rf));
     expect(cli("spend").stdout).toContain("pr-46: 4 of 5 rounds (2 granted by Dane on Nov 21)");
   });
 });
