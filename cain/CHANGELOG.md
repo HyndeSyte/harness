@@ -2,7 +2,7 @@
 
 ## 0.33.0
 
-- The nightly check that reopens stalled items can now prove who it is, so it can be switched on. The record keeper makes a key of its own on its first start with this version, and lends an item someone is working on only to a change signed with that key. Anything else that merely uses the check's name is treated like any other sender. Nothing changes until that key is also given to the nightly check, which is a separate step.
+- The nightly check that reopens stalled items can now prove who it is, so it can be switched on. The record keeper makes a key of its own on its first start with this version, and lends an item someone is working on only to a change signed with that key. Anything else that uses the check's name without that key is refused. Nothing changes until that key is also given to the nightly check, which is a separate step.
 - What the check may do to such an item is narrower than before: only the one change it is built to make, when an item waited for a date that has come or for other items that are all done. It empties the wait and puts a dated line in front of the next step, keeping the old step word for word. Any other wait, however it is worded, is never touched.
 - Your morning message says once that the check did not run, when it is switched on and left no report, and never repeats a night's lines on a later morning.
 

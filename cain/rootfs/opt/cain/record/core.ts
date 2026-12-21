@@ -880,9 +880,36 @@ export const NEVER = /\b(approv|hold|go-ahead)/i;
 const S_MONTH = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
 const S_DATE = `(?:\\d{4}-\\d\\d-\\d\\d|${S_MONTH}\\.? \\d{1,2}(?:,? \\d{4})?)`;
 const S_ITEM = "[A-Za-z]{1,8}\\d{1,6}";
-export const SAFE_WAIT = new RegExp(`^after (?:${S_DATE}|${S_ITEM}(?:(?:, | and | \\+ )${S_ITEM})*)\\.?$`, "i");
-// The Next step it writes: "Reopened <its date>: <why>. <the step as it stood, word for word>".
-const REOPENED = /^Reopened (\d{4}-\d\d-\d\d): /;
+const S_JOIN = "(?:, | and | \\+ )";
+const AFTER_DATE = new RegExp(`^after (${S_DATE})\\.?$`, "i");
+const AFTER_ITEMS = new RegExp(`^after (${S_ITEM}(?:${S_JOIN}${S_ITEM})*)\\.?$`, "i");
+export const SAFE_WAIT = { test: (w: string) => AFTER_DATE.test(w) || AFTER_ITEMS.test(w) };
+// The Next step it writes: "Reopened <its date>: <why>." then, when the row had one, a space and the step
+// as it stood, word for word.
+const REOPENED = /^Reopened (\d{4}-\d\d-\d\d): ([^|]{1,300})\.$/;
+
+// A day as the open list writes it, as stall_check.py's read_day reads it: "2026-12-21", or "Dec 21",
+// "Dec 21, 2026". With no year: the latest such day not after today (past), else the first on or after
+// since when that is known, else the one nearest today. null when it isn't a real day.
+const DAY_WORDS = new RegExp(`^(${S_MONTH})\\.? (\\d{1,2})(?:,? (\\d{4}))?$`, "i");
+function realDay(y: number, m: number, d: number): string | null {
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return y >= 1 && t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d ? t.toISOString().slice(0, 10) : null;
+}
+const dayGap = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`));
+export function readDay(text: string, today: string, since: string | null = null, past = false): string | null {
+  const s = text.trim(), iso = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s);
+  if (iso) return realDay(+iso[1], +iso[2], +iso[3]);
+  const m = DAY_WORDS.exec(s);
+  if (!m) return null;
+  const mo = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1, d = +m[2];
+  if (m[3]) return realDay(+m[3], mo, d);
+  const y = +today.slice(0, 4);
+  const near = [y - 1, y, y + 1].map((n) => realDay(n, mo, d)).filter((x): x is string => x !== null);
+  if (past) return near.filter((x) => x <= today).at(-1) ?? null;
+  if (since) return near.find((x) => x >= since) ?? null;
+  return [...near].sort((a, b) => dayGap(a, today) - dayGap(b, today))[0] ?? null;
+}
 const LENDABLE = ["Waits for", "Next step"];
 
 // The stall check's mark: the request file as it wrote it (json.dumps, indent 1), then before its closing
@@ -892,6 +919,8 @@ const LENDABLE = ["Waits for", "Next step"];
 // mark that doesn't match, an empty key, or a request id that isn't one of its own from the last 36 hours
 // (stall-YYYYMMDDTHHMMSS-NNN, UTC), so an old marked file can't be sent again under a new name.
 export const MARK_CONTEXT = "harness-stall-check-v1";
+// Its request ids: no other request may use one (main.ts), so none can be spent before the check sends it.
+export const STALL_ID = /^stall-\d{8}T\d{6}-\d{3}$/;
 const MARKED = /^([\s\S]*),\n "mark": "v1:([0-9a-f]{64})"\n\}\n?$/;
 export const MARK_WINDOW_MS = 36 * 3_600_000;
 export function stallMark(file: string, key: string, id: string, at: Date): "none" | "good" | "bad" {
@@ -929,17 +958,26 @@ function lendProblem(o: { item: string; base: string; set: Record<string, string
   const waits = openCell(pending, o.item, "Waits for"), next = openCell(pending, o.item, "Next step");
   if (waits === null || next === null || openAnyCase(pending, o.item).length !== 1) return "its row can't be read safely";
   if (NEVER.test(waits) || NEVER.test(next)) return "its Waits for or Next step speaks of an approval, a hold or a go-ahead";
-  if (!SAFE_WAIT.test(waits.trim())) return "its Waits for isn't a wait the stall check reopens (after a date, or after named items)";
-  const step = o.set["Next step"], r = REOPENED.exec(step);
+  // The reopen form, exactly: the wait emptied, a real day near today, a reason, the old step word for word.
+  const step = o.set["Next step"], kept = next.trim();
+  const head = kept ? (step.endsWith(`. ${kept}`) ? step.slice(0, step.length - kept.length - 1) : "") : step;
+  const r = REOPENED.exec(head);
   if (o.set["Waits for"] !== "" || !r) return "only its reopen: Waits for emptied and Next step prefixed";
-  if (Math.abs(Date.parse(`${r[1]}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) > 86_400_000)
-    return `its reopen is dated ${r[1]}, not today`;
-  const kept = next.trim();
-  if (kept && !(step.endsWith(` ${kept}`) && step.length > kept.length + r[0].length)) return "its reopen doesn't keep the Next step word for word";
-  if (NEVER.test(kept ? step.slice(0, step.length - kept.length) : step)) return "its reopen's reason speaks of an approval, a hold or a go-ahead";
-  for (const id of namedItems(waits, o.item))
-    if (!done.has(id) || openAnyCase(pending, id).length || !inDone(pending, id))
-      return `its wait names ${id}, and no expect earlier in the request holds that ${id} is done`;
+  if (!realDay(+r[1].slice(0, 4), +r[1].slice(5, 7), +r[1].slice(8)) || dayGap(r[1], today) > 86_400_000) return `its reopen is dated ${r[1]}, not today`;
+  if (NEVER.test(r[2])) return "its reopen's reason speaks of an approval, a hold or a go-ahead";
+  // Only a wait it reopens, and only once it has come: the keeper reads the wait itself.
+  const w = waits.trim(), byDate = AFTER_DATE.exec(w), byItems = AFTER_ITEMS.exec(w);
+  if (byDate) {
+    const since = openCell(pending, o.item, "Since" as RowField);
+    const day = readDay(byDate[1], today, since === null ? null : readDay(since, today, null, true));
+    if (!day || day > today) return `its wait's day ${day ? `(${day}) hasn't come` : "can't be read"}`;
+  } else if (byItems) {
+    const ids = byItems[1].split(new RegExp(S_JOIN, "i")).map((x) => x.toUpperCase());
+    if (ids.includes(o.item.toUpperCase())) return "its wait names the item itself";
+    for (const id of ids)
+      if (!done.has(id) || openAnyCase(pending, id).length || !inDone(pending, id))
+        return `its wait names ${id}, and no expect earlier in the request holds that ${id} is done`;
+  } else return "its Waits for isn't a wait the stall check reopens (after a date, or after named items)";
   return null;
 }
 

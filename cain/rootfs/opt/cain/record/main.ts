@@ -12,7 +12,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, chownSync, chmodSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { parseRequest, plan, stallMark, STALL, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
+import { parseRequest, plan, stallMark, STALL, STALL_ID, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
   COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
@@ -101,32 +101,44 @@ function tree(cfg: Config): Tree {
     isDir: (p) => { const f = join(cfg.dir, p); return existsSync(f) && lstatSync(f).isDirectory(); } };
 }
 
-type Pending = { req?: Request; error?: string; local?: string; repoPath?: string; name: string; keyed?: boolean };
+// logId: the id its outcome is logged under, when that isn't its own (a request that may not spend its id).
+type Pending = { req?: Request; error?: string; local?: string; repoPath?: string; name: string; keyed?: boolean; logId?: string };
 
-function readRequest(file: string): { req?: Request; error?: string; body?: string } {
+function readRequest(file: string): { req?: Request; error?: string; body?: string; utf8?: boolean } {
   const st = lstatSync(file);
   if (!st.isFile()) return { error: "not a file" };
   if (st.size > MAX_RAW) return { error: "over 1 MB" };
-  const body = readFileSync(file, "utf8");
-  return { ...parseRequest(body), body };
+  const bytes = readFileSync(file);
+  // Whether the bytes are UTF-8 as written: a mark is checked only over text that decoded without a change.
+  let utf8 = true;
+  try { new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); } catch { utf8 = false; }
+  const body = bytes.toString("utf8");
+  return { ...parseRequest(body), body, utf8 };
 }
 
 const stallKeyFile = (cfg: Config) => cfg.stallKey ?? "/data/record-stall.key";
-// The stall check's key, read each round (a new one needs no restart). "" when there is none.
+// The stall check's key, read each round (a new one needs no restart): 64 hex characters, or "" when
+// there is none, or the file is anything else (a link, a cut-off write).
+const KEY_TEXT = /^[0-9a-f]{64}\n?$/;
 export function readStallKey(cfg: Config): string {
   try {
     const f = stallKeyFile(cfg), st = lstatSync(f);
-    return st.isFile() && st.size <= 256 ? readFileSync(f, "utf8").trim() : "";
+    if (!st.isFile() || st.size > 65) return "";
+    const t = readFileSync(f, "utf8");
+    return KEY_TEXT.test(t) ? t.trim() : "";
   } catch { return ""; }
 }
-// Made once, on the keeper's first start with this build: 32 random bytes as hex, root's alone. Nothing
-// is lent until the same key is set as the record repository's STALL_CHECK_KEY secret and the stall
-// check marks its requests with it.
+// Made on the keeper's first start with this build: 32 random bytes as hex, root's alone, written whole
+// to a temporary file and renamed into place, so a start cut short never leaves half a key. One that
+// can't be read as a key is made again (no request could have been marked with it). Nothing is lent
+// until the same key is set as the record repository's STALL_CHECK_KEY secret and the check marks with it.
 export function ensureStallKey(cfg: Config) {
-  const f = stallKeyFile(cfg);
-  if (existsSync(f)) return;
+  if (readStallKey(cfg)) return;
+  const f = stallKeyFile(cfg), tmp = `${f}.${process.pid}.new`;
   mkdirSync(dirname(f), { recursive: true });
-  writeFileSync(f, randomBytes(32).toString("hex") + "\n", { mode: 0o600, flag: "wx" });
+  rmSync(tmp, { force: true });
+  writeFileSync(tmp, randomBytes(32).toString("hex") + "\n", { mode: 0o600, flag: "wx" });
+  renameSync(tmp, f);
 }
 
 const jsonNames = (d: string) => readdirSync(d).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort();
@@ -146,17 +158,22 @@ function pending(cfg: Config): Pending[] {
   const inbox = join(cfg.dir, "inbox");
   const key = existsSync(inbox) ? readStallKey(cfg) : "", now = cfg.now?.() ?? new Date();
   if (existsSync(inbox) && linkFree(cfg, "inbox")) for (const name of jsonNames(inbox)) {
-    const { body, ...r } = readRequest(join(inbox, name));
-    let keyed = false;
+    const { body, utf8, ...r } = readRequest(join(inbox, name));
+    let keyed = false, logId: string | undefined;
     if (r.req && (r.req.from === "cain" || r.req.id.startsWith("cain-"))) r.error = "requests in inbox/ can't speak for Cain";
     else if (r.req?.kind === "note" && r.req.from !== "page") r.error = "notes come only from Dane's page";
-    else if (r.req && !r.error && r.req.from === STALL && body !== undefined) {
-      // Unmarked: planned as any sender's (no lend). A mark that doesn't hold: refused whole.
-      const m = stallMark(body, key, r.req.id, now);
-      if (m === "bad") r.error = "its stall check mark doesn't match the keeper's key (or its id isn't one of the last 36 hours')";
-      keyed = m === "good";
+    else if (r.req && (r.req.from === STALL || STALL_ID.test(r.req.id))) {
+      // The stall check's name and its ids are its alone: without its good mark, rejected whole, and
+      // logged under another id so the check's own request with that id still goes through.
+      const m = body === undefined || !utf8 ? "bad" : stallMark(body, key, r.req.id, now);
+      if (m === "good" && r.req.from === STALL) keyed = true;
+      else {
+        r.error ??= m === "none" ? "the stall check's name or ids, with no mark: its requests carry one"
+          : "its stall check mark doesn't hold: another key, changed bytes, or an id not its own from the last 36 hours";
+        logId = `${r.req.id}~${name}`.slice(0, 120);
+      }
     }
-    out.push({ ...(r.error ? { error: r.error, req: r.req } : r), repoPath: `inbox/${name}`, name, ...(keyed ? { keyed } : {}) });
+    out.push({ ...(r.error ? { error: r.error, req: r.req } : r), repoPath: `inbox/${name}`, name, ...(keyed ? { keyed } : {}), ...(logId ? { logId } : {}) });
   }
   return out;
 }
@@ -521,7 +538,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
 
       for (const it of items) {
         const at = clock();
-        const id = it.req?.id ?? `unreadable-${it.name}`;
+        const id = it.logId ?? it.req?.id ?? `unreadable-${it.name}`;
         // Cain's request already applied (the reply to an earlier push was lost,
         // or the add-on restarted before letting it go): never apply twice.
         if (it.local && it.req && seen.has(id) && !it.error) { outcomes.push(null); continue; }

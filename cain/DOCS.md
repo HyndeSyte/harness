@@ -1501,13 +1501,16 @@ and `remove`:
   the check wrote it (`json.dumps`, indent 1, ending `\n}`), then before the closing brace one more member,
   `,\n "mark": "v1:<hex>"`, where hex is HMAC-SHA256, under the keeper's key, of `harness-stall-check-v1`, a
   new line and the file's text without that member. It is checked as bytes, never re-serialized. The key
-  is `/data/record-stall.key` (32 random bytes as hex, root's 0600), made by the keeper on its first start
-  with 0.33.0 and read each round; it reaches the record repository's `STALL_CHECK_KEY` Actions secret
+  is `/data/record-stall.key` (64 hex characters, root's 0600), made by the keeper on its first start
+  with 0.33.0, written whole and renamed into place, made again if the file is ever anything but a key, and
+  read each round; it reaches the record repository's `STALL_CHECK_KEY` Actions secret
   unseen (`ssh` to the Pi, `sudo cat` piped to `gh secret set`), and the check marks its requests only
-  when that secret is set. A request from that name with no mark is planned as any other sender's (no
-  lend). One whose mark doesn't match the key, is not the file's last member, or whose id is not the
-  check's own (`stall-YYYYMMDDTHHMMSS-NNN`, UTC) from the last 36 hours and at most 10 minutes ahead, is
-  rejected whole, so an old signed file can't be sent again. A marked take that waits behind one of Cain's
+  when that secret is set. The name and the check's ids (`stall-YYYYMMDDTHHMMSS-NNN`, UTC) are its alone:
+  an inbox request that uses either without a good mark is rejected whole, and logged under its id with
+  `~<file name>` added, so it never spends an id the check will send. A mark is good only over bytes that
+  are UTF-8 as written, under the keeper's key, as the file's last member, on the check's own id from the
+  last 36 hours and at most 10 minutes ahead; ids are never applied twice, so an old signed file can't be
+  sent again, and a row's hash expect stops one whose row has moved on. A marked take that waits behind one of Cain's
   jobs is planned again unmarked. To change the key: remove the file, restart the App, set the secret again.
 - With a good mark, the lend is this. One `row` op that sets exactly `Waits for` to empty and `Next step`
   to `Reopened <YYYY-MM-DD>: <why>. <the step as it stood>` (the date is the keeper's day, or a day either
@@ -1516,7 +1519,9 @@ and `remove`:
   request: a second row op or a `put` touching that row later in the same request is refused. The row's
   `Waits for` must be one the check reopens (`SAFE_WAIT`): `after <date>` (`2026-12-21`, `Dec 21`,
   `Dec 21, 2026`) or `after <items>` (`P33`, `P33, D2 and T1`, `P33 + T1`), with an optional full stop;
-  any other wait is never lent, whatever words it holds. It is refused, too, when the row's `Waits for` or
+  any other wait is never lent, whatever words it holds. The keeper reads the wait itself, as the check's
+  `read_day` does: a dated one only once its day has come (with no year, the first such day on or after the
+  row's `Since`; a day that isn't real refuses), and an item one never when it names the item itself. It is refused, too, when the row's `Waits for` or
   `Next step`, or the reopen's reason, contains, anywhere, in any case, at the start of a word, `approv`,
   `hold` or `go-ahead` (`NEVER`); false refusals are accepted. Each item an `after <items>` wait names must
   be expected `done` earlier in the same request and still be done at the row op. The hold is not moved
