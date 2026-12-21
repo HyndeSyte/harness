@@ -23,9 +23,10 @@
 import { closeSync, constants as FS, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import { BACKUP_CHECK_BUSY, BACKUP_KEY_SENTINEL, inWords, BACKUP_KEY_TMP_PREFIX, BACKUP_KEYS_DIR, CHECK_CONTROL_FILE, DRILL_SPENT_DIR, DRILL_SPENT_SENTINEL, HEARTBEAT_MS, type HcCheck, KEY_FILE, KEY_TMP_PREFIX, Keeper, LEGACY_KEY_TMP, OLD_KEY_FILE, POLL_MS, type State } from "./core.ts";
+import { appName, BACKUP_CHECK_BUSY, BACKUP_KEY_SENTINEL, inWords, BACKUP_KEY_TMP_PREFIX, BACKUP_KEYS_DIR, CHECK_CONTROL_FILE, DRILL_SPENT_DIR, DRILL_SPENT_SENTINEL, HEARTBEAT_MS, type HcCheck, KEY_FILE, KEY_TMP_PREFIX, Keeper, LEGACY_KEY_TMP, OLD_KEY_FILE, POLL_MS, type State } from "./core.ts";
 import { handle, handleLocal } from "./server.ts";
 import { supervisor } from "./supervisor.ts";
+import { readReport, ReportWatch } from "./report.ts";
 import { type ArchiveFile, budgetWhy, type Needle, OVER_LIMIT_EXIT, type ScanResult } from "./scan.ts";
 
 export const PORT = Number(process.env.KEEPER_PORT ?? 8097);
@@ -484,6 +485,12 @@ async function serve(): Promise<void> {
   await tick();
   setInterval(tick, POLL_MS);
   setInterval(() => k.heartbeat(), HEARTBEAT_MS);
+  // (0.2.0) Each App's own report (option report), read and logged only, on its own timer apart from the poll: nothing in
+  // it reaches an attempt, a backup or a restore (report.ts).
+  const reports = new ReportWatch({ read: readReport, installed: async (slug) => (await sup.appInfo(slug))?.version ?? null, log, now: Date.now, name: appName });
+  const readReports = () => { void reports.poll(k.opts.report).catch(() => {}); };
+  readReports();
+  setInterval(readReports, POLL_MS);
   // The dead-man check (0.1.3): its own timer, apart from the poll, so it stops only with the process.
   let deadmanSaid = false;
   // 0.1.4: only while the poll loop completed within 3 minutes; otherwise its /fail ping, logged loudly.

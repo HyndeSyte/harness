@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.1
+## 0.35.2
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,16 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.1
+
+- Fewer taps lost to an update. While Cain restarts for an update (a few minutes), the buttons on his open cards show greyed out. Once he is back they come back by themselves, and your tap works as before. Only the buttons change: the words on a card stay as they are. This is done as far as the few seconds of a stop allow: a card Discord is too slow to grey in time stays as it was.
+- A tap that comes while Cain is stopping isn't taken, and Discord shows you a short line saying so: tap again in a few minutes. A tap he was already answering gets the same few seconds to finish.
+- When you tap Ship on an update of Cain, the buttons grey out right then, since the restart is about a minute away. If the install doesn't happen after all, they come back by themselves within about 2 minutes, or at once when the Ship run doesn't start.
+- Stop always stays tappable: Stop and Turn back on are never greyed, and a Stop tap counts even while Cain is stopping.
+- A stuck card is told: if a card's buttons can't be put back within 30 minutes, you get one line saying which card, by what it asked. The card itself stays as it is, greyed: answer in words or ask Cain for a fresh one.
+- A card you answered in words, or one that was replaced, expired or lost its buttons while Cain was away, stays as it is now: its old buttons don't come back. A card still open that changed in any way while Cain was away (its words, a button's name or look, a choice) stays greyed and you're told, as for a stuck card.
+- An answer from your site on a greyed card waits too: the site says Cain is restarting and to answer again in a few minutes.
 
 ## 0.35.0
 
