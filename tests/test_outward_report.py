@@ -230,3 +230,64 @@ def test_error_lines_are_counted_once_per_process():
         assert report.ERRORS.n == before + 1
     finally:
         root.removeHandler(report.ERRORS)
+
+
+# -- fix round: a malformed record never stops a start or skips a send --------------------------------
+
+def good(key, state, ref=None, at=1_800_000_000):
+    line = {"f": 1, "at": at, "key": key, "kind": "message", "state": state}
+    return (json.dumps({**line, "ref": ref} if ref is not None else line) + "\n").encode()
+
+
+def test_invalid_utf8_never_stops_the_start(tmp_path, caplog):
+    path = tmp_path / outward.NAME
+    path.write_bytes(good("a", "done", 7) + b"\xff\xfe secret-words \x80\n" + good("b", "pending"))
+    with caplog.at_level(logging.ERROR, logger="harness.outward"):
+        rec = outward.Record(str(path), Now())
+    assert rec.done("a") == (True, 7) and rec.unsettled() == 1 and rec.malformed == 1
+    said = [r.getMessage() for r in caplog.records]
+    assert said == ["the outward record holds 1 line(s) that can't be read: ignored"]   # fixed words, no content
+
+
+@pytest.mark.parametrize("bad", [
+    {"f": 1, "at": "soon", "key": "k", "kind": "message", "state": "done", "ref": 5},
+    {"f": 1, "at": None, "key": "k", "kind": "message", "state": "done", "ref": 5},
+    {"f": 1, "at": True, "key": "k", "kind": "message", "state": "done", "ref": 5},
+    {"f": 1, "at": 1_800_000_000, "key": "", "kind": "message", "state": "done", "ref": 5},
+    {"f": 1, "at": 1_800_000_000, "key": "k", "kind": "message", "state": "sent", "ref": 5},
+    {"f": 1, "at": 1_800_000_000, "key": "k", "kind": 3, "state": "done", "ref": 5},
+    {"f": 1, "at": 1_800_000_000, "key": ["k"], "kind": "message", "state": "done", "ref": 5},
+    ["f", 1], 7, "text"])
+def test_a_line_that_is_not_a_whole_record_is_counted_and_never_used(tmp_path, bad):
+    path, now = tmp_path / outward.NAME, Now()
+    path.write_bytes((json.dumps(bad) + "\n").encode() + good("ok", "done", 9))
+    rec = outward.Record(str(path), now)                         # never raises
+    assert rec.malformed == 1 and rec.done("k") == (False, None) and rec.done("ok") == (True, 9)
+    now.t += outward.KEEP_S + 5
+    assert outward.Record(str(path), now).malformed == 1         # nor at the tidy: the line is kept, unread
+
+
+@pytest.mark.parametrize("ref", [None, 0, -4, "501", 5.0, True, [501]])
+def test_a_done_line_without_a_real_message_id_is_not_sent_already(ledger, tmp_path, ref):
+    bot = FakeBot()
+    rid = enqueue(ledger, "must go")
+    row = ledger.outbox_row(rid)
+    path = tmp_path / outward.NAME
+    line = {"f": 1, "at": int(Now().t), "key": f"outbox-{rid}-{row['created_at']}", "kind": "message", "state": "done"}
+    path.write_bytes((json.dumps({**line, "ref": ref}) + "\n").encode())
+    ob = Outbox(ledger, bot, sleep=lambda s: None)
+    ob.record = outward.Record(str(path), Now())
+    assert ob.record.done(line["key"]) == (False, None)
+    assert ob.flush() == 1 and bot.texts() == ["must go"] and bot.ops == [line["key"]]   # delivered as normal
+    assert ledger.outbox_row(rid)["message_id"] == bot.sent[0][3]
+
+
+def test_a_stale_tidy_file_is_removed_and_the_report_counts_what_cannot_be_read(tmp_path):
+    path = tmp_path / outward.NAME
+    path.write_bytes(b"{broken\n" + good("a", "done", 3))
+    (tmp_path / (outward.NAME + ".tmp")).write_bytes(b"half a rewrite")
+    rec = outward.Record(str(path), Now())
+    assert not (tmp_path / (outward.NAME + ".tmp")).exists() and rec.done("a") == (True, 3)
+    r = report.Reporter()
+    r.record = rec
+    assert r.report()["invariants"]["record_errors"] == 1

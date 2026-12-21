@@ -1,13 +1,10 @@
-"""What this build says about itself, for the Keeper App (0.30.0).
+"""What this build says about itself, for the Keeper App (0.30.0): GET /report on the handover port (the
+internal App network only, no key). The version and build id this process runs, and cheap counts to compare
+before and after an install. Numbers and fixed words only: no message, name, address or reason text.
 
-GET /report on the handover port (the internal App network only, no key): the version and build id this
-process runs, and a few cheap counts the Keeper can compare before and after an install, since a process can
-be up and silently dropping work. Numbers and fixed words only: no message, name, address or reason text.
-
-outbox_queued: messages for him not sent yet. outbox_dead: messages given up on, ever. handover_queue: requests
-and taps taken from Cain, not yet worked. errors: error lines logged since this process started.
-outward_unsettled: sends and calendar writes of the last day with no known outcome (outward.py).
-counts_age_s: how old the two outbox counts are (read once a minute; null, like them, until the first read).
+outbox_queued: messages not sent yet. outbox_dead: messages given up on, ever. handover_queue: requests and
+taps taken, not yet worked. errors: error lines since this process started. outward_unsettled and
+record_errors: outward.py. counts_age_s: the outbox counts' age (read once a minute; null until the first).
 """
 from __future__ import annotations
 
@@ -73,7 +70,7 @@ class Reporter:
                 "handover_queue": inbox.pending() if inbox is not None else None,
                 "errors": ERRORS.n,
                 "outward_unsettled": rec.unsettled() if rec is not None else None,
-                "record_errors": rec.errors if rec is not None else None,
+                "record_errors": rec.errors + rec.malformed if rec is not None else None,
                 "counts_age_s": None if self.read_at is None else int(now - self.read_at),
             },
         }

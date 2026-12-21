@@ -1828,17 +1828,18 @@ stays. Uninstalling the add-on also starts over, and deletes the ledger.
 
 ## What it tells the Keeper App (0.30.0)
 
-`GET /report` on the handover port (8098, the internal App network only, no key) answers with the version and
-build id this process runs and a few counts: messages not sent yet, messages given up on, requests queued, error
-lines since it started, and sends or calendar writes with no known outcome. Numbers and fixed words only. The
-Keeper App (0.2.0) reads and logs it; nothing else is done with it yet.
+`GET /report` on port 8098 (the internal App network only, no key): the version and build id running, and a few
+counts. Numbers and fixed words only. The Keeper App (0.2.0) reads and logs it; nothing else is done with it yet.
 
-**The outward record.** Each message to you, and each write or delete on a calendar, is noted in
-`/data/outward.jsonl` before it goes and again once its outcome is known: an id, a time and an outcome, never
-text or an address. It is apart from the ledger, in one fixed format. Putting the previous version's code back
-leaves `/data` alone, and setting the ledger alone back leaves this file, so a message it shows sent is not sent
-again. A Home Assistant restore of the whole App still sets `/data` back, this file included. If the file can't
-be written, sends go on as before and the report counts it.
+**The outward record.** Each message to you and each calendar write or delete is noted in `/data/outward.jsonl`
+before it goes and with its outcome: an id, a time, an outcome, never text or an address. When the ledger alone
+is set back, a message the file shows sent is not sent again. That holds only for versions that read the file,
+0.30.0 and later; with 0.28.10 or earlier put back, Cain's own check for a repeated send is the only guard, as
+before. A Home Assistant restore of the whole App sets this file back too. A line that can't be read is ignored
+and counted, and a file that can't be written never stops a send.
+
+Not yet (with rollback): a card sent again in other words has no id of its own here; a calendar answer is noted
+as done or refused only, never "can't tell"; the error count is every error line of the process.
 
 ## Backups
 
