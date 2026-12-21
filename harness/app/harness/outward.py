@@ -16,7 +16,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import math
 import os
 import threading
 import time
@@ -40,6 +39,9 @@ def message_id(v: Any) -> bool:
     return type(v) is int and 0 < v <= MAX_ID
 
 
+MAX_AT = 10 ** 11                       # seconds: past any real clock; compared exactly, never made a float (NaN fails too)
+
+
 def _whole(line: Any) -> bool:
     """A whole record of this format, checked before anything is indexed: the exact format id (a bool is not 1),
     a finite time, a key, a known kind and state, and the reference its state allows: a message's id on done
@@ -47,7 +49,7 @@ def _whole(line: Any) -> bool:
     if type(line) is not dict or type(line.get("f")) is not int or line["f"] != FORMAT:
         return False
     at, ref, state = line.get("at"), line.get("ref"), line.get("state")
-    if type(at) not in (int, float) or not math.isfinite(at) or type(line.get("key")) is not str or not line["key"]:
+    if type(at) not in (int, float) or not 0 <= at <= MAX_AT or type(line.get("key")) is not str or not line["key"]:
         return False
     if line.get("kind") not in KINDS or state not in STATES:
         return False
@@ -93,11 +95,11 @@ class Record:
         for text in raw:
             if not text.strip():
                 continue
-            try:
+            try:                             # one line's failure never stops the lines after it
                 line = json.loads(text.decode("utf-8"))
-            except ValueError:               # not JSON, or not UTF-8
-                line = None
-            ok = _whole(line)
+                ok = _whole(line)
+            except Exception:                # noqa: BLE001: not JSON, not UTF-8, or too deep to read
+                line, ok = None, False
             if ok and line["at"] < cutoff:
                 dropped += 1
                 continue

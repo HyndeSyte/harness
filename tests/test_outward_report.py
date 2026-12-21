@@ -357,6 +357,13 @@ def test_an_invalid_done_line_after_a_valid_one_leaves_the_valid_one_in_force(tm
     assert rec.done("k") == (True, 501) and rec.malformed == 2
 
 
+@pytest.mark.parametrize("at", [b"1" + b"0" * 400, b"-1", b"99999999999999999999"])
+def test_a_time_past_any_clock_is_malformed_and_the_lines_after_it_still_count(tmp_path, at):
+    huge = b'{"f":1,"at":%s,"key":"j","kind":"message","state":"done","ref":5}\n' % at
+    rec = loaded(tmp_path, huge, raw(ref=501))
+    assert rec.malformed == 1 and rec.done("j") == (False, None) and rec.done("k") == (True, 501)
+
+
 def test_harness_never_writes_a_line_it_would_not_read_back(ledger, tmp_path):
     path = tmp_path / outward.NAME
     rec = outward.Record(str(path), Now())
