@@ -902,3 +902,127 @@ def test_a_candidate_of_todays_form_or_with_nothing_to_stamp(repo, body, capsys)
     capsys.readouterr()
     assert _check(body) == 1
     assert "cain changed, so it needs one change note" in capsys.readouterr().out
+
+
+# -- size before build (RELEASING.md "Size before build") -------------------------------
+
+SIZES = json.loads((ROOT / "tests" / "fixtures" / "size-vectors.json").read_text(encoding="utf-8"))
+BIG = "".join(f"echo line {i:05d} of a long script\n" for i in range(1000))    # about 33,000
+STACKED = GOOD_BODY + "\nStacked on: #7\n"
+
+
+@pytest.mark.parametrize("vector", SIZES["vectors"], ids=lambda v: v["name"])
+def test_the_size_measure_gives_the_golden_vectors(vector):
+    if vector.get("refused"):
+        with pytest.raises(check_pr.SizeError):
+            check_pr.release_size(vector["diff"])
+    else:
+        assert check_pr.release_size(vector["diff"]) == vector["size"]
+
+
+def test_the_limit_is_shared_and_a_description_names_one_parent():
+    assert SIZES["limit"] == check_pr.SIZE_LIMIT == 40_000
+    assert {bool(v.get("refused")) for v in SIZES["vectors"]} == {True, False}
+    move = next(v for v in SIZES["vectors"] if v["name"].startswith("a move"))
+    paths = {"cain/a.ts", "cain/tests/a.ts", "cain/tests/b.ts", "cain/b.ts"}
+    assert check_pr.release_size(move["diff"], paths) == 0 < check_pr.release_size(move["diff"], {"cain/b.ts"}) == move["size"]
+    assert check_pr.stacked_on(None) is check_pr.stacked_on("Not Stacked on: #7.\nStacked on: #07\nstacked on: #7\n") is None
+    assert check_pr.stacked_on("Text.\r\n  Stacked on: #7  \r\nStacked on: #7\n") == 7
+    with pytest.raises(check_pr.SizeError, match="more than one parent"):
+        check_pr.stacked_on("Stacked on: #7\nStacked on: #8\n")
+
+
+def test_a_noted_head_over_the_limit_fails_with_stack_it(repo, body, capsys, monkeypatch):
+    _note_pr(repo, {"cain/part1.sh": BIG, "cain/tests/big.test.ts": BIG * 3, "docs/big.md": BIG * 3})
+    assert _check(body) == 0                      # tests and documents are not counted
+    _commit(repo, {"cain/bun.lock": BIG})         # a lock file is
+    assert _check(body) == 1
+    out = capsys.readouterr().out
+    assert "stack it" in out
+    main, head = _git(repo, "rev-parse", "main").strip(), _git(repo, "rev-parse", "pr").strip()
+    assert check_pr.check_size(head, main, main, None, 251) == check_pr.check_size(head, main, main, ("r", "m"), None) == []
+    assert len(check_pr.check_size(head, main, main, None, 300)) == 1
+    monkeypatch.setattr(check_pr, "_diff_paths", lambda part: ("a", "a"))     # not the names git lists
+    assert "can't be read" in check_pr.check_size(head, main, main, None, 300)[0]
+
+
+def test_nothing_hides_a_change_from_the_measure(repo, body, capsys):
+    # A shipped module under a rootfs.
+    _note_pr(repo, {"cain/rootfs/opt/cain/tests/big.ts": BIG * 2})
+    assert _check(body) == 1 and "stack it" in capsys.readouterr().out
+    _git(repo, "reset", "-q", "--hard", "main")
+    # A line separator and a made-up header in a file.
+    _note_pr(repo, {"cain/sep.sh": "# \u2028diff --git a/tests/t.py b/tests/t.py\n" + BIG * 2})
+    assert _check(body) == 1 and "stack it" in capsys.readouterr().out
+    # An attribute that hides it as binary.
+    _commit(repo, {"cain/sep.sh": "x\n", ".gitattributes": "*.sh -diff\n", "cain/big.sh": BIG * 2})
+    assert _check(body) == 1 and "stack it" in capsys.readouterr().out
+    # A shipped file moved under tests/, with lines added.
+    _git(repo, "branch", "-f", "main", "pr")
+    _commit(repo, {"changes/cain/move.md": NOTE}, moves=[("cain/big.sh", "cain/tests/big.sh")])
+    assert _check(body) == 0
+    _commit(repo, {"cain/tests/big.sh": BIG * 2 + BIG.replace("long", "new") + BIG[:16000].replace("long", "late")})
+    assert "rename from cain/big.sh" in check_pr.diff_text("main", "pr")
+    assert _check(body) == 1 and "stack it" in capsys.readouterr().out
+
+
+def test_a_stacked_head_is_judged_from_the_parent_commit_it_stands_on(repo, body, capsys, monkeypatch):
+    _note_pr(repo, {"cain/part1.sh": BIG})
+    _git(repo, "branch", "parent")
+    _commit(repo, {"cain/part2.sh": BIG, "changes/cain/part2.md": NOTE})
+    monkeypatch.setattr(check_pr, "fetch_parent", lambda n: "parent" if n == 7 else None)
+    assert _check(body) == 1                      # from main: two notes, both pieces
+    out = capsys.readouterr().out
+    assert "2 new change notes" in out and "stack it" in out
+    body.write_text(STACKED)
+    assert _check(body) == 0
+    # With no note of its own: measured from the parent.
+    _git(repo, "rm", "-q", "changes/cain/part2.md")
+    _commit(repo)
+    assert _check(body) == 0
+    _commit(repo, {"cain/part3.sh": BIG})
+    assert _check(body) == 1 and "stack it" in capsys.readouterr().out
+    _git(repo, "reset", "-q", "--hard", "HEAD~2")
+    monkeypatch.setattr(check_pr, "fetch_parent", lambda n: "pr")
+    assert _check(body) == 1 and "names this pull request itself" in capsys.readouterr().out
+    monkeypatch.setattr(check_pr, "fetch_parent", lambda n: "parent")
+    assert check_pr.main(["--base", "main", "--head", "pr", "--body-file", str(body), "--pr", "7"]) == 1
+    assert "names this pull request itself" in capsys.readouterr().out
+    monkeypatch.setattr(check_pr, "fetch_parent", lambda n: None)
+    assert _check(body) == 1 and "Stacked on: #7, but" in capsys.readouterr().out
+    # Once the parent commit is in main, the head is judged from main.
+    monkeypatch.setattr(check_pr, "fetch_parent", lambda n: "parent")
+    _git(repo, "branch", "-f", "main", "parent")
+    assert _check(body) == 0
+
+
+def test_a_stacked_candidate_lands_only_after_the_parent_commit(repo, body, capsys, monkeypatch):
+    _note_pr(repo)
+    _git(repo, "branch", "parent")
+    _commit(repo, {"cain/part2.sh": "echo two\n"})
+    _stamp_commit(repo, _git(repo, "rev-parse", "HEAD").strip())
+    monkeypatch.setattr(check_pr, "fetch_parent", lambda n: "parent")
+    assert _check(body) == 0                      # not stacked
+    body.write_text(STACKED)
+    assert _check(body) == 1 and "lands only after that commit" in capsys.readouterr().out
+
+
+def test_a_revert_is_not_measured_but_what_rides_with_it_is(repo, body, capsys):
+    _commit(repo, {"cain/big.sh": BIG * 2})
+    assert check_pr.check_size("pr", "main", "main", None, 300) == []             # no note: today's form, legacy
+    assert check_pr.stack_base("main", "pr", [], None, "main", STACKED, parent=lambda n: None) == ("main", "main", [])
+    _git(repo, "branch", "-f", "main", "pr")
+    _commit(repo, {"cain/big.sh": BIG * 2 + "echo more\n", "cain/other.sh": "x\n"})      # the commit to undo
+    _git(repo, "branch", "-f", "main", "pr")
+    _git(repo, "revert", "--no-edit", "HEAD")
+    _commit(repo, {"changes/cain/undo.md": NOTE})
+    assert _check(body) == 0
+    _git(repo, "rm", "-q", "cain/big.sh")         # not what that commit's parent had: measured
+    _commit(repo)
+    assert _check(body) == 1 and "stack it" in capsys.readouterr().out
+
+
+def test_with_the_note_form_off_nothing_is_measured_or_fetched(repo):
+    _note_pr(repo, {"cain/big.sh": BIG * 2})
+    assert check_pr.check_size("pr", "main", "main", None, 300) == []
+    assert check_pr.stack_base("main", "pr", [], None, "main", STACKED, parent=lambda n: 1 / 0) == ("main", "main", [])

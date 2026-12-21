@@ -1502,7 +1502,7 @@ and `remove`:
   `,\n "mark": "v1:<hex>"`, where hex is HMAC-SHA256, under the keeper's key, of `harness-stall-check-v1`, a
   new line and the file's text without that member. It is checked as bytes, never re-serialized. The key
   is `/data/record-stall.key` (64 hex characters, root's 0600), made by the keeper on its first start
-  with 0.33.0, written whole and renamed into place, made again if the file is ever anything but a key, and
+  with 0.34.0, written whole and renamed into place, made again if the file is ever anything but a key, and
   read each round; it reaches the record repository's `STALL_CHECK_KEY` Actions secret
   unseen (`ssh` to the Pi, `sudo cat` piped to `gh secret set`), and the check marks its requests only
   when that secret is set. The name and the check's ids (`stall-YYYYMMDDTHHMMSS-NNN`, UTC) are its alone:

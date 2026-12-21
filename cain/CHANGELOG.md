@@ -1,12 +1,12 @@
 # Changelog
 
-## 0.33.0
+## 0.34.0
 
 - The nightly check that reopens stalled items can now prove who it is, so it can be switched on. The record keeper makes a key of its own on its first start with this version, and lends an item someone is working on only to a change signed with that key. Anything else that uses the check's name without that key is refused. Nothing changes until that key is also given to the nightly check, which is a separate step.
 - What the check may do to such an item is narrower than before: only the one change it is built to make, when an item waited for a date that has come or for other items that are all done. It empties the wait and puts a dated line in front of the next step, keeping the old step word for word. Any other wait, however it is worded, is never touched.
 - Your morning message says once that the check did not run, when it is switched on and left no report, and never repeats a night's lines on a later morning.
 
-## 0.32.0
+## 0.33.0
 
 - Groundwork for the nightly check that reopens stalled items. Nothing changes for you until that check is switched on in your record.
 - The record keeper has a new kind of check a change can carry: "only if this row is still as I read it", or "only if this item is still open", or "only if it is closed". If the check fails when the keeper gets to it, the whole change is dropped, so nothing is half done on a record that moved on.
@@ -14,6 +14,10 @@
 - The rule it will follow once switched on: only what the item waits for and its next step, only if the row is exactly as it read it, once per change, and only after checking that any item it waited on is done. It never touches an item whose wait or next step mentions an approval, a hold or a go-ahead anywhere, in any wording (some harmless items are left alone too, on purpose). Whoever is working on the item keeps it and gets a note, and Cain is told at once when it is one of his.
 - Your morning message gains up to three small lines once the nightly check runs: how many items need triage, with at most five named; items reopened that now wait on you, named once; and a line if the check did not run last night.
 - Not in this version: the check's last run time on your site.
+
+## 0.32.0
+
+- Groundwork for the new way changes are built and shipped, nothing you need to do or will notice yet. A change can now be measured before and while it is built: how much of it one outside review has to see. The check on every pull request learned the same measure; it is off for now, so changes land exactly as today.
 
 ## 0.31.4
 
