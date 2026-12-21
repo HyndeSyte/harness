@@ -35,6 +35,8 @@ branch is up to date with `main` and these checks passed on it:
     didn't change keeps `main`'s version. A change to `repository.yaml` needs at least
     one App bumped. A `config.yaml` whose `version` is missing, duplicated, unparseable
     or not a quoted `X.Y.Z` fails, on `main` or the branch;
+  - a pull request that adds a change note is judged in the note form instead of by the
+    up-to-date, round-line and version-step rules above ("Change notes" below);
   - when the pull request changes the PC worker's guard (its hook `worker.ts`, the pinned
     session settings or the pinned Public Suffix List): the hook's `POLICY_VERSION` steps
     above `main`'s (so a rebase over another pull request that touched the guard bumps it
@@ -271,11 +273,89 @@ A pull request that changes `.github/workflows/tests.yml` changes what its own `
 and `bun` run, and the Claude GitHub app can write workflow files: read workflow diffs
 before Ship. A Ship card says when a change touches GitHub's workflows.
 
+## Change notes
+
+The form that will replace the version step (Build step 3) once the link lands changes through its
+lane; the design is `docs/design/build-and-ship.md`, section 3. **It is off: build in today's form.**
+`check_pr.py` refuses any head that touches `changes/` while its `NOTE_FORM_ON` is `False`; the pull
+request that switches the lane on sets it to `True`.
+
+A pull request in the note form adds `changes/<app>/<branch-slug>.md` for each App whose shipped files
+it changes (the name: lower-case letters, digits, dots and dashes, not a name `main` has), and leaves
+the App's `version:` line and `CHANGELOG.md` alone. The file:
+
+```
+bump: patch
+- What he will notice, in plain words.
+```
+
+The first line is `bump: patch`, `minor` or `major`. The rest is the CHANGELOG text: UTF-8, LF line
+ends, no em dash, no line starting with `#`, the whole file at most 1,500 characters (code points).
+Such a head is compared with its merge base with `main`, so it may fall behind `main`. A head that is
+a stamp commit (message exactly `Stamp versions from change notes`, a blank line,
+`Reviewed-head: <40 hex>`, `Main: <40 hex>`) must be its parent's tree plus exactly the stamp, for
+`main` as it is now.
+
+The stamp, for each App with notes: the version goes up once by the largest `bump`, on the one
+`version: "<old>"` line of `config.yaml` (no other line of it may mention `version`, and the stamped
+file must parse to the new version);
+`CHANGELOG.md` gets, right before its first `## ` line, `## <new>`, a blank line, the notes' texts in
+file name order, and a blank line; the notes are deleted. Whatever it can't do exactly, it refuses.
+`check_pr.py`'s `stamp` and the link's copy must give the same bytes: both are tested against
+`tests/fixtures/stamp-vectors.json`.
+
+The stamp never edits a Dockerfile, and refuses an App whose Dockerfile mentions `io.hass.version`
+at all. So before the switch goes on, each App's Dockerfile must take its version from the build (the
+build-supplied version argument) and drop its own label: a separate small piece, checked on the device.
+
+Also before the switch goes on: `pr.yml`'s checkout is shallow, so git may find no merge base for a head
+behind `main`, and that head is then judged by today's rules and fails as not up to date. The pull
+request that switches the lane on must fetch enough history for the merge base, with a test on a
+shallow clone.
+
+## Size before build
+
+One outside review must see everything of a change that affects a release, so a change is planned in
+pieces. **Today this is a builders' rule, not a gate:** the `pr` check's part is for the note form
+above, which is off.
+
+- **The measure** (`releaseSize` in `cain/rootfs/opt/cain/review/diff.ts`; `release_size` in
+  `check_pr.py` is the same, written apart, both tested against `tests/fixtures/size-vectors.json`):
+  the characters of the diff as the review service builds it, from the merge base, each file without
+  git's `index` lines and trailing white space, plus one line break a file. Characters are UTF-16
+  code units, the unit the review's room is counted in. Git is read with `--text`, so no attribute
+  hides a file's lines. Only tests and documents are left out (`test/`, `tests/`, `__tests__/`,
+  `*.test.*`, `test_*.py`, `.md`, `.txt`), a moved file only when both its paths are, and never
+  anything under a `rootfs/`: that ships. Lock, vendored and generated files count: no CI step
+  regenerates one and compares it. The limit is 40,000 a piece.
+- **By hand:** `bun cain/rootfs/opt/cain/review/diff.ts size <base> <head>` prints it, exit 1 over
+  the limit (`<base>`: `origin/main`, or a stacked piece's parent head). Only the `pr` check takes
+  a revert off.
+- **During:** a builder that passes the limit stops at a whole piece, opens it, and continues on a
+  branch cut from its head. The new pull request still goes into `main`; its description names its
+  parent on a line of its own, `Stacked on: #<n>`.
+- **The `pr` check's backstop** (note form only): a head over the limit fails with "stack it". A
+  stacked head is measured, and its note rule judged, from the parent commit it stands on (its merge
+  base with the parent's head, which the check fetches) until that commit is in `main`. It fails when
+  the parent can't be read, is the pull request itself or already holds its head, and as a stamped
+  candidate while that commit is not in `main`. Never merge `main` into a stacked branch before
+  its parent lands: that is measured too.
+- **Exempt:** a stamp commit; each path a revert puts back exactly (a commit saying
+  `This reverts commit <sha>`, the path from what that commit left to what its parent had); a pull
+  request in today's form; and pull requests 251, 258, 259, 260, 264, 267 and 268, in either form.
+- **To come with the lane, as conditions of landing:** the review records the exact parent commit and
+  the size it measured (the description's line is no record); a stacked change lands only when that
+  commit is in `main`; a stamped candidate is measured again or matched to that record; and what
+  can't be shown to the reviewers (lock, vendored and generated files) stops the landing. The Build
+  hook's check of planned pieces is a later piece.
+
 ## Build (a branch and a pull request)
 
 1. One branch per job: `claude/<short-slug>`. Never commit to `main`.
 2. Make the change, with tests for what it does. Read the code around it first; match
-   its style. Keep the change to the job.
+   its style. Keep the change to the job. Plan it in pieces of at most 40,000 characters that affect
+   a release, and measure as you go ("Size before build" above); a laptop session follows the
+   same rule as a Build.
 3. Bump the App's `version` in its `config.yaml` (patch for fixes, minor for new
    behavior) and add a section at the top of its `CHANGELOG.md`: what Dane will notice,
    in plain words, a few bullets, no em dashes. The CHANGELOG is shown in Home Assistant.
