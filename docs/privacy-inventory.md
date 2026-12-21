@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.31.5 and Harness 0.28.9 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.31.5 and Harness 0.28.10 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -21,10 +21,11 @@ This change leaves `harness/` alone (another change holds that code). Each line,
 | File and line | Log line | What it carries |
 |---|---|---|
 | `calendar_change.py:6519` | `read back of %s (%s): %s` | The first 40 characters of the title of every event on the days read back after a change or undo, twice per change |
-| `mail_dates.py:1166` | `mail date: %s %s (from %s), already found` | The day, the mail date's title (up to 60 characters taken from the mail) and the mail's subject |
-| `mail_dates.py:1169` | `mail date: %s %s (from %s)` | The same |
-| `mail_dates.py:1230` | `mail date waiting: %s %s` | The day and the mail date's title |
-| `mail_dates.py:1742` | `mail date for %s: %s %s, asked` | The calendar, the day and the mail date's title |
+| `mail_dates.py:1262` | `mail date: %s %s (from %s), already found` | The day, the mail date's title (up to 60 characters taken from the mail) and the mail's subject |
+| `mail_dates.py:1265` | `mail date: %s %s (from %s)` | The same |
+| `mail_dates.py:1326` | `mail date waiting: %s %s` | The day and the mail date's title |
+| `mail_dates.py:1855` | `mail date for %s: %s %s, asked` | The calendar, the day and the mail date's title |
+| `mail_dates.py:1829` | `mail date for Family: %s %s, already on %s, no card` (since Harness 0.28.10) | The day, the mail date's title and the calendar it is already on |
 | `meaning.py:1206` | `%s` (built at `meaning.py:945`, `meaning shadow diff: ... for <event>`) | A Family event's title (up to 40 characters), only while `meaning_shadow` is on, at most 20 lines a score |
 | `meaning_live.py:545` | `no block for %s on %s: %s` | A Family event's title, its day and time |
 | `family_gmail.py:2537` | `family to gmail: no drive blocks for %s on %s (%s)` | The title of his own Gmail appointment or of a Family event |
@@ -35,7 +36,7 @@ names the Google service account's address (`family_gmail.py:2720`).
 
 Unknown: these log raw exception text, which is scrubbed of secrets but not of titles, and whether a
 title can reach them wasn't proved: `__main__.py:241`, `__main__.py:295`, `__main__.py:393`,
-`controller.py:319`, `controller.py:710`, `controller.py:3156`, `callbacks.py:190`, `callbacks.py:196`, `outbox.py:1072`.
+`controller.py:319`, `controller.py:710`, `controller.py:3156`, `callbacks.py:196`, `callbacks.py:202`, `outbox.py:1072`.
 
 The Ship run reads the Harness App's log (RELEASING.md, Ship step 5), so these lines can reach a cloud
 session's transcript.
@@ -120,7 +121,7 @@ findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:35-459`)
 | Removed events' titles | `calendar_removed.title` | Deleted on undo or restore; otherwise no expiry found | Undo |
 | Family copies (his first name and a kind word) | `family_copies` | No expiry found; holds 3 hours | Family copies in step |
 | Gmail drive blocks, with street address | `family_gmail` | No expiry found | Which blocks Harness wrote |
-| Mail dates and mail subjects | `mail_dates`, `events` (`mail_passed`, `mail_date_real`, `mail_date_unconfirmed`), meta `mail_skipped` (newest 20) | Found or skipped rows deleted when the rules change; the rest no expiry found | Dates found in his mail |
+| Mail dates and mail subjects | `mail_dates`, `events` (`mail_passed`, `mail_date_real`, `mail_date_unconfirmed`; since Harness 0.28.10 `mail_date_known`, the day and the calendar the date is already on), meta `mail_skipped` (newest 20) | Found or skipped rows deleted when the rules change; the rest no expiry found | Dates found in his mail |
 | What Family events mean, with a name taken from the title | `meaning_examples`, `meaning_questions`, `meaning_receipts`, `meaning_event_answers` | Receipts dropped at start, answers replaced on each send from Cain, the rest no expiry found | Drive and kids blocks |
 | Place book and place asks | `places`, `place_asks` | `places` replaced on each import; asks no expiry found | Drive times |
 | Map lookups (points, minutes) | meta `drive_*` keyed by hash | No expiry found (dry run keys deleted) | One lookup per address |
