@@ -2,11 +2,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseOptions } from "../rootfs/opt/keeper/core.ts";
-import { parseReport, readReport, REPORT_MAX_BYTES, REPORT_RISE_MS, reportUrl, ReportWatch, UNREADABLE } from "../rootfs/opt/keeper/report.ts";
+import { Keeper, parseOptions } from "../rootfs/opt/keeper/core.ts";
+import { parseReport, parseReportEntry, readReport, REPORT_MAX_BYTES, REPORT_READ_MS, REPORT_RISE_MS, reportUrl, ReportWatch, UNREADABLE } from "../rootfs/opt/keeper/report.ts";
 
 const HARNESS = "0fcc2575_harness";
-const APPS = { [HARNESS]: "0fcc2575-harness:8098/report" };
+const APPS = { [HARNESS]: 8098 };
 const rep = (over: any = {}, inv: any = {}) => ({ format: 1, app: "harness", version: "0.30.0", build: "0123456789abcdef", status: "ok", uptime_s: 5,
   invariants: { outbox_queued: 0, outbox_dead: 0, handover_queue: 0, errors: 0, outward_unsettled: 0, record_errors: 0, counts_age_s: 1, ...inv }, ...over });
 function rig(installed: string | null = "0.30.0") {
@@ -17,11 +17,10 @@ function rig(installed: string | null = "0.30.0") {
 }
 
 describe("0.2.0: an App's report is parsed whole or not at all", () => {
-  test("the address: the option's path, or /report", () => {
-    expect(reportUrl("0fcc2575-harness:8098/report")).toBe("http://0fcc2575-harness:8098/report");
-    expect(reportUrl("h:8098")).toBe("http://h:8098/report");
-    expect(reportUrl("h:8098/x?y=1")).toBeNull();
-    expect(reportUrl("http://h:8098/report")).toBeNull();
+  test("the address: the known App's own hostname, its port, and always /report", () => {
+    expect(reportUrl(HARNESS, 8098)).toBe("http://0fcc2575-harness:8098/report");
+    expect(reportUrl(HARNESS, 1)).toBe("http://0fcc2575-harness:1/report");
+    expect(reportUrl(HARNESS, 65535)).toBe("http://0fcc2575-harness:65535/report");
   });
   test("a whole report of this format counts; anything else is no reading", () => {
     expect(parseReport(rep())).toEqual({ version: "0.30.0", build: "0123456789abcdef", status: "ok", invariants: rep().invariants });
@@ -189,6 +188,179 @@ describe("fix round: one poll at a time, bounded lookups, resets and status chan
   });
 });
 
+// Review fix 1: the option names only a known App's slug (and port); the host and path are never the option's.
+const REFUSED = ["127.0.0.1:8097/x", "localhost:8097", "supervisor:80/addons", "homeassistant:8123", "example.com:80", "10.0.0.5:8098", "[::1]:8098",
+  "0fcc2575-harness.local:8098", "0fcc2575.harness:8098", "0fcc2575_cain:8098", "0fcc2575_keeper", `${HARNESS}:0`, `${HARNESS}:70000`, `${HARNESS}:65536`,
+  `${HARNESS}:08098x`, `${HARNESS}=0fcc2575-harness:8098/report`, `${HARNESS}:8098/report`, `${HARNESS}:8098/x`, "constructor", "__proto__", ""];
+const SLUGS: [string, number][] = [["127.0.0.1", 8097], ["localhost", 8097], ["supervisor", 80], ["homeassistant", 8123], ["example.com", 80], ["10.0.0.5", 8098],
+  ["0fcc2575-harness", 8098], ["0fcc2575.harness", 8098], ["0fcc2575_cain", 8098], ["constructor", 8098], ["__proto__", 8098], [HARNESS, 0], [HARNESS, 70000],
+  [HARNESS, 1.5], [HARNESS, NaN], [HARNESS, -1]];
+const minimalKeeper = (appInfo: (slug: string) => Promise<any>, logs: string[]) => new Keeper({
+  now: () => Date.parse("2026-12-21T10:00:00Z"), version: "0.2.0", self: "0fcc2575_keeper",
+  appInfo, backupInfo: async () => ({ homeassistant: null, addons: [], folders: [], sizeBytes: 0 }), makeBackup: async () => null as any,
+  restore: async () => ({ kind: "refused", why: "no" } as any), job: async () => null,
+  live: async () => true, ready: async () => true, ping: async () => true, options: () => null, save: () => true, log: (l) => logs.push(l),
+  deleteBackup: async () => true, backups: async () => [],
+  keyFiles: { place: () => [], read: () => null, control: () => "backup-check-control", clear: () => {}, sweep: () => [] },
+  download: async () => null,
+} as any, null);
+
+describe("review fix 1: the report address is confined to the known App it names", () => {
+  test("the option: only Harness's slug, optionally with a port of 1 to 65535", () => {
+    expect(parseReportEntry(HARNESS)).toEqual([HARNESS, 8098]);
+    expect(parseReportEntry(`${HARNESS}:8098`)).toEqual([HARNESS, 8098]);
+    expect(parseReportEntry(`${HARNESS}:1`)).toEqual([HARNESS, 1]);
+    expect(parseReportEntry(`${HARNESS}:65535`)).toEqual([HARNESS, 65535]);
+    for (const bad of [...REFUSED, null, 8098, {}]) expect(parseReportEntry(bad)).toBeNull();
+    const o = parseOptions({ report: [...REFUSED, `${HARNESS}:8098`] });
+    expect({ ...o.report }).toEqual({ [HARNESS]: 8098 });
+    expect(o.report_dropped).toBe(REFUSED.length);
+    expect(Object.getPrototypeOf(o.report)).toBeNull();
+  });
+  test("config.yaml's schema allows the same entries and refuses the same ones", () => {
+    const cfg = readFileSync(join(import.meta.dir, "..", "config.yaml"), "utf8");
+    const m = /\n  report:\n    - match\((.*)\)\n/.exec(cfg.slice(cfg.indexOf("\nschema:")));
+    expect(m).not.toBeNull();
+    const re = new RegExp(m![1]);
+    for (const ok of [HARNESS, `${HARNESS}:8098`, `${HARNESS}:1`, `${HARNESS}:65535`, `${HARNESS}:9999`, `${HARNESS}:60000`]) {
+      expect(re.test(ok)).toBe(true);
+      expect(parseReportEntry(ok)).not.toBeNull();
+    }
+    for (const bad of [...REFUSED, `${HARNESS}:00`, `${HARNESS}:65540`, `${HARNESS}:99999`]) {
+      expect(re.test(bad)).toBe(false);
+      expect(parseReportEntry(bad)).toBeNull();
+    }
+  });
+  test("reportUrl refuses anything but a known slug and a port of 1 to 65535", () => {
+    for (const [slug, port] of SLUGS) expect(reportUrl(slug, port)).toBeNull();
+  });
+  test("a refused entry is never fetched: neither by the watch nor by readReport, and nothing of it is logged", async () => {
+    const real = globalThis.fetch;
+    let fetched = 0;
+    globalThis.fetch = (async () => { fetched++; return new Response(JSON.stringify(rep()), { status: 200 }); }) as any;
+    try {
+      for (const [slug, port] of SLUGS) {
+        const logs: string[] = [];
+        const w = new ReportWatch({ read: readReport, installed: async () => null, log: (l) => logs.push(l), now: () => 0, name: () => "Harness" });
+        await w.poll({ [slug]: port }); await w.poll({ [slug]: port });
+        expect(logs).toEqual(["report: an entry is not a known report and is not read (read only: nothing is done)"]);
+      }
+      expect(fetched).toBe(0);
+    } finally { globalThis.fetch = real; }
+  });
+  test("dropped at option parse with a fixed line, said once, holding nothing of the entries", () => {
+    const logs: string[] = [];
+    const k = minimalKeeper(async () => null, logs);
+    k.useOptions({ report: [...REFUSED, `${HARNESS}:8098`] });
+    k.useOptions({ report: [...REFUSED, `${HARNESS}:8098`] });
+    const said = logs.filter((l) => l.startsWith("report:"));
+    expect(said).toEqual([`report: an entry is not a known report and is not read (${REFUSED.length} of the report option's entries dropped)`]);
+    for (const l of logs) for (const bad of ["127.0.0.1", "localhost", "supervisor:80", "homeassistant", "example.com", "10.0.0.5"]) expect(l).not.toContain(bad);
+    expect({ ...k.opts.report }).toEqual({ [HARNESS]: 8098 });
+  });
+});
+
+describe("review fix 2: the seen list is a Map", () => {
+  test("the slugs constructor, __proto__ and toString are only ever their own entries", async () => {
+    const logs: string[] = [];
+    const w = new ReportWatch({ read: async () => rep(), installed: async () => "0.30.0", log: (l) => logs.push(l), now: () => 0, name: () => "Harness" });
+    for (const slug of ["constructor", "__proto__", "toString"]) expect(w.last(slug)).toBeNull();
+    await w.poll({ constructor: 8098, toString: 8098, [HARNESS]: 8098 });
+    await w.poll({ constructor: 8098, [HARNESS]: 8098 });
+    for (const slug of ["constructor", "__proto__", "toString"]) expect(w.last(slug)).toBeNull();
+    expect(w.last(HARNESS)?.version).toBe("0.30.0");
+    expect((Object as any).said).toBeUndefined();
+    expect(({} as any).said).toBeUndefined();
+    expect(logs.filter((l) => l.includes("not a known report")).length).toBe(2);   // one for each refused slug, once each
+    await w.poll({});
+    expect(w.last(HARNESS)).toBeNull();
+  });
+});
+
+describe("review fix 3: the installed version's lookup", () => {
+  test("is made only when a version or build is first seen", async () => {
+    let calls = 0;
+    const logs: string[] = [];
+    let answer: unknown = rep();
+    const w = new ReportWatch({ read: async () => answer, installed: async () => { calls++; return "0.30.0"; }, log: (l) => logs.push(l), now: () => 0, name: () => "Harness" });
+    for (let i = 0; i < 5; i++) await w.poll(APPS);
+    expect(calls).toBe(1);
+    answer = null; await w.poll(APPS); answer = rep(); await w.poll(APPS);   // back after a gap with the same build: no new lookup
+    expect(calls).toBe(1);
+    answer = rep({ build: "fedcba9876543210" }); await w.poll(APPS); await w.poll(APPS);
+    expect(calls).toBe(2);
+    answer = rep({ version: "0.30.1", build: "fedcba9876543210" }); await w.poll(APPS);
+    expect(calls).toBe(3);
+  });
+  test("a hanging lookup is never stacked, holds up no later poll, and doesn't delay the install tick", async () => {
+    let calls = 0, release = (_v: any) => {};
+    const appInfo = (slug: string) => slug === HARNESS ? (calls++, new Promise((r) => { release = r; })) : Promise.resolve(null);
+    const logs: string[] = [];
+    let answer: unknown = rep();
+    const w = new ReportWatch({ read: async () => answer, installed: async (slug) => ((await appInfo(slug)) as any)?.version ?? null, log: (l) => logs.push(l), now: () => 0,
+      name: () => "Harness", lookupMs: 200 });
+    const k = minimalKeeper(appInfo, []);
+    k.useOptions({ watch: ["0fcc2575_cain"], report: [HARNESS] });
+    let t = Date.now();
+    await w.poll(APPS);                                                    // the first waits at most lookupMs
+    expect(Date.now() - t).toBeLessThan(1_000);
+    expect(logs[0]).toStartWith("report: Harness runs 0.30.0");
+    t = Date.now();
+    for (let i = 0; i < 5; i++) await w.poll(APPS);
+    answer = rep({ build: "fedcba9876543210" });                          // a new build while the lookup still hangs
+    for (let i = 0; i < 5; i++) await w.poll(APPS);
+    expect(Date.now() - t).toBeLessThan(150);                             // no later poll waits on it
+    expect(calls).toBe(1);
+    expect(logs[1]).toStartWith("report: Harness runs 0.30.0 build fedcba9876543210");
+    // the install tick, with the lookup still outstanding, runs through as it would without the report
+    t = Date.now();
+    await k.poll();
+    expect(Date.now() - t).toBeLessThan(1_000);
+    expect(calls).toBe(1);
+    // once it settles, the next new build is looked up again, and its answer used
+    release({ version: "0.30.0" }); await new Promise((r) => setTimeout(r, 0));
+    answer = rep({ version: "0.30.0", build: "1111111111111111" }); await w.poll(APPS);
+    expect(calls).toBe(2);
+  });
+});
+
+describe("review fix 4: a body that drips in under the cap", () => {
+  test("is given up on within the read's limit, and the watch's busy clears", async () => {
+    const real = globalThis.fetch;
+    let fetched = 0, cancelled = false, dripped = 0;
+    const drip = () => new Response(new ReadableStream({
+      async pull(c) { await new Promise((r) => setTimeout(r, 1_000)); if (!cancelled) { dripped++; c.enqueue(new Uint8Array([32])); } },
+      cancel() { cancelled = true; },
+    }), { status: 200 });
+    globalThis.fetch = (async () => { fetched++; return fetched === 1 ? drip() : new Response(JSON.stringify(rep()), { status: 200 }); }) as any;
+    const logs: string[] = [];
+    const w = new ReportWatch({ read: readReport, installed: async () => "0.30.0", log: (l) => logs.push(l), now: () => 0, name: () => "Harness" });
+    try {
+      expect(REPORT_READ_MS).toBe(5_000);
+      const t = Date.now();
+      await w.poll(APPS);
+      const took = Date.now() - t;
+      expect(took).toBeGreaterThanOrEqual(REPORT_READ_MS - 100);
+      expect(took).toBeLessThan(REPORT_READ_MS + 1_500);
+      expect(cancelled).toBe(true);
+      expect(dripped).toBeLessThan(REPORT_MAX_BYTES);
+      expect(logs).toEqual(["report: Harness didn't answer (read only: nothing is done)"]);
+      await w.poll(APPS);                                                  // busy cleared: the next poll reads
+      expect(fetched).toBe(2);
+      expect(logs[1]).toStartWith("report: Harness runs 0.30.0");
+    } finally { globalThis.fetch = real; }
+  }, 15_000);
+  test("headers that never come are no answer within the limit too", async () => {
+    const real = globalThis.fetch;
+    globalThis.fetch = (() => new Promise(() => {})) as any;
+    try {
+      const t = Date.now();
+      expect(await readReport("http://0fcc2575-harness:8098/report", 100)).toBeNull();
+      expect(Date.now() - t).toBeLessThan(1_000);
+    } finally { globalThis.fetch = real; }
+  });
+});
+
 describe("0.2.0: it ships dark", () => {
   const dir = join(import.meta.dir, "..");
   const src = readFileSync(join(dir, "rootfs/opt/keeper/report.ts"), "utf8");
@@ -200,11 +372,12 @@ describe("0.2.0: it ships dark", () => {
   });
   test("the option: Harness's report by default, parsed like health, and Harness is not on the watch list", () => {
     const cfg = readFileSync(join(dir, "config.yaml"), "utf8");
-    expect(cfg).toContain(`  report:\n    - "${HARNESS}=0fcc2575-harness:8098/report"\nschema:`);
+    expect(cfg).toContain(`  report:\n    - "${HARNESS}:8098"\nschema:`);
     expect(cfg).toMatch(/\n  watch:\n    - 0fcc2575_cain\n  health:/);
-    expect(parseOptions({ report: [`${HARNESS}=0fcc2575-harness:8098/report`, "Bad Slug=h:1", "nopair"] }).report).toEqual(APPS);
-    expect(parseOptions({}).report).toEqual({});
-    expect(parseOptions({ report: [`${HARNESS}=h:1`] }).watch).toEqual([]);
+    expect({ ...parseOptions({ report: [`${HARNESS}:8098`, "Bad Slug:1", "nopair"] }).report }).toEqual(APPS);
+    expect({ ...parseOptions({ report: [HARNESS] }).report }).toEqual(APPS);                   // the port defaults to Harness's own
+    expect({ ...parseOptions({}).report }).toEqual({});
+    expect(parseOptions({ report: [`${HARNESS}:1`] }).watch).toEqual([]);
   });
   test("main.ts hands the watch only a read, the installed version, the log and the clock", () => {
     const main = readFileSync(join(dir, "rootfs/opt/keeper/main.ts"), "utf8");

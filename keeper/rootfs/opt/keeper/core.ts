@@ -166,6 +166,7 @@
 //   never started  (before 0.1.5) the install deadline passed without to_version ever seen
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as edVerify, type KeyObject } from "node:crypto";
 import { type ArchiveFile, budgetWhy, type Needle, SCAN_VERSION, type ScanResult, scanFile } from "./scan.ts";
+import { NOT_KNOWN, parseReportEntry } from "./report.ts";
 
 export const PROTOCOL = 1;                       // the verdict protocol version, bound into the armed state
 export const BACKUP_SCOPE = "app-only";          // the backup scope bound into the armed state
@@ -327,8 +328,11 @@ export interface Options {
   // recorded, so arming can't complete on the runbook alone. The owner sets it false once they have landed. Not in the
   // options' hash, so clearing it never drops the drill records.
   drill_followups_open: boolean;
-  // (0.2.0) slug -> "host:port/path": each App's own report, read and logged only (report.ts). Not in the options' hash.
-  report: Record<string, string>;
+  // (0.2.0) slug -> port: each App's own report, read and logged only (report.ts). Not in the options' hash. Review fix: the
+  // option names only a known App's slug and optionally its port; the host and path are never taken from it.
+  report: Record<string, number>;
+  // How many of the report option's entries were dropped as not a known report (logged once, by useOptions).
+  report_dropped: number;
 }
 const s = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const pairs = (v: unknown): Record<string, string> => {
@@ -354,6 +358,16 @@ export function parseAlerts(v: unknown): Record<string, string> {
   else if (v && typeof v === "object") for (const [k, u] of Object.entries(v)) if ((SLUG.test(k) || k === "*") && s(u)) out[k] = s(u);
   return out;
 }
+// The report option: each entry "slug" or "slug:port" for a known App (report.ts's REPORT_APPS), anything else dropped.
+function parseReports(v: unknown): { report: Record<string, number>; report_dropped: number } {
+  const report: Record<string, number> = Object.create(null);
+  let report_dropped = 0;
+  for (const x of Array.isArray(v) ? v : []) {
+    const e = parseReportEntry(x);
+    if (e) report[e[0]] = e[1]; else report_dropped++;
+  }
+  return { report, report_dropped };
+}
 export function parseOptions(raw: unknown): Options {
   const o: any = raw && typeof raw === "object" ? raw : {};
   const watch = (Array.isArray(o.watch) ? o.watch : []).map(s).filter((x: string) => SLUG.test(x));
@@ -362,7 +376,7 @@ export function parseOptions(raw: unknown): Options {
   return {
     drill_days: Number.isInteger(days) && days >= 1 && days <= 14 ? days : DRILL_DAYS_DEFAULT,
     drill_followups_open: o.drill_followups_open !== false,
-    watch, health: pairs(o.health), report: Object.fromEntries(Object.entries(pairs(o.report)).filter(([k]) => SLUG.test(k))), tokens: pairs(o.tokens), hc_done: s(o.hc_done), hc_deadman: s(o.hc_deadman), hc_failed: parseAlerts(o.hc_failed),
+    watch, health: pairs(o.health), ...parseReports(o.report), tokens: pairs(o.tokens), hc_done: s(o.hc_done), hc_deadman: s(o.hc_deadman), hc_failed: parseAlerts(o.hc_failed),
     health_grace_s: Number.isFinite(grace) && grace >= 0 && grace <= 900 ? Math.floor(grace) : DEFAULT_HEALTH_GRACE_S,
     ship_public_key: s(o.ship_public_key).replace(/\s+/g, ""),
     hc_unique_keys: Object.fromEntries(Object.entries(pairs(o.hc_unique_keys)).map(([k, v]) => [k, v.toLowerCase()]).filter(([k, v]) => (k === "done" || k === "deadman" || SLUG.test(k)) && /^[0-9a-f]{40}$/.test(v))),
@@ -841,6 +855,7 @@ export class Keeper {
   private heldSaid = "";                               // (0.1.16) the last "writes held" line logged by a poll
   private reconcileQueued = false;                     // (0.1.16) a reconcile of late operations is queued on the lock
   private optionsUnknown = false;                      // (0.1.9) the last options read failed or timed out
+  private reportDroppedSaid = 0;                       // (0.2.0) the report option's dropped entries last logged
   private cleanupDue = true;                           // (0.1.9) the cleanup at start (the first poll)
   private jobReads = new Map<string, InstallJob[] | null>();   // (0.1.15) this poll's jobs list read for each claimed attempt with no job bound
   private checking = false;                            // (0.1.10) a backup check runs
@@ -1087,6 +1102,11 @@ export class Keeper {
   useOptions(raw: unknown): void {
     this.opts = parseOptions(raw);
     this.optionsUnknown = false;
+    // (0.2.0) a report entry that isn't a known App's slug (and port) is dropped, in fixed words: nothing of it is logged
+    if (this.opts.report_dropped !== this.reportDroppedSaid) {
+      if (this.opts.report_dropped) this.d.log(`report: ${NOT_KNOWN} (${this.opts.report_dropped} of the report option's entries dropped)`);
+      this.reportDroppedSaid = this.opts.report_dropped;
+    }
     // (0.1.8) as each read of the options holds it: the gate (OLD_KEY_WHY) lifts once the option is gone
     this.oldKeyOption = !!raw && typeof raw === "object" && "hc_api_key" in (raw as object);
     // (0.1.9) the old key's id (a hash, never the key) once seen; the key itself kept only to try it once at the
