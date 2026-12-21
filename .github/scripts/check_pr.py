@@ -47,6 +47,8 @@ the note form instead of by rules 1, 3 and 4:
   candidate: its Main trailer is main now, its parent passes the note form against main
   now, and its tree is its parent's with exactly the stamp recomputed here (stamp), byte
   for byte, no other path different.
+- Size (RELEASING.md "Size before build"): an unstamped head over 40,000 characters that
+  affect a release fails with "stack it"; one "Stacked on: #<n>" is judged from that parent.
 
 It reads the pull request only through git (diff, show, ls-tree) and never runs
 or imports its files. In CI, pr.yml runs main's copy of this script:
@@ -742,6 +744,225 @@ def check_candidate(main: str, head: str, parents: list[str], trailers: tuple[st
     return note_form(main, main, parents[0], body) + check_stamp(parents[0], head)
 
 
+# -- size before build (RELEASING.md "Size before build") --------------------------------------
+# release_size is review/diff.ts releaseSize, written apart; tests/fixtures/size-vectors.json tests both.
+
+SIZE_LIMIT = 40_000
+LEGACY_PULLS = frozenset({251, 258, 259, 260, 264, 267, 268})
+STACKED_RE = re.compile(r"Stacked on: #([1-9]\d{0,8})")
+INDEX_RE = re.compile(r"index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]{6})?")
+# What JavaScript's regular expressions take as a line break and as white space.
+_BREAK = "\n\r\u2028\u2029"
+_SPACE = "\t\n\x0b\x0c\r \xa0\u1680\u202f\u205f\u3000\ufeff\u2028\u2029" + "".join(map(chr, range(0x2000, 0x200b)))
+_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+_RENAME = re.compile(rf"(?:rename|copy) (from|to) ([^{_BREAK}]*)")
+_SIDE = re.compile(rf"(---|\+\+\+) ([^{_BREAK}]*?)\t?")
+_NOT_CODE = (re.compile(r"(^|/)(tests?|__tests__)/|\.test\.[a-z]+\Z|(^|/)test_[^/]*\.py\Z"),
+             re.compile(r"\.(md|txt)\Z", re.I), re.compile(r"(^|/)rootfs/"))
+
+
+class SizeError(ValueError):
+    pass
+
+
+def _unquote(s: str) -> str | None:
+    """A path as git wrote it: plain, or C-quoted. None when it can't be read."""
+    if not s.startswith('"'):
+        return s
+    if len(s) < 2 or not s.endswith('"'):
+        return None
+    out, body, i = bytearray(), s[1:-1], 0
+    while i < len(body):
+        if body[i] == '"':
+            return None
+        if body[i] != "\\":
+            out += body[i].encode("utf-8")
+            i += 1
+        elif re.fullmatch(r"[0-3][0-7]{2}", body[i + 1:i + 4]):
+            out.append(int(body[i + 1:i + 4], 8))
+            i += 4
+        elif body[i + 1:i + 2] in _ESCAPES:
+            out.append(_ESCAPES[body[i + 1]])
+            i += 2
+        else:
+            return None
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _git_line(rest: str) -> tuple[str, str] | None:
+    """The names on a "diff --git" line: one or both quoted, or both plain and the same."""
+    def side(token: str, prefix: str) -> str | None:
+        u = _unquote(token)
+        return u[2:] if u is not None and u.startswith(prefix) else None
+    for i in range(1, len(rest) - 1):
+        left, right = rest[:i], rest[i + 1:]
+        if rest[i] == " " and (left.startswith('"') or right.startswith('"')):
+            a, b = side(left, "a/"), side(right, "b/")
+            if a is not None and b is not None:
+                return a, b
+    half = (len(rest) - 1) // 2
+    if (len(rest) % 2 and rest[half] == " " and rest.startswith("a/") and rest[half + 1:].startswith("b/")
+            and rest[2:half] == rest[half + 3:]):
+        return rest[2:half], rest[half + 3:]
+    return None
+
+
+def _diff_paths(text: str) -> tuple[str, str]:
+    """One file's (old, new) paths, from every header that names one. They must agree."""
+    lines = text.split("\n")
+    olds, news = [], []
+    pair = _git_line(lines[0][11:])
+    if pair:
+        olds.append(pair[0])
+        news.append(pair[1])
+    for line in lines[1:]:
+        if line.startswith("@@"):
+            break
+        m, prefix = _RENAME.fullmatch(line), ""
+        if not m:
+            m = _SIDE.fullmatch(line)
+            if not m or m[2] == "/dev/null":
+                continue
+            prefix = "a/" if m[1] == "---" else "b/"
+        u = _unquote(m[2])
+        if u is None or not u.startswith(prefix):
+            raise SizeError
+        (olds if m[1] in ("from", "---") else news).append(u[len(prefix):])
+    if len(set(olds)) > 1 or len(set(news)) > 1 or not olds + news or "" in olds + news:
+        raise SizeError
+    return (olds or news)[0], (news or olds)[0]
+
+
+def release_size(diff: str, skip=frozenset()) -> int:
+    """The characters (UTF-16 code units) of a diff that affect a release: each file's text
+    without git's index lines and trailing white space, plus one line break. Left out: tests
+    and documents outside a rootfs (a moved file only when both its paths are), and a file
+    whose old and new paths are both in skip."""
+    total = 0
+    for old, path, part in _files(diff):
+        if not (_code(old) or _code(path)) or (old in skip and path in skip):
+            continue
+        if re.search(r"^(Binary files .* differ|GIT binary patch)$", part.split("\n@@")[0], re.M):
+            raise SizeError         # no lines to count: read the diff with --text
+        kept = "\n".join(ln for ln in part.rstrip(_SPACE).split("\n") if not INDEX_RE.fullmatch(ln))
+        total += len(kept) + sum(c > "\uffff" for c in kept) + 1
+    return total
+
+
+def _code(path: str) -> bool:
+    tests, document, rootfs = (r.search(path) for r in _NOT_CODE)
+    return bool(rootfs) or not (tests or document)     # a rootfs ships whole
+
+
+def _files(diff: str) -> list[tuple[str, str, str]]:
+    """Each file of a diff as (old path, new path, text). A file starts only after a line feed."""
+    return [(*_diff_paths(part), part) for part in re.split(r"(?:\A|(?<=\n))(?=diff --git )", diff)
+            if part.startswith("diff --git ")]
+
+
+def diff_text(base: str, head: str) -> str:
+    """The diff as review/diff.ts readDiff reads it, with --text so no attribute hides a file's
+    lines. Each file's paths must be the ones git's NUL-delimited list gives, or SizeError."""
+    def run(*more: str) -> str:
+        r = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false", "diff", *more,
+                            "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames",
+                            "--src-prefix=a/", "--dst-prefix=b/", f"{base}...{head}", "--"], capture_output=True, check=True)
+        return r.stdout.decode("utf-8", "replace")
+    diff, tok, listed = run(), run("--name-status", "-z").split("\0")[:-1], []
+    while tok:
+        n = 3 if tok[0][:1] in ("R", "C") else 2
+        listed.append((tok[1], tok[n - 1]))
+        tok = tok[n:]
+    if [f[:2] for f in _files(diff)] != listed:
+        raise SizeError
+    return diff
+
+
+def reverted_paths(base: str, head: str) -> set[str]:
+    """The paths head only puts back: for a commit S in base that a commit after base says
+    it reverts, a path base has as S left it and head has as S's first parent had it."""
+    out: set[str] = set()
+    was, now = entries(base), entries(head)
+    for sha in set(re.findall(r"^This reverts commit ([0-9a-f]{40})\b", git("log", "--format=%B", f"{base}..{head}"), re.M)):
+        if is_up_to_date(sha, base):
+            try:
+                before, after = entries(sha + "^"), entries(sha)
+            except subprocess.CalledProcessError:
+                continue
+            out |= {p for p in set(was) | set(now)
+                    if was.get(p) != now.get(p) and was.get(p) == after.get(p) and now.get(p) == before.get(p)}
+    return out
+
+
+def stacked_on(body: str | None) -> int | None:
+    """The parent a description names on a line of its own, "Stacked on: #<n>"."""
+    found = {int(m[1]) for m in map(STACKED_RE.fullmatch, map(str.strip, (body or "").split("\n"))) if m}
+    if len(found) > 1:
+        raise SizeError('The description names more than one parent: it has one "Stacked on: #<n>" line.')
+    return found.pop() if found else None
+
+
+def fetch_parent(number: int) -> str | None:
+    """The parent pull request's head now, fetched from origin; None when it can't be."""
+    ref = "refs/remotes/pr/parent"
+    r = subprocess.run(["git", "fetch", "--no-tags", "--quiet", "origin", f"+refs/pull/{int(number)}/head:{ref}"],
+                       capture_output=True, timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    return ref if r.returncode == 0 else None
+
+
+def _noted(base: str | None, tip: str) -> bool:
+    return bool(base) and any(p.startswith(NOTES) for p in changed_files(base, tip))
+
+
+def stack_base(main: str, head: str, parents: list[str], trailers, base: str | None, body: str | None,
+               pr: int | None = None, parent=None) -> tuple[str | None, str | None, list[str]]:
+    """(the note rule's base, the size's base, problems). Both are base unless the description
+    names a parent and the parent commit this head stands on isn't in main: then the size is
+    measured from it, and the note rule too when the head adds its own note after it."""
+    same = (base, base, [])
+    if not NOTE_FORM_ON or (trailers and len(parents) != 1):
+        return same
+    tip = parents[0] if trailers else head
+    said = lambda problem: (base, base, [problem] if trailers or _noted(base, tip) else [])  # noqa: E731
+    try:
+        number = stacked_on(body)
+    except SizeError as e:
+        return said(str(e))
+    if number is None:
+        return same
+    ref = (parent or fetch_parent)(number)
+    stands = merge_base(ref, tip) if ref else None
+    if number == pr or stands == git("rev-parse", tip).strip():
+        return said(f"Stacked on: #{number} names this pull request itself, or one that already holds this head.")
+    if not stands:
+        return said(f"Stacked on: #{number}, but that pull request's head can't be read here, or this head "
+                    "doesn't stand on it. Re-run, or fix the line.")
+    if is_up_to_date(stands, main):
+        return same
+    if trailers:
+        return said(f"This stands on a commit of #{number} that isn't in main: a stacked change lands only after "
+                    "that commit.")
+    return (stands if _noted(stands, tip) else base, stands, [])
+
+
+def check_size(head: str, base: str | None, measured: str | None, trailers, pr: int | None) -> list[str]:
+    """The size backstop, for an unstamped head in the note form. Today's form and
+    LEGACY_PULLS are exempt; a revert's exact put-backs are not counted."""
+    if not NOTE_FORM_ON or trailers or pr in LEGACY_PULLS or not measured or not _noted(base, head):
+        return []
+    try:
+        size = release_size(diff_text(measured, head), reverted_paths(measured, head))
+    except SizeError:
+        return ["The diff has a file whose name can't be read, so its size can't be measured."]
+    if size > SIZE_LIMIT:
+        return [f"This change has {size:,} characters that affect a release, over the {SIZE_LIMIT:,} one review "
+                "can see whole: stack it (RELEASING.md, Size before build)."]
+    return []
+
+
 def workflows_at(ref: str) -> dict[str, str | None]:
     paths = {p for p in tree(ref) if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", p)}
     return {p: file_at(ref, p) for p in paths | set(REQUIRED_JOBS)}
@@ -787,6 +1008,7 @@ def main(argv: list[str] | None = None) -> int:
     trailers = stamp_trailers(message)
     noted = not trailers and touches_notes(a.base, head)
     base = merge_base(a.base, head) if noted and NOTE_FORM_ON else None
+    base, measured, stacked = stack_base(a.base, head, parents, trailers, base, body, a.pr)
     form = "versions step up where Apps changed"
     if a.expect_head and head != a.expect_head:
         problems.append(f"The pull request head is {head[:12]}, not {a.expect_head[:12]} as this "
@@ -810,6 +1032,9 @@ def main(argv: list[str] | None = None) -> int:
         problems += check_guard(changed, {f: file_at(a.base, f) for f in GUARD_FILES},
                                 {f: file_at(head, f) for f in GUARD_FILES}, body)
         problems += check_workflows(workflows_at(head))
+
+    if not (a.expect_head and head != a.expect_head):
+        problems += stacked + check_size(head, base, measured, trailers, a.pr)
 
     for p in problems:
         print(f"::error::{p}" if os.environ.get("GITHUB_ACTIONS") else p)
