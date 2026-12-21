@@ -23,6 +23,7 @@ export type Config = {
   branch: string; token?: string; hygieneAt: string; tz: string; now?: () => Date;
   holds?: string;   // the keeper's own copy of the holds; default /data/record-holds.json (next to the queue)
   link?: string;    // the link's records, for his answers and taps (commitments); default /data/link/state.json
+  lend?: boolean;   // tests only: plan as if core.ts's LEND_ON were true. Never read from the options or the environment.
 };
 
 const MAX_RAW = 1_000_000;
@@ -352,19 +353,26 @@ export function passLines(req: Request, o: Outcome): string[] {
   });
 }
 
+// A row Cain holds that the nightly stall check changed (core.ts lendProblem; off while LEND_ON is false): he hears it at once,
+// one line a row, the way a pass is told.
+export function lentLines(o: Outcome, lent: { item: string; holder: string }[] = []): string[] {
+  return lent.filter((l) => l.holder === "cain").map((l) =>
+    `The nightly stall check changed ${clean(l.item, 20)}, which you hold (request ${o.id}): it set Waits for or Next step, nothing else. Read the row again before your next step on it.`);
+}
+
 const message = (o: Outcome) => o.state === "done"
   ? `${o.summary} (request ${o.id}, from ${o.from})`
   : `Request ${o.id} ${o.state}: ${o.reason ?? "relayed to Cain"}`;
 
 // Once GitHub has it: the status file for Cain's own requests, and what Cain must hear.
-function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefined, unreadable: boolean) {
+function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefined, unreadable: boolean, more: string[] = []) {
   // Status files are for Cain's own requests, so an inbox file can't overwrite one.
   if (local) writeFileSync(outcomeFile(cfg, o.id), JSON.stringify(o));
-  // Only the request's id, sender and state (Cain 0.32.1): its reason can name a file of the record,
+  // Only the request's id, sender and state (Cain 0.33.1): its reason can name a file of the record,
   // a person or an event, so it stays in the outcome file and the record's log/requests, never here.
   log(`${o.id} from ${o.from}: ${o.state}`);
   if (o.state === "done" && req) {
-    for (const line of passLines(req, o)) relay(cfg, line);
+    for (const line of [...passLines(req, o), ...more]) relay(cfg, line);
   } else if (o.state === "relayed" && req?.note) {
     const about = req.note.about ? ` about ${clean(req.note.about, 120)}` : "";
     const text = clean(req.note.text, MAX_NOTE);
@@ -391,6 +399,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
     const settled: { o: Outcome; req: Request; local: boolean }[] = [];   // takes that stopped waiting
     let st: State;
     let book = new Map<string, Outcome>();
+    const told = new Map<string, string[]>();   // by request id: what Cain hears once GitHub has it
     try {
       sync(cfg);
       st = loadState(cfg);
@@ -415,7 +424,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       // His answers and taps, as the link recorded them, read once a round that has requests, and again
       // (relink) when one isn't there yet: a tap logged after this round's read.
       let link: LinkRecords | undefined;
-      const ctx = (at: Date) => ({ at, holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null,
+      const ctx = (at: Date) => ({ at, holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null, ...(cfg.lend === true ? { lend: true } : {}),
         get link() { return link === undefined ? (link = linkRecords(cfg)) : link; }, relink: () => (link = linkRecords(cfg)) });
       const outcomeOf = (req: Request, at: Date) => ({ id: req.id, from: clean(req.from, 80), kind: req.kind, summary: clean(req.summary, 200), at: at.toISOString() });
       // A planned change: its files, then its holds. A failed write, the holds' included,
@@ -434,6 +443,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
           return { ...base, state: "rejected", reason: clean(`couldn't write: ${(e as Error).message}`) };
         }
         if (p.holdsChanged) st.holds = p.holds;
+        told.set(base.id, lentLines({ ...base, state: "done" }, p.lent));
         // The store's seen marker is not raised here: only once this round's commit is on GitHub (finish,
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
@@ -531,8 +541,8 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
     st!.pushed = git(cfg, ["rev-parse", "HEAD"]);
     finish(cfg, st!, items, outcomes, book);
     rmSync(`${stateFile(cfg)}.next`, { force: true });
-    items.forEach((it, i) => { const o = outcomes[i]; if (o) report(cfg, o, !!it.local, it.req, !!it.error); });
-    for (const s of settled) report(cfg, s.o, s.local, s.req, false);
+    items.forEach((it, i) => { const o = outcomes[i]; if (o) report(cfg, o, !!it.local, it.req, !!it.error, told.get(o.id)); });
+    for (const s of settled) report(cfg, s.o, s.local, s.req, false, told.get(s.o.id));
     return { applied: items.length, ok: true };
   }
   log("gave up this round after three tries; will try again");
@@ -608,7 +618,7 @@ export function nightly(cfg: Config): boolean {
   }
 }
 
-// How long a status file of Cain's own requests stays in /data/record-outcomes (Cain 0.32.1). It holds
+// How long a status file of Cain's own requests stays in /data/record-outcomes (Cain 0.33.1). It holds
 // the request's one-line summary and reason, which can name a person or an event; the record's own
 // log/requests keeps the outcome for good. Removed hourly once older than this.
 export const OUTCOME_KEEP_DAYS = 30;
