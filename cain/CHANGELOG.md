@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.34.1
+## 0.35.1
 
 - Fewer taps lost to an update. While Cain restarts for an update (a few minutes), the buttons on his open cards show greyed out. Once he is back they come back by themselves, and your tap works as before. Anything else on the card that changed meanwhile stays as it is now. Only the buttons change: the words on a card stay as they are. This is done as far as the few seconds of a stop allow: a card Discord is too slow to grey in time stays as it was.
 - A tap that comes while Cain is stopping isn't taken, and Discord shows you a short line saying so: tap again in a few minutes. A tap he was already answering gets the same few seconds to finish.
@@ -9,6 +9,12 @@
 - A stuck card is told: if a card's buttons can't be put back within 30 minutes, you get one line saying which card, by what it asked.
 - A card you answered in words, or one that was replaced, changed or expired while Cain was away, stays as it is now: its old buttons don't come back.
 - An answer from your site on a greyed card waits too: the site says Cain is restarting and to answer again in a few minutes.
+
+## 0.35.0
+
+- The nightly check that reopens stalled items can now prove who it is, so it can be switched on. The record keeper makes a key of its own on its first start with this version, and lends an item someone is working on only to a change signed with that key. Anything else that uses the check's name without that key is refused. Nothing changes until that key is also given to the nightly check, which is a separate step.
+- What the check may do to such an item is narrower than before: only the one change it is built to make, when an item waited for a date that has come or for other items that are all done. It empties the wait and puts a dated line in front of the next step, keeping the old step word for word. Any other wait, however it is worded, is never touched.
+- Your morning message says the check did not run whenever it is switched on and left no new report, and never repeats a night's other lines on a later morning.
 
 ## 0.34.0
 

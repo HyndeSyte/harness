@@ -9,10 +9,11 @@
 // request id is applied at most once; nothing is written through a link.
 // Holds (who holds which item) are the keeper's own: its copy in /data is the one
 // that counts, and the record's state/holds.json is put back to it if it drifts.
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, chownSync, chmodSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, chownSync, chmodSync,
+  openSync, fstatSync, closeSync, constants as fsc } from "node:fs";
 import { dirname, join } from "node:path";
-import { parseRequest, plan, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
+import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
   COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
@@ -23,7 +24,7 @@ export type Config = {
   branch: string; token?: string; hygieneAt: string; tz: string; now?: () => Date;
   holds?: string;   // the keeper's own copy of the holds; default /data/record-holds.json (next to the queue)
   link?: string;    // the link's records, for his answers and taps (commitments); default /data/link/state.json
-  lend?: boolean;   // tests only: plan as if core.ts's LEND_ON were true. Never read from the options or the environment.
+  stallKey?: string;   // the stall check's key (core.ts stallMark); default /data/record-stall.key, root's 0600
 };
 
 const MAX_RAW = 1_000_000;
@@ -101,13 +102,107 @@ function tree(cfg: Config): Tree {
     isDir: (p) => { const f = join(cfg.dir, p); return existsSync(f) && lstatSync(f).isDirectory(); } };
 }
 
-type Pending = { req?: Request; error?: string; local?: string; repoPath?: string; name: string };
+// logId: the id its outcome is logged under, when that isn't its own (a request that may not spend its id).
+type Pending = { req?: Request; error?: string; local?: string; repoPath?: string; name: string; keyed?: boolean; logId?: string; markBad?: boolean };
 
-function readRequest(file: string): { req?: Request; error?: string } {
+function readRequest(file: string): { req?: Request; error?: string; body?: string; utf8?: boolean } {
   const st = lstatSync(file);
   if (!st.isFile()) return { error: "not a file" };
   if (st.size > MAX_RAW) return { error: "over 1 MB" };
-  return parseRequest(readFileSync(file, "utf8"));
+  const bytes = readFileSync(file);
+  // Whether the bytes are UTF-8 as written: a mark is checked only over text that decoded without a change.
+  let utf8 = true;
+  try { new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); } catch { utf8 = false; }
+  const body = bytes.toString("utf8");
+  return { ...parseRequest(body), body, utf8 };
+}
+
+const stallKeyFile = (cfg: Config) => cfg.stallKey ?? "/data/record-stall.key";
+// The stall check's key file, read once through one descriptor: opened without following a link
+// (O_NOFOLLOW) and without waiting (O_NONBLOCK, so a FIFO or device there answers at once, never hangs), then that descriptor's own stat must show a regular file of at most 65 bytes, no group or
+// other bits, owned by this process's user (where there are uids; Windows keeps no such bits), and its
+// text 64 hex characters. absent: no file; invalid: a file that is no key; fault: it couldn't be read
+// (a link, a folder, an I/O error), which never counts as no key when deciding whether to make one.
+const KEY_TEXT = /^[0-9a-f]{64}\n?$/;
+export type KeyRead = { state: "key"; key: string } | { state: "absent" } | { state: "invalid"; why: string } | { state: "fault"; why: string };
+export function readKeyFile(cfg: Config): KeyRead {
+  let fd: number;
+  try { fd = openSync(stallKeyFile(cfg), (fsc.O_RDONLY ?? 0) | (fsc.O_NOFOLLOW ?? 0) | (fsc.O_NONBLOCK ?? 0)); }
+  catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === "ENOENT" ? { state: "absent" } : { state: "fault", why: `can't open it (${code ?? (e as Error).message})` };
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { state: "fault", why: "it isn't a plain file" };
+    if (st.size > 65) return { state: "invalid", why: "over 65 bytes" };
+    if (process.platform !== "win32" && (st.mode & 0o077) !== 0) return { state: "invalid", why: "others could read it" };
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) return { state: "invalid", why: "another user owns it" };
+    const t = readFileSync(fd, "utf8");
+    return KEY_TEXT.test(t) ? { state: "key", key: t.trim() } : { state: "invalid", why: "its text isn't a key" };
+  } catch (e) {
+    return { state: "fault", why: `can't read it (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})` };
+  } finally { closeSync(fd); }
+}
+// The key, read each round (a new one needs no restart), or "" when there is none or the file is anything
+// but a good key file.
+export function readStallKey(cfg: Config): string {
+  const r = readKeyFile(cfg);
+  return r.state === "key" ? r.key : "";
+}
+// Made on the keeper's first start with this build: 32 random bytes as hex, root's alone, written whole
+// to a temporary file and moved into place, so a start cut short never leaves half a key. Made only when
+// the file is absent, or is a file that reads as no key (empty, cut off, others could read it, another
+// user's); no request could have been marked with that. A file that read as no key is read again just
+// before it is replaced, and a good key found there then (another start's) is kept. One that can't be read (an I/O fault, a link, a
+// folder) is left as it is and logged: a passing fault never rotates the key ("unreadable"). Two starts
+// never swap keys: an absent one is put in place only if none appeared meanwhile, and when another start
+// made it first, that key is kept. Nothing is lent until the same key is set as the record repository's
+// STALL_CHECK_KEY secret and the check marks with it. read: for tests, the reader to use.
+export function ensureStallKey(cfg: Config, read: (cfg: Config) => KeyRead = readKeyFile): "kept" | "made" | "remade" | "unreadable" {
+  let r: KeyRead;
+  try { r = read(cfg); } catch (e) { r = { state: "fault", why: (e as Error).message }; }
+  if (r.state === "key") return "kept";
+  if (r.state === "fault") { log(`the stall check's key file can't be read (${r.why}); left as it is, not made again`); return "unreadable"; }
+  const f = stallKeyFile(cfg), tmp = `${f}.${process.pid}.new`;
+  mkdirSync(dirname(f), { recursive: true });
+  rmSync(tmp, { force: true });
+  writeFileSync(tmp, randomBytes(32).toString("hex") + "\n", { mode: 0o600, flag: "wx" });
+  try {
+    if (r.state === "invalid") {
+      // Another start may have put a good key in place since: kept, and only a file still no key is replaced.
+      const now = readKeyFile(cfg);
+      if (now.state === "key") return "kept";
+      if (now.state !== "invalid") throw new Error(`the key file changed meanwhile (${now.state === "absent" ? "gone" : now.why}); left as it is`);
+      renameSync(tmp, f);
+      return "remade";
+    }
+    try { linkSync(tmp, f); return "made"; }
+    catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      // Another start made it first: its key stands.
+      const again = readKeyFile(cfg);
+      if (again.state === "key") return "kept";
+      throw new Error(`a key file appeared meanwhile that isn't a key (${again.state === "absent" ? "gone again" : again.why}); left as it is`);
+    }
+  } finally { rmSync(tmp, { force: true }); }
+}
+// Whether the stall check has sent a request before (its name or its ids in the request log, or its ids
+// the keeper keeps itself): a key made now then breaks a secret already set.
+function stallSeenBefore(cfg: Config): boolean {
+  for (const o of logbook(cfg).values()) if (o.from === STALL || /^stall-/.test(o.id)) return true;
+  try { return Object.keys(revive(JSON.parse(readFileSync(stateFile(cfg), "utf8")))?.stallIds ?? {}).length > 0; } catch { return false; }
+}
+export const KEY_AGAIN_LINE = "The record keeper made the stall check's key again, so the nightly check's STALL_CHECK_KEY secret may need setting again. Nothing of the key is in this line.";
+export const MARK_FAILED_LINE = "A request in the stall check's name was rejected because its mark didn't hold, so the nightly check's STALL_CHECK_KEY secret may need setting again (or someone else used its name).";
+// The start's key step: made or kept, logged, and Cain told once when a made key may break the secret.
+export function startStallKey(cfg: Config): string {
+  try {
+    const k = ensureStallKey(cfg);
+    if (k === "remade") log("the stall check's key file wasn't a key, so a new one was made: set it as STALL_CHECK_KEY again");
+    if ((k === "made" || k === "remade") && stallSeenBefore(cfg)) relay(cfg, KEY_AGAIN_LINE);
+    return k;
+  } catch (e) { log(`couldn't make the stall check's key: ${(e as Error).message}`); return "failed"; }
 }
 
 const jsonNames = (d: string) => readdirSync(d).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort();
@@ -125,11 +220,25 @@ function pending(cfg: Config): Pending[] {
     out.push({ ...(r.error ? { error: r.error, req: r.req } : r), local, name });
   }
   const inbox = join(cfg.dir, "inbox");
+  const key = existsSync(inbox) ? readStallKey(cfg) : "", now = cfg.now?.() ?? new Date();
   if (existsSync(inbox) && linkFree(cfg, "inbox")) for (const name of jsonNames(inbox)) {
-    const r = readRequest(join(inbox, name));
+    const { body, utf8, ...r } = readRequest(join(inbox, name));
+    let keyed = false, logId: string | undefined, markBad = false;
     if (r.req && (r.req.from === "cain" || r.req.id.startsWith("cain-"))) r.error = "requests in inbox/ can't speak for Cain";
     else if (r.req?.kind === "note" && r.req.from !== "page") r.error = "notes come only from Dane's page";
-    out.push({ ...(r.error ? { error: r.error, req: r.req } : r), repoPath: `inbox/${name}`, name });
+    if (r.req && (r.req.from === STALL || STALL_ID.test(r.req.id))) {
+      // The stall check's name and its ids are its alone: without its good mark, rejected whole, and
+      // logged under another id so the check's own request with that id still goes through.
+      const m = body === undefined || !utf8 ? "bad" : stallMark(body, key, r.req.id, now);
+      if (m === "good" && r.req.from === STALL && !r.error) keyed = true;
+      else {
+        markBad = m === "bad";
+        r.error ??= m === "none" ? "the stall check's name or ids, with no mark: its requests carry one"
+          : "its stall check mark doesn't hold: another key, changed bytes, or an id not its own from the last 36 hours";
+        logId = `${r.req.id}~${name}`.slice(0, 120);
+      }
+    }
+    out.push({ ...(r.error ? { error: r.error, req: r.req } : r), repoPath: `inbox/${name}`, name, ...(keyed ? { keyed } : {}), ...(logId ? { logId } : {}), ...(markBad ? { markBad } : {}) });
   }
   return out;
 }
@@ -231,8 +340,13 @@ type Waiting = { req: Request; since: string; local: boolean };
 // finished (docs/design/nothing-stalls.md section 4), for the check-in to read; recomputed every round.
 // commitments: that the store exists, with its last next id and count (StoreSeen), so a store that goes
 // missing or shrinks after it existed refuses closes and commitment ops instead of starting empty.
+// stallIds: the stall check's request ids the keeper applied under their own id, with when, kept for
+// STALL_KEEP_MS whatever happens to the request log in the record (anyone who can push may trim it), so a
+// marked file sent again with its own id inside its mark's window is still an id already used.
 type State = { holds: Holds; waiting: Waiting[]; alive?: string; downtime: Downtime; pushed?: string; overdue?: OverdueStatus;
-  commitments?: StoreSeen };
+  commitments?: StoreSeen; stallIds?: Record<string, string> };
+// A mark is good up to 10 minutes before its id's time and MARK_WINDOW_MS after it: an hour more is plenty.
+export const STALL_KEEP_MS = MARK_WINDOW_MS + 60 * 60_000;
 
 const stateFile = (cfg: Config) => cfg.holds ?? join(dirname(cfg.queue), "record-holds.json");
 
@@ -261,7 +375,11 @@ function revive(j: any): State | null {
   const downtime = (Array.isArray(j.downtime) ? j.downtime : [])
     .filter((d: any) => Array.isArray(d) && d.length === 2 && d.every((x: any) => typeof x === "string" && !Number.isNaN(Date.parse(x))));
   const seen = j.commitments;
+  const stallIds: Record<string, string> = {};
+  if (j.stallIds && typeof j.stallIds === "object" && !Array.isArray(j.stallIds))
+    for (const [id, at] of Object.entries(j.stallIds)) if (STALL_ID.test(id) && typeof at === "string" && !Number.isNaN(Date.parse(at))) stallIds[id] = at;
   return { holds, waiting, alive: typeof j.alive === "string" ? j.alive : undefined, downtime,
+    ...(Object.keys(stallIds).length ? { stallIds } : {}),
     ...(typeof j.pushed === "string" && /^[0-9a-f]{40}$/.test(j.pushed) ? { pushed: j.pushed } : {}),
     ...(seen && Number.isSafeInteger(seen.next) && Number.isSafeInteger(seen.count) && seen.next >= 1 && seen.count >= 0
       ? { commitments: { next: seen.next, count: seen.count } } : {}) };
@@ -353,7 +471,7 @@ export function passLines(req: Request, o: Outcome): string[] {
   });
 }
 
-// A row Cain holds that the nightly stall check changed (core.ts lendProblem; off while LEND_ON is false): he hears it at once,
+// A row Cain holds that the nightly stall check changed (core.ts lendProblem; only with its good mark): he hears it at once,
 // one line a row, the way a pass is told.
 export function lentLines(o: Outcome, lent: { item: string; holder: string }[] = []): string[] {
   return lent.filter((l) => l.holder === "cain").map((l) =>
@@ -408,6 +526,10 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       // a backup) isn't waiting any more.
       st.waiting = st.waiting.filter((w) => (book.get(w.req.id)?.state ?? "waiting") === "waiting");
       const seen = new Set(book.keys());
+      // The stall check's ids kept by the keeper itself, for as long as a mark on them could be good.
+      const nowMs = clock().getTime();
+      st.stallIds = Object.fromEntries(Object.entries(st.stallIds ?? {}).filter(([, at]) => nowMs - Date.parse(at) <= STALL_KEEP_MS));
+      for (const id of Object.keys(st.stallIds)) seen.add(id);
       const t = tree(cfg);
       let commits = 0;
       // One commit, when there is something to commit.
@@ -422,7 +544,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       // His answers and taps, as the link recorded them, read once a round that has requests, and again
       // (relink) when one isn't there yet: a tap logged after this round's read.
       let link: LinkRecords | undefined;
-      const ctx = (at: Date) => ({ at, holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null, ...(cfg.lend === true ? { lend: true } : {}),
+      const ctx = (at: Date, keyed = false) => ({ at, ...(keyed ? { keyed } : {}), holds: st.holds, downtime: st.downtime, tz: cfg.tz, storeSeen: st.commitments ?? null,
         get link() { return link === undefined ? (link = linkRecords(cfg)) : link; }, relink: () => (link = linkRecords(cfg)) });
       const outcomeOf = (req: Request, at: Date) => ({ id: req.id, from: clean(req.from, 80), kind: req.kind, summary: clean(req.summary, 200), at: at.toISOString() });
       // A planned change: its files, then its holds. A failed write, the holds' included,
@@ -447,8 +569,9 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         // planning never makes the real store look shrunken.
         return { ...base, state: "done" };
       };
-      const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">): Outcome => {
-        const p = plan(req, t, ctx(new Date(base.at)));
+      // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
+      const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">, keyed = false): Outcome => {
+        const p = plan(req, t, ctx(new Date(base.at), keyed));
         if (p.state === "ok") return apply(p, base);
         if (p.state === "waiting") st.waiting.push({ req, since: base.at, local });
         return { ...base, state: p.state, reason: clean(p.reason) };
@@ -493,7 +616,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
 
       for (const it of items) {
         const at = clock();
-        const id = it.req?.id ?? `unreadable-${it.name}`;
+        const id = it.logId ?? it.req?.id ?? `unreadable-${it.name}`;
         // Cain's request already applied (the reply to an earlier push was lost,
         // or the add-on restarted before letting it go): never apply twice.
         if (it.local && it.req && seen.has(id) && !it.error) { outcomes.push(null); continue; }
@@ -503,10 +626,11 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         if (it.error) o = { ...base, state: "rejected", reason: clean(it.error) };
         else if (seen.has(id)) o = { ...base, state: "rejected", reason: "an id that was already used" };
         else if (it.req!.kind === "note") o = { ...base, state: "relayed" };
-        else o = decide(it.req!, !!it.local, base);
+        else o = decide(it.req!, !!it.local, base, !it.local && it.keyed === true);
         if (it.repoPath && existsSync(join(cfg.dir, it.repoPath))) rmSync(join(cfg.dir, it.repoPath), { force: true });
         logOutcome(cfg, o);
         seen.add(id);
+        if (STALL_ID.test(id) && !st.stallIds![id]) st.stallIds![id] = o.at;   // from its first use: a mark is good for a window after its own time
         o.commit = commit(message(o));
         outcomes.push(o);
         // A hold that ended or moved may let a waiting take through, before anything newer.
@@ -539,7 +663,11 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
     st!.pushed = git(cfg, ["rev-parse", "HEAD"]);
     finish(cfg, st!, items, outcomes, book);
     rmSync(`${stateFile(cfg)}.next`, { force: true });
-    items.forEach((it, i) => { const o = outcomes[i]; if (o) report(cfg, o, !!it.local, it.req, !!it.error, told.get(o.id)); });
+    items.forEach((it, i) => {
+      const o = outcomes[i];
+      if (o) report(cfg, o, !!it.local, it.req, !!it.error, told.get(o.id));
+      if (o && it.markBad) relay(cfg, MARK_FAILED_LINE);
+    });
     for (const s of settled) report(cfg, s.o, s.local, s.req, false, told.get(s.o.id));
     return { applied: items.length, ok: true };
   }
@@ -730,6 +858,7 @@ if (import.meta.main) {
     log("no GitHub token in the add-on's options yet; the record keeper is waiting");
     while (true) await Bun.sleep(3_600_000);
   }
+  startStallKey(cfg);
   log("keeping the record");
   await keep(cfg, { fullMs: Number(process.env.RECORD_INTERVAL_S ?? 60) * 1000, pollMs: Number(process.env.RECORD_POLL_MS ?? 2000) });
 }
