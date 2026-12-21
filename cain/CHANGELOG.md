@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.34.0
+## 0.32.0
 
 - Groundwork for the nightly check that reopens stalled items. Nothing changes for you until that check is switched on in your record.
 - The record keeper has a new kind of check a change can carry: "only if this row is still as I read it", or "only if this item is still open", or "only if it is closed". If the check fails when the keeper gets to it, the whole change is dropped, so nothing is half done on a record that moved on.
