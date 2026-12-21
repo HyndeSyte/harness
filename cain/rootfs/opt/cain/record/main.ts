@@ -352,17 +352,24 @@ export function passLines(req: Request, o: Outcome): string[] {
   });
 }
 
+// A row Cain holds that the nightly stall check changed (core.ts stallMay): he hears it at once,
+// one line a row, the way a pass is told.
+export function lentLines(o: Outcome, lent: { item: string; holder: string }[] = []): string[] {
+  return lent.filter((l) => l.holder === "cain").map((l) =>
+    `The nightly stall check changed ${clean(l.item, 20)}, which you hold (request ${o.id}): it set Waits for or Next step, nothing else. Read the row again before your next step on it.`);
+}
+
 const message = (o: Outcome) => o.state === "done"
   ? `${o.summary} (request ${o.id}, from ${o.from})`
   : `Request ${o.id} ${o.state}: ${o.reason ?? "relayed to Cain"}`;
 
 // Once GitHub has it: the status file for Cain's own requests, and what Cain must hear.
-function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefined, unreadable: boolean) {
+function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefined, unreadable: boolean, more: string[] = []) {
   // Status files are for Cain's own requests, so an inbox file can't overwrite one.
   if (local) writeFileSync(outcomeFile(cfg, o.id), JSON.stringify(o));
   log(`${o.id} from ${o.from}: ${o.state}${o.reason ? ` (${o.reason})` : ""}`);
   if (o.state === "done" && req) {
-    for (const line of passLines(req, o)) relay(cfg, line);
+    for (const line of [...passLines(req, o), ...more]) relay(cfg, line);
   } else if (o.state === "relayed" && req?.note) {
     const about = req.note.about ? ` about ${clean(req.note.about, 120)}` : "";
     const text = clean(req.note.text, MAX_NOTE);
@@ -389,6 +396,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
     const settled: { o: Outcome; req: Request; local: boolean }[] = [];   // takes that stopped waiting
     let st: State;
     let book = new Map<string, Outcome>();
+    const told = new Map<string, string[]>();   // by request id: what Cain hears once GitHub has it
     try {
       sync(cfg);
       st = loadState(cfg);
@@ -439,7 +447,11 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       };
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">): Outcome => {
         const p = plan(req, t, ctx(new Date(base.at)));
-        if (p.state === "ok") return apply(p, base);
+        if (p.state === "ok") {
+          const o = apply(p, base);
+          if (o.state === "done") told.set(o.id, lentLines(o, p.lent));
+          return o;
+        }
         if (p.state === "waiting") st.waiting.push({ req, since: base.at, local });
         return { ...base, state: p.state, reason: clean(p.reason) };
       };
@@ -529,7 +541,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
     st!.pushed = git(cfg, ["rev-parse", "HEAD"]);
     finish(cfg, st!, items, outcomes, book);
     rmSync(`${stateFile(cfg)}.next`, { force: true });
-    items.forEach((it, i) => { const o = outcomes[i]; if (o) report(cfg, o, !!it.local, it.req, !!it.error); });
+    items.forEach((it, i) => { const o = outcomes[i]; if (o) report(cfg, o, !!it.local, it.req, !!it.error, told.get(o.id)); });
     for (const s of settled) report(cfg, s.o, s.local, s.req, false);
     return { applied: items.length, ok: true };
   }

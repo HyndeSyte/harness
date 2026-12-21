@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.34.0
+
+- Groundwork for the nightly check that reopens stalled items. Nothing changes for you until that check is switched on in your record.
+- The record keeper has a new kind of check a change can carry: "only if this row is still as I read it", or "only if this item is still open", or "only if it is closed". If the check fails when the keeper gets to it, the whole change is dropped, so nothing is half done on a record that moved on.
+- The nightly check alone may clear a finished wait on an item that Cain or a laptop session is in the middle of. It can change only what the item waits for and its next step, only if the row is exactly as it read it, and never a wait on your approval or a safety hold. Whoever is working on the item keeps it, and Cain is told at once when it is one of his.
+- Your morning message gains up to three small lines once the nightly check runs: how many items need triage, with at most five named; items reopened that now wait on you, named once; and a line if the check did not run last night.
+- Not in this version: the check's last run time on your site.
+
 ## 0.31.4
 
 - The second outside reviewer now has room to finish its answer on long reviews.

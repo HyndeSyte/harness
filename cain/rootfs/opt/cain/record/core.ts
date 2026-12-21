@@ -25,6 +25,9 @@ export type Op =
   | { op: "row-add"; item: string; cells: Partial<Record<RowField, string>> }
   | { op: "row-close"; item: string; evidence: string }
   | { op: "note"; item: string; text: string }                        // anyone, any item: kept for its holder
+  // Changes nothing: the whole request is a conflict unless it holds when the request is applied.
+  // hash: the open row's hash. state: the item is open, or in Done. Exactly one of the two.
+  | { op: "expect"; item: string; hash?: string; state?: "open" | "done" }
   // Commitments (docs/design/nothing-stalls.md, part 1): state/commitments.json, the keeper's own.
   | { op: "commit"; item: string; step: StepIn; due: string; waits: Party; redates?: string; reason?: string }
   | { op: "keep"; item: string; commitment: string; evidence: EvidenceIn }
@@ -173,7 +176,7 @@ export function parseRequest(raw: string): { req?: Request; error?: string } {
   if (!Array.isArray(j.ops) || j.ops.length === 0 || j.ops.length > 50) return { req, error: "change needs 1 to 50 ops" };
   for (const o of j.ops) {
     if (!o || typeof o !== "object") return { req, error: "an op must be an object" };
-    if (["take", "pass", "release", "renew", "row", "row-add", "row-close", "note", "commit", "keep", "commit-release"].includes(o.op)) {
+    if (["take", "pass", "release", "renew", "row", "row-add", "row-close", "note", "expect", "commit", "keep", "commit-release"].includes(o.op)) {
       if (typeof o.item !== "string" || !ITEM.test(o.item)) return { req, error: `${o.op}: needs an item id, like P33` };
       o.item = o.item.toUpperCase();   // p33 and P33 are one item, with one hold
       const why = itemOpProblem(o);
@@ -214,6 +217,11 @@ function itemOpProblem(o: any): string | null {
       const why = cellProblem(o.evidence);
       return why ? `row-close ${o.item} evidence: ${why}` : null;
     }
+    case "expect":
+      if ((o.hash === undefined) === (o.state === undefined)) return `expect ${o.item}: needs hash (the row's hash as read) or state (open or done), one of them`;
+      if (o.hash !== undefined && !(typeof o.hash === "string" && /^[0-9a-f]{40}$/.test(o.hash))) return `expect ${o.item}: hash must be the row's hash as read`;
+      if (o.state !== undefined && o.state !== "open" && o.state !== "done") return `expect ${o.item}: state must be open or done`;
+      return null;
     case "commit":
     case "keep":
     case "commit-release":
@@ -366,6 +374,17 @@ export function openRow(text: string | null, id: string): string | null {
   const d = parsePending(text);
   const i = findRow(d, id);
   return typeof i === "number" ? d.lines[i].replace(/\r$/, "") : null;
+}
+
+// One cell of an open row as it stands; null when the row isn't there exactly once, has no such
+// column, or holds an escaped | (its cells can't be told apart safely).
+export function openCell(text: string | null, id: string, field: RowField): string | null {
+  if (text === null) return null;
+  const d = parsePending(text);
+  const i = findRow(d, id);
+  if (typeof i !== "number" || d.lines[i].includes(ESCAPED_PIPE)) return null;
+  const c = columns(d).indexOf(field);
+  return c < 0 ? null : cells(d.lines[i])[c] ?? "";
 }
 
 export function editRow(text: string, id: string, base: string, set: Partial<Record<RowField, string>>): Edit {
@@ -828,8 +847,22 @@ export type PlanContext = {
   relink?: () => LinkRecords;   // read the link's records again (a tap logged after the round's read)
   storeSeen?: StoreSeen | null; // what the keeper last saw of the commitments store (its /data state)
 };
+// The nightly stall check (build-and-ship design, section 8) runs outside every session, so it can't
+// wait for a holder. It alone may change a row someone else holds, and only this much: the Waits for
+// and Next step cells, in a request that first expects that row's hash, and never when Waits for
+// starts as his approval or a safety hold (the stall check's own list of waits it never clears).
+export const STALL = "laptop:stall-check";
+export const NEVER = /^((his|her|their|the owner's|owner) )?approval\b|^(safety )?hold\b/i;
+const LENDABLE = ["Waits for", "Next step"];
+function stallMay(sender: string, o: { item: string; base: string; set: object }, expected: string | undefined, pending: string | null): boolean {
+  if (sender !== STALL || expected !== o.base || !Object.keys(o.set).every((k) => LENDABLE.includes(k))) return false;
+  const waits = openCell(pending, o.item, "Waits for");
+  return waits !== null && !NEVER.test(waits);
+}
+
+// lent: held rows the stall check changed under the rule above, each with its holder (main.ts tells Cain of his).
 export type Plan =
-  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean }
+  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[] }
   | { state: "conflict" | "rejected" | "refused" | "waiting"; reason: string };
 
 // Checks a change against the record and returns the files to write, or why not.
@@ -858,13 +891,13 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   // theirs, and an open row nobody holds is Cain's, so anyone else takes it before
   // changing it (a new row is anyone's to add). Every such row is named, so a writer
   // can leave them all out at once.
-  const rowsOk = (before: string | null, after: string | null): string | null => {
+  const rowsOk = (before: string | null, after: string | null, lend?: string): string | null => {
     const theirs: string[] = [], was = openRows(before);
     for (const id of changedRows(before, after)) {
       const h = holds[id];
       if (h) {
-        if (h.holder !== sender) theirs.push(heldBy(id));
-        else touched.add(id);
+        if (h.holder === sender) touched.add(id);
+        else if (id !== lend) theirs.push(heldBy(id));
       } else if (sender !== "cain" && was.has(id)) theirs.push(`${id} is Cain's (nobody holds it); take it first`);
     }
     return theirs.length ? theirs.join("; ") : null;
@@ -874,6 +907,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   let store: Commitments | null | undefined;          // state/commitments.json, read once a request needs it
   const readStore = () => parseCommitments(tree.read(COMMITMENTS_PATH), ctx.storeSeen);
   const released = new Set<string>();                 // items with a commitment his tap released in this request
+  const expected = new Map<string, string>();        // row hashes an expect op of this request has checked
+  const lent: { item: string; holder: string }[] = [];
   const gates: { c: string; item: string; gate: string }[] = [];   // gate-closed evidence used here, judged on the final record
   // Every item open at any point while this request is planned: rows it added or reopened included.
   // The original open rows, parsed once for the whole plan.
@@ -936,6 +971,20 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         }
       }
       explicit = true;
+      continue;
+    }
+
+    if (o.op === "expect") {
+      // Read against the record as the ops before it in this request leave it. It writes nothing.
+      const id = o.item, pend = current(PENDING_PATH), open = openRows(pend).has(id);
+      if (o.hash !== undefined) {
+        const line = openRow(pend, id);
+        if (line === null) return conflict(`expect ${id}: it isn't an open row in ${PENDING_PATH}`);
+        if (rowHash(line) !== o.hash) return conflict(`expect ${id}: its row changed since it was read`);
+        expected.set(id, o.hash);
+      } else if (o.state === "open" ? !open : open || !inDone(pend, id)) {
+        return conflict(`expect ${id}: it isn't ${o.state === "open" ? "open" : "in Done"}`);
+      }
       continue;
     }
 
@@ -1025,16 +1074,18 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
 
     if (o.op === "row" || o.op === "row-add" || o.op === "row-close") {
       const id = o.item, h = holds[id];
-      if (h && h.holder !== sender) return refused(heldBy(id));
       const before = current(PENDING_PATH);
+      const lend = !!h && h.holder !== sender && o.op === "row" && stallMay(sender, o, expected.get(id), before);
+      if (h && h.holder !== sender && !lend) return refused(heldBy(id));
       if (before === null) return rejected(`${PENDING_PATH} doesn't exist`);
       const e = o.op === "row" ? editRow(before, id, o.base, o.set)
         : o.op === "row-add" ? addRow(before, id, o.cells, shortDate(at, ctx.tz))
         : closeRow(before, id, o.evidence, shortDate(at, ctx.tz));
       if ("conflict" in e) return conflict(e.conflict);
       if ("rejected" in e) return rejected(e.rejected);
-      const why = rowsOk(before, e.text);
+      const why = rowsOk(before, e.text, lend ? id : undefined);
       if (why) return refused(why);
+      if (lend && e.text !== before && !lent.some((l) => l.item === id)) lent.push({ item: id, holder: h!.holder });
       writes.set(PENDING_PATH, e.text);
       sawOpen();
       if (Buffer.byteLength(e.text) > MAX_BYTES) return rejected(`${PENDING_PATH}: over ${MAX_BYTES / 1000} KB; split it into topics`);
@@ -1148,7 +1199,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   if (wait) return { state: "waiting", reason: wait };
   // The holder's word on its own row renews its hold.
   for (const id of touched) if (holds[id]?.holder === sender) holds[id].renewed = iso;
-  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}) };
+  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}) };
 }
 
 export function frontMatter(text: string): { id?: string; title?: string; sources: string[]; replaces: string[]; aliases: string[] } {
