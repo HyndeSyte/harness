@@ -33,7 +33,6 @@
 //     appends it; if the link can't be reached the run is still refused, saying the hold wasn't logged.
 //     Cain 0.20.0 round 2: a core, commitment or necessary-fix Build that starts is sent to the same route
 //     too, for the link to record beside the cap (never capped); its answer never holds the run.
-//   - (Cain 0.33.0, off: PIECE_LINES_ON) a Build run's text plans its size in "Piece:" lines (pieceWhy);
 //     Paths are constants (../capfiles.ts), and the hook refuses every run while the test-mode
 //     variable (CAIN_TEST_MODE) is set: the production run script never sets it.
 // A refusal goes back to Cain as the reason; anything else is left to the usual
@@ -45,7 +44,6 @@ import { findToken, publicKey, pullOf, readToken, signedAt } from "../ship-token
 import { readStop, type StopState, stoppedWhy } from "../stop.ts";
 import { CAIN_KEY_FILE, decide as guardDecide, labelOf, LINK_DECIDES_BUILDS, LINK_URL, paths, postHold, readings, type Label, type Verdict } from "../guard.ts";
 import { TEST_MODE_VAR, testMode } from "../capfiles.ts";
-import { SIZE_LIMIT } from "../review/diff.ts";
 
 export const BUILD = "trig_015FTxexzFDZyjYjzw39bPv8";
 export const SHIP = "trig_015NTtUUC5DN82zDJBwmcq1r";
@@ -60,30 +58,7 @@ const PR_LINK = /github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/i;
 // state, and the time now.
 // urgent (round 2 of 0.20.0): told of a core, commitment or necessary-fix Build that passes every check.
 export interface Env { pub?: string | null; stop?: StopState; now?: number; guard?: (label: Label, what: string) => Verdict;
-  urgent?: (label: Label, what: string) => void; pieces?: boolean }
-
-// (Cain 0.33.0) Size before build (RELEASING.md): a Build's text carries one line per planned piece, "Piece: <what
-// it is>, <estimate> characters", the estimate in review/diff.ts releaseSize's measure. With the switch on, a Build
-// with no Piece line, one with no estimate, or a piece over the limit is refused. It ships off: Builds start as today.
-export const PIECE_LINES_ON = false;
-export function piecesOf(text: string): { what: string; estimate: number | null }[] {
-  return [...text.matchAll(/^[ \t]*piece:[ \t]*(.*)$/gim)].map((m) => {
-    const e = /(?:^|[\s,:~])(\d{1,3}(?:,\d{3})+|\d+)(?:[ \t]+characters)?[ \t.]*$/i.exec(m[1]);
-    return { what: clip(m[1]), estimate: e ? Number(e[1].replace(/,/g, "")) : null };
-  });
-}
-const PIECE_FORM = '"Piece: <what it is>, <estimate> characters"';
-export function pieceWhy(text: string): string {
-  const pieces = piecesOf(text);
-  if (!pieces.length)
-    return `A Build job plans its size first: one line per piece, ${PIECE_FORM}, the estimate being its characters of diff apart from tests and documents, at most ${SIZE_LIMIT} a piece.`;
-  for (const p of pieces) {
-    if (p.estimate === null) return `"Piece: ${p.what}" has no estimate: end the line with it, as ${PIECE_FORM}.`;
-    if (p.estimate > SIZE_LIMIT)
-      return `"Piece: ${p.what}" is over the ${SIZE_LIMIT} characters one review can see whole: split it into smaller pieces, each its own stacked pull request.`;
-  }
-  return "";
-}
+  urgent?: (label: Label, what: string) => void }
 
 // A run's label: its body's "label", or a "Label: <label>" line of its text; both must agree; none is "other".
 export function runLabel(body: any, text: string): { label: Label } | { why: string } {
@@ -155,7 +130,6 @@ export function decide(call: any, holdsText: string | null, env: Env = {}): stri
       if (!mine)
         return `${b} isn't in a hold of yours. Take the job's item first, with "job" and that branch, and run Build once the take is done.`;
     }
-    if (env.pieces ?? PIECE_LINES_ON) { const why = pieceWhy(text); if (why) return why; }
     // The usage guard, last: only a run that would otherwise start is held, and logged.
     const title = (text.split("\n").find((l) => /^\s*title:/i.test(l)) ?? `Build on ${branches[0]}`).trim().slice(0, 100);
     const g = lab.label !== "other" ? { ok: true as const }

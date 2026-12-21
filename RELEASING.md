@@ -316,36 +316,38 @@ shallow clone.
 ## Size before build
 
 One outside review must see everything of a change that affects a release, so a change is planned in
-pieces. **Today this is a rule for builders, not a gate:** the hook's part is switched off, and
-the `pr` check's part applies only to the note form above.
+pieces. **Today this is a rule for builders, not a gate:** the `pr` check's part applies only to the
+note form above, which is off.
 
 - **The measure** (`releaseSize` in `cain/rootfs/opt/cain/review/diff.ts`; `release_size` in
   `check_pr.py` is the same, written apart, both tested against `tests/fixtures/size-vectors.json`):
-  the characters (Unicode code points) of the diff as the review service builds it, from the merge
-  base, each file without git's `index` lines and trailing white space, plus one line break a file.
-  Only tests and documents are left out, as the review service sorts them: a path under `test/`,
-  `tests/` or `__tests__/`, a `*.test.*` or `test_*.py` file, and a `.md` or `.txt` file outside a
-  `rootfs/`. Lock files count. Vendored and generated files count too: no CI step regenerates a
-  generated file and compares it, so none can be left out. The limit is 40,000 for one piece.
+  the characters of the diff as the review service builds it, from the merge base, each file without
+  git's `index` lines and trailing white space, plus one line break a file. Characters are UTF-16
+  code units, the unit the review's room is counted in. Git is read with `--text`, so no attribute
+  hides a file's lines. Only tests and documents are left out, as the review service sorts them
+  (`test/`, `tests/`, `__tests__/`, `*.test.*`, `test_*.py`, and `.md` or `.txt` outside a
+  `rootfs/`), a moved file only when both its paths are. Lock, vendored and generated files count:
+  no CI step regenerates one and compares it. The limit is 40,000 a piece.
 - **By hand:** `bun cain/rootfs/opt/cain/review/diff.ts size <base> <head>` prints it and exits 1
-  over the limit. `<base>` is `origin/main`, or the parent's head for a stacked piece.
-- **Before a Build:** its text carries one line per planned piece,
-  `Piece: <what it is>, <estimate> characters`, the estimate ending the line. With the hook's switch
-  on (`PIECE_LINES_ON` in `hooks/remote-trigger.ts`, off today), a Build with no `Piece:` line, a line
-  with no estimate, or a piece over 40,000 is refused.
-- **During:** a builder that passes the limit stops at a whole piece, opens it, and continues on a new
-  branch cut from that piece's head. The new pull request still goes into `main`, and its description
-  names its parent on a line of its own, `Stacked on: #<n>`.
+  over the limit (`<base>`: `origin/main`, or a stacked piece's parent head). It takes no revert
+  off; only the `pr` check does.
+- **During:** a builder that passes the limit stops at a whole piece, opens it, and continues on a
+  branch cut from its head. The new pull request still goes into `main`, and its description names
+  its parent on a line of its own, `Stacked on: #<n>`.
 - **The `pr` check's backstop** (note form only): a head over the limit fails with "stack it". A
   stacked head is measured, and its note rule judged, from the parent commit it stands on (its merge
-  base with the parent's head, which the check fetches) until that commit is in `main`. A parent that
-  can't be read fails the check, and so does a stamped candidate whose parent commit is not in `main`.
-  Don't merge `main` into a stacked branch before its parent lands: that is measured too.
+  base with the parent's head, which the check fetches) until that commit is in `main`. It fails when
+  the parent can't be read, is the pull request itself or already holds its head, and as a stamped
+  candidate while that commit is not in `main`. Don't merge `main` into a stacked branch before its
+  parent lands: that is measured too.
 - **Exempt from the backstop:** a stamp commit; each path a revert puts back exactly (a commit saying
   `This reverts commit <sha>`, the path from what that commit left to what its parent had); a pull
-  request in today's form; and pull requests 251, 258, 259, 260, 264, 267 and 268.
-- **To come with the lane:** the review records the exact parent commit it was built from, and a
-  stacked change lands only when that commit is in `main`.
+  request in today's form; and pull requests 251, 258, 259, 260, 264, 267 and 268, in either form.
+- **To come with the lane, as conditions of landing:** the review records the exact parent commit and
+  the size it measured (the description's line can be edited, so it is no record); a stacked change
+  lands only when that commit is in `main`; a stamped candidate is measured again or matched to
+  that record; and what affects a release but can't be shown to the reviewers (lock, vendored and
+  generated files) stops the landing. The Build hook's check of planned pieces is a later piece.
 
 ## Build (a branch and a pull request)
 

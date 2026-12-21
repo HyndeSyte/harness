@@ -47,10 +47,9 @@ the note form instead of by rules 1, 3 and 4:
   candidate: its Main trailer is main now, its parent passes the note form against main
   now, and its tree is its parent's with exactly the stamp recomputed here (stamp), byte
   for byte, no other path different.
-- Size (RELEASING.md "Size before build"): an unstamped head with over 40,000 characters
-  of diff that affect a release (release_size) fails with "stack it". One stacked on a
-  parent ("Stacked on: #<n>" in the description) is judged from the parent commit it
-  stands on until that commit is in main; its stamped candidate passes only once it is.
+- Size (RELEASING.md "Size before build"): an unstamped head over 40,000 characters that
+  affect a release (release_size) fails with "stack it". One whose description says
+  "Stacked on: #<n>" is judged from the parent commit it stands on until that is in main.
 
 It reads the pull request only through git (diff, show, ls-tree) and never runs
 or imports its files. In CI, pr.yml runs main's copy of this script:
@@ -750,7 +749,6 @@ def check_candidate(main: str, head: str, parents: list[str], trailers: tuple[st
 # release_size is review/diff.ts releaseSize, written apart; tests/fixtures/size-vectors.json tests both.
 
 SIZE_LIMIT = 40_000
-# Open before this rule (the design's list): the backstop never applies to them.
 LEGACY_PULLS = frozenset({251, 258, 259, 260, 264, 267, 268})
 STACKED_RE = re.compile(r"Stacked on: #([1-9]\d{0,8})")
 INDEX_RE = re.compile(r"index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]{6})?")
@@ -824,6 +822,8 @@ def _diff_paths(text: str) -> tuple[str, str]:
     for line in lines[1:]:
         if line.startswith("@@"):
             break
+        if line == "GIT binary patch" or re.fullmatch(r"Binary files .* differ", line):
+            raise SizeError         # no lines to count: read the diff with --text
         m, prefix = _RENAME.fullmatch(line), ""
         if not m:
             m = _SIDE.fullmatch(line)
@@ -840,28 +840,46 @@ def _diff_paths(text: str) -> tuple[str, str]:
 
 
 def release_size(diff: str, skip=frozenset()) -> int:
-    """The characters (code points) of a diff that affect a release: each file's text without
-    git's index lines and trailing white space, plus one line break. Only tests and documents
-    are left out, and a file whose old and new paths are both in skip."""
+    """The characters (UTF-16 code units, as the review's room counts) of a diff that affect a
+    release: each file's text without git's index lines and trailing white space, plus one
+    line break. Only tests and documents are left out (a moved file only when both its paths
+    are), and a file whose old and new paths are both in skip."""
     total = 0
-    for part in re.split(rf"(?:\A|(?<=[{_BREAK}]))(?=diff --git )", diff):
-        if not part.startswith("diff --git "):
+    for old, path, part in _files(diff):
+        if not (_code(old) or _code(path)) or (old in skip and path in skip):
             continue
-        old, path = _diff_paths(part)
-        tests, document, rootfs = (r.search(path) for r in _NOT_CODE)
-        if tests or (document and not rootfs) or (old in skip and path in skip):
-            continue
-        kept = [ln for ln in part.rstrip(_SPACE).split("\n") if not INDEX_RE.fullmatch(ln)]
-        total += len("\n".join(kept)) + 1
+        kept = "\n".join(ln for ln in part.rstrip(_SPACE).split("\n") if not INDEX_RE.fullmatch(ln))
+        total += len(kept) + sum(c > "\uffff" for c in kept) + 1
     return total
 
 
+def _code(path: str) -> bool:
+    tests, document, rootfs = (r.search(path) for r in _NOT_CODE)
+    return not (tests or (document and not rootfs))
+
+
+def _files(diff: str) -> list[tuple[str, str, str]]:
+    """Each file of a diff as (old path, new path, text). A file starts only after a line feed."""
+    return [(*_diff_paths(part), part) for part in re.split(r"(?:\A|(?<=\n))(?=diff --git )", diff)
+            if part.startswith("diff --git ")]
+
+
 def diff_text(base: str, head: str) -> str:
-    """The diff as the review service reads it (review/diff.ts readDiff)."""
-    r = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false", "diff",
-                        "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/",
-                        "--dst-prefix=b/", f"{base}...{head}", "--"], capture_output=True, check=True)
-    return r.stdout.decode("utf-8", "replace")
+    """The diff as review/diff.ts readDiff reads it, with --text so no attribute hides a file's
+    lines. Each file's paths must be the ones git's NUL-delimited list gives, or SizeError."""
+    def run(*more: str) -> str:
+        r = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false", "diff", *more,
+                            "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames",
+                            "--src-prefix=a/", "--dst-prefix=b/", f"{base}...{head}", "--"], capture_output=True, check=True)
+        return r.stdout.decode("utf-8", "replace")
+    diff, tok, listed = run(), run("--name-status", "-z").split("\0")[:-1], []
+    while tok:
+        n = 3 if tok[0][:1] in ("R", "C") else 2
+        listed.append((tok[1], tok[n - 1]))
+        tok = tok[n:]
+    if [f[:2] for f in _files(diff)] != listed:
+        raise SizeError
+    return diff
 
 
 def reverted_paths(base: str, head: str) -> set[str]:
@@ -881,15 +899,15 @@ def reverted_paths(base: str, head: str) -> set[str]:
 
 
 def stacked_on(body: str | None) -> int | None:
-    """The parent pull request a description names on a line of its own, "Stacked on: #<n>"."""
+    """The parent a description names on a line of its own, "Stacked on: #<n>"."""
     found = {int(m[1]) for m in map(STACKED_RE.fullmatch, map(str.strip, (body or "").split("\n"))) if m}
     if len(found) > 1:
-        raise SizeError('The description names more than one parent: a stacked pull request has one "Stacked on: #<n>" line.')
+        raise SizeError('The description names more than one parent: it has one "Stacked on: #<n>" line.')
     return found.pop() if found else None
 
 
 def fetch_parent(number: int) -> str | None:
-    """The parent pull request's head as it is now, fetched from origin; None when it can't be."""
+    """The parent pull request's head now, fetched from origin; None when it can't be."""
     ref = "refs/remotes/pr/parent"
     r = subprocess.run(["git", "fetch", "--no-tags", "--quiet", "origin", f"+refs/pull/{int(number)}/head:{ref}"],
                        capture_output=True, timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
@@ -901,11 +919,10 @@ def _noted(base: str | None, tip: str) -> bool:
 
 
 def stack_base(main: str, head: str, parents: list[str], trailers, base: str | None, body: str | None,
-               parent=None) -> tuple[str | None, str | None, list[str]]:
-    """(the note rule's base, the size's base, problems). Both are base (an unstamped head's
-    merge base with main) unless the description names a parent and the parent commit this
-    head stands on isn't in main. Then the size is measured from that commit, and the note
-    rule too when the head adds its own note after it; a stamped candidate is refused."""
+               pr: int | None = None, parent=None) -> tuple[str | None, str | None, list[str]]:
+    """(the note rule's base, the size's base, problems). Both are base unless the description
+    names a parent and the parent commit this head stands on isn't in main: then the size is
+    measured from it, and the note rule too when the head adds its own note after it."""
     same = (base, base, [])
     if not NOTE_FORM_ON or (trailers and len(parents) != 1):
         return same
@@ -919,20 +936,22 @@ def stack_base(main: str, head: str, parents: list[str], trailers, base: str | N
         return same
     ref = (parent or fetch_parent)(number)
     stands = merge_base(ref, tip) if ref else None
+    if number == pr or stands == git("rev-parse", tip).strip():
+        return said(f"Stacked on: #{number} names this pull request itself, or one that already holds this head.")
     if not stands:
-        return said(f"The description says Stacked on: #{number}, but that pull request's head can't be read "
-                    "here, or this head doesn't stand on it. Re-run, or fix the line.")
+        return said(f"Stacked on: #{number}, but that pull request's head can't be read here, or this head "
+                    "doesn't stand on it. Re-run, or fix the line.")
     if is_up_to_date(stands, main):
         return same
     if trailers:
-        return said(f"This stands on a commit of #{number} that isn't in main. A stacked change lands only after "
-                    "that commit: land the parent first, or rebuild this on what landed.")
+        return said(f"This stands on a commit of #{number} that isn't in main: a stacked change lands only after "
+                    "that commit.")
     return (stands if _noted(stands, tip) else base, stands, [])
 
 
 def check_size(head: str, base: str | None, measured: str | None, trailers, pr: int | None) -> list[str]:
-    """The size backstop, for an unstamped head in the note form. Today's form is legacy and
-    exempt, and so are LEGACY_PULLS; a revert's exact put-backs are not counted."""
+    """The size backstop, for an unstamped head in the note form. Today's form and
+    LEGACY_PULLS are exempt; a revert's exact put-backs are not counted."""
     if not NOTE_FORM_ON or trailers or pr in LEGACY_PULLS or not measured or not _noted(base, head):
         return []
     try:
@@ -940,8 +959,8 @@ def check_size(head: str, base: str | None, measured: str | None, trailers, pr: 
     except SizeError:
         return ["The diff has a file whose name can't be read, so its size can't be measured."]
     if size > SIZE_LIMIT:
-        return [f"This change has {size:,} characters that affect a release (everything but tests and documents), "
-                f"over the {SIZE_LIMIT:,} one review can see whole: stack it (RELEASING.md, Size before build)."]
+        return [f"This change has {size:,} characters that affect a release, over the {SIZE_LIMIT:,} one review "
+                "can see whole: stack it (RELEASING.md, Size before build)."]
     return []
 
 
@@ -990,7 +1009,7 @@ def main(argv: list[str] | None = None) -> int:
     trailers = stamp_trailers(message)
     noted = not trailers and touches_notes(a.base, head)
     base = merge_base(a.base, head) if noted and NOTE_FORM_ON else None
-    base, measured, stacked = stack_base(a.base, head, parents, trailers, base, body)
+    base, measured, stacked = stack_base(a.base, head, parents, trailers, base, body, a.pr)
     form = "versions step up where Apps changed"
     if a.expect_head and head != a.expect_head:
         problems.append(f"The pull request head is {head[:12]}, not {a.expect_head[:12]} as this "

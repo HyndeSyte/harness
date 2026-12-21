@@ -43,7 +43,8 @@ export function unquotePath(s: string): string | null {
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
     if (c === '"') return null;
-    if (c !== "\\") { bytes.push(...Buffer.from(c, "utf8")); continue; }
+    // Cain 0.33.0: a whole code point at a time, never half of a surrogate pair.
+    if (c !== "\\") { const p = String.fromCodePoint(body.codePointAt(i)!); bytes.push(...Buffer.from(p, "utf8")); i += p.length - 1; continue; }
     const n = body[i + 1];
     if (n === undefined) return null;
     if (/[0-3]/.test(n) && /^[0-7]{3}$/.test(body.slice(i + 1, i + 4))) { bytes.push(parseInt(body.slice(i + 1, i + 4), 8)); i += 3; continue; }
@@ -78,7 +79,8 @@ const UNREADABLE = "the diff has a file whose name can't be read, so none of it 
 // (diff --git, ---, +++, rename and copy from and to). Every name it finds must agree; a file whose paths can't be read,
 // decoded or agreed on refuses the whole diff, so no file is ever shown under a name it might not have.
 export function diffFiles(diff: string): DiffFile[] {
-  return diff.split(/^(?=diff --git )/m).filter((p) => p.startsWith("diff --git ")).map((text) => {
+  // Cain 0.33.0: a file starts only after a line feed, never after a carriage return or line separator in a line.
+  return diff.split(/(?:^|(?<=\n))(?=diff --git )/).filter((p) => p.startsWith("diff --git ")).map((text) => {
     const lines = text.split("\n");
     const olds: string[] = [], news: string[] = [], names: string[] = [lines[0].slice(11)];
     const git = gitLinePaths(lines[0].slice(11));
@@ -288,7 +290,8 @@ export function diffBody(diff: string, termsText: TermsText, room = DIFF_ROOM, w
 // and blank context lines. Each file's old and new paths are also read from git's NUL-delimited list for the same
 // range, and must be the ones its headers give, or nothing is shown. Only PATH and HOME go in: never a key.
 // twoDot (Cain 0.26.0, the cut check): exactly what changed from base to head, not from their merge base.
-export function readDiff(dir: string, base: string, head: string, o: { twoDot?: boolean } = {}): { ok: true; diff: string } | { ok: false; why: string } {
+// text (the size measure only): git's --text, so no attribute hides a file's lines.
+export function readDiff(dir: string, base: string, head: string, o: { twoDot?: boolean; text?: boolean } = {}): { ok: true; diff: string } | { ok: false; why: string } {
   const git = (args: string[]) => spawnSync("git", ["-c", `safe.directory=${resolve(dir)}`, "-c", "credential.helper=", "-c", "core.quotePath=false",
     "-c", "diff.suppressBlankEmpty=false", "-C", dir, ...args],
     { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 60_000,
@@ -296,7 +299,7 @@ export function readDiff(dir: string, base: string, head: string, o: { twoDot?: 
   const sha = (ref: string) => { const g = git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]); return g.status === 0 ? String(g.stdout).trim() : null; };
   const b = sha(base), h = sha(head);
   if (!b || !h) return { ok: false, why: `the git copy at ${dir} doesn't have ${!b ? base : head}` };
-  const opts = ["--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", o.twoDot ? `${b}..${h}` : `${b}...${h}`, "--"];
+  const opts = [...(o.text ? ["--text"] : []), "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", o.twoDot ? `${b}..${h}` : `${b}...${h}`, "--"];
   const g = git(["diff", ...opts]), meta = git(["diff", "--name-status", "-z", ...opts]);
   if (g.status !== 0 || meta.status !== 0) return { ok: false, why: `git couldn't diff ${base}...${head} in ${dir}` };
   const diff = String(g.stdout);
@@ -317,29 +320,30 @@ export function readDiff(dir: string, base: string, head: string, o: { twoDot?: 
 
 export const MAX_ROOM = LIMITS.body;
 
-// Size before build (Cain 0.33.0; RELEASING.md). The measure of everything in a diff that affects a release: each
-// file's text as diffBody builds it (index lines out, trailing whitespace off, one line break after it), in Unicode
-// code points, with only tests and documents (kindOf) left out. Lock, vendored and generated files count: no CI step
-// regenerates a generated file and compares it. No placeholder is applied, so the count depends on the diff alone.
-// check_pr.py's release_size is the same, written apart; both are tested against tests/fixtures/size-vectors.json.
+// Size before build (Cain 0.33.0; RELEASING.md). Everything in a diff that affects a release: each file's text as
+// diffBody builds it, in UTF-16 code units as the review's room counts them. Only tests and documents (kindOf) are
+// left out, a moved file only when both its paths are; lock, vendored and generated files count. A file git shows
+// only as binary throws: read the diff with text. No placeholder is applied and no revert is taken off (check_pr.py
+// does that, for the backstop alone). check_pr.py's release_size is the same, written apart; both are tested
+// against tests/fixtures/size-vectors.json.
 export const SIZE_LIMIT = 40_000;
-const points = (s: string) => s.length - (s.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g)?.length ?? 0);
 export function releaseSize(diff: string): number {
   let n = 0;
   for (const f of diffFiles(diff)) {
-    if (kindOf(f.path) !== "code") continue;
-    n += points(f.text.replace(/\s*$/, "").split("\n").filter((l) => !INDEX_LINE.test(l)).join("\n")) + 1;
+    if (kindOf(f.new) !== "code" && kindOf(f.old) !== "code") continue;
+    if (BINARY.test(f.text.split("\n@@")[0])) throw new Error(`git shows no lines of ${f.path}, so it can't be measured`);
+    n += f.text.replace(/\s*$/, "").split("\n").filter((l) => !INDEX_LINE.test(l)).join("\n").length + 1;
   }
   return n;
 }
 
-// By hand: bun cain/rootfs/opt/cain/review/diff.ts size <base> <head> [checkout folder], from the merge base of the two.
+// By hand: bun cain/rootfs/opt/cain/review/diff.ts size <base> <head> [checkout folder].
 if (import.meta.main) {
   const [cmd, base, head, dir] = process.argv.slice(2);
-  const g = cmd === "size" && base && head ? readDiff(dir ?? ".", base, head) : { ok: false as const, why: "usage: size <base> <head> [folder]" };
+  const g = cmd === "size" && base && head ? readDiff(dir ?? ".", base, head, { text: true }) : { ok: false as const, why: "usage: size <base> <head> [folder]" };
   if (!g.ok) { console.error(g.why); process.exit(2); }
   let n: number;
   try { n = releaseSize(g.diff); } catch (e) { console.error(String((e as Error).message)); process.exit(2); }
-  console.log(`${n} characters that affect a release; one piece holds at most ${SIZE_LIMIT}${n > SIZE_LIMIT ? ": stack it" : ""}`);
+  console.log(`${n} characters that affect a release; a piece holds ${SIZE_LIMIT}${n > SIZE_LIMIT ? ": stack it" : ""}`);
   process.exit(n > SIZE_LIMIT ? 1 : 0);
 }
