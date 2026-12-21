@@ -1,0 +1,38 @@
+{
+ "about": "Golden vectors for the stamp (RELEASING.md, Change notes). Each vector's tree is base with its files laid over it (null removes a file). stamp is exactly what the stamp changes: a path's new text, or null for a note it deletes. refused: true means there is no stamp, and the name says why. The link's TypeScript and check_pr.py's Python must both give exactly this.",
+ "base": {
+  "cain/config.yaml": "name: cain\nversion: \"0.31.4\"\nslug: cain\n",
+  "cain/Dockerfile": "FROM base\nLABEL \\\n    io.hass.version=\"0.31.4\" \\\n    io.hass.type=\"addon\"\n",
+  "cain/CHANGELOG.md": "# Changelog\n\n## 0.31.4\n\n- Older.\n",
+  "harness/config.yaml": "name: harness\nversion: \"0.28.9\"\nslug: harness\n",
+  "harness/Dockerfile": "FROM base\nLABEL \\\n    io.hass.version=\"0.28.9\" \\\n    io.hass.type=\"addon\"\n",
+  "harness/CHANGELOG.md": "# Changelog\n\n## 0.28.9\n\n- Older.\n",
+  "cain/run.sh": "echo hi\n"
+ },
+ "vectors": [
+  {"name": "a patch", "files": {"changes/cain/fix.md": "bump: patch\n- A typo is fixed.\n"}, "stamp": {"changes/cain/fix.md": null, "cain/config.yaml": "name: cain\nversion: \"0.31.5\"\nslug: cain\n", "cain/Dockerfile": "FROM base\nLABEL \\\n    io.hass.version=\"0.31.5\" \\\n    io.hass.type=\"addon\"\n", "cain/CHANGELOG.md": "# Changelog\n\n## 0.31.5\n\n- A typo is fixed.\n\n## 0.31.4\n\n- Older.\n"}},
+  {"name": "a minor step resets the patch number; blank lines at the text's ends are dropped", "files": {"changes/cain/fix.md": "bump: minor\n\n- One.\n- Two.\n\n\n"}, "stamp": {"changes/cain/fix.md": null, "cain/config.yaml": "name: cain\nversion: \"0.32.0\"\nslug: cain\n", "cain/Dockerfile": "FROM base\nLABEL \\\n    io.hass.version=\"0.32.0\" \\\n    io.hass.type=\"addon\"\n", "cain/CHANGELOG.md": "# Changelog\n\n## 0.32.0\n\n- One.\n- Two.\n\n## 0.31.4\n\n- Older.\n"}},
+  {"name": "two Apps, each stepped by its own note; a major step", "files": {"changes/cain/fix.md": "bump: patch\n- Cain's.\n", "changes/harness/big.md": "bump: major\n- Harness's.\n"}, "stamp": {"changes/cain/fix.md": null, "changes/harness/big.md": null, "cain/config.yaml": "name: cain\nversion: \"0.31.5\"\nslug: cain\n", "cain/Dockerfile": "FROM base\nLABEL \\\n    io.hass.version=\"0.31.5\" \\\n    io.hass.type=\"addon\"\n", "cain/CHANGELOG.md": "# Changelog\n\n## 0.31.5\n\n- Cain's.\n\n## 0.31.4\n\n- Older.\n", "harness/config.yaml": "name: harness\nversion: \"1.0.0\"\nslug: harness\n", "harness/Dockerfile": "FROM base\nLABEL \\\n    io.hass.version=\"1.0.0\" \\\n    io.hass.type=\"addon\"\n", "harness/CHANGELOG.md": "# Changelog\n\n## 1.0.0\n\n- Harness's.\n\n## 0.28.9\n\n- Older.\n"}},
+  {"name": "two notes for one App: the largest bump, texts in file name order (a-2.md sorts before a.md)", "files": {"changes/cain/a.md": "bump: patch\n- From a.\n", "changes/cain/a-2.md": "bump: minor\n- From a-2.\n"}, "stamp": {"changes/cain/a.md": null, "changes/cain/a-2.md": null, "cain/config.yaml": "name: cain\nversion: \"0.32.0\"\nslug: cain\n", "cain/Dockerfile": "FROM base\nLABEL \\\n    io.hass.version=\"0.32.0\" \\\n    io.hass.type=\"addon\"\n", "cain/CHANGELOG.md": "# Changelog\n\n## 0.32.0\n\n- From a-2.\n- From a.\n\n## 0.31.4\n\n- Older.\n"}},
+  {"name": "numbers step as numbers: 0.9.9 goes to 0.9.10", "files": {"cain/config.yaml": "name: cain\nversion: \"0.9.9\"\nslug: cain\n", "cain/Dockerfile": "FROM base\nLABEL \\\n    io.hass.version=\"0.9.9\" \\\n    io.hass.type=\"addon\"\n", "cain/CHANGELOG.md": "# Changelog\n\n## 0.9.9\n\n- Older.\n", "changes/cain/fix.md": "bump: patch\n- Ten.\n"}, "stamp": {"changes/cain/fix.md": null, "cain/config.yaml": "name: cain\nversion: \"0.9.10\"\nslug: cain\n", "cain/Dockerfile": "FROM base\nLABEL \\\n    io.hass.version=\"0.9.10\" \\\n    io.hass.type=\"addon\"\n", "cain/CHANGELOG.md": "# Changelog\n\n## 0.9.10\n\n- Ten.\n\n## 0.9.9\n\n- Older.\n"}},
+  {"name": "text outside ASCII, with no bullet and a blank line inside, is kept as written", "files": {"changes/cain/fix.md": "bump: patch\nThe caf\u00e9 opens.\n\n  Indented.\n"}, "stamp": {"changes/cain/fix.md": null, "cain/config.yaml": "name: cain\nversion: \"0.31.5\"\nslug: cain\n", "cain/Dockerfile": "FROM base\nLABEL \\\n    io.hass.version=\"0.31.5\" \\\n    io.hass.type=\"addon\"\n", "cain/CHANGELOG.md": "# Changelog\n\n## 0.31.5\n\nThe caf\u00e9 opens.\n\n  Indented.\n\n## 0.31.4\n\n- Older.\n"}},
+  {"name": "no notes: the stamp changes nothing", "files": {}, "stamp": {}},
+  {"name": "a bump that isn't patch, minor or major", "files": {"changes/cain/fix.md": "bump: big\n- x\n"}, "refused": true},
+  {"name": "the bump line isn't first", "files": {"changes/cain/fix.md": "- x\nbump: patch\n"}, "refused": true},
+  {"name": "no space after bump:", "files": {"changes/cain/fix.md": "bump:patch\n- x\n"}, "refused": true},
+  {"name": "no text after the bump line", "files": {"changes/cain/fix.md": "bump: patch\n\n"}, "refused": true},
+  {"name": "an em dash", "files": {"changes/cain/fix.md": "bump: patch\n- a \u2014 b\n"}, "refused": true},
+  {"name": "Windows line ends", "files": {"changes/cain/fix.md": "bump: patch\r\n- x\r\n"}, "refused": true},
+  {"name": "a text line that starts with #", "files": {"changes/cain/fix.md": "bump: patch\n## 9.9.9\n"}, "refused": true},
+  {"name": "a file under changes/ that isn't in an App's folder", "files": {"changes/README.md": "notes\n"}, "refused": true},
+  {"name": "a note name with a capital letter", "files": {"changes/cain/Fix.md": "bump: patch\n- x\n"}, "refused": true},
+  {"name": "a note in a deeper folder", "files": {"changes/cain/sub/fix.md": "bump: patch\n- x\n"}, "refused": true},
+  {"name": "a note for a folder with no config.yaml", "files": {"changes/lamp/fix.md": "bump: patch\n- x\n"}, "refused": true},
+  {"name": "the version isn't a quoted X.Y.Z", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/config.yaml": "name: cain\nversion: 0.31.4\n"}, "refused": true},
+  {"name": "the Dockerfile's label isn't the config's version", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/Dockerfile": "LABEL io.hass.version=\"0.31.3\"\n"}, "refused": true},
+  {"name": "the Dockerfile has the label twice", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/Dockerfile": "LABEL io.hass.version=\"0.31.4\"\nLABEL io.hass.version=\"0.31.4\"\n"}, "refused": true},
+  {"name": "no Dockerfile", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/Dockerfile": null}, "refused": true},
+  {"name": "the CHANGELOG has no section", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/CHANGELOG.md": "# Changelog\n"}, "refused": true},
+  {"name": "the CHANGELOG already has the new version", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/CHANGELOG.md": "# Changelog\n\n## 0.31.5\n\n- Taken.\n\n## 0.31.4\n\n- Older.\n"}, "refused": true}
+ ]
+}

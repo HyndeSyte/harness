@@ -35,6 +35,8 @@ branch is up to date with `main` and these checks passed on it:
     didn't change keeps `main`'s version. A change to `repository.yaml` needs at least
     one App bumped. A `config.yaml` whose `version` is missing, duplicated, unparseable
     or not a quoted `X.Y.Z` fails, on `main` or the branch;
+  - a pull request that adds a change note is judged in the note form instead of by the
+    up-to-date, round-line and version-step rules above ("Change notes" below);
   - when the pull request changes the PC worker's guard (its hook `worker.ts`, the pinned
     session settings or the pinned Public Suffix List): the hook's `POLICY_VERSION` steps
     above `main`'s (so a rebase over another pull request that touched the guard bumps it
@@ -270,6 +272,58 @@ lands, the others at their last review round are caught up (Build step 10) and c
 A pull request that changes `.github/workflows/tests.yml` changes what its own `pytest`
 and `bun` run, and the Claude GitHub app can write workflow files: read workflow diffs
 before Ship. A Ship card says when a change touches GitHub's workflows.
+
+## Change notes
+
+The form that will replace the version step (Build step 3) once the link lands changes through its
+lane. The `pr` check accepts it now, next to today's form; the link can't stamp yet. **Until the lane
+is switched on, build in today's form:** a pull request with a note would land with no version step,
+so Home Assistant would offer no update.
+
+A pull request in the note form adds one file for each App whose shipped files it changes,
+`changes/<app>/<branch-slug>.md` (`<app>` is the App's folder; the name is lower-case letters, digits,
+dots and dashes, and not a name `main` has). It leaves the App's `version:` line, its
+`io.hass.version` label and its `CHANGELOG.md` as `main` has them. The file:
+
+```
+bump: patch
+- What he will notice, in plain words.
+- One more bullet if needed.
+```
+
+The first line is `bump: patch`, `bump: minor` or `bump: major`. The rest is the text the CHANGELOG
+will show: UTF-8, LF line ends, no em dash, no line starting with `#`, the whole file at most 1,500
+characters (Unicode code points). A change to `repository.yaml` needs a note. A note with no shipped
+change is allowed. Nothing else may sit under `changes/`.
+
+What the `pr` check asks of it (`check_pr.py`; rules 2, 5 and 6 of its header hold as always):
+
+- A head with a new note is compared with its merge base with `main`, so it may fall behind `main`
+  and a landing elsewhere never fails it. Each App that changed has exactly one new note that parses,
+  no note on `main` is edited or removed, the version line, label and CHANGELOG are untouched, and the
+  stamp below can be computed from the head. It needs no `Changelog:` line.
+- A head that is a stamp commit is a candidate. Its message is exactly
+  `Stamp versions from change notes`, a blank line, `Reviewed-head: <40 hex>` and `Main: <40 hex>`.
+  It has one parent, its `Main:` is `main` now and `main` is in its history, its `Reviewed-head:` is
+  in its history, its parent passes the note form against `main` now, and its tree is its parent's
+  with exactly the stamp, byte for byte, every other path the same.
+
+The stamp, for each App with notes in the tree (`check_pr.py` `stamp`; the link's own copy must give
+the same bytes, and both are tested against `tests/fixtures/stamp-vectors.json`):
+
+- the step is the largest `bump` among its notes, and the new version is its `config.yaml` version
+  stepped once by it;
+- the one line `version: "<old>"` of `config.yaml` and the one `io.hass.version="<old>"` of the
+  `Dockerfile` get the new version, nothing else in them changing;
+- `CHANGELOG.md` gets, right before its first `## ` line: `## <new>`, a blank line, each note's text
+  (without the blank lines at its ends) in file name order, one line break between notes, and a
+  blank line;
+- the notes are deleted.
+
+It refuses, rather than guess, a version that isn't a quoted `X.Y.Z`, a version line or label that
+isn't there exactly once with that version, a CHANGELOG with no section or with the new version
+already in it, a note that doesn't parse, and anything under `changes/` that isn't a note for an
+App's folder.
 
 ## Build (a branch and a pull request)
 
