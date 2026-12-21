@@ -60,7 +60,7 @@ export function rig(files: Record<string, string> = { "state/PENDING.md": PENDIN
   const cfg: Config = {
     remote, dir: join(root, "pi/record"), queue: join(root, "pi/queue"), outcomes: join(root, "pi/outcomes"),
     relay: join(root, "pi/relay.queue"), branch: "main", hygieneAt: "0230", tz: "America/New_York",
-    now: () => now, holds: join(root, "pi/record-holds.json"),
+    now: () => now, holds: join(root, "pi/record-holds.json"), stallKey: join(root, "pi/record-stall.key"),
   };
   mkdirSync(cfg.queue, { recursive: true });
   const pull = () => g("pull", "--quiet", "--ff-only", "origin", "main");
@@ -82,6 +82,12 @@ export function rig(files: Record<string, string> = { "state/PENDING.md": PENDIN
     inbox(...reqs: [string, Record<string, unknown>][]) {
       pull();
       for (const [name, req] of reqs) put(`inbox/${name}`, JSON.stringify({ kind: "change", summary: "s", ...req }));
+      g("add", "-A"); g("commit", "--quiet", "-m", "inbox"); g("push", "--quiet", "origin", "HEAD:main");
+    },
+    // An inbox file exactly as written (the stall check's marked requests are signed as bytes).
+    inboxRaw(name: string, text: string) {
+      pull();
+      put(`inbox/${name}`, text);
       g("add", "-A"); g("commit", "--quiet", "-m", "inbox"); g("push", "--quiet", "origin", "HEAD:main");
     },
     // A file as it is on "GitHub" now.
