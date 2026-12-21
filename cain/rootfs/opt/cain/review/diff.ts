@@ -321,16 +321,17 @@ export function readDiff(dir: string, base: string, head: string, o: { twoDot?: 
 export const MAX_ROOM = LIMITS.body;
 
 // Size before build (Cain 0.33.0; RELEASING.md). Everything in a diff that affects a release: each file's text as
-// diffBody builds it, in UTF-16 code units as the review's room counts them. Only tests and documents (kindOf) are
-// left out, a moved file only when both its paths are; lock, vendored and generated files count. A file git shows
-// only as binary throws: read the diff with text. No placeholder is applied and no revert is taken off (check_pr.py
-// does that, for the backstop alone). check_pr.py's release_size is the same, written apart; both are tested
-// against tests/fixtures/size-vectors.json.
+// diffBody builds it, in UTF-16 code units as the review's room counts them. Only tests and documents are left out,
+// a moved file only when both its paths are, and nothing under a rootfs, whatever its name: it ships (the measure's
+// own rule, not the review's kindOf). A counted file git shows only as binary throws: read the diff with text. No
+// revert is taken off (check_pr.py does, for the backstop alone). check_pr.py's release_size is the same, written
+// apart; both are tested against tests/fixtures/size-vectors.json.
 export const SIZE_LIMIT = 40_000;
+const counted = (path: string) => /(^|\/)rootfs\//.test(path) || kindOf(path) === "code";
 export function releaseSize(diff: string): number {
   let n = 0;
   for (const f of diffFiles(diff)) {
-    if (kindOf(f.new) !== "code" && kindOf(f.old) !== "code") continue;
+    if (!counted(f.new) && !counted(f.old)) continue;
     if (BINARY.test(f.text.split("\n@@")[0])) throw new Error(`git shows no lines of ${f.path}, so it can't be measured`);
     n += f.text.replace(/\s*$/, "").split("\n").filter((l) => !INDEX_LINE.test(l)).join("\n").length + 1;
   }

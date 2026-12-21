@@ -2,7 +2,7 @@
 
 ## 0.33.0
 
-- Groundwork for the new way changes are built and shipped, nothing you need to do or will notice yet. A change can now be measured before and while it is built: how much of it one outside review has to see, counting everything but tests and documents. The check on every pull request learned the same measure; it is off for now, so changes land exactly as they do today.
+- Groundwork for the new way changes are built and shipped, nothing you need to do or will notice yet. A change can now be measured before and while it is built: how much of it one outside review has to see. The check on every pull request learned the same measure; it is off for now, so changes land exactly as today.
 
 ## 0.31.4
 

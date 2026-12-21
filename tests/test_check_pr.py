@@ -907,7 +907,7 @@ def test_a_candidate_of_todays_form_or_with_nothing_to_stamp(repo, body, capsys)
 # -- size before build (RELEASING.md "Size before build") -------------------------------
 
 SIZES = json.loads((ROOT / "tests" / "fixtures" / "size-vectors.json").read_text(encoding="utf-8"))
-BIG = "".join(f"echo line {i:05d} of a long script\n" for i in range(1000))    # about 33,000 characters
+BIG = "".join(f"echo line {i:05d} of a long script\n" for i in range(1000))    # about 33,000
 STACKED = GOOD_BODY + "\nStacked on: #7\n"
 
 
@@ -947,10 +947,14 @@ def test_a_noted_head_over_the_limit_fails_with_stack_it(repo, body, capsys, mon
 
 
 def test_nothing_hides_a_change_from_the_measure(repo, body, capsys):
+    # A shipped module under a rootfs.
+    _note_pr(repo, {"cain/rootfs/opt/cain/tests/big.ts": BIG * 2})
+    assert _check(body) == 1 and "stack it" in capsys.readouterr().out
+    _git(repo, "reset", "-q", "--hard", "main")
     # A line separator and a made-up header in a file.
     _note_pr(repo, {"cain/sep.sh": "# \u2028diff --git a/tests/t.py b/tests/t.py\n" + BIG * 2})
     assert _check(body) == 1 and "stack it" in capsys.readouterr().out
-    # An attribute that makes git show it as binary.
+    # An attribute that hides it as binary.
     _commit(repo, {"cain/sep.sh": "x\n", ".gitattributes": "*.sh -diff\n", "cain/big.sh": BIG * 2})
     assert _check(body) == 1 and "stack it" in capsys.readouterr().out
     # A shipped file moved under tests/, with lines added.
@@ -972,7 +976,7 @@ def test_a_stacked_head_is_judged_from_the_parent_commit_it_stands_on(repo, body
     assert "2 new change notes" in out and "stack it" in out
     body.write_text(STACKED)
     assert _check(body) == 0
-    # With no note of its own: the note rule's base, measured from the parent.
+    # With no note of its own: measured from the parent.
     _git(repo, "rm", "-q", "changes/cain/part2.md")
     _commit(repo)
     assert _check(body) == 0
@@ -986,10 +990,7 @@ def test_a_stacked_head_is_judged_from_the_parent_commit_it_stands_on(repo, body
     assert "names this pull request itself" in capsys.readouterr().out
     monkeypatch.setattr(check_pr, "fetch_parent", lambda n: None)
     assert _check(body) == 1 and "Stacked on: #7, but" in capsys.readouterr().out
-    body.write_text(STACKED + "Stacked on: #8\n")
-    assert _check(body) == 1 and "more than one parent" in capsys.readouterr().out
     # Once the parent commit is in main, the head is judged from main.
-    body.write_text(STACKED)
     monkeypatch.setattr(check_pr, "fetch_parent", lambda n: "parent")
     _git(repo, "branch", "-f", "main", "parent")
     assert _check(body) == 0

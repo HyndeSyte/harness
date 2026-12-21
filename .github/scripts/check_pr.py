@@ -48,8 +48,7 @@ the note form instead of by rules 1, 3 and 4:
   now, and its tree is its parent's with exactly the stamp recomputed here (stamp), byte
   for byte, no other path different.
 - Size (RELEASING.md "Size before build"): an unstamped head over 40,000 characters that
-  affect a release (release_size) fails with "stack it". One whose description says
-  "Stacked on: #<n>" is judged from the parent commit it stands on until that is in main.
+  affect a release fails with "stack it"; one "Stacked on: #<n>" is judged from that parent.
 
 It reads the pull request only through git (diff, show, ls-tree) and never runs
 or imports its files. In CI, pr.yml runs main's copy of this script:
@@ -822,8 +821,6 @@ def _diff_paths(text: str) -> tuple[str, str]:
     for line in lines[1:]:
         if line.startswith("@@"):
             break
-        if line == "GIT binary patch" or re.fullmatch(r"Binary files .* differ", line):
-            raise SizeError         # no lines to count: read the diff with --text
         m, prefix = _RENAME.fullmatch(line), ""
         if not m:
             m = _SIDE.fullmatch(line)
@@ -840,14 +837,16 @@ def _diff_paths(text: str) -> tuple[str, str]:
 
 
 def release_size(diff: str, skip=frozenset()) -> int:
-    """The characters (UTF-16 code units, as the review's room counts) of a diff that affect a
-    release: each file's text without git's index lines and trailing white space, plus one
-    line break. Only tests and documents are left out (a moved file only when both its paths
-    are), and a file whose old and new paths are both in skip."""
+    """The characters (UTF-16 code units) of a diff that affect a release: each file's text
+    without git's index lines and trailing white space, plus one line break. Left out: tests
+    and documents outside a rootfs (a moved file only when both its paths are), and a file
+    whose old and new paths are both in skip."""
     total = 0
     for old, path, part in _files(diff):
         if not (_code(old) or _code(path)) or (old in skip and path in skip):
             continue
+        if re.search(r"^(Binary files .* differ|GIT binary patch)$", part.split("\n@@")[0], re.M):
+            raise SizeError         # no lines to count: read the diff with --text
         kept = "\n".join(ln for ln in part.rstrip(_SPACE).split("\n") if not INDEX_RE.fullmatch(ln))
         total += len(kept) + sum(c > "\uffff" for c in kept) + 1
     return total
@@ -855,7 +854,7 @@ def release_size(diff: str, skip=frozenset()) -> int:
 
 def _code(path: str) -> bool:
     tests, document, rootfs = (r.search(path) for r in _NOT_CODE)
-    return not (tests or (document and not rootfs))
+    return bool(rootfs) or not (tests or document)     # a rootfs ships whole
 
 
 def _files(diff: str) -> list[tuple[str, str, str]]:

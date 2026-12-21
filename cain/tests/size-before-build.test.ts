@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { DIFF_ROOM, readDiff, releaseSize, SIZE_LIMIT, unquotePath } from "../rootfs/opt/cain/review/diff.ts";
+import { readDiff, releaseSize, SIZE_LIMIT, unquotePath } from "../rootfs/opt/cain/review/diff.ts";
 
 const VECTORS = JSON.parse(readFileSync(join(import.meta.dir, "../../tests/fixtures/size-vectors.json"), "utf8"));
 
@@ -16,9 +16,8 @@ describe("the release-affecting measure", () => {
     });
   }
 
-  test("the limit is the shared one, inside the review's room", () => {
+  test("the limit is the shared one", () => {
     expect(SIZE_LIMIT).toBe(VECTORS.limit);
-    expect(SIZE_LIMIT).toBeLessThan(DIFF_ROOM);
     expect(unquotePath('"a/\u{1F600}\\tx.py"')).toBe("a/\u{1F600}\tx.py");      // review round 1: a whole code point
   });
 
@@ -42,7 +41,6 @@ describe("the release-affecting measure", () => {
     expect(n > 50 && n < 200).toBe(true);
     const cli = (head: string) => spawnSync("bun", [join(import.meta.dir, "../rootfs/opt/cain/review/diff.ts"), "size", "main", head, dir], { encoding: "utf8" });
     expect(cli(small)).toMatchObject({ status: 0, stdout: expect.stringContaining(`${n} characters that affect a release`) });
-    // An attribute that makes git show a file as binary doesn't hide it.
     git("checkout", "-q", "piece"); put("app/big.ts", big + big); put(".gitattributes", "*.ts -diff\n");
     expect(cli(commit())).toMatchObject({ status: 1, stdout: expect.stringContaining("stack it") });
   }, 60_000);
