@@ -14,6 +14,7 @@ import logging
 from typing import Callable
 
 from . import approvals, choices, commands, render, rules, school_rule
+from .mail_dates import KeepCard
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
 from .chat import ChatError
 from .ledger import Ledger
@@ -75,7 +76,11 @@ class Callbacks:
                 self._answer(inc, REFUSALS.get(v.reason, "Not valid."))
                 return v.reason
             message = self._apply_choice(v.kind, v.target)
+            # 0.28.10: a mail card whose Apply couldn't be checked stays live with its buttons.
+            kept = isinstance(message, KeepCard) and self.mail_dates is not None \
+                and self.mail_dates.keep_card(v.target, inc.chat_id, inc.message_id, inc.update_id)
         else:
+            kept = False
             v = approvals.verify_and_consume(self.ledger, inc, owner_user_id=self.owner,
                                              policy_version=self.policy_version)
             if not v.ok:
@@ -91,7 +96,8 @@ class Callbacks:
             message = (said or "Approved. It will run now." if v.action == "approve"
                        else left or "Declined. Nothing was done.")
         self._answer(inc, None)
-        self._strip_buttons(inc)
+        if not kept:
+            self._strip_buttons(inc)
         with self.ledger.tx() as db:
             if message:                    # a rule's own card has already said it
                 self.ledger.enqueue(chat_id=inc.chat_id, kind="reply", text=render.fit(message),
