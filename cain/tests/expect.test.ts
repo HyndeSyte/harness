@@ -7,7 +7,7 @@ import {
   type Holds, type Plan, type Request, type Tree,
 } from "../rootfs/opt/cain/record/core.ts";
 import { createHmac } from "node:crypto";
-import { chmodSync, chownSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { KEY_AGAIN_LINE, MARK_FAILED_LINE, STALL_KEEP_MS, cycle, ensureStallKey, lentLines, readKeyFile, readStallKey, startStallKey,
   type KeyRead } from "../rootfs/opt/cain/record/main.ts";
 import { A, B, PENDING, T0, rig } from "./rig.ts";
@@ -290,6 +290,42 @@ describe("the stall check's mark", () => {
     expect(readFileSync(r.cfg.stallKey!, "utf8")).toBe("");
   });
 
+  test("a FIFO at the key path answers at once, never hangs: from the start's key step and from the per-round read", () => {
+    const r = rig({ [P]: FREE });
+    const f = r.cfg.stallKey!;
+    mkdirSync(`${r.root}/pi`, { recursive: true });
+    if (process.platform === "win32" || !Bun.which("mkfifo")) {
+      console.log("skipped: no mkfifo on this platform");
+      return;
+    }
+    expect(Bun.spawnSync(["mkfifo", "-m", "600", f]).exitCode).toBe(0);
+    // Run in a child with a short timeout: a blocking open would hang it, and the timeout kills it.
+    const main = new URL("../rootfs/opt/cain/record/main.ts", import.meta.url).pathname;
+    const script = `const m = await import(${JSON.stringify(main)}); const cfg = { stallKey: ${JSON.stringify(f)} };
+      console.log(JSON.stringify([m.readKeyFile(cfg).state, m.ensureStallKey(cfg), m.readStallKey(cfg)]));`;
+    const t0 = Date.now();
+    const p = Bun.spawnSync([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe", timeout: 5_000 });
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(p.exitCode).toBe(0);
+    expect(JSON.parse(p.stdout.toString().trim().split("\n").at(-1)!)).toEqual(["fault", "unreadable", ""]);
+    expect(lstatSync(f).isFIFO()).toBe(true);
+  }, 15_000);
+
+  test("two starts against one file that isn't a key end with one key: the second keeps the first's", () => {
+    const r = rig({ [P]: FREE });
+    mkdirSync(`${r.root}/pi`, { recursive: true });
+    writeFileSync(r.cfg.stallKey!, "", { mode: 0o600 });
+    // The second start read the file as no key before the first replaced it; it reads again just before its own rename.
+    const stale = (): KeyRead => ({ state: "invalid", why: "its text isn't a key" });
+    expect(ensureStallKey(r.cfg)).toBe("remade");
+    const k = readStallKey(r.cfg);
+    expect(k).toMatch(/^[0-9a-f]{64}$/);
+    expect(ensureStallKey(r.cfg, stale)).toBe("kept");
+    expect(readStallKey(r.cfg)).toBe(k);
+    // No temporary file is left beside it.
+    expect(readdirSync(`${r.root}/pi`).filter((n) => n.startsWith("record-stall.key"))).toEqual(["record-stall.key"]);
+  });
+
   test("Cain hears one line when the key is made again after the check has sent requests, never with the key in it", () => {
     const r = rig({ [P]: FREE });
     // First start: made, and nothing from the check yet, so nothing to tell.
@@ -355,6 +391,25 @@ describe("a held row and the stall check without its good mark", () => {
     expect(r.states("stall-20261111T081700-001")).toEqual(["done"]);
     expect(r.states("stall-20261111T081700-007")).toEqual(["done"]);
     expect(openRow(r.upstream(P)!, "P44")).toContain(`| ${STEP} | |`);
+  }, 30_000);
+
+  test("end to end: a spoof with the check's id is logged under the id~file form, never its own id, and the real one goes through after a restart", () => {
+    const r = rig({ [P]: FREE });
+    ensureStallKey(r.cfg);
+    const id = "stall-20261111T081700-001";
+    r.inboxRaw("1.json", marked(stallReq(id, [note("P44", "spoof")])));   // the test key, not the keeper's
+    cycle(r.cfg);
+    expect(r.log().filter((o) => o.id.startsWith("stall-")).map((o) => [o.id, o.state])).toEqual([[`${id}~1.json`, "rejected"]]);
+    expect(r.states(id)).toEqual([]);
+    expect(r.outcome(id)).toBeNull();
+    expect(Object.keys(r.kept().stallIds ?? {})).not.toContain(id);
+    // The keeper restarts (its state read from /data), then the check's own signed request with that id.
+    r.running(new Date(T0.getTime() + 60 * 60_000));
+    r.inboxRaw("2.json", marked(stallReq(id, [note("P44", "the real one")]), readStallKey(r.cfg)));
+    cycle(r.cfg);
+    expect(r.states(id)).toEqual(["done"]);
+    expect(r.upstream("state/notes/P44.md")).toContain("the real one");
+    expect(r.upstream("state/notes/P44.md")).not.toContain("spoof");
   }, 30_000);
 
   test("end to end: bytes that aren't UTF-8 as written never verify, even when they decode to the marked text", () => {
@@ -430,13 +485,16 @@ describe("a held row and the stall check with its good mark", () => {
   });
 
   test("the keeper reads the wait's day itself: only one that has come, and only a real day", () => {
-    // read_day's rules (stall_check.py): with no year, the first such day on or after the row's Since.
+    // The keeper's rules: with no year, the first such day on or after the row's Since.
     expect(readDay("Dec 30", "2026-12-21", "2026-12-20")).toBe("2026-12-30");
     expect(readDay("Dec 30", "2027-01-05", "2026-12-20")).toBe("2026-12-30");
     // With no year and no Since, never a guess from today's year.
     expect(readDay("Jan 2", "2026-12-21")).toBeNull();
     expect(readDay("Dec 21", "2026-12-21")).toBeNull();
     expect(readDay("Nov 8", "2026-12-21", null, true)).toBe("2026-11-08");
+    // A date with its year is read as written, with or without a Since.
+    expect(readDay("Dec 30, 2026", "2026-12-21")).toBe("2026-12-30");
+    expect(readDay("2026-12-30", "2026-12-21", "2027-01-01")).toBe("2026-12-30");
     for (const bad of ["Feb 30", "2026-13-01", "2026-02-29", "Smarch 3"]) expect(readDay(bad, "2026-12-21")).toBeNull();
     const at = (wait: string, since = "Nov 11") => {
       const w = world(FREE.replace("| Start the Build on Nov 11 | after Nov 11 | His words find his PT event | Nov 11 |",

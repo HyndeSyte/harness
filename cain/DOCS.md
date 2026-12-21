@@ -1541,10 +1541,11 @@ and `remove`:
   request: a second row op or a `put` touching that row later in the same request is refused. The row's
   `Waits for` must be one the check reopens (`SAFE_WAIT`): `after <date>` (`2026-12-21`, `Dec 21`,
   `Dec 21, 2026`) or `after <items>` (`P33`, `P33, D2 and T1`, `P33 + T1`), with an optional full stop;
-  any other wait is never lent, whatever words it holds. The keeper reads the wait itself, as the check's
-  `read_day` does: a dated one only once its day has come (with no year, the first real such day on or after
-  the row's `Since`, counted from that Since's year, never from today's; with no Since, or one that isn't a
-  day, it refuses; a day that isn't real refuses), and an item one never when it names the item itself. It is refused, too, when the row's `Waits for` or
+  any other wait is never lent, whatever words it holds. The keeper reads the wait itself, by its own rules: a
+  dated one only once its day has come. A date with a year is read as written. A date with no year is placed
+  from the row's `Since` forward: the first real such day on or after that Since, counted from the Since's own
+  year, never from today's; with no Since, or one that isn't a day, it refuses. A day that isn't real refuses.
+  An item wait is refused when it names the item itself. It is refused, too, when the row's `Waits for` or
   `Next step`, or the reopen's reason, contains, anywhere, in any case, at the start of a word, `approv`,
   `hold` or `go-ahead` (`NEVER`); false refusals are accepted. Each item an `after <items>` wait names must
   be expected `done` earlier in the same request and still be done at the row op. The hold is not moved

@@ -119,7 +119,7 @@ function readRequest(file: string): { req?: Request; error?: string; body?: stri
 
 const stallKeyFile = (cfg: Config) => cfg.stallKey ?? "/data/record-stall.key";
 // The stall check's key file, read once through one descriptor: opened without following a link
-// (O_NOFOLLOW), then that descriptor's own stat must show a regular file of at most 65 bytes, no group or
+// (O_NOFOLLOW) and without waiting (O_NONBLOCK, so a FIFO or device there answers at once, never hangs), then that descriptor's own stat must show a regular file of at most 65 bytes, no group or
 // other bits, owned by this process's user (where there are uids; Windows keeps no such bits), and its
 // text 64 hex characters. absent: no file; invalid: a file that is no key; fault: it couldn't be read
 // (a link, a folder, an I/O error), which never counts as no key when deciding whether to make one.
@@ -127,7 +127,7 @@ const KEY_TEXT = /^[0-9a-f]{64}\n?$/;
 export type KeyRead = { state: "key"; key: string } | { state: "absent" } | { state: "invalid"; why: string } | { state: "fault"; why: string };
 export function readKeyFile(cfg: Config): KeyRead {
   let fd: number;
-  try { fd = openSync(stallKeyFile(cfg), fsc.O_RDONLY | (fsc.O_NOFOLLOW ?? 0)); }
+  try { fd = openSync(stallKeyFile(cfg), (fsc.O_RDONLY ?? 0) | (fsc.O_NOFOLLOW ?? 0) | (fsc.O_NONBLOCK ?? 0)); }
   catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     return code === "ENOENT" ? { state: "absent" } : { state: "fault", why: `can't open it (${code ?? (e as Error).message})` };
@@ -153,7 +153,8 @@ export function readStallKey(cfg: Config): string {
 // Made on the keeper's first start with this build: 32 random bytes as hex, root's alone, written whole
 // to a temporary file and moved into place, so a start cut short never leaves half a key. Made only when
 // the file is absent, or is a file that reads as no key (empty, cut off, others could read it, another
-// user's); no request could have been marked with that. One that can't be read (an I/O fault, a link, a
+// user's); no request could have been marked with that. A file that read as no key is read again just
+// before it is replaced, and a good key found there then (another start's) is kept. One that can't be read (an I/O fault, a link, a
 // folder) is left as it is and logged: a passing fault never rotates the key ("unreadable"). Two starts
 // never swap keys: an absent one is put in place only if none appeared meanwhile, and when another start
 // made it first, that key is kept. Nothing is lent until the same key is set as the record repository's
@@ -168,7 +169,14 @@ export function ensureStallKey(cfg: Config, read: (cfg: Config) => KeyRead = rea
   rmSync(tmp, { force: true });
   writeFileSync(tmp, randomBytes(32).toString("hex") + "\n", { mode: 0o600, flag: "wx" });
   try {
-    if (r.state === "invalid") { renameSync(tmp, f); return "remade"; }
+    if (r.state === "invalid") {
+      // Another start may have put a good key in place since: kept, and only a file still no key is replaced.
+      const now = readKeyFile(cfg);
+      if (now.state === "key") return "kept";
+      if (now.state !== "invalid") throw new Error(`the key file changed meanwhile (${now.state === "absent" ? "gone" : now.why}); left as it is`);
+      renameSync(tmp, f);
+      return "remade";
+    }
     try { linkSync(tmp, f); return "made"; }
     catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;

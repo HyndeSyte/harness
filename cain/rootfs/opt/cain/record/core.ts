@@ -888,7 +888,7 @@ export const SAFE_WAIT = { test: (w: string) => AFTER_DATE.test(w) || AFTER_ITEM
 // as it stood, word for word.
 const REOPENED = /^Reopened (\d{4}-\d\d-\d\d): ([^|]{1,300})\.$/;
 
-// A day as the open list writes it, as stall_check.py's read_day reads it: "2026-12-21", or "Dec 21",
+// A day as the open list writes it, read by the keeper's own rules: "2026-12-21", or "Dec 21",
 // "Dec 21, 2026". With no year: the latest such day not after today (past, for a row's Since), else the
 // first real one on or after since, counted from since's own year (so a Since years back still gives its
 // first such day, and Feb 29 its next leap year). With no year and no since: null, never a guess from
