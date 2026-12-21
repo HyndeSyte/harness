@@ -299,7 +299,8 @@ a stamp commit (message exactly `Stamp versions from change notes`, a blank line
 The stamp, for each App with notes: the version goes up once by the largest `bump`, on the one
 `version: "<old>"` line of `config.yaml` and the one `io.hass.version="<old>"` of the `Dockerfile`
 (no other line of either file may mention `version` or the label, the label's line holds nothing else
-but a leading `LABEL ` or a trailing ` \`, and the stamped `config.yaml` must parse to the new version);
+but a leading `LABEL ` or a trailing ` \` and belongs to a `LABEL` instruction, in a Dockerfile with no
+heredoc or escape directive, and the stamped `config.yaml` must parse to the new version);
 `CHANGELOG.md` gets, right before its first `## ` line, `## <new>`, a blank line, the notes' texts in
 file name order, and a blank line; the notes are deleted. Whatever it can't do exactly, it refuses.
 `check_pr.py`'s `stamp` and the link's copy must give the same bytes: both are tested against

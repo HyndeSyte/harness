@@ -666,6 +666,16 @@ def test_the_stamp_gives_the_golden_vectors(vector):
         assert check_pr.stamp(files, files.get) == want
 
 
+@pytest.mark.parametrize("app", ["harness", "cain", "keeper"])
+def test_every_apps_own_files_stamp(app):
+    files = {f"{app}/{f}": (ROOT / app / f).read_bytes().replace(b"\r\n", b"\n") for f in check_pr.VERSION_FILES}
+    files[f"changes/{app}/x.md"] = NOTE.encode()
+    was = check_pr.parse_version(files[f"{app}/config.yaml"].decode())
+    out = check_pr.stamp(files, files.get)
+    label = f'io.hass.version="{check_pr.show(check_pr.next_steps(was)[0])}"'.encode()
+    assert out[f"{app}/Dockerfile"].count(label) == 1 and out[f"changes/{app}/x.md"] is None
+
+
 def test_the_vectors_cover_both_outcomes_and_a_stamp_message_reads_back():
     assert sum(1 for v in VECTORS["vectors"] if v.get("refused")) >= 10
     assert sum(1 for v in VECTORS["vectors"] if "stamp" in v) >= 5

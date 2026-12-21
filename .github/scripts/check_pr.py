@@ -464,6 +464,7 @@ def stamp(paths, read) -> dict[str, bytes | None]:
         for path, word, frame in ((cfg, "version", r'()version: "{}"()'),
                                   (docker, LABEL, r'([ \t]*(?:LABEL )?)' + re.escape(LABEL) + r'="{}"((?: \\)?)')):
             out[path] = _one_line(path, text(path), word, frame, old, new).encode("utf-8")
+        _in_label(docker, text(docker))
         try:
             if parse_version(out[cfg].decode("utf-8")) != now:
                 raise VersionError("isn't read")
@@ -491,6 +492,21 @@ def _one_line(path: str, text: str, word: str, frame: str, old: str, new: str) -
         raise StampError(f"{path} must mention {word} on one line only, a plain line carrying \"{old}\"")
     lines[at[0]] = lines[at[0]].replace(f'"{old}"', f'"{new}"')
     return "\n".join(lines)
+
+
+def _in_label(path: str, text: str) -> None:
+    """StampError unless the one line that mentions the label belongs to a LABEL instruction:
+    it starts with "LABEL ", or walking back over lines that end in a backslash reaches one
+    that does, with no comment line on the way. A heredoc or an escape directive anywhere in
+    the file is refused: either could make these lines mean something else."""
+    lines = text.split("\n")
+    i = next(i for i, ln in enumerate(lines) if LABEL in ln)
+    ok = "<<" not in text and not re.search(r"^\s*#\s*escape\s*=", text, re.I | re.M)
+    while ok and not lines[i].lstrip(" \t").startswith("LABEL "):
+        i -= 1
+        ok = i >= 0 and lines[i].endswith("\\") and not lines[i].lstrip().startswith("#")
+    if not ok:
+        raise StampError(f"{path}'s {LABEL} line must belong to a plain LABEL instruction")
 
 
 def _version_part(name: str, data: bytes | None):
