@@ -599,6 +599,8 @@ if [ "$mode" != none ] && [ -z "$held" ] && session_up; then with_session; fi
   # Cain's user can't set them; the runner writes what it uses to /data/review-settings.json.
   REVIEW_ROUND_CAP="$(opt review_round_cap)"
   USAGE_RESERVE_PERCENT="$(opt usage_reserve_percent)"
+  # Cain 0.32.0: the review rules in force, today or two-round; anything else counts as today.
+  REVIEW_RULES="$(opt review_rules)"; export REVIEW_RULES
   export REVIEW_GEMINI_KEY REVIEW_PERPLEXITY_KEY REVIEW_ANTHROPIC_KEY REVIEW_LIMIT_USD \
     REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS \
     REVIEW_ROUND_CAP USAGE_RESERVE_PERCENT

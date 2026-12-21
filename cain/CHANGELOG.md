@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.33.1
+## 0.34.1
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,13 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.34.0
+
+- New review rules are in, switched off. The App's new `review_rules` option takes only `today` for now, so reviews run exactly as before; a later version adds `two-round`.
+- They wait for one more piece: one second version per held change is not enforced by this version. The follow-up piece enforces it: it ties the second version to its real pull request and branch, and keeps that link apart from the hold records.
+- When on, only six kinds of finding can hold a change: losing something of yours, a privacy leak, a wrong action outward, a silent failure that leads to one of those, the wrong change landing or installing, and a landing or install that gets stuck.
+- When on, a held change never just sits. Its last review round says up front what a hold does next: a second version on a different design, or the item closes with a one-line reason. Cain hears which in the same message, and there is no cut check for it. Set `review_round_cap` to 2 with the rules: the number of rounds stays what that option says.
 
 ## 0.33.0
 
