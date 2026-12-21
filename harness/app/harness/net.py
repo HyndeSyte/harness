@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 from urllib.parse import urlsplit
 
+from . import outward
+
 
 class Redactor:
     """Replaces every registered secret with [redacted]. Process-wide."""
@@ -278,6 +280,7 @@ class CalDavTransport(UrllibTransport):
     no proxy. Anything else never leaves: kind "blocked" means nothing was sent."""
 
     METHODS = frozenset({"PROPFIND", "REPORT", "GET", "PUT", "DELETE"})
+    record = None                            # 0.29.0: the outward record, set at the start
 
     def __init__(self, allowed_host: Callable[[], str], *, cafile: str | None = None):
         super().__init__(use_env_proxy=False, cafile=cafile, follow_redirects=False)
@@ -293,7 +296,8 @@ class CalDavTransport(UrllibTransport):
         if (method not in self.METHODS or parts.scheme != "https" or not plain_host
                 or not host or parts.hostname != host or json_body is not None):
             raise TransportError("blocked")
-        return super().request(method, url, headers=headers, body=body, timeout=timeout)
+        return outward.recorded(self.record, "caldav", method, url, body, lambda: UrllibTransport.request(
+            self, method, url, headers=headers, body=body, timeout=timeout))   # 0.29.0: writes noted (outward.py)
 
 
 class MapTransport(UrllibTransport):
@@ -321,6 +325,7 @@ class GoogleTransport(UrllibTransport):
     transport that carries the service account's sign-in. Anything else never leaves."""
 
     METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+    record = None                            # 0.29.0: the outward record, set at the start
 
     def __init__(self, hosts: frozenset[str], *, cafile: str | None = None):
         super().__init__(use_env_proxy=False, cafile=cafile, follow_redirects=False)
@@ -335,4 +340,8 @@ class GoogleTransport(UrllibTransport):
         if (method not in self.METHODS or parts.scheme != "https" or not plain_host
                 or parts.hostname not in self.hosts or json_body is not None):
             raise TransportError("blocked")
-        return super().request(method, url, headers=headers, body=body, timeout=timeout)
+        send = lambda: UrllibTransport.request(  # noqa: E731
+            self, method, url, headers=headers, body=body, timeout=timeout)
+        if parts.hostname != "www.googleapis.com":     # the sign-in host: not an outward action
+            return send()
+        return outward.recorded(self.record, "google", method, url, body, send)   # 0.29.0 (outward.py)
