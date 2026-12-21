@@ -5019,7 +5019,9 @@ export class Link {
   async pauseCards(why: PauseWhy, boundMs: number): Promise<number> {
     if (why === "stop") this.stopping = true;
     if (!this.d.paused) return 0;
-    const t0 = Date.now(), deadline = t0 + boundMs;
+    // CI found a read answered at the bound's very millisecond still greying: once pauseCards gives up waiting, the bound
+    // is over for every card's work too (over), whatever the clock says, so nothing is greyed after it returns.
+    const t0 = Date.now(), deadline = { at: t0 + boundMs, over: false };
     const s = this.d.load(), now = this.d.now();
     const dm = s.dm;
     if (!dm) return 0;                               // no DM known yet: nothing of the link's is up
@@ -5029,17 +5031,19 @@ export class Link {
     const all = Promise.all(ids.map((id) => this.underKey(`tap:${id}`, () => this.pauseOne(id, why, dm, deadline))
       .then((r) => { if (r) greyed++; }, (e) => { failed++; this.log(`couldn't grey a card's buttons for the restart: ${String(e).slice(0, 80)}`); })));
     const done = await within(all.then(() => true), boundMs);
+    deadline.over = true;
     const late = done ? 0 : ids.length - greyed - failed;
     this.log(`greyed the buttons on ${greyed} of ${ids.length} open card${ids.length === 1 ? "" : "s"} for ${why === "update" ? "the update" : "the stop"}`
       + ` in ${Date.now() - t0} ms${late ? `; ${late} not done within ${boundMs} ms, left as they are` : ""}`);
     return greyed;
   }
   private openCard(id: string): boolean { const r = this.d.load().messages[id]; return !!r && live(r, this.d.now()) && !r.gone; }
-  private pauseOne(id: string, why: PauseWhy, dm: string, deadline: number): Promise<boolean> {
-    if (!this.openCard(id) || Date.now() > deadline) return Promise.resolve(false);
+  private pauseOne(id: string, why: PauseWhy, dm: string, deadline: { at: number; over: boolean }): Promise<boolean> {
+    const late = () => deadline.over || Date.now() >= deadline.at;
+    if (!this.openCard(id) || late()) return Promise.resolve(false);
     const path = `/channels/${dm}/messages/${id}`;
     return this.queueEdit(id, async () => {
-      if (!this.openCard(id) || Date.now() > deadline) return false;   // its turn came too late, or the card closed
+      if (!this.openCard(id) || late()) return false;   // its turn came too late, or the card closed
       const seen = this.editsOf(id);
       const msg = await this.send("GET", path);
       const s = this.d.load();
@@ -5051,7 +5055,7 @@ export class Link {
         return true;
       }
       if (!answerable(comps)) return false;                         // nothing on it to tap
-      if (!this.openCard(id) || Date.now() > deadline || this.editsOf(id) !== seen) return false;
+      if (!this.openCard(id) || late() || this.editsOf(id) !== seen) return false;
       // Kept before the edit goes, as pending: a stop between the two leaves an entry the restore only drops, and a
       // pending entry never turns his site's answers away. Confirmed once Discord answers the edit.
       const token = crypto.randomUUID();

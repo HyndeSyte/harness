@@ -728,8 +728,11 @@ def test_no_stop_is_silent(tmp_path):
     # decision after the Supervisor's restart call, and from the Pi drill's root-only mark.
     # Keeper 0.1.13: the drill's exit-on-start, only for the version root's drill mark names (link/drill.ts).
     # Keeper 0.1.15: and the drill's abort (Keeper couldn't confirm the start is the drill): that start stops too.
+    # Cain 0.34.1: and the link loop's own TERM trap, in its background subshell: it passes the stop to the link, waits
+    # for it and ends the loop only. The App's stop itself still goes through the TERM trap above, told as before.
     assert sorted(exits) == sorted(['fail_closed() { bashio::log.error "Cain couldn\'t be shown stopped, so the App stops itself"; exit 1; }', "  exit 3",
-                                    "           exit 1 ;;", "           exit 1 ;;"])
+                                    "           exit 1 ;;", "           exit 1 ;;",
+                                    '  trap \'[ -z "$link_pid" ] || { kill -TERM "$link_pid" 2>/dev/null || true; wait "$link_pid" 2>/dev/null || true; }; exit 0\' TERM'])
     # Keeper 0.1.14: the helper runs only when a mark exists, with Cain's keeper token in its own environment (it asks Keeper
     # whether the mark's attempt is a drill still in its watch), and its log lines reach the App's log. Keeper 0.1.15: it retries
     # for 90 seconds inside a 120 second bound, and a helper killed or failed with a mark present is an abort (fail closed).
@@ -751,7 +754,7 @@ def test_no_stop_is_silent(tmp_path):
     assert 'nap "${C1_SELF_STOP_WAIT_S:-120}"' in self_fn and "timeout: 30" in (CAIN / "config.yaml").read_text()
     # And the self-restart mark (with the health page's) is cleared at the very top, before both traps.
     top = run.index("rm -f /run/cain/self-restart /run/cain-web/www/health-down")
-    assert top < run.index("trap 'rc=$?;") < run.index("trap 'term_caught=1; stop_asked;")
+    assert top < run.index("trap 'rc=$?;") < run.index("trap 'term_caught=1; link_stop; stop_asked;")
     fin = (CAIN / "rootfs/etc/services.d/cain/finish").read_text()
     assert fin.index("[ -e /run/cain/self-restart ]") < fin.index("rm -f /run/cain/self-restart") < fin.index("heartbeat_fail \"restarting itself")
     assert run.count("self_exit\n") == 1 and "drill-exit-route" in run
