@@ -25,6 +25,9 @@ export type Op =
   | { op: "row-add"; item: string; cells: Partial<Record<RowField, string>> }
   | { op: "row-close"; item: string; evidence: string }
   | { op: "note"; item: string; text: string }                        // anyone, any item: kept for its holder
+  // Changes nothing: the whole request is a conflict unless it holds when the request is applied.
+  // hash: the open row's hash. state: the item is open, or in Done. Exactly one of the two.
+  | { op: "expect"; item: string; hash?: string; state?: "open" | "done" }
   // Commitments (docs/design/nothing-stalls.md, part 1): state/commitments.json, the keeper's own.
   | { op: "commit"; item: string; step: StepIn; due: string; waits: Party; redates?: string; reason?: string }
   | { op: "keep"; item: string; commitment: string; evidence: EvidenceIn }
@@ -65,8 +68,8 @@ export const MAX_NOTE_TEXT = 2_000;           // characters in one note
 // workflows and the repo's own settings are never written through requests.
 // reviews/ holds outside-model reviews (written by the review runner, as Cain).
 // state/holds.json is the keeper's own; requests change it only with take, pass and
-// release. state/notes/ is the keeper's too: written only by the note op, so a note
-// never conflicts with anything.
+// release. state/notes/ is the keeper's too: written only by the note op (and the keeper's own
+// note on a lent row), so a note never conflicts with anything.
 const WRITABLE = /^(areas|state|archive|rules|projects|reviews)\/[A-Za-z0-9._ \/&()-]+$/;
 const KEEPERS = /^state\/(holds\.json|notes|commitments\.json)(\/|$)/i;
 const APPEND_ONLY = /(^|\/)decisions\.md$/i;
@@ -173,7 +176,7 @@ export function parseRequest(raw: string): { req?: Request; error?: string } {
   if (!Array.isArray(j.ops) || j.ops.length === 0 || j.ops.length > 50) return { req, error: "change needs 1 to 50 ops" };
   for (const o of j.ops) {
     if (!o || typeof o !== "object") return { req, error: "an op must be an object" };
-    if (["take", "pass", "release", "renew", "row", "row-add", "row-close", "note", "commit", "keep", "commit-release"].includes(o.op)) {
+    if (["take", "pass", "release", "renew", "row", "row-add", "row-close", "note", "expect", "commit", "keep", "commit-release"].includes(o.op)) {
       if (typeof o.item !== "string" || !ITEM.test(o.item)) return { req, error: `${o.op}: needs an item id, like P33` };
       o.item = o.item.toUpperCase();   // p33 and P33 are one item, with one hold
       const why = itemOpProblem(o);
@@ -214,6 +217,12 @@ function itemOpProblem(o: any): string | null {
       const why = cellProblem(o.evidence);
       return why ? `row-close ${o.item} evidence: ${why}` : null;
     }
+    case "expect":
+      if ((o.hash === undefined) === (o.state === undefined)) return `expect ${o.item}: needs hash (the row's hash as read) or state (open or done), one of them`;
+      if (o.hash !== undefined && !(typeof o.hash === "string" && /^[0-9a-f]{40}$/i.test(o.hash))) return `expect ${o.item}: hash must be the row's hash as read`;
+      if (o.hash !== undefined) o.hash = o.hash.toLowerCase();
+      if (o.state !== undefined && o.state !== "open" && o.state !== "done") return `expect ${o.item}: state must be open or done`;
+      return null;
     case "commit":
     case "keep":
     case "commit-release":
@@ -366,6 +375,28 @@ export function openRow(text: string | null, id: string): string | null {
   const d = parsePending(text);
   const i = findRow(d, id);
   return typeof i === "number" ? d.lines[i].replace(/\r$/, "") : null;
+}
+
+// The open rows whose ID is this one in any case (P44 and p44 are one item to a request). Only expect
+// and the stall check's lend read rows this way; the other ops look a row up as they always did.
+// Each line is as it stands, less only its line ending: what rowHash is taken of (openRows trims more).
+export function openAnyCase(text: string | null, id: string): string[] {
+  const out: string[] = [], want = id.toUpperCase();
+  const d = text === null ? null : parsePending(text);
+  if (d?.open) for (let i = d.open.body; i < d.open.end; i++)
+    if (cells(d.lines[i])[0].toUpperCase() === want) out.push(d.lines[i].replace(/\r$/, ""));
+  return out;
+}
+
+// One cell of an open row as it stands; null when the row isn't there exactly once, has no such
+// column, or holds an escaped | (its cells can't be told apart safely).
+export function openCell(text: string | null, id: string, field: RowField): string | null {
+  if (text === null) return null;
+  const d = parsePending(text);
+  const i = findRow(d, id);
+  if (typeof i !== "number" || d.lines[i].includes(ESCAPED_PIPE)) return null;
+  const c = columns(d).indexOf(field);
+  return c < 0 ? null : cells(d.lines[i])[c] ?? "";
 }
 
 export function editRow(text: string, id: string, base: string, set: Partial<Record<RowField, string>>): Edit {
@@ -827,9 +858,56 @@ export type PlanContext = {
   link?: LinkRecords;     // the link's records, for his answers and taps (commitments); null: unreadable
   relink?: () => LinkRecords;   // read the link's records again (a tap logged after the round's read)
   storeSeen?: StoreSeen | null; // what the keeper last saw of the commitments store (its /data state)
+  lend?: boolean;         // tests only: plan as if LEND_ON were true. The App never sets it.
 };
+// The nightly stall check (build-and-ship design, section 8) runs outside every session, so it can't
+// wait for a holder. Once switched on, it alone may change a row someone else holds, and only this
+// much: the Waits for and Next step cells, in a request that first expects that row's hash, once per
+// row per request, never when either cell speaks of an approval, a hold or a go-ahead, and never
+// clearing a wait on another item unless the same request first expects that item done.
+//
+// LEND_ON is false: no request is lent a row. A request's from is taken as said, and the inbox is
+// shared by every laptop session and Dane's page, so nothing here tells the real stall check from a
+// writer that only names it. The lend waits for a later piece that binds that identity to a source
+// only the stall check can use. Until then a request from that name is refused on a held row exactly
+// as any other sender is. The expect op is on regardless.
+export const LEND_ON = false;
+export const STALL = "laptop:stall-check";
+// Fail closed: anywhere in Waits for or Next step, any case, at a word boundary. Accepts false refusals.
+export const NEVER = /\b(approv|hold|go-ahead)/i;
+const LENDABLE = ["Waits for", "Next step"];
+// Words in a Waits for that may name another item (P33, d2): any word with a letter and a digit.
+// A word that is no item at all can't be expected done, so it refuses too: false refusals, never a
+// cleared dependency.
+export function namedItems(waits: string, self: string): string[] {
+  const out = new Set<string>();
+  for (const w of waits.match(/[A-Za-z0-9][A-Za-z0-9._-]*/g) ?? []) {
+    const id = w.replace(/[._-]+$/, "").toUpperCase();
+    if (/[A-Z]/.test(id) && /[0-9]/.test(id) && id !== self.toUpperCase()) out.add(id);
+  }
+  return [...out];
+}
+// Why the stall check may not be lent this row, or null when it may. Only for that sender, with the
+// lend on, on a row someone else holds.
+function lendProblem(o: { item: string; base: string; set: Record<string, string> }, expected: string | undefined,
+  done: Set<string>, already: boolean, pending: string | null): string | null {
+  if (already) return "one change of a lent row a request";
+  if (!Object.keys(o.set).every((k) => LENDABLE.includes(k))) return "only Waits for and Next step";
+  if (expected !== o.base) return "no expect of the row's hash, equal to the op's base, before it";
+  const waits = openCell(pending, o.item, "Waits for"), next = openCell(pending, o.item, "Next step");
+  if (waits === null || next === null || openAnyCase(pending, o.item).length !== 1) return "its row can't be read safely";
+  if (NEVER.test(waits) || NEVER.test(next)) return "its Waits for or Next step speaks of an approval, a hold or a go-ahead";
+  if ("Waits for" in o.set && o.set["Waits for"] !== waits) {
+    for (const id of namedItems(waits, o.item))
+      if (!done.has(id) || openAnyCase(pending, id).length || !inDone(pending, id))
+        return `its wait names ${id}, and no expect earlier in the request holds that ${id} is done`;
+  }
+  return null;
+}
+
+// lent: held rows the stall check changed under the rule above, each with its holder (main.ts tells Cain of his).
 export type Plan =
-  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean }
+  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[] }
   | { state: "conflict" | "rejected" | "refused" | "waiting"; reason: string };
 
 // Checks a change against the record and returns the files to write, or why not.
@@ -858,13 +936,13 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   // theirs, and an open row nobody holds is Cain's, so anyone else takes it before
   // changing it (a new row is anyone's to add). Every such row is named, so a writer
   // can leave them all out at once.
-  const rowsOk = (before: string | null, after: string | null): string | null => {
+  const rowsOk = (before: string | null, after: string | null, lend?: string): string | null => {
     const theirs: string[] = [], was = openRows(before);
     for (const id of changedRows(before, after)) {
       const h = holds[id];
       if (h) {
-        if (h.holder !== sender) theirs.push(heldBy(id));
-        else touched.add(id);
+        if (h.holder === sender) touched.add(id);
+        else if (id !== lend) theirs.push(heldBy(id));
       } else if (sender !== "cain" && was.has(id)) theirs.push(`${id} is Cain's (nobody holds it); take it first`);
     }
     return theirs.length ? theirs.join("; ") : null;
@@ -874,6 +952,11 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   let store: Commitments | null | undefined;          // state/commitments.json, read once a request needs it
   const readStore = () => parseCommitments(tree.read(COMMITMENTS_PATH), ctx.storeSeen);
   const released = new Set<string>();                 // items with a commitment his tap released in this request
+  const expected = new Map<string, string>();        // row hashes an expect op of this request has checked
+  const expectedDone = new Set<string>();             // items an expect op of this request found done
+  const lendOn = LEND_ON || ctx.lend === true;
+  const lentOnce = new Set<string>();                 // rows lent once in this request: never again in it
+  const lent: { item: string; holder: string }[] = [];
   const gates: { c: string; item: string; gate: string }[] = [];   // gate-closed evidence used here, judged on the final record
   // Every item open at any point while this request is planned: rows it added or reopened included.
   // The original open rows, parsed once for the whole plan.
@@ -936,6 +1019,26 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         }
       }
       explicit = true;
+      continue;
+    }
+
+    if (o.op === "expect") {
+      // Read against the record as the ops before it in this request leave it. It writes nothing.
+      // IDs are matched in any case, so a row that differs only in case never slips past a check.
+      const id = o.item, pend = current(PENDING_PATH), rows = openAnyCase(pend, id);
+      if (o.state === "done") {
+        if (rows.length || !inDone(pend, id)) return conflict(`expect ${id}: it isn't in Done`);
+        expectedDone.add(id);
+        continue;
+      }
+      if (rows.length > 1) return conflict(`expect ${id}: more than one open row has that id (in any case)`);
+      if (o.hash === undefined) {
+        if (!rows.length) return conflict(`expect ${id}: it isn't open`);
+      } else {
+        if (!rows.length) return conflict(`expect ${id}: it isn't an open row in ${PENDING_PATH}`);
+        if (rowHash(rows[0]) !== o.hash) return conflict(`expect ${id}: its row changed since it was read`);
+        expected.set(id, o.hash);
+      }
       continue;
     }
 
@@ -1025,16 +1128,32 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
 
     if (o.op === "row" || o.op === "row-add" || o.op === "row-close") {
       const id = o.item, h = holds[id];
-      if (h && h.holder !== sender) return refused(heldBy(id));
       const before = current(PENDING_PATH);
+      let lend = false;
+      if (h && h.holder !== sender) {
+        const why = lendOn && sender === STALL
+          ? (o.op === "row" ? lendProblem(o, expected.get(id), expectedDone, lentOnce.has(id), before) : `only a row op`)
+          : "";
+        if (why !== null) return refused(why ? `${heldBy(id)}; not lent to the stall check: ${why}` : heldBy(id));
+        lend = true;
+        lentOnce.add(id);
+      }
       if (before === null) return rejected(`${PENDING_PATH} doesn't exist`);
       const e = o.op === "row" ? editRow(before, id, o.base, o.set)
         : o.op === "row-add" ? addRow(before, id, o.cells, shortDate(at, ctx.tz))
         : closeRow(before, id, o.evidence, shortDate(at, ctx.tz));
       if ("conflict" in e) return conflict(e.conflict);
       if ("rejected" in e) return rejected(e.rejected);
-      const why = rowsOk(before, e.text);
+      const why = rowsOk(before, e.text, lend ? id : undefined);
       if (why) return refused(why);
+      if (lend && e.text !== before) {
+        // Every lent row gets a note for its holder, whoever holds it, through the notes channel.
+        lent.push({ item: id, holder: h!.holder });
+        const np = notesPath(id);
+        if (tree.isDir?.(np)) return rejected(`${np}: is a folder`);
+        writes.set(np, addNote(current(np), id, iso, sender,
+          `The nightly stall check changed this row (request ${clean(req.id, 80)}): it set Waits for or Next step, nothing else. Read the row again before your next step on it.`));
+      }
       writes.set(PENDING_PATH, e.text);
       sawOpen();
       if (Buffer.byteLength(e.text) > MAX_BYTES) return rejected(`${PENDING_PATH}: over ${MAX_BYTES / 1000} KB; split it into topics`);
@@ -1148,7 +1267,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   if (wait) return { state: "waiting", reason: wait };
   // The holder's word on its own row renews its hold.
   for (const id of touched) if (holds[id]?.holder === sender) holds[id].renewed = iso;
-  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}) };
+  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}) };
 }
 
 export function frontMatter(text: string): { id?: string; title?: string; sources: string[]; replaces: string[]; aliases: string[] } {
