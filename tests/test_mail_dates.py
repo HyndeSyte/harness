@@ -1095,7 +1095,8 @@ def test_when_only_the_sender_says_school_it_is_family_or_nothing_never_gmail(g)
     g.md.run(paused=False)
     g.c.outbox.flush()
     text = g.bot.sent[-1][1]
-    assert text.startswith("<b>From your mail, for the Family calendar?</b>") and "doesn't go on your Gmail" in text
+    assert text.startswith("<b>From your mail, for the Family calendar?</b>")
+    assert "The email doesn't say whose it is." in text and "school" not in text and "coach" not in text
     assert _buttons(g.bot.sent[-1]) == ["Apply", "Leave it"] and g.google.live() == {}
     # A "My Gmail" tap from a card made before this release changes nothing.
     key = g.ledger.db.execute("SELECT key FROM mail_dates").fetchone()[0]
