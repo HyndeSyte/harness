@@ -496,15 +496,23 @@ def _one_line(path: str, text: str, word: str, frame: str, old: str, new: str) -
 
 def _in_label(path: str, text: str) -> None:
     """StampError unless the one line that mentions the label belongs to a LABEL instruction:
-    it starts with "LABEL ", or walking back over lines that end in a backslash reaches one
-    that does, with no comment line on the way. A heredoc or an escape directive anywhere in
+    walking back over lines that end in a backslash to the first line of the whole
+    instruction, with no comment line on the way, that line starts with "LABEL ", and no
+    line above it, skipping blank and comment lines, ends in a backslash. A heredoc or an escape directive anywhere in
     the file is refused: either could make these lines mean something else."""
     lines = text.split("\n")
     i = next(i for i, ln in enumerate(lines) if LABEL in ln)
     ok = "<<" not in text and not re.search(r"^\s*#\s*escape\s*=", text, re.I | re.M)
-    while ok and not lines[i].lstrip(" \t").startswith("LABEL "):
+    # Walk back to the first line of the whole instruction, refusing a comment on the way.
+    while ok and i > 0 and lines[i - 1].endswith("\\"):
         i -= 1
-        ok = i >= 0 and lines[i].endswith("\\") and not lines[i].lstrip().startswith("#")
+        ok = not lines[i].lstrip().startswith("#")
+    # Docker skips blank and comment lines inside a continuation, so the nearest line above
+    # that is neither must not end in a backslash, or this "start" is mid-instruction.
+    j = i - 1
+    while j >= 0 and (not lines[j].strip() or lines[j].lstrip().startswith("#")):
+        j -= 1
+    ok = ok and lines[i].lstrip(" \t").startswith("LABEL ") and not (j >= 0 and lines[j].endswith("\\"))
     if not ok:
         raise StampError(f"{path}'s {LABEL} line must belong to a plain LABEL instruction")
 
