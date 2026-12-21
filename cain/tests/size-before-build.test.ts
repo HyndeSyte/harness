@@ -1,4 +1,4 @@
-// Size before build (Cain 0.33.0): the measure against the vectors it shares with check_pr.py.
+// Size before build (Cain 0.32.0): the measure against the vectors it shares with check_pr.py.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";

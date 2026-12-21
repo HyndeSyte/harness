@@ -43,7 +43,7 @@ export function unquotePath(s: string): string | null {
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
     if (c === '"') return null;
-    // Cain 0.33.0: a whole code point at a time, never half of a surrogate pair.
+    // Cain 0.32.0: a whole code point at a time, never half of a surrogate pair.
     if (c !== "\\") { const p = String.fromCodePoint(body.codePointAt(i)!); bytes.push(...Buffer.from(p, "utf8")); i += p.length - 1; continue; }
     const n = body[i + 1];
     if (n === undefined) return null;
@@ -79,7 +79,7 @@ const UNREADABLE = "the diff has a file whose name can't be read, so none of it 
 // (diff --git, ---, +++, rename and copy from and to). Every name it finds must agree; a file whose paths can't be read,
 // decoded or agreed on refuses the whole diff, so no file is ever shown under a name it might not have.
 export function diffFiles(diff: string): DiffFile[] {
-  // Cain 0.33.0: a file starts only after a line feed, never after a carriage return or line separator in a line.
+  // Cain 0.32.0: a file starts only after a line feed, never after a carriage return or line separator in a line.
   return diff.split(/(?:^|(?<=\n))(?=diff --git )/).filter((p) => p.startsWith("diff --git ")).map((text) => {
     const lines = text.split("\n");
     const olds: string[] = [], news: string[] = [], names: string[] = [lines[0].slice(11)];
@@ -320,7 +320,7 @@ export function readDiff(dir: string, base: string, head: string, o: { twoDot?: 
 
 export const MAX_ROOM = LIMITS.body;
 
-// Size before build (Cain 0.33.0; RELEASING.md). Everything in a diff that affects a release: each file's text as
+// Size before build (Cain 0.32.0; RELEASING.md). Everything in a diff that affects a release: each file's text as
 // diffBody builds it, in UTF-16 code units as the review's room counts them. Only tests and documents are left out,
 // a moved file only when both its paths are, and nothing under a rootfs, whatever its name: it ships (the measure's
 // own rule, not the review's kindOf). A counted file git shows only as binary throws: read the diff with text. No
