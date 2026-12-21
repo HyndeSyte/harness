@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.33.1
+
+- A tap on a card is never lost to an update any more. While Cain restarts for an update (a few minutes), the buttons on his open cards show greyed out, with one line saying he is restarting and the buttons come back in a few minutes. Once he is back they come back by themselves, exactly as they were, and your tap works as before.
+- When you tap Ship on an update of Cain, the buttons grey out right then, since the restart is about a minute away. If the install doesn't happen after all, they come back by themselves within 10 minutes.
+- A card you answered in words, or one that was replaced or expired while Cain was away, stays closed: only the restart line comes off it.
+- An answer from your site on a greyed card waits too: the site says Cain is restarting and to answer again in a few minutes.
+
 ## 0.33.0
 
 - Groundwork for the nightly check that reopens stalled items. Nothing changes for you until that check is switched on in your record.

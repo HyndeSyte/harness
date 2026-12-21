@@ -95,6 +95,7 @@ import { guard, paths as guardPaths } from "../guard";
 import { gatewayHealthy, writeGatewayMark } from "./health-gate";
 import { KEEPER_URL, keeperCall, probeHash } from "../probe/keeper";
 import { check, CHECK_MS, every, fileStore as watchFileStore, healthBody, hmacKey, NOTICE_TIMEOUT_MS, PeerWatch, probeHarness } from "./watch";
+import { PAUSE_EARLY_MS, PAUSE_STOP_MS, pauseFile } from "./pause";
 
 // The bot token and the plugin's allowlist, root's since C1 (the run script points these at
 // their old places only for the old way of starting, before the first cutover).
@@ -108,6 +109,7 @@ const PORT = Number(process.env.RELAY_PORT ?? 8097);
 const RECORD = process.env.RECORD_DIR ?? "/data/record";   // the record keeper's copy
 const HOLDS = process.env.RECORD_HOLDS ?? "/data/record-holds.json";   // the keeper's holds, as pushed
 const SHIP_KEY = `${DIR}/ship.key`;
+const PAUSED = `${DIR}/paused.json`;                  // 0.33.1: the cards greyed for a planned restart (pause.ts)
 const SHIP_PUB = process.env.CAIN_SHIP_PUB ?? `${TRUST_DIR}/ship.pub`;
 const DEPLOY_KEY = `${DIR}/deploy_key`;
 const REPO_DIR = `${DIR}/repo.git`;                  // the link's own copy, for landing his Ship taps
@@ -354,6 +356,7 @@ const link = new Link({
   // 0.29.0: Cain's replies that answer a message from his site join its thread; the copies of those messages are his writing.
   talkSent: (n) => site?.captured(n),
   siteSaid: (id) => !!site && site.saidOnSite(id),
+  paused: pauseFile(PAUSED, (line) => console.log(`[cain] link: ${line}`)),
 });
 
 // 0.28.0: answers from his site (site.ts). The queue is read with the feed's own Access service token and
@@ -521,7 +524,16 @@ const shipPassDeps: PassDeps = {
 };
 // Keeper 0.1.15 items 3 and 6: a pass a crash or restart left open is refused and its attempts cancelled; a passed one is read
 void reconcilePasses(shipPassDeps).catch((e) => console.log(`[cain] link: the reconcile at start failed: ${String(e).slice(0, 80)}`));
-const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, shipPass: (b: any) => shipPass(shipPassDeps, b),
+// 0.33.1: a Ship run let through that installs Cain stops this App within about a minute: the open cards' buttons are greyed
+// now, not only at the stop itself (core.ts pauseCards). Not awaited: the hook has its answer at once. If the install
+// never comes, this run of the link puts them back after 10 minutes (pause.ts PAUSE_BOUND_MS).
+const passAndPause = async (b: any) => {
+  const a = await shipPass(shipPassDeps, b);
+  if (a.status === "ok" && a.installs?.includes("Cain"))
+    void link.pauseCards("update", PAUSE_EARLY_MS).catch((e) => console.log(`[cain] link: couldn't grey the cards for the update: ${String(e).slice(0, 80)}`));
+  return a;
+};
+const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, shipPass: passAndPause,
   site: { list: () => site.list(), find: (who: unknown) => site.find(who) } };
 const route = linkRoutes(routeDeps);
 
@@ -652,7 +664,11 @@ let fatalToken = "";
 let lastToken = token();
 
 const proto = new Protocol((o) => ws?.send(JSON.stringify(o)), token, {
-  ready: () => { failures = 0; connected = true; console.log("[cain] link: connection ready"); },
+  ready: () => {
+    failures = 0; connected = true; console.log("[cain] link: connection ready");
+    // 0.33.1: the cards greyed before a restart get their buttons back as soon as taps can be answered again.
+    void link.unpauseCards().catch((e) => console.log(`[cain] link: couldn't put greyed buttons back: ${String(e).slice(0, 80)}`));
+  },
   interaction: (d) => { link.onInteraction(d).catch((e) => console.log(`[cain] link: tap failed: ${String(e).slice(0, 80)}`)); },
   reaction: (d) => { link.onReaction(d).catch((e) => console.log(`[cain] link: reaction failed: ${String(e).slice(0, 80)}`)); },
 });
@@ -702,3 +718,22 @@ setInterval(() => {
   writeGatewayMark(gatewayHealthy(connected, proto.lastAck, Date.now()));
 }, 30_000);
 writeGatewayMark(false);
+
+// -- a planned stop (0.33.1) ----------------------------------------------------------------------
+// The Supervisor stops the App (an install, a restart or a Stop from Home Assistant) with SIGTERM, and s6 hands it to the
+// run script, whose TERM trap passes it to this process's loop at once (services.d/cain/run, link_stop); should that
+// miss, s6 sends every process left a TERM at its very end, 3 seconds before it kills them (S6_KILL_GRACETIME). Either
+// way: the open cards' answer buttons are greyed, side by side, for at most PAUSE_STOP_MS in all, then the link exits.
+// The next start puts them back once its gateway is ready (above), and every minute after while it is connected, which
+// also puts back an early grey of this run's own once its 10 minutes pass with no stop.
+setInterval(() => { if (connected) void link.unpauseCards().catch(() => 0); }, 60_000);
+let stopping = false;
+process.on("SIGTERM", () => {
+  if (stopping) return;
+  stopping = true;
+  console.log("[cain] link: stopping: greying the open cards' buttons first");
+  // A backstop past the bound, should anything in the pause hold the exit.
+  setTimeout(() => process.exit(0), PAUSE_STOP_MS + 500);
+  void link.pauseCards("stop", PAUSE_STOP_MS).catch((e) => console.log(`[cain] link: couldn't grey the cards for the stop: ${String(e).slice(0, 80)}`))
+    .finally(() => process.exit(0));
+});

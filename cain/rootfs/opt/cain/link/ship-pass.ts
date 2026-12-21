@@ -180,9 +180,11 @@ const noteRecord = (e: EnrollmentStore | undefined, r: Enrollment | undefined, l
 
 export interface Accepted { app: string; attempt: string; backup: string; from?: string; to?: string }
 export interface Claimed { attempt: string; claim: string; until: string }
-export type RegResult = { ok: true; accepted: Accepted[]; said: string[]; fp?: string } | { ok: false; said: string[]; cancel?: string };   // (Keeper 0.1.8) cancel: the enrollment refusal's why
+// Cain 0.33.1: installs, every App the tap installs (watched or not), kept on the pass and named in its "ok", so the link
+// knows a restart of its own is about a minute away (main.ts greys the open cards' buttons then).
+export type RegResult = { ok: true; accepted: Accepted[]; said: string[]; fp?: string; installs?: string[] } | { ok: false; said: string[]; cancel?: string };   // (Keeper 0.1.8) cancel: the enrollment refusal's why
 type Entry = { id: string; exp: number; state: "registering" | "accepted" | "claiming" | "refused" | "passed"; at: number; said?: string; accepted?: Accepted[];
-  apps?: number; attempts?: string[]; fp?: string; claims?: Claimed[]; claimingAt?: number };
+  apps?: number; attempts?: string[]; fp?: string; claims?: Claimed[]; claimingAt?: number; installs?: string[] };
 export interface PassDeps {
   pub: () => string | null;                      // the link's public Ship key (base64 SPKI), as /data/trust/ship.pub holds it
   now: () => number;
@@ -203,7 +205,7 @@ export interface PassDeps {
   view?: (attempt: string) => Promise<{ status: number; body: any } | null>;   // (Keeper 0.1.15) GET /attempt/<id>, for the reconcile at start
   log: (line: string) => void;
 }
-export type PassAnswer = { status: "ok"; pr: number; head: string; accepted: Accepted[]; claims: Claimed[] } | { status: "pending" | "spent" | "refused"; said: string };
+export type PassAnswer = { status: "ok"; pr: number; head: string; accepted: Accepted[]; claims: Claimed[]; installs?: string[] } | { status: "pending" | "spent" | "refused"; said: string };
 export const PENDING_SAID = "the keeper is taking the backup before this install; nothing has run and the tap still counts: start the same Ship run again in a minute";
 
 function readEntries(text: string | null): Entry[] | null {
@@ -258,7 +260,7 @@ export function settle(d: PassDeps, id: string, r: RegResult): void {
     if (r.ok) cancelAll(d, r.accepted.map((a) => a.attempt), "its pass had already ended");
     return;
   }
-  if (r.ok) { e.state = "accepted"; e.accepted = r.accepted; if (r.fp) e.fp = r.fp; }
+  if (r.ok) { e.state = "accepted"; e.accepted = r.accepted; if (r.fp) e.fp = r.fp; if (r.installs) e.installs = r.installs; }
   else { e.state = "refused"; e.said = `the keeper didn't accept every install: ${r.said.join("; ").slice(0, 400) || "no reason"}`; }
   try { writeEntries(d, spent); } catch { d.log("couldn't keep a keeper registration's outcome: the pass times out and is refused"); return; }
   d.log(r.ok ? `the keeper accepted every watched install for a Ship token (${r.accepted.map((a) => `${a.attempt} backup ${a.backup}`).join(", ") || "none watched"})` : `a Ship token's pass is refused: ${e.said}`);
@@ -408,7 +410,7 @@ export async function shipPass(d: PassDeps, body: any, depth = 0): Promise<PassA
   catch { cancelAll(d, accepted.map((a) => a.attempt), "the pass couldn't be recorded"); return { status: "refused", said: "the link couldn't record the Ship token as spent, so no Ship run starts: try again in a minute" }; }
   for (const k of claims) d.log(`Ship pass ok: ${k.attempt} claim ${k.claim} until ${k.until}`);
   d.log(`let a Ship run through for ${where} (every watched install accepted and claimed); its token is spent`);
-  return { status: "ok", pr: c.claim.pr, head: c.claim.head, accepted, claims };
+  return { status: "ok", pr: c.claim.pr, head: c.claim.head, accepted, claims, ...(cur.installs ? { installs: cur.installs } : {}) };
 }
 
 export interface RegisterDeps {
@@ -451,7 +453,8 @@ export async function registerInstalls(d: RegisterDeps, token: string, c: Claim)
   if (!bumps) { say("what the tap installs couldn't be read, so nothing was registered"); return { ok: false, said }; }
   const watched = bumps.filter((b) => APP_SLUGS[b.app] && (d.watched ?? WATCHED).has(APP_SLUGS[b.app]));
   d.note?.({ apps: watched.length });
-  if (!watched.length) return { ok: true, accepted, said };
+  const installs = bumps.map((b) => b.app);
+  if (!watched.length) return { ok: true, accepted, said, installs };
   const fpFile = await fileAt(d, c.repo, FINGERPRINT_FILE, c.head);
   const committed = fpFile && fpFile !== "missing" ? readFingerprintFile(fpFile.toString("utf8")) : "";
   if (!committed) { say(`${FINGERPRINT_FILE} at the head ${fpFile === null ? "couldn't be read" : "holds no fingerprint"} (the Build run when the link's Ship key is made writes it), so nothing was registered`); return { ok: false, said }; }
@@ -544,5 +547,5 @@ export async function registerInstalls(d: RegisterDeps, token: string, c: Claim)
       : `the keeper didn't answer for ${b.app} ${b.version} (${attempt})`);
     }
   }
-  return ok ? { ok: true, accepted, said, fp: committed } : { ok: false, said, ...(cancel ? { cancel } : {}) };
+  return ok ? { ok: true, accepted, said, fp: committed, installs } : { ok: false, said, ...(cancel ? { cancel } : {}) };
 }

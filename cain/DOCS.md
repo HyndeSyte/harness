@@ -110,6 +110,12 @@ its own.
 - The card shows what you tapped. When a tap needs words from Cain, they come as a reply
   to that card.
 - Stop is red wherever it is.
+- While Cain restarts for an update or a restart from Home Assistant (a few minutes), the
+  buttons on his open cards show greyed out, with a line saying he is restarting. They
+  come back by themselves once he is back, so a tap is never lost. Tapping Ship on an
+  update of Cain greys them right then; if no restart follows, they come back within 10
+  minutes. A card answered or closed meanwhile stays closed. Link buttons, which only
+  open a page, stay as they are.
 
 ## Words that reach you
 
