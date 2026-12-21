@@ -562,14 +562,16 @@ if [ "$mode" != none ] && [ -z "$held" ] && session_up; then with_session; fi
   export KEEPER_URL KEEPER_TOKEN KEEPER_ACCEPT_MIN
   # Cain 0.33.1: the link runs in the background of this loop and is waited for, so a TERM to the loop (link_stop above)
   # reaches it at once: passed on, waited for (the link exits within 3 seconds), and the loop ends without starting it again.
+  # Each wait is "|| true": under bashio's errexit a link that ends with an error (a crash) would otherwise end the loop
+  # too, and the link would stay down until the App restarts; now it is started again 5 seconds later.
   link_pid=""
-  trap '[ -z "$link_pid" ] || { kill -TERM "$link_pid" 2>/dev/null; wait "$link_pid" 2>/dev/null; }; exit 0' TERM
+  trap '[ -z "$link_pid" ] || { kill -TERM "$link_pid" 2>/dev/null || true; wait "$link_pid" 2>/dev/null || true; }; exit 0' TERM
   while true; do
     bun "$OPT/link/main.ts" 2>&1 &
     link_pid=$!
-    wait "$link_pid" 2>/dev/null
+    wait "$link_pid" 2>/dev/null || true
     link_pid=""
-    sleep 5 & wait $! 2>/dev/null
+    sleep 5 & wait $! 2>/dev/null || true
   done
 ) &
 link_loop=$!

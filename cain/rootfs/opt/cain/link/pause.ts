@@ -1,13 +1,15 @@
 // Cards that wait out a planned restart (Cain 0.33.1). When the App is stopped on purpose (an install, a restart from
 // Home Assistant), the link is gone for a few minutes, and a tap on a card meanwhile got Discord's "The application
-// didn't respond in time": the tap was lost. So before the link exits, every open card's answer buttons are shown
+// didn't respond in time": the tap was lost. So, as far as the stop allows, before the link exits every open card's answer buttons are shown
 // greyed (disabled), with one plain line saying why, and once the link is back they are put back as they were
 // (core.ts pauseCards, unpauseCards). Link buttons (style 5, an address) stay as they are: they need no answer.
 //
 // What each greyed card was is kept in the link's own folder (/data/link/paused.json, written whole, synced and
 // renamed into place), before its edit goes out: its words and components as Discord had them, the greyed words, when,
-// why, and which run of the link greyed it. A stop between the two leaves an entry for a card that was never greyed,
-// and the restore finds the card as it was and only drops the entry.
+// why, which run of the link greyed it, and whether Discord confirmed the grey (state: pending until it answers, then
+// greyed). A stop between the two leaves a pending entry, and the restore finds the card as it was and only drops it;
+// only a confirmed grey turns his site's answers away. A record that can't be read (anything but no file yet) blocks
+// every change to it: nothing is greyed or put back, and it is never written over.
 //
 // The restore puts a card's buttons back only while Discord still shows exactly the greyed buttons and the card is
 // still open in the link's record; a card answered, replaced, stripped or removed meanwhile is left as it is (only the
@@ -32,6 +34,7 @@ export interface PausedCard {
   content: string; components: any[];   // the card as Discord had it before it was greyed
   greyed: string;                       // the words it was greyed with (the line added)
   at: number; boot: string; why: PauseWhy;
+  state: "pending" | "greyed";          // greyed once Discord answered the edit
 }
 export type Paused = Record<string, PausedCard>;   // by Discord message id
 export interface PauseStore { load: () => Paused; save: (p: Paused) => void }
@@ -75,20 +78,27 @@ export const pauseDue = (e: PausedCard, boot: string, now: number) => e.boot !==
 
 function entry(v: any): PausedCard | null {
   if (!v || typeof v !== "object" || typeof v.content !== "string" || !Array.isArray(v.components) || typeof v.greyed !== "string"
-    || !Number.isFinite(v.at) || typeof v.boot !== "string" || (v.why !== "stop" && v.why !== "update")) return null;
-  return { content: v.content, components: v.components, greyed: v.greyed, at: v.at, boot: v.boot, why: v.why };
+    || !Number.isFinite(v.at) || typeof v.boot !== "string" || (v.why !== "stop" && v.why !== "update")
+    || (v.state !== "pending" && v.state !== "greyed")) return null;
+  return { content: v.content, components: v.components, greyed: v.greyed, at: v.at, boot: v.boot, why: v.why, state: v.state };
 }
-// The file: {"cards": {<message id>: entry}}. None yet is empty; an entry that doesn't read is dropped (its card, if
-// greyed, keeps its line until it closes: never words the link can't vouch for).
-export function pauseFile(path: string, log: (line: string) => void = () => {}): PauseStore {
+// The file: {"cards": {<message id>: entry}}. No file yet is empty. Anything else that doesn't read whole (the file
+// can't be opened, isn't JSON, or holds an entry that isn't one) throws: the link then changes nothing, says so, and
+// tries again a minute later, so no entry is ever lost to a bad read.
+export function pauseFile(path: string): PauseStore {
   return {
     load: () => {
       let text: string;
       try { text = readFileSync(path, "utf8"); } catch (e: any) { if (e?.code === "ENOENT") return {}; throw e; }
       let j: any;
-      try { j = JSON.parse(text); } catch { log("its record of greyed cards doesn't read: started over"); return {}; }
+      try { j = JSON.parse(text); } catch { throw new Error("its record of greyed cards isn't JSON"); }
+      if (!j || typeof j !== "object" || !j.cards || typeof j.cards !== "object" || Array.isArray(j.cards)) throw new Error("its record of greyed cards has no cards in it");
       const out: Paused = {};
-      for (const [id, v] of Object.entries(j?.cards ?? {})) { const e = /^\d{1,25}$/.test(id) ? entry(v) : null; if (e) out[id] = e; }
+      for (const [id, v] of Object.entries(j.cards)) {
+        const e = /^\d{1,25}$/.test(id) ? entry(v) : null;
+        if (!e) throw new Error("its record of greyed cards holds an entry that doesn't read");
+        out[id] = e;
+      }
       return out;
     },
     save: (p) => writeSynced(path, JSON.stringify({ cards: p })),

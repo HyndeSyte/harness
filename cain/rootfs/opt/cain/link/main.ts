@@ -356,7 +356,7 @@ const link = new Link({
   // 0.29.0: Cain's replies that answer a message from his site join its thread; the copies of those messages are his writing.
   talkSent: (n) => site?.captured(n),
   siteSaid: (id) => !!site && site.saidOnSite(id),
-  paused: pauseFile(PAUSED, (line) => console.log(`[cain] link: ${line}`)),
+  paused: pauseFile(PAUSED),
 });
 
 // 0.28.0: answers from his site (site.ts). The queue is read with the feed's own Access service token and
@@ -723,7 +723,8 @@ writeGatewayMark(false);
 // The Supervisor stops the App (an install, a restart or a Stop from Home Assistant) with SIGTERM, and s6 hands it to the
 // run script, whose TERM trap passes it to this process's loop at once (services.d/cain/run, link_stop); should that
 // miss, s6 sends every process left a TERM at its very end, 3 seconds before it kills them (S6_KILL_GRACETIME). Either
-// way: the open cards' answer buttons are greyed, side by side, for at most PAUSE_STOP_MS in all, then the link exits.
+// way: the open cards' answer buttons are greyed, side by side, and the taps being answered when it came finish, both
+// within PAUSE_STOP_MS in all (a new tap is turned away meanwhile, to tap again once back), then the link exits.
 // The next start puts them back once its gateway is ready (above), and every minute after while it is connected, which
 // also puts back an early grey of this run's own once its 10 minutes pass with no stop.
 setInterval(() => { if (connected) void link.unpauseCards().catch(() => 0); }, 60_000);
@@ -734,6 +735,9 @@ process.on("SIGTERM", () => {
   console.log("[cain] link: stopping: greying the open cards' buttons first");
   // A backstop past the bound, should anything in the pause hold the exit.
   setTimeout(() => process.exit(0), PAUSE_STOP_MS + 500);
-  void link.pauseCards("stop", PAUSE_STOP_MS).catch((e) => console.log(`[cain] link: couldn't grey the cards for the stop: ${String(e).slice(0, 80)}`))
-    .finally(() => process.exit(0));
+  // pauseCards first: it marks the stop before anything else runs, so no new tap is taken from here on.
+  void Promise.allSettled([
+    link.pauseCards("stop", PAUSE_STOP_MS).catch((e) => console.log(`[cain] link: couldn't grey the cards for the stop: ${String(e).slice(0, 80)}`)),
+    link.drain(PAUSE_STOP_MS),
+  ]).finally(() => process.exit(0));
 });

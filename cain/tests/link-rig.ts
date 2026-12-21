@@ -90,12 +90,23 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   const gate = { posts: false, history: false, identity: false };
   const waiting: (() => void)[] = [];
   const beyond = new Set<string>();              // on Discord, but further back than the look over his DM goes
-  const spy = { onCall: null as null | ((method: string, path: string) => void) };   // runs as each call reaches Discord
+  // Runs as each call reaches Discord; a promise it returns holds that call there until it settles (Cain 0.33.1: real overlap).
+  // onAnswer runs once Discord has answered, before the answer reaches the link (a promise holds it there): an answer
+  // that is late, as Discord had it when it answered.
+  const spy = { onCall: null as null | ((method: string, path: string) => void | Promise<unknown>),
+    onAnswer: null as null | ((method: string, path: string) => void | Promise<unknown>) };
   let seq = 0, lastId = "", tapped = "";
   const snowflake = (at = t.now) => String(((BigInt(at) - 1420070400000n) << 22n) + BigInt(++seq));
   const rest = async (method: string, path: string, body?: any, auth = true) => {
+    const out = await answer(method, path, body, auth);
+    const late = spy.onAnswer?.(method, path);
+    if (late) await late;
+    return out;
+  };
+  const answer = async (method: string, path: string, body?: any, auth = true) => {
     calls.push({ method, path, body: copy(body), auth });
-    spy.onCall?.(method, path);
+    const held = spy.onCall?.(method, path);
+    if (held) await held;
     for (const f of failing) if (path.startsWith(f) || `${method} ${path}`.startsWith(f)) throw new Error("discord 500: unavailable");
     for (const f of refusing) if (path.startsWith(f) || `${method} ${path}`.startsWith(f)) throw new Error("discord 403: Missing Access");
     for (const f of limited) if (path.startsWith(f) || `${method} ${path}`.startsWith(f)) throw new Error("discord 429: You are being rate limited.");
