@@ -40,8 +40,8 @@ A pull request that adds a change note (changes/<app>/<name>.md, RELEASING.md "C
 notes") is refused while NOTE_FORM_ON is False. Once it is on, such a head is judged in
 the note form instead of by rules 1, 3 and 4:
 - Each App whose shipped files changed, and a change to repository.yaml, has exactly one
-  new note, under a name main doesn't have, that parses. No version line, io.hass.version
-  label or CHANGELOG.md changes. The head is compared with its merge base with main, so
+  new note, under a name main doesn't have, that parses. No version line or CHANGELOG.md
+  changes, and the App's Dockerfile carries no io.hass.version label (the stamp edits no Dockerfile). The head is compared with its merge base with main, so
   it may fall behind main; rules 2, 5 and 6 hold as above.
 - A head that is a stamp commit (the exact message of stamp_message, one parent) is a
   candidate: its Main trailer is main now, its parent passes the note form against main
@@ -369,8 +369,10 @@ BUMPS = ("patch", "minor", "major")
 NOTE_MAX = 1500
 STAMP_SUBJECT = "Stamp versions from change notes"
 STAMP_RE = re.compile(re.escape(STAMP_SUBJECT).encode() + rb"\n\nReviewed-head: ([0-9a-f]{40})\nMain: ([0-9a-f]{40})\n")
-VERSION_FILES = ("config.yaml", "Dockerfile", "CHANGELOG.md")
-LABEL = "io.hass.version"
+VERSION_FILES = ("config.yaml", "CHANGELOG.md")
+# The stamp never edits a Dockerfile, so an App whose Dockerfile mentions this can't use notes.
+LABEL = b"io.hass.version"
+HAS_LABEL = "this App's Dockerfile carries its own version label: change notes need the build to supply the version first"
 
 
 class NoteError(ValueError):
@@ -429,11 +431,12 @@ def stamp(paths, read) -> dict[str, bytes | None]:
     """The stamp of a tree: {path: its new bytes, or None for a note it deletes}. paths
     are the tree's files and read(path) gives one's bytes (None when missing). For each
     App with notes: its version goes up once by the largest bump among them, on the one
-    version line of config.yaml and the one io.hass.version label of the Dockerfile (only
-    the version token changes; _one_line says how strictly each is found, and the config
-    is parsed again after, so the version Home Assistant reads is the one stepped); CHANGELOG.md gets "## <version>", a blank line, the notes'
+    line of config.yaml that mentions it (_version_line; the config is parsed again after,
+    so the version Home Assistant reads is the one stepped); CHANGELOG.md gets "## <version>",
+    a blank line, the notes'
     texts in file name order one per line group, and a blank line, right before its first
-    section; the notes go. Anything it can't do exactly is a StampError."""
+    section; the notes go. No Dockerfile is edited: an App whose Dockerfile mentions
+    io.hass.version at all is refused. Anything it can't do exactly is a StampError."""
     out: dict[str, bytes | None] = {}
 
     def text(path: str) -> str:
@@ -446,7 +449,9 @@ def stamp(paths, read) -> dict[str, bytes | None]:
             raise StampError(f"{path} isn't UTF-8") from None
 
     for app, notes in notes_in(paths).items():
-        cfg, docker, log = (f"{app}/{f}" for f in VERSION_FILES)
+        cfg, log = (f"{app}/{f}" for f in VERSION_FILES)
+        if LABEL in (read(f"{app}/Dockerfile") or b""):
+            raise StampError(f"{app}: {HAS_LABEL}")
         parsed = []
         for n in notes:
             try:
@@ -461,10 +466,7 @@ def stamp(paths, read) -> dict[str, bytes | None]:
         bump = max((b for b, _ in parsed), key=BUMPS.index)
         now = next_steps(was)[BUMPS.index(bump)]
         old, new = show(was), show(now)
-        for path, word, frame in ((cfg, "version", r'()version: "{}"()'),
-                                  (docker, LABEL, r'([ \t]*(?:LABEL )?)' + re.escape(LABEL) + r'="{}"((?: \\)?)')):
-            out[path] = _one_line(path, text(path), word, frame, old, new).encode("utf-8")
-        _in_label(docker, text(docker))
+        out[cfg] = _version_line(cfg, text(cfg), old, new).encode("utf-8")
         try:
             if parse_version(out[cfg].decode("utf-8")) != now:
                 raise VersionError("isn't read")
@@ -481,54 +483,27 @@ def stamp(paths, read) -> dict[str, bytes | None]:
     return out
 
 
-def _one_line(path: str, text: str, word: str, frame: str, old: str, new: str) -> str:
-    """text with old replaced by new on its one line that mentions word. That line must be
-    exactly frame (a pattern with {} for the version and a group either side that is kept),
-    and no other line may mention word at all; else StampError."""
+def _version_line(path: str, text: str, old: str, new: str) -> str:
+    """text with old replaced by new on its one line that mentions "version". That line must
+    be exactly version: "<old>", and no other line may mention the word; else StampError."""
     lines = text.split("\n")
-    at = [i for i, ln in enumerate(lines) if word in ln]
-    m = re.fullmatch(frame.format(re.escape(old)), lines[at[0]]) if len(at) == 1 else None
-    if not m:
-        raise StampError(f"{path} must mention {word} on one line only, a plain line carrying \"{old}\"")
-    lines[at[0]] = lines[at[0]].replace(f'"{old}"', f'"{new}"')
+    at = [i for i, ln in enumerate(lines) if "version" in ln]
+    if len(at) != 1 or lines[at[0]] != f'version: "{old}"':
+        raise StampError(f'{path} must mention version on one line only, exactly version: "{old}"')
+    lines[at[0]] = f'version: "{new}"'
     return "\n".join(lines)
 
 
-def _in_label(path: str, text: str) -> None:
-    """StampError unless the one line that mentions the label belongs to a LABEL instruction:
-    walking back over lines that end in a backslash to the first line of the whole
-    instruction, with no comment line on the way, that line starts with "LABEL ", and no
-    line above it, skipping blank and comment lines, ends in a backslash. A heredoc or an escape directive anywhere in
-    the file is refused: either could make these lines mean something else."""
-    lines = text.split("\n")
-    i = next(i for i, ln in enumerate(lines) if LABEL in ln)
-    ok = "<<" not in text and not re.search(r"^\s*#\s*escape\s*=", text, re.I | re.M)
-    # Walk back to the first line of the whole instruction, refusing a comment on the way.
-    while ok and i > 0 and lines[i - 1].endswith("\\"):
-        i -= 1
-        ok = not lines[i].lstrip().startswith("#")
-    # Docker skips blank and comment lines inside a continuation, so the nearest line above
-    # that is neither must not end in a backslash, or this "start" is mid-instruction.
-    j = i - 1
-    while j >= 0 and (not lines[j].strip() or lines[j].lstrip().startswith("#")):
-        j -= 1
-    ok = ok and lines[i].lstrip(" \t").startswith("LABEL ") and not (j >= 0 and lines[j].endswith("\\"))
-    if not ok:
-        raise StampError(f"{path}'s {LABEL} line must belong to a plain LABEL instruction")
-
-
 def _version_part(name: str, data: bytes | None):
-    """What of an App's file the stamp owns: the lines that mention the version and the version
-    as parsed, the lines that mention the label, the whole CHANGELOG."""
+    """What of an App's file the stamp owns: config.yaml's lines that mention the version and
+    its version as parsed, the whole CHANGELOG."""
     if data is None or name == "CHANGELOG.md":
         return data
-    word = b"version" if name == "config.yaml" else LABEL.encode()
-    part: list = [ln for ln in data.split(b"\n") if word in ln]
-    if name == "config.yaml":
-        try:
-            part.append(parse_version(data.decode("utf-8")))
-        except (VersionError, UnicodeDecodeError) as e:
-            part.append(str(e))
+    part: list = [ln for ln in data.split(b"\n") if b"version" in ln]
+    try:
+        part.append(parse_version(data.decode("utf-8")))
+    except (VersionError, UnicodeDecodeError) as e:
+        part.append(str(e))
     return part
 
 

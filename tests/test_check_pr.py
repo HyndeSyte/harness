@@ -668,12 +668,15 @@ def test_the_stamp_gives_the_golden_vectors(vector):
 
 @pytest.mark.parametrize("app", ["harness", "cain", "keeper"])
 def test_every_apps_own_files_stamp(app):
-    files = {f"{app}/{f}": (ROOT / app / f).read_bytes().replace(b"\r\n", b"\n") for f in check_pr.VERSION_FILES}
+    # The stamp never edits a Dockerfile: an App stamps only once its Dockerfile has no version label.
+    files = {f"{app}/{f}": (ROOT / app / f).read_bytes().replace(b"\r\n", b"\n")
+             for f in ("config.yaml", "Dockerfile", "CHANGELOG.md")}
     files[f"changes/{app}/x.md"] = NOTE.encode()
-    was = check_pr.parse_version(files[f"{app}/config.yaml"].decode())
-    out = check_pr.stamp(files, files.get)
-    label = f'io.hass.version="{check_pr.show(check_pr.next_steps(was)[0])}"'.encode()
-    assert out[f"{app}/Dockerfile"].count(label) == 1 and out[f"changes/{app}/x.md"] is None
+    if b"io.hass.version" in files[f"{app}/Dockerfile"]:
+        with pytest.raises(check_pr.StampError, match="carries its own version label: change notes need the build"):
+            check_pr.stamp(files, files.get)
+    else:
+        assert sorted(check_pr.stamp(files, files.get)) == [f"{app}/CHANGELOG.md", f"{app}/config.yaml", f"changes/{app}/x.md"]
 
 
 def test_the_vectors_cover_both_outcomes_and_a_stamp_message_reads_back():
@@ -688,8 +691,7 @@ def test_the_vectors_cover_both_outcomes_and_a_stamp_message_reads_back():
 
 
 def _notes(changed, new, old=None, on_main=()):
-    old = {"cain/config.yaml": cfg("0.4.5").encode(), "cain/CHANGELOG.md": log("0.4.5").encode(),
-           "cain/Dockerfile": b'LABEL io.hass.version="0.4.5"\n', **(old or {})}
+    old = {"cain/config.yaml": cfg("0.4.5").encode(), "cain/CHANGELOG.md": log("0.4.5").encode(), **(old or {})}
     new = {k: v.encode() if isinstance(v, str) else v for k, v in {**old, **new}.items()}
     return check_pr.check_notes(changed, {"harness", "cain"}, old.get, new.get, set(on_main))
 
@@ -721,12 +723,10 @@ def test_a_note_is_new_well_named_and_parses():
 
 def test_a_noted_change_leaves_the_version_and_the_changelog_alone():
     note = "changes/cain/fix.md"
-    # Other lines of config.yaml and the Dockerfile are the change's own.
+    # Other lines of config.yaml, and the whole Dockerfile, are the change's own.
     assert _notes(["cain/config.yaml", "cain/Dockerfile", note], {
-        note: NOTE, "cain/config.yaml": cfg("0.4.5") + "boot: auto\n",
-        "cain/Dockerfile": 'FROM x\nLABEL io.hass.version="0.4.5"\n'}) == []
-    for path, text in (("cain/config.yaml", cfg("0.4.6")), ("cain/Dockerfile", 'LABEL io.hass.version="0.4.6"\n'),
-                       ("cain/CHANGELOG.md", log("0.4.6", "0.4.5"))):
+        note: NOTE, "cain/config.yaml": cfg("0.4.5") + "boot: auto\n", "cain/Dockerfile": "FROM x\n"}) == []
+    for path, text in (("cain/config.yaml", cfg("0.4.6")), ("cain/CHANGELOG.md", log("0.4.6", "0.4.5"))):
         problems = _notes([path, note], {note: NOTE, path: text})
         assert len(problems) == 1 and problems[0].startswith(path) and "must stay as main has it" in problems[0]
 
@@ -775,10 +775,6 @@ def test_the_stamp_check_keeps_paths_apart_that_differ_only_in_a_line_end(repo):
 
 
 def _note_pr(repo, files=None):
-    _commit(repo, {"cain/Dockerfile": 'FROM x\nLABEL io.hass.version="0.4.5"\n'})
-    _git(repo, "checkout", "-q", "main")
-    _git(repo, "merge", "-q", "--ff-only", "pr")
-    _git(repo, "checkout", "-q", "pr")
     _commit(repo, {"cain/run.sh": "echo hello\n", "changes/cain/hello.md": NOTE, **(files or {})})
 
 
@@ -821,7 +817,7 @@ def test_a_noted_pull_request_passes_and_may_fall_behind_main(repo, body, capsys
     # Another change lands first and takes the next Cain version: this head still passes as it is.
     _git(repo, "checkout", "-q", "main")
     _commit(repo, {"cain/config.yaml": cfg("0.4.6"), "cain/CHANGELOG.md": log("0.4.6", "0.4.5"),
-                   "cain/Dockerfile": 'FROM x\nLABEL io.hass.version="0.4.6"\n', "cain/other.sh": "x\n"})
+                   "cain/other.sh": "x\n"})
     _git(repo, "checkout", "-q", "pr")
     assert _check(body) == 0
     # A note under a name main has by now does not.
@@ -842,17 +838,17 @@ def test_a_noted_pull_request_cant_also_step_the_version_or_skip_its_note(repo, 
     assert capsys.readouterr().out.strip() == "harness changed, so it needs one change note, changes/harness/<branch-slug>.md."
 
 
-def test_a_note_the_stamp_could_not_use_fails_before_it_lands(repo, body, capsys):
-    _note_pr(repo, {"cain/Dockerfile": "FROM x\n"})          # the label line is gone from the Dockerfile
+def test_an_app_whose_dockerfile_carries_the_version_label_cant_use_notes(repo, body, capsys):
+    label = 'FROM x\nLABEL io.hass.version="0.4.5"\n'
+    _note_pr(repo, {"cain/Dockerfile": label})
+    reason = "cain: this App's Dockerfile carries its own version label: change notes need the build to supply the version first."
     assert _check(body) == 1
-    out = capsys.readouterr().out
-    assert "cain/Dockerfile's version must stay" in out
-    _git(repo, "checkout", "-q", "main")
-    _commit(repo, {"keeper/config.yaml": cfg("0.1.0"), "keeper/CHANGELOG.md": log("0.1.0")})   # an App with no Dockerfile
-    _git(repo, "checkout", "-q", "-B", "pr", "main")
-    _commit(repo, {"changes/keeper/drill.md": NOTE})
+    assert capsys.readouterr().out.strip() == "The stamp would fail when this lands: " + reason
+    # A stamp commit over it is refused too, and never touches the Dockerfile.
+    reviewed = _git(repo, "rev-parse", "pr").strip()
+    _git(repo, "commit", "-q", "--allow-empty", "-m", check_pr.stamp_message(reviewed, _git(repo, "rev-parse", "main").strip()))
     assert _check(body) == 1
-    assert "The stamp would fail when this lands: keeper/Dockerfile is missing." in capsys.readouterr().out
+    assert "The stamp can't be computed: " + reason in capsys.readouterr().out
 
 
 def test_a_stamped_candidate_passes_only_as_exactly_the_stamp(repo, body, capsys):
