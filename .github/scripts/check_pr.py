@@ -368,7 +368,7 @@ NOTE_SHAPE = "changes/<app>/<name>.md, the name in lower-case letters, digits, d
 BUMPS = ("patch", "minor", "major")
 NOTE_MAX = 1500
 STAMP_SUBJECT = "Stamp versions from change notes"
-STAMP_RE = re.compile(re.escape(STAMP_SUBJECT) + r"\n\nReviewed-head: ([0-9a-f]{40})\nMain: ([0-9a-f]{40})\n")
+STAMP_RE = re.compile(re.escape(STAMP_SUBJECT).encode() + rb"\n\nReviewed-head: ([0-9a-f]{40})\nMain: ([0-9a-f]{40})\n")
 VERSION_FILES = ("config.yaml", "Dockerfile", "CHANGELOG.md")
 LABEL = "io.hass.version"
 
@@ -407,10 +407,10 @@ def stamp_message(reviewed: str, main: str) -> str:
     return f"{STAMP_SUBJECT}\n\nReviewed-head: {reviewed}\nMain: {main}\n"
 
 
-def stamp_trailers(message: str) -> tuple[str, str] | None:
-    """(reviewed head, main) when message is exactly a stamp commit's, else None."""
+def stamp_trailers(message: bytes) -> tuple[str, str] | None:
+    """(reviewed head, main) when a commit's raw message is exactly a stamp commit's, else None."""
     m = STAMP_RE.fullmatch(message)
-    return (m[1], m[2]) if m else None
+    return (m[1].decode(), m[2].decode()) if m else None
 
 
 def notes_in(paths) -> dict[str, list[str]]:
@@ -430,7 +430,8 @@ def stamp(paths, read) -> dict[str, bytes | None]:
     are the tree's files and read(path) gives one's bytes (None when missing). For each
     App with notes: its version goes up once by the largest bump among them, on the one
     version line of config.yaml and the one io.hass.version label of the Dockerfile (only
-    the version token changes); CHANGELOG.md gets "## <version>", a blank line, the notes'
+    the version token changes; _one_line says how strictly each is found, and the config
+    is parsed again after, so the version Home Assistant reads is the one stepped); CHANGELOG.md gets "## <version>", a blank line, the notes'
     texts in file name order one per line group, and a blank line, right before its first
     section; the notes go. Anything it can't do exactly is a StampError."""
     out: dict[str, bytes | None] = {}
@@ -460,13 +461,14 @@ def stamp(paths, read) -> dict[str, bytes | None]:
         bump = max((b for b, _ in parsed), key=BUMPS.index)
         now = next_steps(was)[BUMPS.index(bump)]
         old, new = show(was), show(now)
-        for path, pattern, token in ((cfg, rf'^version: "{re.escape(old)}"$', f'version: "{new}"'),
-                                     (docker, rf'{re.escape(LABEL)}="{re.escape(old)}"', f'{LABEL}="{new}"')):
-            done, count = re.subn(pattern, token, text(path), flags=re.M)
-            if count != 1:
-                raise StampError(f"{path} must carry the version {old} exactly once, as "
-                                 f"{token.replace(new, old)} (it does {count} times)")
-            out[path] = done.encode("utf-8")
+        for path, word, frame in ((cfg, "version", r'()version: "{}"()'),
+                                  (docker, LABEL, r'([ \t]*(?:LABEL )?)' + re.escape(LABEL) + r'="{}"((?: \\)?)')):
+            out[path] = _one_line(path, text(path), word, frame, old, new).encode("utf-8")
+        try:
+            if parse_version(out[cfg].decode("utf-8")) != now:
+                raise VersionError("isn't read")
+        except VersionError:
+            raise StampError(f"{cfg}'s version line isn't the version Home Assistant reads") from None
         changelog = text(log)
         first = re.search(r"^## ", changelog, re.M)
         if not first:
@@ -478,11 +480,32 @@ def stamp(paths, read) -> dict[str, bytes | None]:
     return out
 
 
+def _one_line(path: str, text: str, word: str, frame: str, old: str, new: str) -> str:
+    """text with old replaced by new on its one line that mentions word. That line must be
+    exactly frame (a pattern with {} for the version and a group either side that is kept),
+    and no other line may mention word at all; else StampError."""
+    lines = text.split("\n")
+    at = [i for i, ln in enumerate(lines) if word in ln]
+    m = re.fullmatch(frame.format(re.escape(old)), lines[at[0]]) if len(at) == 1 else None
+    if not m:
+        raise StampError(f"{path} must mention {word} on one line only, a plain line carrying \"{old}\"")
+    lines[at[0]] = lines[at[0]].replace(f'"{old}"', f'"{new}"')
+    return "\n".join(lines)
+
+
 def _version_part(name: str, data: bytes | None):
-    """What of an App's file the stamp owns: the version lines, the label lines, the whole CHANGELOG."""
+    """What of an App's file the stamp owns: the lines that mention the version and the version
+    as parsed, the lines that mention the label, the whole CHANGELOG."""
     if data is None or name == "CHANGELOG.md":
         return data
-    return [ln for ln in data.split(b"\n") if ln.startswith(b"version:") or LABEL.encode() in ln]
+    word = b"version" if name == "config.yaml" else LABEL.encode()
+    part: list = [ln for ln in data.split(b"\n") if word in ln]
+    if name == "config.yaml":
+        try:
+            part.append(parse_version(data.decode("utf-8")))
+        except (VersionError, UnicodeDecodeError) as e:
+            part.append(str(e))
+    return part
 
 
 def check_notes(changed: list[str], apps, old, new, on_main) -> list[str]:
@@ -637,16 +660,29 @@ def blob(ref: str, path: str) -> bytes | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def git_bytes(*args: str) -> bytes:
+    return subprocess.run(["git", *args], capture_output=True, check=True).stdout
+
+
 def entries(ref: str) -> dict[str, str]:
-    """{path: "<mode> <type> <object>"} for every file of ref's tree."""
-    rows = (row.partition("\t") for row in git("ls-tree", "-r", "-z", ref).split("\0") if row)
-    return {path: entry for entry, _, path in rows}
+    """{path: "<mode> <type> <object>"} for every file of ref's tree, read as bytes and split
+    on NUL, so each path keeps its exact bytes (the ones that aren't UTF-8 as surrogates)."""
+    rows = (row.partition(b"\t") for row in git_bytes("ls-tree", "-r", "-z", ref).split(b"\0") if row)
+    return {path.decode("utf-8", "surrogateescape"): entry.decode("ascii") for entry, _, path in rows}
 
 
-def commit_of(ref: str) -> tuple[list[str], str]:
-    """A commit's parents and its whole message."""
-    headers, _, message = git("cat-file", "commit", ref).partition("\n\n")
-    return [ln[7:] for ln in headers.split("\n") if ln.startswith("parent ")], message
+def commit_of(ref: str) -> tuple[list[str], bytes]:
+    """A commit's parents and its whole message as raw bytes (a message needn't be UTF-8)."""
+    headers, _, message = git_bytes("cat-file", "commit", ref).partition(b"\n\n")
+    return [ln[7:].decode("ascii") for ln in headers.split(b"\n") if ln.startswith(b"parent ")], message
+
+
+def touches_notes(base: str, head: str) -> bool:
+    """Whether head's own changes (since where it left base) touch anything under changes/.
+    Never raises: no answer from git means no."""
+    r = subprocess.run(["git", "diff", "--no-renames", "--name-only", "-z", f"{base}...{head}", "--", NOTES],
+                       capture_output=True)
+    return r.returncode == 0 and bool(r.stdout)
 
 
 def merge_base(base: str, head: str) -> str | None:
@@ -671,7 +707,7 @@ def check_stamp(parent: str, cand: str) -> list[str]:
         elif want[p] is None:
             ok = p not in after
         else:
-            ok = (before[p].startswith(plain) and after.get(p, "").startswith(plain)
+            ok = (before.get(p, "").startswith(plain) and after.get(p, "").startswith(plain)
                   and blob(cand, p) == want[p])
         if not ok:
             problems.append(f"{p} isn't what the stamp gives: a stamp commit holds the stamp and nothing else.")
@@ -683,10 +719,10 @@ def note_form(main: str, old: str, new: str, body: str | None) -> list[str]:
     head against its merge base with main, a candidate's parent against main now."""
     changed = changed_files(old, new)
     problems = check_notes(changed, apps_at(old) | apps_at(new), lambda p: blob(old, p),
-                           lambda p: blob(new, p), {p for p in tree(main) if p.startswith(NOTES)})
+                           lambda p: blob(new, p), {p for p in entries(main) if p.startswith(NOTES)})
     if not problems:
         try:
-            stamp(tree(new), lambda p: blob(new, p))
+            stamp(entries(new), lambda p: blob(new, p))
         except StampError as e:
             problems.append(f"The stamp would fail when this lands: {e}.")
     problems += check_guard(changed, {f: file_at(main, f) for f in GUARD_FILES},
@@ -747,10 +783,11 @@ def main(argv: list[str] | None = None) -> int:
         problems += check_body(body)
 
     head = git("rev-parse", "--verify", f"{a.head}^{{commit}}").strip()
+    # All that runs for today's form: is the head a stamp commit, does it touch changes/.
     parents, message = commit_of(head)
     trailers = stamp_trailers(message)
-    base = None if trailers else merge_base(a.base, head)
-    noted = bool(base) and any(p.startswith(NOTES) for p in changed_files(base, head))
+    noted = not trailers and touches_notes(a.base, head)
+    base = merge_base(a.base, head) if noted and NOTE_FORM_ON else None
     form = "versions step up where Apps changed"
     if a.expect_head and head != a.expect_head:
         problems.append(f"The pull request head is {head[:12]}, not {a.expect_head[:12]} as this "
@@ -760,7 +797,7 @@ def main(argv: list[str] | None = None) -> int:
     elif trailers:
         form = "the head is exactly the stamp of its change notes"
         problems += check_candidate(a.base, head, parents, trailers, body)
-    elif noted:
+    elif base:
         form = "each App that changed has its change note"
         problems += note_form(a.base, base, head, body)
     elif not is_up_to_date(a.base, head):

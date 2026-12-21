@@ -671,9 +671,10 @@ def test_the_vectors_cover_both_outcomes_and_a_stamp_message_reads_back():
     assert sum(1 for v in VECTORS["vectors"] if "stamp" in v) >= 5
     message = check_pr.stamp_message("a" * 40, "b" * 40)
     assert message == f"Stamp versions from change notes\n\nReviewed-head: {'a' * 40}\nMain: {'b' * 40}\n"
-    assert check_pr.stamp_trailers(message) == ("a" * 40, "b" * 40)
+    assert check_pr.stamp_trailers(message.encode()) == ("a" * 40, "b" * 40)
     for other in (message + "more\n", message.replace("Main", "main"), "x\n" + message, message[:-2] + "\n"):
-        assert check_pr.stamp_trailers(other) is None
+        assert check_pr.stamp_trailers(other.encode()) is None
+    assert check_pr.stamp_trailers(b"caf\xe9\n") is None
 
 
 def _notes(changed, new, old=None, on_main=()):
@@ -718,6 +719,49 @@ def test_a_noted_change_leaves_the_version_and_the_changelog_alone():
                        ("cain/CHANGELOG.md", log("0.4.6", "0.4.5"))):
         problems = _notes([path, note], {note: NOTE, path: text})
         assert len(problems) == 1 and problems[0].startswith(path) and "must stay as main has it" in problems[0]
+
+
+def test_a_noted_change_cant_move_the_real_version_behind_an_unchanged_line():
+    # main's real version is the quoted key; its "version:" line is only text inside the name.
+    hidden = "name: 'x\nversion: \"0.4.5\"\n'\n\"version\": \"0.4.4\"\n"
+    note = "changes/cain/fix.md"
+    problems = _notes(["cain/config.yaml", note], {note: NOTE, "cain/config.yaml": cfg("0.4.5")},
+                      old={"cain/config.yaml": hidden.encode()})
+    assert len(problems) == 1 and "cain/config.yaml's version must stay" in problems[0]
+
+
+def test_todays_form_is_untouched_while_the_switch_is_off(repo, tmp_path, monkeypatch, capsys):
+    # A commit message that isn't UTF-8 passed on main, so it passes here; and nothing of the
+    # note form runs for a head that doesn't touch changes/.
+    def boom(*a):
+        raise AssertionError("the note form ran")
+
+    for name in ("merge_base", "entries", "note_form", "check_candidate"):
+        monkeypatch.setattr(check_pr, name, boom)
+    _write(repo, {"cain/run.sh": "echo hello\n", "cain/config.yaml": cfg("0.4.6"), "cain/CHANGELOG.md": log("0.4.6", "0.4.5")})
+    (tmp_path / "msg").write_bytes(b"caf\xe9\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q", "-F", str(tmp_path / "msg"))
+    assert b"\n\ncaf\xe9\n" in subprocess.run(["git", "cat-file", "commit", "pr"], cwd=repo, capture_output=True).stdout
+    body = tmp_path / "body.md"
+    body.write_text(marked(GOOD_BODY, check_pr.round_marker("Cain", "0.4.6", log("0.4.6", "0.4.5"))))
+    assert check_pr.main(["--base", "main", "--head", "pr", "--body-file", str(body)]) == 0
+
+
+def test_the_stamp_check_keeps_paths_apart_that_differ_only_in_a_line_end(repo):
+    def run(*args, data=None):
+        return subprocess.run(["git", *args], cwd=repo, input=data, capture_output=True, check=True).stdout.strip()
+
+    one, two = (run("hash-object", "-w", "--stdin", data=d) for d in (b"one\n", b"two\n"))
+
+    def commit(cr):
+        rows = b"".join(b"100644 blob " + sha + b"\t" + name + b"\0" for sha, name in ((cr, b"a\r"), (one, b"a\n")))
+        return run("commit-tree", run("mktree", "-z", data=rows).decode(), "-m", "x").decode()
+
+    parent, cand = commit(one), commit(two)
+    assert set(check_pr.entries(parent)) == {"a\r", "a\n"}
+    assert check_pr.check_stamp(parent, parent) == []
+    assert check_pr.check_stamp(parent, cand) == ["a\r isn't what the stamp gives: a stamp commit holds the stamp and nothing else."]
 
 
 def _note_pr(repo, files=None):

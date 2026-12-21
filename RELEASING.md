@@ -297,11 +297,18 @@ a stamp commit (message exactly `Stamp versions from change notes`, a blank line
 `main` as it is now.
 
 The stamp, for each App with notes: the version goes up once by the largest `bump`, on the one
-`version: "<old>"` line of `config.yaml` and the one `io.hass.version="<old>"` of the `Dockerfile`;
+`version: "<old>"` line of `config.yaml` and the one `io.hass.version="<old>"` of the `Dockerfile`
+(no other line of either file may mention `version` or the label, the label's line holds nothing else
+but a leading `LABEL ` or a trailing ` \`, and the stamped `config.yaml` must parse to the new version);
 `CHANGELOG.md` gets, right before its first `## ` line, `## <new>`, a blank line, the notes' texts in
 file name order, and a blank line; the notes are deleted. Whatever it can't do exactly, it refuses.
 `check_pr.py`'s `stamp` and the link's copy must give the same bytes: both are tested against
 `tests/fixtures/stamp-vectors.json`.
+
+Before the switch goes on: `pr.yml`'s checkout is shallow, so git may find no merge base for a head
+behind `main`, and that head is then judged by today's rules and fails as not up to date. The pull
+request that switches the lane on must fetch enough history for the merge base, with a test on a
+shallow clone.
 
 ## Build (a branch and a pull request)
 

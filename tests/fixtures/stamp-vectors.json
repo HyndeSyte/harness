@@ -31,6 +31,11 @@
   {"name": "the version isn't a quoted X.Y.Z", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/config.yaml": "name: cain\nversion: 0.31.4\n"}, "refused": true},
   {"name": "the Dockerfile's label isn't the config's version", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/Dockerfile": "LABEL io.hass.version=\"0.31.3\"\n"}, "refused": true},
   {"name": "the Dockerfile has the label twice", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/Dockerfile": "LABEL io.hass.version=\"0.31.4\"\nLABEL io.hass.version=\"0.31.4\"\n"}, "refused": true},
+  {"name": "the Dockerfile's label is only in a comment", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/Dockerfile": "# io.hass.version=\"0.31.4\"\n"}, "refused": true},
+  {"name": "the Dockerfile's label shares its line", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/Dockerfile": "LABEL io.hass.type=\"addon\" io.hass.version=\"0.31.4\"\n"}, "refused": true},
+  {"name": "another line of config.yaml mentions version", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/config.yaml": "name: cain\nversion: \"0.31.4\"\n# the version above\n"}, "refused": true},
+  {"name": "the version line is inside a quoted string and the real key is written another way", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/config.yaml": "name: 'cain\nversion: \"0.31.4\"\n'\n\"version\": \"0.31.4\"\n"}, "refused": true},
+  {"name": "the version line is inside a quoted string and the real key is written with an escape", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/config.yaml": "name: 'cain\nversion: \"0.31.4\"\n'\n\"\\x76ersion\": \"0.31.4\"\n"}, "refused": true},
   {"name": "no Dockerfile", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/Dockerfile": null}, "refused": true},
   {"name": "the CHANGELOG has no section", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/CHANGELOG.md": "# Changelog\n"}, "refused": true},
   {"name": "the CHANGELOG already has the new version", "files": {"changes/cain/fix.md": "bump: patch\n- x\n", "cain/CHANGELOG.md": "# Changelog\n\n## 0.31.5\n\n- Taken.\n\n## 0.31.4\n\n- Older.\n"}, "refused": true}
