@@ -388,9 +388,9 @@ export function openAnyCase(text: string | null, id: string): string[] {
   return out;
 }
 
-// One cell of an open row as it stands; null when the row isn't there exactly once, has no such
+// One cell of an open row as it stands (Since too, which no op sets); null when the row isn't there exactly once, has no such
 // column, or holds an escaped | (its cells can't be told apart safely).
-export function openCell(text: string | null, id: string, field: RowField): string | null {
+export function openCell(text: string | null, id: string, field: RowField | "Since"): string | null {
   if (text === null) return null;
   const d = parsePending(text);
   const i = findRow(d, id);
@@ -889,14 +889,18 @@ export const SAFE_WAIT = { test: (w: string) => AFTER_DATE.test(w) || AFTER_ITEM
 const REOPENED = /^Reopened (\d{4}-\d\d-\d\d): ([^|]{1,300})\.$/;
 
 // A day as the open list writes it, as stall_check.py's read_day reads it: "2026-12-21", or "Dec 21",
-// "Dec 21, 2026". With no year: the latest such day not after today (past), else the first on or after
-// since when that is known, else the one nearest today. null when it isn't a real day.
+// "Dec 21, 2026". With no year: the latest such day not after today (past, for a row's Since), else the
+// first real one on or after since, counted from since's own year (so a Since years back still gives its
+// first such day, and Feb 29 its next leap year). With no year and no since: null, never a guess from
+// today. null too when it isn't a real day.
 const DAY_WORDS = new RegExp(`^(${S_MONTH})\\.? (\\d{1,2})(?:,? (\\d{4}))?$`, "i");
 function realDay(y: number, m: number, d: number): string | null {
   const t = new Date(Date.UTC(y, m - 1, d));
   return y >= 1 && t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d ? t.toISOString().slice(0, 10) : null;
 }
 const dayGap = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`));
+// A day written with no year ("Dec 21"): it can be placed only against a known day.
+export const yearless = (text: string) => { const m = DAY_WORDS.exec(text.trim()); return !!m && !m[3]; };
 export function readDay(text: string, today: string, since: string | null = null, past = false): string | null {
   const s = text.trim(), iso = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s);
   if (iso) return realDay(+iso[1], +iso[2], +iso[3]);
@@ -904,11 +908,16 @@ export function readDay(text: string, today: string, since: string | null = null
   if (!m) return null;
   const mo = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1, d = +m[2];
   if (m[3]) return realDay(+m[3], mo, d);
-  const y = +today.slice(0, 4);
-  const near = [y - 1, y, y + 1].map((n) => realDay(n, mo, d)).filter((x): x is string => x !== null);
-  if (past) return near.filter((x) => x <= today).at(-1) ?? null;
-  if (since) return near.find((x) => x >= since) ?? null;
-  return [...near].sort((a, b) => dayGap(a, today) - dayGap(b, today))[0] ?? null;
+  // Eight years reach the next Feb 29 from any year (1896 to 1904 is the longest gap).
+  if (past) {
+    const y = +today.slice(0, 4);
+    for (let n = y; n >= y - 8; n--) { const x = realDay(n, mo, d); if (x && x <= today) return x; }
+    return null;
+  }
+  if (!since) return null;
+  const y = +since.slice(0, 4);
+  for (let n = y; n <= y + 8; n++) { const x = realDay(n, mo, d); if (x && x >= since) return x; }
+  return null;
 }
 const LENDABLE = ["Waits for", "Next step"];
 
@@ -918,6 +927,9 @@ const LENDABLE = ["Waits for", "Next step"];
 // re-serialized: Python and the keeper hash the same text. "none": no mark member at the end; "bad": a
 // mark that doesn't match, an empty key, or a request id that isn't one of its own from the last 36 hours
 // (stall-YYYYMMDDTHHMMSS-NNN, UTC), so an old marked file can't be sent again under a new name.
+// The HMAC key is the key file's 64-character hex text itself, as its 64 ASCII bytes (line ending and
+// spaces trimmed), never the 32 bytes it decodes to: the check must use the secret's text the same way.
+// The test vector both sides check is in tests/expect.test.ts ("the same bytes and key").
 export const MARK_CONTEXT = "harness-stall-check-v1";
 // Its request ids: no other request may use one (main.ts), so none can be spent before the check sends it.
 export const STALL_ID = /^stall-\d{8}T\d{6}-\d{3}$/;
@@ -968,8 +980,11 @@ function lendProblem(o: { item: string; base: string; set: Record<string, string
   // Only a wait it reopens, and only once it has come: the keeper reads the wait itself.
   const w = waits.trim(), byDate = AFTER_DATE.exec(w), byItems = AFTER_ITEMS.exec(w);
   if (byDate) {
-    const since = openCell(pending, o.item, "Since" as RowField);
-    const day = readDay(byDate[1], today, since === null ? null : readDay(since, today, null, true));
+    // A day with no year is placed only from the row's own Since, never from today's year.
+    const sinceCell = openCell(pending, o.item, "Since");
+    const since = sinceCell === null || !sinceCell.trim() ? null : readDay(sinceCell, today, null, true);
+    if (yearless(byDate[1]) && !since) return "its wait's day can't be placed without Since";
+    const day = readDay(byDate[1], today, since);
     if (!day || day > today) return `its wait's day ${day ? `(${day}) hasn't come` : "can't be read"}`;
   } else if (byItems) {
     const ids = byItems[1].split(new RegExp(S_JOIN, "i")).map((x) => x.toUpperCase());

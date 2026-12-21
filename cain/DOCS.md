@@ -1500,17 +1500,27 @@ and `remove`:
   shared by every laptop session and the owner's page, so the name alone proves nothing. The mark: the file as
   the check wrote it (`json.dumps`, indent 1, ending `\n}`), then before the closing brace one more member,
   `,\n "mark": "v1:<hex>"`, where hex is HMAC-SHA256, under the keeper's key, of `harness-stall-check-v1`, a
-  new line and the file's text without that member. It is checked as bytes, never re-serialized. The key
+  new line and the file's text without that member. It is checked as bytes, never re-serialized. The HMAC
+  key is the key file's 64-character hex text as its 64 ASCII bytes (line ending trimmed), not the 32 bytes
+  it decodes to. A test vector for the check's own tests: key `0123456789abcdef` four times, file text
+  `{\n "id": "stall-20261111T081700-001",\n "from": "laptop:stall-check",\n "kind": "change",\n "summary": "Stall check: café",\n "ops": []\n}`
+  (UTF-8), mark `685da13658664fad37035b5c64c1ab2545a434896edec236085851eafeea3d23`. The key
   is `/data/record-stall.key` (64 hex characters, root's 0600), made by the keeper on its first start
-  with 0.34.0, written whole and put in place only if none appeared meanwhile, made again if the file
-  reads as anything but a key or others could read it (never on a read fault), and read each round; it reaches the record repository's `STALL_CHECK_KEY` Actions secret
+  with 0.34.0, written whole and put in place only if none appeared meanwhile (when another start made it
+  first, that key is kept), and read each round through one descriptor opened without following a link: a
+  link, a folder, a file over 65 bytes, one with any group or other bit, or one another user owns is no
+  key. It is made again only when the file is absent or reads as no key, never on a read fault, a link or
+  a folder (kept and logged). When it is made again after the check has sent requests, Cain is told once a
+  start that the check's secret may need setting again, and once for each request in the check's name
+  whose mark fails; neither line holds anything of the key; it reaches the record repository's `STALL_CHECK_KEY` Actions secret
   unseen (`ssh` to the Pi, `sudo cat` piped to `gh secret set`), and the check marks its requests only
   when that secret is set. The name and the check's ids (`stall-YYYYMMDDTHHMMSS-NNN`, UTC) are its alone:
   an inbox request that uses either without a good mark is rejected whole, and logged under its id with
   `~<file name>` added, so it never spends an id the check will send. A mark is good only over bytes that
   are UTF-8 as written, under the keeper's key, as the file's last member, on the check's own id from the
   last 36 hours and at most 10 minutes ahead; ids are never applied twice, so an old signed file can't be
-  sent again, and a row's hash expect stops one whose row has moved on. A marked take that waits behind one of Cain's
+  sent again (the keeper also keeps the check's ids it applied in its own state for 37 hours, so a trimmed
+  request log in the record never frees one inside its window), and a row's hash expect stops one whose row has moved on. A marked take that waits behind one of Cain's
   jobs is planned again unmarked. To change the key: remove the file, restart the App, set the secret again.
 - With a good mark, the lend is this. One `row` op that sets exactly `Waits for` to empty and `Next step`
   to `Reopened <YYYY-MM-DD>: <why>. <the step as it stood>` (the date is the keeper's day, or a day either
@@ -1520,14 +1530,19 @@ and `remove`:
   `Waits for` must be one the check reopens (`SAFE_WAIT`): `after <date>` (`2026-12-21`, `Dec 21`,
   `Dec 21, 2026`) or `after <items>` (`P33`, `P33, D2 and T1`, `P33 + T1`), with an optional full stop;
   any other wait is never lent, whatever words it holds. The keeper reads the wait itself, as the check's
-  `read_day` does: a dated one only once its day has come (with no year, the first such day on or after the
-  row's `Since`; a day that isn't real refuses), and an item one never when it names the item itself. It is refused, too, when the row's `Waits for` or
+  `read_day` does: a dated one only once its day has come (with no year, the first real such day on or after
+  the row's `Since`, counted from that Since's year, never from today's; with no Since, or one that isn't a
+  day, it refuses; a day that isn't real refuses), and an item one never when it names the item itself. It is refused, too, when the row's `Waits for` or
   `Next step`, or the reopen's reason, contains, anywhere, in any case, at the start of a word, `approv`,
   `hold` or `go-ahead` (`NEVER`); false refusals are accepted. Each item an `after <items>` wait names must
   be expected `done` earlier in the same request and still be done at the row op. The hold is not moved
   or renewed. Its holder, whoever holds it, gets a note on the item in the same commit, which is the
   durable notice; when the holder is Cain he is also told in one line once the change is on GitHub. A
   refusal of the lend says why after `not lent to the stall check:`.
+- Cain's morning message, while the check is on (the record has `.github/workflows/stall-check.yml`):
+  one line that it did not run last night when `state/stall-check.md` is missing, or its "Last run" is
+  the one he already told (kept in `/data/work/markers/stall-check-told.txt`), or is more than 30 hours
+  old. A night's other lines are told once and never repeated on a later morning.
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is
   changed only with a `put` of the whole file.
 - Every change to `state/PENDING.md`, `put` included, is checked row by row: a row
