@@ -3471,6 +3471,13 @@ export class Link {
     // one wins, and the one after finds the card answered. Review round 2: a tap that would wait behind another on the
     // key (an answer from his site waiting on the specialist) is deferred first, so Discord's 3 seconds never pass.
     if (this.keyLocks.has(`tap:${msgId}`) && await this.answer(it, ACK)) it.deferred = true;
+    // Review round 3 (0.33.1): a tap that comes while a restore's edit is still out (a Discord that showed the buttons
+    // back before it answered) is deferred the same way and waits for that edit, so his answer lands after it.
+    const back = this.restoring.get(msgId);
+    if (back) {
+      if (!it.deferred && await this.answer(it, ACK)) it.deferred = true;
+      await back.catch(() => undefined);
+    }
     const out = await this.underKey(`tap:${msgId}`, () => this.tapLocked(it, cid, msgId));
     await this.afterTap(it);
     return out;
@@ -4975,6 +4982,7 @@ export class Link {
   // the taps already taken (and those turn-away lines) get the same bound as the grey to finish (drain).
   private stopping = false;                          // a stop began: nothing is put back, no new tap is taken
   private unpausing: Promise<number> | null = null;
+  private restoring = new Map<string, Promise<void>>();   // a restore's edit out at Discord now, by message
   private inflight = new Set<Promise<unknown>>();    // taps (and answers from his site) being answered now
   // The record of greyed cards; throws when it can't be read (then nothing is greyed or put back: never written over).
   private pausedNow(): Paused { return this.d.paused?.load() ?? {}; }
@@ -5104,8 +5112,10 @@ export class Link {
       // Right before the edit: no stop begun, and no tap's answer changed the card since the read.
       if (this.stopping || this.editsOf(id) !== seen) return "skip";
       this.edited(id);
-      await this.send("PATCH", path, { components: e.components });
-      drop();
+      // Review round 3: a tap that comes while this edit is out waits for it (interact), so his answer always lands last.
+      const out = (async () => { await this.send("PATCH", path, { components: e.components }); drop(); })();
+      this.restoring.set(id, out);
+      try { await out; } finally { if (this.restoring.get(id) === out) this.restoring.delete(id); }
       return "back";
     });
   }

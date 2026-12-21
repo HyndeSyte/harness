@@ -451,6 +451,28 @@ describe("other edits while a restore or a grey is on its way (real overlap)", (
     expect(w.mem.file).toEqual({});
   });
 
+  test("a tap that comes while the restore's own edit is out waits for it: his answer lands last and the card stays answered", async () => {
+    const w = world();
+    const open = await ask(w, "P08");
+    await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
+    const link = w.r.restart();
+    const h = hold(w, on("PATCH", open));
+    const restore = link.unpauseCards();
+    await h.reached;                                                 // the restore's edit is out, not made yet
+    const before = w.r.calls.length;
+    const tap = w.r.tap(w.r.msg(open), w.r.ids(open)[0]);
+    await settle();
+    const early = w.r.calls.slice(before).filter((c) => c.path.startsWith("/interactions/"));
+    expect(early.every((c) => c.body.type === 6)).toBe(true);        // only deferred meanwhile: nothing changed yet
+    h.release();
+    expect(await restore).toBe(1);
+    expect(await tap).toBe("to Cain");
+    await settle();
+    expect(w.r.msg(open).components).toEqual([]);                    // his answer went last: no buttons put back over it
+    expect(w.r.state().messages[open].outcome).toBe("answered");
+    expect(w.mem.file).toEqual({});
+  });
+
   test("a specialist's new buttons asked while the restore's read is out: they go after it, they stay, a tap on them is taken", async () => {
     const w = world();
     const btn = (label: string, custom_id: string) => ({ type: 2, style: 2, label, custom_id });
