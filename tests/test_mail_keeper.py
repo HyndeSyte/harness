@@ -1,0 +1,488 @@
+"""Which routine mail could be filed out of his inbox, watch only (mail_keeper.py), against a fake IMAP server
+that speaks Gmail's labels over a real socket: the exact commands the keeper may send, every rule that would keep
+mail in, what it records, the mark that leaves older mail out, the daily count and the replay; and that nothing
+in it can change mail: the session is read-only, the module names no command that writes, and the option has no
+value that files. All names are invented."""
+import imaplib
+import json
+import pathlib
+import re
+import ssl
+from concurrent.futures import Future
+from datetime import date, datetime, timezone
+
+import pytest
+
+from harness import mail_dates, mail_keeper
+from harness.mail_dates import Message
+from harness.mail_judge import MailJudge, key_of
+from harness.mail_keeper import CLASSES, RUN_EVERY, MailKeeper, Session, replay
+from conftest import OWNER
+from fake_imap import Mail, Server
+from fakes import SyncExecutor
+
+ME, PASSWORD = "me@mail.example", "abcdefghijklmnop"
+SRC = pathlib.Path(mail_keeper.__file__).parent
+ALL = '"[Gmail]/All Mail"'
+PLAIN = {"\\Inbox", "\\Important"}
+
+
+class Later:
+    """An executor whose work waits until go(): a look still out while something else happens."""
+    def __init__(self):
+        self.waiting = []
+
+    def submit(self, fn, *args):
+        fut = Future()
+        self.waiting.append(lambda: fut.set_result(fn(*args)))
+        return fut
+
+    def go(self):
+        self.waiting.pop(0)()
+
+
+class Rig:
+    def __init__(self, ledger, clock, mails, sent=(), mode="shadow", start=True):
+        self.ledger, self.clock, self.mode, self.judge = ledger, clock, mode, True
+        self.server = Server(mails, sent)
+        self.st = self.server.state
+        self.executor = SyncExecutor()
+        self.keeper = self.make()
+        with ledger.tx() as db:                    # the date reader has read this far
+            ledger.set_meta("mail_validity", "7", db)
+            ledger.set_meta("mail_last_uid", "50", db)
+        if start and mode != "off":                # turned on while the inbox was empty: every mail here is new
+            self.run()
+            self.st.commands.clear()
+
+    def make(self):
+        """The keeper as the App builds it; a second call is a restart on the same records."""
+        k = MailKeeper(self.ledger, self.executor, address=lambda: ME, password=lambda: PASSWORD,
+                       mode_fn=lambda: self.mode, tz="America/New_York", judge_on=lambda: self.judge,
+                       connect=self.connect)
+        k.bind(OWNER)
+        return k
+
+    def connect(self, address=ME, password=PASSWORD):
+        return imaplib.IMAP4("127.0.0.1", self.server.port)
+
+    def judged(self, n, kind="promotion", outcome="file", mid=None):
+        """The trial's call for the email with inbox number n, as mail_judge.py keeps it."""
+        key = key_of(mid or f"<{n}@shop.example>")
+        with self.ledger.tx() as db:
+            db.execute("INSERT INTO mail_calls(key, outcome) VALUES(?,?)", (key, outcome))
+            db.execute("INSERT INTO mail_pending(key, uid, validity, judged_at, kind, acted) VALUES(?,?,?,?,?,?)",
+                       (key, n, "7", "2026-10-20T12:00:00Z", kind, ""))
+        return key
+
+    def run(self, paused=False):
+        self.clock.advance(seconds=RUN_EVERY.total_seconds())
+        self.keeper.run(paused=paused)             # the look
+        self.keeper.run(paused=paused)             # what it found, kept
+
+    def row(self, n):
+        r = self.ledger.db.execute("SELECT * FROM mail_keeper WHERE key=?", (key_of(f"<{n}@shop.example>"),)).fetchone()
+        return (r["state"], r["cls"], r["why"]) if r else None
+
+    def said(self):
+        return [(r["text"], json.loads(r["buttons_json"] or "[]")) for r in
+                self.ledger.db.execute("SELECT text, buttons_json FROM outbox ORDER BY id")]
+
+
+@pytest.fixture
+def rig(ledger, clock):
+    made = []
+
+    def make(mails, sent=(), mode="shadow", start=True):
+        made.append(Rig(ledger, clock, mails, sent, mode, start))
+        return made[-1]
+    yield make
+    for r in made:
+        assert r.st.violations == [], r.st.violations      # every test: nothing outside the allowlist was sent
+        assert all(m.labels == m.first for m in r.st.mails)                    # and no email's labels changed
+        r.server.close()
+
+
+# -- what it reads, command by command, and what it keeps -------------------------------------------
+
+def test_a_look_reads_only_and_records_what_it_would_file(rig):
+    r = rig([Mail(1)])
+    r.judged(1)
+    r.run()
+    kept = dict(r.ledger.db.execute("SELECT * FROM mail_keeper").fetchone())
+    assert (kept["state"], kept["cls"], kept["why"], kept["msgid"], kept["day"]) == (
+        "would", "Promotions", "", "1001", "2026-10-21")
+    assert set(kept) == {"key", "cls", "state", "why", "msgid", "day", "at"}   # no sender, subject or text
+    # The exact stream. (imaplib asks CAPABILITY by itself: allowed, left out here.)
+    assert [re.sub(r'^LIST .*', "LIST", c) for c in r.st.commands if c != "CAPABILITY"] == [
+        "LOGIN", "EXAMINE INBOX", "UID FETCH 1 " + mail_keeper.MARKS, "UID FETCH 1 " + mail_keeper.HEAD, "LIST",
+        "EXAMINE " + ALL, "UID SEARCH X-GM-MSGID 1001", "UID FETCH 501 " + mail_keeper.MARKS,
+        'UID SEARCH X-GM-THRID 2001 X-GM-RAW "in:sent"',
+        'UID SEARCH X-GM-RAW "in:sent newer_than:180d {to:deals@shop.example cc:deals@shop.example '
+        'bcc:deals@shop.example \\"deals@shop.example\\"}"', "LOGOUT"]
+    assert r.keeper.status() == {"mode": "shadow", "today": {"would": 1}}
+    looked = len(r.st.stream("FETCH", "SEARCH"))
+    r.run()
+    assert len(r.st.stream("FETCH", "SEARCH")) == looked                       # an email is looked at once
+
+
+def test_the_trial_and_the_keeper_together_from_nothing(rig, ledger, clock):
+    """Both real halves: the trial judges an email and the keeper records it by that call."""
+    r = rig([Mail(1), Mail(2)])
+
+    class Box:
+        def __call__(self, a, p):
+            return self
+
+        def read(self, last_uid, validity, since):
+            sent = datetime(2026, 10, 20, 12, tzinfo=timezone.utc)
+            return "7", 0, [Message(n, f"<{n}@shop.example>", "Example Store <deals@shop.example>", "s", sent, "x")
+                            for n in (1, 2)]
+
+        def flags(self, uids):
+            return {u: frozenset() for u in uids}
+
+        def text_for(self, m):
+            return m.text
+
+        def close(self):
+            pass
+
+    class Engine:
+        def complete(self, *, system, user, schema):
+            from harness.engines import EngineResult
+            kind = "promotion" if not getattr(self, "asked", 0) else "money"
+            self.asked = 1
+            return EngineResult("ok", {"outcome": "file", "kind": kind, "sure": True}, "claude", "m", 1, 1, 0.01)
+
+    judge = MailJudge(ledger, SyncExecutor(), address=lambda: ME, password=lambda: PASSWORD,
+                      engine_fn=Engine, on_fn=lambda: True, tz="America/New_York", mailbox=Box(),
+                      sleep=lambda s: None, monotonic=lambda: 0.0)
+    clock.advance(minutes=20)
+    judge.run(paused=False)
+    judge.run(paused=False)
+    r.run()
+    assert r.row(1) == ("would", "Promotions", "") and r.row(2) is None        # money mail is never a candidate
+
+
+# -- when a rule can't decide, the mail would stay -----------------------------------------------
+
+@pytest.mark.parametrize("why, mail, sent, call", [
+    ("person", Mail(1, bulk=False), (), {}),                                   # no bulk header: a person's mail
+    ("calendar", Mail(1, calendar=True), (), {}),
+    ("calendar", Mail(1, ics=True), (), {}),                                   # an invitation as a file
+    ("thread", Mail(1), [{"thrid": 2001, "days": 400}], {}),                  # a thread he wrote in, however old
+    ("wrote", Mail(1), [{"names": "to: deals@shop.example", "days": 50}], {}),
+    ("wrote", Mail(1), [{"names": "to: ana@people.example cc: deals@shop.example", "days": 50}], {}),   # only copied
+    ("wrote", Mail(1), [{"names": "bcc: deals@shop.example", "days": 50}], {}),
+    ("wrote", Mail(1), [{"names": "From: deals@shop.example, sent on to a friend", "days": 50}], {}),
+    ("wrote", Mail(1), [{"names": "from: me@work.example to: deals@shop.example", "days": 3}], {}),   # his other address
+    ("own", Mail(1, sender=ME), (), {}),
+    ("mismatch", Mail(1), (), {"mid": "<another@shop.example>"}),             # not the email the trial judged
+    ("moved", Mail(1, labels=("\\Important",)), (), {}),                       # in All Mail, out of the inbox
+    (None, Mail(1), (), {"kind": "health"}),                                  # a kind that is never filed
+    (None, Mail(1), (), {"kind": "platform_social"}),
+    (None, Mail(1), (), {"outcome": "needs_you"}),
+    (None, Mail(1), (), {"outcome": "leave"}),                                # unsure is kept as leave
+    (None, Mail(60), (), {}),                                                 # ahead of the date reader's cursor
+])
+def test_when_a_rule_cannot_decide_the_mail_would_stay(rig, why, mail, sent, call):
+    r = rig([mail], sent)
+    if why == "moved":
+        r.st.inbox_sees_all = True                 # still listed by the inbox as the look begins
+    key = r.judged(mail.inbox_uid, **call)
+    r.run()
+    got = r.ledger.db.execute("SELECT state, why FROM mail_keeper WHERE key=?", (key,)).fetchone()
+    assert (tuple(got) if got else None) == (("stays", why) if why else None)
+    assert not [c for c in r.st.stream("SEARCH") if "FROM" in c or " OR " in c]   # no infix OR, which isn't IMAP
+
+
+def test_mail_gone_from_the_inbox_would_stay(rig):
+    r = rig([Mail(1, labels=("\\Important",))])
+    r.judged(1)
+    r.run()
+    assert r.row(1) == ("stays", "", "gone")
+
+
+def test_a_sender_he_wrote_to_long_ago_no_longer_holds_mail(rig):
+    r = rig([Mail(1)], [{"names": "to: deals@shop.example", "days": 200}])    # more than 180 days back
+    r.judged(1)
+    r.run()
+    assert r.row(1) == ("would", "Promotions", "")
+
+
+def test_no_call_means_nothing_is_looked_at(rig):
+    r = rig([Mail(1)])
+    r.run()
+    assert not r.st.stream("FETCH") and r.row(1) is None
+
+
+@pytest.mark.parametrize("fault", ["search", "half", "down"])
+def test_an_answer_gmail_does_not_give_whole_records_nothing(rig, ledger, fault):
+    """A refused search, half a record, or no connection: no row, and the email is looked at again."""
+    r = rig([Mail(1)])
+    r.judged(1)
+    if fault == "search":
+        r.st.search_refused = True
+    elif fault == "half":
+        r.st.bare = "only"
+    else:
+        r.keeper.connect = lambda a, p: (_ for _ in ()).throw(OSError("down"))
+    r.run()
+    assert r.row(1) is None
+    assert json.loads(ledger.db.execute("SELECT detail FROM events WHERE kind='mail_kept' ORDER BY id DESC")
+                      .fetchone()["detail"])["error"]
+    r.st.search_refused, r.st.bare, r.keeper.connect = False, "", r.connect
+    r.run()
+    assert r.row(1) == ("would", "Promotions", "")
+
+
+def test_records_nobody_asked_for_and_ids_inside_file_names_are_not_read_as_the_email(rig):
+    """Each FETCH answer is read record by record and bound to the UID asked for."""
+    r = rig([Mail(1)])
+    r.st.noise, r.st.bare = True, "first"          # another email's record, and a bare flag update, come first
+    r.judged(1)
+    r.run()
+    kept = r.ledger.db.execute("SELECT * FROM mail_keeper").fetchone()
+    assert (kept["state"], kept["msgid"]) == ("would", "1001")
+
+
+def test_all_mail_is_found_by_its_mark_not_its_name(rig):
+    r = rig([Mail(1), Mail(2)])
+    r.st.all = ['"[Gmail]/Todos"']
+    r.judged(1)
+    r.run()
+    assert r.row(1) == ("would", "Promotions", "") and 'EXAMINE "[Gmail]/Todos"' in r.st.commands
+    r.st.all = ['"[Gmail]/Todos"', '"[Gmail]/Other"']                          # two: it can't tell, so nothing
+    r.judged(2)
+    r.run()
+    assert r.row(2) is None
+
+
+# -- off, the option's values, pause, the mark ----------------------------------------------------
+
+def test_off_does_nothing_and_any_other_value_is_off(rig, tmp_path):
+    r = rig([Mail(1)], mode="off")
+    r.judged(1)
+    r.run()
+    assert r.st.commands == [] and r.row(1) is None
+    for text, want in (('{"mail_keeper": "shadow"}', "shadow"), ('{"mail_keeper": "off"}', "off"),
+                       ('{"mail_keeper": "on"}', "off"),                       # no value files mail in this build
+                       ('{"mail_keeper": true}', "off"), ('{"mail_keeper": "SHADOW"}', "off"), ("{}", "off"),
+                       ("x", "off")):
+        (tmp_path / "options.json").write_text(text)
+        assert mail_keeper.mode(str(tmp_path)) == want
+    assert mail_keeper.mode(str(tmp_path / "none")) == "off" and mail_keeper.MODES == ("off", "shadow")
+    r.mode = "on"                                  # and a value handed in some other way is off as well
+    r.run()
+    assert r.st.commands == [] and r.keeper.status()["mode"] == "off"
+    config = (SRC.parents[1] / "config.yaml").read_text(encoding="utf-8")
+    assert "mail_keeper: list(off|shadow)?" in config and '  mail_keeper: "off"\n' in config
+
+
+def test_with_the_mail_trial_off_the_keeper_is_off(rig):
+    r = rig([Mail(1)])
+    r.judged(1)
+    r.judge = False
+    r.run()
+    assert r.st.commands == [] and r.row(1) is None and r.keeper.status()["mode"] == "off"
+
+
+def test_paused_it_reads_nothing(rig):
+    r = rig([Mail(1)])
+    r.judged(1)
+    r.run(paused=True)
+    assert r.st.commands == [] and r.row(1) is None
+    r.run()
+    assert r.row(1) == ("would", "Promotions", "")
+
+
+def test_only_mail_that_comes_after_shadow_is_turned_on_is_looked_at(rig):
+    r = rig([Mail(1), Mail(2), Mail(3)], start=False)
+    r.st.next = 3                                  # 1 and 2 are in the inbox when it is turned on
+    r.judged(1), r.judged(2)
+    r.run()
+    assert r.row(1) is None and not r.st.stream("FETCH")
+    assert json.loads(r.ledger.get_meta("mail_keeper_since")) == {"validity": "7", "uid": 2}
+    r.st.next = 4
+    r.judged(3)
+    r.run(), r.run()
+    assert r.row(3) == ("would", "Promotions", "") and r.row(1) is None and r.row(2) is None
+    r.keeper = r.make()                            # the mark outlasts a restart
+    r.run()
+    assert r.row(1) is None
+    r.mode = "off"                                 # off, then shadow: the mark is taken again, from the mail there then
+    r.run()
+    r.mode = "shadow"
+    r.run(), r.run()
+    assert r.row(1) is None and json.loads(r.ledger.get_meta("mail_keeper_since"))["uid"] == 3
+
+
+def test_a_look_from_before_it_was_turned_off_sets_no_mark_and_keeps_no_row(rig):
+    """Review: a read still out when the option changes belongs to before. Its answer is dropped."""
+    r = rig([Mail(1), Mail(2)], start=False)
+    r.executor = Later()
+    r.keeper = r.make()
+    r.st.next = 2
+    r.clock.advance(minutes=15)
+    r.keeper.run(paused=False)
+    r.executor.go()                                # the look, with only mail 1 there; not collected yet
+    r.st.next = 3                                  # mail 2 arrives
+    r.mode = "off"
+    r.keeper.run(paused=False)
+    r.mode = "shadow"                              # turned on again, with mail 2 already in the inbox
+    r.keeper.run(paused=False)
+    assert not r.ledger.get_meta("mail_keeper_since")                          # the old look's mark was not taken
+    r.clock.advance(minutes=15)
+    r.keeper.run(paused=False)
+    r.executor.go()
+    r.keeper.run(paused=False)
+    assert json.loads(r.ledger.get_meta("mail_keeper_since")) == {"validity": "7", "uid": 2}
+    r.judged(2)
+    r.clock.advance(minutes=15)
+    r.keeper.run(paused=False)
+    r.executor.go()
+    r.keeper.run(paused=False)
+    assert r.row(2) is None
+
+
+def test_a_rebuilt_mailbox_is_marked_again(rig):
+    r = rig([Mail(1)])
+    r.judged(1)
+    r.st.validity, r.st.next = "8", 2
+    r.run(), r.run()
+    assert r.row(1) is None and not r.st.stream("FETCH")
+    assert json.loads(r.ledger.get_meta("mail_keeper_since")) == {"validity": "8", "uid": 1}
+
+
+# -- the daily line -------------------------------------------------------------------------------
+
+def test_the_daily_line_is_a_plain_count_with_no_buttons(rig):
+    r = rig([Mail(n) for n in (1, 2, 3, 4)])
+    r.judged(1), r.judged(2), r.judged(3, kind="receipt"), r.judged(4)
+    r.st.of(4).head = r.st.of(4).head.replace(b"List-Unsubscribe: <https://shop.example/u>\r\n", b"")   # a person's
+    r.run()
+    r.keeper.daily_line()
+    assert r.said() == []                          # today's count comes tomorrow
+    r.clock.advance(days=1)
+    r.keeper.daily_line()
+    r.keeper.daily_line()                          # once a day
+    assert r.said() == [("Would have filed 3 yesterday (Promotions 2, Receipts 1).", [])]
+    r.clock.advance(days=1)
+    r.keeper.daily_line()
+    assert len(r.said()) == 1                      # a day with nothing has no line
+
+
+def test_no_daily_line_while_it_is_off(rig):
+    r = rig([Mail(1)])
+    r.judged(1)
+    r.run()
+    r.clock.advance(days=1)
+    r.mode = "off"
+    r.keeper.daily_line()
+    assert r.said() == []
+
+
+def test_shipped_values():
+    assert mail_keeper.WROTE_DAYS == 180 and mail_keeper.MAX_PER_PASS == 20
+    assert CLASSES == {"order_shipping": "Orders", "receipt": "Receipts", "newsletter": "Newsletters",
+                       "promotion": "Promotions"}
+
+
+# -- nothing in it can change mail ---------------------------------------------------------------
+
+def test_the_module_names_no_command_that_changes_mail_and_opens_every_mailbox_read_only():
+    text = (SRC / "mail_keeper.py").read_text(encoding="utf-8")
+    code = text.split('"""', 2)[2]
+    words = ["STORE", "COPY", "MOVE", "APPEND", "EXPUNGE", "CREATE", "DELETE", "RENAME", "FLAGS"]
+    assert not [w for w in words if re.search(r"\b" + w + r"\b", code)]
+    writers = [r"smtplib", r"\.append\(\s*['\"]", r"\.expunge", r"\.copy\(", r"\.create\(", r"\.delete\(", r"\.rename\(",
+               r"\.store\(", r"\.uid\(\s*(?!\"SEARCH\"|\"FETCH\")", r"readonly\s*=\s*(?!True\b)", r"\bwrite\b"]
+    assert not [w for w in writers if re.search(w, code, re.IGNORECASE)]
+    # select (always readonly=True), response, list, uid for SEARCH and two FETCHes, logout: all it can send.
+    assert code.count("self.imap.") == 7 and code.count("imap.login(") == 1
+    assert code.count("self.imap.select(") == 1 and "self.imap.select(box, readonly=True)" in code
+    assert "BODY.PEEK[" in mail_keeper.HEAD and "BODY[" not in mail_keeper.HEAD and "BODY" not in mail_keeper.MARKS
+    assert not hasattr(Session, "store") and not hasattr(MailKeeper, "on_choice")
+    for p in SRC.glob("*.py"):                     # and nothing else in the App writes to mail
+        other = p.read_text(encoding="utf-8")
+        assert "smtplib" not in other, p.name
+        if p.name != "mail_keeper.py":
+            assert not re.search(r"X-GM-LABELS|[\"']STORE[\"']|\.expunge\(|[\"'](APPEND|COPY|MOVE|EXPUNGE)[\"']", other), p.name
+    for name in ("choices.py", "callbacks.py", "commands.py"):                 # no button, no Undo, no Stop hook
+        assert "mail_keeper" not in (SRC / name).read_text(encoding="utf-8")
+    assert "read-only, for dates from your mail" in (SRC / "vault.py").read_text(encoding="utf-8")
+
+
+def test_the_session_opens_mailboxes_read_only_on_the_wire(rig):
+    r = rig([Mail(1)])
+    s = Session(r.connect(), ME, PASSWORD)
+    s.select("INBOX"), s.all_mail()
+    s.close()
+    assert r.st.stream("EXAMINE") == ["EXAMINE INBOX", "EXAMINE " + ALL] and not r.st.stream("SELECT", "STORE")
+
+
+def test_the_fake_server_names_anything_that_could_change_mail():
+    server = Server([Mail(1)])
+    imap = imaplib.IMAP4("127.0.0.1", server.port)
+    imap.login(ME, PASSWORD)
+    tries = [lambda: imap.select("INBOX"), lambda: imap.select(ALL), imap.expunge, imap.noop,
+             lambda: imap.create("x"), lambda: imap.delete("x"), lambda: imap.rename("x", "y")]
+    for go in tries[:2]:                           # a read-write open is refused, so nothing after it is selected
+        with pytest.raises(imaplib.IMAP4.error):
+            go()
+    imap.select(ALL, readonly=True)
+    for cmd, args in (("FETCH", ("501", "(BODY[])")), ("FETCH", ("501", "(RFC822)")),
+                      ("STORE", ("501", "+FLAGS", "(\\Seen)")), ("STORE", ("501", "+X-GM-LABELS", "(\\Trash)")),
+                      ("STORE", ("501", "-X-GM-LABELS", "(\\Inbox)")), ("COPY", ("501", "INBOX"))):
+        tries.append(lambda cmd=cmd, args=args: imap.uid(cmd, *args))
+    for go in tries[2:]:
+        with pytest.raises(imaplib.IMAP4.error):
+            go()
+    assert len(server.state.violations) == 13 and server.state.of(1).labels == PLAIN
+    imap.logout()
+    server.close()
+
+
+def test_every_mail_session_checks_gmails_certificate_and_name(monkeypatch, ledger):
+    """imaplib's own default checks neither, so a session could be given to someone posing as Gmail."""
+    seen = {}
+
+    def fake(host, port, **kw):
+        seen.update(kw, host=host, port=port)
+        return "the session"
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", fake)
+    assert mail_dates.open_gmail() == "the session"
+    ctx = seen["ssl_context"]
+    assert isinstance(ctx, ssl.SSLContext) and ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname is True
+    assert (seen["host"], seen["port"]) == ("imap.gmail.com", 993)
+    seen.clear()
+    assert mail_dates.Mailbox(ME, PASSWORD).connect() == "the session" and seen["ssl_context"].check_hostname
+    seen.clear()                                   # the keeper as the App builds it, with no connect of its own
+    k = MailKeeper(ledger, None, address=None, password=None, mode_fn=None, tz="UTC")
+    assert k.connect(ME, PASSWORD) == "the session" and seen["ssl_context"].verify_mode == ssl.CERT_REQUIRED
+    sources = {p.name: p.read_text(encoding="utf-8") for p in SRC.glob("*.py")}
+    assert "IMAP4_SSL" not in sources["mail_keeper.py"]
+    assert sum(s.count("IMAP4_SSL(") for s in sources.values()) == 1           # one place opens Gmail, and it checks
+
+
+# -- the replay -----------------------------------------------------------------------------------
+
+def test_replay_runs_the_same_rules_over_a_date_range_read_only(rig):
+    mails = [Mail(1, day="2026-10-19"), Mail(2, bulk=False, sender="ana@people.example", day="2026-10-25"),
+             Mail(3, sender="news@paper.example", day="2026-11-02"), Mail(4, day="2026-11-03"),
+             Mail(5, day="2026-12-19"), Mail(6, day="2026-10-18")]
+    r = rig(mails, [{"names": "to: news@paper.example", "days": 20}])
+    asked = []
+
+    def judge(uid):
+        asked.append(uid)
+        return {1: "promotion", 4: "money"}.get(uid)
+
+    rows = replay(r.connect(), ME, PASSWORD, date(2026, 10, 19), date(2026, 12, 19), judge)
+    assert asked == [1, 4]                                                     # the model only where code allows
+    assert sorted((x["sender"], x["would"], x["why"]) for x in rows) == [
+        ("ana@people.example", "", "person"), ("deals@shop.example", "", "model"),
+        ("deals@shop.example", "Promotions", ""), ("news@paper.example", "", "wrote")]
+    assert all(x["sent"] for x in rows)
+    assert not r.st.stream("STORE", "SELECT")

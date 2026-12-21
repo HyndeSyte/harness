@@ -179,6 +179,11 @@ def render_page(app: SetupApp, user_id: str, user_name: str, flash: str = "") ->
         # Round 1 of #117's review: of those, the ones whose plain line to him was refused for good or aged out.
         parts.append(f'<div class="no">⚠ owner_unreachable: {_e(st["owner_unreachable"])}. The line saying a '
                      'request couldn\'t be shown didn\'t reach you either.</div>')
+    kept = st.get("mail_keeper") or {}
+    if kept.get("mode") == "shadow":                       # counts only: no email is named, and none is changed
+        n = {k: v for k, v in (kept.get("today") or {}).items() if isinstance(v, int)}
+        parts.append(f'<div class="muted">Mail filing (watching only): today {_e(n.get("would", 0))} it would file, '
+                     f'{_e(n.get("stays", 0))} it would leave in your inbox.</div>')
     judged = st.get("mail_judge") or {}
     if judged.get("on") or judged.get("outcomes") or judged.get("unanswered"):
         # Counts and times only: what each email was judged to ask of him, and what the signs he left say of those

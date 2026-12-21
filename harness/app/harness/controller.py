@@ -148,7 +148,8 @@ class Controller:
                  status_box: dict | None = None, requests: "queue.Queue | None" = None,
                  poll_timeout: int = 25, calendar=None, family=None, mirror=None,
                  family_add=None, family_copy=None, family_gmail=None, calendar_change=None,
-                 mail_dates=None, meaning=None, meaning_live=None, sync=None, mail_judge=None):
+                 mail_dates=None, meaning=None, meaning_live=None, sync=None, mail_judge=None, mail_keeper=None):
+        self.mail_keeper = mail_keeper     # what routine mail it would file, watch only (mail_keeper.py), or None
         self.sync = sync                   # the one sync (sync_engine.py), or None
         self.calendar_change = calendar_change   # changes he asks for (calendar_change.py), or None
         self.family_add = family_add       # the one calendar write (family_add.py), or None
@@ -210,6 +211,8 @@ class Controller:
             self.mail_dates.bind(owner)
         if self.meaning_live is not None:
             self.meaning_live.bind(owner)
+        if self.mail_keeper is not None:
+            self.mail_keeper.bind(owner)
         self.runner = Runner(self.ledger, self.config, self.engines, self.executor,
                              sleep=self.sleep, monotonic=self.monotonic,
                              budgets_ok=self._budget_ok, family_add=self.family_add,
@@ -530,6 +533,8 @@ class Controller:
             self._beat()
         if self.mail_judge is not None:
             self.mail_judge.run(paused=commands.is_paused(self.ledger))
+        if self.mail_keeper is not None:           # after the trial: it goes by the trial's calls
+            self.mail_keeper.run(paused=commands.is_paused(self.ledger))
             self._beat()
         if self.meaning is not None:
             self.meaning.run(paused=commands.is_paused(self.ledger))   # judges; writes no calendar
@@ -4008,6 +4013,8 @@ class Controller:
                         log.warning("input watch: after the digest: %s", type(e).__name__)
                 if self.family_gmail is not None:
                     self.family_gmail.send_drive_receipts()   # his own appointments' drives, with Undo
+                if self.mail_keeper is not None and not paused:
+                    self.mail_keeper.daily_line()             # a count of what it would have filed
 
     def _compose_digest(self, paused: bool):
         """The morning digest as composed from every input (no write: delivering it is daily.deliver's).
@@ -4114,6 +4121,7 @@ class Controller:
             "discord": self._discord_status(),
             # Fifteenth round: mail skipped by kind (sender, subject, rule), and why mail_skip.json was ignored.
             "mail_judge": self.mail_judge.status() if self.mail_judge is not None else None,
+            "mail_keeper": self.mail_keeper.status() if self.mail_keeper is not None else None,
             "mail_skipped": self.mail_dates.skipped_status() if self.mail_dates is not None else None,
             "mail_skip_problem": (getattr(self.mail_dates, "skip_problem", "") or None)
             if self.mail_dates is not None else None,

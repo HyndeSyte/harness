@@ -231,6 +231,15 @@ CREATE TABLE IF NOT EXISTS mail_pending(
   kind TEXT NOT NULL,
   acted TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mail_keeper(
+  key TEXT PRIMARY KEY,
+  cls TEXT NOT NULL,
+  state TEXT NOT NULL,
+  why TEXT NOT NULL,
+  msgid TEXT NOT NULL,
+  day TEXT NOT NULL,
+  at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS family_rules(
   said TEXT PRIMARY KEY,
   kind TEXT NOT NULL,

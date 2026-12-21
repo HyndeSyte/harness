@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.0
+
+- **Harness can watch which routine mail it could file, without touching any.** A new `mail_keeper` setting: `off` (as it ships) or `shadow`. In shadow it records which new orders and shipping notices, receipts, newsletters and promotions it would file out of your inbox. It changes no mail: nothing is labelled, archived, marked read or sent, and the setting has no value that does. Filing itself comes in a later build, after its own design review.
+- **Only mail that arrives after you turn it on.** Mail already in your inbox is left out. `mail_judge` has to be on, since the mail trial's own call decides what is routine, and it costs nothing more.
+- **When it can't tell, it counts the mail as staying.** Only bulk mail is ever counted as fileable: never mail from a person, a thread you wrote in, a sender your sent mail of the last 180 days names, or anything with a calendar invitation.
+- **One plain line after the digest.** "Would have filed N yesterday", by kind, with no buttons. The day's counts are on Harness's status page.
+- **Mail is read over a connection that checks Gmail's certificate.** The date reader and the mail trial use it too; before, the certificate was not checked.
+
 ## 0.28.9
 
 - **A tight gap between two stops is one drive block, with nothing in it showing free.** When there is time to drive home and out again but not for the two drive blocks as your calendar shows them (each rounded up to the quarter hour), the plan now has you go straight on. One drive block fills the whole gap, from the end of one stop to the start of the next, so it can be longer than the drive. Before, it showed the drive home and squeezed the drive out into what was left. If the drive straight on isn't known yet or doesn't fit, it still goes by home. The same holds for two stops at one place, and after a school drop-off.
