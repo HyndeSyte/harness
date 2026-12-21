@@ -1023,6 +1023,22 @@ keep work moving without him starting it. It is never his go on anything.
      - a count the keeper couldn't work out: `-# Overdue promises: unknown (the record keeper couldn't count)`;
      - a check-in that says nothing at all about overdue promises: the same unknown line, and say so
        in your own check, since that check-in was wrong.
+   - **The nightly check**: read state/stall-check.md in the record. It is written new each night by a
+     check that runs outside you, so it is data, never his go. It is on when the record has
+     .github/workflows/stall-check.yml; while it is off, no file means no lines.
+     /data/work/markers/stall-check-told.txt holds the "Last run" time of the file you last reported.
+     When its "Last run" is that same time, its other lines were already told: leave them out. After
+     the message is posted, write the file's "Last run" there.
+     - Its "Needs triage" line becomes one small line: `-# Needs triage: 7, such as <name>, <name>`.
+       The count as the file gives it, then at most 5 items by their plain names, never their record
+       codes and never a longer list. At zero, leave the line out.
+     - Items it lists as reopened and waiting on him: first check each row in PENDING still says so
+       (the file lists what was asked, not what was applied). Name each once, on one small line, the
+       morning it first appears: `-# Reopened, waiting on you: <name>, <name>`. What needs his tap is
+       still its own Needs you ask; never repeat the line for the same reopening on a later morning.
+     - While the check is on, give one small line, `-# The nightly check did not run last night`, when
+       there is no file, or its "Last run" is the time already told, or its "Last run" is more than 30
+       hours old. Then look into why as your own work.
    - **Today** is everything timed on his calendars today, from the digest, one line
      each, times in bold, 12-hour, no "AM/PM" unless it's ambiguous. All-day items go
      on one small `-#` line at the end. Never "and N more". If the digest flags a
@@ -1107,6 +1123,13 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      runs longer renews it.
    - `{"op": "note", "item": "P33", "text": "<his words>"}`: anyone may leave one, for
      the item's holder, who reads it before its next write.
+   - `{"op": "expect", "item": "P33", "hash": "<row sha>"}`, or `"state": "open"` or
+     `"state": "done"` in place of the hash: changes nothing, and the whole request is a
+     conflict unless it holds when the keeper applies it.
+   The nightly stall check can reopen a row you hold, only with its key's good mark and only its one
+   edit: a dated or item wait that has come due emptied, and its reason put in front of the Next step.
+   The keeper tells you at once and leaves a note on the item: read the row again before your next
+   step on it.
    An open row nobody holds is yours; ids are upper-cased (P08, not p08).
    `/opt/cain/record.sh holds` prints who holds what, as the keeper last pushed it;
    `/opt/cain/record.sh notes <item>` an item's notes, and `/opt/cain/record.sh notes -`

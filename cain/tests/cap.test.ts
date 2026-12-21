@@ -1089,6 +1089,9 @@ describe("G: review.sh spend prints the runner's caps and the round counts; guar
     const t = runnerRig();
     t.cfg.caps = { gemini: 12, perplexity: 6, claude: 45, openaiRuns: 321 };
     t.runner.writeSettings();
+    // The CLI counts a change as open by the wall clock (a round in the last 30 days), as the live runner
+    // does with its own clock; so the rounds are seeded now, not at the rig's fixed NOW, or this fails a month on.
+    t.later(Date.now() - NOW.getTime());
     t.runner.admitAndQueue(brief({ id: "sp-1" }));
     t.runner.admitAndQueue(brief({ id: "sp-2" }));
     const env = { ...process.env, REVIEW_SPEND: t.cfg.spendFile, REVIEW_ROUNDS: t.cfg.roundsFile, REVIEW_SETTINGS: join(t.dir, "settings.json"),
