@@ -35,6 +35,8 @@ branch is up to date with `main` and these checks passed on it:
     didn't change keeps `main`'s version. A change to `repository.yaml` needs at least
     one App bumped. A `config.yaml` whose `version` is missing, duplicated, unparseable
     or not a quoted `X.Y.Z` fails, on `main` or the branch;
+  - a pull request that adds a change note is judged in the note form instead of by the
+    up-to-date, round-line and version-step rules above ("Change notes" below);
   - when the pull request changes the PC worker's guard (its hook `worker.ts`, the pinned
     session settings or the pinned Public Suffix List): the hook's `POLICY_VERSION` steps
     above `main`'s (so a rebase over another pull request that touched the guard bumps it
@@ -270,6 +272,46 @@ lands, the others at their last review round are caught up (Build step 10) and c
 A pull request that changes `.github/workflows/tests.yml` changes what its own `pytest`
 and `bun` run, and the Claude GitHub app can write workflow files: read workflow diffs
 before Ship. A Ship card says when a change touches GitHub's workflows.
+
+## Change notes
+
+The form that will replace the version step (Build step 3) once the link lands changes through its
+lane; the design is `docs/design/build-and-ship.md`, section 3. **It is off: build in today's form.**
+`check_pr.py` refuses any head that touches `changes/` while its `NOTE_FORM_ON` is `False`; the pull
+request that switches the lane on sets it to `True`.
+
+A pull request in the note form adds `changes/<app>/<branch-slug>.md` for each App whose shipped files
+it changes (the name: lower-case letters, digits, dots and dashes, not a name `main` has), and leaves
+the App's `version:` line and `CHANGELOG.md` alone. The file:
+
+```
+bump: patch
+- What he will notice, in plain words.
+```
+
+The first line is `bump: patch`, `minor` or `major`. The rest is the CHANGELOG text: UTF-8, LF line
+ends, no em dash, no line starting with `#`, the whole file at most 1,500 characters (code points).
+Such a head is compared with its merge base with `main`, so it may fall behind `main`. A head that is
+a stamp commit (message exactly `Stamp versions from change notes`, a blank line,
+`Reviewed-head: <40 hex>`, `Main: <40 hex>`) must be its parent's tree plus exactly the stamp, for
+`main` as it is now.
+
+The stamp, for each App with notes: the version goes up once by the largest `bump`, on the one
+`version: "<old>"` line of `config.yaml` (no other line of it may mention `version`, and the stamped
+file must parse to the new version);
+`CHANGELOG.md` gets, right before its first `## ` line, `## <new>`, a blank line, the notes' texts in
+file name order, and a blank line; the notes are deleted. Whatever it can't do exactly, it refuses.
+`check_pr.py`'s `stamp` and the link's copy must give the same bytes: both are tested against
+`tests/fixtures/stamp-vectors.json`.
+
+The stamp never edits a Dockerfile, and refuses an App whose Dockerfile mentions `io.hass.version`
+at all. So before the switch goes on, each App's Dockerfile must take its version from the build (the
+build-supplied version argument) and drop its own label: a separate small piece, checked on the device.
+
+Also before the switch goes on: `pr.yml`'s checkout is shallow, so git may find no merge base for a head
+behind `main`, and that head is then judged by today's rules and fails as not up to date. The pull
+request that switches the lane on must fetch enough history for the merge base, with a test on a
+shallow clone.
 
 ## Build (a branch and a pull request)
 
