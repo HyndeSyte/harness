@@ -1050,7 +1050,7 @@ export interface Deps {
   transcripts?: (since: number) => Sent | Promise<Sent>;
   writeReplay?: (r: ReplayReport) => string | void;             // where it was written
   replayPauseMs?: number;
-  // 0.33.1: what each card greyed for a planned restart was (pause.ts, /data/link/paused.json), and this run of the link
+  // 0.34.1: what each card greyed for a planned restart was (pause.ts, /data/link/paused.json), and this run of the link
   // (tests name it; a new one each start otherwise). Absent: no card is ever greyed.
   paused?: PauseStore;
   boot?: string;
@@ -1266,8 +1266,8 @@ export class Link {
   private cainWaits = new Set<number>();             // cards Cain's show waits on now: a lapse found meanwhile is his to hear
   private limitedAt = -Infinity;                     // when Discord last rate-limited the link
   private rest: Rest;
-  private readonly boot: string;                     // this run of the link (0.33.1: whose early grey waits out its bound)
-  // 0.33.1 review rounds: every edit of a message of the link's goes through one queue per message, one after another
+  private readonly boot: string;                     // this run of the link (0.34.1: whose early grey waits out its bound)
+  // 0.34.1 review rounds: every edit of a message of the link's goes through one queue per message, one after another
   // in the order asked, so two edits never race at Discord, and the grey and the restore each run whole (read, check,
   // edit) inside it. Each message's edits are counted (editsOf), a tap's answer that changes it included, so the grey
   // or the restore can tell a tap's answer (which doesn't wait in the queue: Discord's 3 seconds) came between its read
@@ -3339,7 +3339,7 @@ export class Link {
   }
 
   private async answer(it: any, kind: number, data?: unknown): Promise<boolean> {
-    if (kind === UPDATE) this.edited(String(it?.message?.id ?? ""));   // 0.33.1: a tap's answer that changes its card counts as an edit
+    if (kind === UPDATE) this.edited(String(it?.message?.id ?? ""));   // 0.34.1: a tap's answer that changes its card counts as an edit
     // 0.28.0: an answer from his site has no interaction to answer. Its ACK is nothing; its update is an edit of the
     // message with the bot's own key.
     if (it?.site) {
@@ -3433,7 +3433,7 @@ export class Link {
     return "";
   }
 
-  // 0.33.1 review round 1: from a planned stop on, a tap is turned away at once with a line to tap again in a few
+  // 0.34.1 review round 1: from a planned stop on, a tap is turned away at once with a line to tap again in a few
   // minutes (nothing of it is done), and one already taken is counted until it is answered (drain).
   async onInteraction(it: any): Promise<string> {
     if (it?.type !== COMPONENT) return "ignored";
@@ -3471,7 +3471,7 @@ export class Link {
     // one wins, and the one after finds the card answered. Review round 2: a tap that would wait behind another on the
     // key (an answer from his site waiting on the specialist) is deferred first, so Discord's 3 seconds never pass.
     if (this.keyLocks.has(`tap:${msgId}`) && await this.answer(it, ACK)) it.deferred = true;
-    // Review round 3 (0.33.1): a tap that comes while a restore's edit is still out (a Discord that showed the buttons
+    // Review round 3 (0.34.1): a tap that comes while a restore's edit is still out (a Discord that showed the buttons
     // back before it answered) is deferred the same way and waits for that edit, so his answer lands after it.
     const back = this.restoring.get(msgId);
     if (back) {
@@ -4480,7 +4480,7 @@ export class Link {
   // the answer goes through the same path as his tap there (tapLocked), as a synthetic interaction marked `site`.
   async siteTap(a: { card: string; rev: string; revOf: (digest: string) => string; choice: number; label: string;
       strong: boolean; nonce: string; id: number; at: number }): Promise<SiteVerdict> {
-    // 0.33.1: during a planned stop nothing from his site is taken either; the card stays open for after.
+    // 0.34.1: during a planned stop nothing from his site is taken either; the card stays open for after.
     if (this.stopping) return { state: "refused", why: SITE_RESTART_WHY, open: true };
     return this.tracked(this.siteTapNow(a));
   }
@@ -4971,7 +4971,7 @@ export class Link {
     return "to Cain";
   }
 
-  // -- cards that wait out a planned restart (0.33.1, pause.ts) -------------------------------------
+  // -- cards that wait out a planned restart (0.34.1, pause.ts) -------------------------------------
   // Before a planned stop, every open card's answer buttons are greyed (disabled), so a tap isn't lost to the minutes
   // the link is gone; the next start puts them back. Only the buttons: a card's words are never touched. Each grey and
   // each restore is one operation inside the message's edit queue (queueEdit): no other edit of the link's runs between
@@ -5119,7 +5119,7 @@ export class Link {
       return "back";
     });
   }
-  // 0.33.1: an answer from his site on a card greyed for a restart waits for its buttons, like a tap. Only a grey
+  // 0.34.1: an answer from his site on a card greyed for a restart waits for its buttons, like a tap. Only a grey
   // Discord confirmed counts; a record that can't be read turns nothing away (the card's own check still holds).
   private greyedNow(id: string): boolean {
     if (!this.d.paused) return false;

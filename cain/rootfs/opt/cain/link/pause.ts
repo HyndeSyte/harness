@@ -1,4 +1,4 @@
-// Cards that wait out a planned restart (Cain 0.33.1). When the App is stopped on purpose (an install, a restart from
+// Cards that wait out a planned restart (Cain 0.34.1). When the App is stopped on purpose (an install, a restart from
 // Home Assistant), the link is gone for a few minutes, and a tap on a card meanwhile got Discord's "The application
 // didn't respond in time": the tap was lost. So, as far as the stop allows, before the link exits every open card's
 // answer buttons are shown greyed (disabled), and once the link is back they are put back as they were (core.ts

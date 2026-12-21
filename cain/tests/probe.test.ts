@@ -562,7 +562,7 @@ describe("stops that are asked", () => {
   });
   test("the run script's TERM trap marks the stop before it dies of the signal; the finish script marks it too and doesn't halt", () => {
     const run = src("rootfs/etc/services.d/cain/run");
-    // (0.33.1: the stop goes on to the link's loop first, so it greys the open cards before it exits.)
+    // (0.34.1: the stop goes on to the link's loop first, so it greys the open cards before it exits.)
     expect(run).toContain(`trap 'term_caught=1; link_stop; stop_asked; trap - TERM; kill -TERM $$' TERM`);
     expect(run).toContain('stop_asked() { timeout 6 bun "$OPT/probe/main.ts" stop-asked "${run_id:-}" "${start_id:-}"');
     expect(run.indexOf('start_id="$(od')).toBeLessThan(run.indexOf("stop_asked() {"));

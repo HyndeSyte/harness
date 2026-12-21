@@ -109,7 +109,7 @@ const PORT = Number(process.env.RELAY_PORT ?? 8097);
 const RECORD = process.env.RECORD_DIR ?? "/data/record";   // the record keeper's copy
 const HOLDS = process.env.RECORD_HOLDS ?? "/data/record-holds.json";   // the keeper's holds, as pushed
 const SHIP_KEY = `${DIR}/ship.key`;
-const PAUSED = `${DIR}/paused.json`;                  // 0.33.1: the cards greyed for a planned restart (pause.ts)
+const PAUSED = `${DIR}/paused.json`;                  // 0.34.1: the cards greyed for a planned restart (pause.ts)
 const SHIP_PUB = process.env.CAIN_SHIP_PUB ?? `${TRUST_DIR}/ship.pub`;
 const DEPLOY_KEY = `${DIR}/deploy_key`;
 const REPO_DIR = `${DIR}/repo.git`;                  // the link's own copy, for landing his Ship taps
@@ -524,7 +524,7 @@ const shipPassDeps: PassDeps = {
 };
 // Keeper 0.1.15 items 3 and 6: a pass a crash or restart left open is refused and its attempts cancelled; a passed one is read
 void reconcilePasses(shipPassDeps).catch((e) => console.log(`[cain] link: the reconcile at start failed: ${String(e).slice(0, 80)}`));
-// 0.33.1: a Ship run let through that installs Cain stops this App within about a minute: the open cards' buttons are greyed
+// 0.34.1: a Ship run let through that installs Cain stops this App within about a minute: the open cards' buttons are greyed
 // now, not only at the stop itself (core.ts pauseCards). Not awaited: the hook has its answer at once. If the install
 // never comes, this run of the link puts them back after 10 minutes (pause.ts PAUSE_BOUND_MS).
 const passAndPause = async (b: any) => {
@@ -666,7 +666,7 @@ let lastToken = token();
 const proto = new Protocol((o) => ws?.send(JSON.stringify(o)), token, {
   ready: () => {
     failures = 0; connected = true; console.log("[cain] link: connection ready");
-    // 0.33.1: the cards greyed before a restart get their buttons back as soon as taps can be answered again.
+    // 0.34.1: the cards greyed before a restart get their buttons back as soon as taps can be answered again.
     void link.unpauseCards().catch((e) => console.log(`[cain] link: couldn't put greyed buttons back: ${String(e).slice(0, 80)}`));
   },
   interaction: (d) => { link.onInteraction(d).catch((e) => console.log(`[cain] link: tap failed: ${String(e).slice(0, 80)}`)); },
@@ -719,7 +719,7 @@ setInterval(() => {
 }, 30_000);
 writeGatewayMark(false);
 
-// -- a planned stop (0.33.1) ----------------------------------------------------------------------
+// -- a planned stop (0.34.1) ----------------------------------------------------------------------
 // The Supervisor stops the App (an install, a restart or a Stop from Home Assistant) with SIGTERM, and s6 hands it to the
 // run script, whose TERM trap passes it to this process's loop at once (services.d/cain/run, link_stop); should that
 // miss, s6 sends every process left a TERM at its very end, 3 seconds before it kills them (S6_KILL_GRACETIME). Either

@@ -90,7 +90,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   const gate = { posts: false, history: false, identity: false };
   const waiting: (() => void)[] = [];
   const beyond = new Set<string>();              // on Discord, but further back than the look over his DM goes
-  // Runs as each call reaches Discord; a promise it returns holds that call there until it settles (Cain 0.33.1: real overlap).
+  // Runs as each call reaches Discord; a promise it returns holds that call there until it settles (Cain 0.34.1: real overlap).
   // onAnswer runs once Discord has answered, before the answer reaches the link (a promise holds it there): an answer
   // that is late, as Discord had it when it answered.
   const spy = { onCall: null as null | ((method: string, path: string) => void | Promise<unknown>),

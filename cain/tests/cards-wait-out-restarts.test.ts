@@ -1,4 +1,4 @@
-// Cards that wait out a planned restart (Cain 0.33.1, link/pause.ts, core.ts pauseCards and unpauseCards). On Dec 21 a
+// Cards that wait out a planned restart (Cain 0.34.1, link/pause.ts, core.ts pauseCards and unpauseCards). On Dec 21 a
 // card's three answer buttons were up when a Ship run installed Cain: the App was stopped for three minutes, and a tap
 // meanwhile got Discord's "The application didn't respond in time" and was lost. Now, before a planned stop, every open
 // card's answer buttons are greyed (only its buttons: its words never change), and the next start puts them back as they

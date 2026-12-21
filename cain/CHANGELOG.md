@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.33.1
+## 0.34.1
 
 - Fewer taps lost to an update. While Cain restarts for an update (a few minutes), the buttons on his open cards show greyed out. Once he is back they come back by themselves, exactly as they were, and your tap works as before. Only the buttons change: the words on a card stay as they are. This is done as far as the few seconds of a stop allow: a card Discord is too slow to grey in time stays as it was.
 - A tap that comes while Cain is stopping isn't taken, and Discord shows you a short line saying so: tap again in a few minutes. A tap he was already answering gets the same few seconds to finish.
 - When you tap Ship on an update of Cain, the buttons grey out right then, since the restart is about a minute away. If the install doesn't happen after all, they come back by themselves within 10 minutes.
 - A card you answered in words, or one that was replaced, changed or expired while Cain was away, stays as it is now: its old buttons don't come back.
 - An answer from your site on a greyed card waits too: the site says Cain is restarting and to answer again in a few minutes.
+
+## 0.34.0
+
+- New review rules are in, switched off. The App's new `review_rules` option takes only `today` for now, so reviews run exactly as before; a later version adds `two-round`.
+- They wait for one more piece: one second version per held change is not enforced by this version. The follow-up piece enforces it: it ties the second version to its real pull request and branch, and keeps that link apart from the hold records.
+- When on, only six kinds of finding can hold a change: losing something of yours, a privacy leak, a wrong action outward, a silent failure that leads to one of those, the wrong change landing or installing, and a landing or install that gets stuck.
+- When on, a held change never just sits. Its last review round says up front what a hold does next: a second version on a different design, or the item closes with a one-line reason. Cain hears which in the same message, and there is no cut check for it. Set `review_round_cap` to 2 with the rules: the number of rounds stays what that option says.
 
 ## 0.33.0
 

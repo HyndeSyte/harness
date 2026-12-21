@@ -87,7 +87,7 @@ run_id=""
 # took is kept for the stop drills ($EPOCHREALTIME at the trap's start).
 start_id="$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -cd '0-9a-f' | head -c 16)"
 stop_asked() { timeout 6 bun "$OPT/probe/main.ts" stop-asked "${run_id:-}" "${start_id:-}" "${EPOCHREALTIME:-}" >/dev/null 2>&1 || true; }
-# Cain 0.33.1: the same stop goes on to the link at once, first, so it greys the open cards' buttons (at most 2.5 seconds,
+# Cain 0.34.1: the same stop goes on to the link at once, first, so it greys the open cards' buttons (at most 2.5 seconds,
 # beside stop_asked) before it exits; on its own the link would hear of the stop only at s6's very end, 3 seconds before
 # the kill. link_loop is the link's loop below (its pid, once started); the loop passes the TERM to the link and waits.
 link_loop=""
@@ -560,7 +560,7 @@ if [ "$mode" != none ] && [ -z "$held" ] && session_up; then with_session; fi
   # Keeper 0.1.15: the link's wait for Keeper's acceptance, outside the hook (keeper_accept_min, 1 to 15, default 5)
   KEEPER_ACCEPT_MIN="$(bashio::config 'keeper_accept_min' 2>/dev/null || true)"; [ "$KEEPER_ACCEPT_MIN" = "null" ] && KEEPER_ACCEPT_MIN=""
   export KEEPER_URL KEEPER_TOKEN KEEPER_ACCEPT_MIN
-  # Cain 0.33.1: the link runs in the background of this loop and is waited for, so a TERM to the loop (link_stop above)
+  # Cain 0.34.1: the link runs in the background of this loop and is waited for, so a TERM to the loop (link_stop above)
   # reaches it at once: passed on, waited for (the link exits within 3 seconds), and the loop ends without starting it again.
   # Each wait is "|| true": under bashio's errexit a link that ends with an error (a crash) would otherwise end the loop
   # too, and the link would stay down until the App restarts; now it is started again 5 seconds later.
@@ -617,6 +617,8 @@ link_loop=$!
   # Cain's user can't set them; the runner writes what it uses to /data/review-settings.json.
   REVIEW_ROUND_CAP="$(opt review_round_cap)"
   USAGE_RESERVE_PERCENT="$(opt usage_reserve_percent)"
+  # Cain 0.32.0: the review rules in force, today or two-round; anything else counts as today.
+  REVIEW_RULES="$(opt review_rules)"; export REVIEW_RULES
   export REVIEW_GEMINI_KEY REVIEW_PERPLEXITY_KEY REVIEW_ANTHROPIC_KEY REVIEW_LIMIT_USD \
     REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS \
     REVIEW_ROUND_CAP USAGE_RESERVE_PERCENT

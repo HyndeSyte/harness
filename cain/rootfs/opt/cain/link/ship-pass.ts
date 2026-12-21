@@ -180,7 +180,7 @@ const noteRecord = (e: EnrollmentStore | undefined, r: Enrollment | undefined, l
 
 export interface Accepted { app: string; attempt: string; backup: string; from?: string; to?: string }
 export interface Claimed { attempt: string; claim: string; until: string }
-// Cain 0.33.1: installs, every App the tap installs (watched or not), kept on the pass and named in its "ok", so the link
+// Cain 0.34.1: installs, every App the tap installs (watched or not), kept on the pass and named in its "ok", so the link
 // knows a restart of its own is about a minute away (main.ts greys the open cards' buttons then).
 export type RegResult = { ok: true; accepted: Accepted[]; said: string[]; fp?: string; installs?: string[] } | { ok: false; said: string[]; cancel?: string };   // (Keeper 0.1.8) cancel: the enrollment refusal's why
 type Entry = { id: string; exp: number; state: "registering" | "accepted" | "claiming" | "refused" | "passed"; at: number; said?: string; accepted?: Accepted[];
