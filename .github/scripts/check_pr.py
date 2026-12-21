@@ -37,7 +37,8 @@
    workflow reports under its name). It may be removed.
 
 A pull request that adds a change note (changes/<app>/<name>.md, RELEASING.md "Change
-notes") is judged in the note form instead of by rules 1, 3 and 4:
+notes") is refused while NOTE_FORM_ON is False. Once it is on, such a head is judged in
+the note form instead of by rules 1, 3 and 4:
 - Each App whose shipped files changed, and a change to repository.yaml, has exactly one
   new note, under a name main doesn't have, that parses. No version line, io.hass.version
   label or CHANGELOG.md changes. The head is compared with its merge base with main, so
@@ -357,6 +358,10 @@ def check_versions(changed: list[str], base: Snapshot, head: Snapshot) -> list[s
 # The link stamps in TypeScript; this is the second implementation, written apart from it.
 # Both are tested against tests/fixtures/stamp-vectors.json.
 
+# Off until the link can stamp and land a noted change (RELEASING.md "Change notes"): the pull
+# request that switches the lane on sets it to True. While off, a note-form head fails.
+NOTE_FORM_ON = False
+NOT_ON = "Change notes are not on yet: build in today's form (a version step and a CHANGELOG section)."
 NOTES = "changes/"
 NOTE_PATH = re.compile(r"changes/([^/]+)/([a-z0-9][a-z0-9._-]*\.md)")
 NOTE_SHAPE = "changes/<app>/<name>.md, the name in lower-case letters, digits, dots and dashes"
@@ -745,14 +750,17 @@ def main(argv: list[str] | None = None) -> int:
     parents, message = commit_of(head)
     trailers = stamp_trailers(message)
     base = None if trailers else merge_base(a.base, head)
+    noted = bool(base) and any(p.startswith(NOTES) for p in changed_files(base, head))
     form = "versions step up where Apps changed"
     if a.expect_head and head != a.expect_head:
         problems.append(f"The pull request head is {head[:12]}, not {a.expect_head[:12]} as this "
                         "run expected. The run for the newer head checks it.")
+    elif (trailers or noted) and not NOTE_FORM_ON:
+        problems.append(NOT_ON)
     elif trailers:
         form = "the head is exactly the stamp of its change notes"
         problems += check_candidate(a.base, head, parents, trailers, body)
-    elif base and any(p.startswith(NOTES) for p in changed_files(base, head)):
+    elif noted:
         form = "each App that changed has its change note"
         problems += note_form(a.base, base, head, body)
     elif not is_up_to_date(a.base, head):

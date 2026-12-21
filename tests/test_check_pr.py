@@ -743,10 +743,21 @@ def _check(body):
 
 
 @pytest.fixture
-def body(tmp_path):
+def body(tmp_path, monkeypatch):
+    monkeypatch.setattr(check_pr, "NOTE_FORM_ON", True)
     path = tmp_path / "body.md"
     path.write_text(GOOD_BODY)        # no "Changelog:" line: the note form doesn't ask for one
     return path
+
+
+def test_while_the_switch_is_off_a_noted_head_and_a_stamp_commit_fail(repo, capsys):
+    assert check_pr.NOTE_FORM_ON is False
+    _note_pr(repo)
+    reviewed = _git(repo, "rev-parse", "pr").strip()
+    for _ in range(2):                       # the noted head, then a stamp commit on it
+        assert check_pr.main(["--base", "main", "--head", "pr"]) == 1
+        assert capsys.readouterr().out.strip() == check_pr.NOT_ON
+        _stamp_commit(repo, reviewed)
 
 
 def test_a_noted_pull_request_passes_and_may_fall_behind_main(repo, body, capsys):
