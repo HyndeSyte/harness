@@ -396,7 +396,7 @@ def _git(repo, *args):
 def _write(repo, files):
     for path, text in files.items():
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
-        (repo / path).write_text(text)
+        (repo / path).write_text(text, encoding="utf-8", newline="\n")
 
 
 @pytest.fixture
@@ -634,3 +634,271 @@ def test_the_secret_scan_is_required_to_stay_and_always_report():
     w = _workflows()
     w[tests] = w[tests].replace("      - name: Scan\n", "      - name: Scan\n        if: github.event_name == 'pull_request'\n")
     assert any("job secrets step" in p and "`if`" in p for p in check_pr.check_workflows(w))
+
+
+# -- change notes and the stamp (RELEASING.md "Change notes") ---------------------------
+
+NOTE = "bump: patch\n- Something he will notice.\n"
+VECTORS = json.loads((ROOT / "tests" / "fixtures" / "stamp-vectors.json").read_text(encoding="utf-8"))
+
+
+def test_a_note_is_a_bump_line_then_text():
+    assert check_pr.parse_note(NOTE) == ("patch", "- Something he will notice.")
+    assert check_pr.parse_note("bump: major\n\n- One.\n\n- Two.\n\n") == ("major", "- One.\n\n- Two.")
+    assert check_pr.parse_note("bump: minor\n" + "x" * 1488) == ("minor", "x" * 1488)   # 1,500 in all
+    for text, why in (("bump: minor\n" + "x" * 1489, "over 1500"), ("- x\n", "must start"),
+                      ("bump: huge\n- x\n", "must start"), ("bump: patch\n \n", "no text"),
+                      ("bump: patch\n- a \u2014 b\n", "em dash"), ("bump: patch\r\n- x\r\n", "Windows"),
+                      ("bump: patch\n# 9.9.9\n", "heading")):
+        with pytest.raises(check_pr.NoteError, match=why):
+            check_pr.parse_note(text)
+
+
+@pytest.mark.parametrize("vector", VECTORS["vectors"], ids=lambda v: v["name"])
+def test_the_stamp_gives_the_golden_vectors(vector):
+    files = {path: text.encode("utf-8") for path, text in {**VECTORS["base"], **vector["files"]}.items()
+             if text is not None}
+    if vector.get("refused"):
+        with pytest.raises(check_pr.StampError):
+            check_pr.stamp(files, files.get)
+    else:
+        want = {path: None if text is None else text.encode("utf-8") for path, text in vector["stamp"].items()}
+        assert check_pr.stamp(files, files.get) == want
+
+
+@pytest.mark.parametrize("app", ["harness", "cain", "keeper"])
+def test_every_apps_own_files_stamp(app):
+    # The stamp never edits a Dockerfile: an App stamps only once its Dockerfile has no version label.
+    files = {f"{app}/{f}": (ROOT / app / f).read_bytes().replace(b"\r\n", b"\n")
+             for f in ("config.yaml", "Dockerfile", "CHANGELOG.md")}
+    files[f"changes/{app}/x.md"] = NOTE.encode()
+    if b"io.hass.version" in files[f"{app}/Dockerfile"]:
+        with pytest.raises(check_pr.StampError, match="carries its own version label: change notes need the build"):
+            check_pr.stamp(files, files.get)
+    else:
+        assert sorted(check_pr.stamp(files, files.get)) == [f"{app}/CHANGELOG.md", f"{app}/config.yaml", f"changes/{app}/x.md"]
+
+
+def test_the_vectors_cover_both_outcomes_and_a_stamp_message_reads_back():
+    assert sum(1 for v in VECTORS["vectors"] if v.get("refused")) >= 10
+    assert sum(1 for v in VECTORS["vectors"] if "stamp" in v) >= 5
+    message = check_pr.stamp_message("a" * 40, "b" * 40)
+    assert message == f"Stamp versions from change notes\n\nReviewed-head: {'a' * 40}\nMain: {'b' * 40}\n"
+    assert check_pr.stamp_trailers(message.encode()) == ("a" * 40, "b" * 40)
+    for other in (message + "more\n", message.replace("Main", "main"), "x\n" + message, message[:-2] + "\n"):
+        assert check_pr.stamp_trailers(other.encode()) is None
+    assert check_pr.stamp_trailers(b"caf\xe9\n") is None
+
+
+def _notes(changed, new, old=None, on_main=()):
+    old = {"cain/config.yaml": cfg("0.4.5").encode(), "cain/CHANGELOG.md": log("0.4.5").encode(), **(old or {})}
+    new = {k: v.encode() if isinstance(v, str) else v for k, v in {**old, **new}.items()}
+    return check_pr.check_notes(changed, {"harness", "cain"}, old.get, new.get, set(on_main))
+
+
+def test_an_app_that_changed_needs_exactly_one_new_note():
+    note = "changes/cain/fix.md"
+    assert _notes(["cain/run.sh", note], {note: NOTE}) == []
+    assert _notes([note], {note: NOTE}) == []                                # a drill release: a note alone
+    assert _notes(["cain/tests/x.ts", "RELEASING.md"], {}) == []             # nothing shipped: no note
+    assert _notes(["cain/run.sh"], {}) == ["cain changed, so it needs one change note, changes/cain/<branch-slug>.md."]
+    two = _notes(["cain/run.sh", note, "changes/cain/more.md"], {note: NOTE, "changes/cain/more.md": NOTE})
+    assert two == ["cain has 2 new change notes; a pull request adds exactly one for an App."]
+    # A note for one App doesn't cover another.
+    assert len(_notes(["cain/run.sh", "harness/run.sh", note], {note: NOTE})) == 1
+    assert _notes(["repository.yaml"], {}) == ["repository.yaml changed, which ships from main, so it needs a change note."]
+    assert _notes(["repository.yaml", note], {note: NOTE}) == []
+
+
+def test_a_note_is_new_well_named_and_parses():
+    note = "changes/cain/fix.md"
+    assert "is on main" in _notes([note], {note: NOTE}, on_main=[note])[0]              # the name is taken
+    assert "is on main" in _notes([note], {note: NOTE + "- more\n"}, old={note: NOTE.encode()})[0]   # edited
+    assert "is on main" in _notes([note], {note: None}, old={note: NOTE.encode()})[0]   # deleted
+    for path in ("changes/lamp/fix.md", "changes/cain/Fix.md", "changes/fix.md", "changes/cain/a/fix.md"):
+        assert "isn't a change note" in _notes([path], {path: NOTE})[0]
+    assert _notes([note], {note: "bump: big\n- x\n"})[0].startswith(f"{note} must start with the line")
+    assert _notes([note], {note: b"bump: patch\n\xff\n"}) == [f"{note} isn't UTF-8."]
+
+
+def test_a_noted_change_leaves_the_version_and_the_changelog_alone():
+    note = "changes/cain/fix.md"
+    # Other lines of config.yaml, and the whole Dockerfile, are the change's own.
+    assert _notes(["cain/config.yaml", "cain/Dockerfile", note], {
+        note: NOTE, "cain/config.yaml": cfg("0.4.5") + "boot: auto\n", "cain/Dockerfile": "FROM x\n"}) == []
+    for path, text in (("cain/config.yaml", cfg("0.4.6")), ("cain/CHANGELOG.md", log("0.4.6", "0.4.5"))):
+        problems = _notes([path, note], {note: NOTE, path: text})
+        assert len(problems) == 1 and problems[0].startswith(path) and "must stay as main has it" in problems[0]
+
+
+def test_a_noted_change_cant_move_the_real_version_behind_an_unchanged_line():
+    # main's real version is the quoted key; its "version:" line is only text inside the name.
+    hidden = "name: 'x\nversion: \"0.4.5\"\n'\n\"version\": \"0.4.4\"\n"
+    note = "changes/cain/fix.md"
+    problems = _notes(["cain/config.yaml", note], {note: NOTE, "cain/config.yaml": cfg("0.4.5")},
+                      old={"cain/config.yaml": hidden.encode()})
+    assert len(problems) == 1 and "cain/config.yaml's version must stay" in problems[0]
+
+
+def test_todays_form_is_untouched_while_the_switch_is_off(repo, tmp_path, monkeypatch, capsys):
+    # A commit message that isn't UTF-8 passed on main, so it passes here; and nothing of the
+    # note form runs for a head that doesn't touch changes/.
+    def boom(*a):
+        raise AssertionError("the note form ran")
+
+    for name in ("merge_base", "entries", "note_form", "check_candidate"):
+        monkeypatch.setattr(check_pr, name, boom)
+    _write(repo, {"cain/run.sh": "echo hello\n", "cain/config.yaml": cfg("0.4.6"), "cain/CHANGELOG.md": log("0.4.6", "0.4.5")})
+    (tmp_path / "msg").write_bytes(b"caf\xe9\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q", "-F", str(tmp_path / "msg"))
+    assert b"\n\ncaf\xe9\n" in subprocess.run(["git", "cat-file", "commit", "pr"], cwd=repo, capture_output=True).stdout
+    body = tmp_path / "body.md"
+    body.write_text(marked(GOOD_BODY, check_pr.round_marker("Cain", "0.4.6", log("0.4.6", "0.4.5"))))
+    assert check_pr.main(["--base", "main", "--head", "pr", "--body-file", str(body)]) == 0
+
+
+def test_the_stamp_check_keeps_paths_apart_that_differ_only_in_a_line_end(repo):
+    def run(*args, data=None):
+        return subprocess.run(["git", *args], cwd=repo, input=data, capture_output=True, check=True).stdout.strip()
+
+    one, two = (run("hash-object", "-w", "--stdin", data=d) for d in (b"one\n", b"two\n"))
+
+    def commit(cr):
+        rows = b"".join(b"100644 blob " + sha + b"\t" + name + b"\0" for sha, name in ((cr, b"a\r"), (one, b"a\n")))
+        return run("commit-tree", run("mktree", "-z", data=rows).decode(), "-m", "x").decode()
+
+    parent, cand = commit(one), commit(two)
+    assert set(check_pr.entries(parent)) == {"a\r", "a\n"}
+    assert check_pr.check_stamp(parent, parent) == []
+    assert check_pr.check_stamp(parent, cand) == ["a\r isn't what the stamp gives: a stamp commit holds the stamp and nothing else."]
+
+
+def _note_pr(repo, files=None):
+    _commit(repo, {"cain/run.sh": "echo hello\n", "changes/cain/hello.md": NOTE, **(files or {})})
+
+
+def _stamp_commit(repo, reviewed, extra=None):
+    """What the link does at the head of the lane: one stamp commit on the checked-out head."""
+    main = _git(repo, "rev-parse", "main").strip()
+    for path, data in check_pr.stamp(check_pr.tree("HEAD"), lambda p: check_pr.blob("HEAD", p)).items():
+        (repo / path).unlink() if data is None else (repo / path).write_bytes(data)
+    _write(repo, extra or {})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", check_pr.stamp_message(reviewed, main))
+
+
+def _check(body):
+    return check_pr.main(["--base", "main", "--head", "pr", "--body-file", str(body)])
+
+
+@pytest.fixture
+def body(tmp_path, monkeypatch):
+    monkeypatch.setattr(check_pr, "NOTE_FORM_ON", True)
+    path = tmp_path / "body.md"
+    path.write_text(GOOD_BODY)        # no "Changelog:" line: the note form doesn't ask for one
+    return path
+
+
+def test_while_the_switch_is_off_a_noted_head_and_a_stamp_commit_fail(repo, capsys):
+    assert check_pr.NOTE_FORM_ON is False
+    _note_pr(repo)
+    reviewed = _git(repo, "rev-parse", "pr").strip()
+    for _ in range(2):                       # the noted head, then a stamp commit on it
+        assert check_pr.main(["--base", "main", "--head", "pr"]) == 1
+        assert capsys.readouterr().out.strip() == check_pr.NOT_ON
+        _stamp_commit(repo, reviewed)
+
+
+def test_a_noted_pull_request_passes_and_may_fall_behind_main(repo, body, capsys):
+    _note_pr(repo)
+    assert _check(body) == 0
+    assert "has its change note" in capsys.readouterr().out
+    # Another change lands first and takes the next Cain version: this head still passes as it is.
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, {"cain/config.yaml": cfg("0.4.6"), "cain/CHANGELOG.md": log("0.4.6", "0.4.5"),
+                   "cain/other.sh": "x\n"})
+    _git(repo, "checkout", "-q", "pr")
+    assert _check(body) == 0
+    # A note under a name main has by now does not.
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, {"changes/cain/hello.md": NOTE})
+    _git(repo, "checkout", "-q", "pr")
+    assert _check(body) == 1
+    assert "changes/cain/hello.md is on main" in capsys.readouterr().out
+
+
+def test_a_noted_pull_request_cant_also_step_the_version_or_skip_its_note(repo, body, capsys):
+    _note_pr(repo, {"cain/config.yaml": cfg("0.4.6"), "cain/CHANGELOG.md": log("0.4.6", "0.4.5")})
+    assert _check(body) == 1
+    out = capsys.readouterr().out
+    assert "cain/config.yaml's version must stay" in out and "cain/CHANGELOG.md must stay" in out
+    _commit(repo, {"cain/config.yaml": cfg("0.4.5"), "cain/CHANGELOG.md": log("0.4.5"), "harness/x.py": "x\n"})
+    assert _check(body) == 1
+    assert capsys.readouterr().out.strip() == "harness changed, so it needs one change note, changes/harness/<branch-slug>.md."
+
+
+def test_an_app_whose_dockerfile_carries_the_version_label_cant_use_notes(repo, body, capsys):
+    label = 'FROM x\nLABEL io.hass.version="0.4.5"\n'
+    _note_pr(repo, {"cain/Dockerfile": label})
+    reason = "cain: this App's Dockerfile carries its own version label: change notes need the build to supply the version first."
+    assert _check(body) == 1
+    assert capsys.readouterr().out.strip() == "The stamp would fail when this lands: " + reason
+    # A stamp commit over it is refused too, and never touches the Dockerfile.
+    reviewed = _git(repo, "rev-parse", "pr").strip()
+    _git(repo, "commit", "-q", "--allow-empty", "-m", check_pr.stamp_message(reviewed, _git(repo, "rev-parse", "main").strip()))
+    assert _check(body) == 1
+    assert "The stamp can't be computed: " + reason in capsys.readouterr().out
+
+
+def test_a_stamped_candidate_passes_only_as_exactly_the_stamp(repo, body, capsys):
+    _note_pr(repo)
+    reviewed = _git(repo, "rev-parse", "pr").strip()
+    _stamp_commit(repo, reviewed)
+    assert (repo / "cain/config.yaml").read_text() == cfg("0.4.6")
+    assert (repo / "cain/CHANGELOG.md").read_text() == "# Changelog\n\n## 0.4.6\n\n- Something he will notice.\n\n## 0.4.5\n\n- a change\n\n"
+    assert not (repo / "changes/cain/hello.md").exists()
+    assert _check(body) == 0
+    assert "exactly the stamp" in capsys.readouterr().out
+    stamped = _git(repo, "rev-parse", "pr").strip()
+    # Anything more in the stamp commit, or a stamped byte that differs, fails.
+    for extra, path in (({"cain/run.sh": "echo evil\n"}, "cain/run.sh"), ({"new.txt": "x\n"}, "new.txt"),
+                        ({"cain/config.yaml": cfg("0.4.7")}, "cain/config.yaml"),
+                        ({"cain/CHANGELOG.md": log("0.4.6", "0.4.5")}, "cain/CHANGELOG.md"),
+                        ({"changes/cain/hello.md": NOTE}, "changes/cain/hello.md")):
+        _git(repo, "reset", "-q", "--hard", reviewed)
+        _stamp_commit(repo, reviewed, extra)
+        assert _check(body) == 1
+        assert capsys.readouterr().out.strip() == f"{path} isn't what the stamp gives: a stamp commit holds the stamp and nothing else."
+    # A Reviewed-head that isn't in the candidate's history.
+    _git(repo, "reset", "-q", "--hard", reviewed)
+    _stamp_commit(repo, "0" * 40)
+    assert _check(body) == 1
+    assert "Reviewed-head isn't in its own history" in capsys.readouterr().out
+    # main moves after the stamp: the candidate is for an earlier main.
+    _git(repo, "reset", "-q", "--hard", stamped)
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, {"README.md": "main moved\n"})
+    _git(repo, "checkout", "-q", "pr")
+    assert _check(body) == 1
+    assert "stamp commit for an earlier main" in capsys.readouterr().out
+    # Caught up the lane's way: the reviewed head merged with main, then one stamp.
+    _git(repo, "reset", "-q", "--hard", reviewed)
+    _git(repo, "merge", "-q", "--no-edit", "main")
+    _stamp_commit(repo, reviewed)
+    assert _check(body) == 0
+
+
+def test_a_candidate_of_todays_form_or_with_nothing_to_stamp(repo, body, capsys):
+    # A change that ships nothing: the stamp commit changes no file, and passes.
+    _commit(repo, {"RELEASING.md": "words\n"})
+    reviewed = _git(repo, "rev-parse", "pr").strip()
+    _stamp_commit(repo, reviewed)
+    assert _check(body) == 0
+    # A shipped change without a note is not the lane's: the candidate fails on the note rule.
+    _git(repo, "reset", "-q", "--hard", reviewed)
+    _commit(repo, {"cain/run.sh": "echo hello\n", "cain/config.yaml": cfg("0.4.6"), "cain/CHANGELOG.md": log("0.4.6", "0.4.5")})
+    _stamp_commit(repo, reviewed)
+    capsys.readouterr()
+    assert _check(body) == 1
+    assert "cain changed, so it needs one change note" in capsys.readouterr().out
