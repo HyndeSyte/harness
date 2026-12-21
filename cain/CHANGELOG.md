@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.33.0
+
+- Groundwork for the new way changes are built and shipped, nothing you need to do or will notice yet. A change can now be measured before and while it is built: how much of it one outside review has to see, counting everything but tests and documents.
+- Cain's Build check can refuse a build that was not planned in pieces small enough for one review, and the check on every pull request learned the same measure. Both are off for now, so builds start and land exactly as they do today.
+
 ## 0.31.4
 
 - The second outside reviewer now has room to finish its answer on long reviews.

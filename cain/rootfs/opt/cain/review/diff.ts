@@ -316,3 +316,30 @@ export function readDiff(dir: string, base: string, head: string, o: { twoDot?: 
 }
 
 export const MAX_ROOM = LIMITS.body;
+
+// Size before build (Cain 0.33.0; RELEASING.md). The measure of everything in a diff that affects a release: each
+// file's text as diffBody builds it (index lines out, trailing whitespace off, one line break after it), in Unicode
+// code points, with only tests and documents (kindOf) left out. Lock, vendored and generated files count: no CI step
+// regenerates a generated file and compares it. No placeholder is applied, so the count depends on the diff alone.
+// check_pr.py's release_size is the same, written apart; both are tested against tests/fixtures/size-vectors.json.
+export const SIZE_LIMIT = 40_000;
+const points = (s: string) => s.length - (s.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g)?.length ?? 0);
+export function releaseSize(diff: string): number {
+  let n = 0;
+  for (const f of diffFiles(diff)) {
+    if (kindOf(f.path) !== "code") continue;
+    n += points(f.text.replace(/\s*$/, "").split("\n").filter((l) => !INDEX_LINE.test(l)).join("\n")) + 1;
+  }
+  return n;
+}
+
+// By hand: bun cain/rootfs/opt/cain/review/diff.ts size <base> <head> [checkout folder], from the merge base of the two.
+if (import.meta.main) {
+  const [cmd, base, head, dir] = process.argv.slice(2);
+  const g = cmd === "size" && base && head ? readDiff(dir ?? ".", base, head) : { ok: false as const, why: "usage: size <base> <head> [folder]" };
+  if (!g.ok) { console.error(g.why); process.exit(2); }
+  let n: number;
+  try { n = releaseSize(g.diff); } catch (e) { console.error(String((e as Error).message)); process.exit(2); }
+  console.log(`${n} characters that affect a release; one piece holds at most ${SIZE_LIMIT}${n > SIZE_LIMIT ? ": stack it" : ""}`);
+  process.exit(n > SIZE_LIMIT ? 1 : 0);
+}
