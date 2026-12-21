@@ -7,7 +7,7 @@ import {
   type Holds, type Plan, type Request, type Tree,
 } from "../rootfs/opt/cain/record/core.ts";
 import { createHmac } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { cycle, ensureStallKey, lentLines, readStallKey } from "../rootfs/opt/cain/record/main.ts";
 import { A, B, PENDING, T0, rig } from "./rig.ts";
 
@@ -193,18 +193,23 @@ describe("the stall check's mark", () => {
   test("the keeper makes its key once and reads it back each round; a cut-off or odd key file is made again", () => {
     const r = rig({ [P]: FREE });
     expect(readStallKey(r.cfg)).toBe("");
-    ensureStallKey(r.cfg);
+    expect(ensureStallKey(r.cfg)).toBe("made");
     const k = readStallKey(r.cfg);
     expect(k).toMatch(/^[0-9a-f]{64}$/);
-    ensureStallKey(r.cfg);
+    expect(ensureStallKey(r.cfg)).toBe("kept");
     expect(readStallKey(r.cfg)).toBe(k);
     for (const bad of ["", k.slice(0, 20), `${k}x\n`, k.toUpperCase(), " " + k]) {
       writeFileSync(r.cfg.stallKey!, bad);
       expect(readStallKey(r.cfg)).toBe("");
-      ensureStallKey(r.cfg);
+      expect(ensureStallKey(r.cfg)).toBe("remade");
       expect(readStallKey(r.cfg)).toMatch(/^[0-9a-f]{64}$/);
       expect(readStallKey(r.cfg)).not.toBe(k);
     }
+    // A path that isn't a plain file is never replaced.
+    rmSync(r.cfg.stallKey!);
+    mkdirSync(r.cfg.stallKey!);
+    expect(() => ensureStallKey(r.cfg)).toThrow("left as it is");
+    expect(lstatSync(r.cfg.stallKey!).isDirectory()).toBe(true);
   });
 });
 
@@ -229,20 +234,23 @@ describe("a held row and the stall check without its good mark", () => {
     r.inboxRaw("2.json", marked(stallReq("stall-20261111T081700-002", ops)));   // the test key, not the keeper's
     r.inboxRaw("3.json", marked({ ...stallReq("stall-20261111T081700-003", ops), from: A }, key));
     r.inbox(["4.json", { id: "stall-20261111T081700-004", from: A, ops: [note("P44")] }]);
+    r.inbox(["7.json", { id: "stall-20261111T081700-007", from: "cain", ops: [note("P44")] }]);
     r.inboxRaw("5.json", marked(stallReq("stall-20261111T081700-005", [note("P44", "caf\u00e9")]), key).replace("caf\u00e9", "caf\ufffd"));
     cycle(r.cfg);
     const log = r.log().filter((o) => o.id.startsWith("stall-"));
-    expect(log.map((o) => [o.id, o.state])).toEqual([1, 2, 3, 4, 5].map((n) => [`stall-20261111T081700-00${n}~${n}.json`, "rejected"]));
+    expect(log.map((o) => [o.id, o.state])).toEqual([1, 2, 3, 4, 5, 7].map((n) => [`stall-20261111T081700-00${n}~${n}.json`, "rejected"]));
     expect(log[0].reason).toContain("with no mark");
     expect(log[1].reason).toContain("mark doesn't hold");
     expect(openRow(r.upstream(P)!, "P44")).toBe(openRow(FREE, "P44"));
     expect(r.upstream("state/notes/P44.md")).toBeNull();
     expect(r.relayed()).not.toContain("stall check");
     expect(r.holds().P44).toMatchObject({ holder: "cain" });
-    // The check's own request with one of those ids still goes through afterwards.
+    // The check's own requests with those ids still go through afterwards.
     r.inboxRaw("6.json", marked(stallReq("stall-20261111T081700-001", ops), key));
+    r.inboxRaw("8.json", marked(stallReq("stall-20261111T081700-007", [note("P44")]), key));
     cycle(r.cfg);
     expect(r.states("stall-20261111T081700-001")).toEqual(["done"]);
+    expect(r.states("stall-20261111T081700-007")).toEqual(["done"]);
     expect(openRow(r.upstream(P)!, "P44")).toContain(`| ${STEP} | |`);
   }, 30_000);
 

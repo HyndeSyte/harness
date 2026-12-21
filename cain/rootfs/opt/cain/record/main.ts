@@ -10,7 +10,7 @@
 // Holds (who holds which item) are the keeper's own: its copy in /data is the one
 // that counts, and the record's state/holds.json is put back to it if it drifts.
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, chownSync, chmodSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, chownSync, chmodSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseRequest, plan, stallMark, STALL, STALL_ID, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
   COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
@@ -123,22 +123,39 @@ const KEY_TEXT = /^[0-9a-f]{64}\n?$/;
 export function readStallKey(cfg: Config): string {
   try {
     const f = stallKeyFile(cfg), st = lstatSync(f);
-    if (!st.isFile() || st.size > 65) return "";
+    // Root's alone: a key others could read is no key (Windows keeps no such bits).
+    if (!st.isFile() || st.size > 65 || (process.platform !== "win32" && (st.mode & 0o077) !== 0)) return "";
     const t = readFileSync(f, "utf8");
     return KEY_TEXT.test(t) ? t.trim() : "";
   } catch { return ""; }
 }
 // Made on the keeper's first start with this build: 32 random bytes as hex, root's alone, written whole
-// to a temporary file and renamed into place, so a start cut short never leaves half a key. One that
-// can't be read as a key is made again (no request could have been marked with it). Nothing is lent
-// until the same key is set as the record repository's STALL_CHECK_KEY secret and the check marks with it.
-export function ensureStallKey(cfg: Config) {
-  if (readStallKey(cfg)) return;
-  const f = stallKeyFile(cfg), tmp = `${f}.${process.pid}.new`;
+// to a temporary file and renamed into place, so a start cut short never leaves half a key. A file there
+// that reads cleanly but isn't a key (empty, cut off, anything else) is made again; no request could have
+// been marked with it. A file that can't be read at all is left as it is: a passing fault never rotates
+// the key. Returns what it did, for the log. Nothing is lent until the same key is set as the record
+// repository's STALL_CHECK_KEY secret and the check marks with it.
+export function ensureStallKey(cfg: Config): "kept" | "made" | "remade" {
+  if (readStallKey(cfg)) return "kept";
+  const f = stallKeyFile(cfg);
+  let there = false;
+  try {
+    const st = lstatSync(f);
+    there = true;
+    if (st.isFile() && st.size <= 65) readFileSync(f);   // throws on a read fault: then leave it
+    else if (!st.isFile()) throw new Error("its key path isn't a plain file; left as it is");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    there = false;
+  }
+  const tmp = `${f}.${process.pid}.new`;
   mkdirSync(dirname(f), { recursive: true });
   rmSync(tmp, { force: true });
   writeFileSync(tmp, randomBytes(32).toString("hex") + "\n", { mode: 0o600, flag: "wx" });
-  renameSync(tmp, f);
+  if (there) { renameSync(tmp, f); return "remade"; }
+  // None there: put it in place only if none appeared meanwhile, so two starts never swap keys.
+  try { linkSync(tmp, f); } finally { rmSync(tmp, { force: true }); }
+  return "made";
 }
 
 const jsonNames = (d: string) => readdirSync(d).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort();
@@ -162,11 +179,11 @@ function pending(cfg: Config): Pending[] {
     let keyed = false, logId: string | undefined;
     if (r.req && (r.req.from === "cain" || r.req.id.startsWith("cain-"))) r.error = "requests in inbox/ can't speak for Cain";
     else if (r.req?.kind === "note" && r.req.from !== "page") r.error = "notes come only from Dane's page";
-    else if (r.req && (r.req.from === STALL || STALL_ID.test(r.req.id))) {
+    if (r.req && (r.req.from === STALL || STALL_ID.test(r.req.id))) {
       // The stall check's name and its ids are its alone: without its good mark, rejected whole, and
       // logged under another id so the check's own request with that id still goes through.
       const m = body === undefined || !utf8 ? "bad" : stallMark(body, key, r.req.id, now);
-      if (m === "good" && r.req.from === STALL) keyed = true;
+      if (m === "good" && r.req.from === STALL && !r.error) keyed = true;
       else {
         r.error ??= m === "none" ? "the stall check's name or ids, with no mark: its requests carry one"
           : "its stall check mark doesn't hold: another key, changed bytes, or an id not its own from the last 36 hours";
@@ -775,7 +792,10 @@ if (import.meta.main) {
     log("no GitHub token in the add-on's options yet; the record keeper is waiting");
     while (true) await Bun.sleep(3_600_000);
   }
-  try { ensureStallKey(cfg); } catch (e) { log(`couldn't make the stall check's key: ${(e as Error).message}`); }
+  try {
+    const k = ensureStallKey(cfg);
+    if (k === "remade") log("the stall check's key file wasn't a key, so a new one was made: set it as STALL_CHECK_KEY again");
+  } catch (e) { log(`couldn't make the stall check's key: ${(e as Error).message}`); }
   log("keeping the record");
   await keep(cfg, { fullMs: Number(process.env.RECORD_INTERVAL_S ?? 60) * 1000, pollMs: Number(process.env.RECORD_POLL_MS ?? 2000) });
 }
