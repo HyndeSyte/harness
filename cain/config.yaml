@@ -122,7 +122,7 @@ schema:
   codex_monthly_runs: int(0,5000)
   review_round_cap: int(1,10)
   usage_reserve_percent: int(0,90)
-  review_rules: list(today|two-round)?
+  review_rules: list(today)?
   owner_user_id: match(^([0-9a-f]{32})?$)?
   notice_hook: password?
   pc_jobs_token: password?
