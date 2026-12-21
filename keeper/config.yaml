@@ -5,7 +5,7 @@
 # never manager), has no Home Assistant API access, no ingress, no page and no /share. Its HTTP
 # service (port 8097) is on Home Assistant's internal App network only, with no host port.
 name: Keeper
-version: "0.1.18"
+version: "0.2.0"
 slug: keeper
 description: >-
   Covers only the first 15 minutes after each App install: checks it and rolls
@@ -70,6 +70,9 @@ timeout: 20
 # phone test and the missed-heartbeat drill count for arming, with a log reminder a day before each is due.
 # drill_followups_open (0.1.14): true until the drill plan's follow-up items have landed; while true Keeper reads not
 # armed whatever its drills recorded. Set it false only once they have; it isn't in the drill records' binding.
+# report (0.2.0): each App's own report address on the internal network ("slug=host:port/path"; Harness answers
+# GET /report with its version, build id and a few counts). Keeper reads it each poll and writes what it sees to its
+# log. Read only: it registers, backs up, restores and stops nothing, and the App is not on the watch list.
 options:
   watch:
     - 0fcc2575_cain
@@ -84,6 +87,8 @@ options:
   hc_unique_keys: []
   drill_days: 14
   drill_followups_open: true
+  report:
+    - "0fcc2575_harness=0fcc2575-harness:8098/report"
 schema:
   watch:
     - match(^[a-z0-9_]{1,64}$)
@@ -101,3 +106,5 @@ schema:
     - match(^(done|deadman|[a-z0-9_]{1,64})=[0-9a-fA-F]{40}$)
   drill_days: int(1,14)?
   drill_followups_open: bool?
+  report:
+    - match(^[a-z0-9_]{1,64}=[A-Za-z0-9.-]{1,253}:[0-9]{1,5}(/[A-Za-z0-9._/-]{0,64})?$)

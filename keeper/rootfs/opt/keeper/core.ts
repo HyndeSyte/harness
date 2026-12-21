@@ -327,6 +327,8 @@ export interface Options {
   // recorded, so arming can't complete on the runbook alone. The owner sets it false once they have landed. Not in the
   // options' hash, so clearing it never drops the drill records.
   drill_followups_open: boolean;
+  // (0.2.0) slug -> "host:port/path": each App's own report, read and logged only (report.ts). Not in the options' hash.
+  report: Record<string, string>;
 }
 const s = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const pairs = (v: unknown): Record<string, string> => {
@@ -360,7 +362,7 @@ export function parseOptions(raw: unknown): Options {
   return {
     drill_days: Number.isInteger(days) && days >= 1 && days <= 14 ? days : DRILL_DAYS_DEFAULT,
     drill_followups_open: o.drill_followups_open !== false,
-    watch, health: pairs(o.health), tokens: pairs(o.tokens), hc_done: s(o.hc_done), hc_deadman: s(o.hc_deadman), hc_failed: parseAlerts(o.hc_failed),
+    watch, health: pairs(o.health), report: Object.fromEntries(Object.entries(pairs(o.report)).filter(([k]) => SLUG.test(k))), tokens: pairs(o.tokens), hc_done: s(o.hc_done), hc_deadman: s(o.hc_deadman), hc_failed: parseAlerts(o.hc_failed),
     health_grace_s: Number.isFinite(grace) && grace >= 0 && grace <= 900 ? Math.floor(grace) : DEFAULT_HEALTH_GRACE_S,
     ship_public_key: s(o.ship_public_key).replace(/\s+/g, ""),
     hc_unique_keys: Object.fromEntries(Object.entries(pairs(o.hc_unique_keys)).map(([k, v]) => [k, v.toLowerCase()]).filter(([k, v]) => (k === "done" || k === "deadman" || SLUG.test(k)) && /^[0-9a-f]{40}$/.test(v))),
