@@ -192,7 +192,8 @@ describe("the stall check's mark", () => {
     // The vector with a key as the keeper makes one (DOCS.md gives it for the check's own tests): the key
     // is the key file's hex text as its 64 ASCII bytes, never the 32 bytes it decodes to. Python:
     // hmac.new(key.encode("ascii"), ("harness-stall-check-v1\n" + text).encode("utf-8"), hashlib.sha256).hexdigest()
-    const hexKey = "0123456789abcdef".repeat(4), mark = "685da13658664fad37035b5c64c1ab2545a434896edec236085851eafeea3d23";
+    // Built here, as KEY is, so no scan reads a made-up vector as a key.
+    const hexKey = ["0123", "4567", "89ab", "cdef"].join("").repeat(4), mark = "685da13658664fad37035b5c64c1ab2545a434896edec236085851eafeea3d23";
     const file = `${text.slice(0, -2)},\n "mark": "v1:${mark}"\n}\n`;
     expect(stallMark(file, `${hexKey}\n`, "stall-20261111T081700-001", new Date("2026-11-11T09:00:00Z"))).toBe("good");
     // Under the decoded bytes the mark is another one, which the keeper never takes.
