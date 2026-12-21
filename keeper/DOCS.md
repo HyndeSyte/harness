@@ -1013,8 +1013,11 @@ until it is deleted, right after the check and at every start after an interrupt
 **Reading an App's report (0.2.0).** Harness (0.30.0 and later) answers `GET /report` with the version and build id
 it runs and a few counts: messages not sent yet, messages given up on, requests queued, error lines since it started,
 and sends or calendar writes with no known outcome. Keeper reads it on every poll and writes to its log, on a line
-starting `report:`, the version and build when they first show or change, a report that stops answering, a report
-whose version isn't the one Home Assistant has installed, and (at most once an hour) a count of trouble that rose.
+starting `report:`, the version and build when they first show or change, a changed status word, a report that
+stops answering, a report whose version isn't the one Home Assistant has installed, and (at most once an hour) a
+count of trouble that rose. Only a version, a build id of 16 hex digits, a status word and count names from fixed
+lists, and whole numbers are ever logged: a report with anything else in it, or over 8,192 bytes (counted as it
+arrives), is logged as `unreadable` and nothing of it is shown.
 That is all it does with it. It registers, backs up, restores, stops and pages nothing, it keeps nothing of it in its
 state, and Harness is not on the watch list: an install of Harness is still not checked or rolled back by Keeper.
 Empty the option to switch the reading off.

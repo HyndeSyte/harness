@@ -3,7 +3,7 @@
 ## 0.2.0
 
 - Keeper now reads what the calendar App (Harness, from 0.30.0) reports about itself: the version and build it runs, and a few counts, such as messages not sent yet and messages given up on.
-- It only reads and writes to its own log, on lines starting `report:`. It checks no install of Harness, rolls nothing back, stops nothing and pages nothing. Rolling back from these readings comes in a later version.
+- It only reads and writes to its own log, on lines starting `report:`. Only a version, a build id, a status word from a fixed list and counts are ever written there; a report holding anything else is logged as unreadable and none of it is shown. It checks no install of Harness, rolls nothing back, stops nothing and pages nothing. Rolling back from these readings comes in a later version.
 - Nothing for you to do. The new `report` option is filled in already; emptying it switches the reading off.
 
 ## 0.1.18
