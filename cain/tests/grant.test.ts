@@ -34,7 +34,7 @@ const OWN = { uid: process.getuid!(), gid: process.getgid!() };
 const grantRec = (key: string, rounds: number, over: Partial<GrantRec> = {}): GrantRec =>
   ({ id: `${key}+1${rounds}`, key, rounds, by: "owner", at: NOW.toISOString(), message: `1${rounds}`, reason: "The rollback keeper", item: "P46", pr: null, ...over });
 
-function runnerRig(o: { seat?: (i: SeatInput) => Promise<SeatAnswer> } = {}) {
+function runnerRig(o: { seat?: (i: SeatInput) => Promise<SeatAnswer>; now?: Date } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "grant-"));
   const cfg: RunnerConfig = { ...DEFAULTS, queueDir: join(dir, "q"), spendFile: join(dir, "spend.json"), healthFile: join(dir, "health.json"),
     termsFile: join(dir, "terms.txt"), recordQueue: join(dir, "record-queue"), relayFile: join(dir, "relay.queue"),
@@ -42,7 +42,8 @@ function runnerRig(o: { seat?: (i: SeatInput) => Promise<SeatAnswer> } = {}) {
   writeFileSync(cfg.termsFile, "# terms\nAcme Corp\n");
   const posted: DecisionRec[] = [];
   let seat = o.seat ?? answerWith("SERIOUS: the keeper can lose the way back");
-  const runner = new Runner(cfg, { seats: { gemini: async (i) => seat(i) }, now: () => NOW, rand: () => 0.5, log: () => {} });
+  const now = o.now ?? NOW;
+  const runner = new Runner(cfg, { seats: { gemini: async (i) => seat(i) }, now: () => now, rand: () => 0.5, log: () => {} });
   runner.writeSettings();
   const relays = () => existsSync(cfg.relayFile) ? readFileSync(cfg.relayFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l).text as string) : [];
   return { dir, cfg, runner, posted, relays, setSeat: (f: typeof seat) => { seat = f; },
@@ -176,7 +177,9 @@ describe("the runner honours an earlier grant, and holds again with no card", ()
 
 describe("the record for Cain shows the effective cap and the grants", () => {
   test("the relay's round line and review.sh status and spend", async () => {
-    const t = runnerRig();
+    // review.sh spend counts a change as open by the wall clock (a round in the last 30 days), so the rounds
+    // are run at today's time, not the fixed NOW, or this fails a month on. The grant keeps its Nov 21 date.
+    const t = runnerRig({ now: new Date() });
     await threeRounds(t);
     t.grant("pr-46", 2);
     t.runner.admitAndQueue(brief({ id: "k-4" }));
