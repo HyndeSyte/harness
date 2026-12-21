@@ -24,7 +24,8 @@ import { PartialDiff } from "./diff.ts";
 import { readDecided } from "../link/cap.ts";
 import { recordStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
-import { holdNext } from "./rounds.ts";
+import { holdNext, needNext } from "./rounds.ts";
+import { readClass, splitNext, type Next } from "./core.ts";
 
 export type RunnerConfig = {
   queueDir: string; spendFile: string; healthFile: string; termsFile: string; recordQueue: string; relayFile: string;
@@ -45,7 +46,7 @@ export type RunnerConfig = {
   // where the rounds are kept, where the runner writes the settings it really uses (for review.sh and
   // the Build hook), and the guard's log. Absent files: the cap and guard aren't kept (tests that queue directly).
   roundCap?: number; reservePercent?: number;
-  rules?: "today" | "two-round";     // Cain 0.32.0: the review rules in force (the App's review_rules option); absent: today's
+  rules?: "today" | "two-round";     // Cain 0.32.0: the App's review_rules option; absent: today's
   roundsFile?: string; settingsFile?: string; guardLog?: string; otherStartsFile?: string;
   // Cain 0.18.0: the owner's grants of extra rounds (grants.ts), written by the link on his tap only.
   // Absent: no grants count.
@@ -321,11 +322,12 @@ export class Runner {
   // The install-time self-check's finding (../capfiles.ts, main.ts): while set, the cap and guard are off,
   // so no brief is taken (fail closed) and no round is settled or decision card posted.
   capOff: string | null = null;
-  admitAndQueue(given: Brief): string | null {
+  admitAndQueue(given: Brief & Next): string | null {
     // Only a brief's own fields go in (Cain 0.18.1): a brief carrying anything else, earlier findings
     // included, is refused whole, so the findings a fix-only round sends are only ever the ones the
     // runner loads itself from its own record of the change's previous round (earlierFindings).
-    const c = checkBrief(given);
+    const s = splitNext(given, this.cfg.rules);            // two-round only: successor or close, kept with the round
+    const c = s.error ? { error: s.error } : checkBrief(s.j);
     if (!c.brief) return `not a brief: ${c.error}. Nothing was queued.`;
     const b = c.brief;
     const file = this.cfg.roundsFile;
@@ -333,8 +335,11 @@ export class Runner {
     if (this.capOff) return `the review cap's files aren't right (${this.capOff}), so no round can be counted: the App's alarm says so, and it's logged for a Build item. Nothing was queued.`;
     const rounds = readRounds(file);
     if (!rounds) return "the review rounds file (/data/review-rounds.json) can't be read, so no round can be counted: it's logged for a Build item. Nothing was queued.";
-    const a = admit(rounds, b, this.roundCap, this.grants(), this.cfg.tz, this.cfg.rules);
+    const a = admit(rounds, b, this.roundCap, this.grants(), this.cfg.tz);
     if (!a.ok) return a.why;
+    // Cain 0.32.0, two-round: the last round's brief names what a hold does next, exactly one of the two.
+    const last = this.cfg.rules === "two-round" && a.round >= a.cap;
+    if (last && !s.next?.close === !s.next?.successor) return needNext(a.key, a.round, a.cap);
     // A round id is one change's (Cain 0.18.1): an id already kept as a round of another change is refused,
     // so no round's record can stand for two changes and a fix-only round never reads another's findings.
     const other = Object.entries(rounds.changes).find(([k, c]) => k !== a.key && c.rounds.some((x) => x.id === b.id));
@@ -370,6 +375,7 @@ export class Runner {
     // The round is kept before the review is queued: a stop between the two counts a round that never
     // ran (fails safe), never runs one that wasn't counted.
     addRound(rounds, b, a, this.now().toISOString());
+    if (last) rounds.changes[a.key].rounds.at(-1)!.next = s.next;
     writeRounds(file, rounds);
     saveReview(this.cfg.queueDir, r);
     return null;
@@ -397,6 +403,8 @@ export class Runner {
   // could see only part of it (diff.ts PartialDiff, or the last round's serious findings not fitting whole) is reserved
   // and ends there: can't check, the change stays held.
   admitCutCheck(given: CutBrief): string | null {
+    // Cain 0.32.0: the two-round rules have no cut check.
+    if (this.cfg.rules === "two-round") return "refused: under the two-round rules a held change ends in its successor or a closure, so it has no cut check. Nothing was queued.";
     const c = checkCutBrief(given);
     if (!c.brief) return `not a cut check's brief: ${c.error}. Nothing was queued.`;
     const b = c.brief;
@@ -629,6 +637,7 @@ export class Runner {
     const rounds = readRounds(file);
     if (!rounds) { this.log(`the rounds file can't be read; review ${shownId(r)}'s round is settled next tick`); return; }
     this.heldOwed = [];                                // a line from an earlier try whose write failed is made again
+    this.holdRound = r.id;
     const rec = rounds.changes[r.change]?.rounds.find((x) => x.id === r.id);
     const serious = seriousLeft(r);
     if (rec) {
@@ -668,10 +677,11 @@ export class Runner {
     // Cain 0.19.1: no card to him (the owner's review rule, R-013): the change is held, and Cain tells him.
     // Relayed by the caller only after the rounds file holding the hold is written (heldOwed).
     this.heldOwed.push(`The review cap is reached for ${key}: ${d.lost ? "its last round was lost (it never produced a result)" : `its last round left ${d.serious} serious finding${d.serious === 1 ? "" : "s"}`}, so by his review rule it's held: no Ship card for it. Tell him in one line that it's held and why, with its Reviewed line, and ask him nothing about rounds, risk or cuts.`);
-    // Cain 0.32.0, the two-round rules: the hold keeps what it does next, and Cain hears it in the same line.
-    if (this.cfg.rules === "two-round") this.heldOwed[this.heldOwed.length - 1] += holdNext(rounds, key);
+    // Cain 0.32.0, two-round: the hold keeps what the round that caused it named, and Cain hears it.
+    if (this.cfg.rules === "two-round") this.heldOwed[this.heldOwed.length - 1] += holdNext(rounds, key, this.holdRound);
   }
   private heldOwed: string[] = [];
+  private holdRound = "";            // the round being settled or found lost, which a hold owed now is caused by
   private relayHeld(): void { for (const l of this.heldOwed.splice(0)) this.relay(l); }
   // A round counted at intake whose review never reached the queue (the runner stopped between the
   // two writes) is lost, found once at the runner's start: it still counts, Cain hears it named, and
@@ -689,6 +699,7 @@ export class Runner {
       for (const x of c.rounds) {
         if (x.done || x.blocked || x.state === "lost" || x.state === "answered" || existsReview(this.cfg.queueDir, x.id)) continue;
         x.state = "lost"; x.done = true;
+        this.holdRound = x.id;
         const n = countedRounds(rounds, key).findIndex((y) => y.id === x.id && y.key === key) + 1;
         lines.push(`Round ${n} of ${this.capFor(rounds, key)} for ${key} was lost: the review runner stopped before its review was queued, so it never ran. It still counts.`);
         this.owe(rounds, key, { topic: oneLine(c.topic ?? key, 120), item: null, pr: c.pr ?? null, serious: 0, finding: "", lost: true }, `round ${x.id}`);
@@ -797,6 +808,7 @@ export class Runner {
       // is not kept, and the seat stays blocked. Cain 0.31.2: kept at once, so the spend and the seat's state are
       // in the stored review whatever its caller does next.
       if (r.status === BLOCKED) { s.cost_usd += cost; r.cost_usd += cost; s.state = "blocked"; saveReview(this.cfg.queueDir, r); return; }
+      if (this.cfg.rules === "two-round" && !r.cut) a.findings = a.findings.map(readClass);   // "SERIOUS <class>:"
       // A fix-only round's finding a seat didn't mark counts as serious: it fails safe.
       if (r.round_kind === "fixes" || r.cut) a.findings = a.findings.map((f) => { const m = readMark(f); return m.severity ? m : { ...m, severity: "serious" as const }; });
       Object.assign(s, { state: "done", verdict: a.verdict, findings: a.findings, model: a.model, tokens: a.tokens,

@@ -3,18 +3,22 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLASS_TEST, SERIOUS_CLASSES, SEVERITY_TEST, checkBrief, outbound, privacyCheck, prompt, validateAnswer, type Brief, type Outbound } from "../rootfs/opt/cain/review/core.ts";
+import { BRIEF_FIELDS, CLASS_TEST, SERIOUS_CLASSES, SEVERITY_TEST, UNKNOWN_FIELD, checkBrief, parseBrief, privacyCheck, prompt, readClass, readMark, splitNext, validateAnswer,
+  type Brief, type Next, type Outbound } from "../rootfs/opt/cain/review/core.ts";
 import { configFromEnv } from "../rootfs/opt/cain/review/config.ts";
 import { DEFAULTS, Runner, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
-import { NO_NEXT, countedRounds, decisionOf, readRounds, writeRounds } from "../rootfs/opt/cain/review/rounds.ts";
+import { NO_NEXT, decisionOf, readRounds, writeRounds } from "../rootfs/opt/cain/review/rounds.ts";
 import type { SeatAnswer } from "../rootfs/opt/cain/review/seats/common.ts";
 
+type Given = Partial<Brief & Next>;
 const PRN = (n: number) => `https://github.com/HyndeSyte/harness/pull/${n}`;
-const brief = (over: Partial<Brief> = {}): Brief => ({ id: "two-a", topic: "The lane's states", question: "Is this sound?", body: "Keep each deadline.",
+const brief = (over: Given = {}): Brief & Next => ({ id: "two-a", topic: "The lane's states", question: "Is this sound?", body: "Keep each deadline.",
   needs_facts: false, consequential: false, seats: ["gemini"], pr: PRN(50), label: "core", ...over });
 const out = (over: Partial<Outbound> = {}): Outbound => ({ topic: "t", question: "q", body: "b", needs_facts: false, consequential: false, ...over });
+const marks = (problems: string[]) => validateAnswer({ verdict: "approve_with_changes", findings: problems.map((problem, i) => ({ rank: i + 1, problem, fix: "f" })) }).answer!.findings;
+const shown = (f: ReturnType<typeof marks>) => f.map((x) => [x.severity ?? "", x.cls ?? 0, x.problem]);
 
-function rig(rules?: "two-round", problem = "SERIOUS 1: a tap can be lost") {
+function rig(rules?: "two-round", problem = "SERIOUS: a tap can be lost") {
   const dir = mkdtempSync(join(tmpdir(), "two-"));
   const cfg: RunnerConfig = { ...DEFAULTS, queueDir: join(dir, "q"), spendFile: join(dir, "spend.json"), healthFile: join(dir, "health.json"),
     termsFile: join(dir, "terms.txt"), recordQueue: join(dir, "record-queue"), relayFile: join(dir, "relay.queue"),
@@ -24,33 +28,37 @@ function rig(rules?: "two-round", problem = "SERIOUS 1: a tap can be lost") {
   const seat = async (i: { brief: Outbound }): Promise<SeatAnswer> => { sent.push(i.brief);
     return { verdict: "approve_with_changes", findings: [{ rank: 1, problem, fix: "fix it" }], model: "m", cost_usd: 0.01 }; };
   const runner = new Runner(cfg, { seats: { gemini: seat }, now: () => new Date("2026-12-20T15:00:00Z"), rand: () => 0.5, log: () => {} });
-  return { cfg, sent, rounds: () => readRounds(cfg.roundsFile!)!,
-    go: async (b: Partial<Brief>) => { const why = runner.admitAndQueue(brief(b)); await runner.tick(); return why; },
-    held: (key: string) => (existsSync(cfg.relayFile) ? readFileSync(cfg.relayFile, "utf8").split("\n") : []).filter(Boolean)
-      .map((l) => JSON.parse(l).text as string).find((l) => l.includes(`The review cap is reached for ${key}`))! };
+  return { cfg, sent, runner, rounds: () => readRounds(cfg.roundsFile!)!,
+    go: async (b: Given) => { const why = runner.admitAndQueue(brief(b)); await runner.tick(); return why; },
+    kept: (id: string) => JSON.parse(readFileSync(join(cfg.queueDir, `${id}.json`), "utf8")),
+    held: () => (existsSync(cfg.relayFile) ? readFileSync(cfg.relayFile, "utf8").split("\n") : []).filter(Boolean)
+      .map((l) => JSON.parse(l).text as string).filter((l) => l.includes("The review cap is reached for pr-50")).pop()! };
 }
 
-test("off by default: three rounds as before, nothing named, today's prompt, and a hold with no successor or closure", async () => {
+test("off by default: today's cap, brief fields, refusal words, prompt and hold", async () => {
   expect(configFromEnv({})).toMatchObject({ rules: "today", roundCap: 3 });
   expect(configFromEnv({ REVIEW_RULES: "other" })).toMatchObject({ rules: "today", roundCap: 3 });
   expect(configFromEnv({ REVIEW_RULES: "two-round" })).toMatchObject({ rules: "two-round", roundCap: 2 });
   expect(configFromEnv({ REVIEW_RULES: "two-round", REVIEW_ROUND_CAP: "3" }).roundCap).toBe(3);   // a cap the option gives stays
   const t = rig();
   for (const id of ["off-1", "off-2"]) expect(await t.go({ id })).toBeNull();
-  expect(await t.go({ id: "off-3", successor: "claude/lane-two", second_of: "pr-9" })).toBeNull();   // read by no rule
+  expect(Object.keys(BRIEF_FIELDS)).not.toContain("successor");
+  for (const extra of [{ successor: "claude/lane-two" }, { close: "x" }]) {
+    expect(await t.go({ id: "off-3", ...extra })).toBe(`not a brief: ${UNKNOWN_FIELD}. Nothing was queued.`);
+    expect(parseBrief(JSON.stringify(brief(extra)))).toEqual({ error: UNKNOWN_FIELD });
+    expect(splitNext(brief(extra))).toEqual({ j: brief(extra) });   // nothing is taken off
+  }
+  expect(parseBrief(JSON.stringify(brief()))).toEqual(checkBrief(brief()));
+  expect(await t.go({ id: "off-3" })).toBeNull();
   const d = decisionOf(t.rounds(), "pr-50")!;
-  expect(d).toMatchObject({ round: 3, serious: 1 });
-  expect([d.successor, d.close, t.rounds().changes["pr-50"].rounds[2].next]).toEqual([undefined, undefined, undefined]);
-  expect(t.held("pr-50").endsWith("ask him nothing about rounds, risk or cuts.")).toBe(true);
+  expect([d.round, d.serious, "successor" in d, "close" in d]).toEqual([3, 1, false, false]);
+  expect(t.held().endsWith("ask him nothing about rounds, risk or cuts.")).toBe(true);
   expect(t.sent[0].rules).toBeUndefined();
-  const sys = prompt(t.sent[0], "reviewer").system;
-  expect(sys).toContain(SEVERITY_TEST);
-  expect(sys).not.toContain("six classes");
+  expect(prompt(t.sent[0], "reviewer").system).toContain(SEVERITY_TEST);
 });
 
 test("the six classes replace the serious list; the cause rule and the follow-up line stay word for word", () => {
   const [cause, , serious, follow] = SEVERITY_TEST.split("\n");
-  expect(cause.startsWith("A finding holds a piece only if this change itself causes it")).toBe(true);
   const lines = CLASS_TEST.split("\n");
   expect([lines[0], lines[lines.length - 1]]).toEqual([cause, follow]);
   expect(SERIOUS_CLASSES.length).toBe(6);
@@ -66,62 +74,80 @@ test("the six classes replace the serious list; the cause rule and the follow-up
   expect(prompt(cut, "reviewer")).toEqual(prompt({ ...cut, rules: undefined }, "reviewer"));
 });
 
-test("a serious mark's class is read off it; any other mark is read as before", () => {
-  const f = validateAnswer({ verdict: "approve_with_changes", findings: ["SERIOUS 5: another head can land", "[SERIOUS 2]: the key is logged",
-    "SERIOUS: a tap is lost", "FOLLOW-UP: wording", "SERIOUS 9: not a class", "Serious - 2 files are lost"].map((problem, i) => ({ rank: i + 1, problem, fix: "f" })) }).answer!.findings;
-  expect(f.map((x) => [x.severity, x.cls, x.problem])).toEqual([["serious", 5, "another head can land"], ["serious", 2, "the key is logged"],
-    ["serious", undefined, "a tap is lost"], ["follow-up", undefined, "wording"], [undefined, undefined, "SERIOUS 9: not a class"], ["serious", undefined, "2 files are lost"]]);
+test("today's parser is the one it was; only the runner under the two-round rules reads a class", async () => {
+  // The reviewer's two examples come first: unmarked before, so a fix-only round counted each as serious. Still so.
+  const f = marks(["SERIOUS 1: a tap is lost", "FOLLOW-UP 2: a tap is lost", "[SERIOUS 2]: a key is logged", "SERIOUS: plain", "FOLLOW-UP: wording", "Serious - 2 files are lost", "SERIOUS 9: no class"]);
+  expect(shown(f)).toEqual([["", 0, "SERIOUS 1: a tap is lost"], ["", 0, "FOLLOW-UP 2: a tap is lost"], ["", 0, "[SERIOUS 2]: a key is logged"],
+    ["serious", 0, "plain"], ["follow-up", 0, "wording"], ["serious", 0, "2 files are lost"], ["", 0, "SERIOUS 9: no class"]]);
+  expect(shown(f.map(readMark))).toEqual(shown(f));
+  // The class reader: a serious mark's class only, never a follow-up's, never a mark already read.
+  expect(shown(f.map(readClass))).toEqual([["serious", 1, "a tap is lost"], ["", 0, "FOLLOW-UP 2: a tap is lost"], ["serious", 2, "a key is logged"],
+    ["serious", 0, "plain"], ["follow-up", 0, "wording"], ["serious", 0, "2 files are lost"], ["", 0, "SERIOUS 9: no class"]]);
+  for (const rules of [undefined, "two-round"] as const) {
+    const t = rig(rules, "SERIOUS 1: a tap is lost");
+    await t.go({ id: "mk-1" });
+    expect(t.kept("mk-1").seats[0].findings[0]).toEqual(rules ? { rank: 1, problem: "a tap is lost", fix: "fix it", severity: "serious", cls: 1 }
+      : { rank: 1, problem: "SERIOUS 1: a tap is lost", fix: "fix it" });
+    const u = rig(rules, "FOLLOW-UP 2: a tap is lost");   // unmarked under both: a fix-only round counts it as serious
+    await u.go({ id: "fu-1" });
+    await u.go({ id: "fu-2", ...(rules ? { close: "no second try" } : {}) });
+    expect(u.rounds().changes["pr-50"].rounds[1].serious).toBe(1);
+  }
 });
 
-test("the last round's brief names what a hold does next, and a second version gets its own rounds, once", async () => {
+test("two-round: the last round's brief names what a hold does next, and the hold keeps and relays it", async () => {
   const t = rig("two-round");
-  expect(await t.go({ id: "sv-1" })).toBeNull();
+  expect(await t.go({ id: "sv-1", successor: "claude/too-early" })).toBeNull();   // not the last round: nothing is kept
+  expect(t.rounds().changes["pr-50"].rounds[0].next).toBeUndefined();
   expect(t.sent[0].rules).toBe("two-round");
   expect(await t.go({ id: "sv-2" })).toContain("last round for pr-50 (2 of 2)");
   expect(await t.go({ id: "sv-2", successor: "claude/lane-two", close: "no second try" })).toContain("exactly one of successor");
-  expect(countedRounds(t.rounds(), "pr-50").length).toBe(1);
+  expect(await t.go({ id: "sv-2", successor: "main" })).toContain("successor must be the branch");
+  for (const close of ["two\nlines", "   ", ` ${"x".repeat(161)} `, 5 as any]) expect(await t.go({ id: "sv-2", close })).toContain("close must be one line");
+  expect(t.rounds().changes["pr-50"].rounds.length).toBe(1);
   expect(await t.go({ id: "sv-2", successor: "claude/lane-two" })).toBeNull();
-  expect(decisionOf(t.rounds(), "pr-50")).toMatchObject({ round: 2, serious: 1, successor: "claude/lane-two" });
-  expect(t.held("pr-50")).toContain('Its second version starts now, in this same step: a Build on claude/lane-two, a different design, its briefs naming "second_of": "pr-50".');
+  const d = decisionOf(t.rounds(), "pr-50")!;
+  expect([d.round, d.serious, d.successor, "close" in d]).toEqual([2, 1, "claude/lane-two", false]);
+  expect(t.held().endsWith(" Its second version starts now, in this same step: a Build on claude/lane-two, a different design.")).toBe(true);
   expect(await t.go({ id: "sv-x", close: "x" })).toContain("has had 2 outside review rounds");
-  // The second version names the held change and counts from one again; no other change can take its place.
-  expect(await t.go({ id: "sv-3", pr: PRN(51), second_of: "pr-77" })).toContain("pr-77 is not one");
-  expect(await t.go({ id: "sv-3", pr: PRN(51), second_of: PRN(50) })).toBeNull();
-  expect(decisionOf(t.rounds(), "pr-50")!.taken).toBe("pr-51");
-  expect(await t.go({ id: "sv-y", pr: PRN(52), second_of: PRN(50) })).toContain("already has its second version");
-  // Its last round can only close: there is no third version.
-  expect(await t.go({ id: "sv-4", pr: PRN(51), successor: "claude/lane-three" })).toContain("since it is a second version");
-  expect(await t.go({ id: "sv-4", pr: PRN(51), close: "the lane can't be made safe this way" })).toBeNull();
-  const d = decisionOf(t.rounds(), "pr-51")!;
-  expect([d.round, d.close, d.successor]).toEqual([2, "the lane can't be made safe this way", undefined]);
-  expect(t.held("pr-51").endsWith("Its item closes now, in this same step, with its last brief's reason. Tell him in one line what he can't have and the nearest thing he can.")).toBe(true);
-  expect(await t.go({ id: "sv-5", pr: PRN(53), second_of: PRN(51) })).toContain("pr-51 is not one");
+  // The stored brief never carries the two fields, so the privacy check reads what it always did.
+  expect(Object.keys(t.kept("sv-2").brief).every((k) => Object.hasOwn(BRIEF_FIELDS, k))).toBe(true);
+  expect(privacyCheck(brief({ close: "fine" }), "Acme Corp\n")).toMatchObject({ ok: false });   // not a stored brief's field
+  expect(privacyCheck(brief(), "Acme Corp\n")).toEqual({ ok: true });
+  expect(privacyCheck(brief({ body: "It names Acme Corp." }), "Acme Corp\n")).toMatchObject({ ok: false });
+  expect(splitNext(brief({ close: " why " }), "two-round")).toEqual({ j: brief(), next: { close: "why" } });
+  expect(await t.go({ id: "sv-y", pr: PRN(51), second_of: "pr-50" } as any)).toBe(`not a brief: ${UNKNOWN_FIELD}. Nothing was queued.`);
+  // A closure: the reason is trimmed before it is checked, kept, and named in what Cain hears.
+  const k = rig("two-round");
+  await k.go({ id: "ck-1" });
+  expect(await k.go({ id: "ck-2", close: `  ${"x".repeat(160)}  ` })).toBeNull();
+  const e = decisionOf(k.rounds(), "pr-50")!;
+  expect([e.close, "successor" in e]).toEqual(["x".repeat(160), false]);
+  expect(k.held().endsWith(` Its item closes now, in this same step, with the reason its last brief gave: "${"x".repeat(160)}".`)).toBe(true);
 });
 
-test("a clean last round holds nothing, and a hold with nothing named still closes", async () => {
+test("two-round: a hold takes what the round that caused it named, never an earlier round's", async () => {
   const clean = rig("two-round", "FOLLOW-UP: wording");
   await clean.go({ id: "ok-1" });
   expect(await clean.go({ id: "ok-2", successor: "claude/other" })).toBeNull();
-  expect(decisionOf(clean.rounds(), "pr-50")).toBeNull();
-  const t = rig("two-round", "a finding with no mark");   // unmarked in a fix-only round: serious
+  expect(decisionOf(clean.rounds(), "pr-50")).toBeNull();   // a clean last round holds nothing
+  // Round 2 named a successor and held. A later round that named nothing is lost and holds again: the new hold is
+  // that round's, with no second version, and the other field is cleared, not inherited.
+  const t = rig("two-round");
   await t.go({ id: "nn-1" });
-  const r = t.rounds();   // a round kept before the rules were switched on
-  r.changes["pr-50"].rounds.push({ id: "nn-2", at: "2026-12-20T14:00:00Z", kind: "fixes", state: "started" });
+  await t.go({ id: "nn-2", successor: "claude/lane-two" });
+  const r = t.rounds();
+  expect(r.changes["pr-50"].decision).toMatchObject({ round: 2, successor: "claude/lane-two" });
+  r.changes["pr-50"].rounds.push({ id: "nn-3", at: "2026-12-20T16:00:00Z", kind: "fixes", state: "started" });
   writeRounds(t.cfg.roundsFile!, r);
-  await new Runner(t.cfg, { seats: {}, log: () => {} }).tick();   // a start finds it lost: it never ran
-  expect(decisionOf(t.rounds(), "pr-50")).toMatchObject({ round: 2, lost: true, close: NO_NEXT });
-  expect(t.held("pr-50").endsWith("with its last brief's reason.")).toBe(true);
+  await new Runner({ ...t.cfg, roundCap: 3 }, { seats: {}, log: () => {} }).tick();   // a start finds nn-3 lost: it never ran
+  const d = decisionOf(t.rounds(), "pr-50")!;
+  expect([d.round, d.lost, d.close, "successor" in d]).toEqual([3, true, NO_NEXT, false]);
+  expect(t.held().endsWith(" Its last round named neither a second version nor a reason to close, so its item closes now, in this same step.")).toBe(true);
 });
 
-test("the new brief fields are checked and stay on the Pi, and the privacy check works as before", () => {
-  expect(checkBrief({ ...brief(), successor: "claude/lane-two" }).brief!.successor).toBe("claude/lane-two");
-  expect(checkBrief({ ...brief(), successor: "main" }).error).toContain("successor must be the branch");
-  expect(checkBrief({ ...brief(), close: "two\nlines" }).error).toContain("close must be one line");
-  expect(checkBrief({ ...brief(), close: "x".repeat(161) }).error).toContain("close must be one line");
-  expect(checkBrief({ ...brief(), second_of: "Not A Key" }).error).toContain("second_of must be");
-  expect(checkBrief({ ...brief(), next: "x" }).error).toContain("a field that isn't allowed");
-  expect(Object.keys(outbound(brief({ close: "the reason", second_of: "pr-9" }))).sort()).toEqual(["body", "consequential", "needs_facts", "question", "topic"]);
-  expect(privacyCheck(brief({ close: "fine" }), "Acme Corp\n")).toEqual({ ok: true });
-  expect(privacyCheck(brief({ body: "It names Acme Corp.", close: "fine" }), "Acme Corp\n")).toMatchObject({ ok: false });
-  expect(privacyCheck(brief(), null)).toMatchObject({ ok: false });   // no list: nothing goes out
+test("two-round: a held change has no cut check; today's is untouched", () => {
+  const cutBrief = { id: "cut-1", pr: PRN(50), cut: "x", cut_head: "a".repeat(40) } as any;
+  expect(rig("two-round").runner.admitCutCheck(cutBrief)).toBe("refused: under the two-round rules a held change ends in its successor or a closure, so it has no cut check. Nothing was queued.");
+  expect(rig().runner.admitCutCheck(cutBrief)).not.toContain("two-round");
 });

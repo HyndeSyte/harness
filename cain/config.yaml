@@ -70,7 +70,6 @@ timeout: 30
 # review_round_cap: outside review rounds a change may have (the owner's rule: 3). The runner keeps it;
 # Cain's own user can't change it. usage_reserve_percent: the usage guard's reserve floor, a share of
 # the week's plan allowance and of each review seat's monthly cap that "other" work may not spend.
-# review_rules (0.32.0): today (as before) or two-round (DOCS). Set review_round_cap to 2 with two-round.
 # keeper_url, keeper_token (0.19.0): the keeper App (keeper/ in this repo) on Home Assistant's internal
 # network, and Cain's own token there (the same token as the keeper's tokens entry for this App, at
 # least 16 characters). The probe gives the keeper its verdict on an install of Cain with it, and the

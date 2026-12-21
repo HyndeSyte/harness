@@ -631,13 +631,16 @@ drills and the conditions). The cap is the option
 card in the link's `/data/link/review-decisions.json`.
 
 The two-round rules (0.32.0) are off until the option `review_rules` is set to `two-round` (it starts at
-`today`: nothing changes). They are one full round and one fix-only round, so set `review_round_cap` to 2
-with it: the cap stays what that option says. On, only six classes of finding are serious (data loss,
-privacy leak, wrong outward action, a silent failure that leads to one of those, the wrong change landing
-or installing, a stuck landing or install), and the reviewers mark each serious finding with its class. The
-last round's brief names what a hold does next, a second version's branch or the reason the item closes,
-and the runner keeps no hold without one of the two. A second version counts its own rounds, once, and its
-hold can only close its item.
+`today`: a brief, a finding's mark and the cut check are read exactly as before). Do not set it yet: one
+second version per held change is enforced by the follow-up piece, which binds the successor to trusted pull
+request and branch identity and stores that lineage apart from the hold decisions, and `two-round` must not
+be switched on before that piece lands. Set `review_round_cap` to 2 with it (one full round, one fix-only
+round): the cap stays what that option says. On, only six classes of finding are serious, and the reviewers
+mark each with its class. The last round's brief names `successor` (a second version's branch) or `close`
+(the one-line reason the item closes); a hold keeps what the round that caused it named, or a closure if it
+named nothing, and Cain is told which. A held change has no cut check. `review.sh` and Cain's instructions
+don't carry the two fields yet (the follow-up piece adds them), so switched on early, every last round is
+refused.
 
 Since the second round of fixes in 0.16.0:
 - Your tap on that card is written to disk first, and the card counts as answered only once it is.

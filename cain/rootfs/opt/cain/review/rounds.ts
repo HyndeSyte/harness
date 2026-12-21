@@ -26,16 +26,15 @@
 // decision is the one that counts, and the earlier ones are kept under `past`.
 import { chmodSync, chownSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { changeKeyOf, keyOfRef, type Brief, type RoundKind, type Rules } from "./core.ts";
+import { changeKeyOf, keyOfRef, type Brief, type Next, type RoundKind } from "./core.ts";
 import { grantsFor, grantedRounds, grantWords, type GrantRec, type Grants } from "./grants.ts";
 
 export const DEFAULT_ROUND_CAP = 3;
 // Cain 0.32.0, the two-round rules (off until the App's review_rules option says two-round): the last round's brief
-// names what a hold does next, a second version's branch or the reason its item closes, and no hold is kept without
-// one of the two. A second version counts its own rounds, once, and its hold can only close.
+// names what a hold does next. One second version per held change is not enforced here: the follow-up piece's.
 export const TWO_ROUND_CAP = 2;
-export type Next = { successor?: string; close?: string };
 export const NO_NEXT = "held after its last round, with no second version named";
+export const needNext = (key: string, n: number, cap: number) => `refused: this is the last round for ${key} (${n} of ${cap}), and its brief says what a hold does next: exactly one of successor (a second version's branch, claude/<slug>) or close (the one-line reason its item closes). Nothing was queued.`;
 export const ROUNDS_FORMAT = 1;
 
 export type RoundState = "started" | "answered" | "lost";
@@ -47,7 +46,7 @@ export type DecisionRec = {
   topic: string; finding: string; item: string | null; pr: string | null;
   state: "owed" | "posted"; at: string; message?: string; tries?: number;
   lost?: boolean;                    // the cap's last round never produced a result (round 2)
-  successor?: string; close?: string; taken?: string;   // 0.32.0: what this hold does next; the change that took its second version
+  successor?: string; close?: string;   // 0.32.0, the two-round rules: what this hold does next, exactly one of the two
 };
 // cut (Cain 0.26.0): the change's one cut check (cut.ts), reserved before it is queued; there is never a second. Review
 // round 1: the reservation holds all the job is built from (the claim, the last round's id, the pull request, the label),
@@ -107,12 +106,12 @@ export function decisionOf(r: Rounds, key: string): DecisionRec | null {
   return best;
 }
 
-export type Admit = { ok: true; key: string; round: number; kind: RoundKind; links: string[]; cap: number; granted: GrantRec[]; next?: Next; second_of?: string } | { ok: false; why: string };
+export type Admit = { ok: true; key: string; round: number; kind: RoundKind; links: string[]; cap: number; granted: GrantRec[] } | { ok: false; why: string };
 
 // Whether a brief may be a new round, and which: the rules A and C of the cap, before anything is
 // queued. The reason is plain, names the count and the rule, and is what review.sh prints.
 // grants (0.18.0): the owner's grants, read by the caller (null when they can't be read: none count).
-export function admit(r: Rounds, b: Brief, base: number, grants: Grants | null = null, tz?: string, rules?: Rules): Admit {
+export function admit(r: Rounds, b: Brief, base: number, grants: Grants | null = null, tz?: string): Admit {
   const key = changeKeyOf(b);
   if (!key) return { ok: false, why: "a brief names the change it reviews: pr for a pull request, or change (a stable key) for a plan or document. Nothing was queued." };
   const links: string[] = [];
@@ -138,36 +137,20 @@ export function admit(r: Rounds, b: Brief, base: number, grants: Grants | null =
     return { ok: false, why: `refused: ${key} has had ${n} round${n === 1 ? "" : "s"} already, so this one is a fix-only round: leave round_kind out or set it to fixes, and list only the fixes. Nothing was queued.` };
   if (kind === "fixes" && n === 0)
     return { ok: false, why: `refused: ${key} has had no round yet, so there's nothing to check fixes against: its first round is full. Nothing was queued.` };
-  if (rules !== "two-round") return { ok: true, key, round: n + 1, kind, links, cap, granted };
-  // A second version: a hold has this group as its taker, or this brief names a hold whose second version is untaken.
-  const group = groupOf(view, key);
-  let second = Object.values(view.changes).some((c) => c.decision?.taken && group.includes(c.decision.taken)), of: string | undefined;
-  if (b.second_of !== undefined && !second) {
-    const held = keyOfRef(b.second_of), d = held ? decisionOf(view, held) : null;
-    if (!held || !d?.successor || groupOf(view, held).includes(key))
-      return { ok: false, why: `refused: second_of names a change whose hold named a second version, and ${held ?? "that"} is not one. Nothing was queued.` };
-    if (d.taken) return { ok: false, why: `refused: ${held} already has its second version, and it gets one, once. Nothing was queued.` };
-    second = true; of = held;
-  }
-  let next: Next | undefined;
-  if (n + 1 >= cap) {
-    if (!b.close === !b.successor || (second && !b.close))
-      return { ok: false, why: `refused: this is the last round for ${key} (${n + 1} of ${cap}), and its brief says what a hold does next: ${second
-        ? "close, the one-line reason its item closes, and no successor, since it is a second version."
-        : "exactly one of successor (a second version's branch, claude/<slug>) or close (the one-line reason its item closes)."} Nothing was queued.` };
-    next = b.successor ? { successor: b.successor } : { close: b.close! };
-  }
-  return { ok: true, key, round: n + 1, kind, links, cap, granted, ...(next ? { next } : {}), ...(of ? { second_of: of } : {}) };
+  return { ok: true, key, round: n + 1, kind, links, cap, granted };
 }
-// A new hold under the two-round rules keeps what it does next: what the newest round's brief named, or else a closure.
-// Returns what Cain hears with it.
-export function holdNext(r: Rounds, key: string): string {
+
+// A new hold under the two-round rules keeps what the round that caused it (id) named, and only that round's; one
+// that named nothing closes the item. Returns what Cain hears with it.
+export function holdNext(r: Rounds, key: string, id: string): string {
   const d = decisionOf(r, key);
   if (!d) return "";
-  Object.assign(d, countedRounds(r, key).reverse().find((x) => x.next)?.next ?? { close: NO_NEXT });
-  if (d.successor) return ` Its second version starts now, in this same step: a Build on ${d.successor}, a different design, its briefs naming "second_of": "${key}".`;
-  const group = groupOf(r, key), second = Object.values(r.changes).some((c) => c.decision?.taken && group.includes(c.decision.taken));
-  return ` Its item closes now, in this same step, with its last brief's reason.${second ? " Tell him in one line what he can't have and the nearest thing he can." : ""}`;
+  const next = countedRounds(r, key).find((x) => x.id === id)?.next;
+  delete d.successor; delete d.close;
+  if (next?.successor) d.successor = next.successor; else d.close = next?.close ?? NO_NEXT;
+  if (d.successor) return ` Its second version starts now, in this same step: a Build on ${d.successor}, a different design.`;
+  return next?.close ? ` Its item closes now, in this same step, with the reason its last brief gave: "${d.close}".`
+    : " Its last round named neither a second version nor a reason to close, so its item closes now, in this same step.";
 }
 
 // Kept once the review is queued.
@@ -176,8 +159,7 @@ export function addRound(r: Rounds, b: Brief, a: Extract<Admit, { ok: true }>, a
   if (a.links.length) c.links = [...new Set([...(c.links ?? []), ...a.links])];
   if (b.pr) c.pr = b.pr;
   c.topic = b.topic;
-  if (a.second_of) decisionOf(r, a.second_of)!.taken = a.key;
-  c.rounds.push({ id: b.id, at, kind: a.kind, state: "started", ...(b.head ? { head: b.head } : {}), ...(a.next ? { next: a.next } : {}) });
+  c.rounds.push({ id: b.id, at, kind: a.kind, state: "started", ...(b.head ? { head: b.head } : {}) });
 }
 
 export function roundById(r: Rounds, key: string, id: string): RoundRec | null {

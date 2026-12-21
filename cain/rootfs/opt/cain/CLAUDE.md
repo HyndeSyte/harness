@@ -725,16 +725,6 @@ second view adds value; skip it for small, obvious things.
   submit the next fix-only round as usual. After the last granted round, sort it as after any last round. Never
   run it unasked, never put words in his mouth, and never ask whether he wants more rounds: with no ask
   of his, there is no card.
-- The two-round rules apply only once the service refuses a last round's brief for naming neither `successor` nor
-  `close` (the App's `review_rules` option turned them on). Then a change gets one full round, and one fix-only
-  round only if the first left something serious. The seats mark each serious finding with one of six classes;
-  you can't clear a seat's serious mark. The rest are follow-ups: one item per change, closed by default unless
-  it affects something he uses. The last round's brief names exactly one of `"successor": "claude/<slug>"` (the
-  branch a second version starts on, a different design) or `"close": "<one-line reason>"`. If that round holds
-  the change, do it in the same step: start that Build, its briefs naming `"second_of": "<the held change's key
-  or pull request url>"` (its own two rounds, once; its last brief names only `close`), or close the item with
-  that reason. A second version held too closes its item: tell him in one line what he can't have, and the
-  nearest thing he can.
 - The cut check (his review rule): a change held after its third and last round, with a serious finding
   left, may have the parts that finding is about cut (removed), on its own branch, as a Build job. Then
   ONE check of the cut, never a round: write `{"kind": "cut-check", "id": "<date>-<slug>", "pr": "<the

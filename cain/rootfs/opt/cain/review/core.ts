@@ -19,7 +19,6 @@ export const VERDICTS: Verdict[] = ["approve", "approve_with_changes", "reject"]
 // severity (Cain 0.16.0): a finding's mark, by the owner's test (SEVERITY_TEST); every round asks for it since
 // 0.21.0, and only a fix-only round's findings are counted by it.
 export type Severity = "serious" | "follow-up";
-// cls (Cain 0.32.0, the two-round rules): which of the six serious classes (CLASS_TEST) the seat marked it as.
 export type Finding = { rank: number; problem: string; fix: string; severity?: Severity; cls?: number };
 export type Answer = { verdict: Verdict; findings: Finding[] };
 
@@ -31,8 +30,6 @@ export type Brief = {
   // pr), an earlier change key or pull request this one replaces (its rounds carry over), the round's kind,
   // the PENDING item the cap's decision card is filed under, and the work's label for the usage guard.
   change?: string; supersedes?: string; round_kind?: RoundKind; item?: string; label?: Label;
-  // Cain 0.32.0, kept on the Pi: what a hold by this round does next, and the held change this is the second version of.
-  successor?: string; close?: string; second_of?: string;
 };
 export type RoundKind = "full" | "fixes";
 export const LABELS = ["core", "commitment", "necessary-fix", "other"] as const;
@@ -50,9 +47,7 @@ export const BRIEF_FIELDS = {
   id: "local", topic: "text", question: "text", body: "text",
   needs_facts: "flag", consequential: "flag", seats: "local", pr: "local", head: "local",
   change: "local", supersedes: "local", round_kind: "local", item: "local", label: "local",
-  successor: "local", close: "local", second_of: "local",
 } as const;
-export const SUCCESSOR = /^claude\/[a-z0-9][a-z0-9-]{1,60}$/;
 export const CHANGE_KEY = /^[a-z0-9][a-z0-9-]{2,63}$/;
 export const ITEM_ID = /^P\d{1,4}$/i;
 export const REVIEW_PR = /^https:\/\/github\.com\/hyndesyte\/harness\/pull\/[1-9][0-9]*$/i;
@@ -71,6 +66,26 @@ export function parseBrief(raw: string): { brief?: Brief; error?: string } {
   let j: any;
   try { j = JSON.parse(raw); } catch { return { error: "not JSON" }; }
   return checkBrief(j);
+}
+// Cain 0.32.0, the two-round rules only: what a last round's brief says a hold does next. The runner takes it off
+// before the brief's own check and keeps it with the round, never in the stored brief. Under today's rules nothing is
+// taken off. review.sh and the inbox don't carry the two fields yet: that is the follow-up piece's.
+export type Next = { successor?: string; close?: string };
+export const SUCCESSOR = /^claude\/[a-z0-9][a-z0-9-]{1,60}$/;
+export function splitNext(j: any, rules?: Rules): { j: any; next?: Next; error?: string } {
+  if (rules !== "two-round" || !j || typeof j !== "object" || Array.isArray(j)) return { j };
+  const { successor, close, ...rest } = j;
+  const next: Next = {};
+  if (successor !== undefined) {
+    if (typeof successor !== "string" || !SUCCESSOR.test(successor)) return { j, error: "successor must be the branch a second version starts on: claude/<slug>" };
+    next.successor = successor;
+  }
+  if (close !== undefined) {
+    const c = typeof close === "string" ? close.trim() : "";
+    if (!c || c.length > 160 || /[\r\n]/.test(c)) return { j, error: "close must be one line, at most 160 characters: why the item closes" };
+    next.close = c;
+  }
+  return { j: rest, next };
 }
 
 // The one check for a brief, whether Cain just wrote it or it was read back from
@@ -101,12 +116,6 @@ export function checkBrief(j: any): { brief?: Brief; error?: string } {
     return { error: "supersedes must be the earlier change key or pull request address this one replaces" };
   if (j.round_kind !== undefined && j.round_kind !== "full" && j.round_kind !== "fixes")
     return { error: "round_kind must be full or fixes" };
-  if (j.successor !== undefined && (typeof j.successor !== "string" || !SUCCESSOR.test(j.successor)))
-    return { error: "successor must be the branch a second version starts on: claude/<slug>" };
-  if (j.close !== undefined && (typeof j.close !== "string" || !j.close.trim() || j.close.length > 160 || /[\r\n]/.test(j.close)))
-    return { error: "close must be one line, at most 160 characters: why the item closes" };
-  if (j.second_of !== undefined && (typeof j.second_of !== "string" || !(CHANGE_KEY.test(j.second_of) || REVIEW_PR.test(j.second_of))))
-    return { error: "second_of must be the held change's key or pull request address" };
   if (j.item !== undefined && (typeof j.item !== "string" || !ITEM_ID.test(j.item)))
     return { error: "item must be a PENDING id like P08" };
   if (j.label !== undefined && !LABELS.includes(j.label))
@@ -121,7 +130,6 @@ export function checkBrief(j: any): { brief?: Brief; error?: string } {
   if (j.round_kind !== undefined) brief.round_kind = j.round_kind;
   if (j.item !== undefined) brief.item = j.item.toUpperCase();
   if (j.label !== undefined) brief.label = j.label;
-  for (const k of ["successor", "close", "second_of"] as const) if (j[k] !== undefined) brief[k] = j[k].trim();
   return { brief };
 }
 
@@ -459,7 +467,6 @@ export function validateAnswer(x: unknown, lenient = false): { answer?: Answer; 
     const problem = (mark ? f.problem.slice(mark[0].length) : f.problem).trim() || f.problem.trim();
     const one: Finding = { rank, problem: problem.slice(0, MAX_TEXT), fix: f.fix.trim().slice(0, MAX_TEXT) };
     if (mark) one.severity = /^serious$/i.test(mark[1]) ? "serious" : "follow-up";
-    if (mark?.[2] && one.severity === "serious") one.cls = Number(mark[2]);
     findings.push(one);
   }
   findings.sort((a, b) => a.rank - b.rank);
@@ -471,8 +478,7 @@ export function validateAnswer(x: unknown, lenient = false): { answer?: Answer; 
 export type Role = "reviewer" | "facts" | "stand-in" | "facts-stand-in";
 
 // A finding's mark (Cain 0.16.0; every round since 0.21.0): SERIOUS: or FOLLOW-UP: at the start of its problem.
-// Cain 0.32.0: a serious mark may carry its class, "SERIOUS 3:".
-const MARK = /^\s*\**\s*\[?\s*(serious|follow[- ]?up)(?:[\s#-]*([1-6]))?\s*\]?\s*\**\s*[:.\-]\s*/i;
+const MARK = /^\s*\**\s*\[?\s*(serious|follow[- ]?up)\s*\]?\s*\**\s*[:.\-]\s*/i;
 // A finding's mark, read off its problem if a seat's answer didn't come through validateAnswer.
 export function readMark(f: Finding): Finding {
   if (f.severity) return f;
@@ -527,6 +533,13 @@ export const SERIOUS_CLASSES = [
 export const CLASS_TEST = [CAUSE_RULE, "", "A finding is serious, fixed before it ships, only if in ordinary use it is one of these six classes:",
   ...SERIOUS_CLASSES.map((c, i) => `${i + 1}. ${c}`), FOLLOW_UPS].join("\n");
 const MARK_CLASS = "Mark every finding: start its problem with \"SERIOUS <class number>:\" (1 to 6, from the list below) or \"FOLLOW-UP:\", by the owner's test below.";
+// A serious mark with its class (cls), "SERIOUS 3:", which today's parser leaves unmarked. The runner reads it off a
+// seat's answer under the two-round rules only; a class is never read off a follow-up mark.
+const CLASS_MARK = /^\s*\**\s*\[?\s*serious[\s#-]*([1-6])\s*\]?\s*\**\s*[:.\-]\s*/i;
+export function readClass(f: Finding): Finding {
+  const m = f.severity ? null : CLASS_MARK.exec(f.problem);
+  return m ? { ...f, severity: "serious", cls: Number(m[1]), problem: f.problem.slice(m[0].length).trim() || f.problem } : f;
+}
 // A cut check keeps today's test.
 export function prompt(b: Outbound, role: Role): { system: string; user: string } {
   const p = promptToday(b, role);
