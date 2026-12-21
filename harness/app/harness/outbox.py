@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import approvals, choices, render
+from . import approvals, choices, outward, render
 from .cain_relay import SEND_DEADLINE_S
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .chat import ChatError
@@ -208,6 +208,14 @@ def _head(text: str) -> str:
     return _plain(SENTENCE_END.split(first)[0]).strip()
 
 
+def _note(rec, key: str, state: str, ref=None) -> None:
+    """One line in the outward record that can never raise in place of, or mask, what the send itself did."""
+    try:
+        rec.note(key, state, "message", ref)
+    except Exception as e:                   # noqa: BLE001: the record is never why a send fails
+        log.error("the outward record couldn't note a send (%s)", type(e).__name__)
+
+
 class Outbox:
     def __init__(self, ledger: Ledger, api, *, sleep: Callable[[float], None] = time.sleep,
                  tz: str = "America/New_York"):
@@ -220,6 +228,7 @@ class Outbox:
         # made (attempt token -> when), so a wall clock step can't lapse a live send or keep a dead one; a mark from
         # another run is taken back at the start anyway, and one with no reading here falls back to the ledger's time.
         self._inflight: dict[str, float] = {}
+        self.record = None               # 0.29.0: the outward record (outward.py), set at the start; None: none kept
 
     # Twentieth round: the fixed card for a refusal: fixed words only, no quoted message and nothing the model or a
     # calendar wrote, checked in tests against every label the link knows (refused_spans), so it can't be refused.
@@ -489,6 +498,22 @@ class Outbox:
         base = self.ledger.get_meta(f"outbox_op:{row['id']}") or f"outbox-{row['id']}-{row['created_at']}"
         n = self._resends(row)
         return f"{base}-again{n}" if n else base
+
+    def _mark(self, row) -> str | None:
+        """0.29.0, round 1 of #282's review: the key of a row's send in the outward record (outward.py). Not the link's
+        operation id (_op): that is made of the row id, its queueing time and per-row or per-proposal counters, all of
+        which a rewound ledger can give again to a different message. This is the random token minted with the row
+        when it was queued and stored in it, so the same row queued again after a rewind matches its line and a new
+        row never does; a part sent again on purpose (_resend) adds its count, so it is never taken as already sent.
+        A row with no token (queued by an earlier version) isn't recorded: None."""
+        try:
+            token = row["token"]
+        except (IndexError, KeyError):
+            return None
+        if not isinstance(token, str) or not token:
+            return None
+        n = self._resends(row)
+        return f"outbox-{token}-again{n}" if n else f"outbox-{token}"
 
     def _resend(self, row, why: str) -> None:
         """Round 1 of #117's review: a part of his words the link can't confirm (409: it lost its record of the
@@ -818,11 +843,12 @@ class Outbox:
                 school_rule.posting(self.ledger, binds)
             except Exception as e:           # noqa: BLE001: its buttons then run out from their queueing, as before
                 log.warning("couldn't restart the school-runs card's expiry: %s", type(e).__name__)
+        mark = self._mark(row)               # its key in the outward record (0.29.0)
         try:
             # One operation, one id at the link across every retry, though the text may gain its
             # "Delayed" line: the row and when it was written (unique even if the database is new).
             mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds),
-                                op=self._op(row), after=lead)
+                                op=self._op(row), after=lead, mark=mark)
         except ChatError as e:
             if row["kind"] == "quote" and e.code == 409:
                 # Round 1 of #117's review: the link can't say whether this part of his words went. It is never
@@ -856,7 +882,8 @@ class Outbox:
                 self.ledger.event("link_refused_card", {"outbox": row["id"], "labels": labels[:5],
                                                         "said": e.description[:200], "template": bool(templated)})
             try:
-                mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds), after=lead)
+                mid = self._deliver(row["chat_id"], text, buttons, row["kind"], self._expires(binds), after=lead,
+                                    mark=mark)
             except ChatError as e2:
                 again = refused_labels(e2)
                 if not again or templated:
@@ -872,7 +899,7 @@ class Outbox:
                                                             "second": True})
                 try:
                     mid = self._deliver(row["chat_id"], render.fit(self._template(row)), buttons, row["kind"],
-                                        self._expires(binds), after=lead)
+                                        self._expires(binds), after=lead, mark=mark)
                 except ChatError as e3:
                     self._failed(row, e3, attempt)
                     return False
@@ -1005,7 +1032,43 @@ class Outbox:
             return []
 
     def _deliver(self, chat_id: int, text: str, buttons, kind: str | None = None,
-                 expires: str | None = None, op: str | None = None, after=None) -> int:
+                 expires: str | None = None, op: str | None = None, after=None, mark: str | None = None) -> int:
+        """0.29.0: a row's send is noted in the outward record (outward.py) under `mark` (Outbox._mark: the row's own
+        random token, never the link's operation id), before it goes and with its outcome. A row the record already
+        shows sent is not sent again: its message id is answered from the record, as the link would for a repeated
+        operation. With no mark nothing is recorded or skipped. The record never changes what the send does: any
+        failure of its own is swallowed and logged in fixed words, and the send's own error always reaches the caller
+        unchanged."""
+        rec = self.record if mark else None
+        if rec is None:
+            return self._post(chat_id, text, buttons, kind, expires, op, after)
+        try:
+            was, mid = rec.done(mark)
+        except Exception as e:               # noqa: BLE001: not proof either way; it is sent as normal
+            log.error("the outward record couldn't be read for a send (%s): it goes", type(e).__name__)
+            was = False
+        if was:
+            log.warning("a message was already sent, by the outward record: not sent again")
+            return mid
+        _note(rec, mark, "pending")
+        try:
+            mid = self._post(chat_id, text, buttons, kind, expires, op, after)
+        except BaseException as e:
+            try:
+                refused = (isinstance(e, ChatError) and not getattr(e, "retryable", True)
+                           and getattr(e, "code", None) != 409)
+            except Exception:                # noqa: BLE001: a property that raises: taken as not refused
+                refused = False
+            _note(rec, mark, "refused" if refused else "unknown")
+            raise
+        if outward.message_id(mid):
+            _note(rec, mark, "done", mid)
+        else:                                # sent, but with no id to show for it: never "done" in the record
+            _note(rec, mark, "unknown")
+        return mid
+
+    def _post(self, chat_id: int, text: str, buttons, kind: str | None = None,
+              expires: str | None = None, op: str | None = None, after=None) -> int:
         lapse = {"expires": expires} if expires else {}
         # Harness 0.27.1: what the card is (choices.card_role, from what its buttons do), for Cain's link to keep with
         # the message; his site's Needs you lists only the cards that ask him to choose (Cain 0.27.5).
