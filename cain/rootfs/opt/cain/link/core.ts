@@ -5168,6 +5168,8 @@ export class Link {
       if (now === "clear") { drop(); return "left"; }                // never greyed (its edit didn't land), or back already
       // Only some of them still there, or some on again: not put back safely. Kept, so the stuck-card notice reaches him.
       if (now === "mixed") throw new Error("its greyed buttons changed meanwhile, so they can't be put back safely");
+      // Put back only on exactly the tree the grey left; any other change keeps it greyed, and the notice reaches him.
+      if (!stillGreyed(comps, e)) throw new Error("its greyed buttons changed meanwhile, so they can't be put back safely");
       // Right before the edit: no stop begun, and no tap's answer changed the card since the read.
       if (this.stopping || this.editsOf(id) !== seen) return "skip";
       this.edited(id);

@@ -937,31 +937,39 @@ describe("review round 1 of PR 284: the restore un-greys what Discord shows now"
     { type: 1, components: [{ type: 2, style: 1, label: "Apply", custom_id: "k:a:1", emoji: { name: "✅" } }, { type: 2, style: 2, label: "Leave it", custom_id: "k:c:1" }] },
     { type: 1, components: [{ type: 3, custom_id: "k:s:1", placeholder: "Pick", options: [{ label: "One", value: "1" }, { label: "Two", value: "2" }] }] },
   ];
-  // Review round 2 of PR 284: an open card whose greyed ids are all still there and still off gets them back, whatever
-  // else on it changed meanwhile (that stays as Discord shows it now); a closed one stays as it is.
+  // Review round 2 of PR 284, cut: an open card whose tree changed in any way while greyed (a label, an emoji, an
+  // option, its text) is never edited; it stays greyed, its entry is kept, and the stuck line reaches him.
   const changes: [string, (c: any[]) => void][] = [
     ["label", (c) => { c[0].components[1].label = "Leave it as is"; }],
     ["emoji", (c) => { c[0].components[0].emoji = { name: "👍" }; }],
     ["options", (c) => { c[1].components[0].options.push({ label: "Three", value: "3" }); }],
     ["text display", (c) => { c.unshift({ type: 10, content: "Moved to Thursday." }); }],
+    ["two labels swapped, their ids kept", (c) => { const [a, b] = c[0].components; [a.label, b.label] = [b.label, a.label]; }],
   ];
-  const on = (c: any[]) => c.flatMap((r: any) => r.components ?? []).filter((b: any) => b.custom_id).map((b: any) => [b.custom_id, b.disabled === true]);
+  const stays = async (change: (c: any[]) => void) => {
+    const w = world();
+    const id = custom(w, rowsOf(), "Move the dentist to Thursday?");
+    const s = w.r.state();
+    s.messages[id].q = { q: "Move the dentist to Thursday?" } as any;
+    w.r.setState(s);
+    await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
+    const now = copy(w.r.msg(id).components);
+    change(now);
+    w.r.posted[id].components = copy(now);
+    const n = patches(w, id).length;
+    const link = w.r.restart();
+    expect(await link.unpauseCards()).toBe(0);
+    expect(patches(w, id).length).toBe(n);                           // not edited
+    expect(w.r.msg(id).components).toEqual(now);                     // stays greyed, the change as Discord shows it
+    expect(Object.keys(w.mem.file)).toEqual([id]);                   // kept
+    w.r.later(PAUSE_STUCK_MS);
+    await link.unpauseCards();
+    expect(w.r.cards().filter((m: any) => /greyed for Cain's restart/.test(String(m.content))).length).toBe(1);
+    expect(patches(w, id).length).toBe(n);                           // still never edited
+    expect(w.mem.file).toEqual({});
+  };
   for (const [what, change] of changes) {
-    test(`an open card whose ${what} changed while greyed gets its buttons back, the change kept`, async () => {
-      const w = world();
-      const id = custom(w, rowsOf());
-      await w.r.link.pauseCards("stop", PAUSE_STOP_MS);
-      const now = copy(w.r.msg(id).components);
-      change(now);
-      w.r.posted[id].components = copy(now);
-      expect(await w.r.restart().unpauseCards()).toBe(1);
-      const back = w.r.msg(id).components;
-      expect(on(back)).toEqual([["k:a:1", false], ["k:c:1", false], ["k:s:1", false]]);
-      const want = copy(now);
-      change(rowsOf());                                                // the change itself stays as Discord shows it now
-      expect(JSON.stringify(back).replace(/,"disabled":true/g, "")).toBe(JSON.stringify(want).replace(/,"disabled":true/g, ""));
-      expect(w.mem.file).toEqual({});
-    });
+    test(`an open card whose ${what} changed while greyed stays greyed, its entry kept, and he is told after the stuck bound`, () => stays(change));
     test(`a closed card whose ${what} changed while greyed stays as it is`, async () => {
       const w = world();
       const id = custom(w, rowsOf());

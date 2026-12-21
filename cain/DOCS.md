@@ -117,8 +117,8 @@ its own.
   Stop and Turn back on are never greyed and always work. Tapping Ship on an update of
   Cain greys them right then; if no restart follows, they come back within about 2
   minutes, or at once when the Ship run doesn't start. A card answered, closed or that
-  lost its buttons meanwhile stays as it is; one still open whose words or button looks
-  changed gets its buttons back, those changes kept. A card whose buttons can't be put
+  lost its buttons meanwhile stays as it is; one still open that changed in any way
+  meanwhile stays greyed and is named to you as a stuck card. A card whose buttons can't be put
   back within 30 minutes is named to you in one line and stays as it is. Link buttons, which only open a page, stay as they are.
 
 ## Words that reach you
