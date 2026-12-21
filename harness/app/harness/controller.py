@@ -3357,6 +3357,14 @@ class Controller:
             self._undo_handover(h, str(m["id"]))
             return
         text, flags, reply_to = self._discord_words(m, msgs, owner)
+        if reply_to and self.mail_dates is not None:
+            # 0.28.10: his words on a live Family card from his mail are decided there, from his whole reply: "it's for
+            # me" is his Leave it, a plain yes his Apply (checked against his calendars), anything else changes
+            # nothing. A change Cain built from those words is never applied.
+            got = self.mail_dates.on_words(reply_to, text)
+            if got is not None:
+                h.finish(*got)
+                return
         later = mine.index(m) if m in mine else 0            # his messages after it, newest first
         if age > FRESH_S:
             flags.append("late")                             # his tap is the go, not the handover
