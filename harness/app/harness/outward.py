@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -30,15 +31,29 @@ RECENT_S = 86400             # unsettled() counts only what was noted this recen
 READS = frozenset({"GET", "HEAD", "PROPFIND", "REPORT"})
 OPEN = ("pending", "unknown")
 STATES = ("pending", "done", "refused", "unknown")
+KINDS = ("message", "google", "caldav")
+MAX_ID = 2 ** 63 - 1          # the largest whole number SQLite holds
+
+
+def message_id(v: Any) -> bool:
+    """A real message id: a whole number above zero that the ledger's column can hold."""
+    return type(v) is int and 0 < v <= MAX_ID
 
 
 def _whole(line: Any) -> bool:
-    """A whole record of this format: every field of the right sort, checked before anything is used."""
-    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v == v   # noqa: E731
-    ref = line.get("ref") if isinstance(line, dict) else None
-    return (isinstance(line, dict) and line.get("f") == FORMAT and num(line.get("at"))
-            and isinstance(line.get("key"), str) and bool(line["key"]) and isinstance(line.get("kind"), str)
-            and line.get("state") in STATES and (ref is None or (isinstance(ref, int) and not isinstance(ref, bool))))
+    """A whole record of this format, checked before anything is indexed: the exact format id (a bool is not 1),
+    a finite time, a key, a known kind and state, and the reference its state allows: a message's id on done
+    and nothing otherwise; a calendar answer's HTTP status on done or refused and nothing otherwise."""
+    if type(line) is not dict or type(line.get("f")) is not int or line["f"] != FORMAT:
+        return False
+    at, ref, state = line.get("at"), line.get("ref"), line.get("state")
+    if type(at) not in (int, float) or not math.isfinite(at) or type(line.get("key")) is not str or not line["key"]:
+        return False
+    if line.get("kind") not in KINDS or state not in STATES:
+        return False
+    if line["kind"] == "message":
+        return message_id(ref) if state == "done" else ref is None
+    return (type(ref) is int and 100 <= ref <= 599) if state in ("done", "refused") else ref is None
 
 
 def _newer(line: Any) -> bool:
@@ -112,6 +127,9 @@ class Record:
         line = {"f": FORMAT, "at": int(self.now()), "key": key, "kind": kind, "state": state}
         if ref is not None:
             line["ref"] = ref
+        if not _whole(line):                 # never written or indexed: it wouldn't be read back
+            self.errors += 1
+            return
         with self._lock:
             self._last[key] = line
             try:
@@ -123,13 +141,12 @@ class Record:
                 self._failed("written", e)
 
     def done(self, key: str) -> tuple[bool, Any]:
-        """(True, the message id) when that key's newest line says done with a real message id (a whole number
-        above zero). Anything less is not proof it was sent: the send then goes as normal."""
+        """(True, the message id) when that key's newest whole line is a message's, done, with a real message id.
+        Anything less is not proof it was sent: the send then goes as normal."""
         with self._lock:
             line = self._last.get(key)
-        ref = line.get("ref") if line else None
-        sent = bool(line) and line["state"] == "done" and isinstance(ref, int) and not isinstance(ref, bool) and ref > 0
-        return (True, ref) if sent else (False, None)
+        sent = bool(line) and line["kind"] == "message" and line["state"] == "done" and message_id(line.get("ref"))
+        return (True, line["ref"]) if sent else (False, None)
 
     def unsettled(self) -> int:
         """Actions noted within the last day whose outcome isn't known."""

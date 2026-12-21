@@ -291,3 +291,83 @@ def test_a_stale_tidy_file_is_removed_and_the_report_counts_what_cannot_be_read(
     r = report.Reporter()
     r.record = rec
     assert r.report()["invariants"]["record_errors"] == 1
+
+
+# -- fix round 2: every field is checked before a line is indexed -------------------------------------
+
+def raw(**over):
+    line = {"f": 1, "at": 1_800_000_000, "key": "k", "kind": "message", "state": "done", "ref": 5}
+    line.update(over)
+    return (json.dumps({k: v for k, v in line.items() if v != "absent"}) + "\n").encode()
+
+
+def loaded(tmp_path, *data):
+    path = tmp_path / outward.NAME
+    path.write_bytes(b"".join(data))
+    return outward.Record(str(path), Now())
+
+
+def test_an_unknown_kind_is_never_sent_already(tmp_path):
+    rec = loaded(tmp_path, raw(kind="telegram"))
+    assert rec.done("k") == (False, None) and rec.malformed == 1
+
+
+def test_a_boolean_format_id_is_not_format_one(tmp_path):
+    rec = loaded(tmp_path, raw(f=True), raw(key="j", f=1.0))
+    assert rec.done("k") == (False, None) and rec.done("j") == (False, None) and rec.malformed == 2
+
+
+def test_a_time_that_is_not_finite_is_malformed(tmp_path):
+    lines = [b'{"f":1,"at":%s,"key":"k%d","kind":"message","state":"done","ref":5}\n' % (v, i)
+             for i, v in enumerate([b"Infinity", b"-Infinity", b"NaN", b"1e999"])]
+    rec = loaded(tmp_path, *lines)
+    assert rec.malformed == 4 and all(rec.done(f"k{i}") == (False, None) for i in range(4))
+
+
+def test_a_message_id_past_what_the_records_can_hold_is_malformed_and_the_send_settles(ledger, tmp_path):
+    rid = enqueue(ledger, "settles")
+    key = f"outbox-{rid}-{ledger.outbox_row(rid)['created_at']}"
+    bot, ob = FakeBot(), None
+    ob = Outbox(ledger, bot, sleep=lambda s: None)
+    ob.record = loaded(tmp_path, raw(key=key, ref=2 ** 63), raw(key="top", ref=2 ** 63 - 1))
+    assert ob.record.malformed == 1 and ob.record.done(key) == (False, None)
+    assert ob.record.done("top") == (True, 2 ** 63 - 1)          # the largest id the records hold is fine
+    assert ob.flush() == 1 and ledger.outbox_row(rid)["state"] == "sent" and bot.texts() == ["settles"]
+
+
+@pytest.mark.parametrize("over", [
+    {"ref": "absent"}, {"ref": 0}, {"ref": -1}, {"ref": None}, {"ref": True}, {"ref": 5.0},     # a done message with no real id
+    {"state": "pending", "ref": 5}, {"state": "unknown", "ref": 5}, {"state": "refused", "ref": 5},   # a message id only on done
+    {"kind": "google", "ref": "absent"}, {"kind": "google", "ref": 99}, {"kind": "caldav", "ref": 600},   # a calendar answer is a status
+    {"kind": "google", "state": "pending", "ref": 200}])
+def test_a_reference_that_does_not_fit_its_state_makes_the_line_malformed(tmp_path, over):
+    rec = loaded(tmp_path, raw(**over))
+    assert rec.malformed == 1 and rec.done("k") == (False, None) and rec.unsettled() == 0     # counted, never indexed
+
+
+def test_done_accepts_only_messages(tmp_path):
+    rec = loaded(tmp_path, raw(kind="google", ref=200), raw(key="c", kind="caldav", ref=201))
+    assert rec.malformed == 0 and rec.done("k") == (False, None) and rec.done("c") == (False, None)
+
+
+@pytest.mark.parametrize("bad", [{"ref": 0}, {"ref": "absent"}, {"ref": 2 ** 63}, {"kind": "other"}, {"f": True},
+                                 {"state": "sent"}, {"at": "now"}])
+def test_an_invalid_done_line_after_a_valid_one_leaves_the_valid_one_in_force(tmp_path, bad):
+    rec = loaded(tmp_path, raw(ref=501), raw(**bad), b"\xff not text\n")
+    assert rec.done("k") == (True, 501) and rec.malformed == 2
+
+
+def test_harness_never_writes_a_line_it_would_not_read_back(ledger, tmp_path):
+    path = tmp_path / outward.NAME
+    rec = outward.Record(str(path), Now())
+    rec.note("k", "done", "message", 0)                          # refused by the writer: counted, not written, not indexed
+    rec.note("k2", "done", "telegram", 5)
+    assert rec.errors == 2 and not path.exists() and rec.done("k") == (False, None)
+    bot = FakeBot()
+    bot.next_message_id = -1                                     # the chat answers with message id 0
+    enqueue(ledger, "no id")
+    ob = Outbox(ledger, bot, sleep=lambda s: None)
+    ob.record = rec
+    ob.flush()
+    assert bot.texts() == ["no id"] and [x["state"] for x in lines(path)] == ["pending", "unknown"]
+    assert outward.Record(str(path), Now()).malformed == 0

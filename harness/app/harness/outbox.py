@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import approvals, choices, render
+from . import approvals, choices, outward, render
 from .cain_relay import SEND_DEADLINE_S
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .chat import ChatError
@@ -1026,7 +1026,10 @@ class Outbox:
             refused = isinstance(e, ChatError) and not e.retryable and e.code != 409
             rec.note(key, "refused" if refused else "unknown", "message")
             raise
-        rec.note(key, "done", "message", mid)
+        if outward.message_id(mid):
+            rec.note(key, "done", "message", mid)
+        else:                                # sent, but with no id to show for it: never "done" in the record
+            rec.note(key, "unknown", "message")
         return mid
 
     def _post(self, chat_id: int, text: str, buttons, kind: str | None = None,
