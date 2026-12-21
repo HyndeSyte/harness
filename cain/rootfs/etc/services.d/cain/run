@@ -87,8 +87,21 @@ run_id=""
 # took is kept for the stop drills ($EPOCHREALTIME at the trap's start).
 start_id="$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -cd '0-9a-f' | head -c 16)"
 stop_asked() { timeout 6 bun "$OPT/probe/main.ts" stop-asked "${run_id:-}" "${start_id:-}" "${EPOCHREALTIME:-}" >/dev/null 2>&1 || true; }
-trap 'term_caught=1; stop_asked; trap - TERM; kill -TERM $$' TERM
+# Cain 0.34.1: the same stop goes on to the link at once, first, so it greys the open cards' buttons (at most 2.5 seconds,
+# beside stop_asked) before it exits; on its own the link would hear of the stop only at s6's very end, 3 seconds before
+# the kill. link_loop is the link's loop below (its pid, once started); the loop passes the TERM to the link and waits.
+link_loop=""
+link_stop() { [ -z "${link_loop:-}" ] || kill -TERM "$link_loop" 2>/dev/null || true; }
+# PR 284 review round 2: bg_wait's child (bg_pid) gets the TERM too, right after the link, so no unstick.sh, watch.sh
+# or probe call is left running once this script ends.
+bg_pid=""
+bg_stop() { [ -z "${bg_pid:-}" ] || kill -TERM "$bg_pid" 2>/dev/null || true; }
+trap 'term_caught=1; link_stop; bg_stop; stop_asked; trap - TERM; kill -TERM $$' TERM
 nap() { sleep "$1" & wait $! 2>/dev/null || true; }
+# A long step of the main loop, waited for as nap is, so a TERM runs the trap at once (Cain 0.34.1).
+bg_wait() { local rc=0; "$@" & bg_pid=$!; wait "$bg_pid" || rc=$?; bg_pid=""; return "$rc"; }
+# An output file of a main loop step, made empty first; one that can't be made is said in the log (the step then can't run).
+out_file() { : > "$1" 2>/dev/null || bashio::log.warning "Couldn't create a work file in ${TMPDIR:-/run/cain/root-tmp} for the main loop"; }
 
 relay() { printf '%s\n' "$(jq -cn --arg t "$1" '{text: $t}')" >> /data/relay.queue; }
 # Each failed try of the switch reaches Dane from root (notice.sh; C1 second review: the first
@@ -555,8 +568,21 @@ if [ "$mode" != none ] && [ -z "$held" ] && session_up; then with_session; fi
   # Keeper 0.1.15: the link's wait for Keeper's acceptance, outside the hook (keeper_accept_min, 1 to 15, default 5)
   KEEPER_ACCEPT_MIN="$(bashio::config 'keeper_accept_min' 2>/dev/null || true)"; [ "$KEEPER_ACCEPT_MIN" = "null" ] && KEEPER_ACCEPT_MIN=""
   export KEEPER_URL KEEPER_TOKEN KEEPER_ACCEPT_MIN
-  while true; do bun "$OPT/link/main.ts" 2>&1; sleep 5; done
+  # Cain 0.34.1: the link runs in the background of this loop and is waited for, so a TERM to the loop (link_stop above)
+  # reaches it at once: passed on, waited for (the link exits within 3 seconds), and the loop ends without starting it again.
+  # Each wait is "|| true": under bashio's errexit a link that ends with an error (a crash) would otherwise end the loop
+  # too, and the link would stay down until the App restarts; now it is started again 5 seconds later.
+  link_pid=""
+  trap '[ -z "$link_pid" ] || { kill -TERM "$link_pid" 2>/dev/null || true; wait "$link_pid" 2>/dev/null || true; }; exit 0' TERM
+  while true; do
+    bun "$OPT/link/main.ts" 2>&1 &
+    link_pid=$!
+    wait "$link_pid" 2>/dev/null || true
+    link_pid=""
+    sleep 5 & wait $! 2>/dev/null || true
+  done
 ) &
+link_loop=$!
 # The record keeper (record/main.ts): the one writer of Cain's record. Its key comes from the
 # App's options and goes only into its environment.
 (
@@ -963,6 +989,8 @@ asked=0; listed_at=$(date +%s); told_at=$(date +%s)
 # minutes resets those, but not these. Only a channel connected for 10 minutes straight resets
 # these, and at the third Dane hears Cain isn't answering, however late in a session it drops.
 chan_restarts=0
+# PR 284 review round 2: the main loop's work files go here, so it exists first.
+mkdir -p "${TMPDIR:-/run/cain/root-tmp}" || bashio::log.warning "Couldn't make ${TMPDIR:-/run/cain/root-tmp} for the main loop's work files"
 while true; do
 if [ -n "$held" ]; then hold; fi
 if [ "$mode" = none ]; then stopped; fi
@@ -1089,13 +1117,15 @@ while session_up; do
   # both run from that recorded start. The owner is told only when the fresh start doesn't bring him back,
   # when it can't be made in time, or when one was already made within the hour before this freeze.
   if [ -e /run/cain/probe/fresh ]; then
-    fresh_for="$(timeout 30 bun "$OPT/probe/main.ts" fresh-take "${run_id:-}" "$mode" 2>/dev/null | tail -n 1)" || true
+    fresh_out="${TMPDIR:-/run/cain/root-tmp}/fresh-take.$$"; out_file "$fresh_out"
+    bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-take "${run_id:-}" "$mode" > "$fresh_out" 2>/dev/null || true
+    fresh_for="$(tail -n 1 "$fresh_out" 2>/dev/null)" || true; rm -f "$fresh_out"
     case "$fresh_for" in
       "end "*)
         fresh_pass="$(printf '%s' "$fresh_for" | cut -d ' ' -f 2 | tr -cd '0-9a-f' | head -c 16)"
         bashio::log.warning "His session didn't answer the liveness check and nothing moved (probe, above): starting his session fresh"
         end_his_session || fail_closed
-        timeout 30 bun "$OPT/probe/main.ts" fresh-done "${run_id:-}" "$fresh_pass" >/dev/null 2>&1 || true
+        bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-done "${run_id:-}" "$fresh_pass" >/dev/null 2>&1 || true
         break ;;
       ""|"wait: "*|"declined: "*) ;;
       *) bashio::log.info "The probe's fresh mark wasn't used: $(printf '%s' "$fresh_for" | tr -cd 'a-z :' | head -c 80)" ;;
@@ -1104,14 +1134,17 @@ while session_up; do
   # A question waiting on his screen, where no one answers it (unstick.sh): Esc after 5 minutes;
   # still there 5 minutes later, his session starts fresh, at most once an hour (Dane hears of one
   # that comes back sooner).
-  if [ "$(timeout -k 5 90 "$OPT/unstick.sh" || true)" = restart ]; then
+  unstick_out="${TMPDIR:-/run/cain/root-tmp}/unstick.$$"; out_file "$unstick_out"
+  bg_wait timeout -k 5 90 "$OPT/unstick.sh" > "$unstick_out" || true
+  unstick_said="$(cat "$unstick_out" 2>/dev/null)" || true; rm -f "$unstick_out"
+  if [ "$unstick_said" = restart ]; then
     bashio::log.warning "His screen stayed stuck (unstick.sh, above): starting his session fresh"
     end_his_session || fail_closed
     break
   fi
   # The watchdog over what the App types into his session (watch.sh): Dane hears, from root, when
   # nothing goes in.
-  timeout -k 5 60 "$OPT/watch.sh" || true
+  bg_wait timeout -k 5 60 "$OPT/watch.sh" || true
   # His check passed, but its mark couldn't be kept: tried again.
   if [ -n "$checked" ] && [ ! -s "$SESSION_CHECKED" ]; then checked_now; fi
   # The new way counts a session as running only while its Discord channel is up, with no channel

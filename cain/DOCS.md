@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.35.1)
+## What Cain keeps, and for how long (since 0.35.2)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -130,6 +130,16 @@ its own.
 - The card shows what you tapped. When a tap needs words from Cain, they come as a reply
   to that card.
 - Stop is red wherever it is.
+- While Cain restarts for an update or a restart from Home Assistant (a few minutes), the
+  buttons on his open cards show greyed out (the card's words don't change). They come
+  back by themselves once he is back. It's done as far as the few seconds of a stop
+  allow; a tap that comes while he is stopping gets a line to tap again in a few minutes.
+  Stop and Turn back on are never greyed and always work. Tapping Ship on an update of
+  Cain greys them right then; if no restart follows, they come back within about 2
+  minutes, or at once when the Ship run doesn't start. A card answered, closed or that
+  lost its buttons meanwhile stays as it is; one still open that changed in any way
+  meanwhile stays greyed and is named to you as a stuck card. A card whose buttons can't be put
+  back within 30 minutes is named to you in one line and stays as it is. Link buttons, which only open a page, stay as they are.
 
 ## Words that reach you
 
