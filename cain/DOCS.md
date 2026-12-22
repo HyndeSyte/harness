@@ -824,6 +824,23 @@ and each open change's round count.
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
 
+### What a backup leaves out
+
+A backup takes all of `/data` but `config.yaml`'s `backup_exclude`. After a restore, what it leaves out comes back by itself:
+
+| Left out of `/data` | After a restore |
+|---|---|
+| the two keys and the drill flags | new keys (RELEASING.md, "If the deploy key is remade"); no drill armed |
+| `surface-feed/mirror` | the site feed clones the record again at its next look, within 5 minutes |
+| `surface-feed/run` | made again before each check and upload |
+| `link/repo.git` | made at the link's first git step; it only holds what GitHub has |
+| `codex/.tmp` | Codex downloads its plugins again |
+| `.cache`, `cain/.cache` | each tool fills its own cache again |
+| `.bun/install/cache`, `cain/.bun/install/cache` | Bun fetches and compiles again |
+
+Once a day `data-upkeep.ts` clears Bun's compiled copies over 30 days old and Codex's half-made downloads over 7 days old,
+and logs one `[data]` line: how much `/data` holds and its biggest folders. After 3 failed days in a row Cain hears, once.
+
 ### Your Claude sign-in across restarts (since 0.27.2)
 
 Cain's session keeps his sign-in in his own Claude Code folder, `/data/cain/.claude`
