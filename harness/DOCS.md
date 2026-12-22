@@ -345,7 +345,7 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
 12:30 today (Gmail, and “Alex - PT” on Family)", "Took off today's 8:00 drop-off". No Approve tap.
 A copy you asked it to put on Family goes along when it is the one event there at the same start and end with the
 same title, or your name first and a telling word in common (not session, call or doctor). On any doubt, or a
-repeating event, Family is left alone and the answer says why.
+repeating event, Family is left alone and the answer says why. "Take it off Gmail and leave it on Family" leaves it there.
 
 - **Clear** means every event you name is found as exactly one event on that day, and every
   time is plain. Your words match a title either way round: "PT" finds "PT - Clinic", and

@@ -54,13 +54,13 @@ import queue
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from . import (caldav, choices, commands, effects, family_copy, family_rules, google_cal, ical, ics_edit,
-               net, provenance, render, school_rule, scrub)
+               net, provenance, render, school_rule, scrub, sync_read)
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
 from .canonical import canonical_hash
 from .family_add import GAVE_UP_WORDS, _looks_pasted, gave_up, read_due
@@ -1452,6 +1452,26 @@ def standing_for(c: dict, his: str) -> bool:
     return False
 
 
+# 0.29.1: his words that the Family one stays: said outright, or a removal "off Gmail" that doesn't name Family too.
+_FAM, _GM = r"\bfamily(?:\s+(?:calendar|copy|one))?\b", r"\b(?:gmail|google)(?:\s+(?:calendar|one))?\b"
+_STAYS = re.compile(r"(?<!n't )(?<!not )(?<!never )\b(?:leav(?:e|ing)|keep(?:ing)?|stays?)\b"
+                    r"(?:(?!(?<!dr)\.\s)[^;!?\n]){0,60}?(?:\bon (?:(?:the|our|my) )?family\b"
+                    rf"|\bfamily (?:calendar|copy|one|alone|as)\b)|{_FAM} (?:\w+ )?(?:stays?|keeps?)\b"
+                    r"|(?:n't|\bnot) (?:(?:touch|change|move|remove|delete|on|off|from|the|our) ){0,3}family\b"
+                    rf"|\bonly (?:\w+ ){{0,3}}{_GM}|{_GM} only\b")
+_TOO = r",? ?(?:&|\+|/|\band\b|\bor\b) ?(?:(?:off|from|the|my|our) )*"
+_BOTH_NAMED = re.compile(rf"{_GM}{_TOO}{_FAM}|{_FAM}{_TOO}{_GM}|\boff (?:of )?both\b.*", re.S)
+_OFF_GMAIL = re.compile(rf"\b(?:off|from|out)(?: of)?(?: the| my)? {_GM}|\bjust (?:\w+ ){{0,3}}{_GM}")
+
+
+def family_stays(c: dict, his: str) -> bool:
+    """0.29.1: his words keep the Family copy out of this change to a Gmail event."""
+    text = re.sub(r"[ \t]+", " ", (his or "").casefold().replace("\u2019", "'"))
+    if c.get("calendar") != "gmail" or c.get("op") not in ("move", "remove"):
+        return False
+    return bool(_STAYS.search(text) or c["op"] == "remove" and _OFF_GMAIL.search(_BOTH_NAMED.sub(" ", text)))
+
+
 def scope_guard(changes: list[dict], his: str) -> tuple[list[dict], list[dict], list[str]]:
     """0.28.0: Cain's changes held to his own words. (to run, to decide on one card, a line for each change taken as
     one day). Each change that reaches past one day is judged on its own (standing_for): without a clause of his
@@ -1470,7 +1490,7 @@ def scope_guard(changes: list[dict], his: str) -> tuple[list[dict], list[dict], 
             notes.append(f"Only that one day of {c['title']}: your message didn't say from then on.")
         else:
             decide.append(c)
-    return run, decide, notes
+    return [{**c, "kind": "gmail_only"} if family_stays(c, his) else c for c in run], decide, notes
 
 
 def _phrase_days(phrase: str, sent: date) -> set[date]:
@@ -5705,6 +5725,8 @@ class CalendarChange:
         self._forcing = bool(self.ledger.get_meta(f"calendar_change_force:{pid}"))
         skip = self._skip_now(pid) if run else set()
         self._skipping = skip
+        # 0.29.1: what this request puts on Family (_asked_copy).
+        self._adds = [c for c in params["changes"] if c["calendar"] == "family" and c["op"] in ("add", "add_series")]
         # 0.25.0: a removal of school runs by a rule takes off, at the run, only the blocks its card named: one the
         # school-run sync wrote since stays (and one gone since stops the run before any write, _drifted).
         kept = self.bound_of(pid) if run else None
@@ -6880,20 +6902,34 @@ class CalendarChange:
         names = list(dict.fromkeys(f"\u201c{f.title}\u201d" for f in events))
         return f"{' and '.join(names)} on Family {'stay as they are' if names[1:] else 'stays as it is'}"
 
-    def _asked_copy(self, g: Found, pool: list[Found], unread: bool) -> list[tuple]:
+    def _asked_copy(self, g: Found, pool: list[Found], unread: bool, c: dict) -> list[tuple]:
         """0.29.1: a copy he asked this App to put on Family ("hm-") goes with the Gmail event he moves or takes off,
         in the same part (g.copies), only when this very read leaves one answer: one event there with a copy's title
         (_kin) at exactly the Gmail event's start and end, no other Gmail event then, neither one repeating, and no
         earlier change that tied it to another event or left another copy behind (_ties). Anything less is left alone
-        and said (Part.left). A record only holds a copy back, never picks."""
+        and said (Part.left). A record only holds a copy back, never picks. Family is left alone too when his words
+        say so (family_stays) or the same request puts this event there; the change then carries it to any retry."""
         def beside(a: Found, f: Found) -> bool:
             return a.end is not None and _same_start(a.start, f.start) and _same_start(a.end, f.end)
         gid = str(g.raw.get("id") or "")
+        family = [f for f in pool if f.calendar == "family" and self._kin(g.title, f)]
         # The copies Harness's own sync makes ("hx-", "hs-", or with a record) follow by themselves.
-        family = [f for f in pool if f.calendar == "family" and not f.copy_of
-                  and not f.series.startswith(("hx-", "hs-")) and self._kin(g.title, f)]
-        others = [o for o in pool if o.calendar == "gmail" and o is not g and not o.block]
+        made = [f for f in family if f.copy_of or f.series.startswith(("hx-", "hs-"))]
+        family = [f for f in family if f not in made]
+        others = [o for o in pool if o.calendar == "gmail" and o is not g and not o.block
+                  and not sync_read._ours_google(o.raw)]
         here = [f for f in family if beside(g, f)]
+        made = g.copies + g.taken + [f for f in made if beside(g, f)]
+        for a in self._adds:
+            if _same_start(_when(str(a["start"])), g.start) and (
+                    self._kin(g.title, replace(g, series="hm-", title=a["title"])) == "copy"
+                    or any(fit(a["title"], f.title) for f in [g, *here, *made])):
+                c["kind"] = "gmail_only"
+        if c.get("kind"):
+            if made:
+                raise Refuse(f"{_quoted(made[0].title)} on Family follows your Gmail event, so it can't stay as it is "
+                             "when that one changes")
+            return [(f"{self._stay(here)}, as you asked.", {f.series for f in here})] if here else []
         away = [f for f in family if f not in here and self._kin(g.title, f) == "copy"
                 and not any(beside(o, f) and self._kin(o.title, f) == "copy" for o in others)]
         if unread:                         # one more match could be in what wasn't read
@@ -7411,7 +7447,7 @@ class CalendarChange:
         # 0.29.1: a change he names on Gmail takes along the copy he asked for on Family; one named on Family doesn't.
         blind = "Family" in unread or bool(unreadable)
         if op == "remove":
-            left = {id(f): self._asked_copy(f, first + rest, blind) for f in chosen
+            left = {id(f): self._asked_copy(f, first + rest, blind, c) for f in chosen
                     if calendar == f.calendar == "gmail" and not f.block}
             parts, said_here = self._plan_remove(c["title"], days, chosen, first + rest, unreadable, unread)
             for part in parts:
@@ -7430,7 +7466,8 @@ class CalendarChange:
         if hit.repeats and hit.first != days[0]:
             raise Refuse(f"that day of {hit.title} starts on {_day_words(hit.first)}. Name that day")
         start, end, _ = self._new_times(c)
-        left = self._asked_copy(hit, first + rest, blind) if calendar == hit.calendar == "gmail" and not hit.block else []
+        left = self._asked_copy(hit, first + rest, blind, c) if calendar == hit.calendar == "gmail" and not hit.block \
+            else []
         if _same_start(hit.start, start) and hit.end is not None and _same_start(hit.end, end) \
                 and all(_same_start(x.start, start) for x in hit.copies):
             # Already at that time (0.24.0, fourth round): the current time is checked again at the

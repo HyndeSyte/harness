@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 from harness import ics_edit
-from harness.calendar_change import Refuse
+from harness.calendar_change import Refuse, family_stays
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
 from test_plain_commands import (GMAIL, NY, TZ, Morning, at, change, later,  # noqa: F401
@@ -339,3 +339,83 @@ def test_a_restart_in_the_middle_finishes_the_pair_and_writes_nothing_twice(m, m
         later(m, 2)
     assert gmail(m) == family(m) == done
     assert writes(m) == 1 and len(m.gmail.log) == 1                    # each calendar written once
+
+
+@pytest.mark.parametrize("op, says, stays", [
+    ("remove", "Take Event A off my Gmail, it's on Family", True),
+    ("remove", "take it off Gmail and leave it on Family", True),
+    ("remove", "It's on Gmail and Family. Take it off Gmail", True),
+    ("remove", "off my calendar, but keep the Family copy", True),
+    ("remove", "take Dr. Reed off Gmail, the Family one stays", True),
+    ("move", "move it to 4 but leave Dr. Reed on Family", True),
+    ("move", "move it to 4, but don't touch Family", True),
+    ("move", "only move the Gmail one", True),
+    ("remove", "take it off Gmail and Family", False),
+    ("remove", "take it off both, Gmail and the Family calendar", False),
+    ("remove", "don't leave it on Family", False),
+    ("remove", "cancel Event A, the family is away", False),
+    ("remove", "cancel Event A. Add lunch to my Gmail", False),
+    ("move", "move the one from my Gmail to 4", False),
+])
+def test_his_words_say_whether_family_stays(op, says, stays):
+    assert family_stays({"calendar": "gmail", "op": op}, says) is stays
+
+
+def add_on_family(title=TITLE, start=at(14), end=at(15)):
+    return change("family", "add", title, "", start.isoformat(), end.isoformat())
+
+
+@pytest.mark.parametrize("title", [COPY, TITLE])
+def test_taken_off_gmail_and_left_on_family_stays_on_family(m, title):
+    on_gmail(m)
+    on_family(m, title=title)
+    out = hand(m, change("gmail", "remove", TITLE), says="take Event A off my Gmail, it's on Family")
+    assert gmail(m) is None and family(m) == OLD and not writes(m), out
+    assert "on Family stays as it is, as you asked" in out["said"], out
+
+
+@pytest.mark.parametrize("step", [1, -1])
+@pytest.mark.parametrize("title, status", [(COPY, "executed"), (TITLE, "waiting for his tap")])
+def test_put_on_family_and_off_gmail_in_one_request_stays_on_family(m, step, title, status):
+    """It is there already; under another title the add waits on a card of its own and the removal runs without it."""
+    both(m)
+    out = hand(m, *[add_on_family(title), change("gmail", "remove", TITLE)][::step])
+    assert out["status"] == status and gmail(m) is None and family(m) == OLD and not writes(m), out
+
+
+def test_a_retry_of_only_the_gmail_half_still_leaves_family(m, monkeypatch):
+    """The add lands, Gmail refuses the removal as stale once, and the change offered again is only the removal."""
+    on_gmail(m, title=LONG)
+    before, real, tries = set(m.icloud.events), m.gmail.drop, []
+
+    def stale_once(address, uid, etag):
+        tries.append(m.gmail.events[uid].update(etag='"2"'))
+        return real(address, uid, etag)
+    monkeypatch.setattr(m.gmail, "drop", stale_once)
+    out = hand(m, add_on_family(OWN), change("gmail", "remove", LONG))
+    added = set(m.icloud.events) - before
+    assert len(tries) == 2 and gmail(m) is None and len(added) == 1, out
+
+
+def test_an_unrelated_family_add_then_doesnt_hold_the_copy_back(m):
+    both(m)
+    out = hand(m, change("gmail", "remove", TITLE), add_on_family("Dentist"))
+    assert gmail(m) is None and family(m) is None, out
+
+
+def test_a_copy_that_cant_stay_without_its_gmail_event_is_said_and_nothing_changes(m):
+    """PT's copy on Family is the one Harness's sync makes: it would go with the Gmail event a read later."""
+    before = m.copy_times()
+    out = hand(m, change("gmail", "remove", "PT"), says="take PT off Gmail but leave it on Family")
+    assert "Nothing changed" in out["said"] and "on Family follows your Gmail event" in out["said"], out
+    assert m.copy_times() == before and not writes(m) and not m.gmail.log
+
+
+@pytest.mark.parametrize("act, done", [(move, NEW), (remove, None)])
+def test_harness_own_busy_block_then_is_no_rival(m, act, done):
+    both(m)
+    on_gmail(m, uid="hs" + "0a" * 16, title="Busy (family)",
+             extendedProperties={"private": {"harness": "onesync"}})
+    on_family(m, uid=UID2, title="Alex - Lunch", start=at(18), end=at(19))
+    out = act(m)
+    assert gmail(m) == family(m) == done and "stays" not in out["said"], out

@@ -263,7 +263,8 @@ def _one_change(c: Any) -> None:
         if any(c[k] for k in _CHANGE_KEYS - {"calendar", "op", "title"}):
             raise ParamError("rule doesn't fit dates or times")
         return
-    if c.get("kind"):
+    # 0.29.1: "gmail_only" leaves the Family copy where it is.
+    if c.get("kind") and not (c["kind"] == "gmail_only" and c["calendar"] == "gmail" and op in ("move", "remove")):
         raise ParamError(f"{op} doesn't fit kind")
     if c.get("every", "") not in ("", "1", "2", "3", "4") or (c.get("every") and op != "add_series"):
         raise ChangeRefusal("I couldn't read how often that repeats")
