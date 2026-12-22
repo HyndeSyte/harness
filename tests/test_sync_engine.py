@@ -18,6 +18,7 @@ from harness.sync_proof import Proof
 from harness.sync_write import _after, caldav_uid, google_id
 from fake_caldav import APP_PASSWORD, APPLE_ID, FAMILY_PATH, FAMILY_URL, FakeICloud, no_network, props  # noqa: F401
 from fake_google_sync import ADDRESS, KEY, TOKEN, FakeGoogleSync
+from test_sync_write import _merged
 
 TZ = "America/Chicago"
 CT = ZoneInfo(TZ)
@@ -78,7 +79,7 @@ class FakeGoogle(FakeGoogleSync):
                 return HttpResponse(410, {}, b"{}")
             self.cancel(eid)
             return HttpResponse(204, {}, b"")
-        new = {**e, **data} if method == "PATCH" else dict(data)
+        new = _merged(e, data) if method == "PATCH" else dict(data)     # as Google merges a PATCH
         new.pop("etag", None)
         return HttpResponse(200, {}, json.dumps(self.put(new)).encode())
 

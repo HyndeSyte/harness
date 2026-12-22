@@ -212,7 +212,8 @@ def _partstat(e: dict) -> str:
 
 def _private(*events: dict) -> bool:
     """Marked private on the event or its series, or put there by Google from his mail."""
-    return any(e.get("visibility") in ("private", "confidential") or e.get("eventType") == "fromGmail" for e in events)
+    return any(isinstance(e, dict) and (e.get("visibility") in ("private", "confidential")
+                                        or e.get("eventType") == "fromGmail") for e in events)
 
 
 def _overlaps(s, e, start: datetime, end: datetime, local: ZoneInfo) -> bool:

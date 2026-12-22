@@ -25,7 +25,7 @@ from .ledger import Ledger, iso
 from .sync_model import CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, Issue, Plan, Want
 from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, ROLLED_BACK, SHADOW, SyncStore
 from .sync_write import (CONFLICT, CREATE, DELETE, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter, Op,
-                         caldav_block, google_block, hash_of, reconcile)
+                         caldav_block, google_block, look_of, reconcile, want_hash)
 
 log = logging.getLogger("harness.sync")
 
@@ -656,9 +656,9 @@ class SyncEngine:
         etags = {cal: {rid: r.etag for rid, r in self.store.source(cal).items()} for cal in CALENDARS}
         owned = {r.ext_id for c in CALENDARS for r in self.store.owned_in(c, live_only=True).values()}
         free = {k: w for k, w in plan.wants.items() if self.store.owned(k) is None or not self.store.owned(k).live}
-        by_shape: dict[tuple, str] = {}
+        by_shape: dict[tuple, str] = {}     # by its words and times alone, as each block is looked up; its look apart
         for k, w in free.items():
-            by_shape.setdefault((w.cal, hash_of(w.title, w.start, w.end, w.all_day)), k)
+            by_shape.setdefault((w.cal, Block(w.title, w.start, w.end, w.all_day).words_hash()), k)
         now = iso(self.ledger.now())
         adopted, legacy = [], []
         # The old copier records href "" for each copy it makes itself (hand=0): it put it at its uid's
@@ -686,8 +686,10 @@ class SyncEngine:
             etag = block.etag or etags[cal].get(rid, "")
             if key is not None:
                 w = plan.wants[key]
+                # One that already looks as the want does is kept as it is; else its look is put right once.
+                said = want_hash(w) if look_of(w) == block.look() else h
                 adopted.append(OwnedRow(key, cal, rid, href if cal == FAMILY else "", etag, 0, w.role, w.title,
-                                        w.start, w.end, w.all_day, w.source, w.day, LIVE, now, h))
+                                        w.start, w.end, w.all_day, w.source, w.day, LIVE, now, said))
             else:
                 legacy.append(OwnedRow(f"legacy|{cal}|{rid}", cal, rid, href if cal == FAMILY else "", etag, 0,
                                        "legacy", block.title, block.start, block.end, block.all_day, "", "",

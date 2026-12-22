@@ -79,8 +79,9 @@ APPT = "Appt: "                            # how a timed appointment from his ma
 
 def made_here(uid: str, summary: str = "", transparent: bool = True) -> bool:
     """Written by this add-on and not an event of his: a block, or a free note from his mail. A
-    timed appointment from his mail is written busy, and is his real appointment (Nov 11)."""
-    return is_sync(uid) or is_ours(uid) and not (summary.startswith(APPT) and not transparent)
+    timed appointment from his mail is written busy, and is his real appointment (Nov 11). Never the one sync's
+    block: where that is "not his event" too, is_sync says so beside it."""
+    return is_ours(uid) and not (summary.startswith(APPT) and not transparent)
 
 
 def event_id(key: str) -> str:

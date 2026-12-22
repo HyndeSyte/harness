@@ -57,6 +57,11 @@ def _norm(v: datetime | date) -> str:
     return v.isoformat()
 
 
+def place(text) -> str:
+    """A block's place as hashed, journaled and read back: its words, with any run of spacing one space."""
+    return " ".join(str(text or "").split())
+
+
 def hash_of(title: str, start: datetime | date, end: datetime | date, all_day: bool,
             location: str = "", private: bool = True, free: bool | None = None) -> str:
     """What a block says, as written_hash keeps it: its title and times, and its place, privacy and
@@ -64,7 +69,7 @@ def hash_of(title: str, start: datetime | date, end: datetime | date, all_day: b
     by its title). So a hash written then still holds, and nothing is written again to add them."""
     text = f"{title}\n{_norm(start)}\n{_norm(end)}\n{int(bool(all_day))}"
     plain = google_cal.shown_free(title)
-    look = (location, bool(private), plain if free is None else bool(free))
+    look = (place(location), bool(private), plain if free is None else bool(free))
     if look != ("", True, plain):
         text += f"\n{look[0]}\n{int(look[1])}{int(look[2])}"
     return hashlib.sha256(text.encode()).hexdigest()[:32]
@@ -95,6 +100,11 @@ class Block:
     def words_hash(self) -> str:
         """Its title and times alone, as a hash was before the rest was kept."""
         return hash_of(self.title, self.start, self.end, self.all_day)
+
+    def look(self) -> tuple[str, bool, bool]:
+        """(place, private, shown free), as _look reads a journal row's."""
+        return place(self.location), bool(self.private), \
+            google_cal.shown_free(self.title) if self.free is None else bool(self.free)
 
     def says(self, written: str) -> bool:
         """Still what was written. One written without a place, a privacy or a shown-as of its own is
@@ -181,13 +191,19 @@ def reconcile(cal: str, wants: dict[str, Want], owned: dict[str, OwnedRow], actu
 def _after(w: Want) -> dict:
     return {"title": w.title, "start": when_text(w.start), "end": when_text(w.end), "all_day": bool(w.all_day),
             "role": w.role, "source": w.source, "day": w.day, "hash": want_hash(w),
-            "location": w.location, "private": w.private, "free": w.free}
+            "location": place(w.location), "private": w.private, "free": w.free}
+
+
+def look_of(w: Want) -> tuple[str, bool, bool]:
+    return _look(_after(w))
 
 
 def _look(after: dict) -> tuple[str, bool, bool]:
-    """(place, private, shown free) of a journal row's block; one from before they were kept: the old look."""
-    free = after.get("free", google_cal.shown_free(after.get("title", "")))
-    return after.get("location", ""), after.get("private", True), free
+    """(place, private, shown free) of a journal row's block; one from before they were kept, or with no shown-as
+    of its own (free None): as its title says."""
+    free = after.get("free")
+    free = google_cal.shown_free(after.get("title", "")) if free is None else bool(free)
+    return place(after.get("location")), bool(after.get("private", True)), free
 
 
 def _same(after: dict, block: Block) -> bool:
@@ -195,9 +211,8 @@ def _same(after: dict, block: Block) -> bool:
         s, e = when_of(after["start"]), when_of(after["end"])
     except (KeyError, ValueError):
         return False
-    free = google_cal.shown_free(block.title) if block.free is None else block.free
     return (block.title == after.get("title") and type(s) is type(block.start) and type(e) is type(block.end)
-            and s == block.start and e == block.end and _look(after) == (block.location, block.private, free))
+            and s == block.start and e == block.end and _look(after) == block.look())
 
 
 class _Writer:
@@ -328,7 +343,7 @@ def google_block(ev: dict) -> Block | None:
             if ev.get("status") == "cancelled" else None
     return Block(str(ev.get("summary") or ""), start, end, not isinstance(start, datetime),
                  str(ev.get("etag") or ""), ev.get("status") == "cancelled",
-                 " ".join(str(ev.get("location") or "").split()),
+                 place(ev.get("location")),
                  ev.get("visibility") in ("private", "confidential"), ev.get("transparency") == "transparent")
 
 

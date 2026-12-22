@@ -460,6 +460,7 @@ _CLOCK = re.compile(r"(?i)(?<![\w:+-])(\d{1,2})(?::([0-5]\d))?\s*([ap])\.?\s*m\.
 EXACT, HEAD, PART = 3, 2, 1            # his words are the whole name, all before its dash, or in it
 _RUN_WORDS = frozenset({"dropoff", "pickup", "drive", "busy", "run", "kids"})   # a block's own words
 _LEGS = {DRIVE_THERE: "Busy (drive there)", DRIVE_BACK: "Busy (drive back)"}   # a drive, whatever event it carries
+_LEG_NAME = re.compile(r"(?i)^\s*(?:busy \(drive (?:there|back)\)|drive (?:to|back from))\s*")   # a drive's own words
 
 
 def _norm(text: str) -> str:
@@ -6877,8 +6878,8 @@ class CalendarChange:
         carries its event's name, so that name alone is the event; the drive is what he named as a drive."""
         leg = _LEGS.get(google_cal.sync_role(f.raw))
         if leg:
-            named = "drive" in said(asked)[0] and exact_title(f.title).split().count("drive") == 1
-            return fit(asked, leg) or (fit(asked, f.title) if named else 0)
+            named = "drive" in said(asked)[0] and "drive" not in title_words(_LEG_NAME.sub("", f.title))
+            return max(fit(asked, leg), fit(asked, f.title) if named else 0)
         return max(fit(asked, t) for t in [f.title, *(c.title for c in f.copies + f.taken)])
 
     def _at(self, f: Found, times) -> bool:
@@ -6914,10 +6915,9 @@ class CalendarChange:
             if any(real):
                 pools = real
         elif any(not f.block for pool in pools for _, f in pool):
-            # A block on Gmail carries its event's name: never a second one by that name. A run or a drive counts
-            # beside a real event only by its own words, as when it was named for nothing else.
-            pools = [[(n, f) for n, f in pool if (role := google_cal.sync_role(f.raw)) not in FOR_EVENT
-                      and (role not in _LEGS or fit(asked, _LEGS[role]))] for pool in pools]
+            # A block on Gmail carries its event's name: never a second one by that name. A drive stays as _fits
+            # scored it (only as a drive he named), and is weighed against a real event by how well each fits.
+            pools = [[(n, f) for n, f in pool if google_cal.sync_role(f.raw) not in FOR_EVENT] for pool in pools]
         for n, found in enumerate(pools):
             if not found:
                 continue
@@ -7514,8 +7514,9 @@ class CalendarChange:
         bound = getattr(self, "_runs_bound", None)
         picked, kept = [], 0
         for f in sorted(found, key=self._order):
+            role = google_cal.sync_role(f.raw)     # the sync's block is a run by its mark alone, whatever its name
             if f.repeats or f.invited or not isinstance(f.start, datetime) or (
-                    f.title not in _RUN_TITLES and google_cal.sync_role(f.raw) not in RUNS):
+                    role not in RUNS if role else f.title not in _RUN_TITLES):
                 continue
             f.block = self._block_key(f)
             if not f.block:
