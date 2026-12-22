@@ -863,9 +863,6 @@ def failure(e: BaseException) -> str:
 
 INVITE_RETRY = "imip_retry"                # invitation updates not settled yet, tried again each read
 RETRY_FOR = timedelta(days=1)              # how long one is tried before he is told it couldn't be applied
-# Lost answers are settled by what his calendar shows. False: decided as before, the marks only written. The next
-# release takes this switch out.
-SETTLE = True
 
 
 def _when(text):
@@ -884,7 +881,7 @@ def _invite_record(key: str, frm: str, inv: imip.Invite, authenticated: bool, si
             "uid": inv.uid, "sequence": inv.sequence, "organizer": inv.organizer,
             "start": inv.start.isoformat() if inv.start is not None else "",
             "end": inv.end.isoformat() if inv.end is not None else "", "summary": inv.summary,
-            "location": inv.location}
+            "location": inv.location, "sent": None}    # never sent to Google yet (imip.apply)
 
 
 def _invite_from(p: dict) -> imip.Invite:
@@ -1145,9 +1142,9 @@ class MailDates:
         """0.28.0: each invitation update that qualifies (imip.check), applied to his Gmail calendar with no card, once
         per email, and told to him as a plain line. One that doesn't qualify changes nothing and is never asked about.
 
-        Each is marked "sent" (the event as it was; "no" once Google turned it down) just before its write, and leaves the list only in the step that
-        queues his line. So one with no clear answer, or cut short by a stop, is settled at the next read by what his
-        calendar shows (imip._settle), and one turned down is tried again: for RETRY_FOR, then one line says so."""
+        Each is marked "sent" just before its first write, and leaves the list only in the step that queues his line.
+        So one with no clear yes, or cut short by a stop, comes back at the next read, where imip.apply decides whether
+        it may go again. After RETRY_FOR one line says it couldn't be done."""
         if items:
             with self.ledger.tx() as db:
                 self._keep_invites(items, db)
@@ -1157,7 +1154,8 @@ class MailDates:
         now = self.ledger.now()
         keep, settled, said = [], [], []
         for p in waiting:
-            inv, before = _invite_from(p), p.get("sent")
+            inv = _invite_from(p)
+            sent = p.get("sent", {})               # {}: kept by a release before this was saved
 
             def mark(was: dict, p=p) -> None:
                 p["sent"] = was
@@ -1165,21 +1163,18 @@ class MailDates:
                     self.ledger.set_meta(INVITE_RETRY, json.dumps(waiting), db)
             try:
                 outcome, words = imip.apply(self.google, self.address(), inv, p["from"], self.tz,
-                                            bool(p.get("authenticated")), sent=before if SETTLE else None, mark=mark)
+                                            bool(p.get("authenticated")), sent=sent, mark=mark)
             except Exception as e:                 # this one's trouble only: the rest go on
                 log.warning("an invitation update failed: %s", type(e).__name__)
                 outcome, words = "unknown", ""
-            if outcome == "refused":           # a clear no: nothing landed, unless an earlier try with no answer did
-                p["sent"]["no"] = not before or bool(before.get("no"))
-                outcome = "refused" if SETTLE else "skipped"
-            if outcome in ("unknown", "refused"):
+            if outcome == "unknown":
                 if now - _when(p["since"]) < RETRY_FOR:
                     keep.append(p)
                     continue
-                words = (f"An update to “{inv.summary or 'an event'}” from its organizer ({p['from']}) "
-                         + ("may or may not have reached your Gmail calendar: Google gave no clear answer for a day."
-                            if p.get("sent") and not p["sent"].get("no") else "couldn't be applied to your Gmail calendar in a day of tries."))
                 outcome = "gave_up"
+                words = (f"An update to “{inv.summary or 'an event'}” from its organizer ({p['from']}) couldn't be "
+                         + ("applied to" if p.get("sent", {}) is None else "confirmed on")
+                         + " your Gmail calendar in a day of tries.")
             settled.append((p["key"], outcome, inv.method))
             if words:
                 said.append(words)

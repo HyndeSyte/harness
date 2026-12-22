@@ -1,12 +1,12 @@
 #!/bin/bash
 # The start's locks (C1 plan 3.2, 3.11, 3.12), run as root before anything of Cain's:
-#   lock.sh run       /run/cain's folders, Cain's keys, s6's saved environment root's only,
-#                     the App's options 0600. Every start, every state.
+#   lock.sh run       /run/cain's folders and those beside it (nginx's, the Discord server's), Cain's
+#                     keys, s6's saved environment root's only, the App's options 0600. Every start, every state.
 #   lock.sh managed   his rules into /etc/claude-code, read back and checked by hash.
 #   lock.sh data      the owners and modes of section 3.2 for /data (after the switch); any
 #                     other entry of /data is closed to everyone but root.
-#   lock.sh verify    what uid 1000 can read under /data and /run/cain is exactly what section
-#                     3.2 gives him; nothing of root's he can read where anything writes holds a
+#   lock.sh verify    what uid 1000 can read under /data, /run/cain and /run/cain-outbox is exactly
+#                     what section 3.2 gives him; nothing of root's he can read where anything writes holds a
 #                     secret value; no setuid or setgid file there (every start of the new way).
 #   lock.sh old       the old way's rules: /etc/claude-code removed, 0.11.0's settings and
 #                     CLAUDE.md in /data/work, checked by hash.
@@ -31,7 +31,10 @@ run)
   # "Permission denied" on the terminal's socket and the sign-in page there. His user can't pass here.
   install -d -m 0750 -o root -g nogroup /run/cain-web
   install -d -m 0750 -o root -g nogroup /run/cain-web/www /run/cain-web/upstream
-  install -d -m 0750 -o root -g discord /run/cain/outbox
+  # A reply's files, staged by the broker (root) for the Discord server, which runs as discord: outside
+  # /run/cain for the same reason, since discord isn't in his group and couldn't pass through to open
+  # one (every attachment failed with EACCES). His user can't pass here.
+  install -d -m 0750 -o root -g discord /run/cain-outbox
   install -d -m 0700 -o cain -g cain /run/cain/tmux
   # The probe (Cain 0.14.0): its records in /data and its marks in /run (the hourly liveness check's
   # ask and answer, his session's start and the run script's own stop requests) root's alone.
@@ -165,7 +168,7 @@ pc-jobs pc-jobs-queue pc-jobs-outcomes pc-jobs-reuse-used.jsonl.told.json"
 verify)
   T=(bun "$OPT/c1/tools.ts"); tmp="${CAIN_ROOT_TMP:-/run/cain/root-tmp}"
   trap 'rm -f "$tmp"/verify-*' EXIT
-  "${T[@]}" readable "$tmp/verify-list" "$D" /run/cain || die "couldn't list what uid 1000 can read"
+  "${T[@]}" readable "$tmp/verify-list" "$D" /run/cain /run/cain-outbox || die "couldn't list what uid 1000 can read"
   bad="$("${T[@]}" allowed "$tmp/verify-list")" || die "uid 1000 can read a file section 3.2 doesn't give him: ${bad:-?}"
   # His own files hold only what he could read already; root's files he can read are searched.
   "${T[@]}" secrets "$tmp/verify-needles" && [ -s "$tmp/verify-needles" ] || die "couldn't list the secret values"
