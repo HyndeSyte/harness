@@ -13,7 +13,7 @@ import pytest
 from harness import caldav, family_rules, ical, meaning, policy
 from harness.engines import EngineError
 from harness.family_gmail import DROP_TITLE, PICK_TITLE
-from fakes import own, FakeEngine, SyncExecutor, result
+from fakes import own, FakeEngine, ManualExecutor, SyncExecutor, result
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
 from test_family_copy import NY, TZ, events, seed, when
@@ -452,6 +452,60 @@ def test_a_stopped_worker_is_tried_again_at_the_next_read_not_every_pass(m, capl
     m.judge.script = [judged() for _ in range(meaning.MAX_PER_TICK + 2)]
     go(m)                                                    # the next read tries again
     assert len(m.judge.calls) == meaning.MAX_PER_TICK
+
+
+class Hung(ManualExecutor):
+    """Workers that take a batch and never answer until the test lets them."""
+
+    def submit(self, fn, *args, **kwargs):
+        fut = super().submit(fn, *args, **kwargs)
+        fut.set_running_or_notify_cancel()
+        return fut
+
+    def answer(self, n):
+        fut, fn, args, kwargs = self.pending[n]
+        fut.set_result(fn(*args, **kwargs))
+
+
+def test_a_judge_that_never_answers_is_given_up_on_and_said_and_tried_at_the_next_read(m, caplog):
+    seed(m, "Kid sitting", when(m, days=3))
+    now, limit = [0.0], meaning.GIVE_UP_AFTER.total_seconds()
+    assert limit > meaning.MAX_PER_TICK * policy.HTTP_TIMEOUT_S         # never a batch that's only slow
+    m.m.monotonic, m.m.executor = lambda: now[0], Hung()
+    work = m.m.executor
+    caplog.set_level(logging.WARNING, logger="harness.meaning")
+    go(m)
+    now[0] = limit
+    go(m)
+    assert "meaning" not in m.ledger.inputs() and len(work.pending) == 1        # still in its time
+    now[0] += 1
+    for _ in range(3):
+        m.tick()
+    row = m.ledger.inputs()["meaning"]
+    assert row["failures"] == 1 and row["last_error"] == "sorting took too long"
+    assert len([r for r in caplog.records if "given up on" in r.getMessage()]) == 1
+    assert m.m._calls_today()[1] == 1 and len(work.pending) == 1                # its call counts; no new one yet
+    go(m)                                                                       # the next read: judged again
+    assert len(work.pending) == 2
+    m.judge.script = [judged(usd=0.25), judged(usd=0.5)]
+    work.answer(0)                                                              # the first answers after all
+    m.tick()
+    assert m.m.spent_month() == 0.25 and m.ledger.inputs()["meaning"]["last_success_at"] is None
+    assert m.ledger.db.execute("SELECT COUNT(*) FROM meaning_judgments").fetchone()[0] == 0     # dropped
+    work.answer(1)
+    m.tick()
+    assert m.m.spent_month() == 0.75 and m.ledger.inputs()["meaning"]["last_success_at"]
+    assert m.ledger.db.execute("SELECT COUNT(*) FROM meaning_judgments").fetchone()[0] == 1
+
+
+def test_a_batch_no_worker_ever_took_costs_no_calls_when_given_up_on(m):
+    seed(m, "Kid sitting", when(m, days=3))
+    now = [0.0]
+    m.m.monotonic, m.m.executor = lambda: now[0], ManualExecutor()              # every worker is stuck
+    go(m)
+    now[0] = meaning.GIVE_UP_AFTER.total_seconds() + 1
+    m.tick()
+    assert m.ledger.inputs()["meaning"]["failures"] == 1 and m.m._calls_today()[1] == 0 and m.m._late == []
 
 
 def test_a_batch_that_fails_to_start_is_tried_again_at_the_next_read_not_every_pass(m, caplog, monkeypatch):

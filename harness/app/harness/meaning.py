@@ -67,6 +67,8 @@ BACK_DAYS = 60
 AHEAD_DAYS = 60
 MAX_PER_TICK = 10                       # model calls started in one tick
 MAX_PER_DAY = 60                        # and in one local day
+# A batch still running after this is given up on. Every call of a full batch may take its whole timeout first.
+GIVE_UP_AFTER = timedelta(seconds=MAX_PER_TICK * policy.HTTP_TIMEOUT_S) + timedelta(minutes=5)
 MAX_TRIES = 3                           # a key whose answers keep failing is left until it changes
 MAX_OBLIGATIONS = 8
 MAX_CITES = 8
@@ -1013,6 +1015,8 @@ class MeaningShadow:
         self._seen: int | None = None
         self._items: list[caldav.Item] | None = None
         self._future: Future | None = None
+        self._started = 0.0                # when that batch went to the worker (monotonic)
+        self._late: list[Future] = []      # batches given up on that may still finish: what they cost is counted
         self._batch: dict = {}
         self._backlog = False
         self.last: dict | None = None      # the latest score, for the add-on page
@@ -1110,6 +1114,7 @@ class MeaningShadow:
             jobs.append((ev.key, user))
             self._batch[ev.key] = (ev, item, [c.id for c in cands], ver, feats)
         self._evs = evs
+        self._started = self.monotonic()
         self._future = self.executor.submit(self._judge, engine, jobs, allowance)
 
     def _judge(self, engine, jobs: list[tuple[str, str]], allowance: float) -> list:
@@ -1134,8 +1139,43 @@ class MeaningShadow:
                 break
         return out
 
+    def _give_up(self) -> None:
+        """A batch that never came back: said to the input watch, and its events are judged again after the next
+        read, on another worker. Its calls count toward the day's; its judgments, if they ever come, are dropped."""
+        fut, self._future = self._future, None
+        batch, self._batch = self._batch, {}
+        self._backlog = False              # tried again at the next read, not on every pass
+        if not fut.cancel():               # it had started: its calls were made, and may still be paid for
+            self._late.append(fut)
+            self._count_calls(len(batch))
+        log.warning("meaning: the sorting took too long, given up on")
+        self.ledger.input_failed("meaning", "sorting took too long", "error")
+
+    def _count_late(self) -> None:
+        """What a batch given up on cost, once it does finish: the month's limit counts it."""
+        for fut in [f for f in self._late if f.done()]:
+            self._late.remove(fut)
+            for _, res, _ in (fut.result() if fut.exception() is None else []):
+                if res is not None:
+                    self._add_spend(res)
+
+    def _count_calls(self, n: int) -> None:
+        day, used = self._calls_today()
+        with self.ledger.tx() as db:
+            self.ledger.set_meta("meaning_calls", f"{day}:{used + n}", db)
+
+    def _add_spend(self, res) -> None:
+        self.ledger.add_spend(provider=policy.MODELS[policy.engine_for(PURPOSE)].provider, model=res.model,
+                              purpose=PURPOSE, input_tokens=res.input_tokens, output_tokens=res.output_tokens,
+                              usd=res.usd)
+
     def _collect(self) -> None:
-        if self._future is None or not self._future.done():
+        self._count_late()
+        if self._future is None:
+            return
+        if not self._future.done():
+            if self.monotonic() - self._started > GIVE_UP_AFTER.total_seconds():
+                self._give_up()
             return
         fut, self._future = self._future, None
         try:
@@ -1145,17 +1185,12 @@ class MeaningShadow:
             log.warning("meaning: the sorting stopped: %s", type(e).__name__)
             self.ledger.input_failed("meaning", "sorting stopped on an unexpected problem", "error")
             return
-        spec = policy.MODELS[policy.engine_for(PURPOSE)]
-        day, used = self._calls_today()
-        with self.ledger.tx() as db:
-            self.ledger.set_meta("meaning_calls", f"{day}:{used + len(results)}", db)
+        self._count_calls(len(results))
         ok = bad = 0
         for key, res, err in results:
             ev, item, cand_ids, ver, feats = self._batch[key]
             if res is not None:
-                self.ledger.add_spend(provider=spec.provider, model=res.model, purpose=PURPOSE,
-                                      input_tokens=res.input_tokens, output_tokens=res.output_tokens,
-                                      usd=res.usd)
+                self._add_spend(res)
             j, why = None, err or "no answer"
             if res is not None and res.status == "ok":
                 try:

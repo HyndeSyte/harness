@@ -64,6 +64,7 @@ OPTION = "meaning_live"
 SOURCE_CAIN = "dane-via-cain"
 ASK_AHEAD = timedelta(days=14)
 URGENT = timedelta(hours=48)
+FAILED_EVERY = timedelta(hours=1)       # a failure that repeats on every pass is logged and kept this often
 MAX_OPEN = 3
 BATCH_FROM = time(7, 0)                 # the day's batch of questions, not before breakfast
 MIN_TTL_S = 3600
@@ -356,6 +357,7 @@ class MeaningLive:
         self.chat_id: int | None = None
         self._why: dict[str, dict] = {}    # Gmail key -> what the block is for
         self._none_said: dict[str, str] = {}   # occurrence -> why it got no block, as last logged
+        self._failed_at: dict[str, datetime] = {}   # each kind of failure in tick: when it was last said
         self._revive_tried: tuple = ()     # the read the one-time revive was last tried at
         self.places = places.PlaceBook(ledger, tz=tz)   # where a named place is (places.py)
         self.drive_cards = drive_cards.DriveCards(ledger, tz=tz)   # his drives' cards (drive_cards.py)
@@ -652,8 +654,13 @@ class MeaningLive:
             self._ask()
             self.places.ask(self.chat_id, self.ledger.now())    # where a named place is, once each
         except Exception as e:
-            log.warning("meaning questions failed: %s", type(e).__name__)
-            self.ledger.event("meaning_live_failed", {"error": type(e).__name__})
+            # Every pass tries again, every few seconds: each kind of failure is said and kept once an hour.
+            kind, now = type(e).__name__, self.ledger.now()
+            last = self._failed_at.get(kind)
+            if last is None or now - last >= FAILED_EVERY:
+                self._failed_at[kind] = now
+                log.warning("meaning questions failed: %s", kind)
+                self.ledger.event("meaning_live_failed", {"error": kind})
 
     def _revive(self) -> None:
         """Once: his answers wrongly overruled by a seeded example (meaning.revive_answers) come
