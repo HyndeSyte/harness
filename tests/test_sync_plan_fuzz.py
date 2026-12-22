@@ -3,12 +3,13 @@
 BASE is the installed release's commit, the one the Family replay is recorded from (family_replay.RELEASE_COMMIT),
 so the two can't drift apart. If its planner can't be read the test fails: it never skips.
 
-A day with no tight gap and nothing at home between two stops is planned exactly as main plans it. On any other
-day: no block is empty or overlaps another or an event where main's didn't, and every minute busy under main is
-busy still, but those strictly between two things at home in one gap between two kept stops (he is at home).
+A day none of the rules changed since then applies to is planned exactly as main plans it. On any day: no block is
+empty, or overlaps another (on any calendar) or an event, and every minute busy under main is busy still, but those he
+needs for no drive around something at home (_needed), and what main's drive ran over the stop beside it (_overrun).
 Something at home over a gap's edge (from before it, past it, or all day) sends him nowhere: review round 1, 2."""
 from __future__ import annotations
 
+import math
 import random
 import subprocess
 import sys
@@ -36,6 +37,8 @@ CFG = new.Cfg(name="Dane", tz=TZ, home=HOME, work_days=frozenset(range(5)), work
               school_place=SCHOOL)
 NOW = datetime(2026, 12, 14, tzinfo=Z)          # a Monday: Wednesday's school runs are planned
 DAY = datetime(2026, 12, 16, 7, tzinfo=Z)
+WAY_THERE = {"event": DRIVE_THERE, "drop": SCHOOL_DROP, "pick": SCHOOL_PICK}    # the block it is in, by the stop's kind
+WAY_BACK = {**WAY_THERE, "event": DRIVE_BACK}
 BLOCKS = (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK)
 
 
@@ -137,6 +140,83 @@ def _over(spans, events):
     return bad | (seen & _marks(events))
 
 
+def _outer(stops):
+    """The stops he leaves for the next from: not one over before an earlier one is (a pickup during a visit)."""
+    out = []
+    for s in stops:
+        if not out or s[1] >= out[-1][1]:
+            out.append(s)
+    return out
+
+
+def _needed(stops, homes, drive):
+    """For each gap between two _outer stops (start, end, place, kind), before the first and after the last: when he
+    drives or is out, by the rules of ONESYNC.md (5) worked out apart from the planner; what he has at home wholly
+    inside it; and whether a known drive can't be made in it, which must be said. A drive not known, or straight on
+    that can't be made, has no block by rule and is left out."""
+    def m(n):
+        return timedelta(minutes=math.ceil(n))
+
+    def short(minutes, a, b):
+        return minutes is not None and a is not None and b is not None and (b - a).total_seconds() / 60 < minutes
+    out, stops = [], _outer(stops)
+    for prev, stop in zip([None, *stops], [*stops, None]):
+        lo, hi = prev and prev[1], stop and stop[0]
+        mine = sorted((s, e) for s, e in homes if (lo is None or lo <= s) and (hi is None or e <= hi))
+        back = drive(prev[2], HOME) if prev else None
+        there = drive(HOME, stop[2]) if stop else None
+        legs = [(lo, lo + m(back))] if back is not None else []
+        legs += [(hi - m(there), hi)] if there is not None else []
+        late = short(back, lo, mine[0][0] if mine else hi) or short(there, max(e for _, e in mine) if mine else lo, hi)
+        if prev and stop:
+            gap, here = (hi - lo).total_seconds() / 60, prev[2] == stop[2]
+            known = back is not None and there is not None
+            on = 0 if here else drive(prev[2], stop[2])
+            fits = on is not None and on <= gap
+            no_home = gap < (back or 0) + (there or 0)
+            if here and (not known or no_home):
+                legs, late = [], known and bool(mine)                   # he stays there
+            elif gap < 0 or known and no_home and not fits:
+                legs, late = [], on is not None                         # no way on he can make, or known
+            elif fits and not mine and (no_home or known and gap < new._round(back) + new._round(there)):
+                legs, late = [(lo, hi)], False                          # straight on: out for all of it
+        out.append((prev, stop, [(max(s, lo or s), min(e, hi or e)) for s, e in legs], mine, late))
+    return out
+
+
+def _overrun(wants, stops):
+    """Minutes main's drive back ran on past the start of the next stop, or its drive there began before the last
+    one's end: a rounding, or the other drive not known. Only that stop's own block, found by its role and source, on
+    its own calendar; never a minute another block of main's rightly holds (a run's drive home, say)."""
+    past, stops = {w.key: set() for w in wants}, _outer(stops)
+    for prev, stop in zip(stops, stops[1:]):
+        a, b = prev[1], stop[0]
+        for w in wants if a <= b else ():
+            if (w.role, w.source) == (WAY_BACK[prev[3]], prev[4]) and w.start <= a:
+                past[w.key] |= _marks([(b, w.end)])
+            if (w.role, w.source) == (WAY_THERE[stop[3]], stop[4]) and w.end >= b:
+                past[w.key] |= _marks([(w.start, a)])
+    out: dict[str, set] = {}
+    for w in wants:
+        out.setdefault(w.cal, set()).update(past[w.key])
+    held = set().union(*(_marks([(w.start, w.end)]) - past[w.key] for w in wants))
+    return {cal: found - held for cal, found in out.items() if found - held}
+
+
+def test_the_overrun_excuse_never_holds_a_runs_drive_home():
+    """Reviews of 0.28.9: a drive back past a drop-off excuses its own minutes only, not the run's drive home."""
+    def block(role, source, start, end):
+        return new.Want(PERSONAL, new.want_key(role, source), role, "", at(start), at(end), False, source, "")
+
+    def at(minute):
+        return DAY.astimezone(UTC) + timedelta(minutes=minute)
+    stops = [(at(0), at(10), SPOTS[0], "event", "a"), (at(24), at(24), SCHOOL, "drop", "s")]
+    late, run = block(DRIVE_BACK, "a", 10, 40), block(SCHOOL_DROP, "s", 24, 39)
+    assert _overrun([late], stops) == {PERSONAL: _marks([(at(24), at(40))])}
+    assert _overrun([late, run], stops) == {PERSONAL: _marks([(at(39), at(40))])}
+    assert _overrun([run, block(DRIVE_BACK, "b", 10, 40)], stops) == {}          # another stop's
+
+
 def test_the_base_is_the_installed_release():
     """Review round 1, 6: the planner compared against is the installed release's, the replay fixture's commit."""
     import json
@@ -159,7 +239,7 @@ def test_the_planner_against_mains(seed, monkeypatch):
     chain = new._chain
 
     def recording(stops, *args, **kw):
-        kept.append([(s.start, s.end, s.place) for s in stops])
+        kept.append([(s.start, s.end, s.place, s.kind, s.src.key) for s in stops])
         return chain(stops, *args, **kw)
 
     monkeypatch.setattr(new, "_chain", recording)
@@ -171,28 +251,26 @@ def test_the_planner_against_mains(seed, monkeypatch):
         p_new, p_old = _plan(new, personal, family, drives), _plan(old, personal, family, drives)
         assert kept, "the planner no longer calls _chain through the module: this fuzz would see nothing"
         new_by, old_by = _spans(p_new), _spans(p_old)
-        old_all = sorted(x for spans in old_by.values() for x in spans)
         what = f"day {seed}.{n}: {personal} {family} {drives}, blocks then {old_by}, now {new_by}"
 
         def drive(a, b):
             return drives.get(frozenset({a, b}))
 
-        applies, free_ok, by_home = False, set(), []
-        for stops in kept:
-            for (_, a, pa), (b, _, pb) in zip(stops, stops[1:]):
-                gap = (b - a).total_seconds() / 60
-                inside = sorted((s, e) for s, e in at_home if a <= s < e <= b)     # wholly inside: by home
-                hb, ho = drive(pa, HOME), drive(HOME, pb)
-                tight = hb is not None and ho is not None and hb + ho <= gap < new._round(hb) + new._round(ho)
-                applies |= bool(inside) or tight
-                by_home += inside
-                # Main's drive back, rounded up, can run past the next stop's start: that overrun isn't his drive.
-                free_ok |= _marks([(b, e) for s, e in old_all if s == a and e > b])
-                edge = None
-                for s, e in inside:
-                    if edge is not None and s > edge:
-                        free_ok |= _marks([(edge, s)])
-                    edge = e if edge is None else max(edge, e)
+        applies, free_ok, by_home, needs = False, set(), [], []
+        assert len(kept) == 1
+        stops, main = kept[0], [w for w in p_old.wants.values() if w.role in BLOCKS]
+        over = _overrun(main, stops)
+        for prev, stop, need, inside, _ in _needed(stops, at_home, drive):
+            by_home += inside
+            needs += need
+            during = prev and any(s[0] >= prev[0] and s[1] < prev[1] for s in stops)      # main left from that one
+            if inside or during:                       # he is at home around it, but for the drives themselves
+                applies = True
+                free_ok |= _marks([(max(s, prev[1]) if prev else s, min(e, stop[0]) if stop else e)
+                                   for s, e in ((w.start, w.end) for w in main)])
+        spans = [(w.start, w.end) for w in main]       # or main left time he is out free, or went over a stop
+        applies |= bool(over or _marks(needs) - _marks(spans) or _over(spans, [s[:2] for s in stops]))
+        free_ok -= _marks(needs)
         if not applies:
             if (p_new.wants, p_new.issues) != (p_old.wants, p_old.issues):
                 wrong.append(f"differs from main where the rule doesn't apply, {what}")
@@ -201,15 +279,14 @@ def test_the_planner_against_mains(seed, monkeypatch):
         counted["rule applies"] += 1
         events = [(s.start.astimezone(UTC), s.end.astimezone(UTC)) for s in personal if s.location != HOME]
         freed = False
+        if _over([x for spans in new_by.values() for x in spans], events + by_home):       # all calendars together
+            wrong.append(f"blocks that overlap or go over an event, {what}")
         for cal in sorted(set(new_by) | set(old_by)):              # every calendar a block is written to
             new_spans, old_spans = new_by.get(cal, []), old_by.get(cal, [])
             if any(e <= s for s, e in new_spans):
                 wrong.append(f"an empty block on {cal}, {what}")
-            # Something at home over a gap's edge is like no event: a block may go over it, as main's may.
-            if not _over(new_spans, events + by_home) <= _over(old_spans, events + by_home):
-                wrong.append(f"blocks on {cal} that overlap or go over an event, {what}")
             lost = _marks(old_spans + events + by_home) - _marks(new_spans + events + by_home)
-            if lost - free_ok:
+            if lost - free_ok - over.get(cal, set()):
                 wrong.append(f"busy on {cal} under main, free now at {sorted(lost - free_ok)[:3]}, {what}")
             freed |= bool(lost)
         counted["free at home"] += freed

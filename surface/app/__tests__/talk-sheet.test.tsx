@@ -438,6 +438,12 @@ describe("review round 1, point 2: unconfirmed is not failed", () => {
     expect(await postTimed(async () => Promise.reject(new Error("x")), e, 1000)).toEqual({ ok: false, failure: "unconfirmed" });
     expect(await postTimed(async () => ({ ok: false, failure: "busy" }), e, 1000)).toEqual({ ok: false, failure: "busy" });
     expect(await postTimed(async () => ({ ok: true }), e, 1000)).toEqual({ ok: true });
+    // With no connection at the tap it is a plain failure, and nothing is posted.
+    const post = jest.fn();
+    const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    expect(await postTimed(post, e, 1000)).toEqual({ ok: false, failure: "offline" });
+    line.mockRestore();
+    expect(post).not.toHaveBeenCalled();
   });
 
   test("a second tap while a send is in flight sends nothing more; Send and Send again wait until it settles", async () => {
