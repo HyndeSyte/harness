@@ -245,7 +245,7 @@ def test_clear_day_with_an_agenda():
     lines = d.text.split("\n")
     assert lines[0].startswith("Clear · inputs fresh")
     assert lines[2:] == ["<b>Today</b>", "All day · Feed delivery",
-                         "9:00 AM–10:00 AM Vet visit"]
+                         "<b>9:00 AM–10:00 AM</b> Vet visit"]
     assert d.facts["events"] == 2
 
 
@@ -262,8 +262,8 @@ def test_overlaps_are_marked_but_free_time_is_not():
                        occ(9, 45, 11, 0, "Free", transparent=True),
                        occ(10, 30, 11, 0, "Back to back")], 0, 1, 1)
     t = compose(a).text
-    assert "9:00 AM–10:00 AM Vet ⚠ overlaps" in t
-    assert "9:30 AM–10:30 AM Call ⚠ overlaps" in t
+    assert "<b>9:00 AM–10:00 AM</b> Vet ⚠ overlaps" in t
+    assert "<b>9:30 AM–10:30 AM</b> Call ⚠ overlaps" in t
     assert "Free ⚠" not in t and "Back to back ⚠" not in t
 
 
@@ -273,7 +273,7 @@ def test_titles_are_escaped_and_labels_shown_for_several_calendars():
                                   "home<>")], 0, 2, 2, labels=True)
     t = compose(a).text
     assert "&lt;b&gt;Pay&lt;/\u2060b&gt; &amp; go · partner" in t
-    assert "All day · &lt;i&gt;x&lt;/\u2060i&gt; · home&lt;&gt;" in t
+    assert "All day · &lt;i&gt;x&lt;/\u2060i&gt; (home&lt;&gt;)" in t
 
 
 def test_anyone_can_invite_him_so_titles_are_defanged_like_model_text():
@@ -311,7 +311,7 @@ def test_an_event_from_last_night_shows_when_it_ends():
     o = Occurrence(datetime(2026, 10, 20, 23, 0, tzinfo=NY), datetime(2026, 10, 21, 1, 0,
                                                                       tzinfo=NY),
                    False, "Night shift", "c")
-    assert "until 1:00 AM Night shift" in compose(digest.Agenda([o], 0, 1, 1)).text
+    assert "<b>until 1:00 AM</b> Night shift" in compose(digest.Agenda([o], 0, 1, 1)).text
 
 
 def test_a_calendar_not_read_today_is_never_clear():
@@ -324,7 +324,7 @@ def test_a_calendar_not_read_today_is_never_clear():
 def test_an_event_ending_on_a_later_day_says_which():
     o = Occurrence(datetime(2026, 10, 21, 22, 0, tzinfo=NY),
                    datetime(2026, 10, 23, 9, 0, tzinfo=NY), False, "Trip", "c")
-    assert "10:00 PM to Fri 9:00 AM Trip" in compose(digest.Agenda([o], 0, 1, 1)).text
+    assert "<b>10:00 PM to Fri 9:00 AM</b> Trip" in compose(digest.Agenda([o], 0, 1, 1)).text
 
 
 def test_work_titles_are_kept_as_slots_not_words(ledger, tmp_path, clock):
@@ -336,7 +336,7 @@ def test_work_titles_are_kept_as_slots_not_words(ledger, tmp_path, clock):
     at_local(clock, 7, 0)
     r.c.tick()
     d = r.bot.texts()[-1]
-    assert "MSIP" not in d and "9:00 AM–10:00 AM (work item, title not kept)" in d
+    assert "MSIP" not in d and "<b>9:00 AM–10:00 AM</b> (work item, title not kept)" in d
     assert "MSIP" not in ledger.get_meta("last_digest_text")
 
 
@@ -388,8 +388,8 @@ def test_the_morning_digest_carries_todays_calendar(ledger, tmp_path, clock):
     r.c.tick()
     d = r.bot.texts()[-1]
     assert d.startswith("Clear · inputs fresh")
-    assert "<b>Today</b>\nAll day · Feed delivery\n9:00 AM–10:00 AM Vet visit ⚠ overlaps\n" \
-           "9:30 AM–10:30 AM School call ⚠ overlaps" in d
+    assert "<b>Today</b>\nAll day · Feed delivery\n<b>9:00 AM–10:00 AM</b> Vet visit ⚠ overlaps\n" \
+           "<b>9:30 AM–10:30 AM</b> School call ⚠ overlaps" in d
     assert r.status["last_digest"]["sent"] is True and "Vet visit" in \
         r.status["last_digest"]["text"]
     assert r.status["calendar"][0]["label"] == "owner@example.com"

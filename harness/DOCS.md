@@ -136,6 +136,8 @@ Something is down from the time it fails until the next time it works.
   stopped, since when, what it costs you, and the steps from your phone. They end on the Harness
   page (Settings > Apps > Harness > Open Web UI, under "Replace a key") and confirming it on the
   card that follows, within 15 minutes. If a new key is turned down too, you hear again.
+  iCloud also refuses good passwords while Apple is in trouble, so Family's is told only after 90
+  minutes with none on Apple's status page. The morning digest says when it's Apple.
 - **Anything else**: Gmail, iCloud or Google not answering, Claude turning Harness's requests down,
   or the Pi's clock being off. One message once it has kept failing for six hours, sent on the
   quarter hour with everything else that's down then, so a home internet outage is one message.
@@ -1869,7 +1871,8 @@ backup was taken is gone.
   host in the Family calendar address you entered, and, for those blocks,
   oauth2.googleapis.com and www.googleapis.com. With the school's address entered, drive times
   also use nominatim.openstreetmap.org and router.project-osrm.org, by GET, and they get street
-  addresses and map points only: never a title, name or time.
+  addresses, an event's place by name, towns and map points only: never a title or a time. While
+  iCloud turns the Family password down, Apple's public status page (www.apple.com) is read.
 - Act for anyone but the bot's owner, on his own fresh words in his DM with the bot. Messages
   from anyone else are never acted on and their text is never stored.
 - Keep messages that carry rights-protected document markers. (Screening by work

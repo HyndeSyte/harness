@@ -278,12 +278,11 @@ def test_the_digest_lists_family_as_context_never_as_an_overlap(ledger, tmp_path
     d = r.bot.texts()[-1]
     assert d.startswith("Clear · inputs fresh"), d
     assert ("<b>Today</b>\n"
-            "All day · Feed delivery · owner\n"
-            "All day · Trip · Family\n"
-            "8:30 AM–3:15 PM School day · Family\n"
-            "9:00 AM–10:00 AM Vet visit · owner ⚠ overlaps\n"
-            "9:30 AM–10:30 AM Sam - Dentist · Family\n"
-            "9:30 AM–10:30 AM School call · owner ⚠ overlaps") in d
+            "All day · Feed delivery (owner) · Trip (Family)\n"
+            "<b>8:30 AM–3:15 PM</b> School day · Family\n"
+            "<b>9:00 AM–10:00 AM</b> Vet visit · owner ⚠ overlaps\n"
+            "<b>9:30 AM–10:30 AM</b> Sam - Dentist · Family\n"
+            "<b>9:30 AM–10:30 AM</b> School call · owner ⚠ overlaps") in d
     assert "Tomorrow thing" not in d
 
 
@@ -311,8 +310,8 @@ def test_family_alone_without_google_feeds(ledger, tmp_path, clock, caplog):
         r.c.tick()
     d = r.bot.texts()[-1]
     assert d.startswith("Clear"), d
-    assert "<b>Today</b>\nAll day · Trip\n8:30 AM–3:15 PM School day\n" \
-           "9:30 AM–10:30 AM Sam - Dentist" in d
+    assert "<b>Today</b>\nAll day · Trip\n<b>8:30 AM–3:15 PM</b> School day\n" \
+           "<b>9:30 AM–10:30 AM</b> Sam - Dentist" in d
     assert "overlaps" not in d
     assert "events=3 family=fresh" in caplog.text
     assert "Dentist" not in caplog.text

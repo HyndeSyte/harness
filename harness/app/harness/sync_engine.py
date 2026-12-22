@@ -572,6 +572,8 @@ class SyncEngine:
         for h in self.store.due_untold(now):
             if h.kind == RUN_OFF:
                 continue
+            if h.kind == "read" and "iCloud refused" in h.detail:
+                continue                       # the watch tells it (inputs.py)
             if h.kind in ("read", "write"):
                 self.notify(h.detail)
             self.store.told(h.key)
