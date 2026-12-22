@@ -308,7 +308,7 @@ def _which(address: str, event: dict) -> dict:
 def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: bool, *, sent: dict | None = None,
           mark: Callable[[dict], None] = lambda sent: None) -> tuple[str, str]:
     """(outcome, a line for him). Outcome: "done", "skipped" (the update doesn't qualify; nothing written), "shown"
-    (below) or "unknown" (his calendar couldn't be read, or gave no clear yes: to be tried again). authenticated is
+    (below), "refused" (Google said a clear no: nothing written) or "unknown" (his calendar couldn't be read, or gave no clear yes: to be tried again). authenticated is
     sender()'s third value: an email Gmail doesn't vouch for is turned down before his calendar is even read.
 
     mark saves the event (_which: its calendar, id and etag) and its name just before the first write, which doesn't go
@@ -330,6 +330,9 @@ def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: b
                                  and all(sent.get(k) == v for k, v in _which(address, event).items())):
         if not sent.get("etag") and found and not any(_organizer(e) == frm for e in found):
             return "skipped", ""                   # never checked by the release that kept it
+        if any(_sequence(e) > inv.sequence for e in found):
+            log.info("invitation update for one event not applied: a newer one is on his calendar")
+            return "skipped", ""                   # a newer update is there: this one is no news
         name = sent.get("name") or inv.summary or "an event"
         told = f"“{name}” was cancelled by its organizer." if inv.method == "CANCEL" else \
             f"Its organizer's update puts {_at(inv.summary or name, inv.start, inv.location, tz)}."
@@ -349,4 +352,21 @@ def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: b
         out = google.drop(address, event["id"], event["etag"])
     else:
         out = google.change(address, event["id"], _fields(inv), event["etag"])
-    return ("done", _done(inv, name, tz)) if out.kind == "ok" else ("unknown", "")
+    if out.kind == "ok":
+        return "done", _done(inv, name, tz)
+    if out.kind != "unknown" and refused(out.status):
+        return "refused", (f"Google refused the update to “{inv.summary or name}” from its organizer, so your Gmail "
+                           "calendar wasn't changed.")
+    return "unknown", ""
+
+
+def refused(status: int | None) -> bool:
+    """A clear no: nothing was written. 401 (the key), 408 (no answer), 412 (changed meanwhile) and 429 (busy) aren't."""
+    return status is not None and 400 <= status < 500 and status not in (401, 408, 412, 429)
+
+
+def _sequence(event: dict) -> int:
+    try:
+        return int(event.get("sequence") or 0)
+    except (TypeError, ValueError):
+        return 0

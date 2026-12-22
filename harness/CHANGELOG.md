@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.29.2
+
+- **An emailed invitation update is applied once, and never over a change made since.** When an organizer's update or cancellation comes by email and Google's answer to it is lost, Harness tries again only if your calendar still shows the event exactly as it was. If anything changed on it since, by you, a guest or Google, Harness leaves it alone and tells you once what the organizer's mail said and what your calendar shows now.
+- **A clear no from Google is said at once.** If Google turns an update down, you get one line saying so, the same day, and it isn't tried again.
+- **An older update is dropped quietly.** If a newer update for the same event is already on your calendar, the older one changes nothing and isn't announced.
+- **A late update says how old it is.** An update that couldn't be applied the day its email came says so, like "from mail 2 days ago".
+
+## 0.29.1
+
+- **Drive blocks fit your day better.** A drive block no longer covers something you have at home, or runs into your next stop. When there isn't time to go home between two stops, the whole time between them shows busy, not just the drive. If you have things at home too close together to make the drive, the driving time between them shows busy too. And when a school pickup falls during something you're at at the school, the drive home shows after that ends, not over it.
+- The connection that reads your Gmail now checks that it is really talking to Google.
+
 ## 0.29.0
 
 - **Nothing you'll notice.** Harness now says which version and build it is running, with a few counts (messages not sent yet, messages given up on, requests queued, errors), so the Keeper App can read them. Numbers only: no message, name or address is in it. Keeper only reads and logs them for now.
