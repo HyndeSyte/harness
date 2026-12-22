@@ -1185,16 +1185,13 @@ back anything, it has no Supervisor access, and no switch.
   the last check-in over an hour old. Two failed passes in a row alarm, once for the stretch, with
   its all-clear when a pass goes through. The model's API errors on his screen alarm "The model's API
   isn't answering" instead of a failure.
-- **His sign-in.** "Cain needs sign-in" goes out when his sign-in file says he is signed out (none
-  there, none he can read, its tokens emptied by Claude Code, or past its end) and he also left a liveness
-  check unanswered for 10 minutes, however often he restarts meanwhile. It also goes out, saying so, when
-  only his screen asks for a sign-in (Claude refused one that looks good) and he leaves the check
-  unanswered: 10 minutes, or 30 at a sign-in under way. Words on his screen, such as Claude Code's "run
-  /login to renew" notice after a restart, raise nothing by themselves. Once a day, from 9 AM, the App looks at when the sign-in ends and tells you
-  once at 30 days or fewer and once more at 7, with the steps; signing in again clears it, and since a sign-in
-  lasts about 30 days, from then on you normally hear only the 7-day one. The date is the one Claude Code
-  keeps: its own 30-day count when Claude's service gives none, so it says "about". If the date can't be read
-  three times in a row, you are told that once instead. A warning whose date has passed is dropped.
+- **His sign-in.** "Cain needs sign-in" goes out when his sign-in file says he is signed out (none there,
+  none he can read, its tokens emptied by Claude Code, or past its end), or Claude refused him (Claude
+  Code's own error in his transcript, or on his screen where the transcript can't tell; the alarm then says
+  so), and no liveness check is answered for 10 minutes after that. It is 30 when that shows no more or he
+  is at a sign-in, and up to 70 while he is at a turn. Only an answered check ends it, never a clean screen,
+  a file that looks good again or a restart. Words about signing in, in his output or in Claude Code's "run
+  /login to renew" notice after a restart, raise nothing.
 - **The liveness check of his session** (every 15 minutes since 0.21.0; it was hourly): the App
   hands his session one fixed line on his Discord channel and he must answer it with a fixed reply.
   It shows his session takes a turn. It never reaches Discord or you, and costs a few short turns of

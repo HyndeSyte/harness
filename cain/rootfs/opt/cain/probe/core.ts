@@ -92,24 +92,31 @@ export const LAYER_WORDS: Record<Layer, string> = {
 
 // What his screen shows, read from a capture of his pane (prompt-state.sh for his prompt, and the
 // sign-in and API-error screens by their words in the last lines). "signin" is a sign-in under way (its menu,
-// its link, the code to paste), with no prompt of his: no fresh start cuts into it. "refused": the last error
-// there is Claude refusing his sign-in; never Claude Code's renewal notice. Neither means anything by itself
-// (signedOut).
+// its link, the code to paste), with no prompt of his: no fresh start cuts into it. "refused": Claude Code says
+// there that his sign-in was refused, whatever else shows; not looked for (words: false) while his transcript
+// can tell. Neither means anything by itself (signedOut).
 export type Screen = "ready" | "working" | "signin" | "refused" | "api" | "other";
 const SIGNIN = /select login method|paste.*code|oauth\/authorize/i;
-const REFUSED = /authentication_error|api error: 401|invalid api key|not logged in|token (has |was )?(been )?(expired|revoked)|run \/login(?! to renew)/i;
+// Claude Code's own refusal lines (their words in 2.1.317), told from the same words in his output by their
+// shape: its mark, then one of its fixed messages and nothing else on the line. Its renewal notice is none.
+const REFUSED = new RegExp("^[\\s│]*[●⏺⎿]\\s*(?:" + [
+  "(?:not logged in|oauth token revoked|login expired|invalid api key)\\s*[·∙•]\\s*(?:please run /login|fix external api key)[\\s│]*$",
+  "please run /login\\s*[·∙•]\\s*api error: 40[13]\\b", "(?:failed to authenticate\\. )?api error: 401\\s*(?:[{·]|$)",
+  "failed to authenticate: oauth token revoked\\.", "your session has expired\\. please run /login"].join("|") + ")", "i");
+const AUTH = /\b40[13]\b|authentication_error|invalid api key|run \/login/i;            // never the API not answering
 const API = /api error|overloaded_error|internal server error|request timed out|connection error|api_error|rate_limit_error|\b(500|502|503|529)\b.*(error|status)|retrying in \d+/i;
-export function screenOf(capture: string, promptState: string): Screen {
+export function screenOf(capture: string, promptState: string, words = true): Screen {
   const last = capture.split("\n").filter((l) => l.trim()).slice(-12);
   const ps = promptState.trim();
-  if (ps !== "ready" && ps !== "draft" && last.some((l) => SIGNIN.test(l))) return "signin";
-  const why = last.findLast((l) => REFUSED.test(l) || API.test(l));
-  const api = why !== undefined && !REFUSED.test(why);
-  if (last.some((l) => /esc to interrupt/i.test(l))) {
+  const working = last.some((l) => /esc to interrupt/i.test(l));
+  if (words && last.some((l) => REFUSED.test(l))) return "refused";
+  if (!working && ps !== "ready" && ps !== "draft" && last.some((l) => SIGNIN.test(l))) return "signin";
+  const api = last.some((l) => API.test(l) && !AUTH.test(l));
+  if (working) {
     // A turn at work that is only retrying the model's API is the API not answering.
     return api ? "api" : "working";
   }
-  if (why !== undefined) return api ? "api" : "refused";
+  if (api) return "api";
   return ps === "ready" ? "ready" : "other";
 }
 
@@ -164,10 +171,10 @@ export function lastSlot(now: number, tz: string, grace = INPUT_GRACE_S): number
 // deferred: when the hourly line first came due and was held back (a turn at work, or the owner's
 // 5 minutes), cleared once it is asked. busy: when his screen was first seen at work in the current
 // stretch, cleared when it isn't. turnTold: the stretch (its busy) whose long turn was alarmed.
-// out: since when he looks signed out with a check unanswered (signedOut); a restart of his doesn't end it.
+// out, by: since when, and by what, he looks signed out with no check answered since (signedOut).
 // tx, grew, since: the stop signal's (stopJudge): his transcript as last seen, when it last changed, and
 // when the judgement last (re)started (a restart, a failed layer, the App's own stop).
-export interface Hourly { asked?: number; answered?: number; timedOut?: number; deferred?: number; busy?: number; turnTold?: number; out?: number; tx?: string; grew?: number; since?: number }
+export interface Hourly { asked?: number; answered?: number; timedOut?: number; deferred?: number; busy?: number; turnTold?: number; out?: number; by?: Seen; tx?: string; grew?: number; since?: number }
 export type HourlyState = "none" | "waiting" | "answered" | "timeout";
 // working: his screen is at work on a turn now. A long turn isn't a missed answer: the window
 // stretches while the screen is at work, up to WORK_MAX_S more.
@@ -204,7 +211,8 @@ export function longTurn(h: Hourly, now: number): number | null {
 
 // -- one pass ---------------------------------------------------------------------------------------
 // status: "ok" passed; "failed" a liveness check failed; "signin" or "refused" he is signed out and didn't
-// answer (signedOut); "api" his screen says why he can't answer (both alarmed as that, never as a failure); "stopped" the App's own stopped mode (the mode
+// answer (signedOut); "api" his screen says why he can't answer (both alarmed as that, never as a
+// failure); "stopped" the App's own stopped mode (the mode
 // file says none: the App stopped his session on purpose and told the owner itself), no alarm and no
 // ping. The owner's Stop is none of these: his session keeps running and answering through it.
 export type Status = "ok" | "failed" | "signin" | "refused" | "api" | "stopped";
@@ -213,7 +221,7 @@ export function pass(f: Facts, h: Hourly, o: { screen?: Screen; appStopped?: boo
   const failed: string[] = layers(f);
   const hourly = hourlyState(h, f.now, o.screen === "working");
   if (hourly === "timeout") failed.push("answer");
-  const ok = failed.length === 0;
+  const ok = failed.length === 0 && !o.out;      // signed out: no ping either, while a new check waits
   let status: Status = ok ? "ok" : "failed";
   if (o.appStopped) status = "stopped";
   else if (o.out) status = o.out;
@@ -248,61 +256,32 @@ export function failedWords(p: Pass): string {
   return w.join("; ");
 }
 
-// -- when his sign-in ends --------------------------------------------------------------------------
-// Looked at once a day, from SIGNIN_HOUR his time (c1/signin-facts.ts state, root's record signin.json): told
-// at SIGNIN_STAGES days or fewer, once each, and that it can't be known once SIGNIN_MISSES looks in a row gave
-// no end. A real renewal is an end over a day later that is outside the last stage: anything less leaves what
-// was told standing. A sign-in lasts about 30 days, so a new one is inside the first stage already, and takes it
-// as told. Once the end is past, or the file says signed out, the warning is dropped, sent or still waiting to
-// be: the needs-signin alarm speaks from there.
+// -- is he signed out -------------------------------------------------------------------------------
+// The sign-in file as c1/signin-facts.ts state prints it: whether it still works, and its end.
 export interface SigninFile { state: "ok" | "out" | "unread"; end: number | null; why: string }
-// Does he look signed out (why), and is it proven by a failed answer (out)? "signin": the file says so.
-// "refused": only his screen does (Claude refuses a sign-in the file shows as good, or a sign-in is left
-// waiting there), and once told it stands until he answers. Proven once the last check timed out, or a check
-// has gone unanswered since h.out for ANSWER_S whatever restarts asked it anew: longer at work, and
-// SIGNIN_WAIT_S at a sign-in under way, which may be the owner's own. own: false the old way (no checks).
+// What says he is signed out, this pass. "signin": his sign-in file. "refused": Claude refused him (his
+// transcript, or his screen where that can't tell: refusedInTranscript). "asks": a sign-in under way on his screen.
+export type Seen = "signin" | "refused" | "asks";
+export function signinSeen(file: SigninFile | null, screen: Screen, refused: boolean): Seen | null {
+  return file?.state === "out" ? "signin" : refused || screen === "refused" ? "refused" : screen === "signin" ? "asks" : null;
+}
+// Is he signed out? Once anything said so (by, since out) it stands until he answers a check, the only proof
+// that he works: a clean screen, a good-looking file or a restart is none. Proven, so told:
+//   seen now: his last check timed out, or none was answered for ANSWER_S;
+//   not seen now, or a sign-in under way the file doesn't call for: none answered for SIGNIN_WAIT_S;
+//   not seen now, and at a turn (or at one until this pass): none answered in the time a turn may take.
+// Every wait runs from the first word, so nothing that comes and goes puts it off. Once told, that stays. own: false the old way, with no checks to answer: there it stands only while it is seen.
 export const SIGNIN_WAIT_S = 30 * 60;
-export function signedOut(h: Hourly, now: number, file: SigninFile | null, screen: Screen, had: string, own: boolean) {
-  type Out = "signin" | "refused" | null;
-  if (own && hourlyState(h, now) === "answered") return { why: null as Out, out: null as Out };
-  const told = had === "needs-signin" ? "signin" : had === "signin-refused" ? "refused" : null;
-  const why: Out = file?.state === "out" || (told === "signin" && file?.state === "unread") ? "signin"
-    : screen === "refused" || screen === "signin" || (own && told === "refused") ? "refused" : null;
-  const wait = screen === "working" ? ANSWER_S + WORK_MAX_S : why === "refused" && screen === "signin" ? SIGNIN_WAIT_S : ANSWER_S;
-  const proven = why === told || (why === "signin" && hourlyState(h, now, screen === "working") === "timeout")
-    || (h.out !== undefined && now - h.out >= wait);
-  return { why, out: why && proven ? why : null };
-}
-export interface SigninKept { day?: string; end?: number; told?: number; misses?: number; unread?: true }
-export const SIGNIN_STAGES = [7, 30];
-export const SIGNIN_HOUR = 9;
-export const SIGNIN_MISSES = 3;
-export function signinDue(k: SigninKept, now: number, tz: string): boolean {
-  const day = dayIn(now, tz), [y, m, d] = day.split("-").map(Number);
-  return k.day !== day && now >= localTime(y, m, d, SIGNIN_HOUR, 0, tz);
-}
-// The date itself, never "today" or "in 7 days": it may be delivered days later. The last stage has words of its
-// own, or notice.sh would take it for the first one again and not send it.
-export const SIGNIN_LAST = ", and this is the last reminder before then";
-export function signinEnds(end: number, tz: string): string {
-  return "on or about " + new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "long", month: "long", day: "numeric" }).format(new Date(end * 1000));
-}
-export function signinJudge(k: SigninKept, f: SigninFile, now: number, tz: string): { k: SigninKept; tell?: [string, string]; clear?: true } {
-  const day = dayIn(now, tz);
-  if (f.state === "out" || (f.end ?? k.end ?? Infinity) <= now)
-    return { k: { day, told: SIGNIN_STAGES.at(-1) }, ...(k.end !== undefined || k.unread ? { clear: true as const } : {}) };
-  if (f.state !== "ok" || f.end === null) {
-    const misses = (k.misses ?? 0) + 1;
-    if (misses < SIGNIN_MISSES) return { k: { ...k, misses } };       // no day kept: looked at again next pass
-    return { k: { ...k, day, misses, unread: true }, ...(k.unread ? {} : { tell: ["signin-unread", f.why] as [string, string] }) };
-  }
-  const stage = SIGNIN_STAGES.find((d) => f.end! - now <= d * 86400);
-  const renewed = k.end !== undefined && f.end > k.end + 86400 && stage !== SIGNIN_STAGES[0];
-  const told = renewed ? stage : k.told;
-  const next: SigninKept = { day, end: f.end, ...(told !== undefined ? { told } : {}) };
-  if (stage !== undefined && (told === undefined || stage < told))
-    return { k: { ...next, told: stage }, tell: ["signin-ends", signinEnds(f.end, tz) + (stage === SIGNIN_STAGES[0] ? SIGNIN_LAST : "")] };
-  return { k: next, ...(k.unread || (renewed && k.told !== undefined) ? { clear: true as const } : {}) };
+export function signedOut(h: Hourly, now: number, seen: Seen | null, screen: Screen, had: string, own: boolean): { out?: number; by?: Seen; proven?: "signin" | "refused" } {
+  if (own ? hourlyState(h, now) === "answered" : !seen) return {};
+  const told = had === "needs-signin" ? "signin" : had === "signin-refused" ? "refused" : undefined;
+  const by = told ?? (seen && (seen !== "asks" || !h.by) ? seen : h.by);
+  if (!by) return {};
+  const out = h.out === undefined || (h.by === "asks" && by !== "asks") ? now : h.out;
+  const sure = seen === "signin" || (seen === "refused" && screen !== "signin");
+  const wait = sure ? ANSWER_S : !seen && (screen === "working" || h.busy !== undefined) ? ANSWER_S + WORK_MAX_S : SIGNIN_WAIT_S;
+  if (!told && now - out < wait && !(sure && hourlyState(h, now) === "timeout")) return { out, by };
+  return { out, by, proven: (told ?? seen) === "signin" ? "signin" : "refused" };
 }
 
 // -- the session stop signal (Cain 0.21.0) ---------------------------------------------------------
@@ -373,6 +352,12 @@ export function limitInTranscript(tail: string): string | null {
   const words = typeof c === "string" ? c : Array.isArray(c) ? c.map((x: any) => typeof x?.text === "string" ? x.text : "").join(" ") : "";
   if (!limitText(words)) return null;
   return `transcript ${String(last.uuid ?? last.timestamp ?? words).slice(0, 120)}`;
+}
+// Claude refusing his sign-in, as his transcript has it: its last assistant entry is Claude Code's own error
+// entry of that kind, which no words of his, a tool's or a message's make. null: no such entry to tell by.
+export function refusedInTranscript(tail: string): boolean | null {
+  const last = entries(tail).filter((e) => e?.type === "assistant" && e.isSidechain !== true).at(-1);
+  return last ? last.isApiErrorMessage === true && (last.error === "authentication_failed" || last.error === "oauth_org_not_allowed") : null;
 }
 // A tool still running: the transcript's newest tool call has no result yet, and it started within
 // HOLD_MAX_S (its own bound).

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import {
   afterStart, ago, ASK_EVERY_S, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
   lastCode, lastSlot, layers, localTime, logLine, parseAsked, parseBoots, parseSelf, parseStarts, parseUnseen, pass, PROBE_CHAT, PROBE_LINE,
-  PROBE_REPLY, screenOf, shouldPing, signinDue, signinJudge, type SigninFile, type SigninKept, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
+  PROBE_REPLY, refusedInTranscript, screenOf, shouldPing, type SigninFile, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
 } from "../rootfs/opt/cain/probe/core";
 import {
   classify, markAsked, markGone, paths, since, recordBoot, recordInstall, recordStart, runPass, sessionLogLine, sessionStart, stopAsked, stopFinish, takeStopMark,
@@ -231,10 +231,15 @@ describe("the probe's alarms and its outside heartbeat", () => {
     // Words about signing in are never a sign-in by themselves, and never the API not answering.
     expect(screenOf(`Your login expires in 3 days · run /login to renew\n${box}\n> \n${box}\n? for shortcuts\n`, "ready")).toBe("ready");
     expect(screenOf("● Paste the code here, he said\n", "ready")).toBe("ready");
-    // Claude refusing his sign-in, on one line or wrapped; the last error there counts.
-    for (const refused of ["Invalid API key · Please run /login\n", 'API Error: 401 {"error":{"type":"authentication_error"}}\n', "API Error: 401 {\"type\":\"error\",\n  \"error\":{}}\n",
-      "⎿ API Error: 529 overloaded_error\n⎿ OAuth token revoked · Please run /login\n"]) expect([refused, screenOf(refused, "ready")]).toEqual([refused, "refused"]);
-    expect(screenOf("⎿ OAuth token revoked · Please run /login\n⎿ API Error: 529 overloaded_error\n", "ready")).toBe("api");
+    // Claude Code's own refusal, in its own shape, wins over a turn at work and over a later error.
+    for (const own of ["⎿  Invalid API key · Please run /login\n", '⎿  API Error: 401 {"error":{"type":"authentication_error"}}\n', "● Please run /login · API Error: 401 OAuth token has\n  expired\n",
+      "● Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.\n", "⎿ OAuth token revoked · Please run /login\n⎿ API Error: 529 overloaded_error\n"])
+      for (const under of ["> \n", "✻ Working (12s · esc to interrupt)\n"]) expect([own, screenOf(own + under, "ready")]).toEqual([own, "refused"]);
+    // The same words in his output are none, at work or not; nor is anything while his transcript can tell.
+    for (const words of ["● The log says authentication_error, so run /login there\n", "  12 + if (e === 'Invalid API key · Please run /login')\n", "● He saw \"API Error: 401\" twice\n",
+      "● Not logged in · Please run /login is what it prints\n", "⎿ grep: oauth/authorize, paste the code\n"])
+      expect([words, screenOf(words, "ready"), screenOf(`${words}✻ Working (esc to interrupt)\n`, "other")]).toEqual([words, "ready", "working"]);
+    expect(screenOf("⎿ OAuth token revoked · Please run /login\n✻ Working (esc to interrupt)\n", "other", false)).toBe("working");
     expect(screenOf("⎿ API Error: 529 overloaded_error\n", "ready")).toBe("api");
     expect(screenOf("Retrying in 8 seconds… (attempt 3/10)\n✻ Working (esc to interrupt)\n", "other")).toBe("api");
     expect(screenOf("", "other")).toBe("other");
@@ -250,6 +255,9 @@ describe("the probe's alarms and its outside heartbeat", () => {
 describe("the sign-in alarm tells the truth", () => {
   const NOTICE_LINE = "Your login expires in 3 days · run /login to renew\n";
   const day = 86400, END = T + 15 * day;
+  const REFUSAL = "⎿ OAuth token revoked · Please run /login\n";
+  const said = (e: object) => ({ sig: "s", tail: JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Please run /login" }] }, ...e }) + "\n" });
+  const REFUSED = said({ isApiErrorMessage: true, error: "authentication_failed" }), WORDS = said({});
   const at = (state: SigninFile["state"], end: number | null = null, why = "signed in") => () => ({ state, end, why });
   // Passes from T, one each 5 minutes, his session answering or not; what notice.sh was told.
   async function passes(n: number, answers: boolean, over: Partial<PassDeps>, dir = tmp(), from = T) {
@@ -259,9 +267,9 @@ describe("the sign-in alarm tells the truth", () => {
     return { notices, seen, dir, p };
   }
   test("a signed-in restart with the renewal notice, or old sign-in words, on his screen raises nothing", async () => {
-    for (const capture of [NOTICE_LINE, "Invalid API key · Please run /login\n"]) {
+    for (const capture of [NOTICE_LINE, "⎿ Invalid API key · Please run /login\n"]) {
       const view = { capture, prompt: "ready" };
-      const r = await passes(8, true, { view: () => view, screen: () => screenOf(view.capture, view.prompt), signin: at("ok", T + 40 * day) });
+      const r = await passes(8, true, { view: () => view, screen: (w: boolean) => screenOf(view.capture, view.prompt, w), signin: at("ok", T + 40 * day) });
       expect([r.notices, new Set(r.seen)]).toEqual([[], new Set(["ok"])]);
     }
   });
@@ -286,7 +294,7 @@ describe("the sign-in alarm tells the truth", () => {
     const dir = tmp(), { d, p, notices } = passDeps(dir, { signin: at("out", null, "the sign-in ended"), plugin: () => false });
     for (let i = 0; i < 24; i++) {
       const now = T + i * 300, at8 = T + Math.floor(i * 300 / 480) * 480; world(dir, now, false);
-      mkdirSync(p.run, { recursive: true }); writeFileSync(p.session, JSON.stringify({ id: String(at8).padStart(16, "0"), at: at8 }));
+      mkdirSync(p.run, { recursive: true, mode: 0o700 }); writeFileSync(p.session, JSON.stringify({ id: String(at8).padStart(16, "0"), at: at8 }));
       await runPass({ ...d, now });
       if (i === 1) expect(notices).toEqual([]);
     }
@@ -294,23 +302,58 @@ describe("the sign-in alarm tells the truth", () => {
   }, 30_000);
   test("the owner writing to him all the while doesn't hold the check back while he looks signed out", async () => {
     const dir = tmp(), { d, p, notices } = passDeps(dir, { signin: at("out", null, "the sign-in ended") });
-    mkdirSync(p.run, { recursive: true });
+    mkdirSync(p.run, { recursive: true, mode: 0o700 });
     for (let i = 0; i < 4; i++) { const now = T + i * 300; world(dir, now, false); writeFileSync(p.heard, `${now - 5}\n`); await runPass({ ...d, now }); }
     expect(notices).toEqual([["tell", "needs-signin", ""]]);
   });
   test("Claude refusing a sign-in the file shows as good, or can't show: told as that once he left a check unanswered, and it stands over a restart until he answers", async () => {
     for (const f of [at("ok", T + 40 * day), at("unread", null, "the sign-in file isn't whole")]) {
-      const view = { capture: "OAuth token revoked · Please run /login\n", prompt: "ready" };
-      const over = { view: () => view, screen: () => screenOf(view.capture, view.prompt), signin: f };
-      const only = (n: string[][]) => n.filter((x) => x[1] !== "signin-unread");
+      const view = { capture: REFUSAL, prompt: "ready" };
+      const over = { view: () => view, screen: (w: boolean) => screenOf(view.capture, view.prompt, w), signin: f };
       const r = await passes(8, false, over);
-      expect(only(r.notices)).toEqual([["tell", "needs-signin", "refused"]]);
+      expect(r.notices).toEqual([["tell", "needs-signin", "refused"]]);
       expect(r.seen.indexOf("refused")).toBe(2);
       view.capture = "> \n";                                        // started anew: a clean screen, still no answer
-      expect(only((await passes(6, false, over, r.dir, T + 8 * 300)).notices)).toEqual([]);
-      expect(only((await passes(4, true, over, r.dir, T + 14 * 300)).notices)).toEqual([["clear", "probe"]]);
+      expect((await passes(6, false, over, r.dir, T + 8 * 300)).notices).toEqual([]);
+      expect((await passes(4, true, over, r.dir, T + 14 * 300)).notices).toEqual([["clear", "probe"]]);
     }
   }, 30_000);
+  test("a refusal and a clean screen taking turns, his session restarted between: told all the same, once, 10 minutes after the first", async () => {
+    for (const by of ["screen", "transcript"]) for (const working of [false, true]) {
+      const dir = tmp(), { d, p, notices } = passDeps(dir, { signin: at("ok", T + 40 * day) }), told: number[] = [];
+      mkdirSync(p.run, { recursive: true, mode: 0o700 });
+      for (let i = 0; i < 8; i++) {
+        const now = T + i * 300, bad = i % 2 === 0; world(dir, now, false);
+        writeFileSync(p.session, JSON.stringify({ id: String(now).padStart(16, "0"), at: now - 60 }));
+        const view = { capture: (bad && by === "screen" ? REFUSAL : "> \n") + (working ? "✻ Working (esc to interrupt)\n" : ""), prompt: "ready" };
+        await runPass({ ...d, now, view: () => view, screen: (w) => screenOf(view.capture, view.prompt, w), transcript: () => by === "screen" ? null : bad ? REFUSED : WORDS });
+        if (notices.length) told.push(i);
+      }
+      expect([by, working, notices, told[0]]).toEqual([by, working, [["tell", "needs-signin", "refused"]], 2]);
+    }
+  }, 60_000);
+  test("a refusal seen once: a clean screen or a good file ends nothing, a turn at work gets its time, and an answer ends it", async () => {
+    const run = async (first: Partial<PassDeps>, then: Partial<PassDeps>, answers: boolean, n = 16) => {
+      const a = await passes(1, false, { signin: at("ok"), ...first });
+      return (await passes(n, answers, { signin: at("ok"), ...then }, a.dir, T + 300)).seen.indexOf("refused");
+    };
+    const refused = { screen: () => "refused" as const }, turn = { screen: () => "working" as const };
+    expect(await run(refused, { screen: () => "ready" }, false)).toBe(5);         // 30 minutes
+    expect(await run({ signin: at("out") }, { screen: () => "ready" }, false)).toBe(5);   // signed in anew meanwhile
+    expect(await run(refused, turn, false)).toBe(13);                             // 70 minutes
+    for (const then of [{ screen: () => "ready" as const }, turn]) expect(await run(refused, then, true)).toBe(-1);
+    let i = 0;                                                                    // a 45-minute turn, then he answers
+    expect(await run(refused, { screen: () => ++i < 9 ? "working" : "ready" }, false, 9)).toBe(-1);
+  }, 60_000);
+  test("his transcript tells a refusal from the same words on his screen, in a tool's output or his own", async () => {
+    const view = { capture: `${REFUSAL}✻ Working (esc to interrupt)\n`, prompt: "other" };
+    const over = { view: () => view, screen: (w: boolean) => screenOf(view.capture, view.prompt, w), signin: at("ok", T + 40 * day) };
+    const words = await passes(8, false, { ...over, transcript: () => WORDS });
+    expect([words.notices.filter((n) => n[1] === "needs-signin"), words.seen.includes("refused")]).toEqual([[], false]);
+    expect((await passes(4, false, { ...over, transcript: () => REFUSED })).notices).toEqual([["tell", "needs-signin", "refused"]]);
+    expect([refusedInTranscript(""), refusedInTranscript(WORDS.tail), refusedInTranscript(REFUSED.tail), refusedInTranscript(REFUSED.tail + WORDS.tail),
+      refusedInTranscript(said({ isApiErrorMessage: true, error: "rate_limit" }).tail)]).toEqual([null, false, true, false, false]);
+  });
   test("the old way, with no checks to answer: a refused sign-in left on his screen is told, and cleared once it is gone", async () => {
     let screen: "refused" | "ready" = "refused";
     const over = { mode: "old", screen: () => screen, view: () => ({ capture: "", prompt: "ready" }) } as Partial<PassDeps>;
@@ -323,54 +366,7 @@ describe("the sign-in alarm tells the truth", () => {
     const r = await passes(12, false, { signin: at("ok", T + 40 * day), screen: () => "signin" as const, view: () => ({ capture: "Paste code here if prompted >\n", prompt: "other" }) });
     expect([r.notices, r.seen.indexOf("refused")]).toEqual([[["tell", "needs-signin", "refused"]], 6]);
   });
-  test("told at 30 days or fewer and again at 7, once each; a new sign-in clears it and starts quiet", () => {
-    const told: string[][] = [];
-    let k: SigninKept = {};
-    const look = (i: number, end: number, f?: SigninFile) => { const now = T + i * day; if (!signinDue(k, now, TZ)) return; const j = signinJudge(k, f ?? { state: "ok", end, why: "" }, now, TZ); k = j.k; if (j.tell) told.push([String(i), ...j.tell]); if (j.clear) told.push([String(i), "clear"]); };
-    const end = T + 40 * day;
-    for (let i = 0; i < 39; i++) { look(i, end - i % 5); look(i, end); }
-    expect(told).toEqual([["10", "signin-ends", "on or about Wednesday, December 30"], ["33", "signin-ends", "on or about Wednesday, December 30, and this is the last reminder before then"]]);
-    told.length = 0;
-    for (let i = 39; i < 69; i++) look(i, T + 69 * day);            // renewed for 30 days
-    expect(told).toEqual([["39", "clear"], ["62", "signin-ends", "on or about Thursday, January 28, and this is the last reminder before then"]]);
-    k = {}; told.length = 0;
-    for (let i = 0; i < 60; i++) look(i, T + (i + 30) * day);       // an end that moves at every use
-    expect(told.filter((t) => t[1] !== "clear")).toEqual([["0", "signin-ends", "on or about Sunday, December 20"]]);
-    expect(signinDue({}, localTime(2026, 11, 20, 8, 59, TZ), TZ)).toBe(false);
-  });
-  test("only a real renewal takes the 7-day warning down: an end a little later leaves it standing", () => {
-    const k = { day: "2026-11-19", end: T + 2 * day, told: 7 };
-    for (const later of [3700, 5 * 3600, 2 * day]) expect(signinJudge(k, at("ok", k.end + later)(), T, TZ)).toEqual({ k: { day: "2026-11-20", end: k.end + later, told: 7 } });
-    expect(signinJudge(k, at("ok", T + 30 * day)(), T, TZ)).toEqual({ k: { day: "2026-11-20", end: T + 30 * day, told: 30 }, clear: true });
-  });
-  test("a warning whose date is past, or overtaken by the sign-out, is dropped at the next pass, once; the next sign-in starts quiet", async () => {
-    const kept = JSON.stringify({ day: "2026-11-20", end: T + 60, told: 7 });
-    for (const f of [at("ok", T + 60), at("out", null, "the sign-in ended"), at("unread", null, "the sign-in file couldn't be read")]) {
-      const dir = tmp(), { p } = passDeps(dir); mkdirSync(p.dir, { recursive: true }); writeFileSync(p.signin, kept);
-      const r = await passes(4, true, { signin: f }, dir);
-      expect(r.notices).toEqual([["clear", "signinend"]]);
-      expect((await passes(2, true, { signin: at("ok", T + 31 * day) }, dir, T + day)).notices).toEqual([]);
-    }
-  }, 30_000);
-  test("an end already close is told at the first look, and kept over a restart; one notice.sh didn't take is told again", async () => {
-    let code = 75; const told: string[][] = [];
-    const over = { signin: at("ok", END), notice: (...a: string[]) => { told.push(a); return code; } };
-    const r = await passes(1, true, over);
-    code = 0;
-    await passes(8, true, over, r.dir, T + 300);
-    expect(told).toEqual([1, 2].map(() => ["tell", "signin-ends", "on or about Saturday, December 5"]));
-  });
-  test("a file that can't be read, or gives no end, is told once, after three looks; one bad look isn't", async () => {
-    for (const f of [at("unread", null, "the sign-in file couldn't be read"), at("ok", null, "the sign-in file gives no end date")]) {
-      const r = await passes(6, true, { signin: f });
-      expect(r.notices).toEqual([["tell", "signin-unread", f().why]]);
-      expect((await passes(4, true, { signin: f }, r.dir, T + day)).notices).toEqual([]);
-      expect((await passes(2, true, { signin: at("ok", T + 50 * day) }, r.dir, T + 2 * day)).notices).toEqual([["clear", "signinend"]]);
-    }
-    let n = 0;
-    expect((await passes(4, true, { signin: () => n++ ? at("ok", T + 40 * day)() : at("unread")() })).notices).toEqual([]);
-  }, 30_000);
-  test("the App reads the file as his user, and only while he hasn't answered or once a day", async () => {
+  test("the App reads the file as his user, and only while he hasn't answered", async () => {
     expect(src("rootfs/opt/cain/probe/main.ts")).toContain("/opt/cain/as-cain bun /opt/cain/c1/signin-facts.ts state");
     let looks = 0;
     await passes(10, true, { signin: () => { looks++; return at("ok", T + 40 * day)(); } });
@@ -901,7 +897,7 @@ describe("notice.sh", () => {
   const NOTICE = join(ROOT, "rootfs/opt/cain/notice.sh");
   const t = (k: string, c = "") => Bun.spawnSync(["bash", NOTICE, "text", k, c]).stdout.toString();
   test("each 0.14.0 alarm has a title and a text with no em dash, named by what it measures", () => {
-    for (const k of ["probe", "needs-signin", "signin-ends", "signin-unread", "api-down", "restarts", "self-loop", "boots", "update-exits", "update-boots"]) {
+    for (const k of ["probe", "needs-signin", "api-down", "restarts", "self-loop", "boots", "update-exits", "update-boots"]) {
       const r = Bun.spawnSync(["bash", NOTICE, "text", k, "a cause"]);
       expect(r.exitCode).toBe(0);
       const [title, msg] = r.stdout.toString().split("\n");

@@ -111,8 +111,8 @@ export function signinFacts(env: Record<string, string | undefined>, now = Date.
 //           that when a renewal is refused, and leaves the old end date standing), or every time in it past;
 //   unread  the file couldn't be looked at, or isn't whole, so nothing is known.
 // The end is the renewal's whenever there is one: access refreshed on its last day may outlast it, and that is
-// no new sign-in. Claude Code 2.1.317 writes it at a sign-in from what the service answers, or as 30 days on when it answers nothing, and using it doesn't move
-// it unless the service says so: a date to warn by, not a promise.
+// no new sign-in. Claude Code 2.1.317 writes it at a sign-in from what the service answers, or as 30 days on
+// when it answers nothing, and using it doesn't move it unless the service says so.
 export interface SigninState { state: "ok" | "out" | "unread"; end: number | null; why: string }
 export function signinState(env: Record<string, string | undefined>, now = Date.now(),
                             read: (f: string) => Got = (f) => readSignin(f)): SigninState {

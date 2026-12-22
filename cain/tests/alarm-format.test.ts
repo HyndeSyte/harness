@@ -52,7 +52,7 @@ describe("what his bot says for an alarm (Cain 0.27.2)", () => {
   });
   test("what needs him, or means he can't answer, still pushes", () => {
     for (const k of ["restarts", "unseen-loop", "start-loop", "boots", "update-starts", "self-loop", "update-exits", "update-unseen", "update-boots",
-      "needs-signin", "signin", "signin-ends", "signin-unread", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
+      "needs-signin", "signin", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
       expect([k, dm(k).mode]).toEqual([k, "push"]);
   });
   test("the site's dry run: counts in plain words and the filter's id, no command", () => {
@@ -232,26 +232,10 @@ describe("round 1: one sign-in alarm, told once", () => {
     expect(watch(w.d)).toEqual(["tell signin for 0 minutes"]);
   });
   test("watch.sh's fallback never calls it a sign-out unless the sign-in file does: it says what his screen shows", () => {
-    // With no user of his named, unset or empty, the file is never read as the caller, root perhaps.
-    for (const [f, as] of [["ok 1799000000 signed in", "env"], ["", "env"], ["out - the sign-in ended", null], ["out - the sign-in ended", ""]] as const)
+    // With no user of his named, unset, empty or only blanks, the file is never read as the caller, root perhaps.
+    for (const [f, as] of [["ok 1799000000 signed in", "env"], ["", "env"], ["out - the sign-in ended", null], ["out - the sign-in ended", ""], ["out - the sign-in ended", "  "]] as const)
       expect(watch(world({ ha: false }).d, f, undefined, as)).toEqual(["tell stalled his screen has shown a sign-in for 0 minutes, though his sign-in file doesn't say he is signed out"]);
     expect(watch(world({ ha: false }).d, "", "Your login expires in 3 days · run /login to renew")).toEqual(["tell stalled his screen has shown something the App doesn't know for 0 minutes"]);
-  }, 60_000);
-  test("the sign-in's end: once to his bot and Home Assistant, again only when it says something new", async () => {
-    const now = Math.floor(Date.now() / 1000), end = now + 20 * 86400, tz = "America/New_York";
-    // The real words of both stages, one date: the second must still go out.
-    const { signinJudge } = await import("../rootfs/opt/cain/probe/core.ts");
-    const [first, last] = [signinJudge({}, { state: "ok", end, why: "" }, now, tz), signinJudge({ end, told: 30 }, { state: "ok", end, why: "" }, end - 86400, tz)].map((j) => j.tell![1]);
-    const w = world();
-    for (const c of [first, first, last]) expect(w.run("tell", "signin-ends", c).exitCode).toBe(0);
-    // Two days on, nothing new to say: no daily repeat.
-    const f = join(w.d, "c1", "notice.d", "signinend");
-    writeFileSync(f, readFileSync(f, "utf8").replace(/^sent [0-9]+$/m, `sent ${Math.floor(Date.now() / 1000) - 2 * 86400}`));
-    w.run("tick");
-    expect(w.lines("ha")).toEqual(["on signin-ends", "on signin-ends"]);
-    expect(w.lines("bot").map((l) => l.split(". ")[0])).toEqual([first, last].map((c) => `push|**Cain's sign-in ends soon** Cain's Claude sign-in ends ${c}`));
-    expect(w.run("clear", "signinend").exitCode).toBe(0);
-    expect(w.lines("ha").at(-1)).toBe("clear signin-ends");
   }, 60_000);
 });
 
@@ -472,10 +456,10 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
     expect(runState("some earlier output\nYour login expires in 3 days · run /login to renew\n")).not.toBe("login_needed");
   });
   test("the same screen with a good sign-in file, unanswered: told as Claude refusing him, never as signed out", async () => {
-    const { notices, w } = await probeOnce(`${SCREENS[0]}\n`, { ha: false }, false);
+    const { notices, w } = await probeOnce(`⎿  ${SCREENS[0]}\n`, { ha: false }, false);
     expect(notices.filter((n) => /signin/.test(n[1]))).toEqual([["tell", "needs-signin", "refused"]]);
     const bot = w.lines("bot").join("\n");
-    expect(bot).toContain("Claude may have refused it. Only you can sign him in.");
+    expect(bot).toContain("Claude refused it or he was asked for one, though the sign-in the App has saved doesn't show it. Only you can sign him in.");
     expect(bot).not.toContain("is signed out");
   });
   test("every screen the run script calls login_needed, his sign-in file signed out and a check unanswered: needs-signin, his bot has it, and the told mark is set", async () => {

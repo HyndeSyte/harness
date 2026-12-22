@@ -2828,7 +2828,7 @@ def test_the_watchdog_tells_dane_when_nothing_goes_in(tmp_path):
         w(dt, mine, WATCH_HM="0000")
     # A sign-in waiting on his screen (a login menu, no question's keys): with the run script's own
     # sign-in alarm out, nothing more; without it, told at 30 minutes, with the way to sign in
-    # (outside round 24).
+    # (outside round 24) when his sign-in file says he is signed out, else only what his screen shows.
     signin = "Welcome to Claude Code\n Select login method:"
     (tmp_path / "try").unlink()
     (tmp_path / "alerted-login").touch()
@@ -2839,9 +2839,16 @@ def test_the_watchdog_tells_dane_when_nothing_goes_in(tmp_path):
     for dt in (75000, 76799):
         w(dt, signin, WATCH_ALERTED=(tmp_path / "alerted-login").as_posix())
     assert len(read()) == 2
-    w(76800, signin, WATCH_ALERTED=(tmp_path / "alerted-login").as_posix())
+    (tmp_path / "file").write_text("echo 'out - the sign-in ended'\n", newline="\n")   # c1/signin-facts.ts state, as his user
+    w(76800, signin, WATCH_ALERTED=(tmp_path / "alerted-login").as_posix(), CAIN_AS=f"bash {(tmp_path / 'file').as_posix()}")
     assert read()[-1] == "tell signin for 30 minutes"
     w(76900, IDLE)
+    assert read()[-1] == "clear delivered"
+    for dt in (77000, 78800):
+        w(dt, signin, WATCH_ALERTED=(tmp_path / "alerted-login").as_posix())
+    assert read()[-1] == ("tell stalled his screen has shown a sign-in for 30 minutes, though his sign-in file doesn't say he is "
+                          "signed out")
+    w(78900, IDLE)
     assert read()[-1] == "clear delivered"
     odd = "Some view the App doesn't know\n  with rows of its own"
     w(80000, odd)
