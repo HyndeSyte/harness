@@ -640,7 +640,8 @@ describe("the first review's fixes", () => {
 
   test("11: CI's names-and-imports check covers the record keeper, and proves it with a planted undefined name", () => {
     const cfgText = readFileSync(resolve(import.meta.dir, "../tsconfig.check.json"), "utf8").replace(/^\s*\/\/.*$/gm, "");
-    expect(JSON.parse(cfgText).include).toContain("rootfs/opt/cain/**/*.ts");
+    // Every entry point: what the App runs, the tests, and the tools run by hand and by the laptop's pre-push.
+    expect(JSON.parse(cfgText).include).toEqual(["rootfs/opt/cain/**/*.ts", "tests/**/*.ts", "tools/**/*.ts"]);
     const wf = readFileSync(resolve(import.meta.dir, "../../.github/workflows/tests.yml"), "utf8");
     expect(wf).toContain("cain/rootfs/opt/cain/record/names-canary.ts");
     expect(wf).toContain(String.raw`grep -qE "^cain/rootfs/opt/cain/record/names-canary\.ts\([0-9,]+\): error TS2304" /tmp/tsc-canary.txt`);
@@ -720,9 +721,9 @@ describe("the second review's fixes", () => {
     expect(step).not.toContain("|| true");
     expect(step).toContain(`if grep -qE "error TS2304:" /tmp/tsc.txt; then`);
     expect(step).toMatch(/if grep -E "error TS\(2304\|2552\|2580\|2581\|2582\|2583\|2584\|2662\|2663\|18004\):" \/tmp\/tsc\.txt; then [^\n]*exit 1; fi/);
-    // The worker.ts exception filters only TS2300 lines, never an undefined name.
-    const filtered = step.split("\n").find((l) => l.includes("grep -vE"))!;
-    expect(filtered).not.toContain("2304");
+    // Names declared twice fail too, and no line is filtered out of the report first (no exception since the Refusal rename).
+    expect(step).toContain(`if grep -E "error TS(2300|2305|2307|2308|2393|2440|2451|2724)" /tmp/tsc.txt; then exit 1; fi`);
+    expect(step).not.toMatch(/grep -[A-Za-z]*v/);
     // tsc's own exit is checked: 0 or 2 with diagnostics, anything else fails.
     expect(step).toContain(`tsc didn't run on $1 (exit $rc)`);
   });

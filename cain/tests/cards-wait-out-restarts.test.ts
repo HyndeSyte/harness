@@ -457,6 +457,65 @@ while true; do sleep 10 & wait $! || true; done
       p.kill();
     }
   }, 30_000);
+
+  // The same for every other background service (Dec 22): each block of the run script that starts one, as it is there,
+  // with a stand-in bun that crashes, then is killed, then ends cleanly, and a sleep that fails once.
+  const SERVICES: [name: string, pause: number, args: string][] = [
+    ["Discord upkeep", 60, "$OPT/discord/upkeep.ts"], ["Discord broker", 2, "$OPT/discord/broker-main.ts"],
+    ["record keeper", 10, "$OPT/record/main.ts"], ["site feed", 10, "$OPT/feed/main.ts"], ["PC job keeper", 10, "$OPT/pcjobs/main.ts"],
+    ["review runner", 10, "$OPT/review/main.ts"], ["security watch", 10, "/opt/cain/security/main.ts run"], ["probe", 10, "$OPT/probe/main.ts loop"],
+  ];
+  const runScript = () => src("rootfs/etc/services.d/cain/run").replace(/\r\n/g, "\n");
+  test("no background service runs in a loop without the guard", () => {
+    const code = runScript().split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    expect([...code.matchAll(/^\s*service_loop "([^"]+)" (\d+) /gm)].map((m) => [m[1], Number(m[2])])).toEqual(SERVICES.map(([n, s]) => [n, s]));
+    expect(code).not.toMatch(/while true; do\s+(\S+=\S+ )*bun [^\n&|]*(2>&1)?\s*;/);   // the bare form; the link's own loop puts its bun behind &
+  });
+
+  test("the run script's other service loops, run for real under errexit: each starts its service again after a crash, a kill and a clean end, and says each end by name and code only", async () => {
+    const run = runScript();
+    const fn = /^service_loop\(\) \{[\s\S]*?^\}$/m.exec(run)![0];
+    const blocks = SERVICES.map(([name]) => {
+      const at = run.indexOf(`service_loop "${name}" `);
+      const line = run.slice(run.lastIndexOf("\n", at) + 1, run.indexOf("\n", at));
+      return line.endsWith("&") ? line : run.slice(run.lastIndexOf("\n(\n", at) + 1, run.indexOf("\n) &", at) + 4);
+    });
+    const dir = mkdtempSync(join(tmpdir(), "svcloops-")).replace(/\\/g, "/");
+    mkdirSync(join(dir, "bin"));
+    // Which service this is, by its first argument's folder and file; its nth start ends its nth way.
+    writeFileSync(join(dir, "bin/bun"), `#!/bin/bash
+f="${dir}/starts.$(printf '%s' "$*" | tr -c 'a-z' '_')"
+echo "$*" >> "$f"
+case "$(wc -l < "$f" | tr -d ' ')" in 1) echo "secret-output"; exit 1 ;; 2) kill -KILL $$ ;; *) exit 0 ;; esac
+`, { mode: 0o755 });
+    writeFileSync(join(dir, "t.sh"), `#!/bin/bash
+set -o errexit -o errtrace -o nounset -o pipefail
+PATH="$(cd "${dir}/bin" && pwd):$PATH"; export PATH
+OPT=/opt/cain; TOKEN_FILE=/nowhere
+bashio::config() { echo "option-$1"; }
+bashio::log.warning() { echo "$*" >> "${dir}/log"; }
+mkdir() { return 1; }                                                 # the review runner's folder can't be made either
+# The loop's own pause, not waited out: noted, failing the first time; the third ends this service's loop, and the test.
+sleep() { naps=$(( \${naps:-0} + 1 )); echo "$name $1" >> "${dir}/pauses"; [ "$naps" -lt 3 ] || { echo "$name" >> "${dir}/done"; exit 0; }; [ "$naps" -gt 1 ]; }
+${fn}
+${blocks.join("\n")}
+wait
+`);
+    const p = Bun.spawn(["bash", join(dir, "t.sh")], { stdout: "pipe", stderr: "pipe", timeout: 25_000 });
+    expect([await p.exited, (await new Response(p.stderr).text()).replace(/.*Killed.*\n/g, "")]).toEqual([0, ""]);
+    const lines = (f: string) => readFileSync(join(dir, f), "utf8").trim().split("\n");
+    expect(lines("done").sort()).toEqual(SERVICES.map(([n]) => n).sort());
+    const log = lines("log"), pauses = lines("pauses");
+    for (const [name, pause, args] of SERVICES) {
+      const cmd = args.replace("$OPT", "/opt/cain");
+      expect(lines(`starts.${cmd.replace(/[^a-z]/g, "_")}`)).toEqual([cmd, cmd, cmd]);
+      expect(pauses.filter((l) => l.startsWith(`${name} `))).toEqual(Array(3).fill(`${name} ${pause}`));
+      expect(log.filter((l) => l.startsWith(`Cain's ${name} ended`)))
+        .toEqual([1, 137, 0].map((rc) => `Cain's ${name} ended (exit ${rc}): starting it again in ${pause} seconds`));
+    }
+    expect(log.length).toBe(SERVICES.length * 3 + 1);                 // and the folder that couldn't be made
+    expect(log.join("\n")).not.toMatch(/secret-output|option-/);
+  }, 30_000);
 });
 
 describe("other edits while a restore or a grey is on its way (real overlap)", () => {

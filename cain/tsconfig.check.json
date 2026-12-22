@@ -14,5 +14,5 @@
     "typeRoots": ["/tmp/tscheck/node_modules/@types"],
     "lib": ["esnext", "dom"]
   },
-  "include": ["rootfs/opt/cain/**/*.ts", "tests/**/*.ts"]
+  "include": ["rootfs/opt/cain/**/*.ts", "tests/**/*.ts", "tools/**/*.ts"]
 }
