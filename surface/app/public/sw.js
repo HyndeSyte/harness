@@ -120,7 +120,9 @@ self.addEventListener("notificationclick", (e) => {
   e.waitUntil(toQuestion());
 });
 async function toQuestion() {
-  const [page] = await self.clients.matchAll({ type: "window" });
+  // Any page of the site, one this worker doesn't control yet included; never Access's own.
+  const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const page = open.find((c) => !new URL(c.url).pathname.startsWith("/cdn-cgi/"));
   if (!page) return self.clients.openWindow("/question");
   page.postMessage({ question: true });
   await page.focus();

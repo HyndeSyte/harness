@@ -426,7 +426,7 @@ export class SnapshotStore {
   }
   private async alerts(request: Request): Promise<Response> {
     const { url, on } = (await request.json()) as { url?: string; on?: boolean };
-    return Response.json({ on: url ? await setDevice(this.state, url, on) : false, last: await lastAlert(this.state.storage) });
+    return Response.json({ on: url ? await setDevice(this.state, url, on) : false, ...(await lastAlert(this.state.storage, url)) });
   }
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
@@ -1169,8 +1169,9 @@ async function ackAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
 }
 
 // /alerts (app hostname, the owner; ./alerts.ts). GET: the public key a device turns alerts on with, null while they
-// aren't set up, and the questions the last alert was about. POST {url, on?}, with the same guard as the other
-// writes: turns the device with that push address on or off, or with no `on` only says whether it is on.
+// aren't set up, the questions the last alert was about, and how the last send failed ({status, at}, null once one
+// goes through). POST {url, on?}, with the same guard as the other writes: turns the device with that push address on
+// or off, or with no `on` only says whether it is on; what failed is then that device's own.
 export const DEVICES_FULL = "too many devices have alerts on: turn one off first";
 async function alerts(request: Request, env: Env, deps: Deps): Promise<Response> {
   const sent = await ownerAsk("alerts", request, env, deps);
@@ -1182,7 +1183,7 @@ async function alerts(request: Request, env: Env, deps: Deps): Promise<Response>
   if (ask.on && !key) return json(503, { error: "alerts aren't set up" });
   const r = await askQueue(env, "/alerts", ask);
   if (r?.on === "full") return json(507, { error: DEVICES_FULL });
-  return json(200, { v: 1, key, on: r?.on === true, last: r?.last });
+  return json(200, { v: 1, key, on: r?.on === true, last: r?.last, failed: r?.failed });
 }
 
 // /counts (app hostname, the owner; ./counts.ts). POST {screen, device}: one more opening of that screen today. GET:

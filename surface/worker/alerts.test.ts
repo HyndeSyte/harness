@@ -31,6 +31,7 @@ let answers: Record<string, number>;
 let logged: string[];
 let store: SnapshotStore;
 let during: (() => Promise<unknown>) | null;
+let full: boolean; // the store refuses every write
 let env: Env;
 beforeEach(() => {
   now = DAY;
@@ -40,6 +41,7 @@ beforeEach(() => {
   answers = {};
   logged = [];
   during = null;
+  full = false;
   env = {
     SNAPSHOT_PUBLIC_KEYS: makeKeyPair().publicEntry, ACCESS_TEAM_DOMAIN: TEAM, APP_ACCESS_AUD: "aud-app", INGEST_ACCESS_AUD: "aud-ingest", OWNER_EMAIL: "owner@example.com",
     PUBLISHER_CLIENT_ID: "client.access", PUBLISHER_TOKEN: "publisher", APP_ORIGIN: APP, INGEST_HOSTNAME: "ingest.example.com", PUSH_KEY,
@@ -51,7 +53,10 @@ function restart() {
   let chain: Promise<unknown> = Promise.resolve();
   const storage = {
     get: async (k: string) => structuredClone(mem.get(k)),
-    put: async (k: string, v: unknown) => void mem.set(k, structuredClone(v)),
+    put: async (k: string, v: unknown) => {
+      if (full) throw new Error("no write");
+      mem.set(k, structuredClone(v));
+    },
     delete: async (k: string) => mem.delete(k),
     setAlarm: async (at: number) => void (alarm = at),
   };
@@ -86,7 +91,7 @@ async function ring(at = now) {
 }
 const post = async (url: string, on?: boolean) => {
   const res = await store.fetch(new Request("https://store/alerts", { method: "POST", body: JSON.stringify({ url, on }) }));
-  return (await res.json()) as { on: boolean | "full"; last: string[] };
+  return (await res.json()) as { on: boolean | "full"; last: string[]; failed: unknown };
 };
 const last = async () => (await post(PHONE)).last;
 
@@ -216,6 +221,82 @@ test("a question that comes while one is being sent gets its own alert, and an u
   expect(await upload([3])).toBe("stored");
 });
 
+test("a run cut off after some pushes went out is run again for the devices still owed, and no other", async () => {
+  await post(PHONE, true);
+  await post(PC, true);
+  await upload([]);
+  await upload([1]);
+  // The phone's push is taken; the object ends while the other's is on its way, and the runtime runs the alarm again.
+  let cut = () => {};
+  const over = new Promise<void>((r) => (cut = r));
+  let phoneDone = false;
+  during = async () => {
+    if (sent[sent.length - 1].url === PHONE && !phoneDone) return void (phoneDone = true);
+    cut();
+    await new Promise(() => {});
+  };
+  void ring();
+  await over;
+  await Bun.sleep(5);
+  during = null;
+  restart();
+  alarm = now;
+  expect(await ring()).toEqual([PC]);
+  expect([(mem.get(STATE) as { due: string[] }).due, alarm, await ring()]).toEqual([[], null, []]);
+});
+
+test("a store that can't write once the pushes are out never fails the alarm, which would send them again", async () => {
+  await post(PHONE, true);
+  await upload([]);
+  await upload([1]);
+  during = async () => void (full = true);
+  expect(await ring()).toEqual([PHONE]); // it ended without an error
+  expect([alarm, new Set(logged)]).toEqual([null, new Set(["alerts: what was sent could not be written down"])]);
+  // Before anything is sent an error does come out, so the runtime tries again.
+  during = null;
+  full = false;
+  await upload([2, 1]);
+  full = true;
+  await expect(ring()).rejects.toThrow("no write");
+  expect(sent).toEqual([]);
+});
+
+test("a device its push service refuses is said to be failing, with the status and the time, until a push goes through", async () => {
+  await post(PHONE, true);
+  await post(PC, true);
+  await upload([]);
+  answers = { [PHONE]: 403 };
+  await upload([1]);
+  await ring();
+  for (const m of TRIES_MIN) await ring(now + m * MIN);
+  const failed = { status: 403, at: new Date(now).toISOString() };
+  expect([alarm, (await post(PHONE)).failed, (await post(PC)).failed]).toEqual([null, failed, null]);
+  expect((await ask("GET"))[1].failed).toEqual(failed);
+  answers = {};
+  await upload([2, 1]);
+  await ring();
+  expect([(await post(PHONE)).failed, (await ask("GET"))[1].failed]).toEqual([null, null]);
+  // Turned off and on again, it starts afresh; one that is off is not failing.
+  answers = { [PHONE]: 0 };
+  await upload([3, 2, 1]);
+  await ring();
+  expect((await post(PHONE)).failed).toMatchObject({ status: 0 });
+  await post(PHONE, false);
+  await post(PHONE, true);
+  expect((await post(PHONE)).failed).toBe(null);
+});
+
+test("the sender is the site's plain origin, whatever is around it in the setting", async () => {
+  env.APP_ORIGIN = ` ${APP}/ `;
+  restart();
+  await post(PHONE, true);
+  await upload([]);
+  await upload([1]);
+  await ring();
+  const jwt = /t=[^.]+\.([^.]+)/.exec((sent[0].init.headers as Record<string, string>).authorization)![1];
+  expect(JSON.parse(Buffer.from(jwt, "base64url").toString()).sub).toBe(APP);
+});
+
 test("without the key nothing is noted or sent", async () => {
   delete env.PUSH_KEY;
   restart();
@@ -237,7 +318,7 @@ async function ask(method: string, body?: unknown, over: Record<string, string> 
 
 test("the route: the owner alone turns a device on, asks and turns it off; no answer carries an address", async () => {
   const [status, got] = await ask("GET");
-  expect([status, got]).toEqual([200, { v: 1, key: expect.stringMatching(/^[\w-]{87}$/), on: false, last: [] }]);
+  expect([status, got]).toEqual([200, { v: 1, key: expect.stringMatching(/^[\w-]{87}$/), on: false, last: [], failed: null }]);
   expect(await ask("POST", { url: PHONE, on: true })).toEqual([200, { ...got, on: true }]);
   expect(await ask("POST", { url: PHONE })).toEqual([200, { ...got, on: true }]);
   expect(await ask("GET")).toEqual([200, got]);
@@ -262,7 +343,7 @@ test("the route: the owner alone turns a device on, asks and turns it off; no an
 test("not set up, with no key or a broken one: said so, and nothing can be turned on", async () => {
   for (const key of [undefined, "", "{}", "not a key"]) {
     env.PUSH_KEY = key;
-    expect(await ask("GET")).toEqual([200, { v: 1, key: null, on: false, last: [] }]);
+    expect(await ask("GET")).toEqual([200, { v: 1, key: null, on: false, last: [], failed: null }]);
     expect((await ask("POST", { url: PHONE, on: true }))[0]).toBe(503);
   }
   expect(mem.get(DEVICES)).toBe(undefined);

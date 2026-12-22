@@ -11,6 +11,7 @@ import { T } from "./Text";
 
 export const WORDS: Record<State, string> = {
   on: "On for this device. An alert says only that Cain has a question, never what it is. From 10 PM to 7 AM alerts wait until morning.",
+  failing: "On for this device, but alerts aren't getting through: the last one wasn't delivered. New questions still show here and in Discord.",
   off: "Off for this device. Turn them on to hear when Cain has a new question.",
   stopped: "Alerts stopped on this device. Turn them on again to hear when Cain has a new question.",
   notsetup: "Alerts aren't set up yet.",
@@ -22,6 +23,8 @@ export const WORDS: Record<State, string> = {
 };
 const FAILED = "That didn't go through. Try again in a moment.";
 export const OVER = "That question is already answered or no longer waiting, so there's nothing to do for it.";
+
+const isOn = (s?: State) => s === "on" || s === "failing";
 
 export function Alerts() {
   const theme = useTheme();
@@ -39,7 +42,7 @@ export function Alerts() {
   }, [check]);
   if (Platform.OS !== "web") return null;
   const { state, ready } = now ?? {};
-  const on = state === "on";
+  const on = isOn(state);
   const change = async () => {
     if (!ready) return;
     setBusy(true);
@@ -48,7 +51,7 @@ export function Alerts() {
     if (to === "failed") {
       const is = await look().catch((): Look => ({ state: "unknown" }));
       setNow(is);
-      setFailed((is.state === "on") === on);
+      setFailed(isOn(is.state) === on);
     } else setNow({ state: to, ready });
     setBusy(false);
   };

@@ -10,8 +10,8 @@ export const WANTED = "cain-alerts-on";
 
 // notsetup: the Worker has no sending key, or no such route yet. homescreen: an iPhone or iPad outside the Home
 // Screen app. notready: no worker here can show an alert yet. blocked: refused in the device's settings. stopped:
-// he had them on and they ended. unknown: the Worker couldn't be asked.
-export type Alerts = "notsetup" | "homescreen" | "unsupported" | "notready" | "blocked" | "off" | "stopped" | "on" | "unknown";
+// he had them on and they ended. failing: on, but the last one didn't get through to this device. unknown: the Worker couldn't be asked.
+export type Alerts = "notsetup" | "homescreen" | "unsupported" | "notready" | "blocked" | "off" | "stopped" | "on" | "failing" | "unknown";
 export interface Look {
   state: Alerts;
   // What turning them on needs, found beforehand: iOS wants the ask made straight from his tap.
@@ -21,6 +21,7 @@ interface Answer {
   key: string | null;
   on: boolean;
   last: string[];
+  failing: boolean;
 }
 
 // Null: no answer from the Worker. "none": something else answered there (a Worker from before alerts).
@@ -29,9 +30,9 @@ async function ask(body?: { url: string; on?: boolean }): Promise<Answer | "none
     const post: RequestInit = body ? { method: "POST", headers: { "content-type": "application/json", [WRITE_HEADER]: "alerts" }, body: JSON.stringify(body) } : {};
     const res = await fetch(PATH, { ...post, cache: "no-store", credentials: "same-origin", redirect: "manual", signal: AbortSignal.timeout(15_000) });
     if (res.status === 404 || (res.ok && !/json/.test(res.headers.get("content-type") ?? ""))) return "none";
-    const a = res.ok ? ((await res.json()) as { v?: unknown; key?: unknown; on?: unknown; last?: unknown }) : null;
+    const a = res.ok ? ((await res.json()) as { v?: unknown; key?: unknown; on?: unknown; last?: unknown; failed?: unknown }) : null;
     if (a?.v !== 1) return null;
-    return { key: typeof a.key === "string" ? a.key : null, on: a.on === true, last: Array.isArray(a.last) ? a.last.map(String) : [] };
+    return { key: typeof a.key === "string" ? a.key : null, on: a.on === true, last: Array.isArray(a.last) ? a.last.map(String) : [], failing: !!a.failed };
   } catch {
     return null;
   }
@@ -69,7 +70,7 @@ export async function look(): Promise<Look> {
   if (sub && b64url(sub.options.applicationServerKey) === a.key) {
     const held = await ask({ url: sub.endpoint });
     if (!held || held === "none") return { state: "unknown" };
-    if (held.on) return { state: "on", ready };
+    if (held.on) return { state: held.failing ? "failing" : "on", ready };
   }
   if (!(await AsyncStorage.getItem(WANTED))) return { state: "off", ready };
   // He had them on here: put back without asking him when the browser allows it.

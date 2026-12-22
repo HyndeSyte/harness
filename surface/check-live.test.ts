@@ -211,6 +211,10 @@ describe("the after-deploy check", () => {
       const lines = await checkLive(S, cloudflare({ [`owner ${ALERTS}`]: () => Response.json({ v: 1, key, on: false, last: [] }) }).f, noWait);
       expect(lines.find((l) => l.text.startsWith(`GET ${ALERTS} as the owner`))).toEqual({ ok: true, text: `GET ${ALERTS} as the owner: ${state}` });
     }
+    for (const [status, words] of [[403, "the push service answered 403"], [0, "no answer from the push service"]]) {
+      const lines = await checkLive(S, cloudflare({ [`owner ${ALERTS}`]: () => Response.json({ v: 1, key: "BPub", on: false, last: [], failed: { status, at: "2026-12-22T20:00:00.000Z" } }) }).f, noWait);
+      expect(lines.find((l) => l.text.startsWith(`GET ${ALERTS} as the owner`))!.text).toEndWith(`set up, but alerts aren't getting through: ${words} at 2026-12-22T20:00:00.000Z`);
+    }
     expect((await failures({ [`owner ${ALERTS}`]: () => new Response("<html>") }))[0]).toMatch(/not the Worker's answer/);
   });
 
