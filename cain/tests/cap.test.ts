@@ -348,6 +348,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
       expect(prepareEarlier([`to '${at("a.b+c", d)}'. Then`], TERMS)).toEqual({ ok: true, earlier: ["to '[email]'. Then"], blanked: 0 });
     for (const w of [at("a", "example.com.evil.net"), at("a", "notexample.com"), at("a", "my-example.com"), at("a", "example.co"), at("a", "x.tests"),
       at("a", "x.test.net"), at("a", "example.com-x.net"), at("a", "example.com..evil.net"), at("a", "example.com\u200B.evil.net"), at("a", "example.com\u00E9.net"),
+      at("m\u00FCller", "example.com"), at("\u738B1", "example.com"), at("e\u0301.b", "x.test"), at("o'neil", "x.test"), at("jo\u2010ann", "x.test"),
       at(at("a", "evil.net"), "example.com"), at(at("a", "example.com"), "evil.net"), at(at("a", "example.com."), "evil.net"),
       `${at("a", "example.com")},${at("b", "evil.net")}`, `${D(1, 4)} ${at(D(2, 4), "example.com")}`])
       expect(prepareEarlier([`to ${w} now`], TERMS)).toEqual({ ok: false, why: [mail] });
