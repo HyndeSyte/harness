@@ -202,10 +202,10 @@ modes() { stat -c '%U:%G %a' "$1" 2>/dev/null; }
 # the real broker stages it in the folder lock.sh made, and the server (stub-files.ts), as the discord
 # user under the broker's own setpriv line, opens it. While it waits there his user reaches none of it.
 attach_file() {
-  local g=/run/cain/root-tmp/attach sock=/run/cain/attach.sock box=/run/cain-outbox go=/tmp/attach-go broker client staged bad i
+  local g=/run/cain/root-tmp/attach sock=/run/cain/attach.sock box=/run/cain-outbox go=/tmp/attach-go opened=/tmp/attach-opened broker client staged bad i
   [ "$(modes /run/cain)" = "root:cain 710" ] || fail "/run/cain is $(modes /run/cain), not root:cain 710"
   [ "$(modes "$box")" = "root:discord 750" ] || fail "lock.sh run made $box $(modes "$box"), not root:discord 750"
-  rm -rf "$g" "$go"; mkdir -p -m 0700 "$g"
+  rm -rf "$g" "$go" "$opened"; mkdir -p -m 0700 "$g"
   printf 'an attached file\n' > $D/work/attach.txt && chown cain:cain $D/work/attach.txt && chmod 0600 $D/work/attach.txt
   jq -cn --argjson at "$(date +%s%3N)" '{written_at: $at, owner: "", dm: "100000000000000001", cards: [], sent: []}' > "$g/cards.json"
   ( umask 027; exec env -u CAIN_DISCORD_OUTBOX CAIN_DISCORD_SOCK="$sock" CAIN_BROKER_SMOKE=1 CAIN_CARDS="$g/cards.json" CAIN_LINK_SOCK="$g/no-link.sock" \
@@ -216,9 +216,10 @@ attach_file() {
   for i in $(seq 1 50); do [ -S "$sock" ] && break; sleep 0.2; done
   bun /t/fake-claude.ts "$sock" 100000000000000001 $D/work/attach.txt > "$g/answer" 2> "$g/client.err" &
   client=$!
-  # The server says so in the broker's log once it has opened the file, then holds its answer until $go.
-  for i in $(seq 1 100); do grep -q 'plugin: opened' "$g/broker.log" && break; kill -0 "$client" 2>/dev/null || break; sleep 0.2; done
-  grep -q 'plugin: opened' "$g/broker.log" || fail "the discord user couldn't open a staged file: $(tail -n 2 "$g/client.err" "$g/broker.log" | tr '\n' ' ')"
+  # The server makes $opened once it has opened the file (the broker's log never shows a plugin's text, Cain 0.35.4),
+  # then holds its answer until $go.
+  for i in $(seq 1 100); do [ -e "$opened" ] && break; kill -0 "$client" 2>/dev/null || break; sleep 0.2; done
+  [ -e "$opened" ] || fail "the discord user couldn't open a staged file: $(tail -n 2 "$g/client.err" "$g/broker.log" | tr '\n' ' ')"
   staged="$(find "$box" -mindepth 2 -type f)"
   [ "$(basename "$staged")" = attach.txt ] || fail "not one staged file in $box: $staged"
   [ "$(modes "$staged")" = "root:discord 640" ] && [ "$(modes "$(dirname "$staged")")" = "root:discord 750" ] \
@@ -241,7 +242,7 @@ attach_file() {
   grep -qx 'sent (id: 100000000000000005) as uid 1001: attach.txt = an attached file' "$g/answer" || fail "the server read something else: $(cat "$g/answer")"
   [ -z "$(ls -A "$box")" ] || fail "the outbox wasn't emptied after the answer: $(ls -A "$box" | tr '\n' ' ')"
   kill "$broker" 2>/dev/null; wait "$broker" 2>/dev/null
-  rm -rf "$g" "$go" "$sock" $D/work/attach.txt
+  rm -rf "$g" "$go" "$opened" "$sock" $D/work/attach.txt
   note "a reply's file reached the discord user, and his user reached none of it"
 }
 
