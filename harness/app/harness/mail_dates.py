@@ -588,7 +588,7 @@ def text_of(raw: bytes) -> str:
 
 def open_gmail():
     """Gmail over TLS with its certificate and name checked (imaplib's own default checks neither). Every
-    mail session in Harness, mail_keeper.py's writer included, is opened here."""
+    mail session in Harness, mail_keeper.py's included, is opened here."""
     return imaplib.IMAP4_SSL(HOST, PORT, ssl_context=ssl.create_default_context(), timeout=30)
 
 

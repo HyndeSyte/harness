@@ -42,6 +42,11 @@ class State:
         self.search_refused = False        # Gmail refuses its own search words
         self.inbox_sees_all = False   # the inbox still lists mail whose \\Inbox label is gone
         self.noise = False            # an unasked FETCH record before each answer
+        self.no_search = ""           # searches holding this text are answered OK with no SEARCH line at all
+        self.no_next = False          # a mailbox opens without saying UIDNEXT
+        self.no_login = False         # the password is turned down
+        self.stall = None             # an Event: until it is set a search gets a line now and then, never its answer
+        self.closed = 0               # connections that have ended
         self.bare = ""                # "first": a bare flag update for the same email before each answer;
                                       # "only": that and no answer
 
@@ -61,6 +66,13 @@ class Handler(socketserver.StreamRequestHandler):
         self.wfile.write(text if isinstance(text, bytes) else text.encode())
 
     def handle(self):
+        try:
+            self.talk()
+        except OSError:
+            pass                      # the keeper cut the line
+        self.server.state.closed += 1
+
+    def talk(self):
         st, box = self.server.state, None
         self.send("* OK ready\r\n")
         for raw in self.rfile:
@@ -71,6 +83,13 @@ class Handler(socketserver.StreamRequestHandler):
                 self.send(f"{tag} BAD not allowed\r\n")
                 continue
             verb = cmd.split()[0] if not cmd.startswith("UID") else cmd.split()[1]
+            if verb == "LOGIN" and st.no_login:
+                self.send(f"{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n")
+                continue
+            for _ in range(100 if verb == "SEARCH" and st.stall is not None else 0):
+                if st.stall.wait(0.2):
+                    break
+                self.send("* OK still looking\r\n")
             if verb == "CAPABILITY":
                 self.send("* CAPABILITY IMAP4rev1\r\n")
             elif verb == "LIST":
@@ -81,10 +100,14 @@ class Handler(socketserver.StreamRequestHandler):
                 if box != "INBOX" and box not in st.all:
                     self.send(f"{tag} NO no such mailbox\r\n")
                     continue
-                self.send(f"* OK [UIDVALIDITY {st.validity}] ok\r\n* OK [UIDNEXT {st.next}] ok\r\n")
+                self.send(f"* OK [UIDVALIDITY {st.validity}] ok\r\n"
+                          + ("" if st.no_next else f"* OK [UIDNEXT {st.next}] ok\r\n"))
             elif verb == "SEARCH":
                 if st.search_refused and "X-GM-RAW" in cmd:
                     self.send(f"{tag} BAD could not parse\r\n")
+                    continue
+                if st.no_search and st.no_search in cmd.lower():
+                    self.send(f"{tag} OK done\r\n")
                     continue
                 self.send("* SEARCH " + " ".join(map(str, self.search(st, box, cmd[11:]))) + "\r\n")
             elif verb == "FETCH":
@@ -121,7 +144,7 @@ class Handler(socketserver.StreamRequestHandler):
             return [x.all_uid for x in st.mails if x.msgid == int(m.group(1))]
         if m := re.fullmatch(r'X-GM-THRID (\d+) X-GM-RAW "in:sent"', q):
             return [900] if any(s.get("thrid") == int(m.group(1)) for s in st.sent) else []
-        if m := re.fullmatch(r'X-GM-RAW "in:sent newer_than:(\d+)d \{to:(\S+) cc:\2 bcc:\2 \\"\2\\"\}"', q):
+        if m := re.fullmatch(r'X-GM-RAW "in:sent newer_than:(\d+)d \{to:\\"([^\s"]+)\\" cc:\\"\2\\" bcc:\\"\2\\" \\"\2\\"\}"', q):
             return [901] if any(s.get("days", 1) <= int(m.group(1)) and m.group(2) in s.get("names", "")
                                 for s in st.sent) else []
         if m := re.fullmatch(r"SINCE (\S+) BEFORE (\S+)", q):

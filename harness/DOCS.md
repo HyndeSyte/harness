@@ -1467,17 +1467,23 @@ marked read or sent, and the option has no value that does. Filing itself comes 
 design review. It needs `mail_judge` on, and with that off it is off too.
 
 **What it looks at.** Only mail that arrives after you turn `shadow` on: mail already in your inbox then is
-left out. Only bulk mail that the mail trial called fileable and sure counts as "would file": never mail from a
+left out. The line is drawn at the first look Gmail answers, normally within a minute; mail that comes before
+that look is left out too, and so is mail that came while it was off.
+
+**What counts.** Only bulk mail that the mail trial called fileable and sure counts as "would file": never mail from a
 person, a thread you wrote in, a sender your sent mail of the last 180 days names (to, cc, bcc or in its text,
 from any of your addresses), or mail with an invitation. If Gmail can't answer one of those searches, or
 answers with half a record, nothing is recorded in that pass and the email is looked at again.
 
 **How it reads.** With the Gmail app password already stored, over a connection that checks Gmail's
 certificate. Every mailbox is opened read-only and only a few headers are peeked, so no email is even marked
-read. It costs nothing more: the mail trial has already made the call for each email.
+read. It costs nothing more: the mail trial has already made the call for each email. A look that takes more than
+five minutes is cut off, so it can't hold up the trial.
 
 **What you see.** After the morning digest, one plain line: "Would have filed N yesterday" with the count by
-kind. No buttons, and no line on a day with nothing. Today's counts are on Harness's status page. What it keeps
+kind. No buttons, and no line on a day with nothing. Today's counts are on Harness's status page: of the new
+mail the trial has judged and this has looked at today, how much it would file and how much it would leave, mail
+the trial's own call keeps included. Mail not judged yet, or one Gmail didn't answer about, is in neither count. What it keeps
 for each email is Gmail's id, the kind, and whether it would file it or why not; no sender, subject or text.
 
 ## What your mail asks of you (a read-only trial)

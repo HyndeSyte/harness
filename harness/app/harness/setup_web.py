@@ -182,7 +182,8 @@ def render_page(app: SetupApp, user_id: str, user_name: str, flash: str = "") ->
     kept = st.get("mail_keeper") or {}
     if kept.get("mode") == "shadow":                       # counts only: no email is named, and none is changed
         n = {k: v for k, v in (kept.get("today") or {}).items() if isinstance(v, int)}
-        parts.append(f'<div class="muted">Mail filing (watching only): today {_e(n.get("would", 0))} it would file, '
+        parts.append('<div class="muted">Mail filing (watching only), of the new mail judged and looked at today: '
+                     f'{_e(n.get("would", 0))} it would file, '
                      f'{_e(n.get("stays", 0))} it would leave in your inbox.</div>')
     judged = st.get("mail_judge") or {}
     if judged.get("on") or judged.get("outcomes") or judged.get("unanswered"):

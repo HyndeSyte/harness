@@ -9,6 +9,8 @@ import logging
 import pathlib
 import re
 import ssl
+import threading
+import time
 from concurrent.futures import Future
 from datetime import date, datetime, timezone
 
@@ -120,8 +122,8 @@ def test_a_look_reads_only_and_records_what_it_would_file(rig):
         "LOGIN", "EXAMINE INBOX", "UID FETCH 1 " + mail_keeper.MARKS, "UID FETCH 1 " + mail_keeper.HEAD, "LIST",
         "EXAMINE " + ALL, "UID SEARCH X-GM-MSGID 1001", "UID FETCH 501 " + mail_keeper.MARKS,
         'UID SEARCH X-GM-THRID 2001 X-GM-RAW "in:sent"',
-        'UID SEARCH X-GM-RAW "in:sent newer_than:180d {to:deals@shop.example cc:deals@shop.example '
-        'bcc:deals@shop.example \\"deals@shop.example\\"}"', "LOGOUT"]
+        'UID SEARCH X-GM-RAW "in:sent newer_than:180d {to:\\"deals@shop.example\\" cc:\\"deals@shop.example\\" '
+        'bcc:\\"deals@shop.example\\" \\"deals@shop.example\\"}"', "LOGOUT"]
     assert r.keeper.status() == {"mode": "shadow", "today": {"would": 1}}
     looked = len(r.st.stream("FETCH", "SEARCH"))
     r.run()
@@ -164,7 +166,7 @@ def test_the_trial_and_the_keeper_together_from_nothing(rig, ledger, clock):
     judge.run(paused=False)
     judge.run(paused=False)
     r.run()
-    assert r.row(1) == ("would", "Promotions", "") and r.row(2) is None        # money mail is never a candidate
+    assert r.row(1) == ("would", "Promotions", "") and r.row(2) == ("stays", "", "trial")   # money mail is never filed
 
 
 # -- when a rule can't decide, the mail would stay -----------------------------------------------
@@ -182,10 +184,10 @@ def test_the_trial_and_the_keeper_together_from_nothing(rig, ledger, clock):
     ("own", Mail(1, sender=ME), (), {}),
     ("mismatch", Mail(1), (), {"mid": "<another@shop.example>"}),             # not the email the trial judged
     ("moved", Mail(1, labels=("\\Important",)), (), {}),                       # in All Mail, out of the inbox
-    (None, Mail(1), (), {"kind": "health"}),                                  # a kind that is never filed
-    (None, Mail(1), (), {"kind": "platform_social"}),
-    (None, Mail(1), (), {"outcome": "needs_you"}),
-    (None, Mail(1), (), {"outcome": "leave"}),                                # unsure is kept as leave
+    ("trial", Mail(1), (), {"kind": "health"}),                               # a kind that is never filed
+    ("trial", Mail(1), (), {"kind": "platform_social"}),
+    ("trial", Mail(1), (), {"outcome": "needs_you"}),
+    ("trial", Mail(1), (), {"outcome": "leave"}),                             # unsure is kept as leave
     (None, Mail(60), (), {}),                                                 # ahead of the date reader's cursor
 ])
 def test_when_a_rule_cannot_decide_the_mail_would_stay(rig, why, mail, sent, call):
@@ -197,6 +199,52 @@ def test_when_a_rule_cannot_decide_the_mail_would_stay(rig, why, mail, sent, cal
     got = r.ledger.db.execute("SELECT state, why FROM mail_keeper WHERE key=?", (key,)).fetchone()
     assert (tuple(got) if got else None) == (("stays", why) if why else None)
     assert not [c for c in r.st.stream("SEARCH") if "FROM" in c or " OR " in c]   # no infix OR, which isn't IMAP
+
+
+@pytest.mark.parametrize("part, sent, why", [
+    ('raw "in:sent"', {"thrid": 2001, "days": 400}, "thread"),
+    ("newer_than", {"names": "to: deals@shop.example", "days": 5}, "wrote"),
+    ("x-gm-msgid", {"names": "to: deals@shop.example", "days": 5}, "wrote")])
+def test_a_search_answered_with_nothing_at_all_is_not_none_found(rig, part, sent, why):
+    """Round 1: OK with no SEARCH line. Read as none found, mail from someone he wrote to would be filed."""
+    r = rig([Mail(1)], [sent])
+    r.judged(1)
+    r.st.no_search = part
+    r.run()
+    assert r.row(1) is None                        # no answer: looked at again
+    r.st.no_search = ""
+    r.run()
+    assert r.row(1) == ("stays", "", why)
+
+
+TEXT = '("TEXT" "PLAIN" NIL NIL NIL "7BIT" 10 1)'
+
+
+@pytest.mark.parametrize("shape, why", [
+    ("NIL", "unreadable"), ("()", "unreadable"), ('""', "unreadable"), ("(NIL NIL)", "unreadable"),
+    ('("TEXT")', "unreadable"), (f"({TEXT}{TEXT})", "unreadable"),             # no subtype
+    (f'({TEXT}() "MIXED")', "unreadable"), (f'({TEXT}("APPLICATION" NIL) "MIXED")', "unreadable"),
+    (f'({TEXT}("TEXT" ODD NIL NIL NIL "7BIT" 10 1) "MIXED")', "unreadable"),
+    (f'({TEXT}(("TEXT" "CALENDAR" NIL NIL NIL "7BIT" 10 1) "ALTERNATIVE") "MIXED")', "calendar"),
+    (f'({TEXT}("application" "ics" NIL NIL NIL "BASE64" 10) "MIXED")', "calendar"),
+    (TEXT, ""), (f'({TEXT}{TEXT} "ALTERNATIVE" ("BOUNDARY" "x)(") NIL NIL)', ""),
+])
+def test_a_structure_that_is_missing_or_odd_never_means_no_invitation(rig, shape, why):
+    m = Mail(1)
+    m.shape = shape
+    r = rig([m])
+    r.judged(1)
+    r.run()
+    assert r.row(1) == (("stays", "", why) if why else ("would", "Promotions", ""))
+
+
+def test_words_of_a_structure_sent_as_literals_are_read_and_a_cut_one_is_not_whole():
+    text = b'1 (UID 1 BODYSTRUCTURE ({4} {8} NIL NIL NIL "7BIT" 10 1) BODY[HEADER.FIELDS (DATE)] {2}'
+    assert mail_keeper._shape(text, [(b"", b"TEXT"), (b"", b"calendar"), (b"", b"\r\n")]) == [b"TEXT", b"CALENDAR", b"7BIT"]
+    assert mail_keeper._shape(text, [(b"", b"TEXT")]) is None
+    assert mail_keeper._shape(b'1 (UID 1 BODYSTRUCTURE (("TEXT" "PLAIN" NIL NIL NIL "7BIT" 10 1) "MIXED"', []) is None
+    deep = "BODYSTRUCTURE " + "(" * 3000 + TEXT + ' "MIXED")' * 3000             # its sender chose the nesting
+    assert mail_keeper._shape(deep.encode(), []) is None
 
 
 def test_mail_gone_from_the_inbox_would_stay(rig):
@@ -348,6 +396,36 @@ def test_a_look_from_before_it_was_turned_off_sets_no_mark_and_keeps_no_row(rig)
     assert r.row(2) is None
 
 
+def test_no_mark_is_set_from_half_an_answer(rig, ledger):
+    """Round 1: with UIDVALIDITY alone the mark was -1, and all his old mail came after it."""
+    r = rig([Mail(1)], start=False)
+    r.st.no_next = True
+    r.judged(1)
+    r.run(), r.run()
+    assert not ledger.get_meta("mail_keeper_since") and r.row(1) is None
+    for bad in ({"validity": "7"}, {"validity": "7", "uid": -1}, {"validity": "7", "uid": "0"}):
+        with ledger.tx() as db:
+            ledger.set_meta("mail_keeper_since", json.dumps(bad), db)
+        r.run()
+        assert r.row(1) is None                    # and one like that is never gone by
+    r.st.no_next, r.st.next = False, 2
+    r.run()
+    assert json.loads(ledger.get_meta("mail_keeper_since")) == {"validity": "7", "uid": 1} and r.row(1) is None
+
+
+def test_off_and_on_again_marks_at_once_so_only_mail_from_while_it_was_off_is_left_out(rig):
+    r = rig([Mail(1), Mail(2)])
+    r.st.next = 2                                  # mail 1 comes while it is off
+    r.mode = "off"
+    r.keeper.run(paused=False)
+    r.mode = "shadow"
+    r.keeper.run(paused=False), r.keeper.run(paused=False)     # the next ticks, well inside the 15 minutes
+    r.st.next = 3
+    r.judged(1), r.judged(2)
+    r.run()
+    assert r.row(1) is None and r.row(2) == ("would", "Promotions", "")
+
+
 def test_a_rebuilt_mailbox_is_marked_again(rig):
     r = rig([Mail(1)])
     r.judged(1)
@@ -373,6 +451,22 @@ def test_the_daily_line_is_a_plain_count_with_no_buttons(rig):
     r.clock.advance(days=1)
     r.keeper.daily_line()
     assert len(r.said()) == 1                      # a day with nothing has no line
+
+
+def test_the_status_counts_every_judged_email_that_stays_not_only_routine_mail(rig):
+    r = rig([Mail(n) for n in range(1, 31)])
+    r.judged(1)
+    for n in range(2, 31):                         # more than one pass looks at in Gmail
+        r.judged(n, kind="personal", outcome="leave")
+    r.run()
+    assert r.keeper.status()["today"] == {"would": 1, "stays": 29}
+    assert len(r.st.stream("FETCH")) == 3          # Gmail was asked about the one the trial would file
+
+
+def test_the_line_is_marked_said_only_when_there_was_one(rig):
+    r = rig([Mail(1)])
+    r.keeper.daily_line()
+    assert not r.ledger.get_meta("mail_keeper_line") and r.said() == []
 
 
 def test_no_daily_line_while_it_is_off(rig):
@@ -402,7 +496,10 @@ def test_the_module_names_no_command_that_changes_mail_and_opens_every_mailbox_r
                r"\.store\(", r"\.uid\(\s*(?!\"SEARCH\"|\"FETCH\")", r"readonly\s*=\s*(?!True\b)", r"\bwrite\b"]
     assert not [w for w in writers if re.search(w, code, re.IGNORECASE)]
     # select (always readonly=True), response, list, uid for SEARCH and two FETCHes, logout: all it can send.
-    assert code.count("self.imap.") == 7 and code.count("imap.login(") == 1
+    # sock and shutdown only close the line.
+    assert sorted(re.findall(r"self\.imap\.(\w+)", code)) == [
+        "list", "logout", "response", "select", "shutdown", "sock", "uid", "uid", "uid"]
+    assert code.count("imap.login(") == 1
     assert code.count("self.imap.select(") == 1 and "self.imap.select(box, readonly=True)" in code
     assert "BODY.PEEK[" in mail_keeper.HEAD and "BODY[" not in mail_keeper.HEAD and "BODY" not in mail_keeper.MARKS
     assert not hasattr(Session, "store") and not hasattr(MailKeeper, "on_choice")
@@ -422,6 +519,41 @@ def test_the_session_opens_mailboxes_read_only_on_the_wire(rig):
     s.select("INBOX"), s.all_mail()
     s.close()
     assert r.st.stream("EXAMINE") == ["EXAMINE INBOX", "EXAMINE " + ALL] and not r.st.stream("SELECT", "STORE")
+
+
+def until(ready):
+    for _ in range(200):
+        if ready():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_a_login_turned_down_closes_the_connection(rig):
+    r = rig([Mail(1)])
+    before = r.st.closed
+    r.judged(1)
+    r.st.no_login = True
+    held = []
+    r.keeper.connect = lambda a, p: held.append(r.connect()) or held[-1]       # held, so only close() can end it
+    r.run()
+    assert held and until(lambda: r.st.closed == before + len(held)) and r.row(1) is None
+
+
+def test_a_pass_that_takes_too_long_is_cut_off_and_records_nothing(rig, monkeypatch):
+    """A line now and then keeps the connection's own 30 second limit from ever ending it."""
+    r = rig([Mail(1)])
+    r.judged(1)
+    r.st.stall = threading.Event()
+    monkeypatch.setattr(mail_keeper, "PASS_S", 0.5)
+    began = time.monotonic()
+    r.run()
+    assert time.monotonic() - began < 10 and r.row(1) is None                  # it would have gone on for 20 seconds
+    r.st.stall.set()
+    monkeypatch.undo()
+    assert 0 < mail_keeper.PASS_S < RUN_EVERY.total_seconds()
+    r.run()
+    assert r.row(1) == ("would", "Promotions", "")
 
 
 def test_the_fake_server_names_anything_that_could_change_mail():
@@ -503,6 +635,15 @@ def test_no_sender_or_text_reaches_the_logs_the_report_or_the_records(rig, tmp_p
 
 
 # -- the replay -----------------------------------------------------------------------------------
+
+def test_the_replay_logs_nothing_and_nothing_in_the_app_runs_it(rig, caplog):
+    caplog.set_level(logging.DEBUG)
+    r = rig([Mail(1, sender="quillfeather@shop.example")])
+    assert replay(r.connect(), ME, PASSWORD, date(2026, 10, 1), date(2026, 11, 1), lambda uid: "promotion")
+    assert not [x for x in caplog.records if x.name.startswith("harness")] and "quillfeather" not in caplog.text
+    assert not [p.name for p in SRC.glob("*.py") if p.name != "mail_keeper.py"
+                and re.search(r"mail_keeper\.replay|from \.mail_keeper import [^\n]*replay", p.read_text(encoding="utf-8"))]
+
 
 def test_replay_runs_the_same_rules_over_a_date_range_read_only(rig):
     mails = [Mail(1, day="2026-10-19"), Mail(2, bulk=False, sender="ana@people.example", day="2026-10-25"),

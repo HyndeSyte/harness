@@ -12,10 +12,11 @@ then), and only while mail_judge is on too. Each step fails open (when it can't 
   and of a kind in CLASSES. No model spend here.
 
 Session can send only EXAMINE, LIST, SEARCH and two FETCHes that peek (tests/test_mail_keeper.py holds it to
-that allowlist, and holds this module to no word that changes mail). An answer from Gmail that is incomplete is
-no answer: the pass ends and nothing is recorded. Kept (mail_keeper): a Message-ID hash, Gmail's id, the class,
-would or stays and why; no sender, subject or text. After the digest, one plain line counts what it would have
-filed the day before. replay() runs the same rules over past mail.
+that allowlist, and holds this module to no word that changes mail). An answer from Gmail that is missing or
+incomplete is no answer: the pass ends and nothing is recorded. A pass is cut off after PASS_S. Kept
+(mail_keeper): a Message-ID hash, Gmail's id, the class, would or stays and why ("trial": the trial's call alone
+keeps it, and Gmail isn't asked); no sender, subject or text. After the digest, one plain line counts what it
+would have filed the day before. replay() runs the same rules over past mail.
 """
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ import json
 import logging
 import os
 import re
+import socket
+import threading
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -48,6 +51,7 @@ CLASSES = {"order_shipping": "Orders", "receipt": "Receipts", "newsletter": "New
 MAX_PER_PASS = 20
 WROTE_DAYS = 180
 RUN_EVERY = timedelta(minutes=15)
+PASS_S = 300                                      # the most one pass may hold the trial's worker once connected
 M_AT, M_SINCE, M_LINE = "mail_keeper_at", "mail_keeper_since", "mail_keeper_line"
 MARKS = "(UID X-GM-MSGID X-GM-THRID X-GM-LABELS)"
 HEAD = "(UID BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM DATE LIST-UNSUBSCRIBE LIST-ID PRECEDENCE)])"
@@ -55,6 +59,7 @@ _QUOTED = re.compile(rb'"(?:[^"\\]|\\.)*"')
 _LABELS = re.compile(rb'X-GM-LABELS \(((?:"(?:[^"\\]|\\.)*"|[^()"])*)\)')
 _TOKEN = re.compile(rb'"((?:[^"\\]|\\.)*)"|([^\s"]+)')
 _ADDR = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}")   # safe inside a quoted search word
+_WORD = re.compile(rb'"((?:[^"\\]|\\.)*)"|\{\d+\}|([()])|([^\s()"]+|")')
 _ALL = re.compile(rb'\([^)]*\\All\b[^)]*\) (?:"[^"]*"|NIL) (.+)')
 
 
@@ -101,22 +106,85 @@ def _of(data, uid: int, need: bytes):
     return None
 
 
-class Session:
-    """One IMAP session, read-only: every mailbox is opened with EXAMINE, and these methods are all it sends."""
+def _shape(text: bytes, lits: list) -> list | None:
+    """The words of a record's BODYSTRUCTURE, in capitals, or None unless it is whole: every part names its type
+    and subtype and has all its fields, and every bracket closes (none past 50 deep, which no real email is)."""
+    after, given, stack = False, iter(lits), []
+    for m in _WORD.finditer(text):
+        word, bracket, atom = m.groups()
+        if word is None and not bracket and atom is None:
+            word = next(given, (b"", None))[1]     # a literal: its value came beside the text
+            if word is None:
+                return None
+        if not after:
+            after = atom is not None and atom.upper() == b"BODYSTRUCTURE"
+        elif bracket == b"(":
+            if len(stack) >= 50:
+                return None
+            stack.append([])
+        elif not stack:
+            return None                            # NIL, or a word: no structure
+        elif bracket:
+            top = stack.pop()
+            if not stack:
+                return _words(top) if _part(top) else None
+            stack[-1].append(top)
+        elif word is not None:
+            stack[-1].append(word.upper())
+        elif atom.upper() == b"NIL" or atom.isdigit():
+            stack[-1].append(None)
+        else:
+            return None
+    return None
 
-    def __init__(self, imap, address: str, password: str):
-        self.imap = imap
-        imap.login(address, password)
+
+def _part(p) -> bool:
+    if not (isinstance(p, list) and p):
+        return False
+    if not isinstance(p[0], list):
+        return len(p) >= 7 and bool(p[0]) and bool(p[1]) and isinstance(p[1], bytes)
+    n = next((i for i, x in enumerate(p) if not isinstance(x, list)), len(p))
+    return n < len(p) and bool(p[n]) and all(_part(x) for x in p[:n])
+
+
+def _words(p: list) -> list:
+    return [w for x in p for w in (_words(x) if isinstance(x, list) else [x] if x else [])]
+
+
+class Session:
+    """One IMAP session, read-only: every mailbox is opened with EXAMINE, and these methods are all it sends.
+    With a limit, the line is cut after that many seconds, so whatever is being waited for then fails."""
+
+    def __init__(self, imap, address: str, password: str, limit: float | None = None):
+        self.imap, self._timer = imap, None
+        try:
+            if limit is not None:
+                self._timer = threading.Timer(limit, self._cut)
+                self._timer.daemon = True
+                self._timer.start()
+            imap.login(address, password)
+        except BaseException:
+            self.close()
+            raise
+
+    def _cut(self) -> None:
+        try:                                       # the line itself: the TLS over it stays, so nothing goes in the clear
+            socket.socket.shutdown(self.imap.sock, socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     def select(self, box: str) -> tuple[str, int]:
-        """(its UIDVALIDITY, the highest UID it has given out)."""
+        """(its UIDVALIDITY, the highest UID it has given out). Without both there is no answer: a mark made from
+        half of it could take in mail from before."""
         typ, _ = self.imap.select(box, readonly=True)
         if typ != "OK":
             raise OSError("select")
 
         def num(name: str) -> int:
             got = self.imap.response(name)[1]
-            return int(got[0]) if got and got[0] else 0
+            if not (got and got[0] and int(got[0]) > 0):
+                raise OSError("select")
+            return int(got[0])
         return str(num("UIDVALIDITY")), num("UIDNEXT") - 1
 
     def all_mail(self) -> None:
@@ -130,9 +198,9 @@ class Session:
 
     def search(self, query: str) -> list[int]:
         typ, data = self.imap.uid("SEARCH", query)
-        if typ != "OK":
-            raise OSError("search")
-        return sorted(int(x) for x in (data[0] or b"").split())
+        if typ != "OK" or not data or not all(isinstance(x, bytes) for x in data):
+            raise OSError("search")                # none found is an empty answer; no answer at all is not that
+        return sorted(int(x) for part in data for x in part.split())
 
     def fetch(self, uid: int) -> dict | None:
         """Its Gmail ids and labels, from the record for this UID alone. None when it isn't in the mailbox."""
@@ -152,7 +220,7 @@ class Session:
                            for a, b in _TOKEN.findall(found.group(1))]}
 
     def head(self, uid: int) -> tuple | None:
-        """(whether it has a calendar part, or can't be told; a few peeked headers)."""
+        """(whether it has a calendar part, None when that can't be told; a few peeked headers)."""
         typ, data = self.imap.uid("FETCH", str(int(uid)), HEAD)
         if typ != "OK":
             raise OSError("fetch")
@@ -161,18 +229,23 @@ class Session:
                    None) if got else None
         if raw is None:
             return None
-        shape = got[0].upper() + b" ".join(lit.upper() for _, lit in got[1] if lit is not raw)
-        return (b"BODYSTRUCTURE" not in shape or b'"CALENDAR"' in shape or b'"ICS"' in shape or b".ICS" in shape,
+        words = _shape(*got)
+        return (None if words is None else any(w in (b"CALENDAR", b"ICS") or b".ICS" in w for w in words),
                 email.message_from_bytes(raw, policy=email.policy.default))
 
     def close(self) -> None:
         try:
             self.imap.logout()
         except Exception:
-            pass
+            try:
+                self.imap.shutdown()               # no goodbye: the connection is still closed
+            except Exception:
+                pass
+        if self._timer is not None:
+            self._timer.cancel()
 
 
-def _rule(info: dict, calendar: bool, h, key: str | None, me: str) -> str:
+def _rule(info: dict, calendar: bool | None, h, key: str | None, me: str) -> str:
     """Why this email stays, from its headers and structure alone, or "" when code leaves it to the model."""
     try:
         sender = parseaddr(str(h.get("From", "")))[1].lower()
@@ -185,6 +258,8 @@ def _rule(info: dict, calendar: bool, h, key: str | None, me: str) -> str:
         return "mismatch"                          # not the email the trial judged
     if not bulk:
         return "person"
+    if calendar is None:
+        return "unreadable"
     if calendar:
         return "calendar"
     if not (_ADDR.fullmatch(sender) and _ADDR.fullmatch(me)):
@@ -214,7 +289,7 @@ def sift(s: Session, items: list, me: str) -> tuple[list, list]:
             raise OSError("lookup")                # two answers, or another email: no answer
         if s.search(f'X-GM-THRID {info["thrid"]} X-GM-RAW "in:sent"'):
             stays.append((key, "thread", info))            # a thread he wrote in, from any of his addresses
-        elif s.search('X-GM-RAW "in:sent newer_than:%dd {to:%s cc:%s bcc:%s \\"%s\\"}"'
+        elif s.search('X-GM-RAW "in:sent newer_than:%dd {to:\\"%s\\" cc:\\"%s\\" bcc:\\"%s\\" \\"%s\\"}"'
                       % (WROTE_DAYS, *[info["sender"]] * 4)):
             stays.append((key, "wrote", info))             # his sent mail names them: to, cc, bcc or its text
         elif got is None or INBOX not in got["labels"]:
@@ -281,7 +356,8 @@ class MailKeeper:
             v = json.loads(self.ledger.get_meta(M_SINCE) or "{}")
         except ValueError:
             v = {}
-        return v if isinstance(v, dict) else {}
+        ok = isinstance(v, dict) and v.get("validity") and type(v.get("uid")) is int and v["uid"] >= 0
+        return v if ok else {}                     # anything less is no mark, so nothing is looked at by it
 
     def _mode(self) -> str:
         how = self.mode_fn() if self.judge_on() else "off"      # it goes only by the trial's calls
@@ -294,37 +370,47 @@ class MailKeeper:
             now, db = self.ledger.now(), self.ledger.db
             if self._mode() == "off":
                 self._turn += 1                    # a look still out belongs to before: its answer is dropped
-                if self.ledger.get_meta(M_SINCE):
+                if self.ledger.get_meta(M_SINCE) or self.ledger.get_meta(M_AT):
                     with self.ledger.tx() as tx:   # off, then shadow: the mark is taken again, from new mail
                         self.ledger.set_meta(M_SINCE, "", tx)
+                        self.ledger.set_meta(M_AT, "", tx)     # and at once, not after the rest of the interval
                 return
             address, password = self.address(), self.password()
             last = self.ledger.meta_time(M_AT)
             if (self._future is not None or paused or not (address and password)
                     or (last is not None and now - last < RUN_EVERY)):
                 return
+            # Only what the trial judged that came after shadow was turned on, at or behind the date reader's
+            # cursor. Gmail is asked about what it called "file", of a class kind; the rest stays by that call.
+            validity, since = self.ledger.get_meta("mail_validity") or "", self._since()
+            new = db.execute(
+                "SELECT p.key, p.uid, p.kind, c.outcome FROM mail_pending p JOIN mail_calls c ON c.key=p.key"
+                " WHERE p.validity=? AND p.uid>? AND p.uid<=? AND p.key NOT IN (SELECT key FROM mail_keeper)"
+                " ORDER BY p.uid", (validity, since["uid"], int(self.ledger.get_meta("mail_last_uid") or 0))
+                ).fetchall() if validity and since.get("validity") == validity else []
+            todo = [(r["key"], r["uid"], CLASSES[r["kind"]]) for r in new
+                    if r["outcome"] == "file" and r["kind"] in CLASSES]
+            asked, todo = {t[0] for t in todo}, todo[:MAX_PER_PASS]
             with self.ledger.tx() as tx:
                 self.ledger.set_meta(M_AT, iso(now), tx)
-            # Only what the trial called "file", of a class kind, that came after shadow was turned on, at or
-            # behind the date reader's cursor.
-            validity, since = self.ledger.get_meta("mail_validity") or "", self._since()
-            todo = [(r["key"], r["uid"], CLASSES[r["kind"]]) for r in db.execute(
-                "SELECT p.key, p.uid, p.kind FROM mail_pending p JOIN mail_calls c ON c.key=p.key"
-                " WHERE c.outcome='file' AND p.validity=? AND p.uid>? AND p.uid<=? AND p.kind IN (%s)"
-                " AND p.key NOT IN (SELECT key FROM mail_keeper) ORDER BY p.uid LIMIT ?"
-                % ",".join("?" * len(CLASSES)),
-                (validity, int(since.get("uid", 0)), int(self.ledger.get_meta("mail_last_uid") or 0), *CLASSES,
-                 MAX_PER_PASS))] if validity and since.get("validity") == validity else []
+                self._keep(tx, [(r["key"], "", "trial", "") for r in new if r["key"] not in asked])
             self._future = self.executor.submit(self._look, address, password, validity, todo, self._turn)
         except Exception as e:                     # a bug here is a reported failure, never a stopped loop
             log.error("mail keeper: %s", type(e).__name__)
             self.ledger.event("mail_keeper_failed", {"error": type(e).__name__})
 
+    def _keep(self, db, rows: list) -> int:
+        """(key, class, why it stays, Gmail id) rows, each email once; how many were new."""
+        now, day = iso(self.ledger.now()), self._today().isoformat()
+        return sum(db.execute("INSERT OR IGNORE INTO mail_keeper(key, cls, state, why, msgid, day, at)"
+                              " VALUES(?,?,?,?,?,?,?)", (key, cls, "stays" if why else "would", why, msgid, day,
+                                                         now)).rowcount for key, cls, why, msgid in rows)
+
     # -- in a worker: it doesn't touch the ledger -------------------------------------------
     def _look(self, address, password, validity, todo, turn) -> Out:
         out, s = Out(turn=turn), None
         try:
-            s = Session(self.connect(address, password), address, password)
+            s = Session(self.connect(address, password), address, password, PASS_S)
             got = s.select("INBOX")
             files, stays = sift(s, todo if got[0] == validity else [], address)
             out.rows = ([(key, "", why, "") for key, why, _ in stays]
@@ -347,16 +433,13 @@ class MailKeeper:
         out: Out = fut.result()
         if out.turn != self._turn or self._mode() != "shadow":
             return                                 # looked before it was turned off: neither a mark nor a row
-        now, day, n = iso(self.ledger.now()), self._today().isoformat(), 0
+        n = 0
         with self.ledger.tx() as db:
             if out.validity and self._since().get("validity") != out.validity:
                 # Just turned on, or a rebuilt mailbox: only mail that comes after this is ever looked at.
                 self.ledger.set_meta(M_SINCE, json.dumps({"validity": out.validity, "uid": out.top}), db)
             elif not out.error:
-                for key, cls, why, msgid in out.rows:
-                    n += db.execute("INSERT OR IGNORE INTO mail_keeper(key, cls, state, why, msgid, day, at)"
-                                    " VALUES(?,?,?,?,?,?,?)", (key, cls, "stays" if why else "would", why, msgid,
-                                                               day, now)).rowcount
+                n = self._keep(db, out.rows)
         if n or out.error:
             log.info("mail keeper: looked at %d%s", n, f"; stopped: {out.error}" if out.error else "")
             self.ledger.event("mail_kept", {"looked": n, "error": out.error})
@@ -368,7 +451,6 @@ class MailKeeper:
         if self.chat_id is None or self._mode() != "shadow" or self.ledger.get_meta(M_LINE) == today.isoformat():
             return
         with self.ledger.tx() as db:
-            self.ledger.set_meta(M_LINE, today.isoformat(), db)
             rows = db.execute("SELECT cls, COUNT(*) AS n FROM mail_keeper WHERE state='would' AND day=?"
                               " GROUP BY cls ORDER BY n DESC, cls",
                               ((today - timedelta(days=1)).isoformat(),)).fetchall()
@@ -376,9 +458,10 @@ class MailKeeper:
                 self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
                     f"Would have filed {sum(r['n'] for r in rows)} yesterday ("
                     + ", ".join(f"{r['cls']} {r['n']}" for r in rows) + ")."))
+                self.ledger.set_meta(M_LINE, today.isoformat(), db)
 
     def status(self) -> dict:
-        """For the status page: counts only."""
+        """For the status page: counts only, of the judged mail looked at today."""
         return {"mode": self._mode(), "today": {r["state"]: r["n"] for r in self.ledger.db.execute(
             "SELECT state, COUNT(*) AS n FROM mail_keeper WHERE day=? GROUP BY state",
             (self._today().isoformat(),))}}
