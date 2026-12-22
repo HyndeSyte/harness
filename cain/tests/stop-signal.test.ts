@@ -729,6 +729,14 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
       expect([jump, w.tells().length, w.toldAt! - (to + 1230) <= STOP_BOUND_S]).toEqual([jump, 1, true]);
     }
   });
+  test("the clock set back after a message of the owner's: a healthy session is still asked, and left alone", async () => {
+    const w = world();
+    await run(w, T, T + 600);
+    writeFileSync(w.p.heard, `${w.now}\n`);
+    const to = w.now - 4 * 3600;
+    w.boot -= 4 * 3600;
+    expect([await toldAt(w, to, to + 3600), w.runs]).toEqual([null, 1]);   // not called frozen at any pass
+  });
   test("the clock set forward while a fresh start is under way: judged afresh too, nothing told at once", async () => {
     const w = world();
     w.runner = false;
@@ -864,6 +872,32 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
       await run(w, at + PASS_EVERY_S, at + 2 * PASS_EVERY_S);
       expect([how, w.tells().map((n) => n[1])]).toEqual([how, how === "restart" ? ["frozen-unhealed"] : []]);
     }
+  });
+  test("while another alarm owns the outage the looks fall back to 5 minutes, and a fresh start in flight leads to no second one and no second alarm", async () => {
+    for (const taken of [true, false]) {
+      const w = world(), pass = w.pass;
+      let quick = 0;
+      w.pass = (at?: number, q?: boolean) => { if (q) quick++; return pass.call(w, at, q); };
+      w.runner = taken;
+      const at = await frozen(w);                                      // taken 10 seconds on, or left until the mark is too old
+      writeFileSync(w.p.alarmed, `${at} probe\n`);
+      w.tmux = false;
+      w.runner = true;
+      await run(w, at + PASS_EVERY_S, at + 3 * 3600);
+      expect([taken, quick, w.tells(), w.raised()]).toEqual([taken, 0, [], true]);
+      const runs = w.runs;
+      w.tmux = true; w.answers = true;                                 // his parts are back, and he answers
+      await run(w, w.now + PASS_EVERY_S, w.now + 3600);
+      expect([taken, runs, w.runs, w.tells(), w.raised(), w.stuck().heals?.length]).toEqual(taken ? [taken, 2, 2, [], false, 1] : [taken, 1, 1, [], false, undefined]);
+    }
+    const w = world();                                                 // the App's own stop, the same
+    w.runner = false;
+    await frozen(w);
+    w.p.mode = join(w.dir, "mode");
+    writeFileSync(w.p.mode, "none\n");
+    let at = 0, looks = 0;
+    await restOf(w.p, async () => { looks++; }, async (ms) => { at += ms / 1000; }, () => at);
+    expect([looks, at]).toEqual([0, PASS_EVERY_S]);
   });
   test("no step of the fresh start is told while he already heard of the outage, nor right after it is over", () => {
     const f = { h: { asked: T }, limit: null, excused: false, judge: true };
