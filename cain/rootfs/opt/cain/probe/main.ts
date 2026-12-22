@@ -62,7 +62,7 @@ import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder"
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
-  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, refusedInTranscript, shouldPing, signinDue, signinEnds, signinJudge, type SigninFile, type SigninKept, SELF_WINDOW_S, signedOut, signinSeen, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
+  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, answeredSince, transcriptSays, shouldPing, signinDue, signinEnds, signinJudge, type SigninFile, type SigninKept, SELF_WINDOW_S, signedOut, signinSeen, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 
@@ -313,21 +313,24 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     delivered: num(p.delivered), slot: lastSlot(now, d.tz),
   };
   const tx = d.transcript?.() ?? null;
-  const refused = refusedInTranscript(tx?.tail ?? "");
-  const screen = d.screen(refused === null);
+  let screen = d.screen(true);
+  const under = screen === "refused" ? d.screen(false) : screen;
+  if (screen === "refused") h.line ??= now; else delete h.line;
+  const says = transcriptSays(tx?.tail ?? "", h.line, under === "working" ? readRun(p)?.at : undefined);
+  if (says === "fine") screen = under;
   const appStopped = d.mode === "none";
   // The hourly check goes through the broker (the new way only): the old way has no broker, so it
   // isn't asked there, and an ask from before doesn't count.
   if (own && askStale(h, readRun(p)?.at ?? null)) { log("the liveness check was open from before his session's current run: asked again"); delete h.asked; delete h.answered; delete h.timedOut; }
   const hh: Hourly = own ? h : {};
-  // His sign-in file: looked at only while his last liveness check isn't answered (core signedOut), and once
-  // a day for its end (signinDaily).
-  const answered = hourlyState(hh, now) === "answered";
+  // His sign-in file: looked at only while he has answered no check since he looked signed out, or his last one
+  // is open (core signedOut), and once a day for its end (signinDaily).
+  const answered = own && answeredSince(h, now);
   const had = (text(p.alarmed) ?? "").trim().split(/\s+/)[1] ?? (exists(p.alarmed) ? "probe" : "");
   const kept = json<SigninKept>(p.signin) ?? {};
   const daily = own && !appStopped && (signinDue(kept, now, d.tz) || (kept.end ?? Infinity) <= now);
   const file = own && (!answered || daily) ? d.signin?.() ?? null : null;
-  const seen = appStopped ? null : signinSeen(file, screen, refused === true);
+  const seen = appStopped ? null : signinSeen(file, screen, says);
   const so = appStopped ? {} : signedOut({ ...hh, out: h.out, by: h.by }, now, seen, screen, had, own);
   h.out = so.out; h.by = so.by;
   const result = pass(facts, hh, { screen, appStopped, out: so.proven });
@@ -419,10 +422,10 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     // Held back while he is excused or within 5 minutes of a message of the owner's, both inside the
     // bound; while a stop is raised, asked every 15 minutes whatever holds, so the clear tracks recovery.
     const raised = readStuck(p).raised !== undefined;
-    // While he looks signed out, his last check answered or not, the ask goes whatever holds (his screen, the
-    // owner writing to him): only its answer can settle it.
-    const must = raised || seen !== null || so.by !== undefined;
-    if (askDue(h, now, must || !excused, must ? null : num(p.heard))) {
+    // While he looks signed out, the ask goes whatever holds (his screen, the owner writing to him), and at once
+    // when his last answer came before that: only an answer since can settle it.
+    const must = raised || so.by !== undefined;
+    if ((so.by !== undefined && hourlyState(h, now) === "answered") || askDue(h, now, must || !excused, must ? null : num(p.heard))) {
       try {
         io.write(p.ask, `${now} ${PROBE_LINE.length}\n`);
         io.rm(p.answered);
@@ -454,7 +457,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const kind = seen === "signin" && !so.proven ? null : alarmFor(recent);
   // Stopped on purpose (the mode file says none), his stop's own alarm already tells Dane why.
   if (kind && kind !== had && !appStopped) {
-    const cause = kind === "probe" ? failedWords(result) : kind === "signin-refused" ? "refused" : "";
+    const cause = kind === "probe" ? failedWords(result) : kind === "signin-refused" ? "refused" : kind === "needs-signin" && seen !== "signin" ? "earlier" : "";
     if (d.notice("tell", kind === "signin-refused" ? "needs-signin" : kind, cause) <= 1) io.write(p.alarmed, `${now} ${kind}\n`, 0o600);
   } else if (result.status === "ok" && had) {
     if (d.notice("clear", "probe") <= 1) io.rm(p.alarmed);

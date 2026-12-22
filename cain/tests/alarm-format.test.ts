@@ -478,6 +478,11 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
     expect(bot).toContain("Claude refused it or he was asked for one, though the sign-in the App has saved doesn't show it. Only you can sign him in.");
     expect(bot).not.toContain("is signed out");
   });
+  test("signed out by the file, which says so no more: told as that, with the way to sign in", () => {
+    const w = world({ ha: false });
+    expect(w.run("tell", "needs-signin", "earlier").exitCode).toBe(0);
+    expect(w.lines("bot").join("\n")).toContain("Cain was signed out of Claude earlier, and he hasn't answered the App's check since. Only you can sign him in. On the Cain page");
+  });
   test("every screen the run script calls login_needed, his sign-in file signed out and a check unanswered: needs-signin, his bot has it, and the told mark is set", async () => {
     for (const s of SCREENS) {
       expect([s, runState(`some earlier output\n${s}\n`)]).toEqual([s, "login_needed"]);
