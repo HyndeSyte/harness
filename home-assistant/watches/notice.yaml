@@ -1,9 +1,9 @@
 blueprint:
   name: A notice on the owner's phone
   description: >-
-    Says one thing once when it starts and once when it is over, and does nothing else. An on/off
-    helper of its own remembers whether it has been said. It looks every 5 minutes, so what could
-    not be sent is sent later, if it still holds then.
+    Says one thing when it starts and one when it is over, and does nothing else. A dropdown helper
+    of its own (clear, telling, told, ending) remembers what has been said. It looks every 5
+    minutes. A push that Home Assistant reports as failed is sent once more, and never again.
   domain: automation
   source_url: https://github.com/HyndeSyte/harness/blob/main/home-assistant/watches/notice.yaml
   homeassistant:
@@ -13,8 +13,8 @@ blueprint:
       name: The phone's notify entity
       selector: {entity: {domain: notify}}
     told:
-      name: The on/off helper of this notice alone
-      selector: {entity: {domain: input_boolean}}
+      name: The dropdown helper of this notice alone
+      selector: {entity: {domain: input_select}}
     trouble:
       name: What must hold to say it
       selector: {condition: {}}
@@ -59,41 +59,43 @@ conditions:
     conditions:
       - condition: and
         conditions:
-          - condition: state
-            entity_id: !input told
-            state: "off"
-          - condition: and
-            conditions: !input trouble
+          - {condition: state, entity_id: !input told, state: [clear, telling]}
+          - {condition: and, conditions: !input trouble}
       - condition: and
         conditions:
-          - condition: state
-            entity_id: !input told
-            state: "on"
-          - condition: and
-            conditions: !input over
+          - {condition: state, entity_id: !input told, state: [telling, told]}
+          - {condition: and, conditions: !input over}
+      - {condition: state, entity_id: !input told, state: ending}
 actions:
-  # A push that fails is an error here. It ends the run before the helper changes, so the next
-  # run tries again.
-  - if:
-      - condition: state
-        entity_id: !input told
-        state: "off"
-    then:
-      - action: notify.send_message
-        target:
-          entity_id: !input phone
-        data:
-          title: !input title
-          message: !input message
-    else:
-      - action: notify.send_message
-        target:
-          entity_id: !input phone
-        data:
-          title: !input title
-          message: !input over_message
-  - action: input_boolean.toggle
-    target:
-      entity_id: !input told
-  # Otherwise the helper is on disk only 15 minutes later, too late for a power cut.
-  - action: homeassistant.save_persistent_states
+  # A push that fails is an error, which ends the run. But it may have arrived all the same, with
+  # only the answer late. So each step is saved before its push: "telling" and "ending" mean one
+  # push was tried, and the next look moves on before it tries the second and last one. Saved,
+  # because by itself Home Assistant writes the helper to disk only every 15 minutes.
+  - choose:
+      - conditions:
+          - {condition: state, entity_id: !input told, state: clear}
+        sequence:
+          - {action: input_select.select_option, target: {entity_id: !input told}, data: {option: telling}}
+          - {action: homeassistant.save_persistent_states}
+          - {action: notify.send_message, target: {entity_id: !input phone}, data: {title: !input title, message: !input message}}
+          - {action: input_select.select_option, target: {entity_id: !input told}, data: {option: told}}
+      - conditions:
+          - {condition: state, entity_id: !input told, state: ending}
+        sequence:
+          - {action: input_select.select_option, target: {entity_id: !input told}, data: {option: clear}}
+          - {action: homeassistant.save_persistent_states}
+          - {action: notify.send_message, target: {entity_id: !input phone}, data: {title: !input title, message: !input over_message}}
+      # "telling" or "told" from here on.
+      - conditions: !input over
+        sequence:
+          - {action: input_select.select_option, target: {entity_id: !input told}, data: {option: ending}}
+          - {action: homeassistant.save_persistent_states}
+          - {action: notify.send_message, target: {entity_id: !input phone}, data: {title: !input title, message: !input over_message}}
+          - {action: input_select.select_option, target: {entity_id: !input told}, data: {option: clear}}
+      - conditions:
+          - {condition: state, entity_id: !input told, state: telling}
+        sequence:
+          - {action: input_select.select_option, target: {entity_id: !input told}, data: {option: told}}
+          - {action: homeassistant.save_persistent_states}
+          - {action: notify.send_message, target: {entity_id: !input phone}, data: {title: !input title, message: !input message}}
+  - {action: homeassistant.save_persistent_states}

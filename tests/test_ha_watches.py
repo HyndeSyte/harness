@@ -72,7 +72,7 @@ def test_it_only_tells_and_only_his_phone():
     """The one push, its own helper, and the disk. No other action, and none in a notice."""
     steps = [s for s in walk(load("notice")["actions"]) if "action" in s]
     assert {s["action"] for s in steps} == {
-        "notify.send_message", "input_boolean.toggle", "homeassistant.save_persistent_states"}
+        "notify.send_message", "input_select.select_option", "homeassistant.save_persistent_states"}
     for s in steps:
         assert "continue_on_error" not in s
         if s["action"] != "homeassistant.save_persistent_states":
@@ -87,7 +87,7 @@ def test_every_notice_has_a_helper_of_its_own_that_is_watched():
     assert len(set(TOLD)) == len(TOLD) == 7
     *_, blind = load("helpers")
     watched = set(re.findall(r"'(\w+\.\w+)'", blind["state"]))
-    assert set(TOLD) - watched == {"input_boolean.told_blind"}
+    assert set(TOLD) - watched == {"input_select.told_blind"}
     text = json.dumps([x["use_blueprint"]["input"] for x in load("notices")])
     read = set(re.findall(r"\b(?:sensor|binary_sensor)\.\w+", text))
     assert read - watched == {"binary_sensor.a_watch_is_blind"}
@@ -150,7 +150,7 @@ class House:
 
     def __init__(self, selector):
         self.selector, self.hass = selector, None
-        self.told, self.tries, self.push_down, self.push_takes = [], [], False, 0
+        self.told, self.tries, self.answers, self.push_takes = [], [], [], 0
         self.apps, self.lost, self.polls = {}, False, None
 
     def now(self):
@@ -250,9 +250,11 @@ async def make(house, tmp, states):
         if not phone or phone.state == "unavailable":
             return  # Home Assistant drops it with no error
         await house.wait(house.push_takes)
-        if house.push_down:
-            raise HomeAssistantError("push service did not answer")
-        house.told.append((house.now(), call.data["message"].strip()))
+        answer = house.answers.pop(0) if house.answers else "ok"
+        if answer != "failed":
+            house.told.append((house.now(), call.data["message"].strip()))
+        if answer != "ok":
+            raise HomeAssistantError(f"push service: {answer}")
 
     async def save(call):
         if house.hass is hass:
@@ -265,8 +267,8 @@ async def make(house, tmp, states):
     hass.set_state(core.CoreState.running)
     for entity_id, state in states.items():
         house.set(entity_id, *state)
-    own = {t.split(".")[1]: {} for t in TOLD}
-    assert await async_setup_component(hass, "input_boolean", {"input_boolean": own})
+    own = {t.split(".")[1]: {"options": ["clear", "telling", "told", "ending"]} for t in TOLD}
+    assert await async_setup_component(hass, "input_select", {"input_select": own})
     sensors = [{k: v for k, v in x.items() if k != "additional_options"} | x.get("additional_options", {})
                for x in load("helpers")]
     assert await async_setup_component(hass, "template", {"template": [{"binary_sensor": sensors}]})
@@ -351,7 +353,7 @@ def steps(*what):
 
 
 BAD = "Home internet has been dropping packets for 15 minutes. Restart the router."
-FINE = "Home internet has been good again for 30 minutes."
+FINE = "Home internet has been good again for two hours."
 
 
 @engine
@@ -360,12 +362,13 @@ def test_the_november_fault_is_told_once(play, seed):
     house = play("15 14:00", steps(("lossy", 47, 0.67, random.Random(seed)), ("loss", 0.0, 0.0), 180))
     assert told(house) == [BAD, FINE]
     first, second = minutes(house, "14:00")
-    assert 15 <= first <= 40 and 80 <= second <= 90
+    assert 15 <= first <= 40 and 165 <= second <= 180
 
 
 @engine
-def test_a_line_that_comes_and_goes_is_told_once(play):
-    house = play("15 08:00", steps(*(("loss", 60, 60), 25, ("loss", 0, 0), 20) * 12, 60))
+@pytest.mark.parametrize("bad, good", [(25, 20), (20, 37), (20, 110)])
+def test_a_line_that_comes_and_goes_is_told_once(play, bad, good):
+    house = play("15 08:00", steps(*(("loss", 60, 60), bad, ("loss", 0, 0), good) * 6, 130))
     assert told(house) == [BAD, FINE]
 
 
@@ -392,8 +395,10 @@ def test_not_a_bad_line(play, a, b):
 @engine
 @pytest.mark.parametrize("a, b", [(100, 100), ("unavailable", "unavailable")])
 def test_an_outage_is_not_the_end_of_a_bad_line(play, a, b):
-    house = play("15 14:00", steps(("loss", 60, 60), 30, ("loss", a, b), 50, ("loss", 60, 60), 120, ("loss", 0, 0), 60))
-    assert told(house) == [BAD, FINE] and minutes(house, "14:00")[1] >= 230
+    story = steps(("loss", 60, 60), 30, ("loss", a, b), 150, ("loss", 60, 60), 120, ("loss", 0, 0), 130)
+    house = play("15 14:00", story)
+    house.told = [x for x in house.told if x[1] in (BAD, FINE)]  # long enough to be blind too
+    assert told(house) == [BAD, FINE] and minutes(house, "14:00")[1] >= 320
 
 
 # -- the phone and the memory
@@ -427,17 +432,96 @@ def test_what_came_and_went_with_the_phone_down_is_not_told(play):
 
 
 @engine
-def test_a_push_that_fails_is_tried_again_until_it_goes(play):
+@pytest.mark.parametrize("starts, ends, started, ended", [
+    (["late"], ["late"], 2, 2),  # it arrived, but the answer came too late
+    (["late"] * 2, ["late"] * 2, 2, 2),
+    (["failed"], ["failed"], 1, 1),
+    (["failed"] * 2, ["failed"] * 2, 0, 0),  # given up
+    (["failed"] * 2, ["ok"], 0, 1),
+])
+def test_a_push_with_an_error_is_sent_once_more_and_never_again(play, starts, ends, started, ended):
     async def story(h):
-        h.push_down = True
+        h.answers = starts[:]
+        await steps(("app", CAIN, "off"), 400)(h)
+        assert not h.answers and h.hass.states.get(TOLD[1]).state == "told"
+        h.answers = ends[:]
+        await steps(("app", CAIN, "on"), 400)(h)
+        assert not h.answers and h.hass.states.get(TOLD[1]).state == "clear"
+
+    house = play("15 08:00", story)
+    assert told(house) == [stopped("Cain")] * started + [back("Cain")] * ended
+    assert len(house.tries) == (3 if ends == ["ok"] else 4)
+
+
+@engine
+def test_trouble_that_ends_after_one_failed_push_is_still_ended(play):
+    """The start may have arrived, so the end is said; the start is not sent again."""
+    async def story(h):
+        h.answers = ["late"]
         h.app(CAIN, "off")
-        await h.wait(90)
-        h.push_down = False
+        while h.answers:
+            await h.wait(0.5)
+        h.app(CAIN, "on")
         await h.wait(120)
 
-    house = play("15 14:00", story)
-    assert told(house) == [stopped("Cain")] and 90 <= minutes(house, "14:00")[0] <= 95.1
-    assert 10 <= len(house.tries) <= 14
+    assert told(play("15 10:00", story)) == [stopped("Cain"), back("Cain")]
+
+
+@engine
+def test_trouble_again_during_a_failed_end_ends_first_and_starts_afresh(play):
+    async def story(h):
+        await steps(("app", CAIN, "off"), 60)(h)
+        h.answers = ["failed"]
+        h.app(CAIN, "on")
+        while h.answers:
+            await h.wait(0.5)
+        await steps(("set", PHONE, "unavailable"), ("app", CAIN, "off"), 60, ("set", PHONE, "unknown"), 60)(h)
+
+    house = play("15 10:00", story)
+    assert told(house) == [stopped("Cain"), back("Cain"), stopped("Cain")]
+    assert len(house.tries) == 4
+
+
+@engine
+@pytest.mark.parametrize("answer", ["failed", "late"])
+@pytest.mark.parametrize("cut_at", ["telling", "ending"])
+def test_a_power_cut_between_the_two_tries(play, cut_at, answer):
+    async def story(h):
+        h.answers = [answer] if cut_at == "telling" else ["ok", answer]
+        h.app(CAIN, "off")
+        await h.wait(40 if cut_at == "ending" else 0)
+        if cut_at == "ending":
+            h.app(CAIN, "on")
+        while h.answers:
+            await h.wait(0.5)
+        await h.power_cut(3)
+        assert h.hass.states.get(TOLD[1]).state == cut_at
+        await steps(120, ("app", CAIN, "on"), 120)(h)
+
+    house = play("15 10:00", story)
+    extra = answer == "late"
+    assert told(house) == ([stopped("Cain")] * (1 + (extra and cut_at == "telling"))
+                           + [back("Cain")] * (1 + (extra and cut_at == "ending")))
+    assert len(house.tries) == 3
+
+
+@engine
+@pytest.mark.parametrize("state, message", [
+    ("telling", "Cain is running again."), ("told", "Cain is running again."),
+    ("ending", "Cain is running again."), ("clear", None),
+    ("unknown", None), ("unavailable", None), ("off", None), ("", None),
+])
+@pytest.mark.parametrize("push", ["ok", "late"])
+def test_a_helper_set_by_hand_sends_one_message_at_most(play, state, message, push):
+    """Two if the push is answered late. A state it does not know is no reading: nothing is sent."""
+    async def story(h):
+        await h.wait(30)
+        h.answers = [push] if message else []
+        h.set(TOLD[1], state)
+        await h.wait(50)
+
+    want = [message] * (1 if push == "ok" or state == "ending" else 2) if message else []
+    assert told(play("15 10:00", story)) == want
 
 
 @engine
@@ -454,7 +538,7 @@ def test_a_slow_push_is_one_push(play):
 @pytest.mark.parametrize("after", [1, 200])
 def test_a_power_cut_repeats_nothing_and_loses_no_end(play, after):
     story = steps(("app", CAIN, "off"), ("loss", 60, 60), 37 + after, ("power_cut", 3), 240,
-                  ("app", CAIN, "on"), ("loss", 0, 0), 60)
+                  ("app", CAIN, "on"), ("loss", 0, 0), 130)
     assert sorted(told(play("15 10:00", story))) == sorted([stopped("Cain"), BAD, FINE, back("Cain")])
 
 
@@ -554,7 +638,7 @@ def test_an_old_backup(play, last, lands, messages):
 
     house = play("15 07:00", story)
     behind = ("Backups are behind. The last good one was " + ("Monday, Dec 14, 5:20 AM. " if last[3:] == "05:20"
-              else "Monday, Dec 14, 12:00 PM. ") + "Open Settings, System, Backups and tap Back up now.")
+              else "Monday, Dec 14, 12:00 PM. ") + "Open Settings, System, Backups, tap Backup now and choose Automatic backup.")
     assert told(house) == [behind, "Backups are up to date again."][:len(messages)]
     for (t, _), want in zip(house.told, messages):
         assert timedelta(0) <= t - at(want) <= timedelta(minutes=5.1)
@@ -584,7 +668,7 @@ SEES = "Everything Home Assistant watches has a reading again."
 
 
 @engine
-@pytest.mark.parametrize("what", [A, DISK, GOOD, KEEPER, "input_boolean.told_cain", "binary_sensor.line_is_bad", "binary_sensor.line_is_good"])
+@pytest.mark.parametrize("what", [A, DISK, GOOD, KEEPER, "input_select.told_cain", "binary_sensor.line_is_bad", "binary_sensor.line_is_good"])
 @pytest.mark.parametrize("how", ["unknown", "unavailable", "gone"])
 def test_a_lost_reading_or_helper_is_told_once(play, what, how):
     async def story(h):
@@ -621,6 +705,6 @@ def test_a_short_gap_is_not_blind(play):
 
 @engine
 def test_a_stop_is_told_when_its_lost_helper_is_back(play):
-    story = steps(("gone", "input_boolean.told_cain"), ("app", CAIN, "off"), 120,
-                  ("set", "input_boolean.told_cain", "off"), 30)
+    story = steps(("gone", "input_select.told_cain"), ("app", CAIN, "off"), 120,
+                  ("set", "input_select.told_cain", "clear"), 30)
     assert told(play("15 10:00", story)) == [BLIND, stopped("Cain")]

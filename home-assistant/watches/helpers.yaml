@@ -28,6 +28,6 @@
         'binary_sensor.app_one_running', 'binary_sensor.app_two_running',
         'binary_sensor.app_three_running',
         'sensor.disk_use_percent', 'sensor.last_good_backup',
-        'input_boolean.told_line', 'input_boolean.told_cain', 'input_boolean.told_harness',
-        'input_boolean.told_keeper', 'input_boolean.told_disk', 'input_boolean.told_backup']
+        'input_select.told_line', 'input_select.told_cain', 'input_select.told_harness',
+        'input_select.told_keeper', 'input_select.told_disk', 'input_select.told_backup']
        | reject('has_value') | list | count > 0 }}

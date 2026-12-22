@@ -1,18 +1,19 @@
-# The notices: automations made from notice.yaml. Each has an on/off helper of its own.
+# The notices: automations made from notice.yaml. Each has a dropdown helper of its own.
 
+# Two good hours, so that a line which comes and goes all day is one message and one end.
 - alias: "Notice: home internet"
   use_blueprint:
     path: HyndeSyte/notice.yaml
     input:
       phone: notify.owner_phone
-      told: input_boolean.told_line
+      told: input_select.told_line
       trouble:
         - {condition: state, entity_id: binary_sensor.line_is_bad, state: "on", for: "00:15:00"}
       over:
-        - {condition: state, entity_id: binary_sensor.line_is_good, state: "on", for: "00:30:00"}
+        - {condition: state, entity_id: binary_sensor.line_is_good, state: "on", for: "02:00:00"}
       title: Home internet
       message: Home internet has been dropping packets for 15 minutes. Restart the router.
-      over_message: Home internet has been good again for 30 minutes.
+      over_message: Home internet has been good again for two hours.
 
 # 30 minutes, because an App is down for its nightly backup and for an update, and when the word
 # that it is up again gets lost, the next reading comes up to 15 minutes later. 20 good minutes
@@ -22,7 +23,7 @@
     path: HyndeSyte/notice.yaml
     input:
       phone: notify.owner_phone
-      told: input_boolean.told_cain
+      told: input_select.told_cain
       trouble:
         - {condition: state, entity_id: binary_sensor.app_one_running, state: "off", for: "00:30:00"}
       over:
@@ -36,7 +37,7 @@
     path: HyndeSyte/notice.yaml
     input:
       phone: notify.owner_phone
-      told: input_boolean.told_harness
+      told: input_select.told_harness
       trouble:
         - {condition: state, entity_id: binary_sensor.app_two_running, state: "off", for: "00:30:00"}
       over:
@@ -50,7 +51,7 @@
     path: HyndeSyte/notice.yaml
     input:
       phone: notify.owner_phone
-      told: input_boolean.told_keeper
+      told: input_select.told_keeper
       trouble:
         - {condition: state, entity_id: binary_sensor.app_three_running, state: "off", for: "00:30:00"}
       over:
@@ -65,7 +66,7 @@
     path: HyndeSyte/notice.yaml
     input:
       phone: notify.owner_phone
-      told: input_boolean.told_disk
+      told: input_select.told_disk
       trouble:
         - {condition: numeric_state, entity_id: sensor.disk_use_percent, above: 85}
       over:
@@ -79,13 +80,14 @@
       until: "20:00:00"
 
 # By age alone: a template, because no condition of Home Assistant's own compares a sensor's time
-# with now. 26 hours, because the nightly backup ends at a slightly different time each night.
+# with now. 26 hours, because the nightly backup ends at a slightly different time each night. Only
+# a good automatic backup ends it: the sensor does not count a manual one.
 - alias: "Notice: backups"
   use_blueprint:
     path: HyndeSyte/notice.yaml
     input:
       phone: notify.owner_phone
-      told: input_boolean.told_backup
+      told: input_select.told_backup
       trouble:
         - condition: template
           value_template: >-
@@ -100,7 +102,7 @@
       message: >-
         Backups are behind. The last good one was
         {{ as_timestamp(states('sensor.last_good_backup')) | timestamp_custom('%A, %b %-d, %-I:%M %p') }}.
-        Open Settings, System, Backups and tap Back up now.
+        Open Settings, System, Backups, tap Backup now and choose Automatic backup.
       over_message: Backups are up to date again.
       from: "09:30:00"
       until: "20:00:00"
@@ -110,7 +112,7 @@
     path: HyndeSyte/notice.yaml
     input:
       phone: notify.owner_phone
-      told: input_boolean.told_blind
+      told: input_select.told_blind
       trouble:
         - {condition: state, entity_id: binary_sensor.a_watch_is_blind, state: "on", for: "01:00:00"}
       over:
