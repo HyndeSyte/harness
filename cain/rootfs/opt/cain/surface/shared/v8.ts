@@ -6,8 +6,6 @@
 // - later: what he has put off (the record's state/later.md), in the file's order. Titles only, each past the same
 //   privacy filter as an open item's; no code. `unwritten` counts the rows with no title yet and `excluded` the
 //   ones left out by the filter or unreadable, so every row is either listed or counted.
-// Version 8 sits beside version 7 in the Worker's order: at one record revision `live` decides between them, so an
-// App that goes back to version 7 is not refused.
 import { SIGNED_FIELDS_V7 } from "./v7";
 import type { Area } from "./v4";
 
@@ -24,8 +22,8 @@ export interface Overdue {
 export interface LaterRow {
   area: Area;
   title: string;
-  asked: string | null; // the day he asked, or null
-  since: string | null; // the day it was written down, or null when that can't be read
+  asked: string | null;
+  since: string | null; // when it was written down, or null when that can't be read
 }
 export interface Later {
   unwritten: number;
