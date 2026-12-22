@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.3
+## 0.35.4
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,11 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.3
+
+- Cain can send you files again. Every attachment failed because the part of the App that talks to Discord wasn't allowed to open the folder where the files waited. That folder now sits where it can. Nothing else about sending changes: the same limits on number and size, and Cain can still attach only files he can read himself.
+- The privacy check before an outside review no longer slows down on a very long unbroken text. It looked for an email address in a way that took seconds on 50,000 characters; it now takes a few milliseconds and finds the same addresses. This also ends the check that failed by timing alone and held up other changes.
 
 ## 0.35.2
 
