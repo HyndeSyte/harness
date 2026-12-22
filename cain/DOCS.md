@@ -199,7 +199,7 @@ commits and files it has, whether it touches the parts that matter most
 App's image, the release rules), and whether its checks passed; a change whose checks
 failed gets no card. The last line is the outside review's verdicts as the review
 service recorded them, for a review of the change as it is now, with a note that the
-reviewers read Cain's summary of it, not the code; or "No outside review attached." Cain's own line says only what you'll notice. Cards and Cain's messages never
+reviewers read only the brief Cain sent them, not the whole code; or "No outside review attached." Cain's own line says only what you'll notice. Cards and Cain's messages never
 show item codes.
 
 A change that only takes in main (Cain 0.19.6). When another change lands first, a finished change
@@ -1476,7 +1476,7 @@ or `git show origin/main:state/holds.json` in a clone.
   },
   "P44": {
     "holder": "cain",
-    "for": "his Start tap on the P44 card",
+    "for": "the plain-words build",
     "branches": ["claude/p44-plain-words"],
     "job": "build cse_01ABC",
     "taken": "2026-11-11T15:00:00.000Z",
