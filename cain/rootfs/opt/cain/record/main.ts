@@ -778,7 +778,7 @@ export async function keep(cfg: Config, o: {
 
 const waitText = (w: Overdue["list"][number]["outside"]) => !w ? ""
   : w.replied ? ` [${clean(w.name, 120)} replied ${clean(w.replied, 10)}${w.late ? ", late" : ""}: act on it]`
-  : ` [waits on ${clean(w.name, 120)} since ${clean(w.since, 10)}: no reply recorded]`;
+  : ` [waits on ${clean(w.name, 120)} since ${clean(w.since, 10)}: no reply recorded on this promise]`;
 // record.sh overdue: the overdue count and each missed commitment, as the keeper last worked it out in
 // its status (never from the working copy, which a round may be in the middle of changing). With no
 // count in the status yet, it is worked out from the last pushed revision.

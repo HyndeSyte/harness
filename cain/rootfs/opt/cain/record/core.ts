@@ -30,7 +30,7 @@ export type Op =
   | { op: "expect"; item: string; hash?: string; state?: "open" | "done" }
   // Commitments (docs/design/nothing-stalls.md, part 1): state/commitments.json, the keeper's own.
   | { op: "commit"; item: string; step: StepIn; due: string; waits: Party; redates?: string; reason?: string; outside?: Outside }
-  | { op: "reply"; item: string; from: string; at: string; message?: string }   // word from someone outside it waits on
+  | { op: "reply"; item: string; from: string; at: string; message: string }   // word from someone outside it waits on
   | { op: "keep"; item: string; commitment: string; evidence: EvidenceIn }
   | { op: "commit-release"; item: string; commitment: string; tap: string };   // his tap only: the link's record of it
 
@@ -641,11 +641,11 @@ export const okDay = (d: unknown): d is string => {
 // (the keeper reads no mail): it changes what the overdue list says, and never keeps, releases or re-dates anything.
 // Both fields are optional, so an older store reads here, and an older keeper reads and keeps a newer one.
 export type Outside = { name: string; since: string; senders: string[]; thread?: string };   // senders: "a@b.example" or "@b.example"; thread: a pointer, never matched
-export type Reply = { from: string; at: string; logged: string; message?: string };          // at: when it arrived; logged: the keeper's time
+export type Reply = { from: string; at: string; logged: string; message: string };           // at: when it arrived; logged: the keeper's time; message: the mail's id
 export const MAX_SENDERS = 10, MAX_REPLIES = 20, MAX_ADDRESS = 254;
 const HOST = "(?:[a-z0-9](?:[a-z0-9-]{0,62})\\.)+[a-z0-9-]{2,63}";
 const ADDRESS = new RegExp(`^[a-z0-9.!#$%&'*+/=?^_{}~-]{1,64}@${HOST}$`), SENDER_HOST = new RegExp(`^@${HOST}$`);
-const okMailId = (v: unknown) => v === undefined || (typeof v === "string" && /^[!-{}~]{1,200}$/.test(v));   // printable, no space, no |
+const okMailId = (v: unknown) => typeof v === "string" && /^[!-{}~]{1,200}$/.test(v);   // printable, no space, no |
 const okAddress = (a: unknown): a is string => typeof a === "string" && a.length <= MAX_ADDRESS && ADDRESS.test(a);
 const okStamp = (t: unknown): t is string => typeof t === "string" && /^\d{4}-/.test(t) && Number.isFinite(Date.parse(t)) && new Date(t).toISOString() === t;
 // Every limit in one place: the op's check and the store's reader (parseCommitments) both use these two.
@@ -656,14 +656,14 @@ export function outsideProblem(v: any): string | null {
   if (!Array.isArray(v.senders) || !v.senders.length || v.senders.length > MAX_SENDERS
     || !v.senders.every((a: unknown) => okAddress(a) || (typeof a === "string" && a.length <= MAX_ADDRESS && SENDER_HOST.test(a))))
     return `outside senders must be 1 to ${MAX_SENDERS} bare addresses (a@b.example) or domains (@b.example)`;
-  if (!okMailId(v.thread)) return "outside thread must be a mail thread's id";
+  if (v.thread !== undefined && !okMailId(v.thread)) return "outside thread must be a mail thread's id";
   return null;
 }
 export function replyProblem(v: any): string | null {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return "a reply must be {from, at}";
+  if (!v || typeof v !== "object" || Array.isArray(v)) return "a reply must be {from, at, message}";
   if (!okAddress(v.from)) return "from must be the sender's bare address (a@b.example)";
   if (!okStamp(v.at)) return "at must be when it arrived, a time with its zone";
-  if (!okMailId(v.message)) return "message must be a mail's id";
+  if (!okMailId(v.message)) return "message must be the mail's id";
   return null;
 }
 const waitOk = (c: any) => (c.outside === undefined || !outsideProblem(c.outside))
@@ -681,7 +681,9 @@ export function fromOutside(from: string, o: Outside): boolean {
   const host = from.slice(from.lastIndexOf("@") + 1);
   return o.senders.includes(from) || (!sharedHost(host) && o.senders.includes(`@${host}`));
 }
-const sameParty = (a: Outside, b: Outside) => a.name.trim().toLowerCase() === b.name.trim().toLowerCase() || a.senders.some((x) => b.senders.includes(x));
+// The same name, or a sender of one that a reply to the other would count from (a listed domain is matched as itself).
+const sameParty = (a: Outside, b: Outside) => a.name.trim().toLowerCase() === b.name.trim().toLowerCase()
+  || a.senders.some((x) => fromOutside(x, b)) || b.senders.some((x) => fromOutside(x, a));
 // For the overdue list. replied: the last reply's day. late: the first came after the date.
 export type WaitState = { name: string; since: string; replied?: string; late?: boolean };
 export function waitState(c: Commitment, tz = "America/New_York"): WaitState | undefined {
@@ -1269,11 +1271,11 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         if (!waits.length) return rejected(`reply ${id}: it holds no open wait on anyone outside`);
         const theirs = waits.filter((c) => fromOutside(o.from, c.outside!) && dayOf(new Date(o.at), tz) >= c.outside!.since);
         if (!theirs.length) return rejected(`reply ${id}: ${o.from} isn't a sender its waits name (${clean(waits.map((c) => `${c.id}: ${c.outside!.senders.join(", ")}`).join("; "), 300)}), or it came before they were asked`);
-        const fresh = theirs.filter((c) => !(c.replies ?? []).some((r) => o.message !== undefined && r.message !== undefined ? r.message === o.message : r.from === o.from && r.at === o.at));
+        const fresh = theirs.filter((c) => !(c.replies ?? []).some((r) => r.message === o.message));
         if (!fresh.length) return rejected(`reply ${id}: already recorded`);
         const full = fresh.find((c) => (c.replies ?? []).length >= MAX_REPLIES);
         if (full) return rejected(`reply ${id}: ${full.id} already holds ${MAX_REPLIES} replies, so it is recorded on none; act on those`);
-        for (const c of fresh) c.replies = [...(c.replies ?? []), { from: o.from, at: o.at, logged: iso, ...(o.message !== undefined ? { message: o.message } : {}) }];
+        for (const c of fresh) c.replies = [...(c.replies ?? []), { from: o.from, at: o.at, logged: iso, message: o.message }];
       } else {
         const c = s.list.find((x) => x.id === o.commitment);
         if (!c || c.item !== id) return rejected(`${o.op} ${id}: ${o.commitment} isn't a commitment of ${id}`);

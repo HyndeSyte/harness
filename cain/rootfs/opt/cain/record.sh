@@ -27,7 +27,7 @@
 #     (outside: it waits on someone outside, asked on that day; waits assistant, outcome-recorded, due at most 14 days
 #     from that day, or 7 from today if later; a shared or free mail host only by exact address; thread: a pointer only)
 #   {"op": "reply", "item": "P33", "from": "a@b.example", "at": "<when it arrived, ISO with its zone>",
-#     "message": "<mail id>"} (message optional): word from a listed sender, kept on the item's open waits and named
+#     "message": "<mail id>"}: word from a listed sender, kept on the item's open waits and named
 #     by record.sh overdue. It keeps and releases nothing: his Done tap does.
 #   {"op": "keep", "item": "P33", "commitment": "K3", "evidence": {"type": "gate-closed"}
 #     | {"type": "owner-answer", "message": "<his answered ask's Discord id>"}
