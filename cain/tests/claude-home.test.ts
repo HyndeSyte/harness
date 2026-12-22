@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { CAIN_GID, CAIN_UID, CLAUDE_DIR, FILE_MODE, FLAGS_REFUSED, FLAG_NAMES, FOLDER_MODE, SIGNIN_FILE, checkedFlags, keepClaudeHome, main, type Ops } from "../rootfs/opt/cain/c1/claude-home.ts";
 import { FILES } from "../rootfs/opt/cain/capfiles.ts";
 import { FAILED, MAX_BYTES, NOT_READ, OPEN_FLAGS, configDir, factsMain, readSignin, signinFacts, signinState, when } from "../rootfs/opt/cain/c1/signin-facts.ts";
+import { signinJudge } from "../rootfs/opt/cain/probe/core.ts";
 
 const R = join(import.meta.dir, "../rootfs");
 const read = (p: string) => readFileSync(join(R, p), "utf8");
@@ -453,6 +454,7 @@ describe("whether his sign-in works and when it ends, as the probe and watch.sh 
     // Access refreshed on the last day may outlast the renewal: the end stays the renewal's, so no new sign-in.
     const H = D / 24, last = at({ ...tok, expiresAt: NOW + 5 * H, refreshTokenExpiresAt: NOW + 2 * H });
     expect(last).toEqual({ state: "ok", end: (NOW + 2 * H) / 1000, why: "signed in" });
+    expect(signinJudge({ end: last.end!, told: 7, at: last.end! }, last, NOW / 1000, "America/New_York")).toEqual({ k: { day: "2026-12-22", end: last.end!, told: 7, at: last.end! } });
     expect(at({ accessToken: "madeupaccess", expiresAt: NOW + D }).end).toBe((NOW + D) / 1000);
   });
   test("signed out: ended, emptied by Claude Code (its old end date still there), no sign-in, no file, not readable", () => {

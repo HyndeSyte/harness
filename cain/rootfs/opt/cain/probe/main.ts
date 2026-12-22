@@ -62,7 +62,7 @@ import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder"
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
-  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, refusedInTranscript, shouldPing, type SigninFile, SELF_WINDOW_S, signedOut, signinSeen, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
+  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, refusedInTranscript, shouldPing, signinDue, signinEnds, signinJudge, type SigninFile, type SigninKept, SELF_WINDOW_S, signedOut, signinSeen, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 
@@ -79,6 +79,8 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     alive: join(D, "alive"), alarmed: join(D, "alarmed"), boots: join(D, "boots"),
     // The session stop signal (Cain 0.21.0, core stopJudge): raised or not, and when, root's own.
     stuck: join(D, "stuck.json"),
+    // When his sign-in ends, as last looked at, and what he was told of it (core signinJudge).
+    signin: join(D, "signin.json"),
     // His session's own project folder of transcripts (session.sh runs him in /data/work): the newest
     // one is the active session's, read for the usage limit and its progress (transcriptTail).
     transcripts: e.CAIN_TRANSCRIPTS ?? "/data/cain/.claude/projects/-data-work",
@@ -318,10 +320,13 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   // isn't asked there, and an ask from before doesn't count.
   if (own && askStale(h, readRun(p)?.at ?? null)) { log("the liveness check was open from before his session's current run: asked again"); delete h.asked; delete h.answered; delete h.timedOut; }
   const hh: Hourly = own ? h : {};
-  // His sign-in file: looked at only while his last liveness check isn't answered (core signedOut).
+  // His sign-in file: looked at only while his last liveness check isn't answered (core signedOut), and once
+  // a day for its end (signinDaily).
   const answered = hourlyState(hh, now) === "answered";
   const had = (text(p.alarmed) ?? "").trim().split(/\s+/)[1] ?? (exists(p.alarmed) ? "probe" : "");
-  const file = own && !answered ? d.signin?.() ?? null : null;
+  const kept = json<SigninKept>(p.signin) ?? {};
+  const daily = own && !appStopped && (signinDue(kept, now, d.tz) || (kept.end ?? Infinity) <= now);
+  const file = own && (!answered || daily) ? d.signin?.() ?? null : null;
   const seen = appStopped ? null : signinSeen(file, screen, refused === true);
   const so = appStopped ? {} : signedOut({ ...hh, out: h.out, by: h.by }, now, seen, screen, had, own);
   h.out = so.out; h.by = so.by;
@@ -454,7 +459,18 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   } else if (result.status === "ok" && had) {
     if (d.notice("clear", "probe") <= 1) io.rm(p.alarmed);
   }
+  if (daily && file) signinDaily(d, io, kept, file);
   return result;
+}
+
+// The day's look at when his sign-in ends (core signinJudge). Kept only once notice.sh took what there was to
+// say (it retries by itself what his bot or his phone missed), so one it didn't take is told at the next pass.
+function signinDaily(d: PassDeps, io: Io, kept: SigninKept, file: SigninFile): void {
+  const j = signinJudge(kept, file, d.now, d.tz);
+  if (j.tell && d.notice("tell", ...j.tell) > 1) return;
+  if (j.clear && d.notice("clear", "signinend") > 1) return;
+  io.write(d.p.signin, JSON.stringify(j.k));
+  log(`his sign-in's end: ${file.end !== null ? signinEnds(file.end, d.tz) : `not known, ${file.why}`}`);
 }
 
 // -- the quiet heal's fresh mark (Cain 0.25.2) -------------------------------------------------------

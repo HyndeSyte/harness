@@ -284,6 +284,46 @@ export function signedOut(h: Hourly, now: number, seen: Seen | null, screen: Scr
   return { out, by, proven: (told ?? seen) === "signin" ? "signin" : "refused" };
 }
 
+// -- when his sign-in ends --------------------------------------------------------------------------
+// Looked at once a day, from SIGNIN_HOUR his time (c1/signin-facts.ts state, root's record signin.json): told
+// at SIGNIN_STAGES days or fewer, once each, and that it can't be known once SIGNIN_MISSES looks in a row gave
+// no end. A real renewal is an end outside the last stage and later than the one last told (at) by over a day,
+// or by over that whole stage once it was told: anything less leaves what was told standing. A sign-in lasts
+// about 30 days, so a new one is inside the first stage already, and takes it as told. Once the end is past, or
+// the file says signed out, the warning is dropped, sent or still waiting to be: the needs-signin alarm speaks
+// from there.
+export interface SigninKept { day?: string; end?: number; told?: number; at?: number; misses?: number; unread?: true }
+export const SIGNIN_STAGES = [7, 30];
+export const SIGNIN_HOUR = 9;
+export const SIGNIN_MISSES = 3;
+export function signinDue(k: SigninKept, now: number, tz: string): boolean {
+  const day = dayIn(now, tz), [y, m, d] = day.split("-").map(Number);
+  return k.day !== day && now >= localTime(y, m, d, SIGNIN_HOUR, 0, tz);
+}
+// The date itself, never "today" or "in 7 days": it may be delivered days later. The last stage has words of its
+// own, or notice.sh would take it for the first one again and not send it.
+export const SIGNIN_LAST = ", and this is the last reminder before then";
+export function signinEnds(end: number, tz: string): string {
+  return "on or about " + new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "long", month: "long", day: "numeric" }).format(new Date(end * 1000));
+}
+export function signinJudge(k: SigninKept, f: SigninFile, now: number, tz: string): { k: SigninKept; tell?: [string, string]; clear?: true } {
+  const day = dayIn(now, tz);
+  if (f.state === "out" || (f.end ?? k.end ?? Infinity) <= now)
+    return { k: { day, told: SIGNIN_STAGES.at(-1) }, ...(k.end !== undefined || k.unread ? { clear: true as const } : {}) };
+  if (f.state !== "ok" || f.end === null) {
+    const misses = (k.misses ?? 0) + 1;
+    if (misses < SIGNIN_MISSES) return { k: { ...k, misses } };       // no day kept: looked at again next pass
+    return { k: { ...k, day, misses, unread: true }, ...(k.unread ? {} : { tell: ["signin-unread", f.why] as [string, string] }) };
+  }
+  const stage = SIGNIN_STAGES.find((d) => f.end! - now <= d * 86400), last = SIGNIN_STAGES[0];
+  const renewed = k.told !== undefined && k.at !== undefined && stage !== last && f.end > k.at + (k.told === last ? last : 1) * 86400;
+  const told = renewed ? stage : k.told;
+  const next: SigninKept = { day, end: f.end, ...(told !== undefined ? { told, at: renewed ? f.end : k.at ?? f.end } : {}) };
+  if (stage !== undefined && (told === undefined || stage < told))
+    return { k: { ...next, told: stage, at: f.end }, tell: ["signin-ends", signinEnds(f.end, tz) + (stage === last ? SIGNIN_LAST : "")] };
+  return { k: next, ...(k.unread || renewed ? { clear: true as const } : {}) };
+}
+
 // -- the session stop signal (Cain 0.21.0) ---------------------------------------------------------
 // When his session stops on a Claude usage limit, the owner's phone and his chat hear it within
 // STOP_BOUND_S, with nothing needed from the session (notice.sh, group "stuck": his bot and the Cain App
