@@ -13,6 +13,7 @@ import json
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from typing import Iterable
 from zoneinfo import ZoneInfo
 
 from . import effects, ical
@@ -26,6 +27,7 @@ _WHY = {"proposed": "its card is waiting for his choice", "approved": "it's bein
         "expired": "its card ran out"}
 _ADDS = ("add", "add_series")
 _TAKES_OFF = ("remove", "end_series")
+_PUTS = (*_ADDS, "move")
 
 
 @dataclass
@@ -263,6 +265,26 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
             start = datetime.fromisoformat(start) if "T" in start else date.fromisoformat(start)
         return (start.astimezone(ZoneInfo(cc.tz)).date() if isinstance(start, datetime) else start).isoformat()
 
+    def days_of(c: dict) -> set[str]:
+        """The days an add asks for."""
+        start, end = datetime.fromisoformat(c["start"]), datetime.fromisoformat(c["end"])
+        if c["op"] == "add_series":
+            first, every = start.date(), int(c.get("every") or 1)
+            last = date.fromisoformat(c["until"]) if c["until"] else first + timedelta(days=effects.MAX_DAYS_AHEAD)
+            on = {ical.WEEKDAYS[x] for x in c["days"].split(",")}
+            run = (first + timedelta(days=n) for n in range((last - first).days + 1))
+            return {d.isoformat() for d in run if d.weekday() in on
+                    and ((d - first).days + first.weekday()) // 7 % every == 0}
+        first, last = cc._span(start, end) if "T" in c["start"] else (start.date(), end.date())     # the last one too
+        return {(first + timedelta(days=n)).isoformat() for n in range((last - first).days + 1)}
+
+    def shared(c: dict, w: _Wrote, now: _Now, before: str = "", but: Iterable[str] = ()) -> bool:
+        """The new one and the series have a day in common, before the day the series ends."""
+        both, its = days_of(c), asked[w.row][w.change]
+        if c["op"] == its["op"] == "add_series":
+            both &= days_of(its)
+        return any(_on(cc, w, now, x) for x in sorted(both - set(but)) if not before or x < before)
+
     def deals(d: dict, w: _Wrote, now: _Now, c: dict) -> bool:
         """Another part of the same request moves or takes off the event as it stands. Not one taken off at the start
         the new one has: the add would find it still there and add nothing, and he'd have neither. A series is dealt
@@ -270,11 +292,13 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
         if d["calendar"] != w.key[0] or not fit(d["title"], c["title"]) or d["op"] not in (*_TAKES_OFF, "move"):
             return False
         if d["op"] == "end_series":
-            return now.series and (d["dates"] <= day(c["start"]) or not _on(cc, w, now, day(c["start"])))
+            its = set(asked[w.row][w.change]["days"].split(","))
+            return now.series and (not d["days"] or bool(its & set(d["days"].split(",")))) and not shared(
+                c, w, now, d["dates"])
         if now.series and c["op"] == "add_series":
             return False
         days = d["dates"].split(",")
-        if now.series and day(c["start"]) not in days and _on(cc, w, now, day(c["start"])):
+        if now.series and shared(c, w, now, but=days):
             return False
         starts = [_on(cc, w, now, x) for x in days] if now.series else [now.start] if day(now.start) in days else []
         return any(x and (d["op"] == "move" or _instant(x.isoformat()) != _instant(c["start"])) for x in starts)
@@ -322,8 +346,28 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
         """The new one would be a second of it. Not beside a series this message ended, or took a day off, when that
         leaves nothing on the new one's day."""
         cut = [x for x in wrote if x.off and x.row > w.row and x.key[:2] == w.key[:2]]
-        return not (now.series and (any(x.ends for x in cut) or cut and c["op"] == "add")
-                    and _on(cc, w, now, day(c["start"])) is None)
+        ends = [asked[x.row][x.change]["dates"] for x in cut if x.ends]
+        return not (now.series and (ends or cut and c["op"] == "add") and not shared(c, w, now, min(ends, default="")))
+
+    def both_asked(c: dict, w: _Wrote, now: _Now) -> bool:
+        """He asks for the new one and that one side by side: not when the request also ends that one."""
+        return in_request(w) and not (now.series and any(
+            d["op"] == "end_series" and d["calendar"] == c["calendar"] and fit(d["title"], now.title)
+            for d in params["changes"]))
+
+    def swap(a: dict, b: dict) -> bool:
+        """One takes off what the other puts in its place: on one calendar, or on the other when nothing goes there."""
+        off, new = (a, b) if a["op"] in _TAKES_OFF else (b, a)
+
+        def like(x: dict) -> bool:
+            return x["op"] in _PUTS and bool(fit(off["title"], x["title"]) or fit(x["title"], off["title"]))
+        return off["op"] in _TAKES_OFF and like(new) and (off["calendar"] == new["calendar"] or not any(
+            like(x) and x["calendar"] == off["calendar"] for x in params["changes"]))
+
+    def gone(c: dict) -> bool:
+        """What an earlier change put there for this one isn't there any more."""
+        forms = _held(c, his)
+        return not any(_live(cc, w) for w in wrote if not w.off and _done(asked[w.row][w.change]) in forms)
 
     def stands(c: dict) -> bool:
         """Done from this message, which hasn't changed that event again since. A removal is done again only for an
@@ -340,29 +384,44 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
 
     try:
         left, notes = [], []
+        lost, before = [], []                  # halves not done, and what was put there by an earlier change
         for c in params["changes"]:
             if any(t["calendar"] == c["calendar"] and (t["op"] in _TAKES_OFF) == (c["op"] in _TAKES_OFF)
                    and (fit(c["title"], t["title"]) or fit(t["title"], c["title"])) for t in turned_down):
                 notes.append(f"Not done: {_named(c, [])}. He turned down a card about that from this message, so it "
                              "needs his word in a new one.")
+                lost.append(c)
                 continue
             days = _by_day(c)
             todo = [one for one in days if not stands(one)]
             keep = [one for one in todo if not wanted(one)]
             if keep:
                 left.append(c if len(keep) == len(days) else {**c, "dates": ",".join(x["dates"] for x in keep)})
+            if not todo and c["op"] in _PUTS:
+                before.append(c)
             if len(todo) < len(days):
                 notes.append(f"Already done from that message, so not done again: {_named(c, todo)}.")
             if len(keep) < len(todo):
                 notes.append(f"Not done: {_named({**c, 'dates': ','.join(x['dates'] for x in todo)}, keep)}. The one "
                              "there is the one this asks for.")
+        # One half of a swap never goes without the other: he'd have neither, or two.
+        for c in before:
+            if any(swap(c, x) for x in left) and gone(c):
+                notes.append(f"It isn't there any more, though: {_named(c, [])}.")
+                lost.append(c)
+        for half in lost:                      # grows as others stop
+            for c in [x for x in left if swap(half, x)]:
+                left.remove(c)
+                lost.append(c)
+                notes.append(f"Not done either: {_named(c, [])}, as the other half of that swap isn't. If he wants "
+                             "this alone, hand it over by itself.")
         if not left:
             return already("he turned down its card" if all("turned down" in x for x in notes) else
                            "nothing in it is left to do", " " + " ".join(notes))
         # An add beside an event this message put there itself would leave two.
         for c in left:
             for w, now in standing(c) if c["op"] in _ADDS else ():
-                if in_request(w) or any(deals(d, w, now, c) for d in left) or not beside(c, w, now):
+                if both_asked(c, w, now) or any(deals(d, w, now, c) for d in left) or not beside(c, w, now):
                     continue
                 return Verdict("refused", (
                     f"Not started: that message already put \u201c{c['title']}\u201d on the calendar, and this would "
