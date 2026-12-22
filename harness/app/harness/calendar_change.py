@@ -5707,8 +5707,15 @@ class CalendarChange:
                                             "hm-" if change["calendar"] == "family" else "cm"))
         for index, change in sorted(enumerate(params["changes"]), key=lambda x: x[1].get("op") in ADDS):
             spans.append((index, len(parts)))
-            if index in skip:
-                continue                       # the calendar shows it settled, read just now (skip_found)
+            if index in skip:                  # the calendar shows it settled, read just now (skip_found)
+                if change.get("op") in ADDS:   # but a removal it takes the place of still waits for it (_paired)
+                    uid = self._uid(keys[index] if index < len(keys) else f"{pid}:{index}",
+                                    "hm-" if change["calendar"] == "family" else "cm")
+                    words = (f"{_safe(change['title'])} is on your calendar already" if skip[index] == "done" else
+                             f"Not added again: {_safe(change['title'])}, as it may have been added and taken off since")
+                    parts.append(Part(words, words, [], name=_safe(change["title"]), change=dict(change),
+                                      exception="settled", at=uid, found_id=uid))
+                continue
             # Round 2: a local time that doesn't exist on its date, or happens twice (a change of clocks), is
             # refused for that date, never guessed: in a message with other changes, a line of its own that
             # writes nothing; alone, a refusal naming it.
@@ -5802,6 +5809,7 @@ class CalendarChange:
             news = [parts[i] for i in fits]
             for e in off.expect:                         # the new one isn't "another one still there" (_check_part)
                 e["beside"] = [i for new in news for i in [new.found_id, *(x.get("id") for x in new.expect)] if i]
+        dropped += [x for x in parts if x.exception == "settled" and not any(x is y for _, ys in pairs for y in ys)]
         parts = [x for x in parts if not any(x is y for y in dropped)]
         held = [(off, news) for off, news in pairs if off.steps and news]
         parts.sort(key=lambda x: any(x is off for off, _ in held))
@@ -5816,7 +5824,7 @@ class CalendarChange:
         c, was = new.change or {}, off.change or {}
         if c.get("op") not in ADDS or was.get("op") not in ("remove", "remove_runs", "end_series"):
             return 0
-        names = [was["title"]] + [n for b in off.bound for n in (b["title"], block_name(b["title"]))]
+        names = [was["title"]] + [n for b in off.bound if b.get("title") for n in (b["title"], block_name(b["title"]))]
         if not any(fit(c["title"], n) or fit(n, c["title"]) for n in names):
             return 0
         here = c["calendar"] == was["calendar"]
@@ -5885,7 +5893,8 @@ class CalendarChange:
         """A removal whose place an add of the same request takes waits for it: "" once that's on (or when there's
         none), "wait" while it isn't known, else the kind of stop it is, and then the old event stays."""
         news = [rec["status"] for i in part.get("after") or [] for rec in plan["parts"][i]["steps"]]
-        failed = any(x in ("failed", "unconfirmed", "undone") for x in news)
+        failed = any(x in ("failed", "unconfirmed", "undone") or plan.get("retried") and x in ("before", "pending")
+                     for x in news)              # once tried again, one that isn't on isn't tried any more
         if not failed and any(x != "landed" for x in news):
             return "wait"
         # Read again right before: it may have been taken off since it landed, or a restart may lie between.
@@ -5893,7 +5902,8 @@ class CalendarChange:
                  for new in ([] if failed else [plan["parts"][i] for i in part.get("after") or []])}
         if failed or there - {"done"}:
             kind = "unchecked" if there and there <= {"done", "unread"} else "unreplaced"
-            part["steps"][0].update(status="failed", kind=kind, words="")
+            next(r for r in part["steps"] if r["status"] not in ("landed", "left")).update(
+                status="failed", kind=kind, words="")
             return kind
         return ""
 
@@ -7883,7 +7893,13 @@ class CalendarChange:
                 mine = [r for r in steps if (r.get("spec") or {}).get("key") == key]
                 if not any(r.get("status") in self._SENT or r.get("entry") for r in mine):
                     out.append(i)
-        return out
+        return [i for i in out if all(j in out or got[j:j + 1] == ["done"] for j in self.news_of(op, i))]
+
+    def news_of(self, op: dict, i: int) -> list[int]:
+        """The adds of a change that take the place of what its part `i` takes off (_replaces): never one alone."""
+        parts = [Part("", "", [], change=c, bound=[b for b in op.get("bound") or [] if b.get("change") == n])
+                 for n, c in enumerate(op.get("changes") or [])]
+        return [j for j, new in enumerate(parts) if self._replaces(new, parts[i])]
 
     def _there_by_id(self, calendar: str, ident: str) -> str:
         """One event read by its id: "done" (there, not cancelled), "removed" (a Google event read as cancelled:
@@ -7912,7 +7928,8 @@ class CalendarChange:
                                      (proposal_id,)).fetchone()
         if row is None:
             return None
-        changes = [part["change"] for part in _plan(row).get("parts", []) if part.get("already") and part.get("change")]
+        changes = [part["change"] for part in _plan(row).get("parts", [])
+                   if part.get("already") and (part.get("change") or {}).get("op") in ADDS]
         if not changes:
             return None
         return {"effect": effects.CALENDAR_CHANGE, "kind": "calendar_change_add_anyway", "proposal": "",
@@ -8028,7 +8045,7 @@ class CalendarChange:
         with self.ledger.tx() as db:
             self.ledger.set_meta(f"{self.SKIP_META}{pid}", json.dumps(dict(op or {})), db)
 
-    def _skip_now(self, pid: str) -> set[int]:
+    def _skip_now(self, pid: str) -> set[int] | dict[int, str]:
         """Eighteenth round: the parts to leave out of this one execution, from fresh reads now; the record is
         cleared as it's taken."""
         raw = self.ledger.get_meta(f"{self.SKIP_META}{pid}")
@@ -8047,7 +8064,8 @@ class CalendarChange:
         except Exception as e:                  # noqa: BLE001: a read that fails skips nothing; writers read first
             log.warning("a Go ahead's parts couldn't be read again before it ran (%s)", type(e).__name__)
             return set()
-        return {i for i, v in enumerate(got) if v in self.SETTLED}
+        # What each read as. An add of a tap that never ran ("untaken") was never made, so it's made now.
+        return {i: v for i, v in enumerate(got) if v in self.SETTLED and not (v == "absent" and op.get("untaken"))}
 
     def _uid(self, key: str, prefix: str) -> str:
         return prefix + hashlib.sha256(f"calendar_change:{key}".encode()).hexdigest()[:32]
@@ -9165,11 +9183,14 @@ class CalendarChange:
         if unread:
             self._not_yet(row, plan, now)
             return
-        if not plan.get("retried"):
+        # A removal that still waited for its new one when the rest was tried again has its one try now.
+        rest = plan["parts"] if not plan.get("retried") else [
+            x for x in plan["parts"] if x.get("after") and all(r["status"] == "pending" for r in x["steps"])]
+        if rest:
             plan["retried"] = True
             self._save_plan(pid, plan)         # before any write, so a crash can't repeat it
             if self.on():
-                for part in plan["parts"]:
+                for part in rest:
                     self._try_rest(pid, plan, part)
             if any(rec["status"] == "unsure" for rec in recs):
                 # The second try's answer was lost, or it found the version moved on: read it a
@@ -9579,7 +9600,8 @@ class CalendarChange:
         p = self.ledger.db.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
         if row is None or p is None:
             return "There's nothing to add there."
-        changes = [part["change"] for part in _plan(row).get("parts", []) if part.get("already") and part.get("change")]
+        changes = [part["change"] for part in _plan(row).get("parts", [])
+                   if part.get("already") and (part.get("change") or {}).get("op") in ADDS]
         if not changes:
             return "There's nothing to add there."
         params = {"changes": changes}

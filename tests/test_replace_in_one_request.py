@@ -374,3 +374,55 @@ def test_a_change_before_them_does_not_shift_what_a_removal_waits_for(m, cal, mo
     out = ask(m, off("Vet", cal=cal), add("Lunch", 12, 13, cal=cal), off("Dentist", cal=cal), new(cal),
               words="no vet, lunch at 12, and the dentist at 2 is wrong")
     assert (on(m, cal), on(m, cal, "Vet"), on(m, cal, "Lunch")) == ([""], [], [""]), out
+
+
+@BOTH
+def test_add_anyway_adds_only_and_leaves_what_the_receipt_said_stays(m, cal):
+    seed(m, cal)
+    once(m, cal, "Vet", 11, 9, 10, "vet")
+    ask(m, off("Dentist", cal=cal), add("Dentist", 14, 15, cal=cal), add("Vet", 9, 10, cal=cal),
+        words="the dentist at 2 is wrong, put it in again, and the vet at 9")
+    pid = m.ledger.db.execute("SELECT proposal_id FROM calendar_changes").fetchone()[0]
+    assert [c["title"] for c in m.cc.add_anyway_op(pid)["changes"]] == ["Vet"]
+    m.cc.add_anyway(pid)
+    for _ in range(3):
+        m.c.tick()
+    assert on(m, cal) == [""] and on(m, cal, "Vet") == ["", ""]
+
+
+def test_a_removal_held_back_midway_keeps_what_landed_of_it_to_put_back(m):
+    landed = {"status": "landed", "entry": {"cal": "gmail", "id": "old"}, "kind": "", "words": ""}
+    plan = {"parts": [{"steps": [], "change": {"calendar": "gmail"}, "at": "gone", "expect": []},
+                      {"after": [0], "steps": [dict(landed), {"status": "before", "kind": "", "words": ""}]}]}
+    assert m.cc._held_back(plan, plan["parts"][1]) == "unreplaced"
+    assert [x["status"] for x in plan["parts"][1]["steps"]] == ["landed", "failed"]
+
+
+@BOTH
+@pytest.mark.parametrize("lands", [True, False])
+def test_an_add_known_only_after_its_second_try_still_takes_the_old_ones_place(m, cal, lands, monkeypatch):
+    seed(m, cal)
+    owner, name = (m.gmail, "insert") if cal == "gmail" else (m.client, "put_new")
+    real, tried = getattr(owner, name), []
+
+    def lost(*a):
+        tried.append(a)
+        if lands and len(tried) == 2:
+            real(*a)
+        return caldav.Outcome("unknown")
+    monkeypatch.setattr(owner, name, lost)
+    ask(m, off("Dentist", cal=cal), new(cal))
+    for _ in range(6):
+        m.clock.advance(seconds=120)
+        m.c.tick()
+        assert on(m, cal)
+    assert on(m, cal) == ([ROOM] if lands else [""]) and len(tried) == 2
+    assert ("so I left the old one on" in m.seen()[-1]) is not lands, m.seen()
+
+
+def test_two_days_off_and_one_like_the_new_one_there_gives_the_true_reason(m):
+    seed(m, "gmail")
+    put(m, "next", "Dentist", 14, 15, day=12)
+    ics(m, "like", "Dentist", 11, 14, 15)
+    out = ask(m, off("Dentist", dates="2026-11-11,2026-11-12"), new("gmail"))
+    assert out["status"] == "waiting for his tap" and "an event like it is already at that time" in out["said"], out

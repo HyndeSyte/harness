@@ -358,7 +358,7 @@ class Runner:
             if seen.loose:
                 # An event like one he asked to add is already in its slot: his decision, on the one card, with what
                 # it would replace. As read with the rest of the request: alone, an add would find that one there.
-                if not decide and len(seen.asks) == len(run):
+                if not decide and all(c in seen.asks for c in run):
                     loose_labels = ("Add anyway", "Leave it")
                 decide += [c for c in run if c in seen.asks]
                 run = [c for c in run if c not in seen.asks]

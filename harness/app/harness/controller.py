@@ -3006,7 +3006,7 @@ class Controller:
             return ("Your calendar doesn't have that, and Harness can't tell whether it was added and taken off "
                     "since, so nothing was done again.")
         if seen == "mixed" and op.get("proposal") and self.calendar_change is not None:
-            self.calendar_change.skip_found(str(op["proposal"]), op)
+            self.calendar_change.skip_found(str(op["proposal"]), dict(op, untaken=untaken))
         if cid in (STOP, RESUME):
             return render.escape(self.commands._stop("") if cid == STOP else self.commands._resume(""))
         inc = Incoming(update_id=-int(time.time() * 1000), kind="callback", user_id=self.config.owner_user_id,
@@ -3045,6 +3045,8 @@ class Controller:
         now_safe = [i for i in self.calendar_change.retry_safe(op, got) if i in retry]
         if not now_safe:
             return "Your calendar shows nothing left to do again there, so nothing was done."
+        # With what takes a removal's place, there already: the removal's run reads it again first.
+        now_safe = sorted({*now_safe, *(j for i in now_safe for j in self.calendar_change.news_of(op, i))})
         pid = str(op["proposal"])
         p = self.ledger.db.execute("SELECT * FROM proposals WHERE id=?", (pid,)).fetchone()
         changes = list(op.get("changes") or [])
