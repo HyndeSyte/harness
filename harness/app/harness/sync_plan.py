@@ -23,14 +23,15 @@ Two things the spec leaves open, settled here:
     clocks, so in that repeated hour 1:30 the second time would count as before 1:45 the first time.
   * Drive times are rounded up to the quarter hour (DRIVE_ROUND), as drive blocks always have been
     (his rule of Nov 9). Whether a drive fits a gap is judged on the time as found, not rounded, and
-    a drive straight on from the last stop starts no earlier than that stop ends. A gap that holds the
-    round trip home as found but not its two rounded blocks is tight (0.28.9): he goes straight on when
-    that drive is known and fits (at one place, home and back), and the one block is exactly the gap,
-    so nothing he is out for shows free. Otherwise he goes by home, and the drive there never starts
-    before the previous stop's drive back ends (0.28.1): it is cut short (or left out).
+    a drive straight on from the last stop is exactly the gap, so nothing he is out for shows free. A
+    gap that holds the round trip home as found but not its two rounded blocks is tight (0.28.9): he goes
+    straight on when that drive is known and fits (at one place, home and back). Otherwise he goes by
+    home, and the drive there never starts before the previous stop's drive back ends (0.28.1): it is cut
+    short (or left out). A drive back never runs past the next stop's start.
   * Something of his at home is no stop, but when it lies wholly inside a gap he'd go straight on (or stay)
-    in he goes by home for it (0.28.9), and no block goes over it; one over the gap's edge changes nothing.
-    A leg shorter than its drive raises an impossible issue.
+    in he goes by home for it (0.28.9), and in any gap, before the day's first stop or after its last, no
+    block goes over it; one over the gap's edge changes nothing. A leg shorter than its drive raises an
+    impossible issue, and what that drive still needs between things at home is a block of its own.
     A run's block starts no earlier than its end: a pickup keeps its drive home after it.
   * School runs go on for the school days of this week and next only (0.28.3: his rule of Nov 28,
     family_gmail.school_horizon, the one the old copier kept): from this Monday at midnight up to, not
@@ -54,7 +55,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
@@ -150,7 +151,9 @@ class _Stop:
     back: int = _FAIL
     floor: datetime | None = None   # a drive straight on from the last stop starts no earlier than this
     since: datetime | None = None   # the drive there starts at this moment exactly (0.28.9)
-    cap: datetime | None = None     # the drive back ends no later than this: something at home begins
+    cap: datetime | None = None     # the drive back ends no later than this: something at home, or the next stop, begins
+    split: bool = False             # the gap after it goes by home for something there: its way home is drawn alone
+    rest: list[tuple[str, datetime, datetime]] = field(default_factory=list)   # driving left past cap or floor
 
     def sort_key(self):
         return (self.start, _ORDER[self.kind], self.end, self.src.key)
@@ -404,19 +407,52 @@ def _chain(stops: list[_Stop], issues: "_Issues", home: str, drive: Callable[[st
         else:
             stop.back = _round(minutes)
 
+    def inside(lo: datetime | None, hi: datetime | None) -> list[tuple[datetime, datetime, Src]]:
+        # Only what lies wholly inside the gap counts (None: the day's own edge): one over its edge (a day working
+        # from home, a contractor there from before the last stop ends) leaves the gap as it would be without it.
+        return sorted((x for x in at_home if (lo is None or lo <= x[0]) and x[0] < x[1] and (hi is None or x[1] <= hi)),
+                      key=lambda x: (x[0], x[2].key))
+
+    def back_by(stop: _Stop, minutes: float, busy: list, until: datetime | None = None) -> datetime:
+        """The drive back ends when the first thing at home begins. One he can't make by then is said, and what is
+        left of the drive as found, up to `until`, is kept clear of the things at home. When that drive ends."""
+        first, _, src = busy[0]
+        to_it, end = (first - stop.end).total_seconds() / 60, stop.end + timedelta(minutes=math.ceil(minutes))
+        stop.cap = first
+        if to_it < minutes:
+            issues.add(IMPOSSIBLE, src,
+                       f"No time to get home for {_name(src)} on {issues.at(src.start)}: the drive from "
+                       f"{stop.what} takes {math.ceil(minutes)} minutes, and there {_minutes_between(to_it)}.")
+            stop.rest += [(DRIVE_BACK, s, e) for s, e in _clear(first, end if until is None else min(end, until), busy)]
+        return max(first, end)
+
+    def there_from(stop: _Stop, minutes: float, busy: list, since: datetime | None = None) -> datetime:
+        """The drive there starts when the last thing at home ends (returned). Said and kept as in back_by, but none
+        of it before `since`."""
+        last = max(e for _, e, _ in busy)
+        from_it, start = (stop.start - last).total_seconds() / 60, stop.start - timedelta(minutes=math.ceil(minutes))
+        if from_it < minutes:
+            issues.add(IMPOSSIBLE, stop.src,
+                       f"No time to get to {stop.what} on {issues.at(stop.start)}: the drive from "
+                       f"home takes {math.ceil(minutes)} minutes, and there {_minutes_between(from_it)}.")
+            start = start if since is None else max(start, since)
+            stop.rest += [(DRIVE_THERE, s, e) for s, e in _clear(start, last, busy)]
+        return last
+
     prev: _Stop | None = None
     for stop in stops:
         if prev is None:
-            from_home(stop, lookup(home, stop.place))
+            home_out, busy = lookup(home, stop.place), inside(None, stop.start)
+            from_home(stop, home_out)
+            if busy and home_out is not None:
+                stop.floor = there_from(stop, home_out, busy)
             prev = stop
             continue
         gap = (stop.start - prev.end).total_seconds() / 60
         here = same_place(prev.place, stop.place)
         home_back, home_out = lookup(prev.place, home), lookup(home, stop.place)
         round_trip = None if home_back is None or home_out is None else home_back + home_out
-        # Only what lies wholly inside the gap sends him by home: one over its edge (a day working from home, a
-        # contractor there from before the last stop ends) leaves the gap as it would be without it.
-        busy = sorted((x for x in at_home if prev.end <= x[0] < x[1] <= stop.start), key=lambda x: (x[0], x[2].key))
+        busy = inside(prev.end, stop.start)
         if here and (round_trip is None or gap < round_trip):
             prev.back, stop.there = 0, 0                   # he stays where he is
             if busy and round_trip is not None:
@@ -428,30 +464,30 @@ def _chain(stops: list[_Stop], issues: "_Issues", home: str, drive: Callable[[st
         elif round_trip is None:
             to_home(prev, home_back)                       # the one that's known goes by home
             from_home(stop, home_out)
+            if gap >= 0:                                   # and no further than the other stop
+                prev.cap, stop.floor = stop.start, prev.end
+                if busy and home_back is not None:
+                    back_by(prev, home_back, busy, stop.start)
+                if busy and home_out is not None:
+                    stop.floor = there_from(stop, home_out, busy, prev.end)
         elif gap >= _round(home_back) + _round(home_out):  # both blocks, as they show, fit
             prev.back, stop.there = _round(home_back), _round(home_out)
+            if busy:                                       # and keep off what he has at home between them
+                back_by(prev, home_back, busy)
+                stop.floor = there_from(stop, home_out, busy)
         else:
             tight = gap >= round_trip
             straight = 0.0 if here else lookup(prev.place, stop.place)
             if busy and (tight or _fits(straight, gap)):
                 # He goes by home for what he has there, and no block goes over it: the drive back ends when
                 # it begins, the drive there starts when the last of it ends. A leg he can't make is said.
-                first, last = busy[0][0], max(e for _, e, _ in busy)
-                to_it, from_it = (first - prev.end).total_seconds() / 60, (stop.start - last).total_seconds() / 60
-                if to_it < home_back:
-                    src = busy[0][2]
-                    issues.add(IMPOSSIBLE, src,
-                               f"No time to get home for {_name(src)} on {issues.at(src.start)}: the drive from "
-                               f"{prev.what} takes {math.ceil(home_back)} minutes, and there "
-                               f"{_minutes_between(to_it)}.")
-                if from_it < home_out:
-                    issues.add(IMPOSSIBLE, stop.src,
-                               f"No time to get to {stop.what} on {issues.at(stop.start)}: the drive from "
-                               f"home takes {math.ceil(home_out)} minutes, and there {_minutes_between(from_it)}.")
-                prev.back, prev.cap = max(0, math.ceil(to_it)), first
-                stop.there, stop.since = _round(home_out), max(prev.end, last)
+                last = max(e for _, e, _ in busy)
+                stop.there, stop.since = _round(home_out), there_from(
+                    stop, home_out, busy, back_by(prev, home_back, busy, last))
+                prev.back, prev.split = max(0, math.ceil((prev.cap - prev.end).total_seconds() / 60)), True
             elif tight and not _fits(straight, gap):
                 prev.back, stop.there = _round(home_back), _round(home_out)   # by home, cut short below
+                prev.cap = stop.start
             elif straight is None:
                 prev.back = 0
                 unknown(stop)
@@ -463,18 +499,31 @@ def _chain(stops: list[_Stop], issues: "_Issues", home: str, drive: Callable[[st
                            f"{_minutes_between(gap)}.")
             else:
                 prev.back, stop.there = 0, _round(straight)  # his way on is this stop's drive there
-                if tight:
-                    stop.since = prev.end                  # he is out for the whole gap: the block is all of it
-                else:
-                    stop.floor = prev.end
+                # He is out for the whole gap: the block is all of it, from the end of whatever he was last at (a
+                # visit at the school can run on past the pickup).
+                stop.since = max(s.end for s in stops if s.start <= prev.start)
         if prev.back > 0 and stop.since is None:
             # The drive there starts no earlier than the drive back from the last stop ends: rounded up,
             # the two can be longer than the gap even when the drives as found fit it.
             floor = prev.end + timedelta(minutes=prev.back)
+            floor = floor if prev.cap is None else min(floor, prev.cap)
             stop.floor = floor if stop.floor is None else max(stop.floor, floor)
         prev = stop
     if prev is not None:
-        to_home(prev, lookup(prev.place, home))
+        home_back, busy = lookup(prev.place, home), inside(prev.end, None)
+        to_home(prev, home_back)
+        if busy and home_back is not None:
+            back_by(prev, home_back, busy)
+
+
+def _clear(lo: datetime, hi: datetime, busy: list[tuple[datetime, datetime, Src]]) -> list[tuple[datetime, datetime]]:
+    """What of lo to hi is under none of `busy` (in time order)."""
+    out = []
+    for s, e, _ in busy:
+        if lo < min(s, hi):
+            out.append((lo, min(s, hi)))
+        lo = max(lo, e)
+    return out + [(lo, hi)] if lo < hi else out
 
 
 def _legs(out: Plan, stop: _Stop, zone: ZoneInfo) -> None:
@@ -496,13 +545,17 @@ def _legs(out: Plan, stop: _Stop, zone: ZoneInfo) -> None:
         end = at + timedelta(minutes=minutes)
         return max(at, min(end, stop.cap)) if stop.cap is not None else end
 
+    if stop.kind == EVENT or stop.there != _FAIL or stop.split:
+        for n, (role, start, end) in enumerate(stop.rest, 1):
+            leg, title = ("there", THERE_TITLE) if role == DRIVE_THERE else ("back", BACK_TITLE)
+            put(role, f"{stop.kind}-{leg}{n}", title, start, end)
     if stop.kind == EVENT:
         if stop.there > 0 or (stop.since is not None and stop.there != _FAIL):
             put(DRIVE_THERE, "there", THERE_TITLE, before(stop.start, stop.there), stop.start)
         if stop.back > 0:
             put(DRIVE_BACK, "back", BACK_TITLE, stop.end, after(stop.end, stop.back))
     elif stop.there == _FAIL:
-        if stop.cap is not None and stop.back > 0:
+        if stop.split and stop.back > 0:
             # No way there (said), but a gap split for something at home gave it a way home: that alone is drawn,
             # from the run's moment up to what he has at home (review round 1 of 0.28.9).
             moment = stop.start if stop.kind == DROP else stop.end
