@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dueAt, latePass, plainName } from "../rootfs/opt/cain/probe/late";
+import { BUILD_H, dueAt, latePass, plainName, SHIP_H } from "../rootfs/opt/cain/probe/late";
 import { lateJobs, paths } from "../rootfs/opt/cain/probe/main";
 import { BUILD, decide, decideWithGuard } from "../rootfs/opt/cain/hooks/remote-trigger";
 import { logLine } from "../rootfs/opt/cain/guard";
@@ -219,6 +219,9 @@ test("a message his bot didn't take: worked out again, without what finished, wi
   expect(pass(24.3)).toEqual([expect.stringMatching(/job didn't.*\nA build: Porch light timer/)]);
 });
 
+test("Cain's own instructions give the same hours", () => {
+  expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md"), "utf8").replace(/\s+/g, " ")).toContain(`a Build is late after ${BUILD_H} hours without a word, an install after ${SHIP_H}.`);
+});
 test("names lose what is not for him", () => {
   for (const s of ["Repair branch claude/lamp", "P12, Q3 and R-013", "PR 45: abcdef1234", "lamp_cards.ts"]) expect(plainName(s)).toBe("");
   expect(plainName("Repair the lamp cards on claude/lamp, PR #45 and 46, p64, from 266 round 3")).toBe("Repair the lamp cards");
