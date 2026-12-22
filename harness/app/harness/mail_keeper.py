@@ -128,7 +128,7 @@ def _in_time(go: Callable, limit: float):
     def run():
         try:
             v = go()
-        except BaseException as e:
+        except Exception as e:  # anything else: the wait runs out, and the look fails
             v = e
         with lock:
             late, got["v"] = "late" in got, v
