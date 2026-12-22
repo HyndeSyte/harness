@@ -342,7 +342,10 @@ and told in a line. What follows describes the checks every change still goes th
 
 With the `calendar_changes` option on, a change you ask for (move, take off, add, end) is done
 straight away when it's clear, with one receipt and an *Undo* button: "Moved PT to 11:30 to
-12:30 today (Gmail and Family)", "Took off today's 8:00 drop-off". No Approve tap.
+12:30 today (Gmail, and “Alex - PT” on Family)", "Took off today's 8:00 drop-off". No Approve tap.
+A copy you asked it to put on Family goes along when it is the one event there at the same start and end with the
+same title, or your name first and a telling word in common (not session, call or doctor). On any doubt, or a
+repeating event, Family is left alone and the answer says why. "Take it off Gmail and leave it on Family" leaves it there.
 
 - **Clear** means every event you name is found as exactly one event on that day, and every
   time is plain. Your words match a title either way round: "PT" finds "PT - Clinic", and

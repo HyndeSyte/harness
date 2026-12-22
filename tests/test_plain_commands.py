@@ -38,6 +38,7 @@ NOW = datetime(2026, 11, 11, 12, 30, tzinfo=timezone.utc)          # Wed Nov 11,
 PT_ID = "pt20261111"
 PT_TITLE = "PT — Example Clinic"
 COPY_TITLE = "Alex - PT"                                           # his first name, invented
+BOTH = f"(Gmail, and \u201c{COPY_TITLE}\u201d on Family)"
 ISO = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}|\d{4}-\d{2}-\d{2}\b")
 
 
@@ -84,6 +85,7 @@ class Gmail(FakeGmail):
 
 class Morning:
     """Cain's handover, his Discord DM, both calendars, and Harness's own copies and blocks."""
+    cain_answers = True            # 0.29.2: Cain says of each Gmail move or removal that its Family copy goes along
 
     def __init__(self, ledger, tmp_path, clock):
         clock.t = NOW
@@ -174,6 +176,9 @@ class Morning:
     def send(self, h):
         if h.kind == "handover" and not h.change and not h.undo:
             self._built_by_cain(h)
+        for c in (h.change or {}).get("changes", []) if self.cain_answers else []:
+            if c.get("calendar") == "gmail" and c.get("op") in ("move", "remove") and not c.get("kind"):
+                h.change = {"changes": [x | {"kind": "family_goes"} if x is c else x for x in h.change["changes"]]}
         self.c.handovers.submit(h)
         for _ in range(6):
             self.c.tick()
@@ -218,9 +223,10 @@ class Morning:
 
     # -- what he sees, and what's on the calendars -----------------------------------------------
     def seen(self):
-        """Every card Cain showed him, as he reads it: Discord's bold and escapes taken out."""
+        """Every card Cain showed him, as he reads it: Discord's bold and escapes taken out. 0.29.2: the
+        copy's title in a line is read as "(Gmail and Family)", which the tests before it look for."""
         return [re.sub(r"\\(.)", r"\1", re.sub(r"(?<!\\)\*+", "", self.link.cards[cid]["text"]))
-                for cid in sorted(self.link.cards)]
+                .replace(BOTH, "(Gmail and Family)") for cid in sorted(self.link.cards)]
 
     def labels(self):
         return [c["label"] for cid in self.link.cards for r in self.link.cards[cid]["rows"]
@@ -280,7 +286,7 @@ def test_this_morning_replayed_does_it_with_one_receipt_and_undo_puts_it_all_bac
     assert receipt.splitlines() == ["Done. Moved PT to 11:30 to 12:30 today (Gmail and Family); "
                                     "Took off today's 8:00 drop-off"]
     assert "Approve" not in m.labels() and m.labels().count("Undo") == 1
-    assert out["said"] == "Done. Moved PT to 11:30 to 12:30 today (Gmail and Family); Took off today's 8:00 drop-off"
+    assert out["said"] == f"Done. Moved PT to 11:30 to 12:30 today {BOTH}; Took off today's 8:00 drop-off"
     nothing_he_shouldnt_see(m, first, out)
     # Harness's own records follow: the copy at its new time, the drop-off as his answer.
     assert m.row("family_copies", m.copy_key)["start"] == at(11, 30).isoformat()
@@ -585,7 +591,7 @@ def test_the_model_is_told_what_already_happened(m):
     m.tells("did that go through?", result(text="Yes, both are done."))
     user = m.claude.calls[-1]["user"]
     assert "<recent>" in user and "Outcome: done." in user
-    assert "Move PT to 11:30 to 12:30 today (Gmail and Family)" in user
+    assert f"Move PT to 11:30 to 12:30 today {BOTH}" in user
     assert "He was told: Done." in user
 
 
