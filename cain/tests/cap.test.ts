@@ -791,14 +791,15 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(why).toContain("Nothing was queued.");
     expect(countedRounds(t.rounds(), "pr-41").map((x) => x.id)).toEqual(["oc-b1"]);
     expect(t.get("oc-a1").change).toBe("pr-40");
-    // Even a rounds file that lists pr-40's round under pr-41 gives pr-41's fix-only round none of its findings.
+    // Even a rounds file that lists pr-40's round under pr-41 gives pr-41's next round none of its findings,
+    // and isn't passed over either: what that round answered can't be told, so the change is read whole.
     const file = t.cfg.roundsFile!;
     const j = JSON.parse(readFileSync(file, "utf8"));
     j.changes["pr-41"].rounds.push({ ...j.changes["pr-40"].rounds[0] });
     writeFileSync(file, JSON.stringify(j));
-    expect(t.runner.admitAndQueue(brief({ id: "oc-b2", pr: PRN(41), body: "Fix: done." }))).toBeNull();
-    expect(t.get("oc-b2").round_kind).toBe("fixes");
-    expect(t.get("oc-b2").earlier).toEqual(["Gemini: Its own finding."]);
+    expect(t.runner.admitAndQueue(brief({ id: "oc-b2", pr: PRN(41), body: "Fix: done." }))).toContain("send the whole change");
+    expect(t.runner.admitAndQueue(brief({ id: "oc-b2", pr: PRN(41), round_kind: "full" }))).toBeNull();
+    expect(t.get("oc-b2").earlier).toBeUndefined();
     await t.runner.tick();
     expect(JSON.stringify(t.calls.at(-1)!.brief)).not.toContain("The other change's finding.");
   });

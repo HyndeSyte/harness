@@ -1,6 +1,6 @@
 // The review runner's gaps that made a review wrong or incomplete.
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SeatError, classifyHttp, estimate, fixFor, outbound, parseBrief, prompt, resultJson, sayLine, showsDiff, type Brief } from "../rootfs/opt/cain/review/core.ts";
@@ -30,15 +30,18 @@ function rig(say: (n: number) => string[] | Error = () => [], claude?: SeatFn) {
     go: async (b: Brief) => { const why = runner.admitAndQueue(b); await runner.tick(); clock += 60_000; return why; } };
 }
 
-test("a fix-only round gets the newest findings of every round counted for the change, whichever linked key they are under", async () => {
+test("a fix-only round gets the findings of the newest answered round counted for the change, whichever linked key it is under; a clean one leaves none", async () => {
   const t = rig((n) => [["the first's"], [], ["the third's"]][n - 1] ?? []);
   t.cfg.roundCap = 9;
   for (const b of [plan("c-1", "one"), plan("c-2", "two", { supersedes: "one" }), plan("c-3", "three", { supersedes: "two" }), plan("c-4", "one")]) expect(await t.go(b)).toBeNull();
-  expect(["c-2", "c-3", "c-4"].map((id) => t.get(id).earlier)).toEqual([["Gemini: the first's"], ["Gemini: the first's"], [expect.stringContaining("the third's")]]);
+  expect(["c-2", "c-3", "c-4"].map((id) => t.get(id).earlier)).toEqual([["Gemini: the first's"], [], [expect.stringContaining("the third's")]]);
   t.runner.admitAndQueue(plan("c-5", "one"));
   writeFileSync(t.cfg.termsFile, "Acme Corp\nGlobex\n");   // the recheck before sending finds the same source
   await t.runner.tick();
   expect(t.get("c-5").status).toBe("done");
+  const many = rig(() => [...Array(35).fill("FOLLOW-UP: small"), "SERIOUS: late"]);      // more than fit: the serious ones go first
+  await many.go(plan("c-6", "many")); await many.go(plan("c-7", "many")); await many.go(plan("c-8", "many"));
+  expect([many.get("c-8").earlier!.length, many.get("c-8").earlier![0]]).toEqual([30, "Gemini [serious]: late"]);
 });
 
 test("no round goes in while any earlier one is still running, one seat done or not; a clean answer lets it go", async () => {
@@ -68,23 +71,64 @@ test("after only lost rounds the whole change has to be sent, said by the brief,
   expect(JSON.parse(resultJson(t.get("l-2")))).toMatchObject({ round: 2, round_kind: "full", serious_left: 1 });
 });
 
-test("a round whose file is damaged or gone never holds the change for good, nor passes for an answer", async () => {
-  for (const hurt of ["{", '{"id":"g-2","change":"hurt","status":"done"}', null]) for (const state of ["started", "answered"]) {
-    const t = rig(() => ["older"]);
-    await t.go(plan("g-1", "hurt"));
-    t.runner.admitAndQueue(plan("g-2", "hurt"));
-    if (state === "answered") await t.runner.tick();
-    const f = join(t.cfg.queueDir, "g-2.json");
-    if (hurt) writeFileSync(f, hurt); else rmSync(f);
-    expect(t.runner.admitAndQueue(plan("g-3", "hurt"))).toContain("no answer to hurt's last round can be read");
-    expect(t.runner.admitAndQueue(plan("g-3", "hurt", { round_kind: "full" }))).toBeNull();
-    expect([t.get("g-3").round, t.get("g-3").unread]).toEqual([3, true]);
+// Every state the round before can be in, against what the next one is allowed and given. Round 1 found A; round 2 is in
+// the state named. "wait": nothing goes in yet. "whole": only a brief of the whole change, handed no findings. Else a
+// fix-only round goes in, handed those findings, and a full one is refused.
+type Say = string[] | Error | "reject";
+const DOWN = new SeatError("refused", "x"), RETRY = new SeatError("timeout", "x");
+const damage = (text: string | null) => (f: string) => (text === null ? rmSync(f) : writeFileSync(f, text));
+const edit = (over: object) => (f: string) => writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), ...over }));
+const STATES: [string, { gemini?: Say; claude?: Say; body?: string; hurt?: (f: string) => void; restart?: boolean }, "wait" | "whole" | string[]][] = [
+  ["queued", {}, "wait"],
+  ["running, no seat answered", { gemini: RETRY }, "wait"],
+  ["running, one seat answered", { gemini: ["B"], claude: RETRY }, "wait"],
+  ["answered with findings", { gemini: ["B"] }, ["Gemini: B"]],
+  ["answered clean", { gemini: [] }, []],
+  ["answered by one seat, with findings", { gemini: ["B"], claude: DOWN }, ["Gemini: B"]],
+  ["answered by one seat, clean", { gemini: [], claude: DOWN }, []],
+  ["clean from one seat, findings from the other", { gemini: [], claude: ["C"] }, ["Claude: C"]],
+  ["not approved, nothing named: it clears nothing", { gemini: "reject" }, ["Gemini: A"]],
+  ["lost: no seat answered", { gemini: DOWN }, ["Gemini: A"]],
+  ["lost, and its file damaged since", { gemini: DOWN, hurt: damage("{") }, ["Gemini: A"]],
+  ["blocked for privacy: it never counts", { gemini: ["B"], body: "Acme Corp" }, ["Gemini: A"]],
+  ["damaged before it was settled", { hurt: damage("{") }, "whole"],
+  ["damaged before it was settled, then a restart", { hurt: damage("{"), restart: true }, "whole"],
+  ["missing before it was settled, then a restart", { hurt: damage(null), restart: true }, "whole"],
+  ["damaged after it answered", { gemini: ["B"], hurt: damage("{") }, "whole"],
+  ["damaged after it answered, then a restart", { gemini: [], hurt: damage("{"), restart: true }, "whole"],
+  ["missing after it answered", { gemini: ["B"], hurt: damage(null) }, "whole"],
+  ["readable, its seats gone", { gemini: ["B"], hurt: edit({ seats: undefined }) }, "whole"],
+  ["readable, its findings gone", { gemini: ["B"], hurt: edit({ seats: [{ seat: "gemini", state: "done", verdict: "approve" }] }) }, "whole"],
+  ["wrong key, answered", { gemini: ["B"], hurt: edit({ change: "other" }) }, "whole"],
+  ["wrong key, before it was settled, then a restart", { hurt: edit({ change: "other" }), restart: true }, "whole"],
+];
+for (const alone of [false, true]) test(`the round before, in every state, against what the next is allowed and given${alone ? ", with no older round" : ""}`, async () => {
+  for (const [name, s, want] of STATES) {
+    let now: { gemini?: Say; claude?: Say } = { gemini: ["A"] };
+    const seat = (k: "gemini" | "claude"): SeatFn => async () => {
+      const a = now[k]!;
+      if (a instanceof Error) throw a;
+      return { verdict: a === "reject" ? "reject" : "approve", findings: a === "reject" ? [] : a.map((problem, i) => ({ rank: i + 1, problem, fix: "f" })), model: "m", cost_usd: 0.01 };
+    };
+    const t = rig(undefined, s.claude ? seat("claude") : undefined);
+    t.runner["deps"].seats.gemini = seat("gemini");
+    if (!alone) expect(await t.go(plan("st-1", "states"))).toBeNull();
+    now = s;
+    const b = plan("st-2", "states", { ...(s.claude ? { seats: ["gemini", "claude"] } : {}), ...(s.body ? { body: s.body } : {}) });
+    expect(t.runner.admitAndQueue(b)).toBeNull();
+    if (s.gemini) await t.runner.tick();
+    s.hurt?.(join(t.cfg.queueDir, "st-2.json"));
+    const next = s.restart ? new Runner(t.cfg, { seats: {}, now: () => new Date("2026-12-20T16:00:00Z"), log: () => {} }) : t.runner;
+    if (s.restart) next.recoverLost();
+    const fixes = next.admitAndQueue(plan("st-3", "states")), full = fixes === null ? null : next.admitAndQueue(plan("st-3", "states", { round_kind: "full" }));
+    const got = fixes?.includes("still running") && full?.includes("still running") ? "wait" : fixes?.includes("send the whole change") && full === null && t.get("st-3").unread ? "whole" : fixes ?? t.get("st-3").earlier ?? "first";
+    // With no older round: after a lost one nothing was read, a blocked one leaves this the first, one that named nothing hands on none.
+    const only = !alone || !Array.isArray(want) || !want.includes("Gemini: A") ? want : s.gemini === "reject" ? [] : s.body ? "first" : "whole";
+    const plain = Array.isArray(got) ? got.map((x) => x.replace(" [serious]", "")) : got;
+    expect([name, plain]).toEqual([name, only]);
+    if (want === "whole") expect(t.get("st-3").earlier).toBeUndefined();
+    if (Array.isArray(plain)) expect(next.admitAndQueue(plan("st-4", "states", { round_kind: "full" }))).toContain("refused");
   }
-  const t = rig();
-  t.runner.admitAndQueue(plan("g-4", "start"));
-  writeFileSync(join(t.cfg.queueDir, "g-4.json"), "{");
-  await t.runner.tick();                                     // found lost at the runner's start
-  expect(readRounds(t.cfg.roundsFile!)!.changes.start.rounds[0].state).toBe("lost");
 });
 
 test("seats going side by side never pass the review's limit together: one waits, and goes at what the other cost", async () => {

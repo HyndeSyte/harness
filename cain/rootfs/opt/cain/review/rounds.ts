@@ -39,7 +39,8 @@ export const ROUNDS_FORMAT = 1;
 
 export type RoundState = "started" | "answered" | "lost";
 // head (Cain 0.26.0): the pull request head the round reviewed, as its brief named it (the cut check's reviewed head).
-export type RoundRec = { id: string; at: string; kind: RoundKind; state?: RoundState; blocked?: boolean; done?: boolean; serious?: number; head?: string; next?: Next };
+export type RoundRec = { id: string; at: string; kind: RoundKind; state?: RoundState; blocked?: boolean; done?: boolean; serious?: number; head?: string; next?: Next;
+  unsure?: boolean };                // lost because its queue file couldn't be read, not because no seat answered
 export type DecisionRec = {
   id: string;                        // the decision's own id: "<key>#<round>", what the link files the tap under
   key: string; round: number; serious: number;

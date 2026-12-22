@@ -503,11 +503,11 @@ with its own reason, when the round is taken as well as when it is sent, and `re
 same way (0.31.2); no list at all blocks as before. A match names its kind (or the list's line), never the text. A blocked round sends nothing
 and doesn't count toward the cap.
 
-The earlier findings come only from the runner's own record: the newest findings of the rounds counted
-for the change in its rounds file (its own and those of the changes linked to it by supersedes, each by
+The earlier findings come only from the runner's own record: those of the newest answered round counted
+for the change in its rounds file (none when that answer was clean; its own and those of the changes linked to it by supersedes, each by
 its id), from the queue record that round left, which must be that round of that change. While any of
-those rounds is still running, the next is refused. When none left an answer, or the newest can't be read
-(a damaged or missing file), the next is refused until the brief says `"round_kind": "full"` and holds the
+those rounds is still running, the next is refused. When none left an answer, or a newer one's can't be told
+(a damaged, missing or mismatched file, even once marked lost), the next is refused until the brief says `"round_kind": "full"` and holds the
 whole change; the record then says full, and it still counts. A brief has no field for them,
 so a brief carrying earlier findings, or any field not in its allowlist, is refused whole and nothing
 is queued. A round id is one change's: a brief whose id is already a round of another change is

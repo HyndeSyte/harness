@@ -699,7 +699,7 @@ second view adds value; skip it for small, obvious things.
   work names `"supersedes": "<earlier key or pull request url>"`: its rounds carry over. The first
   round is full; every later one is fix-only (`"round_kind": "fixes"`, the default then): its body
   lists only the fixes (as a diff, for a pull request), and the runner sends the seats the earlier
-  findings to check them against (the newest of any round counted for the change). Submit it once
+  findings to check them against (the newest answered round's, of any counted for the change). Submit it once
   the round before is done, or it is refused; list every fix since the last round that answered. If you are told no answer
   can be read, send the whole change with `"round_kind": "full"`. Every round's seats mark each finding serious or follow-up by his
   test, a first sort; yours, against the diff, is the one that counts. A fourth round is refused, under any id or pull request. After the

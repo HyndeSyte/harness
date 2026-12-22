@@ -155,26 +155,34 @@ export const RECHECK_NO_ROUNDS = "the review rounds file can't be read, so the e
 export const RECHECK_CHANGED = "the earlier findings changed since the round was taken, so they can't be checked again as they were";
 export const RECHECK_NO_SOURCE = "the round was taken before its earlier findings' source was kept, so they can't be checked again as they were";
 
-// The findings of the change's latest round that answered, for a fix-only round to check the fixes against.
+// What one counted round's own queue file says, or null when that can't be told: no file, a damaged one, another
+// change's, or one with no answer for a round the rounds file has as answered.
+function roundFile(queueDir: string, x: Counted): { open: boolean; answered: boolean; clean: boolean; findings: string[] } | null {
+  try {
+    const r = loadReview(queueDir, x.id)!;
+    const seats = r.status === BLOCKED ? [] : r.seats.filter((s) => s.state === "done");
+    const findings = seats.flatMap((s) => s.findings!.map((f) => `${seatName(s)}${f.severity ? ` [${f.severity}]` : ""}: ${oneLine(f.problem, 400)}`));
+    if (r.change !== x.key || (x.state === "answered" && !seats.length)) return null;
+    return { open: !FINAL.includes(r.status), answered: seats.length > 0, clean: !findings.length && seats.every((s) => s.verdict === "approve"), findings };
+  } catch { return null; }
+}
+// The findings of the change's newest round that answered, for a fix-only round to check the fixes against. A clean
+// answer is one: it leaves none, whatever the rounds before it found. One that didn't approve and named nothing clears
+// nothing, so the findings before it still go.
 // Read only from the runner's own files: the rounds counted for the change (its own, and those of the changes it is
 // linked to by supersedes; each by its id) and the queue record each left, which must be that round of that change.
-// Nothing a brief or request carries reaches them. id: the source round's, null when none had findings to give, so a
-// recheck can tell it is the same. pending and whole: rounds.ts Look. A file that can't be read, or isn't a review, is no
-// answer and no running round: it never holds the change, and never counts as read.
+// Nothing a brief or request carries reaches them. id: the source round's, so a recheck can tell it is the same. pending
+// and whole: rounds.ts Look. A round that surely had no answer is passed over; one whose answer can't be told is not: it
+// never holds the change as running, never counts as read, and no older round's answer stands in for it.
 export function earlierOf(queueDir: string, done: Counted[]): { id: string | null; earlier: string[]; pending: string | null; whole: boolean } {
   let id: string | null = null, earlier: string[] = [], pending: string | null = null, answered = false, gone = false;
   for (const x of [...done].reverse()) {
-    try {
-      const prev = loadReview(queueDir, x.id);
-      if (prev && prev.change !== x.key) continue;       // another change's round: none of this one's
-      const seats = prev!.seats.filter((s) => s.state === "done");
-      const list = seats.flatMap((s) => (s.findings ?? []).map((f) => `${seatName(s)}${f.severity ? ` [${f.severity}]` : ""}: ${oneLine(f.problem, 400)}`));
-      if (!FINAL.includes(prev!.status)) pending ??= x.id;
-      else if (prev!.status !== BLOCKED && seats.length) {
-        answered = true;
-        if (!id && list.length) { id = x.id; earlier = list.slice(0, 30); }
-      }
-    } catch { gone ||= !answered && x.state !== "lost"; }
+    const f = roundFile(queueDir, x);
+    if (f?.open) pending ??= x.id;
+    else if (f?.answered) {
+      answered = true;
+      if (!id && (f.clean || f.findings.length)) { id = x.id; earlier = f.findings.length > 30 ? [...f.findings].sort((a, b) => +b.includes(" [serious]: ") - +a.includes(" [serious]: ")).slice(0, 30) : f.findings; }
+    } else if (!f) gone ||= !answered && (x.state !== "lost" || !!x.unsure);
   }
   return { id, earlier, pending, whole: gone || !answered };
 }
@@ -704,8 +712,8 @@ export class Runner {
     const lines: string[] = [];
     for (const [key, c] of Object.entries(rounds.changes)) {
       for (const x of c.rounds) {
-        if (x.done || x.blocked || x.state === "lost" || x.state === "answered" || loadReview(this.cfg.queueDir, x.id)) continue;
-        x.state = "lost"; x.done = true;
+        if (x.done || x.blocked || x.state === "lost" || x.state === "answered" || roundFile(this.cfg.queueDir, { ...x, key })) continue;
+        x.state = "lost"; x.unsure = true; x.done = true;   // it may have answered: only its file could say
         this.holdRound = x.id;
         const n = countedRounds(rounds, key).findIndex((y) => y.id === x.id && y.key === key) + 1;
         lines.push(`Round ${n} of ${this.capFor(rounds, key)} for ${key} was lost: the review runner stopped before its review was queued, or its file can't be read, so it has no result. It still counts.`);
