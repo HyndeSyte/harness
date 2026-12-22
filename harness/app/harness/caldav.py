@@ -45,6 +45,7 @@ log = logging.getLogger(__name__)
 CALENDAR_NAME = "Family"       # fixed in code; nothing can name another calendar
 INPUT = "family"               # its name among the inputs (inputs.FAMILY)
 MARKER = "X-HARNESS-OWNED"
+COPY_UIDS = ("hx-", "hs-")     # how the uid of a copy this App made starts: the old copier's, the one sync's
 TIMEOUT_S = 20
 _DAV = "{DAV:}displayname"
 _CALENDAR_DATA = "{urn:ietf:params:xml:ns:caldav}calendar-data"
@@ -152,9 +153,24 @@ def build_copy_ics(uid: str, title: str, start, end, now: datetime) -> str:
 SYNC_KEY = "X-HARNESS-SYNC-KEY"
 
 
-def build_sync_ics(uid: str, key: str, title: str, start, end, now: datetime) -> str:
-    """A block the one sync owns (sync_write.py): build_copy_ics's fixed shape, times only, with the
-    sync's key beside the marker so a read knows which want it follows."""
+def added_by_hand(ics: str, keep: tuple[str, ...] = ("DESCRIPTION", "COLOR", "VALARM")) -> list[str]:
+    """The note, alerts and colour someone put on a copy (it is never written with one), as whole lines."""
+    lines, names = _lines(ics)
+    out, alarm, inside = [], False, False
+    for line, name in zip(lines, names):
+        upper = line.upper()
+        inside = upper == "BEGIN:VEVENT" or inside and upper != "END:VEVENT"
+        alarm = alarm or inside and upper == "BEGIN:VALARM"
+        if (alarm and "VALARM" in keep) or (inside and not alarm and name in keep):
+            out.append(line)
+        alarm = alarm and upper != "END:VALARM"
+    return out
+
+
+def build_sync_ics(uid: str, key: str, title: str, start, end, now: datetime, place: str = "",
+                   kept: list[str] | tuple = ()) -> str:
+    """A block the one sync owns (sync_write.py): build_copy_ics's fixed shape and its place, with the
+    sync's key beside the marker so a read knows which want it follows. `kept`: added_by_hand's lines."""
     def when(name: str, value) -> str:
         if isinstance(value, datetime):
             return f"{name}:{_utc(value.isoformat())}"
@@ -163,7 +179,8 @@ def build_sync_ics(uid: str, key: str, title: str, start, end, now: datetime) ->
              "BEGIN:VEVENT", f"UID:{uid}",
              f"DTSTAMP:{now.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
              when("DTSTART", start), when("DTEND", end), f"SUMMARY:{_esc(title)}",
-             f"{MARKER}:1", f"{SYNC_KEY}:{_esc(key)}", "END:VEVENT", "END:VCALENDAR"]
+             *([f"LOCATION:{_esc(place)}"] if place and "LOCATION" not in _lines("\n".join(kept))[1] else []),
+             f"{MARKER}:1", f"{SYNC_KEY}:{_esc(key)}", *kept, "END:VEVENT", "END:VCALENDAR"]
     return "\r\n".join(_fold(x) for x in lines) + "\r\n"
 
 

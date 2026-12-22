@@ -1560,9 +1560,11 @@ turns it off. Adds must be on. There is no tap: after each read
 of your calendars, plain code keeps Family true to Gmail for the next 60 days. `/stop` stops it,
 and `/status` says if the Gmail calendar isn't being read.
 
-- **Appointments** go on as "Name - PT", "Name - Doctor" and so on: fixed words and times, no
-  text from Gmail. It picks by words in the title, so it will sometimes guess wrong. A wrong guess
-  blocks an hour on Family and says nothing private.
+- **Appointments** go on with their own title and place: "Name - Dentist, Dr. Reed". One you mark private in
+  Google Calendar says only "Name busy", with no place, and changes at the next read if you mark it later. One
+  Google made from your mail keeps a fixed word ("Name - Doctor"). Notes, guests and alerts are never copied, and
+  links, email addresses, phone numbers and codes are taken out of a title or place. Which events are copied is
+  picked by words in the title, so mark private any you don't want named there.
 - **Trips** are one block, from a "Stay at" event: "Name - Springfield (out Tue 3:15 PM ZZ 101, back
   Fri 1:40 PM ZZ 101)", or "Name - away".
 - **Moved or cancelled** on Gmail, the copy follows. For a timed event that already ended today (its end
@@ -1574,7 +1576,7 @@ and `/status` says if the Gmail calendar isn't being read.
   the Gmail event back first, then that copy. Asking for only the Family copy of an ended event is refused:
   remove the Gmail event, or delete the copy by hand in the calendar app.
 - **Yours by hand:** a matching event with your first name in it is taken over, not doubled. It's
-  replaced only when the event changes on Gmail. Events with other people, repeating ones and
+  replaced only when the event moves on Gmail, and keeps the place, link and note typed on it. Events with other people, repeating ones and
   anyone else's are never touched.
 - **Removed or edited on Family:** a copy someone edits is left alone. A copy someone removes
   isn't put back, and two removed of a kind stops that kind.

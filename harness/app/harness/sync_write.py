@@ -19,6 +19,8 @@ Only TransportError is caught (inside the clients), as everywhere: the stop sign
 from __future__ import annotations
 
 import hashlib
+import re
+import unicodedata
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Callable
@@ -40,6 +42,8 @@ GEN_STEPS = 3                  # new ids tried for one create before it fails
 CONFLICT = "conflict"          # the block changed since it was read (412): the engine replans
 FENCED = "fenced"              # the mode changed under the cycle: nothing was sent
 RECORDED = "recorded"          # an exception recorded; nothing was sent
+_TYPED = ("LOCATION", "X-APPLE-STRUCTURED-LOCATION", "URL", "DESCRIPTION")
+DIFFERS = "it reads back different from what was sent"
 
 
 def google_id(key: str, gen: int) -> str:
@@ -70,8 +74,13 @@ def hash_of(title: str, start: datetime | date, end: datetime | date, all_day: b
     return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
+def _kept_private(w: Want) -> bool:
+    """Its privacy as written and read back: Family's copies carry none, so there it is always the old look."""
+    return w.private or w.cal == FAMILY
+
+
 def want_hash(w: Want) -> str:
-    return hash_of(w.title, w.start, w.end, w.all_day, w.location, w.private, w.free)
+    return hash_of(w.title, w.start, w.end, w.all_day, w.location, _kept_private(w), w.free)
 
 
 @dataclass(frozen=True)
@@ -87,6 +96,7 @@ class Block:
     private: bool = True
     free: bool | None = None        # None: as its title says
     wrote: str = ""                 # just written, not read since: the hash it was written with
+    typed: bool = False             # someone typed it on Family; the old copier took it for his event's copy
 
     def content_hash(self) -> str:
         return self.wrote or hash_of(self.title, self.start, self.end, self.all_day, self.location,
@@ -110,6 +120,7 @@ class Op:
     want: Want | None = None
     row: OwnedRow | None = None
     etag: str = ""                  # an update's or a delete's guard: the version read, else the one written
+    hides: bool = False             # it takes something of a private event's away: sent first, and never held
 
 
 @dataclass(frozen=True)
@@ -130,29 +141,45 @@ def _found(actual: dict[str, Block], row: OwnedRow) -> Block | None:
 
 
 def _his_look(row: OwnedRow, block: Block) -> bool:
-    """An old-worded one he has set a place, a privacy or a shown-as on by hand. (One of the old copiers', "hb",
-    may hold a place they wrote: that alone isn't his.)"""
+    """An old-worded one on Gmail he has set a place, a privacy or a shown-as on by hand. (One of the old copiers',
+    "hb", may hold a place they wrote: that alone isn't his.) A copy on Family always follows its event."""
+    if row.cal == FAMILY:
+        return False
     seen = replace(block, location="") if row.ext_id.startswith("hb") else block
     return seen.content_hash() != row.written_hash == block.words_hash()
 
 
-def _looks_only(row: OwnedRow, want: Want) -> bool:
+def looks_only(row: OwnedRow, want: Want) -> bool:
     """The same times: only what it's called, or how it looks, is to change."""
     return (_norm(row.start), _norm(row.end)) == (_norm(want.start), _norm(want.end))
 
 
 def paced(ops: list[Op], limit: int) -> list[Op]:
     """The ops with the changes of name or look alone held to `limit`, soonest first; the rest come in the next
-    cycles. A change of time never waits, nor does one that takes a name away (the event was made private)."""
-    later = sorted((o for o in ops if o.kind == UPDATE and o.row is not None and not o.want.private
-                    and _looks_only(o.row, o.want)), key=lambda o: (_norm(o.want.start), o.key))
+    cycles. A change of time never waits, nor does one that hides (the event was made private)."""
+    later = sorted((o for o in ops if o.kind == UPDATE and o.row is not None and not o.hides
+                    and looks_only(o.row, o.want)), key=lambda o: (_norm(o.want.start), o.key))
     held = {o.key for o in later[limit:]}
     return [o for o in ops if o.key not in held]
 
 
+def _hides(row: OwnedRow, want: Want, block: Block | None) -> bool:
+    """Whether the block still shows something a private event's words don't: another word, a place, or on Gmail a
+    name anyone may read. The same words as the calendar writes them hide nothing more, so they aren't sent for ever."""
+    if not want.private or block is None:
+        return want.private
+
+    def words(text: str) -> set[str]:
+        return set(re.findall(r"[^\s.,:;()-]+", text.casefold()))
+    return bool(words(block.title) - words(want.title) or block.location and not want.location
+                or row.cal == PERSONAL and block.private is False)
+
+
 def _differs(row: OwnedRow, want: Want, block: Block | None) -> bool:
+    if block is not None and block.typed and not block.cancelled and looks_only(row, want):
+        return False                               # the family's own event: only a move of his event touches it
     if row.written_hash != want_hash(want):         # the want moved on
-        return block is None or not (_looks_only(row, want) and _his_look(row, block))
+        return block is None or not (looks_only(row, want) and _his_look(row, block))
     return block is not None and not block.says(row.written_hash)    # a hand edit
 
 
@@ -193,7 +220,7 @@ def reconcile(cal: str, wants: dict[str, Want], owned: dict[str, OwnedRow], actu
                 ops.append(Op(DELETE, cal, key, None, row, guard))
             continue
         if _differs(row, want, block):
-            ops.append(Op(UPDATE, cal, key, want, row, guard))
+            ops.append(Op(UPDATE, cal, key, want, row, guard, _hides(row, want, block)))
     return ops
 
 
@@ -202,7 +229,7 @@ def reconcile(cal: str, wants: dict[str, Want], owned: dict[str, OwnedRow], actu
 def _after(w: Want) -> dict:
     return {"title": w.title, "start": when_text(w.start), "end": when_text(w.end), "all_day": bool(w.all_day),
             "role": w.role, "source": w.source, "day": w.day, "hash": want_hash(w),
-            "location": w.location, "private": w.private, "free": w.free}
+            "location": w.location, "private": _kept_private(w), "free": w.free}
 
 
 def _look(after: dict) -> tuple[str, bool, bool]:
@@ -323,7 +350,7 @@ class _Writer:
         if how == "differs":
             # Ours, at our id, saying something else: kept as ours, so the next cycle puts it right.
             self._keep(j, etag)
-            return self._fail(j.id, j.ext_id, "it reads back different from what was sent")
+            return self._fail(j.id, j.ext_id, DIFFERS)
         if how == "gone":
             return self._fail(j.id, j.ext_id, "it isn't there on read back" if landed else "the write didn't land")
         return self._fail(j.id, j.ext_id, "that id holds an event that isn't ours")
@@ -506,14 +533,18 @@ def caldav_block(ics: str, etag: str = "") -> Block | None:
         start, end = (ical.parse_when(ev.first(n), timezone.utc) for n in ("DTSTART", "DTEND"))
     except (ical.Unreadable, AttributeError, TypeError, ValueError):
         return None
-    summary = ev.first("SUMMARY")
+    def text(name: str) -> str:
+        """As the planner writes one (sync_plan._tidy), however the server spaced or composed it."""
+        prop = ev.first(name)
+        return " ".join(unicodedata.normalize("NFC", ical.unescape(prop.value)).split()) if prop else ""
     status = ev.first("STATUS")
-    return Block(ical.unescape(summary.value) if summary else "", start, end, not isinstance(start, datetime), etag,
-                 bool(status and status.value.strip().upper() == "CANCELLED"))
+    return Block(text("SUMMARY"), start, end, not isinstance(start, datetime), etag,
+                 bool(status and status.value.strip().upper() == "CANCELLED"), text("LOCATION"), free=False,
+                 typed=not ev.uid.startswith(caldav.COPY_UIDS))
 
 
 class CalDavWriter(_Writer):
-    """Family copies: build_copy_ics's shape (times only), at a fixed href per key."""
+    """Family copies: a title, times and a place, at a fixed href per key."""
     cal = FAMILY
 
     def __init__(self, client: caldav.FamilyCalDav, store: SyncStore):
@@ -523,9 +554,29 @@ class CalDavWriter(_Writer):
     def _href(self, ext_id: str) -> str:
         return ext_id
 
-    def _ics(self, key: str, after: dict) -> str:
+    def _ics(self, key: str, after: dict, kept: list[str] | tuple = ()) -> str:
         return caldav.build_sync_ics(after.get("uid") or caldav_uid(key), key, after["title"],
-                                     when_of(after["start"]), when_of(after["end"]), self.store.ledger.now())
+                                     when_of(after["start"]), when_of(after["end"]), self.store.ledger.now(),
+                                     after.get("location", ""), kept)
+
+    def _by_hand(self, op: Op, after: dict) -> list[str]:
+        """What someone put on this copy that a new name leaves alone. Only from the very version being replaced, or
+        the one its last write kept them from (it isn't read again at once), and nothing once the event is private.
+        On an event someone typed, which only a move replaces: its place, link and note."""
+        src = self.store.source(FAMILY).get(caldav.href_path(op.row.ext_id))
+        last = self.store.journal_for(op.key)[-1:]
+        if src is None or src.etag != op.etag and not (last and op.etag == op.row.etag and src.etag == (
+                last[0].after or {}).get("kept_from")):
+            return []
+        if not after.get("uid", "hs-").startswith(caldav.COPY_UIDS):
+            kept = caldav.added_by_hand(src.raw, _TYPED)
+            after["location"] = getattr(caldav_block(src.raw), "location", "") or after["location"]
+        elif op.want.private or not looks_only(op.row, op.want):
+            return []
+        else:
+            kept = caldav.added_by_hand(src.raw)
+        after["kept_from"] = src.etag
+        return kept
 
     def _uid_at(self, key: str, href: str) -> str:
         """The uid of the block at this href, as last read. A copy adopted from the old copier keeps the
@@ -585,10 +636,11 @@ class CalDavWriter(_Writer):
         uid = self._uid_at(op.key, row.ext_id)
         if uid != caldav_uid(op.key):
             after["uid"] = uid              # an adopted copy: its uid stays at its href
+        kept = self._by_hand(op, after)
         jid, stop = self._start(op.key, UPDATE, row.ext_id, row.gen, owned_dict(row), after, fence)
         if stop:
             return stop
-        out = self.client.replace(row.ext_id, op.etag, self._ics(op.key, after))
+        out = self.client.replace(row.ext_id, op.etag, self._ics(op.key, after, kept))
         if out.kind == "ok":
             return self._settle(self.store.journal(jid), landed=True)
         if out.kind == "unknown":

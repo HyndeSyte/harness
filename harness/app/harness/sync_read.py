@@ -35,7 +35,7 @@ _OURS_GOOGLE_ID = re.compile(r"(hb|hs)[0-9a-v]{32}")
 _OUR_SYNC_ID = re.compile(r"hs[0-9a-v]{32}")                       # sync_write's Google ids
 # Family: derived copies only (family_copy.py and family_add.py, sync_write.py). An event he asked the App to
 # add (calendar_change.py, "hm-") is his own, a source like any other on Family, as "cm" is on Google.
-OURS_UID_PREFIXES = ("hx-", "hs-")
+OURS_UID_PREFIXES = caldav.COPY_UIDS
 TEST_MARK = "X-HARNESS-SMOKE"         # calendar_change's test events of the check after installing: never a source
 ANSWERS = {"accepted": "ACCEPTED", "declined": "DECLINED", "tentative": "TENTATIVE",
            "needsaction": "NEEDS-ACTION"}
@@ -210,9 +210,11 @@ def _partstat(e: dict) -> str:
     return ""
 
 
-def _private(*events: dict) -> bool:
-    """Marked private on the event or its series, or put there by Google from his mail."""
-    return any(e.get("visibility") in ("private", "confidential") or e.get("eventType") == "fromGmail" for e in events)
+def _private(*events: dict) -> dict[str, bool]:
+    """Marked private on the event or its series, or put there by Google from his mail (Src's three fields)."""
+    marked = any(e.get("visibility") in ("private", "confidential") for e in events)
+    mail = any(e.get("eventType") == "fromGmail" for e in events)
+    return {"private": marked or mail, "marked": marked, "mail": mail}
 
 
 def _overlaps(s, e, start: datetime, end: datetime, local: ZoneInfo) -> bool:
@@ -328,7 +330,7 @@ def expand_personal(view: dict[str, str], address: str, start: datetime, end: da
             transparent=e.get("transparency") == "transparent", cancelled=False,
             organizer=str((e.get("organizer") or {}).get("email", "")).lower(), partstat=_partstat(e),
             ours=_ours_google(e) or _ours_google(whose), ext_id=str(e.get("id")), calendar_name=address,
-            attendees=tuple(str(a.get("email", "")).lower() for a in people), private=_private(e, whose)))
+            attendees=tuple(str(a.get("email", "")).lower() for a in people), **_private(e, whose)))
 
     def one(e: dict, inst: str, owner: dict | None = None) -> None:
         try:

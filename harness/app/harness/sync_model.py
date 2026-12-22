@@ -60,6 +60,8 @@ class Src:
     calendar_name: str = ""          # the name family_copy.is_gmail reads (his address, for Personal)
     attendees: tuple[str, ...] = ()
     private: bool = False            # marked private or confidential, or found in his mail
+    marked: bool = False             # marked private or confidential
+    mail: bool = False               # found in his mail: its title is the sender's, and Google may mark it itself
 
     @property
     def key(self) -> str:
@@ -84,7 +86,8 @@ class Want:
     all_day: bool
     source: str = ""
     day: str = ""
-    # How it looks on Gmail. The defaults are how every block looked before these were kept.
+    # How it looks. The defaults are how every block looked before these were kept. `private` is written on
+    # Gmail alone; on Family it says only that this copy shows no name, so it never waits (sync_write.paced).
     location: str = ""
     private: bool = True
     free: bool = False               # shown free: a "maybe", which never takes his time
@@ -103,6 +106,8 @@ class Issue:
 class Plan:
     wants: dict[str, Want] = field(default_factory=dict)
     issues: dict[str, Issue] = field(default_factory=dict)
+    # What the old copier called each copy (want key -> its fixed words), so its own is known at the take-over.
+    old_words: dict[str, str] = field(default_factory=dict)
     # Sources a read couldn't place, as "cal|uid" (source_of): every block owned for one is kept as
     # it is, with no want, no move and no removal, until it reads again (0.28.1).
     held: frozenset[str] = frozenset()
