@@ -775,12 +775,12 @@ describe("raised, flat and tinted", () => {
     }
   });
 
-  test("the Updated line keeps its full strength and says Updating while it updates, and its mark has a shape for fresh and one for stale", () => {
+  test("the Updated line keeps its full strength and says Updating beside the age while it updates, and its mark has a shape for fresh and one for stale", () => {
     mockState = { ...mockState, refreshing: true };
     const { unmount } = show(<Home />);
     expect(screen.getByTestId("refresh").getAttribute("aria-disabled")).toBe("true");
     expect(look("refresh").opacity).not.toBe("0.5");
-    expect([text("updated"), screen.getByTestId("refresh").getAttribute("aria-label")]).toEqual(["Updating…", "Updating…"]);
+    expect([text("updated"), screen.getByTestId("refresh").getAttribute("aria-label")]).toEqual(["Updated 2:02 PM · Updating…", "Updated 2:02 PM. Updating…"]);
     expect(screen.getByTestId("fresh-dot")).toBeTruthy();
     unmount();
     set(fixture(), "stale");

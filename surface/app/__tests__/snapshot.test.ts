@@ -6,8 +6,8 @@ import { canonical, hex, toBase64 } from "../../shared/canonical";
 import { SIGNED_FIELDS_V4 } from "../../shared/v4";
 import { SIGNED_FIELDS_V7 } from "../../shared/v7";
 import { makeFixture } from "../src/dev/fixture";
-import { askLine, movedLine, NO_STEP, UNCHECKED, unchecked, whenLine } from "../src/model";
-import { check, loadSnapshot, signedBytesV4, sortItems, toBoard, verify, wellFormedV4 } from "../src/snapshot";
+import { askLine, movedLine, NO_STEP, UNCHECKED, unchecked, whenLine, stateLine, notice } from "../src/model";
+import { check, LOAD_LIMIT, loadSnapshot, signedBytesV4, sortItems, toBoard, verify, wellFormedV4 } from "../src/snapshot";
 
 // Version 4 is signed here with a throwaway key, in the canonical form the exporter uses
 // (surface/shared/canonical.ts). The version 3 fixture the exporter signed (fixtures/snapshot.json) is
@@ -134,6 +134,21 @@ describe("the board", () => {
     expect(whenLine(his, new Date("2026-12-03T14:02:00.000Z"))).toMatch(/ · last move can't be checked$/);
     expect(askLine(his, new Date("2026-12-03T14:02:00.000Z"))).toBe("Outdoors · last move can't be checked");
   });
+  test("an item whose asked or since time can't be read stays on the board: its other time says its age, or none does", () => {
+    const now = new Date("2026-12-03T14:02:00.000Z");
+    const line = (over: object) => {
+      const b = toBoard({ made_at: now.toISOString(), items: [{ ...base, ...over }], themes: [] });
+      expect([over, b.items.length, b.hidden, stateLine(b, now)]).toEqual([over, 1, 0, "One thing needs you."]);
+      return whenLine(b.items[0], now, false);
+    };
+    for (const bad of ["garbage", "", 7, undefined]) {
+      expect(line({ asked: bad })).toBe("Outdoors · On the list 18 days");
+      expect(line({ since: bad })).toBe("Outdoors · You asked 18 days ago");
+      expect(line({ asked: bad, since: bad })).toBe("Outdoors");
+    }
+    const none = toBoard({ made_at: now.toISOString(), items: [{ ...base, asked: null, since: "x", last_moved: "" }], themes: [] }).items[0];
+    expect([whenLine(none, now), askLine(none, now)]).toEqual(["Outdoors · last move can't be checked", "Outdoors · last move can't be checked"]);
+  });
   test("a waiting row whose posted time has no offset is kept", () => {
     const link = "https://discord.com/channels/@me/100000000000000001/200000000000000001";
     const b = toBoard({ made_at: "2026-12-03T14:02:00.000Z", items: [], themes: [], waiting: [{ text: "Sight-in slot?", link, posted: "2026-12-03T10:00:00" }] });
@@ -191,6 +206,27 @@ describe("the loader", () => {
     for (const err of [new TypeError("Failed to fetch"), new Error("getaddrinfo ENOTFOUND")]) {
       expect(await loadSnapshot("/s", pub, async () => { throw err; })).toEqual({ ok: false, reason: "offline" });
     }
+  });
+
+  test("no whole answer in time is slow, whether the answer or only its body stalls, and the request is dropped", async () => {
+    jest.useFakeTimers();
+    try {
+      const never = () => new Promise<never>(() => {});
+      for (const stalled of [never, fetchOf(raw, true, { json: never })]) {
+        let signal: AbortSignal | null | undefined;
+        let got: unknown = null;
+        void loadSnapshot("/s", pub, (_u, init) => ((signal = init?.signal), stalled())).then((r) => (got = r));
+        await jest.advanceTimersByTimeAsync(LOAD_LIMIT - 1);
+        expect([got, signal?.aborted]).toEqual([null, false]);
+        await jest.advanceTimersByTimeAsync(1);
+        expect([got, signal?.aborted]).toEqual([{ ok: false, reason: "slow" }, true]);
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+    const at = "2026-12-03T14:02:00.000Z";
+    expect(notice("problem", "slow", at, new Date("2026-12-03T14:30:00.000Z"))).toEqual({ text: expect.stringMatching(/^The site is taking too long to answer\. Showing what came in at \d+:02 [AP]M\.$/), action: "retry" });
+    expect(notice("failed", "slow", null, new Date(at))?.text).toBe("The site is taking too long to answer.");
   });
 
   test("a 403 from the Worker itself is not allowed; any other 403 is unreadable", async () => {
