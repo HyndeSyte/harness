@@ -91,19 +91,25 @@ export const LAYER_WORDS: Record<Layer, string> = {
 };
 
 // What his screen shows, read from a capture of his pane (prompt-state.sh for his prompt, and the
-// sign-in and API-error screens by their words in the last lines).
+// sign-in and API-error screens by their words in the last lines). "signin" is only a sign-in under way (its
+// menu, its link, the code to paste), with no prompt of his: no fresh start cuts into it. Words about signing
+// in ("run /login", Claude Code's renewal notice, an old error) mean nothing by themselves: whether he is
+// signed out is the sign-in file's to say, and a failed answer's (pass).
 export type Screen = "ready" | "working" | "signin" | "api" | "other";
-const SIGNIN = /run \/login|token has expired|authentication_error|invalid api key|not logged in|paste.*code|oauth\/authorize/i;
+const SIGNIN = /select login method|paste.*code|oauth\/authorize/i;
+const SIGNED_OUT = /authentication_error|invalid api key|run \/login/i;     // never the API not answering
 const API = /api error|overloaded_error|internal server error|request timed out|connection error|api_error|rate_limit_error|\b(500|502|503|529)\b.*(error|status)|retrying in \d+/i;
 export function screenOf(capture: string, promptState: string): Screen {
   const last = capture.split("\n").filter((l) => l.trim()).slice(-12);
-  if (last.some((l) => SIGNIN.test(l))) return "signin";
+  const ps = promptState.trim();
+  if (ps !== "ready" && ps !== "draft" && last.some((l) => SIGNIN.test(l))) return "signin";
+  const api = (l: string) => API.test(l) && !SIGNED_OUT.test(l);
   if (last.some((l) => /esc to interrupt/i.test(l))) {
     // A turn at work that is only retrying the model's API is the API not answering.
-    return last.some((l) => API.test(l)) ? "api" : "working";
+    return last.some(api) ? "api" : "working";
   }
-  if (last.some((l) => API.test(l))) return "api";
-  return promptState.trim() === "ready" ? "ready" : "other";
+  if (last.some(api)) return "api";
+  return ps === "ready" ? "ready" : "other";
 }
 
 export interface Facts {
@@ -195,20 +201,21 @@ export function longTurn(h: Hourly, now: number): number | null {
 }
 
 // -- one pass ---------------------------------------------------------------------------------------
-// status: "ok" passed; "failed" a liveness check failed; "signin" or "api" his screen says why he
-// can't answer (alarmed as that, never as a failure); "stopped" the App's own stopped mode (the mode
+// status: "ok" passed; "failed" a liveness check failed; "signin" he is signed out: the sign-in file says so
+// (o.signedOut) and he left the liveness check unanswered (or did, and hasn't answered since: o.signinTold);
+// "api" his screen says why he can't answer (both alarmed as that, never as a failure); "stopped" the App's own stopped mode (the mode
 // file says none: the App stopped his session on purpose and told the owner itself), no alarm and no
 // ping. The owner's Stop is none of these: his session keeps running and answering through it.
 export type Status = "ok" | "failed" | "signin" | "api" | "stopped";
 export interface Pass { at: number; ok: boolean; failed: string[]; hourly: HourlyState; status?: Status }
-export function pass(f: Facts, h: Hourly, o: { screen?: Screen; appStopped?: boolean } = {}): Pass {
+export function pass(f: Facts, h: Hourly, o: { screen?: Screen; appStopped?: boolean; signedOut?: boolean; signinTold?: boolean } = {}): Pass {
   const failed: string[] = layers(f);
   const hourly = hourlyState(h, f.now, o.screen === "working");
   if (hourly === "timeout") failed.push("answer");
   const ok = failed.length === 0;
   let status: Status = ok ? "ok" : "failed";
   if (o.appStopped) status = "stopped";
-  else if (o.screen === "signin") status = "signin";
+  else if (o.signedOut && (hourly === "timeout" || (o.signinTold && hourly !== "answered"))) status = "signin";
   else if (o.screen === "api") status = "api";
   return { at: f.now, ok, failed, hourly, status };
 }
@@ -217,7 +224,7 @@ export function pass(f: Facts, h: Hourly, o: { screen?: Screen; appStopped?: boo
 // mode, which already told him, does: then no pass passes and nothing is pinged.
 export function shouldPing(p: Pass): boolean { return p.ok === true && p.failed.length === 0 && p.status !== "stopped"; }
 // The alarm the App raises for a pass, or null: two failed passes in a row (or a missed hourly
-// answer, at once); a sign-in or API screen as that, at once; never in the App's own stopped mode.
+// answer, at once); signed out or an API screen as that, at once; never in the App's own stopped mode.
 export type AlarmKind = "probe" | "needs-signin" | "api-down";
 export function alarmFor(recent: Pass[]): AlarmKind | null {
   const last = recent.at(-1);
@@ -238,6 +245,10 @@ export function failedWords(p: Pass): string {
   const w = p.failed.map((l) => l === "answer" ? "he didn't answer the liveness check of his session" : LAYER_WORDS[l as Layer] ?? l);
   return w.join("; ");
 }
+
+// -- his sign-in file -------------------------------------------------------------------------------
+// The sign-in file as c1/signin-facts.ts state prints it: whether it still works, and its end.
+export interface SigninFile { state: "ok" | "out" | "unread"; end: number | null; why: string }
 
 // -- the session stop signal (Cain 0.21.0) ---------------------------------------------------------
 // When his session stops on a Claude usage limit, the owner's phone and his chat hear it within

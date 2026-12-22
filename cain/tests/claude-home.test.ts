@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CAIN_GID, CAIN_UID, CLAUDE_DIR, FILE_MODE, FLAGS_REFUSED, FLAG_NAMES, FOLDER_MODE, SIGNIN_FILE, checkedFlags, keepClaudeHome, main, type Ops } from "../rootfs/opt/cain/c1/claude-home.ts";
 import { FILES } from "../rootfs/opt/cain/capfiles.ts";
-import { FAILED, MAX_BYTES, NOT_READ, OPEN_FLAGS, configDir, factsMain, readSignin, signinFacts, when } from "../rootfs/opt/cain/c1/signin-facts.ts";
+import { FAILED, MAX_BYTES, NOT_READ, OPEN_FLAGS, configDir, factsMain, readSignin, signinFacts, signinState, when } from "../rootfs/opt/cain/c1/signin-facts.ts";
 
 const R = join(import.meta.dir, "../rootfs");
 const read = (p: string) => readFileSync(join(R, p), "utf8");
@@ -441,6 +441,39 @@ describe("the start's log line about his sign-in", () => {
     expect(at).toBeGreaterThan(0);
     expect(at).toBeLessThan(start.indexOf("if ! start_session; then"));
     expect(start.slice(start.lastIndexOf("\n", start.lastIndexOf('if [ "$mode" = own ]; then', at)), at)).toContain('if [ "$mode" = own ]; then');
+  });
+});
+
+describe("whether his sign-in works and when it ends, as the probe and watch.sh judge it", () => {
+  const NOW = Date.parse("2026-12-22T15:00:00Z"), D = 86400_000;
+  const at = (o: unknown) => signinState({ HOME: "/h" }, NOW, () => ({ ok: true, raw: Buffer.from(typeof o === "string" ? o : JSON.stringify({ claudeAiOauth: o })) }));
+  const tok = { accessToken: "madeupaccess", refreshToken: "madeuprenewal" };
+  test("signed in until its renewal ends; access running out alone is nothing", () => {
+    expect(at({ ...tok, expiresAt: NOW - D, refreshTokenExpiresAt: NOW + 15 * D })).toEqual({ state: "ok", end: (NOW + 15 * D) / 1000, why: "signed in" });
+    expect(at({ accessToken: "madeupaccess", expiresAt: NOW + D }).end).toBe((NOW + D) / 1000);
+  });
+  test("signed out: ended, emptied by Claude Code (its old end date still there), no sign-in, no file, not readable", () => {
+    for (const o of [{ ...tok, expiresAt: NOW - 2 * D, refreshTokenExpiresAt: NOW - D }, { accessToken: "", refreshToken: "", expiresAt: 0, refreshTokenExpiresAt: NOW + 9 * D },
+      { accessToken: "madeupaccess", expiresAt: NOW - 1 }, undefined, "{cut"]) expect([o, at(o).state]).toEqual([o, "out"]);
+    for (const why of ["missing", "denied"] as const) expect(signinState({ HOME: "/h" }, NOW, () => ({ ok: false, why })).state).toBe("out");
+  });
+  test("an end that isn't given, or a file that can't be looked at, says so; never a guessed date", () => {
+    expect(at({ ...tok, expiresAt: NOW + D })).toEqual({ state: "ok", end: null, why: "the sign-in file gives no end date" });
+    for (const why of ["link", "not a plain file", "too big", "unreadable"] as const)
+      expect(signinState({ HOME: "/h" }, NOW, () => ({ ok: false, why }))).toMatchObject({ state: "unread", end: null });
+  });
+  test.skipIf(!linux)("the script's state line is one the probe reads, with nothing else of the file", async () => {
+    const { signinLook } = await import("../rootfs/opt/cain/probe/main.ts");
+    const home = mkdtempSync(join(tmpdir(), "signin-state-"));
+    const line = () => { const r = Bun.spawnSync(["bun", join(R, "opt/cain/c1/signin-facts.ts"), "state"], { env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: "" } }); return [r.exitCode, r.stdout.toString()] as [number, string]; };
+    expect(line()).toEqual([0, "out - there is no sign-in file\n"]);
+    mkdirSync(join(home, ".claude"));
+    const end = Date.now() + 9 * D;
+    writeFileSync(join(home, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { ...tok, expiresAt: Date.now() + D, refreshTokenExpiresAt: end } }));
+    expect(line()).toEqual([0, `ok ${Math.floor(end / 1000)} signed in\n`]);
+    expect(signinLook(line()[1])).toEqual({ state: "ok", end: Math.floor(end / 1000), why: "signed in" });
+    for (const bad of ["", "ok soon signed in", "out - x\nmadeupaccess"]) expect(signinLook(bad).state).toBe("unread");
+    rmSync(home, { recursive: true, force: true });
   });
 });
 

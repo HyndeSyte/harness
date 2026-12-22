@@ -430,7 +430,7 @@ describe("the transcript walk (point 8)", () => {
 
 describe("a failed layer or no capture is the probe group's (point 9)", () => {
   for (const [what, set] of [["tmux", (w: any) => { w.tmux = false; }], ["no capture", (w: any) => { w.capture = false; }],
-    ["a sign-in screen", (w: any) => { w.view = { capture: "Invalid API key · Please run /login\n", prompt: "other", screen: "signin" }; }]] as const) {
+    ["a sign-in under way", (w: any) => { w.view = { capture: "Paste code here if prompted >\n", prompt: "other", screen: "signin" }; }]] as const) {
     test(`${what}: no frozen for hours, and a fresh judgement once it is back`, async () => {
       const w = world();
       await w.pass(T);

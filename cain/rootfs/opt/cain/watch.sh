@@ -12,7 +12,9 @@
 #     clears it at 15;
 #   - his screen has waited at a sign-in (a login menu, a code to paste) for 30 minutes on end and
 #     no sign-in alarm went out for it (the probe's, marked by notice.sh, 0.27.2): notice.sh
-#     tell signin, with the way to sign in; never a fresh start for it (outside round 24).
+#     tell signin, with the way to sign in, when his sign-in file says he is signed out too
+#     (c1/signin-facts.ts), else stalled, saying what his screen shows; never a fresh start for it
+#     (outside round 24).
 # It comes down, with a line saying so (notice.sh clear delivered), once nothing is stuck and
 # something has gone in since, or nothing waits. Its state is root's, in $WATCH_DIR, for this
 # container. Prints nothing; always exits 0.
@@ -66,7 +68,7 @@ if [ "$at" = draft ]; then
   rc=0; own_try "$lines" "$(width)" || rc=$?
   [ "$rc" != 2 ] || odd="draft $(printf '%s' "$lines" | cksum | cut -d' ' -f1)"
 elif [ "$at" = other ] && [ -n "$(printf '%s' "$screen" | tr -d '[:space:]')" ]; then
-  if printf '%s\n' "$screen" | awk 'NF' | tail -n 16 | sed 's/^[[:space:]│]*//' \
+  if printf '%s\n' "$screen" | awk 'NF' | tail -n 16 | sed 's/^[[:space:]│]*//; /login expires in [0-9]/d' \
        | grep -Eqi '^(paste code here|select login method|do you trust the files|choose the text style)|run /login|not logged in|invalid api key|token has expired|login expired'; then
     [ -f "$ALERTED" ] || odd=signin
   else
@@ -83,7 +85,14 @@ fi
 
 cause=""; kind=stalled
 if [ -n "$odd_since" ] && [ "$odd" = signin ] && [ $((now - odd_since)) -ge "$ODD_S" ]; then
-  kind=signin; cause="for $(( (now - odd_since) / 60 )) minutes"
+  cause="for $(( (now - odd_since) / 60 )) minutes"
+  # Looked at once a stretch, not at every tick once he is told.
+  if [ -z "$(num told)" ]; then
+    case "$(timeout -k 2 10 ${CAIN_AS:-} bun "$OPT/c1/signin-facts.ts" state 2>/dev/null)" in
+      "out "*) kind=signin ;;
+      *) cause="his screen has shown a sign-in $cause, though his sign-in file doesn't say he is signed out" ;;
+    esac
+  fi
 elif [ -n "$waiting" ] && { [ "$idle" -ge "$IDLE_S" ] || [ $((now - since)) -ge "$ALL_S" ]; }; then
   cause="nothing has gone in for $(( (now - since) / 60 )) minutes"
 elif [ -n "$odd_since" ] && [ $((now - odd_since)) -ge "$ODD_S" ]; then

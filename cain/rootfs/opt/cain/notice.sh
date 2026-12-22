@@ -25,8 +25,8 @@
 # own user failed; he runs the old way), "screen" (a question keeps coming back on his screen,
 # where no one answers it: unstick.sh), "deliver" (what the App types into his session doesn't go
 # in, or his screen waits at a sign-in: watch.sh) and "phone" (its alarms to his phone failed their
-# test), and since 0.14.0 "probe" (the App's liveness checks of him failed, or his screen waits at a
-# sign-in or on the model's API: probe/main.ts), "restarts" (repeated early exits of his session:
+# test), and since 0.14.0 "probe" (the App's liveness checks of him failed, or he is signed out
+# of Claude or his screen waits on the model's API: probe/main.ts), "restarts" (repeated early exits of his session:
 # more than 3 in 30 minutes, each within 5 minutes of its start, counted from /data), "self" (repeated
 # late error exits of his session: more than 4 in 60 minutes), "unseen" (restarts of his session whose
 # end root never saw: more than 3 in 30 minutes, 6 in 60, or 8 in 24 hours, a cadence, not a confirmed
@@ -157,6 +157,7 @@ export TZ="${CHECKIN_TZ:-America/New_York}"
 # (self-off), the one thing only he can turn on. His one-time Claude sign-in is his too: those alarms
 # say where the sign-in link is (cain/tests/stays-on.test.ts checks every text here).
 DETAILS="The Cain App's log has the details."
+SIGNIN_STEPS="On the Cain page in Home Assistant, type /login in the box and send it, use the sign-in link it shows, and put the code it gives you in the same box."
 SELFRESTART="If his Discord channel stays down, the App restarts itself."
 WAYBACK="The App keeps his link and the calendar App's cards running meanwhile, and the way back is in the App's documentation, under If Cain stops."
 # Who asked for a stop (eighth round), as a fact: never to switch the asker off.
@@ -254,7 +255,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     probe) T="Cain's liveness checks failed"
       M="Cain may not be answering: the App's liveness checks of him failed${c}. These checks show his parts are running, not that he answers you. The App keeps bringing him back by itself. $SELFRESTART $DETAILS" ;;
     needs-signin) T="Cain needs sign-in"
-      M="Cain needs his Claude sign-in: his screen waits at it, so he can't answer. Only you can sign him in: the sign-in link is on the Cain page in Home Assistant, and the code it gives you goes in the box there." ;;
+      M="Cain is signed out of Claude, and he didn't answer the App's check, so nothing reaches him. Only you can sign him in. $SIGNIN_STEPS" ;;
     api-down) T="The model's API isn't answering"
       M="The model's API isn't answering Cain: his screen shows its errors, so he can't answer for now. Nothing for you to do: it usually comes back by itself, and the App keeps checking." ;;
     restarts) T="Cain's session keeps exiting early"

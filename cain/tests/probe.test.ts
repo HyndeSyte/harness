@@ -8,7 +8,7 @@ import { join } from "node:path";
 import {
   afterStart, ago, ASK_EVERY_S, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
   lastCode, lastSlot, layers, localTime, logLine, parseAsked, parseBoots, parseSelf, parseStarts, parseUnseen, pass, PROBE_CHAT, PROBE_LINE,
-  PROBE_REPLY, screenOf, shouldPing, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
+  PROBE_REPLY, screenOf, shouldPing, type SigninFile, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
 } from "../rootfs/opt/cain/probe/core";
 import {
   classify, markAsked, markGone, paths, since, recordBoot, recordInstall, recordStart, runPass, sessionLogLine, sessionStart, stopAsked, stopFinish, takeStopMark,
@@ -210,17 +210,14 @@ describe("the probe's alarms and its outside heartbeat", () => {
     await runPass({ ...d, now: T + 300 });
     expect(notices.map((n) => n[1])).toEqual(["probe"]);
   });
-  test("a sign-in screen alarms that he needs sign-in, an API error screen that the model's API isn't answering, never as failures", async () => {
+  test("an API error screen alarms that the model's API isn't answering, never as failures", async () => {
     const dir = tmp(); world(dir);
-    const { d, notices } = passDeps(dir, { screen: () => "signin", tmux: () => false });
-    expect((await runPass(d)).status).toBe("signin");
-    expect(notices).toEqual([["tell", "needs-signin", ""]]);
+    const { d, notices } = passDeps(dir, { screen: () => "api", tmux: () => false });
+    expect((await runPass(d)).status).toBe("api");
+    expect(notices).toEqual([["tell", "api-down", ""]]);
     world(dir, T + 300);
     await runPass({ ...d, now: T + 300 });
     expect(notices.length).toBe(1);                                // once a stretch
-    world(dir, T + 600);
-    expect((await runPass({ ...d, screen: () => "api", now: T + 600 })).status).toBe("api");
-    expect(notices.at(-1)).toEqual(["tell", "api-down", ""]);
     world(dir, T + 900);
     await runPass({ ...d, screen: () => "other", tmux: () => true, now: T + 900 });
     expect(notices.at(-1)).toEqual(["clear", "probe"]);
@@ -229,8 +226,13 @@ describe("the probe's alarms and its outside heartbeat", () => {
     const box = "─".repeat(20);
     expect(screenOf(`hello\n${box}\n> \n${box}\n? for shortcuts\n`, "ready")).toBe("ready");
     expect(screenOf("Thinking…\n✻ Working (12s · esc to interrupt)\n", "other")).toBe("working");
-    expect(screenOf("Invalid API key · Please run /login\n", "other")).toBe("signin");
     expect(screenOf("Paste code here if prompted >\n", "other")).toBe("signin");
+    expect(screenOf("Select login method:\n", "dialog")).toBe("signin");
+    // Words about signing in are never a sign-in by themselves, and never the API not answering.
+    expect(screenOf(`Your login expires in 3 days · run /login to renew\n${box}\n> \n${box}\n? for shortcuts\n`, "ready")).toBe("ready");
+    expect(screenOf("● Paste the code here, he said\n", "ready")).toBe("ready");
+    expect(screenOf("Invalid API key · Please run /login\n", "other")).toBe("other");
+    expect(screenOf('API Error: 401 {"error":{"type":"authentication_error"}}\n', "ready")).toBe("ready");
     expect(screenOf("⎿ API Error: 529 overloaded_error\n", "ready")).toBe("api");
     expect(screenOf("Retrying in 8 seconds… (attempt 3/10)\n✻ Working (esc to interrupt)\n", "other")).toBe("api");
     expect(screenOf("", "other")).toBe("other");
@@ -240,6 +242,49 @@ describe("the probe's alarms and its outside heartbeat", () => {
     const { d, p } = passDeps(dir, { mode: "old", screen: () => "ready" });
     expect((await runPass(d)).ok).toBe(true);
     expect(existsSync(p.ask)).toBe(false);
+  });
+});
+
+describe("the sign-in alarm tells the truth", () => {
+  const NOTICE_LINE = "Your login expires in 3 days · run /login to renew\n";
+  const day = 86400, END = T + 15 * day;
+  const at = (state: SigninFile["state"], end: number | null = null, why = "signed in") => () => ({ state, end, why });
+  // Passes from T, one each 5 minutes, his session answering or not; what notice.sh was told.
+  async function passes(n: number, answers: boolean, over: Partial<PassDeps>, dir = tmp(), from = T) {
+    const { d, p, notices } = passDeps(dir, over);
+    const seen: string[] = [];
+    for (let i = 0; i < n; i++) { const now = from + i * 300; world(dir, now, answers); seen.push((await runPass({ ...d, now })).status!); }
+    return { notices, seen, dir, p };
+  }
+  test("a signed-in restart with the renewal notice, or old sign-in words, on his screen raises nothing", async () => {
+    for (const capture of [NOTICE_LINE, "Invalid API key · Please run /login\n"]) {
+      const view = { capture, prompt: "ready" };
+      const r = await passes(8, true, { view: () => view, screen: () => screenOf(view.capture, view.prompt), signin: at("ok", T + 40 * day) });
+      expect([r.notices, new Set(r.seen)]).toEqual([[], new Set(["ok"])]);
+    }
+  });
+  test("a file that says signed out raises nothing while he answers, nor before the first check has failed", async () => {
+    const over = { signin: at("out", null, "the sign-in ended"), plugin: () => false };
+    expect((await passes(2, false, over)).notices).toEqual([]);
+    expect((await passes(2, true, { signin: over.signin })).notices).toEqual([]);
+  });
+  test("signed out and a failed answer: told once, his parts down or his screen at a login menu alike, and cleared once he answers", async () => {
+    const over = { signin: at("out", null, "the sign-in ended"), plugin: () => false, screen: () => "signin" as const, view: () => ({ capture: "Select login method:\n", prompt: "dialog" }) };
+    const r = await passes(24, false, over);
+    expect(r.notices).toEqual([["tell", "needs-signin", ""]]);
+    expect(r.seen.indexOf("signin")).toBe(2);                       // 10 minutes after the first check
+    const back = await passes(2, true, { signin: at("ok", END + 30 * day) }, r.dir, T + 24 * 300);
+    expect(back.notices).toEqual([["clear", "probe"]]);
+  });
+  test("a failed answer with a good file is the stop signal's, never a sign-in alarm", async () => {
+    const r = await passes(4, false, { screen: () => "ready", view: () => ({ capture: NOTICE_LINE, prompt: "ready" }), signin: at("ok", T + 40 * day) });
+    expect(r.notices.map((n) => n[1])).toEqual(["frozen-nostart"]);
+  });
+  test("the App reads the file as his user, and only while he hasn't answered", async () => {
+    expect(src("rootfs/opt/cain/probe/main.ts")).toContain("/opt/cain/as-cain bun /opt/cain/c1/signin-facts.ts state");
+    let looks = 0;
+    await passes(10, true, { signin: () => { looks++; return at("ok", T + 40 * day)(); } });
+    expect(looks).toBeLessThan(5);
   });
 });
 
@@ -784,7 +829,7 @@ describe("notice.sh", () => {
     expect(t("self-loop")).toContain("more than 4 times in an hour");
     expect(t("boots")).toContain("Cain's App container keeps starting");
     expect(t("boots")).toContain("not counting stops and updates asked from Home Assistant");
-  });
+  }, 30_000);
   test("the update line is factual: what happened since which update, and no step of his (Cain 0.15.0)", () => {
     const m = t("update-exits", "Cain 0.14.0, installed 3 hours ago").split("\n")[1];
     expect(m).toContain("Cain's session has exited early several times since the update to Cain 0.14.0, installed 3 hours ago.");

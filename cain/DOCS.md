@@ -908,7 +908,8 @@ are named in the next one, however many. If nothing goes in for half an hour whi
 waits (his screen not busy), or for two hours in all, or a draft or a screen the App doesn't know
 stays half an hour, you hear "Cain isn't getting messages", once, and when it's back; a sign-in
 waiting half an hour that no sign-in alarm told you of gets "Cain is waiting at a sign-in", with
-the way to sign in.
+the way to sign in, if his sign-in file says he is signed out (else "Cain isn't getting messages",
+saying his screen shows one).
 If a try of the move fails, he keeps running the old way (after a restart of the App, when the
 try ran as his user) and the App says so. Each time, the App tells you itself, from outside his
 session (`/opt/cain/notice.sh`), what happened and the way back:
@@ -1182,8 +1183,12 @@ back anything, it has no Supervisor access, and no switch.
   session: his Discord plugin is running, his session is there, the App's own Discord connection is
   up and acknowledged in the last 3 minutes, and something the App typed reached his session since
   the last check-in over an hour old. Two failed passes in a row alarm, once for the stretch, with
-  its all-clear when a pass goes through. A sign-in on his screen alarms "Cain needs sign-in", and
-  the model's API errors on his screen "The model's API isn't answering", instead of a failure.
+  its all-clear when a pass goes through. The model's API errors on his screen alarm "The model's API
+  isn't answering" instead of a failure.
+- **His sign-in.** "Cain needs sign-in" goes out only when his sign-in file says he is signed out (none
+  there, none he can read, its tokens emptied by Claude Code, or past its end) and he also left a liveness
+  check unanswered for 10 minutes. Words on his screen, such as Claude Code's "run /login to renew" notice
+  after a restart, raise nothing.
 - **The liveness check of his session** (every 15 minutes since 0.21.0; it was hourly): the App
   hands his session one fixed line on his Discord channel and he must answer it with a fixed reply.
   It shows his session takes a turn. It never reaches Discord or you, and costs a few short turns of

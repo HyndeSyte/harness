@@ -176,6 +176,9 @@ describe("round 1: a quiet alarm falls back to Home Assistant when his bot misse
   });
 });
 
+// His sign-in file as watch.sh asks for it (c1/signin-facts.ts state), in a stand-in's words.
+function signinFile(opt: string, line: string) { mkdirSync(join(opt, "c1"), { recursive: true }); writeFileSync(join(opt, "c1", "signin-facts.ts"), `console.log(${JSON.stringify(line)});\n`); }
+
 describe("round 1: one sign-in alarm, told once", () => {
   const RUN = readFileSync(join(import.meta.dir, "..", "rootfs", "etc", "services.d", "cain", "run"), "utf8");
   // The run script's own handling of the mark, as it stands, with /data moved to the test's folder.
@@ -186,17 +189,18 @@ describe("round 1: one sign-in alarm, told once", () => {
     return Bun.spawnSync(["bash", "-c", `state=${state}\n${block}`]).exitCode;
   };
   // watch.sh once, with his screen at a login menu: the real screen readers, a stand-in tmux and notice.sh.
-  const watch = (d: string) => {
+  const watch = (d: string, file = "out - the sign-in ended", screen = "Welcome to Claude Code\n Select login method:") => {
     const opt = join(d, "wopt"), bin = join(d, "wbin");
     if (!existsSync(opt)) {
       mkdirSync(opt); mkdirSync(bin);
       writeFileSync(join(bin, "tmux"), '#!/bin/bash\nif [ "$2" = display ]; then case "$*" in *pane_pid*) echo 4242 ;; *) echo 120 ;; esac; exit 0; fi\nif [ "$2" = capture-pane ]; then printf "%s\\n" "$STUB_SCREEN"; exit 0; fi\nexit 0\n', { mode: 0o755 });
       writeFileSync(join(opt, "notice.sh"), `#!/bin/bash\necho "$*" >> "${d}/watch-notice"\n`, { mode: 0o755 });
     }
+    signinFile(opt, file);
     const env = { ...process.env, PATH: [bin, process.env.PATH ?? ""].join(process.platform === "win32" ? ";" : ":"), WATCH_OPT: opt, TYPING_SH: join(CAIN, "typing.sh"),
       PROMPT_STATE: join(CAIN, "prompt-state.sh"), WATCH_DIR: join(d, "watch"), RELAY_QUEUE: join(d, "queue"), CHECKIN_DIR: join(d, "done"),
       CHECKIN_DELIVERED: join(d, "delivered"), CHECKIN_TRY: join(d, "try"), WATCH_NOW: "9000000", WATCH_HM: "0300", WATCH_DAY: "2026-12-06",
-      WATCH_ODD_S: "0", WATCH_ALERTED: join(d, "alerted-login"), STUB_SCREEN: "Welcome to Claude Code\n Select login method:" };
+      WATCH_ODD_S: "0", WATCH_ALERTED: join(d, "alerted-login"), STUB_SCREEN: screen };
     delete (env as Record<string, string | undefined>).CAIN_AS;
     expect(Bun.spawnSync(["bash", join(CAIN, "watch.sh")], { env }).exitCode).toBe(0);
     return existsSync(join(d, "watch-notice")) ? readFileSync(join(d, "watch-notice"), "utf8").split("\n").filter(Boolean) : [];
@@ -227,6 +231,11 @@ describe("round 1: one sign-in alarm, told once", () => {
     expect(existsSync(join(w.d, "alerted-login"))).toBe(false);
     expect(watch(w.d)).toEqual(["tell signin for 0 minutes"]);
   });
+  test("watch.sh's fallback never calls it a sign-out unless the sign-in file does: it says what his screen shows", () => {
+    for (const f of ["ok 1799000000 signed in", "unread - the sign-in file couldn't be read", ""])
+      expect(watch(world({ ha: false }).d, f)).toEqual(["tell stalled his screen has shown a sign-in for 0 minutes, though his sign-in file doesn't say he is signed out"]);
+    expect(watch(world({ ha: false }).d, "", "Your login expires in 3 days · run /login to renew")).toEqual(["tell stalled his screen has shown something the App doesn't know for 0 minutes"]);
+  }, 30_000);
 });
 
 describe("round 1: notice.sh say pushes unless its caller says quiet", () => {
@@ -418,24 +427,38 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
   };
   // The probe's pass, with nothing kept before it (no probe folder, no notice state, no mark): his screen as
   // the run script just read it, and notice.sh for real with stand-ins for his bot and Home Assistant.
-  async function probeOnce(screen: string, o: { bot?: "ok" | "none"; ha?: boolean } = {}) {
+  // Two passes, 10 minutes apart: the liveness check asked, then left unanswered.
+  async function probeOnce(screen: string, o: { bot?: "ok" | "none"; ha?: boolean } = {}, out = true) {
     const { paths, runPass } = await import("../rootfs/opt/cain/probe/main.ts");
     const { screenOf } = await import("../rootfs/opt/cain/probe/core.ts");
     const w = world(o);
     const now = Math.floor(Date.now() / 1000);
     writeFileSync(join(w.d, "delivered"), `${now - 600}\n`);
-    writeFileSync(join(w.d, "gw"), `connected ${now - 20}\n`);
     const p = paths({ PROBE_DIR: join(w.d, "probe"), PROBE_RUN: join(w.d, "run"), CHECKIN_DELIVERED: join(w.d, "delivered"), PROBE_GATEWAY: join(w.d, "gw") });
     const notices: string[][] = [];
     const view = { capture: screen, prompt: "other" };
     for (const f of ["probe", "run", "c1", "alerted-login"]) expect([f, existsSync(join(w.d, f))]).toEqual([f, false]);   // no precondition kept
-    const r = await runPass({ p, now, tz: "America/New_York", mode: "own", plugin: () => true, tmux: () => true, screen: () => screenOf(view.capture, view.prompt),
-      view: () => view, ping: async () => true, notice: (...a: string[]) => { notices.push(a); return w.run(...a).exitCode ?? 1; } });
+    const once = (at: number) => {
+      writeFileSync(join(w.d, "gw"), `connected ${at - 20}\n`);
+      return runPass({ p, now: at, tz: "America/New_York", mode: "own", plugin: () => true, tmux: () => true, screen: () => screenOf(view.capture, view.prompt), view: () => view,
+        signin: () => out ? { state: "out", end: null, why: "the sign-in ended" } : { state: "ok", end: now + 60 * 86400, why: "signed in" },
+        ping: async () => true, notice: (...a: string[]) => { notices.push(a); return w.run(...a).exitCode ?? 1; } });
+    };
+    await once(now);
+    expect(notices).toEqual([]);                                                     // his screen's words alone tell nothing
+    const r = await once(now + 600);
     return { w, r, notices };
   }
   const SCREENS = ["Invalid API key · Please run /login", "OAuth token has expired. Please obtain a new token or run /login",
     "API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\"}}", "Not logged in · Please run /login"];
-  test("every screen the run script calls login_needed: the probe raises needs-signin, his bot has it, and the told mark is set", async () => {
+  test("the run script doesn't call the renewal notice a sign-out", () => {
+    expect(runState("some earlier output\nYour login expires in 3 days · run /login to renew\n")).not.toBe("login_needed");
+  });
+  test("the same screen with a good sign-in file raises no sign-in alarm", async () => {
+    const { notices } = await probeOnce(`${SCREENS[0]}\n`, { ha: false }, false);
+    expect(notices.filter((n) => /signin/.test(n[1]))).toEqual([]);
+  });
+  test("every screen the run script calls login_needed, his sign-in file signed out and a check unanswered: needs-signin, his bot has it, and the told mark is set", async () => {
     for (const s of SCREENS) {
       expect([s, runState(`some earlier output\n${s}\n`)]).toEqual([s, "login_needed"]);
       const { w, r, notices } = await probeOnce(`some earlier output\n${s}\n`, { ha: false });
@@ -457,6 +480,7 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
     mkdirSync(opt); mkdirSync(bin);
     writeFileSync(join(bin, "tmux"), '#!/bin/bash\nif [ "$2" = display ]; then case "$*" in *pane_pid*) echo 4242 ;; *) echo 120 ;; esac; exit 0; fi\nif [ "$2" = capture-pane ]; then printf "%s\\n" "$STUB_SCREEN"; exit 0; fi\nexit 0\n', { mode: 0o755 });
     writeFileSync(join(opt, "notice.sh"), `#!/bin/bash\necho "$*" >> "${d}/watch-notice"\n`, { mode: 0o755 });
+    signinFile(opt, "out - the sign-in ended");
     const screen = `some earlier output\n${SCREENS[1]}\n`;
     expect(runState(screen)).toBe("login_needed");
     const env = { ...process.env, PATH: [bin, process.env.PATH ?? ""].join(":"), WATCH_OPT: opt, TYPING_SH: join(CAIN, "typing.sh"),
