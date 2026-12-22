@@ -32,8 +32,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
-               handover, policy, provenance, render, rules, scrub, vault, waiting, watch)
+from . import (approvals, callbacks, choices, commands, corrections, daily, effects, ingress_filter, integrity,
+               migrate, handover, policy, provenance, render, rules, scrub, vault, waiting, watch)
 from .calendar_change import CalendarChange
 from .chat import Decision, Incoming
 from .config import Config
@@ -3420,32 +3420,49 @@ class Controller:
                 return
             job_id = row["id"]
             self.ledger.set_meta(f"job_origin:{job_id}", json.dumps(origin))   # how many after it, now
-            if params is not None and not self._change_again(job_id, params):
-                st = (self.ledger.job(job_id) or {"state": ""})["state"]
-                h.finish("already", "That message's request was already taken ("
-                         + {"proposed": "its card is waiting for his choice", "approved": "it's being done",
-                            "executed": "it's done"}.get(st, "it isn't open to change") + "). Nothing more was done.")
+            told = self._change_again(job_id, params) if params is not None else None
+            if told is not None:
+                h.finish(*told)
                 return
             if note:
                 self._note_for_question(job_id, note, flags)
         h.job = render.short(job_id)                       # for the log only
         self._handover_jobs.setdefault(job_id, []).append(h)
 
-    def _change_again(self, job_id: str, params: dict) -> bool:
-        """0.28.0: a second handover for the same message with a change Cain built anew (say, the day once he named it,
-        after he was asked which event): it runs in place when the request is waiting on a question, was answered or
-        refused in words, or failed. Never beside a card or a change being done. Whether it was taken."""
-        job = self.ledger.job(job_id)
-        if job is None or job["state"] not in ("needs_clarification", "answered", "no_action", "failed", "cancelled"):
-            return False
+    def _change_again(self, job_id: str, params: dict) -> tuple[str, str] | None:
+        """0.28.0: a second handover for the same message with a change Cain built anew: (status, words) when nothing
+        is started, or None once it's taken. A message whose request ended in a question, an answer, a refusal or a
+        failure runs again in place, as it did. One whose change is done gets a request of its own for
+        what is different, linked to the message (corrections.judge says what that is), so the first is never
+        reopened and each has its receipt and its undo. Taken in one transaction, so a restart neither loses nor
+        doubles it."""
+        got = corrections.judge(self.ledger, self.calendar_change.in_flight, job_id, params,
+                                answering=job_id in self._handover_jobs)
+        if got.status:
+            return got.status, got.words
+        job, family = self.ledger.job(job_id), corrections.family(self.ledger, job_id)
         with self.ledger.tx() as db:
-            self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
-            self.ledger.transition(job_id, "received", db=db)
-            db.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"clarify_due:{job_id}", f"job_scope_note:{job_id}"))
+            if got.lead:
+                target = got.lead
+                self.ledger.transition(target, "received", db=db)
+            else:
+                target = self.ledger.made_job(job["chat_id"], self.ledger.job_text(job_id), kind="message", db=db,
+                                              reply_to=job["reply_to_message_id"], created_at=job["created_at"],
+                                              state="received")
+                self.ledger.set_meta(f"job_parent:{target}", job_id, db)
+                self.ledger.set_meta(f"job_parts:{job_id}", json.dumps([*family[1:], target]), db)
+                self.ledger.set_meta(f"job_flags:{target}", self.ledger.get_meta(f"job_flags:{job_id}") or "[]", db)
+                self.ledger.set_meta(f"job_rerun:{job_id}", target, db)      # the one that answers for the message
+            self.ledger.set_meta(f"job_change:{target}", json.dumps({**params, "changes": got.left}), db)
+            db.execute("DELETE FROM meta WHERE key=?", (f"clarify_due:{target}",))
+            for jid in family:                       # what an earlier answer said of its scope was said then
+                db.execute("DELETE FROM meta WHERE key=?", (f"job_scope_note:{jid}",))
+            if got.notes:
+                self.ledger.set_meta(f"job_scope_note:{job_id}", json.dumps(got.notes), db)
             self.ledger.set_meta(f"job_rerun_after:{job_id}", str(db.execute(
-                "SELECT COALESCE(MAX(id), 0) FROM outbox WHERE job_id=?", (job_id,)).fetchone()[0]), db)
-            self.ledger.event("job_change_again", {"job": job_id}, db=db)
-        return True
+                "SELECT COALESCE(MAX(id), 0) FROM outbox").fetchone()[0]), db)
+            self.ledger.event("job_change_again", {"job": target}, db=db)
+        return None
 
     def _undo_handover(self, h, asked_in: str) -> None:
         """0.28.0: "undo that", said to Cain: the last change of his still open to undo, or the newest one made from
