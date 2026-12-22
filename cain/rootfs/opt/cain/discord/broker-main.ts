@@ -186,6 +186,7 @@ function connection(sock: Socket): void {
     setTimer: (ms, f) => setTimeout(f, ms),
     clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
     probeAnswered: (ask) => probeMark("answered", (now) => answerMark(ask, now)),
+    probeLook: probeAsk,
     heard: () => probeMark("heard"),
     // A restarted server that refused the replayed handshake, or didn't answer it: the channel isn't
     // whole, so the state says server-down from the first stop of this streak, and the run script's

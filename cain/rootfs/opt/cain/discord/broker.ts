@@ -28,9 +28,10 @@
 // refusal. Limits: 12 MB a line (8 MB of attachments), 32 calls in flight, 60 s a call, 20 bad
 // frames. A call that may have done something (a send, an edit, a reaction, a download) and
 // never got its answer is told its outcome is unknown, never "send it again".
-import { chownSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomInt } from "node:crypto";
+import { chownSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { askTime, checkId, PROBE_CHAT, PROBE_LINE, PROBE_REPLY } from "../probe/core";
+import { askTime, PROBE_CHAT, PROBE_LINE, PROBE_REPLY } from "../probe/core";
 
 export const MAX_LINE = 12 * 1024 * 1024;
 export const MAX_PENDING = 32;
@@ -86,6 +87,7 @@ export interface BrokerDeps {
   setTimer?: (ms: number, f: () => void) => unknown;
   clearTimer?: (t: unknown) => void;
   probeAnswered?: (ask: number) => void;               // his session gave the liveness check's fixed answer, for this ask
+  probeLook?: () => void;                              // hand over an ask that waits, before an answer is judged
   heard?: () => void;                                  // a message of the owner's came in for his session (its time only)
   // A restarted server refused the broker's replayed handshake, or didn't answer it in REINIT_MS
   // (Cain 0.15.0, second round): the server isn't whole, so the run script's watchdog must act.
@@ -149,17 +151,19 @@ export class BrokerSession {
   private reinitId: string | null = null;              // the broker's own initialize to a restarted server
   private reinitTimer: unknown = undefined;
   private serverUp = true;                             // false from a server's stop until the new one took the handshake
-  private check: number | null = null;                 // the newest liveness check handed here, by its ask's time
+  // The newest liveness check handed here: its id, the ask it answers for, and whether its answer was kept.
+  private check: { id: string; ask: number; done: boolean } | null = null;
   constructor(private d: BrokerDeps) {}
 
-  // The liveness check's line, handed to his session as a message of his channel, its id the ask's own
-  // (checkId), once each, even if its ask file can't be taken off. false when there is no session to hand it to yet.
+  // The liveness check's line, handed to his session as a message of his channel. Its id is made up here (zeros first,
+  // as no Discord id), never read from a clock, so no two checks share one. It answers for any earlier ask still open
+  // too, whichever time is later: asked in this order, whatever the clock did. false: no session to hand it to yet.
   probe(ask: number): boolean {
     if (this.closed || !this.ready) return false;
-    if (this.check === ask) return true;
-    this.check = ask;
+    const open = this.check && !this.check.done ? this.check.ask : 0;
+    this.check = { id: `0000000${randomInt(1e9, 1e10)}`, ask: Math.max(ask, open), done: false };
     this.d.toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/claude/channel", params: { content: PROBE_LINE,
-      meta: { chat_id: PROBE_CHAT, message_id: checkId(ask), user: "cain-app-probe", user_id: PROBE_CHAT, ts: new Date().toISOString() } } }));
+      meta: { chat_id: PROBE_CHAT, message_id: this.check.id, user: "cain-app-probe", user_id: PROBE_CHAT, ts: new Date().toISOString() } } }));
     this.d.log("handed his session the liveness check");
     return true;
   }
@@ -276,15 +280,23 @@ export class BrokerSession {
     let args = checked.args;
     // The liveness check's chat: answered here, never sent on. Only the fixed answer to the newest check counts.
     if (String(args.chat_id ?? args.channel ?? "") === PROBE_CHAT) {
+      try { this.d.probeLook?.(); } catch (e) { this.d.log(`couldn't look for a newer liveness check: ${String(e).slice(0, 80)}`); }
       const newest = this.check;
       if (newest !== null && name === "reply" && String(args.text ?? "").trim() === PROBE_REPLY
-        && String(args.reply_to ?? "") === checkId(newest) && args.files_data === undefined) {
-        try { this.d.probeAnswered?.(newest); } catch (e) { this.d.log(`couldn't keep the liveness check's answer: ${String(e).slice(0, 80)}`); }
-        this.d.log("his session answered the liveness check");
+        && String(args.reply_to ?? "") === newest.id && args.files_data === undefined) {
+        // Kept once: a second answer to it moves nothing. One that couldn't be kept is asked for again, never "sent".
+        if (!newest.done) {
+          try { this.d.probeAnswered?.(newest.ask); } catch (e) {
+            this.d.log(`couldn't keep the liveness check's answer: ${String(e).slice(0, 80)}`);
+            return void this.d.toClient(toolError(m.id, "reply failed: your App couldn't keep this answer. Send exactly the same reply once more"));
+          }
+          newest.done = true;
+          this.d.log("his session answered the liveness check");
+        }
         return void this.d.toClient(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "sent" }] } }));
       }
       const why = newest === null ? "and none is waiting in this session, so there is nothing to answer"
-        : `and takes only a reply with the text "${PROBE_REPLY}" and reply_to "${checkId(newest)}", the newest check. Send exactly that now`;
+        : `and takes only a reply with the text "${PROBE_REPLY}" and reply_to "${newest.id}", the newest check. Send exactly that now`;
       return void this.d.toClient(toolError(m.id, `${name} failed: this chat is your App's liveness check, ${why}`));
     }
     const p: Pending = { method: "tools/call", tool: name };
@@ -394,15 +406,16 @@ export class BrokerSession {
   }
 }
 
-// The probe's ask file: its check handed over (hand), then the file taken off, only while it still holds the ask
-// handed over: one written meanwhile is put back for the next look, unless a newer one is there already.
+// The probe's ask file: its check handed over (hand), then the file taken off by a rename, so an ask written
+// meanwhile is either still there for the next look or in what was taken, and then handed over at once.
 export function handAsk(file: string, hand: (ask: number) => boolean): void {
   const read = (p: string) => { try { return askTime(readFileSync(p, "utf8")); } catch { return null; } };
   const ask = read(file);
   if (ask === null || !hand(ask)) return;
   const taken = `${file}.taken`;
   try { renameSync(file, taken); } catch { return; }
-  if (read(taken) !== ask) { try { linkSync(taken, file); } catch { /* a newer one is there */ } }
+  const newer = read(taken);
+  if (newer !== null && newer !== ask) hand(newer);
   rmSync(taken, { force: true });
 }
 

@@ -60,7 +60,7 @@ import { dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
 import {
-  afterStart, alarmFor, askDue, bootKind, checkAnswered, readAnswer, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
+  afterStart, alarmFor, askDue, askTime, bootKind, checkAnswered, readAnswer, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
   parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
@@ -397,10 +397,14 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     const raised = readStuck(p).raised !== undefined;
     if (askDue(h, now, raised || !excused, raised ? null : num(p.heard))) {
       try {
-        io.write(p.ask, `${now} ${PROBE_LINE.length}\n`);
+        // An ask still waiting that is a little newer than this pass's clock is the install's own (probe/keeper.ts,
+        // which waits for its own time or later): never put an older one over it; this pass waits on it too.
+        const waiting = askTime(text(p.ask)) ?? 0;
+        const at = waiting > now && waiting - now <= PASS_EVERY_S ? waiting : now;
+        if (at === now) io.write(p.ask, `${now} ${PROBE_LINE.length}\n`);
         io.rm(p.answered);
         if (h.deferred !== undefined) log(`the liveness check went in after waiting ${Math.floor((now - h.deferred) / 60)} minutes`);
-        h.asked = now; delete h.answered; delete h.deferred;
+        h.asked = at; delete h.answered; delete h.deferred;
       } catch (e) { if (e instanceof FolderTampered) throw e; log(`couldn't ask the liveness check: ${String(e).slice(0, 80)}`); }
     } else if (clockDue(h, now) && h.deferred === undefined) h.deferred = now;
     if (hourlyState(h, now, screen === "working") === "timeout" && h.timedOut !== h.asked) { h.timedOut = h.asked; log("he didn't answer the liveness check of his session"); }
@@ -664,6 +668,8 @@ function takeOnce(p: Paths, now: number, mem: string, mode: string, io: TakeIO, 
   const st = readStuck(p);
   if (st.raised !== "frozen" || st.told !== false || st.freshRun !== run || st.freshPass !== pass) return aside("no quiet stop asks for it");
   const h = json<Hourly>(p.hourly) ?? {};
+  // By the time of the answer, whichever check it names: any answer since the mark is a turn he took since, so he isn't
+  // stuck and his run isn't ended. It heals nothing by itself: the stop still clears as stopJudge says.
   if (Math.max(readAnswer(text(p.answered))?.at ?? 0, h.answered ?? 0) >= t) return aside("he answered since");
   // His transcript and his screen, live: anything moving or waiting on him declines the take.
   const live = (n: number): string | null => {

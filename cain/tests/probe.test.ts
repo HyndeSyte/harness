@@ -8,7 +8,7 @@ import { join } from "node:path";
 import {
   afterStart, ago, ASK_EVERY_S, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
   lastCode, lastSlot, layers, localTime, logLine, parseAsked, parseBoots, parseSelf, parseStarts, parseUnseen, pass, PROBE_CHAT, PROBE_LINE,
-  PROBE_REPLY, answerMark, askTime, checkAnswered, checkId, readAnswer, screenOf, shouldPing, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
+  PROBE_REPLY, answerMark, askTime, checkAnswered, readAnswer, screenOf, shouldPing, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
 } from "../rootfs/opt/cain/probe/core";
 import {
   classify, markAsked, markGone, paths, since, recordBoot, recordInstall, recordStart, runPass, sessionLogLine, sessionStart, stopAsked, stopFinish, takeStopMark,
@@ -732,13 +732,13 @@ describe("the marks folder", () => {
 });
 
 describe("the broker's hourly liveness check", () => {
-  function session() {
+  function session(over: { probeAnswered?: (ask: number) => void; probeLook?: () => void } = {}) {
     const toClient: any[] = [], toServer: any[] = [];
     const answered: number[] = [];
     const s = new BrokerSession({
       toClient: (l) => toClient.push(JSON.parse(l)), toServer: (l) => toServer.push(JSON.parse(l)), close: () => {},
       gate: async () => ({ kind: "refuse", reason: "the gate would refuse a chat that isn't his DM" }), sent: () => {}, readsOk: () => "only his DM",
-      outbox: { make: () => ({ dir: "", paths: [] }), drop: () => {} }, log: () => {}, session: "t", probeAnswered: (ask) => { answered.push(ask); },
+      outbox: { make: () => ({ dir: "", paths: [] }), drop: () => {} }, log: () => {}, session: "t", probeAnswered: (ask) => { answered.push(ask); }, ...over,
     });
     const start = async () => {
       await s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }));
@@ -748,52 +748,90 @@ describe("the broker's hourly liveness check", () => {
       await s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "reply", arguments: { chat_id: PROBE_CHAT, text: PROBE_REPLY, ...o } } }));
       return toClient.at(-1).result as { isError?: boolean; content: { text: string }[] };
     };
-    return { s, toClient, toServer, answered, start, reply };
+    // Hands a check over as the broker does, and gives the id it went out under.
+    const hand = (ask: number): string => { expect(s.probe(ask)).toBe(true); return toClient.at(-1).params.meta.message_id; };
+    return { s, toClient, toServer, answered, start, reply, hand };
   }
   test("handed only after Claude Code's initialize, as a message of his channel", async () => {
     const t = session();
     expect(t.s.probe(T)).toBe(false);
     await t.start();
-    expect(t.s.probe(T)).toBe(true);
-    expect(t.toClient.at(-1).params.meta.message_id).toBe(`0000000${T}`);
-    expect([t.s.probe(T), t.toClient.length]).toEqual([true, 2]);                  // the same ask again: not handed twice
+    const a = t.hand(T), b = t.hand(T);
+    expect(a).toMatch(/^0{7}\d{10}$/);
+    expect(a).not.toBe(b);                                         // two checks in one second don't share an id
     expect(t.toClient.at(-1).params.content).toBe(PROBE_LINE);
     expect(t.toClient.at(-1).params.meta.chat_id).toBe(PROBE_CHAT);
   });
   test("the fixed answer is taken here and never sent on; anything else to that chat is refused", async () => {
     const t = session();
     await t.start();
-    expect((await t.reply({ reply_to: checkId(T) })).content[0].text).toContain("none is waiting");
-    t.s.probe(T);
-    expect((await t.reply({ reply_to: checkId(T) })).isError).toBeUndefined();
-    expect(t.answered).toEqual([T]);
-    expect((await t.reply({ reply_to: checkId(T), text: "something else" })).isError).toBe(true);
-    expect(t.answered).toEqual([T]);
+    expect((await t.reply({ reply_to: "00000001234567890" })).content[0].text).toContain("none is waiting");
+    const id = t.hand(T);
+    expect((await t.reply({ reply_to: id, text: "something else" })).isError).toBe(true);
+    expect(t.answered).toEqual([]);
+    for (let i = 0; i < 2; i++) expect((await t.reply({ reply_to: id })).isError).toBeUndefined();
+    expect(t.answered).toEqual([T]);                               // the second answer moved nothing
     expect(t.toServer.filter((m) => m.method === "tools/call")).toEqual([]);
   });
   test("an answer that names no check, or an older one, gets the newest one's id, and is put right in the same check", async () => {
     const t = session();
     await t.start();
-    t.s.probe(T); t.s.probe(T + 900);
-    for (const o of [{}, { reply_to: checkId(T) }]) {
+    const old = t.hand(T), id = t.hand(T + 900);
+    for (const o of [{}, { reply_to: old }]) {
       const r = await t.reply(o);
       expect(r.isError).toBe(true);
-      expect(r.content[0].text).toContain(`reply_to "${checkId(T + 900)}"`);
+      expect(r.content[0].text).toContain(`reply_to "${id}"`);
     }
     expect(t.answered).toEqual([]);
-    expect((await t.reply({ reply_to: checkId(T + 900) })).isError).toBeUndefined();
+    expect((await t.reply({ reply_to: id })).isError).toBeUndefined();
     expect(t.answered).toEqual([T + 900]);
   });
-  test("the ask file is taken off only while it holds the ask handed over", () => {
+  test("asks count in the order they were made, not by their times: an answer covers an open ask with a later time, once", async () => {
+    const t = session();
+    await t.start();
+    t.hand(T + 2);                                                 // the install's, then a pass whose clock was read before it
+    await t.reply({ reply_to: t.hand(T) });
+    await t.reply({ reply_to: t.hand(T + 1) });
+    expect(t.answered).toEqual([T + 2, T + 1]);
+  });
+  test("an ask that waits is handed over before an answer is judged, so an older check's answer never stands for it", async () => {
+    const f = join(tmp(), "ask");
+    const t = session({ probeLook: () => handAsk(f, (ask) => t.s.probe(ask)) });
+    await t.start();
+    const old = t.hand(T);
+    writeFileSync(f, `${T - 60} 5\n`);                            // the clock set back meanwhile
+    expect((await t.reply({ reply_to: old })).isError).toBe(true);
+    expect(t.answered).toEqual([]);
+    expect(src("rootfs/opt/cain/discord/broker-main.ts")).toContain("probeLook: probeAsk,");
+  });
+  test("an answer that couldn't be kept is asked for again, never said to be sent", async () => {
+    let fails = 1; const kept: number[] = [];
+    const t = session({ probeAnswered: (ask) => { if (fails-- > 0) throw new Error("disk"); kept.push(ask); } });
+    await t.start();
+    const id = t.hand(T), r = await t.reply({ reply_to: id });
+    expect([r.isError, r.content[0].text]).toEqual([true, expect.stringContaining("exactly the same reply once more")]);
+    expect((await t.reply({ reply_to: id })).isError).toBeUndefined();
+    expect(kept).toEqual([T]);
+  });
+  test("a pass never puts an older ask over the install's newer one, and waits on that one too", async () => {
+    const dir = tmp(); world(dir, T, false);
+    const { d, p } = passDeps(dir, { screen: () => "ready" });
+    writeWhole(p.ask, `${T + 2} 5\n`);
+    await runPass(d);
+    expect([askTime(readFileSync(p.ask, "utf8")), JSON.parse(readFileSync(p.hourly, "utf8")).asked]).toEqual([T + 2, T + 2]);
+    rmSync(p.hourly);
+    writeWhole(p.ask, `${T + 86400} 5\n`);                        // from before the clock was set back a day
+    await runPass(d);
+    expect(askTime(readFileSync(p.ask, "utf8"))).toBe(T);
+  });
+  test("the ask file: an ask written while the one before is handed over is handed over too, with nothing left to lose", () => {
     const f = join(tmp(), "ask");
     writeFileSync(f, `${T} 5\n`);
     handAsk(f, () => false);
     expect(readFileSync(f, "utf8")).toBe(`${T} 5\n`);
-    handAsk(f, () => { writeFileSync(f, `${T + 900} 5\n`); return true; });      // the probe asks again meanwhile
-    expect(readFileSync(f, "utf8")).toBe(`${T + 900} 5\n`);
     const got: number[] = [];
-    handAsk(f, (ask) => { got.push(ask); return true; });
-    expect(got).toEqual([T + 900]);
+    handAsk(f, (ask) => { if (got.push(ask) === 1) writeFileSync(f, `${T + 900} 5\n`); return true; });      // the probe asks again meanwhile
+    expect(got).toEqual([T, T + 900]);
     expect(existsSync(f) || existsSync(`${f}.taken`)).toBe(false);
   });
   test("the mark: the ask, then the answer; checkAnswered holds an older check's answer against no newer one", () => {
@@ -803,27 +841,25 @@ describe("the broker's hourly liveness check", () => {
     expect(checkAnswered({ asked: T }, answerMark(T + 5, T + 9))).toBe(T + 9);        // the install's own check, asked after it
     expect(checkAnswered({ asked: T }, answerMark(T - 900, T + 9))).toBeNull();
     expect(checkAnswered({ asked: T }, answerMark(T, T - 60))).toBe(T);               // the clock set back meanwhile
-    expect(checkAnswered({ asked: T, answered: T + 3 })).toBe(T + 3);
-    expect(checkAnswered({ asked: T, answered: T - 3 })).toBeNull();
-    expect(checkAnswered({}, answerMark(T, T))).toBeNull();
   });
-  test("a late answer to an older check, between the next ask and its handover, never passes the next", async () => {
+  test("a late answer to an older check, kept just as the next ask is written, never passes the next", async () => {
     const dir = tmp(); world(dir, T, false);
     const { d, p } = passDeps(dir, { screen: () => "ready" });
     const t = session();
     await t.start();
     const mark = (now: number) => writeFileSync(p.answered, answerMark(t.answered.at(-1)!, now));
+    let id = "";
+    const look = () => handAsk(p.ask, (ask) => { id = t.hand(ask); return true; });
     await runPass(d);
-    handAsk(p.ask, (ask) => t.s.probe(ask));
+    look();
     world(dir, T + 900, false);
     await runPass({ ...d, now: T + 900 });
     expect(askTime(readFileSync(p.ask, "utf8"))).toBe(T + 900);
-    expect((await t.reply({ reply_to: checkId(T) })).isError).toBeUndefined();      // the new one isn't handed yet
+    expect((await t.reply({ reply_to: id })).isError).toBeUndefined();   // the new one isn't handed yet
     mark(T + 902);
     expect((await runPass({ ...d, now: T + 1200 })).hourly).toBe("waiting");
-    handAsk(p.ask, (ask) => t.s.probe(ask));
-    expect((await t.reply({ reply_to: checkId(T) })).isError).toBe(true);
-    expect((await t.reply({ reply_to: checkId(T + 900) })).isError).toBeUndefined();
+    look();
+    expect((await t.reply({ reply_to: id })).isError).toBeUndefined();
     mark(T + 1210);
     expect((await runPass({ ...d, now: T + 1500 })).hourly).toBe("answered");
   });

@@ -81,9 +81,8 @@ export const CHECKIN_SLOTS = ["0710", "1230", "1730"];
 export const PROBE_CHAT = "000000000000000000";
 export const PROBE_REPLY = "probe answered";
 export const PROBE_LINE = `The liveness check from your App, not from Dane: answer at once with the reply tool, chat_id ${PROBE_CHAT}, text exactly "${PROBE_REPLY}", reply_to set to this message's message_id, and nothing else. Nothing to tell him.`;
-// Each check is named by the time of its ask (the ask file's first field, in seconds), padded to a message id no
-// Discord message has. The answer names its check, so a late answer to an older check never counts for a newer one.
-export const checkId = (ask: number): string => String(ask).padStart(17, "0");
+// Each check goes out under its own message id (discord/broker.ts), and the answer names it, so a late answer to an
+// older check never counts for a newer one. The ask file's first field is the time of the ask, in seconds.
 const firstTwo = (file: string | null) => (file ?? "").trim().split(/\s+/).slice(0, 2).map((x) => (/^\d{1,12}$/.test(x) ? Number(x) : 0));
 export function askTime(file: string | null): number | null { return firstTwo(file)[0] || null; }
 // The broker's answered mark: "<time of the ask> <time of the answer>". probe/keeper.ts reads the first field alone.
