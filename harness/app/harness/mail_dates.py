@@ -1418,7 +1418,8 @@ class MailDates:
             if day < today or self._already(row) or non_event(row["what"]):
                 if row["batch"] == MOVE_OK:       # he tapped Apply: never dropped without a word
                     self._move_asked(address, row, day, "its new day passed before Google took the change"
-                                     if day < today else "it's already on your calendar that day")
+                                     if day < today else "it's already on your calendar that day"
+                                     if self._already(row) else "it reads as something that isn't happening")
                 else:
                     self._set(row["key"], "skipped")
                 continue
@@ -1569,17 +1570,18 @@ class MailDates:
 
         After any answer but a clear yes the note is looked at. Still that version: nothing landed and nobody touched
         it, so it is tried again for RETRY_FOR, then he is told nothing moved, or at once when a try can't work (a 400,
-        or `over`: why it can't be made any more). Any other version, or the note gone: what happened isn't known, so
-        nothing is written again and he is told what his calendar shows. `over` is saved: the note is only read then."""
+        or `over`: why it can't be made any more). Any other version that shows the new title on the new day and time: it
+        is recorded as moved, like a clear yes. Any other, or the note gone: what happened isn't known, so nothing is
+        written again and he is told what his calendar shows. `over` is saved: the note is only read then."""
         try:
             asked = json.loads(self.ledger.get_meta(f"{MOVE_ASKED}{row['key']}") or "{}")
         except ValueError:
             asked = {}
         asked = asked if isinstance(asked, dict) else {}
         now, tried = self.ledger.now(), _when(asked.get("tried"))
-        if tried is not None and now - tried < READ_EVERY:
+        if tried is not None and tried <= now < tried + READ_EVERY:      # one later than now: the clock was set back
             return False
-        since = _when(asked.get("since")) or now
+        since = min(_when(asked.get("since")) or now, now)
         old = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (asked.get("old") or "",)).fetchone()
         if old is None or old["state"] != "live" or not asked.get("etag"):
             over = over or "I no longer keep the entry its card named"
@@ -1599,16 +1601,22 @@ class MailDates:
             if out.status == 400:
                 over = "Google didn't take the change"
                 save()
-        state, e = self.google.look(address, old["event_id"]) if old is not None else ("unknown", None)
+        state, e = self.google.look(address, old["event_id"]) if old is not None else ("none", None)
         named = title(Found(row["what"], day, row["kind"]))
-        if state == "unknown":
-            if old is not None and now - since < RETRY_FOR:
+        if state == "none":
+            said = f"I didn't move “{named}”: {over}."
+        elif state == "unknown":
+            if now - since < RETRY_FOR:
                 return False
             said = f"I couldn't check whether “{named}” moved to {day:%a %b} {day.day}."
         elif state == "ok" and e.get("status") != "cancelled" and asked.get("etag") and e.get("etag") == asked["etag"]:
             if not over:
                 return False
             said = f"Nothing moved for “{named}”: {over}."
+        elif state == "ok" and e.get("status") != "cancelled" and old["state"] == "live" \
+                and e.get("summary") == named and google_cal.note_placed(e, day, self._start_at(row, day)):
+            self._record_move(row, day, old)
+            return True
         else:
             said = f"About moving “{named}” to {day:%a %b} {day.day}: {imip.shown(e, self.tz)}"
         with self.ledger.tx() as db:
@@ -1618,18 +1626,26 @@ class MailDates:
                 self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(render.escape(said)))
         return False
 
-    def _write_move(self, address: str, row, day: date, old, etag: str) -> google_cal.Outcome:
-        """The note `old` moved to `day` as this email says, guarded by `etag`."""
+    def _new_look(self, row, day: date, old) -> tuple[datetime | None, bool, str]:
+        """(start, busy, place) the note `old` takes from this email."""
         start = self._start_at(row, day)
         busy = self._real(row) and start is not None
-        place = (self._place_for(row) or old["shown"]) if busy else ""
+        return start, busy, (self._place_for(row) or old["shown"]) if busy else ""
+
+    def _write_move(self, address: str, row, day: date, old, etag: str) -> google_cal.Outcome:
+        """The note `old` moved to `day` as this email says, guarded by `etag`."""
+        start, busy, place = self._new_look(row, day, old)
         fields = {"summary": title(Found(row["what"], day, row["kind"])),
                   **google_cal.note_moved(day, start), "reminders": {"useDefault": start is not None}}
         if busy:                               # the new email's time, and its place when it has one
             fields.update(transparency="opaque", **({"location": place} if place else {}))
         out = self.google.change(address, old["event_id"], fields, etag)
-        if out.kind != "ok":
-            return out
+        if out.kind == "ok":
+            self._record_move(row, day, old)
+        return out
+
+    def _record_move(self, row, day: date, old) -> None:
+        _, busy, place = self._new_look(row, day, old)
         with self.ledger.tx() as db:
             # Its batch stays, so the Undo on the message that first told it still takes it off.
             db.execute("UPDATE mail_dates SET day=?, what=?, at=?, busy=?, shown=?, place=?, told='moved',"
@@ -1639,7 +1655,6 @@ class MailDates:
                         iso(self.ledger.now()), old["key"]))
             db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
             self.ledger.event("mail_date_moved", {"from": old["day"], "to": row["day"]}, db=db)
-        return out
 
     def _already(self, row) -> bool:
         """The same thing from two emails (an order and its shipping notice, two insurers' notes

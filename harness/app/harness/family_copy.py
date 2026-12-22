@@ -402,10 +402,11 @@ class FamilyCopy:
         any copy. Without our mark someone made it theirs. One that isn't there is written again (_add_new)."""
         on = {i.occ.uid: caldav.is_ours(i) for i in family.items}
         for row in self.ledger.db.execute("SELECT * FROM family_copies WHERE state='lost' AND hand=0").fetchall():
-            if on.get(row["uid"]) is False:
+            if row["uid"] not in on or in_flight(self.ledger, row["key"]):
+                continue                   # not there, or a calendar change holds it right now: the next read looks
+            if not on[row["uid"]]:
                 self._leave(row, "edited")
-            elif row["uid"] in on:
-                self._update(row, state="live", missing=0)
+            elif self._update(row, state="live", missing=0):
                 self._log("family_copy_added", row["key"])
 
     def _thin(self, total: int, rest: int) -> bool:
@@ -841,13 +842,15 @@ class FamilyCopy:
             log.info("family copy: %s %s %s missing=%s", r["word"], r["start"][:10], r["state"], r["missing"])
         log.info("family copy: read %d events, %d unreadable", len(family.items), family.unreadable)
 
-    def _update(self, row, **fields) -> None:
+    def _update(self, row, **fields) -> bool:
+        """Whether it was written."""
         if in_flight(self.ledger, row["key"]):
-            return                         # 0.26.3: a calendar change holds this record right now (mark_inflight)
+            return False                   # 0.26.3: a calendar change holds this record right now (mark_inflight)
         cols = ", ".join(f"{name}=?" for name in fields)
         with self.ledger.tx() as db:
             db.execute(f"UPDATE family_copies SET {cols}, updated_at=? WHERE key=?",
                        (*fields.values(), iso(self.ledger.now()), row["key"]))
+        return True
 
     def _log(self, kind: str, key: str) -> None:
         with self.ledger.tx() as db:

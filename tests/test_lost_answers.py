@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from harness import caldav, google_cal, imip, mail_dates, outward
+from harness import caldav, family_copy, google_cal, imip, mail_dates, outward
 from harness.net import HttpResponse
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
@@ -525,3 +525,23 @@ def test_an_event_at_a_copys_id_without_our_mark_is_someone_elses(copy, row):  #
         gmail_read(copy)
     assert on_family(copy) == left
     assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == "hands_off"
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_lost_copy_a_calendar_change_holds_is_neither_changed_nor_logged(copy, marked):  # noqa: F811
+    copy.icloud.drop_response_next = True
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    if not marked:
+        [path] = on_family(copy)
+        copy.icloud.seed(path, on_family(copy)[path].replace(f"{caldav.MARKER}:1\r\n", ""))
+    logged = "SELECT COUNT(*) FROM events WHERE kind IN ('family_copy_added','family_copy_left_alone')"
+    key = copy.ledger.db.execute("SELECT key FROM family_copies").fetchone()[0]
+    with copy.ledger.tx() as db:
+        family_copy.mark_inflight(copy.ledger, key, "a-change", db)
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == "lost"
+    assert copy.ledger.db.execute(logged).fetchone()[0] == 0
+    family_copy.clear_inflight(copy.ledger, key)
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == ("live" if marked else "hands_off")
+    assert copy.ledger.db.execute(logged).fetchone()[0] == 1
