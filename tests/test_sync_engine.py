@@ -695,6 +695,25 @@ def test_an_edited_block_the_roll_back_kept_gets_no_duplicate(w, monkeypatch):
     assert family_events(w.ic)[edited][1] == at(TOMORROW, 11)
 
 
+def test_a_refusal_on_each_calendar_in_one_cycle_is_told_for_its_own(w, monkeypatch, caplog):
+    classify(w, monkeypatch, {"Recital": "attend"})
+    activate(w)
+    w.ic.seed(FAMILY_PATH + "recital.ics", fam_ics("recital", "Recital", at(TOMORROW, 18), at(TOMORROW, 19)))
+    tick(w, 60)                                                     # his answer for it is in, its block isn't yet
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    w.g.fail["POST"] = 403
+    real = w.ic.request
+    monkeypatch.setattr(w.ic, "request", lambda method, url, **kw: HttpResponse(507) if method == "PUT" else
+                        real(method, url, **kw))
+    caplog.clear()
+    tick(w, 60)
+    said = dict(r.getMessage().split(" on ", 1)[1].split(": ", 1) for r in caplog.records
+                if r.getMessage().startswith("sync: create"))
+    assert "Google" in said["personal"] and "Google" not in said["family"], said
+    rows = [json.loads(r["detail"]) for r in w.ledger.db.execute("SELECT * FROM events WHERE kind='sync_write'")]
+    assert {r["cal"] for r in rows if r["state"] == "failed"} == {"personal", "family"}
+
+
 def test_a_roll_back_whose_removals_fail_holds_the_old_copiers_and_retries(w, monkeypatch):
     classify(w, monkeypatch, {})
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))

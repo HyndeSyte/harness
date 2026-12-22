@@ -468,7 +468,8 @@ class SyncEngine:
         # What hides a private event goes before every other write, on Family first: writes can stall.
         todo.sort(key=lambda o: (not o.hides, o.hides and o.cal != FAMILY))
         for op in todo:
-            writer = writers.get(op.cal)
+            cal = op.cal                        # the write's own calendar, never the last one read above
+            writer = writers.get(cal)
             if writer is None:
                 continue
             got = writer.apply(op, fence)
@@ -479,9 +480,9 @@ class SyncEngine:
                 self._odd.pop(op.key, None)         # it reads back right: an old failure stops nothing later
             if got.state in ("failed", "conflict", "unknown"):
                 failures += 1
-                log.warning("sync: %s %s on %s: %s", op.kind, op.want.role if op.want else "", op.cal, got.why)
+                log.warning("sync: %s %s on %s: %s", op.kind, op.want.role if op.want else "", cal, got.why)
             if op.kind in (CREATE, RECREATE, UPDATE, DELETE):
-                self.ledger.event("sync_write", {"cal": op.cal, "op": op.kind, "state": got.state})
+                self.ledger.event("sync_write", {"cal": cal, "op": op.kind, "state": got.state})
         if failures:
             self._raise_once(Issue("write|any", "write", "Calendar sync couldn't make some changes; "
                                     "it keeps trying.", now + WRITE_DUE))
