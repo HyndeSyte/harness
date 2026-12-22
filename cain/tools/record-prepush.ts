@@ -15,7 +15,7 @@
 //          PUBLIC_TEXT_PRIVATE_REMOTE (private remotes' whole URLs, not checked; default the record)
 //
 // Dane pushing by hand from a terminal has no session id: git push --no-verify skips it.
-import { checkPublicText, isPrivateRemote, pushRecords, pushTexts, readTerms } from "./public-text-check.ts";
+import { SIGNATURE_MATCH, checkPublicText, isPrivateRemote, pushRecords, pushTexts, readTerms, signatureHint } from "./public-text-check.ts";
 import { clone, fetch, holdsAt, sessionOf } from "./record-lib.ts";
 
 const refuse = (why: string): never => { console.error(`push refused: ${why}`); process.exit(1); };
@@ -40,8 +40,8 @@ if (termsFile === undefined) {
     if (!termsFile.trim())
       refuse("PUBLIC_TEXT_TERMS is set but empty, so it names no private-terms list and what this push makes public can't be checked. Set it to the list's path, or unset it to push without the check.");
     const texts = pushTexts(process.cwd(), url, records);
-    const found = Array.isArray(texts) ? checkPublicText(texts, readTerms(termsFile)) : [texts.error];
-    if (found.length) refuse(`what this push would make public didn't pass the privacy check: ${found.join("; ")}. Reword it with a stand-in (he, the owner, an invented name) and push again.`);
+    const terms = readTerms(termsFile), found = Array.isArray(texts) ? checkPublicText(texts, terms) : [texts.error];
+    if (found.length) refuse(`what this push would make public didn't pass the privacy check: ${found.join("; ")}. Reword it with a stand-in (he, the owner, an invented name) and push again.${signatureHint(found, Array.isArray(texts) ? texts : [], terms) ? ` ${SIGNATURE_MATCH}` : ""}`);
   }
 }
 
