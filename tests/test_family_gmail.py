@@ -134,6 +134,8 @@ class FakeGoogle:
         failure = self.fail.get(method)
         if failure == "drop":
             raise TransportError("timeout")
+        if failure == 403:
+            return HttpResponse(403, {}, b'{"error": {"errors": [{"reason": "requiredAccessLevel"}]}}')
         if failure:
             return HttpResponse(failure, {}, b"secret-looking text from google")
         if not self.shared:

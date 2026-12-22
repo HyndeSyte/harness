@@ -102,7 +102,7 @@ def _json(raw: str) -> dict:
 def _google_why(outcome) -> str:
     return {"no_key": "Google isn't set up",
             "auth": "Google refused the service account key",
-            "denied": google_cal.DENIED}.get(outcome.kind, "Google couldn't be read")
+            "denied": google_cal.DENIED}.get(outcome.kind) or outcome.why or "Google couldn't be read"
 
 
 def read_personal(google, address: str, cursor: dict, *, full: bool = False) -> Read:

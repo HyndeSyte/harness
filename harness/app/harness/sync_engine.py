@@ -437,7 +437,7 @@ class SyncEngine:
         etags = {cal: {rid: r.etag for rid, r in self.store.source(cal).items()} for cal in CALENDARS}
         report: dict = {"at": iso(now), "ops": {}, "wants": len(plan.wants)}
         writers = self._writers()
-        failures = 0
+        failures, why = 0, ""
         for cal in CALENDARS:
             wants = {k: w for k, w in plan.wants.items() if w.cal == cal}
             owned = self.store.owned_in(cal)
@@ -467,12 +467,14 @@ class SyncEngine:
                 got = writer.apply(op, fence)
                 if got.state in ("failed", "conflict", "unknown"):
                     failures += 1
+                    why = (self.google.holding() or got.why) if cal == PERSONAL else why
                     log.warning("sync: %s %s on %s: %s", op.kind, op.want.role if op.want else "", cal, got.why)
                 if op.kind in (CREATE, RECREATE, UPDATE, DELETE):
                     self.ledger.event("sync_write", {"cal": cal, "op": op.kind, "state": got.state})
         if failures:
-            self._raise_once(Issue("write|any", "write", "Calendar sync couldn't make some changes; "
-                                    "it keeps trying.", now + WRITE_DUE))
+            why = f": {why}" if why.startswith("Google") else ""
+            self._raise_once(Issue("write|any", "write", "Calendar sync couldn't make some changes"
+                                    f"{why}; it keeps trying.", now + WRITE_DUE))
             self._count_fails(now, failures)
         else:
             self.store.clear_health("write|any")
