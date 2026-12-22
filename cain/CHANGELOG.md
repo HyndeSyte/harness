@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.35.2
+## 0.35.3
 
 - Cain can send you files again. Every attachment failed because the part of the App that talks to Discord wasn't allowed to open the folder where the files waited. That folder now sits where it can. Nothing else about sending changes: the same limits on number and size, and Cain can still attach only files he can read himself.
 - The privacy check before an outside review no longer slows down on a very long unbroken text. It looked for an email address in a way that took seconds on 50,000 characters; it now takes a few milliseconds and finds the same addresses. This also ends the check that failed by timing alone and held up other changes.
+
+## 0.35.2
+
+- Groundwork for giving a change its version number only when it lands, so two waiting changes can't claim the same one. Nothing uses it yet: your Ship tap lands changes as before, and turns away one written in the new form until the rest is in.
 
 ## 0.35.1
 
