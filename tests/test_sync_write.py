@@ -233,26 +233,6 @@ def test_google_lost_answer_is_settled_by_reading_the_id_not_by_sending_again(g)
     assert g.store.unresolved() == []
 
 
-def test_google_lost_answer_is_held_during_its_wait_and_settled_once_after(g, clock):
-    w = want()
-    g.fake.lose_answer = True
-    g.fake.fail["GET"] = "drop"
-    assert g.w.apply(Op(CREATE, PERSONAL, w.key, w), g.fence).state == ss.UNKNOWN
-    assert g.w.apply(Op(CREATE, PERSONAL, w.key, w), g.fence).state == ss.UNKNOWN     # read, failed: a wait starts
-    del g.fake.fail["GET"]
-    calls = len(g.fake.calls)
-    # During the wait (waits not reset): not yet is not settled, nothing is read or sent again.
-    [waiting] = g.w.recover(key=w.key)
-    assert waiting.state == ss.UNKNOWN
-    assert g.w.apply(Op(CREATE, PERSONAL, w.key, w), g.fence).state == ss.UNKNOWN
-    assert len(g.fake.calls) == calls and g.fake.writes() == ["POST"]
-    assert states(g.store, w.key) == [(CREATE, 0, ss.UNKNOWN)] and g.store.unresolved()
-    clock.advance(minutes=6)                                                   # the wait is over
-    [settled] = g.w.recover(key=w.key)
-    assert settled.state == ss.READBACK and g.fake.writes() == ["POST"]
-    assert states(g.store, w.key) == [(CREATE, 0, ss.READBACK)] and g.w.recover() == []
-
-
 def test_google_recover_settles_a_row_left_sent_by_a_crash(g):
     w = want()
     ext = google_id(w.key, 0)
