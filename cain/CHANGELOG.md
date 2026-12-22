@@ -4,6 +4,7 @@
 
 - An item can now say who outside it waits on, since when and by when (at most 14 days from the day they were asked, or 7 from today if that is later). Past its date it counts as an overdue promise, and the list says whether they have answered.
 - A reply from them can be recorded on the item. It never ends the wait by itself: your Done tap does. Nothing is sent to anyone.
+- A reply names the promise it answers when two could match, and the overdue list shows the day it was recorded.
 - The record keeper checks that it can read its promises file back before it accepts any change to it.
 
 ## 0.35.3

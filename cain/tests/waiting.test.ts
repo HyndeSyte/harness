@@ -1,6 +1,7 @@
 // Waiting on someone outside, first slice (docs/design/nothing-stalls.md, section 3). All names are invented.
 import { describe, expect, test } from "bun:test";
-import { COMMITMENTS_PATH, MAX_ADDRESS, MAX_REPLIES, MAX_SENDERS, PENDING_PATH, fromOutside, overdue, parseCommitments, parseRequest, plan,
+import { COMMITMENTS_PATH, MAX_ADDRESS, MAX_REPLIES, MAX_SENDERS, PENDING_PATH, READ_REPLIES, READ_SENDERS, READ_TEXT, SHARED_HOSTS, fromOutside, overdue,
+  parseCommitments, parseRequest, plan,
   type Commitment, type Commitments, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { blobSha, cycle, overdueLines } from "../rootfs/opt/cain/record/main.ts";
 import { A, PENDING, rig } from "./rig.ts";
@@ -41,17 +42,20 @@ describe("a commitment that waits on someone outside", () => {
     expect(run([wait({ outside: undefined })]).reason).toContain("at most 7 days out");
   });
 
-  test("a re-date can't restart the 14 days: same name or sender, also past a step that named nobody", () => {
-    const again = (redates: string, o = {}, outside = {}) => wait({ redates, reason: "no word yet", ...o }, outside), late = { since: "2026-12-19" };
-    for (const same of [{}, { name: " example clinic", senders: ["new@clinic.example"] }, { name: "The clinic" }])
-      expect(run([again("K1", {}, { ...late, ...same })], waiting()).reason).toContain("K1 says they were asked on 2026-12-15");
-    expect(run([again("K1")], waiting()).state).toBe("ok");
-    expect(run([again("K1", {}, { ...late, name: "County office", senders: ["@county.example"] })], waiting()).state).toBe("ok");
-    // A listed address under the other's domain is the same party, either way round; another office's isn't.
-    for (const [was, now] of [["@county.example", "permits@county.example"], ["permits@county.example", "@county.example"]])
-      expect(run([again("K1", {}, { ...late, name: "County permits", senders: [now] })], waiting(wait({}, { name: "County office", senders: [was] }))).reason).toContain("K1 says");
+  test("a re-date never moves the asked day, whoever it names, also past a step that named nobody", () => {
+    const again = (redates: string, o = {}, outside = {}) => wait({ redates, reason: "no word yet", ...o }, outside);
+    for (const moved of [{ since: "2026-12-19" }, { since: "2026-12-14" }, { name: "County office", senders: ["@county.example"], since: "2026-12-18" }]) {
+      const why = run([again("K1", { due: "2026-12-27" }, moved)], waiting()).reason;
+      expect(why).toContain("K1 says they were asked on 2026-12-15");
+      expect(why).toContain("fresh commitment");
+    }
+    // The same day is kept, whatever name or senders the re-date gives.
+    for (const same of [{}, { name: "County office", senders: ["@county.example"] }]) expect(run([again("K1", {}, same)], waiting()).state).toBe("ok");
     const plain = waiting(wait(), again("K1", { outside: undefined, due: "2026-12-22" }));
-    expect(run([again("K2", {}, late)], plain).reason).toContain("K1 says");
+    for (const since of ["2026-12-19", "2026-12-14"]) expect(run([again("K2", { due: "2026-12-27" }, { since })], plain).reason).toContain("K1 says");
+    expect(run([again("K2")], plain).state).toBe("ok");
+    // A genuinely new party is a fresh commit, beside the first.
+    expect(run([wait({}, { name: "County office", senders: ["@county.example"], since: "2026-12-19" })], waiting()).state).toBe("ok");
   });
 
   test("refused: asked on a day to come, his own answer as the step, a field it can't hold, no sender", () => {
@@ -61,6 +65,17 @@ describe("a commitment that waits on someone outside", () => {
     for (const bad of [{ senders: [] }, { senders: ["Desk <desk@clinic.example>"] }, { senders: ["@example"] }, { name: " " }, { name: "a|b" }, { since: "2026-02-30" }, { thread: "a b" }])
       expect(run([wait({}, bad)])).toMatchObject({ state: "parse" });
     expect(run([wait({ outside: null })])).toMatchObject({ state: "parse" });
+  });
+
+  test("the shared host list has no empty entry: an ordinary domain isn't shared, one from each line is", () => {
+    expect(SHARED_HOSTS).not.toContain("");
+    expect(run([wait({}, { senders: ["@office.example"] })]).state).toBe("ok");
+    expect(fromOutside("anyone@office.example", { ...CLINIC, senders: ["@office.example"] })).toBe(true);
+    for (const h of ["gmail.com", "att.net", "centurylink.net", "groups.io"]) {
+      expect(SHARED_HOSTS).toContain(h);
+      expect(run([wait({}, { senders: [`@${h}`] })]).reason).toContain("exact address");
+      expect(fromOutside(`x@${h}`, { ...CLINIC, senders: [`@${h}`] })).toBe(false);
+    }
   });
 
   test("a shared or free mail host counts only by exact address", () => {
@@ -103,12 +118,40 @@ describe("a reply", () => {
     for (const bad of [{ from: "clinic" }, { message: undefined }, { messag: "x" }]) expect(run([reply(bad)], waiting())).toMatchObject({ state: "parse" });
   });
 
-  test("answers every open wait it fits, so a re-dated one never reads as silent beside the first", () => {
+  test("answers its own wait and that wait's re-dates; a re-date carries the replies it replaces", () => {
     const two = waiting(wait(), wait({ redates: "K1", reason: "no word yet" }));
     expect(after(run([reply()], two)).s.list.map((c) => c.replies?.length)).toEqual([1, 1]);
-    // One mail on the first, then a re-date, then another mail of the same second: on both, never skipped on the first.
+    // One mail on the first, then a re-date that carries it, then another mail: on both.
     const next = after(run([wait({ redates: "K1", reason: "no word yet" }), reply({ message: "m-2" })], after(run([reply()], waiting())).text)).s;
-    expect(next.list.map((c) => c.replies!.map((r) => r.message))).toEqual([["m-1", "m-2"], ["m-2"]]);
+    expect(next.list.map((c) => c.replies!.map((r) => r.message))).toEqual([["m-1", "m-2"], ["m-1", "m-2"]]);
+  });
+
+  test("a mail is recorded once in the whole store: a replay after a re-date, another sender, the other id form", () => {
+    const k1 = after(run([reply()], waiting())).text;
+    const k2 = after(run([wait({ redates: "K1", reason: "no word yet" })], k1)).text;
+    expect(parseCommitments(k2)!.list[1].replies!.map((r) => r.message)).toEqual(["m-1"]);
+    expect(run([reply({ commitment: "K2" })], k2).reason).toContain("already recorded");
+    // The same id from another sender on another wait (another item's) is refused.
+    const other = after(run([{ ...wait({}, { name: "County office", senders: ["@county.example"] }), item: "P11" }], k1)).text;
+    expect(run([reply({ item: "P11", from: "clerk@county.example" })], other).reason).toContain("from another sender or time");
+    expect(run([reply({ item: "P11", from: "clerk@county.example", message: "m-9" })], other).state).toBe("ok");
+    // Both id forms are one mail, stored bare.
+    const bracketed = after(run([reply({ message: " <abc@mail.example> " })], waiting())).text;
+    expect(parseCommitments(bracketed)!.list[0].replies![0].message).toBe("abc@mail.example");
+    expect(run([reply({ message: "abc@mail.example" })], bracketed).reason).toContain("already recorded");
+    const bare = after(run([reply({ message: "abc@mail.example" })], waiting())).text;
+    expect(run([reply({ message: "<abc@mail.example>" })], bare).reason).toContain("already recorded");
+  });
+
+  test("where two waits could match, it names the one it answers and marks only that one", () => {
+    const two = waiting(wait(), wait({ step: { ...STEP, text: "the lab result" } }, { name: "Example Lab", senders: ["@office.example"] }));
+    expect(run([reply({ from: "nurse@office.example" })], two).reason).toMatch(/name the commitment it answers \(P33 K1, P33 K2\)/);
+    const s = after(run([reply({ from: "nurse@office.example", commitment: "K2" })], two)).s;
+    expect(s.list.map((c) => c.replies?.length ?? 0)).toEqual([0, 1]);
+    // One that only one wait lists may stay implicit.
+    expect(after(run([reply()], two)).s.list.map((c) => c.replies?.length ?? 0)).toEqual([1, 0]);
+    expect(run([reply({ commitment: "K9" })], two).reason).toContain("K9 isn't an open wait");
+    expect(run([reply({ commitment: "k1" })], two)).toMatchObject({ state: "parse" });
   });
 });
 
@@ -148,11 +191,45 @@ describe("the store always reads back", () => {
     const r = { from: "desk@clinic.example", at: "2026-12-18T14:00:00.000Z", logged: AT.toISOString(), message: "m-1" };
     expect(parseCommitments(text({ outside: CLINIC, replies: [r] }))).not.toBeNull();
     for (const c of [{ outside: null }, { outside: { ...CLINIC, senders: [] } }, { replies: [r] }, { outside: CLINIC, replies: {} }, { outside: CLINIC, replies: [null] },
-      { outside: CLINIC, replies: [{ ...r, logged: "x" }] }, { outside: CLINIC, replies: [{ ...r, message: undefined }] }, { outside: CLINIC, replies: Array(MAX_REPLIES + 1).fill(r) }]) expect(parseCommitments(text(c))).toBeNull();
+      { outside: CLINIC, replies: [{ ...r, logged: "x" }] }, { outside: CLINIC, replies: [{ ...r, message: undefined }] }, { outside: CLINIC, replies: Array(READ_REPLIES + 1).fill(r) }]) expect(parseCommitments(text(c))).toBeNull();
+  });
+
+  test("the reader's limits stand apart from the op's: what the op refuses now still reads", () => {
+    const old = { id: "K1", item: "P33", step: STEP, due: "2026-12-22", waits: "assistant", class: "assistant", made: "2026-12-15T14:00:00.000Z", by: "cain", state: "outstanding" };
+    const text = (outside: object, replies?: object[]) => JSON.stringify({ format: 1, next: 2, list: [{ ...old, outside: { ...CLINIC, ...outside }, ...(replies ? { replies } : {}) }] });
+    const r = { from: "Someone <x@y>", at: "2026-12-18T09:00:00-05:00", logged: "2026-12-19", message: "a b c" };
+    const loose = { name: "n".repeat(READ_TEXT), senders: [...Array.from({ length: READ_SENDERS - 1 }, (_, i) => `d${i}@clinic.example`), "@gmail.com"], thread: "t t" };
+    expect(READ_TEXT).toBeGreaterThan(MAX_ADDRESS);
+    expect(READ_SENDERS).toBeGreaterThan(MAX_SENDERS);
+    expect(READ_REPLIES).toBeGreaterThan(MAX_REPLIES);
+    expect(parseCommitments(text(loose, Array(MAX_REPLIES + 1).fill(r)))).not.toBeNull();
+    expect(run([wait({}, loose)])).toMatchObject({ state: "parse" });
+    for (const past of [{ name: "n".repeat(READ_TEXT + 1) }, { senders: Array(READ_SENDERS + 1).fill("a@b.example") }, { thread: 1 }])
+      expect(parseCommitments(text(past))).toBeNull();
+  });
+
+  test("a malformed reply of each kind is set aside, not the store: the rest still count", () => {
+    const old = { id: "K1", item: "P33", step: STEP, due: "2026-12-18", waits: "assistant", class: "assistant", made: "2026-12-15T14:00:00.000Z", by: "cain", state: "outstanding" };
+    const r = (o: object) => ({ from: "desk@clinic.example", at: "2026-12-17T14:00:00.000Z", logged: "2026-12-17T15:00:00.000Z", message: "m-good", ...o });
+    const bad = [r({ message: "m-twice" }), r({ message: "<m-twice>", at: "2026-12-17T16:00:00.000Z" }), r({ message: "m-stranger", from: "x@other.example" }),
+      r({ message: "m-early", at: "2026-12-10T14:00:00.000Z" })];
+    const store = (replies: object[]) => parseCommitments(JSON.stringify({ format: 1, next: 2, list: [{ ...old, outside: CLINIC, replies }] }));
+    const later = new Date("2026-12-31T15:00:00Z");
+    expect(overdue(store(bad)!, later).list[0].outside).toEqual({ name: "Example Clinic", since: "2026-12-15", setAside: 4 });
+    expect(overdue(store([...bad, r({})])!, later).list[0].outside).toEqual({ name: "Example Clinic", since: "2026-12-15", replied: "2026-12-17", logged: "2026-12-17", late: false, setAside: 4 });
+    // Each alone, beside a good one.
+    for (const b of bad.slice(2)) expect(overdue(store([b, r({})])!, later).list[0].outside).toMatchObject({ replied: "2026-12-17", setAside: 1 });
   });
 });
 
 describe("late is counted the way overdue is", () => {
+  test("late by the later of arrival and record; the record's day is shown", () => {
+    const s = (t: string) => parseCommitments(t)!, later = new Date("2026-12-31T15:00:00Z");
+    // It arrived in time but was only recorded after the date: late.
+    const slow = after(run([reply({ at: "2026-12-28T14:00:00Z" })], waiting(), { at: later })).text;
+    expect(overdue(s(slow), later).list[0].outside).toMatchObject({ replied: "2026-12-28", logged: "2026-12-31", late: true });
+  });
+
   test("silent past its date, then answered late: still one overdue promise", () => {
     const s = (t: string) => parseCommitments(t)!, later = new Date("2026-12-31T15:00:00Z");
     expect(overdue(s(waiting()), later)).toMatchObject({ count: 1, freeze: true, list: [{ id: "K1", outside: { name: "Example Clinic", since: "2026-12-15" } }] });
@@ -175,7 +252,7 @@ describe("late is counted the way overdue is", () => {
     r.cain({ id: "wait-reply", ops: [reply({ at: "2026-12-20T14:00:00Z" })] });
     expect(cycle(r.cfg).ok).toBe(true);
     expect(r.kept().overdue.at).toBe(day(20).toISOString());
-    expect(lines()).toBe("overdue: 1\nK1 P33 due 2026-12-18, 2 days over (assistant): a date for the visit [Example Clinic replied 2026-12-20, late: act on it]");
+    expect(lines()).toBe("overdue: 1\nK1 P33 due 2026-12-18, 2 days over (assistant): a date for the visit [Example Clinic replied 2026-12-20 (logged 2026-12-20), late: act on it]");
     expect(parseCommitments(r.upstream(COMMITMENTS_PATH))!.list[0]).toMatchObject({ state: "outstanding", replies: [{ logged: day(20).toISOString() }] });
   }, 120_000);
 });
