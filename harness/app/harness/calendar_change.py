@@ -1877,11 +1877,11 @@ class CalendarChange:
                 if cal not in cals:
                     cals.append(cal)
         where = f", {' and '.join(cals)}" if cals else ""
-        where = event_text.words(event_text.unsaid(c), len(cals) > 1) + where
         name = first.name or _safe(str(c.get("title", "")))
         # Round 2: the length the events have now, when the set changes it, so the line shows both.
         was = next((part.length[0] for part in parts if part.length), None)
         tail = "" if past else self._series_rest(parts, sorted(set(asked or ()) | set(days)))
+        where = event_text.words(event_text.unsaid(c), len(cals) > 1) + where
         line = _set_words(str(c.get("op", "")), name, c, dates_words(days, self._today()), where, self.tz, past,
                           was=was, tail=tail, every=days)
         already = [part for part in parts if part.already]
