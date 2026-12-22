@@ -1,10 +1,11 @@
-"""A write to his calendar whose answer was lost: the next look asks for our own work first, so it is never done twice
-or taken for someone else's. Only Google is faked, at the network edge. All names are invented."""
+"""An invitation update with no clear yes from Google: written again only to the very version (etag) it was first sent
+for. Anything else is left alone and he is told what his calendar shows, not who did it. Only Google is faked, at the
+network edge. All names are invented."""
 import json
 
 import pytest
 
-from harness import google_cal, imip, outward
+from harness import google_cal, imip, mail_dates, outward
 from harness.net import HttpResponse
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
@@ -92,28 +93,99 @@ def replies(rig, about="invitation update in your mail"):
 
 # -- invitation updates --
 
-@pytest.mark.parametrize("raw, word", [(invite(), "Moved"), (invite("CANCEL"), "Took off"),
-                                       (invite(day="20261119"), "Moved")])        # the last changes only the room
-def test_an_update_that_landed_with_its_answer_lost_is_told_once_and_written_once(mail, raw, word):
+CLAIMS = ("Moved", "Took off")
+OLD = {"summary": "Practice", "location": "Field 1", "start": {"dateTime": "2026-11-19T16:00:00-06:00"},
+       "end": {"dateTime": "2026-11-19T17:00:00-06:00"}, "sequence": 1, "status": "confirmed"}
+NEW = {"summary": "Practice", "location": "Field 2", "start": {"dateTime": "2026-11-20T16:00:00-06:00"},
+       "end": {"dateTime": "2026-11-20T17:00:00-06:00"}}
+
+
+def lost(rig, how):
+    """The first try, with no clear yes: it landed and the answer was lost, or it never landed."""
+    if how == "landed":
+        rig.google.lose_answer = True
+    else:
+        rig.google.fail.update(PATCH=how, DELETE=how)
+    read(rig)
+    rig.google.fail.clear()
+    assert replies(rig) == []
+
+
+@pytest.mark.parametrize("raw, shows", [
+    (invite(), "shows “Practice” on Fri Nov 20 at 5:00 PM, Field 2"), (invite("CANCEL"), "doesn't show it"),
+    (invite(day="20261119"), "shows “Practice” on Thu Nov 19 at 5:00 PM, Field 2")])      # the last: only the room
+def test_one_that_landed_with_its_answer_lost_is_written_once_and_what_shows_is_said_once(mail, raw, shows):
     start(mail, {1: raw})
-    mail.google.lose_answer = True
-    for _ in range(3):
-        read(mail)
+    lost(mail, "landed")
+    read(mail)
+    read(mail)
     assert len(mail.google.wrote()) == 1
+    [line] = replies(mail)
+    assert shows in line and not any(c in line for c in CLAIMS)
+
+
+@pytest.mark.parametrize("raw, word", [(invite(), "Moved"), (invite("CANCEL"), "Took off")])
+@pytest.mark.parametrize("how", ["drop", 400, 401, 403, 408, 412, 500])
+def test_one_that_never_landed_goes_again_to_the_same_version(mail, raw, word, how):
+    start(mail, {1: raw})
+    lost(mail, how)
+    lost(mail, how)
+    read(mail)
+    read(mail)
+    assert len(mail.google.wrote()) == 3 and (event(mail)["status"], event(mail)["location"]) in (
+        ("cancelled", "Field 1"), ("confirmed", "Field 2"))
     assert len(replies(mail)) == 1 and word in replies(mail)[0]
 
 
-@pytest.mark.parametrize("status", [412, 401, 403, 408, 500])
-def test_an_update_turned_down_is_tried_again_and_told_once(mail, status):
-    start(mail, {1: invite()})
-    mail.google.fail["PATCH"] = status
+@pytest.mark.parametrize("raw", [invite(), invite("CANCEL")])
+@pytest.mark.parametrize("how", ["landed", "drop", 401, 412])
+@pytest.mark.parametrize("since", [
+    {"description": "Bring water"}, {"reminders": {"useDefault": False}}, {"summary": "Practice, mine"}, OLD, NEW,
+    {**OLD, "attendees": [{"email": "guest@club.example", "responseStatus": "accepted"}]}, {"status": "cancelled"}])
+def test_any_other_version_is_never_written_and_only_what_shows_is_said(mail, raw, how, since):
+    start(mail, {1: raw})
+    lost(mail, how)
+    mail.google.hand_edit("practice1", **{"status": "confirmed", **since})
+    left = dict(event(mail))
+    for _ in range(3):
+        read(mail)
+    assert event(mail) == left and len(mail.google.wrote()) == 1
+    [line] = replies(mail)
+    assert not any(c in line for c in CLAIMS)
+    assert "doesn't show it now" in line if since.get("status") == "cancelled" and "summary" not in since else \
+        f"shows “{left['summary']}” on" in line and "leaving it as it is" in line
+
+
+@pytest.mark.parametrize("raw", [invite(), invite("CANCEL")])
+@pytest.mark.parametrize("organizer", [ORG, "someone@else.example"])
+def test_one_kept_by_an_earlier_release_is_never_written(mail, raw, organizer):
+    start(mail, {1: raw})
+    monkey = mail.client.by_ical_uid
+    mail.client.by_ical_uid = lambda *a: None
     read(mail)
-    assert replies(mail) == [] and event(mail)["sequence"] == 1
-    mail.google.fail.clear()
+    mail.client.by_ical_uid = monkey
+    [kept] = json.loads(mail.ledger.get_meta(mail_dates.INVITE_RETRY))
+    del kept["sent"]                                                     # it saved nothing about the try
+    with mail.ledger.tx() as db:
+        mail.ledger.set_meta(mail_dates.INVITE_RETRY, json.dumps([kept]), db)
+    event(mail)["organizer"] = {"email": organizer}
+    left = dict(event(mail))
     read(mail)
     read(mail)
-    assert event(mail)["sequence"] == 2 and event(mail)["location"] == "Field 2"
-    assert len(replies(mail)) == 1 and "Moved" in replies(mail)[0]
+    assert event(mail) == left and mail.google.wrote() == []
+    assert ["shows “Practice” on Thu Nov 19" in x for x in replies(mail)] == [True] * (organizer == ORG)
+
+
+def test_an_event_with_no_version_is_never_written(mail):
+    start(mail, {1: invite("CANCEL")})
+    event(mail)["etag"] = ""
+    read(mail)
+    assert mail.google.wrote() == [] and replies(mail) == []
+
+
+@pytest.mark.parametrize("start_", [None, {}, {"date": None}, {"dateTime": "soon"}])
+def test_an_event_whose_time_cant_be_read_is_still_named(start_):
+    assert "shows “Practice”, Field 1 now" in imip.shown({**OLD, "start": start_}, "America/Chicago")
 
 
 @pytest.mark.parametrize("raw", [invite(), invite(day="20261119"), invite("CANCEL")])
@@ -139,36 +211,6 @@ def test_a_stop_at_any_step_loses_and_repeats_nothing(mail, monkeypatch, raw, at
     assert len(mail.google.wrote()) == 1 and len(replies(mail)) == 1
 
 
-def test_a_guests_reply_between_tries_doesnt_stop_the_update(mail):
-    start(mail, {1: invite()})
-    mail.google.fail["PATCH"] = "drop"                                   # never reached Google, no answer
-    read(mail)
-    mail.google.fail.clear()
-    mail.google.hand_edit("practice1", attendees=[{"email": "guest@club.example", "responseStatus": "accepted"}])
-    read(mail)
-    assert event(mail)["location"] == "Field 2" and len(replies(mail)) == 1
-
-
-OLD = {"summary": "Practice", "location": "Field 1", "start": {"dateTime": "2026-11-19T16:00:00-06:00"},
-       "end": {"dateTime": "2026-11-19T17:00:00-06:00"}}
-
-
-@pytest.mark.parametrize("his", [{"summary": "Practice, bring water"}, OLD])       # his own words, or the old details back
-@pytest.mark.parametrize("sign", ["mark", "number", "neither"])                    # what is left of the update on it
-def test_his_edit_after_a_lost_answer_stays_and_he_is_told(mail, his, sign):
-    start(mail, {1: invite()})
-    mail.google.lose_answer = True
-    read(mail)
-    mail.google.hand_edit("practice1", **his, **({} if sign == "number" else {"sequence": 1}),
-                          **({} if sign == "mark" else {"extendedProperties": {}}))
-    edited = dict(event(mail))
-    read(mail)
-    read(mail)
-    assert event(mail) == edited and len(mail.google.wrote()) == 1
-    [line] = replies(mail)
-    assert "left it as it is" in line and ("may have" in line) is (sign == "neither")
-
-
 @pytest.mark.parametrize("raw", [invite(), invite("CANCEL")])
 def test_his_edit_as_the_update_goes_is_never_written_over(mail, monkeypatch, raw):
     start(mail, {1: raw})
@@ -184,28 +226,7 @@ def test_his_edit_as_the_update_goes_is_never_written_over(mail, monkeypatch, ra
     read(mail)
     read(mail)
     assert event(mail)["summary"] == "Practice, mine" and event(mail)["status"] == "confirmed"
-    assert event(mail)["location"] == "Field 1" and len(replies(mail)) == 1 and "left it" in replies(mail)[0]
-
-
-def test_an_event_he_put_back_after_a_lost_cancel_stays(mail):
-    start(mail, {1: invite("CANCEL")})
-    mail.google.lose_answer = True
-    read(mail)
-    mail.google.hand_edit("practice1", status="confirmed")
-    read(mail)
-    read(mail)
-    assert event(mail)["status"] == "confirmed" and len(mail.google.wrote()) == 1
-    assert len(replies(mail)) == 1 and "left it on" in replies(mail)[0]
-
-
-def test_a_cancel_google_turned_down_goes_again_after_a_guests_reply(mail):
-    start(mail, {1: invite("CANCEL")})
-    mail.google.fail["DELETE"] = 403
-    read(mail)
-    mail.google.fail.clear()
-    mail.google.hand_edit("practice1", attendees=[{"email": "guest@club.example"}])
-    read(mail)
-    assert event(mail)["status"] == "cancelled" and len(replies(mail)) == 1
+    assert event(mail)["location"] == "Field 1" and len(replies(mail)) == 1 and "“Practice, mine”" in replies(mail)[0]
 
 
 def test_an_update_from_a_time_to_a_whole_day_lands(mail):
@@ -213,26 +234,6 @@ def test_an_update_from_a_time_to_a_whole_day_lands(mail):
                  .replace(b"DTEND:20261120T230000Z", b"DTEND;VALUE=DATE:20261121")})
     read(mail)
     assert event(mail)["start"] == {"date": "2026-11-20"} and len(replies(mail)) == 1
-
-
-@pytest.mark.parametrize("blank", [{}, None, {"date": None, "dateTime": None}])
-def test_a_blank_field_is_never_taken_for_a_match(blank):
-    [inv] = imip.invites(invite(place=""), "America/Chicago")
-    was = {**OLD, "start": blank, "etag": "1"}
-    outcome, line = imip._settle(inv, {**was, "etag": "2", "sequence": 1}, was, "America/Chicago")
-    assert outcome == "left" and "may have" in line
-
-
-@pytest.mark.parametrize("change", [{"status": "cancelled"}, {"sequence": 5, "summary": "Match"}])
-def test_an_event_gone_or_updated_again_since_closes_it_with_no_line(mail, change):
-    start(mail, {1: invite()})
-    mail.google.lose_answer = True
-    read(mail)
-    mail.google.hand_edit("practice1", **change)
-    read(mail)
-    mail.advance(days=2)
-    read(mail)
-    assert len(mail.google.wrote()) == 1 and replies(mail) == []
 
 
 def test_no_clear_answer_for_a_day_is_said_once(mail, monkeypatch):
@@ -245,7 +246,7 @@ def test_no_clear_answer_for_a_day_is_said_once(mail, monkeypatch):
     mail.advance(days=1, minutes=5)
     read(mail)
     read(mail)
-    assert len(replies(mail)) == 1 and "may or may not have" in replies(mail)[0]
+    assert len(replies(mail)) == 1 and "couldn't be confirmed" in replies(mail)[0]
 
 
 def test_old_mail_read_again_applies_nothing_twice(mail):
