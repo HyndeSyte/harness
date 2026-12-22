@@ -607,6 +607,70 @@ def test_a_problem_back_at_night_in_other_words_still_gets_its_working_again(w, 
     assert w.told == [FAMILY_DOWN, OVER]
 
 
+def test_a_read_problem_over_by_seven_is_never_said(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    w.clock.t = at(TOMORROW, 23)
+    down.add(FAMILY)
+    while w.clock() < at(TOMORROW + timedelta(days=1), 6, 55):
+        tick(w, 300)
+    down.clear()
+    tick(w, 60, 30)
+    assert w.told == [] and not store(w).open_health()
+
+
+@pytest.mark.parametrize("hour,at_once", [(6, True), (9, False)])
+def test_a_write_failure_at_night_is_said_at_once_only_for_something_before_seven(w, monkeypatch, hour, at_once):
+    """Past the first day (no roll back), a block that can't be written. For a 6 AM event he hears at once, at
+    night; for a 9 AM one, in the morning."""
+    classify(w, monkeypatch, {"Swim meet": "attend"})
+    activate(w)
+    w.told.clear()
+    w.clock.t = at(TOMORROW, 23)
+    settle(w)
+    w.g.fail = {"POST": 400, "PUT": 400}
+    sat = TOMORROW + timedelta(days=1)
+    w.ic.seed(FAMILY_PATH + "swim.ics", fam_ics("swim", "Swim meet", at(sat, hour), at(sat, hour + 1)))
+    while w.clock() < at(sat, 6, 50):
+        tick(w, 120)
+    said = ["Calendar sync couldn't make some changes; it keeps trying."]
+    assert store(w).mode() == ss.ACTIVE and w.told == (said if at_once else [])
+    tick(w, 120, 10)
+    assert w.told == said
+
+
+def test_one_outage_seen_minutes_apart_on_each_calendar_is_one_line(w, monkeypatch):
+    """Family fails first; Gmail's failure is seen 8 minutes later (within one polling skew): one line, at
+    Family's deadline, and nothing more when Gmail's own deadline passes."""
+    down = lose(w, monkeypatch)
+    down.add(FAMILY)
+    tick(w, 60, 8)
+    down.add(PERSONAL)
+    tick(w, 60, 60)
+    assert w.told == [FAMILY_DOWN + "\n\n" + GMAIL_DOWN]
+    down.clear()
+    tick(w, 60, 5)
+    assert w.told[1:] == [OVER]
+
+
+def test_a_restart_right_after_working_again_is_sent_does_not_send_it_twice(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    down.add(FAMILY)
+    tick(w, 60, 20)
+    assert w.told == [FAMILY_DOWN]
+    down.clear()
+
+    def dies(text):
+        w.told.append(text)
+        if text == OVER:
+            raise KeyboardInterrupt            # the App stops the moment the line is out
+    w.e.notify = dies
+    with pytest.raises(KeyboardInterrupt):
+        tick(w, 60, 10)
+    w.e = w.make()                             # restarted
+    tick(w, 60, 30)
+    assert w.told == [FAMILY_DOWN, OVER] and not store(w).cleared_told()
+
+
 # -- 6. many removals at once ---------------------------------------------------------------------------
 
 def test_many_sources_gone_in_one_delta_wait_for_a_full_read(w, monkeypatch):
@@ -897,6 +961,16 @@ def test_the_self_test_asks_for_its_kids_block_on_a_day_he_is_home(w, monkeypatc
     tick(w)
     slot = json.loads(w.ledger.get_meta(sync_proof.STATE))["work"]
     assert datetime.fromisoformat(slot) == at(TOMORROW + timedelta(days=5), 9)
+
+
+def test_the_self_test_chooses_no_slot_before_there_is_a_plan(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    store(w).set_mode(ss.SHADOW)
+    assert w.e.last_plan is None
+    w.e.proof.step(w.clock())
+    assert w.ledger.get_meta(sync_proof.STATE) is None
+    tick(w)
+    assert json.loads(w.ledger.get_meta(sync_proof.STATE))["work"]
 
 
 def test_take_over_keeps_an_old_copiers_copy_inside_a_trip(w, monkeypatch):

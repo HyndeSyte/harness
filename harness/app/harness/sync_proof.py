@@ -44,7 +44,7 @@ from zoneinfo import ZoneInfo
 
 from . import caldav, ical
 from .ledger import iso
-from .sync_model import COPY, FAMILY, KIDS, PERSONAL, TRIP, Issue, Src
+from .sync_model import COPY, FAMILY, KIDS, PERSONAL, Issue, Src
 from .sync_write import caldav_block
 
 log = logging.getLogger("harness.sync.proof")
@@ -132,10 +132,9 @@ class Proof:
             return
         s = self._state()
         if not s or s.get("done"):
-            if self.due(now):
-                s = self._begin(now)
-            else:
-                return
+            if not self.due(now) or self.engine.last_plan is None:
+                return                  # no plan yet: the days he is away aren't known, so no slot is chosen
+            s = self._begin(now)
         try:
             self._advance(s, now)
         except Exception as e:  # a self-test that breaks fails; it never takes the App down
@@ -152,9 +151,8 @@ class Proof:
         day = now.astimezone(zone).date() + timedelta(days=1)
         cfg = self.engine._cfg()
         work = day
-        plan = self.engine.last_plan
-        trips = [w for w in plan.wants.values() if w.role == TRIP] if plan is not None else []
-        while work.weekday() not in cfg.work_days or any(w.start <= work < w.end for w in trips):   # no kids block then
+        away = self.engine.last_plan.trip_days        # the plan's own: no kids block on those days
+        while work.weekday() not in cfg.work_days or work in away:
             work += timedelta(days=1)
         slot = datetime.combine(work, cfg.work_start, zone) + timedelta(hours=1)
         with self.ledger.tx() as db:

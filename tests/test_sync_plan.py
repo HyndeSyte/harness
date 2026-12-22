@@ -142,6 +142,38 @@ def test_a_day_away_gives_no_block_for_the_children_and_the_days_around_it_do():
     assert k(ATTEND, show) in run([STAY], [show], {show.key: "attend"}).wants
 
 
+def test_away_is_judged_by_the_stays_own_times_on_the_days_he_leaves_and_comes_back():
+    """An overnight stay from Monday 6 PM to Wednesday noon. Monday's 1 to 3 PM keeps its block (he hasn't left), and
+    Wednesday's 3 PM pickup keeps it (he is back). Tuesday has none. An event over either edge keeps the part he
+    is there for: before he leaves, after he is back."""
+    stay = mine("st", "Stay at Hilton", at(14, 18), at(16, 12))
+    early = fam("k1", "Haircut", at(14, 13), at(14, 15))
+    pick = fam("k2", "Pickup", at(16, 15), at(16, 16))
+    gone = fam("k3", "Haircut", at(15, 13), at(15, 14))
+    late = mine("st2", "Stay at Inn", at(17, 16, 30), at(19, 10))               # Thursday 4:30 PM
+    over_out = fam("k4", "Practice", at(17, 15), at(17, 20))                     # crosses his leaving
+    over_in = fam("k5", "Practice", at(16, 10), at(16, 14))                      # crosses his return
+    fam_ = [early, pick, gone, over_out, over_in]
+    p = run([stay, late], fam_, {e.key: "kids" for e in fam_}, now=at(10, 9))
+    assert span(p, k(KIDS, early)) == (at(14, 13), at(14, 15))
+    assert span(p, k(KIDS, pick)) == (at(16, 15), at(16, 16))
+    assert k(KIDS, gone) not in p.wants
+    assert span(p, k(KIDS, over_out)) == (at(17, 15), at(17, 16, 30))
+    assert span(p, k(KIDS, over_in)) == (at(16, 12), at(16, 14))
+    assert not [w for w in p.wants.values() if w.role == KIDS and w.start.tzinfo != UTC]
+    assert p.trip_days == {date(2026, 12, d) for d in (14, 15, 16, 17, 18, 19)}      # what the self-test reads
+
+
+def test_a_stay_inside_a_work_day_splits_the_block_around_it():
+    stay = mine("st", "Stay at Hilton", at(15, 10), at(15, 11))
+    kids = fam("k", "Haircut", at(15, 9), at(15, 12))
+    for cls, role in (("kids", KIDS), ("", MAYBE)):
+        p = run([stay], [kids], {kids.key: cls}, now=at(10, 9))
+        assert span(p, k(role, kids)) == (at(15, 9), at(15, 10))
+        assert span(p, k(role, kids, "part2")) == (at(15, 11), at(15, 12))
+        assert len([i for i in p.issues.values() if i.kind == UNCLASSIFIED]) == (role == MAYBE)
+
+
 def test_a_copy_inside_a_trip_already_on_family_is_followed_and_one_not_there_is_never_added():
     doctor = mine("doc", "Doctor", at(15, 10), at(15, 11), CLINIC)
     moved = mine("doc", "Doctor", at(15, 14), at(15, 15), CLINIC)

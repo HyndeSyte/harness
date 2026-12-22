@@ -283,3 +283,67 @@ def test_copies_and_test_events_stay_the_apps_own_and_an_asked_for_add_is_a_sour
     asked(w, "hm-" + "07" * 16, "Book fair", at(TOMORROW, 13), at(TOMORROW, 14))
     settle(w, 5)
     assert blocks(w) == [("Maybe busy (family)", at(TOMORROW, 13), at(TOMORROW, 14))]
+
+
+OAK_UID = "hm-" + "6d" * 16
+
+
+def clash(w, first: datetime, second: datetime, *, uids=(SCHOOL_UID, OAK_UID), rule: str = "") -> None:
+    """Maple Room at the school at `first`, Oak Room at the clinic at `second`: two school runs, 10 minutes apart."""
+    for uid, title, start, where in ((uids[0], "Maple Room", first, SCHOOL), (uids[1], "Oak Room", second, CLINIC)):
+        judged(w, asked(w, uid, title, start, start.replace(hour=15), where, rule=rule), "transport")
+
+
+def runs_said(w) -> list[str]:
+    return [t for t in w.told if "school run" in t]
+
+
+def test_a_school_run_clash_before_seven_is_said_at_night_and_a_later_one_waits_for_the_morning(w):
+    """Added at 11 PM: a 6:50 and a 6:55 AM run, so he must be on the road by 6:45. Said at once. One whose runs are
+    at 8:30 and 8:35 can wait for the morning."""
+    wire(w)
+    activate(w)
+    w.clock.t = at(day(14), 23)
+    clash(w, at(day(15), 6, 50), at(day(15), 6, 55))
+    clash(w, at(day(16), 8, 30), at(day(16), 8, 35), uids=("hm-" + "8a" * 16, "hm-" + "9b" * 16))
+    settle(w, 10)
+    [said] = runs_said(w)
+    assert "Oak Room on Tue Dec 15 at 6:55 AM" in said and "Dec 16" not in said
+    w.clock.t = at(day(15), 6, 50)
+    settle(w, 3)
+    assert len(runs_said(w)) == 1
+    w.clock.t = at(day(15), 7, 1)
+    settle(w, 3)
+    assert "Oak Room on Wed Dec 16 at 8:35 AM" in runs_said(w)[1]
+
+
+def test_a_weekly_run_is_said_each_time_its_words_change_even_back_to_the_first(w):
+    """A, then B, then A again within 30 days: told three times. The left-off run's own event never changes; the
+    one it gives way to moves."""
+    wire(w)
+    weekly = "FREQ=WEEKLY;BYDAY=TU"
+    clash(w, at(day(1), 8, 30), at(day(1), 8, 35), rule=weekly)
+    activate(w)
+    for minute in (28, 30):
+        judged(w, asked(w, SCHOOL_UID, "Maple Room", at(day(1), 8, minute), at(day(1), 15), SCHOOL, rule=weekly),
+               "transport")
+        settle(w, 10)
+    said = runs_said(w)
+    assert [("Maple Room at 8:30 AM" in t, "Maple Room at 8:28 AM" in t) for t in said] == [
+        (True, False), (False, True), (True, False)]
+    assert all(t.endswith("I'll only say so if something about it changed.") for t in said)
+
+
+def test_a_one_off_clash_like_a_weekly_one_is_still_said(w):
+    """A weekly clash on Tuesdays, told. A one-off one the next Tuesday in the same words but for the date is another
+    run: told too, and without the line about later weeks."""
+    wire(w)
+    clash(w, at(day(15), 8, 30), at(day(15), 8, 35), rule="FREQ=WEEKLY;BYDAY=TU;COUNT=1")
+    clash(w, at(day(22), 8, 30), at(day(22), 8, 35), uids=("hm-" + "8a" * 16, "hm-" + "9b" * 16))
+    activate(w)
+    [weekly] = runs_said(w)
+    assert "Dec 15" in weekly and weekly.endswith("only say so if something about it changed.")
+    w.clock.t = at(day(14), 7, 5)                       # the week of the 21st is next week: the one-off is in view
+    settle(w, 10)
+    [_, once] = runs_said(w)
+    assert "Oak Room on Tue Dec 22 at 8:35 AM" in once and "later week" not in once

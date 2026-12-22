@@ -90,6 +90,7 @@ class Issue:
     kind: str
     detail: str
     due: datetime
+    when: datetime | None = None    # the moment it is about (a left-off run's leave-by): what can't wait the night
 
 
 @dataclass
@@ -102,6 +103,9 @@ class Plan:
     # Calendars with an unreadable resource that maps to no uid (sync_read.resolve_uids): its blocks
     # can't be told apart, so nothing is sent for owned blocks on the other calendar while it lasts.
     blind: frozenset[str] = frozenset()
+    # The days he is away (rule 6), and the stays' own times (UTC) that a kids block gives way to.
+    trip_days: frozenset[date] = frozenset()
+    away: tuple[tuple[datetime, datetime], ...] = ()
 
     def holds(self, source: str) -> bool:
         return bool(self.held) and source_of(source) in self.held
