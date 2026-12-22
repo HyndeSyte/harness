@@ -99,6 +99,11 @@ import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
 import { asksChoice, listedInNeedsYou } from "../feed/core";
 import { isLine } from "../surface/shared/canonical";
+import { answerable, greyedComponents, greyedState, greyIds, PAUSE_BOUND_MS, PAUSE_PENDING_GRACE_MS, PAUSE_STUCK_MS, pauseDue, type Paused, type PausedCard,
+  type PauseStore, type PauseWhy, shapeOf, stillGreyed, ungreyed } from "./pause";
+const REPLY = 4;                                       // an interaction's answer as a message of its own (ephemeral here)
+const RESTART_TAP_LINE = "Cain is restarting, so that tap wasn't taken. Tap again in a few minutes.";
+const SITE_RESTART_WHY = "Cain is restarting, so nothing was done: answer again in a few minutes";
 
 export const STOP = "k:stop";
 export const RESUME = "k:resume";
@@ -1046,6 +1051,11 @@ export interface Deps {
   transcripts?: (since: number) => Sent | Promise<Sent>;
   writeReplay?: (r: ReplayReport) => string | void;             // where it was written
   replayPauseMs?: number;
+  // 0.34.1: what each card greyed for a planned restart was (pause.ts, /data/link/paused.json), and this run of the link
+  // (tests name it; a new one each start otherwise). Absent: no card is ever greyed.
+  paused?: PauseStore;
+  boot?: string;
+  after?: (ms: number, f: () => void) => void;   // a timer (tests'); setTimeout otherwise
 }
 
 // One send point's hits, for the gate's log, and what was done: "fixed" (and posted),
@@ -1249,6 +1259,7 @@ export function splitLinkLine(text: string): [string, string] {
 // link made it by itself (not Cain's show).
 type Put = { message: string; first: boolean; fromLink?: boolean };
 
+interface Batch { keep: (id: string, e: PausedCard) => Promise<boolean>; settle: (id: string, token: string, greyed: boolean) => void }
 export class Link {
   private chain: Promise<unknown> = Promise.resolve();
   private keyLocks = new Map<string, Promise<void>>();   // one operation at a time for each grant change key (underKey)
@@ -1258,9 +1269,19 @@ export class Link {
   private cainWaits = new Set<number>();             // cards Cain's show waits on now: a lapse found meanwhile is his to hear
   private limitedAt = -Infinity;                     // when Discord last rate-limited the link
   private rest: Rest;
+  private readonly boot: string;                     // this run of the link (0.34.1: whose early grey waits out its bound)
+  // 0.34.1 review rounds: every edit of a message of the link's goes through one queue per message, one after another
+  // in the order asked, so two edits never race at Discord, and the grey and the restore each run whole (read, check,
+  // edit) inside it. Each message's edits are counted (editsOf), a tap's answer that changes it included, so the grey
+  // or the restore can tell a tap's answer (which doesn't wait in the queue: Discord's 3 seconds) came between its read
+  // and its edit.
+  private editQueue = new Map<string, Promise<unknown>>();
+  private editCount = new Map<string, number>();
   constructor(private d: Deps) {
+    this.boot = d.boot ?? crypto.randomUUID();
+    this.startedAt = d.now();
     // Every call to Discord, noting a rate limit: the moving Stop waits a minute after one.
-    this.rest = async (...a) => {
+    const send: Rest = async (...a) => {
       const [method, path, body, ...more] = a;
       try {
         const known = await this.flagsFor(method, path, body);
@@ -1280,6 +1301,24 @@ export class Link {
         }
       } catch (e) { if (/discord 429/.test(String(e))) this.limitedAt = d.now(); throw e; }
     };
+    this.send = send;
+    this.rest = (...a) => {
+      const m = a[0] === "PATCH" ? MESSAGE_PATH.exec(a[1]) : null;
+      if (!m) return send(...a);
+      this.edited(m[1]);
+      return this.queueEdit(m[1], () => send(...a));
+    };
+  }
+  private send: Rest;
+  private edited(id: string) { if (id) this.editCount.set(id, (this.editCount.get(id) ?? 0) + 1); }
+  private editsOf(id: string): number { return this.editCount.get(id) ?? 0; }
+  private queueEdit<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.editQueue.get(id) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.then(() => {}, () => {});
+    this.editQueue.set(id, tail);
+    void tail.then(() => { if (this.editQueue.get(id) === tail) this.editQueue.delete(id); });
+    return run;
   }
 
   // Each message's flags as Discord last answered them (0.13.0, second round), so an edit never
@@ -3304,6 +3343,7 @@ export class Link {
   }
 
   private async answer(it: any, kind: number, data?: unknown): Promise<boolean> {
+    if (kind === UPDATE) this.edited(String(it?.message?.id ?? ""));   // 0.34.1: a tap's answer that changes its card counts as an edit
     // 0.28.0: an answer from his site has no interaction to answer. Its ACK is nothing; its update is an edit of the
     // message with the bot's own key.
     if (it?.site) {
@@ -3397,10 +3437,24 @@ export class Link {
     return "";
   }
 
+  // 0.34.1 review round 1: from a planned stop on, a tap is turned away at once with a line to tap again in a few
+  // minutes (nothing of it is done), and one already taken is counted until it is answered (drain).
   async onInteraction(it: any): Promise<string> {
     if (it?.type !== COMPONENT) return "ignored";
     const cid = String(it.data?.custom_id ?? "");
     if (!cid.startsWith("k:") && !cid.startsWith("q:")) return "ignored";   // Cain's plugin answers "perm:"
+    const what = `card ${String(it?.message?.id ?? "?")} button ${cid}`;
+    // PR 284 review round 1: Stop and Resume are never turned away.
+    if (this.stopping && cid !== STOP && cid !== RESUME) {
+      return this.tracked((async () => {
+        await this.answer(it, REPLY, { content: RESTART_TAP_LINE, flags: EPHEMERAL, allowed_mentions: { parse: [] } });
+        this.log("a tap came during the stop: turned away, to tap again once back");
+        return "refused: restarting";
+      })(), what);
+    }
+    return this.tracked(this.interact(it, cid), what);
+  }
+  private async interact(it: any, cid: string): Promise<string> {
     let refusal = "";
     try { refusal = await this.who(it); } catch (e) { refusal = "check failed"; }
     if (refusal) {
@@ -4425,6 +4479,16 @@ export class Link {
   // the answer goes through the same path as his tap there (tapLocked), as a synthetic interaction marked `site`.
   async siteTap(a: { card: string; rev: string; revOf: (digest: string) => string; choice: number; label: string;
       strong: boolean; nonce: string; id: number; at: number }): Promise<SiteVerdict> {
+    // 0.34.1: during a planned stop nothing from his site is taken either; the card stays open for after. Review round 2
+    // of PR 284: but Stop and Turn back on are, as on Discord, so the chosen id is looked at first.
+    if (this.stopping) {
+      const chosen = siteChoices(this.d.load(), a.card, this.d.now())?.choices[a.choice]?.id;
+      if (chosen !== STOP && chosen !== RESUME) return { state: "refused", why: SITE_RESTART_WHY, open: true };
+    }
+    return this.tracked(this.siteTapNow(a), `an answer from his site on card ${a.card}`);
+  }
+  private async siteTapNow(a: { card: string; rev: string; revOf: (digest: string) => string; choice: number; label: string;
+      strong: boolean; nonce: string; id: number; at: number }): Promise<SiteVerdict> {
     // Review round 2: the answer's time, for the Stop comparison here, voided() and a Ship's shipping.at, is never later
     // than when it reached the Pi: a device clock running ahead can't outlast a Stop tapped after it arrived.
     const at = Math.min(a.at, this.d.now());
@@ -4451,6 +4515,7 @@ export class Link {
       if (a.revOf(rec.digest) !== a.rev) return { state: "refused", why: "the card changed after your site showed it", open: true };
       const c = offer.choices[a.choice];
       if (!c || c.label !== a.label) return { state: "refused", why: "that button isn't on the card", open: true };
+      if (c.id !== STOP && c.id !== RESUME && this.greyedNow(a.card)) return { state: "refused", why: SITE_RESTART_WHY, open: true };
       if (c.strong && !a.strong) return { state: "refused", why: "that answer needs Face ID or Windows Hello", open: true };
       const st = this.stopped();
       if (st.at !== null && st.at > at) return { state: "refused", why: "you tapped Stop or Turn back on after you sent it", open: true };
@@ -4909,11 +4974,246 @@ export class Link {
     return "to Cain";
   }
 
+  // -- cards that wait out a planned restart (0.34.1, pause.ts) -------------------------------------
+  // Before a planned stop, every open card's answer buttons are greyed (disabled), so a tap isn't lost to the minutes
+  // the link is gone; the next start puts them back. Only the buttons: a card's words are never touched. Each grey and
+  // each restore is one operation inside the message's edit queue (queueEdit): no other edit of the link's runs between
+  // its read and its edit, and it checks right before the edit that the card is still open, still shows what it
+  // expects, no tap's answer changed it meanwhile (editsOf), and (the restore) no stop has begun or (the grey) its
+  // deadline hasn't passed. The grey also runs under the card's tap key, so a tap already being answered finishes first.
+  // Review round 1: from the stop on, a new tap is turned away at once with a line to tap again in a few minutes, and
+  // the taps already taken (and those turn-away lines) get the same bound as the grey to finish (drain).
+  private stopping = false;                          // a stop began: nothing is put back, no new tap is taken
+  private unpausing: Promise<number> | null = null;
+  private inflight = new Map<Promise<unknown>, string>();   // taps (and answers from his site) being answered now
+  private readonly startedAt: number;
+  private earlyEnded = -Infinity;                    // the early grey's Ship run ended without a restart (endEarly)
+  private journalBad: number | null = null;          // since when the record can't be read
+  private told = new Set<string>();                  // stuck greys (tokens) he was told of
+  // The record of greyed cards; throws when it can't be read (then nothing is greyed or put back: never written over).
+  private pausedNow(): Paused { return this.d.paused?.load() ?? {}; }
+  private keepPaused(change: (p: Paused) => void): void {
+    const p = this.pausedNow();
+    change(p);
+    this.d.paused!.save(p);
+  }
+  get restarting(): boolean { return this.stopping; }
+  // The taps being answered when the stop came, and any tap-again reply that starts while they finish, for at most ms
+  // in all: each pass waits for what is in flight then, and the next takes up what arrived meanwhile.
+  async drain(ms: number): Promise<number> {
+    const end = Date.now() + ms, all = new Set<Promise<unknown>>();
+    while (this.inflight.size && Date.now() < end) {
+      const now = [...this.inflight.keys()];
+      for (const p of now) all.add(p);
+      await within(Promise.allSettled(now).then(() => true), Math.max(0, end - Date.now()));
+    }
+    for (const p of this.inflight.keys()) all.add(p);
+    const left = [...all].filter((p) => this.inflight.has(p)).length;
+    if (all.size) this.log(`at the stop, ${all.size - left} of ${all.size} tap${all.size === 1 ? "" : "s"} being answered finished${left ? `; ${left} didn't within ${ms} ms` : ""}`);
+    return left;
+  }
+  unfinished(): string[] { return [...this.inflight.values()]; }
+  private tracked<T>(p: Promise<T>, what: string): Promise<T> {
+    this.inflight.set(p, what);
+    void p.then(() => this.inflight.delete(p), () => this.inflight.delete(p));
+    return p;
+  }
+
+  // why: "stop" for the Supervisor's stop itself (SIGTERM; nothing is put back after it), "update" when a Ship run that
+  // installs Cain was let through (the stop about a minute behind). Bounded: at most boundMs in all, every card side by
+  // side, and each card's grey checks the deadline when its turn in the queue comes and again right before its edit,
+  // so nothing is greyed after it. Review round 1 of PR 284: once every card is read (or half the bound passed), one save
+  // keeps all entries as pending, then the edits go, then one save confirms them. Answers how many cards are greyed now.
+  async pauseCards(why: PauseWhy, boundMs: number): Promise<number> {
+    if (why === "stop") this.stopping = true;
+    if (!this.d.paused) return 0;
+    // CI found a read answered at the bound's very millisecond still greying: once pauseCards gives up waiting, the bound
+    // is over for every card's work too (over), whatever the clock says, so nothing is greyed after it returns.
+    const t0 = Date.now(), deadline = { at: t0 + boundMs, over: false };
+    const s = this.d.load(), now = this.d.now();
+    const dm = s.dm;
+    if (!dm) return 0;                               // no DM known yet: nothing of the link's is up
+    const ids = Object.entries(s.messages).filter(([, m]) => live(m, now) && !m.gone).map(([id]) => id);
+    if (!ids.length) return 0;
+    const late = () => deadline.over || Date.now() >= deadline.at;
+    const decided = new Set<string>(), plans: Paused = {}, outcome = new Map<string, [string, boolean]>();
+    let saved: boolean | undefined, release!: () => void;
+    const savedP = new Promise<void>((ok) => { release = ok; });
+    const save = () => {
+      if (saved !== undefined) return;
+      clearTimeout(timer);
+      saved = false;
+      try { if (Object.keys(plans).length && !late()) { this.keepPaused((p) => Object.assign(p, plans)); saved = true; } } catch (e) { this.log(`couldn't save greyed cards: ${e}`); }
+      release();
+    };
+    const timer = setTimeout(save, boundMs / 2);
+    const decide = (id: string) => { decided.add(id); if (decided.size >= ids.length) save(); };
+    const batch: Batch = {
+      keep: async (id, e) => { if (saved !== undefined) return false; plans[id] = e; decide(id); await savedP; return saved === true; },
+      settle: (id, token, greyed) => { outcome.set(id, [token, greyed]); },
+    };
+    const confirm = () => {
+      if (!outcome.size) return;
+      const out = [...outcome];
+      outcome.clear();
+      try { this.keepPaused((p) => { for (const [id, [t, g]] of out) if (p[id]?.token === t) { if (g) p[id].state = "greyed"; else delete p[id]; } }); } catch (e) { this.log(`couldn't save greyed cards: ${e}`); }
+    };
+    let greyed = 0, failed = 0;
+    const all = Promise.all(ids.map((id) => this.underKey(`tap:${id}`, () => this.pauseOne(id, why, dm, deadline, batch)).finally(() => decide(id))
+      .then((r) => { if (r) greyed++; }, (e) => { failed++; this.log(`couldn't grey a card's buttons for the restart: ${String(e).slice(0, 80)}`); })));
+    const done = await within(all.then(() => (confirm(), true)), boundMs);
+    deadline.over = true;
+    save();
+    confirm();
+    const left = done ? 0 : ids.length - greyed - failed;
+    this.log(`greyed the buttons on ${greyed} of ${ids.length} open card${ids.length === 1 ? "" : "s"} for ${why === "update" ? "the update" : "the stop"}`
+      + ` in ${Date.now() - t0} ms${left ? `; ${left} not done within ${boundMs} ms, left as they are` : ""}`);
+    // Review round 1 of PR 284: an early grey is put back at its own deadline too, not only on the minute's tick.
+    if (why === "update" && greyed) (this.d.after ?? ((ms, f) => (setTimeout(f, ms) as any).unref?.()))(PAUSE_BOUND_MS + 1_000, () => void this.unpauseCards().catch(() => 0));
+    return greyed;
+  }
+  private openCard(id: string): boolean { const r = this.d.load().messages[id]; return !!r && live(r, this.d.now()) && !r.gone; }
+  private pauseOne(id: string, why: PauseWhy, dm: string, deadline: { at: number; over: boolean }, batch: Batch): Promise<boolean> {
+    const late = () => deadline.over || Date.now() >= deadline.at;
+    if (!this.openCard(id) || late()) return Promise.resolve(false);
+    const path = `/channels/${dm}/messages/${id}`;
+    return this.queueEdit(id, async () => {
+      if (!this.openCard(id) || late()) return false;   // its turn came too late, or the card closed
+      const seen = this.editsOf(id);
+      const msg = await this.send("GET", path);
+      const s = this.d.load();
+      if (s.bot && String(msg?.author?.id ?? "") !== s.bot) return false;
+      const comps: any[] = Array.isArray(msg?.components) ? msg.components : [];
+      const had = this.pausedNow()[id];
+      if (had && stillGreyed(comps, had)) {                         // still greyed from before: its first buttons stand
+        if (had.state !== "greyed") batch.settle(id, had.token, true);
+        return true;
+      }
+      if (!answerable(comps)) return false;                         // nothing on it to tap
+      if (!this.openCard(id) || late() || this.editsOf(id) !== seen) return false;
+      // Kept before the edit goes, as pending: a stop between the two leaves an entry the restore only drops, and a
+      // pending entry never turns his site's answers away. Confirmed once Discord answers the edit.
+      const token = crypto.randomUUID();
+      const e: PausedCard = { ids: greyIds(comps), shape: shapeOf(greyedComponents(comps)), at: this.d.now(), boot: this.boot, why, token, state: "pending" };
+      if (!(await batch.keep(id, e))) return false;
+      if (!this.openCard(id) || late() || this.editsOf(id) !== seen) { batch.settle(id, token, false); return false; }
+      try {
+        this.edited(id);
+        await this.send("PATCH", path, { components: greyedComponents(comps) });
+      } catch (e) {
+        // Discord's definite no (a 4xx but a rate limit): nothing changed, so nothing is kept. Anything else may have
+        // landed: the entry stays pending, for the restore to settle against what Discord shows.
+        if (/discord 4(?!29)\d\d/.test(String(e))) batch.settle(id, token, false);
+        throw e;
+      }
+      batch.settle(id, token, true);
+      return true;
+    });
+  }
+
+  // The early grey's Ship run never started (the hook cancelled its pass): no restart comes, so put back now.
+  endEarly(): Promise<number> {
+    this.earlyEnded = this.d.now();
+    return this.unpauseCards();
+  }
+
+  // The restore: at start once the gateway is ready, and every minute after (main.ts). Each greyed card due (an earlier
+  // run's, or this run's own once its bound passed) gets its buttons back while Discord still shows exactly the
+  // greyed buttons and the card is still open; any other is left as it is and its entry goes. One run at a time; an
+  // entry whose read or edit failed, or whose card a tap's answer changed after the read, stays for the next. Answers
+  // how many cards got their buttons back.
+  unpauseCards(): Promise<number> {
+    if (!this.d.paused || this.stopping) return Promise.resolve(0);
+    this.unpausing ??= this.unpauseDue().finally(() => { this.unpausing = null; });
+    return this.unpausing;
+  }
+  private async unpauseDue(): Promise<number> {
+    let due: string[];
+    try { due = Object.entries(this.pausedNow()).filter(([, e]) => pauseDue(e, this.boot, this.d.now(), this.earlyEnded)).map(([id]) => id); }
+    catch (e) { this.log(`can't read its record of greyed cards, so none is put back now: ${String(e).slice(0, 80)}`); return this.journalStuck(); }
+    this.journalBad = null;
+    if (!due.length) return 0;
+    let dm: string;
+    try { dm = (await this.identity()).dm; } catch (e) { this.log(`can't reach Discord to put greyed buttons back: ${String(e).slice(0, 80)}`); return this.stuck(due); }
+    const out = await Promise.allSettled(due.map((id) => this.unpauseOne(id, dm)));
+    const n = (what: string) => out.filter((r) => r.status === "fulfilled" && r.value === what).length;
+    const failed = out.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
+    if (n("back") || n("left") || failed.length)
+      this.log(`put the buttons back on ${n("back")} card${n("back") === 1 ? "" : "s"} greyed for a restart; ${n("left")} answered, closed or gone meanwhile, left as they are`
+        + (failed.length ? `; ${failed.length} tried again in a minute (${String(failed[0].reason).slice(0, 80)})` : ""));
+    await this.stuck(due.filter((_, i) => out[i].status === "rejected"));
+    return n("back");
+  }
+  private unpauseOne(id: string, dm: string): Promise<"back" | "left" | "skip"> {
+    const path = `/channels/${dm}/messages/${id}`;
+    // Review round 1 of PR 284: under the card's tap lock (as the grey), so a tap or a site answer never interleaves.
+    return this.underKey(`tap:${id}`, () => this.queueEdit(id, async () => {
+      if (this.stopping) return "skip";
+      const e = this.pausedNow()[id];
+      if (!e || !pauseDue(e, this.boot, this.d.now(), this.earlyEnded)) return "skip";   // settled already, or greyed again since by this run
+      // Review round 2 of PR 284: the edit counter is kept while the card is open (the sweep prunes it once closed).
+      const drop = () => { this.keepPaused((p) => { if (p[id]?.token === e.token) delete p[id]; }); };
+      const seen = this.editsOf(id);
+      let msg: any;
+      try { msg = await this.send("GET", path); }
+      catch (err) { if (/discord 404/.test(String(err))) { drop(); return "left"; } throw err; }
+      const comps: any[] = Array.isArray(msg?.components) ? msg.components : [];
+      // Answered or closed meanwhile: left as it is.
+      if (!this.openCard(id)) { drop(); return "left"; }
+      // Review round 2 of PR 284: judged by the recorded ids on the card as Discord shows it now, not the whole tree.
+      const now = greyedState(comps, e.ids);
+      if (now === "none") { drop(); return "left"; }                 // its answer buttons were replaced or taken off
+      // A pending grey (sent just before an old process died) can land late: looked at again for a few minutes.
+      if (now !== "greyed" && e.state === "pending" && this.d.now() - Math.max(e.at, this.startedAt) < PAUSE_PENDING_GRACE_MS) return "skip";
+      if (now === "clear") { drop(); return "left"; }                // never greyed (its edit didn't land), or back already
+      // Only some of them still there, or some on again: not put back safely. Kept, so the stuck-card notice reaches him.
+      if (now === "mixed") throw new Error("its greyed buttons changed meanwhile, so they can't be put back safely");
+      // Put back only on exactly the tree the grey left; any other change keeps it greyed, and the notice reaches him.
+      if (!stillGreyed(comps, e)) throw new Error("its greyed buttons changed meanwhile, so they can't be put back safely");
+      // Right before the edit: no stop begun, and no tap's answer changed the card since the read.
+      if (this.stopping || this.editsOf(id) !== seen) return "skip";
+      this.edited(id);
+      await this.send("PATCH", path, { components: ungreyed(comps, e.ids) });
+      drop();
+      return "back";
+    }));
+  }
+  // Cards never stay greyed silently: one stuck PAUSE_STUCK_MS is told to him once, by what it asked, then dropped.
+  private async stuck(ids: string[]): Promise<number> {
+    const now = this.d.now(), over: [string, PausedCard][] = [];
+    try { this.keepPaused((p) => { for (const id of ids) if (p[id] && now - (p[id].failing ??= now) >= PAUSE_STUCK_MS) over.push([id, p[id]]); }); }
+    catch { return 0; }
+    const fresh = over.filter(([, e]) => !this.told.has(e.token)), s = this.d.load();
+    const name = (id: string) => { const m = s.messages[id], t = m?.q?.q ?? (m?.card != null ? s.cards[String(m.card)]?.text : "");
+      return t ? `"${excerpt(String(t).split("\n")[0], 80).replace(/"/g, "'")}"` : "a card"; };
+    if (fresh.length && !await this.tell(`${fresh.length === 1 ? "A card" : `${fresh.length} cards`} greyed for Cain's restart couldn't get its buttons back: ${fresh.map(([id]) => name(id)).join("; ")}. Answer in words, or ask Cain for a fresh card.`)) return 0;
+    // Review round 2 of PR 284: only the line; a card is never edited from an old copy of its buttons.
+    for (const [, e] of over) this.told.add(e.token);
+    try { this.keepPaused((p) => { for (const [id, e] of over) if (p[id]?.token === e.token) delete p[id]; }); } catch { }
+    return 0;
+  }
+  private async journalStuck(): Promise<number> {
+    this.journalBad ??= this.d.now();
+    if (this.journalBad !== -Infinity && this.d.now() - this.journalBad >= PAUSE_STUCK_MS
+      && await this.tell("Cain can't read his note of the cards he greyed for a restart, so some may stay greyed. Answer in words, or ask Cain for a fresh card.")) this.journalBad = -Infinity;
+    return 0;
+  }
+  private async tell(text: string): Promise<boolean> {
+    try { await this.notice(text); return true; } catch (e) { this.log(`couldn't tell him of greyed cards: ${String(e).slice(0, 80)}`); return false; }
+  }
+  // 0.34.1: an answer from his site on a card greyed for a restart waits for its buttons, like a tap. Only a grey
+  // Discord confirmed counts; a record that can't be read turns nothing away (the card's own check still holds).
+  private greyedNow(id: string): boolean {
+    if (!this.d.paused) return false;
+    try { return this.pausedNow()[id]?.state === "greyed"; } catch { return false; }
+  }
+
   // -- the sweep: every minute, and at start ---------------------------------------
   async sweep(): Promise<void> {
     if (this.sweeping) return;
     this.sweeping = true;
     try {
+      for (const id of [...this.editCount.keys()]) if (!this.openCard(id) && !this.editQueue.has(id)) this.editCount.delete(id);   // PR 284 round 1
       if (!this.d.load().migrated) {
         try { await this.migrate(); } catch (e) { this.log(`couldn't look over the cards already posted yet: ${String(e).slice(0, 80)}`); }
       }

@@ -985,12 +985,13 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
   });
   test("the run script asks the probe right before it ends a run for the mark, and confirms after (round 1, 9)", () => {
     const run = readFileSync(join(ROOT, "rootfs/etc/services.d/cain/run"), "utf8");
-    const from = run.indexOf('fresh_for="$(timeout 30 bun "$OPT/probe/main.ts" fresh-take "${run_id:-}" "$mode"');
+    // Cain 0.34.1 (PR 284 review round 1): run as "& wait" (bg_wait), its output read from a file, so a TERM isn't held up.
+    const from = run.indexOf('bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-take "${run_id:-}" "$mode" > "$fresh_out"');
     expect(from).toBeGreaterThan(0);
     const block = run.slice(from, run.indexOf("A question waiting on his screen", from));
-    expect(block).toMatch(/"end "\*\)\s+fresh_pass="[^\n]+"\s+bashio::log\.warning "[^"]+"\s+end_his_session \|\| fail_closed\s+timeout 30 bun "\$OPT\/probe\/main\.ts" fresh-done "\$\{run_id:-\}" "\$fresh_pass"[^\n]+\s+break ;;/);
+    expect(block).toMatch(/"end "\*\)\s+fresh_pass="[^\n]+"\s+bashio::log\.warning "[^"]+"\s+end_his_session \|\| fail_closed\s+bg_wait timeout 30 bun "\$OPT\/probe\/main\.ts" fresh-done "\$\{run_id:-\}" "\$fresh_pass"[^\n]+\s+break ;;/);
     expect(block.match(/end_his_session/g)!.length).toBe(1);
-    expect(run.slice(run.lastIndexOf("\n", from - 50), from)).toContain("if [ -e /run/cain/probe/fresh ]; then");
+    expect(run.slice(run.lastIndexOf("\n", from - 120), from)).toContain("if [ -e /run/cain/probe/fresh ]; then");
     expect(paths({}).fresh).toBe("/run/cain/probe/fresh");
     expect(paths({}).freshDone).toBe("/run/cain/probe/fresh-done");
   });
@@ -1119,7 +1120,7 @@ describe("the quiet heal's follow-ups (0.25.3)", () => {
   });
   test("the run script confirms with fresh-done right after it ends the run for end (follow-up 2)", () => {
     const run = readFileSync(join(ROOT, "rootfs/etc/services.d/cain/run"), "utf8");
-    expect(run).toMatch(/end_his_session \|\| fail_closed\n\s+timeout 30 bun "\$OPT\/probe\/main\.ts" fresh-done "\$\{run_id:-\}" "\$fresh_pass"/);
+    expect(run).toMatch(/end_his_session \|\| fail_closed\n\s+bg_wait timeout 30 bun "\$OPT\/probe\/main\.ts" fresh-done "\$\{run_id:-\}" "\$fresh_pass"/);
     expect(run).toContain('""|"wait: "*|"declined: "*) ;;');
   });
 
@@ -1414,7 +1415,7 @@ process.exit(0);
     expect(TAKEN_EXPIRE_S).toBeLessThan(FRESH_WAIT_S + SLACK_S);
     // TAKE_WORST_S is the sum of the run script's own timeouts from the taken marker on.
     const run = readFileSync(join(ROOT, "rootfs/etc/services.d/cain/run"), "utf8");
-    expect(run).toContain('fresh_for="$(timeout 30 bun "$OPT/probe/main.ts" fresh-take');
+    expect(run).toContain('bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-take');
     expect(run).toContain('timeout 30 bun "$OPT/probe/main.ts" fresh-done');
     const end = run.slice(run.indexOf("end_his_session() {"), run.indexOf("fail_closed() {"));
     expect(end).toContain('timeout 30 bun "${OPT:-/opt/cain}/probe/main.ts" session-asked');
