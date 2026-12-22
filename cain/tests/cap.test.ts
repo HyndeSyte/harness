@@ -326,7 +326,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
   // An address at a domain reserved for examples (RFC 2606, 6761) is masked in the earlier findings; no other is.
   const at = (l: string, d: string) => l + AT_SIGN + d;
   test("earlier findings with example addresses go out masked: checked as sent, the source round's record unchanged", async () => {
-    const words = [`A reply to ${at("alice", "example.com")} and <${at("bob.b", "mail.Example.org")}>, prints ${FLOAT}.`, `Not ${at("x", "example.net")}.`];
+    const words = [`A reply to ${at("alice", "example.com")} and <${at("bob", "mail.Example.org")}>, prints ${FLOAT}.`, `Not ${at("x", "example.net")}.`];
     const t = runnerRig({ seat: answerWith(...words) });
     t.runner.admitAndQueue(brief({ id: "ex-1" }));
     await t.runner.tick();
@@ -345,10 +345,10 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
   test("only a whole address at a reserved domain is masked; a lookalike, a longer one or one beside it still blocks", () => {
     const mail = "an email address in the earlier findings";
     for (const d of ["example.com", "EXAMPLE.net", "example.org", "a.b.example.com", "corp.example", "x.test", "a.x.invalid", "app.localhost"])
-      expect(prepareEarlier([`to '${at("a.b+c", d)}'. Then`], TERMS)).toEqual({ ok: true, earlier: ["to '[email]'. Then"], blanked: 0 });
+      expect(prepareEarlier([`to '${at("abc", d)}'. Then`], TERMS)).toEqual({ ok: true, earlier: ["to '[email]'. Then"], blanked: 0 });
     for (const w of [at("a", "example.com.evil.net"), at("a", "notexample.com"), at("a", "my-example.com"), at("a", "example.co"), at("a", "x.tests"),
       at("a", "x.test.net"), at("a", "example.com-x.net"), at("a", "example.com..evil.net"), at("a", "example.com\u200B.evil.net"), at("a", "example.com\u00E9.net"),
-      at("m\u00FCller", "example.com"), at("\u738B1", "example.com"), at("e\u0301.b", "x.test"), at("o'neil", "x.test"), at("jo\u2010ann", "x.test"),
+      at("a1", "example.com"), at("a.b", "example.org"), at("a+tag", "x.test"), at("m\u00FCller", "example.com"), at("\u738B1", "example.com"), at("e\u0301.b", "x.test"), at("o'neil", "x.test"), at("jo\u2010ann", "x.test"),
       at(at("a", "evil.net"), "example.com"), at(at("a", "example.com"), "evil.net"), at(at("a", "example.com."), "evil.net"),
       `${at("a", "example.com")},${at("b", "evil.net")}`, `${D(1, 4)} ${at(D(2, 4), "example.com")}`])
       expect(prepareEarlier([`to ${w} now`], TERMS)).toEqual({ ok: false, why: [mail] });

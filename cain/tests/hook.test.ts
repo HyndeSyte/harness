@@ -113,6 +113,11 @@ describe("the RemoteTrigger hook", () => {
     expect(hookEntry().onFailure).toBe("block");
     const crash = await runHook("{}", dataFolder({}), { script: "/opt/cain/hooks/no-such-hook.ts" });
     expect([crash.out, crash.code === 0]).toEqual(["", false]);
+    // An error or a rejection nothing caught exits 2, which refuses the call.
+    for (const end of ["throw new Error(\"x\")", "Promise.reject(new Error(\"x\"))"]) {
+      const dir = dataFolder({ "end.ts": `import { failClosed } from ${JSON.stringify(HOOK_SCRIPT)}; failClosed(); setTimeout(() => { ${end}; }, 1);` });
+      expect((await runHook("{}", dir, { script: join(dir, "end.ts") })).code).toBe(2);
+    }
     // With nothing it can read in its folder, a run is refused, not let through.
     expect(JSON.parse((await runHook(JSON.stringify(run(BUILD, GOOD_BUILD)), dataFolder({}))).out).hookSpecificOutput.permissionDecision).toBe("deny");
     const rules = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md"), "utf8");

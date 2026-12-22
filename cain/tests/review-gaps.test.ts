@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SeatError, classifyHttp, estimate, fixFor, outbound, parseBrief, prompt, resultJson, sayLine, showsDiff, type Brief } from "../rootfs/opt/cain/review/core.ts";
+import { SeatError, classifyHttp, estimate, fixFor, outbound, parseBrief, prompt, resultJson, reviewedLine, sayLine, showsDiff, type Brief, type Review } from "../rootfs/opt/cain/review/core.ts";
 import { diffBody } from "../rootfs/opt/cain/review/diff.ts";
 import { DEFAULTS, GEMINI_OUT, Runner, loadReview, maxOutFor, saveReview, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
 import { countedRounds, readRounds } from "../rootfs/opt/cain/review/rounds.ts";
@@ -61,14 +61,55 @@ test("no round goes in while any earlier one is still running, one seat done or 
   expect(t.runner.admitAndQueue(plan("n-5", "slow"))).toContain("(n-4) is still running");   // though two before it answered
 });
 
-test("after only lost rounds the whole change has to be sent, said by the brief, and the record says full", async () => {
+test("after only lost rounds the whole change has to be sent, said by the brief, and it is full: no serious count, no hold", async () => {
   const t = rig((n) => (n === 1 ? new SeatError("refused", "x") : ["it loses a record"]));
+  t.cfg.roundCap = 2;
   await t.go(plan("l-1", "lost"));
   expect(readRounds(t.cfg.roundsFile!)!.changes.lost.rounds[0].state).toBe("lost");
   expect(t.runner.admitAndQueue(plan("l-2", "lost"))).toContain("send the whole change, not only the fixes, with round_kind full");
   expect(await t.go(plan("l-2", "lost", { round_kind: "full" }))).toBeNull();
   expect(t.calls.at(-1)!.brief.round_kind).toBeUndefined();
-  expect(JSON.parse(resultJson(t.get("l-2")))).toMatchObject({ round: 2, round_kind: "full", serious_left: 1 });
+  const res = JSON.parse(resultJson(t.get("l-2"))), c = readRounds(t.cfg.roundsFile!)!.changes.lost;
+  expect([res.round, res.round_kind, res.serious_left, t.get("l-2").unread, c.rounds[1].kind, c.decision]).toEqual([2, "full", undefined, true, "full", undefined]);
+});
+
+test("the startup sweep leaves a readable answered round with no findings array alone: it reads as clean", async () => {
+  const t = rig(() => []);
+  await t.go(plan("w-1", "sweep"));
+  edit({ seats: [{ key: "gemini", seat: "gemini", state: "done", verdict: "approve" }] })(join(t.cfg.queueDir, "w-1.json"));
+  const rounds = readRounds(t.cfg.roundsFile!)!;
+  Object.assign(rounds.changes.sweep.rounds[0], { state: "started", done: false });   // stopped before it was settled
+  writeFileSync(t.cfg.roundsFile!, JSON.stringify(rounds));
+  const next = new Runner(t.cfg, { seats: {}, now: () => new Date("2026-12-20T16:00:00Z"), log: () => {} });
+  next.recoverLost();
+  expect(readRounds(t.cfg.roundsFile!)!.changes.sweep.rounds[0].state).toBe("started");
+  expect(next.admitAndQueue(plan("w-2", "sweep"))).toBeNull();
+  expect(t.get("w-2").earlier).toEqual([]);
+});
+
+test("two reviews near a seat's monthly cap never pass it together: the second waits on what the first's call may cost", async () => {
+  const t = rig();
+  const est = estimate("gemini", DEFAULTS.models.gemini, outbound(plan("k-1", "cap-a")), GEMINI_OUT, "2026-12-20");
+  t.runner.cfg.caps = { ...t.runner.cfg.caps, gemini: est * 1.5 };
+  t.runner.admitAndQueue(plan("k-1", "cap-a")); t.runner.admitAndQueue(plan("k-2", "cap-b"));
+  const [a, b] = [t.get("k-1"), t.get("k-2")];
+  await Promise.all([t.runner.advance(a), t.runner.advance(b)]);
+  expect([t.calls.length, a.seats[0].state, b.seats[0].error?.kind, t.runner["flying"].get("gemini")]).toEqual([1, "done", "cap", 0]);
+});
+
+test("earlier findings from a superseded change are masked, blanked and blocked exactly like the change's own", async () => {
+  const at = String.fromCharCode(64);
+  for (const f of [`Mail ana${at}example.com about 0.123456.`, `Mail ana${at}corp.net.`, `Mail a.b${at}example.com.`]) {
+    const got: unknown[] = [];
+    for (const [k1, k2, over] of [["own", "own", {}], ["old", "new", { supersedes: "old" }]] as const) {
+      const t = rig(() => [f]);
+      await t.go(plan("x-1", k1));
+      expect(t.runner.admitAndQueue(plan("x-2", k2, over))).toBeNull();
+      got.push([t.get("x-2").earlier, t.get("x-2").earlier_held]);
+    }
+    expect(got[1]).toEqual(got[0]);
+    expect(JSON.stringify(got[0])).toContain(f.includes("ana@example") ? "[email]" : "an email address");
+  }
 });
 
 // Every state the round before can be in, against what the next one is allowed and given. Round 1 found A; round 2 is in
@@ -99,7 +140,9 @@ const STATES: [string, { gemini?: Say; claude?: Say; body?: string; first?: (f: 
   ["damaged after it answered, then a restart", { gemini: [], hurt: damage("{"), restart: true }, "whole"],
   ["missing after it answered", { gemini: ["B"], hurt: damage(null) }, "whole"],
   ["readable, its seats gone", { gemini: ["B"], hurt: edit({ seats: undefined }) }, "whole"],
-  ["readable, its findings gone", { gemini: ["B"], hurt: edit({ seats: [{ seat: "gemini", state: "done", verdict: "approve" }] }) }, "whole"],
+  ["readable, its findings gone: none", { gemini: ["B"], hurt: edit({ seats: [{ seat: "gemini", state: "done", verdict: "approve" }] }) }, []],
+  ["another round's record in its place", { gemini: ["B"], hurt: edit({ id: "st-9" }) }, "whole"],
+  ["kept as started, its queue file not written yet", { hurt: damage(null) }, "wait"],
   ["wrong key, answered", { gemini: ["B"], hurt: edit({ change: "other" }) }, "whole"],
   ["wrong key, before it was settled, then a restart", { hurt: edit({ change: "other" }), restart: true }, "whole"],
 ];
@@ -124,8 +167,8 @@ for (const alone of [false, true]) test(`the round before, in every state, again
     if (s.restart) next.recoverLost();
     const fixes = next.admitAndQueue(plan("st-3", "states")), full = fixes === null ? null : next.admitAndQueue(plan("st-3", "states", { round_kind: "full" }));
     const got = fixes?.includes("still running") && full?.includes("still running") ? "wait" : fixes?.includes("send the whole change") && full === null && t.get("st-3").unread ? "whole" : fixes ?? t.get("st-3").earlier ?? "first";
-    // With no older round: after a lost one nothing was read, a blocked one leaves this the first, one that named nothing hands on none.
-    const only = alone && s.gemini === "reject" ? [] : !alone || !Array.isArray(want) || !want.includes("Gemini: A") ? want : s.body ? "first" : "whole";
+    // With no older round: after a lost one nothing was read, a blocked one leaves this the first, one that named nothing leaves no source.
+    const only = alone && s.gemini === "reject" ? "whole" : !alone || !Array.isArray(want) || !want.includes("Gemini: A") ? want : s.body ? "first" : "whole";
     const plain = Array.isArray(got) ? got.map((x) => x.replace(" [serious]", "")) : got;
     expect([name, plain]).toEqual([name, only]);
     if (only === "whole") expect(t.get("st-3").earlier).toBeUndefined();
@@ -167,6 +210,16 @@ test("a usage limit is its own kind and says when it is back", async () => {
   const t = rig(() => e);
   await t.go(plan("u-1", "usage"));
   expect([t.calls.length, t.runner.health().gemini.kind]).toEqual([1, "limit"]);
+  // Only the provider's own code or message says it: a limit echoed from the brief is not one.
+  const echo = (body: string) => postJson(async () => new Response(body, { status: 400 }), "http://x", {}, {}, new AbortController().signal, []).catch((x) => x.kind);
+  expect([await echo(JSON.stringify({ error: { message: "bad field", input: "the monthly limit is reached" } })), await echo("bad: the monthly limit is reached"),
+    classifyHttp(400, "x monthly limit", "bad field")]).toEqual(["refused", "refused", "refused"]);
+});
+
+test("a stand-in's stopped-by note comes from the seat it stands in for, by seat, whatever its key", () => {
+  const r = { status: "done", seats: [{ key: "g-1", seat: "gemini", state: "blocked", error: { kind: "cap" } },
+    { key: "c-1", seat: "claude", stands_in_for: "gemini", state: "done", verdict: "approve" }] } as unknown as Review;
+  expect(reviewedLine(r)).toBe("Reviewed: Claude standing in for Gemini (stopped by a cost limit), approve (not independent).");
 });
 
 test("Gemini stopped by the per-review limit at the room it really gets: the Reviewed line says why Claude stood in", async () => {

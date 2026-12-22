@@ -142,7 +142,7 @@ export function admit(r: Rounds, b: Brief, base: number, grants: Grants | null =
   const e = n ? look?.(done) : undefined;
   if (e?.pending) return { ok: false, why: `refused: the round before (${e.pending}) is still running, so its findings aren't all in: submit this once it's done. Nothing was queued.` };
   if (e?.whole)
-    return kind === "full" ? { ok: true, key, round: n + 1, kind: "fixes", links, cap, granted, done, whole: true }
+    return kind === "full" ? { ok: true, key, round: n + 1, kind: "full", links, cap, granted, done, whole: true }
       : { ok: false, why: `refused: no answer to ${key}'s last round can be read, so there are no findings to check fixes against: send the whole change, not only the fixes, with round_kind full. Nothing was queued.` };
   if (kind === "full" && n > 0)
     return { ok: false, why: `refused: ${key} has had ${n} round${n === 1 ? "" : "s"} already, so this one is a fix-only round: leave round_kind out or set it to fixes, and list only the fixes. Nothing was queued.` };

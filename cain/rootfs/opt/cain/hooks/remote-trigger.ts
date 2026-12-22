@@ -277,7 +277,13 @@ export async function decideAll(call: any, holdsText: string | null, env: Env,
   return p.ok ? "" : p.pending ? `This Ship run hasn't started yet: ${p.why}.` : `The link didn't let this Ship run start: ${p.why}.`;
 }
 
+// Fails closed: an error or a rejection nothing caught ends the hook with exit 2, which refuses the call.
+export function failClosed(): void {
+  for (const ev of ["uncaughtException", "unhandledRejection"]) process.on(ev, () => process.exit(2));
+}
+
 if (import.meta.main) {
+  failClosed();
   let reason: string;
   if (testMode()) reason = `${TEST_MODE_VAR} is set, a tests-only variable, so no Build or Ship run starts. The App's run script never sets it: log it as a Build item.`;
   else {

@@ -161,10 +161,10 @@ function roundFile(queueDir: string, x: Counted): { open: boolean; answered: boo
   try {
     const r = loadReview(queueDir, x.id)!;
     const seats = r.status === BLOCKED ? [] : r.seats.filter((s) => s.state === "done");
-    const all = seats.flatMap((s) => s.findings!.map((f) => ({ s, f })));
+    const all = seats.flatMap((s) => (s.findings ?? []).map((f) => ({ s, f })));
     if (all.length > 30) all.sort((a, b) => +(b.f.severity === "serious") - +(a.f.severity === "serious"));   // only 30 go: the serious first
     const findings = all.slice(0, 30).map(({ s, f }) => `${seatName(s)}${f.severity ? ` [${f.severity}]` : ""}: ${oneLine(f.problem, 400)}`);
-    if (r.change !== x.key || (x.state === "answered" && !seats.length)) return null;
+    if (r.id !== x.id || r.change !== x.key || (x.state === "answered" && !seats.length)) return null;
     return { open: !FINAL.includes(r.status), answered: seats.length > 0, clean: !findings.length && seats.every((s) => s.verdict === "approve"), findings };
   } catch { return null; }
 }
@@ -178,16 +178,16 @@ function roundFile(queueDir: string, x: Counted): { open: boolean; answered: boo
 // never holds the change as running, never counts as read, and no older round's answer stands in for it. It matters until a round is found whose findings,
 // or clean approval, settle what is handed on: an answer that named nothing doesn't.
 export function earlierOf(queueDir: string, done: Counted[]): { id: string | null; earlier: string[]; pending: string | null; whole: boolean } {
-  let id: string | null = null, earlier: string[] = [], pending: string | null = null, answered = false, gone = false;
+  let id: string | null = null, earlier: string[] = [], pending: string | null = null, gone = false;
   for (const x of [...done].reverse()) {
     const f = roundFile(queueDir, x);
-    if (f?.open) pending ??= x.id;
-    else if (f?.answered) {
-      answered = true;
-      if (!id && (f.clean || f.findings.length)) { id = x.id; earlier = f.findings; }
-    } else if (!f) gone ||= !id && (x.state !== "lost" || !!x.unsure);
+    // A round kept as started whose queue file isn't written yet is still going in (admitAndQueue writes the two in turn).
+    if (f?.open || (!f && x.state === "started" && !x.done && !existsSync(join(queueDir, `${x.id}.json`)))) pending ??= x.id;
+    else if (f?.answered) { if (!id && (f.clean || f.findings.length)) { id = x.id; earlier = f.findings; } }
+    else if (!f) gone ||= !id && (x.state !== "lost" || !!x.unsure);
   }
-  return { id, earlier, pending, whole: gone || !answered };
+  // A fix-only round needs a real source: findings, or a clean approval. Without one the change is sent whole.
+  return { id, earlier, pending, whole: gone || !id };
 }
 
 // Cain 0.30.6, round 2: null only when there is no list file at all; a list that is there but can't be read, or
@@ -255,13 +255,13 @@ export class Runner {
   }
   // Monthly caps per seat, and the per-review limit, checked before every call.
   capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false, maxOut = maxOutFor(this.cfg, seat)): Unavailable {
-    const row = this.ledger()[this.month()]?.[seat];
+    const row = this.ledger()[this.month()]?.[seat], flying = this.flying.get(seat) ?? 0;
     if (seat === "openai") {
-      return (row?.runs ?? 0) >= this.cfg.caps.openaiRuns ? { kind: "cap", detail: `the monthly cap of ${this.cfg.caps.openaiRuns} Codex runs is reached` } : null;
+      return (row?.runs ?? 0) + flying >= this.cfg.caps.openaiRuns ? { kind: "cap", detail: `the monthly cap of ${this.cfg.caps.openaiRuns} Codex runs is reached` } : null;
     }
     const est = estimate(seat, this.estModel(seat, b), b, selftest ? 2_048 : maxOut, this.day());
     const cap = this.cfg.caps[seat];
-    if ((row?.usd ?? 0) + est > cap) return { kind: "cap", detail: `the monthly cap of $${cap} for ${LABEL[seat]} is reached` };
+    if ((row?.usd ?? 0) + flying + est > cap) return { kind: "cap", detail: `the monthly cap of $${cap} for ${LABEL[seat]} is reached` };
     if (!selftest && spentThisReview + est > this.cfg.reviewLimit) return { kind: "cap", detail: `over the per-review limit of $${this.cfg.reviewLimit}` };
     return null;
   }
@@ -804,7 +804,7 @@ export class Runner {
     const hourly = s.state !== "queued";
     const fn = this.fnFor(s.seat);
     const b = r.brief!;
-    const out = outbound(b, r.round_kind === "fixes" && !r.unread ? { earlier: r.earlier ?? [] } : undefined,
+    const out = outbound(b, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined,
       r.cut ? { earlier: r.earlier ?? [] } : undefined);   // throws on a wrong kind: nothing is sent
     if (this.cfg.rules === "two-round") out.rules = "two-round";
     const maxOut = maxOutFor(this.cfg, s.seat);
@@ -815,6 +815,8 @@ export class Runner {
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
     const est = estimate(s.seat, this.estModel(s.seat, out), out, maxOut, this.day());
     this.out.set(r, held + est);
+    const fly = s.seat === "openai" ? 1 : est;
+    this.flying.set(s.seat, (this.flying.get(s.seat) ?? 0) + fly);
     s.started_at = this.now().toISOString();
     s.attempts++;
     const prev = s.state;
@@ -846,9 +848,10 @@ export class Runner {
       if (r.status === BLOCKED) { s.state = "blocked"; saveReview(this.cfg.queueDir, r); return; }
       s.state = prev;
       this.fail(r, s, err.kind, err.message, hourly, s.attempts, err.auth_version);
-    } finally { clearTimeout(timer); this.out.set(r, this.out.get(r)! - est); }
+    } finally { clearTimeout(timer); this.out.set(r, this.out.get(r)! - est); this.flying.set(s.seat, this.flying.get(s.seat)! - fly); }
   }
   private out = new WeakMap<Review, number>();   // what each review's calls out now may cost
+  private flying = new Map<SeatName, number>();  // what each seat's calls out now may cost, every review's (Codex: runs)
 
   private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number, version?: string) {
     const now = this.now();

@@ -366,8 +366,9 @@ export function blankEarlierNumbers(earlier: string[]): { earlier: string[]; bla
 // A failure returns only the reasons (never the text): the caller keeps no findings, sends nothing, and blocks
 // the round as an earlierCheck failure does.
 export function prepareEarlier(earlier: string[], termsText: TermsText): { ok: true; earlier: string[]; blanked: number } | { ok: false; why: string[] } {
-  // An address at a domain reserved for examples (RFC 2606, 6761) goes out as [email], if it is the whole address.
-  const example = /(?<![\p{L}\p{M}\p{N}_.%+@-]|[\p{L}\p{M}\p{N}]['\u0080-\u{10ffff}]|\d (?=\d))[\w.%+-]+@([\w-]+\.)*(example\.(com|net|org)|[\w-]+\.(example|test|invalid|localhost))(?![.%+-]*[\p{L}\p{M}\p{N}_@])/giu;
+  // An address at a domain reserved for examples (RFC 2606, 6761) goes out as [email], if it is the whole address and its
+  // name is plain letters: any other name blocks, so no part of it is left behind the mask.
+  const example = /(?<![\p{L}\p{M}\p{N}_.%+@-]|[\p{L}\p{M}\p{N}]['\u0080-\u{10ffff}]|\d (?=\d))[a-z]+@([\w-]+\.)*(example\.(com|net|org)|[\w-]+\.(example|test|invalid|localhost))(?![.%+-]*[\p{L}\p{M}\p{N}_@])/giu;
   const masked = earlier.map((e) => normalizeText(String(e)).replace(example, "[email]"));
   let before = earlierOtherCheck(earlier, termsText);
   if (!before.ok && before.why.every((w) => w.startsWith("an email"))) before = earlierOtherCheck(masked, termsText);
@@ -602,9 +603,10 @@ export class SeatError extends Error {
 // A usage or spending limit set on the provider's account. A 429 that only says "usage limit" can be a short rate limit.
 const ACCOUNT_LIMIT = /regain access|enforced_spend_limit|(?:monthly|spend(?:ing)?) (?:usage |spend(?:ing)? )?(?:limit|cap)/;
 const USAGE_LIMIT = /\b(?:reached|exceeded|hit|over)\b[^.]{0,60}\busage limit/;
-export function classifyHttp(status: number, text: string): ErrorKind {
-  const t = text.toLowerCase();
-  if ([400, 402, 403, 429].includes(status) && (ACCOUNT_LIMIT.test(t) || (status !== 429 && USAGE_LIMIT.test(t)))) return "limit";
+// field: the provider's structured error code and message only; a usage limit is read from it alone, never from echoed text.
+export function classifyHttp(status: number, text: string, field = text): ErrorKind {
+  const t = text.toLowerCase(), f = field.toLowerCase();
+  if ([400, 402, 403, 429].includes(status) && (ACCOUNT_LIMIT.test(f) || (status !== 429 && USAGE_LIMIT.test(f)))) return "limit";
   const money = /credit|balance|billing|prepa|insufficient|payment|out of funds|quota exceeded for.*billing/.test(t);
   if (status === 402) return "credit";
   if (status === 401 || status === 403) return money ? "credit" : "auth";
@@ -804,7 +806,7 @@ export function reviewedLine(r: Review): string | null {
     && (!s.stands_in_for || Object.hasOwn(LABEL, s.stands_in_for)));
   if (!done.length) return null;
   const who = (s: SeatRun) => (s.stands_in_for ? `Claude standing in for ${LABEL[s.stands_in_for]}${
-    STOPPED_BY[r.seats.find((x) => x.key === s.stands_in_for)?.error?.kind!] ?? ""}` : LABEL[s.seat]);
+    STOPPED_BY[r.seats.find((x) => x.seat === s.stands_in_for && !x.stands_in_for)?.error?.kind!] ?? ""}` : LABEL[s.seat]);
   return `Reviewed: ${done.map((s) => `${who(s)}, ${human(s.verdict)}${s.seat === "claude" ? " (not independent)" : ""}`).join("; ")}.`;
 }
 
@@ -868,7 +870,7 @@ export function resultJson(r: Review): string {
     id: shownId(r), topic: topicOf(r), digest: r.digest, status: r.status, consequential: r.consequential, needs_facts: r.needs_facts,
     created_at: r.created_at, finished_at: r.finished_at, cost_usd: Number(r.cost_usd.toFixed(4)),
     independent: independent(r),
-    ...(r.change ? { change: r.change, round: r.round, cap: r.cap, round_kind: r.unread ? "full" : r.round_kind ?? "full",
+    ...(r.change ? { change: r.change, round: r.round, cap: r.cap, round_kind: r.round_kind ?? "full",
       ...(r.round_kind === "fixes" ? { serious_left: seriousLeft(r).length } : {}) } : {}),
     ...(r.cut ? { cut_check: { change: r.cut.key, reviewed_head: r.cut.reviewed, cut_head: r.cut.head, last_round: r.cut.last_id,
       pass: r.status === "done" && cutResult(r)?.pass === true } } : {}),
