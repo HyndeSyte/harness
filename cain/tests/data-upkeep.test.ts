@@ -123,7 +123,7 @@ describe("backup_exclude", () => {
       "surface-feed/key/surface.key", "surface-feed/old/surface.key", "surface-feed/state.json", "surface-feed/rotation.json", "surface-feed/enabled",
       "surface-policy/private-terms.txt", "trust/cards.json", "trust/reviewed.json", "review-queue/x.json", "review-rounds.json", "review-spend.json",
       "codex/auth.json", "codex/config.toml", "cain/.claude.json", "cain/.claude/.credentials.json", "cain/.claude/history.jsonl",
-      "cain/.claude/projects/-data-work/s.jsonl", "cain/.claude/projects/-data-work/memory/MEMORY.md", "work/pending/note.md", "work/some-repo/.cache/x", "work/some-repo/node_modules/a.js", "cain/.claude/file-history/s/f", "codex/logs_2.sqlite", "work/ship-gate-1.json",
+      "cain/.claude/projects/-data-work/s.jsonl", "cain/.claude/projects/-data-work/memory/MEMORY.md", "work/pending/note.md", "work/some-repo/.cache/x", "work/some-repo/codex/tmp/x", "work/some-repo/link/repo.git/HEAD", "work/some-repo/.claude/session-env/x", "work/some-repo/node_modules/a.js", "cain/.claude/file-history/s/f", "codex/logs_2.sqlite", "work/ship-gate-1.json",
       "discord/access.json", "site-talk/in/a.json", "pc-jobs-reuse-used.jsonl", "c1/state", "c1/before/work/a", "probe/stuck.json"])
       expect([f, out(f)]).toEqual([f, false]);
   });

@@ -44,17 +44,18 @@ backup_exclude:
   - "trust/keeper-drill.json*"
   - "trust/keeper-drill-mark*"
   # Fetched or made again by itself when missing, so a backup doesn't carry it (DOCS.md, "What backups hold"). A pattern
-  # matches a path's last parts at any depth, and a folder that matches is left out whole; "*_cain" is /data itself.
-  - "surface-feed/mirror"
-  - "surface-feed/run"
-  - "link/repo.git"
-  - "codex/.tmp"
-  - "codex/tmp"
+  # matches a path's last parts at any depth, and a folder that matches is left out whole; "*_cain" is /data itself, so
+  # a folder of the same name inside Cain's own work stays in.
+  - "*_cain/surface-feed/mirror"
+  - "*_cain/surface-feed/run"
+  - "*_cain/link/repo.git"
+  - "*_cain/codex/.tmp"
+  - "*_cain/codex/tmp"
   - ".bun/install/cache"
   - "*_cain/.cache"
-  - "cain/.cache"
-  - ".claude/shell-snapshots"
-  - ".claude/session-env"
+  - "*_cain/cain/.cache"
+  - "*_cain/cain/.claude/shell-snapshots"
+  - "*_cain/cain/.claude/session-env"
 timeout: 30
 # Keys, entered by Dane here, never shown or logged. github_token: the record
 # keeper's GitHub fine-grained token for the org repo only (Contents read and write).
