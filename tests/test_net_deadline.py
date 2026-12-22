@@ -96,7 +96,7 @@ def test_a_sorting_call_answered_a_byte_at_a_time_gives_its_worker_back(monkeypa
     shadow = SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic)
     work = ThreadPoolExecutor(max_workers=1)
     try:
-        batches = [work.submit(meaning.MeaningShadow._judge, shadow, engine, [("a", "x"), ("b", "x")], 1.0, threading.Event())
+        batches = [work.submit(meaning.MeaningShadow._judge, shadow, engine, [("a", "x"), ("b", "x")], 1.0, threading.Event(), [])
                    for _ in range(2)]
         assert [b.result(timeout=8) for b in batches] == [[("a", None, "timeout"), ("b", None, "timeout")]] * 2
     finally:
