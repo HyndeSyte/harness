@@ -320,7 +320,7 @@ shallow clone.
 
 ### The lane
 
-`cain/rootfs/opt/cain/link/lane.ts` (Cain 0.35.3) lands changes in this form one at a time. **It is off**
+`cain/rootfs/opt/cain/link/lane.ts` lands changes in this form one at a time. **It is off**
 (`LANE_ON` is `false`) and nothing makes one yet: every change lands on his Ship tap as above. It makes the
 candidate (the reviewed head, `main` merged in if it is behind, the stamp), pushes it to the pull request's
 own branch, waits for its checks, reads everything again, moves `main` to exactly that commit and pushes its

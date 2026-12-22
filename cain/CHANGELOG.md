@@ -2,7 +2,8 @@
 
 ## 0.35.3
 
-- Groundwork for landing changes one at a time by themselves once you have tapped Ship, so one landing no longer sends every waiting change back to be caught up. It is switched off: your Ship tap, the cards and installs work exactly as before.
+- Cain can send you files again. Every attachment failed because the part of the App that talks to Discord wasn't allowed to open the folder where the files waited. That folder now sits where it can. Nothing else about sending changes: the same limits on number and size, and Cain can still attach only files he can read himself.
+- The privacy check before an outside review no longer slows down on a very long unbroken text. It looked for an email address in a way that took seconds on 50,000 characters; it now takes a few milliseconds and finds the same addresses. This also ends the check that failed by timing alone and held up other changes.
 
 ## 0.35.2
 
