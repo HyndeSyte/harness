@@ -7,10 +7,13 @@ it. No outside host is ever reached.
 import socket
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
-from harness import net
+from harness import meaning, net, policy
+from harness.engines import AnthropicEngine
 from harness.net import TransportError, UrllibTransport
 
 
@@ -61,6 +64,45 @@ def test_a_server_answering_a_byte_at_a_time_is_cut_off_at_the_deadline():
         stop.set()
         srv.close()
     assert e.value.kind == "timeout" and time.monotonic() - began < 2.5
+
+
+def test_a_sorting_call_answered_a_byte_at_a_time_gives_its_worker_back(monkeypatch):
+    """Three batches hung like this once took every worker, and sorting was off until a restart."""
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+    stop = threading.Event()
+
+    def drip(conn):
+        try:
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\n")
+            while not stop.is_set():
+                conn.sendall(b"X")
+                time.sleep(0.1)
+        except OSError:
+            pass
+
+    def serve():
+        try:
+            while True:
+                threading.Thread(target=drip, args=(srv.accept()[0],), daemon=True).start()
+        except OSError:
+            pass
+    threading.Thread(target=serve, daemon=True).start()
+    monkeypatch.setattr(policy, "HTTP_TIMEOUT_S", 0.5)
+    engine = AnthropicEngine(policy.MODELS["claude"], lambda: "k", UrllibTransport(use_env_proxy=False),
+                             base=f"http://127.0.0.1:{srv.getsockname()[1]}")
+    shadow = SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic)
+    work = ThreadPoolExecutor(max_workers=1)
+    try:
+        batches = [work.submit(meaning.MeaningShadow._judge, shadow, engine, [("a", "x"), ("b", "x")], 1.0)
+                   for _ in range(2)]
+        assert [b.result(timeout=8) for b in batches] == [[("a", None, "timeout"), ("b", None, "timeout")]] * 2
+    finally:
+        stop.set()
+        srv.close()
+        work.shutdown(wait=False)
 
 
 def test_nothing_is_sent_once_the_deadline_has_passed(monkeypatch):

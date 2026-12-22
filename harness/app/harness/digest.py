@@ -21,8 +21,8 @@ external watchdog notices, not him.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .render import escape, model_text, since_words
@@ -164,6 +164,13 @@ def _title(o) -> str:
     return " ".join(o.summary.casefold().split())
 
 
+def _in_utc(o):
+    """Two times of one zone compare by the clock on the wall, which says 1:15 twice when clocks go back."""
+    if o.all_day:
+        return o
+    return replace(o, start=o.start.astimezone(timezone.utc), end=o.end.astimezone(timezone.utc))
+
+
 def _same(p, q) -> bool:
     """One event on two calendars: the same times and id, or, when one has no id, whole title."""
     if p.calendar == q.calendar or (p.all_day, p.start, p.end) != (q.all_day, q.start, q.end):
@@ -201,15 +208,18 @@ def agenda_lines(a: Agenda, *, now: datetime, local: ZoneInfo) -> list[str]:
                 else "Nothing on the calendars I could read."]
     day_start = datetime.combine(now.astimezone(local).date(), datetime.min.time(),
                                  tzinfo=local)
-    events = _once(a.occurrences)
+    events = _once([_in_utc(o) for o in a.occurrences])
     names = {id(copies[0]): ", ".join(model_text(_short(c.calendar)) for c in copies) for copies in events}
     timed = [copies[0] for copies in events if not copies[0].all_day]
     clash: set[int] = set()
-    busy = [(i, o) for i, o in enumerate(timed) if not o.transparent and o.end > o.start]
+    # He's busy when any copy takes his time, whichever one's title is said.
+    busy = [(i, [o for o in copies if not o.transparent])
+            for i, copies in enumerate(c for c in events if not c[0].all_day) if copies[0].end > copies[0].start]
     for x in range(len(busy)):
         for y in range(x + 1, len(busy)):
-            (i, p), (j, q) = busy[x], busy[y]
-            if p.start < q.end and q.start < p.end and not (p.uid == q.uid != "" and p.calendar != q.calendar):
+            (i, ps), (j, qs) = busy[x], busy[y]
+            if any(p.start < q.end and q.start < p.end for p in ps for q in qs) \
+                    and not any(p.uid == q.uid != "" and p.calendar != q.calendar for p in ps for q in qs):
                 clash.update((i, j))
     lines = []
     whole = [copies[0] for copies in events if copies[0].all_day]

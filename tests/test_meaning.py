@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from harness import caldav, family_rules, ical, meaning, policy
+from harness import caldav, family_rules, ical, inputs, meaning, policy
 from harness.engines import EngineError
 from harness.family_gmail import DROP_TITLE, PICK_TITLE
 from fakes import own, FakeEngine, ManualExecutor, SyncExecutor, result
@@ -506,6 +506,27 @@ def test_a_batch_no_worker_ever_took_costs_no_calls_when_given_up_on(m):
     now[0] = meaning.GIVE_UP_AFTER.total_seconds() + 1
     m.tick()
     assert m.ledger.inputs()["meaning"]["failures"] == 1 and m.m._calls_today()[1] == 0 and m.m._late == []
+
+
+def test_with_every_worker_stuck_he_is_told_and_sorting_comes_back_when_one_is_free(m):
+    seed(m, "Kid sitting", when(m, days=3))
+    start, stuck, line = m.clock(), Hung(), ManualExecutor()
+    m.m.monotonic = lambda: (m.clock() - start).total_seconds()
+    watch = inputs.Watch(m.ledger, tz=TZ, active={inputs.MEANING: lambda: True})
+    told = 0
+    for n in range(18):                                                         # nearly eight hours
+        m.m.executor = stuck if n < 3 else line                                 # three workers; the rest wait in line
+        go(m)
+        m.clock.advance(seconds=meaning.GIVE_UP_AFTER.total_seconds() + 1)
+        m.tick()
+        told += watch.tell(1)
+    assert told == 1 and len(m.m._late) == 3
+    [text] = [r["text"] for r in m.ledger.db.execute("SELECT text FROM outbox WHERE kind=?", (inputs.KIND,))]
+    assert "can't sort Family events" in text and "took too long" in text
+    go(m)
+    line.run_all()                                                              # a worker is free again
+    m.tick()
+    assert m.ledger.inputs()["meaning"]["last_success_at"]
 
 
 def test_a_batch_that_fails_to_start_is_tried_again_at_the_next_read_not_every_pass(m, caplog, monkeypatch):

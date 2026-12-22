@@ -18,7 +18,7 @@ import logging
 import time
 from dataclasses import replace
 from concurrent.futures import Executor, Future
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
@@ -152,12 +152,14 @@ def _with_source(ledger: Ledger, occurrences: list) -> list:
     """Family's events come with no id: the one sync's copies of his own ("Sam - Dentist" for
     "Dentist") get his event's, by the sync's record of their title and times."""
     try:
+        def key(title, start, end) -> tuple:   # in UTC: the hour that comes twice is equal to no other zone's
+            return title, *(t.astimezone(timezone.utc) if isinstance(t, datetime) else t for t in (start, end))
         sources: dict[tuple, set[str]] = {}
         for row in SyncStore(ledger).owned_in(FAMILY, live_only=True).values():
             cal, _, rest = row.source.partition("|")
             if row.role == COPY and cal == PERSONAL and rest:
-                sources.setdefault((row.title, row.start, row.end), set()).add(rest.rpartition("|")[0])
-        found = [sources.get((o.summary, o.start, o.end), set()) for o in occurrences]
+                sources.setdefault(key(row.title, row.start, row.end), set()).add(rest.rpartition("|")[0])
+        found = [sources.get(key(o.summary, o.start, o.end), set()) for o in occurrences]
         return [replace(o, uid=next(iter(uids))) if len(uids) == 1 and not o.uid else o
                 for o, uids in zip(occurrences, found)]
     except Exception as e:                # never costs him the digest

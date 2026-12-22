@@ -182,6 +182,52 @@ def test_two_different_events_are_never_one_line(a, b):
     assert len(got) == 3 and all("⚠ overlaps" in x for x in got[1:])
 
 
+def test_a_free_copy_with_the_title_never_hides_that_he_is_busy():
+    """The title is said from the free copy; the work copy, with no title, still takes his time."""
+    pair = [occ(9, "Vet", "Family", "u1", free=True), occ(9, "Busy", "Work", "u1")]
+    call = occ(9, "Call", "Mine", "u2")
+    assert lines(*pair, call)[1:] == ["<b>9:00 AM–10:00 AM</b> Vet · Family, Work ⚠ overlaps",
+                                      "<b>9:00 AM–10:00 AM</b> Call · Mine ⚠ overlaps"]
+    free = [occ(9, "Vet", "Family", "u1", free=True), occ(9, "Vet", "Mine", "u1", free=True)]
+    assert not any("overlaps" in x for x in lines(*free, call))                # nobody's copy takes his time
+
+
+BACK = datetime(2026, 11, 1, tzinfo=NY)                                        # clocks go back at 2:00 AM
+
+
+def night(title, where, start, end, uid="", *, second=(False, False)):
+    """From one (hour, minute) to another that night, each the first or the second time the clock says it."""
+    a, b = (BACK.replace(hour=h, minute=m, fold=int(f)) for (h, m), f in zip((start, end), second))
+    return Occurrence(a, b, False, title, where, False, uid)
+
+
+def night_lines(*events):
+    return digest.agenda_lines(digest.Agenda(sorted(events, key=daily._order), 0, 2, 2, labels=True),
+                               now=BACK.astimezone(timezone.utc) + timedelta(hours=1), local=NY)[1:]
+
+
+def test_the_hour_that_comes_twice_is_two_times():
+    first = night("Feed", "Mine", (1, 15), (1, 45), "u1")
+    again = night("Feed", "Family", (1, 15), (1, 45), second=(True, True))
+    assert night_lines(first, again) == ["<b>1:15 AM–1:45 AM</b> Feed · Mine",
+                                         "<b>1:15 AM–1:45 AM</b> Feed · Family"]
+    assert night_lines(night("Feed", "Mine", (1, 15), (1, 45), "u1", second=(True, True)), again) == [
+        "<b>1:15 AM–1:45 AM</b> Feed · Mine, Family"]
+    across = night("Watch", "Mine", (1, 45), (1, 15), "u2", second=(False, True))      # half an hour
+    call = night("Call", "Mine", (1, 50), (1, 55), "u3")
+    assert all("overlaps" in x for x in night_lines(across, call))
+
+
+def test_the_syncs_copy_is_known_in_the_hour_that_comes_twice(ledger):
+    his = night("Feed", "Mine", (1, 15), (1, 45), "u1", second=(True, True))
+    SyncStore(ledger).upsert_owned(OwnedRow(
+        "k", FAMILY, "k", "", "", 0, COPY, "Sam - Feed", his.start.astimezone(timezone.utc),
+        his.end.astimezone(timezone.utc), False, f"{PERSONAL}|u1|", "2026-11-01", LIVE, "", ""))
+    copy = night("Sam - Feed", "Family", (1, 15), (1, 45), second=(True, True))
+    early = night("Sam - Feed", "Family", (1, 15), (1, 45))
+    assert [o.uid for o in daily._with_source(ledger, [copy, early])] == ["u1", ""]
+
+
 def test_the_syncs_own_copy_on_family_is_said_with_his_event(ledger):
     def owned(key, title, source, role=COPY):
         SyncStore(ledger).upsert_owned(OwnedRow(

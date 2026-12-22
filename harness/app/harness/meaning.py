@@ -51,7 +51,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Callable, Iterable
 from zoneinfo import ZoneInfo
 
-from . import caldav, family_rules, google_cal, ical, policy, render
+from . import caldav, family_rules, google_cal, ical, net, policy, render
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .engines import call_with_retries
 from .family_gmail import DROP_AFTER, DROP_BEFORE, DROP_TITLE, PICK_AFTER, PICK_BEFORE, PICK_TITLE, _is_real, _short, plan as old_plan, school_plan
@@ -1119,15 +1119,17 @@ class MeaningShadow:
 
     def _judge(self, engine, jobs: list[tuple[str, str]], allowance: float) -> list:
         """In a worker: model calls only, no ledger. Stops at the money left this month, and at
-        a key or billing problem."""
+        a key or billing problem. Each call ends at its time limit, even one still answering a byte at a
+        time, so the worker always comes back."""
         out, spent = [], 0.0
         schema = output_schema()
         for key, user in jobs:
             if spent >= allowance:
                 break
             try:
-                got = call_with_retries(engine, system=SYSTEM, user=user, schema=schema, budget_s=60,
-                                        sleep=self.sleep, monotonic=self.monotonic)
+                with net.deadline(policy.HTTP_TIMEOUT_S):
+                    got = call_with_retries(engine, system=SYSTEM, user=user, schema=schema, budget_s=60,
+                                            sleep=self.sleep, monotonic=self.monotonic)
             except Exception as e:             # this one's trouble: the rest still go
                 out.append((key, None, type(e).__name__))
                 continue
