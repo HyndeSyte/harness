@@ -1581,6 +1581,8 @@ and `/status` says if the Gmail calendar isn't being read.
   copy changed in any way since your card, or one your card didn't name. Undo puts
   the Gmail event back first, then that copy. Asking for only the Family copy of an ended event is refused:
   remove the Gmail event, or delete the copy by hand in the calendar app.
+- **Asked for by its name on Family:** "move Name - Dentist" changes the Gmail event, never the copy. When a change
+  you ask for reaches another calendar by itself, the answer names what follows there.
 - **Yours by hand:** a matching event with your first name in it is taken over, not doubled. It's
   replaced only when the event changes on Gmail. Events with other people, repeating ones and
   anyone else's are never touched.
