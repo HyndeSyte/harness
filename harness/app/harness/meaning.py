@@ -663,7 +663,7 @@ def events_of(items: list[caldav.Item], tz: str, name: str = "") -> dict[str, Ev
     out: dict[str, Ev] = {}
     for item in sorted(items, key=lambda i: (span_of(i.occ, tz).anchor, i.occ.uid)):
         occ = item.occ
-        if occ.uid.startswith("hx-") or not _is_real(occ) or occ.end <= occ.start:
+        if occ.uid.startswith(caldav.COPY_UIDS) or not _is_real(occ) or occ.end <= occ.start:
             continue
         if mine and mine <= family_rules.words(occ.summary):
             continue                       # his own: already on his calendar

@@ -65,7 +65,8 @@ from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his o
 from .canonical import canonical_hash
 from .family_add import GAVE_UP_WORDS, _looks_pasted, gave_up, read_due
 from .ledger import Ledger, iso
-from .sync_model import DRIVE_BACK, DRIVE_THERE, FOR_EVENT, RUNS
+from .sync_model import COPY, DRIVE_BACK, DRIVE_THERE, FAMILY, FOR_EVENT, MAYBE, PERSONAL, RUNS, TRIP
+from .sync_store import ACTIVE, MODE
 
 log = logging.getLogger("harness.calendar_change")
 
@@ -417,6 +418,7 @@ def set_fast_path(ledger: Ledger, on: bool, smoke=None, by: str = "", db=None) -
     return record
 
 
+SYNCS = "sync"                         # Found.copy_of, for a copy on Family the one sync keeps
 _MADE_GMAIL = re.compile(r"cm[0-9a-f]{32}")
 _MADE_FAMILY = re.compile(r"(?:^|/)hm-[0-9a-f]{32}\.ics$")
 STOPPED_UNDO = "I'm stopped, so I didn't undo that. It comes back as its own card after you turn me back on."
@@ -1503,7 +1505,8 @@ class Found:
     end: Any = None
     copies: list = field(default_factory=list)   # on Gmail: this add-on's copies of it on Family
     taken: list = field(default_factory=list)    # on Gmail: his own Family events it keeps true
-    copy_of: str = ""                  # on Family: a copy's key (family_copy.py), if it is one
+    copy_of: str = ""                  # on Family: a copy's key (family_copy.py), if it is one; SYNCS for the sync's
+    followed: list = field(default_factory=list)  # on Gmail: the one sync's copies of it, which move by themselves
     block: str = ""                    # on Gmail: a block this add-on made (family_gmail.py): its key
     # 0.26.3: on Family, a copy Harness made whose event is over (its record "done"): the record as the read
     # found it ({"key", "uid", "href"}), so a removal takes it off only while it is still that copy.
@@ -1553,6 +1556,8 @@ class Part:
     # 0.24.7, round 1: the day it changes is already an exception to its series ("moved" or "edited" on its own
     # before) or "cancelled", so it's never folded into a set of the same change to other dates.
     exception: str = ""
+    # What the one sync keeps on the other calendar for its event, which follows by itself: (title, where, busy).
+    follows: list = field(default_factory=list)
     # Round 1: a move's event as the read found it (Found), for a set's cancelled day; round 2: also a removal's,
     # for what the card says about the rest of its series.
     found: Any = None
@@ -4976,7 +4981,7 @@ class CalendarChange:
     def _part_record(self, part: Part) -> dict:
         return {"will": part.will, "done": part.done, "name": part.name, "adds": part.adds,
                 "bound": part.bound, "already": part.already, "expect": part.expect, "loose": part.loose,
-                "change": part.change, "kept": part.kept,
+                "change": part.change, "kept": part.kept, "follows": part.follows,
                 "steps": [{"spec": step.spec, "label": step.label, "what": step.what, "rows": step.rows,
                            "removed": [[c, u, i, t, d.isoformat()] for c, u, i, t, d in step.removed],
                            "status": "pending", "entry": None, "kind": "", "words": ""}
@@ -5716,6 +5721,7 @@ class CalendarChange:
                 for b in part.bound:
                     b.setdefault("change", index)
                 part.change = part.change or dict(change)    # what to offer again on a fresh card
+                part.follows = self._follows(part)
                 same = next((x for x in parts if part.key and x.key and x.key[0] & part.key[0]), None)
                 if same is None:
                     parts.append(part)
@@ -5737,6 +5743,44 @@ class CalendarChange:
             if part.exception in ("moved", "edited") and key is not None and sets.count(key) > 1:
                 self._keep_out(part)
         return parts, notes
+
+    def _follows(self, part: Part) -> list[list]:
+        """What the one sync keeps for this part's event on the other calendar, as it's called now: his event's copy
+        on Family, a Family event's blocks on Gmail. The sync brings each along by itself, so nothing here is
+        written. None for an event already over, or for a series that ends. While the sync isn't running, only the
+        copies this read found, which stay (_follow_lines)."""
+        f = part.found
+        if f is None or part.already or part.ends:
+            return []
+        if isinstance(f.end, datetime) and f.end <= self.ledger.now():
+            return []
+        c = part.change or {}
+        still = c.get("op") == "move" and not c.get("start")      # only its notes or place: no time changes
+        if still and not c.get("location"):
+            return []                          # no copy or block carries notes
+        if self.ledger.get_meta(MODE) != ACTIVE:
+            return [[c.title, "Family", True] for c in f.followed]
+        keys = [self._sync_key(f)] if f.calendar == "gmail" else [
+            f"{FAMILY}|{b['series']}|{b['instance']}" for b in part.bound if b["calendar"] == "family"]
+        changed = {caldav.href_path(getattr(x.raw, "href", "") or "") for x in f.copies}     # with it, in its line
+        rows = [r for k in keys for r in self.ledger.db.execute(
+            "SELECT title, cal, role, href FROM sync_owned WHERE source=? AND state='live' ORDER BY start, key", (k,))]
+        return [[r["title"], "Family" if r["cal"] == FAMILY else "Gmail", r["role"] != MAYBE and not still]
+                for r in rows if not (r["cal"] == FAMILY and caldav.href_path(r["href"]) in changed)]
+
+    def _follow_lines(self, done: list[Part]) -> list[str]:
+        """When a change reaches his other calendars, the answer names them (the owner, Nov 17). Only what went
+        through is followed, and only while the sync still runs. His work calendar takes busy time in work hours from
+        Gmail by a script of his own."""
+        got = [x for part in done if not part.already for x in part.follows]
+        names = list(dict.fromkeys(f"\u201c{_safe(title)}\u201d on {where}" for title, where, _ in got))
+        if not names:
+            return []
+        if self.ledger.get_meta(MODE) != ACTIVE:
+            return [f"{_and(names)} stay{'s' if len(names) == 1 else ''} as {'it is' if len(names) == 1 else 'they are'} "
+                    "while the calendar sync is off."]
+        work = "; so does your work calendar, if it's in work hours" if any(busy for *_, busy in got) else ""
+        return [f"{_and(names)} follow{'s' if len(names) == 1 else ''} in a few minutes{work}."]
 
     def _keep_out(self, part: Part) -> None:
         """Round 2: a day kept out of its set writes nothing. Nothing is bound to it either, so a day that's no
@@ -6063,6 +6107,7 @@ class CalendarChange:
                     lines.append(f"Not done: {part.will}, because {why}.")
             lines = self._fold_failed(lines, marks, [part for part, _, _, _ in results])
             lines += [_safe(x) for x in notes]
+            lines += self._follow_lines(done)
             read_as = self._read_as(p)
             # 0.24.7: a set's receipt names its dates already, so no line on how one word of his was read.
             if read_as and done and len(set(self.set_keys([part for part, _, _, _ in results]))) == len(results):
@@ -6778,7 +6823,7 @@ class CalendarChange:
         if named == "gmail":
             return gmail + [f for f in family if f.copy_of], [f for f in family if not f.copy_of], \
                 unreadable, unread
-        mine = [g for g in gmail if g.copies or g.taken or g.block]
+        mine = [g for g in gmail if g.copies or g.taken or g.followed or g.block]
         return family + mine, [g for g in gmail if g not in mine], unreadable, unread
 
     def _fold(self, found: list[Found], ended: bool = False) -> tuple[list[Found], list[Found]]:
@@ -6792,17 +6837,28 @@ class CalendarChange:
         gmail = [f for f in found if f.calendar == "gmail"]
         for g in gmail:
             g.block = self._block_key(g)
-            key = self._copy_key(g)
-            if key:
+            for key in filter(None, (self._copy_key(g), self._sync_key(g))):
                 sources.setdefault(key, g)
+        # The one sync's own copies, by the record it keeps of each: address -> the event it follows (_synced).
+        synced = {caldav.href_path(r["href"]): r["source"] for r in self.ledger.db.execute(
+            "SELECT href, source FROM sync_owned WHERE cal=? AND state='live' AND role IN (?, ?)", (FAMILY, COPY, TRIP))}
         rows = self.ledger.db.execute("SELECT key, uid, href, hand, state, rev FROM family_copies").fetchall()
         made = {r["uid"]: r for r in rows if not r["hand"]}
         taken = {caldav.href_path(r["href"]): r for r in rows if r["hand"] and r["href"] and r["state"] == "live"}
+        # The old copier's copy by its uid, with no record left; and what he asked to add there, whose uid looks like one.
+        old = {family_copy._uid(k): k for k in sources}
+        added = {r["uid"] for r in self.ledger.db.execute("SELECT uid FROM family_adds")}
         family = []
         for f in (f for f in found if f.calendar == "family"):
             row = made.get(f.series) or taken.get(caldav.href_path(getattr(f.raw, "href", "") or ""))
             if row is None:
                 family.append(f)
+                event = None if f.series in added else self._synced(f, synced)
+                if event is not None:
+                    event = event or old.get(f.series, "")
+                    f.copy_of = SYNCS          # never changed itself: it would only be put back
+                    if event in sources:
+                        sources[event].followed.append(f)
                 continue
             f.copy_of = row["key"]
             if not row["hand"] and row["state"] == "done":
@@ -6858,11 +6914,39 @@ class CalendarChange:
 
     def _copy_key(self, g: Found) -> str:
         """The key family_copy.py gives the copy of this Gmail event: how the feed names it."""
-        try:
-            occ = google_cal._occurrence(g.raw, self.address() or "", "")
-        except (KeyError, ValueError, TypeError, AttributeError):
-            return ""
+        occ = self._as_read(g)
         return family_copy._key(occ) if occ is not None else ""
+
+    def _sync_key(self, g: Found) -> str:
+        """What the one sync calls this Gmail event (sync_model.Src.key)."""
+        occ = self._as_read(g)
+        return f"{PERSONAL}|{occ.uid}|{occ.instance}" if occ is not None else ""
+
+    def _as_read(self, g: Found) -> "ical.Occurrence | None":
+        try:
+            return google_cal._occurrence(g.raw, self.address() or "", "")
+        except (KeyError, ValueError, TypeError, AttributeError):
+            return None
+
+    @staticmethod
+    def _synced(f: Found, kept: dict[str, str]) -> str | None:
+        """The event this copy on Family follows, "" for a copy of the one sync's when that can't be told, or None
+        for any other event. The copy itself says it is one, by its uid and the sync's mark in it: an address with
+        a record (`kept`) may hold someone else's event by now, and a copy may have lost its record."""
+        try:
+            _, events = ical.parse_calendar(getattr(f.raw, "data", "") or "")
+        except (ical.Unreadable, ValueError):
+            events = []
+        at = kept.get(caldav.href_path(getattr(f.raw, "href", "") or ""))
+        if len(events) != 1 or events[0].uid != f.series:
+            return at                              # not read as one event: by its address, and never changed
+        marked, key = events[0].first(caldav.MARKER), events[0].first(caldav.SYNC_KEY)
+        copied = f.series.startswith(caldav.COPY_UIDS)
+        if not f.series.startswith("hs-") and key is None and not (marked and (at or copied)):
+            return None
+        if not copied:
+            return ""                              # its mark on an event with another uid: a copy of the copy
+        return at or (ical.unescape(key.value).partition("|")[2].rpartition("|")[0] if key else "")
 
     def _block_key(self, g: Found) -> str:
         """A block this add-on made on his Gmail calendar (family_gmail.py): its key, or ""."""
@@ -6879,7 +6963,10 @@ class CalendarChange:
         if leg:
             named = "drive" in said(asked)[0] and exact_title(f.title).split().count("drive") == 1
             return fit(asked, leg) or (fit(asked, f.title) if named else 0)
-        return max(fit(asked, t) for t in [f.title, *(c.title for c in f.copies + f.taken)])
+        named = [f.title, *(c.title for c in f.copies + f.taken + f.followed)]
+        if f.copy_of == SYNCS:                 # the name after "Alex - " is as much its own
+            named.append(f.title.partition(" - ")[2])
+        return max(fit(asked, t) for t in named)
 
     def _at(self, f: Found, times) -> bool:
         """At a clock time he gave: 8:00 is the morning's or the evening's, unless he said."""
@@ -6903,11 +6990,16 @@ class CalendarChange:
         the PT at 4:00 or the PT at the clinic). None, two that fit alike, or one only on the
         calendar the model didn't name: he's asked, by name."""
         want, times = said(asked)
+        copies = {id(c) for g in first + rest for c in g.followed}     # its event is what he means
+
+        def there(f: Found) -> bool:
+            return any(f.first <= d <= f.last for d in days) and (not times or self._at(f, times))
 
         def scored(pool: list[Found]) -> list[tuple[int, Found]]:
-            on = [f for f in pool if any(f.first <= d <= f.last for d in days)]
-            out = [(self._fits(asked, f), f) for f in on]
-            return [(score, f) for score, f in out if score and (not times or self._at(f, times))]
+            # Named as its copy still shows it, until the sync brings the copy along: by the copy's own name and time.
+            out = [(max([self._fits(asked, f) if there(f) else 0, *(self._fits(asked, c) for c in f.followed if there(c))]),
+                    f) for f in pool if id(f) not in copies]
+            return [(score, f) for score, f in out if score]
         pools = [scored(first), scored(rest)]
         if not want & _RUN_WORDS:
             real = [[x for x in pool if not x[1].block] for pool in pools]
@@ -6936,6 +7028,25 @@ class CalendarChange:
             return chosen, best
         raise self._missing(asked, days, first + rest, unreadable, unread)
 
+    def _one_of_a_trip(self, asked: str, chosen: list[Found]) -> None:
+        """A trip on Family is one block for a stay and its flights, and follows only one of them. Named by the
+        block alone, with more than one event behind it, it is asked which, never picked."""
+        for g in chosen:
+            if fit(asked, g.title):
+                continue                           # his words name the event itself
+            for c in g.followed:
+                if f"{caldav.SYNC_KEY}:{TRIP}|" not in (c.raw.data or "") and self.ledger.db.execute(
+                        "SELECT 1 FROM sync_owned WHERE role=? AND source=?", (TRIP, self._sync_key(g))).fetchone() is None:
+                    continue
+                span = [c.first + timedelta(days=n) for n in range((c.last - c.first).days + 1)]
+                behind = [f for f in self._read("gmail", span)[0] if f.instance == g.instance or (
+                    not f.invited and {f.first} & {c.first, c.last} and (occ := self._as_read(f)) is not None
+                    and family_copy._is_flight(occ))]
+                if len(behind) > 1:
+                    named = ", ".join(f"{f.title} on {_day_words(f.first)}" for f in sorted(behind, key=self._order))
+                    raise Unclear(f"{c.title} on Family stands for more than one event on Gmail: {named}",
+                                  "Which one?", events=[_ident(f) for f in behind])
+
     def _hits(self, named: list[Found], day: date, asked: str = "") -> list[Found]:
         hits = [f for f in named if f.first <= day <= f.last]
         if len({(f.calendar, f.series) for f in hits}) > 1:
@@ -6952,10 +7063,16 @@ class CalendarChange:
                          "hand in the calendar app")
         if f.copy_of and f.calendar == "family":
             raise Refuse(f"{f.title} on {_day_words(f.first)} is Harness's copy of a Gmail event I "
-                         "can't find that day, so I left it. Change the event on Gmail, and the copy follows")
+                         "can't find that day, so I left it. " + (
+                             "Change the event on Gmail, and the copy follows"
+                             if f.copy_of != SYNCS or self.ledger.get_meta(MODE) == ACTIVE else
+                             "The copy won't change by itself while the calendar sync is off"))
         if google_cal.sync_role(f.raw) in FOR_EVENT and block_name(f.title) == f.title:
             raise Refuse(f"{f.title} on {_day_words(f.first)} is Harness's block for a Family event I "
-                         "can't find that day, so I left it. Change the event on Family, and the block follows")
+                         "can't find that day, so I left it. " + (
+                             "Change the event on Family, and the block follows"
+                             if self.ledger.get_meta(MODE) == ACTIVE else
+                             "The block won't change by itself while the calendar sync is off"))
 
     def _part_guard(self, asked: str, days: list[date], chosen: list[Found], best: int, *,
                     op: str = "", settle: dict | None = None) -> None:
@@ -6984,6 +7101,9 @@ class CalendarChange:
                   and not google_cal.sync_role(f.raw)
                   and (op != "remove" or f.last >= today)
                   and ((f.repeats and fit(asked, f.title)) or (not named and fit(asked, f.title) >= HEAD))]
+        rivals = sorted(rivals, key=lambda f: abs((f.first - days[0]).days))[:1]
+        self._fold(rivals)                         # marks the sync's copy, which stands for his Gmail event
+        rivals = self._events(rivals)
         if rivals:
             other = min(rivals, key=lambda f: abs((f.first - days[0]).days))
             # Round 2: the question is the same one again when it shows him the same two events.
@@ -7129,8 +7249,8 @@ class CalendarChange:
             return [], 0
         group = next(iter(picks))
         hits = [f for f in pool if (f.calendar, f.series) == group and any(f.first <= d <= f.last for d in days)]
-        if not hits or any(f.calendar != calendar or not fit(asked, f.title) for f in hits):
-            return [], 0
+        if not hits or any(f.calendar != calendar or not fit(asked, f.title) or f.copy_of == SYNCS for f in hits):
+            return [], 0                       # (the sync's copy is found by his words, as its Gmail event)
         return hits, max(self._fits(asked, f) for f in hits)
 
     def _shown(self, f: Found) -> str:
@@ -7138,13 +7258,41 @@ class CalendarChange:
         name = block_name(f.title) if f.block else f.title
         if isinstance(f.start, datetime):
             name += f" at {render.clock_words(f.start.astimezone(ZoneInfo(self.tz)))}"
-        where = "" if f.block else " (Gmail and Family)" if f.copies else f" ({f.calendar.title()})"
+        if f.followed and not any(c.first <= f.first <= c.last for c in f.followed):
+            name += f", now on {_day_words(f.first)}"          # its copy is still on the day it moved from
+        where = "" if f.block else " (Gmail and Family)" if f.copies or f.followed else f" ({f.calendar.title()})"
         return name + where
+
+    def _event_of(self, copy: Found) -> Found | None:
+        """The Gmail event a copy of the sync's follows, looked for up to a month either way: until the sync brings
+        the copy along, its event can be on another day."""
+        month = timedelta(days=31)
+        try:
+            near, _ = self._read("gmail", [copy.first - month, copy.first + month])
+        except Refuse:
+            return None
+        gmail, _ = self._fold([*near, copy])
+        return next((g for g in gmail if any(c is copy for c in g.followed)), None)
+
+    def _events(self, offered: list[Found]) -> list[Found]:
+        """What he is asked to pick from: the sync's copy is never a choice of its own, but the event it follows.
+        One whose event can't be found is refused as when he names it (_guard)."""
+        out: list[Found] = []
+        for f in offered:
+            event = self._event_of(f) if f.copy_of == SYNCS else f
+            if event is None:
+                self._guard(f)
+            elif _ident(event) not in map(_ident, out):
+                out.append(event)
+        return out
 
     def _missing(self, asked: str, days: list[date], found: list[Found], unreadable: int,
                  unread: list[str] = ()) -> Unclear:
         day = days[0]
-        on = sorted((f for f in found if f.first <= day <= f.last), key=self._order)
+        copies = {id(c) for g in found for c in g.followed}
+        found = [g for f in found if id(f) not in copies
+                 and (g := self._event_of(f) if f.copy_of == SYNCS and f.first <= day <= f.last else f)]
+        on = sorted((f for f in found if any(x.first <= day <= x.last for x in [f, *f.followed])), key=self._order)
         when = render.day_words(day, self._today())
         words = (f"I can't find {asked} {when}. That day has: "
                  f"{', '.join(self._shown(f) for f in on) or 'nothing'}")
@@ -7156,6 +7304,7 @@ class CalendarChange:
         return Unclear(words, "Which did you mean?" if on else "", events=[_ident(f) for f in on])
 
     def _several(self, asked: str, days: list[date], events: list[Found]) -> Unclear:
+        events = self._events(events)
         when = render.day_words(days[0], self._today()) if len(days) == 1 else f"on {_list(days)}"
         named = ", ".join(self._shown(f) for f in sorted(events, key=self._order))
         return Unclear(f"more than one event {when} fits {asked}: {named}", "Which one?",
@@ -7261,6 +7410,7 @@ class CalendarChange:
             pinned = bool(chosen)
             if not pinned:
                 chosen, best = self._resolve(c["title"], days, first, rest, unreadable, unread, calendar)
+                self._one_of_a_trip(c["title"], chosen)
             if best == PART:
                 self._part_guard(c["title"], days, chosen, best, op=op, settle=settle)
         except Unclear as why:
@@ -8243,7 +8393,7 @@ class CalendarChange:
                 return None
             want = family_rules.words(said)
             return len({(i.occ.uid, i.occ.instance) for i in read.items if not i.occ.all_day
-                        and not i.occ.uid.startswith("hx-") and want <= family_rules.words(i.occ.summary)})
+                        and not i.occ.uid.startswith(caldav.COPY_UIDS) and want <= family_rules.words(i.occ.summary)})
         except Exception as e:                 # only the count is lost
             log.warning("rule count failed: %s", type(e).__name__)
             return None
@@ -9175,7 +9325,8 @@ class CalendarChange:
             whole = Part(part["will"], part["done"], steps, name=part.get("name", ""),
                          bound=part.get("bound") or [], already=part.get("already", ""),
                          change=part.get("change") or {},
-                         expect=part.get("expect") or [], loose=part.get("loose", ""), kept=part.get("kept", 0))
+                         expect=part.get("expect") or [], loose=part.get("loose", ""), kept=part.get("kept", 0),
+                         follows=part.get("follows") or [])
             landed = [s for s, r in zip(steps, recs) if r["status"] == "landed"]
             if len(landed) + sum(r["status"] == "left" for r in recs) == len(recs):
                 results.append((whole, landed, None, None))

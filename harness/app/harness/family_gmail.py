@@ -386,7 +386,7 @@ def school_plan(items: list[caldav.Item], titles: tuple[str, ...], said: tuple =
         occ: ical.Occurrence = item.occ
         kind = _said_kind(occ, said)
         school = kind == "school" if kind else occ.summary.strip().casefold() in titles
-        if not school or occ.all_day or occ.end <= occ.start or occ.uid.startswith("hx-"):
+        if not school or occ.all_day or occ.end <= occ.start or occ.uid.startswith(caldav.COPY_UIDS):
             continue
         for run, title, start, end in (("drop", DROP_TITLE, occ.start - DROP_BEFORE, occ.start + DROP_AFTER),
                                        ("pick", PICK_TITLE, occ.end - PICK_BEFORE, occ.end + PICK_AFTER)):
@@ -502,7 +502,7 @@ def plan(items: list[caldav.Item], rules: tuple[Rule, ...], said: tuple = ()) ->
         occ: ical.Occurrence = item.occ
         kind = _said_kind(occ, said)
         title = family_rules.TITLES.get(kind) if kind else titles.get(occ.summary.strip().casefold())
-        if title is None or occ.all_day or occ.uid.startswith("hx-") or occ.end <= occ.start:
+        if title is None or occ.all_day or occ.uid.startswith(caldav.COPY_UIDS) or occ.end <= occ.start:
             continue
         # A moved day keeps its series and its place in it, so it keeps its block.
         key = _key(occ)
@@ -518,7 +518,7 @@ def unruled(items: list[caldav.Item], rules: tuple[Rule, ...], school: tuple[str
     first: dict[frozenset, tuple[str, datetime]] = {}
     for item in items:
         occ: ical.Occurrence = item.occ
-        if occ.all_day or occ.uid.startswith("hx-") or not now <= occ.start < until or occ.transparent \
+        if occ.all_day or occ.uid.startswith(caldav.COPY_UIDS) or not now <= occ.start < until or occ.transparent \
                 or not _is_real(occ) or not family_rules.words(occ.summary):
             continue
         if _said_kind(occ, said) or occ.summary.strip().casefold() in covered:
