@@ -94,6 +94,8 @@ import { holdLine, labelOf, logLine, type Label, type Verdict } from "../guard";
 import { countedRounds, decisionOf, type DecisionRec, type Rounds } from "../review/rounds";
 import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
+import { type Installing } from "./landing";
+import { passId } from "./ship-pass";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
@@ -495,6 +497,7 @@ export interface Shown {
   posted?: number;
   expires?: number | null;           // when its buttons stop mattering; null: no time of its own
   ship?: { pr: string; head: string; reviewed?: string };   // reviewed (0.19.6): the earlier head its review was of, when this one only adds main
+  noInstall?: boolean;               // a Ship card that said nothing installs
   own?: string;                      // a Ship card the link built: Cain's own line on it, the rest being the link's (0.11.0)
   buttons?: boolean;                 // it has buttons on Discord, as far as the link knows
   outcome?: "answered" | "expired" | "replaced";
@@ -508,6 +511,7 @@ export interface Shown {
     tries?: number; next?: number;    // it can't land yet: how often it was tried, and when it's tried next
     line?: string; edited?: boolean;  // the line his card shows now, and whether Discord took that edit
     site?: boolean; hold?: number;    // 0.28.0: tapped on his site, and it doesn't land before `hold` (a Stop meanwhile voids it)
+    pass?: string;                    // the Ship token it was given, by its id in the Ship passes (landing.ts openInstall)
     told?: boolean };                 // review round 2: a site Ship's own line to him went out (a new DM line, so it notifies);
                                       // a site Ship lands only once its card's edit (edited) and that line both went
   toggle?: string;                   // the link's own Stop notice: the button it carries (STOP or RESUME)
@@ -2138,6 +2142,11 @@ export class Link {
     return "rotation attested";
   }
 
+  // His landings that gave a Ship token, for landing.ts openInstall.
+  installing(): Installing[] {
+    return Object.values(this.d.load().messages).flatMap((m) => m.ship && m.shipping?.pass && !m.noInstall ? [{ pr: m.ship.pr, head: m.ship.head, at: m.shipping.at, pass: m.shipping.pass }] : []);
+  }
+
   // -- the drill switch (Keeper 0.1.13, drill.ts) --
   // Cain asks for the card (keeper.sh drill-arm <mode>, /drill-arm); it only asks. One open card per mode, the link's own
   // words, one button. Not while stopped. Only his tap sets the flag: signed with the link's Ship key, kept by root, spent by
@@ -2952,7 +2961,7 @@ export class Link {
     const w = this.cainWords("ship", "Ship card", said, { rules: CARD_RULES, buttons: ["Ship", "Not now"], known: this.liveLabels() },
       { shipWords: true });
     // Without GitHub to read (only the tests' rig has none), the card is his words alone.
-    const built: { text: string; own?: string; reviewed?: string } = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
+    const built: { text: string; own?: string; reviewed?: string; noInstall?: boolean } = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");
     const options = ["Ship", "Not now"];
@@ -2961,7 +2970,7 @@ export class Link {
     const now = this.d.now();
     const s = this.d.load();
     this.remember(s, msg, { kind: "ship", item: meta.item, question: `ship:${m[3]}`, posted: now, expires: this.askExpiry(now),
-      ship: { pr, head, ...(built.reviewed ? { reviewed: built.reviewed } : {}) }, ...(built.own !== undefined ? { own: built.own } : {}), buttons: true, labels: [...options],
+      ship: { pr, head, ...(built.reviewed ? { reviewed: built.reviewed } : {}) }, ...(built.own !== undefined ? { own: built.own } : {}), ...(built.noInstall ? { noInstall: true } : {}), buttons: true, labels: [...options],
       q: { q: excerpt(text), options, used: false } });
     const replaced = this.markReplaced(s, String(msg.id));
     this.d.save(s);
@@ -3005,7 +3014,7 @@ export class Link {
     return null;
   }
 
-  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string; reviewed?: string }> {
+  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string; reviewed?: string; noInstall?: boolean }> {
     const own = words.trim();
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
     let rev: Reviewed | null = null;
@@ -3130,7 +3139,7 @@ export class Link {
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
-      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])])]), own, ...(earlier ? { reviewed: earlier } : {}) };
+      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])])]), own, ...(earlier ? { reviewed: earlier } : {}), noInstall: f?.bumps?.length === 0 };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       // A held change's cut head never goes out on the plain card: without its lines and its checks it would be held.
@@ -4367,7 +4376,7 @@ export class Link {
         : token
           ? ` Ship token: ${token} (good for 2 hours): start the Ship job now to install it, with that token in its text as it is.`
           : " The link has no Ship key, so there's no Ship token and the install run will be refused: tell him in one line that it's in main but installing is down, and log a Build item.");
-      m.shipping = { state: "landed", at: now, text: words, line: shown, edited: false };
+      m.shipping = { state: "landed", at: now, text: words, line: shown, edited: false, ...(token ? { pass: passId(token) } : {}) };
     } else if (r.stopped) {
       shown = "You tapped Ship, but Stop came before it landed, so nothing shipped.";
       line = `${tap} The link didn't land it: his Stop came first. Nothing changed in main, and there's no Ship token. Once nothing is stopped, ask again with a new Ship card.`;

@@ -4,9 +4,10 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { GO_MS, LandingPath, laneSwitch, NOTHING_INSTALLED, reviewStands, SCOPE, type PathDeps } from "../rootfs/opt/cain/link/landing";
+import { GO_MS, INSTALL_MS, LandingPath, laneSwitch, NOTHING_INSTALLED, openInstall, reviewStands, SCOPE, type PathDeps } from "../rootfs/opt/cain/link/landing";
 import { STOP } from "../rootfs/opt/cain/link/lane";
 import { ACTIONS_APP, CHECKS, landingLog } from "../rootfs/opt/cain/link/merge";
+import { passId } from "../rootfs/opt/cain/link/ship-pass";
 import { rig as linkRig } from "./link-rig";
 
 const BASE = JSON.parse(readFileSync(join(import.meta.dir, "../../tests/fixtures/stamp-vectors.json"), "utf8")).base;
@@ -39,10 +40,10 @@ function start(behind: boolean) {
 function rig(behind = true, on = true) {
   const { from, A, N, doc, app } = made.get(behind) ?? start(behind), top = mkdtempSync(join(tmpdir(), "landing-test-")), hub = join(top, "hub"), link = join(top, "link");
   cpSync(from, top, { recursive: true });
-  const S = { now: 1.8e12, stop: { stopped: false, at: null as number | null }, review: true as boolean | null, checks: "success", told: [] as string[], busy: 0, most: 0, mains: [] as string[] };
+  const S = { now: 1.8e12, stop: { stopped: false, at: null as number | null }, review: true as boolean | null, checks: "success", installing: null as string | null, told: [] as string[], busy: 0, most: 0, mains: [] as string[] };
   const ref = (r: string) => run(hub, ["rev-parse", "--verify", "--quiet", r]).out.trim(), sw = laneSwitch(join(top, "sw.json"), () => S.now);
   if (on) sw.set(true);
-  const d: PathDeps = { file: join(top, "lane.jsonl"), now: () => S.now, log: () => {}, sw, cut: true, stop: () => S.stop, review: () => S.review, tell: (l) => { S.told.push(l); },
+  const d: PathDeps = { file: join(top, "lane.jsonl"), now: () => S.now, log: () => {}, sw, cut: true, stop: () => S.stop, review: () => S.review, tell: (l) => { S.told.push(l); }, installing: () => S.installing,
     git: { remote: () => hub, stopped: () => S.stop.stopped, landings: landingLog(join(top, "landings.jsonl"), () => {}),
       git: async (args, o) => {
         S.most = Math.max(S.most, ++S.busy); await new Promise((ok) => setTimeout(ok, 1));
@@ -61,7 +62,7 @@ function rig(behind = true, on = true) {
   let path = new LandingPath(d);
   const tapped = S.now, stopped = () => S.stop.stopped || (S.stop.at ?? 0) > tapped;
   return { S, d, top, ref, A, N, doc, app, sw, tapped, get path() { return path; }, restart: () => { path = new LandingPath(d); },
-    tap: (pr = 1, head = pr === 1 ? doc : app, since = tapped) => path.tap({ repo, pr, head, tapped: since }, stopped),
+    tap: (pr = 1, head = pr === 1 ? doc : app, since = tapped) => path.tap({ repo, pr, head, tapped: since, address: at(pr) }, stopped),
     look: async (min = 2) => { S.now += min * 60_000; await path.tick(); }, record: () => readFileSync(d.file, "utf8") };
 }
 const waits = (why: string) => ({ ok: false, why, again: true });
@@ -130,6 +131,24 @@ test("only a change that installs nothing, with its own review, goes through the
   }
 }, 180_000);
 
+test("while an install is open nothing lands, by tap or lane; a tap that had to wait goes first", async () => {
+  const g = rig(false), why = "the change before it is still being installed"; g.S.installing = why;
+  expect(await g.tap(2)).toEqual(waits(why));
+  expect(await g.tap()).toEqual(waits("it is in line behind another change")); await g.look();
+  expect([g.S.mains, g.record().includes(`"waits":"another Ship tap goes first"`)]).toEqual([[], true]);
+  g.S.installing = null; await g.look(); expect(g.S.mains).toEqual([]);
+  expect(await g.tap(2)).toEqual({ ok: true, already: false });
+  await g.look(); expect([g.S.mains.length, (await g.tap()).ok]).toEqual([2, true]);
+}, 180_000);
+
+test("an install is open from its token until its run is refused or its time is over", () => {
+  const x = { pr: at(1), head: "a", at: 1000, pass: "p" }, go = { stopped: false, at: null }, p = (state: string, t = 1000) => [{ id: "p", state, at: t }];
+  const open = (passes: any, now: number, stop: any = go, but?: any) => openInstall([x], passes, stop, now, but) !== null;
+  expect([open([], 1000 + GO_MS - 1), open([], 1000 + GO_MS), open([], 3000, { stopped: false, at: 2000 }), open([], 3000, go, x)]).toEqual([true, false, false, false]);
+  expect([open(p("registering"), 2000), open(p("passed", 5000), 5000 + INSTALL_MS - 1), open(p("passed", 5000), 5000 + INSTALL_MS), open(p("refused"), 2000)]).toEqual([true, true, false, false]);
+  expect([open(null, 3000, { stopped: false, at: 2000 }), open(null, 1000 + GO_MS + INSTALL_MS)]).toEqual([true, false]);   // the passes can't be read
+});
+
 test("a review stands only for that very head, the newest one, from both outside seats themselves", () => {
   const r = (line: string, head = "h", t = "2026-01-01T00:00:00Z", more = {}) => ({ id: t, line, finished_at: t, pr: at(1), head, ...more }) as any, ok = "Reviewed: OpenAI, approve with changes; Gemini, approve.";
   const is = (...l: any[]) => reviewStands(l, repo, 1, "h");
@@ -145,7 +164,7 @@ test("the switch: off unless it says on for what this release does", async () =>
   sw.set(true); expect(sw.on()).toBe(true);
 });
 
-test("his card and Cain's line: the lane's landing gives no Ship token, and a Stop never denies what landed", async () => {
+test("his card and Cain's line: the lane's landing gives no Ship token, a plain one is an open install, and a Stop never denies what landed", async () => {
   const HEAD = "a".repeat(40), pr = "https://github.com/HyndeSyte/harness/pull/7";
   const go = async (answer: any, has = false, stop = false) => {
     const r = linkRig({ extra: { laneHas: () => has } }); r.github.answers.push(answer);
@@ -158,8 +177,9 @@ test("his card and Cain's line: the lane's landing gives no Ship token, and a St
     return { r, card: r.msg(message).content as string, said: r.relayed.join("\n") };
   };
   const lane = await go({ ok: true, already: false, lane: true });
-  expect(lane.card).toContain("Nothing installs from it."); expect(lane.said).not.toContain("Ship token:");
-  expect((await go({ ok: true, already: false })).said).toContain("Ship token:");
+  expect(lane.card).toContain("Nothing installs from it."); expect(lane.said).not.toContain("Ship token:"); expect(lane.r.link.installing()).toEqual([]);
+  const plain = await go({ ok: true, already: false });
+  expect(plain.r.link.installing()).toEqual([{ pr, head: HEAD, at: expect.any(Number), pass: passId(/Ship token: (\S+)/.exec(plain.said)![1]) }]);
   expect((await go(waits("it is landing now"), true, true)).card).toContain("Waiting: it is landing now");
   expect((await go(waits("its checks are running"), false, true)).card).toContain("Stop came before it landed");
 });

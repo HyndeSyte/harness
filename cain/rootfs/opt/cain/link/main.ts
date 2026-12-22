@@ -72,7 +72,7 @@ import { ensureStop, readStop, TRUST_DIR, writeStop } from "../stop";
 import { KEEPER_SENT, noteAt } from "../gate/held";
 import { readHosts } from "../gate/hosts";
 import { appendGate, GATE_LOG, GATE_LOG_MAX } from "../gate/log";
-import { LandingPath, laneSwitch, reviewStands } from "./landing";
+import { LandingPath, laneSwitch, openInstall, reviewStands } from "./landing";
 import { discordError, Link, Protocol, PULL, type Pull, type State } from "./core";
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
@@ -82,7 +82,7 @@ import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, 
 import { loadShipKey } from "./shipkey";
 import { attestFlow, rotationNeeded } from "./rotation";
 import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "./drill";
-import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
+import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, readEntries, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
 import { SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
 import { SITE_TALK_IN } from "./talk";
@@ -282,7 +282,7 @@ const link = new Link({
   land: deployKey ? async ({ pr, head, reviewed, tapped, stopped }) => {
     const p = pullOf(pr);
     if (!p) return { ok: false, why: "that isn't a pull request's address", again: false };
-    return landing.tap({ repo: p.repo, pr: p.pr, head, ...(reviewed ? { reviewed } : {}), tapped }, stopped);
+    return landing.tap({ repo: p.repo, pr: p.pr, head, ...(reviewed ? { reviewed } : {}), tapped, address: pr }, stopped);
   } : undefined,
   laneHas: deployKey ? ({ pr, head }) => { const p = pullOf(pr); return !!p && landing.has({ repo: p.repo, pr: p.pr, head }); } : undefined,
   // 0.19.6: a review of an earlier head stands for a head that only adds main to it, read with git over the deploy key
@@ -496,14 +496,16 @@ const ACCEPT_WAIT_MS = acceptWaitMs(process.env.KEEPER_ACCEPT_MIN);   // Keeper 
 const keeperPost = (path: string, body: unknown) => KEEPER_TOKEN ? keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body) : Promise.resolve(null);
 // The one way into main, for as long as this link runs (landing.ts): his Ship taps' landings and the lane, never two at once.
 const landing = new LandingPath({ git: github, file: `${DIR}/lane.jsonl`, now: Date.now, log: (line) => console.log(`[cain] link: ${line}`), sw: laneSwitch(`${DIR}/lane-switch.json`, Date.now), cut: !!deployKey && !!TIMEOUT,
-  stop: () => link.stopped(), review: (repo, pr, head) => reviewStands(readReviewed(), repo, pr, head), tell: (line) => link.relayLine(line) });
+  stop: () => link.stopped(), review: (repo, pr, head) => reviewStands(readReviewed(), repo, pr, head), tell: (line) => link.relayLine(line),
+  installing: (but) => openInstall(link.installing(), readEntries(passText()), link.stopped(), Date.now(), but) });
 if (!TIMEOUT) console.log("[cain] link: there is no timeout program, so the landing lane stays off");
 setInterval(() => { void landing.tick().catch((e) => console.log(`[cain] link: the lane hit an error: ${String(e).slice(0, 80)}`)); }, 120_000);
 // Cain 0.19.4: the keeper watches no install of Cain: KEEPER_WATCHES is WATCHED minus Cain (ship-pass.ts).
+const passText = (): string | null => { try { return readFileSync(SHIP_PASSES, "utf8"); } catch (e: any) { if (e?.code === "ENOENT") return null; return "unreadable"; } };
 const shipPassDeps: PassDeps = {
   pub: shipPub,
   now: Date.now,
-  load: () => { try { return readFileSync(SHIP_PASSES, "utf8"); } catch (e: any) { if (e?.code === "ENOENT") return null; return "unreadable"; } },
+  load: passText,
   store: (text) => writeSynced(SHIP_PASSES, text),
   // Keeper 0.1.5: POST /attempt answers 202 at once and the link polls GET /attempt/<id> until accepted or
   // refused (ATTEMPT_WAIT_MS per App); the pass stays "pending" meanwhile (ship-pass.ts).

@@ -208,7 +208,7 @@ export interface PassDeps {
 export type PassAnswer = { status: "ok"; pr: number; head: string; accepted: Accepted[]; claims: Claimed[]; installs?: string[] } | { status: "pending" | "spent" | "refused"; said: string };
 export const PENDING_SAID = "the keeper is taking the backup before this install; nothing has run and the tap still counts: start the same Ship run again in a minute";
 
-function readEntries(text: string | null): Entry[] | null {
+export function readEntries(text: string | null): Entry[] | null {
   if (text === null) return [];
   try {
     const j = JSON.parse(text);

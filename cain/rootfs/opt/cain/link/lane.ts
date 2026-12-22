@@ -45,6 +45,7 @@ export interface Change extends Partial<Candidate> {
 export interface LaneDeps extends MergeDeps {
   file: string; now: () => number; log: (line: string) => void;
   voided: (since: number) => boolean | string;     // a Stop since then, or why else a go from then counts no more
+  admit?: () => string | null;                     // why the next in line can't start now
   review: (repo: string, pr: number, head: string) => boolean | null;   // it stands for exactly that head; null: can't be read
   tell: (line: string) => void;                    // for Cain; throws when it didn't go
 }
@@ -149,6 +150,8 @@ export class Lane {
     // Neither a candidate nor a push to main while an earlier change's push can't be accounted for.
     if (!known && c.pushed && c.state === "landing") return this.unread(c, late);
     if (!known && (!c.candidate || c.state === "landing")) return this.wait(c, late, "whether an earlier change landed after all can't be read");
+    const not = c.state === "waiting" && !late && this.d.admit?.();
+    if (not) return this.wait(c, false, not);
     if (c.state === "waiting") return late ? this.back(c, "it waited a day for its turn") : this.to(c, "building");
     if (c.state === "building") {
       const r = await makeCandidate(this.d, { repo: c.repo, pr: c.pr, head: c.head }, c.at);
