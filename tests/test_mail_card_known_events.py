@@ -20,8 +20,8 @@ import json
 from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates
 from harness.handover import Handover
 from harness.ledger import iso
-from harness.mail_dates import (CANT_COMPARE, CLARIFY, LEFT_OFF, NOT_CURRENT, UNCHECKED, MailDates, says_apply,
-                                says_mine)
+from harness.mail_dates import (CANT_COMPARE, CLARIFY, DUE, LEFT_OFF, NEWER_CARD, NOT_CURRENT, UNCHECKED, MailDates,
+                                says_apply, says_mine)
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from fakes import SyncExecutor
 from test_discord_keeper import OWNER
@@ -234,6 +234,17 @@ def test_an_all_day_family_item_given_as_datetimes_counts_by_its_dates(m):
     assert mail_cards(m) == [] and state(m, key) == "known"
 
 
+@pytest.mark.parametrize("day, state_after", [(19, "known"), (20, "ask")])
+def test_an_all_day_family_item_given_in_utc_counts_on_its_day_in_the_calendars_zone(m, day, state_after):
+    m.md.tz = "Europe/Berlin"                          # east of UTC: its midnight is the day before in UTC
+    start = datetime(2026, 11, day - 1, 23, tzinfo=timezone.utc)
+    occ = ical.Occurrence(start, start + timedelta(days=1), True, "Soccer game", "Family", False, "soccer")
+    m.client.items_between = lambda *a, **k: caldav.Read([caldav.Item(occ, "h", "e")], 0)
+    key = found(m, what="Soccer game", hour="")
+    m.c.tick()
+    assert state(m, key) == state_after
+
+
 def test_another_soccer_event_that_day_is_not_the_same(m):
     his_all_day(m, "Soccer practice")
     found(m, what="Soccer game", hour="")
@@ -375,6 +386,50 @@ def test_a_card_held_by_failed_reads_goes_out_an_hour_after_it_was_due_saying_so
     m.c.tick()
     m.c.outbox.flush()
     assert UNCHECKED in m.seen() and state(m, key) == "ask" and everything(m) == before and live(m, cid)
+
+
+def let_go(m, key):
+    m.clock.t += timedelta(days=30)                    # its day has passed
+
+
+def not_an_event(m, key):
+    with m.ledger.tx() as db:
+        db.execute("UPDATE mail_dates SET what='No class' WHERE key=?", (key,))
+
+
+def already_there(m, key):
+    gmail_up(m)
+    his_gmail_event(m)
+
+
+def new_rules(m, key):
+    m.ledger.set_meta("mail_rules", "0")
+    m.md._rules()
+
+
+@pytest.mark.parametrize("leaves", [let_go, not_an_event, already_there, new_rules])
+def test_a_date_that_leaves_the_found_list_takes_its_due_time_with_it(m, leaves):
+    key = found(m)
+    gmail_down(m)
+    m.c.tick()
+    assert m.ledger.get_meta(DUE + key)
+    leaves(m, key)
+    m.md._ask_calendar()
+    assert m.ledger.db.execute("SELECT COUNT(*) FROM mail_dates WHERE state='found'").fetchone()[0] == 0
+    assert not m.ledger.get_meta(DUE + key)
+
+
+def test_a_date_found_again_under_new_rules_waits_its_own_hour(m):
+    key = found(m)
+    gmail_down(m)
+    m.c.tick()
+    m.clock.t += timedelta(minutes=30)
+    new_rules(m, key)
+    m.clock.t += timedelta(hours=2)
+    found(m)                                           # the same mail read again
+    m.c.tick()
+    m.c.outbox.flush()
+    assert mail_cards(m) == [] and state(m, key) == "found"
 
 
 def test_a_card_read_in_time_says_nothing_about_comparing(m):
@@ -564,6 +619,19 @@ def test_any_other_reply_changes_nothing(m, said):
     assert everything(m) == before and state(m, key) == "ask" and live(m, cid)
 
 
+def test_a_posted_card_is_found_by_its_message_in_his_chat(m):
+    # The guard that keeps Cain's change off a card reply rests on this match: the card goes out through the real
+    # path (_post_card, the outbox, the link, the bind), and nothing here writes the row by hand.
+    key = found(m)
+    cid = card_out(m)
+    rows = m.ledger.db.execute("SELECT chat_id, message_id, typeof(chat_id) AS t FROM choices WHERE target=?",
+                               (key,)).fetchall()
+    assert [(r["chat_id"], r["message_id"], r["t"]) for r in rows] == [(int(OWNER), cid, "integer")] * 2
+    assert m.md.card_row(cid)["key"] == key
+    m.md.on_choice("mail_dates_skip", key)
+    assert m.md.card_row(cid)["key"] == key            # settled, it's still that date's card
+
+
 def test_words_on_something_else_go_on_as_before(m):
     found(m)
     cid = card_out(m)
@@ -633,9 +701,28 @@ def test_a_second_tap_after_leave_it_reports_it_left(m):
     assert m.md.on_choice("mail_dates_skip", key).startswith("Left it:")
     assert m.md.on_choice("mail_dates_family", key) == "That one's already settled."
     cid = mail_cards(m)[0]
-    assert m.md.on_words(cid, "add it") == ("not a change", NOT_CURRENT)
+    said = f"{NOT_CURRENT} Left it off Family; nothing was added."
+    assert m.md.on_words(cid, "add it") == ("not a change", said)
     m.c.tick()
     assert "Appt: Bake sale" not in family_titles(m)
+
+
+@pytest.mark.parametrize("stands, outcome", [
+    ("known", "It's already on your calendar, so nothing was added."),
+    ("skipped", "Left it off Family; nothing was added."),
+    ("to_family", "It's going on Family now."),
+    ("family", "It's already on Family."),
+])
+@pytest.mark.parametrize("said", ["mine", "add it"])
+def test_an_answer_to_a_settled_card_names_what_became_of_the_date(m, stands, outcome, said):
+    key = found(m, what="Bake sale")
+    cid = card_out(m)
+    with m.ledger.tx() as db:
+        db.execute("UPDATE mail_dates SET state=? WHERE key=?", (stands, key))
+        m.md._retire_card(key, db)
+    before = everything(m)
+    assert m.md.on_words(cid, said) == ("not a change", f"{NOT_CURRENT} {outcome}")
+    assert state(m, key) == stands and everything(m) == before
 
 
 # -- review round 2: words bind to the live card ------------------------------------------------------------
@@ -661,7 +748,7 @@ def test_a_yes_on_the_old_card_after_a_new_one_went_out_adds_nothing(m):
     old, new, key = replaced(m)
     before = everything(m)
     out = he_replies(m, old, "yes")
-    assert out == {"status": "not a change", "said": NOT_CURRENT}
+    assert out == {"status": "not a change", "said": f"{NOT_CURRENT} {NEWER_CARD}"}
     m.c.tick()
     m.c.outbox.flush()
     assert everything(m) == before and state(m, key) == "ask" and live(m, new)
@@ -670,7 +757,7 @@ def test_a_yes_on_the_old_card_after_a_new_one_went_out_adds_nothing(m):
 def test_mine_on_the_old_card_leaves_the_new_card_up(m):
     old, new, key = replaced(m)
     out = he_replies(m, old, "mine")
-    assert out == {"status": "not a change", "said": NOT_CURRENT}
+    assert out == {"status": "not a change", "said": f"{NOT_CURRENT} {NEWER_CARD}"}
     m.c.outbox.flush()
     assert state(m, key) == "ask" and live(m, new)
 
@@ -690,14 +777,18 @@ def test_a_yes_on_an_expired_card_adds_nothing(m):
 
 @pytest.mark.parametrize("words", ["I couldn't check your calendars; please check them",
                                    "I couldn't check your calendars. Check them by hand",
-                                   "Can't check your calendar?", "Can\u2019t check your calendar?"])
+                                   "Can't check your calendar?", "Can\u2019t check your calendar?",
+                                   "can't check your calendar?", "So you can\u2019t  check your calendar today?",
+                                   "I can't check it, so can't\ncheck your calendar?"])
 def test_the_ask_scan_still_flags_a_check_ask_beside_its_own_couldnt(words):
     from conftest import asks_in
     assert asks_in(words), words
 
 
 @pytest.mark.parametrize("words", [UNCHECKED, UNCHECKED.replace("'", "\u2019"),
-                                   "I can\u2019t check your calendars now, so nothing was added yet."])
+                                   "I can\u2019t check your calendars now, so nothing was added yet.",
+                                   "I couldn't  check your calendars.", "I couldn't\ncheck your calendars.",
+                                   "I CAN'T check your calendars now. Is that all right?"])
 def test_the_ask_scan_lets_its_own_couldnt_check_stand(words):
     from conftest import asks_in
     assert asks_in(words) == [], words

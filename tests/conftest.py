@@ -57,8 +57,10 @@ def labels_of(buttons) -> list[str]:
 _START = r"(?:^|(?<=[.!?:;]\s)|(?<=\n))\s*(?-i:Check|Look|Confirm|Verify|Delete|Remove|Retry|Make\s+sure)\b"
 _LEAD = (r"\b(?:please|then|be\s+sure\s+to|you\s+(?:can|could|should|may|might|must|need\s+to|have\s+to"
          r"|'ll\s+want\s+to))\s+(?:check|look|confirm|verify|delete|remove|retry|make\s+sure)\b")
+# Its own "I couldn't check your calendars" is a statement, not an ask, however it's spaced or cased. A question
+# ("can't check your calendar?") is an ask: a "?" ends the sentence.
+OWN_CHECK = re.compile(r"\b(couldn['\u2019]t|can['\u2019]t|cannot)\s+check(?:ing)?\b(?![^.!?]*\?)", re.I)
 ASK = re.compile(r"""(?imx)
-    (?<!(?-i:couldn't)\s)(?<!(?-i:can't)\s)(?<!(?-i:cannot)\s)(?<!(?-i:couldn\u2019t)\s)(?<!(?-i:can\u2019t)\s)
     \bcheck(?:ing)?\s+(?:the|that|this|these|your|it|its|whether|if|on|first|back|again|before|for|by\s+hand
                        |family|gmail|google|icloud|home\s+assistant|cain|harness|outlook)\b
   | """ + _START + r"""(?!\s+before\s+approving)
@@ -115,6 +117,7 @@ ASK_SCOPED = [
 def asks_in(text: str) -> list[str]:
     for words, _ in ASK_ALLOWED:
         text = text.replace(words, "")
+    text = OWN_CHECK.sub(r"\1", text)
     out = []
     for words, _card, builder, _ in ASK_SCOPED:
         n = text.count(words)

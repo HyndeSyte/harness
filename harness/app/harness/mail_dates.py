@@ -250,6 +250,7 @@ UNCHECKED = "I couldn't check your calendars, so nothing was added yet; the card
 # Review round 2: a date that can't be compared with his calendars still gets its card, with this line on its own.
 CANT_COMPARE = "I can't compare this one with your calendars."
 NOT_CURRENT = "That card isn't current any more, so nothing changed."
+NEWER_CARD = "There's a newer card for that date, and that one still works."
 DUE = "mail_card_due_at:"             # + a row's key: when its card was first due while his calendars couldn't be read
 
 
@@ -742,6 +743,14 @@ def _clock(at: str) -> str:
 def _at(row) -> str:
     at = row["at"] if "at" in row.keys() else None
     return at if at and re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", at) else ""
+
+
+def _day_in(v: date | datetime, tz: ZoneInfo) -> date:
+    """The day an all-day start or end names. One given as an instant (local midnight, written in UTC) is that day
+    in the calendar's own time zone, whatever zone it came in; one with no zone is already local."""
+    if not isinstance(v, datetime):
+        return v
+    return (v.astimezone(tz) if v.tzinfo is not None else v).date()
 
 
 def _start_of(e: dict) -> datetime | None:
@@ -1314,6 +1323,8 @@ class MailDates:
             return
         with self.ledger.tx() as db:
             db.execute("DELETE FROM mail_dates WHERE state IN ('found','skipped')")
+            # Nothing is found now, so no card is due: a date found again starts its hour afresh.
+            db.execute("DELETE FROM meta WHERE substr(key, 1, ?)=?", (len(DUE), DUE))
             for k in ("mail_last_uid", "mail_more", "mail_stuck_uid", "mail_stuck_tries", "mail_read_at"):
                 self.ledger.set_meta(k, "", db)
             self.ledger.set_meta("mail_rules", RULES, db)
@@ -1677,6 +1688,13 @@ class MailDates:
     def _set(self, key: str, state: str) -> None:
         with self.ledger.tx() as db:
             db.execute("UPDATE mail_dates SET state=? WHERE key=?", (state, key))
+            self._not_due(key, state, db)
+
+    @staticmethod
+    def _not_due(key: str, state: str, db) -> None:
+        """A date that leaves the found list, whichever way, takes the time its card was first due with it."""
+        if state != "found":
+            db.execute("DELETE FROM meta WHERE key=?", (DUE + key,))
 
     # -- told only once a read finds it ---------------------------------------------------------
     def _read_back(self, *, now: bool = False) -> None:
@@ -1830,7 +1848,6 @@ class MailDates:
                 with self.ledger.tx() as db:
                     if not self._move_state(row["key"], "found", "known", db):
                         continue
-                    db.execute("DELETE FROM meta WHERE key=?", (DUE + row["key"],))
                     self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1]}, db=db)
                 log.info("mail date for Family: %s %s, already on %s, no card", row["day"], title(f), seen[1])
                 continue
@@ -1856,7 +1873,6 @@ class MailDates:
             with self.ledger.tx() as db:
                 if not self._move_state(row["key"], "found", "ask", db):
                     continue
-                db.execute("DELETE FROM meta WHERE key=?", (DUE + row["key"],))
                 self._post_card(row, text, options, db)
             log.info("mail date for %s: %s %s, asked", "Family" if row["cal"] == FAMILY_CAL else "which calendar",
                      row["day"], title(f))
@@ -1918,8 +1934,7 @@ class MailDates:
             occ = item.occ
             when, until = occ.start, occ.end if occ.all_day else None
             if occ.all_day:                        # an all-day item given as datetimes: its dates
-                when = when.date() if isinstance(when, datetime) else when
-                until = until.date() if isinstance(until, datetime) else until
+                when, until = _day_in(when, tz), _day_in(until, tz)
             found.append((occ.summary, when, until, "Family"))
         for summary, when, until, where in found:
             if when is None or mine != _slot_names(summary, owner):
@@ -1949,7 +1964,10 @@ class MailDates:
 
     def _move_state(self, key: str, old: str, new: str, db) -> bool:
         """One decision wins (0.28.10): the row moves only from the state its decider read. Whether this one did."""
-        return db.execute("UPDATE mail_dates SET state=? WHERE key=? AND state=?", (new, key, old)).rowcount == 1
+        if db.execute("UPDATE mail_dates SET state=? WHERE key=? AND state=?", (new, key, old)).rowcount != 1:
+            return False
+        self._not_due(key, new, db)
+        return True
 
     def _retire_card(self, key: str, db) -> None:
         """A live Family card's buttons are used up and come off (a card not sent yet goes without them)."""
@@ -2023,18 +2041,27 @@ class MailDates:
             return None
         return self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (got["target"],)).fetchone()
 
-    def _offers(self, db, key: str, message_id: int, kind: str | None = None) -> bool:
+    def _offers(self, db, key: str, message_id: int | None, kind: str | None = None) -> bool:
         """Review round 2: whether this posted message is the date's live card (his chat, not used up, not expired),
-        offering this choice when one is named. Read in the transaction that acts on it."""
+        offering this choice when one is named. No message: whether any posted card of the date's is. Read in the
+        transaction that acts on it."""
         kinds = (kind,) if kind else CARD_KINDS
         marks = ",".join("?" * len(kinds))
         now = self.ledger.now()
-        for c in db.execute(f"SELECT expires_at FROM choices WHERE target=? AND chat_id=? AND message_id=?"
-                            f" AND kind IN ({marks}) AND consumed_at IS NULL",
+        for c in db.execute(f"SELECT expires_at FROM choices WHERE target=? AND chat_id=? AND message_id IS NOT NULL"
+                            f" AND message_id=COALESCE(?, message_id) AND kind IN ({marks}) AND consumed_at IS NULL",
                             (key, self.chat_id, message_id, *kinds)).fetchall():
             if datetime.fromisoformat(c["expires_at"]) > now:
                 return True
         return False
+
+    def _not_current(self, key: str, db) -> str:
+        """His answer on a card that no longer counts: nothing changed, and where the date stands: what became of it
+        once it's settled, or that a newer card is up for it."""
+        row = db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()
+        if row is not None and row["state"] != "ask":
+            return f"{NOT_CURRENT} {render.plain(self._outcome(key))}"
+        return f"{NOT_CURRENT} {NEWER_CARD}" if self._offers(db, key, None) else NOT_CURRENT
 
     def on_words(self, message_id: int, text: str):
         """0.28.10: his word reply to a Family card from his mail (handed over by Cain): (status, what to say), or None
@@ -2045,22 +2072,21 @@ class MailDates:
           * anything else: CLARIFY, nothing changes.
         Review round 2: "mine" or a yes counts only when the message is the date's live card offering that choice
         (Leave it, Apply), checked in the transaction that decides; on a retired, replaced or expired card nothing
-        changes and NOT_CURRENT says so."""
+        changes and NOT_CURRENT says so, with what became of the date (_not_current)."""
         row = self.card_row(message_id)
         if row is None:
             return None
         mine, yes = says_mine(text), says_apply(text)
         if mine or yes:
             with self.ledger.tx() as db:
-                live = self._offers(db, row["key"], message_id)
-            if not live:
-                return "not a change", NOT_CURRENT
+                if not self._offers(db, row["key"], message_id):
+                    return "not a change", self._not_current(row["key"], db)
         elif row["state"] != "ask":
             return None
         if mine:
             with self.ledger.tx() as db:
                 if not self._offers(db, row["key"], message_id, "mail_dates_skip"):
-                    return "not a change", NOT_CURRENT
+                    return "not a change", self._not_current(row["key"], db)
                 if not self._move_state(row["key"], "ask", "skipped", db):
                     return "not a change", render.plain(self._outcome(row["key"]))
                 self._retire_card(row["key"], db)
@@ -2086,7 +2112,7 @@ class MailDates:
             return KeepCard(UNCHECKED), False
         with self.ledger.tx() as db:
             if card is not None and not self._offers(db, key, card, "mail_dates_family"):
-                return NOT_CURRENT, False
+                return self._not_current(key, db), False
             if not self._move_state(key, "ask", "known" if seen else "to_family", db):
                 return self._outcome(key), False
             self._retire_card(key, db)

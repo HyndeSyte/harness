@@ -148,8 +148,9 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                        lambda: vault.get("google_service_key"), ledger.now, seen=seen)
     # Judges Family events (meaning.py): in shadow it only scores; with meaning_live on, its
     # judgments decide the Gmail blocks (meaning_live.py) and the old title rules stand aside.
+    # It judges one batch at a time; the spare workers are for after one that hangs is given up on.
     judging = meaning.MeaningShadow(
-        ledger, client, calendar, ThreadPoolExecutor(max_workers=1, thread_name_prefix="meaning"),
+        ledger, client, calendar, ThreadPoolExecutor(max_workers=3, thread_name_prefix="meaning"),
         engine_fn=lambda: judge_engine,
         on_fn=lambda: meaning.option_on(data_dir) or meaning_live.live_on(data_dir),
         tz=base.timezone, rules_fn=lambda: rules_from_options(data_dir),
