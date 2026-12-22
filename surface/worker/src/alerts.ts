@@ -67,10 +67,11 @@ export async function pushKey(setting: string | undefined): Promise<PushKey | nu
 // than one new one an hour.
 interface Token { pub: string; until: number; jwt: string }
 const TOKEN_MS = 12 * 60 * 60_000;
+// `sub` is the site's plain https origin, no slash or space around it: Apple refuses one that isn't a URL or mailto:.
 async function tokenFor(origin: string, key: PushKey, site: string, now: number): Promise<Token> {
   const part = (v: unknown) => b64(new TextEncoder().encode(JSON.stringify(v)));
   const until = now + TOKEN_MS;
-  const body = `${part({ typ: "JWT", alg: "ES256" })}.${part({ aud: origin, exp: Math.floor(until / 1000) + 3600, sub: site })}`;
+  const body = `${part({ typ: "JWT", alg: "ES256" })}.${part({ aud: origin, exp: Math.floor(until / 1000) + 3600, sub: new URL(site.trim()).origin })}`;
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.sign, new TextEncoder().encode(body));
   return { pub: key.pub, until, jwt: `${body}.${b64(new Uint8Array(sig))}` };
 }
@@ -82,11 +83,14 @@ interface State {
   floor: string; // at or below this, never new
   seen: string[];
   due: string[]; // to be told about
-  left: string[] | null; // after a failed send, the devices still owed; null is every device
+  left: string[] | null; // while sending and after a failed send, the devices still owed; null is every device
   tries: number;
   sent: string[]; // what the last alert was about: a tap on it opens these
   tokens: Record<string, Token>;
+  bad: Record<string, Failed>; // by device: how its last send failed, until one goes through
 }
+// 0: the push service gave no answer.
+export interface Failed { status: number; at: string }
 type Snap = Record<string, unknown>;
 
 // The ids of the questions a snapshot shows waiting on his tap (version 5 on).
@@ -101,7 +105,7 @@ const stateOf = async (s: DOStorage) => (await s.get(STATE)) as State | undefine
 // After an upload is stored, inside the object's lock. A question is new once: the same upload again, new words, or
 // a row that drops out and comes back are not. The first time, what was already waiting is not new either.
 export async function noteQuestions(storage: DOStorage, before: Snap | null, next: Snap, now: number): Promise<void> {
-  const s = (await stateOf(storage)) ?? { floor: "0", seen: questionsOf(before ?? next), due: [], left: null, tries: 0, sent: [], tokens: {} };
+  const s = (await stateOf(storage)) ?? { floor: "0", seen: questionsOf(before ?? next), due: [], left: null, tries: 0, sent: [], tokens: {}, bad: {} };
   const ids = questionsOf(next);
   const fresh = ids.filter((id) => above(id, s.floor) && !s.seen.includes(id));
   s.seen = [...new Set([...s.seen, ...ids])].sort((a, b) => (above(a, b) ? -1 : 1));
@@ -121,10 +125,21 @@ export async function setDevice(state: DOState, url: string, on: boolean | undef
     if (on === undefined || on === all.includes(url)) return all.includes(url);
     if (on && all.length >= DEVICES_MAX) return "full";
     await state.storage.put(DEVICES, on ? [...all, url] : all.filter((d) => d !== url));
+    // Turned off or on afresh: what failed before says nothing any more.
+    const s = await stateOf(state.storage);
+    if (s?.bad?.[url]) {
+      delete s.bad[url];
+      await state.storage.put(STATE, s);
+    }
     return on;
   });
 }
-export const lastAlert = async (storage: DOStorage) => (await stateOf(storage))?.sent ?? [];
+// What the last alert was about, and how sending last failed: to this device, or with none named to any device on.
+export async function lastAlert(storage: DOStorage, url?: string): Promise<{ last: string[]; failed: Failed | null }> {
+  const s = await stateOf(storage);
+  const bad = (await devicesOf(storage)).filter((d) => !url || d === url).flatMap((d) => s?.bad?.[d] ?? []);
+  return { last: s?.sent ?? [], failed: bad.sort((a, b) => (a.at < b.at ? 1 : -1))[0] ?? null };
+}
 
 // --- sending -------------------------------------------------------------------------------------------
 
@@ -134,7 +149,9 @@ export interface AlertDeps {
   log: (line: string) => void;
 }
 
-// The alarm. `waiting` reads, inside the lock, the questions still open.
+// The alarm. `waiting` reads, inside the lock, the questions still open. Cloudflare runs an alarm again when it
+// throws or is cut off, so each device is crossed off as soon as its push is taken, and once a push may have gone
+// out a write that fails is only logged (inside the lock: a throw there restarts the object, and the alarm).
 export async function sendAlerts(state: DOState, key: PushKey | null, site: string, waiting: () => Promise<string[]>, deps: AlertDeps): Promise<void> {
   const { storage } = state;
   const now = deps.now();
@@ -152,18 +169,28 @@ export async function sendAlerts(state: DOState, key: PushKey | null, site: stri
       const held = s.tokens[origin];
       if (held?.pub !== key.pub || held.until <= now) s.tokens[origin] = await tokenFor(origin, key, site, now);
     }
-    // Before the send, so a quick tap already finds it.
+    // Before the send, so a quick tap already finds it, and a run cut off knows whom it still owes.
     s.sent = s.due;
+    s.left = to;
     await storage.put(STATE, s);
     return { s, to, pub: key.pub };
   });
   if (!job) return;
+  const keep = (change: () => Promise<void>) =>
+    state.blockConcurrencyWhile(() => change().catch(() => deps.log("alerts: what was sent could not be written down")));
+  const taken = (n: number) => n >= 200 && n < 300;
   const status = await Promise.all(
     job.to.map(async (url) => {
       const headers = { authorization: `vapid t=${job.s.tokens[new URL(url).origin].jwt}, k=${job.pub}`, ttl: String(TTL_S), urgency: "high", topic: "question" };
       try {
         const res = await deps.fetch(url, { method: "POST", headers, redirect: "manual", signal: AbortSignal.timeout(SEND_MS) });
         void res.body?.cancel().catch(() => {});
+        if (taken(res.status))
+          await keep(async () => {
+            const s = (await stateOf(storage))!;
+            // Null: a question that came meanwhile goes to every device.
+            if (s.left) await storage.put(STATE, { ...s, left: s.left.filter((d) => d !== url) });
+          });
         return res.status;
       } catch {
         return 0;
@@ -172,12 +199,16 @@ export async function sendAlerts(state: DOState, key: PushKey | null, site: stri
   );
   const which = (f: (n: number) => boolean) => job.to.filter((_, i) => f(status[i]));
   const gone = which((n) => n === 404 || n === 410);
-  const failed = which((n) => n !== 404 && n !== 410 && !(n >= 200 && n < 300));
+  const failed = which((n) => n !== 404 && n !== 410 && !taken(n));
   // Counts and status numbers only: never an address.
   if (failed.length) deps.log(`alerts: ${failed.length} not sent: ${[...new Set(status.filter((n) => n < 200 || n > 299))].join(", ")}`);
-  await state.blockConcurrencyWhile(async () => {
-    if (gone.length) await storage.put(DEVICES, (await devicesOf(storage)).filter((d) => !gone.includes(d)));
+  await keep(async () => {
+    const on = (await devicesOf(storage)).filter((d) => !gone.includes(d));
+    if (gone.length) await storage.put(DEVICES, on);
     const s = (await stateOf(storage))!;
+    const at = new Date(deps.now()).toISOString();
+    job.to.forEach((d, i) => (taken(status[i]) ? delete s.bad[d] : (s.bad[d] = { status: status[i], at })));
+    s.bad = Object.fromEntries(Object.entries(s.bad).filter(([d]) => on.includes(d)));
     const later = s.due.filter((id) => !job.s.due.includes(id));
     // A question that came meanwhile has set its own alarm, for every device.
     if (later.length) s.due = later;

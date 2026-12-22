@@ -637,7 +637,7 @@ describe("the Worker under workerd, with a real Durable Object", () => {
       body: JSON.stringify({ url: PHONE, on: true }),
       headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin: "https://surface.example.com", "x-surface-reset": "alerts", "content-type": "application/json" },
     });
-    expect([on.status, await bodyOf(on)]).toEqual([200, { v: 1, key: expect.any(String), on: true, last: [] }]);
+    expect([on.status, await bodyOf(on)]).toEqual([200, { v: 1, key: expect.any(String), on: true, last: [], failed: null }]);
     const { sig: _, ...v4 }: Record<string, unknown> = { ...signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(), { seq: 1, commit: "a".repeat(40), policy: POLICY }).snapshot, privateKey(keys.privatePem), policy) };
     const signRaw = (seq: number, waiting: unknown[]) => {
       const s = { ...v4, version: 5, revision: { seq, commit: String(seq).repeat(40), policy: POLICY }, waiting, waiting_more: 0, live: 1 };
