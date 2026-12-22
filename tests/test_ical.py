@@ -420,7 +420,15 @@ def _family(text, first, last):
 ])
 def test_a_yearly_day_with_no_month_is_read_in_the_starts_month_only(rule, days):
     got, w = _family(_yearly(rule), (2025, 1, 1), (2029, 1, 1))
-    assert got == days and w.unreadable == 0 and w.month_open == [("Car papers", date(2025, 3, 10))]
+    assert got == days and w.unreadable == 0 and w.month_open == [("ev0@google.com", "Car papers", date(2025, 3, 10))]
+
+
+def test_its_month_is_the_one_its_own_clock_has():
+    """Mar 1, 00:30 UTC is still February here: the days read and the month named go by the same clock."""
+    text = cal("DTSTART:20250301T003000Z\nRRULE:FREQ=YEARLY;BYMONTHDAY=1\nSUMMARY:Backup")
+    got, w = _family(text, (2025, 1, 1), (2027, 1, 1))
+    assert got == ["2025-03-01T00:30:00+00:00", "2026-03-01T00:30:00+00:00"]
+    assert w.month_open == [("ev0@google.com", "Backup", date(2025, 3, 1))]
 
 
 def test_with_a_count_it_stays_unread():

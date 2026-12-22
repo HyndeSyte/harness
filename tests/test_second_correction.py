@@ -5,11 +5,11 @@ different change now runs as its own request, with its own receipt and undo; the
 nothing is left out without a word. All names are invented.
 """
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from fake_caldav import no_network  # noqa: F401  (autouse)
+from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
 from test_plain_commands import NY, PT_ID, TZ, Morning, at, change, nothing_he_shouldnt_see, plain_prompt  # noqa: F401
 
@@ -69,12 +69,14 @@ def swims(cal="gmail", h=17, day=11, until="2026-12-16"):
 
 
 def listed(m, title, *days):
-    """Google's list has each day of a series; the stand-in has those read by their id once."""
+    """Google's list has each day of a series; the stand-in has those read by their id once.
+    `days` count from Nov 1."""
     for uid, e in list(m.gmail.events.items()):
         if e.get("summary") == title and e.get("recurrence"):
             start = datetime.fromisoformat(e["start"]["dateTime"]).astimezone(NY)
             for d in days:
-                m.gmail.look("", f"{uid}_{start.replace(day=d).astimezone(timezone.utc):%Y%m%dT%H%M%SZ}")
+                at_ = (start + timedelta(days=d - start.day)).astimezone(timezone.utc)
+                m.gmail.look("", f"{uid}_{at_:%Y%m%dT%H%M%SZ}")
 
 
 def on_day(m, title, day, cal="gmail"):
@@ -431,6 +433,87 @@ def test_a_card_turned_down_is_about_its_calendar_and_what_it_would_do(m):
     assert not family(m, "Dentist")
 
 
+def turned_down(m, card):
+    """A message whose card for `card` he left, once something like it was there already."""
+    put(m, "like", "Dentist appointment", 15, 16)
+    mid = m.he_says("the dentist")
+    ends(m, "waiting for his tap", mid, card)
+    m.c.outbox.flush()
+    m.tap("Leave it")
+    m.c.tick()
+    del m.gmail.events["like"]
+    return mid
+
+
+def test_a_swap_whose_new_half_he_turned_down_leaves_the_old_one(m):
+    mid = turned_down(m, add("Dentist", 15, 16, cal="family"))
+    hand(m, m.he_says("dentist at 9 on family"), add("Dentist", 9, 10, cal="family"))
+    put(m, "x1", "Errand", 13, 14)
+    swap = off("Dentist", cal="family"), add("Dentist", 17, 18, cal="family")
+    out = ends(m, "executed", mid, *swap, off("Errand"), said="Not done either: taking off")
+    assert len(family(m, "Dentist")) == 1 and not gmail(m, "Errand") and "turned down a card" in out["said"]
+    ends(m, "already", mid, *swap, said="Not done either: taking off")
+    ends(m, "executed", mid, *swap, add("Dentist", 17, 18))              # Gmail's is no part of that swap
+    assert len(family(m, "Dentist")) == len(gmail(m, "Dentist")) == 1
+    ends(m, "executed", mid, off("Dentist", cal="family"))               # on its own it's his to ask
+    assert not family(m, "Dentist")
+
+
+def test_a_move_to_the_other_calendar_is_a_swap_too(m):
+    mid = turned_down(m, add("Dentist", 15, 16, cal="family"))
+    put(m, "own", "Dentist", 9, 10)
+    ends(m, "already", mid, off("Dentist"), add("Dentist", 9, 10, cal="family"), said="Not done either: taking off")
+    assert len(gmail(m, "Dentist")) == 1
+
+
+def test_a_swap_whose_new_half_is_gone_since_leaves_the_old_one(m):
+    mid = told(m, "dentist is at 4 not 9", add("Dentist", 16, 17))
+    next(e for e in m.gmail.events.values() if e.get("summary") == "Dentist")["status"] = "cancelled"     # by hand
+    put(m, "own", "Dentist", 9, 10)
+    ends(m, "already", mid, off("Dentist"), add("Dentist", 16, 17), said="Not done either: taking off")
+    assert gmail(m, "Dentist") == [("11 09", "11 10")]
+
+
+@pytest.mark.parametrize("cal", ["gmail", "family"])
+def test_two_series_never_share_a_day(m, cal):
+    """The new one starts before the old one does, and the old one's end comes later."""
+    mid = told(m, "swim every Wednesday from the 18th", swims(cal, day=18))
+    listed(m, "Swim", 18, 25, 39)
+    real = m.gmail.change
+
+    def ended(address, uid, fields, etag=None):                          # Google drops the days past its end
+        for e in m.gmail.events.values():
+            if "recurrence" in fields and e.get("recurringEventId") == uid and e["start"]["dateTime"] > "2026-12":
+                e["status"] = "cancelled"
+        return real(address, uid, fields, etag)
+    m.gmail.change = ended
+    end = {**off("Swim", cal=cal, dates="2026-12-09"), "op": "end_series"}
+    new = swims(cal, 19)
+    ends(m, "refused", mid, end, new)
+    ends(m, "refused", mid, swims(cal, day=18), end, new)                 # the whole of it, built again
+    ends(m, "executed", mid, end)
+    ends(m, "refused", mid, new)
+    ends(m, "refused", mid, swims(cal, day=18), end, new)
+    ends(m, "executed", mid, swims(cal, 19, until="2026-11-11"))          # it stops before the old one starts
+    assert set(on_day(m, "Swim", 18, cal)) == {17}               # the stand-in lists a first day twice
+
+
+def test_a_stay_is_not_put_over_a_day_the_series_keeps(m):
+    mid = told(m, "swim every Wednesday", swims("family"))
+    ends(m, "executed", mid, off("Swim", cal="family", dates="2026-11-18"))
+    camp = change("family", "add", "Swim camp", dates="", start="2026-11-20", end="2026-11-25")
+    ends(m, "refused", mid, camp)
+    ends(m, "executed", mid, {**camp, "end": "2026-11-24"})
+
+
+def test_a_series_on_other_days_is_not_two_of_one(m):
+    mid = told(m, "swim every Wednesday from the 18th", swims("family", day=18))
+    ends(m, "executed", mid, {**off("Swim", cal="family", dates="2026-12-09"), "op": "end_series"})
+    ends(m, "executed", mid, {**add("Swim", 19, 20, day=12, cal="family"), "op": "add_series", "days": "TH",
+                              "until": "2026-12-17"})
+    assert [on_day(m, "Swim", d, "family") for d in (18, 19)] == [[17], [19]]
+
+
 def test_a_request_that_ended_with_nothing_done_runs_again_in_place(m):
     mid = m.he_says("move the lesson to 3")
     assert hand(m, mid, move("Lesson", 15, 16))["status"] in ("needs_clarification", "no_action", "not a change")
@@ -441,3 +524,14 @@ def test_a_request_that_ended_with_nothing_done_runs_again_in_place(m):
     ends(m, "executed", mid, move("PT", 9, 10))
     assert m.gmail_times(PT_ID) == ("09:00", "10:00")
     assert len(m.ledger.db.execute("SELECT 1 FROM jobs").fetchall()) == 2
+
+
+def test_a_yearly_event_with_no_month_can_be_corrected(m):
+    m.icloud.seed(FAMILY_PATH + "car.ics", "\r\n".join([
+        "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:car", "DTSTAMP:20251101T120000Z",
+        "DTSTART:20251111T190000Z", "DTEND:20251111T200000Z", "RRULE:FREQ=YEARLY;BYMONTHDAY=11",
+        "SUMMARY:Car papers", "END:VEVENT", "END:VCALENDAR", ""]))
+    mid = told(m, "car papers at 4", move("Car papers", 16, 17, cal="family"))
+    ends(m, "refused", mid, add("Car papers", 17, 18, cal="family"), said="hand over a move of it")
+    ends(m, "executed", mid, move("Car papers", 17, 18, cal="family"))
+    assert on_day(m, "Car papers", 11, "family") == [17]
