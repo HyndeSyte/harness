@@ -28,6 +28,7 @@
       "mcp__claude_ai_Slack__slack_send_message",
       "mcp__claude_ai_Slack__slack_schedule_message",
       "mcp__claude_ai_HASS_MCP",
+      "mcp__claude_ai_HA_read-only_scheduled__ha_get_app",
       "mcp__claude_ai_GitHub__create_or_update_file",
       "mcp__claude_ai_GitHub__push_files",
       "mcp__claude_ai_GitHub__delete_file",
