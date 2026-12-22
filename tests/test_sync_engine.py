@@ -564,7 +564,7 @@ def test_failed_writes_in_the_first_day_roll_back_then_a_new_build_starts_over(w
     a_id = next(i for i, e in w.g.ours().items() if datetime.fromisoformat(e["start"]["dateTime"]) == at(TOMORROW, 9))
     b_id = next(i for i in w.g.ours() if i != a_id)
     w.g.edit(a_id, summary="Lunch")                     # his edit, not put back before the roll back
-    w.g.fail = {"POST": 400, "PUT": 400}
+    w.g.fail = {"POST": 400, "PATCH": 400}
     w.ic.seed(FAMILY_PATH + "c.ics", fam_ics("c", "Doctor C", at(TOMORROW, 13), at(TOMORROW, 14)))
     w.ic.seed(FAMILY_PATH + "d.ics", fam_ics("d", "Doctor D", at(TOMORROW, 14), at(TOMORROW, 15)))
     tick(w, 180)

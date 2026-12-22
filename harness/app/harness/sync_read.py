@@ -210,6 +210,11 @@ def _partstat(e: dict) -> str:
     return ""
 
 
+def _private(*events: dict) -> bool:
+    """Marked private on the event or its series, or put there by Google from his mail."""
+    return any(e.get("visibility") in ("private", "confidential") or e.get("eventType") == "fromGmail" for e in events)
+
+
 def _overlaps(s, e, start: datetime, end: datetime, local: ZoneInfo) -> bool:
     if isinstance(s, datetime):
         # In UTC: two times in one zone compare by wall clock, wrong in the hour repeated in the fall.
@@ -323,7 +328,7 @@ def expand_personal(view: dict[str, str], address: str, start: datetime, end: da
             transparent=e.get("transparency") == "transparent", cancelled=False,
             organizer=str((e.get("organizer") or {}).get("email", "")).lower(), partstat=_partstat(e),
             ours=_ours_google(e) or _ours_google(whose), ext_id=str(e.get("id")), calendar_name=address,
-            attendees=tuple(str(a.get("email", "")).lower() for a in people)))
+            attendees=tuple(str(a.get("email", "")).lower() for a in people), private=_private(e, whose)))
 
     def one(e: dict, inst: str, owner: dict | None = None) -> None:
         try:
@@ -451,7 +456,7 @@ def expand_family(view: dict[str, str], start: datetime, end: datetime, tz: str,
                 cal=FAMILY, uid=o.uid, inst=o.instance, start=s, end=f, all_day=o.all_day, title=o.summary,
                 location=o.location, transparent=o.transparent, cancelled=False, organizer=o.organizer,
                 partstat=o.partstat, ours=o.uid in ours or o.uid.startswith(OURS_UID_PREFIXES), ext_id=rid,
-                calendar_name=o.calendar, attendees=o.attendees))
+                calendar_name=o.calendar, attendees=o.attendees, private=o.private))
     if unread and not quiet:
         log.warning("one sync: %d Family events couldn't be placed", len(unread))
     return _sorted(out, local)

@@ -86,8 +86,10 @@ class FakeGoogleWrites:
                 return HttpResponse(410, {}, b"{}")
             e["status"], e["etag"] = "cancelled", self._etag()
             return self._maybe_lost(HttpResponse(204, {}, b""))
-        assert method == "PUT"
-        self.events[uid] = {**json.loads(body), "etag": self._etag()}
+        said = {k: {n: x for n, x in v.items() if x is not None} if isinstance(v, dict) else v
+                for k, v in json.loads(body).items()}                    # a null clears a field
+        assert method in ("PUT", "PATCH")
+        self.events[uid] = {**(e if method == "PATCH" else {}), **said, "etag": self._etag()}
         return self._maybe_lost(HttpResponse(200, {}, json.dumps(self.events[uid]).encode()))
 
     def _maybe_lost(self, answer):

@@ -2057,7 +2057,7 @@ class FamilyGmail:
         block's kind, as the feed spells it; or a title that is exactly one of the add-on's block
         titles), and not a "Busy" hold. A timed entry the add-on made from his mail is his appointment."""
         uid = o.uid.removesuffix("@google.com")
-        if uid in getattr(self, "_ours", ()):
+        if uid in getattr(self, "_ours", ()) or google_cal.is_sync(uid):
             return False
         title = o.summary.strip().casefold()
         if title in self._block_titles():

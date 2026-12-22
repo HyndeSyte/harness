@@ -64,6 +64,7 @@ class Occurrence:
     # His own answer to it, upper-cased (ACCEPTED, TENTATIVE, ...), when the calendar names him
     # and he's on its guest list; "" otherwise. A declined one never gets this far.
     partstat: str = ""
+    private: bool = False              # CLASS says anything but PUBLIC, on it or on its series
 
 
 @dataclass
@@ -513,6 +514,12 @@ def _partstat(ev: Event, me: str | None) -> str:
     return ""
 
 
+def _private(ev: Event | None) -> bool:
+    """Marked private: any CLASS but PUBLIC (one not known counts as private, RFC 5545)."""
+    said = ev.first("CLASS") if ev is not None else None
+    return said is not None and said.value.strip().upper() not in ("", "PUBLIC")
+
+
 def window(text: str, *, start: datetime, end: datetime, tz: str,
            fallback_name: str = "Calendar") -> Window:
     local = ZoneInfo(tz)
@@ -570,7 +577,7 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
         out.occurrences.append(Occurrence(s, e, not isinstance(s, datetime), summary, name,
                                           bool(transp and transp.value.upper() == "TRANSPARENT"),
                                           ev.uid, instance, attendees, where, organizer,
-                                          _partstat(ev, me)))
+                                          _partstat(ev, me), _private(ev) or _private(masters.get(ev.uid))))
 
     for ev in loose:
         try:

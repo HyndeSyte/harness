@@ -65,6 +65,7 @@ from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his o
 from .canonical import canonical_hash
 from .family_add import GAVE_UP_WORDS, _looks_pasted, gave_up, read_due
 from .ledger import Ledger, iso
+from .sync_model import FOR_EVENT, RUNS
 
 log = logging.getLogger("harness.calendar_change")
 
@@ -6531,6 +6532,7 @@ class CalendarChange:
                     t = _when(e["start"]) if e.get("start") else None
                     for f in found:
                         if (f.series, f.instance) != (e["series"], e["instance"]) and t is not None \
+                                and not google_cal.sync_role(f.raw) \
                                 and _same_start(f.start, t) and any(
                                     fit(part.name, n) or fit(n, part.name) for n in (f.title, block_name(f.title))) \
                                 and not any(f is o for _, o in others):
@@ -6722,7 +6724,7 @@ class CalendarChange:
                 key = datetime.combine(when, datetime.min.time(), zone).astimezone(timezone.utc)
             place = f" at {e['location'].split(',')[0]}" if e.get("location") else ""
             series = ", repeats" if e.get("recurringEventId") else ""
-            ours = " (a block Harness made)" if google_cal._ours(e) else ""
+            ours = " (a block Harness made)" if google_cal._ours(e) or google_cal.sync_role(e) else ""
             (near if soon else named).append((key, f"{at}: {_safe(title)}{place}{series}{ours}"))
         named = sorted(named)[-CONTEXT_MAX:]
         return [line for _, line in sorted(near)[-CONTEXT_NEAR:] + named]
@@ -6864,7 +6866,7 @@ class CalendarChange:
     def _block_key(self, g: Found) -> str:
         """A block this add-on made on his Gmail calendar (family_gmail.py): its key, or ""."""
         if not google_cal._ours(g.raw):
-            return ""
+            return "ours" if google_cal.sync_role(g.raw) else ""
         row = self.ledger.db.execute("SELECT key FROM family_gmail WHERE event_id=?",
                                      (g.raw.get("id"),)).fetchone()
         return row["key"] if row is not None else "ours"
@@ -6905,6 +6907,10 @@ class CalendarChange:
             real = [[x for x in pool if not x[1].block] for pool in pools]
             if any(real):
                 pools = real
+        elif any(not f.block for pool in pools for _, f in pool):
+            # A Family event's own block on Gmail carries its name: never a second one by that name.
+            pools = [[(n, f) for n, f in pool if google_cal.sync_role(f.raw) not in FOR_EVENT]
+                     for pool in pools]
         for n, found in enumerate(pools):
             if not found:
                 continue
@@ -6940,6 +6946,9 @@ class CalendarChange:
         if f.copy_of and f.calendar == "family":
             raise Refuse(f"{f.title} on {_day_words(f.first)} is Harness's copy of a Gmail event I "
                          "can't find that day, so I left it. Change the event on Gmail, and the copy follows")
+        if google_cal.sync_role(f.raw) in FOR_EVENT and block_name(f.title) == f.title:
+            raise Refuse(f"{f.title} on {_day_words(f.first)} is Harness's block for a Family event I "
+                         "can't find that day, so I left it. Change the event on Family, and the block follows")
 
     def _part_guard(self, asked: str, days: list[date], chosen: list[Found], best: int, *,
                     op: str = "", settle: dict | None = None) -> None:
@@ -6965,6 +6974,7 @@ class CalendarChange:
         # week's "PT — Synergy" made today's "PT at Synergy" a question, again after every note).
         # Round 2: the cutoff is a removal's only; a move searches as on main.
         rivals = [f for f in around if not any(f.first <= d <= f.last for d in days)
+                  and not google_cal.sync_role(f.raw)
                   and (op != "remove" or f.last >= today)
                   and ((f.repeats and fit(asked, f.title)) or (not named and fit(asked, f.title) >= HEAD))]
         if rivals:
@@ -7497,7 +7507,8 @@ class CalendarChange:
         bound = getattr(self, "_runs_bound", None)
         picked, kept = [], 0
         for f in sorted(found, key=self._order):
-            if f.repeats or f.invited or not isinstance(f.start, datetime) or f.title not in _RUN_TITLES:
+            if f.repeats or f.invited or not isinstance(f.start, datetime) or (
+                    f.title not in _RUN_TITLES and google_cal.sync_role(f.raw) not in RUNS):
                 continue
             f.block = self._block_key(f)
             if not f.block:
@@ -8140,7 +8151,7 @@ class CalendarChange:
                     else self._day_of({"start": _text(f.start)}) == day):
                 exact = timed == isinstance(f.start, datetime) and (end is None or f.end is None
                                                                     or _same_start(f.end, end)) \
-                    and bool(f.repeats) == bool(rule)
+                    and bool(f.repeats) == bool(rule) and not google_cal.sync_role(f.raw)
                 if exact:
                     same = same or f
                 else:

@@ -497,7 +497,7 @@ class SyncEngine:
             if read_at is not None and row.written_at and datetime.fromisoformat(row.written_at) >= read_at:
                 # Written since this calendar was last read: the view can't show it yet, so it is as
                 # written (else a cycle before the next read would make it again, or "put back" a move).
-                out[rid] = Block(row.title, row.start, row.end, row.all_day, row.etag)
+                out[rid] = Block(row.title, row.start, row.end, row.all_day, row.etag, wrote=row.written_hash)
                 continue
             raw = view.get(rid)
             if raw is None:
@@ -681,7 +681,7 @@ class SyncEngine:
                 block = None
             if block is None or block.cancelled:
                 continue
-            h = block.content_hash()
+            h = block.words_hash()
             key = by_shape.pop((cal, h), None)
             etag = block.etag or etags[cal].get(rid, "")
             if key is not None:
@@ -751,7 +751,7 @@ class SyncEngine:
                 block = actual.get(rid)
                 if writer is None:
                     continue
-                if block is None or block.content_hash() != row.written_hash:
+                if block is None or not block.says(row.written_hash):
                     self.store.mark_gone(row.key)       # gone already, or his edit: his now, never touched again
                     continue
                 got = writer.apply(Op(DELETE, cal, row.key, None, row, block.etag or row.etag), fence)

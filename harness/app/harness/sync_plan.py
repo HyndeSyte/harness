@@ -250,7 +250,8 @@ def _family_blocks(out: Plan, issues: "_Issues", family: list[Src], classes: dic
                 continue
             role, title = (KIDS, KIDS_TITLE) if cls == CLS_KIDS else (MAYBE, MAYBE_TITLE)
             key = want_key(role, src.key)
-            out.wants[key] = Want(PERSONAL, key, role, title, span[0], span[1], False, src.key, day)
+            out.wants[key] = Want(PERSONAL, key, role, title, span[0], span[1], False, src.key, day,
+                                  free=role == MAYBE)
             if cls == CLS_UNKNOWN:
                 issues.add(UNCLASSIFIED, src, f"{_name(src)} on {_at(src.start, zone)} isn't sorted yet, "
                                               "so it shows as maybe busy.")
