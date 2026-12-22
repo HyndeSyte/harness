@@ -1869,7 +1869,7 @@ backup was taken is gone.
   host in the Family calendar address you entered, and, for those blocks,
   oauth2.googleapis.com and www.googleapis.com. With the school's address entered, drive times
   also use nominatim.openstreetmap.org and router.project-osrm.org, by GET, and they get street
-  addresses and map points only: never a title, name or time.
+  addresses, an event's place by name, towns and map points only: never a title or a time.
 - Act for anyone but the bot's owner, on his own fresh words in his DM with the bot. Messages
   from anyone else are never acted on and their text is never stored.
 - Keep messages that carry rights-protected document markers. (Screening by work

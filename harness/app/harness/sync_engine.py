@@ -16,13 +16,16 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from dataclasses import replace
 from datetime import datetime, time, timedelta
+from functools import partial
 from zoneinfo import ZoneInfo
 
 from . import caldav, family_copy, render, sync_classes, sync_plan, sync_read
 from .drive import HOME, LATER, NO_ADDRESS, FAILED, is_online
 from .ledger import Ledger, iso
-from .sync_model import CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, Issue, Plan, Want
+from .sync_model import (CALENDARS, CLS_KIDS, CLS_SCHOOL, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK,
+                         Issue, Plan, Src, Want)
 from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, ROLLED_BACK, SHADOW, SyncStore
 from .sync_write import (CONFLICT, CREATE, DELETE, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter, Op,
                          caldav_block, google_block, hash_of, reconcile)
@@ -313,7 +316,16 @@ class SyncEngine:
         got = self.drives.between(HOME if origin == home else origin, HOME if dest == home else dest)
         return float(got) if isinstance(got, (int, float)) else None
 
-    def _place(self, location: str) -> str | None:
+    def _at_school(self, src: Src, until: datetime) -> Src:
+        """A school event at only a town, or a street with no number: its runs go to the school, never to
+        the middle of the town, so the planner sees no place on it."""
+        if src.all_day or sync_plan._utc(src.start, ZoneInfo(self.tz)) >= until:
+            return src
+        if self._place(src.location, area=False):
+            return src
+        return replace(src, location="")
+
+    def _place(self, location: str, *, area: bool = True) -> str | None:
         if not location.strip():
             return None
         if is_online(location):
@@ -321,7 +333,7 @@ class SyncEngine:
         if self.places is None:
             return None
         find = getattr(self.drives, "find_place", None)
-        found, _ = self.places.resolve(location, find=find)
+        found, _ = self.places.resolve(location, find=find if area or find is None else partial(find, area=False))
         if found:
             return found
         # His book says to skip it, or the map has nothing and the book will ask: no drive is guessed.
@@ -354,7 +366,9 @@ class SyncEngine:
             planned = [self.proof.for_plan(s) for s in personal]
         if self.drives is not None:
             self.drives.begin()
-        world = sync_plan.World(personal=planned, family=family, classes=classes,
+        until = sync_plan.school_horizon(now, self.tz)
+        goes = [self._at_school(s, until) if classes.get(s.key) == CLS_SCHOOL else s for s in family]
+        world = sync_plan.World(personal=planned, family=goes, classes=classes,
                                 exceptions=self.store.exceptions(), cfg=self._cfg(), now=now, kept=self._kept(),
                                 held=held)
         plan = sync_plan.plan(world, drive=self._drive, place=self._place)
