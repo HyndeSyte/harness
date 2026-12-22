@@ -1,31 +1,123 @@
-import { useCallback, useEffect, useState } from "react";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { Surface } from "../components/Surface";
-import { config } from "../config";
-import { loadSnapshot, type Loaded } from "../snapshot";
-import { useTheme } from "../theme";
+import { useRouter } from "expo-router";
+import { useContext } from "react";
+import { StyleSheet, View, useWindowDimensions } from "react-native";
+import { AnswerBlock } from "../components/Answer";
+import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile, WaitCard } from "../components/Parts";
+import { Screen } from "../components/Screen";
+import { FontScale } from "../components/Text";
+import { useBoard } from "../data";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, homeLayout, liveAsks, motionSummary, needCount, needsYou, nextFromCain, stateLine } from "../model";
+import { useSheet } from "../sheet";
+import { contentWidth } from "../theme";
+import { longDate } from "../time";
 
-// In motion: every open thread, drawn from the signed snapshot.
-export default function InMotion() {
-  const theme = useTheme();
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [now, setNow] = useState(() => new Date());
-  const load = useCallback(() => {
-    loadSnapshot(config.snapshotUrl, config.publicKey).then(setLoaded);
-  }, []);
-  // Retry, from the offline line: fetch again, showing nothing meanwhile.
-  const retry = useCallback(() => {
-    setLoaded(null);
-    load();
-  }, [load]);
-  useEffect(() => {
-    load();
-    const tick = setInterval(() => setNow(new Date()), 60_000);
-    return () => clearInterval(tick);
-  }, [load]);
+// Home reads top to bottom as three things: what needs him (the one tinted card), what Cain is doing
+// (Next from Cain, then In motion) and his life (the nine areas). Always in that order, each section
+// present even when empty.
+export default function Home() {
+  const state = useBoard();
+  const router = useRouter();
+  const { openItem, openTalk } = useSheet();
+  const { width } = useWindowDimensions();
+  // On a desktop, two columns: what needs him and what Cain is doing down the left, his life on the right,
+  // so neither column is left empty under one card.
+  // Sized from the width Screen gives its content (less its hairlines and the safe-area insets).
+  const { twoUp, main, side: sideW, tileW } = homeLayout(width, contentWidth(width, true, useSafeAreaInsets()), useContext(FontScale));
+  const cardsShown = twoUp ? CARDS_ON_DESKTOP : CARDS_ON_HOME;
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.bg }}>
-      <Surface loaded={loaded} now={now} talkUrl={config.talkUrl} onRetry={retry} />
-    </SafeAreaView>
+    <Screen state={state} home heading={(b) => stateLine(b, state.now)} sub={() => longDate(state.now)} testID="home">
+      {(board) => {
+        // Live asks first (what waits on his tap in Discord), then the things to do; one count for both.
+        const live = liveAsks(board);
+        const asks = needsYou(board);
+        const total = needCount(board);
+        const liveShown = live.slice(0, cardsShown);
+        const next = nextFromCain(board);
+        const motion = motionSummary(board, state.now);
+        const needs = (
+          <>
+            <Section title="Needs you" need={total > 0} testID="sec-needs" />
+            <AnswerBlock rows={live} results={board.answers} now={state.now} gapBelow />
+            {total ? (
+              <View style={styles.cards}>
+                {liveShown.map((w) => (
+                  <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
+                ))}
+                {asks.slice(0, cardsShown - liveShown.length).map((i) => (
+                  <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
+                ))}
+                {total > cardsShown ? (
+                  <LinkRow
+                    title={`Show all ${total}`}
+                    line={`${total - cardsShown} more need you.`}
+                    label={`Show all ${total} that need you`}
+                    onPress={() => router.push("/needs-you")}
+                    testID="show-all"
+                  />
+                ) : null}
+              </View>
+            ) : (
+              <Empty testID="empty-needs">Nothing needs you right now.</Empty>
+            )}
+          </>
+        );
+        const cain = (
+          <>
+            <Section title="Next from Cain" testID="sec-next" />
+            {next.length ? (
+              <List>
+                {next.map((i) => (
+                  <ItemRow key={i.id} item={i} board={board} onOpen={openItem} />
+                ))}
+              </List>
+            ) : (
+              <Empty testID="empty-next">Nothing new from Cain yet.</Empty>
+            )}
+
+            <Section title="In motion" testID="sec-motion" />
+            {motion.line ? (
+              <LinkRow title={motion.title} line={motion.line} label={`In motion: ${motion.title}. ${motion.line}`} onPress={() => router.push("/in-motion")} testID="motion-row" />
+            ) : (
+              <Empty testID="empty-motion">Nothing is moving right now.</Empty>
+            )}
+          </>
+        );
+        const life = (
+          <>
+            <Section title="Your life" testID="sec-areas" />
+            <View style={styles.grid} testID="tiles">
+              {AREA_LIST.map((a) => (
+                <Tile key={a.id} board={board} area={a.id} width={tileW} onOpen={(id) => router.push(`/area/${id}`)} />
+              ))}
+            </View>
+          </>
+        );
+        return twoUp ? (
+          <View style={styles.split} testID="split">
+            <View style={{ width: main }} testID="split-main">
+              {needs}
+              {cain}
+            </View>
+            <View style={{ width: sideW }} testID="split-side">{life}</View>
+          </View>
+        ) : (
+          <>
+            {needs}
+            {cain}
+            {life}
+          </>
+        );
+      }}
+    </Screen>
   );
 }
+
+// On a desktop Home shows this many Needs you cards before Show all, and this gap between its columns.
+const CARDS_ON_DESKTOP = 8;
+
+const styles = StyleSheet.create({
+  split: { flexDirection: "row", alignItems: "flex-start", gap: SPLIT_GAP },
+  cards: { gap: 12 },
+  grid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+});

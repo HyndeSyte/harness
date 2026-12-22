@@ -5,6 +5,15 @@ it, the step it is on, what it waits for, and when it last moved. Nothing on it 
 an agent at display time: agents write typed data in the record, the exporter copies it into a
 signed snapshot, and only code draws it.
 
+Stage 2 adds the **Roadmap**, one tap from Home (the control beside the state line, top right, on
+every screen size): In motion, then Next, then Later grouped by area and folded, so where anything
+stands is never a question. Home keeps its skeleton (the state line, Needs you, Next, In motion, the
+talk bar), and its Next is the Roadmap's first few. Which row goes where is decided by the exporter's
+code (The roadmap, below).
+
+Areas are a stage 2 view too: a tile per area of the owner's life on Home, each one tap from that
+area's own page (Areas, below).
+
 Three parts, none of them a Home Assistant App:
 
 - `export/`: reads a checkout of the record and writes a surface-safe, signed snapshot.
@@ -33,10 +42,11 @@ bun run surface/export --record <record checkout> --private-terms <terms file> \
   --config <exporter config> --out snapshot.json --key <dir>/surface.key [--strict]
 
 # sign and upload exactly the bytes a dry run showed (--out is optional with --put; --put implies --strict)
-SURFACE_PUT_HOST=<app hostname> \
+# (SURFACE_PUT_HOST is the ingest hostname, never the app's: Deploy, Access)
+SURFACE_PUT_HOST=<ingest hostname> \
 SURFACE_ACCESS_CLIENT_ID=... SURFACE_ACCESS_CLIENT_SECRET=... SURFACE_PUBLISHER_TOKEN=... \
 bun run surface/export --record <record checkout> --private-terms <terms file> \
-  --config <exporter config> --key <dir>/surface.key --put https://<app hostname>/snapshot \
+  --config <exporter config> --key <dir>/surface.key --put https://<ingest hostname>/snapshot \
   --approved <the dry run's signed-bytes file> --approve <the dry run's digest>
 
 # check a snapshot (one key, PEM or raw, or a key list)
@@ -82,6 +92,31 @@ file's, byte for byte; another changes the record between the two and checks not
 `--put` needs an approval, so wiring the record keeper to upload by itself after each change (Deploy,
 step 7) needs the owner's decision on how that approval is given.
 
+**Unattended uploads (Cain 0.21.0; the owner's decision of Dec 1: no approval per upload).** `--unattended`
+goes with `--dry-run` (the check: with `--key`, `--report`, `--config` and `--private-terms`) or `--put`, and
+takes no `--first-upload` or `--made-at`. A row holding an unknown word, a capitalised word off the allow
+list, or a name-like word (name-words.txt's [common], such as "will") is left out instead of the snapshot
+refused; the report holds only those rows' words; one stderr line gives the counts, `unattended: <n> in, <t>
+term, <w> word, <o> other, <u> up, <v> by the vocabulary.` (in = the rest summed; v = the rows up that pass only
+because of `vocabulary.txt`); since Cain 0.24.0 the report ends with one line of 16-digit digests of the rows up only
+through `vocabulary.txt` or the allow list (`rowPrint`, of each row's table line; never its text), so the feed can
+tell rows it has seen from new ones; and the check fails unless the bytes can be uploaded, with exit 5 (`EXIT_DRY_REFUSED`,
+Cain 0.27.1) only when the bytes themselves are refused (no key, report or record revision is exit 1): the feed waits for the record's next change on that code alone and retries any other. `--added-terms <file>` takes
+the terms Cain's App adds for its assistant in a file of their own, parsed only as plain private terms (letters,
+spaces, ' and -, one a line; any other line or a file over 64 KB refuses), committed and in the policy digest
+like the terms file, so they can only add to the owner's filter, never change how his file is read. The put then takes the check's `--approved` and `--approve`, as
+attended, so it sends exactly the bytes checked or nothing. With no `surface.last-upload.json` beside the key
+it goes only into an empty store; `--history-reset` (the feed saw the last uploaded commit rewritten away)
+skips the ancestry check once. `export/vocabulary.txt` is the lower-case word list (SCOWL sizes 10 to 35,
+built by `export/tools/build-vocabulary.ts`, its header naming the source and licence). Cain's App runs this
+after each change to the open list (cain/DOCS.md, The surface feed).
+
+From snapshot version 4 (The plain lines, below) the text sent is the plain lines', which skip the word
+lists, so the line keeps its form with `word`, `by the vocabulary` and `by the allow list` always 0 and the
+digests line empty: `term` counts the rows a gate left out, `other` the rows skipped (a line or row that
+can't be read) or with no line yet, `up` the items plus the rows counted by theme. A first run over a record
+with many rows and few lines counts them all as `other`.
+
 **An upload needs a revision (eighth round; ninth round: every input committed, the upstream fetched,
 the last upload's ancestry).** `--put` refuses with exit 2, nothing sent, when the record's revision
 can't be signed (The signature, below), naming why: not a git checkout, not the top of its own work
@@ -108,9 +143,31 @@ it. Ninth round:
   identity). The next `--put` refuses with exit 2 when that commit is not an ancestor of (or the same as)
   the one it would sign: a rewritten history, or a checkout on another line. A file that can't be read
   refuses too; fix or remove it by hand once you know why (after a deliberate history rewrite, with the
-  key rotated as The signature says, remove it).
+  key rotated as The signature says, remove it). Tenth round (follow-up 4): a missing file refuses too,
+  unless the run says `--first-upload`, and then only into an empty store, read first through the
+  digest route (anything held, or a read that fails, is exit 2 with nothing put), or over the one
+  snapshot `--replaces <digest>` names (the synthetic one, Deploy); `--first-upload` with the file there
+  is refused. The file is written on every stored outcome, the read-back's "already stored" included.
 
-**The uploader's three outcomes.** Every upload ends in one of these, named on its last line:
+Tenth round, the rest of the follow-ups:
+
+- **The policy digest is in the signed revision (follow-up 6).** The revision is `{seq, commit,
+  policy}`: `policy` is the SHA-256 of the exporter's code trees (each folder's tree id at its HEAD),
+  the config file's bytes and the terms file's bytes, the very bytes the policy was made from (each file
+  is read once; its bytes on disk, its committed blob and the text read must all be the same). After
+  the export has read everything, the revision is worked out again and must be the same commit, seq
+  and policy digest: an input that changed while it was read is exit 2 for `--put` and no approval in a
+  dry run. The store tells a change of policy at the same revision from the same policy at another time.
+- **git is hardened (follow-up 2).** Every git call runs with replace objects off
+  (`GIT_NO_REPLACE_OBJECTS=1`), `core.fsmonitor` and the untracked cache off, and none of the caller's
+  variables that could point it elsewhere (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the like).
+  Every path is resolved with realpath first. No revision when the repository has a graft file or a
+  replace ref, a tracked file the exporter reads is marked skip-worktree or assume-unchanged, a file
+  has a `filter` or `ident` attribute, or a pathspec matches nothing (`state/PENDING.md`, the config
+  and the terms file must be tracked). The commit's tree is read only as regular files (100644 and
+  100755): a link or a submodule under `state/` refuses the read.
+
+**The uploader's four outcomes.** Every upload ends in one of these, named on its last line:
 
 - **Preflight rejection, exit 2: nothing sent.** The URL or environment checks above, no record
   revision, a missing, expired or wrong approval (`--approved` and `--approve`), a failed fetch of the
@@ -135,22 +192,28 @@ it. Ninth round:
   outcome (that refusal, or every try unknown) is settled by reading the stored snapshot's digest
   back through the Worker's digest route (`GET /snapshot/digest` with the same service token and
   publisher header; review round 1: the full body stays the owner's) and comparing it with this
-  snapshot's: equal, it is **already stored**, exit 0; a 404 (nothing held) counts as another;
-  only another digest, or a read that fails, leaves it unresolved, exit 3, and the last line says so.
+  snapshot's: equal, it is **already stored**, exit 0. Tenth round (follow-up 8): the digest's answer
+  is read against its exact schema (exactly `digest`, `seq`, `commit` and `key_id`, each in its shape,
+  at most 512 bytes; anything else is a failed read), and the two ends that stay unresolved are told
+  apart, each logged: a read-back that fails leaves it **unknown, exit 3**; one that answers with
+  another snapshot, or none, is the next outcome.
+- **Unresolved after the read-back, exit 4** (tenth round). The store answered, and what it holds is
+  not this snapshot (another, or nothing): this one is not the one held. Dry run again and read it
+  before another upload.
 
 A 2xx counts as stored only when it names this snapshot's identity: success is reported only when the
 server says this identity is the one current. A different identity, whatever its `made_at` (equal or
-newer included), is never success: a 2xx naming it is exit 3, a 409 naming it exit 1 (exit 3 after an
-earlier unknown try).
+newer included), is never success: a 2xx naming it is exit 3, a 409 naming it exit 1 (after an earlier
+unknown try, the read-back decides: exit 4, or 3 if it fails).
 
 `--dry-run` runs every check a real run does (the exit-2 checks: no real owner name, no `names`
 list, config JSON that doesn't parse, a missing or empty terms file, a term that doesn't compile)
 and the whole pipeline before it prints anything; then it prints the snapshot it would sign on
 stdout (gated text only; with `--key`, the very object signed, key id included), the approval flags
-for those bytes on stderr (with `--key`; without it, a line saying there is no digest), and on stderr counts only: threads, rows left out and skipped, the
-threads per area (`surface 2, garden 1, other 5`: the config's `areas` list is the primary control
-on what an area may be), and how many capitalised words were replaced and how many lower-case or
-uncased words aren't in the word list, and (eighth round) the run-time gate's verdict, checked without
+for those bytes on stderr (with `--key`; without it, a line saying there is no digest), and on stderr counts only
+(version 4): `Dry run: <n> items (<s> stale), <t> counted by theme, <x> rows left out, <k> skipped, <u> with no
+line in state/surface.md yet. Nothing written.`, then `Dry run, items per area: dock 5, farm 2, home 1.` (the
+fixed areas, by name), and (eighth round) the run-time gate's verdict, checked without
 signing: "the gate would refuse to sign: <path>", with no approval printed. **The words themselves
 never go to stderr or stdout.** With `--report <file>` they go to that file alone, written with mode 0600 from the moment it exists (a
 new temporary file, `<file>.tmp-<pid>-<random>`, created exclusively, then renamed over the path),
@@ -170,7 +233,8 @@ failure, an exception, an exit or a signal; and `surface/.gitignore` lists the d
 temporary-file pattern as a second line. `--report` goes only with `--dry-run` (else exit 2). With `--put` or `--out` a dry run is refused (exit 2). With `--strict` a leftover fails it
 like a real run, and no snapshot is printed.
 
-What it keeps: per snapshot, `app` and `purpose` (fixed: `harness-surface` and `in-motion-snapshot`),
+What version 3 keeps (its builder, `buildSnapshotV3`, stays until the first version 4 upload; the command
+line signs version 4, The plain lines, below, and keeps the same envelope): per snapshot, `app` and `purpose` (fixed: `harness-surface` and `in-motion-snapshot`),
 `key_id` (the signing key's id) and `revision` (the record's commit, see The signature, or null); per
 open row: `id`, `title` (the Item's first sentence, at most 140 code points),
 `area` (the project folder the Item names, as in `projects/surface`, when it passes the privacy
@@ -180,14 +244,330 @@ entry, never the record's text), `who` (one fixed word: `you`,
 never the Who cell itself),
 `step` (the Next step's first sentence, at most 200 code points), `waits_for` (or null),
 `outcome` (Done when), `last_moved` (the newest of Since, the item's notes and its hold, as an
-ISO time) and `state` (`running` while a job holds it, `waiting on you` when Who is the owner or
-Waits for names the owner, `at his PC`, else `moving`). Cuts count whole characters: grapheme
+ISO time), `state` (`running` while a job holds it, `waiting on you` when Who is the owner or
+Waits for names the owner, `at his PC`, else `moving`) and (version 3) `phase` (`in motion`,
+`next` or `later`: The roadmap, below). Cuts count whole characters: grapheme
 clusters where `Intl.Segmenter` exists (Bun has it), so a joiner sequence like a family emoji, a
 flag or a letter with its accent is never split; code points elsewhere, so a surrogate pair never
 is.
 
+### The plain lines (snapshot version 4)
+
+The exporter signs version 4 (`shared/v4.ts`, the contract the app reads). What he reads is written
+for him, one plain line per open row, in `state/surface.md` beside the open list; the open list's own
+cells are never sent. The file is a Markdown table with the columns `Id | Area | Theme | Title | Status |
+Waits | Done | Move | Asked | Written`, read from the same commit as the open list (An upload needs a
+revision, above: it is one of the files read from the commit's tree).
+
+- **Area** is one of `farm, family, home, money, health, vehicles, outdoors, dock, else`; **Move** one of
+  `you, cain, queued, parked`; **Theme** (empty, or one of `installs, checks, calendars, discord, app,
+  other`) only on a `dock` line with an empty Asked: the assistant's own work, counted, never listed,
+  unless its Move (the line's, or forced) is `you`: then it is an item.
+- **Title** at most 60 characters; **Status**, **Done** and **Waits** (or empty) at most 160; no control
+  characters. **Asked** is the day he asked (`Nov 20` or `2026-11-20`), or empty. **Written** is when the
+  line was last written (an ISO time).
+- Per item the snapshot carries `id, area, title, status, waits, done, move, asked, since, last_moved,
+  fresh`. `move` is the line's while the line is fresh: it is the judged answer, and a
+  word match on the open row ("Dane, only if he wants") is not. Once the line is stale, `move` is forced
+  to `you` when the open row waits on the owner (Who is the owner, or Waits for names him). `since` is the row's Since (a yearless day is placed by
+  made_at), `last_moved` the newest of Since, the notes, the hold and the last change the exporter saw to
+  the row's Who or Waits for, `asked` the Asked day, and `fresh` is whether Written is at or after
+  `last_moved` (an unreadable Written is not fresh).
+- **An edit to Who or Waits for makes the line stale**, however it was made: with `--key`, the exporter
+  keeps its own state beside the key, with its other state (`surface.row-seen.json`, mode 0600, beside
+  `surface.last-upload.json` and `surface.push-failures.json`). Per open row it holds a digest of the
+  Who and of the Waits for it last saw (never the text) and when it first saw them. When either differs,
+  it records the time it saw the change, and that time counts in `last_moved`, so a line written before
+  it is stale and the word match forces `you` again. A first sighting records no change, so the first
+  run, or a run after the file is lost or unreadable, makes nothing stale.
+- **The writer's rule**: any change to a row's Who or Waits for updates its line in the same change
+  (Written included), so a fresh line never trails the row it judges.
+- Items are in the app's order: Move (`you`, `cain`, `queued`, `parked`), then `last_moved` newest first;
+  `themes` lists every theme in order with its `count` and `paused` (a parked row), zeros included.
+- The counts: `excluded_rows` (a gate left the row out), `skipped_rows` (the row or its line can't be
+  read, or there are two lines for it: a warning names the file and row, never the text, and fails
+  `--strict` and `--put`), and `unwritten_rows` (an open row with no line yet: counted, never shown).
+  A line whose Id is not an open row is ignored. Without `state/surface.md` every open row is unwritten;
+  a file with no such table refuses the run.
+
+**The lines check** (`export/tools/lines-check.ts`, for the assistant's nightly self-repair):
+`bun surface/export/tools/lines-check.ts --record <record> [--config <exporter config>] [--now <ISO time>] [--state <surface.row-seen.json>]`
+prints `no line: <Id>` for each open row with no line, `stale: <Id>` for each line older than its row's
+last move, and `rule: <Id>: <what>` for each line that breaks a rule (a length or a fixed word, a Theme out
+of place, Written empty, a code-like token such as P123 or R-013, a path with a slash, "pull request", an
+amount, an account number, a long number, one of the config's added stems or a configured name, which the
+exporter would leave out, the private marker, two lines, or a Theme on a line whose Move is `you`: drop
+the Theme, it shows as an item). Given the exporter's state (`--state`), it also prints `judged: <Id>`
+(Ids only) for each line, fresh by its row's own times, whose Move is not `you`, over a row whose Who or
+Waits for changed after its Written (a value that differs from the state counts as changed now, as the
+exporter's next run will record it): the exporter counts it stale, and forces `you` when the row waits on
+the owner, so the self-repair re-judges it. A judged line is a finding; a run with only judged lines says
+so in its summary. Without the state, or with it lost, nothing is judged. A money or health topic is no rule break: it shows. It prints Ids and
+field names only, never a cell's text, reads no private terms (the config, when given, gives only the
+names and the added stems), and exits 0 with nothing to fix, 1 with findings, 2 when the
+record can't be read.
+
+### Needs you, live (snapshot version 5, Cain 0.27.0)
+
+Needs you used to come only from the hand-kept lines (rows of `state/surface.md` whose Move is `you`), so
+it drifted, and nothing on the site could act. Version 5 (`shared/v5.ts`) is version 4 plus what waits on
+the owner's tap in Discord now: the open asks and open cards with buttons that Cain's link tracks.
+
+- **Where the rows come from.** The Cain App's feed (root) reads the link's own records
+  (`/data/link/state.json` and its second copy; read only) each minute (`feed/core.ts` `waitingOf`): every
+  message whose buttons are up, with no outcome (answered, expired, replaced) and its own expiry not passed.
+  Cain's asks and Ship cards give the question as posted; the calendar specialist's cards their whole text
+  (the title is its first line); the link's own tap cards (the keeper's rotation, drill and retry cards) no
+  text. Stop, Turn back on, the morning message and his plain replies are never rows. Since Cain 0.27.5 a
+  specialist's card is a row only when it asks him to choose (`asksChoice`): the specialist says what each card
+  is (harness `choices.card_role`, from what its buttons do) and the link keeps it per message beside its
+  labels (`Shown.role`), rewritten or cleared on every edit of its buttons. A receipt or notice whose only
+  buttons are Undo or the toggle row, or an answered card showing its "Stored:" button, is left out. The role
+  is kept only for the exact buttons (labels and custom ids, the toggle row aside) it was given for. A record
+  the link posted or edited with no role counts; one from before roles (no `roled` mark) falls back on the
+  exact labels proven receipt-only by `tests/test_card_role.py`, and otherwise counts. The privacy filter
+  below runs in the feed itself, as root (`feed/main.ts` `liveFilter`, the exporter's own `waitingText`), on
+  a policy made exactly as the exporter run makes it: the pinned private terms, config and added terms (the
+  same bytes the run copy hands the exporter as `--private-terms`, `--config` and `--added-terms`), the
+  config checked the same way (`configProblem`), and the exporter run's own environment (`side.ts`
+  `exporterEnv`, the one function that also builds the environment the uploader runs the exporter in). A
+  test runs both on the same raw texts and pinned policy and checks they hold the same ones. It runs on each
+  full text (a text over 4000 characters, too long to
+  check whole, counts as none). The uploader is handed only each row's excerpt that passed, or no text (the
+  generic line), with its message, time and item: never a full text, nor a word past the excerpt. That input
+  (`run/waiting.json`) lasts one tick: it is removed before each tick and after it, whatever the tick ended
+  in, which also removes any left by an earlier build. The exporter runs the filter again on what it is
+  handed. An edit anywhere in a text makes an upload due.
+- **The link's records, checked strictly.** Each copy of the link's records is checked whole (`usableLink`)
+  before their generations are compared (`linkState`). A message record counts only when every field that
+  decides whether it is open is present and of the shape the link writes (`messageOk`): its key a Discord
+  id, `digest` a string, `until` a time, `kind` one of the link's kinds, `buttons` true or false, `outcome`
+  absent or one of answered, expired, replaced, and `gone` absent or true or false (null is refused where
+  the link never writes one). A record that could still be open (an ask, Ship card, card or notice with its
+  buttons up, no outcome, not gone) also needs its `item` and `question`, `posted` (a positive time),
+  `expires` (a time, or null for none), and for an ask or Ship card its question text (`q.q`), for a card its
+  card number (the link's Stop card excepted). One empty or incomplete record makes its whole copy unusable,
+  and the other copy is used. `cards` is an object or absent, `dm` absent, null or a Discord id, `saveGen`
+  absent or a count. An empty list goes up only from a usable copy with no open rows.
+- **No outage fallback.** When neither copy is usable once live rows were sent, nothing new goes up for the
+  live list: the feed holds the upload (`held: the link's records can't be read`), so the site keeps
+  whatever it last showed, and the top of the page says when it was last updated. The feed keeps no copy of the rows and
+  republishes nothing. `status.txt` says so from the first such tick, and after 10 minutes (`LINK_GRACE`)
+  it raises `surface-off` ("the link's records can't be read"). The first usable read clears that alarm,
+  and whatever changed meanwhile goes up by the usual rules.
+- **What is sent per row**: `text` (at most 160 characters), `link`
+  (`https://discord.com/channels/@me/<his DM's id>/<the message's id>`, nothing else), `posted` (its age)
+  and `item`: the record code of one of the snapshot's own items, or null (a code no item has is never
+  sent). And `live`, a number that grows whenever the rows change, and `waiting_more`: past 50 open rows
+  (`WAITING_MAX`) the newest 50 are sent and the rest only counted, never a refusal of the input; the site
+  shows the count with a link to his DM. Nothing else leaves the Pi. `waiting_more` is optional in the
+  signed shape: a version 5 signed without it still verifies in the Worker, the exporter's `--verify` and the
+  app, and reads as 0; present, it must be a count (`waitingMoreOf`), so a signed null is refused.
+- **The privacy filter** (`waitingText`, `liveTextProblem`). It runs on the full text first, before any
+  title is taken or anything cut, and live text gets the same strictness as an unattended row: the private
+  marker, the private terms and every stem (the generic money and health stems included), money amounts,
+  account shapes, long numbers, configured names, a capitalised word off the allow list (the proper-noun
+  gate) and a lower-case word off the common, name and vocabulary lists, or a name-like word off the allow
+  list. A text that fails any of them, or none at all, is sent as `A question waits in Discord`, with its
+  link and nothing else. Since Cain 0.27.6 a text held only for a name (a configured name, or a capitalised
+  word off the lists) goes through a separate name step (`namesReplaced`), never part of the gate: only a token
+  the configured name rules call a name (a part of `owner_names` or `names`, or a word only name-words.txt
+  `[names]` holds) becomes "someone" ("Someone" at the start of a line or a sentence, never "you"); any other
+  capitalised word the gate catches, a configured part that is also a common word (common-words.txt or
+  name-words.txt `[common]`) outside an exact match for one configured full name that has a part that isn't
+  ("Will Zach sign the packet?" stays generic with "Will Smith" and "Zach Jones" configured), or a text left with
+  only stand-ins, keeps the row generic. A name run starts or extends only on a token capitalised as written in
+  the original, so a lower-case "will" or "may" beside a name is never part of one. Before any name is replaced the
+  original text meets every rule but the name ones (`nonNameProblem`: `LIVE_RULES`, the rule list
+  `liveTextProblem` itself runs, without the rules marked as name rules, so a rule added there applies here); the
+  unchanged gate then runs on the result and on its excerpt. Round 2 of review: what the stand-ins leave is judged on the excerpt the row will
+  actually show (`standInProblem`), never on the whole text, and the row stays generic when a stand-in opens that
+  excerpt or a later sentence as a vocative ("Someone, is the packet filed?", "Done. Someone, is it filed?", or set off by a dash, "Someone - is it filed?"), is set
+  off on both sides or ends a sentence after a comma ("Thanks, someone - is it filed?", "Is it filed, someone?"),
+  or when the stand-ins are more than one or more than a third of its words, or (fix round 2) a stand-in ends the
+  excerpt ("Is it filed someone?", "Is the folder someone's?"). A row whose DM and message id the
+  link's own records name as one of its notice kinds (rotation, drill, drill page, retry), still listed in Needs you
+  (`listedInNeedsYou` in shared/v5.ts, the feed's and the sweep's own test), sends that kind's fixed line
+  (`NOTICE_LINES`, a Map in shared/v5.ts); a row the filter held whose record is the calendar specialist's card, one of
+  Cain's asks or a Ship card sends that kind's plain line (`HELD_LINES`), with no answer offer. Only the signing path
+  reads those records, itself, at their fixed path (`buildSnapshotForSigning`, which calls lib.ts `linkNotices` with
+  export/link-records.ts `LINK_RECORDS`, `/data/surface-feed/run/link-records.json`, exactly that one file and never a
+  sibling, and its own module-private check that the owner is uid 0, which nothing exported holds or can widen; no flag,
+  IO field or argument names them; only `linkNotices` itself, the standalone reader, takes other owners). That file is
+  root's copy for one run (Cain 0.28.2): the feed works out, at its own clock, which records Needs you lists and what
+  kind each is, and writes only that, a closed projection (`{format, run, dm, messages}`, each record exactly
+  `{kind, open}`, the kind from `COPY_KINDS`): no question, button label or other field of a record. Its `run` must
+  equal the waiting file's own `run`. The reader uses it only when it is a plain file with one link, owned by root, at
+  most 8 MiB, not writable by group or others, in folders all owned by root and not writable by group or others, of
+  exactly that shape, naming the waiting file's DM and run; otherwise no row gets a fixed line, and the private report
+  says why (`linkNoticesKey`: missing, the owner, the mode, a link, hard links, a parent folder, the DM, another run, a
+  parse error or a record outside the shape, the size, or unreadable). The feed keys its uploads on the projection, so
+  a kind that changes uploads again. A copy the feed can't write is taken away and reported in root's report, and the
+  upload goes on with the generic line. A `notice` field in the waiting
+  file is ignored. The four lines are reserved: a text that reads exactly like one is sent as the generic line, and
+  the signing gate refuses one on any row but the one the link recorded as that very kind. The kinds never travel
+  inside the snapshot (a signed row keeps exactly its four fields) nor through the public API: `buildSnapshot` and
+  `waitingRows` take none, `buildSnapshotForSigning` keeps them against the snapshot object it returned, and only the
+  exporter's own path (`gateBuiltForSigning`, then `signGated`) reads them, bound to the frozen copy it checked.
+  `checkSigned`, `checkSignedV5`, `gateForSigning` and `signSnapshot` take
+  no kinds, so every fixed line through them, and any other row holding that text, goes through the ordinary rules. Then the excerpt (cut at a word, with "...") is checked again, and its form (one
+  line, the normal form). Each held text is listed in the private report (the feed's root-only
+  `left-out.txt`) with its message and rule. The signer's run-time gate (`checkSignedV5`) checks every row
+  again, whatever built the snapshot: the closed shape (`waitingProblem`: the fields, a line, a link to one
+  message in his DM, a time, an item of this snapshot's or null, no message twice, newest first), the
+  overflow count (only with a full list) and `liveTextProblem` on each text.
+- **When it uploads.** An ask posted, answered or expired, or a card's buttons coming off, changes the
+  rows, and the feed uploads at its next tick (each minute), with no record commit. The Worker keeps one
+  snapshot per record revision; at the same revision and policy (`worker.ts` `order`) a version 5 replaces a
+  version 3 or 4 (the upgrade), a version 3 or 4 never replaces a version 5 (`conflict`, `DOWNGRADE`; the
+  exporter prints a 409 in a fixed line, `upload: refused 409 DOWNGRADE` or `upload: refused 409: <the
+  Worker's words>`, which `side.ts` hands back to the feed with the rest of its stderr, and the feed names
+  the refusal in its alarm), and between two version 5 snapshots the higher `live` replaces the
+  lower and the lower is "older". Version 6 (site answers) sits above it the same way: a version 6
+  replaces a version 3, 4 or 5 at the same revision and policy, none of those replaces a version 6 there
+  (409 with the Worker's own words, `DOWNGRADE_V6`, which the exporter prints as any other 409), and
+  between two version 6 snapshots `live` decides. Another policy at the same revision is still a conflict. A rollback to an
+  exporter that builds version 4 uploads under a new revision: commit a record change (after a rewritten
+  history, the feed's `--history-reset` run). Since 0.27.0 an edit to `state/surface.md` also makes an
+  upload due.
+- **The app.** Needs you shows the live rows first, each with its question, "In Discord · asked today"
+  and one button, Open in Discord, which opens that message (in version 5 nothing on the site acts on it;
+  version 6 adds answering here, below), then a line
+  with how many more wait past the rows sent and Open in Discord for the conversation, then the hand-kept
+  `you` items, each marked "To do". An item that also has a live row shows once, as the row. The count in
+  the state line and on Needs you is all of them together.
+- **Without `--waiting`** the exporter builds version 4 as before; the Worker and the app read 3, 4 and 5.
+
+### Answering from the site: the exporter and the feed (snapshot version 6)
+
+The link keeps `/data/link/site.json` (the shared `SiteFile` shape in `shared/v6.ts`: `v`, `seq`,
+`offers`, `answers`, `devices`, `pending`). The feed reads it each minute as root (`feed/main.ts` `readSite`).
+A missing or malformed file means no site data: the feed logs why once, still uploads version 6, with an empty
+`site` (`feed/core.ts` `EMPTY_SITE`: no offers, answers or devices, nothing pending, so every row is a link to
+Discord meanwhile), and never stops for it. It never falls back to version 5: once a version 6 is stored, the
+Worker refuses an older version at the same record revision (`DOWNGRADE_V6`) until the next record commit, so
+a fallback would hold every live change until then.
+
+- **How the exporter gets it.** Inside the waiting file, as its optional `"site"` field, shaped exactly
+  like `SiteFile`: `{"live": ..., "dm": ..., "rows": [...], "site": {"v": 1, "seq": ..., "offers": {...},
+  "answers": [...], "devices": [...], "pending": null}}`. The feed always sends it with the rows. There is no
+  new flag: one pinned file, one lifetime, and version 6
+  needs the rows anyway. `parseSite` (in `export/lib.ts`) reads it strictly and whole, in the feed and again
+  in the exporter; a bad `site` refuses the whole waiting file ("the waiting file's site: ...").
+- **What gets built.** With `site`, the exporter builds version 6: the version 5 fields plus an `offer` on
+  every waiting row, and `answers`, `devices` and `pending`. Without it, version 5 exactly as before (the feed
+  no longer hands in a waiting file without it); without `--waiting`, version 4.
+- **The offer.** A row's offer is `site.offers[<the message id at the end of its link>]`, or null. It is
+  null for a held row, a notice line, a row whose text was cut short (its source was longer than the row
+  allows, or ends in "..."), and when any choice label fails: not one line in the normal form, Stop or
+  Turn back on, or the live text filter (`liveTextProblem`). Labels are never rewritten. Each row left
+  without its buttons is named, with why, in the private report.
+- **Answers and devices.** Copied after `answersProblem` and `devicesProblem`. An answer's reason that
+  fails the filter becomes "Not applied". A device label must pass the filter, or be a fixed
+  "<browser> on <system>" label made of the shared words (`shared/answer.ts` `BROWSERS`, `SYSTEMS`), such as "Safari on iPhone", or the device is left out and counted in
+  the dry run and the feed's log.
+- **The pending enrollment (review round 2).** `pending` is null, or the one device the Pi holds waiting
+  for his Add it tap in Discord: exactly `{"id": <its device id, 16 hex digits>, "code": <the six digits its
+  card shows, as "123 456">}` (`shared/v6.ts` `Pending`, checked by `pendingProblem`). The link writes it on
+  every write of the site file (a file without the field is malformed), the feed and the exporter copy it as
+  written (it holds nothing he wrote, so it never goes through the word rules), and the signature covers it.
+  Why it is signed: a compromised Worker could swap his posted enrollment for one with its own keys and grind
+  its own passkey id until the six-digit code matched his screen; with `pending` signed, the site sees whose
+  enrollment the Pi actually holds, and shows the code only when it is this very device's.
+- **The signing gate.** `checkSignedV6` refuses an offer on a held row, a notice line or a cut row, any
+  choice label, answer reason or device label that would not pass, a `pending` off its shape, and anything
+  off the closed shape.
+- **When an upload is due.** The feed's due key and live counter include the site file's `seq` and a
+  digest of its answers, devices and `pending` (`feed/core.ts` `siteKey`, `liveKey`), so a settled answer, a
+  new device, an enrollment waiting (or gone) or a new `seq` makes an upload due.
+
+### Answering from the site: the app (snapshot version 6, Cain 0.28.0)
+
+The build spec is `org/projects/surface/answer-on-site-spec.md`; the shapes and bytes are `shared/answer.ts` and
+`shared/v6.ts`. The app reads version 6 as well as 4 and 5 (`app/src/snapshot.ts`): a waiting row may carry an
+offer (its buttons), and the snapshot lists the answers the Pi has settled and the devices that may answer. A
+row with no offer, and every row in a version 5 snapshot, stays a link to Discord as before.
+
+- **Set-up, once per device.** When a row offers buttons and this device is not in the snapshot's devices,
+  Needs you shows Answer from here. One tap asks for a passkey (Face ID or Windows Hello, on `RP_ID`, ES256
+  only, no attestation), makes the device key (WebCrypto P-256, not extractable, kept in IndexedDB), signs the
+  enrollment with it and posts it to `POST /devices`. What it shows next comes only from the signed snapshot's
+  `pending` (`app/src/answers.ts` `enrollmentOf`): while it is null, "Your code shows here within a minute or
+  two, to check against the card in Discord. This page catches up by itself, so there's no need to start over."; once it holds this device's id and the code this device worked out, the six-digit code and "Check
+  Discord: tap Add it on the card showing this same code."; when it holds another id, or this id with another
+  code, "Another device is waiting for your OK in Discord. Tap No on that card, then start over here.", with
+  Start over; and once this device's own enrollment has left `pending` without being added (his No), or its 30
+  minutes have passed, "This set-up ended without your OK in Discord. Start over to try again." The buttons
+  appear once the next snapshot lists this device. On iPhone or iPad in Safari it says once that adding the site to the Home Screen keeps the key.
+  If the key is gone (Safari can clear it) or the device was removed, it offers set-up again.
+- **A tap.** An ordinary choice is signed by the device key with no prompt; a strong one asks for Face ID or
+  Windows Hello inside the tap itself (Safari needs that), its challenge the answer's own hash. Each goes to
+  `POST /answers` from the app's own origin, as JSON with `X-Surface-Reset: answers` (set-up's post carries
+  `X-Surface-Reset: devices`; the browser adds the Origin). Only the Worker's 202 counts as sent. The row shows
+  Sent at once, then "Sent, waiting for home" with the time, then Done, or the Pi's own plain reason, once a
+  signed snapshot lists the answer; after 3 minutes with nothing it says "Home hasn't picked this up". A full
+  queue (507), too many at once (429), a store fault (503), a device already waiting for his OK (409, set-up)
+  and any other refusal each say so. The snapshot
+  is read every 10 seconds while an answer or a set-up waits. Sent answers are kept in localStorage, so a
+  reload keeps their lines; an answer whose row has left shows under Answered here for half an hour.
+- **Clear these.** On the Needs you screen, when two or more rows offer the same ordinary choice (for example
+  Not needed), one tap answers all of them (at most 20) with one signature, each answer with its own nonce. A
+  choice that needs Face ID is never in one.
+- **Where it lives.** `app/src/answers.ts` (the device's words, the answer and its envelopes, Clear these, the
+  posts, each answer's line), `app/src/device.ts` (the keys and set-up), `app/src/answering.tsx` (held once for
+  the app) and `app/src/components/Answer.tsx` (what he sees). A browser without passkeys or IndexedDB, and the
+  native app, see the rows as before.
+
+### Talking to Cain on the site (snapshot version 7, Cain 0.30.0)
+
+The shapes, seals and bytes are `shared/talk.ts` and `shared/v7.ts`. Version 7 is version 6 plus `talk`: the Pi's inbox
+key and the conversation, each entry sealed (AES-GCM) with its key wrapped for every device he added. Nothing in it reads
+without one of those devices' box keys, so no word filter runs on it.
+
+- **One source for where a message is.** Until his entry is in the thread the app shows its own line (Sending, home's
+  plain refusal, Not confirmed yet with Send again under the same id). From then on only home speaks, inside the sealed
+  entry (`got`): "Home has it. Waiting for Cain.", then "Cain has it", the same on every device. There is no failure
+  after home has it, so nothing offers to send it again. Review round 1: one Cain's session has had 10 minutes with no
+  answer threaded to it carries `late: true` in its sealed body (only then, so others seal as before) and shows "No
+  answer here yet. Cain has been reminded; it may be in Discord." until one joins; the link reminds Cain once, and raises
+  the App's alarm once if none joins 10 minutes after that (`cain/rootfs/opt/cain/link/site.ts` answerWatch).
+- **When Send is on.** On a device he added, at once while nothing has been said yet: each message carries the
+  device's box key, so home can seal the answer for it. Once there is a conversation, a device that can't open its newest
+  entry posts a box note and waits until home has sealed the thread for it (home doesn't list the note as a result).
+  `cain/tests/site-first-message.test.ts` runs home's code and the site's rule together.
+- **Nothing expires on the way to Cain.** The link leaves each message in `/data/site-talk/in/<tag>.json`. The broker
+  (`cain/rootfs/opt/cain/discord/site-in.ts`) hands his session the oldest, and its next look 2 seconds later, with the
+  same connection still up, renames the file to `<tag>.got`, the receipt. A connection that ended first had none, so
+  the next one gets the message under the same id. One waiting 10 minutes raises the App's alarm.
+- **Cain's answers are what Discord shows.** A reply that names the message (or an answer in its thread) is noted by id
+  and read back from Discord, one entry per Discord message, so none is cut. Ids not read yet are kept (`owed` in
+  `talk.json`) and tried at every poll; after 10 minutes the entry says to read it in Discord. An edit is read again.
+- **Never his go.** It reaches Cain marked `via="site"`. `keeper.sh answered` needs `--message`: his own Discord message
+  sent after the ask, or the ask's card while his thumbs up or check is on it. The link refuses a site message there, and
+  the calendar specialist acts only on messages he wrote in Discord (the copy is the bot's).
+- **Sizes.** The link keeps the sealed talk under 128 KB (the oldest go first), a quarter of the Worker's 512 KB.
+- **Deploying.** The site first, then the Worker, from `main`: an older site can't read version 7. The App may go before or
+  after: its link makes the inbox key, and so the feed sends version 7, only once the Worker's `x-surface-reads` names 7.
+
 ### Privacy: it fails closed
 
+- **Version 4: the plain cells skip the rewrite and the topic gate, never a gate on what the text says**
+  (`export/lib.ts`, `isPlainExcluded` and the comment beside `namesConfigured`). Title, Status, Waits and
+  Done are written for him, so the strippers, the name replacement, the proper-noun gate and the word lists
+  below don't touch them: what he reads is what the line says. The owner decided (Dec 3) that his money and
+  health items show on his signed-in site, so no gate asks what a row is about: the generic money and
+  health stems below apply to neither the plain cells nor the open row ("Student loan plan", or "Your
+  patient portal is locked" over an open row that says "bank" or "clinic", is shown). What still leaves a
+  row out: the private marker (`#private`) on the open row or the line; a cell too long to match whole, on
+  either; and on the plain cells, the private terms, the owner's own added stems (the config's
+  `exclude_stems`), money amounts, account shapes, long numbers and (in place of the replacement) any part
+  of a configured name (`owner_names`, `names`). The open row's text is never sent, so nothing in it but
+  the marker and its length leaves a row out. A row counted by theme sends no text, so only the private
+  marker leaves it out. The signer's run-time gate (`checkSigned`) walks the closed schema again and
+  refuses an item holding the marker, a term, an added stem, an amount, an account shape, a long number or
+  a configured name, an id given twice, or items out of the app's order. A name on no list is not caught:
+  the line's own rules keep names out, and the lines check names the lines to fix. Version 3 is unchanged:
+  the rules below, the generic stems included, still hold for it.
 - **The private terms file is required** (`--private-terms <file>`). One term a line; a line
   starting `re:` is a regular expression; a line starting `#` is a note. Every term matches any
   case, as a whole word. It has the same shape as the owner's review privacy list. A missing
@@ -288,7 +668,14 @@ is.
   other name signal is there: a possessive ("May's"), a title before it (Mr, Mrs, Ms, Mx, Miss, Dr,
   Prof, Sir, Dame), a person cue before it (ask, tell, call, text, email, message, ping, meet, thank,
   remind, with, from, dear, hi, hey, cc, and their forms), or a gated or replaced name next to it. So
-  "ask May 5 times" and "Mrs. May 12" are gated, "on 12 May" stays.
+  "ask May 5 times" and "Mrs. May 12" are gated, "on 12 May" stays. Tenth round (follow-up 3): only a
+  parsed date counts, a day of the month from 1 to 31 (with its ordinal or not), a year from 1900 to
+  2099, or a whole ISO date that is a real day, so "May 45", "May 5000" and "Friday 2026-02-30" are
+  gated. And a denylist: a word that is only a name (`name-words.txt`'s `[names]`) or a month or weekday
+  is never an allow word, whatever the config's `allow_words` lists, and the signer refuses such a
+  capitalised word itself (a month or weekday only beside a parsed date). The signer also walks every
+  string of the signed object, whatever its field, and refuses one not in the one normal form (NFKC,
+  the cut's ellipsis aside, no invisible formatting character).
 - **The gate's words.** Words are runs of Unicode letters (with their marks), joined by an apostrophe
   or a hyphen; digits, underscores and everything else split them. A possessive ('s, or ' after s)
   and the contractions ('d, 'll, 're, 've, 'm, n't; can't, won't, shan't) are taken off before a
@@ -381,26 +768,59 @@ the record; with no `areas` every area is `other`. Each part of a listed name is
 word, so a name part that is also a common word ("Rose", "Van") is replaced in its common use too. Tests use made-up values only
 (`export/fixtures/exporter.json`, `export/fixtures/private-terms.txt`).
 
+### The roadmap
+
+Each exported row's `phase` is worked out in code (`phaseOf` in `export/lib.ts`) from the row's own
+cells and the holds file only, never from text an agent writes for display, and after the privacy
+checks: a row left out or skipped has no phase and stays in the counts. The first rule that holds:
+
+1. **in motion**: the holds file names the row (a holder or a job is on it); or someone other than
+   the assistant has it (Who is the owner, a build, a laptop session, at his PC, or another person);
+   or it waits on the owner (its state is `waiting on you`).
+2. **later**: its Next step or Waits for names the code of another row in the open table (it is
+   queued behind that row; its own code, or a code with no open row, doesn't count); or its Since is
+   more than 14 days before the snapshot's `made_at` (the same 14 days after which the app writes an
+   age in words). It is the snapshot's `made_at`, not the clock, so an approved snapshot rebuilds the
+   same.
+3. **next**: every other row: the assistant's, free to start, touched within 14 days.
+
+Threads keep the open table's order in the snapshot. The app draws In motion newest move first, as
+before; Next in the table's order, each with what it waits for (Home shows the first 3); Later grouped
+by area (areas in the order they first appear, `other` last), each area folded to its name and count
+until tapped. Every row shows when it last moved. `phase` is one of three fixed words, made only by
+`gateFixed` and checked again by the run-time gate on every signing (anything else, a private term
+included, is refused naming the path only), so it adds no free text: no new field carries record text,
+and the excluded and skipped counts are unchanged.
+
 ### The signature
 
 Ed25519 over the canonical JSON (sorted keys, no whitespace, UTF-8 by the standard `TextEncoder`) of
-`{version, app, purpose, key_id, made_at, revision, threads, excluded_rows, skipped_rows}`, in base64
-as `sig`. Everything but `sig` is signed:
+the version's signed fields, in base64 as `sig`: for version 4 `{version, app, purpose, key_id, made_at,
+revision, items, themes, excluded_rows, skipped_rows, unwritten_rows}` (`SIGNED_FIELDS_V4`), for version 3
+`{version, app, purpose, key_id, made_at, revision, threads, excluded_rows, skipped_rows}`. Everything but
+`sig` is signed:
 
-- `version` is 2, the only version the app and the Worker accept: version 1 (no app, purpose or key
-  id in its signed bytes) is refused, and a test replays a validly signed version 1 blob to each. The
-  version goes up with every change to the signed fields, a thread's fields or a revision's fields: a
-  test pins each version to its schema's fingerprint. Version 2 was never deployed, so the seventh
-  round settled its fields (key_id and revision joined) in place, with its fingerprint re-pinned.
+- `version` is 4, the only version the exporter signs (the plain lines: items and theme counts in place of
+  threads). The app and the Worker read versions 3 and 4 (`READ_VERSIONS`), so the version 3 snapshot
+  already stored is still served and drawn until the first version 4 upload replaces it; version 2 is no
+  longer read. `wellFormed` checks the exact shape for each version before the signature is read: for 4,
+  every item's exact fields, fixed words, lengths and times (`itemProblem`), every theme in order with
+  `count >= paused >= 0` (`themesProblem`), and `unwritten_rows`; for 3, each thread's exact fields.
+  Version 1 (no app, purpose or key id in its signed bytes) is refused, and a test replays a validly
+  signed version 1 blob to each. The version goes up with every change to the signed fields, an item's
+  or a thread's fields or a revision's fields: a test pins each version to its schema's fingerprint.
+  Version 2 was never deployed, so the seventh round settled its fields (key_id and revision joined) in
+  place, with its fingerprint re-pinned; the tenth round added the revision's policy digest the same way.
 - `app` (`harness-surface`) and `purpose` (`in-motion-snapshot`) are fixed identifiers, so a later
   command envelope can carry its own purpose under its own key and neither signature can be replayed
   as the other.
 - `key_id` is the first 16 hex digits of the SHA-256 of the raw 32-byte public key. Being signed, it
   can't be moved under another listed key's id.
-- `revision` is the record's commit when the exporter knows it for certain: `{seq, commit}`, `commit`
-  the full hash and `seq` the commit's count of ancestors, itself included (`git rev-list --count`),
-  which only grows along a branch. Ninth round: the commit is resolved once (`git rev-parse HEAD`), its
-  `seq` is counted from that hash, and the files the snapshot is made from (`state/PENDING.md`, the
+- `revision` is the record's commit when the exporter knows it for certain: `{seq, commit, policy}`,
+  `commit` the full hash, `seq` the commit's count of ancestors, itself included (`git rev-list
+  --count`), which only grows along a branch, and (tenth round) `policy` the policy digest (An upload
+  needs a revision, above). Ninth round: the commit is resolved once (`git rev-parse HEAD`), its
+  `seq` is counted from that hash, and the files the snapshot is made from (`state/PENDING.md`, the plain lines `state/surface.md`, the
   holds file, the notes) are read from that commit's tree (`git ls-tree` and `git cat-file --batch`, held
   in memory), never the checkout: an edit, a commit or a pull during the export changes nothing signed,
   and the signed revision always matches the bytes (a test edits, commits and pushes in the middle of an
@@ -432,11 +852,12 @@ key lists: comma-separated entries `<key id>:<raw public key, base64>` (the line
 `surface.pub.entry`), with `:retired` after a key that may no longer sign. Ninth round: **both come from
 one file**, `surface/public-keys.txt` (one entry a line, `#` lines notes; empty until the deploy). The
 app's build sets `EXPO_PUBLIC_SURFACE_PUBLIC_KEY` from it (`bun surface/check-keys.ts --line`), and the
-Worker's deploy passes it as `SNAPSHOT_PUBLIC_KEYS` (`wrangler deploy --var`); `wrangler.toml` sets no
+operator puts it as the Worker's `SNAPSHOT_PUBLIC_KEYS` (`wrangler secret put`, piped from `bun
+surface/check-keys.ts --line --require-active`); `wrangler.toml` sets no
 list of its own and no repository variable holds one. CI's key list check (`surface/check-keys.ts`, in
 `surface-bun`) fails when the file isn't a key list, when `wrangler.toml` sets the variable, or when the
-workflow stops wiring both from the file; both deploy jobs refuse to run while the file holds no active
-key. A rotation or a retirement is a pull request changing that one file. Each runtime checks every
+workflow's app build stops taking it from the file; `--line --require-active` (the deploy's key step)
+refuses while the file holds no active key. A rotation or a retirement is a pull request changing that one file. Each runtime checks every
 entry's id against its key; a list with a malformed entry, a wrong id or an id listed twice is no list
 (the Worker refuses every upload with 500, the app every snapshot). A snapshot verifies under the
 entry its signed `key_id` names; a retired key's snapshot is refused by both (eighth round: the Worker
@@ -444,6 +865,68 @@ answers it with the same 403 message as a bad signature, "signature does not ver
 key ...", so its answer doesn't say which keys still count). `--verify` and `--key-match` take a key list, or one key raw or PEM. The canonical
 form is one module, `shared/canonical.ts`, imported by the exporter, the Worker and the app (the app's
 `metro.config.js` watches `shared/`).
+
+### Moving needs proof (Dec 18)
+
+The app counts an item as **moving** only when it has a recorded step (its `last_moved`: a note, a hold,
+a change to its row) no more than three days before the snapshot's `made_at`. Its Move (`cain`, `queued`,
+`parked`) or who has it is not proof: before this, every item that didn't need the owner was drawn as
+moving, and most had sat for weeks. The rule lives in one place, `isMoving(board, item)` in `model.ts`,
+and every count, row, chip and sheet uses it (`inMotion`, `notMoving`, `stalled`, `nextFromCain`,
+`stateLine`, `motionSummary`, `ItemRow`, `Chip`, `ItemSheet`); `inMotion`, `notMoving` and `unchecked` hold
+every item that isn't the owner's move exactly once. Area tiles, badges and `hiddenLine` count items or
+rows, never motion.
+
+- **One clock.** Everything is measured against `made_at`, never the phone's clock: the section an item
+  sits in and its proof line ("Last moved 2 days ago") come from the same difference, so an old snapshot
+  can't push a moving row's line past three days. When the phone's clock is more than three hours past
+  `made_at` (`AS_OF_AFTER`), the In motion section titles and Home's In motion row say when they were true,
+  in the bar's words: "Moving as of Thursday", "2 moving as of yesterday at 2:02 PM".
+- **Real proof.** Both times must be ISO instants with an offset (`Z` or `+hh:mm`; one without an offset
+  reads differently on each phone), and `0 <= made_at - last_moved <= MOVING_WITHIN_MS` (three days), with
+  `CLOCK_SKEW_MS` (5 minutes) allowed for a `last_moved` just after `made_at` (said as "within the hour").
+  A `last_moved` missing, unreadable, without an offset or later than that is not proof, and an unreadable
+  `made_at` proves nothing (no "as of" is then shown).
+- **Follow-ups (Dec 19).** Unknown is not idle: `proofOf` answers `moved`, `idle`, `future` or `unknown`
+  (none, unreadable, or a date the calendar doesn't hold). Only `idle` is "Not moving"; the last two read
+  "Unknown" under "Can't be checked". A parked item never counts as moving. Past `AS_OF_AFTER` the state
+  line ends ", as of Thursday." and rows and the sheet read "Last moved 2 hours before this update". An
+  open sheet shows its item as the current board has it.
+- **Second follow-ups (Dec 20).** The state line keeps the unknown count beside the stalled one, on every
+  branch, and every branch of it and of Home's In motion row is dated on an old snapshot. "Can't tell
+  what's moving" only when nothing is known to stand still ("1 not moving, 3 unknown" otherwise). A parked
+  item whose step can't be told stays Parked but is counted as unknown. The empty Moving section says
+  "Nothing that isn't parked ..." beside a parked row that moved. One clock: the root's `Clock`
+  (`data.ts`) is every `useNow`, `useBoard`'s included, so rows, titles and the sheet read one now. The
+  sheet clears itself when its item leaves the board. `instant()` checks every part of the clock and the
+  offset itself.
+- **Third follow-ups (Dec 20).** With more than five asks the state line still says the unknown count when
+  nothing is known to stand still. A late close from the modal, for a sheet already cleared because its item
+  left, leaves a sheet opened since. A parked item whose step can't be told is listed under "Can't be
+  checked" on In motion (its chip still Parked), as Home counts it with the unknown ones. A row reads only
+  the shared clock (`useNow`), never `useBoard`, so a list of rows opens no board query each. `toBoard` keeps
+  every row it used to (any time `Date.parse` reads): an item whose last move has no offset or an impossible
+  date stays on the board as can't be checked, never dropped and counted as hidden, and a waiting row whose
+  posted time has no offset still shows. Only the proof reads times with `instant()`. `instant()` refuses years 0000 to 0099 on
+  purpose: nothing written is that old, so such a time reads as can't be checked.
+- **The line agrees with the section.** The day count is whole elapsed days, floored ("within the hour",
+  "5 hours ago", "a day ago", "2 days ago", "3 days ago" at exactly three days), and anything past exactly
+  three days but short of four reads "over 3 days ago", so nothing under Moving reads more than three days
+  and nothing under Not moving reads three or less.
+- **Chips.** An item with its proof shows its Move's word; one without shows "Not moving" (a parked one
+  keeps "Parked": it is meant to sit). So an idle item never says "Cain's on it", on Home's Next from Cain
+  (which lists moving items first), an area screen, the In motion screen or the item sheet. The sheet of
+  an item that isn't the owner's move shows the same proof line as its row, in place of "moved N days ago".
+- **Words.** The state line says "Cain has it in hand" or "Cain has the rest" only when every item that
+  isn't the owner's move is moving and no rows are still being written up (those carry no proof). Otherwise
+  it says how many haven't moved in three days, or neutrally how many are moving, parked or being written
+  up. **Parked items** are listed under Not moving with their proof line but are left out of that stalled
+  count, since they are expected to sit; Home's In motion row names them separately ("One is parked.").
+  Counts are said in words up to twelve and "Many" past that ("Many haven't moved in three days."), and
+  "more" is used only beside items that are moving. The In motion screen's heading is "What doesn't need
+  you".
+
+App only: the snapshot and its signed fields don't change.
 
 ## The app, locally
 
@@ -453,7 +936,7 @@ bun run surface/dev.ts          # a dev key in surface/.dev, the fixture record 
                                 # app/.env.local
 cd surface/app
 bun install
-bun run web                     # opens In motion in the browser
+bun run web                     # opens Home in the browser; Roadmap is one tap away
 ```
 
 `bun run surface/dev.ts --record <record checkout> --private-terms <file> --config <file>` shows a
@@ -476,15 +959,91 @@ is "No snapshot could be read". A snapshot dated ahead of the device's
 clock says so, never a negative age. A who or state the app doesn't know is a plain "other"
 label, never dropped.
 
+### The look
+
+One set of tokens in `app/src/theme.ts`, and every screen is built from the pieces in
+`app/src/components/Parts.tsx`:
+
+- **Colour**: warm paper in light, the same paper at night in dark (the system setting picks). One
+  accent, Needs you's alone. Every text pair is measured at 4.5:1 or better (`__tests__/theme.test.ts`).
+- **Surfaces** (`elevate`): three steps. Flat lies on the page with a hairline and no fill; a resting
+  card; raised, for what is live. In light the shadow carries the step; in dark each step is a lighter
+  fill with a lighter hairline, since a shadow can't show there. A sheet sits at card height.
+- **Needs you** is the one tinted surface on any screen: the accent's soft fill, the question large in
+  the serif, and its answer a full-width button 54 points tall (side by side with Ask Cain only where
+  the card is wide enough).
+- **Type** (`RAMP`): the serif is the site's voice: the wordmark, the state line, every section's name
+  (with a hairline running on from it), the question on a Needs you card, a link row's title and sheet
+  titles. What he reads at length stays the system font. Nothing he reads is under 14 points.
+- **Space and corners**: `SPACE` (4, 8, 12, 16, 24, 32) and `RADII` (control, row, card, need, pill).
+- **Taps**: every control is at least 44 points tall (`TAP`); a card's or a sheet's own answer is 54
+  (`TAP_MAIN`).
+- **States** (`tone`): his move (a diamond in the accent), moving (a filled green dot), queued (a
+  ring), not moving or parked (a short bar): four shapes, so a state never rests on colour alone, and
+  the word beside the mark says it too. What is his move or moving sits raised; what is not lies flat
+  on the page.
+- **Home** reads top to bottom as what needs him, what Cain is doing (Next from Cain, In motion) and his
+  life. On a desktop the first two run down the left column and his life down the right.
+- **One order in every piece**: what it is, where it stands, then its state and proof on the last line.
+  The text always has the full width.
+- When it was updated, at the top of Home, is also the control that updates it (a desktop has no pull).
+  Its mark is a filled green dot when the read is good and a grey ring when it isn't, and the line keeps
+  its full strength while it updates.
+
+### Areas
+
+Home ends with **Your life**, after Needs you, Next and In motion, so their places don't move: one
+tile per area named in the snapshot, sorted by name, then **Everything else** last. At most nine area
+tiles: with more, the areas holding a Needs you item come first, then the most items (ties by name),
+and the rest are in Everything else. Everything else also holds the area `other` and a **No area** group for any item
+whose area is missing, blank or not a string (the loader keeps such an item with a blank area instead
+of dropping it), and its tile shows only when there is something of that kind. A tile shows the
+area's name and one line: the first item that needs the owner, else the first in-motion title, else
+the first next, else the first later. With nothing that needs the owner, nothing in motion and
+nothing next it lies flat in the muted grey, in the same place and at the same size. A version 2 item (no phase) is in motion, as on Home. No
+counts, no red, no second accent. On a phone a tile fills the width (so large text wraps inside it);
+on a wide screen as many fit as the column allows. Each tile is a link at least 44 points tall, named
+for a screen reader with its line (and "Quiet" when dimmed).
+
+A tile opens `/area/<name>` (`app/src/app/area/[name].tsx`). The name is one path segment
+(`areaHref` in `app/src/areas.ts`), worked on UTF-16 code units with no normalization: letters,
+digits, `-` and `_` stand as they are, and every other unit, `~` itself always included, is `~` and its
+four hex digits, written upper-case and read in either case, so `/`, `%`, `?`, `#`, `.` and spaces never reach the URL,
+no name makes a dot segment, and expo-router's own decoding (which runs twice on web, so a
+percent-encoded `%` would not come back) leaves it as it is. Anything else in that segment, malformed
+or percent-encoded, is no name. Everything else has its own fixed address, `/everything-else`
+(`app/src/app/everything-else.tsx`), outside `/area/`, so a real area named "Everything else" keeps
+its own page; there each list is grouped by area, and each named group's heading links to that area's
+page. The page keeps the shared skeleton: the state line and its control, Needs you (that area's),
+then the area's In motion (newest move first), Next and Later (the record's order; Later folded, each
+line with its age), and the talk bar. The control is Back, to Home or the Roadmap, wherever the owner
+came from; opened directly (a reload or a link) it is Home, and the tap asks the router again: back
+if it can go back, else Home by replace. The name is looked up exactly (no case folding) in a `Map`
+keyed by the snapshot's own strings, so `__proto__` or `constructor` is no area unless the snapshot
+names one so, and it is never drawn from the address: an unknown or empty one is the line "There is
+no area by that name." and the way Home. Every snapshot field reaches the screen only as a text node
+or a text accessibility label. The stale banner, offline and sign-in states are the same as on Home.
+All of it is worked out in `app/src/areas.ts` from fields the snapshot already carries: no exporter,
+Worker or snapshot change.
+
+The web build is one page (`web.output` `single`, pinned in `app.json` and by the dist check), so
+`/area/<name>` has no file of its own: Pages serves `index.html` there because no file in `dist`
+answers that path and `dist` has no `404.html` (Pages' single-page fallback), and the page loads there
+because its scripts are named from the root. The dist check fails if any of that stops holding, for a
+list of sample addresses that includes dotted ones (`/area/a.b`, `/area/index.html`) and escaped ones.
+
 ## Tests
 
 ```sh
-bun test surface/export surface/worker surface/app/scripts
+bun test surface/export surface/worker surface/app/scripts surface/check-live.test.ts surface/no-deploy.test.ts
 bun surface/worker/check-wrangler.ts
 bun surface/check-casts.ts
 cd surface/worker/workerd && bun install --frozen-lockfile --ignore-scripts && bun test ./suite.workerd.ts
 cd surface/app && bun run test && bun run typecheck
 ```
+
+The app's tests need `TZ=UTC` (dates and clock times are checked as written): `bun run test` and
+`npm test` set it; a bare `jest` in another time zone fails them.
 
 The exporter's tests include **the strict-mode regression corpus** (`export/corpus.test.ts`):
 every row of the fixture record, exported alone under `--strict`'s rules, must come out as
@@ -496,9 +1055,70 @@ uncased script; P113 and P114 possessives and contractions; P115 initials; P116 
 P117 and P118 a month beside a number with a person cue or a title (gated); P119 a month beside a
 number alone (kept). The fixture config's `allow_words` lists the fixture record's ordinary words,
 as the owner's would.
+P122 and P123 are the assistant's rows touched within 14 days: the fixture's Next.
+
+**The plain lines** (`export/v4.test.ts`, with the fixture `export/fixtures/plain`, a record with
+`state/surface.md`, holds and a note): version 4's items in the app's order, Move forced to `you` only on a stale line, since,
+last_moved, asked and fresh, every theme counted with zeros, the left-out, skipped and unwritten counts, a
+line for a closed row ignored; each privacy gate on the plain cells and the open row (the marker, a private
+term, an added stem, an amount, an account shape, a long number, a configured name, an oversize cell), a money
+or health topic shown (the owner's decision of Dec 3), the plain text
+sent as written; every malformed version 4 shape refused by `wellFormed`, signed or not; the signer's gate;
+the command line (`--out`, the dry run and the unattended line); and the lines check, as functions and as a
+command. The Worker accepts and serves version 4 and still 3, and refuses a malformed 4 (`worker/worker.test.ts`
+and under workerd).
+
+**Needs you, live** (`export/v5.test.ts`, `app/__tests__/screens.test.tsx`, `app/__tests__/snapshot.test.ts`,
+`cain/tests/surface-feed.test.ts`): an open ask appears with its question, its age and its link; answered and
+expired ones leave; a text the filter would hold shows only the generic line; a hand-kept row and a live ask
+for the same item show once; the run-time gate refuses a held text, a bad link, another item's code or rows out
+of order; a malformed waiting file is refused whole; version 5's schema pinned; the Worker's order at one
+revision (a higher live replaces, a lower is older, another policy conflicts); and the feed's reading of the
+link's records and its upload with no record commit. Round 1 of review: a private word past the title or
+the excerpt holds the row; an off-list word, an unconfigured person's name and a health word each give the
+generic row and are refused by the signing gate; version 4 held then version 5 at the same revision is
+stored, and version 4 after it is a conflict; both copies missing, unparsable or without messages keep the
+last rows with no upload and raise the error after 10 minutes; 600 rows send the newest 50 and a signed
+count the app shows with a link; held texts go to the private report; no waiting.json is left with nothing
+pinned; a Worker refusal is named in the feed's alarm. Round 2 of review: the uploader's input never holds a
+private line or a word past the excerpt, and is gone after every tick, a skipped one included; a newer copy
+with one malformed record loses to a valid backup, and the link's own fresh and reset records (from its own
+code) pass; the upload owed after recovery survives a failed try and a restart; a version 5 signed without
+`waiting_more` verifies; record changes go up with the last good rows while the records can't be read; the
+Worker's 409 DOWNGRADE reaches the alarm by name through the real exporter's stderr.
+
+**Answering from the site** (`app/__tests__/answers.test.ts`, `app/__tests__/answer-screens.test.tsx`): a
+signed version 6 loads with its offers, answers, devices and pending enrollment, and a changed or malformed one
+(another device's id in `pending` included) is refused; set-up shows its code only while the signed `pending`
+holds this very device, says so when it holds another, waits while it is empty, and ends after his No; a
+version 5 row has no offer; the user agent maps onto the fixed browser and system words; an answer and a batch
+verify under the device key and pass the Worker's shape check; a strong answer's passkey request carries the
+answer's own challenge and is made before the tap's handler returns; Clear these covers only an ordinary label
+two or more rows share; the posts' header and every refusal's words; Sent, "Sent, waiting for home", the
+3-minute line, Done and the Pi's reason; set-up's passkey options, its signed enrollment and its code; a lost
+key offers set-up again; every new control is at least 44 points tall.
+
+**The roadmap** (`export/roadmap.test.ts`, `app/__tests__/roadmap.test.tsx`): each rule of the phase
+and its order, every fixture row's phase, threads in the open table's order, a private or skipped row
+in no phase, the phase refused by the gate as anything but its three words (a private term included,
+the refusal naming the path only), version 3's shape under `wellFormed` and its signature (version 2 now
+refused), the Worker storing and serving it (in Bun and under workerd), and the app drawing Home's
+Next and the Roadmap (In motion, Next, Later folded by area) from the signed fixture snapshot
+(`app/__tests__/fixtures/snapshot.json`, made by `fixtures/make.ts`), and an older snapshot as In
+motion only.
+
+**Areas** (`app/__tests__/areas.test.tsx`, `app/__tests__/screens.test.tsx`, and the dist check's
+tests): the tiles' order, the nine limit and its ties, each tile's line, dimming and Needs you keeping
+a tile awake, Everything else (its own address, its groups and their links, No area, and when its tile
+shows), an area page's lists and their order, exact lookup (case, `__proto__`, `constructor`), names
+with `/`, `%`, `?`, `#`, `.`, a trailing space or `index` opening their own page on a direct load and a
+refresh, malformed addresses, a version 2 snapshot on the tile and the page, markup-looking names drawn
+as text, the sign-in, offline and stale states on an area page, Back after a deep load, and the dist's
+single-page fallback, dotted paths and the pinned output.
 
 **The Worker under workerd** (`worker/workerd/suite.workerd.ts`): the Worker bundled as one module
-the way wrangler deploys it, run by Miniflare (pinned, with its own lockfile) in workerd, the runtime
+by wrangler itself (`wrangler deploy --dry-run`, the version the manual deploy runs, pinned in the suite's
+lockfile), run by Miniflare (pinned, with its own lockfile) in workerd, the runtime
 Cloudflare runs, with the real SQLite-backed Durable Object bound as `STORE` and Access's certs served
 by an outbound stub. It covers PUT and GET, a concurrent upload race (twenty PUTs at once, and a
 newer and an older together in both orders: the newest is always held), the clock bounds, a retired
@@ -525,6 +1145,78 @@ the one key list and its wiring; a wrong `aud`, a wrong `iss`, an expired token 
 each refused by name on GET and PUT (nothing stored). The workerd suite rehearses the key-compromise
 and replay runbooks step by step against the real runtime and Durable Object.
 
+**Tenth round's tests** (`export/tenth.test.ts`, and new cases in `worker/worker.test.ts` and the
+workerd suite): the git hardening (a graft file, a replace ref, each flag, each attribute, an untracked
+open list, a link in the tree, the caller's `GIT_DIR`); the denylist, the parsed dates and the
+normal-form walk; `--first-upload` and `--replaces`; the policy digest and the re-check after reading;
+the read-back's exits 3 and 4 and the digest's exact schema; the same revision replaced only from a
+retired key by an active one, the store refusing an inactive candidate, the owner's reset (refused for
+the publisher, without the exact Origin or the header, or naming another snapshot); the digest's keys
+exactly the four in a bounded body; a table of routes, methods and path variants the publisher reaches,
+none returning anything of the body; the unhealthy Worker; the data routes taking only the owner and the
+publish route only the exporter's token by `common_name`; `/snapshot` and `/snapshot/digest` with and
+without a query string, every other path under the route 404; and `Cache-Control: private, no-store` on
+every Worker answer, in one wrapper.
+
+**Rotation without an outage** (round 1 of pull request 109, item 4; `worker/worker.test.ts` and the
+workerd suite): the current exporter secret always publishes; the previous one publishes only while the
+rotation record's end time is ahead. Idle (`none`), overlap, after the window, and a missing or
+unreadable record (no previous secret, the current one still accepted) are each tested.
+
+**The rotation end time set once** (pull request 109's follow-up, item 1; `worker/worker.test.ts` and the
+workerd suite): `worker/rotation.ts` refuses an end more than 31 days from the moment it writes (40 days
+out is refused at write), in the past or malformed; the record it writes carries its write time, and the
+Worker judges the end against that, so a record ending 40 days after its write is refused at once and
+stays refused as the end comes near. An in-range record accepts the previous secret until its end and not
+after; the current secret always publishes. A record dated more than 5 minutes ahead of the Worker's
+clock, an end not after its write time, and a bare end time (the earlier form) are unreadable.
+
+**Never stale without saying so** (pull request 109's follow-up, item 2; `app/__tests__` and
+`worker/worker.test.ts`): `GET /snapshot` carries the held snapshot's time (`X-Surface-Snapshot-At`) and
+when the Worker received it (`X-Surface-Received-At`), the body unchanged; the app always shows the
+snapshot's age, and a stale banner (with Check again) once the newest snapshot is older than 30 minutes
+(`STALE_BANNER_AFTER` in `app/src/time.ts`), not at or before it, including on an open page as time
+passes, and from the Worker's header when the snapshot can't be shown.
+
+**Default deny and Access in the Worker** (round 1 of pull request 109, items 1 and 2): every method on
+an unknown host, `workers.dev` hosts and `pages.dev` preview or alias hosts is a plain 404; each method
+on each configured hostname gets its own answer; and on each hostname a valid assertion for that
+hostname's application is taken, while a wrong-audience or missing one is 403.
+
+**The live check** (`check-live.test.ts`): a 302 to a login page on the ingest hostname is reported as
+wrong (item 3), and whether `pages.dev` is open is reported (item 6).
+
+**The deploy runbook** (`no-deploy.test.ts`): this README's wrangler version is the one pinned in
+`worker/workerd/bun.lock`, and its deploy commands come in order: the Worker, then the app, then the live
+check (item 5).
+
+**Two hostnames** (`worker/worker.test.ts` and the workerd suite): the exporter's valid PUT a 405 on the
+app hostname (nothing stored), the owner's GET `/snapshot` and reset a 405 on the ingest hostname
+(nothing of the snapshot returned), each hostname's table of method and path pairs (round 2 of pull
+request 109, item 2), the routes in `wrangler.toml` and the deploy file, the digest taken from the owner only on the app hostname and from the
+exporter only on the ingest hostname, any other hostname a plain 404, and a blank `APP_ORIGIN` or
+`INGEST_HOSTNAME` leaves its own hostname unserved (404, with a loud `SURFACE ALARM` line in the Worker's
+logs) and the other 503; a previous exporter secret refused when its recorded end is more than 31 days
+after the record's write time.
+
+**The live check's decisions** (`check-live.test.ts`), against a made-up Cloudflare: each check passing,
+and each failing by name (another build id, a route served without Access or without `no-store`,
+`workers.dev` answering as the Worker, a second application on a hostname or one on a path, a wildcard
+over both, a policy with another action, a wider or second include, any exclude, require or extra rule, or
+a second policy, a `pages.dev` host or alias answering without Access, a blank or mismatched Worker
+hostname setting, Pages answering the owner's digest, an answer route taking an anonymous POST without
+Access's refusal or without `no-store`); every request a GET but the three anonymous POSTs with the inert
+body (`/answers` and `/devices` on the app hostname, `/answers/ack` on the ingest hostname), the read-only API token sent
+only to the API, the owner's Access token only to the build id and the owner's digest, and nothing of the
+exporter's credentials anywhere.
+
+**No silent ingest stop** (`export/round2.test.ts`): every push that isn't a 2xx logged with its status,
+and one clear line once 3 pushes in a row have failed, counted across runs.
+
+**No deploy in CI** (`no-deploy.test.ts`): no workflow references a secret, a Cloudflare setting, a surface
+production setting or a deployment environment, or runs a deploy, a Pages deploy or `secret put`.
+
+
 **Two mandatory gates.** The idempotence test (`export/idempotence.test.ts`: sanitise on its own
 output, every field and three policies, over the fixture and strict corpora) and the strict-mode
 corpus (`export/corpus.test.ts`) also run in the required `bun` job of `.github/workflows/tests.yml`,
@@ -534,23 +1226,19 @@ so no merge passes without them; `export/gates.test.ts` fails if that step goes 
 `export/lib.ts` not committed they fail with "the exporter's code ... has changes not committed".
 Editing a test or a fixture doesn't count.
 
-`.github/workflows/surface.yml` runs them on every push and pull request: the Bun suites, the Worker
-config check, the cast check and the key list check (`surface-bun`), the workerd suite (`surface-workerd`), and the app
-(`surface-app`): it checks offline that the lockfile's expo, react, react-dom and react-native are one
-SDK 58 set (`app/scripts/check-sdk.mjs`, against expo's own `bundledNativeModules.json`), runs the
-app's tests and typecheck, builds the web app, and fails if any `.html` file under `dist` has an
-inline script, if `dist/_headers` is missing or its Content-Security-Policy, parsed directive by
-directive, lacks `script-src 'self'` alone (no `'unsafe-inline'`, no `'unsafe-eval'`), `connect-src
-'self'` or `frame-ancestors 'none'`, or if any file under `dist` holds a snapshot (a `snapshot.json`,
-or a signed snapshot inside a file) (`app/scripts/check-dist.mjs`), then keeps that checked `dist` as
-the run's artifact (`surface-web-dist`). **The CI artifact is synthetic only:** it is the app's code
-and its public settings (the key list and the talk link), built from the repository with no record
-and no snapshot in it, and the dist check fails the build if a snapshot ever lands in it. The Worker
-check fails if `wrangler.toml` doesn't set both `workers_dev = false` and `preview_urls = false`,
-lacks the Durable Object binding and its migration, or configures a KV namespace
-(`worker/check-wrangler.ts`). The two deploy jobs, `surface-pages-deploy` and
-`surface-worker-deploy` (below), each need `surface-bun`, `surface-app` and `surface-workerd` to pass
-on that commit; both are configured but never run until switched on.
+`.github/workflows/surface.yml` runs them on every pull request and every push to `main`, with no
+Cloudflare token: the Bun suites and the Worker config check, the cast check and the key list check
+(`surface-bun`); the Worker bundle check (`wrangler deploy --dry-run`) and the workerd suite
+(`surface-workerd`); and the app (`surface-app`: the SDK 58 set, checked offline against expo's own
+`bundledNativeModules.json`, the app's tests and typecheck, the web build, and the dist
+checks: no inline script in any `.html` file, `dist/_headers` present with its Content-Security-Policy,
+parsed directive by directive, `script-src 'self'` alone, `connect-src 'self'`, and `frame-ancestors`,
+`form-action`, `base-uri` and `object-src` each `'none'`, and no snapshot anywhere under `dist`). **The
+CI artifact is synthetic only:** it is the app's code and its public settings (the key list and the
+talk link), built from the repository with no record data. CI deploys nothing and keeps no build for a
+deploy: the operator builds from `main` and deploys by hand (Deploy, below).
+
+
 **Eighth round's tests.** `sanitise` run on its own output for every field and three policies over the
 fixture and strict corpora (and edge cases: a cut, markdown, an ellipsis); the signer refusing an
 accessor-backed field, an accessor on an array index (before any read), a string reused across fields,
@@ -577,17 +1265,16 @@ eighth round without its unknown-word rows), and
 tests check the exporter's signatures; `bun run surface/app/__tests__/fixtures/make.ts` remakes them
 (and `snapshot.pub`, the key list) after the exporter changes.
 
+
 ## Deploy
 
-Not deployed yet: there is no Cloudflare account.
-
-**The owner's one step:** create a free Cloudflare account, and tell Cain it exists.
-
-The Worker runs as a route on the app's own Pages hostname, so the app reads `/snapshot` from its
-own origin: `connect-src 'self'` holds and there is no CORS. Cloudflare attaches Worker routes only
-to a hostname in a zone on the account, so the Pages project is given a custom hostname in such a
-zone and that hostname carries the route; `project.pages.dev` keeps serving the pages alone. The
-Worker has no `workers.dev` host and no preview URLs (`wrangler.toml`, checked in CI).
+**Deploys are manual, by design.** No GitHub workflow deploys the surface, and no workflow references a
+Cloudflare token, the exporter's credentials or any other production credential
+(`surface/no-deploy.test.ts` fails CI if one comes back). CI only checks (Tests, above). The operator
+(the owner, or Cain on his behalf) deploys by hand from a commit on `main`, with Cloudflare's own tool,
+`wrangler`, pinned in `worker/workerd/bun.lock` (the one CI's bundle check runs). There is no uploader of
+our own, no rollback code and no deploy credential stored anywhere in the repository: a bad deploy is
+rolled back in Cloudflare's dashboard (Workers and Pages: the deployment's Rollback).
 
 **The store is a Durable Object** (`SnapshotStore` in `worker/src/worker.ts`, exported by the entry
 `worker/src/index.ts`, bound as `STORE`, SQLite-backed, which the free plan allows). The Worker checks
@@ -618,174 +1305,390 @@ Every 409 names the identity held. A test runs a newer and an older PUT together
 step yielding, in both orders, and the workerd suite runs twenty at once against the real Durable
 Object: the newest is always what's held. There is no KV namespace.
 
-**Pages serves what CI built.** The Pages project is a Direct Upload project (no Git connection,
-no build on Cloudflare's side). The `surface-pages-deploy` job in `surface.yml` downloads the
-`dist` the `surface-app` job built and checked, runs the dist checks again on those bytes, and
-deploys them with `wrangler pages deploy` (pinned). It runs only on a push to `main` with the
-repository variable `SURFACE_PAGES_DEPLOY` set to `true` and the secrets `CLOUDFLARE_API_TOKEN`
-(a token allowed only to edit Cloudflare Pages on that account) and `CLOUDFLARE_ACCOUNT_ID`; until
-then it is skipped. The app's two public settings come from the repository variables
-the repository variable `SURFACE_TALK_URL` and the key list from `surface/public-keys.txt` at build
-time. It also needs the workerd
-suite to have passed on that commit.
+### Access: two hostnames, one application each
 
-**The Worker deploys from CI too**, gated the same way: the `surface-worker-deploy` job runs only on a
-push to `main` with the repository variable `SURFACE_WORKER_DEPLOY` set to `true`, the secret
-`CLOUDFLARE_WORKERS_API_TOKEN` (a token allowed only to edit Workers scripts and routes on that
-account) and `CLOUDFLARE_ACCOUNT_ID`, and only after `surface-bun`, `surface-app` and
-`surface-workerd` passed on that commit. It runs the Worker config check, refuses a `wrangler.toml`
-with a `REPLACE_WITH` placeholder left, and deploys with `wrangler deploy` (pinned). A manual
-`wrangler deploy` from a laptop skips those gates: deploy from CI.
+The Worker serves two hostnames, and each has exactly one Cloudflare Access application, on the whole
+hostname. There is no path-level Access application anywhere, so no two applications' paths overlap,
+there is no question of which one takes precedence, and the owner can't be locked out by a narrower
+application on his own hostname.
 
-### The checklist, in order
+- **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
+  served by Pages, and the Worker's four routes, exactly `<app hostname>/snapshot`, `<app
+  hostname>/snapshot/digest`, `<app hostname>/answers` and `<app hostname>/devices`, so the app reads
+  `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
+  application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
+  (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, and the site's POST `/answers`
+  and POST `/devices`: The answer queue, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  here, whoever sends it.
+- **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
+  `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
+  the exporter's service token only. The Worker takes the exporter's routes here (PUT `/snapshot`, its
+  digest-only read-back, GET `/snapshot/digest`: the stored snapshot's hash, revision and key id, no text,
+  and the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`) and **refuses reads**: GET
+  `/snapshot` is 405 here, and so is the owner's reset.
+- **Any other hostname** is refused, default deny (round 1 of pull request 109, item 1): the Worker serves
+  only the two hostnames on its allowlist, read from its settings `APP_ORIGIN` (`https://<app hostname>`)
+  and `INGEST_HOSTNAME`, and answers every other `Host` (a `workers.dev` host, a preview or alias host,
+  anything else) with a plain `404` (`not found`, text/plain), before it looks at the method, the path,
+  Access or the store. The Worker has no `workers.dev` host and no preview URLs anyway (`workers_dev =
+  false` and `preview_urls = false` in `wrangler.toml`, checked in CI).
 
-1. **The Pages project and the Worker first, so the hostnames exist.** Nothing real is uploaded,
-   and nothing can be read: the Worker answers 503 to every request until its Access settings are
-   filled in, and the app's own pages hold no data.
-   - The Worker's Durable Object needs no setup beyond `wrangler.toml` (its binding and the `v1`
-     migration are there); `wrangler deploy` creates it.
-   - Make a Direct Upload Pages project named `surface` (no Git connection, so Cloudflare never
-     builds it). Make a Cloudflare API token allowed only "Cloudflare Pages: Edit" on the account,
-     and in GitHub set the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` and the
-     variables `SURFACE_TALK_URL` (the owner's DM link) and
-     `SURFACE_PAGES_DEPLOY=true`. The next push to `main` deploys CI's checked build; re-run the
-     `surface` workflow on `main` to deploy without a new commit. The snapshot URL defaults to
-     `/snapshot`; `app/public/_headers` sets a strict content policy.
-      - Give the Pages project its custom hostname, and deploy the Worker on the route
-     `<that hostname>/snapshot` and its digest route `<that hostname>/snapshot/digest` (with
-     `workers_dev = false` and `preview_urls = false`) from CI: make
-     a token allowed only to edit Workers scripts and routes, set the secret
-     `CLOUDFLARE_WORKERS_API_TOKEN` and the variable `SURFACE_WORKER_DEPLOY=true`, fill in
-     `wrangler.toml` (its route and variables; the deploy job refuses a placeholder), and push to
-     `main`: the job deploys only after the Bun, app and workerd suites pass on that commit.
-2. **One Access application.** In Zero Trust, create one self-hosted, multi-domain Access
-   application (so one audience tag) covering the custom hostname whole (the Worker's `/snapshot`
-   route included), the Pages production host `project.pages.dev` and its preview wildcard
-   `*.project.pages.dev`. Turn on its eager redirect cookie (the app's redirect is then always to
-   that one application). Its identity policy: Allow, the owner's email address only, sign-in by
-   one-time PIN, session 30 days. Note the team domain and the application's audience tag (AUD),
-   and fill in the Worker's settings below.
-3. **The keys, the service token, and a synthetic snapshot.** Make the export key pair on the Pi
-   (`--keygen`), keep the private key there only, and put its key-list entry (`surface.pub.entry`,
-   `<key id>:<raw base64>`) on its own line in `surface/public-keys.txt`, by a pull request (the one
-   list the Worker's deploy and the app's build both read; both deploy jobs refuse to run until it holds
-   an active key). Check it holds the exporter's key: `bun run surface/export --key-match --key
-   <dir>/surface.key --pub surface/public-keys.txt` must say it is listed and active. In Zero Trust, create a service token for the exporter and add
-   a Service Auth policy allowing only it on that same Access application, beside the owner's
-   Allow policy. That token is for PUT `/snapshot` and the digest route `GET /snapshot/digest`
-   only, never GET `/snapshot` (review round 1 of the ninth round): where Access is set per path,
-   its Service Auth policy covers `/snapshot` and `/snapshot/digest` and nothing else, and since
-   Access can't tell GET from PUT on `/snapshot`, the Worker refuses the token's GET there with
-   403 and nothing returned. The token's Client ID and secret and the publisher value live on the Pi with the
-   private key and nowhere else, in `SURFACE_ACCESS_CLIENT_ID`, `SURFACE_ACCESS_CLIENT_SECRET` and
-   `SURFACE_PUBLISHER_TOKEN`, with `SURFACE_PUT_HOST` set to the custom hostname. Then upload the
-   synthetic record (made-up rows only), so the Worker holds a synthetic snapshot, never a real
-      one, until every check in step 4 passes. First its dry run, which prints the approval flags, then
-   the upload with them:
-   `bun run surface/export --record <the synthetic record's checkout> --private-terms surface/export/fixtures/private-terms.txt --config surface/export/fixtures/exporter.json --key <dir>/surface.key --dry-run --report <private file>`,
-   then the same with `--put https://<custom hostname>/snapshot --approved <file> --approve <digest>`
-   in place of `--dry-run --report <private file>`. (Ninth round: an upload needs a revision, so the
-   synthetic record is a git checkout with an upstream, like `export/fixtures/synthetic` copied into a
-   repository of its own, with the config and terms files it uses committed too.)
-4. **Smoke test.** Anonymous requests to every hostname, each at `/` and `/snapshot`: the custom
-   hostname, `project.pages.dev`, a preview deployment's `<hash>.project.pages.dev`, and the
-   Worker's `surface-snapshot.<account>.workers.dev`. Each Access-covered one must get a redirect
-   to Access (302 to `<team>.cloudflareaccess.com`) or a 403, never a 200:
-   `curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<hostname>/snapshot`. The
-   `workers.dev` host must not answer at all (no such host, or Cloudflare's own error, never the
-   Worker). Then a real browser with a fresh profile: open the custom hostname, sign in by PIN,
-   and the synthetic snapshot draws (two rows). Stop if any check fails; nothing real is uploaded
-   until all pass.
-5. **Dry run on the real record, read by the owner.** On the Pi, with the owner's private terms
-   file and config:
-      `bun run surface/export --record <record> --private-terms <file> --config <file> --key <dir>/surface.key --dry-run --report <private file outside any repository>`
-   (or `--report` alone, for `~/surface-dry-run.private.txt`). The owner reads the snapshot it
-   prints, the threads per area, and the private report file (the capitalised words replaced, the
-   unknown words, and the lower-case words that are also names) before the first upload, and adds
-   terms, names, areas and allowed words until nothing on it should stay home and `--strict` passes
-   (every unknown word now fails it, in any field), committing each change to the config and terms
-   files (ninth round: an input not committed means no revision, so no approval); then deletes the
-   report file (the signed-bytes file beside it stays until the upload). The dry run's last line on
-   stderr, and the report's second line, give the approval flags for exactly the bytes he read. **Dry-run output, the report file above all, is never relayed anywhere**: no chat, no
-   Discord, no record item, no pull request, no job report, no agent; it is read on the Pi only.
-   Nothing real is uploaded until he says so.
-6. **The first real `--put`** (the publish runbook). On the Pi, with the four variables set:
-      `bun run surface/export --record <record> --private-terms <file> --config <file> --key <dir>/surface.key --put https://<custom hostname>/snapshot --approved <file> --approve <digest>`,
+**The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
+`surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
+`<app hostname>/answers`, `<app hostname>/devices` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
+wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
+included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
+a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
+behind the same Access application. The Worker also keeps its own table of method and path pairs per
+hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
+`/snapshot/digest`, POST `/answers` and POST `/devices`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, GET `/answers` and POST `/answers/ack`. Any other path is 404 and any other method 405
+(with `Allow`), before Access or the store is looked at.
+
+**The answer queue** (site answers, `org/projects/surface/answer-on-site-spec.md`). The site posts the
+owner's signed answers and new devices to the Worker, which keeps them for the Pi to pull. The Worker
+checks shapes and sizes only (`shared/answer.ts` `envelopeProblem`); the Pi is the only judge.
+
+- **POST `/answers`** (an answer, strong or batch envelope) and **POST `/devices`** (an enroll envelope),
+  on the app hostname: the owner only, with the same checks as the reset, an `Origin` of exactly
+  `APP_ORIGIN` and the `X-Surface-Reset` header, here set to the route's name (`answers` or `devices`);
+  `Content-Type: application/json`; at most 16 KB. Answers 202 `{queued, seq, received}`. Refusals: 403
+  (Access, not the owner, Origin, header), 415 (not JSON), 413 (too big, refused before more is read),
+  400 (not JSON, or the wrong shape, named), 409 (a device already waits to be added), 429 (more than 30
+  answers or 5 device posts in a minute, with `Retry-After: 60`), 507 (the queue is full).
+- **GET `/answers?after=<seq>`** and **POST `/answers/ack` `{"through": <seq>}`**, on the ingest hostname:
+  the exporter's service token with the publisher header, as PUT `/snapshot`. The read answers the entries
+  after `seq`, oldest first, as `[{seq, received, body}]`; the ack drops every entry up to and including
+  `through` (400 if `through` is past the last entry queued).
+- **The queue** lives in the same Durable Object as the snapshot, under keys of its own (no migration):
+  at most 200 entries, each kept 7 days at most (dropped on every read and write), and at most one
+  device waiting. `seq` grows and never repeats; a new queue (a new `STORE_NAME`) starts from the clock
+  in milliseconds, so a cursor the Pi kept from the old one never hides a new entry. Seqs are not
+  contiguous.
+
+**Which answers a data path on the app hostname: the Worker, not Pages.** Cloudflare's Workers docs
+(Routes, as of December 2026) say a route takes precedence over a Custom Domain configured on the same
+hostname ("Routes can fetch() Custom Domains and take precedence if configured on the same hostname"),
+and that the most specific route pattern wins. They say nothing, in so many words, about a Pages
+project's custom domain; this README does not claim more than that. So the live check confirms it on the
+real hostname after every deploy: the owner's GET `/snapshot/digest`, through Access with his own token,
+must come back as the Worker's JSON (`Cache-Control: private, no-store`), never as Pages' HTML (After a
+deploy, below). If Pages ever answers there, the check fails and the deploy is rolled back.
+
+**No silent ingest stop** (round 2 of pull request 109, item 4). `APP_ORIGIN` and `INGEST_HOSTNAME` are
+written into the deploy file from the same two values as the routes, so the two can't disagree. The
+Worker logs a loud line (`SURFACE ALARM: ...`, in Workers Logs and `wrangler tail`) whenever a request
+isn't served because one of them is blank or unreadable, or because its host matches neither. The live
+check reads both back through the API and fails if either is blank or names another hostname. The
+exporter logs every push that isn't a 2xx with its status, and once 3 pushes in a row have failed (the
+count is kept beside the key, `surface.push-failures.json`, across runs, and a stored push sets it back to
+0) it prints one clear line: `upload: 3 pushes in a row have failed ...: nothing is reaching the surface`.
+
+**Access is verified in the Worker too** (round 1 of pull request 109, item 2). On each hostname the Worker
+checks the `Cf-Access-Jwt-Assertion` header itself against the team domain's signing keys (JWKS,
+`<team domain>/cdn-cgi/access/certs`) and against **that hostname's own** Access application audience:
+`APP_ACCESS_AUD` on the app hostname, `INGEST_ACCESS_AUD` on the ingest hostname. A request with no
+assertion, or one issued for the other application (or any other), is 403 with nothing done. So the
+exporter's service-token assertion is taken only on the ingest hostname and the owner's only on the app
+hostname, even if an Access application were ever misconfigured or bypassed.
+
+While a hostname setting is blank that hostname is not served (404, with the loud line above); while any
+other Access setting is blank every route on a served hostname is 503 naming it. The exporter's target is a setting too,
+`SURFACE_PUT_HOST` on the Pi, set to the ingest hostname. Tests cover a write on the app hostname, a read
+on the ingest hostname, each method on each hostname, an unknown host, a `workers.dev` host and preview or
+alias hosts, and a valid, wrong-audience and missing assertion on each hostname, in Bun and under workerd.
+
+### Deploy by hand, from main
+
+Round 1 of pull request 109, item 5: the exact commands. Always from **a clean checkout of the `main`
+commit** being deployed, after its checks passed, and always with **wrangler 4.156.2**, the version pinned
+in `surface/worker/workerd/bun.lock` (the one CI's bundle check runs; `surface/no-deploy.test.ts` fails CI
+if this README names another). The Cloudflare token comes from the operator's own environment,
+`CLOUDFLARE_API_TOKEN` with `CLOUDFLARE_ACCOUNT_ID`, never a file in the repository; it needs Workers
+Scripts: Edit, Cloudflare Pages: Edit and Workers Routes: Edit on the zone.
+
+**Order: the Worker first, then the app**, then the live check. (The Worker accepts the app's current
+and new builds alike; an app deployed before its Worker could ask for something the old Worker lacks.)
+
+**Snapshot version 6 with `pending` (Cain 0.28.0): the whole order, site first this once.** Deploy the site
+(step 4) first, then regenerate the Worker's deploy file with `deploy-config.ts` (step 3) and deploy the Worker.
+The new site reads version 5 as before and shows no set-up and no answer buttons (so it posts nothing to the
+Worker) until a version 6 snapshot carries offers, and only the new Worker takes one. Cain 0.28.0 may be
+installed before or after either (a Ship installs it as soon as it lands): until its link sees the Worker take
+answers (the first 200 from `GET /answers` on the ingest host, kept as `/data/link/site-live`), its feed keeps
+uploading version 5 and its link stays quiet on the Worker's 404. The Worker going live is what switches the
+feed to version 6, so the site must already be the new one: an older site can't read version 6. Rolling the
+Worker back once a version 6 is stored leaves the site on its last snapshot (version 5 is refused at that
+revision).
+
+1. A clean checkout of the `main` commit, in a new folder:
+
+   ```sh
+   git clone --branch main --single-branch https://github.com/hyndesyte/harness surface-deploy && cd surface-deploy
+   git status --short                                         # nothing listed
+   SHA="$(git rev-parse HEAD)" && echo "$SHA"                 # the main commit being deployed
+   ```
+
+2. The pinned wrangler, from the lockfile, and the app's packages:
+
+   ```sh
+   (cd surface/worker/workerd && bun install --frozen-lockfile --ignore-scripts)
+   W="$PWD/surface/worker/workerd/node_modules/.bin/wrangler"
+   "$W" --version                                             # must print 4.156.2
+   (cd surface/app && bun install --frozen-lockfile --ignore-scripts)
+   ```
+
+3. **The Worker**: write its deploy file (the routes and the two hostname settings, from the same
+   `SURFACE_APP_HOST` and `SURFACE_INGEST_HOST` the live check uses; it refuses, writing nothing, unless
+   both are plain, different hostnames), then deploy that file (its secrets are already in place, below):
+
+   ```sh
+   SURFACE_APP_HOST=<app hostname> SURFACE_INGEST_HOST=<ingest hostname> bun surface/worker/deploy-config.ts
+   "$W" deploy --config surface/worker/wrangler.deploy.toml
+   ```
+
+4. **The app**: build it (public values only: no secret goes into a web build), check it, then deploy it
+   to the Pages project's production branch, `main`:
+
+   ```sh
+   (cd surface/app && EXPO_OFFLINE=1 EXPO_PUBLIC_SURFACE_TALK_URL=<talk link> \
+     EXPO_PUBLIC_SURFACE_PUBLIC_KEY="$(bun ../check-keys.ts --line --require-active)" bunx expo export --platform web \
+     && echo "$SHA" > dist/build-id.txt && bun scripts/check-dist.mjs)
+   "$W" pages deploy surface/app/dist --branch main --project-name surface --commit-hash "$SHA"
+   ```
+
+5. **The live check**, one line (its other settings exported beforehand: After a deploy, below):
+
+   ```sh
+   SURFACE_BUILD_ID="$SHA" bun surface/check-live.ts
+   ```
+
+The Worker's secrets are set by the operator with `"$W" secret put <NAME> --config
+surface/worker/wrangler.deploy.toml` (each value typed or piped in, never written to a file in the repository),
+once at setup and again when one changes (The Worker's settings, below); the key list is piped from the
+one file: `bun surface/check-keys.ts --line --require-active | "$W" secret put SNAPSHOT_PUBLIC_KEYS --config
+surface/worker/wrangler.deploy.toml`. Never deploy with `--branch` other than `main`: any other branch makes a
+preview deployment (Pages previews, below).
+
+### After a deploy: the live check
+
+`surface/check-live.ts` is read-only: it makes only GET requests, apart from three anonymous POSTs whose
+body no route accepts (`/answers` and `/devices` on the app hostname, `/answers/ack` on the ingest hostname,
+each of which must get Access's refusal with `no-store`), writes nothing, and never reads or sends the
+exporter's credentials. Run it after every deploy:
+
+```sh
+# once per shell, from the operator's own records (none of these is a secret of the exporter's):
+export SURFACE_APP_HOST=<app hostname> SURFACE_INGEST_HOST=<ingest hostname> \
+  SURFACE_OWNER_EMAIL=... SURFACE_ACCESS_TEAM_DOMAIN=https://<team>.cloudflareaccess.com \
+  SURFACE_APP_ACCESS_APP_ID=... SURFACE_INGEST_ACCESS_APP_ID=... SURFACE_EXPORTER_SERVICE_TOKEN_ID=... \
+  SURFACE_WORKERS_SUBDOMAIN=... SURFACE_PAGES_PROJECT=surface SURFACE_CHECK_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=...
+export SURFACE_OWNER_ACCESS_TOKEN="$(cloudflared access token -app=https://<app hostname>)"
+# then, after each deploy, the one line:
+SURFACE_BUILD_ID="$SHA" bun surface/check-live.ts
+```
+
+It prints one plain line per check:
+
+1. the app hostname serves the expected build id (`/build-id.txt`, read through Access with the owner's
+   own short-lived Access token, from `cloudflared access login https://<app hostname>`; it goes to that
+   file and to the digest below, nowhere else); and the owner's GET `/snapshot/digest` there is the
+   Worker's answer (its JSON, `private, no-store`: the digest, or "no snapshot yet"), not Pages' and not
+   the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4);
+2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
+   hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
+   Access and carries `Cache-Control` `no-store`; on the ingest hostname the refusal must be Access's own
+   401 or 403: a 302 to a login page there is reported as wrong (round 1 of pull request 109, item 3: it
+   means the ingest policy's action is Allow, not Service Auth);
+3. the Worker's `workers.dev` host gives no Worker response; the `pages.dev` hosts (round 2 of pull
+   request 109, item 1): the project's production `<project>.pages.dev`, its `main.<project>.pages.dev`
+   alias and a preview alias (`check-live-preview.<project>.pages.dev`), asked anonymously, must each be
+   refused by Access; the app served there is `pages.dev is open`, and any other answer, a 404 included,
+   fails too; and the Worker's two hostname settings, read through the API, are set and name the two
+   hostnames (item 4);
+4. the account's Access applications, read through the Cloudflare API with a read-only token
+   (`SURFACE_CHECK_API_TOKEN`: Access: Apps and Policies, Read, and Workers Scripts, Read, nothing else):
+   exactly one application covers each hostname, the one named, on the whole hostname and never a path;
+   the app hostname's has exactly one policy, Allow, with exactly one include, the owner's email; the
+   ingest hostname's exactly one policy, Service Auth, with exactly one include, the exporter's service
+   token (by its id); no exclude, no require and no other rule in either (round 2 of pull request 109,
+   item 3: anything broader, an email domain, everyone, any valid service token, a second include or
+   policy, fails).
+
+Any failure exits 1, with a last line saying that Cloudflare's dashboard rollback restores the last good
+deployment.
+
+### One-time setup (the owner or Cain, once)
+
+Done by hand in Cloudflare's dashboard, not by code, and nothing in GitHub.
+
+1. **Two API tokens**, kept in the operator's own environment, never in the repository or GitHub. In
+   Cloudflare, My Profile, API Tokens, custom tokens:
+   - `surface deploy`: Account, Workers Scripts: Edit; Account, Cloudflare Pages: Edit; Zone, Workers
+     Routes: Edit and Zone, Zone: Read (the app's zone only). It is `CLOUDFLARE_API_TOKEN` when deploying.
+   - `surface check`: Account, Access: Apps and Policies: Read, and Account, Workers Scripts: Read
+     (to read the Worker's two hostname settings back), nothing else. It is `SURFACE_CHECK_API_TOKEN`
+     for the live check.
+2. **The Pages project.** Workers and Pages, Create, Pages, Upload assets (Direct Upload, no Git
+   connection): name it `surface`, with `main` as its production branch. Upload nothing: the first
+   deploy does.
+3. **The two hostnames.** In the project's Custom domains, add the app hostname (in a zone on the
+   account). For the ingest hostname, add a proxied DNS record in the same zone (`AAAA <ingest
+   hostname> 100::`, proxied): the Worker's route answers on it, nothing else does.
+4. **The exporter's service token.** Zero Trust, Access, Service credentials: create `surface exporter`.
+   Its Client ID and secret go to the Pi with the exporter (`SURFACE_ACCESS_CLIENT_ID`,
+   `SURFACE_ACCESS_CLIENT_SECRET`), never anywhere else; its id is `SURFACE_EXPORTER_SERVICE_TOKEN_ID`
+   for the live check, its Client ID the Worker's `PUBLISHER_CLIENT_ID`.
+5. **The two Access applications**, Zero Trust, Access, Applications, each self-hosted on its whole
+   hostname (no path), each with exactly one policy:
+   - `surface`, on the app hostname: one policy, `owner`, action Allow, include Emails: the owner's
+     address, nothing else (no exclude, no require). Sign-in by one-time PIN, session 30 days.
+   - `surface ingest`, on the ingest hostname: one policy, `exporter`, action **Service Auth** (not Allow),
+     include Service Token: `surface exporter`, nothing else. Service Auth is what lets the exporter
+     through with its service token headers alone: with Allow, Access answers a request without a login
+     session with a 302 to its sign-in page, and the exporter (which can't sign in) never reaches the
+     Worker. The live check reports a 302 to a login page on the ingest hostname as wrong (round 1 of pull
+     request 109, item 3).
+   No other application on either hostname or any path under them. Note both applications' ids (for the
+   live check) and their audience tags: the `surface` application's is the Worker's `APP_ACCESS_AUD`, the
+   `surface ingest` application's its `INGEST_ACCESS_AUD`.
+6. **The `pages.dev` hostnames, production and previews** (round 2 of pull request 109, item 1). The
+   project's production `surface.pages.dev` hostname serves the same app as the app hostname, and every
+   preview deployment gets a `*.surface.pages.dev` hostname of its own. Put the owner-only Access policy on
+   both: in the Pages project, Settings, General, **Enable access policy**; that creates an Access
+   application on `*.surface.pages.dev`. Edit it (Zero Trust, Access, Applications) so it covers
+   `surface.pages.dev` **and** `*.surface.pages.dev`, with one policy, Allow, include Emails: the owner's
+   address, nothing else. Not previews only: the production `pages.dev` hostname must be covered too.
+   Never deploy a branch other than `main` anyway. The live check fails unless the production `pages.dev`
+   hostname and a preview alias both answer with Access.
+7. **The exporter's key.** Make the export key pair on the Pi (`--keygen`), keep the private key there
+   only, and add its `surface.pub.entry` line to `surface/public-keys.txt` by a pull request (the deploy's
+   key step refuses while the file holds no active key). Check with `bun run surface/export --key-match
+   --key <dir>/surface.key --pub surface/public-keys.txt`.
+8. **The first deploy** (Deploy by hand, above): `wrangler deploy` first, then every Worker setting
+   with `wrangler secret put` (The Worker's settings, below), then `wrangler pages deploy`, then the live
+   check. On the Pi, `SURFACE_PUT_HOST` is the ingest hostname and `SURFACE_PUBLISHER_TOKEN` the same
+   long random value as the Worker's `PUBLISHER_TOKEN`.
+
+Afterwards, the owner's own check: open the app hostname in a fresh browser profile, sign in by PIN, and
+the app loads. Then the first upload (below).
+
+### First upload, in order
+
+1. **A synthetic snapshot first.** Upload the synthetic record (made-up rows only), so the Worker holds
+   a synthetic snapshot, never a real one, until the owner has seen it draw. Run it with a copy of the
+   key in a folder of its own (`<dir>/synthetic/surface.key`), so its record of the upload
+   (`surface.last-upload.json`, beside the key) stays apart from the real ones. Its dry run prints the
+   approval flags:
+   `bun run surface/export --record <the synthetic record's checkout> --private-terms surface/export/fixtures/private-terms.txt --config surface/export/fixtures/exporter.json --key <dir>/synthetic/surface.key --dry-run --report <private file>`,
+   then the same with `--put https://<ingest hostname>/snapshot --approved <file> --approve <digest>
+   --first-upload` in place of `--dry-run --report <private file>`; note the snapshot id it prints. (An
+   upload needs a revision, so the synthetic record is a git checkout with an upstream, like
+   `export/fixtures/synthetic` copied into a repository of its own, with the config and terms files it
+   uses committed too.) Then the owner opens the app and sees its rows.
+2. **Dry run on the real record, read by the owner.** On the Pi, with the owner's private terms file
+   and config:
+   `bun run surface/export --record <record> --private-terms <file> --config <file> --key <dir>/surface.key --dry-run --report <private file outside any repository>`.
+   The owner reads the snapshot it prints and the private report file, and adds terms, names, areas and
+   allowed words until nothing on it should stay home and `--strict` passes, committing each change to
+   the config and terms files; then deletes the report file. **Dry-run output, the report file above
+   all, is never relayed anywhere**: no chat, no Discord, no record item, no pull request, no job
+   report, no agent; it is read on the Pi only. Nothing real is uploaded until he says so.
+3. **The first real `--put`**, with the real key folder:
+   `bun run surface/export --record <record> --private-terms <file> --config <file> --key <dir>/surface.key --put https://<ingest hostname>/snapshot --approved <file> --approve <digest> --first-upload --replaces <the synthetic snapshot's id>`,
    with the flags the dry run he read printed, within 24 hours of its `made_at` (after that the approval
-   has expired: dry run again). It first runs `git fetch` in the record checkout (ninth round): if the
-   fetch fails it stops with exit 2, nothing sent (check the Pi's network and the record's remote, then
-   run it again); if the fetch shows the checkout behind its upstream, it stops the same way ("not at
-   its upstream branch's tip": pull, dry run again and read it). It refuses too when the commit of the
-   last stored upload (`surface.last-upload.json` beside the key) is not an ancestor of this one. If
-   anything else changed since the dry run, it stops with exit 2 and nothing sent: dry run again and
-   read it. It prints `200 stored <time> (snapshot <id>)`; then the owner opens the app.
-7. Wire the record keeper to run the exporter with `--put` after each change to the open list (a
-   later change to Cain's App, not this one). Every `--put` needs an approval digest now, so this
-   step needs the owner's decision first on how later uploads are approved.
+   has expired: dry run again). The store holds only the synthetic snapshot, which a first upload may
+   replace only when named. It prints `200 stored <time> (snapshot <id>)`; then the owner opens the app.
+4. Cain's App (0.21.0) runs the exporter unattended after each change to the open list, by the owner's
+   decision of Dec 1 (cain/DOCS.md, The surface feed): a check, then a put of exactly the bytes checked.
 
-**What protects what.** GET `/snapshot` is protected by Access (only the owner's identity gets
-through) and by the Worker's own check of Access's assertion (the owner's email, below); the
-exporter's service token is refused there. The exporter reads only `GET /snapshot/digest`: the
-stored snapshot's digest, `seq`, `commit` and `key_id`, no text. The public
-key gates PUT only: it proves an upload was signed by the exporter's private key, and does nothing
-for who can read.
-
-### Deploy follow-ups
-
-To settle before or during the deploy, beside the checklist above:
-
-- **One public key, checked, and the rotation path.** `--key-match` (step 3) checks the exporter's
-  key is in `surface/public-keys.txt`, the one list the Worker and the app both take theirs from (ninth
-  round), and both verify under the entry a snapshot's signed `key_id` names. To rotate: make the new
-  pair (`--keygen` into a new folder), add its `surface.pub.entry` beside the old key in the file and
-  deploy (the Worker and Pages), check with `--key-match` against the new key, switch the exporter to
-  the new private key and upload, then mark the old entry `:retired` in the file (or remove it), deploy,
-  and delete the old private key. Tests cover each step, including the old key refused once retired or
-  removed.
-- **A stolen key.** Mark its entry `:retired` in `surface/public-keys.txt` and deploy: the Worker refuses its
-  uploads, the app refuses its snapshots, and whatever it stored, however far ahead dated or
-  numbered, is replaced by the next valid upload.
-- **The public key gates PUT only.** Without a usable `SNAPSHOT_PUBLIC_KEYS` (malformed, or no active
-  key) the Worker refuses PUT (500); GET is gated by Access and the owner's email alone. GET serves
-  what it holds; a snapshot held under a key since retired is refused by the app until replaced.
-- **An equal `made_at` is accepted** when neither snapshot carries a revision: a PUT whose `made_at`
-  equals the stored one replaces it; only an older one is 409. With revisions, one snapshot per
-  revision (the store's order, step 4).
-- **workers.dev and previews, on the account.** The `workers_dev` and `preview_urls` checks in CI
-  read only `wrangler.toml`; the smoke test (step 4) checks the live account, where the dashboard
-  can turn either on whatever the file says.
-- **Piece two's writes.** Every write route added in piece two needs a custom header plus an exact
-  `Origin` check, beside Access.
+**What protects what.** GET `/snapshot` is only on the app hostname, protected by its Access application
+(only the owner's identity gets through) and by the Worker's own check of Access's assertion (the owner's
+email, below); the exporter's service token can't pass that application, and the Worker refuses it there
+too. The exporter reaches only the ingest hostname, where the Worker refuses every read of the snapshot;
+it reads back only `GET /snapshot/digest`: the stored snapshot's digest, `seq`, `commit` and `key_id`, no
+text. The public key gates PUT only: it proves an upload was signed by the exporter's private key, and
+does nothing for who can read. The app's static files on the project's `pages.dev` hosts hold no data
+(code and public settings only), and are behind Access as well (One-time setup, step 6); the data is only
+on the Worker's route on the app hostname, behind Access.
 
 ### The Worker's settings
 
-All from Worker variables and secrets; none is in the code.
+All from the Worker's settings; none is in the code. `STORE_NAME`, `APP_ORIGIN` and `INGEST_HOSTNAME`
+are the plain variables, in the deploy file (the two hostnames written by `surface/worker/deploy-config.ts`
+from the same values as the routes; round 2 of pull request 109, item 4); the operator sets every other
+one with `wrangler secret put` (Deploy by hand, above), from his own records, never from a file in the
+repository or GitHub.
 
-- `SNAPSHOT_PUBLIC_KEYS` (variable): the key list (The signature, Key lists): `<key id>:<raw
+- `SNAPSHOT_PUBLIC_KEYS`: the key list (The signature, Key lists): `<key id>:<raw
   base64>` entries, comma-separated, `:retired` after a key that may no longer sign (one active key,
-  except during a rotation). Ninth round: never set by hand or in `wrangler.toml`; the deploy job
-  passes `surface/public-keys.txt`'s list with `--var`.
+  except during a rotation). Never typed or set in `wrangler.toml`: it is piped from
+  `surface/public-keys.txt` (`bun surface/check-keys.ts --line --require-active | wrangler secret put
+  SNAPSHOT_PUBLIC_KEYS`), whenever that file changes.
 - `STORE_NAME` (variable, default `latest`): the store object's name; a new name starts an empty
   store (Recovering, below).
-- `ACCESS_TEAM_DOMAIN` (variable): `https://<team>.cloudflareaccess.com` (given without
+- `ACCESS_TEAM_DOMAIN`:
+  `https://<team>.cloudflareaccess.com` (given without
   `https://`, or with `http://`, it is normalised to that form). The Worker fetches the team's
   signing keys from `<team domain>/cdn-cgi/access/certs` (cached ten minutes) and requires the
   assertion's issuer to be the full https form. A key id the fetched set lacks is remembered for a
   minute and refused with 403 without fetching again, so the key set is fetched at most once a
   minute for unknown keys.
-- `ACCESS_AUD` (variable): the audience tag of the one Access application (comma-separated if
-  more than one).
-- `OWNER_EMAIL` (secret): the one identity whose assertion may GET `/snapshot` (the full body).
-- `PUBLISHER_CLIENT_ID` (secret): the exporter's service token Client ID; Access puts it in the
-  assertion's `common_name` (or, on some assertions, `sub`), and only that may PUT. It (with the
-  publisher header) may also read `GET /snapshot/digest`, and never GET `/snapshot`: its Access
-  policy covers PUT `/snapshot` and the digest route only. The Worker
-  compares whichever is a non-empty string, `common_name` first, in constant time, and refuses
-  with 403 when neither is.
-- `PUBLISHER_TOKEN` (secret): the value `--put` sends in `X-Surface-Publisher` (the exporter's
-  `SURFACE_PUBLISHER_TOKEN`).
+- `APP_ACCESS_AUD`: the `surface` application's audience tag; the only audience taken on the app
+  hostname (round 1 of pull request 109, item 2).
+- `INGEST_ACCESS_AUD`: the `surface ingest` application's audience tag; the only audience taken on the
+  ingest hostname.
+- `OWNER_EMAIL`: the one identity whose assertion may GET `/snapshot` (the full body) and DELETE it, on
+  the app hostname.
+- `PUBLISHER_CLIENT_ID`: the exporter's service token Client ID; Access puts it in the assertion's
+  `common_name`, and only that may PUT (by `common_name` only, never `sub`, and never beside an email), on
+  the ingest hostname. It (with the publisher header) may also read `GET /snapshot/digest` there, and
+  never GET `/snapshot`. The Worker compares the `common_name` in constant time, and refuses with 403 when
+  it is not a non-empty string.
+- `PUBLISHER_TOKEN`: the current exporter secret, the value `--put` sends in `X-Surface-Publisher` (the
+  exporter's `SURFACE_PUBLISHER_TOKEN`). Always accepted.
+- `PUBLISHER_TOKEN_PREVIOUS` (optional) and `EXPORTER_ROTATION`: rotation without an outage (round 1 of
+  pull request 109, item 4). `EXPORTER_ROTATION` is the record of when the previous exporter secret stops
+  being accepted, or `none`. Its end time is set once (pull request 109's follow-up, item 1): the record
+  is written by `bun surface/worker/rotation.ts <end>`, which refuses an end more than 31 days from that
+  moment (or in the past, or malformed) and prints `<written at>/<end>`, two UTC times
+  (`2026-12-01T12:00:00.000Z/2026-12-08T12:00:00.000Z`), to pipe straight into `wrangler secret put
+  EXPORTER_ROTATION`. Never type the record by hand. The Worker always accepts the current secret, and
+  the previous one only until the record's end; the end is judged against the record's own write time,
+  never against the time of a request, so a record whose end was ever more than 31 days after its write
+  is refused for good and a retired secret can't come back as the clock moves on. A record that is
+  missing, `none`, unreadable, dated more than 5 minutes ahead of the Worker's clock, or a bare end time
+  (the earlier form) means there is no previous secret: the previous one is refused and the current one
+  still publishes; nothing ever refuses the current secret. (The Access service token's own client secret
+  rotates in Cloudflare, which keeps the previous client secret working until the end it was given; the
+  Worker doesn't see which one was used.) Rotation, step by step: put the new value as
+  `PUBLISHER_TOKEN`, the old one as `PUBLISHER_TOKEN_PREVIOUS` and the record as `EXPORTER_ROTATION`
+  (`bun surface/worker/rotation.ts 2026-12-08T12:00:00Z | wrangler secret put EXPORTER_ROTATION`; all
+  with `wrangler secret put`); switch the Pi's `SURFACE_PUBLISHER_TOKEN` to the new value; after
+  the end time, `wrangler secret delete PUBLISHER_TOKEN_PREVIOUS` and put `none`.
+- `APP_ORIGIN` (variable, in the deploy file): `https://<app hostname>`: the hostname the owner's routes
+  are taken on, and the one Origin the owner's reset is taken from.
+- `INGEST_HOSTNAME` (variable, in the deploy file): `<ingest hostname>`, lower case: the hostname the
+  exporter's routes are taken on. Never put either with `wrangler secret put`: a secret can't be read
+  back, so the live check would fail.
 
-What it checks:
+
+What it checks. **The identity rules (round 2, fix 7)**, every one read from the verified assertion
+(`Cf-Access-Jwt-Assertion`, checked against the team's certs: its signature, `aud` equal to the
+audience of this hostname's own application, `iss` and `exp`), never from a request header such as
+`Cf-Access-Authenticated-User-Email`, all in one table (`routeAllows`, review round 1 of pull request
+101, item 2): a data route takes only the owner, the assertion's email equal to the owner's address, and
+refuses an assertion with no email (a service token's, whatever its `common_name`) or with a
+`common_name`; the exporter's publish route, PUT `/snapshot`, takes only the exporter's service token by
+its `common_name` (no email) with the publisher header, and its read-back, GET `/snapshot/digest`, the
+owner (app hostname) or the exporter (ingest hostname) the same way; the reset also needs the exact
+`Origin` and its own header; and each hostname takes only its own routes (Access: two hostnames, above).
+No `Access-Control-Allow-*` header is ever sent and OPTIONS answers 405, so another site's page
+can neither make a non-simple request nor read an answer; a cross-site simple request (a form POST) is
+405. Tests cover a forged email header, a service token's assertion on GET and on DELETE, and a
+cross-site simple request.
+
 
 - **GET** needs a valid `Cf-Access-Jwt-Assertion`: signed by one of the team's keys (RS256; eighth
   round: the key is imported only when its JWK says `kty` RSA and `alg` RS256, else 403),
@@ -801,9 +1704,10 @@ What it checks:
   and the right `X-Surface-Publisher` value. It returns only `{digest, seq, commit, key_id}`: the
   stored snapshot's SHA-256 identity, its revision (`null` without one) and its key id, never any
   text or other field; 404 when nothing is stored. Any other method is 405.
-- **PUT** needs the same assertion check with the exporter's client id (`common_name` or `sub`), the right
+- **PUT** needs the same assertion check with the exporter's client id (`common_name` only), the right
   `X-Surface-Publisher` value, a body of at most 512 KiB counted in bytes (else 413), exactly the
-  signed fields and `sig` with version 2, the app and the purpose, a signature that verifies under the
+  signed fields and `sig` with version 4 (or 3, from before the plain lines), each item and theme, or each thread, with exactly its
+  version's fields, the app and the purpose, a signature that verifies under the
   listed entry its signed `key_id` names, that entry not retired (else 403, one message for both since
   the eighth round, so the answer doesn't say which keys still count), a `made_at` no more than 5 minutes ahead of the Worker's clock and no more than 24
   hours behind it (else 400, saying which), and the store's order (above; else 409), that last check
@@ -811,49 +1715,72 @@ What it checks:
   time it received it, and every answer names the snapshot identity it holds (`id`): 200 `{stored,
   id, received_at}` (with `replaced_retired` when it cleared a retired key's snapshot), 200 `{stored,
   id, received_at, already: true}` for the same snapshot again, 409 `{error, id, made_at}`.
-- A Worker with any Access setting blank refuses every GET and PUT with 503, naming the blank
-  setting. A store read or write that
+- **DELETE `/snapshot`** (tenth round, follow-up 1: the owner's reset) needs the same assertion
+  check and the owner's email (the exporter's credentials are refused), an `Origin` header that is
+  exactly `APP_ORIGIN` (`https://<app hostname>`; blank, the app hostname is not served), and `X-Surface-Reset` naming the held snapshot's identity. Under
+  the store's lock the held snapshot is removed only when it is that one: another is 409 naming the
+  one held (a reset never clears a newer snapshot that landed meanwhile), nothing held is 404, and a
+  stored value that doesn't parse is cleared by naming it as 64 zeros. It is the way out of a forged
+  high sequence or a far-ahead `made_at` from a key still active, without a deploy.
+- **The same revision** (follow-up 1): a snapshot at the held one's seq and commit with other bytes
+  is 409, naming whether the policy digest differs (another export policy) or not (only the approved
+  time), with one exception: the held snapshot's key is no longer active and the new one's is
+  (`replaced_retired`). The store itself refuses a candidate whose own key isn't active.
+- A Worker with any Access setting blank refuses every request on a served hostname with 503, naming
+  the blank setting (a blank hostname setting leaves that hostname unserved: 404, and a `SURFACE ALARM`
+  line in the Worker's logs). One whose key list doesn't parse or holds no active key is unhealthy: every route answers
+  503 saying so (tenth round, follow-up 5). A store read or write that
   fails, a stored value that doesn't parse, or signing keys that can't be read return 503, never
-  cached. Every response is `cache-control: no-store`.
+  cached. Every response, data or refusal, is `Cache-Control: private, no-store`, set in one wrapper
+  (`noStore`, review round 1 of pull request 101, item 7) on every answer whatever its status or method
+  (304, 401 and HEAD included, any other value replaced, a throw answered 503), and nowhere else; tested
+  for 200, 304, 401, 403 and HEAD, and under workerd.
 
 It holds no GitHub token and no record access, and has no way into the home network.
 
 ### Recovering a wedged store
 
-If GET or PUT returns 503 saying the stored snapshot is unreadable, start an empty store. (A snapshot
+If GET or PUT returns 503 saying the stored snapshot is unreadable, empty the store. (A snapshot
 from a stolen key, dated or numbered far ahead, needs no new store: retire that key, above. One from
 the exporter's own key with a wrong revision or clock is cleared the same way, by rotating the key,
-or by a new store.) To start an empty store: set the
-Worker variable `STORE_NAME` to a new name (`latest-2`, then `latest-3`, ...) in `wrangler.toml` and
-deploy the Worker, then upload again. The old object is simply no longer read.
+or by emptying the store.) Two ways, both the owner's:
 
-```sh
-cd surface/worker
-bunx wrangler@4.156.2 deploy
-```
+- **The owner's reset** (tenth round): DELETE `/snapshot` from his own signed-in session, with
+  `X-Surface-Reset` naming the held snapshot's identity (the digest route gives it; 64 zeros for a
+  value that doesn't parse) and his own origin. Nothing is deployed.
+- **A new store:** set the Worker variable `STORE_NAME` to a new name (`latest-2`, then `latest-3`,
+  ...) in `wrangler.toml` by a pull request, then deploy the Worker from `main` (Deploy by hand, above)
+  and run the live check. The old object is simply no longer read.
 
 The next PUT stores a fresh snapshot; until then GET answers 404 and the app says no snapshot
 could be read.
 
 ### Runbook (eighth round)
 
-No new routes: each of these uses the key lists, the deploys and the exporter as they are.
+No new routes: each of these uses the key lists, the deploys and the exporter as they are (the tenth
+round's owner reset is one more way out, Recovering above).
 
 **Key compromise** (the exporter's private key, or the machine that holds it, may be in other hands):
 
-1. Make a new key pair on a clean machine: `bun run surface/export --keygen <new dir>`.
+1. Make a new key pair on a clean machine: `bun run surface/export --keygen <new dir>`,
+   and copy `surface.last-upload.json` beside it (it holds no secret).
 2. Retire the old key in the key list (ninth round: one file, `surface/public-keys.txt`, which the
    Worker's `SNAPSHOT_PUBLIC_KEYS` and the app's `EXPO_PUBLIC_SURFACE_PUBLIC_KEY` both come from):
    change the old entry to `<old id>:<old key>:retired` and add the new entry, by a pull request. Check
    with `--key-match --key <new dir>/surface.key --pub surface/public-keys.txt` (exit 0).
-3. Redeploy the Worker and Pages (Deploy, above: a push to `main` with the deploy jobs on), so both
+3. Put the new list as the Worker's `SNAPSHOT_PUBLIC_KEYS` and redeploy Pages from `main` (Deploy by
+   hand, above), so both
    refuse the old key: the Worker answers its uploads 403, the app refuses its snapshots.
 4. Publish a replacement snapshot with the new key: a dry run with `--key <new dir>/surface.key
    --report <private file>`, read it, then `--put` with its approval. The Worker replaces whatever the old key wrote, however far
    ahead it is dated or numbered (`replaced_retired`).
 5. If the upload credentials may be out too, rotate them as well: a new Access service token
-   (`SURFACE_ACCESS_CLIENT_ID`, `SURFACE_ACCESS_CLIENT_SECRET`, and the Worker's `PUBLISHER_CLIENT_ID`)
-   and a new `PUBLISHER_TOKEN` (`SURFACE_PUBLISHER_TOKEN` on the exporter's side).
+   (`SURFACE_ACCESS_CLIENT_ID` and `SURFACE_ACCESS_CLIENT_SECRET` on the Pi, the `exporter` policy
+   naming it, and the Worker's `PUBLISHER_CLIENT_ID`) and a new publisher value (`SURFACE_PUBLISHER_TOKEN`
+   on the Pi, the Worker's `PUBLISHER_TOKEN`), each put with `wrangler secret put`. After a compromise
+   the old publisher value must stop at once: put `EXPORTER_ROTATION` `none` and delete
+   `PUBLISHER_TOKEN_PREVIOUS`, so no previous value is accepted (an ordinary rotation keeps it for a
+   window instead: The Worker's settings, above).
 
 **Replay of a captured snapshot into an emptied store.** A signed snapshot is not secret (the owner's
 GET returns it), and it still verifies after the store is emptied (a new `STORE_NAME`), so whoever
@@ -871,9 +1798,8 @@ the replacement (`replaced_retired`); and a captured snapshot replayed into an e
 credentials (403), as a day-old capture (400), and after a fresh upload (409).
 
 **An unreadable stored snapshot** (GET or PUT answers 503 "the stored snapshot is unreadable"): reset
-the store by starting an empty one, as in Recovering a wedged store above: set `STORE_NAME` to a new
-name in `wrangler.toml` and deploy (`cd surface/worker && bunx wrangler@4.156.2 deploy`, or the deploy
-job from `main`). Wrangler has no command that clears one Durable Object's storage in place; the new
+the store as in Recovering a wedged store above: the owner's reset naming 64 zeros, or `STORE_NAME` set
+to a new name in `wrangler.toml` and the Worker deployed from `main`. Wrangler has no command that clears one Durable Object's storage in place; the new
 name is the reset (the old object is never read again). Deleting every object of the class is a
 migration (`deleted_classes`) and is not needed here. The next valid upload fills the new store; until
 then GET answers 404.

@@ -4,7 +4,8 @@
 // bun run surface/export --record <record checkout> --private-terms <file> --dry-run [--config <file>]
 // bun run surface/export --record ... --key <private key PEM> --put <url> [--out <file>] [--strict]
 //   (the Access and publisher values come from SURFACE_ACCESS_CLIENT_ID, SURFACE_ACCESS_CLIENT_SECRET
-//   and SURFACE_PUBLISHER_TOKEN, never from flags or files; the URL's host must be SURFACE_PUT_HOST)
+//   and SURFACE_PUBLISHER_TOKEN, never from flags or files; the URL's host must be SURFACE_PUT_HOST,
+//   the ingest hostname)
 // bun run surface/export --record ... --dry-run [--key <private key PEM>] [--report [<file>]]
 //   (the private word list goes to <file>, mode 0600, outside any git work tree; with --key it prints
 //   the approval digest --put needs)
@@ -21,29 +22,37 @@ import { createPublicKey, randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
 import { isIsoTime, isRevision, signedBytes } from "../shared/canonical";
 import { keyList, verifyVerdict, type KeyEntry } from "../shared/snapshot";
+import { DOWNGRADE, REFUSED_409, REFUSED_DOWNGRADE } from "../shared/v5";
+import { DOWNGRADE_V6 } from "../shared/v6";
 import {
-  buildSnapshot,
+  buildSnapshotForSigning,
   configProblem,
+  DOWNGRADE_V7,
   diskSource,
   fetchUpstream,
   isAncestor,
   treeSource,
   fold,
-  gateForSigning,
+  gateBuiltForSigning,
   keyId,
   keyIdOfPrivate,
   leftoverPlace,
   makeKeyPair,
   makePolicy,
   NAME_WORDS,
+  parseRowSeen,
+  parseWaiting,
+  type WaitingInput,
   privateKey,
   rawPublicKey,
   recordRevision,
+  revisionStill,
+  rowSeenText,
   signGated,
   snapshotIdOf,
   strictProblems,
   withKeyId,
-  type Built,
+  type BuiltV4,
   type ExporterConfig,
   type LeftoverAt,
 } from "./lib";
@@ -62,7 +71,8 @@ export const DEFAULT_REPORT = "surface-dry-run.private.txt";
 
 // The upload's three values, each from the environment only.
 export const PUT_ENV = ["SURFACE_ACCESS_CLIENT_ID", "SURFACE_ACCESS_CLIENT_SECRET", "SURFACE_PUBLISHER_TOKEN"] as const;
-// The one host --put may send to, from the environment.
+// The one host --put may send to, from the environment: the ingest hostname (surface/README.md, Access),
+// never the app's. A setting, not written in the code.
 export const PUT_HOST_ENV = "SURFACE_PUT_HOST";
 export const REDIRECTED = "Access redirected: the service token or its Service Auth policy is wrong";
 // How much of the Worker's message is printed.
@@ -79,19 +89,35 @@ export const RECONCILE_TRIES = 3;
 export const EXIT_PREFLIGHT = 2;
 export const EXIT_REJECTED = 1;
 export const EXIT_UNKNOWN = 3;
+// Tenth round (follow-up 8): an outcome the read-back settled as not this snapshot: the store answered,
+// and what it holds is another snapshot (or none). Distinct from 3, where even the read-back failed.
+export const EXIT_UNRESOLVED = 4;
+// Cain 0.27.1: the unattended check's own refusal, these bytes can't be uploaded, and only that: rows the policy
+// blocks (a row warning, a word --strict refuses) or the gate's refusal (an oversize line among them). The feed waits for
+// the record's next change on this code alone. No approval for any other reason (no signing key, no report, no record
+// revision, an input that changed while it was read) is exit 1, and a crash (exit 1 from the handler below), a usage,
+// config, key or report error (2) or anything else is the machine, not the record: the feed retries those.
+export const EXIT_DRY_REFUSED = 5;
 
 const USAGE = `usage:
   bun run surface/export --record <record checkout> --private-terms <file> --out <file> --key <private key PEM>
       [--config <exporter config JSON>] [--strict] [--made-at <time>]
   bun run surface/export --record <record checkout> --private-terms <file> --key <private key PEM> --put <url>
-      --approved <signed-bytes file> --approve <digest> [--out <file>] [--config <exporter config JSON>]
-      (with SURFACE_PUT_HOST, SURFACE_ACCESS_CLIENT_ID, SURFACE_ACCESS_CLIENT_SECRET and
+      --approved <signed-bytes file> --approve <digest> [--first-upload [--replaces <digest>]] [--out <file>]
+      [--config <exporter config JSON>]
+      (--first-upload only when this machine has no surface.last-upload.json beside the key and the store
+      holds nothing, or only the one snapshot --replaces names)
+      (with SURFACE_PUT_HOST (the ingest hostname), SURFACE_ACCESS_CLIENT_ID, SURFACE_ACCESS_CLIENT_SECRET and
       SURFACE_PUBLISHER_TOKEN set; --put implies --strict; the file and digest are the dry run's,
       the time is the file's own made_at, and an approval is good for 24 hours)
   bun run surface/export --record <record checkout> --private-terms <file> --dry-run [--config <file>] [--strict]
       [--key <private key PEM> --report [<file>]]   (prints the approval --put needs)
       [--report [<file>]]   (the private word list, mode 0600, outside any git work tree; without a
       file, ~/${DEFAULT_REPORT}; without --report, counts only)
+  bun run surface/export ... --unattended (with --dry-run --key --report, or --put --approved --approve)
+      [--added-terms <file>] [--history-reset]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
+      [--waiting <file>]   (Cain's App's feed: what waits on his tap in Discord; builds version 5, or version 6
+      when the file carries the link's site file as its "site" field; README, Needs you)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
   bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
   bun run surface/export --keygen <dir>`;
@@ -144,12 +170,14 @@ const oneLine = (s: string) => s.replace(/[\p{C}]+/gu, " ").replace(/\s+/g, " ")
 // What came of one upload. preflight: refused here, nothing sent. rejected: the server answered
 // and refused it (a 4xx, or a redirect from Access). stored: the server answered 2xx with this
 // snapshot's identity. unknown: no answer, a 5xx, an answer that can't be read, or a 2xx naming
-// another identity; the snapshot may or may not be stored.
+// another identity; the snapshot may or may not be stored. unresolved (tenth round): an unknown
+// outcome the read-back answered, finding another snapshot (or none) held.
 export type UploadOutcome =
   | { kind: "preflight"; reason: string }
   | { kind: "rejected"; status: number; message: string; held?: string }
   | { kind: "stored"; status: number; message: string; id: string }
-  | { kind: "unknown"; why: string };
+  | { kind: "unknown"; why: string; status?: number }
+  | { kind: "unresolved"; why: string };
 
 // The uploader's own checks on the body, before anything is sent: its size, and that it verifies
 // under its own key with its own identity. Returns a reason, or null.
@@ -190,7 +218,7 @@ async function putOnce(url: string, body: string, id: string, io: IO): Promise<U
   try {
     text = await res.text();
   } catch {
-    return { kind: "unknown", why: `${res.status}, and the answer was cut off` };
+    return { kind: "unknown", why: `${res.status}, and the answer was cut off`, status: res.status };
   }
   let message = "";
   let gotId: string | undefined;
@@ -202,7 +230,7 @@ async function putOnce(url: string, body: string, id: string, io: IO): Promise<U
     }
   } catch {}
   message = oneLine(message);
-  if (res.status >= 500) return { kind: "unknown", why: `${res.status}${message ? " " + message : ""}` };
+  if (res.status >= 500) return { kind: "unknown", why: `${res.status}${message ? " " + message : ""}`, status: res.status };
   if (res.status >= 200 && res.status < 300) {
     if (gotId === id) return { kind: "stored", status: res.status, message, id };
     return { kind: "unknown", why: `${res.status}, but the answer names another snapshot` };
@@ -217,11 +245,46 @@ export function digestUrl(url: string): string {
   return u.toString();
 }
 
-// Ninth round, review round 1: the stored snapshot's digest read back through the Worker's digest
-// route (GET /snapshot/digest, with the same Access service token and publisher header a PUT sends;
-// the full body stays the owner's), compared with this snapshot's. True when it is this snapshot,
-// false when it is another (or none is held), null when the read fails or its answer can't be read.
-export async function readBack(url: string, id: string, io: IO): Promise<boolean | null> {
+// The digest route's answer, parsed against its exact schema (tenth round, follow-up 8): exactly the
+// keys digest, seq, commit and key_id; digest 64 lower-case hex digits; seq and commit both null, or a
+// whole number from 1 and a full commit hash; key_id 16 hex digits; at most DIGEST_BODY_MAX bytes.
+// Anything else is null (the read failed).
+export const DIGEST_KEYS = ["commit", "digest", "key_id", "seq"] as const;
+export const DIGEST_BODY_MAX = 512;
+export interface HeldDigest {
+  digest: string;
+  seq: number | null;
+  commit: string | null;
+  key_id: string;
+}
+export function parseDigest(text: string): HeldDigest | null {
+  if (new TextEncoder().encode(text).byteLength > DIGEST_BODY_MAX) return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v) || Object.getPrototypeOf(v) !== Object.prototype) return null;
+  const keys = Object.keys(v).sort();
+  if (keys.length !== DIGEST_KEYS.length || keys.some((k, i) => k !== DIGEST_KEYS[i])) return null;
+  const d = v as Record<string, unknown>;
+  if (typeof d.digest !== "string" || !/^[0-9a-f]{64}$/.test(d.digest)) return null;
+  if (typeof d.key_id !== "string" || !/^[0-9a-f]{16}$/.test(d.key_id)) return null;
+  const bothNull = d.seq === null && d.commit === null;
+  const bothSet =
+    typeof d.seq === "number" && Number.isSafeInteger(d.seq) && d.seq >= 1 &&
+    typeof d.commit === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(d.commit);
+  if (!bothNull && !bothSet) return null;
+  return { digest: d.digest, seq: d.seq as number | null, commit: d.commit as string | null, key_id: d.key_id };
+}
+
+// What the store holds, read through the Worker's digest route (GET /snapshot/digest, with the same
+// Access service token and publisher header a PUT sends; the full body stays the owner's): nothing
+// (404), a digest (200 with the exact schema), or failed (anything else: no answer, a redirect, another
+// status, an answer outside the schema).
+export type Held = { kind: "empty" } | { kind: "held"; held: HeldDigest } | { kind: "failed"; why: string };
+export async function readHeld(url: string, io: IO): Promise<Held> {
   let res: Response;
   try {
     res = await io.fetch(digestUrl(url), {
@@ -234,19 +297,29 @@ export async function readBack(url: string, id: string, io: IO): Promise<boolean
       },
     });
   } catch {
-    return null;
+    return { kind: "failed", why: "no answer" };
   }
-  if (res.status === 404) return false;
-  if (res.status !== 200 || res.redirected || res.type === "opaqueredirect") return null;
+  if (res.redirected || res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) return { kind: "failed", why: "Access redirected" };
+  if (res.status === 404) return { kind: "empty" };
+  if (res.status !== 200) return { kind: "failed", why: `status ${res.status}` };
+  let text: string;
   try {
-    const held = JSON.parse(await res.text());
-    if (!held || typeof held !== "object" || Array.isArray(held)) return null;
-    const digest = (held as { digest?: unknown }).digest;
-    if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) return null;
-    return digest === id;
+    text = await res.text();
   } catch {
-    return null;
+    return { kind: "failed", why: "the answer was cut off" };
   }
+  const held = parseDigest(text);
+  return held ? { kind: "held", held } : { kind: "failed", why: "an answer outside the digest route's schema" };
+}
+
+// Ninth round, review round 1: the stored snapshot's digest read back, compared with this snapshot's.
+// True when it is this snapshot, false when it is another (or none is held), null when the read fails
+// or its answer is outside the schema.
+export async function readBack(url: string, id: string, io: IO): Promise<boolean | null> {
+  const h = await readHeld(url, io);
+  if (h.kind === "empty") return false;
+  if (h.kind === "failed") return null;
+  return h.held.digest === id;
 }
 
 // Uploads, and on an unknown outcome (a lost response) reconciles by the signed identity: the same
@@ -258,12 +331,26 @@ export async function readBack(url: string, id: string, io: IO): Promise<boolean
 // the stored snapshot's digest back (readBack, the digest route): equal to this one is "already stored", exit 0; only
 // another digest, or a read that fails, leaves it unresolved. Prints one line per try and a last line
 // naming the outcome.
-export async function upload(url: string, body: string, id: string, io: IO): Promise<UploadOutcome> {
+export async function upload(url: string, body: string, id: string, io: IO, failures: PushFailures = memoryFailures()): Promise<UploadOutcome> {
   const u = new URL(url);
   const where = `PUT ${u.origin}${u.pathname}`;
   const sleep = io.sleep ?? defaultIO.sleep!;
   let out: UploadOutcome = { kind: "unknown", why: "not sent" };
   let unresolved = false;
+  let alerted = false;
+  // Round 2 of pull request 109, item 4: every push that isn't a 2xx is logged with its status, and the
+  // count of failed pushes in a row (kept beside the key, across runs) gives one clear line at 3.
+  const failed = (o: UploadOutcome) => {
+    const status = o.kind === "rejected" ? o.status : o.kind === "unknown" ? o.status : undefined;
+    console.error(`${where}: push failed: ${status === undefined ? "no answer" : `status ${status}`}`);
+    const n = failures.add();
+    if (n >= PUSH_FAILURES_ALERT && !alerted) {
+      alerted = true;
+      console.error(
+        `upload: ${n} pushes in a row have failed (the last: ${status === undefined ? "no answer" : `status ${status}`}): nothing is reaching the surface. Check the ingest hostname (SURFACE_PUT_HOST), the service token and the publisher secret, and the Worker's settings with the live check (surface/README.md, After a deploy).`,
+      );
+    }
+  };
   for (let i = 0; i < RECONCILE_TRIES; i++) {
     if (i > 0) {
       console.error(`${where}: the outcome is unknown; reconciling by sending the same signed snapshot again (${i + 1} of ${RECONCILE_TRIES})`);
@@ -271,48 +358,96 @@ export async function upload(url: string, body: string, id: string, io: IO): Pro
     }
     out = await putOnce(url, body, id, io);
     if (out.kind === "rejected" && out.status === 409 && out.held === id) {
+      failures.reset();
       console.log(`${where}: 409, naming this snapshot as the one held (snapshot ${id})`);
       return { kind: "stored", status: 409, message: out.message, id };
     }
     if (out.kind === "stored") {
+      failures.reset();
       console.log(`${where}: ${out.status}${out.message ? " " + out.message : ""} (snapshot ${id})`);
       return out;
     }
+    // A 2xx naming another snapshot is not a failed push (it answered); anything else is.
+    if (!(out.kind === "unknown" && out.status !== undefined && out.status >= 200 && out.status < 300)) failed(out);
     if (out.kind === "rejected") {
       console.error(`${where}: ${out.status}${out.message ? " " + out.message : ""}`);
-      if (unresolved) {
-        const back = await settle(url, id, io);
-        if (back) return back;
-        console.error(
-          `upload: unknown remote outcome: the first attempt's outcome is unresolved (it may have been stored before this refusal, and the read-back didn't find it held); snapshot ${id} may or may not have been stored.`,
-        );
-        return { kind: "unknown", why: `the first attempt's outcome is unresolved; a later try was refused (${out.status})` };
-      }
+      // Round 2 of review: a 409 in a fixed form the Cain App's feed reads (shared/v5.ts): the Worker's
+      // DOWNGRADE (or its version 6 twin) by name, any other with the Worker's own words (one line, cut at MESSAGE_MAX).
+      if (out.status === 409) console.error(out.message === oneLine(DOWNGRADE) || out.message === oneLine(DOWNGRADE_V6) || out.message === oneLine(DOWNGRADE_V7) ? REFUSED_DOWNGRADE : `${REFUSED_409}${out.message || "(no reason given)"}`);
+      if (unresolved) return settle(url, id, io, `the first attempt's outcome is unresolved, a later try was refused (${out.status})`);
       console.error(`upload: server rejection; nothing stored.`);
       return out;
     }
     unresolved = true;
     console.error(`${where}: ${out.kind === "unknown" ? out.why : "no outcome"}`);
   }
-  const back = await settle(url, id, io);
-  if (back) return back;
-  console.error(
-    `upload: unknown remote outcome: snapshot ${id} may or may not be stored. Run the same export again later; it reconciles by this identity.`,
-  );
-  return out;
+  return settle(url, id, io, "every try's outcome was unknown");
 }
 
-// The read-back after an unresolved outcome: "already stored" when the held snapshot is this one,
-// else null (the caller reports it unresolved), naming what the read found.
-async function settle(url: string, id: string, io: IO): Promise<UploadOutcome | null> {
+// The count of failed pushes in a row (round 2 of pull request 109, item 4). On the exporter's machine it
+// is kept in a file beside the key (surface.push-failures.json, mode 0600), so it carries across runs; a
+// stored push sets it back to 0. A file that can't be read counts from 0; one that can't be written
+// leaves this run's count in memory.
+export const PUSH_FAILURES = "surface.push-failures.json";
+export const PUSH_FAILURES_ALERT = 3;
+// The open rows' Who and Waits for as last seen (lib.ts seeRow; Dec 4, round 2): the exporter's own
+// state, beside the key with the two files above (mode 0600), read and rewritten by every run with
+// --key. Digests and times only, never a cell's text. A file that can't be read is lost state: every
+// row is a first sighting, which makes nothing stale; one that can't be written is noted, nothing more.
+export const ROW_SEEN = "surface.row-seen.json";
+export const rowSeenFile = (key: string) => join(dirname(resolve(key)), ROW_SEEN);
+export interface PushFailures {
+  add(): number;
+  reset(): void;
+}
+export function memoryFailures(start = 0): PushFailures {
+  let n = start;
+  return { add: () => ++n, reset: () => void (n = 0) };
+}
+export function fileFailures(file: string): PushFailures {
+  let n = 0;
+  try {
+    const v = JSON.parse(readFileSync(file, "utf8")).count;
+    if (Number.isSafeInteger(v) && v > 0) n = v;
+  } catch {}
+  const save = () => {
+    try {
+      renameOver(writeTemp(file, JSON.stringify({ count: n, at: new Date().toISOString() }) + "\n", 0o600), file);
+    } catch {}
+  };
+  return {
+    add: () => (n++, save(), n),
+    reset: () => {
+      if (n === 0 && !existsSync(file)) return;
+      n = 0;
+      save();
+    },
+  };
+}
+
+// The read-back after an unresolved outcome (tenth round, follow-up 8: three distinct ends, each
+// logged): "already stored" (exit 0) when the held snapshot is this one; unresolved (exit 4) when the
+// store answered with another snapshot, or none; unknown (exit 3) when the read-back failed too.
+async function settle(url: string, id: string, io: IO, why: string): Promise<UploadOutcome> {
   const u = new URL(digestUrl(url));
-  const back = await readBack(url, id, io);
-  if (back === true) {
+  const h = await readHeld(url, io);
+  if (h.kind === "held" && h.held.digest === id) {
     console.log(`GET ${u.origin}${u.pathname}: the stored snapshot read back is this one: already stored (snapshot ${id})`);
     return { kind: "stored", status: 200, message: "already stored", id };
   }
-  console.error(`GET ${u.origin}${u.pathname}: ${back === false ? "the stored snapshot read back is another one" : "the read-back failed"}`);
-  return null;
+  if (h.kind === "failed") {
+    console.error(`GET ${u.origin}${u.pathname}: the read-back failed (${h.why})`);
+    console.error(
+      `upload: unknown remote outcome (exit ${EXIT_UNKNOWN}): ${why}, and the read-back failed; snapshot ${id} may or may not be stored. Run the same export again later; it reconciles by this identity.`,
+    );
+    return { kind: "unknown", why: `${why}; the read-back failed` };
+  }
+  const found = h.kind === "empty" ? "nothing is stored" : "the stored snapshot read back is another one";
+  console.error(`GET ${u.origin}${u.pathname}: ${found}`);
+  console.error(
+    `upload: unresolved after the read-back (exit ${EXIT_UNRESOLVED}): ${why}, and ${found}; snapshot ${id} is not the one held. Run the dry run again and read it before another upload.`,
+  );
+  return { kind: "unresolved", why: `${why}; ${found}` };
 }
 
 // A flag's value, or undefined when the flag is missing; "" when it is there with no value.
@@ -353,13 +488,37 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   const out = arg(args, "--out");
   const key = arg(args, "--key");
   const termsFile = arg(args, "--private-terms");
+  // The assistant's added terms (Cain 0.21.0): their own file, plain terms only (lib.ts parseAddedTerms).
+  const addedFile = flagValue(args, "--added-terms");
   const configFile = arg(args, "--config");
+  // Cain 0.27.0: the link's open asks and cards, as the feed hands them in (lib.ts parseWaiting): read once,
+  // refused whole when malformed; with it the snapshot is version 5. Cain 0.28.0: with a "site" field in it too
+  // (the link's site file, lib.ts parseSite), version 6, with the enrollment waiting on his tap signed in it. Cain
+  // 0.29.0: with the site file's sealed talk set, version 7.
+  const waitingFile = flagValue(args, "--waiting");
   const putUrl = arg(args, "--put");
   const dryRun = args.includes("--dry-run");
   const reportFlag = flagValue(args, "--report");
   const madeAtFlag = flagValue(args, "--made-at");
   const approve = flagValue(args, "--approve");
   const approvedFile = flagValue(args, "--approved");
+  const firstUpload = args.includes("--first-upload");
+  // Unattended (Cain 0.21.0, the owner's decision of Dec 1: no approval per upload): his App's feed. With
+  // --dry-run it is the check: a row holding a word off the lists is left out instead of the snapshot
+  // refused, one counts line goes to stderr, the report holds only the left-out rows' words, and it fails
+  // unless the bytes can be uploaded. With --put it signs and sends exactly the bytes a check approved
+  // (--approved and --approve, as attended); with no last upload recorded here only into an empty store,
+  // and --history-reset (the feed saw the last uploaded commit gone) skips the ancestry check once.
+  const unattended = args.includes("--unattended");
+  if (unattended && (!configFile || !termsFile || firstUpload || args.includes("--made-at") || (!dryRun && !args.includes("--put"))))
+    return (console.error("--unattended goes with --dry-run or --put, needs --config and --private-terms, and takes no --first-upload or --made-at; nothing sent."), 2);
+  const fresh = firstUpload || (unattended && !!key && !existsSync(lastUploadFile(key)));
+  if (firstUpload && !args.includes("--put")) return (console.error("--first-upload goes only with --put; nothing written.\n" + USAGE), 2);
+  // With --first-upload, the one snapshot the store may hold instead of nothing, named by its identity
+  // (the synthetic snapshot the setup uploaded; surface/README.md, Deploy).
+  const replaces = flagValue(args, "--replaces");
+  if (replaces !== undefined && (!firstUpload || !/^[0-9a-f]{64}$/.test(replaces)))
+    return (console.error("--replaces <digest> goes only with --first-upload, and names one snapshot's identity; nothing written.\n" + USAGE), 2);
   if (reportFlag !== undefined && !dryRun) return (console.error("--report goes only with --dry-run; nothing written.\n" + USAGE), 2);
   // --put implies --strict: nothing leaves with a malformed row, a capitalised word or an unknown word left.
   const strict = args.includes("--strict") || args.includes("--put");
@@ -414,12 +573,16 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // no terms, and nothing is written or printed.
   if (!termsFile) return (console.error("--private-terms <file> is required; nothing written.\n" + USAGE), 2);
   if (!existsSync(termsFile)) return (console.error(`${termsFile}: no such private terms file; nothing written.`), 2);
+  if (addedFile !== undefined && (!addedFile || !existsSync(addedFile)))
+    return (console.error(`${addedFile || "--added-terms"}: no such added terms file; nothing written.`), 2);
   // The config fails closed too: it must parse, name the owner and carry `names`.
   let config: unknown = {};
+  let configText: string | undefined;
   if (configFile) {
     if (!existsSync(configFile)) return (console.error(`${configFile}: no such config file; nothing written.`), 2);
     try {
-      config = JSON.parse(readFileSync(configFile, "utf8"));
+      configText = readFileSync(configFile, "utf8");
+      config = JSON.parse(configText);
     } catch {
       return (console.error(`${configFile}: not valid JSON; nothing written.`), 2);
     }
@@ -427,11 +590,25 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   const problem = configProblem(config, io.env);
   if (problem) return (console.error(`${problem}; nothing written.`), 2);
   let policy;
+  // Each input is read once: the policy is made from these texts, and the revision's policy digest is
+  // of these same bytes (follow-up 6).
+  const termsText = readFileSync(termsFile, "utf8");
+  let addedText: string | undefined;
   try {
-    policy = makePolicy(readFileSync(termsFile, "utf8"), config as ExporterConfig, io.env);
+    addedText = addedFile ? readFileSync(addedFile, "utf8") : undefined;
+    policy = makePolicy(termsText, config as ExporterConfig, io.env, addedText);
   } catch (e) {
     console.error(`${e instanceof Error ? e.message : String(e)}; nothing written.`);
     return 2;
+  }
+  let waiting: WaitingInput | null = null;
+  if (waitingFile !== undefined) {
+    try {
+      if (!waitingFile) throw new Error("--waiting needs a file");
+      waiting = parseWaiting(readFileSync(waitingFile, "utf8"));
+    } catch (e) {
+      return (console.error(`${e instanceof Error && /waiting/.test(e.message) ? e.message : "the waiting file could not be read"}; nothing written.`), 2);
+    }
   }
   let signingKey;
   if (key) {
@@ -447,9 +624,8 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   let fetched: string | null = null;
   if (putUrl || dryRun) fetched = fetchUpstream(record);
   if (fetched && putUrl) return (console.error(`--put: ${fetched}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
-  const rev = fetched
-    ? { revision: null, why: fetched }
-    : recordRevision(record, { config: configFile, terms: termsFile, env: io.env });
+  const inputs = { config: configFile, terms: termsFile, configText, termsText, added: addedFile, addedText, env: io.env };
+  const rev = fetched ? { revision: null, why: fetched } : recordRevision(record, inputs);
   io.afterRevision?.();
   if (!rev.revision && putUrl) {
     // The Worker refuses a snapshot without a revision once it holds one, and orders by revision: an
@@ -461,7 +637,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // Ninth round: the trusted machine keeps the last stored upload's commit; this one must descend
   // from it (a rewritten history, or a checkout on another line, is refused before anything is sent).
   if (putUrl && rev.revision) {
-    const last = lastUploadProblem(lastUploadFile(key!), record, rev.revision.commit);
+    const last = unattended && args.includes("--history-reset") ? null : lastUploadProblem(lastUploadFile(key!), record, rev.revision.commit, fresh);
     if (last) return (console.error(`--put: ${last}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
   }
   // The whole pipeline runs before anything is printed, written or sent. A signed revision's files
@@ -469,14 +645,37 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   let built;
   try {
     const source = rev.revision ? treeSource(record, rev.revision.commit) : diskSource(record);
-    built = buildSnapshot(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source);
+    // Version 4: the plain lines (state/surface.md). Unattended changes nothing here any more: the plain
+    // lines skip the word lists, so no row is left out for a word.
+    let seenText: string | undefined;
+    try {
+      seenText = key ? readFileSync(rowSeenFile(key), "utf8") : undefined;
+    } catch {}
+    // Fix round 2 of 0.27.6: the signing path's builder, the only source of a fixed notice line: it reads the link's own
+    // records at their fixed path, root's (lib.ts buildSnapshotForSigning, link-records.ts); no flag or IO field names
+    // them, and nothing here hands it a kind.
+    built = buildSnapshotForSigning(record, policy, madeAt ? new Date(madeAt) : new Date(), rev.revision, source, key ? parseRowSeen(seenText) : null, waiting);
   } catch (e) {
     // Never the record's text: only our own message about its shape, or that it couldn't be read.
     const msg = e instanceof Error ? e.message : String(e);
-    const own = /^PENDING\.md has no open table/.test(msg) ? msg : "the record could not be read (state/PENDING.md, state/holds.json or a note)";
+    const own = /^(?:PENDING\.md has no open table|state\/surface\.md has no table)/.test(msg)
+      ? msg
+      : "the record could not be read (state/PENDING.md, state/surface.md, state/holds.json or a note)";
     console.error(`${own}; nothing written.`);
     return 1;
   }
+  if (key && built.seen) {
+    try {
+      renameOver(writeTemp(rowSeenFile(key), rowSeenText(built.seen), 0o600), rowSeenFile(key));
+    } catch {
+      console.error(`note: ${rowSeenFile(key)} could not be written; a later edit to a row's Who or Waits for may not make its line stale.`);
+    }
+  }
+  // Follow-up 6: everything is read; the revision is checked again (the same commit, sequence and policy
+  // digest), so an input that changed while it was read means no upload and no approval.
+  const still = rev.revision ? revisionStill(record, rev.revision, inputs) : null;
+  if (still && putUrl) return (console.error(`--put: ${still}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
+  if (still) console.error(`note: ${still}; there is no approval for these bytes.`);
   const s = built.snapshot;
   const problems = strictProblems(built);
   if (strict && (problems.warnings.length || problems.leftovers.length || problems.unknown.length)) {
@@ -495,28 +694,35 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // The run-time gate, without signing: the plain copy with the key id (a placeholder without --key),
   // checked as signing checks it. Its refusal names the path only.
   const kid = signingKey ? keyIdOfPrivate(signingKey) : "0".repeat(16);
-  let gated: ReturnType<typeof gateForSigning> | null = null;
+  let gated: ReturnType<typeof gateBuiltForSigning> | null = null;
   let gateRefusal: string | null = null;
   try {
-    gated = gateForSigning(s, kid, policy);
+    // Cain 0.27.6: the trusted path, so a fixed notice line passes only for the row buildSnapshotForSigning itself
+    // recorded as that kind (lib.ts gateBuiltForSigning).
+    gated = gateBuiltForSigning(s, kid, policy);
   } catch (e) {
     gateRefusal = e instanceof Error ? e.message : String(e);
   }
   if (dryRun) {
     // For the owner to read before the first upload: exactly what would be signed.
     console.log(JSON.stringify(signingKey ? withKeyId(s, kid) : s, null, 2));
-    console.error(`Dry run: ${s.threads.length} threads, ${s.excluded_rows} rows left out, ${s.skipped_rows} skipped. Nothing written.`);
-    // Per area, the config's areas list being the primary control on what an area may be.
-    console.error(`Dry run, threads per area: ${areaLine(built)}.`);
     console.error(
-      `Dry run: ${built.leftovers.length} capitalised word(s) replaced, ${built.unknowns.length} lower-case or uncased word(s) not in the word list.`,
+      `Dry run: ${s.items.length} items (${built.stale} stale), ${built.themed} counted by theme, ${s.excluded_rows} rows left out, ${s.skipped_rows} skipped, ${s.unwritten_rows} with no line in state/surface.md yet. Nothing written.`,
     );
+    console.error(`Dry run, items per area: ${areaLine(built)}.`);
+    if (s.version === 5 || s.version === 6 || s.version === 7) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} held by the filter (${built.waitingGeneric ?? 0} of them shown only as "a question waits"), ${s.waiting_more} more counted only.`);
+    if ((s.version === 6 || s.version === 7) && built.site)
+      console.error(
+        `Dry run: ${built.site.offers} answerable from the site, ${built.site.offersHeld.length} offers left off; ${s.answers.length} settled answers (${built.site.whysHeld} with the reason held); ${s.devices.length} devices (${built.site.devicesHeld} left out for their label). ${s.pending ? "One enrollment" : "No enrollment"} waiting on his tap.`,
+      );
+    if (s.version === 7 && built.site?.talk)
+      console.error(`Dry run: the sealed conversation from the site, ${built.site.talk.entries} entries (${built.site.talk.dropped} oldest left off for size), copied as sealed.`);
     if (gateRefusal) console.error(`Dry run: the gate would refuse to sign: ${gateRefusal}.`);
     // The approval: the signed-bytes file and the SHA-256 of exactly those canonical signed bytes, only
     // when they can be uploaded (a key, a record revision, the gate passes, nothing fails --strict,
     // which --put implies) and there is a report to write the file beside.
     const uploadable =
-      !!signingKey && !!gated && !!rev.revision && !problems.warnings.length && !problems.leftovers.length && !problems.unknown.length;
+      !!signingKey && !!gated && !!rev.revision && !still && !problems.warnings.length && !problems.leftovers.length && !problems.unknown.length;
     const signedText = uploadable && gated && report ? new TextDecoder().decode(signedBytes(gated)) : null;
     const approval = signedText && gated && report ? approvalLine(signedBytesFile(resolvedTarget(report)), snapshotIdOf(gated)) : null;
     // The words themselves never go to stderr or stdout: only to a private file, on request; beside
@@ -524,7 +730,8 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     if (report) {
       const bytesFile = signedBytesFile(report);
       try {
-        writePrivate(report, reportText(built, approval, signedText ? bytesFile : null));
+        const words = unattended ? { ...built, leftovers: built.dropped.leftovers, unknowns: built.dropped.unknowns, nameLike: built.dropped.nameLike } : built;
+        writePrivate(report, reportText(words, approval, signedText ? bytesFile : null, unattended ? built.prints : null));
         if (signedText) writePrivate(bytesFile, signedText);
       } catch {
         console.error(`${report}: the private report could not be written; nothing written.`);
@@ -538,9 +745,23 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     }
     if (approval) console.error(`Dry run: to upload exactly these bytes once you have read them (within 24 hours), add: ${approval}`);
     else if (!signingKey) console.error("Dry run: no approval digest without --key (the signed bytes hold the key id).");
-    else if (!rev.revision) console.error("Dry run: no approval digest: there is no record revision, so --put would refuse these bytes.");
+    else if (!rev.revision || still) console.error("Dry run: no approval digest: there is no record revision, so --put would refuse these bytes.");
     else if (!uploadable) console.error("Dry run: no approval digest: these bytes can't be uploaded (the gate or --strict refuses them).");
     else console.error("Dry run: no approval digest without --report: the approval is of the signed-bytes file written beside the report.");
+    if (unattended) {
+      const { term, word } = built.leftOut;
+      // Version 4: up is every row on the surface, an item or a theme count; other is the rest left out
+      // (the private marker, a skipped row, a row with no line yet). No row is left out for a word, and
+      // none passes by the vocabulary or the allow list: those counts are 0.
+      const up = s.items.length + built.themed;
+      const left = s.excluded_rows + s.skipped_rows + s.unwritten_rows;
+      console.error(`unattended: ${up + left} in, ${term} term, ${word} word, ${left - term - word} other, ${up} up, ${built.vocabOnly} by the vocabulary, ${built.allowSaved} by the allow list.`);
+      // Review round 1 of 0.27.1: 5 only when these bytes themselves are refused and nothing of the machine stands in
+      // the way of an approval; with a key, a report and a revision missing, fixing them is what lets it through.
+      const bytesRefused = !gated || !!problems.warnings.length || !!problems.leftovers.length || !!problems.unknown.length;
+      const machineOk = !!signingKey && !!report && !!rev.revision && !still;
+      return approval ? 0 : bytesRefused && machineOk ? EXIT_DRY_REFUSED : 1;
+    }
     return 0;
   }
   if (built.leftovers.length)
@@ -578,12 +799,25 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       console.error(`--put: ${pre}; upload: preflight rejection, nothing sent.`);
       return EXIT_PREFLIGHT;
     }
-    const result = await upload(putUrl, body, identity, io);
+    // Follow-up 4: a first upload from this machine goes only into an empty store, read first through
+    // the digest route; anything held, or a read that fails, stops it with nothing sent.
+    if (fresh) {
+      const h = await readHeld(putUrl, io);
+      if (h.kind !== "empty" && !(h.kind === "held" && replaces && h.held.digest === replaces)) {
+        console.error(
+          `--put --first-upload: ${h.kind === "held" ? `the store already holds a snapshot${replaces ? " other than the one --replaces names" : ""}` : `the store could not be read (${h.why})`}; a first upload goes only into an empty store, or over the one snapshot --replaces names (surface/README.md, the publish runbook). Upload: preflight rejection, nothing sent.`,
+        );
+        return EXIT_PREFLIGHT;
+      }
+    }
+    const result = await upload(putUrl, body, identity, io, fileFailures(join(dirname(resolve(key!)), PUSH_FAILURES)));
     if (result.kind === "rejected") return EXIT_REJECTED;
+    if (result.kind === "unresolved") return EXIT_UNRESOLVED;
     if (result.kind !== "stored") return EXIT_UNKNOWN;
     // Kept on this (the trusted) machine: the next upload must descend from this commit.
     if (rev.revision) {
       try {
+        // Written on every stored outcome, the read-back's "already stored" included.
         writeLastUpload(lastUploadFile(key!), { commit: rev.revision.commit, seq: rev.revision.seq, id: identity });
       } catch {
         console.error(`note: ${lastUploadFile(key!)} could not be written; the next --put will refuse until it can be.`);
@@ -592,7 +826,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   }
   if (out) {
     writeWhole(out, body);
-    console.log(`Wrote ${snapshot.threads.length} threads to ${out} (${s.excluded_rows} left out, ${s.skipped_rows} skipped).`);
+    console.log(`Wrote ${s.items.length} items to ${out} (${s.excluded_rows} left out, ${s.skipped_rows} skipped, ${s.unwritten_rows} with no line yet).`);
   }
   return 0;
 }
@@ -635,16 +869,22 @@ export interface LastUpload {
   at: string;
 }
 // Refuses when the last stored upload's commit is not an ancestor of (or the same as) this one, or its
-// record can't be read. No file: the first upload from this machine.
-export function lastUploadProblem(file: string, record: string, commit: string): string | null {
-  if (!existsSync(file)) return null;
+// record can't be read. Tenth round (follow-up 4): no file is refused too, unless the run says
+// --first-upload (and then the store must be empty, checked before sending); --first-upload with a
+// file there is refused.
+export function lastUploadProblem(file: string, record: string, commit: string, firstUpload = false): string | null {
+  if (!existsSync(file))
+    return firstUpload
+      ? null
+      : `${file}, the last upload's record, is missing: a first upload from this machine needs --first-upload, and goes only into an empty store`;
+  if (firstUpload) return `--first-upload, but ${file} records an earlier upload from this machine`;
   let last: Partial<LastUpload>;
   try {
     last = JSON.parse(readFileSync(file, "utf8"));
   } catch {
     return `${file}, the last upload's record, can't be read (fix or remove it by hand once you know why)`;
   }
-  if (!last || !isRevision({ seq: last.seq, commit: last.commit }))
+  if (!last || !isRevision({ seq: last.seq, commit: last.commit, policy: "0".repeat(64) }))
     return `${file}, the last upload's record, doesn't hold a commit (fix or remove it by hand once you know why)`;
   if (!isAncestor(record, last.commit!, commit))
     return `the last uploaded record commit (${last.commit!.slice(0, 12)}) is not an ancestor of this one (${commit.slice(0, 12)}): the record's history was rewritten, or this checkout is on another line or behind; see the publish runbook`;
@@ -710,8 +950,8 @@ export function insideGitWorkTree(path: string): boolean {
 // whose SHA-256 is the approval digest.
 export const signedBytesFile = (report: string) => `${report}.signed.json`;
 
-// "surface 2, garden 1, other 5": the exported threads per area.
-export function areaLine(b: Built): string {
+// "dock 5, farm 2, home 1": the exported items per area, by name.
+export function areaLine(b: Pick<BuiltV4, "areas">): string {
   const parts = Object.entries(b.areas)
     .sort(([a], [b2]) => (a === "other" ? 1 : b2 === "other" ? -1 : a.localeCompare(b2)))
     .map(([a, n]) => `${a} ${n}`);
@@ -730,7 +970,14 @@ export function suggestion(l: LeftoverAt, capitalised: boolean): string {
 
 // The dry run's private report: the warning line, the approval flags, then every strict failure with
 // its place, field and word and a suggested line, then the name-like words.
-export function reportText(b: Built, approval: string | null = null, bytesFile: string | null = null): string {
+export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
+// Cain 0.29.1: the stable digests of the rows the filter left out or skipped, and of the rows up (lib.ts rowIdPrint),
+// for the feed's carried approval (a row held back by the approved upload never goes up on a code change alone).
+export const HELD_PRINTS = "held row digests (rows left out or skipped): ";
+export const UP_PRINTS = "up row digests (every row up): ";
+// Review round 2: how many held rows have no stable id, so the feed never rests a carry on their raw-line digests.
+export const HELD_NO_ID = "held rows with no stable id: ";
+export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows" | "linkRecords" | "site" | "heldPrints" | "upPrints" | "heldNoId">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
   const lines = [PRIVATE_REPORT, ""];
   lines.push(
     approval
@@ -738,7 +985,7 @@ export function reportText(b: Built, approval: string | null = null, bytesFile: 
       : "no approval digest (no --key, or the gate or --strict refuses these bytes)",
   );
   if (bytesFile) lines.push(`the exact signed bytes (the approval digest is their SHA-256): ${bytesFile}`);
-  lines.push("", `threads per area: ${areaLine(b)}`, "");
+  lines.push("", `items per area: ${areaLine(b)}`, "");
   const total = b.warnings.length + b.leftovers.length + b.unknowns.length;
   lines.push(`strict failures: ${total} (each fails --strict and --put; an unknown word also stops the signer)`, "");
   lines.push("row warnings (fix the row in the record):");
@@ -749,6 +996,25 @@ export function reportText(b: Built, approval: string | null = null, bytesFile: 
   for (const l of b.unknowns) lines.push(`${l.where}: ${l.field}: ${l.word}`, `  suggest: ${suggestion(l, false)}`);
   lines.push("", "lower-case words that are also names (name-words.txt [common]; not a failure):");
   for (const l of b.nameLike) lines.push(`${l.where}: ${l.field}: ${l.word}`);
+  // Version 5 (round 1 of review): each live text the filter held, as left-out rows are listed here: its
+  // Discord message, the rule, and the text on one line (sent only as "A question waits in Discord").
+  if (b.waitingHeldRows?.length) {
+    // Cain 0.28.2: a row the link's records give a card kind shows that kind's plain line instead, named here.
+    lines.push("", "live texts held (each shown on the site as its card's plain line where the link's records give one, else the generic line, with its link):");
+    for (const h of b.waitingHeldRows)
+      lines.push(`message ${h.message}: ${h.why}: ${h.text === null ? "(no text)" : JSON.stringify(h.text.replace(/\s+/g, " ").trim().slice(0, 600))}${h.line ? ` (shown as: ${h.line})` : ""}`);
+  }
+  // Fix round 2 of 0.27.6: what the signing path's reader of the link's records gave: why it refused them (every notice
+  // row then shows the generic line), or the open notices it read.
+  if (b.linkRecords) lines.push("", `the link's records of its notices and cards: ${b.linkRecords}`);
+  // Version 6: each answer offer left off its row (the row shows, without buttons), with why.
+  if (b.site?.offersHeld.length) {
+    lines.push("", "answer offers left off (each row shown without its buttons):");
+    for (const h of b.site.offersHeld) lines.push(`message ${h.message}: ${h.why}`);
+  }
+  // Unattended (Cain 0.24.0): the digests of the rows up only through the large word list or the allow list.
+  if (prints) lines.push("", `${ROW_PRINTS}${prints.join(" ")}`);
+  if (prints && b.heldPrints && b.upPrints) lines.push(`${HELD_PRINTS}${b.heldPrints.join(" ")}`, `${UP_PRINTS}${b.upPrints.join(" ")}`, ...(b.heldNoId === undefined ? [] : [`${HELD_NO_ID}${b.heldNoId}`]));
   return lines.join("\n") + "\n";
 }
 

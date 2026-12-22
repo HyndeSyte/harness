@@ -1,0 +1,120 @@
+# Words that are also given names or surnames (surface/README.md, the proper-noun gate). None of them
+# is on the bundled common-words list: a capitalised one is gated like any name, at a sentence start or
+# not. One or more a line, lower case; `#` for a note line. Two sections:
+#
+# [names]   words whose lower-case use is a name too (a lower-case one is an unknown word);
+# [common]  ordinary English words that are also names: gated when capitalised, known in lower case
+#           ("the build will run" passes; "Will brings the drill" is gated). The dry run's private
+#           report lists each lower-case one it saw, for the owner to read.
+#
+# The [common] section holds the hand list's ordinary words and every word of common-words.txt found in
+# the bundled name lists (names/surnames.txt, Census 2000 surnames with at least 2,000 bearers, and
+# names/given-names.txt, SSA given names that reached 1 in 20,000 births in some year), and the words of
+# the SCOWL lists behind vocabulary.txt found in those name lists (its own rule, at its block). A test fails if
+# common-words.txt and those lists share a word, or this file and common-words.txt do. Months and
+# weekdays stand only next to a number or a date, whatever this file says.
+
+[names]
+abby barb bea belle billy bob bobby chamberlain chip chris christian devine dick dix don doug earl
+fletcher gail hank harry howard jean jenny jerry jim jimmy jo joe kay lee les mabel mac mae marge
+mel mike mo molly moore nash nat ned nick parsons patsy queenie roger scott shelly sonny stu sue
+taylor ted terry tom tony troy val walt wes
+
+[common]
+# found in the bundled name lists (seventh round)
+an back begin book box call cancel carry check clear close cover do early few fix go hand hang he
+her just less list lock look more new pack pick plant read ring say see sell six so still till to
+via wait walk wash work you
+# the hand list's ordinary words
+amber angel april art august autumn bacon baker banks barber bell berry best bill bird bishop black
+blue bond bones booth bowman brewer bridge brook brooks brown buck bud bush butcher butler candy
+carol carpenter carter cash castle chance chandler chase cherry church clark clay cliff coach cook
+cooper crane cross crystal daisy dale dancer dawn day dean destiny dolly dot drew dyer easter eve
+faith fern field fields fish fisher flora ford forest foster fox frank french friend frost fuller
+gardener gates gene gentle ginger glen gold golden good goodman grace grant gray green grey gross
+guy hall hammer hart hawk hay hazel heather hill holder holly honey hood hope horn house hunt hunter
+iris ivy jack jade jay jewel joy judge june keen king kit knight lamb lance lane laurel law lily
+little long love lucky major march mark marsh mart mason max may melody mercy merry miller monday
+moon morning moss newman north oak olive opal page park parker pat patience pearl peg penny pepper
+person pierce pike pip piper pope poppy porter post potter power price prince quick rain ray red
+reed reeve rice rich rider rivers rob robin rock rocky rod root rose rosemary ruby rush rusty sage
+salt sandy savage sharp shepherd short silver singer sky small smith snow spring stamp steel
+sterling stone strong summer summers sun sunday sunny swan swift tad temple thursday tiny trinity
+tuesday turner victor violet wade walker wall ward warren waters weaver webb west wheeler white wild
+will willow winter wise wolf wood woods wren young
+# SCOWL words found in the bundled name lists (Cain 0.21.0, with vocabulary.txt): every one of sizes
+# 10 and 20 and every size 35 one that is a surname only, but ken, chuck and cam
+# (tools/build-vocabulary.ts prints them)
+abate able ace akin alas albino alley ally alpha alter anger angle apple arch arena arenas arias
+armour arms ash askew atlas author baby backer bade badger bale bales balk ball bandy bang bangs
+banister bank banker banner banning bard bare barefoot barge bark barley barrette barrier barter
+bash bass bath battle battles bay bays beach beagle beam bean bear beard beaver beavers beech beer
+beers bellows belt bench bender bent bias bible bigger bills binder birch bitter blades bland blank
+blanks blazer blessing bliss blizzard block blood bloom blow blunt board bolt bonds bone bonnet boon
+boos boots border borders boring born borne boss bottoms bounds bourgeois bowler bowling brace brain
+brake branch brand brasher brass bravo bray brazier breed breeding breeze brew brick bridges bright
+brim brink broach broom brothers browning brunette brush buckles buff bull bump bunch bunker burden
+burger burner burns burrow burrows bury buss butt butters button butts buzzard bye cable cadet cage
+camp camper cane canning canon canter cap cape capers captain card cardinal carrier carrion case
+caster cater cavalier cave center centers chalk chambers champagne champion chancellor chapel
+charity cheek cheeks chestnut chew chi chick child choice chow clack clapper cleaver click cloud
+clover clutter coats coffee coffin coil coke colon combs comfort cone confer constant converse cooks
+cool cope copper cordon core cork corn corner corpus corral cotton couch council countryman counts
+court cousin cousins covert coward cox craft cram crank creed creek crew crews crisp crochet crook
+crooks crouch crow crown cruise crumb cuff cull cumming curl current curry cutter cutting daily dam
+dame dance dare dark darling dart dash deal deans dear dearth deck deeds deem deer delay delta dent
+deters dew dial dice dill dills ditto divine doctor dodge doe dole dollar domino dowdy downing downs
+dragon drain dresser driver drown drum dry dryer duck duff dukes dull dusty duty dye eager eagle
+earls east easterly eaves echo edge elms emit ensign era essence evens fair fairy falcon fall falls
+fan fang fanning farmer fast fate favors fears feather feathers fed fee fell feller fellows felt
+felts fender ferry fetter fetters files finch fine finger flake fleck fleet flick flint flock flood
+flower flowers fly folk folks force fore foreman fort forte fortune fountain frame franks fray free
+freed freer freeze fried fries fry fudge furlong gable gales gall gallant gamble gaunt gay gear
+general gent gentile gentry gill gist given givens gladden glass glaze goad goldsmith gong goodnight
+gore gouge governor gram grams grand grass gravel gravely graver graves grays greening grieve grill
+grim grimes groom grooms grove groves grow guess guest guild gum gunning ha hack hacker hackney
+haddock haggard hail hair hales hallmark halter ham hamlet hammers hammock handler handy harbour
+hard harden harder hardy hare haring harm harmony harms harness harp harsh hash hasty hatch havens
+hawks hays hazard head heady heal heaps heard heater heaven heckler hedge hedges held helm helms
+hence herald herd heron herring hicks high highland hillier hills hilt hinds hitch ho hoard hobby
+hock hocking holiday holler hone hook hooks hoops hopper hose hover huff hug hull humble hung hurdle
+hurt husband ice infant irons jacks jester job jolly journey jump jumper junior jury justice keel
+keeling keels keener key keys kinder kindle kindred kiss kitchen kitchens kite knoll knuckles lack
+lady lain lair lake lakes lamp land lander large lark lash lavender lawless laws lawyer lax lay
+layman leach leader leaf league leak lease ledger leech leek lemon lemons lent leopard lesser lever
+liberty lieu light likens line liner lines lingo link linker lint lively llamas locker lodge loop
+loose lopes lord lore lovely loving low lower loyal luck lung lutes lynch lyric ma maiden main mains
+majors male mallard man manes manning manor maple maples mar marble mares marine marker marks marrow
+marry mars mash mask mass mast master masters matte matter mattes maul mayor maze meadows means
+media medley meek meeker merchant messenger messier messing miles mill milliner million mines mink
+minor miracle mire mix moats mock moles money monk monks moor moose motley mount mountain mounts
+mower muck mull munch muse music nail nation nations nay neighbors nettles newcomer nice nicely
+nickel nickels nicks nightingale noble nobles noon northern null nurse nutting oaks ogle oh oral
+orange orchard organ outlaw overly pace packer paddock pagan painter pair pal palm palomino pan pang
+papa paradise pare parent parish parks parsley parson partridge pass pastor patch peace peach
+peacock peak peck peek peel peer pence peoples peppers persons peters petty phoenix piccolo pickle
+pier pilgrim pillow pine pinion pink pipes pitcher place plank plaster player plaza pleasant plum
+plumb pointer poling polite polo pond ponder pool poor porch port pound pounds powers pray precious
+press pride priest prior proper pulley puma putt queen quirk race rains rainwater rakes ram range
+ranger rank rash reader reading ready real ream reams reason record rector reel register rein render
+revels richer riddle rife riles rink ripple riser river roach robins rode roll roller rolling roman
+roof rook rooks rosier rounds rouse row royal rudder ruddy rude ruder rue ruff rule rushing rust rye
+sack sacks sager said sailor saint sale sales salmon salmons salter sample samples sand sands
+saucier scales scarlet scurry seal seals seaman sears self sellers sells senior session sessions
+settle settles severance shade shaver shavers shear shears sheets sheikh shell sheriff shields shin
+shine shirk shiver shivers shock shook shore shores shorter shorts shoulders showers shows shuck shy
+sickles sides silk sill sills silvers simmers sin sincere sine sing sink sister sites skipper slack
+slate slaughter slay sleeper sly smalls smart smock smothers snider snipes soles son song south
+southern spade sparks sparrow speaks spear spears speck speed spell speller spies spikes spires
+spoon spray springs sprinkle spry squires stabler stack stacks stage stair stamps staples star stark
+states stern sterner stickler stiff stiller stock stocking stocks stokes stoops storey stork storm
+storms story stout straight strain strait strand strange straw street strode struck stuck stump
+styles sultan sung sunshine super surface swallow sweat sweet sweeten swindle swisher sword swords
+tab tally tan tang tank tart tarter tea teeter teeters teller tester thatcher thorn thrash thrift
+tiger ting tingle tinker toll tomes ton tong topping tower towers town towns toy trace trader trail
+trainer treasure treat trim trimmer troupe trout true trump trusty tuck tufts tutor tweed tyre
+unique unknown urban usher utter valley van veal vest vice victory vigil vine vines vineyard virgin
+vital waddle wager wagers wages waiters waits wake walling walls waltz wan wanner warden watts way
+wear weathers wedge weed weeks weight welling welter western wheat whittle wick wicker wicks wilder
+wilds wills wilt wind wine wines wing wink winner winters wisdom wiser withers won woo wooden
+woodland word workman works worth worthy yap yawn yen younger

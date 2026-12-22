@@ -1,7 +1,7 @@
 // A fake Discord, record and clock around Cain's link (link/core.ts), for the tests.
 import { generateKeyPairSync, sign as edSign } from "node:crypto";
 import { emptyState, Link, type Pull, State } from "../rootfs/opt/cain/link/core";
-import { ACTIONS_APP, type Facts, type Landed } from "../rootfs/opt/cain/link/merge";
+import { ACTIONS_APP, type Facts, type Landed, type OnlyMain } from "../rootfs/opt/cain/link/merge";
 import type { Reviewed } from "../rootfs/opt/cain/reviewed";
 import { makeToken } from "../rootfs/opt/cain/ship-token";
 
@@ -37,13 +37,15 @@ export function keeperHolds(holds: Record<string, { holder: string; branches?: s
 }
 
 export function rig(opts: { paired?: string; now?: number; pending?: string | null; holds?: string | null; noKey?: boolean;
-    noDeployKey?: boolean; facts?: boolean; keyCheck?: boolean; factsMs?: number; gateWatch?: (pr: string) => string[] | { unknown: string } | { owed: string };
-    gateHead?: (pr: string, ms: number) => Promise<string | { unknown: string }> } = {}) {
+    noDeployKey?: boolean; facts?: boolean; keyCheck?: boolean; factsMs?: number; onlyMain?: boolean; gateWatch?: (pr: string) => string[] | { unknown: string } | { owed: string };
+    gateHead?: (pr: string, ms: number) => Promise<string | { unknown: string }>; extra?: Record<string, unknown> } = {}) {
   let state: State = emptyState();
   // GitHub, as the link's landings see it (merge.ts is tested on its own).
   const github = {
     main: [] as string[],                          // heads landed in main
-    landings: [] as { pr: string; head: string }[],
+    landings: [] as { pr: string; head: string; reviewed?: string }[],
+    // 0.19.6: what git's reading of a head that only adds main to its reviewed head answers (with onlyMain); null: no answer.
+    onlyMain: { result: "yes" } as OnlyMain | null,
     answers: [] as Landed[],                       // what the next landings answer; none left: it lands
     facts: null as Facts | null,
     key: "known" as "known" | "refused" | "host key" | null,   // what GitHub says to the deploy key
@@ -88,12 +90,23 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   const gate = { posts: false, history: false, identity: false };
   const waiting: (() => void)[] = [];
   const beyond = new Set<string>();              // on Discord, but further back than the look over his DM goes
-  const spy = { onCall: null as null | ((method: string, path: string) => void) };   // runs as each call reaches Discord
+  // Runs as each call reaches Discord; a promise it returns holds that call there until it settles (Cain 0.34.1: real overlap).
+  // onAnswer runs once Discord has answered, before the answer reaches the link (a promise holds it there): an answer
+  // that is late, as Discord had it when it answered.
+  const spy = { onCall: null as null | ((method: string, path: string) => void | Promise<unknown>),
+    onAnswer: null as null | ((method: string, path: string) => void | Promise<unknown>) };
   let seq = 0, lastId = "", tapped = "";
   const snowflake = (at = t.now) => String(((BigInt(at) - 1420070400000n) << 22n) + BigInt(++seq));
   const rest = async (method: string, path: string, body?: any, auth = true) => {
+    const out = await answer(method, path, body, auth);
+    const late = spy.onAnswer?.(method, path);
+    if (late) await late;
+    return out;
+  };
+  const answer = async (method: string, path: string, body?: any, auth = true) => {
     calls.push({ method, path, body: copy(body), auth });
-    spy.onCall?.(method, path);
+    const held = spy.onCall?.(method, path);
+    if (held) await held;
     for (const f of failing) if (path.startsWith(f) || `${method} ${path}`.startsWith(f)) throw new Error("discord 500: unavailable");
     for (const f of refusing) if (path.startsWith(f) || `${method} ${path}`.startsWith(f)) throw new Error("discord 403: Missing Access");
     for (const f of limited) if (path.startsWith(f) || `${method} ${path}`.startsWith(f)) throw new Error("discord 429: You are being rate limited.");
@@ -143,6 +156,12 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
       if (body.content !== undefined || discord.marksButtonEdits) m.edited_timestamp = new Date(t.now).toISOString();
       return copy(m);
     }
+    // A deferred tap's update: the interaction's original response is the tapped message (0.28.0 review round 2).
+    if (method === "PATCH" && /^\/webhooks\/[^/]+\/[^/]+\/messages\/@original$/.test(path) && posted[tapped]) {
+      if (body?.content !== undefined) posted[tapped].content = body.content;
+      if (body?.components !== undefined) posted[tapped].components = body.components;
+      return copy(posted[tapped]);
+    }
     if (method === "POST" && path.startsWith("/interactions/")) {
       if (hang.interactions) return new Promise(() => {});
       if (refuseFlag.readOnly && body?.data?.flags !== undefined && (body.data.flags & ~(4 | 64 | 4096 | 32768))) throw new Error("discord 400: Invalid Form Body (fields: data.flags)");
@@ -165,8 +184,8 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
       write: (stopped: boolean, at: number) => { stop.stopped = stopped; stop.at = at; },
     },
     signShip: opts.noKey ? undefined : (claim: any) => makeToken(claim, (d) => edSign(null, d, SHIP_KEYS.privateKey)),
-    land: opts.noDeployKey ? undefined : async (l: { pr: string; head: string; stopped: () => boolean }): Promise<Landed> => {
-      github.landings.push({ pr: l.pr, head: l.head });
+    land: opts.noDeployKey ? undefined : async (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean }): Promise<Landed> => {
+      github.landings.push({ pr: l.pr, head: l.head, ...(l.reviewed ? { reviewed: l.reviewed } : {}) });
       if (github.hold) await new Promise<void>((ok) => landWaiting.push(ok));
       const next = github.answers.shift();
       if (next) { if (next.ok) github.main.push(l.head); return next; }
@@ -182,12 +201,14 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
     gateWatch: opts.gateWatch ?? ((pr: string) => (github.watched[pr] ? [github.watched[pr]] : [])),
     ...(opts.gateHead ? { gateHead: opts.gateHead } : {}),
     factsMs: opts.factsMs ?? 50,
+    ...(opts.onlyMain ? { onlyMain: async (pr: string, reviewed: string, head: string) => { github.asked.push(`only main ${reviewed} ${head}`); return copy(github.onlyMain); } } : {}),
     reviewed: () => (reviews.list ? copy(reviews.list) : null),
     keyKnown: opts.keyCheck ? async () => { github.keyAsked++; return github.key; } : undefined,
     report: (x: any) => { reports.push(copy(x)); },
     transcripts: () => sent,
     writeReplay: (x: any) => { replays.push(copy(x)); return "/data/work/gate-replay.json"; },
     replayPauseMs: 0,
+    ...(opts.extra ?? {}),                           // 0.28.0: press, siteEnroll, siteHoldMs and the like
   };
   let link = new Link(deps);
   const tap = (msg: any, custom_id: string, over: any = {}) => {
@@ -197,7 +218,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
   };
   // Dane's own message in the DM, optionally a Discord reply to one of the bot's.
   const his = (content: string, replyTo?: string) => {
-    const msg = { id: snowflake(), content, components: [], author: { id: OWNER },
+    const msg = { id: snowflake(), content, components: [], author: { id: OWNER }, timestamp: new Date(t.now).toISOString(),
       ...(replyTo ? { message_reference: { type: 0, message_id: replyTo, channel_id: DM } } : {}) };
     posted[msg.id] = msg;
     return msg;

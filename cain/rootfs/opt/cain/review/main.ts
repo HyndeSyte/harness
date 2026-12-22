@@ -2,7 +2,7 @@
 // run script, like the record keeper. Its keys come from the add-on's options in
 // its own environment only; they are read once, removed from the environment, and
 // never printed. Codex (the OpenAI seat) gets an environment with none of them.
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { pinSocket } from "../pinned.ts";
 import { readStop } from "../stop.ts";
 import { configFromEnv } from "./config.ts";
@@ -10,9 +10,9 @@ import { Runner, type RunnerDeps } from "./runner.ts";
 import { selfCheck } from "../capfiles.ts";
 import { claudeSeat } from "./seats/claude.ts";
 import { geminiSeat } from "./seats/gemini.ts";
-import { codexSeat, codexSignedIn } from "./seats/openai.ts";
+import { codexSeat } from "./seats/openai.ts";
 import { perplexitySeat } from "./seats/perplexity.ts";
-import { CodexLogin, handle } from "./signin.ts";
+import { CodexLogin, handle, openaiUnavailable } from "./signin.ts";
 
 const log = (m: string) => console.log(`[review] ${m}`);
 
@@ -34,10 +34,15 @@ if (import.meta.main) {
   if (keys.anthropic) seats.claude = claudeSeat({ key: keys.anthropic, model: cfg.models.claude, selftestModel: "claude-haiku-5-5",
     version: env.ANTHROPIC_VERSION_HEADER || undefined });
 
+  // The sign-in page and the openai seat's availability read the same standing (Cain 0.19.6): a
+  // sign-in whose last run or status check failed on its sign-in counts as signed out, not as on.
+  const login = new CodexLogin({ home: codexHome, health: () => {
+    try { return JSON.parse(readFileSync(cfg.healthFile, "utf8"))?.openai; } catch { return undefined; }
+  } });
   const runner = new Runner(cfg, {
     seats, log,
     stopped: () => readStop().stopped,
-    unavailable: (s) => (s === "openai" && !codexSignedIn(codexHome) ? { kind: "unconfigured", detail: "Codex isn't signed in to ChatGPT yet" } : null),
+    unavailable: (s) => (s === "openai" ? openaiUnavailable(login) : null),
   });
   log(`seats: ${(["openai", "gemini", "perplexity", "claude"] as const).map((s) => `${s} ${runner.unavailable(s) ? "off" : "on"}`).join(", ")}`);
   // The Reviewed lines, rebuilt from the queue: a restart loses none (../reviewed.ts).
@@ -51,7 +56,6 @@ if (import.meta.main) {
   // The ChatGPT sign-in page, reached as <Cain page>/codex through nginx. On a unix socket
   // only nginx's workers and root can open (C1): a TCP port could be taken by Cain's user while
   // this restarts, and a page of his would be served in the panel as this one.
-  const login = new CodexLogin({ home: codexHome });
   try {
     const sock = env.REVIEW_SOCK ?? "/run/cain-web/upstream/codex.sock";
     if (env.REVIEW_PORT) Bun.serve({ hostname: "127.0.0.1", port: Number(env.REVIEW_PORT), fetch: (req) => handle(req, login) });

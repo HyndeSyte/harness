@@ -83,7 +83,7 @@ class Param:
             if not isinstance(value, list):
                 raise ParamError(f"{name}: list required")
             if self.maximum is not None and len(value) > self.maximum:
-                raise ChangeRefusal("that's too many changes for one message. Send them in parts")
+                raise ChangeRefusal(too_many_words(len(value), self.maximum))
             return value
         raise ParamError(f"{name}: unknown param kind {self.kind}")
 
@@ -204,6 +204,13 @@ def _family_shape(p: dict) -> str | None:
 
 _CHANGE_KEYS = frozenset({"calendar", "op", "title", "dates", "start", "end", "days", "until", "location"})
 _DAY_NAMES = re.compile(r"(?:MO|TU|WE|TH|FR|SA|SU)(?:,(?:MO|TU|WE|TH|FR|SA|SU)){0,6}")
+# Harness 0.25.0: which of its own school-run blocks a rule-based removal keeps (remove_runs's days): "dropoff" or
+# "pickup", each alone (every one of that kind) or with a day of the week ("pickup:FR", Friday pickups).
+_KEEP_ONE = r"(?:dropoff|pickup)(?::(?:MO|TU|WE|TH|FR|SA|SU))?"
+KEEP_RUNS = re.compile(_KEEP_ONE + r"(?:," + _KEEP_ONE + r"){0,15}")
+# Harness 0.26.0: his standing school-runs rule (school_rule.py), set by a rule change with kind "runs": which runs the
+# sync puts on his Gmail calendar ahead, in KEEP_RUNS's grammar, or "both" or "none".
+RUNS_RULE = re.compile(r"both|none|" + KEEP_RUNS.pattern)
 
 
 def _change_date(text: str) -> bool:
@@ -234,7 +241,7 @@ def _one_change(c: Any) -> None:
     if c["calendar"] not in ("family", "gmail"):
         raise ParamError("a change names an unknown calendar")
     op = c["op"]
-    if op not in ("remove", "end_series", "move", "add", "add_series", "rule"):
+    if op not in ("remove", "remove_runs", "end_series", "move", "add", "add_series", "rule"):
         raise ParamError("a change has an unknown op")
     for text in (c["title"], c["location"]):
         if len(text) > 200 or not _plain_text(text):
@@ -242,6 +249,13 @@ def _one_change(c: Any) -> None:
                                 "is too long")
     if not _visible(c["title"]):
         raise ChangeRefusal("which event isn't clear")
+    if op == "rule" and c.get("kind") == "runs":
+        # 0.26.0: which school runs go on his Gmail calendar ahead (school_rule.py). No dates, no calendar write.
+        if c["calendar"] != "gmail" or not RUNS_RULE.fullmatch(c["days"]):
+            raise ChangeRefusal("which school runs should go on ahead isn't clear")
+        if any(c[k] for k in _CHANGE_KEYS - {"calendar", "op", "title", "days"}):
+            raise ParamError("rule doesn't fit dates or times")
+        return
     if op == "rule":
         # What a Family event's name means for him (family_rules.py). No dates, no calendar write.
         if c["calendar"] != "family" or c.get("kind") not in ("me", "kids", "school", "none"):
@@ -256,8 +270,11 @@ def _one_change(c: Any) -> None:
     days =[x for x in c["dates"].split(",") if x]
     if len(days) > MAX_DATES or not all(_change_date(x) for x in days):
         raise ChangeRefusal("I couldn't read those dates")
-    if op in ("remove", "end_series", "move") and not days:
+    if op in ("remove", "remove_runs", "end_series", "move") and not days:
         raise ChangeRefusal("which days isn't clear")
+    if op == "remove_runs":
+        _runs_change(c, days)
+        return
     need = {"remove": ("dates",), "end_series": ("dates",), "move": ("dates", "start", "end"),
             "add": ("start", "end"), "add_series": ("start", "end", "days")}[op]
     for key in _CHANGE_KEYS - {"calendar", "op", "title", "location"}:
@@ -293,7 +310,25 @@ def _one_change(c: Any) -> None:
             raise ChangeRefusal("one day of a series can't run longer than 24 hours")
 
 
-_NEEDS = {"remove": ("dates",), "end_series": ("dates", "days"), "move": ("dates", "start", "end"),
+def _runs_change(c: dict, days: list[str]) -> None:
+    """Harness 0.25.0: Harness's own school-run blocks on his Gmail calendar taken off by a rule, not by dates: every
+    one on a day after `dates` (one date), up to `until` when given, but those `days` keeps (KEEP_RUNS). It counts as
+    one change toward MAX_CHANGES however many blocks it finds (change_dates); the card lists each of them."""
+    if c["calendar"] != "gmail":
+        raise ChangeRefusal("Harness's school-run blocks are only on your Gmail calendar")
+    if len(days) != 1:
+        raise ChangeRefusal("that takes exactly one date, the day after which the blocks come off")
+    for key in ("start", "end", "location"):
+        if c[key]:
+            raise ParamError(f"remove_runs doesn't fit {key}")
+    if c["until"] and (not _change_date(c["until"]) or c["until"] < days[0]):
+        raise ChangeRefusal("I couldn't read the last day for that")
+    if c["days"] and not KEEP_RUNS.fullmatch(c["days"]):
+        raise ChangeRefusal("I couldn't read which school runs to keep")
+
+
+_NEEDS = {"remove": ("dates",), "remove_runs": ("dates", "until", "days"), "end_series": ("dates", "days"),
+          "move": ("dates", "start", "end"),
           "add": ("start", "end"), "add_series": ("start", "end", "days", "until", "every"),
           "rule": ("kind",)}
 
@@ -337,9 +372,11 @@ def repair_fields(output) -> tuple[dict | None, list[str]]:
         if not isinstance(c, dict) or not isinstance(c.get("op"), str) or c["op"] not in _NEEDS:
             return None, []
         needs = set(_NEEDS[c["op"]])
+        if c["op"] == "rule" and c.get("kind") == "runs":
+            needs.add("days")                    # 0.26.0: the school-runs rule itself
         bearing = {k for k in _LOAD_BEARING if k in ("calendar", "op", "title") or k in needs}
-        if c["op"] == "end_series":
-            bearing.discard("days")              # empty: every day of the week
+        if c["op"] in ("end_series", "remove_runs"):
+            bearing.discard("days")              # empty: every day of the week, or nothing kept
         for key in bearing:
             v = c.get(key)
             if not isinstance(v, str) or not v or v != v.strip() or not _sound(key, v):
@@ -378,11 +415,34 @@ def repair(output) -> dict | None:
     return repair_fields(output)[0]
 
 
+def too_many_words(count: int, most: int = MAX_CHANGES) -> str:
+    """0.24.7, round 1: the limit counts each date, so a set of 13 dates is refused whole, never cut short."""
+    return (f"that's {count} dates in one message, and one message can change at most {most}, each date counted "
+            f"on its own. Two messages will do it: the first {most} dates in one, the rest in the next")
+
+
+def change_dates(c: dict) -> int:
+    """How many dates one change counts for toward MAX_CHANGES: each date of a removal, one for anything else. A
+    removal of Harness's own school-run blocks by a rule (remove_runs, 0.25.0) is one change however many dates it
+    finds: it names no dates, and its card lists every one."""
+    if c.get("op") == "remove":
+        return max(1, len([x for x in str(c.get("dates", "")).split(",") if x]))
+    return 1
+
+
 def _changes_shape(p: dict) -> str | None:
     if not p["changes"]:
         raise ChangeRefusal("I couldn't tell what to change")
     for c in p["changes"]:
         _one_change(c)
+    if len(p["changes"]) > 1 and any(c["op"] == "rule" and c.get("kind") == "runs" for c in p["changes"]):
+        # 0.26.1: his school-runs rule goes on its own card, so its Undo (which checks the rule's revision for the
+        # whole change) never leaves another step of the same change without one.
+        raise ChangeRefusal("which school runs go on ahead is set on its own, not with other changes. Ask for it "
+                            "in a message of its own")
+    count = sum(change_dates(c) for c in p["changes"])
+    if count > MAX_CHANGES:
+        raise ChangeRefusal(too_many_words(count))
     return None
 
 

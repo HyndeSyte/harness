@@ -2,7 +2,7 @@
 reaches the engine. All names are invented."""
 import json
 
-from harness.mail_dates import SKIP_FILE, MailDates, skip_kinds, skipped_kind
+from harness.mail_dates import SKIP_FILE, SKIP_KINDS, MailDates, skip_kinds, skipped_kind
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from fakes import SyncExecutor
 from test_family_add import on, rig  # noqa: F401
@@ -14,6 +14,9 @@ AMAZON = "Amazon.com <auto-confirm@amazon.com>"
 SAVE = "Last day to manage your Subscribe & Save delivery"
 SAVE_DAY = [{"what": "Subscribe & Save cutoff", "date": "2026-11-26", "kind": "deadline"}]
 RETURN_SUBJECT = "Your Amazon.com order: return window closes Nov 26"
+# The built-in kinds' names, read from the code (0.28.8), so a new built-in kind needs no edit in these tests.
+BUILT_IN = [k["name"] for k in SKIP_KINDS]
+AMAZON_KIND = BUILT_IN[0]
 
 
 def rig_skip(g, tmp_path, messages, answers=None, writes=True):
@@ -34,11 +37,11 @@ def rows(g):
 
 def test_amazon_delivery_management_is_a_kind_by_name():
     kinds = skip_kinds(None)
-    assert kinds[0]["name"] == "Amazon delivery management"
+    assert kinds[0]["name"] == AMAZON_KIND == "Amazon delivery management"
     # Fifteenth round: only with a Subscribe & Save marker (test_mail_skip_round15 has the rest).
     for subject in (SAVE, "Review your upcoming Subscribe & Save delivery",
                     "Subscribe & Save: your delivery date has changed"):
-        assert skipped_kind(AMAZON, subject, kinds) == "Amazon delivery management", subject
+        assert skipped_kind(AMAZON, subject, kinds) == AMAZON_KIND, subject
     assert skipped_kind(AMAZON, RETURN_SUBJECT, kinds) == ""
     assert skipped_kind(AMAZON, "Your order of PC parts has shipped", kinds) == ""
     assert skipped_kind("Shop <orders@shop.example>", SAVE, kinds) == ""   # the sender counts too
@@ -71,14 +74,14 @@ def test_a_kind_named_in_the_file_is_skipped_without_a_build(g, tmp_path):
              {subject: [{"what": "Points expire", "date": "2026-11-26", "kind": "deadline"}]})
     read(g)
     assert g.engine.asked == [] and rows(g) == []
-    assert [k["name"] for k in skip_kinds(str(tmp_path))] == ["Amazon delivery management", "Pet shop points"]
+    assert [k["name"] for k in skip_kinds(str(tmp_path))] == BUILT_IN + ["Pet shop points"]
 
 
 def test_a_file_that_cant_be_read_keeps_the_built_in_kinds(tmp_path):
     (tmp_path / SKIP_FILE).write_text("{not json")
-    assert [k["name"] for k in skip_kinds(str(tmp_path))] == ["Amazon delivery management"]
+    assert [k["name"] for k in skip_kinds(str(tmp_path))] == BUILT_IN
     (tmp_path / SKIP_FILE).write_text(json.dumps([{"name": "No words"}, "odd", {"from": ["x"], "subject": ["y"]}]))
-    assert [k["name"] for k in skip_kinds(str(tmp_path))] == ["Amazon delivery management"]
+    assert [k["name"] for k in skip_kinds(str(tmp_path))] == BUILT_IN
 
 
 def test_the_digest_never_mentions_skipped_mail(g, tmp_path):

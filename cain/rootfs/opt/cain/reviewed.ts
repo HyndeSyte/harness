@@ -19,7 +19,20 @@ export const KEEP_DAYS = 30;
 export const KEEP_MAX = 200;
 const KEEP_MS = KEEP_DAYS * 86_400_000;
 
-export interface Reviewed { id: string; line: string; finished_at: string; pr: string | null; head: string | null }
+export interface Reviewed { id: string; line: string; finished_at: string; pr: string | null; head: string | null; cut?: CutSeen }
+// Cain 0.26.0: a cut check (review/cut.ts) is published too. Its line is "Cut checked: <seat>, pass." (or fail), its
+// head the cut head it checked, and cut carries whether it passed, the head the last round reviewed and that round's
+// own Reviewed line, for the Ship card of exactly that cut head.
+export interface CutSeen { pass: boolean; reviewed: string; last: string }
+export const CUT_LINE = /^Cut checked: (OpenAI|Gemini), (pass|fail)\.$/;
+function cutOf(x: any): CutSeen | null {
+  const c = x?.cut;
+  if (!c || typeof c !== "object" || typeof c.pass !== "boolean" || typeof c.reviewed !== "string" || !/^[0-9a-f]{40}$/i.test(c.reviewed)
+    || typeof c.last !== "string" || !c.last.startsWith("Reviewed: ")) return null;
+  const m = CUT_LINE.exec(String(x.line));
+  if (!m || (m[2] === "pass") !== c.pass) return null;
+  return { pass: c.pass, reviewed: c.reviewed.toLowerCase(), last: c.last };
+}
 
 // The entries that are whole: an id, a line that is a Reviewed line, and a time; the pull
 // request and head when it was of one.
@@ -28,11 +41,13 @@ export function parseReviewed(raw: string): Reviewed[] | null {
   try { j = JSON.parse(raw); } catch { return null; }
   if (!j || typeof j !== "object" || !Array.isArray(j.reviews)) return null;
   return j.reviews
-    .filter((x: any) => typeof x?.id === "string" && typeof x?.line === "string" && x.line.startsWith("Reviewed: ")
+    .filter((x: any) => typeof x?.id === "string" && typeof x?.line === "string"
+      && (x.cut === undefined ? x.line.startsWith("Reviewed: ") : cutOf(x) !== null)
       && typeof x?.finished_at === "string" && Number.isFinite(Date.parse(x.finished_at)))
     .map((x: any) => ({ id: x.id, line: x.line, finished_at: x.finished_at,
       pr: typeof x.pr === "string" && x.pr ? x.pr : null,
-      head: typeof x.head === "string" && /^[0-9a-f]{40}$/i.test(x.head) ? x.head.toLowerCase() : null }));
+      head: typeof x.head === "string" && /^[0-9a-f]{40}$/i.test(x.head) ? x.head.toLowerCase() : null,
+      ...(x.cut !== undefined ? { cut: cutOf(x)! } : {}) }));
 }
 
 // Those from the last 30 days, and none from the future: the runner and its readers share one

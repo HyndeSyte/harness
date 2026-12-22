@@ -5,7 +5,10 @@
 // with the exit code, the new server gets his session's handshake again (its answer goes nowhere),
 // his connection stays, and the state file says "server-down" meanwhile, naming it apart from a
 // session that exited.
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+// Room for a busy CI runner: these tests run real processes, and the image test builds beside them, so one that
+// takes 3 to 4.6 s alone can pass bun's 5 s default (one took 5.2 s). 30 seconds is room, not a wait.
+setDefaultTimeout(30_000);
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -446,8 +449,9 @@ describe("no alarm or notice hands the owner a manual step (C)", () => {
     for (const f of files) {
       // The App's own alarms and notices: everything but the parts this release leaves alone (the link,
       // the message gate, the record keeper, the review runner and its ChatGPT sign-in page, PC jobs),
-      // whose lines go to Cain or name a fix at his PC, and Cain's own instructions (CLAUDE.md).
-      if (/\/(link|gate|record|review|pcjobs)\/|\/(CLAUDE\.md|settings\.json|pin\.json|record\.sh|review\.sh|pcjobs\.sh|keeper\.sh)$/.test(f)) continue;
+      // whose lines go to Cain or name a fix at his PC, and Cain's own instructions (CLAUDE.md); and (0.21.0) the
+      // vendored surface exporter, whose output reaches only root's site feed.
+      if (/\/(link|gate|record|review|pcjobs|surface)\/|\/(CLAUDE\.md|settings\.json|pin\.json|record\.sh|review\.sh|pcjobs\.sh|keeper\.sh)$/.test(f)) continue;
       readFileSync(f, "utf8").split("\n").forEach((l, i) => {
         const s = l.trim();
         if (s.startsWith("#") || s.startsWith("//") || s.startsWith("*")) return;
@@ -695,7 +699,7 @@ describe("terminal/run makes /run/cain-web itself, just before nginx", () => {
       expect(src).toContain(`\n${l}\n`);
       expect(lock).toContain(l);                                                   // lock.sh's own, unchanged
     }
-    expect(src.indexOf("install -d -m 0750 -o root -g nogroup /run/cain-web\n")).toBeLessThan(src.indexOf('nginx_out="$(nginx 2>&1)"'));
+    expect(src.indexOf("install -d -m 0750 -o root -g nogroup /run/cain-web\n")).toBeLessThan(src.indexOf('nginx_out="$(nginx -t 2>&1 </dev/null)"'));
   });
   test.skipIf(process.platform === "win32")("run with no folder there, nginx finds it made, with www and upstream at 0750", () => {
     const d = mkdtempSync(join(tmpdir(), "cain-term-"));

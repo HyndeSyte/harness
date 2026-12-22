@@ -16,10 +16,12 @@ family_add.py's checks, and only after the tap is consumed.
 """
 from __future__ import annotations
 
+import json
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from . import effects
 from .ledger import Ledger, iso
 
 KINDS = frozenset({"rule_undo", "rule_keep_new", "rule_keep_old",
@@ -27,7 +29,7 @@ KINDS = frozenset({"rule_undo", "rule_keep_new", "rule_keep_old",
                    "family_add_undo", "family_add_loosen", "family_add_keep",
                    "rule_approve", "rule_decline", "calendar_change_undo",
                    "mail_dates_undo", "mail_dates_family", "mail_dates_gmail",
-                   "mail_dates_skip", "cain_question", "meaning_answer", "meaning_undo",
+                   "mail_dates_skip", "mail_dates_move", "mail_dates_move_leave", "cain_question", "meaning_answer", "meaning_undo",
                    "place_skip", "stopped_redo", "stopped_drop", "drive_undo", "drive_skip",
                    "drive_remove", "drive_keep", "calendar_change_add_anyway",
                    "calendar_change_propose_again", "calendar_change_which",
@@ -35,8 +37,116 @@ KINDS = frozenset({"rule_undo", "rule_keep_new", "rule_keep_old",
                    "calendar_change_smoke_clear", "calendar_change_try_again", "calendar_change_restart",
                    "calendar_change_gate_open", "calendar_change_conform_again",
                    "calendar_change_step_start", "migration_check", "migration_override",
-                   "migration_restore", "migration_clock", "tap_reconfirm"})
+                   "migration_restore", "migration_clock", "tap_reconfirm", "school_runs_rule"})
 PREFIX = "c"
+# Harness 0.27.1 (Cain 0.27.5): the kinds whose button only takes back something already done, a receipt's Undo.
+# card_role reads a card's kind from these, never from its words; tests/test_card_role.py proves from the builders
+# that every label on one of these is an Undo of a receipt, and that Cain's link falls back on no other label.
+RECEIPT_KINDS = frozenset({"calendar_change_undo", "rule_undo", "drive_undo", "family_add_undo", "mail_dates_undo",
+                           "meaning_undo"})
+# What a card is, as Cain's link keeps it per message for the Needs you list on his site (feed/core.ts asksChoice):
+# approval (an Approve or Decline of a change), question (any other choice still open), receipt (only Undo buttons),
+# answered (only a used-up button showing the choice he stored, the school-runs card) and notice (no buttons of its
+# own; the Stop row alone).
+ROLES = ("approval", "question", "receipt", "answered", "notice")
+STORED = "Stored: "
+
+
+def _shows_choice(target) -> bool:
+    """A used-up button minted to show a stored choice (school_rule._show): its target names what it shows."""
+    try:
+        got = json.loads(target or "")
+    except ValueError:
+        return False
+    return isinstance(got, dict) and bool(got.get("shown"))
+
+
+def card_role(db, buttons, *, edit: bool = False) -> str:
+    """What a card is, from the buttons it is posted or edited with ([[(label, data), ...], ...], data before the
+    link's "k:"), read from what each button does: its approval, or the kind and state of its choice in the ledger.
+    A button the ledger can't place counts as a question, so a card is never taken for a receipt by mistake.
+
+    Round 2 of review: answered only on the edit (`edit`) that installs the used-up "Stored: ..." button minted from
+    the saved choice; a fresh post or a retry whose nonce was used up is still a question."""
+    pairs = [(str(b[0]), str(b[1])) for row in (buttons or []) for b in row if len(b) > 1]
+    if not pairs:
+        return "notice"
+    seen = set()
+    for label, data in pairs:
+        nonce = parse(data)
+        if nonce is None:
+            prefix = data.split(":", 1)[0]
+            seen.add("approval" if prefix in ("a", "d") else "question")
+            continue
+        row = db.execute("SELECT kind, target, consumed_at FROM choices WHERE nonce=?", (nonce,)).fetchone()
+        if row is None:
+            seen.add("question")
+        elif row["kind"] in RECEIPT_KINDS:
+            seen.add("receipt")
+        elif edit and row["consumed_at"] and label.startswith(STORED) and _shows_choice(row["target"]):
+            seen.add("answered")
+        else:
+            seen.add("question")
+    for role in ("approval", "question", "receipt", "answered"):
+        if role in seen:
+            return role
+    return "question"
+
+
+# Cain 0.28.0 review round 2 (answering from his site): the choices whose effect lasts beyond his calendar, so an answer
+# from his site needs his passkey (Face ID or Windows Hello) for them: they change settings or rules, turn on or loosen
+# what goes through without a card, open a calendar without its version check, or move, restore or re-clock the
+# specialist's records.
+STRONG_KINDS = frozenset({"settings_approve", "rule_approve", "rule_keep_new", "family_add_enable", "family_add_loosen",
+                          "calendar_change_fast_on", "calendar_change_gate_open", "migration_override",
+                          "migration_restore", "migration_clock"})
+# Review round 4: the decision reads this allowlist, never STRONG_KINDS, so a kind added later is strong until it is
+# listed here on purpose. Every kind in KINDS is in exactly one of the two (tests/test_site_press.py).
+ORDINARY_KINDS = frozenset({"cain_question", "calendar_change_add_anyway", "calendar_change_conform_again",
+                            "calendar_change_fast_keep", "calendar_change_fast_off", "calendar_change_propose_again",
+                            "calendar_change_restart", "calendar_change_smoke_clear", "calendar_change_step_start",
+                            "calendar_change_try_again", "calendar_change_undo", "calendar_change_which", "drive_keep",
+                            "drive_remove", "drive_skip", "drive_undo", "family_add_keep", "family_add_undo",
+                            "mail_dates_family", "mail_dates_gmail", "mail_dates_move", "mail_dates_move_leave",
+                            "mail_dates_skip", "mail_dates_undo",
+                            "meaning_answer", "meaning_undo", "migration_check", "place_skip", "rule_decline",
+                            "rule_keep_old", "rule_undo", "school_runs_rule", "settings_decline", "stopped_drop",
+                            "stopped_redo", "tap_reconfirm"})
+LINK_PREFIX = "k:"                       # what Cain's link sees of a button's data (discord_chat.PREFIX)
+
+
+def _calendar_change_approval(db, data: str) -> bool:
+    """Review round 4: an a: or d: button's nonce names an approval in the ledger whose proposal is a calendar
+    change. Anything else (no such approval, no proposal, another effect) is False, so the button stays strong."""
+    prefix, _, nonce = data.partition(":")
+    if prefix not in ("a", "d") or not nonce:
+        return False
+    got = db.execute("SELECT p.effect_type FROM approvals a JOIN proposals p ON p.id=a.proposal_id"
+                     " WHERE a.nonce=?", (nonce,)).fetchone()
+    return got is not None and got["effect_type"] == effects.CALENDAR_CHANGE
+
+
+def ordinary_ids(db, buttons) -> list[str]:
+    """Cain 0.28.0 review round 2: the custom ids (as Cain's link sees them, "k:" + data) of a card's buttons that an
+    answer from his site may make without his passkey: an Approve or Decline (a, d) whose nonce resolves to a calendar
+    change's approval in the ledger, and a choice whose kind is in ORDINARY_KINDS. Everything else stays strong (fails
+    closed: a button the ledger can't place, an unknown kind, any other shape); the link counts every choice strong
+    when none is listed."""
+    out = []
+    for row in (buttons or []):
+        for b in row:
+            if len(b) < 2:
+                continue
+            data = str(b[1])
+            nonce = parse(data)
+            if nonce is None:
+                if _calendar_change_approval(db, data):
+                    out.append(LINK_PREFIX + data)
+                continue
+            got = db.execute("SELECT kind FROM choices WHERE nonce=?", (nonce,)).fetchone()
+            if got is not None and got["kind"] in ORDINARY_KINDS:
+                out.append(LINK_PREFIX + data)
+    return out
 
 
 @dataclass(frozen=True)

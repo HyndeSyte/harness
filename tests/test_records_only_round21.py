@@ -95,10 +95,12 @@ def test_each_records_only_kind_makes_no_call_outside_its_allowance(m, monkeypat
 # -- the receipt-state kind, then the real Gmail sync -----------------------------------------------------------------
 
 def test_meaning_undo_then_the_real_gmail_sync_lifts_exactly_that_block(live):
-    """Two blocks on Gmail, each with its receipt; his Undo on one (records only), then the real family_gmail sync:
-    only that block comes off, the other stays, and its receipt is marked done."""
+    """Two blocks on Gmail; an Undo he tapped on one before Harness 0.24.6 (records only, left removing), then the
+    real family_gmail sync: only that block comes off and the other stays. A tap on the other's old card now
+    changes nothing (no receipt cards any more)."""
     from datetime import timedelta
-    from test_meaning_live import answer_ex, go, judged, ob, seed, when
+    from harness import meaning_live
+    from test_meaning_live import answer_ex, go, judged, ob, old_receipt, seed, when
     first, second = when(live, days=3, hour=9), when(live, days=4, hour=14)
     seed(live, "Turkey harvest", first)
     seed(live, "Hay ride", second)
@@ -108,24 +110,20 @@ def test_meaning_undo_then_the_real_gmail_sync_lifts_exactly_that_block(live):
                          judged(ob("supervision", second, second + timedelta(hours=1)), cites=[eid2])]
     go(live)
     go(live)                                                  # both written
-    go(live)                                                  # both read back as written
-    assert live.live.send_receipts() == 2                     # both receipts go out, each with its Undo
-    live.tick()
-    rows = live.ledger.db.execute("SELECT id, gmail_key, start FROM meaning_receipts ORDER BY start").fetchall()
+    rows = live.ledger.db.execute("SELECT key, event_id, generation FROM family_gmail ORDER BY start").fetchall()
     assert len(rows) == 2
-    keep, lift = rows[1], rows[0]
-    blocks = {r["key"]: r["event_id"] for r in live.ledger.db.execute("SELECT key, event_id FROM family_gmail")}
+    lift, keep = rows
     before = dict(live.google.live())
-    assert set(before) == {blocks[keep["gmail_key"]], blocks[lift["gmail_key"]]}
-    said = live.c.callbacks._apply_choice("meaning_undo", f"{lift['id']}:once")
-    assert said == "Taking it off your Gmail, this time only."
-    assert set(live.google.live()) == set(before)             # the tap itself changes no calendar
+    assert set(before) == {keep["event_id"], lift["event_id"]}
+    rid = meaning_live.receipt_id(lift["key"], lift["generation"])
+    old_receipt(live, rid, lift["key"], "removing", action="once", start=first)
+    said = live.c.callbacks._apply_choice("meaning_undo", f"{meaning_live.receipt_id(keep['key'], 0)}:once")
+    assert said == meaning_live.RETIRED
     live.tick()                                               # the real Gmail sync
-    assert set(live.google.live()) == {blocks[keep["gmail_key"]]}          # exactly that block lifted
-    state = dict(live.ledger.db.execute("SELECT id, state FROM meaning_receipts").fetchall())
-    assert state[lift["id"]] == "undone" and state[keep["id"]] != "undone"
+    assert set(live.google.live()) == {keep["event_id"]}      # exactly that block lifted
+    assert live.ledger.db.execute("SELECT COUNT(*) FROM meaning_receipts").fetchone()[0] == 0
     gm = dict(live.ledger.db.execute("SELECT key, state FROM family_gmail").fetchall())
-    assert gm[lift["gmail_key"]] == "undone" and gm[keep["gmail_key"]] == "live"
+    assert gm[lift["key"]] == "undone" and gm[keep["key"]] == "live"
 
 
 from test_family_add import on, rig  # noqa: E402,F401  (the Gmail sync's rig)

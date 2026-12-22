@@ -1,8 +1,9 @@
 {
   "name": "surface-worker-workerd",
   "private": true,
-  "description": "The Worker's suite under workerd (Miniflare), with a real Durable Object binding (surface/README.md, Tests).",
+  "description": "The Worker's suite under workerd (Miniflare), with a real Durable Object binding, and wrangler for the bundle check (surface/README.md, Tests).",
   "devDependencies": {
-    "miniflare": "4.20260730.0"
+    "miniflare": "4.20260730.0",
+    "wrangler": "4.156.2"
   }
 }

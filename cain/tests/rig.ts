@@ -36,7 +36,7 @@ export const PENDING = [
 // Children never see this session's own Claude Code or record settings.
 export function cleanEnv(extra: Record<string, string> = {}): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !["CLAUDE_CODE_SESSION_ID", "RECORD_CLONE", "CAIN_TOOLS"].includes(k)) env[k] = v;
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !["CLAUDE_CODE_SESSION_ID", "RECORD_CLONE", "CAIN_TOOLS", "PUBLIC_TEXT_TERMS", "PUBLIC_TEXT_PRIVATE_REMOTE"].includes(k)) env[k] = v;
   return { ...env, ...extra };
 }
 
@@ -60,7 +60,7 @@ export function rig(files: Record<string, string> = { "state/PENDING.md": PENDIN
   const cfg: Config = {
     remote, dir: join(root, "pi/record"), queue: join(root, "pi/queue"), outcomes: join(root, "pi/outcomes"),
     relay: join(root, "pi/relay.queue"), branch: "main", hygieneAt: "0230", tz: "America/New_York",
-    now: () => now, holds: join(root, "pi/record-holds.json"),
+    now: () => now, holds: join(root, "pi/record-holds.json"), stallKey: join(root, "pi/record-stall.key"),
   };
   mkdirSync(cfg.queue, { recursive: true });
   const pull = () => g("pull", "--quiet", "--ff-only", "origin", "main");
@@ -82,6 +82,12 @@ export function rig(files: Record<string, string> = { "state/PENDING.md": PENDIN
     inbox(...reqs: [string, Record<string, unknown>][]) {
       pull();
       for (const [name, req] of reqs) put(`inbox/${name}`, JSON.stringify({ kind: "change", summary: "s", ...req }));
+      g("add", "-A"); g("commit", "--quiet", "-m", "inbox"); g("push", "--quiet", "origin", "HEAD:main");
+    },
+    // An inbox file exactly as written (the stall check's marked requests are signed as bytes).
+    inboxRaw(name: string, text: string) {
+      pull();
+      put(`inbox/${name}`, text);
       g("add", "-A"); g("commit", "--quiet", "-m", "inbox"); g("push", "--quiet", "origin", "HEAD:main");
     },
     // A file as it is on "GitHub" now.

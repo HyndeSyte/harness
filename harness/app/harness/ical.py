@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .scrub import scrub
+
 SUPPORTED_RRULE = frozenset({"FREQ", "INTERVAL", "COUNT", "UNTIL", "BYDAY", "BYMONTHDAY",
                              "BYMONTH", "WKST"})
 WEEKDAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
@@ -70,6 +72,7 @@ class Window:
     calendar: str
     occurrences: list[Occurrence] = field(default_factory=list)
     unreadable: int = 0          # events that might fall in the window but couldn't be read
+    reasons: list = field(default_factory=list)   # 0.28.1: why each of those couldn't be read
     # The uids of the repeating series read in full: each one's master parsed and expanded, so an
     # instance of it that isn't in `occurrences` is gone by the feed's own word (an excluded date,
     # a cancelled override, or the series ended before it), not by a read cut short.
@@ -532,9 +535,10 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
         if ev.first("RECURRENCE-ID") is not None:
             try:
                 rid = parse_when(ev.first("RECURRENCE-ID"), default)
-            except Unreadable:
+            except Unreadable as exc:
                 if _maybe_relevant(ev, None, start, end, default, local):
                     out.unreadable += 1
+                    out.reasons.append(scrub(exc))
                 continue
             overrides.setdefault(ev.uid, {})[_key(rid)] = ev
         elif ev.uid and ev.first("RRULE") is not None:
@@ -575,9 +579,10 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
                 raise Unreadable("no DTSTART")
             s = parse_when(p, default)
             add(ev, s, _end_of(ev, s, default))
-        except Unreadable:
+        except Unreadable as exc:
             if _maybe_relevant(ev, None, start, end, default, local):
                 out.unreadable += 1
+                out.reasons.append(scrub(exc))
 
     for uid, ev in masters.items():
         ovs = overrides.pop(uid, {})
@@ -605,9 +610,10 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
             out.series.add(uid)
             if rule.get("UNTIL") or rule.get("COUNT"):
                 out.bounded.add(uid)
-        except Unreadable:
+        except Unreadable as exc:
             if _maybe_relevant(ev, ev.first("RRULE"), start, end, default, local):
                 out.unreadable += 1
+                out.reasons.append(scrub(exc))
             continue
         for ov in ovs.values():
             _add_single(ov, add, out, start, end, default, local)
@@ -628,9 +634,10 @@ def _add_single(ev, add, out, start, end, default, local) -> None:
             raise Unreadable("no DTSTART")
         s = parse_when(p, default)
         add(ev, s, _end_of(ev, s, default))
-    except Unreadable:
+    except Unreadable as exc:
         if _maybe_relevant(ev, None, start, end, default, local):
             out.unreadable += 1
+            out.reasons.append(scrub(exc))
 
 
 def _maybe_relevant(ev: Event, rrule: Prop | None, ws: datetime, we: datetime,

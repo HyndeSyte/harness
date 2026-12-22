@@ -1,10 +1,16 @@
 #!/bin/bash
 # Cain's tools for his specialists and for talking to Dane with buttons. Prints JSON.
-#   keeper.sh handover [--message <id>] [--smoke <run id>] [suggestion]
+#   keeper.sh handover [--message <id>] [--change <json>] [--undo <last|message id>] [--smoke <run id>] [suggestion]
 #                                        hand his calendar request to the calendar specialist
 #                                        (it reads his message itself); answers with card ids.
 #                                        --message: the id in the tag of the message it rests on
 #                                        (its last 30 minutes); without it, his newest message.
+#                                        --change: the change built from his words, as
+#                                        {"changes":[...]} (CLAUDE.md, Calendars); done with no card
+#                                        unless only he can decide. --undo: take back his last
+#                                        change ("last"), or the one made from that message id;
+#                                        needs --message, his message asking for it, and never
+#                                        goes with --change
 #                                        --smoke: never makes a request a smoke step's; a handover
 #                                        naming the run is an ordinary request (it cites his own
 #                                        message), held like any other while a gate is closed
@@ -68,8 +74,14 @@
 #                                        id. Run it before a Ship card for a specialist update: the
 #                                        specialist keeps the result in its ledger (by build and the
 #                                        copy's checksum), and this writes it to the marker file
-#                                        /data/markers/harness-migrate-check.json, which a Ship card for
-#                                        the specialist needs (ok, under 24 hours old). An installed
+#                                        /data/work/markers/harness-migrate-check.json (CAIN_MARKERS
+#                                        moves the folder), which a Ship card for the specialist needs
+#                                        (ok, under 24 hours old). Only status ok with result.ok true
+#                                        is a pass. The older marker goes before the specialist is
+#                                        asked, so no older pass outlives a run that fails or times out.
+#                                        A marker that can't be cleared or written: the answer is one
+#                                        status error naming the path and the reason (the check's own
+#                                        answer under rehearsal) and exit 1. An installed
 #                                        build rehearses itself on a copy and moves its records with
 #                                        no command; only a failed rehearsal waits (Dane has Run
 #                                        check). This, run then, rehearses again and moves them on a pass
@@ -94,6 +106,18 @@
 #                                        table in areas/family/calendar-meanings.md (rows of
 #                                        | kind words | kids/me/school/drive/none | YYYY-MM-DD |)
 #                                        or a JSON list of {kind, meaning, said_on}
+#   keeper.sh waiting                    every calendar request waiting on Dane's tap: its id, the change,
+#                                        calendar, day and time, why it waits (card up, card on its way,
+#                                        held until the post-install check, card expired, no card), its
+#                                        card's Discord message id if any, when he asked, and its
+#                                        revision (12 hex digits). No titles
+#   keeper.sh waiting expire <id> <rev>  mark that whole request expired, with a receipt (its id and
+#                                        revision from the listing; refused if it changed since). No
+#                                        calendar write. Only one whose card expired or that never got
+#                                        a card: refused for card up, card on its way, held, or one
+#                                        Harness can't tell, until Harness's run time shows its card ran
+#                                        out (an hour for one with no card), and while another request
+#                                        shares its card. Nothing else ever expires them
 #   keeper.sh places <file>              send Dane's place book: the table in
 #                                        areas/home/places.md (rows of
 #                                        | place name | street address, "lat, lon" or skip | YYYY-MM-DD |)
@@ -110,8 +134,11 @@
 #                                        the Ship card (Ship / Not now) for that one head: the text says
 #                                        what he'll notice, in one line; the link adds the question, a line
 #                                        from GitHub and that review's Reviewed line (none: "No outside review.")
-#   keeper.sh answered --item P08 [--question Q2]
-#                                        he answered that open ask in words: buttons off
+#   keeper.sh answered --item P08 [--question Q2] --message <his message id>
+#                                        he answered that open ask in words: buttons off. --message is
+#                                        required: his Discord message that answered it, or that ask's own
+#                                        card while his thumbs up or check is on it. A message from his
+#                                        site never answers one (Cain 0.30.0: the link refuses it)
 #   keeper.sh replied <message id>       what a message of his replied to, if anything
 #   keeper.sh morning "text"             post the one morning message (with Stop)
 #   keeper.sh stopped                    whether everything is stopped (Dane's Stop), and since when
@@ -150,10 +177,31 @@
 #                                        the same gate rules, and records it as his own reply (he may edit it)
 #   keeper.sh link-host <host>           adds a host Cain cites to the gate's list (a link to a host off it
 #                                        is only noted in the gate report, never held)
+#   keeper.sh store-price <product address> [--variant <id>] [--size <size>] [--product-id <id>] [--json]
+#                                        what one item costs at one store now and whether the store's site takes an
+#                                        order for it, read from the store's own catalog JSON (Shopify), with the time
+#                                        read. One product and one store a call; only https on port 443, to hosts on the
+#                                        allowed stores; each connection goes only to an address checked public for that
+#                                        request or redirect hop. Any Amazon host is refused in code. A price shows only
+#                                        with the currency the store stated, and only when the host, product and variant
+#                                        read are the ones asked. A store that refuses or fails: "not read: <reason>"
+#   keeper.sh store-host <host> | store-host list
+#                                        add a store the reader may read (https, that exact host); list prints them
 #   keeper.sh connector --item P41 "what waits"
 #                                        the one notice that Claude's Home Assistant connector needs
 #                                        him to sign in again, with a button to its settings
-#   keeper.sh review-grant ...         retired in 0.19.1: the link answers that grants are retired
+#   keeper.sh site-devices               the devices that may answer his cards from his site: id, label and tag each
+#   keeper.sh site-forget <id, tag or label>  asks him, on a card naming it and its tag, to take that device off
+#                                        ("forget my iPad"): by its id or tag, or by its label when only one device has it. Only his Remove it
+#                                        tap removes it, and adding a device is only ever his own tap too
+#   keeper.sh review-grant --item P41 --change <pull request url or change key> --rounds <1 to 3>
+#                (--reply-to <his message id> | --from laptop --asked "<his words, as the note quotes them>") "<what the change does>"
+#                                        (Cain 0.30.3) only after Dane himself asked for more review rounds: posts the
+#                                        grant card, and only his Grant tap on it writes the grant.
+#                                        --reply-to: the link checks the message is his, from the last 24 hours and not
+#                                        used for another change, and shows it whole (no --asked there);
+#                                        --from laptop: Cain's quote of his words, which the card names and the link can't check.
+#                                        Never run it unasked: you never ask or suggest more rounds
 #   keeper.sh drill-arm <exit-on-start|verdict-fail> <version>
 #                                        (Keeper 0.1.13) posts Dane the drill card for the Keeper App: his tap on it,
 #                                        and only his tap, arms the next install of Cain as a drill that fails on
@@ -193,13 +241,17 @@ if [ "$cmd" = ship-gate ]; then exec bun "${CAIN_LINK_DIR:-/opt/cain/link}/shipg
 if { [ "$cmd" = key-expiry ] || [ "$cmd" = key-ack ]; } && [ "$(head -c 10 "${CAIN_MODE_FILE:-/run/cain/mode}" 2>/dev/null)" != "own" ]; then
   exec bun "${CAIN_SECURITY:-/opt/cain/security/main.ts}" "$cmd" "$@"
 fi
+# Needs no key and no link (0.20.1): the store reader reads public catalog JSON, and its list is Cain's own.
+if [ "$cmd" = store-price ]; then exec bun "${CAIN_STORE_DIR:-/opt/cain/store}/read.ts" read "$@"; fi
+if [ "$cmd" = store-host ]; then exec bun "${CAIN_STORE_DIR:-/opt/cain/store}/read.ts" host "$@"; fi
 # Needs no key and no link: the gate's list of cited hosts is a file of Cain's own.
 if [ "$cmd" = link-host ]; then exec bun "${CAIN_GATE_DIR:-/opt/cain/gate}/hosts.ts" add "$@"; fi
 case "$cmd" in
-  handover|digest|meanings|places) url="$harness/$cmd"; ctx=harness-handover-v1 ;;
+  handover|digest|meanings|places|waiting) url="$harness/$cmd"; ctx=harness-handover-v1 ;;
   fastpath) url="$harness/fastpath"; ctx=harness-handover-v1 ;;
   show|ask|ship|answered|replied|morning|stopped|check|reply|replay|connector|review-grant|drill-arm) url="$link/$cmd"; ctx=harness-relay-v1 ;;
   card) url="$link/look"; ctx=harness-relay-v1 ;;   # the link's /card is the specialist's
+  site-devices|site-forget) url="$link/$cmd"; ctx=harness-relay-v1 ;;
   key-expiry|key-ack) url="$link/key-note"; ctx=harness-relay-v1 ;;
   *) echo '{"status":"error","said":"unknown command"}'; exit 2 ;;
 esac
@@ -235,10 +287,20 @@ if [ "$cmd" = fastpath ]; then
     *) echo '{"status":"error","said":"fastpath takes smoke-start, smoke-step <run id> <step> [script], on <run id>, off, gate-open <gmail|family>, migrate-check [path] [--candidate <path>], migrate-override, migrate-restore <schema> <build> or migrate-clock"}'; exit 2 ;;
   esac
 fi
+if [ "$cmd" = waiting ]; then
+  case "${1:-}" in
+    '') [ $# -eq 0 ] || { echo '{"status":"error","said":"waiting takes nothing, or expire <id> <revision>"}'; exit 2; } ;;
+    expire) { [ $# -eq 3 ] && [[ "${2:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+              && [[ "${3:-}" =~ ^[0-9a-f]{12}$ ]]; } \
+          || { echo '{"status":"error","said":"waiting expire takes one request id and its revision, both from keeper.sh waiting"}'; exit 2; } ;;
+    *) echo '{"status":"error","said":"waiting takes nothing, or expire <id> <revision>"}'; exit 2 ;;
+  esac
+fi
 if { [ "$cmd" = meanings ] || [ "$cmd" = places ]; } && [ ! -r "${1:-}" ]; then
   echo '{"status":"error","said":"No table file to send."}'; exit 2
 fi
-item="" question="" reply_to="" pr="" head="" edit="" review="" message="" smoke="" change="" rounds=""
+item="" question="" reply_to="" pr="" head="" edit="" review="" message="" smoke="" change="" rounds="" asked="" from=""
+built="" undo=""
 case "$cmd" in
   handover)
     rest=()
@@ -252,9 +314,24 @@ case "$cmd" in
           [ $# -ge 2 ] || { echo '{"status":"error","said":"--smoke needs the smoke run id"}'; exit 2; }
           [[ "$2" =~ ^[0-9a-f]{6,32}$ ]] || { echo '{"status":"error","said":"--smoke takes the smoke run id that fastpath smoke-start gave"}'; exit 2; }
           smoke="$2"; shift 2 ;;
+        --change)
+          [ $# -ge 2 ] || { echo '{"status":"error","said":"--change needs the change, as JSON"}'; exit 2; }
+          printf '%s' "$2" | jq -e 'type == "object" and (.changes | type == "array")' >/dev/null 2>&1 \
+            || { echo '{"status":"error","said":"--change takes one JSON object with a changes list"}'; exit 2; }
+          built=$(printf '%s' "$2" | jq -c .); shift 2 ;;
+        --undo)
+          [ $# -ge 2 ] || { echo '{"status":"error","said":"--undo needs last or his message id"}'; exit 2; }
+          case "$2" in last) ;; ''|*[!0-9]*) echo '{"status":"error","said":"--undo takes last, or the Discord id of the message whose change to undo"}'; exit 2 ;; esac
+          undo="$2"; shift 2 ;;
         *) rest+=("$1"); shift ;;
       esac
     done
+    if [ -n "$undo" ] && [ -n "$built" ]; then
+      echo '{"status":"error","said":"--change and --undo go in separate handovers"}'; exit 2
+    fi
+    if [ -n "$undo" ] && [ -z "$message" ]; then
+      echo '{"status":"error","said":"--undo needs --message with the id of his message asking for it"}'; exit 2
+    fi
     set -- ${rest[@]+"${rest[@]}"} ;;
 esac
 case "$cmd" in
@@ -262,6 +339,11 @@ case "$cmd" in
     rest=()
     while [ $# -gt 0 ]; do
       case "$1" in
+        --message)
+          [ "$cmd" = answered ] || { rest+=("$1"); shift; continue; }
+          [ $# -ge 2 ] || { echo '{"status":"error","said":"--message needs a value"}'; exit 2; }
+          case "$2" in ''|*[!0-9]*) echo '{"status":"error","said":"--message takes a Discord message id, digits only"}'; exit 2 ;; esac
+          message="$2"; shift 2 ;;
         --item|--question|--reply-to|--pr|--head|--edit|--review)
           [ $# -ge 2 ] || { jq -nc --arg f "$1" '{status: "error", said: ($f + " needs a value")}'; exit 2; }
           case "$1" in
@@ -269,9 +351,9 @@ case "$cmd" in
             --pr) pr="$2" ;; --head) head="$2" ;; --edit) edit="$2" ;; --review) review="$2" ;;
           esac
           shift 2 ;;
-        --change|--rounds)
+        --change|--rounds|--asked|--from)
           [ $# -ge 2 ] || { jq -nc --arg f "$1" '{status: "error", said: ($f + " needs a value")}'; exit 2; }
-          if [ "$1" = --change ]; then change="$2"; else rounds="$2"; fi
+          case "$1" in --change) change="$2" ;; --rounds) rounds="$2" ;; --asked) asked="$2" ;; --from) from="$2" ;; esac
           shift 2 ;;
         *) rest+=("$1"); shift ;;
       esac
@@ -308,9 +390,13 @@ printf 'X-Harness-Key: %s\nContent-Type: application/json\n' "$key" > "$hdr"
 unset key
 case "$cmd" in
   handover) body=$(jq -nc --arg s "${1:-}" --arg p "$owner" --arg m "$message" --arg k "$smoke" \
+              --arg c "$built" --arg u "$undo" \
               '{suggestion: $s, paired: $p} + (if $m == "" then {} else {message: $m} end)
-               + (if $k == "" then {} else {smoke_run: $k} end)') ;;
+               + (if $k == "" then {} else {smoke_run: $k} end)
+               + (if $c == "" then {} else {change: ($c | fromjson)} end)
+               + (if $u == "" then {} else {undo: $u} end)') ;;
   digest)   body='{}' ;;
+  waiting)  if [ "${1:-}" = expire ]; then body=$(jq -nc --arg j "$2" --arg r "$3" '{state: "expire", expire: $j, revision: $r}'); else body='{}'; fi ;;
   fastpath) case "$1" in
               on) body=$(jq -nc --arg r "$2" '{state: "on", run: $r}') ;;
               smoke-step) body=$(jq -nc --arg r "$2" --arg t "$3" --arg c "${4:-}" --arg k "${5:-}" --arg d "${6:-}" \
@@ -355,7 +441,8 @@ case "$cmd" in
               "$meta"' + {text: $t, options: $ARGS.positional}' --args "$@") ;;
   ship)     body=$(jq -nc --arg t "${1:-}" --arg it "$item" --arg q "" --arg r "$reply_to" --arg p "$pr" --arg h "$head" --arg v "$review" \
               "$meta"' + {text: $t, pr: $p, head: $h} + opt("review"; $v)') ;;
-  answered) body=$(jq -nc --arg it "$item" --arg q "$question" --arg r "" "$meta") ;;
+  answered) [ -n "$message" ] || { echo '{"status":"error","said":"answered needs --message: his Discord message that answered it, or the card he put a thumbs up or check on"}'; exit 2; }
+            body=$(jq -nc --arg it "$item" --arg q "$question" --arg r "" --arg m "$message" "$meta"' + opt("message"; $m)') ;;
   replied)  body=$(jq -nc --arg m "${1:-}" '{m: $m}') ;;
   stopped)  body='{}' ;;
   card)     body=$(jq -nc --arg m "${1:-}" '{m: $m}') ;;
@@ -365,6 +452,10 @@ case "$cmd" in
   replay)   body=$(jq -nc --arg d "${1:-}" '{days: ($d | tonumber? // 14)}') ;;
   key-expiry|key-ack) body=$(jq -nc --arg c "$cmd" --arg n "${1:-}" --arg d "${2:-}" '{cmd: $c, name: $n, date: $d}') ;;
   connector) body=$(jq -nc --arg t "${1:-}" --arg it "$item" '{item: $it, text: $t}') ;;
+  site-devices) body='{}' ;;
+  site-forget)
+    [ -n "${1:-}" ] || { echo '{"status":"error","said":"site-forget takes the device: its id, its tag, or its label as site-devices lists it (\"Safari on iPad\")"}'; exit 2; }
+    body=$(jq -nc --arg d "$1" '{device: $d}') ;;
   drill-arm)
     case "${1:-}" in exit-on-start|verdict-fail) ;; *) echo '{"status":"error","said":"drill-arm takes exit-on-start or verdict-fail, then the Cain version"}'; exit 2 ;; esac
     [[ "${2:-}" =~ ^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}$ ]] || { echo '{"status":"error","said":"drill-arm takes the Cain version the drill release carries, like 0.19.1"}'; exit 2; }
@@ -372,24 +463,74 @@ case "$cmd" in
   review-grant)
     [[ "$rounds" =~ ^[1-3]$ ]] || { echo '{"status":"error","said":"--rounds takes 1, 2 or 3"}'; exit 2; }
     [ -n "$change" ] || { echo '{"status":"error","said":"--change takes the pull request url or the change key"}'; exit 2; }
-    body=$(jq -nc --arg t "${1:-}" --arg it "$item" --arg c "$change" --arg n "$rounds" --arg r "$reply_to" \
-      '{item: $it, change: $c, rounds: ($n | tonumber), text: $t} + (if $r == "" then {} else {reply_to: $r} end)') ;;
+    [ -n "$reply_to" ] || [ -n "$from" ] || { echo '{"status":"error","said":"say where he asked: --reply-to <his Discord message asking>, or --from laptop for a laptop session'"'"'s note quoting him"}'; exit 2; }
+    if [ -n "$reply_to" ] && [ -n "$asked" ]; then
+      echo '{"status":"error","said":"--asked goes only with --from laptop: for an ask in Discord give only --reply-to his message, and the card shows it whole"}'; exit 2
+    fi
+    if [ -n "$from" ] && [ -z "$asked" ]; then
+      echo '{"status":"error","said":"--from laptop takes --asked with his own words asking, as the laptop session'"'"'s note quotes them"}'; exit 2
+    fi
+    body=$(jq -nc --arg t "${1:-}" --arg it "$item" --arg c "$change" --arg n "$rounds" --arg r "$reply_to" --arg a "$asked" --arg f "$from" \
+      '{item: $it, change: $c, rounds: ($n | tonumber), text: $t} + (if $a == "" then {} else {asked: $a} end)
+        + (if $r == "" then {} else {reply_to: $r} end) + (if $f == "" then {} else {from: $f} end)') ;;
   morning)  text="${1:-}"; shift || true
             body=$(jq -nc --arg t "$text" '{text: $t, options: $ARGS.positional}' --args "$@") ;;
 esac
+# The migration dry run's marker (ninth round): Cain's rules need it, ok and fresh, before a Ship card
+# for the specialist. Kept in Cain's own folder, /data/work/markers (Cain 0.24.2; CAIN_MARKERS moves it
+# for the tests): /data is root's since he runs as his own user, so the old folder at /data could never
+# be made. Any older marker is taken out before the specialist is asked, so a timeout, a refused
+# connection or a restart of the link never leaves an older pass standing; where it can't be taken out
+# or marked failed, nothing is asked and the answer says so. One JSON object comes out of each run.
+mc=""
+if [ "$cmd" = fastpath ] && [ "${1:-}" = migrate-check ]; then
+  mc=1
+  markers="${CAIN_MARKERS:-/data/work/markers}"
+  marker="$markers/harness-migrate-check.json"
+  at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # The marker's own failure: one top-level error naming the path and the reason, the rehearsal's
+  # answer (when there was one) kept in its own field, and exit 1.
+  marker_failed() {
+    jq -nc --arg p "$marker" --arg e "$1" --argjson r "${2:-null}" \
+      '{status: "error", said: ("The migrate-check marker at " + $p + " failed: " + $e + ". No Ship card for the calendar App until a migrate-check writes it."),
+        marker: {path: $p, written: false, error: $e}} + (if $r == null then {} else {rehearsal: $r} end)'
+    exit 1
+  }
+  if [ -e "$marker" ] || [ -L "$marker" ]; then
+    if ! e=$(rm -f "$marker" 2>&1); then
+      # Not removable (a folder he can't write): a failing record over it in place, or stop.
+      e2=$( { jq -nc --arg at "$at" '{at: $at, ok: false, status: "stale"}' > "$marker"; } 2>&1 ) \
+        || marker_failed "the older marker could neither be removed ($e) nor marked failed ($e2), so it was left as it was and the check was not run"
+    fi
+  fi
+fi
 out=$(curl -sS -m 45 -H "@$hdr" -d "$body" "$url" 2>&1) \
   || { jq -nc --arg e "$out" '{status: "error", said: ("No answer: " + $e)}'; exit 1; }
-echo "$out"
-# The migration dry run's marker (ninth round): Cain's rules need it, ok and fresh, before a Ship card
-# for the specialist. Rewritten on every migrate-check, so a failed one replaces an older pass.
-if [ "$cmd" = fastpath ] && [ "${1:-}" = migrate-check ]; then
-  markers="${CAIN_MARKERS:-/data/markers}"
-  mkdir -p "$markers" 2>/dev/null
-  printf '%s' "$out" | jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{at: $at, ok: (.status == "ok" and (.result.ok // false)), status: .status,
-      build: (.result.build // ""), checksum: (.result.checksum // ""), candidate: (.result.candidate // ""),
-      result: (.result // {})}' \
-    > "$markers/harness-migrate-check.json" 2>/dev/null \
-    || jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{at: $at, ok: false, status: "unreadable"}' \
-         > "$markers/harness-migrate-check.json" 2>/dev/null
+if [ -z "$mc" ]; then echo "$out"; exit 0; fi
+# The answer must be one JSON object; anything else (empty, malformed, several values) is one error
+# object holding the text, and a failed rehearsal. A pass is status ok and result.ok exactly true.
+code=0
+if answer=$(printf '%s' "$out" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else error("not one object") end' 2>/dev/null); then
+  record=$(printf '%s' "$answer" | jq -c --arg at "$at" '
+    (if (.result | type) == "object" then .result else {} end) as $r
+    | {at: $at, ok: (.status == "ok" and $r.ok == true), status: .status,
+       build: ($r.build // "" | tostring), checksum: ($r.checksum // "" | tostring),
+       candidate: ($r.candidate // "" | tostring), result: $r}')
+else
+  answer=$(jq -nc --arg t "${out:0:2000}" \
+    '{status: "error", said: "The specialist'"'"'s answer to migrate-check was not one JSON object, so it counts as a failed check.", answer: $t}')
+  record=$(jq -nc --arg at "$at" '{at: $at, ok: false, status: "unreadable"}')
+  code=1
 fi
+# Written whole or not at all: a temp file in the marker folder, moved over the marker (-T: a folder in
+# the marker's place is a failed move, never a file dropped inside it).
+e=$(mkdir -p "$markers" 2>&1) || marker_failed "the folder couldn't be made: $e" "$answer"
+tmp=$(mktemp "$markers/.harness-migrate-check.XXXXXX" 2>&1) || marker_failed "the marker couldn't be written: $tmp" "$answer"
+if ! e=$( { printf '%s\n' "$record" > "$tmp"; } 2>&1 ); then
+  rm -f "$tmp" 2>/dev/null; marker_failed "the marker couldn't be written: $e" "$answer"
+fi
+if ! e=$(mv -fT "$tmp" "$marker" 2>&1); then
+  rm -f "$tmp" 2>/dev/null; marker_failed "the marker couldn't be written (moving it into place failed): $e" "$answer"
+fi
+printf '%s' "$answer" | jq -c --arg p "$marker" '. + {marker: {path: $p, written: true}}'
+exit "$code"

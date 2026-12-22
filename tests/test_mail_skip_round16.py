@@ -15,9 +15,8 @@ from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import g  # noqa: F401
 from test_mail_dates import msg, read
-from test_mail_skip import AMAZON, SAVE_DAY, rig_skip, rows
+from test_mail_skip import AMAZON, AMAZON_KIND, BUILT_IN, SAVE_DAY, rig_skip, rows
 
-BUILT_IN = "Amazon delivery management"
 DELAY = "Your delivery date has changed"
 FOOTER = ("Your order of PC parts now arrives Nov 26.\n\nOrder #112-0000000-0000000\nPC parts  Qty: 1\n\n"
           "Save 15% on household essentials with Subscribe & Save. Learn more.")
@@ -56,8 +55,8 @@ def test_ambiguous_evidence_keeps_the_mail():
     # Seventeenth round: promotion by its structure (an offer), not by a single word such as "deals".
     promo_lead = "Subscribe & Save: save 15% on your favourites. Your delivery date has changed."
     assert skipped_kind(AMAZON, DELAY, kinds, body=lambda: promo_lead) == ""
-    assert skipped_kind(AMAZON, DELAY, kinds, body=lambda: REAL) == BUILT_IN
-    assert skipped_kind(AMAZON, "Subscribe & Save: " + DELAY, kinds, body=lambda: FOOTER) == BUILT_IN   # subject
+    assert skipped_kind(AMAZON, DELAY, kinds, body=lambda: REAL) == AMAZON_KIND
+    assert skipped_kind(AMAZON, "Subscribe & Save: " + DELAY, kinds, body=lambda: FOOTER) == AMAZON_KIND   # subject
 
 
 @pytest.mark.parametrize("make,why", [
@@ -70,7 +69,7 @@ def test_the_file_is_capped_and_over_a_cap_it_is_ignored_with_why(tmp_path, make
     good = {"name": "Pet shop points", "from": ["pawsclub.example"], "subject": ["points statement"]}
     (tmp_path / SKIP_FILE).write_text(json.dumps({"skip": make(good)}))
     kinds, problem = skip_file_check(str(tmp_path))
-    assert [k["name"] for k in kinds] == [BUILT_IN] and why in problem
+    assert [k["name"] for k in kinds] == BUILT_IN and why in problem
 
 
 def test_a_file_at_the_caps_is_taken(tmp_path):
@@ -78,7 +77,7 @@ def test_a_file_at_the_caps_is_taken(tmp_path):
             "subject": [f"phrase {i}" for i in range(mail_dates.SKIP_MAX_WORDS)]}
     (tmp_path / SKIP_FILE).write_text(json.dumps([good] * mail_dates.SKIP_MAX_ENTRIES))
     kinds, problem = skip_file_check(str(tmp_path))
-    assert problem == "" and len(kinds) == 1 + mail_dates.SKIP_MAX_ENTRIES
+    assert problem == "" and len(kinds) == len(mail_dates.SKIP_KINDS) + mail_dates.SKIP_MAX_ENTRIES
 
 
 def test_the_status_pages_skipped_list_stays_capped(g, tmp_path):

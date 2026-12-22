@@ -6,11 +6,12 @@
 // config (web_search = "live" for current facts); auth in $CODEX_HOME/auth.json.
 // It runs in an empty folder with nothing of Cain's in its environment: no keys,
 // no record, no home.
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ANSWER_SCHEMA, SeatError, prompt, validateAnswer } from "../core.ts";
-import { type SeatFn } from "./common.ts";
+import { type SeatAnswer, type SeatFn } from "./common.ts";
 
 export type Exec = (cmd: string[], o: { env: Record<string, string>; signal: AbortSignal }) =>
   Promise<{ code: number; stdout: string; stderr: string }>;
@@ -31,10 +32,99 @@ export function codexSignedIn(home: string): boolean {
   return existsSync(join(home, "auth.json"));
 }
 
+// When auth.json was last written (a new sign-in writes it), or null when there is none.
+export function codexAuthAt(home: string): number | null {
+  try { return statSync(join(home, "auth.json")).mtimeMs; } catch { return null; }
+}
+
+// Which auth.json a run used (Cain 0.19.6, round 1): its size, its modification time in
+// nanoseconds and a short hash of its bytes. Never the token or the file's contents.
+export function codexAuthVersion(home: string): string | null {
+  try {
+    const p = join(home, "auth.json");
+    const st = statSync(p, { bigint: true });
+    const hash = createHash("sha256").update(readFileSync(p)).digest("hex").slice(0, 12);
+    return `${st.size}:${st.mtimeNs}:${hash}`;
+  } catch { return null; }
+}
+
+// A usable auth.json (round 2): a tokens object holding a non-empty refresh_token or access_token,
+// or a non-empty OPENAI_API_KEY string. A half-written file, {"tokens":null}, tokens:{} or a null
+// key is not.
+export function codexAuthValid(bytes: Buffer | null): boolean {
+  if (!bytes) return false;
+  const filled = (v: unknown) => typeof v === "string" && v.length > 0;
+  try {
+    const j = JSON.parse(bytes.toString("utf8"));
+    if (!j || typeof j !== "object" || Array.isArray(j)) return false;
+    const t = j.tokens;
+    const tokens = !!t && typeof t === "object" && !Array.isArray(t) && (filled(t.refresh_token) || filled(t.access_token));
+    return tokens || filled(j.OPENAI_API_KEY);
+  } catch { return false; }
+}
+
+// Codex saying the credential itself is gone: the refresh token revoked, invalidated or
+// expired; signed out; logged in to another account. A bare 401 or "sign in" is not enough.
+export function codexCredentialGone(text: string | undefined): boolean {
+  const t = (text ?? "").toLowerCase();
+  return /refresh[ _-]?token[^.]{0,60}?\b(revoked|invalidated|expired)\b|refresh_token_(revoked|invalidated|expired)|\bsigned out\b|\blogged out\b|(logged|signed) in (to|with|as|into) (a different|another) account/.test(t);
+}
+
+// Whether the ChatGPT sign-in works, not only whether its file is there (Cain 0.19.6). auth.json
+// stays in place after OpenAI revokes the refresh token, so a file alone read as signed in while
+// every review failed. Signed out: no file. Expired: a run on this very auth.json failed with kind
+// auth and a credential-gone message from Codex, or Codex's own status check said so for this very
+// file. Needs attention (round 2): any other auth failure on this file; two in a row with no
+// success between them turn the seat off too, so wording Codex uses that the list doesn't know
+// never reads as working. An unconfigured failure never counts (it is the seat being off), and a
+// run that started on an earlier file never counts against a new one. A failure recorded before
+// 0.19.6 (no version) counts against this file when the file is not newer than the failure. The
+// last credential failure and the auth failure streak are kept in their own fields (credential,
+// attention), so the seat being off doesn't overwrite the evidence. "unknown" from the status
+// check changes nothing.
+export type CodexStatus = "ok" | "auth" | "unknown";
+export type CredentialFailure = { at: string; kind: string; detail?: string; auth_version?: string };
+export type AuthStreak = { at: string; detail?: string; auth_version?: string; count: number };
+export type SeatHealthEntry = { ok: boolean; at: string; kind?: string; detail?: string; auth_version?: string;
+  credential?: CredentialFailure; attention?: AuthStreak } | undefined;
+export type CodexStanding = { signedIn: boolean; expired: boolean; attention: boolean; detail: string };
+export const EXPIRED_DETAIL = "the ChatGPT sign-in has expired or was revoked";
+export const ATTENTION_DETAIL = "the ChatGPT sign-in failed twice in a row and may need signing in again";
+
+// Whether a recorded failure is about this auth.json version: the same version, or, for one recorded
+// before 0.19.6 with none, a file whose modification time (carried in the version) is not newer.
+export function failureOnFile(f: { at?: string; auth_version?: string } | undefined, version: string | null | undefined): boolean {
+  if (!f || !version) return false;
+  if (f.auth_version) return f.auth_version === version;
+  const ns = version.split(":")[1], at = Date.parse(f.at ?? "");
+  if (!ns || !/^\d+$/.test(ns) || !Number.isFinite(at)) return false;
+  return BigInt(ns) <= BigInt(at) * 1_000_000n;
+}
+export function credentialFailed(f: { at?: string; kind?: string; detail?: string; auth_version?: string } | undefined, version: string | null): boolean {
+  return !!f && f.kind === "auth" && failureOnFile(f, version) && codexCredentialGone(f.detail);
+}
+// How many auth failures in a row, with no success between them, this auth.json has had.
+export function authStreak(h: SeatHealthEntry, version: string | null): number {
+  if (!h) return 0;
+  let n = h.attention && failureOnFile(h.attention, version) ? h.attention.count : 0;
+  if (!h.ok && h.kind === "auth" && failureOnFile(h, version)) n = Math.max(n, 1);
+  return n;
+}
+export function codexStanding(o: { present: boolean; version: string | null; health?: SeatHealthEntry; status?: CodexStatus }): CodexStanding {
+  if (!o.present) return { signedIn: false, expired: false, attention: false, detail: "Codex isn't signed in to ChatGPT yet" };
+  const h = o.health;
+  const failed = !!h && (credentialFailed(h.credential, o.version) || (!h.ok && credentialFailed(h, o.version)));
+  if (o.status === "auth" || failed) return { signedIn: false, expired: true, attention: false, detail: EXPIRED_DETAIL };
+  const streak = authStreak(h, o.version);
+  if (streak >= 2) return { signedIn: false, expired: false, attention: true, detail: ATTENTION_DETAIL };
+  return { signedIn: true, expired: false, attention: streak === 1, detail: "" };
+}
+
 // What went wrong, from Codex's own words.
 export function classifyCodex(text: string): "auth" | "quota" | "transient" {
   const t = text.toLowerCase();
-  if (/not logged in|log ?in again|please (re-?)?login|unauthori[sz]ed|\b401\b|refresh token|token (has )?expired|sign in/.test(t)) return "auth";
+  // Round 2: Codex's own codes too (refresh_token_reused, token_expired, invalid_grant), not only its prose.
+  if (/not logged in|log ?in again|log ?out|logged out|signed out|please (re-?)?login|unauthori[sz]ed|unauthenticated|\b401\b|refresh[ _-]?token|token[ _-](has )?expired|invalid[ _-]grant|sign(ing)? ?in/.test(t)) return "auth";
   if (/usage limit|rate limit|\b429\b|quota|too many requests|limit reached/.test(t)) return "quota";
   return "transient";
 }
@@ -44,6 +134,11 @@ export function codexSeat(o: CodexOptions): SeatFn {
   const exec = o.exec ?? bunExec;
   return async (input) => {
     if (!codexSignedIn(o.home)) throw new SeatError("unconfigured", "Codex isn't signed in to ChatGPT yet");
+    const version = codexAuthVersion(o.home) ?? undefined;
+    try { return { ...(await run(input)), auth_version: version }; }
+    catch (e) { if (e instanceof SeatError) e.auth_version = version; throw e; }
+  };
+  async function run(input: Parameters<SeatFn>[0]): Promise<SeatAnswer> {
     const tmp = mkdtempSync(join(o.scratch ?? tmpdir(), "codex-review-"));
     try {
       const work = join(tmp, "work"); mkdirSync(work);
@@ -83,5 +178,5 @@ export function codexSeat(o: CodexOptions): SeatFn {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
-  };
+  }
 }

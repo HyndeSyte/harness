@@ -23,6 +23,8 @@ def pytest_configure(config):
                                        "own build is recorded (tenth round)")
     config.addinivalue_line("markers", "install_gate: the ledger as installed, with cards that aren't the smoke "
                                        "run's refused until the run reads back a change on each calendar")
+    config.addinivalue_line("markers", "cain_builds: 0.28.0, as shipped: Cain builds each calendar change and it "
+                                       "just happens, with no card and no Undo button")
 
 
 # -- what he sees keeps to his standards (test_message_text.py has the static half) -------------
@@ -56,6 +58,7 @@ _START = r"(?:^|(?<=[.!?:;]\s)|(?<=\n))\s*(?-i:Check|Look|Confirm|Verify|Delete|
 _LEAD = (r"\b(?:please|then|be\s+sure\s+to|you\s+(?:can|could|should|may|might|must|need\s+to|have\s+to"
          r"|'ll\s+want\s+to))\s+(?:check|look|confirm|verify|delete|remove|retry|make\s+sure)\b")
 ASK = re.compile(r"""(?imx)
+    (?<!(?-i:couldn't)\s)(?<!(?-i:can't)\s)(?<!(?-i:cannot)\s)(?<!(?-i:couldn\u2019t)\s)(?<!(?-i:can\u2019t)\s)
     \bcheck(?:ing)?\s+(?:the|that|this|these|your|it|its|whether|if|on|first|back|again|before|for|by\s+hand
                        |family|gmail|google|icloud|home\s+assistant|cain|harness|outlook)\b
   | """ + _START + r"""(?!\s+before\s+approving)
@@ -141,18 +144,18 @@ def he_sees_no_broken_rule(request, monkeypatch):
 
     real_bot = fakes.FakeBot.send_message
 
-    def bot_send(self, chat_id, text, buttons=None, *, html=True, kind=None, expires=None, op=None):
+    def bot_send(self, chat_id, text, buttons=None, *, html=True, kind=None, expires=None, op=None, role=None, ordinary=None):
         shown = discord_chat.to_markdown(text) if html else escape(text)
         toggle = TOGGLE if buttons or kind in discord_chat.TOGGLE_KINDS else ()
         found.extend(rule_problems("message", shown, [*labels_of(buttons), *toggle]))
-        return real_bot(self, chat_id, text, buttons, html=html, kind=kind, expires=expires, op=op)
+        return real_bot(self, chat_id, text, buttons, html=html, kind=kind, expires=expires, op=op, role=role, ordinary=ordinary)
 
     real_card = discord_chat.LinkChat.send_message
 
-    def card_send(self, chat_id, text, buttons=None, *, html=True, kind=None, expires=None, op=None):
+    def card_send(self, chat_id, text, buttons=None, *, html=True, kind=None, expires=None, op=None, **more):
         shown = discord_chat.to_markdown(text) if html else escape(text)
         found.extend(rule_problems("card", shown, labels_of(self._rows(buttons, kind))))
-        return real_card(self, chat_id, text, buttons, html=html, kind=kind, expires=expires, op=op)
+        return real_card(self, chat_id, text, buttons, html=html, kind=kind, expires=expires, op=op, **more)
 
     real_note = discord_chat.LinkChat.answer_callback
 
@@ -226,6 +229,17 @@ def smoke_test_passed(request, monkeypatch):
     from harness import calendar_change
     monkeypatch.setattr(calendar_change, "fast_path_on",
                         lambda ledger: calendar_change.fast_path(ledger).get("on", True) is True)
+
+
+@pytest.fixture(autouse=True)
+def cards_for_every_change(request, monkeypatch):
+    """0.28.0: as shipped, Cain builds each calendar change and it just happens (calendar_change.CAIN_BUILDS). The
+    card-for-everything path stays in the code, off; tests written for its machinery (cards, Approve, Undo buttons,
+    the fast path, the gate) run with it on. A test marked cain_builds sees it as shipped."""
+    if request.node.get_closest_marker("cain_builds"):
+        return
+    from harness import calendar_change
+    monkeypatch.setattr(calendar_change, "CAIN_BUILDS", False)
 
 
 @pytest.fixture(autouse=True)

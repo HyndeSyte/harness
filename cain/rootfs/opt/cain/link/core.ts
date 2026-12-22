@@ -88,14 +88,22 @@ import { AT, check as gateCheck, type Context, fixedWhat, type Hit, hostsOnly, i
 import { keyOfRef, safeId } from "../review/core";
 import { effectiveCap, GRANT_MAX, grantedRounds, grantsFor, GrantUnsaved, lastRound, type GrantRec, type Grants } from "../review/grants";
 import { freshReviewed, type Reviewed } from "../reviewed";
-import { DECISION_OPTIONS, RISK, armedFor, decisionSummary, decisionText, DecisionsUnsaved, fallbackText, namesRoundPastCap, type CapState } from "./cap";
+import { DECISION_OPTIONS, RISK, armedFor, decisionSummary, decisionText, DecisionsUnsaved, fallbackText, namesRoundPastCap, type CapState, type Decided } from "./cap";
+import { answeredSince } from "../review/cut";
 import { holdLine, labelOf, logLine, type Label, type Verdict } from "../guard";
 import { countedRounds, decisionOf, type DecisionRec, type Rounds } from "../review/rounds";
 import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
-import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed } from "./merge";
+import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
+import { asksChoice, listedInNeedsYou } from "../feed/core";
+import { isLine } from "../surface/shared/canonical";
+import { answerable, greyedComponents, greyedState, greyIds, PAUSE_BOUND_MS, PAUSE_PENDING_GRACE_MS, PAUSE_STUCK_MS, pauseDue, type Paused, type PausedCard,
+  type PauseStore, type PauseWhy, shapeOf, stillGreyed, ungreyed } from "./pause";
+const REPLY = 4;                                       // an interaction's answer as a message of its own (ephemeral here)
+const RESTART_TAP_LINE = "Cain is restarting, so that tap wasn't taken. Tap again in a few minutes.";
+const SITE_RESTART_WHY = "Cain is restarting, so nothing was done: answer again in a few minutes";
 
 export const STOP = "k:stop";
 export const RESUME = "k:resume";
@@ -135,8 +143,43 @@ export const GRANT_REPLACED = "Replaced by a newer grant";
 const GRANT_REFUSED = "Nothing was granted: ";
 // Cain 0.19.1: grant cards and the review cap's ship-or-hold card are retired by the owner's review rule
 // (R-013, Nov 26, 2026). A tap on one still up writes nothing; the card loses its buttons and says this.
-export const RETIRED_GRANT = "Extra review rounds are retired, so nothing was granted.";
+// Cain 0.30.3: the rule's own exception ("If Dane himself asks for more rounds, that is his call") brings the
+// grant card back, only after he asked and quoting his words (reviewGrant). A grant card from before 0.19.1
+// carries no words of his, and stays retired.
+export const RETIRED_GRANT = "This old grant card is retired, so nothing was granted.";
 export const RETIRED_DECISION = "This choice is retired: a change with something serious left after its last review is held, and nothing was recorded.";
+const ASKED_MAX = 200;              // 0.30.3: a laptop session's quote of his words, at most this long
+const QUOTE_MAX = 300;              // 0.30.3: his Discord message as the card shows it; longer is cut, and the card says so
+const ASK_FRESH_MS = 24 * 3_600_000;   // 0.30.3: his Discord message asking, at most this old (its Discord time, the link's clock)
+// Cain 0.30.3: where his ask comes from. "discord": his own message in the DM, read by the link and shown whole
+// (--reply-to). "laptop": a laptop session's note on the item, which the link can't check, so the card names it as
+// Cain's quote. Only the literal string "laptop" names the laptop (a Map, so inherited names and arrays never match).
+export type AskSource = "discord" | "laptop";
+const ASK_FROM: ReadonlyMap<string, AskSource> = new Map([["laptop", "laptop"]]);
+// A grant card is live only with his words asking: a missing or empty one is a card from before 0.19.1, retired.
+const hasAsk = (g: { asked?: unknown } | undefined): boolean => !!g && typeof g.asked === "string" && g.asked.trim() !== "";
+// His words as the card quotes them, and exactly what was changed for that, so the card can say it. The message gate
+// refuses em dashes in a card, so each run of them (with the spaces around it) becomes a comma, and a run at the very
+// start or end is left out; runs of spaces and line breaks become one space; past max it is cut with an ellipsis.
+const DASH_RUN = /\s*\u2014+(?:\s*\u2014+)*\s*/g;
+export function askWords(raw: string, max = Infinity): { text: string; note: string } {
+  const trimmed = raw.trim();
+  const spaced = trimmed.replace(/\s+/g, " ");
+  let dashes = false, edge = false;
+  let text = spaced.replace(DASH_RUN, (m: string, at: number, all: string) => {
+    if (at === 0 || at + m.length === all.length) { edge = true; return ""; }
+    dashes = true; return ", ";
+  }).trim();
+  let cut = false;
+  const chars = [...text];
+  if (chars.length > max) { text = chars.slice(0, max - 1).join("").trimEnd() + "\u2026"; cut = true; }
+  const parts = [dashes && "dashes shown as commas", edge && "a dash at the start or end left out", spaced !== trimmed && "spacing tidied",
+    cut && "cut short"].filter(Boolean) as string[];
+  const note = parts.length ? `(${parts.join(", ").replace(/^./, (c) => c.toUpperCase())}.)` : "";
+  return { text, note };
+}
+// 0.30.3: the message gate would change his quoted words in a way the card's note doesn't say.
+export const QUOTE_CHANGED = "the message gate would change his words in a way the card can't say (it may only turn dashes into commas and tidy spacing), so the card can't show them as he wrote them";
 const RETIRED_CAP = "the owner's review rule at the cap: a change whose last round left something serious is held, with one line to him, and he is never asked about rounds or risk";
 // Second review of 0.18.0: a passing failure at his Grant tap (the holds file, the runner's records or the pull
 // request's head can't be read just then) keeps the card's buttons, and he's told to try again in a minute.
@@ -159,6 +202,70 @@ const UPDATE = 7;
 const EPHEMERAL = 64;
 const REMEMBER_MS = 35 * 86400_000;
 const DAY = 86400_000;
+// -- answering from his site (0.28.0, org/projects/surface/answer-on-site-spec.md) ----------------------------
+// Which choices a card offers his site, or null when it offers none. Only Cain's plain asks, Ship cards and a
+// specialist's cards that ask him to choose; never a toggle, morning, rotation, drill, retry, grant or decision card,
+// an enrollment card, nor Stop or Turn back on as a choice. A card offers nothing once it is answered, expired, gone,
+// or while an answer from the site waits on the specialist. Ship's choices are always strong (his
+// passkey); an ask's are ordinary; a specialist's are strong unless it marked that button ordinary (Card.ordinary).
+// For an ask or Ship card the choice is the option's place (its button q:<..>:<i>); for a specialist's card `id` is
+// the button's custom id. Its labels are the ones he sees on Discord, in order.
+export const SITE_CHOICES_MAX = 5;
+export const SITE_PENDING_MS = 2 * 60_000;        // an answer waiting on the specialist longer than this was cut off (a restart)
+export interface SiteChoice { label: string; strong: boolean; id: string | null }
+export type SiteOffer = { kind: "ask" | "ship" | "card"; choices: SiteChoice[] };
+const TOGGLE_IDS = (id: unknown) => id === STOP || id === RESUME;
+export function siteChoices(s: State, msgId: string, now: number): SiteOffer | null {
+  const m = s.messages[msgId];
+  if (!m || m.buttons !== true || m.outcome || m.gone || (m.expires != null && m.expires <= now) || m.until - DAY <= now) return null;
+  if (m.sitePending && now - m.sitePending.at < SITE_PENDING_MS) return null;
+    // Up to five, each one line of at most 80 characters, no label twice (the snapshot's own rule for an offer).
+  const ok = (labels: string[]) => labels.length > 0 && labels.length <= SITE_CHOICES_MAX && new Set(labels).size === labels.length
+    && labels.every((l) => isLine(l, 80));
+  if (m.kind === "ask" || m.kind === "ship") {
+    const q = m.q;
+    if (!q || q.used || m.grant || m.decision || (m.kind === "ship" && !m.ship) || !ok(q.options)) return null;
+    return { kind: m.kind, choices: q.options.map((label) => ({ label, strong: m.kind === "ship", id: null })) };
+  }
+  if (m.kind !== "card" || typeof m.card !== "number" || m.question === "stop") return null;
+  const c = s.cards[String(m.card)];
+  if (!c || c.shown !== msgId || !asksChoice(m.labels, m.role, m.roled)) return null;
+  // Review round 3: only a card from a specialist that takes presses from his site (it sent its ordinary list).
+  if (!Array.isArray(c.ordinary)) return null;
+  const own = (c.rows ?? []).flatMap((r: any) => r?.components ?? []).filter((b: any) => !TOGGLE_IDS(b?.custom_id));
+  // The buttons kept for the card must be the ones the message shows (its labels, the toggle row aside).
+  const shown = (m.labels ?? []).filter((l) => l !== "Stop" && l !== "Turn back on");
+  if (JSON.stringify(own.map((b: any) => String(b?.label ?? "").trim()).filter(Boolean)) !== JSON.stringify(shown)) return null;
+  const choices = own.filter((b: any) => typeof b?.custom_id === "string" && b.custom_id.startsWith("k:"))
+    .map((b: any) => ({ label: String(b.label ?? "").trim(), strong: !(c.ordinary ?? []).includes(b.custom_id), id: String(b.custom_id) }));
+  return ok(choices.map((x) => x.label)) ? { kind: "card", choices } : null;
+}
+// What an answer from the site gets back from the link: applied, refused or expired, with a plain why (null when
+// applied); retry: Discord couldn't be read, so nothing was done and it is tried again later; open: the card is still up.
+// pending (review round 2): pressed on a specialist's card, and its outcome isn't known yet (the specialist answered 202
+// or not at all): it may still apply, so nothing is recorded or said now; the specialist's note settles it later.
+export interface SiteVerdict { state: "applied" | "refused" | "expired"; why: string | null; retry?: boolean; open?: boolean; pending?: boolean }
+export const SITE_HOLD_MS = 30_000;
+export const SITE_SHIP_LINE = "You tapped Ship on your site: it lands in 30 seconds unless you tap Stop.";
+const SITE_SHOW_TRIES = 3;                // a site Ship's card edit and its line to him, each tried this often before it is refused
+export const siteLine = (label: string) => `Answered on your site: ${label}`;
+export const ENROLL_PREFIX = "k:site:";
+export const ENROLL_LIFE_MS = 30 * 60_000;
+// Review round 4: "forget my iPad" from Cain only asks. The card names the device, and only his Remove it tap, on that
+// card, for that device id, once, takes it off (site.ts forgetAnswer). Fix-only round 3: these two never start with
+// ENROLL_PREFIX (or it with them), so a removal or keep tap can never be read as an enrollment one.
+export const FORGET_PREFIX = "k:sitedel:";
+export const KEEP_PREFIX = "k:sitekeep:";
+export const FORGET_LIFE_MS = 24 * 3_600_000;
+// Fix-only round 3: the short identifier a device is shown with, on the card asking to remove it and wherever the
+// added devices are listed, so two with the same label can be told apart: the first 8 hex digits of its id, or the
+// whole id when another device's id starts with the same 8.
+export const DEVICE_TAG_LEN = 8;
+export function deviceTag(id: string, ids: readonly string[]): string {
+  const short = id.slice(0, DEVICE_TAG_LEN);
+  return ids.some((x) => x !== id && x.slice(0, DEVICE_TAG_LEN) === short) ? id : short;
+}
+const siteButton = (cid: string) => cid.startsWith(ENROLL_PREFIX) || cid.startsWith(FORGET_PREFIX) || cid.startsWith(KEEP_PREFIX);
 const HOUR = 3_600_000;
 const FACTS_MS = 6_000;                  // how long a Ship card waits for GitHub (its facts and checks, asked at once) before it says it couldn't read them
 // 0.12.2: the card's wait for the gate's head read ran out (an abort at its time limit), named as the gate's state unknown.
@@ -345,6 +452,29 @@ export interface Card {
   lapseTold?: boolean;               // Cain was told it expired before it reached him
   req?: string;                      // the specialist's signed request that made it (C1): one request, one card
   announce?: string;                 // Cain's line about it, kept until it went (C1 re-check F1)
+  after?: number;                    // 0.20.3: the specialist's card it goes under (his words): posted as a reply to it
+  role?: CardRole;                   // 0.27.5: what the specialist says the card is, for its rows as they are now (cardRole)
+  // 0.28.0 (answering from his site): the custom ids of its buttons the specialist marked ordinary, for its rows as they
+  // are now. Any other button of a specialist's card needs his passkey from the site (strong by default).
+  ordinary?: string[];
+}
+// 0.27.5: what a specialist's card is, as the specialist reads it from what its buttons do (harness choices.card_role):
+// an approval, a question, a receipt (only Undo), answered (only the used-up button showing his stored choice) or a
+// notice (no buttons of its own). Kept per message beside its labels; Needs you on his site reads it (feed/core.ts).
+export const CARD_ROLES = ["approval", "question", "receipt", "answered", "notice"] as const;
+export type CardRole = typeof CARD_ROLES[number];
+export function cardRole(v: unknown): CardRole | undefined {
+  return typeof v === "string" && (CARD_ROLES as readonly string[]).includes(v) ? v as CardRole : undefined;
+}
+// The role a message keeps: the card's, only while the buttons posted are exactly the ones the specialist named it
+// for, each label with its custom id in order (round 2 of review), the toggle row (Stop, Turn back on) aside, since
+// it follows where things stand. Otherwise none, and Needs you counts the card.
+const ownButtons = (components: any[] | undefined) => JSON.stringify((components ?? []).flatMap((r: any) =>
+  (r?.components ?? []).map((c: any) => [String(c?.label ?? "").trim(), String(c?.custom_id ?? c?.url ?? "")]))
+  .filter(([, id]: string[]) => id !== STOP && id !== RESUME));
+export function roleOf(card: Card | undefined, components: any[] | undefined): CardRole | undefined {
+  if (!card?.role) return undefined;
+  return ownButtons(card.rows) === ownButtons(components) ? card.role : undefined;
 }
 // A card's post that began and never heard back: when (at), its buttons then (rows, as a
 // digest), who made it (the link by itself, or Cain's show) and the item it went under.
@@ -354,6 +484,8 @@ export type Kind = "ask" | "ship" | "card" | "morning" | "legacy" | "notice" | "
 export interface Shown {
   digest: string; until: number; card?: number;
   labels?: string[];                 // its buttons' labels as last posted or edited, kept once they come off (0.9.0)
+  role?: CardRole;                   // 0.27.5: a specialist's card: what it is, for those labels (rewritten or cleared with them)
+  roled?: boolean;                   // 0.27.5, round 2: posted or edited by a link that keeps roles; none kept then counts
   off?: number;                      // when its buttons came off (0.9.0)
   asks?: boolean;                    // a notice whose last line asks something: never holds the moving Stop (0.10.0)
   gone?: boolean;                    // Discord no longer has it (a 404 putting Stop on it): never holds it again
@@ -362,7 +494,7 @@ export interface Shown {
   item?: string; question?: string;  // what the card is about: a PENDING id (or "none") and a question id
   posted?: number;
   expires?: number | null;           // when its buttons stop mattering; null: no time of its own
-  ship?: { pr: string; head: string };
+  ship?: { pr: string; head: string; reviewed?: string };   // reviewed (0.19.6): the earlier head its review was of, when this one only adds main
   own?: string;                      // a Ship card the link built: Cain's own line on it, the rest being the link's (0.11.0)
   buttons?: boolean;                 // it has buttons on Discord, as far as the link knows
   outcome?: "answered" | "expired" | "replaced";
@@ -374,7 +506,10 @@ export interface Shown {
   // words before it, for the line that says how it went.
   shipping?: { state: "landing" | "landed" | "not landed"; at: number; text: string; why?: string;
     tries?: number; next?: number;    // it can't land yet: how often it was tried, and when it's tried next
-    line?: string; edited?: boolean }; // the line his card shows now, and whether Discord took that edit
+    line?: string; edited?: boolean;  // the line his card shows now, and whether Discord took that edit
+    site?: boolean; hold?: number;    // 0.28.0: tapped on his site, and it doesn't land before `hold` (a Stop meanwhile voids it)
+    told?: boolean };                 // review round 2: a site Ship's own line to him went out (a new DM line, so it notifies);
+                                      // a site Ship lands only once its card's edit (edited) and that line both went
   toggle?: string;                   // the link's own Stop notice: the button it carries (STOP or RESUME)
   values?: string[];                 // an ask: the values it quoted ("..."), as the link posted it, for owner reuse (0.12.0, askValues)
   rotation?: { id: string };        // the link's card for the keeper's old Healthchecks key (Keeper 0.1.9, rotation.ts)
@@ -387,7 +522,16 @@ export interface Shown {
     used?: number; cap?: number;     // the runner's round count and the change's cap when it was posted: checked again at the tap
     // Second review: the state it was posted on, checked again at the tap: the pull request's head commit (null for a
     // change that isn't a pull request) and the id of the change's newest decision then (null: none). Missing: unbound.
-    head?: string | null; decision?: string | null };
+    head?: string | null; decision?: string | null;
+    asked?: string;                  // 0.30.3: his own words asking for more rounds; a grant card without them is a retired one
+    source?: AskSource; askedIn?: string };  // 0.30.3: where they come from, and his Discord message when that's where
+  // 0.28.0: an answer from his site on a specialist's card, sent to the specialist and not settled yet (its nonce, and
+  // when): the card offers nothing to the site meanwhile (SITE_PENDING_MS at most), and it reopens once the specialist
+  // refuses it. Review round 2: one whose press may still apply (202, or no reply) keeps it until the specialist's
+  // note settles it, or SITE_PENDING_MS passes (then nothing is recorded: it can't be told whether it applied).
+  sitePending?: { nonce: string; at: number };
+  enroll?: { id: string };           // 0.28.0: the link's card asking whether a new device may answer from his site
+  forget?: { id: string; tag?: string }; // review round 4: the link's card asking whether to remove a device (forgetCard)
 }
 // The values an ask quotes, in straight double quotes, as the link posts it: what a "Use it"
 // tap on it can approve for reuse in a PC job (reuseProof). Each one line of 4 to 300
@@ -426,6 +570,10 @@ export interface State {
   // The review runner's decision cards waiting while their item is held by another holder (0.16.0,
   // round 2), by decision id: one each, tried again at each sweep until the hold clears.
   decisions?: Record<string, Partial<DecisionRec> & { since: number }>;
+  // 0.28.0 review round 2: answers from his site pressed on a specialist's card whose outcome the press's reply didn't
+  // carry (the specialist busy past its wait, or no reply), by the press's site id: settled by the specialist's own
+  // site:<id> note (followup). Kept a day.
+  sitePresses?: Record<string, { nonce: string; card: string; label: string; at: number }>;
 }
 // last: the newest part of what he sent; asks: its last line asks something. Seeded ids
 // have neither, so they never hold the moving Stop.
@@ -468,6 +616,16 @@ export function rows(buttons: [string, string][][], primaryPrefix = "k:a:"): any
 export function excerpt(text: string, n = 150): string {
   const t = (text ?? "").replace(/\s+/g, " ").trim();
   return t.length <= n ? t : t.slice(0, n - 3) + "...";
+}
+
+// 0.28.0: the custom ids a specialist marked ordinary (no passkey needed from his site), kept only for buttons its rows
+// carry, never the toggle row. Anything else, or nothing, leaves every button strong. Review round 3: a list, even
+// empty, is kept as it is: a specialist that takes presses from his site always sends one (Harness 0.27.2), and only a
+// card that has it is offered there (siteChoices), so an older specialist's card never takes an answer it can't report.
+function ordinaryOf(v: unknown, comps: any[]): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const ids = new Set(buttonIds(comps));
+  return [...new Set(v.filter((x): x is string => typeof x === "string" && ids.has(x) && x !== STOP && x !== RESUME))];
 }
 
 function buttonIds(components: any[] | undefined): string[] {
@@ -514,7 +672,7 @@ export function cardsView(s: State, now: number): CardsView {
 }
 
 // The link's outcome and landing lines, taken off the end of a card's words.
-const OUTCOME = /\n\n(?:You answered(?::| in a message)[^\n]*|Answered|Expired|Replaced by a newer card|Turned back on since\.|Stopped again since\.|You tapped Ship[^\n]*|Shipped: [^\n]*|Not shipped: [^\n]*)$/;
+const OUTCOME = /\n\n(?:You answered(?::| in a message)[^\n]*|Answered|Expired|Replaced by a newer card|Turned back on since\.|Stopped again since\.|You tapped Ship[^\n]*|Shipped: [^\n]*|Not shipped: [^\n]*|Answered on your site: [^\n]*)$/;
 export function withoutOutcome(content: string): string {
   return String(content ?? "").replace(OUTCOME, "");
 }
@@ -590,8 +748,18 @@ export function closedItems(pending: string | null): Set<string> {
 }
 
 export class Refusal extends Error {}
+// Cain 0.30.0: what the link says when a message from his site is offered where his go is needed.
+export const SITE_NOT_GO = "that is a message from his site: his words, never his go. It can lead to a card, never answer one: leave the card for his tap in Discord";
 
 export interface Meta { item: string; question: string; replyTo?: string }
+
+// Whether a message's reactions, as Discord gives them now, hold a yes of his: a thumbs up or a check that isn't only the
+// bot's own. His DM has only the two of them in it.
+const YES = new Set(["\u{1F44D}", "\u2705", "\u2714", "\u2611"]);
+export function saysYes(reactions: unknown): boolean {
+  return Array.isArray(reactions) && reactions.some((r: any) => YES.has(String(r?.emoji?.name ?? "").replace(/[\u{1F3FB}-\u{1F3FF}\uFE0F]/gu, ""))
+    && Number(r?.count) - (r?.me === true ? 1 : 0) > 0);
+}
 
 function checkMeta(m: { item?: unknown; question?: unknown; replyTo?: unknown }): Meta {
   const item = String(m.item ?? "").trim();
@@ -655,6 +823,63 @@ const rivalKey = (m: Shown): string | null => {
   return k && m.kind === "card" ? `card\n${k}` : k;
 };
 const live = (m: Shown, now: number) => !!m.buttons && !m.outcome && !(m.expires != null && m.expires <= now);
+// Cain 0.27.6: a drill or retry notice never closes for its age, and never because some Ship card exists. The sweep
+// closes one only when a newer live notice of the same kind for the same install supersedes it: for a retry card,
+// the same keeper attempt (its full attempt id, which names the pull request, the App and that attempt); for a drill
+// card, the same Cain version it arms. His tap, a Stop, its own expiry and the sweep's usual rules close them as
+// before; a drill page, a key rotation and his Stop card are never closed by this rule. Cain 0.28.3: a retry card also
+// closes once his Ship tap on a newer Ship card for its pull request has landed (retryLanded): not because a Ship card
+// exists, but because the one thing its tap was for has happened.
+const NOTICE_SWEEP = /^(drill|retry):/;
+// What a notice is about, for the sweep: null for every record this rule never touches ("drill-page:" is not
+// "drill:"), and for one whose install can't be told from its own record, which then never closes by this rule.
+export function noticeThing(m: Shown): string | null {
+  if (m.kind !== "notice" || typeof m.question !== "string") return null;
+  const kind = NOTICE_SWEEP.exec(m.question)?.[1];
+  if (kind === "drill") return m.drill && typeof m.drill.version === "string" && DRILL_VERSION.test(m.drill.version) ? `drill\n${m.drill.version}` : null;
+  if (kind !== "retry") return null;
+  const attempt = m.retry?.attempt;
+  return typeof attempt === "string" && RETRY_ATTEMPT.test(attempt) && m.question === `retry:${attempt}` ? `retry\n${attempt}` : null;
+}
+// Review of 0.27.6: judged after every other close reason, against the survivors only. A replacer is listed in Needs you
+// (feed/core.ts listedInNeedsYou, the one test the site uses) and not closing in this sweep. Fix round: and it never
+// leaves him with less: it stays listed at least as long as the older notice would. Rebuild (P280): "as long" is the
+// effective deadline, the earlier of its own expiry and the day before its until (when the link forgets it), each
+// missing one unbounded; a replacer forgotten sooner than the older notice keeps the older one open.
+export function listedUntil(x: Shown): number {
+  const expires = typeof x.expires === "number" ? x.expires : Infinity;
+  const forgets = typeof x.until === "number" ? x.until - DAY : Infinity;
+  return Math.min(expires, forgets);
+}
+export function noticeOver(id: string, m: Shown, all: Record<string, Shown>, now: number, closing: ReadonlySet<string> = new Set()): { outcome: "replaced"; why: string } | null {
+  const thing = noticeThing(m);
+  if (!thing) return null;
+  const lasts = (x: Shown) => listedUntil(x) >= listedUntil(m);
+  for (const [other, x] of Object.entries(all))
+    if (other !== id && !closing.has(other) && listedInNeedsYou(x, now) && lasts(x) && noticeThing(x) === thing && isNewer(x, other, m, id))
+      return { outcome: "replaced", why: `replaced by a newer ${thing.startsWith("drill") ? "drill" : "retry"} card` };
+  return null;
+}
+// Cain 0.28.3: a retry card's one use is his tap, which asks Cain for a new Ship card for the same pull request, and his
+// Ship tap on it. Once a Ship tap on a Ship card for that pull request (in a repository Ship cards are for) has landed
+// after the retry card went up, that use is done, so the sweep closes it. Nothing is told to anyone: Cain's install of
+// that landing goes on as any other, and a claim that fails again posts its own retry card (a new attempt). Read from the
+// link's own records only. Not a Ship card merely posted, not one still landing or that didn't land, not a landing from
+// before the retry card, never a drill notice, and never a retry card without its own posted time.
+export const RETRY_LANDED = "his Ship tap on a newer card for that pull request landed it";
+export function retryLanded(m: Shown, all: Record<string, Shown>): boolean {
+  const thing = noticeThing(m);
+  if (!thing?.startsWith("retry\n") || typeof m.posted !== "number" || !Number.isFinite(m.posted)) return false;
+  const pr = RETRY_ATTEMPT.exec(m.retry!.attempt)?.[1];
+  if (!pr) return false;
+  for (const x of Object.values(all)) {
+    if (x.kind !== "ship" || typeof x.ship?.pr !== "string" || x.shipping?.state !== "landed") continue;
+    const p = PULL.exec(x.ship.pr);
+    if (!p || !SHIP_REPOS.has(`${p[1]}/${p[2]}`.toLowerCase()) || Number(p[3]) !== Number(pr)) continue;
+    if (typeof x.shipping.at === "number" && x.shipping.at > m.posted) return true;
+  }
+  return false;
+}
 // The item whose closing, or move to another holder, ends this card: only Cain's own
 // asks and Ship cards have one. A specialist's card is the specialist talking to the
 // owner; the item Cain files it under is a label, for replacing and for the record, so "".
@@ -665,6 +890,18 @@ const about = (item?: string, question?: string) =>
 // What the card says once its buttons are off. A morning message, a notice and a plain
 // message asked nothing: their Stop just goes, and so does an older Stopped notice's
 // Turn back on once a newer notice carries it.
+// Cain 0.28.2, fix round 1: a retired card, by the exact shape its retired poster wrote (0.19.1 stopped both): the review
+// cap's ship-or-hold card (an ask with no question id, its decision bound by id and key) and the grant card (an ask filed
+// under "grant:<its key>"). Nothing else the link posts is either: a Ship card is kind "ship", a specialist's card "card".
+export function retiredCard(m: Shown): "decision" | "grant" | null {
+  if (m.kind !== "ask" || m.ship || m.card !== undefined) return null;
+  const d = m.decision as unknown as Record<string, unknown> | undefined, g = m.grant as unknown as Record<string, unknown> | undefined;
+  if (d && typeof d === "object" && !g && typeof d.id === "string" && typeof d.key === "string" && d.id.startsWith(`${d.key}#`)
+      && m.question === "" && !!m.q) return "decision";
+  if (g && typeof g === "object" && !d && typeof g.key === "string" && g.key !== "" && m.question === `grant:${g.key}`
+      && typeof g.rounds === "number" && !hasAsk(g) && !!m.q) return "grant";
+  return null;
+}
 function outcomeLine(m: Shown | undefined): string {
   if (!m) return EXPIRED;
   if (m.kind === "morning" || m.kind === "notice" || m.kind === "plain" || m.why === MOVED || m.why === REPOSTED) return "";
@@ -674,6 +911,8 @@ function outcomeLine(m: Shown | undefined): string {
   if (m.outcome === "replaced" && m.why === STOPPED_AGAIN) return "Stopped again since.";
   if (m.grant && m.outcome === "replaced" && m.why === GRANT_REPLACED) return GRANT_REPLACED;
   if (m.grant && m.why?.startsWith(GRANT_REFUSED)) return m.why;
+  // Cain 0.28.2: a retired card the sweep closed says why, as his tap on it would.
+  if ((m.decision && m.why === RETIRED_DECISION) || (m.grant && m.why === RETIRED_GRANT)) return m.why;
   if (m.outcome === "replaced") return REPLACED;
   return EXPIRED;
 }
@@ -727,6 +966,22 @@ export interface Deps {
   now: () => number;
   relay: (text: string) => void;                                   // a line typed in to Cain
   toHarness: (path: string, body: unknown) => Promise<boolean>;     // a tap on its card
+  // 0.28.0: an answer from his site on a specialist's card, pressed with the specialist's reply read (its /press answer:
+  // the HTTP status and body; null when it didn't answer). Absent: such an answer is refused, never pressed blind.
+  press?: (body: unknown) => Promise<{ status: number; body: any } | null>;
+  // 0.28.0: his Add it or No on the card asking whether a device may answer from his site (site.ts enrollAnswer).
+  siteEnroll?: (id: string, yes: boolean) => { ok: boolean; label?: string; why?: string };
+  // Review round 4: his Remove it on the card asking whether to remove a device (site.ts forgetAnswer).
+  siteForget?: (id: string) => { ok: boolean; label?: string; why?: string };
+  siteHoldMs?: number;                                             // a Ship from his site waits this long before it lands (tests)
+  // 0.28.0 review round 2: a site answer pressed earlier whose outcome the specialist's note gives now (site.ts settled).
+  siteSettled?: (x: { nonce: string; card: string; label: string; state: SiteVerdict["state"]; why: string | null; open?: boolean }) => Promise<void> | void;
+  siteRetryMs?: number;                                            // between tries of a site Ship's card edit and line (tests)
+  // Cain 0.29.0 (talking to Cain on the site, site.ts): each reply of Cain's that went out, by its ids, so one that
+  // answers a message from his site joins the thread his site shows; and whether a Discord id is the copy of a message
+  // from his site the link posted in his DM (his words: the audit, replied and hisAt take it as his).
+  talkSent?: (n: { tool: "reply" | "edit"; ids: string[]; reply_to?: string }) => Promise<unknown> | unknown;
+  siteSaid?: (id: string) => boolean;
   paired: () => string;                                            // who Cain is paired with
   log?: (line: string) => void;
   record?: () => RecordFiles;                                      // PENDING.md and the keeper's holds
@@ -740,7 +995,9 @@ export interface Deps {
   armDrill?: (mode: DrillMode, version: string) => { ok: boolean; why: string };   // (Keeper 0.1.14) bound to the version the card names
   clearDrill?: () => boolean;                                      // (Keeper 0.1.15) his Clear tap: the refused drill intent removed
   // His Ship tap, landed in main with the deploy key (merge.ts); absent: no key, nothing lands.
-  land?: (l: { pr: string; head: string; stopped: () => boolean }) => Promise<Landed>;
+  land?: (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean }) => Promise<Landed>;
+  // 0.19.6: whether head only adds main to the earlier head its review was of (merge.ts onlyMain); null: can't be read.
+  onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
   landed?: (ship: { pr: string; head: string }) => Promise<boolean | null>;   // that head in main now; null: can't tell
   facts?: (pr: string, head?: string) => Promise<Facts | null>;    // what GitHub says the pull request changes (its Apps' versions read at head)
   checkRuns?: (pr: string, head: string) => Promise<HeadChecks | "missing" | null>;
@@ -749,6 +1006,7 @@ export interface Deps {
   // the head, or the gate's state unknown, named. Absent (the tests' rig): the facts' head is used, as before.
   gateHead?: (pr: string, ms: number) => Promise<string | { unknown: string }>;
   factsMs?: number;                                                // how long a Ship card waits for them (tests)
+  onlyMainMs?: number;                                             // how long it waits for onlyMain (tests)
   reviewed?: () => Reviewed[] | null;                              // the review service's lines (../reviewed.ts); null: can't be read
   // The review-round cap (0.16.0, cap.ts): where a pull request stands at it, the probe's record of the
   // rollback (its text; null: none), his tap on a decision card kept, the cap and the rounds now.
@@ -759,6 +1017,9 @@ export interface Deps {
   decided?: (id: string, choice: string, at: number) => { choice: string; at: number; existed: boolean } | void;
   roundCap?: () => number;
   rounds?: () => Rounds | null;
+  // 0.26.0 review round 2: his taps at the review cap as kept (cap.ts readDecided; null: can't be read), read before a
+  // passed cut check's Ship card.
+  answers?: () => Decided | null;
   // 0.18.0: the owner's grants of extra rounds (null: can't be read), and his grant tap kept durably
   // (../review/grants.ts recordGrant; throws when it couldn't be kept: the card stays up).
   grants?: () => Grants | null;
@@ -768,6 +1029,10 @@ export interface Deps {
   // from its own readings and logs a refusal), and one line onto the guard's log (the open list's holds).
   capOff?: () => string | null;
   guardHold?: (label: Label, what: string) => Verdict;
+  // 0.20.0: each Build start the link lets through, recorded in root's start counts (../other-cap.ts
+  // recordStart; 0.20.3: a count, never a refusal), and both counts for review.sh guard (countStarts).
+  recordStart?: (label: Label, what: string) => { ok: boolean; why?: string };
+  startCounts?: () => { other: number; urgent: number; urgentFull: boolean } | string;
   holdLog?: (line: string) => boolean | void;                       // true: the log was rotated at its size cap (round 3)
   // Round 3: whether the guard's log already has a hold line (tag, what); the App's alarms (kind and
   // cause; a group cleared); and the cap's own work at each sweep (the self-check again, the decisions
@@ -786,6 +1051,11 @@ export interface Deps {
   transcripts?: (since: number) => Sent | Promise<Sent>;
   writeReplay?: (r: ReplayReport) => string | void;             // where it was written
   replayPauseMs?: number;
+  // 0.34.1: what each card greyed for a planned restart was (pause.ts, /data/link/paused.json), and this run of the link
+  // (tests name it; a new one each start otherwise). Absent: no card is ever greyed.
+  paused?: PauseStore;
+  boot?: string;
+  after?: (ms: number, f: () => void) => void;   // a timer (tests'); setTimeout otherwise
 }
 
 // One send point's hits, for the gate's log, and what was done: "fixed" (and posted),
@@ -862,6 +1132,46 @@ export function githubLine(f: Facts, checks: string): string {
 // Under the review service's line on a Ship card: what the reviewers read. The service sends
 // them Cain's written summary of the change, never the code, so the card says so.
 export const REVIEW_READ = "The reviewers read Cain's summary of the change, not the code.";
+// Under it, when the review was of an earlier head and this one only adds main to it (0.19.6, merge.ts onlyMain).
+export const REVIEW_EARLIER = "The review was of an earlier head of this change, and this head only adds main to it.";
+// Cain 0.26.0: on the Ship card of a held change's cut head whose one cut check passed (review/cut.ts), above the last
+// round's Reviewed line and the cut check's own line: the cut named in one line.
+export const CUT_NAMED = "After the last review round, the parts its serious finding was about were cut from this change, and one outside check of the cut passed.";
+// Cain 0.28.9: under a cut card's lines, when the card's head isn't the cut head but only adds main to it (merge.ts onlyMain),
+// REVIEW_EARLIER's meaning for the cut.
+export const CUT_EARLIER = "The cut check was of the cut head, and this head only adds main to it.";
+// Cain 0.26.0, review round 2: whether a cut head's checks let its cut card go (null), or why not. Every required check
+// for main (merge.ts CHECKS, the plain card's own set, and pcjobs-windows when the head has it) must be present on
+// exactly the cut head and passed. 0.28.9: head is always the card's own head (the cut head, or a head that only adds
+// main to it), never borrowed from the cut head. An empty list, one missing a required check, or one that can't be read refuses it;
+// a failed check is named as failed, never as still running.
+export function cutChecksRefusal(review: string, head: string, runs: HeadChecks | "missing" | null, merged: boolean): string | null {
+  if (merged) return `cut check ${review} stands only for an unmerged cut head whose checks passed: this head is merged already`;
+  if (!runs || runs === "missing" || !Array.isArray(runs.runs))
+    return "the checks on the cut head can't be read from GitHub just now, and a cut check counts only once every required check on it has passed: show the card again in a minute";
+  // A run that names another commit isn't the cut head's.
+  const own = runs.runs.filter((r) => r && (r.head_sha === undefined || String(r.head_sha).toLowerCase() === head.toLowerCase()));
+  const states = judgeChecks(own, runs.windows === true);
+  const failed = states.filter((c) => c.state === "failed");
+  if (failed.length)
+    return `the checks on the cut head failed (${failed.map((c) => `${c.name}: ${c.conclusion}`).join(", ")}), so the cut check can't count and the change stays held by his review rule: no Ship card for this head. Tell him in one line that it's held and why`;
+  const missing = states.filter((c) => c.state === "missing");
+  if (!states.length || missing.length)
+    return `the cut head doesn't have every required check (${missing.map((c) => c.name).join(", ") || "none listed"} not run on it), and a cut check counts only once every required check on exactly the cut head has passed: show the card once they have`;
+  if (states.some((c) => c.state !== "passed"))
+    return "CI is still running on the cut head, and a cut check counts only once every required check on it has passed: show the card once they have";
+  return null;
+}
+const ONLY_MAIN_MS = 60_000;              // how long a Ship card waits for git's reading of a head that only adds main
+// The head of a pull request's newest review (by finished_at) that names it and a head; null when
+// there is none, or two finished at that same time name different heads. A cut check (0.26.0, passed or failed) is
+// never a review here: it stands only for its own cut head (review round 1).
+export function newestReviewedHead(list: Reviewed[], pr: string): string | null {
+  const mine = list.filter((x) => !x.cut && x.line && x.head && x.pr !== null && x.pr.toLowerCase() === pr.toLowerCase());
+  const at = Math.max(...mine.map((x) => Date.parse(x.finished_at)).filter(Number.isFinite));
+  const heads = new Set(mine.filter((x) => Date.parse(x.finished_at) === at).map((x) => x.head));
+  return heads.size === 1 ? [...heads][0] : null;
+}
 
 // A Ship card's words: the question, Cain's line, then the link's lines. His line gives way,
 // so the link's are never cut off.
@@ -949,6 +1259,7 @@ export function splitLinkLine(text: string): [string, string] {
 // link made it by itself (not Cain's show).
 type Put = { message: string; first: boolean; fromLink?: boolean };
 
+interface Batch { keep: (id: string, e: PausedCard) => Promise<boolean>; settle: (id: string, token: string, greyed: boolean) => void }
 export class Link {
   private chain: Promise<unknown> = Promise.resolve();
   private keyLocks = new Map<string, Promise<void>>();   // one operation at a time for each grant change key (underKey)
@@ -958,9 +1269,19 @@ export class Link {
   private cainWaits = new Set<number>();             // cards Cain's show waits on now: a lapse found meanwhile is his to hear
   private limitedAt = -Infinity;                     // when Discord last rate-limited the link
   private rest: Rest;
+  private readonly boot: string;                     // this run of the link (0.34.1: whose early grey waits out its bound)
+  // 0.34.1 review rounds: every edit of a message of the link's goes through one queue per message, one after another
+  // in the order asked, so two edits never race at Discord, and the grey and the restore each run whole (read, check,
+  // edit) inside it. Each message's edits are counted (editsOf), a tap's answer that changes it included, so the grey
+  // or the restore can tell a tap's answer (which doesn't wait in the queue: Discord's 3 seconds) came between its read
+  // and its edit.
+  private editQueue = new Map<string, Promise<unknown>>();
+  private editCount = new Map<string, number>();
   constructor(private d: Deps) {
+    this.boot = d.boot ?? crypto.randomUUID();
+    this.startedAt = d.now();
     // Every call to Discord, noting a rate limit: the moving Stop waits a minute after one.
-    this.rest = async (...a) => {
+    const send: Rest = async (...a) => {
       const [method, path, body, ...more] = a;
       try {
         const known = await this.flagsFor(method, path, body);
@@ -980,6 +1301,24 @@ export class Link {
         }
       } catch (e) { if (/discord 429/.test(String(e))) this.limitedAt = d.now(); throw e; }
     };
+    this.send = send;
+    this.rest = (...a) => {
+      const m = a[0] === "PATCH" ? MESSAGE_PATH.exec(a[1]) : null;
+      if (!m) return send(...a);
+      this.edited(m[1]);
+      return this.queueEdit(m[1], () => send(...a));
+    };
+  }
+  private send: Rest;
+  private edited(id: string) { if (id) this.editCount.set(id, (this.editCount.get(id) ?? 0) + 1); }
+  private editsOf(id: string): number { return this.editCount.get(id) ?? 0; }
+  private queueEdit<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.editQueue.get(id) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.then(() => {}, () => {});
+    this.editQueue.set(id, tail);
+    void tail.then(() => { if (this.editQueue.get(id) === tail) this.editQueue.delete(id); });
+    return run;
   }
 
   // Each message's flags as Discord last answered them (0.13.0, second round), so an edit never
@@ -1148,6 +1487,42 @@ export class Link {
     return { status: "posted", message: String(msg.id), said: d.would === "fix" ? `Posted, with its wording fixed: ${fixedWhat(d.hits as Hit[])}.` : "Posted." };
   }
 
+  // -- talking to Cain on the site (0.29.0, site.ts) -----------------------------
+  // A message he sent from his site, posted in his DM as he typed it (never through words(), so nothing of the gate
+  // changes it), silent (his own words: no buzz), with Discord's enforce_nonce on a nonce taken from his message's own
+  // scoped by its device (site.ts passes talk.ts talkKey: review round 1), so a retry after a crash comes back as the message already made. Not remembered among the link's messages: it is
+  // his writing (siteSaid), never a card or notice. Its id is the message's id from here on.
+  async siteTalk(text: string, nonce: string): Promise<{ id: string; chat_id: string; user: string; user_id: string }> {
+    const { owner, dm } = await this.identity();
+    const msg = await this.post(text, [], { nonce: stableNonce("site-talk", nonce), quiet: true });
+    return { id: String(msg.id), chat_id: dm, user: await this.ownerName(owner), user_id: owner };
+  }
+  // A message of Cain's as Discord holds it, for the thread his site shows (site.ts bringOwed): null once it is deleted
+  // there; only the bot's own. Files stay in Discord, and the entry says so.
+  async siteWords(id: string): Promise<string | null> {
+    const { dm, bot } = await this.identity();
+    let msg: any;
+    try { msg = await this.rest("GET", `/channels/${dm}/messages/${id}`); }
+    catch (e) { if (/discord 404/.test(String(e))) return null; throw e; }
+    if (String(msg?.author?.id ?? "") !== bot) return null;
+    const files = Array.isArray(msg.attachments) ? msg.attachments.length : 0;
+    const words = [String(msg.content ?? "").trim(), files ? `(${files === 1 ? "A file is" : `${files} files are`} with this in Discord.)` : ""];
+    return words.filter(Boolean).join("\n") || null;
+  }
+  private nameOf: string | null = null;
+  // His Discord user name, as his plugin's messages carry it (meta.user); his id when Discord doesn't say.
+  private async ownerName(owner: string): Promise<string> {
+    if (this.nameOf) return this.nameOf;
+    try {
+      const u = await this.rest("GET", `/users/${owner}`);
+      if (typeof u?.username === "string" && u.username) return (this.nameOf = u.username);
+    } catch (e) { this.log(`couldn't read his user name: ${String(e).slice(0, 80)}`); }
+    return owner;
+  }
+  private siteSaid(id: string): boolean {
+    try { return !!id && !!this.d.siteSaid?.(id); } catch { return false; }
+  }
+
   // -- Stop everything ----------------------------------------------------------
   // A state that can't be read counts as stopped: when in doubt, nothing ships. A Stop
   // he tapped that couldn't be saved still holds here, in the link, until he undoes it.
@@ -1256,9 +1631,9 @@ export class Link {
       digest: digest(msg.content ?? "", msg.components), until: now + REMEMBER_MS };
   }
 
-  private async post(text: string, comps: any[], opts: { timeoutMs?: number; replyTo?: string; nonce?: string } = {}): Promise<any> {
+  private async post(text: string, comps: any[], opts: { timeoutMs?: number; replyTo?: string; nonce?: string; quiet?: boolean } = {}): Promise<any> {
     const { dm } = await this.identity();
-    const body: any = { content: fit(text), allowed_mentions: { parse: [] }, flags: SUPPRESS_EMBEDS };
+    const body: any = { content: fit(text), allowed_mentions: { parse: [] }, flags: SUPPRESS_EMBEDS | (opts.quiet ? SUPPRESS_NOTIFICATIONS : 0) };
     if (comps.length) body.components = comps;
     // An answer to a tap or a message is a Discord reply to it.
     if (opts.replyTo) body.message_reference = { message_id: opts.replyTo, channel_id: dm, fail_if_not_exists: false };
@@ -1313,7 +1688,7 @@ export class Link {
   }
 
   // -- cards from specialists -------------------------------------------------
-  async addCard(c: { text: string; rows?: any[]; kind?: string; expires?: unknown; req?: string }): Promise<number> {
+  async addCard(c: { text: string; rows?: any[]; kind?: string; expires?: unknown; after?: unknown; req?: string; role?: unknown; ordinary?: unknown }): Promise<number> {
     // A request already made a card (the link stopped before it could answer, or failed): that
     // card, never a second one. A notice that goes out at once and isn't out yet goes now: its
     // post is once only, by its posting mark and a look in his DM first (C1 re-check R2, R3).
@@ -1327,6 +1702,11 @@ export class Link {
       }
     }
     const kind = String(c.kind ?? "reply");
+    // 0.20.3: a card that goes under another of the specialist's cards (his whole message, posted just above it)
+    // names that card; it is posted as a reply to it, and never before it is out (postSpecialist).
+    const after = c.after === undefined || c.after === null || c.after === "" ? undefined : Number(c.after);
+    if (after !== undefined && (!Number.isInteger(after) || !this.d.load().cards[String(after)]))
+      throw new Refusal("after must be a card of the specialist's the link holds");
     const comps = (c.rows ?? []).filter((r: any) => (r.components ?? []).every((b: any) =>
       String(b.custom_id ?? "").startsWith("k:")));                  // a specialist can't make Cain's buttons
     // The specialist's words: em dashes and "add-on" fixed, and stored that way, so the card
@@ -1370,7 +1750,9 @@ export class Link {
       const flag = flagged ? ` The message gate flags its words: ${flagged}. It goes out as it is; if it matters, set it right in one line of your own after it.` : "";
       announce = `The calendar specialist has a card for Dane (card ${id}): "${excerpt(text, 120)}". ${buttonsLine(labelsOf(comps))}${flag} ${ask} Run /opt/cain/keeper.sh show ${id} --item <its PENDING id, or none> (add --reply-to <his message id> when it answers a message of his). The item is only its label: the card goes out whoever holds the item, open or closed.`;
     }
-    s.cards[String(id)] = { text, rows: comps, kind, created: now, shown: null, expires, due, ...(c.req ? { req: c.req } : {}), ...(announce ? { announce } : {}) };
+    const role = cardRole(c.role);
+    const ordinary = ordinaryOf(c.ordinary, comps);
+    s.cards[String(id)] = { text, rows: comps, kind, created: now, shown: null, expires, due, ...(c.req ? { req: c.req } : {}), ...(announce ? { announce } : {}), ...(after !== undefined ? { after } : {}), ...(role ? { role } : {}), ...(ordinary ? { ordinary } : {}) };
     for (const [k, v] of Object.entries(s.cards)) if (v.created + REMEMBER_MS <= now) delete s.cards[k];
     this.d.save(s);
     if (DIRECT_KINDS.has(kind)) await this.deliverDirect(id, kind);
@@ -1463,6 +1845,14 @@ export class Link {
     const before = this.d.load().cards[String(id)];
     if (!before) throw new Error(`no card ${id}`);
     if (before.shown) return { message: before.shown, first: false };
+    // 0.20.3: a card that goes under the specialist's card of his words goes only once that one is out, as a reply
+    // to it. One that is gone from the link's memory, or expired, holds it back no longer.
+    let replyTo = meta.replyTo;
+    if (before.after !== undefined) {
+      const lead = this.d.load().cards[String(before.after)];
+      if (lead && !lead.shown && lead.outcome !== "expired") throw new Unsure(`card ${before.after}, which it goes under, isn't out yet`);
+      if (lead?.shown) replyTo = lead.shown;
+    }
     // A post whose answer never came may be on Discord already, from longer ago than
     // Discord's nonce remembers: look in his DM first, expired or not, and post nothing
     // while it can't be read.
@@ -1486,7 +1876,7 @@ export class Link {
         card.posting = { at: this.d.now(), rows: digest("", card.rows), byItself, item: meta.item, question: meta.question };
         this.d.save(s);
       }
-      msg = await this.postCard(card.text, card.rows, { replyTo: meta.replyTo, nonce: stableNonce("card", String(id)) });
+      msg = await this.postCard(card.text, card.rows, { replyTo, nonce: stableNonce("card", String(id)) });
     }
     // The specialist changed its buttons while it was on its way: the message follows.
     const rows = this.d.load().cards[String(id)]?.rows;
@@ -1506,7 +1896,7 @@ export class Link {
     const label = byItself && found && mark && !mark.byItself ? mark : meta;
     this.remember(s2, msg, { card: id, kind: "card", item: label.item, question: label.question,
       posted: found ? snowflakeTime(String(msg.id)) : this.d.now(), expires: latest?.expires ?? before.expires ?? null,
-      buttons: (msg.components ?? []).length > 0, labels: labelsOf(msg.components),
+      buttons: (msg.components ?? []).length > 0, labels: labelsOf(msg.components), role: roleOf(latest, msg.components), roled: true,
       ...(byItself && fromLink ? { byItself: true } : {}) });
     const replaced = this.markReplaced(s2, String(msg.id));
     this.d.save(s2);
@@ -1560,10 +1950,14 @@ export class Link {
     return { filed: true, gaveWay: out.includes(messageId), replaced: out.filter((x) => x !== messageId).length };
   }
 
-  async editButtons(id: number, comps: any[]): Promise<void> {
+  // 0.27.5: role, what the specialist says the card is with these buttons; none clears what was kept, so an edit
+  // never leaves an old receipt's kind on a card that now asks something (Needs you then counts it).
+  async editButtons(id: number, comps: any[], role?: unknown, ordinaryIn?: unknown): Promise<void> {
     const s = this.d.load();
     const card = s.cards[String(id)];
     if (!card) return;
+    const kind = cardRole(role);
+    const ordinary = ordinaryOf(ordinaryIn, comps);
     const rec = card.shown ? s.messages[card.shown] : undefined;
     if (rec?.outcome && comps.length) { this.log(`card ${id} is ${rec.outcome}; its buttons stay off`); return; }
     if (!card.shown) {
@@ -1571,6 +1965,8 @@ export class Link {
       // for Cain like any card without buttons.
       // A card from before 0.7.2 (no due time at all) never gets one.
       card.rows = comps;
+      if (kind) card.role = kind; else delete card.role;
+      if (ordinary) card.ordinary = ordinary; else delete card.ordinary;
       if (!comps.length) { if (card.due !== undefined) card.due = null; }
       else if (card.due === null && !DIRECT_KINDS.has(card.kind)) card.due = this.d.now() + SHOW_WAIT_MS;
       this.d.save(s);
@@ -1580,10 +1976,18 @@ export class Link {
     const msg = await this.rest("PATCH", `/channels/${dm}/messages/${card.shown}`,
       { components: comps, allowed_mentions: { parse: [] } });
     const s2 = this.d.load();
-    if (s2.cards[String(id)]) s2.cards[String(id)].rows = comps;
-    // Its labels follow the edit; a card whose buttons all came off keeps the last ones.
-    if (msg?.id) this.remember(s2, msg, { card: id, buttons: comps.length > 0,
-      ...(comps.length ? { labels: labelsOf(comps) } : { off: this.d.now() }) });
+    const c2 = s2.cards[String(id)];
+    if (c2) { c2.rows = comps; if (kind) c2.role = kind; else delete c2.role; if (ordinary) c2.ordinary = ordinary; else delete c2.ordinary; }
+    // Its labels follow the edit, and its role with them (0.27.5); a card whose buttons all came off keeps the last ones.
+    if (msg?.id) {
+      this.remember(s2, msg, { card: id, buttons: comps.length > 0, roled: true,
+        ...(comps.length ? { labels: labelsOf(comps) } : { off: this.d.now() }) });
+      if (comps.length) {
+        const r = s2.messages[String(msg.id)];
+        const now = roleOf(c2, msg.components ?? comps);
+        if (now) r.role = now; else delete r.role;
+      }
+    }
     this.d.save(s2);
   }
 
@@ -1935,6 +2339,10 @@ export class Link {
   }
 
   // -- extra review rounds for a change, granted by his tap (0.18.0, ../review/grants.ts) --
+  // Cain 0.30.3: only after he himself asked (his review rule: "If Dane himself asks for more rounds, that is his
+  // call"). The command needs his own words asking (asked), and the card opens with them, so a card he never asked
+  // for shows him words he never wrote; his tap is still the only thing that writes a grant. Cain never asks or
+  // suggests more rounds: that is his rule, and this card is how his own ask is carried out.
   // Cain's keeper.sh review-grant: a card asking him whether to grant a change at its cap 1 to 3 more
   // fix rounds. What it says about the change's rounds comes from the runner's record (how many it used,
   // what the last one left), never from Cain's words; Cain's line names what the change does. Two buttons,
@@ -1943,9 +2351,32 @@ export class Link {
   // grant), while its last round is still running, while its item is held by another holder, while Stop
   // holds, and (first review) while another grant card for the same change key is still open, naming
   // when that one went up. His tap checks all of it again before it writes (grantBlock).
-  async reviewGrant(a: { item?: unknown; change?: unknown; rounds?: unknown; text?: unknown; replyTo?: unknown }): Promise<AskResult> {
-    // Cain 0.19.1: retired. No grant card goes out; the checks below stay until the grant code is removed.
-    throw new Refusal(`grant cards are retired by ${RETIRED_CAP}. Never ask him for more rounds`);
+  // Cain 0.30.3: the link checks what it can. An ask in Discord names his message (--reply-to): the link reads it from
+  // his DM, refuses unless he wrote it and the quoted words are in it, and posts the card as a reply to it, saying "You
+  // asked". An ask from a laptop session (--from laptop) can't be checked: the card says Cain quotes his words from a
+  // laptop session. Either way only his Grant tap writes a grant. Only the fields read here count: anything else in
+  // the request (a count, a cap, who it's by) is ignored, and the grant is built from the link's own state.
+  async reviewGrant(a: { item?: unknown; change?: unknown; rounds?: unknown; text?: unknown; asked?: unknown; replyTo?: unknown; from?: unknown }): Promise<AskResult> {
+    // Where he asked, first. Only the literal string "laptop" names a laptop session (ASK_FROM, a Map).
+    const hasReply = !(a.replyTo === undefined || a.replyTo === null || String(a.replyTo).trim() === "");
+    const hasFrom = !(a.from === undefined || a.from === null);
+    if (hasReply && hasFrom) throw new Refusal("give --reply-to (his Discord message asking) or --from laptop, not both");
+    if (!hasReply && !hasFrom) throw new Refusal("say where he asked: --reply-to <his Discord message asking>, or --from laptop for a laptop session's note quoting him");
+    if (hasFrom && !(typeof a.from === "string" && a.from === "laptop" && ASK_FROM.has(a.from)))
+      throw new Refusal("--from takes laptop (a laptop session's note); an ask in Discord takes --reply-to his message");
+    const source: AskSource = hasReply ? "discord" : ASK_FROM.get(a.from as string)!;
+    // In Discord the card shows his whole message as the link reads it, never Cain's words: --asked is refused there.
+    if (source === "discord" && !(a.asked === undefined || a.asked === null))
+      throw new Refusal("--asked goes only with --from laptop: for an ask in Discord, give only --reply-to his message, and the card shows that message whole, as the link reads it");
+    // From a laptop session: Cain's quote of his words, which the link can't check, and the card says so.
+    const NO_ASK = "a grant card goes only after Dane himself asked for more review rounds: for a laptop session's note, give his own words asking with --asked. Never ask or suggest more rounds yourself";
+    let words: { text: string; note: string } = { text: "", note: "" };
+    if (source === "laptop") {
+      if (typeof a.asked !== "string") throw new Refusal(NO_ASK);
+      words = askWords(a.asked.replace(/^\s*["\u201c\u201d]+|["\u201c\u201d]+\s*$/g, ""));
+      if (!words.text) throw new Refusal(NO_ASK);
+      if (words.text.length > ASKED_MAX) throw new Refusal(`his words asking, at most ${ASKED_MAX} characters: the part of his message that asks for more rounds`);
+    }
     const meta = checkMeta({ item: a.item, replyTo: a.replyTo });
     if (meta.item === "none") throw new Refusal("a grant card is filed under the change's item: its PENDING id");
     if (this.stopped().stopped) throw new Refusal("Everything is stopped: Dane tapped Stop, so no grant card until he taps Turn back on. Only he can; don't ask him to.");
@@ -1974,6 +2405,27 @@ export class Link {
     const last = lastRound(rounds, key);
     if (last.state === "running" || last.state === "none") throw new Refusal(`${key}'s last review round hasn't finished yet: ask once it has`);
     this.mayAsk(meta.item);
+    // An ask in Discord: his own message in his DM, read now, at most a day old and not used for another change, shown
+    // whole on the card. The link can't tell what he meant by it: the card shows it, and his tap decides.
+    let askedIn: string | undefined, read = "";
+    if (source === "discord") {
+      const id = String(meta.replyTo ?? "");
+      if (!SNOWFLAKE.test(id)) throw new Refusal("--reply-to takes his Discord message's id");
+      if (this.siteSaid(id)) throw new Refusal("that's a copy of a message from his site, not his own message in Discord: his ask in Discord is what the link checks");
+      const { owner, dm, bot } = await this.identity();
+      let msg: any;
+      try { msg = await this.rest("GET", `/channels/${dm}/messages/${id}`); }
+      catch (e) { if (/discord 404/.test(String(e))) throw new Refusal("no message with that id in his DM"); throw e; }
+      if (String(msg?.author?.id ?? "") !== owner || owner === bot) throw new Refusal("that isn't one of his messages in your DM: a grant card shows only his own message asking");
+      const stamp = Date.parse(String(msg?.timestamp ?? ""));
+      const made = Math.min(snowflakeTime(id), Number.isFinite(stamp) ? stamp : Infinity);
+      if (!(made > 0) || this.d.now() - made > ASK_FRESH_MS) throw new Refusal("that message of his is more than 24 hours old: a grant card answers only a message of his from the last day");
+      this.askUnused(id, key, grants);
+      read = typeof msg?.content === "string" ? msg.content : "";
+      words = askWords(read, QUOTE_MAX);
+      if (!words.text) throw new Refusal("that message of his has no words to show on the card");
+      askedIn = id;
+    }
     // The pull request, from the key or from the change's own record.
     const pm = /^pr-(\d+)$/.exec(key);
     const prUrl = (PULL.test(ref) ? ref : null) ?? rounds.changes[key]?.pr ?? null;
@@ -1991,24 +2443,32 @@ export class Link {
       : last.serious ? `its last round still left ${last.serious === 1 ? "one serious finding" : `${last.serious} serious findings`}`
       : "its last round left nothing serious";
     const prior = had.length ? `, ${grantedRounds(had)} of them granted by you before` : "";
-    const text = `${w.text}${prNum ? ` (pull request ${prNum})` : ""}. It has used all ${used} of its outside review rounds${prior}, and ${left}. `
-      + `Grant it ${n} more fix round${n === 1 ? "" : "s"}, for ${cap + n} in all? A grant only allows more rounds: it never exempts the change from the rule, and shipping it with a risk named still needs the App's rollback armed.`;
+    const asked = words.text;
+    const said = words.note ? ` ${words.note}` : "";
+    const opening = source === "discord" ? `Your message in Discord: "${asked}".${said}`
+      : `Cain quotes your words from a laptop session, which the link can't check: "${asked}".${said}`;
+    const text = `${opening} ${w.text}${prNum ? ` (pull request ${prNum})` : ""}. It has used all ${used} of its outside review rounds${prior}, and ${left}. `
+      + `Grant it ${n} more fix round${n === 1 ? "" : "s"}, for ${cap + n} in all? If the last one still leaves something serious, it stays held.`;
     const shown = this.cardGate("grant", "grant card", text, [grantLabel(n), GRANT_NO]);
-    if (!shown) throw new Refusal("the grant card's words didn't pass the card gate: say what the change does in plain words, with no record codes, counts or machine text");
+    if (!shown) throw new Refusal("the grant card's words didn't pass the card gate: say what the change does in plain words; his words asking can't hold record codes, ids, counts or machine text");
+    // His words go out as he wrote them: a gate that would change them beyond what the card's note says refuses the card.
+    if (!shown.includes(`"${asked}"`)) throw new Refusal(QUOTE_CHANGED);
     const options = [grantLabel(n), GRANT_NO];
     const question = `grant:${key}`;
     const now = this.d.now();
-    const nonce = stableNonce("grant", meta.item, key, String(n), shown, String(cap));
+    const nonce = stableNonce("grant", meta.item, key, String(n), shown, String(cap), asked, source, askedIn ?? "");
     // Under the change key's lock (the one his taps take), then one post at a time: an open card for the key is
     // retired when what it was posted on is stale, and otherwise refuses this one.
     return this.underKey(`grant:${key}`, () => this.serial(async () => {
+      if (askedIn) this.askUnused(askedIn, key, this.d.grants?.() ?? null);    // again, under the lock: one message, one change
       await this.openGrantCard(key, { used, cap, decision, head, pr: prUrl });
       const msg = await this.postCard(shown, rows([options.map((o, i) => [o, `q:${nonce.slice(0, 10)}:${i}`] as [string, string])], "q:"),
         { replyTo: meta.replyTo, nonce });
       const s = this.d.load();
       this.remember(s, msg, { kind: "ask", item: meta.item, question, posted: now, expires: this.askExpiry(now), buttons: true, labels: [...options],
         q: { q: `Grant ${key} ${n} more review round${n === 1 ? "" : "s"}?`, options, used: false },
-        grant: { key, rounds: n, pr: prUrl, reason: w.text, used, cap, head, decision } });
+        grant: { key, rounds: n, pr: prUrl, reason: w.text, used, cap, head, decision, asked: source === "discord" ? read : asked, source,
+          ...(askedIn ? { askedIn } : {}) } });
       const replaced = this.markReplaced(s, String(msg.id));
       this.d.save(s);
       await this.stripAll(replaced);
@@ -2016,6 +2476,20 @@ export class Link {
       return { status: "posted" as const, message: String(msg.id),
         said: `Posted. Only his tap grants the rounds; you'll hear it like any tap. Until then ${key} stays at its cap of ${cap}.` };
     }));
+  }
+
+  // Cain 0.30.3: his Discord message asking counts for one change, once. Refused when a grant already names it, or
+  // when any grant card the link remembers names it, unless that card is the open one for this same change, which
+  // this card replaces (openGrantCard then retires it, or refuses this one while it stands).
+  private askUnused(id: string, key: string, grants: Grants | null): void {
+    if (!grants) throw new Refusal("the review grants file can't be read, so no grant card can go out");
+    if (grants.grants.some((g) => g.asked_in === id)) throw new Refusal("that message of his was already used for a grant: a new ask needs a new message of his");
+    const at = this.d.now();
+    for (const m of Object.values(this.d.load().messages)) {
+      if (m.grant?.askedIn !== id) continue;
+      if (m.grant.key === key && live(m, at) && !m.q?.used) continue;
+      throw new Refusal("that message of his was already used for another grant card: one message of his asks for one change, once");
+    }
   }
 
   // One operation at a time for each key (second review of 0.18.0): his grant taps and a new grant card for the
@@ -2177,7 +2651,8 @@ export class Link {
       return { note: ` No rounds were granted: ${g.key} stays at its cap.`, replaced: [] };
     }
     const rec: GrantRec = { id: `${g.key}+${msgId}`, key: g.key, rounds: g.rounds, by: "owner", at: new Date(at).toISOString(),
-      message: msgId, reason: g.reason, item: m.item && m.item !== "none" ? m.item : null, pr: g.pr };
+      message: msgId, reason: g.reason, item: m.item && m.item !== "none" ? m.item : null, pr: g.pr,
+      ...(g.asked ? { asked: g.asked } : {}), ...(g.source ? { source: g.source } : {}), ...(g.askedIn ? { asked_in: g.askedIn } : {}) };
     let kept: { rec: GrantRec; existed: boolean };
     try {
       if (!this.d.grant) throw new GrantUnsaved("the link has nowhere to keep it");
@@ -2204,7 +2679,7 @@ export class Link {
       const rounds = this.d.rounds?.() ?? null, grants = this.d.grants?.() ?? null;
       if (rounds && grants) cap = ` Its cap is now ${effectiveCap(this.d.roundCap?.() ?? 3, rounds, grants, g.key)}.`;
     } catch { /* said without it */ }
-    return { replaced, note: ` He granted ${g.key} ${g.rounds} more fix round${g.rounds === 1 ? "" : "s"}.${cap} Submit the next fix-only round with review.sh as usual; if the last granted round still leaves something serious, the review service puts the decision to him again.` };
+    return { replaced, note: ` He granted ${g.key} ${g.rounds} more fix round${g.rounds === 1 ? "" : "s"}.${cap} Submit the next fix-only round with review.sh as usual. After the last granted round, sort it by his review rule as after any last round: nothing serious this change causes, the Ship card; otherwise it's held, with one line to him.` };
   }
 
   // -- Cain's own words with buttons ----------------------------------------------
@@ -2315,25 +2790,37 @@ export class Link {
   private holdCalls = new Map<string, number[]>();
   private holdSeen = new Map<string, number>();
   private holdAlarmAt: number | null = null;
-  guardHoldFor(b: { label?: unknown; what?: unknown }, caller = "cain"): { status: "held"; why: string; repeat?: true } | { status: "passes" } {
+  // 0.20.0: a Build hold (kind "build") that the guard passes is a start, recorded in root's start counts.
+  // Cain 0.20.3: the count never holds it; only the guard's floor does.
+  guardHoldFor(b: { label?: unknown; what?: unknown; kind?: unknown }, caller = "cain"): { status: "held"; why: string; repeat?: true } | { status: "passes" } {
     const off = this.capOff();
     if (off) throw new Refusal(`the usage guard's files aren't right (${off}), so the hold can't be logged`);
     const now = this.d.now();
-    const calls = (this.holdCalls.get(caller) ?? []).filter((t) => now - t < 60_000);
+    // Round 2: an urgent Build's record has its own budget, so recording urgent starts never uses up the
+    // holds an ordinary run needs (and the other way round).
+    const bucket = b.kind === "build" && b.label !== undefined && String(b.label) !== "other" ? `${caller}:urgent` : caller;
+    const calls = (this.holdCalls.get(bucket) ?? []).filter((t) => now - t < 60_000);
     if (calls.length >= HOLDS_PER_MINUTE) {
       this.holdsCapHit(`more than ${HOLDS_PER_MINUTE} holds in a minute from ${caller}`);
       throw new Refusal(`more than ${HOLDS_PER_MINUTE} holds in a minute: this one isn't logged. Try again in a minute`);
     }
     calls.push(now);
-    this.holdCalls.set(caller, calls);
+    this.holdCalls.set(bucket, calls);
     const label = labelOf(b.label === undefined ? undefined : String(b.label));
     if (!label) throw new Refusal("a hold names its label: core, commitment, necessary-fix or other");
     const raw = String(b.what ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 160);
     if (!raw) throw new Refusal("a hold says what was refused");
     if (!this.d.guardHold) throw new Refusal("the link has no usage guard to log with");
     const what = this.cardGate("hold", "hold's description", raw) ?? `a build labelled ${label}`;
-    const v = this.d.guardHold(label, what);
-    if (v.ok) return { status: "passes" };
+    const first = this.d.guardHold(label, what);
+    // A Build the guard let through is recorded, so the counts show it (and relabelling); never held for it.
+    if (first.ok && b.kind === "build") {
+      let u: { ok: boolean; why?: string } = { ok: false, why: "the link has nowhere to record it" };
+      try { if (this.d.recordStart) u = this.d.recordStart(label, what); } catch (e) { u = { ok: false, why: String(e).slice(0, 80) }; }
+      if (!u.ok) this.log(`couldn't record a ${label} Build start: ${String(u.why ?? "").slice(0, 80)}`);
+    }
+    if (first.ok) return { status: "passes" };
+    const v = first;
     for (const [k, t] of this.holdSeen) if (now - t >= HOLD_DEDUPE_MS) this.holdSeen.delete(k);
     const key = `${label}\t${what}`;
     if (this.holdSeen.has(key)) return { status: "held", why: v.why, repeat: true };
@@ -2344,6 +2831,12 @@ export class Link {
     this.holdSeen.set(key, now);
     if (rotated === true) this.holdsCapHit("the guard's log reached its size cap, so the App rotated it, keeping one previous file");
     return { status: "held", why: v.why };
+  }
+  // Round 2: the starts in the last 24 hours, for review.sh guard (run as Cain, who can't read root's file).
+  guardCounts(): { status: "ok"; other: number; urgent: number; urgent_full: boolean } | { status: "unknown"; why: string } {
+    let c: ReturnType<NonNullable<Deps["startCounts"]>> = "the link has no start counts to read";
+    try { if (this.d.startCounts) c = this.d.startCounts(); } catch (e) { c = `the start counts' file couldn't be read (${String(e).slice(0, 60)})`; }
+    return typeof c === "string" ? { status: "unknown", why: c.slice(0, 200) } : { status: "ok", other: c.other, urgent: c.urgent, urgent_full: c.urgentFull };
   }
   // One alarm when a cap of the hold route is hit; cleared at a sweep once an hour passed without one.
   private holdsCapHit(cause: string): void {
@@ -2458,7 +2951,7 @@ export class Link {
     const w = this.cainWords("ship", "Ship card", said, { rules: CARD_RULES, buttons: ["Ship", "Not now"], known: this.liveLabels() },
       { shipWords: true });
     // Without GitHub to read (only the tests' rig has none), the card is his words alone.
-    const built = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
+    const built: { text: string; own?: string; reviewed?: string } = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");
     const options = ["Ship", "Not now"];
@@ -2467,7 +2960,7 @@ export class Link {
     const now = this.d.now();
     const s = this.d.load();
     this.remember(s, msg, { kind: "ship", item: meta.item, question: `ship:${m[3]}`, posted: now, expires: this.askExpiry(now),
-      ship: { pr, head }, ...(built.own !== undefined ? { own: built.own } : {}), buttons: true, labels: [...options],
+      ship: { pr, head, ...(built.reviewed ? { reviewed: built.reviewed } : {}) }, ...(built.own !== undefined ? { own: built.own } : {}), buttons: true, labels: [...options],
       q: { q: excerpt(text), options, used: false } });
     const replaced = this.markReplaced(s, String(msg.id));
     this.d.save(s);
@@ -2490,18 +2983,80 @@ export class Link {
   // this head is in main already: the landing asks nothing of its checks, so neither does the
   // card. Anything else going wrong while the new lines are built gives the card as it was
   // before: "Ship it?", his line and the line from GitHub as it was. Never no card.
-  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string }> {
+  // 0.26.0 review round 2: why a passed cut check can't yield a Ship card because he answered its decision at the review
+  // cap (a tap on its card, or a grant or a tap on a grant card for the group dated at or after the cut's reservation),
+  // or null. The rounds, his grants and his answers are read now; any that can't be read refuses the card.
+  private cutAnswered(review: string): string | null {
+    let rounds: Rounds | null = null, grants: Grants | null = null, answers: Decided | null = null;
+    try { rounds = this.d.rounds?.() ?? null; } catch { rounds = null; }
+    try { grants = this.d.grants?.() ?? null; } catch { grants = null; }
+    try { answers = this.d.answers?.() ?? null; } catch { answers = null; }
+    if (!rounds || !grants || !answers)
+      return `the review records or his answers at the review cap can't be read, so whether he answered the held change's decision since cut check ${review} can't be told: show the card again once they can`;
+    const key = Object.keys(rounds.changes).find((k) => rounds!.changes[k]?.cut?.id === review);
+    const cut = key ? rounds.changes[key].cut! : null;
+    const d = key ? decisionOf(rounds, key) : null;
+    const since = cut ? Date.parse(cut.at) : NaN;
+    if (!key || !d || !Number.isFinite(since))
+      return `cut check ${review} isn't on the review record as a held change's one cut check, so it can't stand for a Ship card`;
+    if (answeredSince(rounds, key, d, grants, answers, since))
+      return `he answered the held change's decision at the review cap after cut check ${review} was reserved, so it is his, not the cut check's: no Ship card on it. Nothing to ask him`;
+    return null;
+  }
+
+  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string; reviewed?: string }> {
     const own = words.trim();
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
     let rev: Reviewed | null = null;
+    let earlier: string | undefined;
+    let cutLines: string[] | null = null;
     if (review !== null) {
       const list = this.published();
       if (!list) throw new Refusal("reviews can't be read right now: try again in a minute, or leave --review out");
       rev = list.find((x) => x.id === review && x.line) ?? null;
       if (!rev) throw new Refusal(`review ${review} isn't finished, or has no answers: show the card once it's done, or leave --review out`);
       if (!rev.head) throw new Refusal(`review ${review} wasn't submitted for this pull request's head: submit it with pr and head`);
-      if (rev.head !== head || (rev.pr !== null && rev.pr.toLowerCase() !== pr.toLowerCase()))
+      if (rev.pr !== null && rev.pr.toLowerCase() !== pr.toLowerCase())
         throw new Refusal(`review ${review} was of another head or pull request: get a review of this head as it is now`);
+      // 0.26.0: a cut check (review/cut.ts) stands only for the cut head it checked, of that very pull request, and only
+      // when it passed. A failed one leaves the change held: no second cut and no second check. 0.28.9: or for a head that
+      // only adds main to the cut head (merge.ts onlyMain, as for an ordinary earlier-head review), so a cut can catch up
+      // with main and land; its checks are judged on the card's head itself, and the landing reads onlyMain again.
+      if (rev.cut) {
+        if (rev.pr === null || rev.pr.toLowerCase() !== pr.toLowerCase())
+          throw new Refusal(`cut check ${review} was of another pull request: a cut check stands only for its own cut head, or a head that only adds main to it`);
+        if (!rev.cut.pass)
+          throw new Refusal(`cut check ${review} didn't pass, so the change stays held by his review rule: no Ship card, no second cut and no second check. Tell him in one line that it's held and why`);
+        const answered = this.cutAnswered(review);
+        if (answered) throw new Refusal(answered);
+        if (rev.head !== head) {
+          if (!this.d.onlyMain)
+            throw new Refusal(`cut check ${review} was of another head: a cut check stands only for its own cut head, or a head that only adds main to it`);
+          const only = await within(this.d.onlyMain(pr, rev.head, head).catch(() => null), this.d.onlyMainMs ?? ONLY_MAIN_MS);
+          if (only?.result === "no")
+            throw new Refusal(`cut check ${review} was of the cut head, and this head doesn't only add main to it (${only.why}): a cut check stands only for its own cut head, or a head that only adds main to it`);
+          if (only?.result !== "yes")
+            throw new Refusal(`cut check ${review} was of the cut head, and whether this head only adds main to it can't be read right now: try again in a minute`);
+          earlier = rev.head;
+        }
+        cutLines = [CUT_NAMED, `${rev.cut.last} ${REVIEW_READ}`, rev.line, ...(earlier ? [CUT_EARLIER] : [])];
+      }
+      // 0.19.6: a review of an earlier head of this same pull request stands for this head only when this head adds
+      // nothing but merges of main to it (merge.ts onlyMain): read with git, the landing reads it again.
+      if (!rev.cut && rev.head !== head) {
+        if (rev.pr === null || !this.d.onlyMain)
+          throw new Refusal(`review ${review} was of another head or pull request: get a review of this head as it is now`);
+        // Round 1: only the pull request's newest reviewed head, as the review service recorded it against
+        // that sha, may stand for a later one (never a head that was itself let through this way).
+        if (newestReviewedHead(list, pr) !== rev.head)
+          throw new Refusal(`review ${review} isn't of this pull request's newest reviewed head: show the card on its newest review, or get a review of this head`);
+        const only = await within(this.d.onlyMain(pr, rev.head, head).catch(() => null), this.d.onlyMainMs ?? ONLY_MAIN_MS);
+        if (only?.result === "no")
+          throw new Refusal(`review ${review} was of an earlier head, and this head doesn't only add main to it (${only.why}): get a review of this head as it is now`);
+        if (only?.result !== "yes")
+          throw new Refusal(`review ${review} was of an earlier head, and whether this head only adds main to it can't be read right now: try again in a minute`);
+        earlier = rev.head;
+      }
     }
     // A ship_gate watch of this pull request accepted another head (twentieth round: a watch binds to
     // the exact sha its pusher named, and its acceptance is kept by sha): a card for any other head is
@@ -2560,6 +3115,9 @@ export class Link {
     try {
       if (!merged && runs === "missing") throw new Refusal("GitHub doesn't have that commit: show the card for its head as it is now");
       const checks = !merged && runs && runs !== "missing" && Array.isArray(runs.runs) ? judgeChecks(runs.runs, runs.windows === true) : null;
+      // 0.26.0, review round 2: a cut check's pass counts only once every required check is on exactly the cut head and
+      // passed, read here from GitHub (never from the brief or the seat), before anything else is judged.
+      if (cutLines) { const why = cutChecksRefusal(review!, head, runs, merged); if (why) throw new Refusal(why); }
       const failed = checks?.find((c) => c.state === "failed");
       if (failed) throw new Refusal(`its ${failed.name} check didn't pass (${failed.conclusion}): fix it through Build first, then show a new Ship card`);
       const notRun = checks?.find((c) => c.state === "missing");
@@ -2571,13 +3129,15 @@ export class Link {
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
-      return { text: shipCard(shipQuestion(f), own, [github, rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW]), own };
+      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])])]), own, ...(earlier ? { reviewed: earlier } : {}) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
+      // A held change's cut head never goes out on the plain card: without its lines and its checks it would be held.
+      if (cutLines) throw new Refusal(`the cut head's Ship card couldn't be built (${reason(e)}): show it again in a minute`);
       this.log(`couldn't build a Ship card's new lines, so it goes as it was: ${reason(e)}`);
       let line: string;
       try { line = factsLine(f); } catch { line = factsLine(null); }
-      return { text: shipCard("Ship it?", own, [this.ownWords("ship facts", "link", line)]), own };
+      return { text: shipCard("Ship it?", own, [this.ownWords("ship facts", "link", line)]), own, ...(earlier ? { reviewed: earlier } : {}) };
     }
   }
 
@@ -2603,14 +3163,38 @@ export class Link {
 
   // He answered an open ask in words: its buttons come off, and the next one goes out.
   // With --item none, it's the open ask about no item (only one ask is ever open).
-  async answered(a: { item?: unknown; question?: unknown }): Promise<{ status: string; said: string }> {
+  // Cain 0.30.0: always on his own answer in Discord, read there now, never on a message from his site (his words, never
+  // his go: it may lead to a card, never satisfy one), whatever its age. `message` is required. It names his own message in
+  // his DM, newer than the ask it closes and not a Discord reply to a question about something else; or that ask's own
+  // card, while his thumbs up or check is on it (saysYes). One he took back, or any other reaction, closes nothing.
+  async answered(a: { item?: unknown; question?: unknown; message?: unknown }): Promise<{ status: string; said: string }> {
     const meta = checkMeta({ item: a.item, question: a.question });
+    const msgId = a.message === undefined || a.message === null ? "" : String(a.message).trim();
+    if (!msgId) throw new Refusal("--message is needed: name his Discord message that answered it, or the card itself when he put a thumbs up or check on it. A message from his site never answers an ask: leave the card for his tap");
+    if (!SNOWFLAKE.test(msgId)) throw new Refusal("--message takes a Discord message id");
+    if (this.siteSaid(msgId)) throw new Refusal(SITE_NOT_GO);
+    const { owner, dm, bot } = await this.identity();
+    let msg: any;
+    try { msg = await this.rest("GET", `/channels/${dm}/messages/${msgId}`); }
+    catch (e) { if (/discord 404/.test(String(e))) throw new Refusal("no message with that id in his DM"); throw e; }
+    const author = String(msg?.author?.id ?? ""), card = this.d.load().messages[msgId];
+    if (author === bot && card?.kind === "ask" && sameAsk(card, meta)) {
+      if (!saysYes(msg?.reactions)) throw new Refusal("his thumbs up or check isn't on that question's card now, so it doesn't answer it: leave the card for his tap");
+    } else if (author !== owner || owner === bot) throw new Refusal("that isn't one of his messages in your DM, nor that question's own card: only his own answer in Discord closes an ask");
+    // A Discord reply of his answers what it replied to: a card or question of yours about anything else isn't this one.
+    const ref = String(msg?.message_reference?.message_id ?? "");
+    const to = ref ? this.d.load().messages[ref] : undefined;
+    if (to && ["ask", "ship", "card"].includes(String(to.kind)) && !(to.kind === "ask" && sameAsk(to, meta)))
+      throw new Refusal("his message replies to another card or question of yours: it doesn't answer this one");
     const ids = await this.serial(async () => {
       const now = this.d.now();
       const s = this.d.load();
       const out: string[] = [];
-      for (const [id, m] of Object.entries(s.messages)) {
-        if (m.kind !== "ask" || !live(m, now) || !sameAsk(m, meta)) continue;
+      const open = Object.entries(s.messages).filter(([, m]) => m.kind === "ask" && live(m, now) && sameAsk(m, meta));
+      // His message must come after the ask it closes (an earlier one can't answer it).
+      if (open.some(([id]) => BigInt(msgId) < BigInt(id)))
+        throw new Refusal("his message came before that question went out, so it can't answer it: name the message of his that did");
+      for (const [id, m] of open) {
         m.outcome = "answered"; m.words = true; m.why = "answered in a message";
         if (m.q) m.q.used = true;
         out.push(id);
@@ -2633,6 +3217,8 @@ export class Link {
   async replied(messageId: unknown): Promise<Record<string, unknown>> {
     const id = String(messageId ?? "").trim();
     if (!SNOWFLAKE.test(id)) throw new Refusal("needs his message's id (message_id in its tag)");
+    // Cain 0.29.0: a message he sent from his site (the link posted its copy in his DM) replies to nothing.
+    if (this.siteSaid(id)) return { status: "ok", reply_to: null, site: true, said: "A message from his site, not a reply to anything: read it on its own." };
     const { owner, dm } = await this.identity();
     const msg = await this.rest("GET", `/channels/${dm}/messages/${id}`);
     if (String(msg?.author?.id ?? "") !== owner) throw new Refusal("that isn't one of his messages in your DM");
@@ -2757,6 +3343,33 @@ export class Link {
   }
 
   private async answer(it: any, kind: number, data?: unknown): Promise<boolean> {
+    if (kind === UPDATE) this.edited(String(it?.message?.id ?? ""));   // 0.34.1: a tap's answer that changes its card counts as an edit
+    // 0.28.0: an answer from his site has no interaction to answer. Its ACK is nothing; its update is an edit of the
+    // message with the bot's own key.
+    if (it?.site) {
+      if (kind !== UPDATE) return true;
+      try {
+        const { dm } = await this.identity();
+        await this.rest("PATCH", `/channels/${dm}/messages/${String(it.message?.id ?? "")}`, data);
+        return true;
+      } catch (e) {
+        this.log(`couldn't show an answer from his site on its card: ${String(e).slice(0, 80)}`);
+        return false;
+      }
+    }
+    // 0.28.0 review round 2: a tap already deferred (it waited behind another answer on its card, onInteraction) has
+    // had its one interaction callback: a second ACK is nothing, and its update edits the tapped message through the
+    // interaction's own webhook (its original response is that message).
+    if (it?.deferred) {
+      if (kind !== UPDATE) return true;
+      try {
+        await this.rest("PATCH", `/webhooks/${String(it.application_id ?? "")}/${it.token}/messages/@original`, data, false);
+        return true;
+      } catch (e) {
+        this.log(`couldn't answer a tap in time: ${String(e).slice(0, 80)}`);
+        return false;
+      }
+    }
     try {
       // A tap's update that sets words keeps the tapped message's own flags (only the ones an answer may
       // carry: masked, third round); the rest wrapper adds the preview flag, so a refusal of it that
@@ -2772,6 +3385,7 @@ export class Link {
   }
 
   private async ephemeral(it: any, text: string): Promise<void> {
+    if (it?.site) { it.site.said.push(text); return; }   // 0.28.0: the reason goes to the site's answers list
     try {
       await this.rest("POST", `/webhooks/${String(it.application_id ?? "")}/${it.token}`,
         { content: text, flags: EPHEMERAL, allowed_mentions: { parse: [] } }, false);
@@ -2797,7 +3411,7 @@ export class Link {
       delete c.posting;
       this.remember(s, { id: msgId, content: m.content, components: m.components }, { card: Number(k), kind: "card",
         item: mark.item, question: mark.question, posted: snowflakeTime(msgId), expires: c.expires ?? null,
-        buttons: (m.components ?? []).length > 0, labels: labelsOf(m.components), ...(mark.byItself ? { byItself: true } : {}) });
+        buttons: (m.components ?? []).length > 0, labels: labelsOf(m.components), role: roleOf(c, m.components), roled: true, ...(mark.byItself ? { byItself: true } : {}) });
       this.markReplaced(s, msgId);                     // the sweep takes off what it replaced
       this.d.save(s);
       this.log(`a tap showed card ${k} is up after all; recorded`);
@@ -2823,10 +3437,24 @@ export class Link {
     return "";
   }
 
+  // 0.34.1 review round 1: from a planned stop on, a tap is turned away at once with a line to tap again in a few
+  // minutes (nothing of it is done), and one already taken is counted until it is answered (drain).
   async onInteraction(it: any): Promise<string> {
     if (it?.type !== COMPONENT) return "ignored";
     const cid = String(it.data?.custom_id ?? "");
     if (!cid.startsWith("k:") && !cid.startsWith("q:")) return "ignored";   // Cain's plugin answers "perm:"
+    const what = `card ${String(it?.message?.id ?? "?")} button ${cid}`;
+    // PR 284 review round 1: Stop and Resume are never turned away.
+    if (this.stopping && cid !== STOP && cid !== RESUME) {
+      return this.tracked((async () => {
+        await this.answer(it, REPLY, { content: RESTART_TAP_LINE, flags: EPHEMERAL, allowed_mentions: { parse: [] } });
+        this.log("a tap came during the stop: turned away, to tap again once back");
+        return "refused: restarting";
+      })(), what);
+    }
+    return this.tracked(this.interact(it, cid), what);
+  }
+  private async interact(it: any, cid: string): Promise<string> {
     let refusal = "";
     try { refusal = await this.who(it); } catch (e) { refusal = "check failed"; }
     if (refusal) {
@@ -2835,19 +3463,40 @@ export class Link {
       return `refused: ${refusal}`;
     }
     const msgId = String(it.message?.id ?? "");
-    const now = this.d.now();
-    const s = this.d.load();
-    const rec = s.messages[msgId];
     // A card whose post never heard back may be the one he tapped: then it's up after all.
-    if (!rec && this.adoptTapped(it, msgId)) return this.onInteraction(it);
+    if (!this.d.load().messages[msgId]) this.adoptTapped(it, msgId);
     // Stop only ever makes things safer, so it's his from any card of ours, as it shows
-    // now, and it stops whatever else the card says.
+    // now, and it stops whatever else the card says. It never waits on a card's key.
     if (cid === STOP) {
       this.setStop(true);
       const out = await this.stopTap(it, cid, msgId);
       await this.cancelLandings();                   // after his tap is answered, within Discord's 3 seconds
       return out;
     }
+    // 0.28.0: every other tap runs under its card's own key, and so does an answer from his site (siteTap): the first
+    // one wins, and the one after finds the card answered. Review round 2: a tap that would wait behind another on the
+    // key (an answer from his site waiting on the specialist) is deferred first, so Discord's 3 seconds never pass.
+    if (this.keyLocks.has(`tap:${msgId}`) && await this.answer(it, ACK)) it.deferred = true;
+    const out = await this.underKey(`tap:${msgId}`, () => this.tapLocked(it, cid, msgId));
+    await this.afterTap(it);
+    return out;
+  }
+
+  // What waits until a tap's key is let go: a Ship tap's landing (onQuestion).
+  private landAfter = new WeakMap<object, string>();
+  private async afterTap(it: any): Promise<void> {
+    const land = it && typeof it === "object" ? this.landAfter.get(it) : undefined;
+    if (!land) return;
+    this.landAfter.delete(it);
+    // A Ship from his site waits out its hold in the background, so the answers behind it aren't held up meanwhile.
+    if (it.site) { void this.landShip(land).catch((e) => this.log(`a Ship from his site hit an error: ${reason(e)}`)); return; }
+    await this.landShip(land);
+  }
+
+  private async tapLocked(it: any, cid: string, msgId: string): Promise<string> {
+    const now = this.d.now();
+    const s = this.d.load();
+    const rec = s.messages[msgId];
     // Turn back on undoes his Stop, so it counts only from a card this link posted and
     // still knows as live, showing exactly what was posted. From anything else it does
     // nothing (not even on the calendar specialist's side), and while things are
@@ -2895,6 +3544,18 @@ export class Link {
         return this.deadTap(it, msgId, why);
       }
     }
+    // 0.28.0: his Add it or No on the card asking whether a device may answer from his site; never the specialist's.
+    // Fix-only round 3: each goes only to its own kind of card's handler, by its own prefix; a site device button on
+    // any other card, or another card's button on these, is refused before any handler sees it.
+    if (rec.enroll) {
+      if (!cid.startsWith(ENROLL_PREFIX)) { await this.answer(it, ACK); return "refused: not this card's button"; }
+      return this.enrollTap(it, cid, msgId);
+    }
+    if (rec.forget) {
+      if (!cid.startsWith(FORGET_PREFIX) && !cid.startsWith(KEEP_PREFIX)) { await this.answer(it, ACK); return "refused: not this card's button"; }
+      return this.forgetTap(it, cid, msgId);
+    }
+    if (siteButton(cid)) { await this.answer(it, ACK); return "refused: not this card's button"; }
     if (cid.startsWith("q:")) return this.onQuestion(it, cid, msgId);
     if (cid === RESUME) { this.setStop(false); return this.stopTap(it, cid, msgId); }
     return this.toSpecialist(it, cid, msgId);
@@ -3077,7 +3738,7 @@ export class Link {
   private spoolToldAt = 0;
 
   async sent(n: any, o: { background?: boolean } = {}): Promise<{ status: "ok"; said: string }> {
-    const ids: string[] = (Array.isArray(n?.ids) ? n.ids : []).map(String).filter((x: string) => SNOWFLAKE.test(x)).slice(0, 10);
+    const ids: string[] = (Array.isArray(n?.ids) ? n.ids : []).map(String).filter((x: string) => SNOWFLAKE.test(x)).slice(0, 20);
     if (!ids.length) throw new Refusal("needs the ids of what went out");
     const tool = n?.tool === "edit" ? "edit" : "reply";
     const asking = n?.question === true;
@@ -3094,8 +3755,15 @@ export class Link {
     for (const [id, r] of Object.entries(sent)) if (r.at <= now - REMEMBER_MS) delete sent[id];
     // A reply to a message that is neither the link's nor Cain's: one of his, so he wrote then.
     const replyTo = typeof n?.reply_to === "string" && SNOWFLAKE.test(n.reply_to) ? n.reply_to : "";
-    if (replyTo && !s.messages[replyTo] && !sent[replyTo]) s.hisAt = Math.max(s.hisAt ?? 0, Math.min(now, snowflakeTime(replyTo)));
+    // Cain 0.29.0: the copy of a message from his site is his writing too, though the link posted it.
+    const his = !!replyTo && (this.siteSaid(replyTo) || (!s.messages[replyTo] && !sent[replyTo]));
+    if (his) s.hisAt = Math.max(s.hisAt ?? 0, Math.min(now, snowflakeTime(replyTo)));
     this.d.save(s);
+    // Cain 0.29.0: a reply answering a message from his site joins the thread his site shows (site.ts captured).
+    if (this.d.talkSent) {
+      try { await this.d.talkSent({ tool, ids, ...(replyTo ? { reply_to: replyTo } : {}) }); }
+      catch (e) { this.log(`couldn't add a reply to the thread on his site: ${String(e).slice(0, 80)}`); }
+    }
     // A note sent again (its answer lost) is told once: the bypassed edit, and what the net found.
     // Which send it is comes from its tool call's own id (or a hash of its text): a second edit
     // of the same card is a send of its own, and is told too.
@@ -3360,6 +4028,7 @@ export class Link {
   }
 
   private async toSpecialist(it: any, cid: string, msgId: string): Promise<string> {
+    if (it?.site) return this.siteToSpecialist(it, cid, msgId);
     await this.answer(it, ACK);
     const card = this.cardOf(msgId);
     const ok = await this.d.toHarness("/press", {
@@ -3423,12 +4092,14 @@ export class Link {
       ? " It's on the guard's log: list it on the open list as held." : " The hold couldn't be written to the guard's log: list it as held yourself, and log a Build item."}`;
   }
 
-  private tapLine(m: Shown, label: string, msgId: string): string {
+  // site (0.28.0): he answered from his site, signed by one of his own devices, not by a tap in Discord.
+  private tapLine(m: Shown, label: string, msgId: string, site = false): string {
     const where = `(Discord message ${msgId}; its card shows his answer. If it needs words from you, reply with reply_to ${msgId})`;
+    const tapped = site ? `Dane answered "${label}" from his site` : `Dane tapped "${label}"`;
     if (m.kind === "ship" && m.ship)
-      return `Dane tapped "${label}" on your Ship card${m.item && m.item !== "none" ? ` for ${m.item}` : ""}: ${m.ship.pr} at head ${m.ship.head} ${where}`;
+      return `${tapped} on your Ship card${m.item && m.item !== "none" ? ` for ${m.item}` : ""}: ${m.ship.pr} at head ${m.ship.head} ${where}`;
     const what = about(m.item, m.question);
-    return `Dane tapped "${label}" on your question${what ? ` ${what}` : ""}: "${m.q?.q ?? ""}" ${where}`;
+    return `${tapped} on your question${what ? ` ${what}` : ""}: "${m.q?.q ?? ""}" ${where}`;
   }
 
   private async onQuestion(it: any, cid: string, msgId: string): Promise<string> {
@@ -3438,8 +4109,9 @@ export class Link {
     const i = Number(cid.split(":")[2]);
     if (!m || !q || q.used || !(i >= 0 && i < q.options.length)) return this.deadTap(it, msgId, "answered");
     const tapped = q.options[i];
-    // Cain 0.19.1: a grant card or a cap decision card still up is retired: his tap writes nothing.
-    if (m.grant || m.decision) return this.retiredTap(it, s, msgId, m.grant ? "grant" : "decision", tapped);
+    // Cain 0.19.1: a cap decision card, or a grant card from before 0.19.1 (no words of his), still up is retired: his
+    // tap writes nothing. Cain 0.30.3: a grant card carrying his words asking is live, and goes on below.
+    if (m.decision || (m.grant && !hasAsk(m.grant))) return this.retiredTap(it, s, msgId, m.grant ? "grant" : "decision", tapped);
     // His Grant tap (second review of 0.18.0): under the change key's lock (onInteraction), everything is checked
     // again first, the head read from GitHub included; then the state is read afresh for the write and the card.
     if (m.grant && tapped !== GRANT_NO) {
@@ -3480,10 +4152,12 @@ export class Link {
       if (done === "unsaved") return "unsaved";
       heldNote = done.note; replaced = done.replaced;
     }
+    const before = JSON.parse(JSON.stringify(m)) as Shown;   // review round 2: a site Ship that can't be shown is put back
     q.used = true; m.outcome = "answered"; m.label = label; m.why = "answered";
     // His Ship tap lands it in main, unless everything is stopped. Cain hears how it
     // went once it's settled, with the Ship token when it's in main.
-    let shown = already ? `Already answered: ${label}` : `You answered: ${label}`, extra = "", landing = false;
+    const site = !!it.site;
+    let shown = already ? `Already answered: ${label}` : site ? siteLine(label) : `You answered: ${label}`, extra = "", landing = false;
     if (already) extra = " His first answer stands: it was kept before the link restarted, and a later tap of the other choice changed nothing.";
     const words = String(it.message.content ?? "");
     if (m.kind === "ship" && m.ship && label === "Ship") {
@@ -3493,6 +4167,14 @@ export class Link {
       } else if (!this.d.land) {
         shown = "You tapped Ship, but shipping is down right now, so nothing shipped.";
         extra = " The link has no deploy key, so nothing can land in main: tell him in one line that shipping is down, and log it as a Build item.";
+      } else if (site) {
+        // 0.28.0: Ship from his site. Its line goes on the card first; it lands only after a 30-second hold that a Stop
+        // voids, and its time is the answer's own (signed on his device, never later than it reached the Pi), so a
+        // Stop since then voids it too. Review round 2: the hold starts only once the card's edit and his own line
+        // went (siteShipShown); until then it can't land (landShip).
+        shown = SITE_SHIP_LINE;
+        m.shipping = { state: "landing", at: it.site.at, text: words, line: SITE_SHIP_LINE, edited: false, site: true, told: false };
+        landing = true;
       } else {
         shown = LANDING_LINE;
         m.shipping = { state: "landing", at: this.d.now(), text: words, line: LANDING_LINE, edited: false };
@@ -3505,16 +4187,79 @@ export class Link {
     // Cain hears it the moment it's saved as answered: if the link stopped now, a tap
     // can't be marked answered and never reach him. A landing tells him when it settles
     // (the sweep settles one the link was cut off from).
-    if (!landing) this.d.relay(this.tapLine(m, label, msgId) + extra + heldNote);
+    if (!landing) this.d.relay(this.tapLine(m, label, msgId, site) + extra + heldNote);
+    if (landing && site) return this.siteShipShown(it, msgId, before, content);
     const ok = await this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } });
     if (ok) {
       const s2 = this.d.load();
       const m2 = s2.messages[msgId];
-      if (m2) { m2.buttons = false; m2.off = this.d.now(); if (m2.shipping?.line === LANDING_LINE) m2.shipping.edited = true; this.d.save(s2); }
+      if (m2) { m2.buttons = false; m2.off = this.d.now(); if (m2.shipping?.line === LANDING_LINE || m2.shipping?.line === SITE_SHIP_LINE) m2.shipping.edited = true; this.d.save(s2); }
     }
     if (replaced.length) await this.stripAll(replaced);
     if (m.kind === "ask") await this.releaseHeld();
-    if (landing) await this.landShip(msgId);
+    // 0.28.0: the landing runs once the tap's key is let go (onInteraction, siteTap), so a second tap on the card is
+    // answered at once, as before.
+    if (landing) this.landAfter.set(it, msgId);
+    return "to Cain";
+  }
+
+  // Review round 2: a Ship from his site, shown before anything can land. The card's edit carrying SITE_SHIP_LINE is
+  // tried up to SITE_SHOW_TRIES times; then his own line, a new DM message that notifies him (with Stop on it while
+  // nothing is stopped), the backstop against a tap swapped on its way. Only with both done does the 30-second hold
+  // start. If the edit can't be made, nothing lands: the card's record is put back as it was (Discord never took the
+  // edit) and the answer is refused. If his line can't go, the card is put back on Discord too; one that can't be
+  // put back is settled as not landed, saying why, so a card never shows a landing that isn't coming.
+  private siteShowing = new Set<string>();   // site Ships being shown now: the sweep leaves them be (retryLandings)
+  private async siteShipShown(it: any, msgId: string, before: Shown, content: string): Promise<string> {
+    this.siteShowing.add(msgId);
+    try { return await this.siteShipShowing(it, msgId, before, content); }
+    finally { this.siteShowing.delete(msgId); }
+  }
+  private async siteShipShowing(it: any, msgId: string, before: Shown, content: string): Promise<string> {
+    const pause = () => new Promise((ok) => setTimeout(ok, this.d.siteRetryMs ?? 1_000));
+    const tries = async (fn: () => Promise<boolean>): Promise<boolean> => {
+      for (let i = 0; i < SITE_SHOW_TRIES; i++) { if (i) await pause(); if (await fn()) return true; }
+      return false;
+    };
+    const putBack = () => { const s = this.d.load(); s.messages[msgId] = before; this.d.save(s); };
+    const edited = await tries(() => this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } }));
+    if (!edited) {
+      putBack();
+      this.log("a Ship from his site couldn't be shown on its card, so it won't land; the card is as it was");
+      await this.ephemeral(it, "home couldn't show your Ship tap on the card in Discord, so it didn't land");
+      return "refused: the Ship card couldn't be edited";
+    }
+    let s = this.d.load();
+    let m = s.messages[msgId];
+    if (m?.shipping?.state === "landing") { m.buttons = false; m.off = this.d.now(); m.shipping.edited = true; this.d.save(s); }
+    const told = await tries(async () => {
+      try { await this.notice(SITE_SHIP_LINE); return true; }
+      catch (e) { this.log(`couldn't post the line about a Ship from his site: ${reason(e)}`); return false; }
+    });
+    if (!told) {
+      const { dm } = await this.identity();
+      let back = false;
+      try {
+        await this.rest("PATCH", `/channels/${dm}/messages/${msgId}`, { content: String(it.message?.content ?? ""),
+          components: it.message?.components ?? [], allowed_mentions: { parse: [] } });
+        back = true;
+      } catch (e) { this.log(`couldn't put a Ship card back after its line didn't go: ${reason(e)}`); }
+      if (back) {
+        putBack();
+        this.log("a Ship from his site couldn't be told to him in Discord, so it won't land; the card is back as it was");
+      } else {
+        await this.settleLanding(msgId, { ok: false, why: "home couldn't tell you in Discord first", again: false });
+      }
+      await this.ephemeral(it, "home couldn't tell you in Discord about your Ship tap, so it didn't land");
+      return "refused: the line about the Ship tap couldn't go";
+    }
+    s = this.d.load();
+    m = s.messages[msgId];
+    if (m?.shipping?.state !== "landing") return "to Cain";   // a Stop came meanwhile and settled it
+    const hold = this.d.now() + (this.d.siteHoldMs ?? SITE_HOLD_MS);
+    m.shipping = { ...m.shipping, told: true, hold, next: hold };
+    this.d.save(s);
+    this.landAfter.set(it, msgId);
     return "to Cain";
   }
 
@@ -3544,13 +4289,26 @@ export class Link {
 
   private landShip(msgId: string): Promise<void> {
     return this.queue(msgId, async () => {
-      const m = this.d.load().messages[msgId];
+      let m = this.d.load().messages[msgId];
       if (!m?.ship || m.shipping?.state !== "landing") return;
+      // Review round 2: a Ship from his site lands only once its card showed it and his own line went (siteShipShown);
+      // one cut off before both (a restart) is not landed, said on the card.
+      if (m.shipping.site && (!m.shipping.edited || !m.shipping.told || !m.shipping.hold)) {
+        await this.settleLanding(msgId, { ok: false, why: "home couldn't show your Ship tap in Discord first", again: false });
+        return;
+      }
+      // 0.28.0: a Ship from his site waits out its hold first; a Stop meanwhile voids it (checked right after).
+      const hold = m.shipping.hold;
+      if (hold && hold > this.d.now()) {
+        await new Promise((ok) => setTimeout(ok, Math.min(hold - this.d.now(), SITE_HOLD_MS)));
+        m = this.d.load().messages[msgId];
+        if (!m?.ship || m.shipping?.state !== "landing") return;
+      }
       const tapped = m.shipping.at;
       let r: Landed;
       if (this.voided(tapped)) r = STOPPED_FIRST;
       else {
-        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, stopped: () => this.voided(tapped) }); }
+        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, ...(m.ship.reviewed ? { reviewed: m.ship.reviewed } : {}), stopped: () => this.voided(tapped) }); }
         catch (e) { r = { ok: false, why: `the link hit an error (${String(e).slice(0, 80)})`, again: true }; }
       }
       await this.settleLanding(msgId, r);
@@ -3568,7 +4326,7 @@ export class Link {
     const now = this.d.now();
     const tapped = m.shipping.at;
     const words = m.shipping.text;
-    const tap = this.tapLine(m, "Ship", msgId);
+    const tap = this.tapLine(m, "Ship", msgId, !!m.shipping.site);
     if (!r.ok && (r.stopped || this.voided(tapped))) r = STOPPED_FIRST;   // a Stop since his tap ends it, even one undone since
     // Its lines on his card are the link's own words, fixed (a reason can come from GitHub).
     const own = (t: string) => this.words("ship line", "link", t, { rules: AT.link }).text;
@@ -3647,7 +4405,13 @@ export class Link {
     const now = this.d.now();
     for (const [id, m] of Object.entries(this.d.load().messages)) {
       const sh = m.shipping;
-      if (!sh || !m.ship || this.landingNow.has(id)) continue;
+      if (!sh || !m.ship || this.landingNow.has(id) || this.siteShowing.has(id)) continue;
+      // Review round 2: a Ship from his site that was never both shown on its card and told to him (cut off by a
+      // restart) never lands, and its card says so; one being shown now (siteShipShown) is skipped above.
+      if (sh.site && sh.state === "landing" && !sh.told) {
+        await this.settleLanding(id, { ok: false, why: "home couldn't show your Ship tap in Discord first", again: false });
+        continue;
+      }
       if (sh.edited === false && now - sh.at < DAY) await this.showLanding(id);
       if (sh.state !== "landing") continue;
       if (this.voided(sh.at)) { await this.settleLanding(id, STOPPED_FIRST); continue; }
@@ -3707,8 +4471,272 @@ export class Link {
     }
   }
 
-  async followup(callback: string, text: string): Promise<void> {
+  // -- answers from his site (0.28.0, site.ts) -------------------------------------------------------------------
+  // site.ts has already checked the answer's envelope, its device, its signature or passkey, its time and its nonce.
+  // Here, under the card's tap key (the same one his Discord tap takes, so the first wins): the card exists and is
+  // open, rev is the keyed tag of its digest now, the choice is on it with that label, a strong choice came with his
+  // passkey, and no Stop or Turn back on came after the answer was made. Then the card is read fresh from Discord and
+  // the answer goes through the same path as his tap there (tapLocked), as a synthetic interaction marked `site`.
+  async siteTap(a: { card: string; rev: string; revOf: (digest: string) => string; choice: number; label: string;
+      strong: boolean; nonce: string; id: number; at: number }): Promise<SiteVerdict> {
+    // 0.34.1: during a planned stop nothing from his site is taken either; the card stays open for after. Review round 2
+    // of PR 284: but Stop and Turn back on are, as on Discord, so the chosen id is looked at first.
+    if (this.stopping) {
+      const chosen = siteChoices(this.d.load(), a.card, this.d.now())?.choices[a.choice]?.id;
+      if (chosen !== STOP && chosen !== RESUME) return { state: "refused", why: SITE_RESTART_WHY, open: true };
+    }
+    return this.tracked(this.siteTapNow(a), `an answer from his site on card ${a.card}`);
+  }
+  private async siteTapNow(a: { card: string; rev: string; revOf: (digest: string) => string; choice: number; label: string;
+      strong: boolean; nonce: string; id: number; at: number }): Promise<SiteVerdict> {
+    // Review round 2: the answer's time, for the Stop comparison here, voided() and a Ship's shipping.at, is never later
+    // than when it reached the Pi: a device clock running ahead can't outlast a Stop tapped after it arrived.
+    const at = Math.min(a.at, this.d.now());
+    let ident: { owner: string; dm: string };
+    try { ident = await this.identity(); } catch { return { state: "refused", why: null, retry: true }; }
+    const it: any = { type: COMPONENT, id: String(a.id), token: "", application_id: "site", channel_id: ident.dm,
+      user: { id: ident.owner }, data: { custom_id: "" }, message: { id: a.card },
+      site: { nonce: a.nonce, id: a.id, at, label: a.label, said: [] as string[] } };
+    let who = "";
+    try { who = await this.who(it); } catch { who = "check failed"; }
+    if (who) { this.log(`an answer from his site was refused: ${who}`); return { state: "refused", why: "home couldn't check it was you" }; }
+    const out = await this.underKey(`tap:${a.card}`, async (): Promise<SiteVerdict> => {
+      const s = this.d.load();
+      const now = this.d.now();
+      const rec = s.messages[a.card];
+      const offer = siteChoices(s, a.card, now);
+      if (!rec) return { state: "expired", why: "home doesn't know that card" };
+      if (!offer) {
+        const open = !!rec.buttons && !rec.outcome && !rec.gone;
+        if (rec.outcome === "answered" || rec.q?.used) return { state: "expired", why: "it was already answered" };
+        if (rec.sitePending) return { state: "refused", why: "another answer from your site is on its way for that card", open };
+        return { state: "expired", why: open ? "that card can't be answered from your site" : "that card is closed" };
+      }
+      if (a.revOf(rec.digest) !== a.rev) return { state: "refused", why: "the card changed after your site showed it", open: true };
+      const c = offer.choices[a.choice];
+      if (!c || c.label !== a.label) return { state: "refused", why: "that button isn't on the card", open: true };
+      if (c.id !== STOP && c.id !== RESUME && this.greyedNow(a.card)) return { state: "refused", why: SITE_RESTART_WHY, open: true };
+      if (c.strong && !a.strong) return { state: "refused", why: "that answer needs Face ID or Windows Hello", open: true };
+      const st = this.stopped();
+      if (st.at !== null && st.at > at) return { state: "refused", why: "you tapped Stop or Turn back on after you sent it", open: true };
+      // The card as Discord has it now: its words, buttons and custom ids.
+      let msg: any;
+      try { msg = await this.rest("GET", `/channels/${ident.dm}/messages/${a.card}`); }
+      catch (e) {
+        if (!/discord 404/.test(String(e))) { this.log(`couldn't read a card for an answer from his site: ${reason(e)}`); return { state: "refused", why: null, retry: true }; }
+        const s2 = this.d.load();
+        if (s2.messages[a.card]) { s2.messages[a.card].gone = true; this.d.save(s2); }
+        return { state: "expired", why: "that card is gone from Discord" };
+      }
+      const buttons = (msg?.components ?? []).flatMap((r: any) => r?.components ?? []);
+      const b = offer.kind === "card"
+        ? buttons.find((x: any) => x?.custom_id === c.id && String(x?.label ?? "").trim() === c.label)
+        : buttons.find((x: any) => typeof x?.custom_id === "string" && new RegExp(`^q:[^:]*:${a.choice}$`).test(x.custom_id) && String(x?.label ?? "").trim() === c.label);
+      const cid = String(b?.custom_id ?? "");
+      if (!cid || cid === STOP || cid === RESUME) return { state: "refused", why: "that button isn't on the card", open: true };
+      it.data.custom_id = cid;
+      it.message = { ...msg, id: a.card };
+      const r = await this.tapLocked(it, cid, a.card);
+      return this.siteVerdict(r, it.site.said, a.card);
+    });
+    await this.afterTap(it);
+    if (out.state === "applied" && it.site.card) await this.siteNote(a.card, siteLine(a.label));
+    return out;
+  }
+
+  // How a tap's path ended, as the site's answers list says it.
+  private siteVerdict(r: string, said: string[], msgId: string): SiteVerdict {
+    const rec = this.d.load().messages[msgId];
+    const open = !!rec && !!rec.buttons && !rec.outcome && !rec.gone;
+    if (r === "to Cain") return { state: "applied", why: null };
+    if (r === "to specialist") return { state: "applied", why: null };
+    if (r === "site pending") return { state: "refused", why: null, pending: true, open };
+    const plain: Record<string, string> = { answered: "it was already answered", expired: "that card expired", forgetting: "that card is too old",
+      "item closed": "what it asked about is closed", "held elsewhere": "someone else is working on what it asked about", "not a card the link knows": "home doesn't know that card" };
+    if (r.startsWith("dead: ")) { const w = r.slice(6); return { state: "expired", why: plain[w] ?? "that card is closed" }; }
+    if (r === "refused: card was changed after it was posted") return { state: "refused", why: "the card changed after your site showed it", open };
+    if (r.startsWith("refused: ")) return { state: "refused", why: said[0] ?? r.slice(9), open };
+    return { state: "refused", why: said[0] ?? "home couldn't apply it", open };
+  }
+
+  // 0.28.0: an answer from his site on a specialist's card, under the card's tap key: the card is marked pending (it
+  // offers nothing meanwhile), pressed with app "site" and an id from the answer's nonce, and counts as applied only on
+  // the specialist's yes. Its "Answered on your site" line goes as a quiet reply.
+  // Review round 2: only a definite refusal by the specialist (its reply says so, or it turned the press away unread)
+  // reopens the card, refused. A 202 (busy past its wait: the press is in its tap journal and may still apply), no
+  // reply, or any other answer leaves it pending: nothing recorded, nothing said, the card offering nothing until the
+  // specialist's own site:<id> note settles it (followup), or SITE_PENDING_MS passes.
+  private async siteToSpecialist(it: any, cid: string, msgId: string): Promise<string> {
+    const card = this.cardOf(msgId);
+    if (!this.d.press || card === null) return "refused: the calendar specialist can't take answers from your site yet";
+    const id = String(it.site.id);
+    const mark = (on: boolean) => {
+      const s = this.d.load();
+      const m = s.messages[msgId];
+      if (on) {
+        if (m) m.sitePending = { nonce: String(it.site.nonce), at: this.d.now() };
+        const now = this.d.now();
+        const presses = Object.fromEntries(Object.entries(s.sitePresses ?? {}).filter(([, p]) => now - p.at < DAY));
+        presses[id] = { nonce: String(it.site.nonce), card: msgId, label: String(it.site.label ?? ""), at: now };
+        s.sitePresses = presses;
+      } else {
+        if (m?.sitePending?.nonce === String(it.site.nonce)) delete m.sitePending;
+        if (s.sitePresses) delete s.sitePresses[id];
+      }
+      this.d.save(s);
+    };
+    mark(true);
+    let r: { status: number; body: any } | null = null;
+    try { r = await this.d.press({ id, token: "", app: "site", custom_id: cid, message_id: card }); }
+    catch { r = null; }
+    if (r && r.status === 200 && r.body?.status === "ok" && r.body?.press === "ok") { mark(false); it.site.card = true; return "to specialist"; }
+    // Definite: its reply carries the press's own result (refused, with what the card would have said), or a refusal
+    // it made before taking the press at all (400: not a site press; 403: not signed by the link).
+    // A tap whose outcome the specialist itself can't tell (outcome "unknown": cut off after it began) is not one.
+    const b = r?.body ?? {};
+    const definite = !!r && ((r.status === 200 && b.outcome !== "unknown" && (typeof b.press === "string" || b.status === "refused" || b.status === "error"))
+      || r.status === 400 || r.status === 403);
+    if (!definite) {
+      this.log(`an answer from his site on card ${card} waits on the specialist's word (${r ? r.status : "no answer"}); it may still apply`);
+      return "site pending";
+    }
+    mark(false);
+    const said = typeof r?.body?.said === "string" ? r.body.said.replace(/\s+/g, " ").trim().replace(/[.]+$/, "") : "";
+    const why = said ? `the calendar specialist said: ${said.slice(0, 120)}` : "the calendar specialist didn't take it";
+    this.log(`an answer from his site on card ${card} wasn't taken by the specialist (${r!.status})`);
+    return `refused: ${why}`;
+  }
+
+  // Review round 2: the specialist's word on a site press whose reply didn't carry it (its site:<id> note, with the
+  // press's result). "ok" is applied; anything else is its refusal. The card offers again either way.
+  private async siteSettle(id: string, press: string): Promise<void> {
+    const s = this.d.load();
+    const p = s.sitePresses?.[id];
+    if (!p) { this.log("the specialist's word came on a site answer the link no longer waits on; nothing recorded"); return; }
+    delete s.sitePresses![id];
+    const m = s.messages[p.card];
+    if (m?.sitePending?.nonce === p.nonce) delete m.sitePending;
+    this.d.save(s);
+    const applied = press === "ok";
+    const open = !!m && !!m.buttons && !m.outcome && !m.gone;
+    this.log(`the specialist's word on an answer from his site came after its press: ${applied ? "applied" : "refused"}`);
+    if (applied) await this.siteNote(p.card, siteLine(p.label));
+    try {
+      await this.d.siteSettled?.({ nonce: p.nonce, card: p.card, label: p.label, state: applied ? "applied" : "refused",
+        why: applied ? null : `the calendar specialist said: ${press.replace(/\s+/g, " ").slice(0, 120)}`, open });
+    } catch (e) { this.log(`couldn't record a site answer's outcome: ${reason(e)}`); }
+  }
+
+  // 0.28.0: a plain line in his DM from the link's site branch, quietly (no ping), as a reply to a card when one is
+  // named. Never throws: one that couldn't go is logged.
+  private async sitePost(text: string, replyTo?: string): Promise<boolean> {
+    try { await this.post(text, [], { quiet: true, ...(replyTo ? { replyTo } : {}) }); return true; }
+    catch (e) { this.log(`couldn't post a line about an answer from his site: ${reason(e)}`); return false; }
+  }
+  // One line under a card about an answer from his site: on a specialist's card it took, or one refused on a card
+  // that is still up (an ask's and a Ship card's own outcome line says it instead).
+  async siteNote(card: string, text: string): Promise<boolean> {
+    return this.sitePost(this.words("site line", "link", text, { rules: AT.link }).text, card);
+  }
+
+  // 0.28.0: the card asking whether a new device may answer from his site. The label is built from fixed words and the
+  // code is the one his site's set-up screen shows, so he can see they match. Only his Add it tap pins the device.
+  // Review round 2: it says in plain words to tap Add it only if his site shows this same code (his site reads the
+  // waiting device's id and code from the signed snapshot, site.json pending).
+  async enrollCard(e: { id: string; label: string; code: string; nonce?: string }): Promise<string> {
+    const text = `Add ${e.label} so you can answer from your site? Tap Add it only if your site shows code ${e.code}.`;
+    const msg = await this.post(text, rows([[["Add it", `${ENROLL_PREFIX}add:${e.id}`], ["No", `${ENROLL_PREFIX}no:${e.id}`]]], `${ENROLL_PREFIX}add:`),
+      { nonce: stableNonce("enroll", e.id, e.code, e.nonce ?? "") });
+    const s = this.d.load();
+    this.remember(s, msg, { kind: "notice", item: "none", question: `enroll:${e.id}`, posted: this.d.now(),
+      expires: this.d.now() + ENROLL_LIFE_MS, buttons: true, labels: ["Add it", "No"], enroll: { id: e.id } });
+    this.d.save(s);
+    this.log("a card asking to add a device for his site went to him");
+    return String(msg.id);
+  }
+
+  private async enrollTap(it: any, cid: string, msgId: string): Promise<string> {
+    const s = this.d.load();
+    const rec = s.messages[msgId];
+    const id = rec?.enroll?.id ?? "";
+    const yes = cid === `${ENROLL_PREFIX}add:${id}`;
+    if (it?.site || !rec || (!yes && cid !== `${ENROLL_PREFIX}no:${id}`)) { await this.answer(it, ACK); return "refused: not this card's button"; }
+    let r: { ok: boolean; label?: string; why?: string };
+    try { r = this.d.siteEnroll ? this.d.siteEnroll(id, yes) : { ok: false, why: "home can't keep devices right now" }; }
+    catch (e) { r = { ok: false, why: "home couldn't save it" }; this.log(`couldn't keep his answer on a device for his site: ${reason(e)}`); }
+    const line = !r.ok ? `Not added: ${r.why ?? "it is no longer waiting"}.` : yes ? `Added: ${r.label ?? "that device"} can answer from your site.` : "Not added.";
+    const content = withLine(String(it.message?.content ?? ""), line);
+    const s2 = this.d.load();
+    const m = s2.messages[msgId];
+    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = yes ? "Add it" : "No"; m.digest = digest(content, []); }
+    this.d.save(s2);
+    const ok = await this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } });
+    const s3 = this.d.load();
+    if (s3.messages[msgId]) { s3.messages[msgId].buttons = !ok; if (ok) s3.messages[msgId].off = this.d.now(); this.d.save(s3); }
+    if (r.ok && yes) this.d.relay(`Dane added ${r.label ?? "a device"} as one that can answer his cards from his site. Nothing to tell him.`);
+    return yes && r.ok ? "device added" : "device not added";
+  }
+
+  // Review round 4: the card asking whether to remove a device from his site, posted when Cain asks (the link's
+  // /site-forget). It names the device by its label and its short identifier (fix-only round 3: the same one the list
+  // of added devices shows, so two with one label never look alike); nothing is removed until his Remove it tap on it.
+  async forgetCard(e: { id: string; label: string; tag?: string }): Promise<string> {
+    const tag = e.tag || e.id.slice(0, DEVICE_TAG_LEN);
+    const text = `Remove ${e.label} (device ${tag}) so it can't answer your cards from your site any more?`;
+    const msg = await this.post(text, rows([[["Remove it", `${FORGET_PREFIX}${e.id}`], ["Keep it", `${KEEP_PREFIX}${e.id}`]]], FORGET_PREFIX),
+      { nonce: stableNonce("forget", e.id, String(this.d.now())) });
+    const s = this.d.load();
+    this.remember(s, msg, { kind: "notice", item: "none", question: `forget:${e.id}`, posted: this.d.now(),
+      expires: this.d.now() + FORGET_LIFE_MS, buttons: true, labels: ["Remove it", "Keep it"], forget: { id: e.id, tag } });
+    this.d.save(s);
+    this.log("a card asking to remove a device from his site went to him");
+    return String(msg.id);
+  }
+
+  // His Remove it or Keep it, under the card's own key (tapLocked: once, then the card is answered). Only the button
+  // for the id this card was posted for counts; a tap from his site never does. Fix-only round 3: it refuses on its
+  // own a card already answered or past its 24 hours, whatever the dispatch before it did.
+  private async forgetTap(it: any, cid: string, msgId: string): Promise<string> {
+    const s = this.d.load();
+    const rec = s.messages[msgId];
+    const id = rec?.forget?.id ?? "";
+    const yes = !!id && cid === `${FORGET_PREFIX}${id}`;
+    if (it?.site || !rec || !id || (!yes && cid !== `${KEEP_PREFIX}${id}`)) { await this.answer(it, ACK); return "refused: not this card's button"; }
+    if (rec.outcome) return this.deadTap(it, msgId, rec.why ?? rec.outcome);
+    if (!(typeof rec.expires === "number" && this.d.now() < rec.expires && this.d.now() - rec.posted < FORGET_LIFE_MS)) {
+      rec.outcome = "expired"; rec.why = "expired";
+      this.d.save(s);
+      return this.deadTap(it, msgId, "expired");
+    }
+    const named = (label?: string) => `${label ?? "that device"}${rec.forget?.tag ? ` (device ${rec.forget.tag})` : ""}`;
+    let r: { ok: boolean; label?: string; why?: string } = { ok: true };
+    if (yes) {
+      try { r = this.d.siteForget ? this.d.siteForget(id) : { ok: false, why: "home can't change its devices right now" }; }
+      catch (e) { r = { ok: false, why: "home couldn't save it" }; this.log(`couldn't remove a device on his tap: ${reason(e)}`); }
+    }
+    const line = !yes ? "Kept." : r.ok ? `Removed: ${named(r.label)} can't answer from your site any more.` : `Not removed: ${r.why ?? "it isn't added"}.`;
+    const content = withLine(String(it.message?.content ?? ""), line);
+    const s2 = this.d.load();
+    const m = s2.messages[msgId];
+    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = yes ? "Remove it" : "Keep it"; m.digest = digest(content, []); }
+    this.d.save(s2);
+    const ok = await this.answer(it, UPDATE, { content, components: [], allowed_mentions: { parse: [] } });
+    const s3 = this.d.load();
+    if (s3.messages[msgId]) { s3.messages[msgId].buttons = !ok; if (ok) s3.messages[msgId].off = this.d.now(); this.d.save(s3); }
+    if (yes && r.ok) this.d.relay(`Dane removed ${r.label ? named(r.label) : "a device"}: it can no longer answer his cards from his site. Nothing to tell him.`);
+    return yes && r.ok ? "device removed" : yes ? "device not removed" : "device kept";
+  }
+
+  // press (review round 2): on a site press's note, the press's own result, sent when its reply came before the outcome
+  // (busy past its wait): "ok", or the refusal's reason. It settles that answer; the note's text, if any, goes as before.
+  async followup(callback: string, text: string, press?: string): Promise<void> {
     const [app, token] = [callback.split(":")[0], callback.split(":").slice(1).join(":")];
+    // 0.28.0: a press from his site has no interaction token: the specialist's note goes out as a plain DM line, quietly.
+    if (app === "site") {
+      if (text) await this.sitePost(this.ownWords("answer", "specialist", text));
+      if (typeof press === "string" && press && token) await this.siteSettle(token, press);
+      return;
+    }
     if (!app || !token || !text) return;
     const words = this.ownWords("answer", "specialist", text);
     await this.rest("POST", `/webhooks/${app}/${token}`,
@@ -3810,7 +4838,7 @@ export class Link {
     };
     for (const m of seen) {
       const id = String(m.id), at = snowflakeTime(id), author = String(m?.author?.id ?? "");
-      if (author === owner) { skipped.his++; continue; }
+      if (author === owner || this.siteSaid(id)) { skipped.his++; continue; }   // 0.29.0: his site's messages are his writing
       if (author !== bot) { skipped.others++; continue; }
       if (buttonIds(m.components).some((x) => x.startsWith("perm:"))) { skipped.permission_prompts++; continue; }
       const content = withoutOutcome(String(m.content ?? ""));
@@ -3851,7 +4879,7 @@ export class Link {
           const target = s.messages[ref], there = byId.get(ref);
           // Unknown labels stay unknown; known ones count only while they were up.
           if (target) buttons = target.labels === undefined ? null : target.off != null && target.off <= at ? [] : target.labels;
-          else if (there && String(there.author?.id ?? "") === owner) answersHim = true;
+          else if (this.siteSaid(ref) || (there && String(there.author?.id ?? "") === owner)) answersHim = true;
           else if (there) buttons = labelsOf(there.components);
           else buttons = null;                             // can't tell what it answered
         }
@@ -3946,11 +4974,246 @@ export class Link {
     return "to Cain";
   }
 
+  // -- cards that wait out a planned restart (0.34.1, pause.ts) -------------------------------------
+  // Before a planned stop, every open card's answer buttons are greyed (disabled), so a tap isn't lost to the minutes
+  // the link is gone; the next start puts them back. Only the buttons: a card's words are never touched. Each grey and
+  // each restore is one operation inside the message's edit queue (queueEdit): no other edit of the link's runs between
+  // its read and its edit, and it checks right before the edit that the card is still open, still shows what it
+  // expects, no tap's answer changed it meanwhile (editsOf), and (the restore) no stop has begun or (the grey) its
+  // deadline hasn't passed. The grey also runs under the card's tap key, so a tap already being answered finishes first.
+  // Review round 1: from the stop on, a new tap is turned away at once with a line to tap again in a few minutes, and
+  // the taps already taken (and those turn-away lines) get the same bound as the grey to finish (drain).
+  private stopping = false;                          // a stop began: nothing is put back, no new tap is taken
+  private unpausing: Promise<number> | null = null;
+  private inflight = new Map<Promise<unknown>, string>();   // taps (and answers from his site) being answered now
+  private readonly startedAt: number;
+  private earlyEnded = -Infinity;                    // the early grey's Ship run ended without a restart (endEarly)
+  private journalBad: number | null = null;          // since when the record can't be read
+  private told = new Set<string>();                  // stuck greys (tokens) he was told of
+  // The record of greyed cards; throws when it can't be read (then nothing is greyed or put back: never written over).
+  private pausedNow(): Paused { return this.d.paused?.load() ?? {}; }
+  private keepPaused(change: (p: Paused) => void): void {
+    const p = this.pausedNow();
+    change(p);
+    this.d.paused!.save(p);
+  }
+  get restarting(): boolean { return this.stopping; }
+  // The taps being answered when the stop came, and any tap-again reply that starts while they finish, for at most ms
+  // in all: each pass waits for what is in flight then, and the next takes up what arrived meanwhile.
+  async drain(ms: number): Promise<number> {
+    const end = Date.now() + ms, all = new Set<Promise<unknown>>();
+    while (this.inflight.size && Date.now() < end) {
+      const now = [...this.inflight.keys()];
+      for (const p of now) all.add(p);
+      await within(Promise.allSettled(now).then(() => true), Math.max(0, end - Date.now()));
+    }
+    for (const p of this.inflight.keys()) all.add(p);
+    const left = [...all].filter((p) => this.inflight.has(p)).length;
+    if (all.size) this.log(`at the stop, ${all.size - left} of ${all.size} tap${all.size === 1 ? "" : "s"} being answered finished${left ? `; ${left} didn't within ${ms} ms` : ""}`);
+    return left;
+  }
+  unfinished(): string[] { return [...this.inflight.values()]; }
+  private tracked<T>(p: Promise<T>, what: string): Promise<T> {
+    this.inflight.set(p, what);
+    void p.then(() => this.inflight.delete(p), () => this.inflight.delete(p));
+    return p;
+  }
+
+  // why: "stop" for the Supervisor's stop itself (SIGTERM; nothing is put back after it), "update" when a Ship run that
+  // installs Cain was let through (the stop about a minute behind). Bounded: at most boundMs in all, every card side by
+  // side, and each card's grey checks the deadline when its turn in the queue comes and again right before its edit,
+  // so nothing is greyed after it. Review round 1 of PR 284: once every card is read (or half the bound passed), one save
+  // keeps all entries as pending, then the edits go, then one save confirms them. Answers how many cards are greyed now.
+  async pauseCards(why: PauseWhy, boundMs: number): Promise<number> {
+    if (why === "stop") this.stopping = true;
+    if (!this.d.paused) return 0;
+    // CI found a read answered at the bound's very millisecond still greying: once pauseCards gives up waiting, the bound
+    // is over for every card's work too (over), whatever the clock says, so nothing is greyed after it returns.
+    const t0 = Date.now(), deadline = { at: t0 + boundMs, over: false };
+    const s = this.d.load(), now = this.d.now();
+    const dm = s.dm;
+    if (!dm) return 0;                               // no DM known yet: nothing of the link's is up
+    const ids = Object.entries(s.messages).filter(([, m]) => live(m, now) && !m.gone).map(([id]) => id);
+    if (!ids.length) return 0;
+    const late = () => deadline.over || Date.now() >= deadline.at;
+    const decided = new Set<string>(), plans: Paused = {}, outcome = new Map<string, [string, boolean]>();
+    let saved: boolean | undefined, release!: () => void;
+    const savedP = new Promise<void>((ok) => { release = ok; });
+    const save = () => {
+      if (saved !== undefined) return;
+      clearTimeout(timer);
+      saved = false;
+      try { if (Object.keys(plans).length && !late()) { this.keepPaused((p) => Object.assign(p, plans)); saved = true; } } catch (e) { this.log(`couldn't save greyed cards: ${e}`); }
+      release();
+    };
+    const timer = setTimeout(save, boundMs / 2);
+    const decide = (id: string) => { decided.add(id); if (decided.size >= ids.length) save(); };
+    const batch: Batch = {
+      keep: async (id, e) => { if (saved !== undefined) return false; plans[id] = e; decide(id); await savedP; return saved === true; },
+      settle: (id, token, greyed) => { outcome.set(id, [token, greyed]); },
+    };
+    const confirm = () => {
+      if (!outcome.size) return;
+      const out = [...outcome];
+      outcome.clear();
+      try { this.keepPaused((p) => { for (const [id, [t, g]] of out) if (p[id]?.token === t) { if (g) p[id].state = "greyed"; else delete p[id]; } }); } catch (e) { this.log(`couldn't save greyed cards: ${e}`); }
+    };
+    let greyed = 0, failed = 0;
+    const all = Promise.all(ids.map((id) => this.underKey(`tap:${id}`, () => this.pauseOne(id, why, dm, deadline, batch)).finally(() => decide(id))
+      .then((r) => { if (r) greyed++; }, (e) => { failed++; this.log(`couldn't grey a card's buttons for the restart: ${String(e).slice(0, 80)}`); })));
+    const done = await within(all.then(() => (confirm(), true)), boundMs);
+    deadline.over = true;
+    save();
+    confirm();
+    const left = done ? 0 : ids.length - greyed - failed;
+    this.log(`greyed the buttons on ${greyed} of ${ids.length} open card${ids.length === 1 ? "" : "s"} for ${why === "update" ? "the update" : "the stop"}`
+      + ` in ${Date.now() - t0} ms${left ? `; ${left} not done within ${boundMs} ms, left as they are` : ""}`);
+    // Review round 1 of PR 284: an early grey is put back at its own deadline too, not only on the minute's tick.
+    if (why === "update" && greyed) (this.d.after ?? ((ms, f) => (setTimeout(f, ms) as any).unref?.()))(PAUSE_BOUND_MS + 1_000, () => void this.unpauseCards().catch(() => 0));
+    return greyed;
+  }
+  private openCard(id: string): boolean { const r = this.d.load().messages[id]; return !!r && live(r, this.d.now()) && !r.gone; }
+  private pauseOne(id: string, why: PauseWhy, dm: string, deadline: { at: number; over: boolean }, batch: Batch): Promise<boolean> {
+    const late = () => deadline.over || Date.now() >= deadline.at;
+    if (!this.openCard(id) || late()) return Promise.resolve(false);
+    const path = `/channels/${dm}/messages/${id}`;
+    return this.queueEdit(id, async () => {
+      if (!this.openCard(id) || late()) return false;   // its turn came too late, or the card closed
+      const seen = this.editsOf(id);
+      const msg = await this.send("GET", path);
+      const s = this.d.load();
+      if (s.bot && String(msg?.author?.id ?? "") !== s.bot) return false;
+      const comps: any[] = Array.isArray(msg?.components) ? msg.components : [];
+      const had = this.pausedNow()[id];
+      if (had && stillGreyed(comps, had)) {                         // still greyed from before: its first buttons stand
+        if (had.state !== "greyed") batch.settle(id, had.token, true);
+        return true;
+      }
+      if (!answerable(comps)) return false;                         // nothing on it to tap
+      if (!this.openCard(id) || late() || this.editsOf(id) !== seen) return false;
+      // Kept before the edit goes, as pending: a stop between the two leaves an entry the restore only drops, and a
+      // pending entry never turns his site's answers away. Confirmed once Discord answers the edit.
+      const token = crypto.randomUUID();
+      const e: PausedCard = { ids: greyIds(comps), shape: shapeOf(greyedComponents(comps)), at: this.d.now(), boot: this.boot, why, token, state: "pending" };
+      if (!(await batch.keep(id, e))) return false;
+      if (!this.openCard(id) || late() || this.editsOf(id) !== seen) { batch.settle(id, token, false); return false; }
+      try {
+        this.edited(id);
+        await this.send("PATCH", path, { components: greyedComponents(comps) });
+      } catch (e) {
+        // Discord's definite no (a 4xx but a rate limit): nothing changed, so nothing is kept. Anything else may have
+        // landed: the entry stays pending, for the restore to settle against what Discord shows.
+        if (/discord 4(?!29)\d\d/.test(String(e))) batch.settle(id, token, false);
+        throw e;
+      }
+      batch.settle(id, token, true);
+      return true;
+    });
+  }
+
+  // The early grey's Ship run never started (the hook cancelled its pass): no restart comes, so put back now.
+  endEarly(): Promise<number> {
+    this.earlyEnded = this.d.now();
+    return this.unpauseCards();
+  }
+
+  // The restore: at start once the gateway is ready, and every minute after (main.ts). Each greyed card due (an earlier
+  // run's, or this run's own once its bound passed) gets its buttons back while Discord still shows exactly the
+  // greyed buttons and the card is still open; any other is left as it is and its entry goes. One run at a time; an
+  // entry whose read or edit failed, or whose card a tap's answer changed after the read, stays for the next. Answers
+  // how many cards got their buttons back.
+  unpauseCards(): Promise<number> {
+    if (!this.d.paused || this.stopping) return Promise.resolve(0);
+    this.unpausing ??= this.unpauseDue().finally(() => { this.unpausing = null; });
+    return this.unpausing;
+  }
+  private async unpauseDue(): Promise<number> {
+    let due: string[];
+    try { due = Object.entries(this.pausedNow()).filter(([, e]) => pauseDue(e, this.boot, this.d.now(), this.earlyEnded)).map(([id]) => id); }
+    catch (e) { this.log(`can't read its record of greyed cards, so none is put back now: ${String(e).slice(0, 80)}`); return this.journalStuck(); }
+    this.journalBad = null;
+    if (!due.length) return 0;
+    let dm: string;
+    try { dm = (await this.identity()).dm; } catch (e) { this.log(`can't reach Discord to put greyed buttons back: ${String(e).slice(0, 80)}`); return this.stuck(due); }
+    const out = await Promise.allSettled(due.map((id) => this.unpauseOne(id, dm)));
+    const n = (what: string) => out.filter((r) => r.status === "fulfilled" && r.value === what).length;
+    const failed = out.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
+    if (n("back") || n("left") || failed.length)
+      this.log(`put the buttons back on ${n("back")} card${n("back") === 1 ? "" : "s"} greyed for a restart; ${n("left")} answered, closed or gone meanwhile, left as they are`
+        + (failed.length ? `; ${failed.length} tried again in a minute (${String(failed[0].reason).slice(0, 80)})` : ""));
+    await this.stuck(due.filter((_, i) => out[i].status === "rejected"));
+    return n("back");
+  }
+  private unpauseOne(id: string, dm: string): Promise<"back" | "left" | "skip"> {
+    const path = `/channels/${dm}/messages/${id}`;
+    // Review round 1 of PR 284: under the card's tap lock (as the grey), so a tap or a site answer never interleaves.
+    return this.underKey(`tap:${id}`, () => this.queueEdit(id, async () => {
+      if (this.stopping) return "skip";
+      const e = this.pausedNow()[id];
+      if (!e || !pauseDue(e, this.boot, this.d.now(), this.earlyEnded)) return "skip";   // settled already, or greyed again since by this run
+      // Review round 2 of PR 284: the edit counter is kept while the card is open (the sweep prunes it once closed).
+      const drop = () => { this.keepPaused((p) => { if (p[id]?.token === e.token) delete p[id]; }); };
+      const seen = this.editsOf(id);
+      let msg: any;
+      try { msg = await this.send("GET", path); }
+      catch (err) { if (/discord 404/.test(String(err))) { drop(); return "left"; } throw err; }
+      const comps: any[] = Array.isArray(msg?.components) ? msg.components : [];
+      // Answered or closed meanwhile: left as it is.
+      if (!this.openCard(id)) { drop(); return "left"; }
+      // Review round 2 of PR 284: judged by the recorded ids on the card as Discord shows it now, not the whole tree.
+      const now = greyedState(comps, e.ids);
+      if (now === "none") { drop(); return "left"; }                 // its answer buttons were replaced or taken off
+      // A pending grey (sent just before an old process died) can land late: looked at again for a few minutes.
+      if (now !== "greyed" && e.state === "pending" && this.d.now() - Math.max(e.at, this.startedAt) < PAUSE_PENDING_GRACE_MS) return "skip";
+      if (now === "clear") { drop(); return "left"; }                // never greyed (its edit didn't land), or back already
+      // Only some of them still there, or some on again: not put back safely. Kept, so the stuck-card notice reaches him.
+      if (now === "mixed") throw new Error("its greyed buttons changed meanwhile, so they can't be put back safely");
+      // Put back only on exactly the tree the grey left; any other change keeps it greyed, and the notice reaches him.
+      if (!stillGreyed(comps, e)) throw new Error("its greyed buttons changed meanwhile, so they can't be put back safely");
+      // Right before the edit: no stop begun, and no tap's answer changed the card since the read.
+      if (this.stopping || this.editsOf(id) !== seen) return "skip";
+      this.edited(id);
+      await this.send("PATCH", path, { components: ungreyed(comps, e.ids) });
+      drop();
+      return "back";
+    }));
+  }
+  // Cards never stay greyed silently: one stuck PAUSE_STUCK_MS is told to him once, by what it asked, then dropped.
+  private async stuck(ids: string[]): Promise<number> {
+    const now = this.d.now(), over: [string, PausedCard][] = [];
+    try { this.keepPaused((p) => { for (const id of ids) if (p[id] && now - (p[id].failing ??= now) >= PAUSE_STUCK_MS) over.push([id, p[id]]); }); }
+    catch { return 0; }
+    const fresh = over.filter(([, e]) => !this.told.has(e.token)), s = this.d.load();
+    const name = (id: string) => { const m = s.messages[id], t = m?.q?.q ?? (m?.card != null ? s.cards[String(m.card)]?.text : "");
+      return t ? `"${excerpt(String(t).split("\n")[0], 80).replace(/"/g, "'")}"` : "a card"; };
+    if (fresh.length && !await this.tell(`${fresh.length === 1 ? "A card" : `${fresh.length} cards`} greyed for Cain's restart couldn't get its buttons back: ${fresh.map(([id]) => name(id)).join("; ")}. Answer in words, or ask Cain for a fresh card.`)) return 0;
+    // Review round 2 of PR 284: only the line; a card is never edited from an old copy of its buttons.
+    for (const [, e] of over) this.told.add(e.token);
+    try { this.keepPaused((p) => { for (const [id, e] of over) if (p[id]?.token === e.token) delete p[id]; }); } catch { }
+    return 0;
+  }
+  private async journalStuck(): Promise<number> {
+    this.journalBad ??= this.d.now();
+    if (this.journalBad !== -Infinity && this.d.now() - this.journalBad >= PAUSE_STUCK_MS
+      && await this.tell("Cain can't read his note of the cards he greyed for a restart, so some may stay greyed. Answer in words, or ask Cain for a fresh card.")) this.journalBad = -Infinity;
+    return 0;
+  }
+  private async tell(text: string): Promise<boolean> {
+    try { await this.notice(text); return true; } catch (e) { this.log(`couldn't tell him of greyed cards: ${String(e).slice(0, 80)}`); return false; }
+  }
+  // 0.34.1: an answer from his site on a card greyed for a restart waits for its buttons, like a tap. Only a grey
+  // Discord confirmed counts; a record that can't be read turns nothing away (the card's own check still holds).
+  private greyedNow(id: string): boolean {
+    if (!this.d.paused) return false;
+    try { return this.pausedNow()[id]?.state === "greyed"; } catch { return false; }
+  }
+
   // -- the sweep: every minute, and at start ---------------------------------------
   async sweep(): Promise<void> {
     if (this.sweeping) return;
     this.sweeping = true;
     try {
+      for (const id of [...this.editCount.keys()]) if (!this.openCard(id) && !this.editQueue.has(id)) this.editCount.delete(id);   // PR 284 round 1
       if (!this.d.load().migrated) {
         try { await this.migrate(); } catch (e) { this.log(`couldn't look over the cards already posted yet: ${String(e).slice(0, 80)}`); }
       }
@@ -4121,8 +5384,11 @@ export class Link {
       if (!cur || (m.posted ?? 0) > (s.messages[cur].posted ?? 0)
           || ((m.posted ?? 0) === (s.messages[cur].posted ?? 0) && newerId(id, cur))) newest.set(k, id);
     }
-    const told: [string, Shown, string][] = [];
+    // Two passes (review of 0.27.6): every other close reason first, then a notice superseded by a survivor.
+    const closing = new Map<string, string>();
     for (const [id, m] of Object.entries(s.messages)) {
+      // Fix round 3 of 0.27.6: any record with buttons still closes here (expiry, forgetting); only the noticeOver pass
+      // below wants buttons literally true.
       if (!m.buttons || m.outcome || !m.kind) continue;
       const item = boundItem(m);
       let why = "";
@@ -4130,10 +5396,25 @@ export class Link {
       else if (m.until - DAY <= now) why = "forgetting";
       else if (pulls.has(id)) why = pulls.get(id)!;
       else if (item && closed.has(item.toUpperCase())) why = "item closed";
+      // Cain 0.28.2: a retired grant or ship-or-hold card still up (0.19.1: a tap on one writes nothing) had no end of
+      // its own, so it stayed in Needs you for weeks. It closes here.
+      // Fix round 1: only those two cards, by the exact shape their retired posters wrote (retiredCard).
+      else if (retiredCard(m)) why = retiredCard(m) === "decision" ? RETIRED_DECISION : RETIRED_GRANT;
+      else if (retryLanded(m, s.messages)) why = RETRY_LANDED;    // Cain 0.28.3
       else if (item && holds && heldElsewhere(holds, item)) why = "held elsewhere";
       else { const k = rivalKey(m); if (k && newest.get(k) !== id) why = "replaced"; }
-      if (!why) continue;
-      m.outcome = why === "replaced" ? "replaced" : "expired"; m.why = why;
+      if (why) closing.set(id, why);
+    }
+    const over = new Set<string>();
+    for (const [id, m] of Object.entries(s.messages)) {
+      if (m.buttons !== true || m.outcome || !m.kind || closing.has(id)) continue;
+      const o = noticeOver(id, m, s.messages, now, new Set(closing.keys()));
+      if (o) { closing.set(id, o.why); over.add(id); }
+    }
+    const told: [string, Shown, string][] = [];
+    for (const [id, why] of closing) {
+      const m = s.messages[id];
+      m.outcome = over.has(id) || why === "replaced" ? "replaced" : "expired"; m.why = why;
       told.push([id, m, why]);
     }
     if (!told.length) return;

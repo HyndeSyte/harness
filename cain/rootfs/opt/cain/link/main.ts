@@ -8,7 +8,7 @@
 //   relay key, HMAC-SHA256(bot token, "harness-relay-v1")) gets 503 and nothing done:
 //     POST /card {text, rows, kind, expires?}  hold a card for Cain to show (direct kinds go out now;
 //                                       one with buttons goes out by itself if he hasn't shown it in about 2 minutes)
-//     POST /buttons {card, rows}        change a card's buttons (after a tap)
+//     POST /buttons {card, rows, role?} change a card's buttons (after a tap); role: what it is now (0.27.5)
 //     POST /answer {callback, text}     a short note only Dane sees, after a tap
 //     POST /relay {text}                a line for Cain
 //     GET  /card-of?m=<message id>      which card a Discord message is, and its item and question
@@ -75,7 +75,7 @@ import { appendGate, GATE_LOG, GATE_LOG_MAX } from "../gate/log";
 import { discordError, Link, Protocol, PULL, type Pull, type State } from "./core";
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
-import { facts, headChecks, inMain, land, type MergeDeps } from "./merge";
+import { facts, headChecks, inMain, land, landingLog, onlyMainAt, type MergeDeps } from "./merge";
 import { gateHeadRead, gateState, WATCH_DIR } from "./shipgate";
 import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, stateFile, TRANSCRIPTS, writeReplayReport } from "./publish";
 import { loadShipKey } from "./shipkey";
@@ -83,14 +83,19 @@ import { attestFlow, rotationNeeded } from "./rotation";
 import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "./drill";
 import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
+import { SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
+import { SITE_TALK_IN } from "./talk";
+import { readNoFollow } from "../feed/side";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
-import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
+import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
-import { clearAlarm, raiseAlarm, selfCheck } from "../capfiles";
+import { capPaths, clearAlarm, raiseAlarm, selfCheck } from "../capfiles";
+import { countStarts, recordStart } from "../other-cap";
 import { guard, paths as guardPaths } from "../guard";
 import { gatewayHealthy, writeGatewayMark } from "./health-gate";
 import { KEEPER_URL, keeperCall, probeHash } from "../probe/keeper";
 import { check, CHECK_MS, every, fileStore as watchFileStore, healthBody, hmacKey, NOTICE_TIMEOUT_MS, PeerWatch, probeHarness } from "./watch";
+import { PAUSE_EARLY_MS, PAUSE_EXIT_MS, PAUSE_STOP_MS, pauseFile } from "./pause";
 
 // The bot token and the plugin's allowlist, root's since C1 (the run script points these at
 // their old places only for the old way of starting, before the first cutover).
@@ -104,6 +109,7 @@ const PORT = Number(process.env.RELAY_PORT ?? 8097);
 const RECORD = process.env.RECORD_DIR ?? "/data/record";   // the record keeper's copy
 const HOLDS = process.env.RECORD_HOLDS ?? "/data/record-holds.json";   // the keeper's holds, as pushed
 const SHIP_KEY = `${DIR}/ship.key`;
+const PAUSED = `${DIR}/paused.json`;                  // 0.34.1: the cards greyed for a planned restart (pause.ts)
 const SHIP_PUB = process.env.CAIN_SHIP_PUB ?? `${TRUST_DIR}/ship.pub`;
 const DEPLOY_KEY = `${DIR}/deploy_key`;
 const REPO_DIR = `${DIR}/repo.git`;                  // the link's own copy, for landing his Ship taps
@@ -132,7 +138,9 @@ function paired(): string {
 // asks for one write half a second later, and so does each sweep. A failure is logged,
 // never in the way: the hook asks the link first anyway.
 const cards = new CardsWriter(() => load(), CARDS_FILE, CARDS_DELAY_MS, (line) => console.log(`[cain] link: ${line}`));
-const stateStore = stateFile(STATE, () => cards.soon());
+// 0.28.0: site.json follows each save too (its offers come from these records), set once the site side starts.
+let siteWrite: () => void = () => {};
+const stateStore = stateFile(STATE, () => { cards.soon(); siteWrite(); });
 function load(): State { return stateStore.load(); }
 function save(s: State): void { stateStore.save(s); }
 // Read once at the start, so a store found damaged is known before anything is asked of the link.
@@ -223,7 +231,8 @@ async function githubApi(path: string): Promise<{ status: number; body: any }> {
 }
 const SSH = sshArgs(DEPLOY_KEY, KNOWN_HOSTS);
 const gitRun = makeGit({ repoDir: REPO_DIR, ssh: SSH.join(" "), home: DIR, timeoutBin: timeoutBin() });
-const github: MergeDeps = { api: githubApi, git: gitRun, stopped: () => readStop().stopped };
+// Cain 0.20.2: the main each landing went onto, kept here (root's, 0600 in the 0700 folder) before main is changed.
+const github: MergeDeps = { api: githubApi, git: gitRun, stopped: () => readStop().stopped, landings: landingLog(`${DIR}/landings.jsonl`) };
 const SHIP_REPO = "HyndeSyte/harness";
 const pullOf = (pr: string) => { const m = PULL.exec(pr); return m ? { repo: `${m[1]}/${m[2]}`, pr: Number(m[3]) } : null; };
 
@@ -269,11 +278,14 @@ const link = new Link({
     return attestFlow({ get: (path) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path), post: (path, body) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body, 20_000),
       sign: (data) => edSign(null, data, shipPriv), now: Date.now }, id);
   } : undefined,
-  land: deployKey ? async ({ pr, head, stopped }) => {
+  land: deployKey ? async ({ pr, head, reviewed, stopped }) => {
     const p = pullOf(pr);
     if (!p) return { ok: false, why: "that isn't a pull request's address", again: false };
-    return land({ ...github, stopped }, { repo: p.repo, pr: p.pr, head });
+    return land({ ...github, stopped }, { repo: p.repo, pr: p.pr, head, ...(reviewed ? { reviewed } : {}) });
   } : undefined,
+  // 0.19.6: a review of an earlier head stands for a head that only adds main to it, read with git over the deploy key
+  // (merge.ts onlyMainAt); without the key nothing could land, so no such card either.
+  onlyMain: deployKey ? async (pr, reviewed, head) => { const p = pullOf(pr); return p ? onlyMainAt(github, p.repo, reviewed, head) : null; } : undefined,
   landed: deployKey ? async ({ pr, head }) => { const p = pullOf(pr); return p ? inMain(github, p.repo, head) : null; } : undefined,
   facts: async (pr, head) => { const p = pullOf(pr); return p ? facts(github, p.repo, p.pr, head) : null; },
   // A Ship card reads the head's checks as the landing does (merge.ts headChecks, pcjobs-windows
@@ -299,6 +311,8 @@ const link = new Link({
   decided: (id, choice, at) => recordDecision(DECIDED, id, choice, at, { onCorrupt: asideAlarm }),
   roundCap: () => roundCapNow(),
   rounds: () => readRounds(ROUNDS_FILE),
+  // 0.26.0 review round 2: his taps at the cap as kept, read before a passed cut check's Ship card.
+  answers: () => capOff ? null : readDecided(DECIDED),
   // 0.18.0: the owner's grants of extra review rounds (/data/review-grants.json, root:cain 0640), written
   // here only, on his tap on Cain's grant card, durably, made root:cain 0640 at every write and recreation.
   grants: () => readGrants(GRANTS_FILE),
@@ -307,6 +321,10 @@ const link = new Link({
   // Round 3: the guard decides only; the link appends the line itself (deduplicated, capped in size and
   // rotated root-side, keeping one previous file: cap.ts appendCapped).
   guardHold: (label, what) => { const p = guardPaths(); return guard(label, what, { settingsFile: SETTINGS_FILE, spendFile: p.spend, tz: p.tz, now: new Date() }); },
+  // 0.20.0: root's start counts (../other-cap.ts), in this folder, shared with the review runner. Each
+  // Build start the link lets through is recorded (0.20.3: never refused), and both counts are read for review.sh guard.
+  recordStart: (label, what) => recordStart(capPaths().otherStarts, "build", label, what),
+  startCounts: () => countStarts(capPaths().otherStarts),
   holdLog: (line) => appendCapped(GUARD_LOG, line),
   hasHold: (tag, what) => holdLogged(GUARD_LOG, tag, what),
   alarm: (kind, cause) => raiseAlarm(cause, capLog, kind),
@@ -323,7 +341,44 @@ const link = new Link({
   report: (r) => { void appendGate({ at: Date.now(), ...r }, GATE_LOG, GATE_LOG_MAX, (line) => console.log(`[cain] link: ${line}`)); },
   transcripts: (since) => readTranscripts(TRANSCRIPTS, since),
   writeReplay: (r) => writeReplayReport(r),
+  // 0.28.0: an answer from his site on a specialist's card, pressed with the press result in the reply (site.ts).
+  press: async (body) => {
+    try {
+      const r = await fetch(`${HARNESS}/press`, { method: "POST", body: JSON.stringify(body),
+        headers: { "content-type": "application/json", "x-harness-key": key("harness-handover-v1") }, signal: AbortSignal.timeout(15_000) });
+      return { status: r.status, body: await r.json().catch(() => null) };
+    } catch { return null; }
+  },
+  siteEnroll: (id, yes) => site ? site.enrollAnswer(id, yes) : { ok: false, why: "home can't keep devices right now" },
+  siteForget: (id) => site ? site.forgetAnswer(id) : { ok: false, why: "home can't change its devices right now" },
+  // Review round 2: a site answer pressed earlier, settled by the specialist's own word on it (site.ts settled).
+  siteSettled: (x) => site?.settled(x),
+  // 0.29.0: Cain's replies that answer a message from his site join its thread; the copies of those messages are his writing.
+  talkSent: (n) => site?.captured(n),
+  siteSaid: (id) => !!site && site.saidOnSite(id),
+  paused: pauseFile(PAUSED),
 });
+
+// 0.28.0: answers from his site (site.ts). The queue is read with the feed's own Access service token and
+// publisher header, from the App's options, through one descriptor with no link followed (never printed).
+const OPTIONS = process.env.CAIN_OPTIONS ?? "/data/options.json";
+function siteTokens(): SiteTokens | null {
+  const b = readNoFollow(OPTIONS, 1 << 20, { uid: 0, mode: 0o600 });
+  if (typeof b === "string") return null;
+  let o: Record<string, unknown> = {};
+  try { o = JSON.parse(b.toString("utf8")); } catch { return null; }
+  const s = (k: string) => (typeof o[k] === "string" ? (o[k] as string).trim() : "");
+  const t = { id: s("surface_access_client_id"), secret: s("surface_access_client_secret"), token: s("surface_publisher_token") };
+  return t.id && t.secret && t.token ? t : null;
+}
+// Review round 2: a poll failing over 10 minutes raises one alarm through the App's own path (notice.sh, as the link's
+// other alarms: kind site-answers, group siteanswers), cleared once a poll works again.
+const site: SiteAnswers = new SiteAnswers({ link, load, store: new SiteStore(DIR), now: Date.now, fetch, tokens: siteTokens,
+  log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
+  alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
+  clearAlarm: () => clearAlarm(capLog, "siteanswers") });
+siteWrite = () => site.soon();
+site.start();
 
 // Keeper 0.1.5: the last confirmed enrollment of the keeper's Ship key the link saw (ship-pass.ts enrollmentCheck).
 const KEEPER_ENROLL = process.env.CAIN_KEEPER_ENROLL ?? `${TRUST_DIR}/keeper-enrollment.json`;
@@ -469,7 +524,19 @@ const shipPassDeps: PassDeps = {
 };
 // Keeper 0.1.15 items 3 and 6: a pass a crash or restart left open is refused and its attempts cancelled; a passed one is read
 void reconcilePasses(shipPassDeps).catch((e) => console.log(`[cain] link: the reconcile at start failed: ${String(e).slice(0, 80)}`));
-const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, shipPass: (b: any) => shipPass(shipPassDeps, b) };
+// 0.34.1: a Ship run let through that installs Cain stops this App within about a minute: the open cards' buttons are greyed
+// now, not only at the stop itself (core.ts pauseCards). Not awaited: the hook has its answer at once. If the install
+// never comes, this run of the link puts them back after 2 minutes (pause.ts PAUSE_BOUND_MS), or once the hook cancels it.
+const passAndPause = async (b: any) => {
+  const a = await shipPass(shipPassDeps, b);
+  if (typeof b?.cancel === "string" && b.cancel)
+    void link.endEarly().catch((e) => console.log(`[cain] link: couldn't put greyed buttons back: ${String(e).slice(0, 80)}`));
+  else if (a.status === "ok" && a.installs?.includes("Cain"))
+    void link.pauseCards("update", PAUSE_EARLY_MS).catch((e) => console.log(`[cain] link: couldn't grey the cards for the update: ${String(e).slice(0, 80)}`));
+  return a;
+};
+const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, shipPass: passAndPause,
+  site: { list: () => site.list(), find: (who: unknown) => site.find(who) } };
 const route = linkRoutes(routeDeps);
 
 // The specialist's signed requests: each id handled once (SignedOps, auth.ts), its answer kept
@@ -495,7 +562,7 @@ let specialistSigns = existsSync(SIGNS);
 // Who may call, by state (c1/contract.ts): old in the old way, own in the new one, stopped
 // while Cain isn't started. The run script sets it.
 const MODE: LinkMode = (["old", "own", "stopped"] as const).includes(process.env.LINK_MODE as LinkMode) ? process.env.LINK_MODE as LinkMode : "own";
-const health = (known: boolean) => json(healthBody(known, () => ({ discord: { connected, last_heard: lastHeard || null }, watch: watch.status() })));
+const health = (known: boolean) => json(healthBody(known, () => ({ discord: { connected, last_heard: lastHeard || null }, watch: watch.status(), site: site.health() })));
 // The specialist's state, for the status page and the alarm: when it last signed, and since
 // when it has sent the old key (Harness 0.23.0's header) instead. Root's file.
 const SPECIALIST_FILE = process.env.CAIN_SPECIALIST_STATE ?? "/run/cain/specialist.json";
@@ -599,7 +666,11 @@ let fatalToken = "";
 let lastToken = token();
 
 const proto = new Protocol((o) => ws?.send(JSON.stringify(o)), token, {
-  ready: () => { failures = 0; connected = true; console.log("[cain] link: connection ready"); },
+  ready: () => {
+    failures = 0; connected = true; console.log("[cain] link: connection ready");
+    // 0.34.1: the cards greyed before a restart get their buttons back as soon as taps can be answered again.
+    void link.unpauseCards().catch((e) => console.log(`[cain] link: couldn't put greyed buttons back: ${String(e).slice(0, 80)}`));
+  },
   interaction: (d) => { link.onInteraction(d).catch((e) => console.log(`[cain] link: tap failed: ${String(e).slice(0, 80)}`)); },
   reaction: (d) => { link.onReaction(d).catch((e) => console.log(`[cain] link: reaction failed: ${String(e).slice(0, 80)}`)); },
 });
@@ -649,3 +720,32 @@ setInterval(() => {
   writeGatewayMark(gatewayHealthy(connected, proto.lastAck, Date.now()));
 }, 30_000);
 writeGatewayMark(false);
+
+// -- a planned stop (0.34.1) ----------------------------------------------------------------------
+// The Supervisor stops the App (an install, a restart or a Stop from Home Assistant) with SIGTERM, and s6 hands it to the
+// run script, whose TERM trap passes it to this process's loop at once (services.d/cain/run, link_stop); should that
+// miss, s6 sends every process left a TERM at its very end, 3 seconds before it kills them (S6_KILL_GRACETIME). Either
+// way: the open cards' answer buttons are greyed, side by side, and the taps being answered when it came finish, both
+// within PAUSE_STOP_MS in all (a new tap is turned away meanwhile, to tap again once back), then the link exits.
+// The next start puts them back once its gateway is ready (above), and every minute after while it is connected, which
+// also puts back an early grey of this run's own once its 2 minutes pass with no stop.
+setInterval(() => { if (connected) void link.unpauseCards().catch(() => 0); }, 60_000);
+let stopping = false;
+process.on("SIGTERM", () => {
+  if (stopping) return;
+  stopping = true;
+  console.log("[cain] link: stopping: greying the open cards' buttons first");
+  // A backstop past the bound, should anything in the pause hold the exit; each tap still being answered is logged.
+  const exit = () => {
+    for (const what of link.unfinished()) console.log(`[cain] link: exiting while a tap was still being answered: ${what}`);
+    process.exit(0);
+  };
+  setTimeout(exit, PAUSE_EXIT_MS);
+  // pauseCards first: it marks the stop before anything else runs, so no new tap is taken from here on.
+  // Then one more drain in what is left of the bound, for a tap-again reply that began after the first drain ended.
+  const end = Date.now() + PAUSE_STOP_MS;
+  void Promise.allSettled([
+    link.pauseCards("stop", PAUSE_STOP_MS).catch((e) => console.log(`[cain] link: couldn't grey the cards for the stop: ${String(e).slice(0, 80)}`)),
+    link.drain(PAUSE_STOP_MS),
+  ]).then(() => link.drain(Math.max(0, end - Date.now()))).finally(exit);
+});

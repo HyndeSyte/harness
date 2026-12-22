@@ -10,22 +10,30 @@
 //                          $ per useful; then the round count per open change against the round cap
 //   guard                  the usage guard's reading now, in two lines (the plan, the seats and the floor)
 //   health                 the last nightly seat check
+//   cut-check <brief.json> (0.26.0) the one check of a cut, after a held change's last round (cut.ts): leaves the
+//                          brief for the runner, which fetches and diffs the cut itself; prints its id
+//   diff <base> <head> [checkout] [room]   (0.21.0) a pull request's diff from a local checkout with git, as a ready
+//                          part of a brief's body (diff.ts): what was left out, and why, named at its top
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readStop, stoppedWhy } from "../stop.ts";
 import { FINAL, LABEL, SEATS, newReview, parseBrief, privacyCheck, resultJson, safeId, shownId, type Brief, type SeatName } from "./core.ts";
 import { configFromEnv } from "./config.ts";
-import { atCap, existsReview, loadReview, type Ledger, type Health } from "./runner.ts";
+import { DIFF_ROOM, MAX_ROOM, diffBody, readDiff } from "./diff.ts";
+import { CUT_KIND, admitCut, parseCutBrief, type CutBrief } from "./cut.ts";
+import { atCap, existsReview, loadReview, readTerms, type Ledger, type Health } from "./runner.ts";
 import { DEFAULT_ROUND_CAP, admit, countedRounds, decisionOf, groupOf, readRounds } from "./rounds.ts";
 import { capWords, grantsFor, grantWords, readGrants } from "./grants.ts";
-import { guard, guardLines, labelOf, postHold, readSettings, readings } from "../guard.ts";
+import { fetchCounts, guard, guardLines, labelOf, postHold, readSettings, readings } from "../guard.ts";
 
 const cfg = configFromEnv();
 const usefulFile = process.env.REVIEW_USEFUL ?? join(dirname(cfg.spendFile), "review-useful.jsonl");
 const out = (s: string) => console.log(s);
 const fail = (s: string, code = 2): never => { console.error(s); process.exit(code); };
 const [cmd, a1, a2, a3] = process.argv.slice(2);
-const terms = () => { try { return readFileSync(cfg.termsFile, "utf8"); } catch { return null; } };
+// Cain 0.31.2: the runner's own reading (readTerms): a list that is there but can't be read, or isn't valid UTF-8
+// text, refuses here with that reason too, never read as absent or as whatever of it decodes.
+const terms = () => readTerms(cfg.termsFile);
 // Cain 0.16.0: what the runner really uses, as it wrote it (root's file). Never this process's own
 // environment, which is Cain's: his caps and round cap would be the defaults, not the App's options.
 const settings = () => readSettings(cfg.settingsFile!);
@@ -39,7 +47,7 @@ function money(n: number) { return `$${n.toFixed(2)}`; }
 const inboxFile = (id: string) => (cfg.inboxDir && safeId(id) ? join(cfg.inboxDir, `${id}.json`) : "");
 const waiting = (id: string) => { const f = inboxFile(id); return !!f && existsSync(f); };
 // The brief's own fields, nothing else, written whole: a temp name the runner skips, then renamed.
-function leave(b: Brief): void {
+function leave(b: Brief | (CutBrief & { kind: typeof CUT_KIND })): void {
   const f = inboxFile(b.id);
   if (!f) fail("no inbox for review briefs");
   mkdirSync(cfg.inboxDir!, { recursive: true });
@@ -93,6 +101,52 @@ switch (cmd) {
     // While stopped it's queued all the same, and nothing goes out until he turns it back on.
     const st = readStop();
     if (st.stopped) console.error(`Queued, not sent: ${stoppedWhy(st, "no review is sent")} It goes out by itself once he does.`);
+    break;
+  }
+  // Cain 0.26.0: the one cut check of a held change (cut.ts). Checked here first so he hears at once; the runner
+  // checks it all again, fetches and diffs the cut itself, and its answer is the one that counts.
+  case "cut-check": {
+    if (!a1) fail("usage: review.sh cut-check <brief.json>");
+    let raw = "";
+    try { raw = readFileSync(a1, "utf8"); } catch { fail(`can't read ${a1}`); }
+    const p = parseCutBrief(raw);
+    if (!p.brief) fail(`not a cut check's brief: ${p.error}`);
+    const b = p.brief!;
+    if (existsReview(cfg.queueDir, b.id) || waiting(b.id)) fail(`a review with id ${b.id} already exists; use a new id`);
+    const g = privacyCheck({ id: b.id, topic: "Cut check", question: "Cut check", body: b.cut, needs_facts: false, consequential: false }, terms());
+    if (!g.ok) fail(`blocked: privacy (${g.why.join("; ")}). Nothing was sent.`, 3);
+    const rounds = readRounds(cfg.roundsFile!);
+    if (!rounds) fail("blocked: the review rounds file can't be read, so no held change can be found. Nothing was queued; log it as a Build item.", 3);
+    // His taps at the cap and his grants are root's, which Cain's user may not read: neither is read here (review round
+    // 2), and the runner, which reads both, counts the cap and checks his answers again.
+    const a = admitCut(rounds!, b, roundCap(), undefined, undefined,
+      (id, key) => { const r = loadReview(cfg.queueDir, id); return r && r.change === key && r.brief?.head ? r.brief.head : null; });
+    if (!a.ok) fail(a.why, 3);
+    const label = labelOf(b.label)!;
+    const what = `cut check ${b.id} (${(a as any).key})`;
+    const gv = guard(label, what, { settingsFile: cfg.settingsFile!, spendFile: cfg.spendFile, tz: cfg.tz, now: new Date() });
+    if (!gv.ok) {
+      const h = await postHold(label, what);
+      fail(`held by the usage guard: it's labelled ${label}, and ${gv.why}. Core, commitment and necessary-fix work still run; ${h.logged
+        ? "this is on the guard's log (review.sh guard)" : `the hold could not be logged (${h.why})`}. Nothing was queued.`, 3);
+    }
+    leave({ kind: CUT_KIND, ...b });
+    out(b.id);
+    const st = readStop();
+    if (st.stopped) console.error(`Queued, not sent: ${stoppedWhy(st, "no review is sent")} It goes out by itself once he does.`);
+    break;
+  }
+  // Cain 0.21.0: review.sh diff <base> <head> [checkout folder] [room]. Git only, in a local checkout: no network,
+  // no token. Fails, printing nothing, when no part can be built that passes the privacy check.
+  case "diff": {
+    const ref = /^(?!-)[A-Za-z0-9._\/~^-]{1,200}$/;
+    if (!a1 || !a2 || !ref.test(a1) || !ref.test(a2)) fail("usage: review.sh diff <base> <head> [checkout folder] [room]");
+    const given = process.argv[6] ? Number(process.argv[6]) : undefined;
+    const room = given !== undefined && Number.isInteger(given) && given > 0 && given <= MAX_ROOM ? given : DIFF_ROOM;
+    const g = readDiff(a3 ?? ".", a1, a2);
+    if (!g.ok) fail(g.why);
+    try { process.stdout.write(diffBody((g as { diff: string }).diff, terms(), room)); }
+    catch (e) { fail(`no diff part: ${String((e as Error)?.message ?? e)}`); }
     break;
   }
   case "status": {
@@ -182,7 +236,9 @@ switch (cmd) {
     break;
   }
   case "guard": {
-    const [a, b] = guardLines(readings({ settingsFile: cfg.settingsFile!, spendFile: cfg.spendFile, tz: cfg.tz, now: new Date() }), new Date());
+    // Round 2 of 0.20.0: root's start counts (Cain can't read its file), asked of the link.
+    const counts = await fetchCounts();
+    const [a, b] = guardLines(readings({ settingsFile: cfg.settingsFile!, spendFile: cfg.spendFile, tz: cfg.tz, now: new Date() }), new Date(), counts);
     out(a); out(b);
     break;
   }
@@ -193,5 +249,5 @@ switch (cmd) {
     break;
   }
   default:
-    fail("usage: review.sh submit <brief.json> | status <id> | result <id> | useful <id> <seat> <n> | spend | guard | health");
+    fail("usage: review.sh submit <brief.json> | cut-check <brief.json> | status <id> | result <id> | useful <id> <seat> <n> | spend | guard | health | diff <base> <head> [checkout] [room]");
 }

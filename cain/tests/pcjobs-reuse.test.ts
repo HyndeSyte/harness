@@ -5,7 +5,10 @@
 // (pcjobs/main.ts check) refuses the job otherwise, fail closed, and one tap answers for one
 // job across restarts and crashes (main.ts usedReuse: written as pending before the push,
 // finalised after, settled from the queue at the start of each round).
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+// Room for a busy CI runner: these tests run real processes, and the image test builds beside them, so one that
+// takes 3 to 4.6 s alone can pass bun's 5 s default (one took 5.2 s). 30 seconds is room, not a wait.
+setDefaultTimeout(30_000);
 import { createHmac } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -74,7 +77,7 @@ describe("the link: only his \"Use it\" tap on an ask that quoted exactly the va
     expect(await tapOn(r, open, 0, { user: { id: "333" } })).toBe("refused: not the owner");
     await expect(r.link.reuseProof(open, [VALUE])).rejects.toThrow("no tap of his is recorded");
     // Answered in words (keeper.sh answered): no tap, so no yes.
-    await r.link.answered({ item: "P08", question: "Q2" });
+    await r.link.answered({ item: "P08", question: "Q2", message: r.his("Yes.").id });
     await expect(r.link.reuseProof(open, [VALUE])).rejects.toThrow("no tap of his is recorded");
     // A first option other than "Use it" doesn't approve a reuse, even tapped.
     const sure = await asked(r, `Check "${VALUE}" in a new job?`, ["Sure", "Don't"]);

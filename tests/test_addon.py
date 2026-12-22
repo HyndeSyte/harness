@@ -1,6 +1,7 @@
 """The add-on package keeps the boundary the design promised."""
 import os
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -40,14 +41,14 @@ def test_config_denies_every_api_and_mapping():
     text = (ADDON / "config.yaml").read_text()
     assert text.split("options:\n")[1] == ('  family_copy_name: ""\n  family_to_gmail: ""\n  family_school: ""\n'
                                            '  family_school_address: ""\n  calendar_changes: false\n'
-                                           '  mail_dates: false\n  meaning_shadow: false\n  meaning_live: false\n'
+                                           '  mail_dates: false\n  mail_judge: false\n  meaning_shadow: false\n  meaning_live: false\n'
                                            '  home_location: ""\n  own_drive_days: 3\n  own_drive_dry_run: true\n  remove_all_blocks: false\n'
-                                           '  his_calendar: ""\nschema:\n'
+                                           '  his_calendar: ""\n  sync_mode: "shadow"\n  work_hours: "Mon-Fri 08:00-18:00"\nschema:\n'
                                            "  family_copy_name: str?\n  family_to_gmail: str?\n  family_school: str?\n"
                                            "  family_school_address: str?\n  calendar_changes: bool?\n"
-                                           "  mail_dates: bool?\n  meaning_shadow: bool?\n  meaning_live: bool?\n"
+                                           "  mail_dates: bool?\n  mail_judge: bool?\n  meaning_shadow: bool?\n  meaning_live: bool?\n"
                                            "  home_location: str?\n  own_drive_days: int(1,60)?\n  own_drive_dry_run: bool?\n"
-                                           "  remove_all_blocks: bool?\n  his_calendar: str?\n")
+                                           "  remove_all_blocks: bool?\n  his_calendar: str?\n  sync_mode: list(shadow|off)?\n  work_hours: str?\n")
     assert cfg["ingress"] == "true" and cfg["ingress_port"] == "8099"
     assert cfg["panel_admin"] == "true"
     assert cfg["backup"] == "cold"                 # SQLite is copied with the add-on stopped
@@ -127,23 +128,27 @@ def test_cain_config_denies_every_api_and_mapping():
     # second review: the App's alarms reach Home Assistant without its API), the PC
     # job keeper's token and repo name, the security watch's and the probe's heartbeat URLs
     # (secrets like keys: password fields), and (0.17.0) the keeper App's address and Cain's token
-    # there (a password field), and (Keeper 0.1.15) the link's wait for Keeper's acceptance in minutes. Nothing else.
+    # there (a password field), and (Keeper 0.1.15) the link's wait for Keeper's acceptance in minutes, and (0.21.0)
+    # the site feed's three tokens (password fields) and its Access token's expiry day. Nothing else.
     text = (CAIN / "config.yaml").read_text()
     assert text.split("options:\n")[1] == (
         '  github_token: ""\n  gemini_api_key: ""\n  perplexity_api_key: ""\n  anthropic_api_key: ""\n'
         "  review_limit_usd: 1.5\n  gemini_monthly_usd: 8\n  perplexity_monthly_usd: 4\n"
-        '  anthropic_monthly_usd: 30\n  codex_monthly_runs: 200\n  review_round_cap: 3\n  usage_reserve_percent: 25\n'
+        '  anthropic_monthly_usd: 30\n  codex_monthly_runs: 200\n  review_round_cap: 3\n  usage_reserve_percent: 25\n  review_rules: today\n'
         '  owner_user_id: ""\n  notice_hook: ""\n'
         '  pc_jobs_token: ""\n  pc_jobs_repo: "HyndeSyte/pc-jobs"\n  heartbeat_url: ""\n  probe_heartbeat_url: ""\n'
-        '  keeper_url: "http://0fcc2575-keeper:8097"\n  keeper_token: ""\n  keeper_accept_min: 5\nschema:\n'
+        '  keeper_url: "http://0fcc2575-keeper:8097"\n  keeper_token: ""\n  keeper_accept_min: 5\n'
+        '  surface_access_client_id: ""\n  surface_access_client_secret: ""\n  surface_publisher_token: ""\n  surface_access_expires: ""\nschema:\n'
         "  github_token: password?\n  gemini_api_key: password?\n  perplexity_api_key: password?\n"
         "  anthropic_api_key: password?\n  review_limit_usd: float(0,20)\n  gemini_monthly_usd: float(0,200)\n"
         "  perplexity_monthly_usd: float(0,200)\n  anthropic_monthly_usd: float(0,200)\n"
-        "  codex_monthly_runs: int(0,5000)\n  review_round_cap: int(1,10)\n  usage_reserve_percent: int(0,90)\n"
+        "  codex_monthly_runs: int(0,5000)\n  review_round_cap: int(1,10)\n  usage_reserve_percent: int(0,90)\n  review_rules: list(today)?\n"
         "  owner_user_id: match(^([0-9a-f]{32})?$)?\n  notice_hook: password?\n"
         "  pc_jobs_token: password?\n  pc_jobs_repo: match(^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$)?\n"
         "  heartbeat_url: password?\n  probe_heartbeat_url: password?\n"
-        "  keeper_url: match(^http://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$)?\n  keeper_token: password?\n  keeper_accept_min: int(1,15)?\n")
+        "  keeper_url: match(^http://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$)?\n  keeper_token: password?\n  keeper_accept_min: int(1,15)?\n"
+        "  surface_access_client_id: password?\n  surface_access_client_secret: password?\n  surface_publisher_token: password?\n"
+        "  surface_access_expires: match(^([0-9]{4}-[0-9]{2}-[0-9]{2})?$)?\n")
 
 
 def test_cain_owner_user_id_takes_a_user_id_or_nothing():
@@ -723,8 +728,11 @@ def test_no_stop_is_silent(tmp_path):
     # decision after the Supervisor's restart call, and from the Pi drill's root-only mark.
     # Keeper 0.1.13: the drill's exit-on-start, only for the version root's drill mark names (link/drill.ts).
     # Keeper 0.1.15: and the drill's abort (Keeper couldn't confirm the start is the drill): that start stops too.
+    # Cain 0.34.1: and the link loop's own TERM trap, in its background subshell: it passes the stop to the link, waits
+    # for it and ends the loop only. The App's stop itself still goes through the TERM trap above, told as before.
     assert sorted(exits) == sorted(['fail_closed() { bashio::log.error "Cain couldn\'t be shown stopped, so the App stops itself"; exit 1; }', "  exit 3",
-                                    "           exit 1 ;;", "           exit 1 ;;"])
+                                    "           exit 1 ;;", "           exit 1 ;;",
+                                    '  trap \'[ -z "$link_pid" ] || { kill -TERM "$link_pid" 2>/dev/null || true; wait "$link_pid" 2>/dev/null || true; }; exit 0\' TERM'])
     # Keeper 0.1.14: the helper runs only when a mark exists, with Cain's keeper token in its own environment (it asks Keeper
     # whether the mark's attempt is a drill still in its watch), and its log lines reach the App's log. Keeper 0.1.15: it retries
     # for 90 seconds inside a 120 second bound, and a helper killed or failed with a mark present is an abort (fail closed).
@@ -746,7 +754,7 @@ def test_no_stop_is_silent(tmp_path):
     assert 'nap "${C1_SELF_STOP_WAIT_S:-120}"' in self_fn and "timeout: 30" in (CAIN / "config.yaml").read_text()
     # And the self-restart mark (with the health page's) is cleared at the very top, before both traps.
     top = run.index("rm -f /run/cain/self-restart /run/cain-web/www/health-down")
-    assert top < run.index("trap 'rc=$?;") < run.index("trap 'term_caught=1; stop_asked;")
+    assert top < run.index("trap 'rc=$?;") < run.index("trap 'term_caught=1; link_stop; bg_stop; stop_asked;")
     fin = (CAIN / "rootfs/etc/services.d/cain/finish").read_text()
     assert fin.index("[ -e /run/cain/self-restart ]") < fin.index("rm -f /run/cain/self-restart") < fin.index("heartbeat_fail \"restarting itself")
     assert run.count("self_exit\n") == 1 and "drill-exit-route" in run
@@ -1173,7 +1181,7 @@ def test_the_apps_alarms_reach_the_owner_from_root_by_his_bot_and_home_assistant
     for d in (opt, data, stub, bindir):
         d.mkdir()
     (opt / "alert.sh").write_text('#!/bin/bash\n[ -f "$STUB/discord-up" ] || exit 1\n'
-                                  'printf "%s | %s | %s\\n" "$TOKEN_FILE" "$ACCESS_FILE" "$1" >> "$STUB/discord"\n')
+                                  'printf "%s | %s | %s\\n" "$TOKEN_FILE" "$ACCESS_FILE" "${1//$\'\\n\'/ }" >> "$STUB/discord"\n')
     # Home Assistant's side: curl, which reads its address from stdin; what it was given is kept.
     (bindir / "curl").write_text('#!/bin/bash\n[ -f "$STUB/ha-up" ] || exit 7\ncat > "$STUB/curl-stdin"\n'
                                  'printf "%s\\n" "$@" > "$STUB/curl-args"\nfor a in "$@"; do last="$a"; done\n'
@@ -1189,6 +1197,9 @@ def test_the_apps_alarms_reach_the_owner_from_root_by_his_bot_and_home_assistant
     options.write_text(json.dumps({"github_token": "x", "notice_hook": "", "owner_user_id": owner}))
     env = {**os.environ, "STUB": stub.as_posix(), "NOTICE_OPT": opt.as_posix(), "NOTICE_DATA": data.as_posix(),
            "NOTICE_URL": "http://ha.test:8123", "NOTICE_DAY_S": "100000",
+           # The App just started, so the site feed's catch-all (no status since boot) doesn't fire: without it
+           # the boot is /proc/1's start, and on a machine up more than 15 minutes that alarm joins these.
+           "NOTICE_BOOT": str(int(time.time())),
            "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
     groups = data / "c1/notice.d"
 
@@ -1256,9 +1267,9 @@ def test_the_apps_alarms_reach_the_owner_from_root_by_his_bot_and_home_assistant
     (data / "link/discord.env").write_text("DISCORD_BOT_TOKEN=x\n")
     call("tick")
     assert len(read("discord")) == 1 and read("discord")[0].startswith(f"{data.as_posix()}/link/discord.env | ")
-    assert read("discord")[0].endswith("isn't a breach. The App tries the check again every 10 minutes, and he comes back by himself once it finishes. "
-                                       "The App keeps his link and the calendar App's cards running meanwhile, and the way back is in the App's "
-                                       "documentation, under If Cain stops. The Cain App's log has the details.")
+    # Cain 0.27.2, the format: a bold title, then the body without the stock sentences (flattened to one line here).
+    assert read("discord")[0].endswith("| **Cain is paused** The safety check of his own user couldn't finish, so his session is held. This isn't a breach. "
+                                       "The App tries the check again every 10 minutes, and he comes back by himself once it finishes.")
     n = len(read("ha"))
     call("tick"); call("tell", "held")
     assert len(read("discord")) == 1 and len(read("ha")) == n            # raised already: nothing new
@@ -1270,9 +1281,8 @@ def test_the_apps_alarms_reach_the_owner_from_root_by_his_bot_and_home_assistant
     call("tell", "breach")
     assert (field("stop", "kind"), field("session", "kind"), field("switch", "kind")) == ("breach", "session", "switch-failed")
     assert field("switch", "cause") == "the smoke test failed" and "(the smoke test failed)" in read("discord")[-3]
-    assert read("discord")[-1].endswith("| Cain is stopped: a safety check of his own user failed after his update, so he won't run on this version. "
-                                        "A fixed update brings him back by itself. The App keeps his link and the calendar App's cards running meanwhile, "
-                                        "and the way back is in the App's documentation, under If Cain stops. The Cain App's log has the details.")
+    assert read("discord")[-1].endswith("| **Cain is stopped** A safety check of his own user failed after his update, so he won't run on this version. "
+                                        "A fixed update brings him back by itself.")
     # A lesser alarm doesn't replace a greater one in its group: the App stopping itself after a breach.
     call("tell", "exited")
     assert field("stop", "kind") == "breach"
@@ -1307,8 +1317,8 @@ def test_the_apps_alarms_reach_the_owner_from_root_by_his_bot_and_home_assistant
     # running again nor his move clears, only his prompt back (clear screen).
     call("tell", "waiting")
     assert field("screen", "kind") == "waiting" and (posted()["group"], posted()["alarm"]) == ("screen", "waiting")
-    assert read("discord")[-1].endswith("| Cain isn't answering: a question is waiting on his screen, where no one answers it, "
-                                        "and Esc didn't clear it. The App starts his session fresh by itself. The Cain App's log has the details.")
+    assert read("discord")[-1].endswith("| **Cain isn't answering** A question is waiting on his screen, where no one answers it, "
+                                        "and Esc didn't clear it. The App starts his session fresh by itself.")
     call("clear", "running")
     call("clear", "switched")
     assert field("screen", "kind") == "waiting"
@@ -1510,8 +1520,10 @@ def test_cain_status_gives_facts_not_the_screen():
 
 def test_cain_tells_the_owner_once_when_its_signin_expires():
     run = (CAIN / "rootfs/etc/services.d/cain/run").read_text()
-    assert 'state" = login_needed ] && [ ! -f /data/alerted-login ]' in run
-    assert "touch /data/alerted-login" in run and "rm -f /data/alerted-login" in run
+    # Cain 0.27.2: the probe's sign-in alarm tells him, and notice.sh marks him told once it is delivered
+    # (cain/tests/alarm-format.test.ts runs it); the run script only takes the mark down once he is signed in.
+    assert "rm -f /data/alerted-login" in run and "touch /data/alerted-login" not in run
+    assert 'touch "$ALERTED"' in (CAIN / "rootfs/opt/cain/notice.sh").read_text()
     alert = (CAIN / "rootfs/opt/cain/alert.sh").read_text()
     code = "\n".join(l for l in alert.splitlines() if not l.strip().startswith("#"))
     # The token is only written to a private header file, then dropped.
@@ -1588,7 +1600,12 @@ def test_keeper_sends_cards_with_their_item_question_and_thread(tmp_path):
                         "--head", sha, "Cain 0.7.0 ready.")
     assert url.endswith("/ship") and body == {"item": "P41", "text": "Cain 0.7.0 ready.",
                                               "pr": "https://github.com/HyndeSyte/harness/pull/5", "head": sha}
-    assert call("answered", "--item", "P08", "--question", "Q2")[1] == {"item": "P08", "question": "Q2"}
+    assert call("answered", "--item", "P08", "--question", "Q2", "--message", "1234567890123456789")[1] == {
+        "item": "P08", "question": "Q2", "message": "1234567890123456789"}
+    # Cain 0.30.0: without --message it never reaches the link.
+    (tmp_path / "args").unlink()
+    no = subprocess.run([bash, keeper, "answered", "--item", "P08", "--question", "Q2"], env=env, capture_output=True, text=True, timeout=20)
+    assert no.returncode == 2 and "needs --message" in json.loads(no.stdout)["said"] and not (tmp_path / "args").exists()
     assert call("replied", "1234567890123456789")[1] == {"m": "1234567890123456789"}
     assert call("morning", "## Wed")[1] == {"text": "## Wed", "options": []}
     # Piece D: look at a message now, check a reply against the gate, replay, the connector notice.
@@ -1748,6 +1765,16 @@ def _checkin(tmp_path, now, screen, runs=None, checked=True, after=None, day="20
     for k in ("STUB_AFTER", "CAIN_AS"):
         if k not in more:
             env.pop(k, None)
+    if "HOLDS_FILE" not in env:
+        # A test that isn't about the keeper's status gets a healthy one (a fresh count of zero), since a check-in
+        # with no status says the count is unknown. On a machine with no jq (never CI), a stand-in answers for it.
+        import json
+        status = tmp_path / "status-default.json"
+        status.write_text(json.dumps({"holds": {}, **_fresh_zero()}))
+        env["HOLDS_FILE"] = status.as_posix()
+        if not shutil.which("jq"):
+            (stub / "jq").write_text('#!/bin/bash\ncase "$*" in *".holds |"*) echo "" ;; *) echo "0 fresh " ;; esac\n', newline="\n")
+            (stub / "jq").chmod(0o755)
     if after is not None:
         env["STUB_AFTER"] = after
     # Run from a file with plain line ends: a long script passed whole on Windows' command line can
@@ -1766,6 +1793,28 @@ def _checkin(tmp_path, now, screen, runs=None, checked=True, after=None, day="20
     return sent.read_text(encoding="utf-8") if sent.exists() else ""
 
 IDLE = "> \n  ? for shortcuts            auto mode on"
+
+
+def _fresh_zero():
+    """The keeper's overdue count as a healthy status holds it: zero, stamped now."""
+    import datetime
+    return {"overdue": {"count": 0, "list": [], "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}}
+
+
+FREEZE_ON = ("The freeze is on: an overdue promise outside Dry dock waits on you or on him, over the whole list, not only "
+             "these three. Start no new Build of your own fixes. ")
+FREEZE_OFF = "The freeze is off: no overdue promise outside Dry dock waits on you or on him. "
+FREEZE_HELD = ("The freeze is on while the count is unknown or stale: start no new Build of your own fixes. Only the repair "
+               "of the count itself, installs, his taps and core work go ahead (Check-ins, step 2). ")
+
+
+def _need_jq():
+    """jq, or the test fails on CI (it would go unchecked) and skips on a machine without it."""
+    import shutil
+    if not shutil.which("jq"):
+        if os.environ.get("CI"):
+            pytest.fail("no jq on the CI runner: the check-in's lines from the keeper's files would go unchecked")
+        pytest.skip("no jq")
 
 
 def _typed(sent_line):
@@ -1801,7 +1850,7 @@ def test_checkin_ends_the_morning_prompt_with_the_security_watch_line(tmp_path):
     (stub / "bun").chmod(0o755)
     out = _checkin(tmp_path, "0712", IDLE, SECURITY_MAIN="watch.ts")
     said = [_said(tmp_path, l) for l in out.splitlines() if " -l " in l]
-    assert any(t.rstrip().endswith("post Dane his one morning update. Security watch (nothing here acts): morning line.") for t in said), said
+    assert any(t.rstrip().endswith("post Dane his one morning update. Overdue promises: none. The freeze is off: no overdue promise outside Dry dock waits on you or on him. Security watch (nothing here acts): morning line.") for t in said), said
 
 
 def test_checkin_fires_once_in_its_hour_and_only_when_cain_is_idle(tmp_path):
@@ -1815,9 +1864,7 @@ def test_checkin_lists_items_held_by_others_first(tmp_path):
     import json
     import os
     import shutil
-    if not shutil.which("jq"):
-        import pytest
-        pytest.skip("no jq")
+    _need_jq()
     # The record keeper's own holds file (/data/record-holds.json), holds under "holds".
     holds = tmp_path / "record-holds.json"
     holds.write_text(json.dumps({"holds": {
@@ -1826,7 +1873,7 @@ def test_checkin_lists_items_held_by_others_first(tmp_path):
         "P12": {"holder": "laptop:a1;rm -rf", "for": "his chat", "branches": []},
         "P41": {"holder": "cain", "for": "Build job", "branches": ["claude/y"]},
         "P4$(x)5": {"holder": "laptop:b2", "for": "his chat", "branches": []},
-    }, "waiting": [], "downtime": []}))
+    }, "waiting": [], "downtime": [], **_fresh_zero()}))
     os.environ["HOLDS_FILE"] = str(holds)
     try:
         out = _checkin(tmp_path, "0712", IDLE)
@@ -1834,17 +1881,321 @@ def test_checkin_lists_items_held_by_others_first(tmp_path):
         assert _typed(line).startswith("Held by others, skip these: P12, P33, P4x5. Scheduled check-in")
         assert "P41" not in line and "laptop" not in line and "$(" not in line
         (tmp_path / "sent.txt").unlink()
-        holds.write_text('{"holds": {}, "waiting": [], "downtime": []}')
+        holds.write_text(json.dumps({"holds": {}, "waiting": [], "downtime": [], **_fresh_zero()}))
         assert "Held by others" not in _checkin(tmp_path, "1240", IDLE)
         (tmp_path / "sent.txt").unlink()
         holds.write_text("{broken")
-        assert "holds file can't be read" in _checkin(tmp_path, "1740", IDLE)
+        # A status that can't be read says so for the holds and for the overdue count (two lines: too long to type, so a file).
+        said = _said(tmp_path, _checkin(tmp_path, "1740", IDLE).splitlines()[-2])
+        assert "holds file can't be read" in said and "couldn't work out the count" in said
     finally:
         del os.environ["HOLDS_FILE"]
     fresh = tmp_path / "fresh"
     fresh.mkdir()
-    out = _checkin(fresh, "0712", IDLE)                         # no holds file yet: nothing said
+    out = _checkin(fresh, "0712", IDLE)                         # a status with no holds: nothing said of them
     assert "Scheduled check-in" in out and "Held by others" not in out and "can't be read" not in out
+
+
+def test_checkin_names_the_overdue_count_and_the_three_oldest_before_cains_own_fixes(tmp_path):
+    # docs/design/nothing-stalls.md, sections 4 and 6: the count is the record keeper's own (its status
+    # file's "overdue"), never Cain's words; unknown is said as unknown, never as zero. Invented values.
+    import datetime
+    import json
+    import os
+    import shutil
+    _need_jq()
+    holds, sent, seen = tmp_path / "record-holds.json", tmp_path / "sent.txt", tmp_path / "overdue.seen"
+    row = lambda i, item, due, days, cls: {"id": i, "item": item, "due": due, "class": cls, "days": days,
+                                           "text": "Call the school about Juniper"}
+    rows = [row("K7", "P12", "2026-11-05", 3, "assistant"), row("K3", "P12", "2026-10-30", 9, "assistant"),
+            row("K9", "P4$(x)5", "2026-11-07", 1, "owner"), row("K11", "P50", "2026-11-07", 1, "assistant")]
+    rows5 = rows + [row("K12", "P50", "2026-11-07", 1, "assistant")]
+    UNKNOWN = ("Overdue promises: the record keeper couldn't work out the count (/opt/cain/record.sh overdue says why). "
+               "Fixing that comes first. ")
+    OLD = "a stale count: the keeper last counted more than 10 minutes ago"
+    ON, OFF, HELD = FREEZE_ON, FREEZE_OFF, FREEZE_HELD
+
+    def said(now, overdue, day="2026-11-08", **more):
+        if overdue is not None:
+            holds.write_text(overdue if isinstance(overdue, str) else json.dumps({"holds": {}, "waiting": [], "downtime": [], **overdue}))
+        if sent.exists():
+            sent.unlink()
+        return _said(tmp_path, _checkin(tmp_path, now, IDLE, day=day, **more).splitlines()[-2])
+
+    # The check-in's clock: one minute after the keeper stamped its count.
+    at = "2026-11-08T12:00:00.000Z"
+    clock = int(datetime.datetime(2026, 11, 8, 12, 1, tzinfo=datetime.timezone.utc).timestamp())
+    os.environ.update(HOLDS_FILE=holds.as_posix(), OVERDUE_SEEN=seen.as_posix(), CHECKIN_NOW_S=str(clock))
+    try:
+        line = said("0712", {"overdue": {"count": 4, "at": at, "list": rows}})
+        # The three oldest, oldest first, each with its item, its days over and who it waits on; no promise's words.
+        assert line.startswith("Overdue promises: 4, counted by the record keeper. Oldest first: K3 on P12, 9 days over, "
+                               "waits on you; K7 on P12, 3 days over, waits on you; K9 on P4x5, 1 day over, waits on him. "
+                               f"They come before your own fixes (Check-ins, step 2). {ON}Scheduled check-in"), line
+        assert "Juniper" not in line and "K11" not in line and "$(" not in line
+        # The morning's count is kept once that check-in is in, written whole (no half-written file left).
+        assert seen.read_text() == "- - 2026-11-08 4\n" and not (tmp_path / "overdue.seen.tmp").exists()
+        # Later the same day: no earlier count beside it (that is the morning's).
+        assert said("1240", {"overdue": {"count": 4, "at": at, "list": rows}}).startswith("Overdue promises: 4, counted")
+        # The next morning names the count at the last morning check-in, so a rising count is seen.
+        line = said("0712", {"overdue": {"count": 5, "at": at, "list": rows5}}, day="2026-11-09")
+        assert line.startswith("Overdue promises: 5, 4 at the last morning check-in (2026-11-08), counted by the record keeper. "), line
+        assert seen.read_text() == "2026-11-08 4 2026-11-09 5\n"
+        # A count the keeper marked stale says so. A fresh zero is said too, after the check-in's own words,
+        # so a check-in with no overdue words at all is never a zero.
+        line = said("1240", {"overdue": {"count": 2, "at": at, "list": rows[:2], "stale": {"since": at, "why": "x"}}}, day="2026-11-09")
+        assert line.startswith("Overdue promises: 2, a stale count: the keeper's rounds are failing, counted by the record keeper. "), line
+        line = said("1740", {"overdue": {"count": 0, "at": at, "list": []}}, day="2026-11-09")
+        assert line.startswith("Scheduled check-in") and line.endswith(f"needs his decision. Overdue promises: none. {OFF.rstrip()}"), line
+        # A keeper that stopped or hung leaves no mark of its own: a stamp over 10 minutes old, missing or
+        # unreadable is a stale count, zero included, never a fresh one. A stale count is not compared with
+        # the last morning's and is not kept as this morning's.
+        os.environ["CHECKIN_NOW_S"] = str(clock + 11 * 60)
+        line = said("0712", {"overdue": {"count": 2, "at": at, "list": rows[:2]}}, day="2026-11-10")
+        assert line.startswith(f"Overdue promises: 2, {OLD}, counted by the record keeper. "), line
+        assert seen.read_text() == "2026-11-08 4 2026-11-09 5\n"
+        assert said("1240", {"overdue": {"count": 0, "at": at, "list": []}}, day="2026-11-10").startswith(f"Overdue promises: 0, {OLD}. {HELD}Scheduled")
+        os.environ["CHECKIN_NOW_S"] = str(clock)
+        line = said("1740", {"overdue": {"count": 1, "list": rows[:1]}}, day="2026-11-10")
+        assert line.startswith(f"Overdue promises: 1, {OLD}, counted by the record keeper. "), line
+        line = said("0712", {"overdue": {"count": 1, "at": "yesterday", "list": rows[:1]}}, day="2026-11-11")
+        assert line.startswith(f"Overdue promises: 1, {OLD}, counted by the record keeper. "), line
+        line = said("1240", {"overdue": {"count": 3, "at": at, "list": rows[:3], "stale": {"since": at, "why": "x"}}}, day="2026-11-11")
+        assert "at the last morning" not in line and seen.read_text() == "2026-11-08 4 2026-11-09 5\n", line
+        # A list entry that isn't a promise, or a count with no list at all, is a status that contradicts
+        # itself: unknown, never a count, and not kept for comparison (review of 0.31.2, point 3).
+        line = said("1740", {"overdue": {"count": 3, "at": at, "list": ["junk", 7, None, rows[1], [rows[0]]]}}, day="2026-11-11")
+        assert line.startswith("Overdue promises: unknown, the record keeper's status contradicts itself (a list entry that is not a promise). "), line
+        line = said("0712", {"overdue": {"count": 2, "at": at}}, day="2026-11-12")
+        assert line.startswith("Overdue promises: unknown, the record keeper's status contradicts itself (a count of 2 and no list). "
+                               f"Fixing that comes first. {HELD}Scheduled"), line
+        assert seen.read_text() == "2026-11-08 4 2026-11-09 5\n"
+        # A fresh zero in the morning names the last morning's count too.
+        line = said("0712", {"overdue": {"count": 0, "at": at, "list": []}}, day="2026-11-13")
+        assert not line.startswith("Overdue") and "update. Overdue promises: none, 5 at the last morning check-in (2026-11-09)." in line, line
+        # A count that couldn't be worked out is never zero and never silence: the keeper's own error, a count
+        # that isn't a whole number, a status that isn't JSON, a status with no count in it (the keeper can
+        # write one after a stop between its push and its save), no status file (set aside or not), and no jq.
+        line = said("1240", {"overdue": {"error": "the store went missing", "at": at}}, day="2026-11-13")
+        (tmp_path / "done" / "2026-11-13-1230").unlink()
+        assert line.startswith("Overdue promises: unknown, the record keeper's status carries an error in place of a count"), line
+        for bad in ({"overdue": {"count": 2.5, "at": at, "list": rows[:2]}},
+                    {"overdue": {"count": "3", "at": at, "list": rows}}, {"overdue": "none"}, {"overdue": None}, {}):
+            line = said("1240", bad, day="2026-11-13")
+            (tmp_path / "done" / "2026-11-13-1230").unlink()
+            assert line.startswith(UNKNOWN) and "Overdue promises: none" not in line, (bad, line)
+        line = said("1240", '{"holds": {}, "overdue": {"count": 2, ', day="2026-11-13")
+        assert UNKNOWN in line and "Overdue promises: none" not in line, line
+        holds.rename(tmp_path / "record-holds.json.bad-1794000000000")
+        assert said("1740", None, day="2026-11-13").startswith(UNKNOWN)
+        (tmp_path / "record-holds.json.bad-1794000000000").unlink()
+        assert said("0712", None, day="2026-11-14").startswith(UNKNOWN)          # no status file at all
+        (tmp_path / "bin" / "jq").write_text("#!/bin/bash\nexit 127\n", newline="\n")
+        (tmp_path / "bin" / "jq").chmod(0o755)
+        line = said("1240", {"overdue": {"count": 0, "at": at, "list": []}}, day="2026-11-14")
+        (tmp_path / "bin" / "jq").unlink()
+        assert UNKNOWN in line and "Overdue promises: none" not in line, line
+        # A morning check-in that never reached him moves the kept count on by nothing.
+        was = seen.read_text()
+        line = said("0712", {"overdue": {"count": 5, "at": at, "list": rows5}}, day="2026-11-15", STUB_LOSE="1")
+        assert line.startswith("Overdue promises: 5, ") and seen.read_text() == was and " 5\n" not in was, (line, was)
+    finally:
+        del os.environ["HOLDS_FILE"], os.environ["OVERDUE_SEEN"], os.environ["CHECKIN_NOW_S"]
+    # Cain's instructions carry the order the line points to: the three oldest before his own fixes, the freeze.
+    rules = (CAIN / "rootfs/opt/cain/CLAUDE.md").read_text(encoding="utf-8")
+    step = rules.split("2. Overdue promises first", 1)[1].split("3. Update PENDING.md", 1)[0]
+    for must in ("Before any fix of your own, at every check-in", "A re-date is allowed but is no way out",
+                 "take the next oldest in its", "start no new\n   Build of your own fixes (label `other`)",
+                 "you never label work to get past", "Then, for each open item marked Cain"):
+        assert must in step, must
+    # His morning line: unknown and stale are written, never left out as if they were zero.
+    for must in ("`-# Overdue promises: 3 (2 yesterday)`", "never a count of your own", "always one small line",
+                 "`-# Overdue promises: none`", "`-# Overdue promises: unknown (the record keeper couldn't count)`",
+                 "`-# Overdue promises: 3, stale`", "No bracket goes with a stale\n       line",
+                 "says nothing at all about overdue promises: the same unknown line"):
+        assert must in rules, must
+
+
+_OD_AT = "2026-11-08T12:00:00.000Z"
+_OD_CLOCK = "1794139260"   # 2026-11-08 12:01 UTC: one minute after the keeper stamped its count
+
+
+def _od_row(i, item, due, days, cls, area=None):
+    r = {"id": i, "item": item, "due": due, "class": cls, "days": days, "text": "Call the school"}
+    if area is not None:
+        r["area"] = area
+    return r
+
+
+def _od_said(tmp_path, now, overdue, day="2026-11-08", seen=None, **more):
+    """The check-in Cain gets, whole, for one keeper status (its "overdue" as given), in a folder of its own."""
+    import json
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    holds = tmp_path / "record-holds.json"
+    holds.write_text(json.dumps({"holds": {}, "waiting": [], "downtime": [], "overdue": overdue}))
+    sent = tmp_path / "sent.txt"
+    if sent.exists():
+        sent.unlink()
+    env = dict(HOLDS_FILE=holds.as_posix(), OVERDUE_SEEN=(seen or tmp_path / "overdue.seen").as_posix())
+    env.update(more)
+    if "CHECKIN_NOW_S" not in more:
+        env["CHECKIN_NOW_S"] = _OD_CLOCK
+    elif more["CHECKIN_NOW_S"] is None:
+        del env["CHECKIN_NOW_S"]
+    saved = {k: os.environ.get(k) for k in ("HOLDS_FILE", "OVERDUE_SEEN", "CHECKIN_NOW_S")}
+    for k in saved:
+        os.environ.pop(k, None)
+    try:
+        os.environ.update({k: v for k, v in env.items() if k in saved})
+        rest = {k: v for k, v in env.items() if k not in saved}
+        return _said(tmp_path, _checkin(tmp_path, now, IDLE, day=day, **rest).splitlines()[-2])
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+
+def test_checkin_freeze_is_one_flag_over_the_whole_overdue_list(tmp_path):
+    # Review of 0.31.2, point 1: three Dry dock promises shown, a fourth of his life overdue: the flag is on.
+    _need_jq()
+    dock = [_od_row(f"K{i}", f"P4{i}", "2026-11-01", 7, "assistant", "dock") for i in (1, 2, 3)]
+    life = _od_row("K4", "P50", "2026-11-06", 2, "owner", "home")
+    line = _od_said(tmp_path / "a", "1240", {"count": 4, "at": _OD_AT, "list": dock + [life]})
+    assert "Oldest first: K1 on P41 in Dry dock, 7 days over, waits on you; K2 on P42 in Dry dock" in line, line
+    assert "K4" not in line and FREEZE_ON in line, line
+    # Dry dock alone: off. The keeper's own flag, when on, is never read past.
+    line = _od_said(tmp_path / "b", "1240", {"count": 3, "at": _OD_AT, "list": dock})
+    assert FREEZE_OFF in line and "freeze is on" not in line, line
+    line = _od_said(tmp_path / "c", "1240", {"count": 3, "at": _OD_AT, "list": dock, "freeze": True})
+    assert FREEZE_ON in line, line
+    # An entry with no area is read as his life: the freeze never lifts for a missing area.
+    line = _od_said(tmp_path / "d", "1240", {"count": 1, "at": _OD_AT, "list": [_od_row("K5", "P60", "2026-11-06", 2, "assistant")]})
+    assert FREEZE_ON in line, line
+
+
+def test_checkin_sorts_the_three_by_due_then_life_before_dry_dock_then_id(tmp_path):
+    # Review of 0.31.2, point 4: a same-day tie across the cut, the area read before the three are cut.
+    _need_jq()
+    rows = [_od_row("K11", "P41", "2026-11-05", 3, "assistant", "dock"), _od_row("K9", "P42", "2026-11-05", 3, "assistant", "dock"),
+            _od_row("K10", "P43", "2026-11-05", 3, "assistant", "dock"), _od_row("K12", "P50", "2026-11-05", 3, "owner", "home"),
+            _od_row("K2", "P44", "2026-11-04", 4, "assistant", "dock")]
+    line = _od_said(tmp_path, "1240", {"count": 5, "at": _OD_AT, "list": rows})
+    assert ("Oldest first: K2 on P44 in Dry dock, 4 days over, waits on you; K12 on P50, 3 days over, waits on him; "
+            "K9 on P42 in Dry dock, 3 days over, waits on you. ") in line, line
+
+
+def test_checkin_names_who_an_overdue_promise_waits_on_by_a_fixed_map(tmp_path):
+    # Review of 0.31.2, point 5: owner is him, assistant is you, anything else someone else (its class, cleaned).
+    _need_jq()
+    rows = [_od_row("K1", "P1", "2026-11-01", 7, "vendor;$(x)", "home"), _od_row("K2", "P2", "2026-11-02", 6, None, "home"),
+            _od_row("K3", "P3", "2026-11-03", 5, "owner", "home")]
+    line = _od_said(tmp_path, "1240", {"count": 3, "at": _OD_AT, "list": rows})
+    assert ("K1 on P1, 7 days over, waits on someone else (vendorx); K2 on P2, 6 days over, waits on someone else; "
+            "K3 on P3, 5 days over, waits on him.") in line, line
+    assert "over, waits on you" not in line and "$(" not in line
+
+
+def test_checkin_never_reads_a_counting_failure_as_a_count(tmp_path):
+    # Review of 0.31.2, point 3: an error beside a count, a zero with promises listed, a count that isn't its
+    # list's length: unknown, nothing fresh shown, and nothing kept for the next morning's comparison.
+    _need_jq()
+    rows = [_od_row("K1", "P1", "2026-11-01", 7, "assistant", "home"), _od_row("K2", "P2", "2026-11-02", 6, "owner", "home")]
+    for name, bad, why in (
+        ("err", {"count": 0, "at": _OD_AT, "list": [], "error": "the store went missing"},
+         "unknown, the record keeper's status carries an error in place of a count (/opt/cain/record.sh overdue says why)"),
+        ("zero", {"count": 0, "at": _OD_AT, "list": rows},
+         "unknown, the record keeper's status contradicts itself (a count of zero with 2 listed)"),
+        ("more", {"count": 3, "at": _OD_AT, "list": rows},
+         "unknown, the record keeper's status contradicts itself (a count of 3 with 2 listed)"),
+        ("less", {"count": 1, "at": _OD_AT, "list": rows},
+         "unknown, the record keeper's status contradicts itself (a count of 1 with 2 listed)"),
+    ):
+        d = tmp_path / name
+        line = _od_said(d, "0712", bad)
+        assert line.startswith(f"Overdue promises: {why}. Fixing that comes first. {FREEZE_HELD}Scheduled"), (name, line)
+        assert "Overdue promises: none" not in line and "Oldest first" not in line and "counted by the record keeper" not in line
+        assert (d / "checkin.last").exists() and not (d / "overdue.seen").exists(), name
+
+
+def test_checkin_overdue_count_needs_a_clock_in_epoch_seconds(tmp_path):
+    # Review of 0.31.2, point 6: the default clock (no CHECKIN_NOW_S) is the machine's own, in epoch seconds,
+    # and reads a fresh stamp as fresh; any other clock says unknown with the reason, never stale or broken JSON.
+    import datetime
+    _need_jq()
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    line = _od_said(tmp_path / "default", "1240", {"count": 0, "at": now, "list": []}, CHECKIN_NOW_S=None)
+    assert line.endswith(f"Overdue promises: none. {FREEZE_OFF.rstrip()}"), line
+    for name, clock in (("words", "noon"), ("float", "1794139260.5"), ("ms", "1794139260000"), ("neg", "-5"), ("exp", "1.7e9")):
+        line = _od_said(tmp_path / name, "1240", {"count": 0, "at": _OD_AT, "list": []}, CHECKIN_NOW_S=clock)
+        assert line.startswith("Overdue promises: unknown, this check-in's clock isn't in epoch seconds, so the count's age "
+                               f"can't be told. Fixing that comes first. {FREEZE_HELD}Scheduled"), (clock, line)
+        assert "a stale count" not in line and "Overdue promises: none" not in line
+
+
+def test_checkin_reads_an_empty_or_junk_overdue_seen_as_no_earlier_count(tmp_path):
+    # Review of 0.31.2, point 7: an empty, truncated or junk file is no earlier count, and junk is never carried on.
+    _need_jq()
+    for name, text in (("empty", ""), ("cut", "2026-11-07 4 2026-11-0"), ("junk", "abc 4x ;rm 7\n"), ("nonl", "2026-11-07 4"),
+                       ("half", "x y 2026-11-07 4")):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "overdue.seen").write_text(text)
+        line = _od_said(d, "0712", {"count": 0, "at": _OD_AT, "list": []})
+        if name in ("half",):
+            assert "Overdue promises: none, 4 at the last morning check-in (2026-11-07)." in line, (name, line)
+            assert (d / "overdue.seen").read_text() == "2026-11-07 4 2026-11-08 0\n"
+        else:
+            assert "Overdue promises: none. " in line and "at the last morning" not in line, (name, line)
+            assert (d / "overdue.seen").read_text() == "- - 2026-11-08 0\n", name
+
+
+def test_checkin_prompt_whole_for_each_slot_and_overdue_state(tmp_path):
+    # Review of 0.31.2, point 8: the whole prompt Cain gets, morning, midday and evening, with overdue promises,
+    # none, a stale count and an unknown one.
+    _need_jq()
+    rows = [_od_row("K3", "P12", "2026-10-30", 9, "assistant", "home"), _od_row("K7", "P12", "2026-11-05", 3, "assistant", "home"),
+            _od_row("K9", "P13", "2026-11-07", 1, "owner", "dock"), _od_row("K11", "P50", "2026-11-07", 1, "assistant", "dock")]
+    three = ("Oldest first: K3 on P12, 9 days over, waits on you; K7 on P12, 3 days over, waits on you; "
+             "K9 on P13 in Dry dock, 1 day over, waits on him. ")
+    states = {
+        "overdue": ({"count": 4, "at": _OD_AT, "list": rows},
+                    f"Overdue promises: 4, counted by the record keeper. {three}They come before your own fixes (Check-ins, step 2). {FREEZE_ON}", ""),
+        "none": ({"count": 0, "at": _OD_AT, "list": []}, "", f" Overdue promises: none. {FREEZE_OFF.rstrip()}"),
+        "stale": ({"count": 0, "at": _OD_AT, "list": [], "stale": {"since": _OD_AT, "why": "x"}},
+                  f"Overdue promises: 0, a stale count: the keeper's rounds are failing. {FREEZE_HELD}", ""),
+        "unknown": ({"count": "4", "at": _OD_AT, "list": rows},
+                    "Overdue promises: the record keeper couldn't work out the count (/opt/cain/record.sh overdue says why). "
+                    f"Fixing that comes first. {FREEZE_HELD}", ""),
+    }
+    slots = {
+        "0712": "Scheduled check-in from the Cain add-on (morning). Not a message from Dane, and not his go on anything. "
+                "Follow the Check-ins section of your CLAUDE.md, then post Dane his one morning update.",
+        "1240": "Scheduled check-in from the Cain add-on (1230). Not a message from Dane, and not his go on anything. "
+                "Follow the Check-ins section of your CLAUDE.md. Post to Dane only if something finished or needs his decision.",
+        "1740": "Scheduled check-in from the Cain add-on (1730). Not a message from Dane, and not his go on anything. "
+                "Follow the Check-ins section of your CLAUDE.md. Post to Dane only if something finished or needs his decision.",
+    }
+    for now, body in slots.items():
+        for name, (overdue, lead, tail) in states.items():
+            line = _od_said(tmp_path / f"{now}-{name}", now, overdue)
+            assert line == f"{lead}{body}{tail}", (now, name, line)
+
+
+def test_cains_instructions_follow_the_freeze_flag_and_keep_the_approval_boundary():
+    # Review of 0.31.2, points 1 and 2: the freeze follows the check-in's flag, not the three shown; unknown or
+    # stale holds it on with the named exemptions; an overdue promise never authorises anything.
+    rules = (CAIN / "rootfs/opt/cain/CLAUDE.md").read_text(encoding="utf-8")
+    step = " ".join(rules.split("2. Overdue promises first", 1)[1].split("3. Update PENDING.md", 1)[0].split())
+    for must in ("The freeze follows the check-in's freeze flag, worked out over the whole overdue list, never the three it shows",
+                 "While the count is unknown or stale, the freeze is on, except for the repair of the count itself, installs, his taps and core work",
+                 "An overdue promise never authorises anything",
+                 "For one that waits on him, never take his step yourself and never infer his go",
+                 "check for a question already open with him on it, and ask him one if there is none (one question per promise)",
+                 "For one that waits on you, take the step only if it needs no go of his; otherwise ask him",
+                 "Installs and his taps are untouched", "a repair that unblocks a named overdue item is a necessary fix",
+                 "you never label work to get past it"):
+        assert must in step, must
 
 
 def test_checkin_lists_new_notes_on_cains_items_once_newest_first(tmp_path):
@@ -1852,9 +2203,7 @@ def test_checkin_lists_new_notes_on_cains_items_once_newest_first(tmp_path):
     import json
     import os
     import shutil
-    if not shutil.which("jq"):
-        import pytest
-        pytest.skip("no jq")
+    _need_jq()
     rec = tmp_path / "record"
     (rec / "state" / "notes").mkdir(parents=True)
 
@@ -2528,7 +2877,7 @@ def test_the_alarm_channel_is_read_back_without_dane(tmp_path):
     for d in (opt, data, stub, bindir, data / "work", data / "link"):
         d.mkdir()
     (data / "link/discord.env").write_text("DISCORD_BOT_TOKEN=x\n")
-    (opt / "alert.sh").write_text('#!/bin/bash\nprintf "%s\\n" "$1" >> "$STUB/discord"\n')
+    (opt / "alert.sh").write_text('#!/bin/bash\nprintf "%s\\n" "${1//$\'\\n\'/ }" >> "$STUB/discord"\n')
     (bindir / "curl").write_text('#!/bin/bash\ncat > /dev/null\nfor a in "$@"; do last="$a"; done\n'
                                  'printf "%s\\n" "$last" >> "$STUB/ha"\n')
     for f in (opt / "alert.sh", bindir / "curl"):
@@ -2539,7 +2888,8 @@ def test_the_alarm_channel_is_read_back_without_dane(tmp_path):
     options = data / "options.json"
     options.write_text(json.dumps({"notice_hook": ""}))
     env = {**os.environ, "STUB": stub.as_posix(), "NOTICE_OPT": opt.as_posix(), "NOTICE_DATA": data.as_posix(),
-           "NOTICE_URL": "http://ha.test:8123", "NOTICE_DAY_S": "100000", "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
+           "NOTICE_URL": "http://ha.test:8123", "NOTICE_DAY_S": "100000", "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+           "NOTICE_BOOT": str(int(time.time()))}     # the App just started: no site feed alarm (see above)
     env.pop("CAIN_AS", None)
 
     def call(*args, want=0):
@@ -2620,6 +2970,19 @@ def test_the_switch_waits_until_the_alarm_channel_is_shown_to_work():
     assert '( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; sleep 600; done ) &' in run
     assert 'timeout -k 5 60 "$OPT/watch.sh" || true' in loop
     assert loop.index('"$OPT/unstick.sh"') < loop.index('"$OPT/watch.sh"')
+    # Cain 0.34.1 (PR 284 review round 1): each long step of the main loop runs as "& wait" (bg_wait, as nap), so a TERM
+    # runs the trap at once and the stop reaches the link in time.
+    assert 'bg_wait() { local rc=0; "$@" & bg_pid=$!; wait "$bg_pid" || rc=$?; bg_pid=""; return "$rc"; }' in run
+    # PR 284 review round 2: the TERM trap ends bg_wait's child right after the link, and the work files' folder is made
+    # before the main loop.
+    assert "trap 'term_caught=1; link_stop; bg_stop; stop_asked; trap - TERM; kill -TERM $$' TERM" in run
+    assert 'bg_stop() { [ -z "${bg_pid:-}" ] || kill -TERM "$bg_pid" 2>/dev/null || true; }' in run
+    assert run.index('mkdir -p "${TMPDIR:-/run/cain/root-tmp}"') < run.index("\nwhile true; do\nif [ -n \"$held\" ]; then hold; fi")
+    assert 'out_file "$fresh_out"' in run and 'out_file "$unstick_out"' in run
+    for step in ('bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-take', 'bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-done',
+                 'bg_wait timeout -k 5 90 "$OPT/unstick.sh"', 'bg_wait timeout -k 5 60 "$OPT/watch.sh" || true'):
+        assert step in loop, step
+    assert not re.search(r'^\s*(timeout|bun) ', loop.split("\nsession_gone\n")[0], re.M)
     assert 'export CAIN_AS="$OPT/as-cain"' in run and 'export CAIN_AS=""' in run
 
 
@@ -2675,8 +3038,10 @@ def test_taps_and_reactions_reach_cain_with_the_relay_key():
     # close Cain's questions; those are Cain's, from this machine, with his own key.
     assert ('SPECIALIST_ROUTES = new Set(["/card", "/buttons", "/answer", "/relay", "/card-of"])' in auth)
     assert ('CAIN_ROUTES = new Set(["/show", "/ask", "/morning", "/ship", "/answered", "/replied", "/stopped",\n'
-            '  "/look", "/cards", "/check", "/reply", "/key-note", "/replay", "/connector", "/guard-hold", "/review-grant", "/ship-pass", "/drill-arm"])'
+            '  "/look", "/cards", "/check", "/reply", "/key-note", "/replay", "/connector", "/guard-hold", "/guard-count", "/review-grant", "/ship-pass", "/drill-arm",\n'
+            '  "/site-devices", "/site-forget"])'
             in auth.replace("\r\n", "\n"))
+    # Cain 0.20.0 (round 2): /guard-count reads root's start counts for review.sh guard, writing nothing.
     # Cain 0.18.0: /review-grant is Cain's card asking Dane for extra review rounds; only his tap writes one.
     # Root's own (its unix socket): the broker's /sent, and the PC job keeper's /reuse and
     # /pc-notice (the keeper runs as root, so being root is its key), and (Cain 0.16.0) the
@@ -3158,9 +3523,7 @@ def test_a_relayed_record_is_typed_as_written_or_set_aside(tmp_path):
 
 def test_a_relayed_tap_is_typed_in_before_any_checkin(tmp_path):
     import shutil
-    if not shutil.which("jq"):
-        import pytest
-        pytest.skip("no jq")
+    _need_jq()
     q = tmp_path / "relay.queue"
     q.write_text('{"text": "Dane tapped \\"Yes\\" on your question: \\"Book it?\\""}\n'
                  '{"text": "second"}\n', newline="\n")

@@ -7,7 +7,6 @@ import {
   parseKeyEntries,
   PURPOSE_SNAPSHOT,
   signedBytesOf,
-  SNAPSHOT_VERSION,
   wellFormed,
   type KeyEntry,
   type Revision,
@@ -15,7 +14,11 @@ import {
 
 export {
   isCount,
+  READ_VERSIONS,
+  THREAD_FIELDS,
   wellFormed,
+  itemProblem,
+  themesProblem,
   APP_ID,
   canonical,
   fromBase64,
@@ -34,9 +37,12 @@ export {
 // "someone" is any other person.
 export const WHO = ["you", "the assistant", "a build job", "a laptop session", "at his PC", "someone"] as const;
 export const STATES = ["running", "waiting on you", "at his PC", "moving"] as const;
+// Where a thread sits on the roadmap (surface/README.md, The roadmap), decided by the exporter's code.
+export const PHASES = ["in motion", "next", "later"] as const;
 
 export type Who = (typeof WHO)[number];
 export type State = (typeof STATES)[number];
+export type Phase = (typeof PHASES)[number];
 
 export interface Thread {
   id: string;
@@ -48,10 +54,12 @@ export interface Thread {
   outcome: string;
   last_moved: string;
   state: State;
+  phase: Phase;
 }
 
+// Version 3's signed object (threads). Version 4's is SignedV4 in ./v4.
 export interface Signed {
-  version: typeof SNAPSHOT_VERSION;
+  version: 3;
   app: typeof APP_ID;
   purpose: typeof PURPOSE_SNAPSHOT;
   // The signing key's id, inside the signed bytes.
@@ -69,6 +77,8 @@ export interface Signed {
 export interface Snapshot extends Signed {
   sig: string;
 }
+export type { Area, Item, Move, SignedV4, SnapshotV4, Theme, ThemeCount } from "./v4";
+export { AREAS, MOVES, THEMES, TITLE_MAX as ITEM_TITLE_MAX, LINE_MAX } from "./v4";
 // (wellFormed, in canonical.ts, checks a received value has exactly this shape.)
 
 export async function keyIdOf(rawPublicKey: Uint8Array): Promise<string> {

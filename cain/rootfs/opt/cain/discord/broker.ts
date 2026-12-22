@@ -16,10 +16,13 @@
 //   from the server: answers, notifications/claude/channel (his messages) and
 //     notifications/message. The initialize answer loses the permission-relay capability,
 //     so Claude Code never sends a prompt here.
-//   the hourly liveness check (Cain 0.14.0, probe/core.ts): the probe asks root's broker, never Discord,
+//   a message from his site (Cain 0.30.0, site-in.ts): root's link drops it in a root-only folder once it posted its
+//     copy in his DM, and the broker hands his session one channel notification for it, exactly as the plugin hands
+//     a DM, with the copy's real message id and meta via "site".
+//   the liveness check (Cain 0.14.0, probe/core.ts): the probe asks root's broker, never Discord,
 //     to hand his session one fixed line on a chat id no Discord chat has (PROBE_CHAT), as a
 //     message of his channel; a reply to that chat is answered here and goes nowhere, and only the
-//     fixed answer counts (anything else to it is refused). So the hourly liveness check costs one short
+//     fixed answer counts (anything else to it is refused). So the liveness check costs one short
 //     turn of his and never reaches Dane, Discord or the gate.
 // The gate's hard rules fail closed: an error refuses the call, and no retry passes a hard
 // refusal. Limits: 12 MB a line (8 MB of attachments), 32 calls in flight, 60 s a call, 20 bad
@@ -82,7 +85,7 @@ export interface BrokerDeps {
   session: string;                                     // this connection's name, for the gate's tries
   setTimer?: (ms: number, f: () => void) => unknown;
   clearTimer?: (t: unknown) => void;
-  probeAnswered?: () => void;                          // his session gave the hourly liveness check's fixed answer
+  probeAnswered?: () => void;                          // his session gave the liveness check's fixed answer
   heard?: () => void;                                  // a message of the owner's came in for his session (its time only)
   // A restarted server refused the broker's replayed handshake, or didn't answer it in REINIT_MS
   // (Cain 0.15.0, second round): the server isn't whole, so the run script's watchdog must act.
@@ -132,25 +135,44 @@ export function checkArgs(name: string, args: unknown): { args: Record<string, u
 // A file name the outbox can take: letters, digits, dot, dash, underscore, space.
 export const cleanName = (n: string, i: number) => (n.replace(/[^\w.\- ]/g, "_").replace(/^\.+/, "").slice(0, 120) || `file-${i + 1}`);
 
+// How long after its first tools/list a new session is taken to be listening on its channel.
+export const LISTEN_MS = 15_000;
+
 export class BrokerSession {
   private pending = new Map<string, Pending>();
   private bad = 0;
   private initId: string | null = null;
   private closed = false;
   private ready = false;                               // Claude Code's initialize was answered
+  private listed: number | null = null;                // when its first tools/list was answered (siteMessage)
   private initParams: unknown = undefined;             // its initialize's params, for a restarted server
   private reinitId: string | null = null;              // the broker's own initialize to a restarted server
   private reinitTimer: unknown = undefined;
   private serverUp = true;                             // false from a server's stop until the new one took the handshake
   constructor(private d: BrokerDeps) {}
 
-  // The hourly liveness check's line, handed to his session as a message of his channel. false when there
+  // The liveness check's line, handed to his session as a message of his channel. false when there
   // is no session to hand it to yet.
   probe(messageId: string): boolean {
     if (this.closed || !this.ready) return false;
     this.d.toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/claude/channel", params: { content: PROBE_LINE,
       meta: { chat_id: PROBE_CHAT, message_id: messageId, user: "cain-app-probe", user_id: PROBE_CHAT, ts: new Date().toISOString() } } }));
-    this.d.log("handed his session the hourly liveness check");
+    this.d.log("handed his session the liveness check");
+    return true;
+  }
+
+  // Cain 0.30.0: a message he sent from his site, handed to his session as a message of his channel: what he typed
+  // ("About <item>: " in front when he sent it about an item), with the copy's ids and his own time, and via "site".
+  // false when there is no session to hand it to yet. Claude Code drops a channel message without a word until it has
+  // connected the server whole and then taken up its channel, which nothing here sees: so this waits for its first
+  // tools/list to be answered and LISTEN_MS after that. (The liveness check needs no such wait: it asks again.)
+  siteMessage(d: { chat_id: string; message_id: string; user: string; user_id: string; ts: string; text: string; about: string | null }, now = Date.now()): boolean {
+    if (this.closed || !this.ready || this.listed === null || now - this.listed < LISTEN_MS) return false;
+    this.d.toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/claude/channel", params: {
+      content: d.about ? `About ${d.about}: ${d.text}` : d.text,
+      meta: { chat_id: d.chat_id, message_id: d.message_id, user: d.user, user_id: d.user_id, ts: d.ts, via: "site" } } }));
+    try { this.d.heard?.(); } catch { /* the probe then asks as usual */ }
+    this.d.log("handed his session a message from his site");
     return true;
   }
 
@@ -249,14 +271,14 @@ export class BrokerSession {
     const checked = checkArgs(name, m.params?.arguments);
     if ("why" in checked) { this.d.log(`refused ${name.slice(0, 40) || "a tool call"}: ${checked.why}`); return void this.d.toClient(toolError(m.id, `${name || "This call"} failed: ${checked.why}`)); }
     let args = checked.args;
-    // The hourly liveness check's chat: answered here, never sent on. Only the fixed answer counts.
+    // The liveness check's chat: answered here, never sent on. Only the fixed answer counts.
     if (String(args.chat_id ?? args.channel ?? "") === PROBE_CHAT) {
       if (name === "reply" && String(args.text ?? "").trim() === PROBE_REPLY && args.files_data === undefined) {
-        try { this.d.probeAnswered?.(); } catch (e) { this.d.log(`couldn't keep the hourly liveness check's answer: ${String(e).slice(0, 80)}`); }
-        this.d.log("his session answered the hourly liveness check");
+        try { this.d.probeAnswered?.(); } catch (e) { this.d.log(`couldn't keep the liveness check's answer: ${String(e).slice(0, 80)}`); }
+        this.d.log("his session answered the liveness check");
         return void this.d.toClient(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "sent" }] } }));
       }
-      return void this.d.toClient(toolError(m.id, `${name} failed: this chat is your App's hourly liveness check; it takes only a reply with the text "${PROBE_REPLY}"`));
+      return void this.d.toClient(toolError(m.id, `${name} failed: this chat is your App's liveness check; it takes only a reply with the text "${PROBE_REPLY}"`));
     }
     const p: Pending = { method: "tools/call", tool: name };
     this.track(key, m.id, p);                                // counted while the gate runs
@@ -337,6 +359,7 @@ export class BrokerSession {
       const p = this.untrack(key);
       if (!p) return;                                        // timed out, or never ours
       if (p.initialize && m.result && !m.error) this.ready = true;
+      if (p.method === "tools/list" && m.result && !m.error) this.listed ??= Date.now();
       if (p.initialize && m.result?.capabilities?.experimental) {
         const exp = { ...m.result.capabilities.experimental };
         delete exp["claude/channel/permission"];
@@ -352,7 +375,7 @@ export class BrokerSession {
     }
     if (typeof m.method === "string" && m.id === undefined) {
       if (SERVER_NOTES.has(m.method)) {
-        // A message of the owner's came in for his session: the hourly liveness check keeps 5 minutes clear
+        // A message of the owner's came in for his session: the liveness check keeps 5 minutes clear
         // of it (probe/core.ts askDue). Only the time is noted, nothing of the message.
         if (m.method === "notifications/claude/channel") { try { this.d.heard?.(); } catch { /* the probe then asks as usual */ } }
         this.d.toClient(JSON.stringify(m));

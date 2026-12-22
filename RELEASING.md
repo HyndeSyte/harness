@@ -35,6 +35,8 @@ branch is up to date with `main` and these checks passed on it:
     didn't change keeps `main`'s version. A change to `repository.yaml` needs at least
     one App bumped. A `config.yaml` whose `version` is missing, duplicated, unparseable
     or not a quoted `X.Y.Z` fails, on `main` or the branch;
+  - a pull request that adds a change note is judged in the note form instead of by the
+    up-to-date, round-line and version-step rules above ("Change notes" below);
   - when the pull request changes the PC worker's guard (its hook `worker.ts`, the pinned
     session settings or the pinned Public Suffix List): the hook's `POLICY_VERSION` steps
     above `main`'s (so a rebase over another pull request that touched the guard bumps it
@@ -229,15 +231,136 @@ own account, laptop sessions, cloud jobs and Cain. Changing a ruleset or adding 
 deploy key takes admin rights on the repository, which cloud jobs don't have (the Claude
 GitHub app they use has administration read only).
 
+A review of an earlier head (Cain 0.19.6). A Ship card names the head it is for, and its review must
+be of that head, with one exception: the review of the pull request's newest reviewed head R (as the
+review service recorded it against that exact sha) stands for a head H that differs from R by merges of
+`main` and the release bookkeeping they need, and nothing else. The only edits allowed besides merging
+`main` are that bookkeeping: for each App whose version both R and the newest `main` H merged changed
+(two changes to the same App, this one landing second), its version stepped to exactly one step above
+`main`'s, the same kind of step R took (patch, minor or major), on the one `version:` line of
+`<app>/config.yaml` and the one `io.hass.version` label line of `<app>/Dockerfile` (only the version
+token changes), and `<app>/CHANGELOG.md` with R's own section, word for word, moved on top of `main`'s
+newer sections and its heading renamed to the new version. The link checks it with git (`merge.ts`
+`onlyMain`), on the card and again from its own fetch before the landing's push, which then goes only
+from the `main` it judged. It fails closed: only an explicit yes lets the review stand, and any git
+error, timeout, missing commit, shallow copy or answer in an unexpected shape refuses. What it checks
+(round 1 of its own review made each exact):
+- R is an ancestor of H and on H's first-parent line within 50 commits; each commit between is a merge
+  with exactly two parents, its second on `main`, or a one-parent commit, and at least one is a merge.
+- Every three-way merge uses the one base `git merge-base --all` gives; a criss-cross refuses.
+- The exempt paths come from the base, R and that `main` only (never from H): for each App above,
+  exactly `<app>/config.yaml`, `<app>/Dockerfile` and `<app>/CHANGELOG.md`. Any conflict
+  `git merge-tree` reports elsewhere (contents, rename/delete, modify/delete, mode, binary) refuses, on
+  every merge of the chain and on R merged with `main`.
+- Whole tree entries (mode, type, object) are compared: every other path in each merge equals git's own
+  merge of its parents, in each one-parent commit its parent's, and in H git's merge of R with `main`.
+  Each exempt path is a regular 100644 file holding exactly the computed bytes; a mode flip, symlink,
+  gitlink, rename or git's conflict markers there refuses.
+- Every git call runs with attributes from the empty tree and config pinned, so no `.gitattributes`
+  (a `merge=union` driver, say) or config can steer the result.
+A head H already in `main` (it landed but never installed, so its card is shown again, Cain 0.20.2)
+is judged the same way against the `main` it landed on, never against `main` now or its history (a
+fast-forward can put a side branch on `main`'s first-parent line and hide a real merge of `main`): the
+link keeps, at each landing and before it changes `main`, the head and the `main` tip it lands on, in
+its own record (`/data/link/landings.jsonl`, root's), and nothing lands if that can't be kept. A head in
+`main` with no record (landed before 0.20.2) is refused by name: only a fresh review of it can card it
+again.
+Everything else holds for H itself: its checks, `main` an ancestor of it, his tap for it. The card adds
+one line saying the review was of an earlier head and this head only adds main. So after one change
+lands, the others at their last review round are caught up (Build step 10) and can still ship.
+
 A pull request that changes `.github/workflows/tests.yml` changes what its own `pytest`
 and `bun` run, and the Claude GitHub app can write workflow files: read workflow diffs
 before Ship. A Ship card says when a change touches GitHub's workflows.
+
+## Change notes
+
+The form that will replace the version step (Build step 3) once the link lands changes through its
+lane; the design is `docs/design/build-and-ship.md`, section 3. **It is off: build in today's form.**
+`check_pr.py` refuses any head that touches `changes/` while its `NOTE_FORM_ON` is `False`; the pull
+request that switches the lane on sets it to `True`.
+
+A pull request in the note form adds `changes/<app>/<branch-slug>.md` for each App whose shipped files
+it changes (the name: lower-case letters, digits, dots and dashes, not a name `main` has), and leaves
+the App's `version:` line and `CHANGELOG.md` alone. The file:
+
+```
+bump: patch
+- What he will notice, in plain words.
+```
+
+The first line is `bump: patch`, `minor` or `major`. The rest is the CHANGELOG text: UTF-8, LF line
+ends, no em dash, no line starting with `#`, the whole file at most 1,500 characters (code points).
+Such a head is compared with its merge base with `main`, so it may fall behind `main`. A head that is
+a stamp commit (message exactly `Stamp versions from change notes`, a blank line,
+`Reviewed-head: <40 hex>`, `Main: <40 hex>`) must be its parent's tree plus exactly the stamp, for
+`main` as it is now.
+
+The stamp, for each App with notes: the version goes up once by the largest `bump`, on the one
+`version: "<old>"` line of `config.yaml` (no other line of it may mention `version`, and the stamped
+file must parse to the new version);
+`CHANGELOG.md` gets, right before its first `## ` line, `## <new>`, a blank line, the notes' texts in
+file name order, and a blank line; the notes are deleted. Whatever it can't do exactly, it refuses.
+`check_pr.py`'s `stamp` and the link's copy must give the same bytes: both are tested against
+`tests/fixtures/stamp-vectors.json`.
+
+The link's copy (`cain/rootfs/opt/cain/link/release.ts`, Cain 0.35.2) is in and nothing calls it yet.
+`onlyMain` (`link/merge.ts`) judges a stamped head only for a caller that asks, never because of its commit
+message. A Ship tap refuses a head that still carries change notes, or that is a stamp commit. In this form
+a drill release is one `bump: patch` note for Cain and nothing else (`drillRelease`, the same file).
+
+The stamp never edits a Dockerfile, and refuses an App whose Dockerfile mentions `io.hass.version`
+at all. So before the switch goes on, each App's Dockerfile must take its version from the build (the
+build-supplied version argument) and drop its own label: a separate small piece, checked on the device.
+
+Also before the switch goes on: `pr.yml`'s checkout is shallow, so git may find no merge base for a head
+behind `main`, and that head is then judged by today's rules and fails as not up to date. The pull
+request that switches the lane on must fetch enough history for the merge base, with a test on a
+shallow clone.
+
+## Size before build
+
+One outside review must see everything of a change that affects a release, so a change is planned in
+pieces. **Today this is a builders' rule, not a gate:** the `pr` check's part is for the note form
+above, which is off.
+
+- **The measure** (`releaseSize` in `cain/rootfs/opt/cain/review/diff.ts`; `release_size` in
+  `check_pr.py` is the same, written apart, both tested against `tests/fixtures/size-vectors.json`):
+  the characters of the diff as the review service builds it, from the merge base, each file without
+  git's `index` lines and trailing white space, plus one line break a file. Characters are UTF-16
+  code units, the unit the review's room is counted in. Git is read with `--text`, so no attribute
+  hides a file's lines. Only tests and documents are left out (`test/`, `tests/`, `__tests__/`,
+  `*.test.*`, `test_*.py`, `.md`, `.txt`), a moved file only when both its paths are, and never
+  anything under a `rootfs/`: that ships. Lock, vendored and generated files count: no CI step
+  regenerates one and compares it. The limit is 40,000 a piece.
+- **By hand:** `bun cain/rootfs/opt/cain/review/diff.ts size <base> <head>` prints it, exit 1 over
+  the limit (`<base>`: `origin/main`, or a stacked piece's parent head). Only the `pr` check takes
+  a revert off.
+- **During:** a builder that passes the limit stops at a whole piece, opens it, and continues on a
+  branch cut from its head. The new pull request still goes into `main`; its description names its
+  parent on a line of its own, `Stacked on: #<n>`.
+- **The `pr` check's backstop** (note form only): a head over the limit fails with "stack it". A
+  stacked head is measured, and its note rule judged, from the parent commit it stands on (its merge
+  base with the parent's head, which the check fetches) until that commit is in `main`. It fails when
+  the parent can't be read, is the pull request itself or already holds its head, and as a stamped
+  candidate while that commit is not in `main`. Never merge `main` into a stacked branch before
+  its parent lands: that is measured too.
+- **Exempt:** a stamp commit; each path a revert puts back exactly (a commit saying
+  `This reverts commit <sha>`, the path from what that commit left to what its parent had); a pull
+  request in today's form; and pull requests 251, 258, 259, 260, 264, 267 and 268, in either form.
+- **To come with the lane, as conditions of landing:** the review records the exact parent commit and
+  the size it measured (the description's line is no record); a stacked change lands only when that
+  commit is in `main`; a stamped candidate is measured again or matched to that record; and what
+  can't be shown to the reviewers (lock, vendored and generated files) stops the landing. The Build
+  hook's check of planned pieces is a later piece.
 
 ## Build (a branch and a pull request)
 
 1. One branch per job: `claude/<short-slug>`. Never commit to `main`.
 2. Make the change, with tests for what it does. Read the code around it first; match
-   its style. Keep the change to the job.
+   its style. Keep the change to the job. Plan it in pieces of at most 40,000 characters that affect
+   a release, and measure as you go ("Size before build" above); a laptop session follows the
+   same rule as a Build.
    A test that needs a made-up key, token or secret takes it from `cain/tests/fake-secrets.ts`
    or `tests/fake_secrets.py` (`FAKE_KEY`, `fakeSecret("...")`) instead of writing one: a
    key-like literal fails the `secrets` check.
@@ -263,11 +386,12 @@ before Ship. A Ship card says when a change touches GitHub's workflows.
    that expose a private email). Message: `<App> <version>: <what, in a line>`.
 6. Push the branch and open a pull request into `main`. The description follows the
    template's four sections: what changed, how it was tested, what is not verified, and
-   anything Dane must do (for example a new option to switch on), and the round line the
+   anything the owner must do (for example a new option to switch on), and the round line the
    `pr` check asks for (run check_pr.py by hand to get it). Refresh the whole description
    whenever a new round of fixes changes the CHANGELOG. Its title,
    `<App> <version>: <what he'll notice>`, is plain words with no em dashes, shas or ids.
    Dane's Ship card doesn't show it: the link writes every line there but Cain's own.
+   Before opening or editing one, run `bun cain/tools/public-text-check.ts --title-file <title> --body-file <description>` on its title and description.
 7. Wait for the `pytest`, `bun` and `pr` checks on the pull request to pass. Fix until
    they do.
 8. Never merge, never push `main`, never force-push. GitHub refuses it anyway: shipping
@@ -277,6 +401,14 @@ before Ship. A Ship card says when a change touches GitHub's workflows.
    keeper tells Cain at once. Cain gets an outside review of the diff through his review
    service (only a service review's line goes on the card, whatever other reviews it
    had), then shows Dane the Ship card.
+10. A Build that catches a reviewed change up with `main` (another change landed first) does
+   exactly this and nothing more, so its last review still stands (Cain 0.19.6): `git merge
+   origin/main`; where `main` stepped the same App's version, step it once more to one step above
+   `main`'s, the same kind of step, on the `version:` line of its `config.yaml` and the
+   `io.hass.version` label of its `Dockerfile`, and resolve its `CHANGELOG.md` by putting the
+   change's own section, word for word, on top of `main`'s new ones with its heading renamed to
+   that version. No other edit, not even a typo. Then refresh the description's round line
+   (step 6: the heading is part of its hash) and wait for the checks.
 
 ## Ship (only after Dane's go)
 
@@ -332,7 +464,14 @@ for 2 hours, without which Cain can't start the job.
    (`git show <sha>:cain/rootfs/opt/cain/settings.json | sha256sum`) must equal that digest.
    Otherwise install nothing and end with
    `Connector check: no passing line for this head and its settings`.
-4. The keeper's acceptance and claim (Keeper 0.1.5 and 0.1.6; no options write). The Ship run doesn't register
+4. The keeper's acceptance and claim (Keeper 0.1.5 and 0.1.6; no options write). **Today this step and step 4a
+   apply to no install.** The keeper watches no App a Ship run installs: not Harness, which is not on its watch
+   list (`WATCHED` in `cain/rootfs/opt/cain/link/ship-pass.ts` does not name it), and not Cain since 0.19.4 (4b).
+   So a Ship run that installs Harness looks for no attempt id, no `accepting` or `claimed` line in the Keeper
+   App's log and no `Ship pass ok` line in Cain's log, and it skips step 6: the missing lines are not a reason
+   to stop. It goes straight from step 3 to the install under "In Home Assistant" below, the update of the
+   Harness App with a backup taken first. The rest of this step and 4a say what a watched App's install needs,
+   and hold again only if an App is put back on the watch list. The Ship run doesn't register
    anything and writes no Keeper options at all. Before Cain's RemoteTrigger hook let this run through,
    Cain's link registered each watched App the tap installs with the Keeper App over the Keeper's own
    service (`POST /attempt`, with Cain's `keeper_token`; `cain/rootfs/opt/cain/link/ship-pass.ts`), polled
@@ -348,8 +487,9 @@ for 2 hours, without which Cain can't start the job.
    inside the claim is watched its full 15 minutes even past the deadline. It goes through Cain's link because the Keeper's
    service is only on Home Assistant's internal App network: this cloud session can't reach it, and the
    Home Assistant connector speaks to Home Assistant, not to an App's port. Before each watched App's
-   install (Cain until 0.19.4; since Cain 0.19.4 no App, see 4b), step 4a:
-   - 4a. Read two lines for this run's exact attempt id, `ship-<pr number>-<app>-<first 8 of the head sha>`
+   install (Cain until 0.19.4; since Cain 0.19.4 no App, so never for Harness and never for Cain, see 4b),
+   step 4a:
+   - 4a. Only for an App on the keeper's watch list (none today: skip this for Harness and for Cain). Read two lines for this run's exact attempt id, `ship-<pr number>-<app>-<first 8 of the head sha>`
      (for Cain `ship-<pr number>-cain-<first 8 of the head sha>`), through the connector:
      - in the Keeper App's log, `accepting <id> <slug> <from> to <to> backup <backup slug> until <time>`,
        followed by `claimed <id> claim <claim id> <slug> <from> to <to> backup <backup slug> until <claim
@@ -390,7 +530,8 @@ for 2 hours, without which Cain can't start the job.
    new version is skipped. Nothing else in Home Assistant: no options, no other Apps,
    no services. Never read Cain's App info (`ha_get_app`): it holds his GitHub token.
 5. Confirm the new version is running from the update result and the App's log.
-6. After each watched install, read the Keeper App's log through the connector until the attempt
+6. After each watched install (none today: a Harness or Cain install has no keeper attempt to read, so skip
+   this step), read the Keeper App's log through the connector until the attempt
    ends (about 15 minutes after the new version first shows, about 5 more after a rollback):
    `<id>: passed (...)`, `<id>: rolled back (...)`, `<id>: gave up (...)`, `<id>: unresolved (...)` or
    `<id>: install never started`. Report that line, with its chat word when it has one ("chat not connected
@@ -573,6 +714,9 @@ Since Keeper 0.1.5 this is also how a broken Keeper is repaired, and how anythin
 App ships while the Keeper is absent or refuses every registration (the link then lets no such Ship run
 start).
 
+
+If the Pi itself is lost, bring it back first: `RECOVERY.md` at the repository's root, one page
+from a dead Pi to Home Assistant, Cain and the rest checked.
 
 If the link itself is broken (a bad release, or the Pi is lost) and a fix has to reach
 `main`, then on Dane's OK, at his PC: a laptop session makes a temporary SSH key, adds

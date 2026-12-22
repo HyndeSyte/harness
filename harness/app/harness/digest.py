@@ -62,6 +62,9 @@ class Digest:
     text: str
     facts: dict = field(default_factory=dict)
     named: tuple = ()    # the ledger inputs it named as not working (inputs.Watch.digest_sent)
+    # Review round 1 of pull request 185: the copy Cain folds into his morning message, its waiting lines with no
+    # event title (waiting.cain_digest_line); None when it names no waiting request by title (daily.deliver).
+    cain_text: str | None = None
 
 
 def _ago(now: datetime, then: datetime) -> str:

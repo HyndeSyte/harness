@@ -13,7 +13,8 @@ from __future__ import annotations
 import logging
 from typing import Callable
 
-from . import approvals, choices, commands, render, rules
+from . import approvals, choices, commands, render, rules, school_rule
+from .mail_dates import KeepCard
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
 from .chat import ChatError
 from .ledger import Ledger
@@ -51,6 +52,9 @@ class Callbacks:
         self.settings_fn = settings_fn     # (change_id, "approve"|"decline") -> message
         self.family_add = family_add       # family_add.FamilyAdd, or None
         self.migration_fn: Callable[[str, str], str] | None = None   # (kind, target) -> message (eleventh round)
+        # Cain 0.28.0: what a tap from his site would have been told to him alone; the link puts it on the site's
+        # answers list instead of his DM (Controller._press_inner reads it after each press).
+        self.site_said = ""
         self.reconfirm_fn: Callable[[str], str] | None = None   # a tap relisted after a restore (fifteenth round)
 
     def handle(self, inc) -> str:
@@ -72,7 +76,11 @@ class Callbacks:
                 self._answer(inc, REFUSALS.get(v.reason, "Not valid."))
                 return v.reason
             message = self._apply_choice(v.kind, v.target)
+            # 0.28.10: a mail card whose Apply couldn't be checked stays live with its buttons.
+            kept = isinstance(message, KeepCard) and self.mail_dates is not None \
+                and self.mail_dates.keep_card(v.target, inc.chat_id, inc.message_id, inc.update_id)
         else:
+            kept = False
             v = approvals.verify_and_consume(self.ledger, inc, owner_user_id=self.owner,
                                              policy_version=self.policy_version)
             if not v.ok:
@@ -88,7 +96,8 @@ class Callbacks:
             message = (said or "Approved. It will run now." if v.action == "approve"
                        else left or "Declined. Nothing was done.")
         self._answer(inc, None)
-        self._strip_buttons(inc)
+        if not kept:
+            self._strip_buttons(inc)
         with self.ledger.tx() as db:
             if message:                    # a rule's own card has already said it
                 self.ledger.enqueue(chat_id=inc.chat_id, kind="reply", text=render.fit(message),
@@ -117,6 +126,8 @@ class Callbacks:
         if kind in ("migration_check", "migration_override", "migration_restore", "migration_clock") \
                 and self.migration_fn is not None:
             return self.migration_fn(kind, target)            # the ledger's own migration (eleventh round)
+        if kind == "school_runs_rule":
+            return school_rule.on_choice(self.ledger, target)   # 0.26.0: his standing rule, a fixed template
         if kind == "tap_reconfirm" and self.reconfirm_fn is not None:
             return self.reconfirm_fn(target)                  # the tap he made before the restore, taken now
         if kind.startswith("family_add_") and self.family_add is not None:
@@ -172,6 +183,13 @@ class Callbacks:
         return ""
 
     def _answer(self, inc, text: str | None) -> None:
+        if str(inc.callback_id).startswith("site:"):
+            # An answer from his site has no interaction to answer. Fix-only round 3: within one press a later call
+            # with no words keeps the reason an earlier call gave (the controller clears it at the start of each
+            # press, so nothing carries over from one press to the next); a later call with words says its own.
+            if text:
+                self.site_said = text
+            return
         try:
             self.api.answer_callback(inc.callback_id, text)
         except ChatError as e:

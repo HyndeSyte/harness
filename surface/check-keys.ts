@@ -1,11 +1,14 @@
 // CI: the exporter's public keys come from one file, surface/public-keys.txt, for both the Worker and
 // the app (surface/README.md, Key lists), so the two lists can't differ. Checks that the file is a key
 // list (every entry well formed, its id matching its key, no id twice), that wrangler.toml sets no
-// SNAPSHOT_PUBLIC_KEYS of its own (the Worker's deploy passes the file's list with --var), and that the
-// surface workflow wires both from the file (no repository variable for either).
+// SNAPSHOT_PUBLIC_KEYS of its own (the operator puts the file's list as the Worker's setting at deploy,
+// surface/README.md, Deploy), and that the surface workflow's app build takes it from the file (no
+// repository variable).
 // Run: bun surface/check-keys.ts                 the checks
 //      bun surface/check-keys.ts --line          the list as one comma-separated line (for the builds)
-//      bun surface/check-keys.ts --line --require-active   ... and fail while no key is active (deploys)
+//      bun surface/check-keys.ts --line --require-active   ... and fail while no key is active (the deploy)
+//      bun surface/check-keys.ts --rotation <base file> <line>   the key rotation (Cain 0.21.0): this file is
+//          the base's with exactly that line added, active, and every key active there retired; nothing else
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { keyList, type KeyEntry } from "./shared/snapshot";
@@ -47,13 +50,28 @@ export async function keyWiringProblems(keysText: string, wranglerText: string, 
   if (/vars\.SURFACE_PUBLIC_KEYS/.test(workflowText)) problems.push("surface.yml reads the repository variable SURFACE_PUBLIC_KEYS; the keys come only from surface/public-keys.txt");
   if (!/EXPO_PUBLIC_SURFACE_PUBLIC_KEY=\$\(bun \.\.\/check-keys\.ts --line\)/.test(workflowText))
     problems.push("surface.yml's app build doesn't take EXPO_PUBLIC_SURFACE_PUBLIC_KEY from surface/check-keys.ts --line");
-  if (!/keys="\$\(bun \.\.\/check-keys\.ts --line --require-active\)"/.test(workflowText) || !/--var "SNAPSHOT_PUBLIC_KEYS:\$keys"/.test(workflowText))
-    problems.push("surface.yml's Worker deploy doesn't pass SNAPSHOT_PUBLIC_KEYS from surface/check-keys.ts --line --require-active");
   return problems;
+}
+
+// The rotation's shape (Cain 0.21.0): the one line the feed's status gives, added; the old keys retired.
+export function rotationProblem(baseText: string, text: string, line: string): string | null {
+  const entries = (t: string) => t.replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  const want = [...entries(baseText).map((l) => (l.endsWith(":retired") ? l : `${l}:retired`)), line.trim()];
+  if (!/^[0-9a-f]{16}:[A-Za-z0-9+/]{43}=$/.test(line.trim())) return "the line isn't one key-list entry";
+  const have = entries(text);
+  if (have.length !== want.length || want.some((w) => !have.includes(w)))
+    return "the change must add exactly the feed's line and retire every key active before, and nothing else";
+  return null;
 }
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
+  const rot = args.indexOf("--rotation");
+  if (rot >= 0) {
+    const why = rotationProblem(readFileSync(args[rot + 1], "utf8"), readFileSync(KEYS_FILE, "utf8"), args[rot + 2] ?? "");
+    console[why ? "error" : "log"](`check-keys: ${why ?? "the rotation adds exactly the feed's line and retires the old keys"}`);
+    process.exit(why ? 1 : 0);
+  }
   const keys = await keysOfFile(readFileSync(KEYS_FILE, "utf8"));
   if (args.includes("--line")) {
     if (!keys) {

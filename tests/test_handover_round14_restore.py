@@ -447,5 +447,5 @@ def test_the_receipt_cards_third_button_is_not_this_time_everywhere():
                 continue
             assert "Just this once" not in text and "just this once" not in text, f
     src = pathlib.Path(meaning_live.__file__).read_text()
-    assert '("Not this time", "once")' in src
-    assert "Not this time" in (ROOT / "harness" / "DOCS.md").read_text()
+    # Harness 0.24.6: no receipt cards any more, so no Undo buttons are made at all.
+    assert '("Not this time", "once")' not in src and "UNDO_BUTTONS" not in src

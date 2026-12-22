@@ -300,27 +300,19 @@ def _meaning_answer(m, mp):
 
 @setup("meaning_undo")
 def _meaning_undo(m, mp):
+    """Harness 0.24.6: no receipt cards any more. A tap on one from an earlier version changes nothing and
+    says so: no record, no calendar."""
     live = with_meanings(m)
-    start = at(10, day=12)
-    now = iso(m.clock())
     with m.ledger.tx() as db:
-        db.execute("INSERT INTO meaning_receipts(id, gmail_key, title, said, start, end, features, state, action,"
-                   " created_at, updated_at) VALUES(?,?,?,?,?,?,?,'new','',?,?)",
-                   ("k" * 24 + ".0", "k" * 32, "Busy (watching kids)", "Garden club", start.isoformat(),
-                    (start + timedelta(hours=1)).isoformat(),
-                    json.dumps({"said": "Garden club", "words": ["garden", "club"], "type": "supervision"}),
-                    now, now))
-    assert live.send_receipts() == 1                                   # mints meaning_undo per button
+        choices.mint(m.ledger, kind="meaning_undo", target="k" * 24 + ".0:once", chat_id=OWNER_ID, ttl_s=3600,
+                     db=db)
     target = minted(m, "meaning_undo", ending=":once")
     assert target == "k" * 24 + ".0:once"
 
     def check(said):
-        assert said == "Taking it off your Gmail, this time only."
-        # Records only: the receipt is marked for removal. Taking the block off Gmail is family_gmail's own sync
-        # (meaning_live.removals), which this tap doesn't run and this rig doesn't wire.
-        row = m.ledger.db.execute("SELECT state, action FROM meaning_receipts").fetchone()
-        assert (row["state"], row["action"]) == ("removing", "once")
-        assert live.removals() == [("k" * 24 + ".0", "k" * 32, "once")]
+        assert said == meaning_live.RETIRED
+        assert m.ledger.db.execute("SELECT COUNT(*) FROM meaning_receipts").fetchone()[0] == 0
+        assert live.removals() == []
     return target, check
 
 

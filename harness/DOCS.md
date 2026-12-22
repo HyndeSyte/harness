@@ -42,6 +42,64 @@ until you turn it on: adding an event to the iCloud Family calendar.
   calendar.
 - Runs a daily canary through Claude and GPT and reports if either fails.
 
+### What waits on your tap (0.27.0)
+
+Each calendar change waiting on you is one line in the digest, in the order it always had: the
+change (add, move or remove), the event as your calendar has it (the card's own read of it, or
+the title you asked for when it hadn't read one), its day and time, the calendar (Gmail or
+Family), when you asked, and why it waits, then its age:
+
+    Move "PT - Example Clinic" on Gmail, Fri Oct 23 at 11:00 AM, to Fri Oct 23 at 11:30 AM, asked 7:12 AM Wed: card up, waiting for your tap (waiting 2d)
+
+Why it waits is one of, taken in this order over every card the request has had: *card up* (a
+card with buttons is there), *card on its way* (a card not posted yet, or one being
+sent again), *held until the post-install check*, *card expired, nothing changed*, or *no card,
+nothing changed*. A fresh card wins over an older one that ran out. The change named is always the
+one on the card the line speaks of; a request with two different changes still waiting has a
+line for each, each with its own card and reason, and a change still waiting whose request also has
+an older card that ran out gets its own line beside that card's. A card on its way for a change
+that is no longer open, or an older card that ran out, has its own line under its own change, never
+under a change still waiting. A move or removal names the event the card's read found for that very
+change (joined by the change, never by order); when that isn't clear it says the change as asked. A
+request whose records can't be read is one "can't tell" line. No job number, card id or machine
+time. A title that hits the work filter shows as "(work item, title not kept)". Cain never sees a
+title at all: the copy of the digest he folds into his morning message has the listing's words, and
+only the digest that comes to you straight from Harness (posted on its own) and the App's page keep
+titles. When no title-free copy was kept, Cain gets no digest that morning and the one with titles
+is posted to you on its own.
+
+Nothing expires them by itself: one whose card expired, or that never got a card, is listed every
+morning as "nothing changed" until Cain clears it on purpose.
+
+Cain reaches the same list through `keeper.sh` (the handover service's `/waiting` route, keyed
+like `/digest`):
+
+- `/opt/cain/keeper.sh waiting` lists every request waiting on your tap as JSON: its id, the
+  change (add, move or remove), its day and time, the calendar (Gmail or Family), why it waits, its
+  card's Discord message id (when a card was posted), when you asked (in words and as a time for
+  Cain), a line of those same words, and its revision (12 hex digits, a hash of what its status was
+  read from: its proposals and their states, each approval's state, expiry and card message, each
+  card send's state, and any hold, all read with the listing at once). No event title, not even a
+  screened one.
+- `/opt/cain/keeper.sh waiting expire <id> <revision>` marks that whole request expired, with a
+  receipt naming Cain: the route takes only an explicit expire action with exactly one request id
+  and the revision the listing showed, and is refused if the request changed since. Only one whose
+  card expired or never went out: it is refused for a card up with buttons, a card on its way,
+  one held until the post-install check, and one Harness can't tell, and while Harness's clock
+  can't be trusted (behind the newest time its records hold, or not set). Its age comes from
+  Harness's own run time (summed from the monotonic clock, never the wall clock), kept when the
+  request's newest change was made and each time a card of it was made, queued or posted: one that
+  had a card is refused until Harness has run longer than that card's lifetime since, one with no
+  card until it has run an hour since its newest change, and one with no such record (from before
+  0.27.0) until it has run that long from the first refusal. So no forward jump of the clock, of
+  any size, and no card still waiting for its message, can clear a live card. It is also refused
+  when another request has an approval on the same card message, or a card send of it also carries
+  another request's buttons. It lists one line per change but
+  clears the whole request, and its receipt says so and names every change it expired (change,
+  calendar, day and time, no title). Clearing uses up the buttons
+  of every card the request had (a posted one has its buttons taken off), drops any send of its
+  cards not finished, and marks it expired, all at once. No calendar write.
+
 Apart from adding an event to the Family calendar (below), it can't send email, book,
 buy, delete or schedule anything. Effects arrive one at a time in later stages, each
 with a card you approve by tapping.
@@ -273,6 +331,15 @@ for the Family calendar. The app can't turn that off. Each phone's own Calendar 
 
 ## Changing your calendar when you ask
 
+Since 0.29.0, with Cain in front: Cain builds each change from your words and hands it over, and it
+is done with no card and no button; Cain tells you "Done" with what changed, and "undo that" puts it
+back. A card comes only for a choice that is yours alone (an event like it already in that slot, or a
+change that reaches past the day you named when your message didn't say "every week", "from now on"
+or the like), one per message, and your tap acts at once. Mail that would change your plan is one card
+with Apply and Leave it, except an invitation update from the event's own organizer, which is applied
+and told in a line. What follows describes the checks every change still goes through.
+
+
 With the `calendar_changes` option on, a change you ask for (move, take off, add, end) is done
 straight away when it's clear, with one receipt and an *Undo* button: "Moved PT to 11:30 to
 12:30 today (Gmail and Family)", "Took off today's 8:00 drop-off". No Approve tap.
@@ -310,9 +377,94 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
   you didn't give, three or more events off at once, or ending a series. The card says what will
   happen, in plain words; your tap's reply says it again. Until the smoke test after an install has
   passed and you've tapped *Turn on* on its card (below), every change comes on a card.
-- **One card per change.** When a message with two or more changes needs your tap, each change
-  comes on its own card, so you can take one and not the other, even one that would be clear on
-  its own. Two clear changes in your own fresh message still land together in one receipt.
+- **One card per change, and one card per ask.** When a message with two or more different changes
+  needs your tap, each change comes on its own card, so you can take one and not the other, even one
+  that would be clear on its own. Two clear changes in your own fresh message still land together in
+  one receipt. The same change to several dates (a whole repeating series, "every Friday", a list of
+  dates) is one change: one card listing every date compactly ("Fri Dec 4, 11, 18; Jan 8, 15"), where
+  *Approve* applies to each date, any that fail are listed, and *Decline* does none; one "Approved.
+  Doing it now" reply, and one receipt with one *Undo* for the whole set, plus a line naming the dates
+  that didn't go, one for each reason (0.24.7). Dates are one set only when the event, calendar, title,
+  place, local clock times and length are all the same (so a set can cross a change of clocks). A
+  date that's already moved or edited on its own, or cancelled, is its own line saying it's *not
+  changed*, and nothing is written there: a cancelled day stays cancelled, and an edited one stays as
+  it is. A local time that a change of clocks skips or repeats (2:30 AM the night the clocks go
+  forward, 1:30 AM the night they go back) is refused for that date on a line naming it, never
+  guessed. When the dates are days of a repeating series, the card says what happens to the rest of
+  it ("The series continues at its old time after Jan 29", the days it keeps between them, or that
+  the listed dates are all that's left); only the listed days are written. Every field the write
+  changes is on the card: the new time, the new dates of a move to another day, the length when it
+  changes, and an add's title and place. A warning that holds for only some dates names them on a
+  line of its own. *Undo* puts back each write that went through, to what it was before, including
+  half of a date (Gmail but not its Family copy), and says each date's outcome: put back, left as you
+  made it because you changed it since, or not put back and why (a date that didn't go back is never
+  called done, and *Undo* is offered again for it). A message can change at most 12 dates, each date
+  counted, so 13 are refused whole with a note to split them. The one exception is below.
+- **Taking off school runs by a rule (0.25.0).** "Take off all the school runs after Friday, keep the
+  Friday pickups" is one change on one card, however many dates it covers. It takes off only
+  Harness's own school-run blocks on your Gmail calendar (drop-off and pickup, sure or maybe) on the
+  days after the date you name (up to a last day, if you give one), and keeps the ones you said to
+  keep: every drop-off, every pickup, or those of named weekdays ("Friday pickups"). The card says
+  how many go, after which day, what stays and how many of those, then every date by what goes that
+  day ("Drop-off and pickup: Dec 7, 8, 9; Jan 4. Drop-off only: Dec 11, 18"). When there are too many
+  dates for one line, the card gives the count and the first and last date, and every block is
+  listed in a message posted just above the card (over several when needed, each saying which part
+  it is). One *Approve* takes them all off. Each block is its own removal, read back like any other:
+  the receipt says *Done* only for those the calendar shows gone, names any that are *Not confirmed*,
+  and one *Undo* puts back what went. A block taken off this way stays off: the school-run sync won't
+  write it again. Only the blocks the card listed are taken off: one written after the card stays.
+  It always comes on a card for your tap, never straight through. Events Harness didn't make, and
+  removals by naming dates, keep the 12-date limit.
+- **Short cards.** Every change card is the change in one line ("Move Computer Lab elective to 1:15
+  to 3:00, Fri Dec 4, 11, 18, Gmail"), a line of its own for each warning that holds for only some
+  dates (naming those dates), and at most one more warning line, the most important of those every
+  date shares; any others are only counted in a short "also". A card quotes your message whole on a
+  line of its own, never shortened, and with any @everyone, @here or mention made inert. How long your
+  message is never changes how its dates are grouped. When the card can't hold your whole message
+  within Discord's limit for one message (2000 characters), your whole message comes first as a
+  message of its own (over several messages, never cut, when it is itself over the limit), and the
+  card with Approve comes as a reply to it, saying your message is just above and still showing every
+  date and change. The card never goes out before your message does, and never without it: it goes
+  only once every part of your message is known to be posted (Discord gave it a message id). A part
+  whose outcome Cain's link can't confirm is never counted as posted; it is posted again, and so is
+  every part after it, in order, so your message always reads top to bottom and the card replies to
+  its true last part. Each part of a message split over several says where it is ("part 2 of 4"),
+  and a part posted again says "(sent again)" right after that, so you may see a part twice but never
+  miss one. Every part keeps room for those words and the Delayed line, so a part sent again is never
+  too long for Discord. One message gets at most 3 rounds of posting again, a little later each time;
+  a round is a part posted again together with the parts after it, counted once however many parts
+  it holds. After 3 rounds it counts as refused; when some parts are already posted, the plain line
+  below says your message above is incomplete and no approval card will follow. If your message or
+  its card can never go out, you get one plain line instead, with no buttons: the change you asked
+  for couldn't be shown with your words, so nothing was changed, naming the change; it's kept,
+  unapproved, for Cain to bring back (Harness's /health and status page count these as `unshown`).
+  That line is sent once, even across a restart. Just before it goes, Harness checks the request
+  wasn't approved, replaced or declined, and marks the line as on its way in the same step, so
+  nothing slips in between; if you acted on it or it was replaced, no line goes. A request that only
+  ran out still gets its line, saying it ran out before it could be shown with your words, so
+  nothing was changed, naming the change the same way; running out never makes it silent, and it is
+  the only message about it (no "That offer expired" for a card you never saw). Only a line never yet
+  tried is worded as ran out: a line Harness already tried keeps its words and its key, so if its
+  outcome wasn't heard it is settled first under that key, and a line Discord already posted is never
+  posted twice. A line marked as on its way that never hears back (Harness stopped right then) is
+  taken back at the next start, or after 5 minutes, and sent again under the same key, so it still
+  comes once; until it does, it counts as `owner_unreachable`. Each try carries its own token: a
+  send to Cain's link gives up within a minute, well inside those 5 minutes, and an answer that comes
+  back from a try already taken back is ignored, except that a late "posted" still counts as
+  delivered. If that line itself can't reach you (refused, or still unsent after 7
+  days), /health and the status page show `owner_unreachable` with how many, apart from `unshown`,
+  so Cain knows you weren't told. Such a line is kept, not lost: as soon as a message to you goes
+  through again, or you next write, the lines you're owed come, oldest first, each once.
+  `owner_unreachable` counts each line once, from when it is known not to have reached you (refused,
+  aged out, or on its way past its 5 minutes) until it is delivered, whatever retries it goes through. A restart
+  part way through never drops the card: it goes as a reply to the last part of your message. Every
+  card that waits more than 10 minutes starts with "Delayed: written" and when, a card under your
+  message included; each card is measured with room kept for that line, so it always fits. A card
+  for several dates is bound to every one of them: if any of them changed on the calendar since the
+  card, Approve writes nothing at all and a fresh card follows. A card that's still over the limit and holds
+  several different changes comes as one card per change, a set of dates staying one change on one
+  card; a single change still too long is refused in one line. A receipt for what went through is one
+  line. The full detail (which events, by id) is still kept and still binds what's written.
 - **Done means the calendar says so.** After every change (an add, a move, which is how a time is
   edited, a removal, a series added or ended, and the Undo of each), the days it touched are read
   again, the way you'd see them. It's called done, with its receipt, only when that read shows it
@@ -1307,6 +1459,48 @@ waiting on a move; one that isn't stays, counted in the space check, and the lat
 show a staged restore meanwhile. The copies beside the ledger live on the same device: a Home Assistant backup
 is the off-device copy, and one is recommended before installing (the Ship job takes one first).
 
+## What your mail asks of you (a read-only trial)
+
+With the `mail_judge` option on, Harness judges each new email in your inbox from who sent it and its first
+lines: it needs you, it belongs on the calendar, it could be filed, or it should be left alone (always that
+when it isn't sure). Nothing is done with a call: your mail is only read, no calendar is written and no
+message is sent.
+
+**What leaves the Pi when it is on.** For each new email in your inbox, three things go to the same pinned
+Claude model as the rest: who sent it (the From line, up to 200 characters), the day it was sent, and the
+first 600 characters of its text. The subject is not sent. Nothing more of an email is ever sent, whatever
+the model or the email says. The option is off until you turn it on, since this is the first lines of every
+email, where the date reader sends only the mail it picks.
+
+**What is kept.** For each email, a hash of its Message-ID, the call and its score. For the three days until
+a call is scored, Harness also keeps where that email is in your mailbox, when it was judged, what kind of
+mail it was called and whether it was already answered or starred; that row is deleted when the call is
+scored. If no check gets to it within a few hours after the three days (the trial off or paused, or the
+mailbox unreadable), the call counts as "no sign either way" and the row is deleted all the same. After that
+only counts are kept. The sender, subject and text are never kept or logged.
+
+**How a call is scored.** Three days later each call is checked against the signs you left: a reply or a
+star that came after the call, or a date the date reader found in the same email. These are hints,
+not proof. A sign counts for a call or against it; an email with no sign, one that has left your inbox, or
+one that was already answered or starred when it was judged counts as "no sign either way". The status page
+shows the counts, the last good read and check, how many calls are waiting, and, when the trial isn't
+judging, why and since when. No email is named there or in the log.
+
+**Spend.** Judging stops for the month at $5. Before each read, Harness sets aside in its ledger the most
+that read's model attempts could cost, and asks the model no more often than that. If Harness stops in the
+middle of a read, or an attempt gets no answer so its charge can't be known, what was set aside for it stays
+counted as spent. Scoring needs no model and goes on after the limit is reached.
+
+**If it stops.** A limit or a pause is shown on the status page. A failure that lasts six hours (Claude not
+answering or giving an answer that can't be used, a missing key, a mailbox that can't be read, an
+unexpected problem) is told to you the same way as any other input that stops. Only an answer with exactly
+the three parts of a call, each of the right sort, counts as a call. Any other answer (refused, cut off or
+malformed) is never counted as one: what it cost counts, and that email is asked about again on the next
+read. After three reads in a row with no usable answer for it, that email is passed over: it gets no call, is
+never checked, and is counted apart on the status page, and the trial goes on with the mail after it. A
+failure while the trial is off is only logged. A refused Gmail app password is told at once by the mail
+reader, which uses the same password.
+
 ## Dates from your mail
 
 With the `mail_dates` option on, dates in your mail go on your calendar. Deadlines, last
@@ -1371,7 +1565,14 @@ and `/status` says if the Gmail calendar isn't being read.
   blocks an hour on Family and says nothing private.
 - **Trips** are one block, from a "Stay at" event: "Name - Springfield (out Tue 3:15 PM ZZ 101, back
   Fri 1:40 PM ZZ 101)", or "Name - away".
-- **Moved or cancelled** on Gmail, the copy follows.
+- **Moved or cancelled** on Gmail, the copy follows. For a timed event that already ended today (its end
+  passed in its own time zone; all-day events aren't included, and keep their copy), asking Harness to take
+  it off Gmail takes its copy off Family too, when Harness can see that Gmail event, and only once Gmail
+  answers that it removed it at the planned version; any other answer leaves the copy, and the receipt says
+  so. A copy changed, given invitees or deleted in between is left, and the Gmail removal stands; so is a
+  copy changed in any way since your card, or one your card didn't name. Undo puts
+  the Gmail event back first, then that copy. Asking for only the Family copy of an ended event is refused:
+  remove the Gmail event, or delete the copy by hand in the calendar app.
 - **Yours by hand:** a matching event with your first name in it is taken over, not doubled. It's
   replaced only when the event changes on Gmail. Events with other people, repeating ones and
   anyone else's are never touched.
@@ -1424,12 +1625,37 @@ how many blocks are on Gmail.
   hold, or an all-day event other than a stay, doesn't count. Enter the school's street address in `family_school_address`, and an event within three hours of a run counts too if you can't drive between it and the school in time. An event with no street address is taken as nearby, and the digest says so. If a drive time can't be looked up, the run stays and the digest says so. If your Gmail calendar can't be read,
   school runs don't change and the digest says so. If one event on it can't be read, blocks already
   there stay.
-- **School runs only for this week and next:** you decide the school runs week by week, so Harness
-  puts both runs on every school day from this Monday through next Sunday (your time zone), as if
-  you do both, and nothing further out. Each Monday the new week's runs are added. Runs already on
-  your Gmail further out are left exactly as they are: Harness doesn't move or remove them, and the
-  status page says how many there are. Cain asks you about the runs each week and can take them off
-  for you. School runs get no *Added* card; your other blocks still do.
+- **School runs only for this week and next:** Harness puts school runs on the school days from this
+  Monday through next Sunday (your time zone), and nothing further out. Each Monday the new week's
+  runs are added. Runs already on your Gmail further out are left exactly as they are: Harness
+  doesn't move or remove them, and the status page says how many there are. Cain asks you about the
+  runs each week and can take them off for you. School runs get no *Added* card, and since 0.24.6 no other block does either.
+- **Which runs go on ahead: your standing rule (0.26.0).** While you haven't set one, Harness puts both
+  runs on every school day, as before. Once school runs are in use, one card asks "Which school runs
+  should go on your Gmail calendar ahead each week?" with three buttons: *Only Friday pickups*, *Both
+  runs every school day* and *None*. Your tap stores the rule, and the reply says what's stored. The
+  rule applies to every run added from now on. Runs already on your calendar stay; ask me to take any off. One card, one answer: once a rule is stored, by a tap
+  or by an approved request, the card's buttons are used up and it shows the choice stored, and a later
+  tap on it changes nothing. The card counts as asked once it is actually posted: its 3 days run from
+  then, and if it runs out untapped it is posted again by itself at most once a week after that post. A
+  restart doesn't post it again. It isn't sent while Harness is stopped or outside the hours Harness
+  may message you first (and not before 7 AM). You can also say it in your own words
+  ("only block Friday pickups ahead", "don't put school runs on ahead"): that comes on a card for your
+  *Approve*, with *Undo*, never straight through. That *Undo* puts back the rule from before only if
+  nothing set the rule since (a tap on the card, say); otherwise it says the rule was changed since and
+  leaves it. Undone back to no rule, the card isn't posted again at once, only a week later. If the rule stored before couldn't be read, *Undo* puts that back, so again no new school runs are
+  added until you set it (0.26.1). A request that sets the rule goes on its own card: asked together with
+  another change in one message, it is refused and you're asked to send it on its own. A rule
+  names runs the way taking runs off does: drop-offs or pickups, every day or on named weekdays
+  ("Monday drop-offs and Friday pickups"). The rule only decides which runs are added: a run block
+  already on your calendar stays exactly as it is and follows its school day as before, whatever the
+  rule says, and one you edited or removed by hand keeps its own rules. A school day whose Family event
+  is re-created (deleted and made again, so it has a new event id) counts as a new school day: its old
+  runs are taken off, as their event is gone, and only the runs the rule names are added for the new
+  one. If the stored rule can't be read, Harness adds no new school runs, logs a warning, and the
+  status page and every digest say the school-runs rule can't be read and to set it again; the card may
+  ask again. The status page says which rule is in force, and the first digest after you set it says so
+  once. It's not an App option: only your tap sets it.
 - **Limit:** 100 changes a day. Past that, the digest says so and the rest go the next day.
 - **What it can touch:** only blocks it wrote. Your share lets it do more than that, so to end it for
   good, remove the service account from the calendar's sharing.
@@ -1443,10 +1669,17 @@ how many blocks are on Gmail.
   the two title settings. A block backed by your own answer is "Busy (...)"; kids or driving in the
   next 48 hours that it isn't sure of is "Maybe busy (...)", shown free so it never reaches work.
   When it can't tell and it matters in the next two weeks, Cain shows you one question with buttons.
-  Each new block gets a card with Not mine, Wrong time and Not this time, once a later read of
-  Gmail finds the block as written; if three reads don't, the card says it was written but not
-  confirmed, with the same buttons. Turn it off to go straight back to the title rules. All the
-  limits and safety above still apply.
+  These blocks, and their drives, go on Gmail only up to the end of next week (the Sunday that
+  ends it, in your time zone), and each new week's are added as it comes. A block already on
+  Gmail further out is left exactly as it is, not moved or removed, until its day comes inside
+  that window; then it follows its event as usual. If its Family event is cancelled, deleted or
+  moved meanwhile, the block and its drives come off; a moved one goes back on once its new day is
+  inside the window, and one you deleted by hand stays off. The school runs keep their own rule above, and
+  your own appointments' drives aren't limited by it. A new block gets no card and no line in the digest (since 0.24.6):
+  to take one off, delete it on Gmail by hand, and it stays off. Receipt cards still waiting to go
+  out when 0.24.6 started were dropped unsent; a button on an older card does nothing and says
+  so. Turn it off to go straight back to the title rules. All the limits and safety above still
+  apply.
 - **Drive blocks (live):** an event you go to yourself, at a street address, gets its street address
   on its block (only that, never a name or note from Family, so it opens in Maps) and, with
   `home_location` set ("lat, lon" or a street address), separate "Busy (drive there)" and
@@ -1592,6 +1825,28 @@ applied until you approve it on its card (15 minutes to tap). An install paired 
 
 *Reset* in the panel (type `RESET`) forgets the keys and the owner; the ledger
 stays. Uninstalling the add-on also starts over, and deletes the ledger.
+
+## What it tells the Keeper App (0.29.0)
+
+`GET /report` on port 8098, no key: the version and build id running, and a few counts. Port 8098 is not mapped to
+the host (`config.yaml` has no `ports:` entry for it), so only Apps on the internal App network reach it. Numbers and
+fixed words only: its `status` is one of `ok`, `starting`, `stuck`, `degraded` or `unknown`, never a reason or error
+text. Asking for it only reads; it changes nothing. The Keeper App (0.2.0) reads and logs it; nothing else is done
+with it yet.
+
+**The outward record.** Each message to you and each calendar write or delete is noted in `/data/outward.jsonl`
+before it goes and with its outcome: an id, a time, an outcome, never text or an address. A message's id is a random
+token given to it when it is queued, so after the ledger is set back the same message matches its line and a new
+message never does. When the ledger alone is set back, a message the file shows sent is not sent again, and a
+line once showing a message sent is never undone by a later timeout or refusal for it. A line with an outcome
+(sent or refused) is kept for 400 days after it was written, then dropped at a start; a line with no outcome yet
+is never dropped, and nothing is dropped at a start whose clock reads past all of the file by more than that.
+The guard holds only in versions that read the file, 0.29.0 and later; with 0.28.10 or earlier put back, Cain's own check for a repeated send is the only guard, as
+before. A Home Assistant restore of the whole App sets this file back too. A line that can't be read is ignored
+and counted, and a file that can't be written never stops a send.
+
+Not yet (with rollback): a card sent again in other words has no id of its own here; a calendar answer is noted
+as done or refused only, never "can't tell"; the error count is every error line of the process.
 
 ## Backups
 

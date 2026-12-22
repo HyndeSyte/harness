@@ -1,115 +1,285 @@
-// Reads the snapshot, checks its signature, and keeps only the fields the screen knows.
+// Reads the snapshot (version 4, surface/shared/v4.ts; 5, 6 and 7 add to it), checks its signature, and keeps only the fields
+// the screens know. The signed bytes are the canonical form (surface/shared/canonical.ts) of exactly
+// the version 4 signed fields; the signature is Ed25519 under the key list's entry the signed key_id
+// names, never a retired one.
 import * as ed from "@noble/ed25519";
 import { sha256, sha512 } from "@noble/hashes/sha2.js";
-import { APP_ID, fromBase64, hex, parseKeyEntries, PURPOSE_SNAPSHOT, signedBytesOf, SNAPSHOT_VERSION, wellFormed } from "../../shared/canonical";
+import {
+  answersProblem,
+  APP_ID,
+  canonical,
+  devicesProblem,
+  fromBase64,
+  hex,
+  isCount,
+  isIsoTime,
+  isPlainObject,
+  isRevision,
+  offerProblem,
+  parseKeyEntries,
+  pendingProblem,
+  PURPOSE_SNAPSHOT,
+  signedFieldsOf,
+  v5Fields,
+  waitingMoreOf,
+  waitingProblem,
+} from "../../shared/canonical";
+import {
+  AREAS,
+  ITEM_FIELDS,
+  MOVES,
+  SIGNED_FIELDS_V4,
+  SNAPSHOT_VERSION_4,
+  THEME_FIELDS,
+  THEMES,
+  type Area,
+  type Item,
+  type Move,
+  type SignedV4,
+  type ThemeCount,
+} from "../../shared/v4";
+import { dmLinkOf, isDiscordLink, SNAPSHOT_VERSION_5, WAITING_MAX, type Waiting } from "../../shared/v5";
+import { ANSWER_STATES, isDeviceId, isEnrollCode, isNonce, SNAPSHOT_VERSION_6, type AnswerResult, type DeviceRow, type Offer, type Pending as Enrolling } from "../../shared/v6";
+import { talkProblem, type Talk } from "../../shared/talk";
+import { SIGNED_FIELDS_V7, SNAPSHOT_VERSION_7 } from "../../shared/v7";
 
 ed.hashes.sha512 = sha512;
 
-export const WHO = ["you", "the assistant", "a build job", "a laptop session", "at his PC", "someone"] as const;
-export const STATES = ["running", "waiting on you", "at his PC", "moving"] as const;
-// A who or state the app doesn't know shows as a plain "other" label, never dropped.
-export type Who = (typeof WHO)[number] | "other";
-export type State = (typeof STATES)[number] | "other";
+export type { AnswerResult, Area, DeviceRow, Enrolling, Item, Move, Offer, Talk, ThemeCount, Waiting };
 
-export interface Thread {
-  id: string;
-  title: string;
-  area: string;
-  who: Who;
-  step: string;
-  waits_for: string | null;
-  outcome: string;
-  last_moved: string;
-  state: State;
+// A waiting row as the app keeps it: version 6 may add an offer, the buttons he can press from the site.
+// A row without one (version 5, or a version 6 row the Pi gave none) stays a link to Discord.
+export type Row = Waiting & { offer?: Offer };
+
+// What the screens draw: the items in the order they are shown, every theme's counts, and the counts of
+// rows not shown.
+export interface Board {
+  madeAt: string;
+  items: Item[];
+  themes: ThemeCount[];
+  // Open rows with no line written for him yet: "N more being written up".
+  unwritten: number;
+  // Rows left out on purpose or skipped by the exporter, and items dropped here as malformed.
+  hidden: number;
+  // A question and a one-tap reply for a Needs you card, by item id. Version 4 carries none, so only the
+  // dev fixture fills it today; a card without one asks with its title.
+  asks?: Record<string, Ask>;
+  // Version 5 (Cain 0.27.0): what waits on his tap in Discord now, newest first, each with a link to its
+  // message. Version 4 carries none.
+  waiting?: Row[];
+  // Version 6 (Cain 0.28.0): the answers from the site the Pi has settled, newest first, and the devices
+  // that may answer. The site shows an answer's result only from here. Versions 4 and 5 carry neither.
+  answers?: AnswerResult[];
+  devices?: DeviceRow[];
+  // Version 6, review round 2: the snapshot's `pending`, the one device the Pi holds waiting for his Add it tap
+  // in Discord (its id and the code its card shows), or null for none. Signed by the exporter, so set-up shows
+  // its code only when this is its own device. Versions 4 and 5 carry none (absent).
+  enrolling?: Enrolling | null;
+  // Round 1 of review: how many more wait past the rows sent (waiting_more), and a link to his DM in Discord
+  // where they are, from the rows' own links (null without one).
+  waitingMore?: number;
+  dmLink?: string | null;
+  // Version 7 (Cain 0.29.0): the sealed conversation he has with Cain from the site (shared/talk.ts): the Pi's
+  // inbox key his messages are sealed to, and the last entries, each opened only with this device's box key.
+  // Versions 4 to 6 carry none (absent): the Talk sheet then copies and opens Discord as before.
+  talk?: Talk;
 }
 
-export interface Snapshot {
-  made_at: string;
-  threads: Thread[];
-  // Rows not shown: the exporter's signed counts (left out, skipped) and threads dropped here.
-  hidden: number;
+export interface Ask {
+  question: string;
+  // The primary button's words, and what it puts in the message to Cain.
+  reply: string;
+  replyText: string;
 }
 
 // signin: the read was redirected or refused as unauthenticated (an expired Access session).
-// notallowed: the Worker itself refused it (a 403 with its JSON message). offline: no HTTP answer
-// at all (no network, DNS, a timeout). unsupported: a version, app or purpose this app doesn't know,
-// refused before its signature is even read (its signed fields may not be these).
+// notallowed: the Worker itself refused it (a 403 with its JSON message). offline: no HTTP answer at all
+// (no network, DNS, a timeout). unsupported: a version, app or purpose this app doesn't know, refused
+// before its signature is even read. unverified: the signature or the shape is wrong.
 export type Reason = "unreadable" | "unverified" | "unsupported" | "signin" | "notallowed" | "offline";
-export type Loaded = { ok: true; snapshot: Snapshot } | { ok: false; reason: Reason };
+export type Loaded = { ok: true; board: Board } | { ok: false; reason: Reason };
 
-const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
-
-// The one version, app and purpose this app knows.
+// The version, app and purpose this app knows.
 export function supported(raw: unknown): boolean {
   if (!raw || typeof raw !== "object") return false;
   const s = raw as Record<string, unknown>;
-  return s.version === SNAPSHOT_VERSION && s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
+  return (s.version === SNAPSHOT_VERSION_4 || s.version === SNAPSHOT_VERSION_5 || s.version === SNAPSHOT_VERSION_6 || s.version === SNAPSHOT_VERSION_7) &&
+    s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
 }
 
-// The public keys (EXPO_PUBLIC_SURFACE_PUBLIC_KEY): a key list, comma-separated `<key id>:<raw base64>`
-// entries with `:retired` after a key that may no longer sign. The snapshot verifies under the entry
-// its signed key_id names, whose id must be its key's own; a retired key's snapshot is refused, and
-// so is every snapshot when the list has a mistake in it. A snapshot with any field outside the
-// signed ones, or a version other than 2, is refused before its signature is read.
+const hasExactly = (o: Record<string, unknown>, fields: readonly string[]) => {
+  const keys = Object.keys(o);
+  return keys.length === fields.length && keys.every((k) => fields.includes(k));
+};
+
+// A received version 4 snapshot's shape before its signature: exactly the signed fields and sig, a known
+// envelope, a 16-hex key id, an exact ISO made_at, a revision or null, items and themes each with exactly
+// their fields, and three counts.
+// Version 5 is version 4 plus its waiting rows and live (shared/v5.ts), checked the same way. Version 6
+// (shared/v6.ts) is version 5 plus each row's offer, the settled answers, the devices and the pending
+// enrollment, each checked by the shared shape checks. Version 7 (shared/v7.ts) is version 6 plus the sealed
+// talk, checked by talkProblem; its signed fields are SIGNED_FIELDS_V7.
+export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
+  if (!isPlainObject(s) || !supported(s)) return false;
+  // waiting_more may be absent from a version 5 (signed without it), and then reads as 0; present, it must
+  // be a count (a signed null is refused: waitingMoreOf).
+  const fields = v5Fields(s) ?? SIGNED_FIELDS_V4;
+  if (!hasExactly(s, [...fields, "sig"])) return false;
+  const v6 = s.version === SNAPSHOT_VERSION_6 || s.version === SNAPSHOT_VERSION_7;
+  if (s.version === SNAPSHOT_VERSION_5 || v6) {
+    const more = waitingMoreOf(s);
+    if (!isCount(s.live) || more === null || !Array.isArray(s.items)) return false;
+    if (more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
+    if (waitingProblem(s.waiting, s.items.map((i) => (isPlainObject(i) ? String(i.id) : "")), v6 ? SNAPSHOT_VERSION_6 : SNAPSHOT_VERSION_5) !== null) return false;
+    if (v6 && (answersProblem(s.answers) !== null || devicesProblem(s.devices) !== null || pendingProblem(s.pending) !== null)) return false;
+    if (s.version === SNAPSHOT_VERSION_7 && talkProblem(s.talk) !== null) return false;
+  }
+  if (typeof s.sig !== "string" || typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) return false;
+  if (!isIsoTime(s.made_at) || (s.revision !== null && !isRevision(s.revision))) return false;
+  if (!Array.isArray(s.items) || !s.items.every((i) => isPlainObject(i) && hasExactly(i, ITEM_FIELDS))) return false;
+  if (!Array.isArray(s.themes) || !s.themes.every((t) => isPlainObject(t) && hasExactly(t, THEME_FIELDS))) return false;
+  return isCount(s.excluded_rows) && isCount(s.skipped_rows) && isCount(s.unwritten_rows);
+}
+
+
+// What the signature covers: exactly the signed fields of its version as received.
+export function signedBytesV4(s: object): Uint8Array {
+  const picked: Record<string, unknown> = {};
+  const version = Reflect.get(s, "version");
+  for (const k of signedFieldsOf(version) ?? SIGNED_FIELDS_V4) picked[k] = Reflect.get(s, k);
+  return new TextEncoder().encode(canonical(picked));
+}
+
+// The public keys (EXPO_PUBLIC_SURFACE_PUBLIC_KEY): comma-separated `<key id>:<raw base64>` entries, with
+// `:retired` after a key that may no longer sign. The snapshot verifies under the entry its signed key_id
+// names, whose id must be its key's own; a retired key's snapshot is refused, and so is every snapshot
+// when the list has a mistake in it.
 export function verify(raw: unknown, publicKeys: string): boolean {
   try {
-    if (!supported(raw) || !wellFormed(raw)) return false;
+    if (!wellFormedV4(raw)) return false;
     const entries = parseKeyEntries(publicKeys);
     if (!entries || !entries.every((e) => hex(sha256(e.raw)).slice(0, 16) === e.id)) return false;
     const entry = entries.find((e) => e.id === raw.key_id);
     if (!entry || entry.retired) return false;
-    return ed.verify(fromBase64(raw.sig), signedBytesOf(raw), entry.raw);
+    return ed.verify(fromBase64(raw.sig), signedBytesV4(raw), entry.raw);
   } catch {
     return false;
   }
 }
 
 const str = (v: unknown): v is string => typeof v === "string";
+// A time a row needs to be drawn: any text Date.parse reads, the rule rows have always been kept by. The
+// stricter check (time.ts, instant: an offset, a real date and clock) is the In motion proof's, not this
+// one's: an item whose last move has no offset or an impossible date stays on the board as can't be checked
+// (model.ts, proofOf), never dropped and counted as hidden. The same holds for a waiting row's posted time:
+// dropping it would hide an ask he used to see.
 const isTime = (v: unknown): v is string => str(v) && !Number.isNaN(Date.parse(v));
+const MOVE_ORDER: Record<Move, number> = { you: 0, cain: 1, queued: 2, parked: 3 };
 
-// Only the known fields, each checked; a thread that doesn't fit is left out and counted.
-export function sanitize(raw: { made_at: string; threads: unknown[]; excluded_rows?: number; skipped_rows?: number }): Snapshot {
-  const threads: Thread[] = [];
+// Only the known fields, each checked; an item that doesn't fit is left out and counted. An area this
+// app doesn't know is Everything else and a move it doesn't know is Queued: shown, never dropped.
+export function toBoard(raw: {
+  made_at: string;
+  items: unknown[];
+  themes: unknown[];
+  excluded_rows?: unknown;
+  skipped_rows?: unknown;
+  unwritten_rows?: unknown;
+  waiting?: unknown;
+  waiting_more?: unknown;
+  answers?: unknown;
+  devices?: unknown;
+  pending?: unknown;
+  talk?: unknown;
+}): Board {
+  const items: Item[] = [];
   let dropped = 0;
-  for (const t of raw.threads) {
-    const r = (t && typeof t === "object" ? t : {}) as Record<string, unknown>;
+  for (const it of raw.items) {
+    const r = (it && typeof it === "object" ? it : {}) as Record<string, unknown>;
     if (
-      !str(r.id) || !str(r.title) || !str(r.area) || !str(r.step) || !str(r.outcome) ||
-      !isTime(r.last_moved) || (r.waits_for !== null && !str(r.waits_for))
+      !str(r.id) || !str(r.title) || !r.title.trim() || !str(r.status) || !str(r.done) ||
+      (r.waits !== null && !str(r.waits)) || (r.asked !== null && !isTime(r.asked)) ||
+      !isTime(r.since) || !isTime(r.last_moved)
     ) {
       dropped++;
       continue;
     }
-    threads.push({
+    items.push({
       id: r.id,
+      area: (AREAS as readonly unknown[]).includes(r.area) ? (r.area as Area) : "else",
       title: r.title,
-      area: r.area,
-      who: (WHO as readonly unknown[]).includes(r.who) ? (r.who as Who) : "other",
-      step: r.step,
-      waits_for: (r.waits_for as string | null) || null,
-      outcome: r.outcome,
+      status: r.status,
+      waits: (r.waits as string | null) || null,
+      done: r.done,
+      move: (MOVES as readonly unknown[]).includes(r.move) ? (r.move as Move) : "queued",
+      asked: (r.asked as string | null) ?? null,
+      since: r.since,
       last_moved: r.last_moved,
-      state: (STATES as readonly unknown[]).includes(r.state) ? (r.state as State) : "other",
+      fresh: r.fresh !== false,
     });
   }
-  const hidden = (isCount(raw.excluded_rows) ? raw.excluded_rows : 0) + (isCount(raw.skipped_rows) ? raw.skipped_rows : 0) + dropped;
-  return { made_at: raw.made_at, threads: sortThreads(threads), hidden };
+  const themes: ThemeCount[] = THEMES.map((theme) => {
+    const t = raw.themes.find((x) => !!x && typeof x === "object" && (x as ThemeCount).theme === theme) as ThemeCount | undefined;
+    const count = t && isCount(t.count) ? t.count : 0;
+    const paused = t && isCount(t.paused) ? Math.min(t.paused, count) : 0;
+    return { theme, count, paused };
+  });
+  const n = (v: unknown) => (isCount(v) ? v : 0);
+  // Only rows that fit, each a text, a link to his Discord DM and a time; an item code no item has is dropped.
+  const ids = new Set(items.map((i) => i.id));
+  const waiting: Row[] = [];
+  for (const w of Array.isArray(raw.waiting) ? raw.waiting : []) {
+    const r = (w && typeof w === "object" ? w : {}) as Record<string, unknown>;
+    if (!str(r.text) || !r.text.trim() || !isDiscordLink(r.link) || !isTime(r.posted)) continue;
+    const row: Row = { text: r.text, link: r.link, posted: r.posted, item: str(r.item) && ids.has(r.item) ? r.item : null };
+    // An offer that doesn't fit is dropped, never the row: it stays a link to Discord.
+    if (r.offer != null && offerProblem(r.offer, r.link) === null) row.offer = r.offer as Offer;
+    waiting.push(row);
+  }
+  const answers: AnswerResult[] = [];
+  for (const a of Array.isArray(raw.answers) ? raw.answers : []) {
+    const r = (a && typeof a === "object" ? a : {}) as Record<string, unknown>;
+    if (!isNonce(r.nonce) || !(ANSWER_STATES as readonly unknown[]).includes(r.state)) continue;
+    answers.push({ nonce: r.nonce, state: r.state as AnswerResult["state"], why: str(r.why) ? r.why : null });
+  }
+  const devices: DeviceRow[] = [];
+  for (const d of Array.isArray(raw.devices) ? raw.devices : []) {
+    const r = (d && typeof d === "object" ? d : {}) as Record<string, unknown>;
+    if (isDeviceId(r.id) && str(r.label)) devices.push({ id: r.id, label: r.label });
+  }
+  // The pending enrollment: kept only whole (a device id and six digits); anything else reads as none.
+  const p = (raw.pending && typeof raw.pending === "object" ? raw.pending : {}) as Record<string, unknown>;
+  const enrolling: Enrolling | null = isDeviceId(p.id) && isEnrollCode(p.code) ? { id: p.id, code: p.code } : null;
+  return {
+    waiting,
+    ...(Array.isArray(raw.answers) ? { answers } : {}),
+    ...(Array.isArray(raw.devices) ? { devices } : {}),
+    ...("pending" in raw ? { enrolling } : {}),
+    // The talk only whole (check verified its shape already); anything else reads as none.
+    ...(raw.talk !== undefined && talkProblem(raw.talk) === null ? { talk: raw.talk as Talk } : {}),
+    waitingMore: isCount(raw.waiting_more) ? raw.waiting_more : 0,
+    dmLink: waiting.length ? dmLinkOf(waiting[0].link) : null,
+    madeAt: raw.made_at,
+    items: sortItems(items),
+    themes,
+    unwritten: n(raw.unwritten_rows),
+    hidden: n(raw.excluded_rows) + n(raw.skipped_rows) + dropped,
+  };
 }
 
-// Newest move first; ties keep the record's order.
-export function sortThreads(threads: Thread[]): Thread[] {
-  return threads
+// The order the app shows items in: Your move, Cain's on it, Queued, Parked; within each, newest move
+// first; ties keep the snapshot's order.
+export function sortItems(items: Item[]): Item[] {
+  return items
     .map((t, i) => ({ t, i, at: Date.parse(t.last_moved) }))
-    .sort((a, b) => b.at - a.at || a.i - b.i)
+    .sort((a, b) => MOVE_ORDER[a.t.move] - MOVE_ORDER[b.t.move] || b.at - a.at || a.i - b.i)
     .map((x) => x.t);
 }
 
-export function check(raw: unknown, publicKeyB64: string): Loaded {
+export function check(raw: unknown, publicKeys: string): Loaded {
   if (!supported(raw)) return { ok: false, reason: "unsupported" };
-  if (!verify(raw, publicKeyB64)) return { ok: false, reason: "unverified" };
-  const s = raw as { made_at: string; threads: unknown[] };
-  if (!isTime(s.made_at)) return { ok: false, reason: "unverified" };
-  return { ok: true, snapshot: sanitize(s) };
+  if (!verify(raw, publicKeys)) return { ok: false, reason: "unverified" };
+  return { ok: true, board: toBoard(raw as SignedV4) };
 }
 
 type FetchLike = (
@@ -117,11 +287,11 @@ type FetchLike = (
   init?: RequestInit,
 ) => Promise<{ ok: boolean; status: number; type?: string; redirected?: boolean; json(): Promise<unknown> }>;
 
-// The snapshot is read from the app's own origin. A redirect (Access sending an expired session
-// to sign in) is never followed. Only an opaque redirect, a 3xx, a 401 or a redirect flag means
-// the owner should sign in again; a 403 carrying the Worker's own JSON message is "not allowed"; a
-// fetch that throws without any HTTP answer is "offline". Anything else that fails is unreadable.
-export async function loadSnapshot(url: string, publicKeyB64: string, fetchImpl: FetchLike = (u, init) => fetch(u, init)): Promise<Loaded> {
+// The snapshot is read from the app's own origin. A redirect (Access sending an expired session to sign
+// in) is never followed. Only an opaque redirect, a 3xx, a 401 or a redirect flag means he should sign in
+// again; a 403 carrying the Worker's own JSON message is "not allowed"; a fetch that throws without any
+// HTTP answer is "offline". Anything else that fails is unreadable.
+export async function loadSnapshot(url: string, publicKeys: string, fetchImpl: FetchLike = (u, init) => fetch(u, init)): Promise<Loaded> {
   let res: Awaited<ReturnType<FetchLike>>;
   try {
     res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual" });
@@ -145,5 +315,5 @@ export async function loadSnapshot(url: string, publicKeyB64: string, fetchImpl:
   } catch {
     return { ok: false, reason: "unreadable" };
   }
-  return check(raw, publicKeyB64);
+  return check(raw, publicKeys);
 }

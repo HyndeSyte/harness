@@ -34,7 +34,7 @@ const OWN = { uid: process.getuid!(), gid: process.getgid!() };
 const grantRec = (key: string, rounds: number, over: Partial<GrantRec> = {}): GrantRec =>
   ({ id: `${key}+1${rounds}`, key, rounds, by: "owner", at: NOW.toISOString(), message: `1${rounds}`, reason: "The rollback keeper", item: "P46", pr: null, ...over });
 
-function runnerRig(o: { seat?: (i: SeatInput) => Promise<SeatAnswer> } = {}) {
+function runnerRig(o: { seat?: (i: SeatInput) => Promise<SeatAnswer>; now?: Date } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "grant-"));
   const cfg: RunnerConfig = { ...DEFAULTS, queueDir: join(dir, "q"), spendFile: join(dir, "spend.json"), healthFile: join(dir, "health.json"),
     termsFile: join(dir, "terms.txt"), recordQueue: join(dir, "record-queue"), relayFile: join(dir, "relay.queue"),
@@ -42,7 +42,8 @@ function runnerRig(o: { seat?: (i: SeatInput) => Promise<SeatAnswer> } = {}) {
   writeFileSync(cfg.termsFile, "# terms\nAcme Corp\n");
   const posted: DecisionRec[] = [];
   let seat = o.seat ?? answerWith("SERIOUS: the keeper can lose the way back");
-  const runner = new Runner(cfg, { seats: { gemini: async (i) => seat(i) }, now: () => NOW, rand: () => 0.5, log: () => {} });
+  const now = o.now ?? NOW;
+  const runner = new Runner(cfg, { seats: { gemini: async (i) => seat(i) }, now: () => now, rand: () => 0.5, log: () => {} });
   runner.writeSettings();
   const relays = () => existsSync(cfg.relayFile) ? readFileSync(cfg.relayFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l).text as string) : [];
   return { dir, cfg, runner, posted, relays, setSeat: (f: typeof seat) => { seat = f; },
@@ -77,7 +78,8 @@ describe("the grant raises the cap by exactly the rounds it names", () => {
     await threeRounds(t);
     const why = t.runner.admitAndQueue(brief({ id: "k-4" }))!;
     expect(why).toContain("pr-46 has had 3 outside review rounds, and the owner's rule allows at most 3.");
-    expect(why).not.toContain("review-grant");                                // 0.19.1: grants are retired
+    expect(why).not.toContain("review-grant");                                // 0.30.3: the grant command isn't put before Cain when he's blocked
+    expect(why).not.toContain("more rounds come");
     expect(why).toContain("It's held at the cap. Tell him in one line if it's held, and ask him nothing about rounds, risk or cuts.");
     expect(loadReview(t.cfg.queueDir, "k-4")).toBeNull();
     t.grant("pr-46", 2);
@@ -175,7 +177,9 @@ describe("the runner honours an earlier grant, and holds again with no card", ()
 
 describe("the record for Cain shows the effective cap and the grants", () => {
   test("the relay's round line and review.sh status and spend", async () => {
-    const t = runnerRig();
+    // review.sh spend counts a change as open by the wall clock (a round in the last 30 days), so the rounds
+    // are run at today's time, not the fixed NOW, or this fails a month on. The grant keeps its Nov 21 date.
+    const t = runnerRig({ now: new Date() });
     await threeRounds(t);
     t.grant("pr-46", 2);
     t.runner.admitAndQueue(brief({ id: "k-4" }));
@@ -215,12 +219,21 @@ describe("keeper.sh review-grant", () => {
       return { code: await p.exited, out };
     };
     try {
-      expect((await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "The rollback keeper")).code).toBe(0);
-      expect(seen).toEqual([{ path: "/review-grant", keyed: true, body: { item: "P46", change: PRN(46), rounds: 2, text: "The rollback keeper" } }]);
+      // 0.30.3: where he asked is required. A Discord ask names only his message (the link shows it whole: --asked with
+      // it is refused); a laptop session's note gives --from laptop with his words as it quotes them.
+      expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "The rollback keeper")).toMatchObject({ code: 2 });
+      expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "--asked", "Yes, one more round", "The rollback keeper")).toMatchObject({ code: 2 });
+      expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "--asked", "more rounds", "--reply-to", "123456789012345678", "The rollback keeper")).toMatchObject({ code: 2 });
+      expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "1", "--from", "laptop", "The rollback keeper")).toMatchObject({ code: 2 });
+      expect((await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "2", "--reply-to", "123456789012345678", "The rollback keeper")).code).toBe(0);
+      expect((await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "1", "--asked", "Yes, one more round", "--from", "laptop", "The rollback keeper")).code).toBe(0);
+      expect(seen).toEqual([
+        { path: "/review-grant", keyed: true, body: { item: "P46", change: PRN(46), rounds: 2, text: "The rollback keeper", reply_to: "123456789012345678" } },
+        { path: "/review-grant", keyed: true, body: { item: "P46", change: PRN(46), rounds: 1, text: "The rollback keeper", asked: "Yes, one more round", from: "laptop" } }]);
       expect(await keeper("review-grant", "--item", "P46", "--change", PRN(46), "--rounds", "4", "x")).toMatchObject({ code: 2 });
       expect(await keeper("review-grant", "--item", "P46", "--rounds", "1", "x")).toMatchObject({ code: 2 });
       expect(await keeper("review-grant", "--item", "P46", "--change")).toMatchObject({ code: 2 });
-      expect(seen.length).toBe(1);
+      expect(seen.length).toBe(2);
     } finally { server.stop(true); }
   }, 30_000);
 });

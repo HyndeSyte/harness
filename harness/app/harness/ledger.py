@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -218,6 +219,19 @@ CREATE TABLE IF NOT EXISTS mail_dates(
   created_at TEXT NOT NULL,
   at TEXT
 );
+CREATE TABLE IF NOT EXISTS mail_calls(
+  key TEXT PRIMARY KEY,
+  outcome TEXT NOT NULL,
+  verdict TEXT
+);
+CREATE TABLE IF NOT EXISTS mail_pending(
+  key TEXT PRIMARY KEY,
+  uid INTEGER NOT NULL,
+  validity TEXT NOT NULL,
+  judged_at TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  acted TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS family_rules(
   said TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -377,6 +391,72 @@ CREATE TABLE IF NOT EXISTS family_gmail(
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sync_source(
+  cal TEXT NOT NULL,
+  rid TEXT NOT NULL,
+  etag TEXT NOT NULL DEFAULT '',
+  raw TEXT NOT NULL,
+  seen_at TEXT NOT NULL,
+  PRIMARY KEY(cal, rid)
+);
+CREATE TABLE IF NOT EXISTS sync_cursor(
+  cal TEXT PRIMARY KEY,
+  token TEXT NOT NULL DEFAULT '',
+  ctag TEXT NOT NULL DEFAULT '',
+  full_at TEXT NOT NULL DEFAULT '',
+  complete INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sync_owned(
+  key TEXT PRIMARY KEY,
+  cal TEXT NOT NULL,
+  ext_id TEXT NOT NULL,
+  href TEXT NOT NULL DEFAULT '',
+  etag TEXT NOT NULL DEFAULT '',
+  gen INTEGER NOT NULL DEFAULT 0,
+  role TEXT NOT NULL,
+  title TEXT NOT NULL,
+  start TEXT NOT NULL,
+  end TEXT NOT NULL,
+  all_day INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT '',
+  day TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  written_at TEXT NOT NULL,
+  written_hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sync_owned_ext ON sync_owned(ext_id);
+CREATE TABLE IF NOT EXISTS sync_journal(
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL,
+  cal TEXT NOT NULL,
+  op TEXT NOT NULL,
+  ext_id TEXT NOT NULL,
+  gen INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL,
+  before TEXT NOT NULL DEFAULT '',
+  after TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL,
+  fence INTEGER NOT NULL,
+  why TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS sync_journal_state ON sync_journal(state);
+CREATE TABLE IF NOT EXISTS sync_exception(
+  role TEXT NOT NULL,
+  day TEXT NOT NULL,
+  source TEXT NOT NULL,
+  why TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL,
+  PRIMARY KEY(role, day, source)
+);
+CREATE TABLE IF NOT EXISTS sync_health(
+  key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  detail TEXT NOT NULL,
+  first_at TEXT NOT NULL,
+  due TEXT NOT NULL,
+  told_at TEXT,
+  cleared_at TEXT
+);
 """
 
 # Job states and the only transitions allowed between them. Anything else
@@ -399,6 +479,25 @@ TRANSITIONS = {
     "cancelled": {"received"},       # a request he sent while stopped, at his tap on its card (commands)
 }
 
+
+# The outbox's row states (0.27.0, review round 1 of the waiting lines): a row is queued (to send, a resend going back
+# here), or held (until release_held); then sent, dead (refused for good) or dropped (no longer owed). The first two
+# are a send not finished yet; the rest are final. Every state the code writes is one of these
+# (tests/test_digest_waiting_lines.py reads the source to hold it so). Review round 2: a reader that asks whether a
+# send is finished checks OUTBOX_DONE, so a state not named here counts as not finished (waiting.card_sends).
+OUTBOX_OPEN = ("queued", "held")
+OUTBOX_DONE = ("sent", "dead", "dropped")
+
+# Review round 1 of pull request 185: the App's run time (migrate.UPTIME, summed from the monotonic clock, never the
+# wall clock) as the ledger held it when a request's newest proposal was made, and when one of its cards was last
+# minted, queued, posted or bound (stamp_run_time). waiting.expire takes its age evidence from these alone.
+RUN_TIME = "ledger_uptime_s"            # the one run-time key: migrate.UPTIME is this name, imported from here
+RUN_TIME_STAMP = "waiting_run_time:"    # + the job id: {"proposal": run time, "card": run time}
+# 0.28.2: an approval ever bound to a card send, written with that send and never removed (outbox cleanup and
+# restores leave meta alone), and when this version first opened the ledger (written once): waiting.expire's proof
+# that a card was never sent.
+CARD_QUEUED = "card_ever_queued:"       # + the approval's nonce: "1"
+CARD_MARKS_SINCE = "card_marks_since"   # ISO time: approvals made from then on have a mark if ever queued
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -502,6 +601,28 @@ class TransactionAborted(BaseException):
     reopen_failed = False
 
 
+# 0.26.3: every write of a copy's record, by any writer (the copier, a calendar change, its Undo, an older version
+# opening this file), takes the next number of one counter the ledger keeps, by trigger. The number never goes back
+# and is never handed out twice, so a row read at revision N is that very row while it still reads N, whatever the
+# clock says. Added with IF NOT EXISTS, so an older version opening the file keeps the counter moving. Round 2: the
+# update trigger fires on every update, one that writes rev itself included (SQLite's recursive triggers are off, so
+# its own UPDATE doesn't fire it again); an INSERT OR REPLACE is an insert, so it takes a new number too.
+FAMILY_COPY_TRIGGERS = ("family_copies_rev_insert", "family_copies_rev_update")
+FAMILY_COPY_REVS = (
+    "CREATE TABLE IF NOT EXISTS row_revs(name TEXT PRIMARY KEY, n INTEGER NOT NULL)",
+    "INSERT OR IGNORE INTO row_revs(name, n) VALUES('family_copies', 0)",
+    "CREATE TRIGGER IF NOT EXISTS family_copies_rev_insert AFTER INSERT ON family_copies BEGIN"
+    " UPDATE row_revs SET n=n+1 WHERE name='family_copies';"
+    " UPDATE family_copies SET rev=(SELECT n FROM row_revs WHERE name='family_copies') WHERE key=NEW.key; END",
+    "CREATE TRIGGER IF NOT EXISTS family_copies_rev_update AFTER UPDATE ON family_copies"
+    " BEGIN UPDATE row_revs SET n=n+1 WHERE name='family_copies';"
+    " UPDATE family_copies SET rev=(SELECT n FROM row_revs WHERE name='family_copies') WHERE key=NEW.key; END",
+)
+COPY_REVS_PROBLEM = ("Harness's records are missing the counter that tells one write of a Family copy's record from "
+                     "the next, so an event that already ended keeps its Family copy when you take it off Gmail "
+                     "(restore a backup, or tell Cain).")
+
+
 class Ledger:
     def __init__(self, path: str, clock: Callable[[], datetime] = utcnow):
         self.path = path
@@ -567,7 +688,14 @@ class Ledger:
             # family_add.py): each write recorded before it's sent, and how the reads are going.
             "meaning_receipts": (("reads", "INTEGER NOT NULL DEFAULT 0"),),
             "family_adds": (("reads", "INTEGER NOT NULL DEFAULT 0"), ("settle_json", "TEXT NOT NULL DEFAULT ''")),
-            "calendar_changes": (("settle_json", "TEXT NOT NULL DEFAULT ''"),)}
+            "calendar_changes": (("settle_json", "TEXT NOT NULL DEFAULT ''"),),
+            # 0.26.3: a copy's record revision (FAMILY_COPY_REVS), the write identity an ended copy's removal
+            # and its Undo compare, never a clock reading.
+            "family_copies": (("rev", "INTEGER NOT NULL DEFAULT 0"),),
+            # 0.29.0: a random token minted with each outbox row as it is queued, the key of its send in the outward
+            # record (outward.py, Outbox._mark): a rewound ledger queuing the same row again matches its line, and a
+            # new row, even one given the same row id, never does. A row from before has none and isn't recorded.
+            "outbox": (("token", "TEXT NOT NULL DEFAULT ''"),)}
         with self.tx() as db:              # all or nothing: a stop halfway leaves the file as it was
             unread = "reads" not in {r[1] for r in db.execute("PRAGMA table_info(meaning_receipts)")}
             unseen = "seen" not in {r[1] for r in db.execute("PRAGMA table_info(family_gmail)")}
@@ -585,6 +713,30 @@ class Ledger:
                 # and kept by versions that retired blocks gone missing, so each counts as found
                 # there, and Google later having nothing for it is his removal, never a write again.
                 db.execute("UPDATE family_gmail SET seen=1")
+            for sql in FAMILY_COPY_REVS:
+                db.execute(sql)
+            db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)", (CARD_MARKS_SINCE, iso(self.clock())))
+        self.copy_revs_problem = self._copy_revs_check()
+
+    def _copy_revs_check(self) -> str:
+        """0.26.3, round 2: both revision triggers (FAMILY_COPY_REVS) are there, firing on every write, and the
+        counter's row with them. "" when they are; otherwise the problem, said in /status and the digest
+        (controller.startup), and an ended event's copy never goes with it (calendar_change._pool)."""
+        try:
+            have = {r[0]: r[1] or "" for r in self.db.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name='family_copies'")}
+            counter = self.db.execute("SELECT n FROM row_revs WHERE name='family_copies'").fetchone()
+            recursive = self.db.execute("PRAGMA recursive_triggers").fetchone()[0]
+        except sqlite3.Error:
+            return COPY_REVS_PROBLEM
+        if counter is None or recursive or any(name not in have or " WHEN " in have[name].upper()
+                                               for name in FAMILY_COPY_TRIGGERS):
+            return COPY_REVS_PROBLEM
+        return ""
+
+    @property
+    def copy_revs_ok(self) -> bool:
+        return not getattr(self, "copy_revs_problem", COPY_REVS_PROBLEM)
 
     def _rules_need_a_tap(self) -> None:
         """Once, on the first open by 0.5.1 or later: rules stored before his tap existed
@@ -860,6 +1012,47 @@ class Ledger:
         v = self.get_meta(key)
         return datetime.fromisoformat(v) if v else None
 
+    def run_time_kept(self, db=None) -> float | None:
+        """The run time the ledger holds now (migrate.uptime's value); None when none is kept or it doesn't read
+        (review round 2 of pull request 185: never taken as 0.0)."""
+        row = (db or self.db).execute("SELECT value FROM meta WHERE key=?", (RUN_TIME,)).fetchone()
+        try:
+            v = float(row[0]) if row and row[0] is not None else None
+        except (TypeError, ValueError):
+            return None
+        return v if v is not None and v >= 0 and v == v and v != float("inf") else None
+
+    def stamp_run_time(self, job_ids, what: str, db=None) -> None:
+        """Review round 1 of pull request 185: the run time now, as `what` ("proposal" or "card") of each job, for
+        waiting.expire's age evidence. The value kept is the ledger's (it lags the live run time by at most a
+        heartbeat, which expire allows for), so it never reads later than the event it stamps."""
+        conn = db or self.db
+        now = self.run_time_kept(conn)
+        if now is None:                  # review round 2: no run time read, so no stamp (never 0.0)
+            return
+        for job_id in {j for j in job_ids if j}:
+            key = f"{RUN_TIME_STAMP}{job_id}"
+            row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+            try:
+                kept = json.loads(row[0]) if row and row[0] else {}
+            except (TypeError, ValueError):
+                kept = {}
+            kept = kept if isinstance(kept, dict) else {}
+            kept[what] = round(now, 1)
+            self.set_meta(key, json.dumps(kept, sort_keys=True), conn)
+
+    def stamp_card_run_time(self, *, job_id=None, binds=None, db=None) -> None:
+        """A card of a job (its own job id, and the job of every approval it binds) minted, queued or posted now."""
+        conn = db or self.db
+        jobs = {job_id} if job_id else set()
+        for b in binds or []:
+            if isinstance(b, dict) and b.get("type") == "approval" and isinstance(b.get("nonce"), str):
+                row = conn.execute("SELECT p.job_id FROM approvals a JOIN proposals p ON p.id=a.proposal_id"
+                                   " WHERE a.nonce=?", (b["nonce"],)).fetchone()
+                if row is not None:
+                    jobs.add(row[0])
+        self.stamp_run_time(jobs, "card", conn)
+
     def set_meta_time(self, key: str, when: datetime, db=None) -> None:
         self.set_meta(key, iso(when), db)
 
@@ -1007,12 +1200,18 @@ class Ledger:
             now = iso(self.now())
             cur = conn.execute(
                 "INSERT INTO outbox(chat_id, job_id, kind, text, buttons_json, binds_json,"
-                " state, not_before, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                " state, not_before, created_at, token) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (chat_id, job_id, kind, text,
                  json.dumps(buttons) if buttons else None,
                  json.dumps(binds) if binds else None,
-                 "held" if held else "queued", now, now))
+                 "held" if held else "queued", now, now, secrets.token_hex(16)))
             oid = int(cur.lastrowid)
+            if kind == "card":
+                self.stamp_card_run_time(job_id=job_id, binds=binds, db=conn)   # waiting.expire's age evidence
+                for b in binds or []:       # 0.28.2: each approval it binds, marked ever queued, in this same write
+                    if isinstance(b, dict) and b.get("type") == "approval" and isinstance(b.get("nonce"), str):
+                        conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES(?, '1')",
+                                     (CARD_QUEUED + b["nonce"],))
             if once is not None:
                 self.set_meta(f"outbox_once:{once}", str(oid), conn)
             if outcome is not None:
@@ -1116,14 +1315,18 @@ class Ledger:
 
     # -- spend (counted locally; prepaid balances are not an instant cutoff) --
     def add_spend(self, *, provider: str, model: str, purpose: str, input_tokens: int,
-                  output_tokens: int, usd: float, job_id: str | None = None) -> None:
+                  output_tokens: int, usd: float, job_id: str | None = None, db=None) -> None:
+        """One charge. With db, inside the caller's transaction (it commits or rolls back with it); else its own."""
+        if db is None:
+            with self.tx() as db:
+                return self.add_spend(provider=provider, model=model, purpose=purpose, input_tokens=input_tokens,
+                                      output_tokens=output_tokens, usd=usd, job_id=job_id, db=db)
         now = self.now()
-        with self.tx() as db:
-            db.execute(
-                "INSERT INTO spend(at, month, provider, model, job_id, purpose,"
-                " input_tokens, output_tokens, usd) VALUES(?,?,?,?,?,?,?,?,?)",
-                (iso(now), now.strftime("%Y-%m"), provider, model, job_id, purpose,
-                 int(input_tokens), int(output_tokens), float(usd)))
+        db.execute(
+            "INSERT INTO spend(at, month, provider, model, job_id, purpose,"
+            " input_tokens, output_tokens, usd) VALUES(?,?,?,?,?,?,?,?,?)",
+            (iso(now), now.strftime("%Y-%m"), provider, model, job_id, purpose,
+             int(input_tokens), int(output_tokens), float(usd)))
 
     def spend_month(self, provider: str, month: str | None = None) -> float:
         month = month or self.now().strftime("%Y-%m")

@@ -1,5 +1,419 @@
 # Changelog
 
+## 0.35.2
+
+- Groundwork for giving a change its version number only when it lands, so two waiting changes can't claim the same one. Nothing uses it yet: your Ship tap lands changes as before, and turns away one written in the new form until the rest is in.
+
+## 0.35.1
+
+- Fewer taps lost to an update. While Cain restarts for an update (a few minutes), the buttons on his open cards show greyed out. Once he is back they come back by themselves, and your tap works as before. Only the buttons change: the words on a card stay as they are. This is done as far as the few seconds of a stop allow: a card Discord is too slow to grey in time stays as it was.
+- A tap that comes while Cain is stopping isn't taken, and Discord shows you a short line saying so: tap again in a few minutes. A tap he was already answering gets the same few seconds to finish.
+- When you tap Ship on an update of Cain, the buttons grey out right then, since the restart is about a minute away. If the install doesn't happen after all, they come back by themselves within about 2 minutes, or at once when the Ship run doesn't start.
+- Stop always stays tappable: Stop and Turn back on are never greyed, and a Stop tap counts even while Cain is stopping.
+- A stuck card is told: if a card's buttons can't be put back within 30 minutes, you get one line saying which card, by what it asked. The card itself stays as it is, greyed: answer in words or ask Cain for a fresh one.
+- A card you answered in words, or one that was replaced, expired or lost its buttons while Cain was away, stays as it is now: its old buttons don't come back. A card still open that changed in any way while Cain was away (its words, a button's name or look, a choice) stays greyed and you're told, as for a stuck card.
+- An answer from your site on a greyed card waits too: the site says Cain is restarting and to answer again in a few minutes.
+
+## 0.35.0
+
+- The nightly check that reopens stalled items can now prove who it is, so it can be switched on. The record keeper makes a key of its own on its first start with this version, and lends an item someone is working on only to a change signed with that key. Anything else that uses the check's name without that key is refused. Nothing changes until that key is also given to the nightly check, which is a separate step.
+- What the check may do to such an item is narrower than before: only the one change it is built to make, when an item waited for a date that has come or for other items that are all done. It empties the wait and puts a dated line in front of the next step, keeping the old step word for word. Any other wait, however it is worded, is never touched.
+- Your morning message says the check did not run whenever it is switched on and left no new report, and never repeats a night's other lines on a later morning.
+
+## 0.34.0
+
+- New review rules are in, switched off. The App's new `review_rules` option takes only `today` for now, so reviews run exactly as before; a later version adds `two-round`.
+- They wait for one more piece: one second version per held change is not enforced by this version. The follow-up piece enforces it: it ties the second version to its real pull request and branch, and keeps that link apart from the hold records.
+- When on, only six kinds of finding can hold a change: losing something of yours, a privacy leak, a wrong action outward, a silent failure that leads to one of those, the wrong change landing or installing, and a landing or install that gets stuck.
+- When on, a held change never just sits. Its last review round says up front what a hold does next: a second version on a different design, or the item closes with a one-line reason. Cain hears which in the same message, and there is no cut check for it. Set `review_round_cap` to 2 with the rules: the number of rounds stays what that option says.
+
+## 0.33.0
+
+- Groundwork for the nightly check that reopens stalled items. Nothing changes for you until that check is switched on in your record.
+- The record keeper has a new kind of check a change can carry: "only if this row is still as I read it", or "only if this item is still open", or "only if it is closed". If the check fails when the keeper gets to it, the whole change is dropped, so nothing is half done on a record that moved on.
+- The nightly check is not yet allowed to change an item that Cain or a laptop session is in the middle of: that stays switched off in code until the check can prove who it is. Until then its changes to such an item are refused like anyone else's.
+- The rule it will follow once switched on: only what the item waits for and its next step, only if the row is exactly as it read it, once per change, and only after checking that any item it waited on is done. It never touches an item whose wait or next step mentions an approval, a hold or a go-ahead anywhere, in any wording (some harmless items are left alone too, on purpose). Whoever is working on the item keeps it and gets a note, and Cain is told at once when it is one of his.
+- Your morning message gains up to three small lines once the nightly check runs: how many items need triage, with at most five named; items reopened that now wait on you, named once; and a line if the check did not run last night.
+- Not in this version: the check's last run time on your site.
+
+## 0.32.0
+
+- Groundwork for the new way changes are built and shipped, nothing you need to do or will notice yet. A change can now be measured before and while it is built: how much of it one outside review has to see. The check on every pull request learned the same measure; it is off for now, so changes land exactly as today.
+
+## 0.31.4
+
+- The second outside reviewer now has room to finish its answer on long reviews.
+
+## 0.31.3
+
+- Third part of "nothing stalls": Cain now hears, at every check-in, how many promises are past their date and which three are oldest, and takes those before any fix of his own. For each he does the promised step, closes the item, or asks you one question. Moving a date is no way out: the missed promise stays counted.
+- The number is the record keeper's own count, worked out from the record every minute. Cain's words never change it. If the keeper could not work it out, or its status is missing or has no count in it, the check-in says so instead of showing zero or saying nothing, and fixing that comes first. A count the keeper has not refreshed in the last 10 minutes is called stale, so a keeper that stopped is never read as current.
+- While a promise that waits on Cain or on you is overdue outside Dry dock, Cain starts no new build of his own fixes. Installs, your taps, core work and repairs that unblock an overdue item go on as before. The record keeper works this freeze out over the whole list, not only the three Cain is shown, and the check-in says plainly whether it is on. While the count is unknown or stale, the freeze is on, except for fixing the count, installs, your taps and core work.
+- An overdue promise never lets Cain act for you. For one that waits on you, he never does your step or takes your go for granted: he asks you one question, unless one is already open. For one that waits on him, he does the step only if it needs no go of yours.
+- A count the keeper got wrong is never read as a number: an error beside it, a zero with promises listed, or a count that doesn't match its own list is said as unknown and never kept for the next morning. The same goes for a check-in whose clock can't be read.
+- Of promises missed on the same day, those in your life come before Dry dock ones.
+- Your morning message now always has one small line about overdue promises, so a missing line never means zero. It shows the count with the last morning's count beside it, so a rising number is seen. At zero it says none. When the count is unknown or stale it says so, and a stale count is never compared with another day's or carried into the next morning.
+- Still to come in later parts: the same count on your site's Home, the outside alarm that reaches you if the counting itself stops, the item sheet's list of promises, grouped follow-ups, and the freeze checked by the App itself rather than by Cain's instructions.
+
+## 0.31.2
+
+- Follow-ups from the second review of 0.30.6, nothing you need to do. When a review round is stopped for privacy while one reviewer's call is still out, what that call cost is now saved with the round at once, and its answer is still thrown away.
+- `review.sh` reads your private-terms list the same way the review runner does. A list that is there but can't be read, or isn't plain text, now stops a submit with that reason; before, it was read as missing, or as whatever of it could be read.
+- The docs and the 0.30.6 note now say what happens to a fix-only round that was waiting when 0.30.6 was installed: if it holds earlier findings it is blocked once, whether or not your list changed. Send it again and it goes out.
+- New tests: two reviewers out at once when the list changes, the exact numbered lines of earlier findings, a list that can't be read when a round is taken, and every reader of the list.
+
+## 0.31.1
+
+- A held design document can now be cut and checked. Before, the one check of a cut refused any cut that changed only documents ("the diff part keeps no code hunk"), so a held document could never get past its hold.
+- When a cut changes documents and no code, the whole document diff is what the outside reviewer checks. Nothing else is looser: the privacy check runs over every line as it does for code, and a cut that is too big, partly hidden, or has nothing changed in it is still refused.
+- An ordinary review's diff is unchanged: it still needs code to show.
+
+## 0.31.0
+
+- First part of "nothing stalls": Cain's record keeper now holds commitments. Each open item can hold promises, each a typed step with a due date, who it waits on (you or Cain) and a class fixed when it is made. Nothing changes in what you see yet: your site, the morning message and the freeze come in later parts.
+- A promise is kept only on proof the keeper checks itself: the item it waited on really closed (in Done, as the change leaves the record), or your own answer to the very question the promise names, as the link recorded your tap or your message. Cain's word never keeps one. Other kinds of step wait for your Done tap, and a sent message waits for a later part.
+- Only your tap releases a promise, and a Release tap counts only for its own promise. After it the keeper asks Cain to name the next step by the next day on your calendar, and that too is kept only by your Done tap. A re-date makes a new promise and the missed one stays missed.
+- An item can't close while a promise on it is still open, however the change closes it: a row added and closed in one go, a rewrite of the whole list, a row moved or renamed. An open item that holds promises always keeps at least one.
+- If the promises file goes missing or loses promises after it existed, the keeper refuses to close items or change promises and says the count can't be worked out, instead of starting from nothing.
+- The overdue count is worked out by the keeper from these promises, counting promises not items, closed items included, and kept in the keeper's status for the check-in, marked out of date while the keeper's rounds fail. Cain reads it with `record.sh overdue`.
+- `record.sh migrate-dry-run` shows what moving every open item onto promises would write, from each item's own date and next step, read from one saved version of the record, and writes nothing. A wrong date like Feb 30 is refused, never a crash.
+- Fixes from the second review: the dry run marks an item as waiting on you when its Who column names you; a Done list with a blank or odd line no longer trips the keeper, and an id written in bold or as a link there counts; the keeper treats a version of the record it can't read as an error, never as no promises; and a round that fails before it reaches GitHub no longer moves its own count of promises on.
+
+## 0.30.6
+
+- Follow-up checking for 0.30.5. A fix-only review round now reads your private-terms list again just before it sends. If the list changed since the round was taken, the earlier findings are checked again as they were, before any number is replaced, so a term you add in that window still blocks the round, nothing sent.
+- A bare run of ten digits in the earlier findings, with no spaces, dots, dashes, brackets or plus sign, is replaced with [number] like any other long number. Written as a phone number, with spaces, dots, dashes, brackets or a plus sign, it blocks the round. The docs now say so.
+- New tests: each earlier finding goes on its own numbered line, and the review tests hold no real-looking email address. A finding whose email, phone number, private term or SSN-shaped number overlaps a long number is rejected before any number is replaced: the round is blocked and nothing of it is kept. A long number elsewhere in such a finding is shown replaced only by the test of the replacing step on its own.
+- Every send is checked, not only the first. Each call to a reviewer (the first, a retry, a stand-in, one picked up again after a restart or a wait) reads your private-terms list once and checks the round against that one reading. A term you add while one reviewer is answering stops the rest of that round, nothing more sent.
+- A private-terms list that is there but can't be read, or isn't plain text, now blocks the round with its own reason, nothing sent and the round not counted. No list at all blocks it as before ("no private-terms list"), also not counted.
+- When the list changed and the earlier findings are checked again, they must come from the same earlier round, word for word as it was taken, digits included. If that round's record was edited or removed since, the round is blocked as "changed since the round was taken", nothing sent. A fix-only round taken before this version, waiting when it is installed, that holds earlier findings is blocked once, nothing sent, whether or not the list changed, since what it was taken from can't be confirmed; send it again.
+
+## 0.30.5
+
+- A fix-only review round no longer stops because an earlier reviewer quoted a long number. Before, a finding like "the total prints $0.30000000000000004" blocked every later round of that pull request for privacy, and those findings can't be edited.
+- In a fix-only round, each number-like run in the earlier findings (eight digits or more, spaced or not, a card number included) is now replaced with [number] before they are checked and sent, so the digits never leave. An eight-digit date like 20250305 still goes as it is. The round's record says how many were replaced, never the digits.
+- An email address, a phone number, an SSN-shaped number or a term on your private list in the earlier findings still blocks the round, nothing sent: these are checked on the findings as they were, before any number is replaced, so replacing one can't hide part of an address, a phone number or a private term.
+- In a fix-only round the earlier findings are now sent in normalized form: odd characters folded to plain ones, invisible ones dropped, and spacing and line breaks tidied to single spaces.
+- A brief's own text and the cut check are checked as before.
+
+## 0.30.4
+
+- Nothing changes in what Cain does. This is follow-up checking for 0.30.2, which stopped Cain holding ordinary work for a daily count.
+- A new test runs ordinary and urgent Builds and reviews through the real path the App uses to let them start, on a day that already has a dozen starts. Ordinary work goes while your plan and every review seat are above the reserve floor, and is held when the plan is below it, when the plan reading is unknown, or when one review seat is below it. Core, commitment and necessary-fix work goes in all three cases.
+- Cain's instructions and the App's docs now say "no daily cap; the App still counts starts", in place of "no daily count". They also say plainly that a start the App can't count still runs, but an ordinary Build whose hold the link can't log is refused.
+- The test of Cain's instructions now fails if they name a daily limit on starts, runs or reviews in any common wording, not just the one old sentence.
+
+## 0.30.3
+
+- When you ask for more review rounds on a change yourself, it now works. Your review rule says extra rounds are your call, but since Nov 26 the review service refused any fourth round, so your "Yes, one more round" on the recovery page on Dec 16 couldn't happen.
+- After you ask, Cain posts one card with "Grant 1 more round" (up to 3) and "No". Only your Grant tap ever grants rounds; then the review runs. Posting it only when you yourself asked is a rule Cain follows: the App can't tell what your message means, and the card never says "You asked".
+- When you asked in Discord, the App checks that the message is yours, from the last 24 hours, and not already used for another change, and shows that whole message, as a reply to it, under "Your message in Discord". It can't tell what you meant: the card shows your words so you can.
+- When you asked another way, such as on your laptop, the App can't check it: the card says Cain quotes your words from a laptop session.
+- Em dashes in your words are shown as commas, and the card says exactly what was changed (dashes shown as commas, a dash at the start or end left out, spacing tidied, or cut short for a long message). Words that would change any other way refuse the card.
+- Cain still never asks or suggests more rounds himself, and a card can't go out without your message or a quote of your words. Old grant cards from before Nov 27 stay switched off.
+
+## 0.30.2
+
+- Cain no longer holds ordinary builds and reviews for the next day. Since 0.20.3 nothing in the App limits them to 4 a day, but Cain's own instructions still said so, and Cain obeyed them: on Dec 17 three review rounds and fix jobs that could have run that morning were queued for the next day. His instructions now say what the App does: only the usage guard's reserve floor holds ordinary work, and the day's count is for his usage line only.
+- A test now ties the two together: it fails if Cain's instructions name a daily limit on ordinary work, and it checks that the guard decides on the floor alone.
+
+## 0.30.1
+
+- The terminal on Cain's page in Home Assistant works again. Since Nov 27 it showed "502 Bad Gateway", so the box on that page couldn't reach his screen, and a sign-in had to go through the Terminal App with its Protection mode off. The cause: at each start the App waited for its web server to finish speaking, and the web server never closes that line, so the terminal behind the page never started. The App now checks the web server's files first and then starts it without waiting on it. A web server that won't start is still told in the App's log and on your phone, as before.
+
+## 0.30.0
+
+- The last part of talking to Cain from your site: a message you send there now reaches Cain. Your site itself offers it once its own new version is put up, right after this update.
+- A message waits at home until Cain has it, however long that takes, and goes to his next session if one ends first. Your site says where it is: "Home has it. Waiting for Cain.", then "Cain has it". If one waits 10 minutes, your phone tells you once.
+- Cain's answers show on every device you added, word for word as they went out in Discord, however long. If he edits one, your site shows the edit. If Discord won't give an answer's words for 10 minutes, your site says to read it there.
+- If Cain has had a message of yours from your site for 10 minutes and no answer is threaded to it, he is reminded once to answer it there, and your site says "No answer here yet. Cain has been reminded; it may be in Discord." instead of "Cain has it". Still none 10 minutes later, your phone tells you once. An answer that comes later shows as usual.
+- What you write on your site is never your OK: anything that needs your tap still gets its card. A calendar change still has to be asked for in Discord, and Cain says so.
+- When you answer a question of Cain's in words, he now has to name your own Discord message that did it, and the link reads it. A thumbs up or check on the question still works, as long as it's still there.
+
+## 0.29.2
+
+- Nothing you'll notice yet: the first half of the last part of talking to Cain from your site. Your site still doesn't offer it.
+- Ready for when it's on: Cain's answers are read back from Discord, so your site shows each one word for word, however long, with any edit, on every device you added. If Discord won't give an answer's words for 10 minutes, your site says to read it there.
+- Ready for when it's on, too: your site says where each message is ("Home has it. Waiting for Cain.", then "Cain has it") the same on every device, and one that waits 10 minutes for Cain raises an alarm instead of expiring.
+
+## 0.29.1
+
+- A Cain update no longer stops your site from updating. Your OK for the site now covers your privacy filter (your private words, your settings and the word lists Cain checks against), not the exact version of Cain's code. After an update, your site keeps going under the OK you already gave, as long as the update passes the usual check and three more: it sends up no more items than the growth of your list explains, it doesn't suddenly hold back far more, and it lets no burst of new items through on its word lists alone.
+- The carried OK checks which items were held back by the upload right after you last gave your OK, not only how many, on every upload it makes: one that would put up any of them asks you again, even when the totals look the same. So does one where an item held back had no id to tell it by.
+- You're still asked, as before, when your private words or settings change, when an update changes the word lists, or when an update fails that check. Writing a different approval, clearing it, or changing your added words ends the carried OK for good, even if you put the old one back; a failed upload keeps nothing, and the next try checks again.
+- It needs an upload made by 0.29.1 or later right after you gave your OK, so the first update after installing this one may still ask you for a dry run.
+
+## 0.29.0
+
+- Cain now builds each calendar change from your words and hands it to Harness, which makes it straight away. He tells you "Done" with what changed, and shows a card only when the choice is yours alone, at most one per message.
+- Say "undo that" to put your last change back, or name the message whose change to undo.
+- An email that would change your plan comes as one card with Apply and Leave it; an invitation update from the event's own organizer is applied for you.
+- Fixed after review: when your answer to his question is what makes a change repeat, Cain hands it over with that answer, and he passes your message with every undo.
+
+## 0.28.11
+
+- Nothing you'll notice yet: part 7 of 8 of the one calendar sync. Cain's handover tool can now carry a change he built and an undo, but he doesn't use them until part 8.
+- Fixed after review: the handover tool refuses an undo without your message asking for it, and a handover carrying both a change and an undo.
+
+## 0.28.10
+
+- Nothing you'll notice yet: part 4 of 5 of talking to Cain from your site. Cain's link can now take a sealed message from your site and keep the conversation sealed for your devices, but your site doesn't offer it yet: that comes with part 5.
+- Ready for when it's on: a reply of Cain's shows under your site message only when it answers that message; a device removed or lapsed while its message is checked never gets it through; a message that can't reach Cain is tried again apart from everything else, raises the alarm if it keeps failing, and shows as "Couldn't be delivered" if it never goes; a damaged conversation file raises the alarm and is left as it is.
+- Ready for when it's on, too: a device is removed for being unused only if it is still unused, with the same key, at that very moment, so one used or set up again meanwhile stays; a message Discord already took is never posted twice, even when keeping it afterwards fails and is tried again; a conversation file with an entry whose date or other details don't read counts as damaged, raises the alarm and is never written over.
+- The site's message handoff is never written twice.
+
+## 0.28.9
+
+- A held change whose cut passed its outside check can still ship after other changes land first. Once it is caught up with main, its Ship card comes with a line saying the check was of the cut and this version only adds main to it.
+- Nothing else gets looser: anything beyond catching up with main still needs its own review.
+
+## 0.28.8
+
+- A check of what changed since a review no longer gives up on a change just because it adds a blank line or has one nearby. Before, any blank line counted as hidden by the privacy check, so those checks always ended "can't check".
+- Reviews no longer say a blank line was left out by the privacy check. Private words are still hidden as before.
+
+## 0.28.7
+
+- Nothing you'll notice yet: part 2b of 5 of talking to Cain from your site. The site builder's own report and refusals know the new snapshot version; nothing makes one yet.
+
+## 0.28.6
+
+- Nothing you'll notice yet: part 2 of 5 of talking to Cain from your site. The part of Cain that builds your site can now carry the sealed conversation, once home hands it one; nothing does yet.
+
+## 0.28.5
+
+- Nothing you'll notice yet: part 1b of 5 of talking to Cain from your site. Your site's reader now knows the new snapshot version that carries the sealed conversation, and the site's mailbox takes sealed messages, though nothing sends one yet.
+
+## 0.28.4
+
+- Nothing you'll notice yet: part 1 of 5 of talking to Cain from your site. It adds the shared rules for sealing a message from your site for home and Cain's answers for your devices; nothing uses them yet.
+
+## 0.28.3
+
+- A card offering to try an install again now leaves Discord and your site's Needs you by itself once it has done its job: when you tap Ship on a newer Ship card for the same change and it lands. Before, nothing closed it but your tap, so one could sit there for weeks after the change was long installed. One whose change hasn't landed again stays, as before, and a new try that fails brings its own card.
+- Old calendar cards of kinds the calendar specialist no longer sends had no end of their own either. None of those kinds can come back, and the ones still up were taken off by hand.
+
+## 0.28.2
+
+- Every row on your site's Needs you now says what kind of card it is. One whose words can't go on the site (a name, a time or a word the filter can't place) shows a plain line instead of "A question waits in Discord": "A calendar card waits for your tap", "Cain asks you something: answer in Discord" or "A change is ready: its Ship card waits for your tap", still with its link. A question whose own words pass shows them, as before. These lines come only from the link's own records of its cards, read inside the part that signs your site, and a question that merely reads like one of them still shows as "A question waits in Discord".
+- Cain's own notices (an old alert key to revoke, a practice failure to arm or clear, an install to try again) now show their plain line too. The part of Cain that uploads your site runs as its own user and was never allowed into the folder where the link keeps its records, beside its keys, so it couldn't read them. Now the App hands it a copy of just what says which cards are open and what kind each is, with no words of yours, made fresh for each upload and taken away after.
+- Old review cards asking whether to ship a change with a risk, or to grant more review rounds, leave Needs you. Those cards were retired in 0.19.1 and a tap on one does nothing, but two were still listed. The link now takes any still up off at its next sweep, and the card says it's retired.
+
+## 0.28.1
+
+- More questions on your site's Needs you say what they ask. One that showed only as "A question waits in Discord" because it named someone on your names list, or you, now shows with that name replaced by "someone" ("Ask someone about the fence?"). A capitalised word the lists can't tell is a name, like Mark, Will or Rose, still keeps the row generic, and so does a name on your lists that is also an ordinary word (like Will, Rose or Robin) anywhere but inside one of your full names written out exactly, a money or health word anywhere in the question, and a line where "someone" would be the one spoken to ("Someone, is the packet filed?", "Done. Someone, is it filed?", "Is the packet filed, someone?", "Thanks, someone - is it filed?" or "Is it filed someone?"). Only words capitalised as written count as a name, so a lower-case "will" next to a name doesn't hide the row. A "Someone" that starts a sentence is capitalised.
+- Cain's own notices (an old alert key to revoke, a practice failure to arm or clear, an install to try again) show a plain line saying what each one asks. Only his own records can give a row one of those lines, read straight from where the link keeps them, only while root owns them and no one else can change them, and only while that notice is still open at the moment the upload is made: a question that happens to read the same shows as "A question waits in Discord". The part of Cain that uploads your site can't read those records yet, so for now these notices still show as "A question waits in Discord".
+- A practice failure or try again notice has no time limit of its own, and never closes just because a Ship card exists (the link's usual record lifetime still applies). It closes early only when a newer notice of the same kind for the same install, still open in Discord and in Needs you, takes its place, and only if the newer one lasts at least as long: then its button comes off in Discord and it leaves Needs you. Calendar cards, Cain's questions, Ship cards, Undo buttons, your Stop card and a key you still need to revoke are unchanged.
+
+## 0.28.0
+
+- You can answer from your site. A question of Cain's, a Ship card and a calendar card that asks you to choose now show their buttons on your site's Needs you, so you can answer in the same browser window without opening Discord. The first time on each device, one tap sets it up and Discord shows a card with a six digit code; your site shows the same code only when the device waiting in Discord really is this one, and your Add it tap is what lets it answer. A Ship, and a calendar choice that changes settings or rules, asks for Face ID or Windows Hello; Approve, Decline and other plain calendar choices are one tap. Each answer goes the same way as a tap in Discord, the first of the two wins, and the card in Discord says "Answered on your site". A Ship from your site lands only after Discord has shown it and sent you a line with Stop on it, and waits 30 seconds, so a Stop in that time cancels it. Your site shows Sent, then Done or a short reason. Stop and Turn back on stay in Discord only.
+- Several cards offering the same plain choice, such as Not needed, can be cleared with one tap.
+- Cain can forget a device when you ask ("forget my iPad"): a card in Discord names the device with a short tag, such as "device 3f9a0c12", the same tag Cain gives beside each device when he lists them, so two devices with the same name never look alike. Only your Remove it tap there removes it, once, and only within a day of the card. If your site's answers stop reaching home for 10 minutes, you get one alert, cleared when they flow again.
+- A device unused for 120 days is dropped and is set up again with one tap; an answer it sent first is shown as too late. Questions whose words are held from your site, or cut short, keep only the link to Discord.
+- An answer that has no word from home after 15 minutes gets its buttons back on your site, with a line to check Discord first. A calendar card from a calendar App too old to take answers from your site isn't offered there. Installing this before the site itself is updated is safe: your site keeps working as it does now until it is.
+
+## 0.27.5
+
+- Needs you on your site lists only what asks you to choose. A calendar card that tells you something was already done, with only Undo on it, an alert whose only button is Stop, and a card whose choice is already stored no longer count. Cain's own questions and Ship cards, and calendar cards with a real choice such as Approve or Decline, still do.
+- It goes by what the calendar App says each card is, not by the words on its buttons, so a real question is never hidden because its buttons happen to say Undo, and a "Stored:" button hides a card only when the calendar App says your choice was saved. When a card's buttons change, what it is changes with them, and Cain keeps what a card is only for the exact buttons it was said for. A card posted or changed after this update without being told what it is always counts; only a card from before this update falls back on its buttons, and only when they are exactly Undo, Undo both, Undo these or Stop. A stored choice hides a card only while its used-up "Stored:" button is showing.
+- Only the Needs you list sees fewer rows: its count of more waiting, the check run's count, and when an upload is due (a receipt coming or going no longer makes one due). Cain's morning message, the calendar digest's waiting lines and Cain's list of waiting calendar changes are unchanged.
+
+## 0.27.4
+
+- Cain can now ask the calendar App for every calendar change still waiting on your tap: the kind of change, which calendar, its day and time, why it waits, and the card it is on. He never sees the event's title. He can clear an old one whose card ran out or never went out, one at a time and only when he names it as he last listed it. Nothing is ever changed on a calendar by this, and one whose card is up with buttons, on its way to you, held until the post-install check, shared with another request, or not yet past its card's lifetime by how long the calendar App has run (an hour for one with no card) is never cleared.
+
+## 0.27.3
+
+- Restart alarms that fire in the same moment now reach you as one message instead of one each.
+- Alarms are short now: a bold title, then a line or two about what it means, without the stock sentences about logs and who asked.
+- Alarms about things the App fixes by itself arrive silently in your DM, with no buzz on your phone and no Home Assistant push: restarts that Home Assistant or the Supervisor asked for, the App restarting itself, a long turn, the review cap's holds and passing site feed troubles. If your bot can't take one, Home Assistant pushes it instead.
+- Alarms that can mean Cain keeps crashing (his session exiting early or ending on its own, the App container starting again and again, too many starts) still buzz, and so does anything that needs you or means Cain can't answer. A message holding any of them buzzes.
+- One sign-in problem is one alarm, not two.
+- The site's "paused for a new filter" message gives its counts in plain words and no longer carries a command for the Pi.
+
+## 0.27.2
+
+- A restart starts with Cain's sign-in his own. Each start makes sure Cain's own Claude folder belongs to him, with exactly the right permissions, so a sign-in can always be saved there and a restart finds it, and says so in the log when it had to fix it. That step can't hold up a start: after 20 seconds it is stopped, the log says so with its exit code, and Cain starts anyway. It only ever hands Cain what is his or the App's own; anything else it finds there is left as it is and named in the log.
+- Each start of Cain's session puts one line in the App's log about his sign-in: the folder it is kept in, whether he can read it, when its access runs out, and when its renewal runs out. Only those times are read from it; your sign-in itself is never shown, logged or copied, and a sign-in file that is a link, a folder or too big is not read at all. That step can't hold up a start either: after 20 seconds it is stopped, a failure, or an empty answer, is logged as a fixed line with its exit code, and Cain starts anyway.
+
+## 0.27.1
+
+- Your site never waits a day to try again. If an update is refused, it's tried again with the next change to your list or your filter; if the site or the network is down, it's tried again within minutes, then hourly. A day-long wait saved by an earlier version no longer holds once this is installed, so your site catches up right away.
+- Only a real refusal of your list waits for its next change, and only when the exporter itself says it refused. A check that crashed, timed out, couldn't sign or gave no approval is tried again within minutes, then hourly, like a failed upload, even if your list doesn't change.
+- The notice that your site stopped updating says which it is: it retries soon, or it waits for the next change to your list. A change from one to the other is told; one refusal is one notice, however often your list or filter changes while it stands.
+- A long outage of your site sends you one notice, not a new one each hour as the row counts move or the failure changes. A notice that couldn't be sent is tried again within minutes, then hourly, while uploads wait.
+- Right after installing this, you may get one more notice for an outage you were already told about, since the App no longer reads the older version's saved notices as its own.
+
+## 0.27.0
+
+- Your site's Needs you now starts with what is actually waiting on your tap in Discord: each open question or card with buttons, in the words you saw there, how long ago it was asked, and an Open in Discord button that takes you to that very message.
+- When you answer a question, it expires or its buttons come off, it leaves your site at the next upload, usually within a minute or two.
+- Things on your list marked for you still show, below the live questions, as things to do rather than taps. An item that also has a live question shows once, as the question.
+- A question whose words your site's filter would keep at home shows only as "A question waits in Discord", with its link and nothing else.
+- An edit to the plain lines on your list now updates your site too.
+- If the App can't read what waits in Discord, your site simply keeps what it last showed (the top of the page says when it was last updated) and nothing new goes up until it can; you're told after 10 minutes, with the record and field that couldn't be read. That holds right after installing too.
+- A question you answered never comes back on your site from an older copy of Discord's records: the site waits for the newer copy instead.
+- A change to what waits on your tap goes up at once, even right after a failed upload or a failed dry run.
+- After installing, deploy the site from main as usual, before you turn on the new dry run line.
+
+## 0.26.0
+
+- A change held after its last review round, with a serious finding left, can now ship once the parts that finding is about are cut and one outside check of the cut passes. Before, it stayed held for good.
+- The check reads the whole cut itself (the code taken out since the last round), never only Cain's account of it, and asks whether the cut removes each serious risk and adds none. If it can't see all of the cut, it can't pass. The tests on that exact version must also have passed on GitHub before its Ship card shows.
+- It runs once per change, ever, and only after the last round. OpenAI answers it, or Gemini when OpenAI is down, never Claude.
+- If it passes, the Ship card for that exact version says the parts were cut, with the last round's review line and the check's own line. If it fails, the change stays held, with no second try.
+- The check reads only the cut itself and the last round's serious findings. Cain's own note of what he cut stays on the Pi and never reaches it.
+- The Ship card for a cut shows only once every required test on that exact version is there and passed. A missing test holds it, and a failed one is said as failed.
+- If you answer the held change's decision, or grant it more rounds, after the cut check was started, the check no longer leads to a Ship card: the decision is yours.
+
+## 0.25.5
+
+- Your site no longer stops updating for a day after one line on it was too long. The line is now refused when Cain writes it, with the reason, so it never reaches the upload, and if an upload check fails for any other reason it is tried again as soon as the list changes, not a day later.
+- Your site no longer shows "No new update for an hour" with a Retry button when your list simply hasn't changed. The top of the page still says when it was last updated; keeping the updates flowing is Cain's job, not yours. (The site itself takes this at its next deploy.)
+
+## 0.25.4
+
+- Your site now shows what the outside reviewers cost: each morning Cain writes this month's spend for each one against its cap, and where it's headed by month end, on the weekly spending item. When one is headed past its cap, he cuts his own redundant review rounds first (never the review a Ship card needs) and names each cut there; if it's still headed past, you get one question a month: raise the cap, or let it pause.
+
+## 0.25.3
+
+- If Cain answers again at the very moment the App starts his session fresh, the fresh start is now followed through and counted, instead of being lost.
+- If a fresh start of his session gets stuck part way and he answers a liveness check asked after it, within about 15 minutes of that stuck start, the stop now comes down quietly instead of telling you the App couldn't start him fresh. With no such answer by then, you are told as before.
+- The line counting a day's quiet restarts is never lost and normally comes once. If his bot can't take it after three tries, or a send is cut off before the App knows how it went, it reaches you once as an alarm instead (after a cut-off send you may rarely get both), and each such alarm reaches you, even one worded like an earlier day's. An alarm that reaches neither his bot nor your phone is kept and sent again until one of them takes it, and a later count joins it instead of replacing it. A line whose day has passed is dropped. A newer count waits behind an older one instead of replacing it.
+- If the App can't use the lock its quiet fresh starts need, you get one alarm saying so ("Cain's quiet fresh starts are off"), and a frozen session is told as before instead of started fresh quietly.
+- A record of a stop left behind once can no longer hide later ones, so a stop that cleared stays cleared.
+
+## 0.25.2
+
+- When Cain's session freezes, the App now starts it fresh by itself without telling you. You hear "Cain is frozen" only if he still doesn't answer a full half hour after that fresh start, or if the App couldn't start him fresh at all, and "Cain froze again" if he freezes within the hour after a fresh start brought him back.
+- When the fresh start brings him back, you get no message at all, so no "his session is back" either. If that happens a fourth time in a day, you get one short line saying how many times, sent again until it reaches you.
+- A session waiting on you (an unsent draft, or a question on his screen) is never started fresh: you hear about it as before. A session that answers again by itself before the fresh start is left running, and so is one that shows a draft, a question or work in progress just as the fresh start would happen.
+- The half hour counts from when his new session actually started, and only an answer from that new session counts. If the App couldn't start him fresh in time, you hear "Cain is frozen" at once. A freeze within the hour after a fresh start that didn't bring him back says a fresh start was already tried.
+- A usage limit is still told straight away, as before.
+
+## 0.25.1
+
+- Your site's Needs you list shows only what really waits on you. An item Cain has judged optional, parked or his own no longer counts as needing you just because its record row mentions you; that only decides it once its plain line is out of date.
+- One of Cain's own jobs that he marks as needing you now shows in Needs you, not only as a count under its theme.
+- When who an item waits on changes, it comes back to Needs you if it now names you, until Cain rewrites its line, even if that line had parked it.
+
+## 0.25.0
+
+- Your site moves to the new app's data: every item now shows as a plain-word line written for you, saying what it is, where it stands, what it waits on and when it's done.
+- Your money and health items now show on your site by their title. Amounts and account numbers are still kept off it: a line that holds one is left out until it's reworded.
+- Dates land in the right year.
+- An item listed twice on your open list, even in a different case, is now left off your site with a warning that names the rows, instead of being shown or counted twice.
+- A line marked private is kept off your site however the mark is written, in any cell of the line.
+- If your site's lines file ever holds two tables, nothing is uploaded and you're told the file needs one table.
+- Cain's own work that is waiting on you now shows as an item you can act on, not just a number in a theme.
+
+## 0.24.3
+
+- Your site no longer says items "moved 25 years ago". Your list writes days without a year, like "Nov 15", and the site read them as 2001; they now land in the right year.
+
+## 0.24.2
+
+- Ship cards for calendar App updates no longer wait for you to tap "Show it now". The migration check's result is now kept in Cain's own folder (/data/work/markers), which he can write since he runs as his own user; the old folder could never be made, so the card was always held.
+- If that result can't be written, Cain's answer now says so plainly, with the path and the reason, instead of failing quietly, and an older passing result never stays behind to stand in for it.
+- An older passing result is cleared before each new check starts, so a check that times out or can't reach the calendar App never leaves an old pass to stand in for it.
+- Only a clear yes from the calendar App counts as a pass: an empty, garbled or doubled answer, or a "true" or "false" given as words, counts as a failed check, and the result is written whole or not at all.
+
+## 0.24.1
+
+- Your site's feed now trusts its new signing key and no longer accepts the old one. Nothing to switch on: after this install, deploy the site as usual.
+
+## 0.24.0
+
+- Far fewer taps for your site: a new task or two in plain English now uploads by itself. Only many new rows at once that pass only through the large word list or your allow list hold an upload, and then you get at most one new dry run line a day.
+- The App now tells those rows apart, not just counts them, so one row can no longer quietly take another's place. It keeps a short digest of each, never the text, and never sends one anywhere.
+- If the dry run you turned on came from an earlier version, the App runs it once again and its line says so: turn that one on to keep uploading.
+- The feed's lock failing has an alarm of its own, told once even when the App can't write down that it told you.
+- The setup alarm comes again when what it waits on changes.
+
+## 0.23.0
+
+- When Cain's session stops on a Claude usage limit, your phone and your chat hear it within 30 minutes, with nothing needed from Cain: "Cain hit his Claude usage limit". The App reads Claude Code's own limit line on his screen and his session's own history every 5 minutes. The limit's words in his own output, a diff or your messages don't raise it.
+- When his session is frozen, you hear "Cain is frozen" within 30 minutes too. The App's liveness check of his session now runs every 15 minutes instead of hourly, and he has 10 minutes to answer it. That costs about 72 more short turns of your Claude usage a day.
+- No alarm while he works on a long job whose history keeps growing or whose tool is still running, waits on you (a draft in his box, a question on his screen), restarts on purpose, or while one of his parts is down (that has its own alarm). None of these can hold the alarm past the 30 minutes.
+- Each stop is told once, in your chat and as a push to your phone, and comes down ("Cain is answering again") only when he answers a liveness check asked after it. A frozen stop later seen to be the usage limit is told once more, as the limit.
+
+## 0.22.0
+
+- Outside reviewers now judge by your review rule word for word: a finding holds a change only if the change itself causes it. A risk that was already there becomes its own Build item.
+- Reviews of a pull request can now carry the real code changes, not only Cain's summary. Vendored and generated files, and tests and docs when it's long, are left out and named, never swapped for a summary.
+- The privacy check is unchanged: dates, email addresses and git's file ids in the code are replaced by a plain placeholder, and a line it still blocks is left out and counted.
+- A design document gets one outside review, for advice, and is never held by it.
+- Gemini's reviews of fixes no longer stop with "the answer ran out of room before it finished".
+
+## 0.21.0
+
+- Your site fills itself: after each change to your open list, Cain's App uploads a fresh snapshot to your site, with no approval per upload. It runs as root and as an uploader user of its own, never as Cain.
+- A fresh signing key, made inside the App where Cain can't read it. Before the first upload the App checks the old key live, then proves the rotation against your site: the new key works and the old one is refused.
+- Uploads start only once you turn on a dry run: one line with its counts (rows in, left out, up) and the command that turns it on reaches your phone. A change to your filter stops uploads until you turn on its new dry run.
+- Nothing is uploaded when far more rows than before would be left out, or when the list would be empty: your site keeps its last snapshot with its time, and you hear why.
+- New options for the feed's Access service token, its expiry day and the publisher token. Alarms come through the App's own channel when setup stalls, the keys need you, the record can't be read for a day, an upload fails, or the token is 30 days from expiring.
+- Terms Cain adds to your filter are kept in a file of their own that can only add to it, never change how your own file is read; a file of them that can't be read stops uploads and tells you.
+- Each site alarm stands on its own, so a newer one never hides another, and you also hear when the feed stops without a word: no status at all, its lock failing, or setup still waiting a day on.
+- A dry run that failed runs again by itself. Rows with a name-like word are left off too, unless the word is on your allow list, and the dry run line says how many rows pass only because of the large word list and how many only because of your allow list.
+- More rows passing only because of the large word list than in the dry run you turned on holds uploads until you turn on the new one.
+- A feed that stops running has an alarm of its own, which clears once it runs again and never hides a failed upload. Setup's day of grace no longer restarts when the reason changes, and the site alarms always clear after a good upload.
+
+## 0.20.5
+
+- A calendar card too long to quote your whole message now comes as a reply to your message, which the calendar specialist posts just above it. The card never goes out before your message is out.
+
+## 0.20.4
+
+- Record files can grow to 200 KB before the keeper refuses a write (was 60 KB, which forced daily trims by hand).
+
+## 0.20.3
+
+- Ordinary builds and reviews are no longer limited to 4 a day. A fifth, tenth or fiftieth one in a day now starts whenever the usage guard allows it.
+- What still holds ordinary work is unchanged: nothing ordinary starts when less than the reserve share of the week's plan is left, or when a review seat is near its monthly cap. Urgent work, fixes and work for you are never held.
+- Cain's daily usage line still shows how many ordinary and urgent builds and reviews started in the last day, now without the "of 4".
+
+## 0.20.2
+
+- A Ship card shown again for a change that already landed but never installed no longer says it "can't be read right now" forever. The link now keeps a note of what main was just before each landing, and judges such a change against that note: if it only took in main and its version step, the card stands as before; anything else is refused by name.
+- A change that landed before this version has no such note, so its card shown again on an earlier review is refused, saying it needs a fresh review of the change as it is.
+- Nothing lands if the link can't keep that note first.
+
+## 0.20.1
+
+- Cain can answer "what does this cost at that store right now, is it on sale, can I order it" for stores that run on Shopify. He reads the store's own public catalog for one product, with no browser, no sign-in and no key, and shows one row: the price, the was price when it is on sale, whether the store's site takes an order for it, and when it was read.
+- A price is shown only with the currency the store states for it, labelled as the catalog price at that time, before tax and shipping, since discounts taken at checkout aren't in the catalog. Without a stated currency the row says the price isn't shown. Past 2 hours a read is marked stale for a store trip. Pickup and in-store stock always say unknown.
+- A row shows a price only when the store, the product and the variant read are exactly the ones asked. Anything else says "not read" and which one differed. No product name, description or other store text reaches you.
+- When a store refuses or fails, the row says "not read" and why (refused, rate limited, challenge, not found, bad answer), never a guess from anywhere else.
+- Only stores Cain has put on his list are read, over https on the usual port, and each connection goes only to an address checked to be a public one on the internet. Amazon is refused in every form, whatever the list says, and so is a redirect to another site. Each store gets at most 30 reads a day, and a store that refuses is left alone for a while instead of being asked again.
+
+## 0.20.0
+
+- Ordinary work stops piling up behind the usage guard. The guard could never read how much of your weekly plan was used, so it held every job not marked urgent or for you, every time. It now reads Claude Code's own weekly figure, kept by Cain's status line, and holds ordinary work when less than a quarter of the week is left.
+- A hard limit sits under it: at most 4 ordinary builds and reviews start in any 24 hours, counted by the App itself where Cain can't change the count. The weekly figure can only hold work back, never let more than that through.
+- A missing, odd, past-reset, over 2 hours old or future-dated figure still holds ordinary work. Urgent work, fixes and work for you never count against the limit.
+- You can see the urgent work too. Every urgent, fix or for-you build and review is now recorded beside the limit, and Cain's daily usage line shows how many started in the last day next to the ordinary count, so ordinary work relabelled as urgent shows up.
+- The count can't be raced: only one part of the App writes it at a time, however slow, and one that stops can't block it.
+
+## 0.19.7
+
+- The ChatGPT sign-in page no longer says you are signed in when ChatGPT has ended the sign-in. If the last OpenAI review or check failed on its sign-in, the page says "Your ChatGPT sign-in has expired. Get a new code." with a button that gets one.
+- When it does say "Signed in", there is now a smaller "Sign in again" button under it, so you can always get a fresh code.
+- Signing in again keeps your current sign-in until the new one works. If the new one fails or its code runs out, the old one is put back as it was, unless a working sign-in was written meanwhile: a working one is never replaced by an older one.
+- An expired sign-in now turns the OpenAI reviewer off with the fix ("sign in to ChatGPT again"), instead of leaving it on and failing every review. Only ChatGPT saying the sign-in itself has ended counts, and only for the sign-in that review used, so a review still running on the old sign-in can't mark a fresh one expired. After you sign in again it comes back on, and the nightly check no longer turns it back on by itself or forgets why it went off.
+- If an OpenAI review or check fails on its sign-in in words Cain doesn't know, the page no longer says "Signed in": it says "Your ChatGPT sign-in may need attention. Get a new code." with the same button. Two such failures in a row, with no good run between them, turn the OpenAI reviewer off with the same fix.
+- A sign-in that ends with a file holding no usable sign-in is treated as failed, and your earlier sign-in is put back, at the end of a sign-in and after a restart.
+- A sign-in failure recorded before this update still counts after it, unless you signed in again since.
+- The copy of your sign-in kept while you sign in again is only ever readable by Cain, from the moment it is made.
+
+## 0.19.6
+
+- Several finished changes can ship one after another again. When one lands, the others fall behind and need the newest version merged in, and that used to need a new outside review, which a change at its last round couldn't get. Now the review of the version before still counts when the new version only takes in the newest main and nothing else, checked by the App with git on the card and again when you tap Ship.
+- That works when two changes are to the same App too: the second to land steps its version once more, above the first's, and keeps its own CHANGELOG notes on top, word for word. Those are the only edits allowed besides taking in main.
+- The Ship card then says in one line that the review was of an earlier version and this one only adds main.
+- The check is strict and fails safe: only the change's newest review counts, a conflict anywhere else, a changed file type, a tangled history or any git error means no, and settings in the repository can't change git's answer.
+- Anything more than that still needs its own review, and the checks must still pass on the new version. Still at most three review rounds per change.
+
 ## 0.19.5
 
 - A change whose last review left something serious that the change itself didn't cause can get a Ship card again. Your review rule changed on Nov 28: only a serious finding the change itself causes holds it. Cain sorts the findings, the card shows the review's line as before, and your Ship tap is still the go. The code no longer counts the reviewers' findings to refuse the card, because a count can't tell what the change caused. Still at most three review rounds per change.

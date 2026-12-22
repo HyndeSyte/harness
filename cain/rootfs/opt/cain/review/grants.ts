@@ -6,7 +6,7 @@
 // Grants are kept in /data/review-grants.json, beside the rounds file: root:cain 0640 (kept so at every
 // write and recreation, recordGrant), written only by the
 // link, and only on his tap on the card Cain's `keeper.sh review-grant` asked for (Cain's command alone
-// writes nothing). The review runner reads it to count the cap; review.sh reads it for status and spend.
+// writes nothing). Retired in 0.19.1; back in 0.30.3 only after he himself asked, his words on the card. The review runner reads it to count the cap; review.sh reads it for status and spend.
 // A grant is for one change key (a pull request's "pr-<number>", or a plan's change key); a superseding
 // change carries its grants over the way it carries the rounds: they count for the whole group.
 //
@@ -28,6 +28,9 @@ export type GrantRec = {
   message: string;                            // the card's Discord message
   reason: string;                             // the reason Cain gave on the card
   item: string | null; pr: string | null;
+  asked?: string;                             // 0.30.3: his own words asking for more rounds, as the card quoted them
+  source?: "discord" | "laptop";              // 0.30.3: discord, his own message the link read; laptop, Cain's quote it couldn't check
+  asked_in?: string;                          // 0.30.3: that Discord message, for an ask in Discord
 };
 export type Grants = { format: number; grants: GrantRec[] };
 export const emptyGrants = (): Grants => ({ format: GRANTS_FORMAT, grants: [] });

@@ -52,19 +52,27 @@ class FakeLink:
         self.up = True
         self._next = 100
 
-    def card(self, text, rows, kind, expires=None, op=None):
+    def card(self, text, rows, kind, expires=None, op=None, after=None, role=None, ordinary=None):
         if not self.up:
             raise LinkError(0, "ConnectionRefusedError")
         self._next += 1
         self.cards[self._next] = {"text": text, "rows": rows, "kind": kind, "expires": expires}
+        if after is not None:
+            self.cards[self._next]["after"] = after
+        if ordinary is not None:            # even empty: the specialist takes site presses (review round 3)
+            self.cards[self._next]["ordinary"] = list(ordinary)
         return self._next
 
-    def buttons(self, card, rows):
+    def buttons(self, card, rows, role=None, ordinary=None):
         self.cards[card]["rows"] = rows
+        if ordinary is not None:
+            self.cards[card]["ordinary"] = list(ordinary)
+        else:
+            self.cards[card].pop("ordinary", None)
         self.edits.append(card)
 
-    def answer(self, callback, text):
-        self.answers.append((callback, text))
+    def answer(self, callback, text, press=None):
+        self.answers.append((callback, text) if press is None else (callback, text, press))
 
     def card_of(self, message_id):
         return self.shown_as.get(str(message_id))
@@ -348,6 +356,8 @@ def test_without_cain_the_link_note_shows(rig):
 def held(rig):
     with rig.ledger.tx() as db:
         rig.ledger.set_meta("last_digest_text", "<b>Today</b>: dentist 2 PM", db)
+        # Its copy for Cain, as daily.deliver keeps it (review round 2 of pull request 185: /digest serves only this).
+        rig.ledger.set_meta("last_digest_cain_text", "<b>Today</b>: dentist 2 PM", db)
         rig.ledger.set_meta("digest_held_at", rig.clock().isoformat(), db)
 
 

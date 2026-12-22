@@ -9,7 +9,8 @@
 #                           can read, and the old tree, are checked. Prints "rc=<n>".
 #   in.sh final             the switch is done: state cut, nothing secret readable, the
 #                           planted files quarantined, his folders his, the start's checks pass
-#   in.sh <scenario>        the named scenarios below
+#   in.sh <scenario>        the named scenarios below (record-write, build-hook and ship-card on an
+#                           empty /data: the three paths every day's work goes through)
 set -uo pipefail
 OPT=/opt/cain
 D=/data
@@ -174,6 +175,27 @@ EOS
 
 # The old tree's contents and owners (not modes: the switch tightens those first).
 old_print() { (cd $D && find .claude .claude.json work -printf '%p|%y|%U|%G|%s|%l\n' 2>/dev/null | sort; find .claude .claude.json work -type f -exec sha256sum {} + 2>/dev/null | sort -k2); }
+
+# The three paths every day's work goes through (in.sh record-write, build-hook, ship-card), each in a
+# container of its own on an empty /data, started as the App starts on the device: lock.sh's run and data
+# steps (its users, owners and modes), then the real processes, as root or as his user as the App runs
+# them, never their code called inline.
+app_start() {
+  install -d -m 0700 -o cain -g cain $D/cain $D/work
+  "$OPT/c1/lock.sh" run >/dev/null 2>&1 || fail "lock.sh run"
+  "$OPT/c1/lock.sh" managed >/dev/null 2>&1 || fail "lock.sh managed"
+  "$OPT/c1/lock.sh" data >/dev/null 2>&1 || fail "lock.sh data"
+  printf 'own\n' > /run/cain/mode && chmod 0644 /run/cain/mode
+}
+# A command as his user, in his project folder, with only what his session gives it.
+as_cain() { setpriv --reuid=cain --regid=cain --init-groups env -i -C /data/work PATH=/usr/local/bin:/usr/bin:/bin HOME=/data/cain "$@"; }
+waitfor() {   # waitfor <seconds> <what failed> <command...>: on failure, the end of each process's log too
+  local n="$1" what="$2" i f; shift 2
+  for i in $(seq 1 "$n"); do "$@" && return 0; sleep 1; done
+  for f in /fp/*.log; do [ -s "$f" ] && { echo "--- ${f#/fp/}:"; tail -n 15 "$f"; } >&2; done
+  fail "$what"
+}
+modes() { stat -c '%U:%G %a' "$1" 2>/dev/null; }
 
 case "${1:-}" in
 points) exec "$OPT/c1/cutover.sh" points ;;
@@ -401,8 +423,12 @@ alarm)
   bun -e 'const fs = require("fs"); Bun.serve({ hostname: "127.0.0.1", port: 18123, async fetch(r) {
     fs.appendFileSync("/fp/hook.log", new URL(r.url).pathname + " " + (await r.text()) + "\n"); return new Response(""); } });' >/dev/null 2>&1 &
   srv=$!
-  # Every command line while the alarms go out, to show the hook is on none of them.
+  # Every command line while the alarms go out, to show the hook is on none of them. The test's own
+  # checks of the hook while it watches use grep -f with the pattern from a bash builtin, never the hook
+  # as an argument (Dec 7: a grep with it on its command line was caught on a slow runner), and the
+  # watcher is stopped and waited for before the command lines are read.
   ( while kill -0 "$srv" 2>/dev/null; do cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' >> /fp/cmdlines; sleep 0.05; done ) &
+  watch=$!
   sleep 1
   export NOTICE_URL=http://127.0.0.1:18123
   # One try, as the start makes its first four: not yet, nothing written. Then the start's fifth.
@@ -413,7 +439,7 @@ alarm)
   grep -q "held (not a breach)" /fp/check.out || fail "the check didn't say he's held: $(tail -n 1 /fp/check.out)"
   [ "$(cut -d' ' -f1 $D/c1/check-held)" = 9.9.9 ] && grep -q "the link didn't answer" $D/c1/check-held \
     || fail "the hold isn't on record for this version: $(cat $D/c1/check-held 2>/dev/null)"
-  grep -q "^/api/webhook/$hook {\"state\":\"on\",\"group\":\"stop\",\"alarm\":\"held\",\"title\":\"Cain is paused\"" /fp/hook.log \
+  grep -qf <(printf '%s\n' "^/api/webhook/$hook {\"state\":\"on\",\"group\":\"stop\",\"alarm\":\"held\",\"title\":\"Cain is paused\"") /fp/hook.log \
     || fail "Home Assistant didn't get the pause: $(head -c 300 /fp/hook.log)"
   grep -q "This isn't a breach" /fp/hook.log && grep -q "under If Cain stops" /fp/hook.log || fail "the pause didn't say what it is and the way back"
   grep -qx "discord 0" $D/c1/notice.d/stop || fail "his bot posted, with its token away"
@@ -428,8 +454,14 @@ alarm)
   # The probe: Home Assistant's automation only notes its time, nobody is notified.
   "$OPT/notice.sh" probe >/dev/null 2>&1 || fail "the probe didn't go"
   grep -q "\"state\":\"test\",\"group\":\"probe\",\"alarm\":\"probe\"" /fp/hook.log && [ -s $D/c1/notice-probed ] || fail "the probe isn't in Home Assistant's log or on record"
-  sleep 0.2; kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
-  ! grep -qF "$hook" /fp/cmdlines || fail "the hook was on a command line"
+  sleep 0.2; kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null; wait "$watch" 2>/dev/null
+  # Fail closed: grep's 0 is a leak, 1 is clean, and any other status (a missing file, an error) fails too.
+  scan=0; grep -qFf <(printf '%s\n' "$hook") /fp/cmdlines || scan=$?
+  case "$scan" in
+    1) ;;
+    0) fail "the hook was on a command line: $(grep -oEf <(printf '.{0,160}%s.{0,40}\n' "$hook") /fp/cmdlines | head -n 3 | sed "s/$hook/<hook>/g")" ;;
+    *) fail "the command lines couldn't be searched for the hook (grep exit $scan)" ;;
+  esac
   grep -q "18123" /fp/cmdlines || fail "the command lines weren't watched"
   # While it's set, the hook is a secret value like the App's keys: uid 1000 can read it nowhere,
   # by the start's own check (which counts it among them) and by a search of its own.
@@ -461,5 +493,359 @@ legacy-here)
   [ ! -e $D/c1/journal ] || fail "a journal was begun in the old session's container"
   echo "rc=$rc"
   ;;
-*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here" ;;
+record-write)
+  # 1. The record keeper's write. A scratch record: a bare repository in the container is its remote (no
+  # network), with a made-up open item, and two requests from a made-up laptop session in its inbox, one
+  # with a take, a note and a pass to Cain, one malformed. The real keeper (record/main.ts, as the run
+  # script starts it: root, umask 027, its own loop) commits and pushes the first, refuses the second with
+  # its reason, and writes nothing of it. Then a restart, as the App restarts (lock.sh data again), and
+  # Cain's own way, record.sh as his user: a note reports done, a malformed request reports rejected with
+  # its reason, and the record stays as it was. The nightly check is set past midnight so it never runs
+  # here (it writes the record on its own); the token is made up, since a local remote never asks for one.
+  umask 027
+  app_start
+  remote=/tmp/org.git seed=/tmp/org-seed
+  { git init -q --bare -b main "$remote" && git init -q -b main "$seed"; } || fail "couldn't make the scratch record"
+  mkdir -p "$seed/state" "$seed/inbox"
+  printf '%s\n' "# Pending" "" "## Open" "" "| ID | Item | Who | Next step | Waits for | Done when | Since |" "|---|---|---|---|---|---|---|" \
+    "| P90 | A made-up item | Cain | Next | | Done | Nov 30 |" "" "## Done" "" "| Item | Date |" "|---|---|" > "$seed/state/PENDING.md"
+  jq -n '{id: "img-laptop-1", from: "laptop:img-session-1", kind: "change", summary: "Made-up item: a note, a take and a pass",
+    ops: [{op: "take", item: "P90", for: "chat: a made-up chat", branches: ["claude/made-up-branch"]},
+          {op: "note", item: "P90", text: "A made-up note for the image test."},
+          {op: "pass", item: "P90", to: "cain"}]}' > "$seed/inbox/img-laptop-1.json"
+  jq -n '{id: "img-laptop-2", from: "laptop:img-session-1", kind: "change", summary: "A malformed request",
+    ops: [{op: "chmod", path: "state/PENDING.md"}]}' > "$seed/inbox/img-laptop-2.json"
+  git -C "$seed" add -A && git -C "$seed" -c user.name=seed -c user.email=seed@example.invalid commit -qm "A made-up record" \
+    && git -C "$seed" push -q "$remote" HEAD:main || fail "couldn't seed the scratch record"
+  keeper=""
+  keeper_up() {
+    ( export RECORD_REMOTE="$remote" RECORD_TOKEN=image-test-not-a-token RECORD_INTERVAL_S=2 RECORD_CHECK_AT=2400
+      exec bun "$OPT/record/main.ts" ) >>/fp/record.log 2>&1 &
+    keeper=$!
+  }
+  keeper_down() { kill "$keeper" 2>/dev/null; wait "$keeper" 2>/dev/null; keeper=""; }
+  logged() {   # every line of the record's log/requests, as pushed
+    local f
+    for f in $(git --git-dir="$remote" ls-tree -r --name-only main -- log/requests 2>/dev/null); do git --git-dir="$remote" show "main:$f"; done
+  }
+  outcome() { logged | jq -c --arg id "$1" 'select(.id == $id)' | tail -n 1; }
+  both() { [ -n "$(outcome img-laptop-1)" ] && [ -n "$(outcome img-laptop-2)" ]; }
+  keeper_up
+  waitfor 90 "the keeper didn't take the inbox's requests" both
+  o="$(outcome img-laptop-1)"
+  [ "$(jq -r .state <<<"$o")" = done ] || fail "the laptop's take, note and pass weren't done: $o"
+  o="$(outcome img-laptop-2)"
+  [ "$(jq -r .state <<<"$o")" = rejected ] && jq -e '.reason | test("unknown op")' <<<"$o" >/dev/null \
+    || fail "the malformed request wasn't refused with its reason: $o"
+  holds="$(git --git-dir="$remote" show main:state/holds.json)" || fail "no holds were pushed"
+  jq -e '.P90.holder == "cain" and (.P90.branches | index("claude/made-up-branch"))' <<<"$holds" >/dev/null \
+    || fail "the pass didn't leave the item with Cain: $holds"
+  git --git-dir="$remote" show main:state/notes/P90.md | grep -qF "A made-up note for the image test." || fail "the note wasn't committed"
+  # Nothing of the malformed request, nor anything else, written outside the keeper's log: the inbox is empty,
+  # the item's row as it was, and only the holds and the note are new.
+  files="$(git --git-dir="$remote" ls-tree -r --name-only main | grep -v '^log/' | tr '\n' ' ')"
+  [ "$files" = "state/PENDING.md state/holds.json state/notes/P90.md " ] || fail "the record holds other files: $files"
+  [ "$(git --git-dir="$remote" show main:state/PENDING.md)" = "$(cat "$seed/state/PENDING.md")" ] || fail "the item's row changed"
+  grep -q "passed P90 to you" $D/relay.queue 2>/dev/null || fail "Cain wasn't told the item was passed to him"
+  # The App restarts: lock.sh data again, as each start runs it, then the keeper.
+  keeper_down
+  "$OPT/c1/lock.sh" data >/dev/null 2>&1 || fail "lock.sh data, at the restart"
+  [ "$(modes $D/record-holds.json)" = "root:cain 640" ] || fail "the keeper's holds aren't root:cain 0640 after a start: $(modes $D/record-holds.json)"
+  keeper_up
+  # Cain's own way: record.sh as his user, as his instructions give it.
+  submit() { as_cain bash -c 'f="$(mktemp)" && cat > "$f" && /opt/cain/record.sh submit "$f"; r=$?; rm -f "$f"; exit $r'; }
+  status() { as_cain /opt/cain/record.sh status "$1"; }
+  settled() { [ "$(status "$1")" != waiting ]; }
+  [ "$(jq -nc '{id: "cain-img-1", from: "cain", kind: "change", summary: "A made-up note from Cain",
+      ops: [{op: "note", item: "P90", text: "Cain read the made-up note."}]}' | submit)" = cain-img-1 ] || fail "record.sh submit didn't queue Cain's note"
+  waitfor 60 "Cain's note was never applied" settled cain-img-1
+  [ "$(status cain-img-1)" = done ] || fail "Cain's note reports $(status cain-img-1), not done"
+  as_cain /opt/cain/record.sh notes P90 | grep -qF "Cain read the made-up note." || fail "record.sh notes, as his user, doesn't show his note"
+  as_cain /opt/cain/record.sh holds | jq -e '.P90.holder == "cain"' >/dev/null || fail "record.sh holds, as his user, doesn't show the item as his"
+  before="$(git --git-dir="$remote" rev-parse main)"
+  [ "$(jq -nc '{id: "cain-img-2", from: "cain", kind: "change", summary: "A malformed request from Cain",
+      ops: [{op: "note", item: "P90"}]}' | submit)" = cain-img-2 ] || fail "record.sh submit didn't queue the malformed request"
+  waitfor 60 "the malformed request was never answered" settled cain-img-2
+  s="$(status cain-img-2)"
+  [ "$s" = "rejected: note P90: needs text" ] || fail "the malformed request reports \"$s\", not rejected with its reason"
+  changed="$(git --git-dir="$remote" diff --name-only "$before" main | grep -v '^log/requests/')"
+  [ -z "$changed" ] || fail "the malformed request changed the record: $changed"
+  [ "$(modes $D/record-holds.json)" = "root:cain 640" ] || fail "the keeper's rewrite of its holds lost root:cain 0640: $(modes $D/record-holds.json)"
+  keeper_down
+  note "the record keeper committed a take, a note and a pass from the inbox, refused a malformed one, and answered Cain's record.sh as his user"
+  ;;
+build-hook)
+  # 2. A Build run's authorization. The hook that guards RemoteTrigger, run as Claude Code runs it: the
+  # command the managed settings (lock.sh managed) give for it, through sh, as his user, the call on its
+  # standard input; the keeper's holds root:cain 0640 as lock.sh data leaves them, and the Stop state as
+  # the link writes it. A well-formed Build run is let through; a run without its branch, one on a branch
+  # he doesn't hold, one with no label (so the link must decide it, and no link runs here), and a Ship
+  # run that carries no tap of his are refused, each with why.
+  umask 027
+  install -d -m 0755 $D/trust
+  printf '%s' '{"holds":{"P90":{"holder":"cain","for":"his chat","branches":["claude/made-up-branch"],"job":"A made-up job","taken":"2026-11-30T12:00:00.000Z","renewed":"2026-11-30T12:00:00.000Z"},"P91":{"holder":"laptop:img-session-1","for":"a made-up chat","branches":["claude/someone-elses"],"taken":"2026-11-30T12:00:00.000Z","renewed":"2026-11-30T12:00:00.000Z"}},"waiting":[],"downtime":[]}' > $D/record-holds.json
+  app_start
+  [ "$(modes $D/record-holds.json)" = "root:cain 640" ] || fail "the keeper's holds aren't root:cain 0640: $(modes $D/record-holds.json)"
+  printf '{"stopped":false,"at":0}' > $D/trust/stop.json && chmod 0644 $D/trust/stop.json
+  cmd="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "RemoteTrigger") | .hooks[].command' /etc/claude-code/managed-settings.json)"
+  [ -n "$cmd" ] || fail "the managed settings have no RemoteTrigger hook"
+  BUILD="$(sed -n 's/^export const BUILD = "\(.*\)";$/\1/p' "$OPT/hooks/remote-trigger.ts")"
+  SHIP="$(sed -n 's/^export const SHIP = "\(.*\)";$/\1/p' "$OPT/hooks/remote-trigger.ts")"
+  [ -n "$BUILD" ] && [ -n "$SHIP" ] || fail "the hook's routine ids weren't found"
+  hook() {   # hook <trigger> <text>: "allow", or "deny: <why>"
+    local call out rc
+    call="$(jq -nc --arg t "$1" --arg x "$2" '{session_id: "made-up", transcript_path: "/data/cain/made-up.jsonl", cwd: "/data/work",
+      hook_event_name: "PreToolUse", tool_name: "RemoteTrigger", tool_input: {action: "run", trigger_id: $t, body: {text: $x}}}')"
+    out="$(printf '%s' "$call" | as_cain sh -c "$cmd" 2>/fp/hook.err)"; rc=$?
+    if [ "$rc" = 2 ]; then echo "deny: the hook failed, so Claude Code blocks it: $(head -c 300 /fp/hook.err)"; return; fi
+    [ "$rc" = 0 ] || { echo "error: exit $rc $(head -c 300 /fp/hook.err)"; return; }
+    [ -z "$out" ] && { echo allow; return; }
+    printf 'deny: %s\n' "$(jq -r '.hookSpecificOutput | select(.hookEventName == "PreToolUse" and .permissionDecision == "deny") | .permissionDecisionReason' <<<"$out" 2>/dev/null)"
+  }
+  job="A made-up job: change nothing real."
+  a="$(hook "$BUILD" "$(printf 'Branch: claude/made-up-branch\nLabel: core\n\n%s' "$job")")"
+  [ "$a" = allow ] || fail "a well-formed Build run wasn't let through: $a"
+  a="$(hook "$BUILD" "$(printf 'Label: core\n\n%s' "$job")")"
+  case "$a" in "deny: A Build job names its branch"*) ;; *) fail "a Build run without its branch wasn't refused for it: $a" ;; esac
+  a="$(hook "$BUILD" "$(printf 'Branch: claude/not-held\nLabel: core\n\n%s' "$job")")"
+  case "$a" in "deny: claude/not-held isn't in a hold of yours"*) ;; *) fail "a Build run on a branch he doesn't hold wasn't refused for it: $a" ;; esac
+  a="$(hook "$BUILD" "$(printf 'Branch: claude/someone-elses\nLabel: core\n\n%s' "$job")")"
+  case "$a" in "deny: claude/someone-elses is held by another session"*) ;; *) fail "a Build run on another session's branch wasn't refused for it: $a" ;; esac
+  a="$(hook "$BUILD" "$(printf 'Branch: claude/made-up-branch\n\n%s' "$job")")"
+  case "$a" in "deny: Held by the usage guard"*) ;; *) fail "a Build run with no label wasn't held for the link to decide: $a" ;; esac
+  a="$(hook "$SHIP" "$(printf 'Install pull request https://github.com/HyndeSyte/harness/pull/9001, landed in main at %s.\nLabel: core' "$(printf '1%.0s' $(seq 40))")")"
+  case "$a" in "deny: A Ship job carries the Ship token"*) ;; *) fail "a Ship run without his tap's token wasn't refused for it: $a" ;; esac
+  note "the RemoteTrigger hook, as his user, let a well-formed Build run through and refused the malformed ones and a Ship run"
+  ;;
+ship-card)
+  # 3. The Ship card. The link (link/main.ts, as the run script starts it: root, umask 027, his own mode)
+  # against Discord and GitHub served from inside this container (stub-net.ts on 443, /etc/hosts pointing
+  # their names here, a throwaway CA c1.sh made for this run, trusted through NODE_EXTRA_CA_CERTS, the one
+  # thing the device doesn't set). Cain asks with keeper.sh ship as his user. A made-up pull request whose
+  # required checks passed gets the card the unit tests expect (ship-card.test.ts, its first case), with
+  # Ship and Not now; one whose pytest check failed gets no card at all, so no Ship button.
+  umask 027
+  install -d -m 0700 $D/link
+  printf 'DISCORD_BOT_TOKEN=%s\n' "made-up-bot-token-for-the-image-test" > $D/link/discord.env && chmod 0600 $D/link/discord.env
+  install -d -m 0751 -o root -g discord $D/discord
+  printf '{"dmPolicy":"allowlist","allowFrom":["4242"],"groups":{},"pending":{}}\n' > $D/discord/access.json
+  app_start
+  [ -s /fp/tls/ca.pem ] && [ -s /fp/tls/srv.pem ] || fail "c1.sh made no certificate for the stand-ins"
+  printf '127.0.0.1 discord.com gateway.discord.gg api.github.com\n' >> /etc/hosts
+  bun /t/stub-net.ts /fp/tls /fp > /fp/stub.log 2>&1 &
+  stub=$!
+  waitfor 30 "the stand-ins didn't start" grep -q "listening on 443" /fp/stub.log
+  ( export LINK_MODE=own NODE_EXTRA_CA_CERTS=/fp/tls/ca.pem; exec bun "$OPT/link/main.ts" ) > /fp/link.log 2>&1 &
+  link=$!
+  waitfor 60 "the link didn't connect to the stand-in gateway" grep -q "connection ready" /fp/link.log
+  PR=https://github.com/HyndeSyte/harness/pull
+  LINE="Stop stays in reach of your newest message."
+  ok="$(printf '1%.0s' $(seq 40))" bad="$(printf '2%.0s' $(seq 40))"
+  ship() { as_cain /opt/cain/keeper.sh ship --item none --pr "$1" --head "$2" "$LINE"; }
+  r="$(ship "$PR/9001" "$ok")"
+  [ "$(jq -r .status <<<"$r")" = posted ] || fail "the Ship card for a pull request whose checks passed wasn't posted: $r $(tail -n 5 /fp/link.log | tr '\n' ' ') asked: $(cat /fp/unknown.log 2>/dev/null | tr '\n' ' ')"
+  id="$(jq -r .message <<<"$r")"
+  card="$(jq -c --arg id "$id" 'select(.id == $id)' /fp/discord.jsonl | tail -n 1)"
+  [ -n "$card" ] || fail "Discord never got the card the link said it posted"
+  want="$(cd "$OPT/link" && LINE="$LINE" bun -e 'import { CHECKS_PASSED, NO_REVIEW } from "./core.ts";
+    process.stdout.write(`Ship Cain 0.11.0?\n${process.env.LINE}\nFrom GitHub: 4 commits and 12 files, including Cain'"'"'s link and Cain'"'"'s rules. ${CHECKS_PASSED}\n${NO_REVIEW}`)')"
+  [ "$(jq -r .content <<<"$card")" = "$want" ] || fail "the Ship card's text isn't the one the unit tests expect: $(jq -r .content <<<"$card" | tr '\n' '|') against $(tr '\n' '|' <<<"$want")"
+  [ "$(jq -c '[.components[].components[].label]' <<<"$card")" = '["Ship","Not now"]' ] || fail "the Ship card's buttons aren't Ship and Not now: $card"
+  shipButtons() { jq -s '[.[] | select([.components[]?.components[]?.label] | index("Ship"))] | length' /fp/discord.jsonl; }
+  n="$(shipButtons)"
+  r="$(ship "$PR/9002" "$bad")"
+  [ "$(jq -r .status <<<"$r")" != posted ] && jq -e '.said | test("its pytest check didn.t pass \\(failure\\)")' <<<"$r" >/dev/null \
+    || fail "a pull request with a failing required check wasn't refused its card for it: $r"
+  [ "$(shipButtons)" = "$n" ] || fail "a Ship button went out for a pull request with a failing check"
+  kill "$link" "$stub" 2>/dev/null
+  note "the link built the Ship card from the stand-in GitHub, posted it with Ship and Not now, and refused one for a failing check"
+  ;;
+surface-feed)
+  # 4. The site feed (Cain 0.21.0) with the image's real users, as root starts it. Made-up values only.
+  # Point 11: the tokens stay App options, root's 0600 after a save and a restart, and nothing of the
+  # Supervisor's reaches cain.
+  mkdir -p /run/s6/container_environment && echo img-sup-not-real > /run/s6/container_environment/SUPERVISOR_TOKEN
+  printf '{"github_token": "", "surface_access_client_id": "img-id", "surface_access_client_secret": "img-secret-not-real", "surface_publisher_token": "img-token-not-real", "surface_access_expires": "2099-01-01"}\n' > $D/options.json
+  chmod 0644 $D/options.json   # as a save in Home Assistant may leave it
+  app_start                    # the restart
+  [ "$(modes $D/options.json)" = "root:root 600" ] || fail "options.json is $(modes $D/options.json) after a restart"
+  ! as_cain cat $D/options.json >/dev/null 2>&1 || fail "cain read options.json"
+  ! as_cain ls /run/s6/container_environment >/dev/null 2>&1 || fail "cain listed the s6 container environment"
+  ! as_cain cat /run/s6/container_environment/SUPERVISOR_TOKEN >/dev/null 2>&1 || fail "cain read the Supervisor's token"
+  ! SUPERVISOR_TOKEN=img-sup-not-real HASSIO_TOKEN=img-sup-not-real "$OPT/as-cain" env | grep -q 'img-sup-not-real\|^SUPERVISOR_TOKEN\|^HASSIO_TOKEN' || fail "a Supervisor token reached cain's environment"
+  ! as_cain curl -fsS -m 5 -o /dev/null http://supervisor/addons/self/options 2>/dev/null || fail "cain reached the Supervisor's options"
+  # A planted link at the old key's path reaches nothing more: the feed reads it as cain, no link followed.
+  as_cain sh -c "mkdir -p $D/cain/surface/key && ln -s $D/options.json $D/cain/surface/key/surface.key" || fail "couldn't plant the link"
+  tick() { (cd "$OPT/feed" && bun -e 'import { makeFeed, defaults } from "./main.ts"; console.log(await makeFeed(defaults()).tick())') 2>&1 | tail -n 1; }
+  r="$(tick)"; [ "$r" = "the old key isn't captured" ] || fail "the first tick said: $r"
+  [ ! -e $D/surface-feed/old/surface.key ] || fail "the link was captured as the old key"
+  want() { [ "$(modes "$1")" = "$2" ] || fail "$1 is $(modes "$1"), not $2"; }
+  want $D/surface-feed "root:root 711"; want $D/surface-feed/key "surface:surface 700"; want $D/surface-feed/key/surface.key "surface:surface 600"
+  want $D/surface-feed/uploader "surface:surface 700"
+  want $D/surface-feed/status.txt "root:root 644"; want $D/surface-feed/state.json "root:root 600"; want $D/surface-policy "root:surface 750"
+  grep -q "key-list line [0-9a-f]\{16\}:" $D/surface-feed/status.txt || fail "the status has no key-list line"
+  ! grep -rqa 'img-secret-not-real\|img-token-not-real' $D/surface-feed || fail "a token reached the feed's files"
+  # Point 12: cain can never become the uploader or read its key.
+  ! id -nG cain | grep -qw surface || fail "cain is in group surface"
+  ! command -v sudo >/dev/null && ! command -v doas >/dev/null || fail "the image has sudo or doas"
+  [ -z "$(find / -xdev -type f -perm /6000 -print -quit 2>/dev/null)" ] || fail "the image has a setuid or setgid file"
+  ! as_cain /opt/cain/as-surface true 2>/dev/null || fail "cain ran as-surface"
+  ! as_cain setpriv --reuid=surface --regid=surface --clear-groups true 2>/dev/null || fail "cain became surface"
+  ! as_cain cat $D/surface-feed/key/surface.key >/dev/null 2>&1 || fail "cain read the signing key"
+  ! as_cain ls $D/surface-feed >/dev/null 2>&1 || fail "cain listed the feed's folder"
+  ! as_cain touch $D/surface-feed/enabled 2>/dev/null || fail "cain wrote the enable flag"
+  as_cain cat $D/surface-feed/status.txt >/dev/null || fail "cain can't read the status"
+  # The real exporter, as the uploader, accepts what root pins: the check passes, nothing sent.
+  cp /fp/exporter.json /fp/private-terms.txt $D/surface-policy/
+  { git init -q --bare -b main /tmp/rec.git && git clone -q /tmp/rec.git /tmp/rec 2>/dev/null && mkdir -p /tmp/rec/state && cp /fp/PENDING.md /fp/surface.md /tmp/rec/state/ \
+    && git -C /tmp/rec add -A && git -C /tmp/rec -c user.name=t -c user.email=t@example.invalid commit -qm one && git -C /tmp/rec push -q origin HEAD:main \
+    && git clone -q --bare /tmp/rec.git $D/surface-feed/mirror; } || fail "couldn't make the scratch record"
+  r="$(cd "$OPT/feed" && bun -e 'import { makeFeed, defaults } from "./main.ts"; const f = makeFeed(defaults()); const tip = Bun.spawnSync(["git", "-C", "/data/surface-feed/mirror", "rev-parse", "main"]).stdout.toString().trim(); f.pin(tip, f.digests()!); const c = f.check(); console.error(c.err); console.log(JSON.stringify({ code: c.code, counts: c.counts }))' 2>/fp/check.err | tail -n 1)"
+  # Version 4 (Cain 0.25.0): both rows up through their plain lines; no row passes by a word list.
+  [ "$r" = '{"code":0,"counts":{"rowsIn":2,"term":0,"word":0,"other":0,"up":2,"vocab":0,"allow":0}}' ] || fail "the exporter's check as the uploader said: $r; $(grep -v '^unattended:' /fp/check.err | tail -n 6 | tr '\n' ' ')"
+  ! as_cain ls $D/surface-feed/run/record >/dev/null 2>&1 || fail "cain listed the run copy"
+  note "the feed's files, users and options are as the design says; the uploader's check passed on root's pinned copy"
+  ;;
+signin-restart)
+  # His sign-in kept across a restart (Cain 0.27.2). His session started exactly as the run script
+  # starts it (its own start_session: as-cain, tmux, session.sh), with a stand-in for Claude Code that
+  # keeps a sign-in as Claude Code does (stub-claude), signed in the way the Cain page's box signs him
+  # in (keys typed into his session as his user), then restarted: it must start signed in, not asking
+  # for a sign-in. Then the folder made root's, as a sign-in that wasn't kept leaves it: lock.sh data
+  # (every start) makes it his again before his session starts.
+  app_start
+  install -m 0755 /t/stub-claude /usr/local/bin/claude   # this throwaway container's only
+  RUNF=/etc/services.d/cain/run
+  OPT=/opt/cain; SOCK_TMUX=/run/cain/tmux/cain.sock; mode=own
+  eval "$(sed -n '/^start_session() {/,/^}/p' "$RUNF")"
+  declare -F start_session >/dev/null || fail "the run script's start_session wasn't found"
+  CRED="$(sed -n 's/^  CRED=\(\/data\/cain\/[^ ]*\)$/\1/p' "$RUNF")"
+  [ -n "$CRED" ] || fail "the run script's sign-in file wasn't found"
+  screen() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" capture-pane -p -J -t cain -S -400 2>/dev/null; }
+  # A sign-in asked for: the stand-in's (Claude Code's) "Not logged in" on his screen now.
+  login_needed() { screen | grep -qF "Not logged in · Please run /login"; }
+  # The start's log line, as the run script runs it (as him): his folder, the file readable, no token.
+  facts() { timeout 20 "$OPT/as-cain" bun "$OPT/c1/signin-facts.ts" 2>&1 | head -n 1; }
+  says() { screen | grep -qF "$1"; }
+  type_in() { timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" send-keys -t cain -l "$1" && sleep 0.3 \
+    && timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" send-keys -t cain Enter; }
+  # No sign-in yet: his session asks for one, and his session's config folder is the one
+  # whose sign-in file the run script checks.
+  said="$(facts)"; printf '%s\n' "$said" | grep -qF "config folder $(dirname "$CRED") (HOME/.claude, CLAUDE_CONFIG_DIR unset); no sign-in file there" \
+    || fail "the start's line before any sign-in: $said"
+  start_session || fail "his session didn't start"
+  waitfor 20 "no sign-in yet, and his session didn't ask for one: $(screen | tail -n 5 | tr '\n' ' ')" login_needed
+  says "[stand-in] config folder $(dirname "$CRED")" || fail "his session's config folder isn't $(dirname "$CRED"): $(screen | head -n 3 | tr '\n' ' ')"
+  type_in /login || fail "couldn't type into his session"
+  waitfor 20 "the sign-in wasn't saved: $(screen | tail -n 3 | tr '\n' ' ')" says "Login successful"
+  ! says "kept in memory only" || fail "the sign-in was kept in memory only"
+  [ "$(modes "$CRED")" = "cain:cain 600" ] || fail "the saved sign-in is $(modes "$CRED"), not cain:cain 600"
+  said="$(facts)"; printf '%s\n' "$said" | grep -qF "sign-in file readable as cain; access expires" || fail "the start's line after a sign-in: $said"
+  ! printf '%s\n' "$said" | grep -q "stand-in-token" || fail "the start's line printed the token"
+  # The restart: lock.sh data, then his session again. It starts signed in.
+  "$OPT/c1/lock.sh" data >/dev/null 2>&1 || fail "lock.sh data, at the restart"
+  start_session || fail "his session didn't start again"
+  waitfor 20 "the restart didn't start signed in: $(screen | tail -n 5 | tr '\n' ' ')" says "signed in from the saved sign-in"
+  ! login_needed || fail "the restart asked for a sign-in although one was saved"
+  # The folder no longer his (root's, 0700): without the start's step, a restart asks again and a
+  # sign-in isn't kept (the test can see the failure it guards against).
+  chown root:root /data/cain/.claude && chmod 0700 /data/cain/.claude || fail "couldn't make the folder root's"
+  start_session || fail "his session didn't start (folder root's)"
+  waitfor 20 "with the folder root's, the stand-in didn't ask for a sign-in (the test can't see the failure)" login_needed
+  type_in /login; waitfor 20 "no answer to /login (folder root's)" says "kept in memory only"
+  # The start's step: lock.sh data makes it his again, says so, and the restart starts signed in.
+  said="$("$OPT/c1/lock.sh" data 2>&1)" || fail "lock.sh data, folder root's"
+  printf '%s\n' "$said" | grep -q "his Claude folder: /data/cain/.claude was root:root 0700: made his own" || fail "lock.sh data didn't say it made his folder his: $said"
+  [ "$(modes /data/cain/.claude)" = "cain:cain 700" ] || fail "his Claude folder is $(modes /data/cain/.claude) after lock.sh data"
+  [ "$(modes "$CRED")" = "cain:cain 600" ] || fail "the saved sign-in is $(modes "$CRED") after lock.sh data"
+  start_session || fail "his session didn't start (folder his again)"
+  waitfor 20 "the restart after the folder was made his didn't start signed in: $(screen | tail -n 5 | tr '\n' ' ')" says "signed in from the saved sign-in"
+  ! login_needed || fail "the restart asked for a sign-in although one was saved"
+  before="$(stat -c %Y.%i "$CRED")"; sleep 1.1
+  type_in /login; waitfor 20 "a new sign-in wasn't saved" says "Login successful"
+  ! says "kept in memory only" || fail "a new sign-in was kept in memory only after the folder was made his"
+  [ "$(stat -c %Y.%i "$CRED")" != "$before" ] || fail "a new sign-in didn't change the saved one"
+  # The restart through the run script's own start step, start_his_session (review round 1), with the
+  # functions it calls taken from the run script as they are; only the App's log (bashio), the keeper's
+  # check after a start (verdict_probe) and the probe's notice are stood in for. Its sign-in facts step
+  # answers in time (the real signin-facts.ts), then never answers (a stand-in, stopped at 1 second):
+  # his session starts both times, the log has the facts line or the fixed warning, and no temporary
+  # file is left.
+  fn_of() { awk -v n="$1() {" 'index($0, n) == 1 { p = 1; print; if ($0 !~ /\{[[:space:]]*$/) exit; next } p { print; if ($0 ~ /^}/) exit }' "$RUNF"; }
+  for fn in unchecked last_code session_gone his_procs end_his_session fail_closed session_up start_his_session; do
+    body="$(fn_of "$fn")"; [ -n "$body" ] || fail "the run script's $fn wasn't found"
+    eval "$body"
+  done
+  SESSION_CHECKED=/run/cain/session-checked; TMUX_CMD="$OPT/as-cain tmux -S $SOCK_TMUX"; export PROBE_NOTICE=/bin/true
+  APPLOG="$(mktemp)"
+  bashio::log.info() { printf 'INFO %s\n' "$*" >> "$APPLOG"; }
+  bashio::log.warning() { printf 'WARN %s\n' "$*" >> "$APPLOG"; }
+  bashio::log.error() { printf 'ERROR %s\n' "$*" >> "$APPLOG"; }
+  verdict_probe() { :; }
+  up() { timeout 10 $TMUX_CMD -u has-session -t cain 2>/dev/null; }
+  restart() {   # restart <facts bound in seconds>: start_his_session as the run script calls it
+    local tdir rc=0; tdir="$(mktemp -d)"; : > "$APPLOG"
+    ( export TMPDIR="$tdir" SIGNIN_FACTS_TIMEOUT_S="$1"; start_his_session ) >/dev/null 2>&1 || rc=$?
+    [ "$rc" = 0 ] || fail "start_his_session returned $rc: $(tr '\n' ' ' < "$APPLOG")"
+    [ -z "$(ls -A "$tdir")" ] || fail "start_his_session left a temporary file: $(ls -A "$tdir" | tr '\n' ' ')"
+    rmdir "$tdir"
+    up || fail "his session isn't up after start_his_session: $(tr '\n' ' ' < "$APPLOG")"
+    grep -qx "INFO Cain is running" "$APPLOG" || fail "start_his_session didn't say Cain is running: $(tr '\n' ' ' < "$APPLOG")"
+  }
+  restart 20
+  grep -q "^INFO \[cain\] his sign-in at this start: config folder /data/cain/.claude (HOME/.claude, CLAUDE_CONFIG_DIR unset); sign-in file readable as cain; access expires" "$APPLOG" \
+    || fail "start_his_session's facts line: $(tr '\n' ' ' < "$APPLOG")"
+  ! grep -q "stand-in-token" "$APPLOG" || fail "start_his_session logged the token"
+  waitfor 20 "start_his_session didn't start signed in: $(screen | tail -n 5 | tr '\n' ' ')" says "signed in from the saved sign-in"
+  cp -p "$OPT/c1/signin-facts.ts" /root/signin-facts.ts.kept || fail "couldn't keep signin-facts.ts"
+  printf '%s\n' 'await new Promise(() => setInterval(() => {}, 1000));' > "$OPT/c1/signin-facts.ts"
+  t0=$(date +%s)
+  restart 1
+  cat /root/signin-facts.ts.kept > "$OPT/c1/signin-facts.ts" && rm -f /root/signin-facts.ts.kept || fail "couldn't put signin-facts.ts back"
+  grep -qx "WARN \[cain\] his sign-in at this start: the sign-in facts step failed (exit 124); his session starts anyway" "$APPLOG" \
+    || fail "start_his_session's warning for a facts step that never answered: $(tr '\n' ' ' < "$APPLOG")"
+  ! grep -q "his sign-in at this start: config folder" "$APPLOG" || fail "a facts line was logged although the step never answered"
+  [ $(( $(date +%s) - t0 )) -lt 30 ] || fail "start_his_session took $(( $(date +%s) - t0 ))s with a facts step that never answered"
+  waitfor 20 "start_his_session didn't start signed in (facts step stopped): $(screen | tail -n 5 | tr '\n' ' ')" says "signed in from the saved sign-in"
+  # A link or a second name of his never lends him a file of root's.
+  timeout 10 "$OPT/as-cain" tmux -u -S "$SOCK_TMUX" kill-session -t cain 2>/dev/null || true
+  printf 'root-only\n' > /data/link-target-test && chmod 0600 /data/link-target-test
+  rm -f "$CRED" && ln -s /data/link-target-test "$CRED" && chown -h cain:cain "$CRED"
+  said="$("$OPT/c1/lock.sh" data 2>&1)" || fail "lock.sh data, sign-in file a link"
+  [ "$(modes /data/link-target-test)" = "root:root 600" ] || fail "a link in his folder lent him a file of root's"
+  printf '%s\n' "$said" | grep -qF "[c1] his Claude folder: $CRED is a link: left as it is" || fail "lock.sh data didn't say it left the link: $said"
+  rm -f /data/link-target-test "$CRED"
+  # His folder itself a link to a folder of root's (review round 1): the folder it points to stays
+  # root:root 0700, and the log says the link was left as it is.
+  mv /data/cain/.claude /data/cain/.claude.kept || fail "couldn't move his folder aside"
+  install -d -m 0700 -o root -g root /data/root-folder-test
+  ln -s /data/root-folder-test /data/cain/.claude && chown -h cain:cain /data/cain/.claude || fail "couldn't make his folder a link"
+  said="$("$OPT/c1/lock.sh" data 2>&1)" || fail "lock.sh data, his folder a link"
+  [ "$(modes /data/root-folder-test)" = "root:root 700" ] || fail "a link for his folder lent him a folder of root's: $(modes /data/root-folder-test)"
+  printf '%s\n' "$said" | grep -qF "[c1] his Claude folder: /data/cain/.claude isn't a folder (a link or a file): left as it is" || fail "lock.sh data didn't say it left his folder's link: $said"
+  rm -f /data/cain/.claude && rm -rf /data/root-folder-test && mv /data/cain/.claude.kept /data/cain/.claude || fail "couldn't put his folder back"
+  # A sign-in file another user owns (neither his nor root's) is left as it is, and said so.
+  printf 'not his\n' > "$CRED" && chown 1234:1234 "$CRED" && chmod 0644 "$CRED" || fail "couldn't make another user's file"
+  said="$("$OPT/c1/lock.sh" data 2>&1)" || fail "lock.sh data, another user's sign-in file"
+  [ "$(stat -c '%u:%g %a' "$CRED")" = "1234:1234 644" ] || fail "another user's file was changed: $(stat -c '%u:%g %a' "$CRED")"
+  printf '%s\n' "$said" | grep -qF "[c1] his Claude folder: $CRED belongs to uid 1234:gid 1234, neither his nor root's: left as it is" || fail "lock.sh data didn't say it left another user's file: $said"
+  rm -f "$CRED"
+  # The start's bounded step with this image's own timeout and bun (Cain 0.27.2): lock.sh's own
+  # lines, with a stand-in check that never ends (stopped: 124) and one that ignores the stop (killed: 137).
+  timeout --version 2>/dev/null | head -n 1 | grep -q coreutils || fail "the image's timeout isn't coreutils': $(timeout --version 2>&1 | head -n 1)"
+  block="$(sed -n '/^  if \[ -d "\$D\/cain" \] && \[ ! -L "\$D\/cain" \]; then$/,/^  fi$/p' "$OPT/c1/lock.sh")"
+  printf '%s\n' "$block" | grep -q 'timeout -k 2' || fail "lock.sh's bounded step wasn't found"
+  for want in "124:await new Promise(() => setInterval(() => {}, 1000));" "137:process.on(\"SIGTERM\", () => {}); await new Promise(() => setInterval(() => {}, 1000));"; do
+    sopt="$(mktemp -d)"; sdata="$(mktemp -d)"; mkdir -p "$sopt/c1" "$sdata/cain"
+    printf '%s\n' "${want#*:}" > "$sopt/c1/claude-home.ts"
+    t0=$(date +%s)
+    said="$(OPT="$sopt" D="$sdata" CLAUDE_HOME_TIMEOUT_S=1 bash -c "$block"$'\necho the start goes on' 2>&1)" || fail "the bounded step stopped the start: $said"
+    [ $(( $(date +%s) - t0 )) -lt 10 ] || fail "the bounded step took $(( $(date +%s) - t0 ))s"
+    printf '%s\n' "$said" | grep -qF "ran past 1 seconds and was stopped (exit ${want%%:*})" || fail "the bounded step's line (want exit ${want%%:*}): $said"
+    printf '%s\n' "$said" | grep -qF "the start goes on" || fail "the start didn't go on: $said"
+    rm -rf "$sopt" "$sdata"
+  done
+  note "a sign-in typed into his session as the Cain page types it was saved where the run script reads it, and a restart started signed in, also after his folder had been root's"
+  ;;
+*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card|surface-feed|signin-restart" ;;
 esac

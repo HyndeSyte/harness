@@ -6,7 +6,10 @@
 // very head, with what the reviewers read. Cain's line
 // says what Dane will notice, on one line, and can't carry evidence (the ship words rule) or a
 // record code. Anything going wrong while the new lines are built gives the card as it was.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+// Room for a busy CI runner: these tests run real processes, and the image test builds beside them, so one that
+// takes 3 to 4.6 s alone can pass bun's 5 s default (one took 5.2 s). 30 seconds is room, not a wait.
+setDefaultTimeout(30_000);
 import { CODES_WHY, SHIP_WORDS_WHY } from "../rootfs/opt/cain/gate/cain";
 import { CHECKS_PASSED, CHECKS_RUNNING, CHECKS_UNREAD, IN_MAIN, MERGED_UNREAD, NO_REVIEW, REVIEW_READ, unlabeled } from "../rootfs/opt/cain/link/core";
 import { GATE_RECORD_FORMAT, watchAccepted, watchFile } from "../rootfs/opt/cain/link/merge";

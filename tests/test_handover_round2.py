@@ -60,7 +60,7 @@ def test_tonights_add_then_removal_replayed_ends_with_the_block_gone_and_true_re
     out = m.tells("add the school drop-off at 8 today", ask(ADD_DROP))
     assert out["status"] == "waiting for his tap" and set(m.gmail.events) == before
     card = m.seen()[-1]
-    assert "Already on your Gmail calendar at that time: “Busy (school drop-off)”, today, 8:00 to 8:45" in card
+    assert "an event like it is already at that time" in card     # 0.24.7: one short warning line
     assert "Add anyway" in m.labels() and "Leave it" in m.labels() and "Approve" not in m.labels()
     m.tap("Leave it")
     assert "Left as it is. Nothing was added." in m.seen()[-1] or any(
@@ -82,8 +82,11 @@ def test_a_removal_card_names_the_event_it_binds_to(m):
     assert out["status"] == "waiting for his tap"
     uid = m.blocks["drop"][1]
     line = m.seen()[-1]
-    assert "the Gmail event “Busy (school drop-off)”, 8:00 AM Wed Nov 11" in line
-    assert f"id ending {uid[-6:]}" in line
+    # 0.24.7: the card says it in one line; the events it binds to (by id) are kept for the run.
+    assert "Take off today's 8:00 drop-off" in line
+    pid = m.ledger.db.execute("SELECT id FROM proposals WHERE state='proposed'").fetchone()[0]
+    bound = m.c.calendar_change.bound_of(pid)["bound"]
+    assert [b["title"] for b in bound] == ["Busy (school drop-off)"] and bound[0]["series"].endswith(uid[-6:])
 
 
 def test_a_removal_never_takes_off_another_event_than_the_card_named(m):
@@ -157,8 +160,7 @@ def test_an_old_named_message_followed_by_a_correction_gets_a_card_never_an_appl
     out = m.handover(paired=OWNER, message=first)
     assert out["status"] == "waiting for his tap" and m.block_state("drop") == "confirmed"
     card = m.seen()[-1]
-    assert "Your message: “not doing the 8:00 drop-off today” (sent just now)" in card
-    assert "You sent 1 message after this." in card and "an earlier message of yours" in card
+    assert "You said: “not doing the 8:00 drop-off today”" in card and "an earlier message of yours" in card
     nothing_he_shouldnt_see(m, out)
 
 
@@ -179,7 +181,7 @@ def test_a_stale_button_after_a_rerun_is_refused(m):
     assert len(m.claude.calls) == 2 and again["status"] == "waiting for his tap"
     new = card_with(m, "Approve")
     assert new != old and m.link.cards[old]["rows"] == []        # the old card's buttons came off
-    assert "Replaces the earlier card." in m.seen()[-1]
+    assert "replaces the earlier card" in m.seen()[-1].lower()
     # Its stale tap, as Discord would still deliver it from a client that hadn't redrawn.
     nonce = m.ledger.db.execute("SELECT nonce FROM approvals a JOIN proposals p ON p.id=a.proposal_id"
                                 " WHERE p.state='superseded'").fetchone()[0]
@@ -200,8 +202,8 @@ def test_a_date_from_cains_suggestion_is_marked_from_cain_and_forces_a_tap(m):
     out = m.handover(paired=OWNER, suggestion="Field trip Fri Nov 13, 9 AM to 2 PM, from the school's email.")
     assert out["status"] == "waiting for his tap"
     card = m.seen()[-1]
-    assert "date Fri Nov 13 (from Cain)" in card and "time 9:00 AM (from Cain)" in card
-    assert "event Field trip;" in card and "event Field trip (from Cain)" not in card
+    # 0.24.7: the card is the change in one line and one warning: that it rests on Cain's suggestion.
+    assert "Add Field trip, Friday, 9:00 to 2:00 (Family)" in card and "Cain suggested" in card
 
 
 def test_which_fields_are_his_own():

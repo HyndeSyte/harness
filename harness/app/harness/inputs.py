@@ -44,7 +44,7 @@ from .ledger import NEEDS_HIM, Ledger, iso, told
 
 log = logging.getLogger("harness.inputs")
 
-MAIL, FAMILY, GOOGLE, MEANING = "mail", "family", "google", "meaning"
+MAIL, FAMILY, GOOGLE, MEANING, MAIL_JUDGE = "mail", "family", "google", "meaning", "mail_judge"
 FEED = "calendar:"                    # one per calendar address: calendar:<feed id>
 OK, REFUSED, WEB, DENIED, UNREACHABLE = "ok", "refused", "web", "denied", "unreachable"
 AFTER = timedelta(hours=6)            # anything else: told once a failure is seen this long after the first
@@ -99,6 +99,10 @@ SPECS = {
         "Harness can't sort Family events", "No Family event has been sorted",
         "Blocks on your Gmail calendar for new or changed Family events wait until it works.",
         "Sorting Family events"),
+    MAIL_JUDGE: Spec(
+        "Harness can't run the mail trial", "No email has been judged",
+        "The read-only trial of what your email asks of you isn't collecting anything. Nothing else is "
+        "affected.", "Mail trial"),
 }
 FEED_SPEC = Spec("Harness can't read one of your calendars", "The calendar {label} hasn't been read",
                  "Its events may be out of date in the digest, and in copies and blocks made from it.",

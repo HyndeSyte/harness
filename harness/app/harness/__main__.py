@@ -17,8 +17,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import caldav, drive, family, family_rules, google_cal, meaning, meaning_live, policy
-from .calendar_change import CalendarChange, changes_from_options
+from . import caldav, drive, family, family_rules, google_cal, meaning, meaning_live, policy, sync_engine, sync_proof
+from .calendar_change import CalendarChange, app_build, changes_from_options
 from .calendar_feed import CalendarFeeds
 from .config import Config
 from .controller import Controller
@@ -26,7 +26,7 @@ from .discord_api import DiscordAPI, DiscordTransport
 from .cain_relay import CainLink
 from .discord_chat import LinkChat
 from .discord_keeper import DiscordKeeper, KeeperStore
-from . import commands, handover, inputs, scrub, watch
+from . import commands, handover, inputs, outward, report, scrub, watch
 from .engines import AnthropicEngine, OpenAIEngine
 from .family_add import FamilyAdd
 from .family_copy import AHEAD_DAYS, FamilyCopy, name_from_options
@@ -35,6 +35,7 @@ from .family_gmail import (FamilyGmail, cleanup_from_options, his_calendar_from_
                            school_address_from_options, school_from_options)
 from .ledger import Ledger, TransactionAborted
 from .mail_dates import MailDates, option_on as mail_option_on
+from .mail_judge import MailJudge, option_on as mail_judge_on, spec as mail_judge_spec
 from .mirror_shadow import read_days
 from .net import CalDavTransport, GoogleTransport, MapTransport, UrllibTransport
 from .setup_web import SetupApp, serve
@@ -85,6 +86,8 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         if os.path.exists(path + migrate.SWAP_MARKER):
             raise migrate.SwapRefused(f"a restore swap couldn't finish ({type(e).__name__})") from e
     ledger = Ledger(path)
+    # 0.29.0: what goes out is noted beside the ledger, apart from it (outward.py)
+    sent = outward.Record(os.path.join(data_dir, outward.NAME))
     transport = UrllibTransport()
     # Discord, through Cain: cards go to Cain's link, which shows them when Cain says;
     # taps come back to /press. The bot token reads his DM when Cain hands a request over.
@@ -101,6 +104,9 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     judge_engine = AnthropicEngine(policy.MODELS[policy.engine_for(meaning.PURPOSE)],
                                    lambda: vault.get("anthropic_api_key"), transport,
                                    effort=policy.MEANING_EFFORT)
+    # And for judging mail (mail_judge.py), with a short answer as its limit.
+    mail_engine = AnthropicEngine(mail_judge_spec(), lambda: vault.get("anthropic_api_key"), transport,
+                                  effort=policy.MEANING_EFFORT)
     status: dict = {}
     requests: queue.Queue = queue.Queue()
     # owner_user_id is a placeholder until pairing binds the real one.
@@ -110,6 +116,8 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     web = serve(SetupApp(vault, status, requests,
                          family=inbox if base.family_entity else None), port=port)
     executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="worker")
+    # The mail trial's own worker (mail_judge.py), kept here so it is shut down with the main executor (main()).
+    mail_judge_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mail-judge")
     # Copies to Family and blocks on Gmail need the feeds read well ahead; the
     # settings that decide it are read on every run.
     calendar = CalendarFeeds(ledger, transport, executor,
@@ -126,14 +134,17 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     listener = family.serve(inbox, port=family_port) if base.family_entity else None
     # What iCloud and Google answer, from any thread, for the watch on inputs (inputs.py).
     seen = inputs.Seen()
+    family_transport = CalDavTransport(lambda: caldav.host_of(vault.get("family_calendar_url")))
+    google_transport = GoogleTransport(google_cal.HOSTS)
+    family_transport.record = google_transport.record = sent
     client = caldav.FamilyCalDav(
-        CalDavTransport(lambda: caldav.host_of(vault.get("family_calendar_url"))),
+        family_transport,
         lambda: (vault.get("family_apple_id"), vault.get("family_app_password"),
                  vault.get("family_calendar_url")), seen=seen)
     adds = FamilyAdd(ledger, client, tz=base.timezone, policy_version=base.policy_version,
                      model=policy.MODELS[policy.engine_for("message")].model,
                      creds_stamp=vault.family_stamp)
-    google = google_cal.GoogleCalendar(GoogleTransport(google_cal.HOSTS),
+    google = google_cal.GoogleCalendar(google_transport,
                                        lambda: vault.get("google_service_key"), ledger.now, seen=seen)
     # Judges Family events (meaning.py): in shadow it only scores; with meaning_live on, its
     # judgments decide the Gmail blocks (meaning_live.py) and the old title rules stand aside.
@@ -149,13 +160,13 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     live = meaning_live.MeaningLive(ledger, judging, calendar, tz=base.timezone,
                                     on_fn=lambda: meaning_live.live_on(data_dir),
                                     name_fn=lambda: name_from_options(data_dir))
+    drives = drive.Drives(ledger, MapTransport(drive.HOSTS), lambda: school_address_from_options(data_dir),
+                          home_fn=lambda: home_from_options(data_dir))
     family_gmail = FamilyGmail(ledger, adds, calendar, google,
                                rules_fn=lambda: rules_from_options(data_dir),
                                school_fn=lambda: school_from_options(data_dir),
                                said_fn=lambda: family_rules.load(ledger),
-                               drives=drive.Drives(ledger, MapTransport(drive.HOSTS),
-                                                   lambda: school_address_from_options(data_dir),
-                                                   home_fn=lambda: home_from_options(data_dir)),
+                               drives=drives,
                                tz=base.timezone, live=live,
                                live_fn=lambda: meaning_live.live_on(data_dir),
                                own_days_fn=lambda: own_days_from_options(data_dir),
@@ -163,6 +174,15 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                cleanup_fn=lambda: cleanup_from_options(data_dir),
                                his_fn=lambda: his_calendar_from_options(data_dir),
                                samples_dir=data_dir)
+    # 0.28.0: the one sync, in shadow until its self-test on his calendars passes (sync_engine.py).
+    sync = sync_engine.SyncEngine(
+        ledger, google, client, tz=base.timezone, address_fn=family_gmail._address,
+        name_fn=lambda: name_from_options(data_dir), home_fn=lambda: home_from_options(data_dir),
+        school_fn=lambda: school_address_from_options(data_dir),
+        work_fn=lambda: sync_engine.work_from_options(data_dir),
+        option_fn=lambda: sync_engine.mode_from_options(data_dir), drives=drives, places=live.places,
+        notify=lambda text: controller.sync_notice(text), build_fn=app_build)
+    sync.proof = sync_proof.Proof(sync, build_fn=app_build)
     controller = Controller(ledger=ledger, vault=vault, api=chat, engines=engines,
                             executor=executor, base_config=base, status_box=status,
                             requests=requests, calendar=calendar,
@@ -182,7 +202,15 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                 writes_on=lambda: mail_option_on(data_dir), tz=base.timezone,
                                 family=client,
                                 budget_ok=lambda provider: controller._budget_ok(provider)),
-                            meaning=judging, meaning_live=live)
+                            meaning=judging, meaning_live=live, sync=sync,
+                            # What each email asks of him, in shadow (mail_judge.py): it reads and scores, and
+                            # changes no mail and no calendar. Off until the mail_judge option is on.
+                            mail_judge=MailJudge(
+                                ledger, mail_judge_executor,
+                                address=family_gmail._address,
+                                password=lambda: "".join((vault.get("gmail_app_password") or "").split()),
+                                engine_fn=lambda: mail_engine, on_fn=lambda: mail_judge_on(data_dir),
+                                tz=base.timezone, budget_ok=lambda provider: controller._budget_ok(provider)))
     # An input that stops is told: what only he can fix at once, anything else after six hours,
     # and the digest names each one down. Only what's set up is watched: mail once its password is
     # in (whatever the feeds say today), and the sorting of Family events only when its judgments
@@ -192,6 +220,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         inputs.FAMILY: client.configured,
         inputs.GOOGLE: google.configured,
         inputs.MEANING: lambda: meaning_live.live_on(data_dir),
+        inputs.MAIL_JUDGE: lambda: mail_judge_on(data_dir),      # the mail trial, while he has it on
     }, feeds=calendar.inputs, account=google.account)
     google.mine = family_gmail._address         # what Google says about his calendar, not another's
     store = KeeperStore(os.path.join(data_dir, "discord.json"))
@@ -205,10 +234,11 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     # and answered at once (not queued) while a restore is staged.
     controller.handovers = handover.Inbox(discord_token, wake=keeper.wake, journal=path + handover.TAP_JOURNAL,
                                           staged=lambda: migrate.restore_staged(path),
-                                          answer=chat.answer_callback)
+                                          answer=chat.answer_callback, site_result=chat.site_result)
     # Fifteenth round: across a restore (swapped in at this start, or staged at it) no tap written down before is
     # taken by itself; they're listed for him instead (Controller._replay_taps).
     controller.restored_at_start = bool(swapped.get("ok")) or migrate.restore_staged(path)
+    controller.outbox.record = controller.handovers.reporter.record = sent
     try:
         handover.serve(controller.handovers,
                        port=int(os.environ.get("HARNESS_HANDOVER_PORT", handover.PORT)))
@@ -327,6 +357,7 @@ def main() -> int:
     scrub_environment()
     os.umask(0o077)            # the ledger holds his words: owner-only files
     configure_logging()
+    report.count_errors()      # 0.29.0: error lines counted for GET /report
     log = logging.getLogger("harness")
     data_dir = os.environ.get("HARNESS_DATA", "/data")
     port = int(os.environ.get("HARNESS_PORT", "8099"))
@@ -379,6 +410,8 @@ def main() -> int:
     if listener is not None:
         listener.shutdown()
     controller.executor.shutdown(wait=False, cancel_futures=True)
+    if controller.mail_judge is not None:
+        controller.mail_judge.executor.shutdown(wait=False, cancel_futures=True)
     if controller.meaning is not None:
         controller.meaning.executor.shutdown(wait=False, cancel_futures=True)
     # Home Assistant's cold backup stops the add-on before copying /data;

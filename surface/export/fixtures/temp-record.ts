@@ -3,15 +3,26 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
-export function tempRecord(rows: string[]): string {
+// With lines, a state/surface.md holding them too (the plain lines, snapshot version 4); without, none,
+// so every open row is unwritten.
+export function tempRecord(rows: string[], lines?: string[]): string {
   const dir = mkdtempSync(join(tmpdir(), "surface-record-"));
   mkdirSync(join(dir, "state"), { recursive: true });
   const head =
     "| ID | Item | Who | Next step | Waits for | Done when | Since |\n|----|------|-----|-----------|-----------|-----------|-------|\n";
   writeFileSync(join(dir, "state", "PENDING.md"), "# Pending\n\n" + head + rows.join("\n") + "\n");
+  if (lines) writeFileSync(join(dir, "state", "surface.md"), "# Surface lines\n\n" + LINE_HEAD + lines.join("\n") + "\n");
   return dir;
+}
+
+export const LINE_HEAD =
+  "| Id | Area | Theme | Title | Status | Waits | Done | Move | Asked | Written |\n|----|------|-------|-------|--------|-------|------|------|-------|---------|\n";
+type LineCells = Partial<Record<"area" | "theme" | "title" | "status" | "waits" | "done" | "move" | "asked" | "written", string>>;
+// One plain line: the Id and the cells given, the rest a plain default.
+export function plainLine(id: string, o: LineCells = {}): string {
+  return `| ${id} | ${o.area ?? "home"} | ${o.theme ?? ""} | ${o.title ?? "Tidy the shed"} | ${o.status ?? "The shelves are drafted."} | ${o.waits ?? ""} | ${o.done ?? "Shelves are up."} | ${o.move ?? "cain"} | ${o.asked ?? ""} | ${o.written ?? "2026-12-01T10:00:00Z"} |`;
 }
 
 // The fixture record copied, without its rows that hold an unknown lower-case or uncased word (the
@@ -58,3 +69,18 @@ export function gitRecordFrom(src: string): string {
   return gitRecord(dir);
 }
 export { git as gitIn };
+
+// Tenth round (follow-up 4): a --put needs this machine's record of its last upload, or --first-upload
+// into an empty store. For tests that aren't about that rule: the record's own head written as the last
+// upload beside the key (the same commit counts as its own ancestor). Nothing for a folder that isn't a
+// git checkout.
+export function primeLastUpload(keyFile: string, record: string) {
+  let commit: string;
+  try {
+    commit = git(record, "rev-parse", "HEAD");
+  } catch {
+    return;
+  }
+  const seq = Number(git(record, "rev-list", "--count", commit));
+  writeFileSync(join(dirname(keyFile), "surface.last-upload.json"), JSON.stringify({ commit, seq, id: "0".repeat(64), at: new Date().toISOString() }) + "\n");
+}

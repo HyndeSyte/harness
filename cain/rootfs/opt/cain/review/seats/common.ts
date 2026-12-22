@@ -8,6 +8,7 @@ export type SeatInput = {
   selftest?: boolean;
 };
 export type SeatAnswer = Answer & {
+  auth_version?: string;   // the openai seat: the auth.json version the run started with (never its contents)
   model: string; cost_usd: number; tokens?: { input: number; output: number }; searches?: number;
 };
 export type SeatFn = (input: SeatInput) => Promise<SeatAnswer>;

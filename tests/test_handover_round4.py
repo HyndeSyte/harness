@@ -176,7 +176,7 @@ def test_a_duration_mismatch_is_his_decision_on_a_card(m):
     out = m.tells("add the dentist 3 to 5 today", ask(change("gmail", "add", "Dentist", dates="",
                                                            start=at(15).isoformat(), end=at(17).isoformat())))
     assert out["status"] == "waiting for his tap" and "Add anyway" in m.labels() and "Leave it" in m.labels()
-    assert "Already on your Gmail calendar at that time: “Dentist”, today, 3:00 to 4:00" in m.seen()[-1]
+    assert "this looks like a duplicate" in m.seen()[-1] and "1 other note" in m.seen()[-1]   # 0.24.7: one warning
     assert len(dentists(m)) == 1
 
 
@@ -194,7 +194,7 @@ def test_one_day_of_a_series_is_not_the_same_event_as_a_one_off(m):
                            "end": {"dateTime": at(16).isoformat(), "timeZone": TZ}}
     out = m.tells("add the dentist at 3 today", ask(DENTIST))
     assert out["status"] == "waiting for his tap" and "Leave it" in m.labels()
-    assert "3:00 to 4:00, repeating" in m.seen()[-1]
+    assert "an event like it is already at that time" in m.seen()[-1]   # 0.24.7: one short warning line
 
 
 # -- 4. the no-card paths behind a flag -------------------------------------------------------------
@@ -209,11 +209,15 @@ def test_after_install_his_fresh_words_come_on_a_normal_card(m):
 
 
 @pytest.mark.card_only
-def test_a_mail_date_he_sent_to_family_comes_on_a_card_until_the_smoke_test(m):
+@pytest.mark.cain_builds
+def test_a_mail_date_he_sent_to_family_goes_on_at_once_even_before_the_smoke_test(m):
+    """0.28.0: his Apply on the mail card is his choice, so it runs at once: never a second card for his Approve.
+    As shipped (cain_builds): part 7's fix runs a request with no card only once taps_off is on, which part 8 sets."""
     before = set(m.icloud.events)
     assert m.c._mail_to_family("Due: Field trip form", date(2026, 11, 13), None)
-    m.c.tick()
-    assert set(m.icloud.events) == before and "Approve" in m.labels()
+    for _ in range(3):
+        m.c.tick()
+    assert set(m.icloud.events) != before and "Approve" not in m.labels()
 
 
 @pytest.mark.card_only
@@ -268,7 +272,7 @@ def test_tonight_sent_between_midnight_and_four_is_left_open():
 def test_his_wednesday_sent_on_a_wednesday_comes_on_a_card(m):
     out = m.tells("dentist wednesday at 3", ask(DENTIST))    # the rig's today is a Wednesday
     assert out["status"] == "waiting for his tap" and not dentists(m)
-    assert "(not in your words)" in m.seen()[-1]
+    assert "isn't in your own words" in m.seen()[-1]          # 0.24.7: the one warning line says so
 
 
 # -- 2. the migration, keyed to the ledger's own schema version --------------------------------------
@@ -318,8 +322,8 @@ def _landed_dentist(monkeypatch, entry):
     by the link before this test's fake link existed."""
     import test_discord_keeper
     real_buttons = test_discord_keeper.FakeLink.buttons
-    monkeypatch.setattr(test_discord_keeper.FakeLink, "buttons", lambda self, card, rows: None
-                        if card not in self.cards else real_buttons(self, card, rows))
+    monkeypatch.setattr(test_discord_keeper.FakeLink, "buttons", lambda self, card, rows, role=None, ordinary=None: None
+                        if card not in self.cards else real_buttons(self, card, rows, role, ordinary))
     real = Morning.seed
 
     def seed(self):
@@ -501,7 +505,7 @@ def test_a_note_matching_several_cards_by_name_asks_which_one(m):
     m.tap("Card 1")
     m.c.outbox.flush()
     assert m.link.cards[first]["rows"] == [] and m.link.cards[second]["rows"]
-    new = [t for t in m.seen() if "Replaces the earlier card." in t]
+    new = [t for t in m.seen() if "replaces the earlier card" in t.lower()]
     assert new and "4:00" in new[-1] and m.seen()[-1] == "The correction is on a new card. That card is off."
     m.tap("Approve")
     assert [e["start"]["dateTime"] for e in dentists(m)] == [at(16).isoformat()]
@@ -525,7 +529,7 @@ def test_a_note_matching_exactly_one_card_by_name_replaces_only_it(m):
     m.handover(paired=OWNER, message=mid, suggestion="He means the dentist at 4.")
     m.c.outbox.flush()
     assert m.link.cards[first]["rows"] == [] and m.link.cards[second]["rows"]
-    assert "Replaces the earlier card." in m.seen()[-1]
+    assert "replaces the earlier card" in m.seen()[-1].lower()
 
 
 def test_a_note_that_speaks_to_none_of_the_open_cards_makes_their_approve_ask_once_more(m):
@@ -555,7 +559,7 @@ def test_a_note_on_a_request_whose_cards_were_all_declined_runs_it_again(m):
     m.claude.script = [ask(change("gmail", "add", "Dentist", dates="", start=at(16).isoformat(), end=at(17).isoformat()))]
     out = m.handover(paired=OWNER, message=mid, suggestion="He meant the dentist at 4, not 3.")
     assert out["status"] == "waiting for his tap" and "Approve" in m.labels()
-    assert "Your message: “add the dentist at 3 today”" in m.seen()[-1]      # its provenance kept
+    assert "You said: “add the dentist at 3 today”" in m.seen()[-1]      # its provenance kept, 8 words at most
     m.tap("Approve")
     assert [e["start"]["dateTime"] for e in dentists(m)] == [at(16).isoformat()]
 
@@ -593,7 +597,7 @@ def test_the_claim_records_his_newest_message_and_the_dm_is_read_again_after_the
     job = m.ledger.db.execute("SELECT job_id FROM proposals WHERE state='proposed'").fetchone()[0]
     assert m.ledger.get_meta(f"job_parent:{job}") == root
     assert "read as a correction of that change" in m.seen()[-1]
-    assert "Your message: “make it 4 actually”" in m.seen()[-1]
+    assert "You said: “make it 4 actually”" in m.seen()[-1]
 
 
 def _his_message_timed(m, *, stamp_ago, id_ago):

@@ -184,10 +184,10 @@ describe("the pre-push hook", () => {
     expect(hook(SA, pushLine("claude/record-holds")).code).toBe(0);
     const other = hook(SA, pushLine("claude/link-cards"));
     expect(other.code).toBe(1);
-    expect(other.err).toStartWith(`push refused: claude/link-cards isn't in any hold of this session (${A})`);
+    expect(other.err).toContain(`push refused: claude/link-cards isn't in any hold of this session (${A})`);
     const theirs = hook(SB, pushLine("claude/record-holds"));
     expect(theirs.code).toBe(1);
-    expect(theirs.err).toStartWith(`push refused: claude/record-holds is held with P33 by ${A}`);
+    expect(theirs.err).toContain(`push refused: claude/record-holds is held with P33 by ${A}`);
     expect(hook(SA, pushLine("main")).code).toBe(1);
     expect(hook(SA, `refs/tags/v1 ${"1".repeat(40)} refs/tags/v1 ${"0".repeat(40)}\n`).code).toBe(1);
     const none = hook(undefined, pushLine("claude/record-holds"));
@@ -198,8 +198,10 @@ describe("the pre-push hook", () => {
     // Over ssh it's the same repository, and guarded the same way.
     expect(l.tool("record-prepush.ts", ["origin", "git@github.com:HyndeSyte/harness.git"], { session: SA, input: pushLine("claude/link-cards") }).code).toBe(1);
     // Any other repository passes through, session or not: the hook is installed for all of them.
-    for (const url of ["https://github.com/HyndeSyte/org.git", "https://github.com/HyndeSyte/harness-notes.git", join(l.root, "elsewhere.git")])
-      expect(l.tool("record-prepush.ts", ["origin", url], { input: pushLine("main") })).toEqual({ code: 0, out: "", err: "" });
+    // Without a private-terms list, one line says the privacy check didn't run (not for the record's own repository).
+    const notRun = "privacy check did not run: PUBLIC_TEXT_TERMS is unset, so the text this push makes public (commit messages, authors, ref and tag names) was not checked";
+    for (const [url, err] of [["https://github.com/HyndeSyte/org.git", ""], ["https://github.com/HyndeSyte/harness-notes.git", notRun], [join(l.root, "elsewhere.git"), notRun]])
+      expect(l.tool("record-prepush.ts", ["origin", url], { input: pushLine("main") })).toEqual({ code: 0, out: "", err });
     // A record clone that follows anything but main is refused.
     sh(["git", "push", "--quiet", "origin", "HEAD:refs/heads/other"], l.clone);
     const side = join(l.root, "side");

@@ -65,6 +65,8 @@
       "mcp__claude_ai_Microsoft_365__sharepoint_rename_item",
       "mcp__claude_ai_Microsoft_365__sharepoint_delete_item",
       "mcp__claude_ai_Microsoft_365__teams_create_chat",
+      "Edit(//data/cain/plan-usage.json)",
+      "Edit(//data/cain/plan-usage.json.*)",
       "Read(//data/options.json)",
       "Read(//data/link/**)",
       "Edit(//data/link/**)",
@@ -100,6 +102,7 @@
   "syncClaudeAiPlugins": false,
   "skillOverrides": { "auto-mode-setup": "off" },
   "promptSuggestionEnabled": false,
+  "statusLine": { "type": "command", "command": "/usr/local/bin/bun /opt/cain/statusline.ts" },
   "hooks": {
     "PreToolUse": [
       {

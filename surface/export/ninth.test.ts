@@ -13,6 +13,7 @@ import { signedBytes } from "../shared/canonical";
 import { snapshotId } from "../shared/snapshot";
 import {
   buildSnapshot,
+  buildSnapshotV3,
   capitalProblem,
   gateForSigning,
   inputsProblem,
@@ -23,7 +24,7 @@ import {
   uncommitted,
 } from "./lib";
 import { APPROVAL_MAX_AGE_MS, lastUploadFile, main, type IO } from "./index";
-import { gitIn, gitRecordFrom } from "./fixtures/temp-record";
+import { gitIn, gitRecordFrom, primeLastUpload } from "./fixtures/temp-record";
 
 const FIX = join(import.meta.dir, "fixtures");
 const TERMS = join(FIX, "private-terms.txt");
@@ -68,6 +69,8 @@ async function setup() {
   const keyDir = mkdtempSync(join(tmpdir(), "surface-ninth-key-"));
   await capture(() => main(["--keygen", keyDir]));
   const record = gitRecordFrom(join(FIX, "synthetic"));
+  // This machine's record of an earlier upload (tenth round: without one, a --put needs --first-upload).
+  primeLastUpload(join(keyDir, "surface.key"), record);
   const base = ["--record", record, "--private-terms", TERMS, "--config", CONFIG, "--key", join(keyDir, "surface.key")];
   const approve = async (io?: IO) => {
     const report = join(mkdtempSync(join(tmpdir(), "surface-ninth-report-")), "report.txt");
@@ -96,7 +99,7 @@ function pushFromAnotherCheckout(record: string, edit: (text: string) => string)
 // A plain gated snapshot of the synthetic record whose one thread's field is replaced (the caller's
 // object is never trusted: the signer checks it on its own).
 function withField(field: "title" | "step" | "outcome" | "waits_for", value: string) {
-  const s = buildSnapshot(join(FIX, "synthetic"), policy, new Date("2026-11-18T12:00:00Z")).snapshot;
+  const s = buildSnapshotV3(join(FIX, "synthetic"), policy, new Date("2026-11-18T12:00:00Z")).snapshot;
   return { ...s, threads: s.threads.map((t, i) => (i === 1 ? { ...t, [field]: value } : t)) };
 }
 
@@ -158,7 +161,8 @@ describe("ninth round, item 2: every input that shapes the signed output is comm
     gitIn(repo, "init", "-q");
     cpSync(CONFIG, join(repo, "exporter.json"));
     cpSync(TERMS, join(repo, "terms.txt"));
-    expect(inputsProblem({ config: join(repo, "exporter.json") })).toMatch(/the config file has changes not committed/);
+    // Tenth round: an untracked file is named as that, before its status is read.
+    expect(inputsProblem({ config: join(repo, "exporter.json") })).toMatch(/the config file (has changes not committed|is not tracked by git)/);
     gitIn(repo, "add", "-A");
     gitIn(repo, "commit", "-qm", "policy");
     expect(inputsProblem({ config: join(repo, "exporter.json"), terms: join(repo, "terms.txt") })).toBeNull();
@@ -219,7 +223,10 @@ describe("ninth round, item 3: the approved bytes", () => {
     expect(w.puts.length + w.gets()).toBe(0);
     // The file changed after approval: its digest no longer matches.
     const b = await t.approve();
-    writeFileSync(b.file, readFileSync(b.file, "utf8").replace("Read it in the app soon", "Read it in the app now"));
+    // (version 4: the text is the plain line's, state/surface.md, which the open row's edit left alone)
+    const was = readFileSync(b.file, "utf8");
+    expect(was).toContain("Read it in the app.");
+    writeFileSync(b.file, was.replace("Read it in the app.", "Read it in the app now."));
     const r2 = await t.put(b.flags, { fetch: w.fetch });
     expect(r2.code).toBe(2);
     expect(r2.err).toMatch(/SHA-256 is not the --approve digest/);
@@ -263,7 +270,9 @@ describe("ninth round, item 4: the export inputs come from the commit's tree", (
       env: {},
       afterRevision: () => {
         writeFileSync(p, readFileSync(p, "utf8").replace("A second synthetic row.", "An edited row."));
-        writeFileSync(join(t.record, "state", "holds.json"), JSON.stringify({ S1: { job: "a-job" } }));
+        const lines = join(t.record, "state", "surface.md");
+        writeFileSync(lines, readFileSync(lines, "utf8").replace("A second placeholder", "An edited line"));
+        writeFileSync(join(t.record, "state", "holds.json"), JSON.stringify({ S1: { taken: "2026-11-30T00:00:00Z" } }));
         gitIn(t.record, "add", "-A");
         gitIn(t.record, "commit", "-qm", "an edit during the export");
         gitIn(t.record, "push", "-q");
@@ -274,12 +283,12 @@ describe("ninth round, item 4: the export inputs come from the commit's tree", (
     const s = JSON.parse(readFileSync(out, "utf8"));
     expect(s.revision).toEqual(before);
     // The bytes are the resolved commit's: neither the edit nor the hold is in them.
-    expect(s.threads.map((x: { title: string }) => x.title)).toContain("A second synthetic row.");
+    expect(s.items.map((x: { title: string }) => x.title)).toContain("A second placeholder");
     expect(JSON.stringify(s)).not.toContain("edited");
-    expect(s.threads.find((x: { id: string }) => x.id === "S1").who).toBe("the assistant");
+    expect(s.items.find((x: { id: string }) => x.id === "S1").last_moved).toBe("2026-11-18T00:00:00.000Z");
     // And they are exactly what that commit's tree gives.
     const fromTree = buildSnapshot(t.record, policy, new Date(s.made_at), before, treeSource(t.record, before.commit)).snapshot;
-    expect(fromTree.threads).toEqual(s.threads);
+    expect(fromTree.items).toEqual(s.items);
   });
   test("treeSource reads the open list, the holds and the notes from the commit, not the checkout", () => {
     const record = gitRecordFrom(join(FIX, "record"));

@@ -31,6 +31,20 @@ family (who sent it, not what it's about), the card offers Family and Skip, neve
 the calendar_changes option off, there's no Add button: one line says why. Mail is quoted to the
 model as data, never instructions, and never changes a calendar without his tap.
 
+What's already on his calendars gets no card (0.28.10): before a Family card goes out, on his Apply (a tap or a
+plain yes in words) and while a card is live, his Gmail calendar and Family are read. The check has three answers:
+present (an event matches), absent (both read, nothing matches) and unknown (a read failed, or there's nothing to
+compare). Only absent sends a card or adds; unknown changes nothing and the card stays up. A timed date matches an
+event starting within 15 minutes, an untimed one an all-day event that day, each only when the date's name words and
+the event title's are the same set (his own "<name> - " prefix left out); the row's own note and Harness's blocks
+never count. Review round 2: nothing to compare with for good (no Gmail set up, no address, no Family client, no name
+words) counts as absent and the card says so on its own line (CANT_COMPARE); a read that keeps failing holds a card
+at most an hour from when it was first due, then it goes out with that line. A word decision counts only on the
+date's live card. Present: nothing is added, the card's buttons come off, and one line names the event and its calendar. A
+card never guesses whose a date is. His reply that it's his own ("it's for me") is his Leave it: nothing is added
+anywhere. Any other reply to a live card changes nothing. Every decision is one conditional change of the row's
+state, so only one of a tap, a reply and the stale check acts.
+
 Google's own email about a failed run of the work holds script becomes a digest line.
 
 Kinds of mail he has said no to are skipped by name before anything reaches the engine (0.24.0,
@@ -56,7 +70,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import choices, drive, google_cal, policy, render
+from . import choices, drive, google_cal, imip, policy, render
 from .engines import CallOutcome, call_with_retries
 from .ledger import Ledger, iso
 
@@ -102,6 +116,15 @@ SKIP_KINDS = (
      "subject": SAVE_MARKERS + ["last day to manage", "manage your delivery", "manage your upcoming delivery",
                                 "delivery date has changed"],
      "unless": ["return", "returns"]},
+    # USDA's GovDelivery list for farm programs (FSA enrollment reminders, state newsletters): bulk mail he
+    # said isn't for his calendar. "address" is a whole sender address, matched exactly against the parsed
+    # From address (0.28.8): a longer local part, a longer domain, or the address quoted in a display name
+    # is another sender. "any_subject" says outright that the sender alone decides (0.28.8; it was an empty
+    # subject word, which only worked because "" is in every string). Both are for built-in kinds only:
+    # mail_skip.json doesn't know them. A person at a county office (someone@usda.gov) still goes through.
+    {"name": "USDA farm program mail",
+     "address": ["usdafarmers@public.govdelivery.com"],
+     "any_subject": True},
 )
 SKIP_FIELDS = ("from", "subject", "unless")
 SKIPPED_META = "mail_skipped"         # {"count", "recent": [{"sender", "subject", "rule"}]}: the status page's
@@ -192,6 +215,8 @@ _GENERIC = frozenset({"pay", "bill", "due", "payment", "renews", "renewal", "ren
                       "date", "service", "plan", "policy", "account", "online", "form", "session",
                       "before", "with", "drop", "off", "at", "in", "is", "be", "auto"})
 MOVED = "moved"                       # a found row's batch while it waits: the email reschedules it
+MOVE_OK = "move_ok"                   # 0.28.0: its move, after his Apply on the card that asked
+MOVE_ASKED = "mail_move_asked:"       # review fix: + the new row's key: {"old": the note the card named, "etag"}
 BUSY, HIS = 1, 2                      # mail_dates.busy: written busy; changed by him, so left alone
 RULES = "4"                           # what's found under older rules is found again under these
 AGAIN_EVERY = timedelta(hours=1)      # the look-up of emails behind appointments already written
@@ -206,6 +231,41 @@ _FAMILY = re.compile(
     r"trimester|semester|grade \d+|\d+(st|nd|rd|th) grade|k12|k-12)\b", re.I)
 FAMILY_CAL, UNCLEAR, GMAIL_CAL = "family", "unclear", "gmail"
 ASK_TTL_S = 7 * 86400
+# 0.28.10: an event already on his calendars at a mail date's time (within this) with a name in common is that date.
+NEAR = timedelta(minutes=15)
+STALE_EVERY = timedelta(minutes=10)   # how often a live Family card is checked against his calendars
+CARD_KINDS = ("mail_dates_family", "mail_dates_skip", "mail_dates_gmail")
+CHECK_WAIT = timedelta(hours=1)       # an Apply whose calendars can't be read this long goes back to its card
+ADDING = "mail_adding_at:"            # + a row's key: when his Apply moved it to to_family
+# His whole reply, trimmed, saying the date is his own: his Leave it, never a write anywhere.
+_MINE_REPLIES = frozenset({"it's for me", "that's for me", "this is for me", "it's mine", "that's mine", "mine",
+                           "it's my appointment", "that's my appointment", "my own"})
+# His whole reply, trimmed, saying yes to the card's own question (does it go on Family).
+_APPLY_REPLIES = frozenset({"apply", "apply it", "yes", "yep", "yeah", "ok", "okay", "sure", "go ahead", "do it",
+                            "add it", "add it to family", "add it to the family calendar", "put it on family",
+                            "put it on the family calendar", "yes add it", "yes add it to family",
+                            "yes put it on family", "please add it", "please apply"})
+UNCHECKED = "I couldn't check your calendars, so nothing was added yet; the card stays up."
+# Review round 2: a date that can't be compared with his calendars still gets its card, with this line on its own.
+CANT_COMPARE = "I can't compare this one with your calendars."
+NOT_CURRENT = "That card isn't current any more, so nothing changed."
+DUE = "mail_card_due_at:"             # + a row's key: when its card was first due while his calendars couldn't be read
+
+
+class _NoCompare:
+    """The check's fourth answer (review round 2): nothing to compare with, for good (no Gmail set up, no address,
+    no Family client, no name words). Falsy, so it's treated as absent: the card goes out with CANT_COMPARE."""
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "NO_COMPARE"
+
+
+NO_COMPARE = _NoCompare()
+LEFT_OFF = "Left it off Family."
+CLARIFY = "Nothing changed. That card asks whether it goes on Family: tap Apply or Leave it."
 _SPACE = re.compile(r"\s+")
 
 
@@ -421,17 +481,24 @@ def marker_placed(text: str, marks) -> bool:
     return not _promotional(lead)
 
 
+def _sender_is(address: str, addresses) -> bool:
+    """Whether the mail's parsed sender address is exactly one of a kind's whole addresses (case ignored)."""
+    return bool(address) and any(address == str(a).strip().casefold() for a in addresses or ())
+
+
 def skipped_kind(sender: str, subject: str, kinds, body=None) -> str:
     """The name of the kind he said no to that this mail is, or "": its sender holds one of the kind's
-    "from" words, its subject one of its "subject" words and none of its "unless" words as a whole word
-    ("returning" isn't "return"); and for a kind with markers, a marker is in the subject or else placed in the
+    "from" words (or its parsed address is exactly one of the kind's "address" entries), its subject one of its
+    "subject" words (any subject at all for a kind marked "any_subject") and none of its "unless" words as a
+    whole word ("returning" isn't "return"); and for a kind with markers, a marker is in the subject or else placed in the
     mail's text where it says what the mail is (marker_placed: a header, or the first block before the order's
     items; never a promotional or quoted section) (`body`: a callable read only then)."""
     who, what = (sender or "").casefold(), (subject or "").casefold()
+    address = parseaddr(sender or "")[1].strip().casefold()
     for k in kinds:
-        if not any(w in who for w in k.get("from") or ()):
+        if not (_sender_is(address, k.get("address")) or any(w in who for w in k.get("from") or ())):
             continue
-        if not any(w in what for w in k.get("subject") or ()):
+        if k.get("any_subject") is not True and not any(w in what for w in k.get("subject") or ()):
             continue
         if any(_has_word(what, w) for w in k.get("unless") or ()):
             continue
@@ -595,6 +662,39 @@ class Mailbox:
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
         return text_of(raw)
 
+    def calendar_raw(self, m: Message) -> bytes | None:
+        """0.28.0: the whole email when it carries a calendar part (an invitation or its update), else None. Its
+        structure is looked at first, so no other mail's body is fetched for this."""
+        typ, data = self.imap.uid("FETCH", str(m.uid), "(BODYSTRUCTURE)")
+        if typ != "OK":
+            raise OSError("fetch")
+        shape = b" ".join(x if isinstance(x, bytes) else b" ".join(y for y in x if isinstance(y, bytes))
+                          for x in data if x is not None)
+        if b'"CALENDAR"' not in shape.upper() and b'"ICS"' not in shape.upper():
+            return None
+        typ, data = self.imap.uid("FETCH", str(m.uid), f"(BODY.PEEK[]<0.{MAX_BYTES}>)")
+        if typ != "OK":
+            raise OSError("fetch")
+        return next((x[1] for x in data if isinstance(x, tuple)), b"") or None
+
+    def flags(self, uids: list[int]) -> dict[int, frozenset[str]]:
+        """Gmail's marks on these emails now (answered, starred), for mail_judge.py. A FLAGS fetch reads and
+        changes nothing: no email is marked read. One no longer in the inbox is simply not in the answer. The
+        mailbox must be open (after read)."""
+        out: dict[int, frozenset[str]] = {}
+        for chunk in range(0, len(uids), 50):
+            typ, data = self.imap.uid("FETCH", ",".join(map(str, uids[chunk:chunk + 50])), "(UID FLAGS)")
+            if typ != "OK":
+                raise OSError("fetch")
+            for item in data:
+                line = item[0] if isinstance(item, tuple) else item
+                if not isinstance(line, bytes):
+                    continue
+                uid, marks = re.search(rb"UID (\d+)", line), re.search(rb"FLAGS \(([^)]*)\)", line)
+                if uid and marks:
+                    out[int(uid.group(1))] = frozenset(marks.group(1).decode("ascii", "replace").split())
+        return out
+
     def close(self) -> None:
         try:
             self.imap.logout()
@@ -664,8 +764,53 @@ def _names(text: str) -> frozenset[str]:
 _GENERIC_STEMS = frozenset(_stem(w) for w in _GENERIC)
 
 
+def _slot_names(text: str, owner: str = "") -> frozenset[str]:
+    """The words that say which thing, after his own first-name prefix ("<owner> - " or "<owner> \u2013 ") and no
+    other leading words: appt, appointment, session, with and the like never count (_GENERIC, _STOP)."""
+    text = text or ""
+    if owner:
+        text = re.sub(rf"^\s*{re.escape(owner)}\s*[-\u2013]\s*", "", text, count=1, flags=re.I)
+    return _names(text)
+
+
+def _reply(text: str) -> str:
+    """His whole reply as compared: curly apostrophes straight, any case, trimmed, one final . or ! dropped."""
+    t = " ".join((text or "").replace("\u2019", "'").replace("\u2018", "'").casefold().split())
+    return re.sub(r"\s*[.!]$", "", t)
+
+
+def says_mine(text: str) -> bool:
+    """0.28.10: his whole reply says the date is his own ("it's for me", "that's mine", "mine"), nothing more."""
+    return _reply(text) in _MINE_REPLIES
+
+
+def says_apply(text: str) -> bool:
+    """0.28.10: his whole reply is a plain yes to the card's own question ("apply", "add it", "yes"): no question,
+    no negation, nothing more."""
+    t = re.sub(r",?\s*please$", "", re.sub(r"^yes,\s*", "yes ", _reply(text)))
+    return t in _APPLY_REPLIES
+
+
 def note_id(key: str) -> str:
     return google_cal.event_id(f"mail:{key}")
+
+
+_SYNC_ID = re.compile(r"hs[0-9a-v]{32}")    # the one sync's own Google ids (sync_write.py)
+_BLOCK_MARKS = frozenset({google_cal.MARK["harness"], "onesync"})   # Busy blocks and the sync's mirror blocks
+
+
+def _block_or_own(e: dict, own: set[str]) -> bool:
+    """0.28.10: a Gmail event that never says a mail date is already there: a block of Harness's (Busy, drive, the
+    sync's mirror of a Family event, which is compared on Family itself), or this date's own note."""
+    private = (e.get("extendedProperties") or {}).get("private") or {}
+    if isinstance(private, dict) and private.get("harness") in _BLOCK_MARKS:
+        return True
+    ids = {str(e.get("id") or ""), str(e.get("iCalUID") or ""), str(e.get("iCalUID") or "").split("@", 1)[0]}
+    return bool(ids & own) or any(_SYNC_ID.fullmatch(i) for i in ids)
+
+
+class KeepCard(str):
+    """0.28.10: what a tap on a card says when the card stays live with its buttons (callbacks.py keeps them)."""
 
 
 @dataclass
@@ -685,6 +830,8 @@ class Read:
     skip_problem: str = ""                 # fifteenth round: why mail_skip.json was ignored, or ""
     asked: tuple = ()                      # a look-up of these emails again, for their addresses
     why: str = ""                          # an unexpected failure's kind of exception, for the log only
+    invites: list | None = None            # 0.28.0: (seen key, From address, imip.Invite, authenticated) of each
+                                           # invitation update (authenticated: imip.sender's third value)
 
 
 # What Gmail says when it turns the app password down: RFC 5530's codes, and its own words
@@ -710,6 +857,35 @@ def failure(e: BaseException) -> str:
         return "unreachable"
     said = str(e)
     return "refused" if _TURNED_DOWN.search(said) else "web" if _ON_THE_WEB.search(said) else "error"
+
+
+INVITE_RETRY = "imip_retry"                # invitation updates Google didn't answer on, tried again each read
+RETRY_FOR = timedelta(days=1)              # how long one is tried before he is told it couldn't be applied
+
+
+def _when(text):
+    """An ISO date or date and time as kept in the ledger; None when it isn't one."""
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        return date.fromisoformat(text) if len(text) == 10 else datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _invite_record(key: str, frm: str, inv: imip.Invite, authenticated: bool, since: datetime) -> dict:
+    """An invitation update kept for another try: its email's seen key, its From address, the invite itself."""
+    return {"key": key, "from": frm, "authenticated": authenticated, "since": iso(since), "method": inv.method,
+            "uid": inv.uid, "sequence": inv.sequence, "organizer": inv.organizer,
+            "start": inv.start.isoformat() if inv.start is not None else "",
+            "end": inv.end.isoformat() if inv.end is not None else "", "summary": inv.summary,
+            "location": inv.location}
+
+
+def _invite_from(p: dict) -> imip.Invite:
+    """The invite of a record _invite_record kept."""
+    return imip.Invite(str(p["method"]), str(p["uid"]), int(p["sequence"]), str(p["organizer"]), _when(p["start"]),
+                       _when(p["end"]), str(p["summary"]), str(p["location"]))
 
 
 class MailDates:
@@ -739,6 +915,7 @@ class MailDates:
         self.chat_id: int | None = None
         self._future: Future | None = None
         self._listed = False
+        self._versions: dict[str, str] = {}   # review fix: a note _movable found, by its key: the version it read
         self._warned: tuple[str, datetime] | None = None   # the last failure logged: its kind, when
         self._read_at: float | None = None                  # the last read of what waits to be told
         # Puts one date on Family as a calendar change, at his tap (controller._mail_to_family):
@@ -746,6 +923,7 @@ class MailDates:
         self.to_family: Callable | None = None
         # Whether Family can be written now (the calendar_changes option): no Add button otherwise.
         self.family_on: Callable[[], bool] = lambda: self.to_family is not None
+        self._stale_at: float | None = None   # 0.28.10: the last check of live Family cards against his calendars
 
     def bind(self, owner: int) -> None:
         self.chat_id = owner
@@ -767,6 +945,7 @@ class MailDates:
                 self._start_again()
             if not paused and self.writes_on():
                 self._retime()
+                self._stale_cards()
                 self._ask_calendar()
                 self._send_to_family()
                 self._write_found()
@@ -872,7 +1051,9 @@ class MailDates:
             # Oldest first, and the mark moves only past what's done: a read that stops early, at
             # the cap or on a failed call, carries on from there next time. A message the engine
             # can't answer is tried MAX_TRIES times, then passed and said.
+            r.invites = []
             for m in messages:
+                self._invites_in(box, m, r)
                 if _SCRIPT_FAILED.search(m.subject) and SCRIPT_SENDER in m.sender.casefold():
                     r.script_failed.append(m.sent)
                 elif (rule := skipped_kind(m.sender, m.subject, kinds, body=lambda m=m: text_of(m))):
@@ -918,6 +1099,87 @@ class MailDates:
             return r
         finally:
             box.close()
+
+    def _invites_in(self, box, m: Message, r: Read) -> None:
+        """0.28.0: in the worker, an email's invitation updates (imip.py), read only when it carries a calendar part.
+        A look that fails is this email's trouble only: its update is simply not taken."""
+        look = getattr(box, "calendar_raw", None)
+        if look is None:
+            return
+        try:
+            raw = look(m)
+            if not raw:
+                return
+            frm, mid, authenticated = imip.sender(raw)
+            got = imip.invites(raw, self.tz)
+        except (OSError, imaplib.IMAP4.error, EOFError):
+            raise
+        except Exception as e:
+            log.info("an invitation in his mail couldn't be read: %s", type(e).__name__)
+            return
+        key = imip.seen_key(mid or m.message_id, raw)
+        r.invites += [(key, frm, inv, authenticated) for inv in got]
+
+    def _apply_invites(self, items: list) -> None:
+        """0.28.0: each invitation update that qualifies (imip.check), applied to his Gmail calendar with no card, once
+        per email, and told to him as a plain line. One that doesn't qualify changes nothing and is never asked about.
+
+        One Google didn't answer on ("unknown") is kept in the ledger (INVITE_RETRY), since the read has already moved
+        past its email, and tried again on each read until it is done or skipped. One still unknown after RETRY_FOR is
+        given up on, with one line to him saying so."""
+        address = self.address()
+        if not address or not self.google.configured() or not hasattr(self.google, "by_ical_uid"):
+            return
+        pending = self._invite_retries()
+        if not items and not pending:
+            return
+        now = self.ledger.now()
+        waiting = {(p["key"], p["uid"]) for p in pending}
+        todo = [(p["key"], p["from"], _invite_from(p), bool(p.get("authenticated")), p) for p in pending]
+        todo += [(key, frm, inv, authenticated, None) for key, frm, inv, authenticated in items
+                 if (key, inv.uid) not in waiting]
+        keep, said = [], []
+        for key, frm, inv, authenticated, kept in todo:
+            if kept is None and self.ledger.get_meta(key) is not None:
+                continue                           # this email's update was taken already
+            outcome, words = imip.apply(self.google, address, inv, frm, self.tz, authenticated)
+            if outcome == "unknown":
+                since = _when(kept["since"]) if kept is not None else now
+                if since is not None and now - since < RETRY_FOR:
+                    keep.append(kept if kept is not None else _invite_record(key, frm, inv, authenticated, now))
+                    continue
+                outcome = "gave_up"
+                words = (f"An update to “{inv.summary or 'an event'}” from its organizer ({frm}) couldn't be applied "
+                         "to your Gmail calendar: Google didn't answer for a day.")
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(key, iso(now), db)
+                self.ledger.event("imip_" + outcome, {"method": inv.method}, db=db)
+            if words:
+                said.append(words)
+        if keep or pending:
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(INVITE_RETRY, json.dumps(keep), db)
+        if said and self.chat_id is not None:
+            with self.ledger.tx() as db:
+                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                    "<b>From an invitation update in your mail:</b>\n" + "\n".join(render.escape(x) for x in said)))
+
+    def _invite_retries(self) -> list[dict]:
+        """The invitation updates kept for another try (INVITE_RETRY); [] when there are none or they don't read."""
+        try:
+            got = json.loads(self.ledger.get_meta(INVITE_RETRY) or "[]")
+        except ValueError:
+            return []
+        out = []
+        for p in got if isinstance(got, list) else []:
+            try:
+                if isinstance(p, dict) and isinstance(p.get("key"), str) and isinstance(p.get("from"), str) \
+                        and isinstance(_when(p.get("since")), datetime):
+                    _invite_from(p)
+                    out.append(p)
+            except (KeyError, TypeError, ValueError):
+                continue
+        return out
 
     def _collect(self) -> None:
         if self._future is None or not self._future.done():
@@ -986,6 +1248,7 @@ class MailDates:
                         "recent": (list(kept.get("recent") or []) + r.skipped_list)[-SKIP_RECENT:]}
                 self.ledger.set_meta(SKIPPED_META, json.dumps(kept), db)
         self.skip_problem = r.skip_problem
+        self._apply_invites(r.invites or [])
         if r.error:
             self._failed("read", r.error, WORDS.get(r.error, WORDS["unreachable"]), r.why)
             return
@@ -1091,6 +1354,16 @@ class MailDates:
             if room <= 0:
                 break
             if row["batch"] == MOVED:
+                # 0.28.0: prose mail never moves his calendar by itself: one card, Apply or Leave it.
+                got = self._movable(address, row, day)
+                if got is None:
+                    break                          # Google is having trouble: next tick
+                if got and self.chat_id is not None:
+                    self._ask_move(row, got[0], day)
+                    continue
+                if got:
+                    continue                       # no one to ask yet
+            if row["batch"] == MOVE_OK:
                 done = self._move(address, row, day)
                 if done is None:
                     break                          # Google is having trouble: next tick
@@ -1157,10 +1430,9 @@ class MailDates:
                 return True
         return False
 
-    def _move(self, address: str, row, day: date) -> bool | None:
-        """A rescheduled email moves the note from the date it replaces, so the old day doesn't
-        keep a stale one. True: moved; False: nothing of ours to move (or he changed it, which
-        makes it his); None: Google can't say."""
+    def _movable(self, address: str, row, day: date):
+        """What a rescheduled email would move: (our earlier entry's row, its event), False when there's nothing of
+        ours to move (or he changed it, which makes it his), None when Google can't say."""
         today = self.ledger.now().astimezone(ZoneInfo(self.tz)).date()
         mine = _names(row["what"])
         for old in self.ledger.db.execute(
@@ -1175,27 +1447,111 @@ class MailDates:
             if state != "ok" or e.get("status") == "cancelled" or e.get("summary") != title(was) \
                     or not google_cal.note_placed(e, was.day, self._start_at(old, was.day)):
                 continue                           # gone, or his now: leave it be
-            start = self._start_at(row, day)
-            busy = self._real(row) and start is not None
-            place = (self._place_for(row) or old["shown"]) if busy else ""
-            fields = {"summary": title(Found(row["what"], day, row["kind"])),
-                      **google_cal.note_span(day, start), "reminders": {"useDefault": start is not None}}
-            if busy:                               # the new email's time, and its place when it has one
-                fields.update(transparency="opaque", **({"location": place} if place else {}))
-            out = self.google.change(address, old["event_id"], fields, e.get("etag"))
-            if out.kind != "ok":
-                return None if out.kind == "unknown" else False
-            with self.ledger.tx() as db:
-                # Its batch stays, so the Undo on the message that first told it still takes it off.
-                db.execute("UPDATE mail_dates SET day=?, what=?, at=?, busy=?, shown=?, place=?, told='moved',"
-                           " reads=0, wrote_at=? WHERE key=?",
-                           (day.isoformat(), row["what"], _at(row), BUSY if busy else old["busy"],
-                            place if busy else old["shown"], row["place"] or old["place"],
-                            iso(self.ledger.now()), old["key"]))
-                db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
-                self.ledger.event("mail_date_moved", {"from": old["day"], "to": row["day"]}, db=db)
-            return True
+            self._versions[old["key"]] = e.get("etag") or ""
+            return old, e
         return False
+
+    def _ask_move(self, row, old, day: date, etag: str | None = None) -> None:
+        """0.28.0: an email that says something was rescheduled is prose, so it never moves anything on his calendar
+        by itself: one card names the move, with Apply (it moves at once) and Leave it (nothing moves). Review fix:
+        the card binds the note it names and the version of it the card showed (from _movable when not given), and
+        Apply moves only that (_move_asked)."""
+        if etag is None:
+            etag = self._versions.get(old["key"], "")
+        was = Found(old["what"], date.fromisoformat(old["day"]), old["kind"], at=_at(old))
+        now = Found(row["what"], day, row["kind"], at=_at(row))
+        text = (f"<b>From your mail, a new date:</b>\n{render.escape(title(was))}, {was.day:%a %b} {was.day.day}"
+                f"{_clock(was.at)}, to {now.day:%a %b} {now.day.day}{_clock(now.at)}\nAn email says it was "
+                "rescheduled. Apply moves it on your Gmail calendar now; Leave it changes nothing.")
+        with self.ledger.tx() as db:
+            buttons = []
+            for label, kind in (("Apply", "mail_dates_move"), ("Leave it", "mail_dates_move_leave")):
+                nonce = choices.mint(self.ledger, kind=kind, target=row["key"], chat_id=self.chat_id,
+                                     ttl_s=ASK_TTL_S, db=db)
+                buttons.append((label, choices.callback_data(nonce), nonce))
+            db.execute("UPDATE mail_dates SET state='ask_move' WHERE key=? AND state='found'", (row["key"],))
+            self.ledger.set_meta(f"{MOVE_ASKED}{row['key']}", json.dumps({"old": old["key"], "etag": etag}), db)
+            self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text),
+                                buttons=[[(label, data) for label, data, _ in buttons]],
+                                binds=[{"type": "choice", "nonce": n} for _, _, n in buttons], db=db)
+        log.info("mail date %s: rescheduled, asked", row["day"])
+
+    def _move_chosen(self, kind: str, key: str) -> str:
+        row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
+        if row is None or row["state"] != "ask_move":
+            return "That one's already settled."
+        named = f"{title(Found(row['what'], date.fromisoformat(row['day']), row['kind']))}"
+        if kind == "mail_dates_move_leave":
+            self._set(key, "skipped")
+            return f"Left it: nothing moved for {named}."
+        with self.ledger.tx() as db:             # his Apply: moved on this tick (_write_found), no second card
+            db.execute("UPDATE mail_dates SET state='found', batch=? WHERE key=? AND state='ask_move'",
+                       (MOVE_OK, key))
+        return f"Moving {named} now."
+
+    def _move(self, address: str, row, day: date) -> bool | None:
+        """A rescheduled email moves the note from the date it replaces, so the old day doesn't
+        keep a stale one, once he chose Apply on its card. True: moved (after his Apply: or settled, nothing moved,
+        told); False: nothing of ours to move (or he changed it, which makes it his); None: Google can't say."""
+        if row["batch"] == MOVE_OK:
+            return self._move_asked(address, row, day)
+        got = self._movable(address, row, day)
+        if not got:
+            return got
+        old, e = got
+        kind = self._write_move(address, row, day, old, e.get("etag"))
+        if kind != "ok":
+            return None if kind == "unknown" else False
+        return True
+
+    def _move_asked(self, address: str, row, day: date) -> bool | None:
+        """Review fix: his Apply moves only the note its card named, and only as the card showed it (a write guarded
+        by that version). Gone or changed since: nothing moves, nothing else is picked and nothing is added; the row
+        is settled and he is told in one line. True: settled; None: Google can't say (tried again next tick)."""
+        try:
+            asked = json.loads(self.ledger.get_meta(f"{MOVE_ASKED}{row['key']}") or "{}")
+        except ValueError:
+            asked = {}
+        old = None
+        if isinstance(asked, dict) and asked.get("old") and asked.get("etag"):
+            old = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=? AND state='live'",
+                                         (asked["old"],)).fetchone()
+        kind = self._write_move(address, row, day, old, asked["etag"]) if old is not None else "changed"
+        if kind == "unknown":
+            return None
+        if kind != "ok":
+            named = title(Found(row["what"], day, row["kind"]))
+            with self.ledger.tx() as db:
+                db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
+                self.ledger.event("mail_date_move_refused", {"to": row["day"]}, db=db)
+                if self.chat_id is not None:
+                    self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                        f"Nothing moved for {render.escape(named)}: the event changed since the card, so I left "
+                        "it as it is."))
+        return True
+
+    def _write_move(self, address: str, row, day: date, old, etag: str | None) -> str:
+        """The note `old` moved to `day` as this email says, guarded by `etag`. Google's answer's kind."""
+        start = self._start_at(row, day)
+        busy = self._real(row) and start is not None
+        place = (self._place_for(row) or old["shown"]) if busy else ""
+        fields = {"summary": title(Found(row["what"], day, row["kind"])),
+                  **google_cal.note_span(day, start), "reminders": {"useDefault": start is not None}}
+        if busy:                               # the new email's time, and its place when it has one
+            fields.update(transparency="opaque", **({"location": place} if place else {}))
+        out = self.google.change(address, old["event_id"], fields, etag)
+        if out.kind != "ok":
+            return out.kind
+        with self.ledger.tx() as db:
+            # Its batch stays, so the Undo on the message that first told it still takes it off.
+            db.execute("UPDATE mail_dates SET day=?, what=?, at=?, busy=?, shown=?, place=?, told='moved',"
+                       " reads=0, wrote_at=? WHERE key=?",
+                       (day.isoformat(), row["what"], _at(row), BUSY if busy else old["busy"],
+                        place if busy else old["shown"], row["place"] or old["place"],
+                        iso(self.ledger.now()), old["key"]))
+            db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
+            self.ledger.event("mail_date_moved", {"from": old["day"], "to": row["day"]}, db=db)
+        return "ok"
 
     def _already(self, row) -> bool:
         """The same thing from two emails (an order and its shipping notice, two insurers' notes
@@ -1428,6 +1784,8 @@ class MailDates:
         where a date from his mail goes, from its card."""
         if kind in ("mail_dates_family", "mail_dates_gmail", "mail_dates_skip"):
             return self._where_chosen(kind, target)
+        if kind in ("mail_dates_move", "mail_dates_move_leave"):
+            return self._move_chosen(kind, target)
         if kind != "mail_dates_undo":
             return "Nothing changed."
         with self.ledger.tx() as db:
@@ -1449,36 +1807,290 @@ class MailDates:
                 self._set(row["key"], "skipped")
                 continue
             f = Found(row["what"], day, row["kind"], at=_at(row))
+            # 0.28.10: already on his calendars (his own Gmail event, his Family copy): no card.
+            seen = self._on_calendars(row)
+            cant = seen is NO_COMPARE
+            if seen is None:
+                # A read failed: asked again on a later tick, but held at most CHECK_WAIT from when it was first due.
+                since = self.ledger.get_meta(DUE + row["key"])
+                if not since:
+                    with self.ledger.tx() as db:
+                        self.ledger.set_meta(DUE + row["key"], iso(self.ledger.now()), db)
+                    continue
+                if self.ledger.now() - datetime.fromisoformat(since) < CHECK_WAIT:
+                    continue
+                cant = True
+            if seen:
+                with self.ledger.tx() as db:
+                    if not self._move_state(row["key"], "found", "known", db):
+                        continue
+                    db.execute("DELETE FROM meta WHERE key=?", (DUE + row["key"],))
+                    self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1]}, db=db)
+                log.info("mail date for Family: %s %s, already on %s, no card", row["day"], title(f), seen[1])
+                continue
             named = f"{f.day:%a %b} {f.day.day}{_clock(f.at)}: {render.escape(title(f))}"
+            if cant:
+                named += f"\n{CANT_COMPARE}"
             if row["cal"] == FAMILY_CAL:
                 text = (f"<b>From your mail, for the Family calendar:</b>\n{named}\nIt's from the kids' "
                         "school, a teacher, a coach or their doctor, so it goes on Family, not your "
-                        "Gmail. The buttons below put it there or skip it.")
-                options = (("Add to Family", "mail_dates_family"), ("Skip", "mail_dates_skip"))
+                        "Gmail. Apply puts it there now; Leave it puts it on no calendar.")
+                options = (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip"))
             else:
                 # A school-type sender that doesn't say whose it is: Family or nothing, never his
-                # Gmail, which work reads (0.24.0, second review round).
-                text = (f"<b>From your mail, for the Family calendar?</b>\n{named}\nThe sender may be the "
-                        "kids' school or a coach, but the email doesn't say whose it is, so it doesn't "
-                        "go on your Gmail. Tap Family to put it there, or Skip.")
-                options = (("Family", "mail_dates_family"), ("Skip", "mail_dates_skip"))
+                # Gmail, which work reads (0.24.0, second review round). 0.28.10: no guess at whose it is.
+                text = (f"<b>From your mail, for the Family calendar?</b>\n{named}\nThe email doesn't say whose "
+                        "it is.\nApply puts it on Family now; Leave it puts it on no calendar.")
+                options = (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip"))
             if not self.family_on():
                 # No button that can't work: why there's none, in one line.
                 text = text.rsplit("\n", 1)[0] + ("\nAdding it to Family needs the calendar_changes option, "
-                                                  "which is off, so there's no Add button. Skip, or leave it.")
-                options = (("Skip", "mail_dates_skip"),)
+                                                  "which is off, so there's no Apply button.")
+                options = (("Leave it", "mail_dates_skip"),)
             with self.ledger.tx() as db:
-                buttons = []
-                for label, kind in options:
-                    nonce = choices.mint(self.ledger, kind=kind, target=row["key"], chat_id=self.chat_id,
-                                         ttl_s=ASK_TTL_S, db=db)
-                    buttons.append((label, choices.callback_data(nonce), nonce))
-                db.execute("UPDATE mail_dates SET state='ask' WHERE key=? AND state='found'", (row["key"],))
-                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text),
-                                    buttons=[[(label, data) for label, data, _ in buttons]],
-                                    binds=[{"type": "choice", "nonce": n} for _, _, n in buttons], db=db)
+                if not self._move_state(row["key"], "found", "ask", db):
+                    continue
+                db.execute("DELETE FROM meta WHERE key=?", (DUE + row["key"],))
+                self._post_card(row, text, options, db)
             log.info("mail date for %s: %s %s, asked", "Family" if row["cal"] == FAMILY_CAL else "which calendar",
                      row["day"], title(f))
+
+    # -- 0.28.10: what's already on his calendars gets no card, and no second event ----------------
+    def _name_option(self) -> str:
+        from . import family_copy
+        return family_copy.name_from_options(self.data_dir)
+
+    def _on_calendars(self, row):
+        """Whether this date is already on his Gmail calendar or Family, in three answers: (its title, "your Gmail
+        calendar" or "Family") when an event matches; False when both calendars were read and nothing matches; None
+        (unknown) when either read failed; NO_COMPARE (falsy) when Gmail isn't set up, there's no address or no Family
+        client, or the date's title has no name words to compare. A timed date matches an event starting within NEAR
+        of it; a date with no time, an all-day event that day. Either way only when the date's name words and the
+        event title's are the same set, his own "<name> - " prefix left out. The row's own note and Harness's blocks
+        never match."""
+        address = self.address()
+        if not address or not self.google.configured() or self.family is None:
+            return NO_COMPARE
+        owner = self._name_option()
+        mine = _slot_names(row["what"], owner)
+        if not mine:
+            return NO_COMPARE
+        tz = ZoneInfo(self.tz)
+        day = date.fromisoformat(row["day"])
+        at = _at(row)
+        slot = datetime.combine(day, time.fromisoformat(at), tz) if at else None
+        start = datetime.combine(day, datetime.min.time(), tz)
+        end = start + timedelta(days=1)
+        if slot is not None:
+            start, end = min(start, slot - NEAR), max(end, slot + NEAR + timedelta(minutes=1))
+        events = self.google.events_between(address, start, end)
+        if events is None:
+            return None
+        own = {row["event_id"], note_id(row["key"])}
+        found: list[tuple[str, object, object, str]] = []      # title, start, end (all day) or None, where
+        for e in events:
+            if e.get("status") == "cancelled" or _block_or_own(e, own):
+                continue
+            side, last = e.get("start") or {}, e.get("end") or {}
+            if side.get("dateTime"):
+                when, until = _start_of(e), None
+            else:
+                try:
+                    when = date.fromisoformat(side.get("date") or "")
+                    until = date.fromisoformat(last["date"]) if last.get("date") else None
+                except ValueError:
+                    continue
+            found.append((e.get("summary") or "", when, until, "your Gmail calendar"))
+        try:
+            read = self.family.items_between(start, end, self.tz)
+        except Exception as e:                     # never a stop
+            log.warning("mail dates: Family read failed: %s", type(e).__name__)
+            read = None
+        if read is None:
+            return None
+        for item in read.items:
+            occ = item.occ
+            when, until = occ.start, occ.end if occ.all_day else None
+            if occ.all_day:                        # an all-day item given as datetimes: its dates
+                when = when.date() if isinstance(when, datetime) else when
+                until = until.date() if isinstance(until, datetime) else until
+            found.append((occ.summary, when, until, "Family"))
+        for summary, when, until, where in found:
+            if when is None or mine != _slot_names(summary, owner):
+                continue                           # the same name words exactly, or it isn't this date
+            if slot is not None:
+                if isinstance(when, datetime) and abs(when.astimezone(tz) - slot) <= NEAR:
+                    return summary, where
+            elif not isinstance(when, datetime) and (when == day or (until is not None and when <= day < until)):
+                return summary, where
+        return False
+
+    def _known_line(self, row, seen) -> str:
+        """The one line: it's already on his calendar, naming the event and the calendar as found."""
+        f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=_at(row))
+        name = clean(seen[0]) or "an event"
+        return (f"Already on your calendar: {render.escape(name)} on {seen[1]}, {f.day:%a %b} {f.day.day}"
+                f"{_clock(f.at)}. Nothing was added.")
+
+    def _outcome(self, key: str) -> str:
+        """What became of a date, for a tap or reply that lost to another decision: nothing more is done."""
+        row = self.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()
+        return {"known": "It's already on your calendar, so nothing was added.",
+                "skipped": "Left it off Family; nothing was added.",
+                "to_family": "It's going on Family now.",
+                "family": "It's already on Family."}.get(row["state"] if row is not None else "",
+                                                         "That one's already settled.")
+
+    def _move_state(self, key: str, old: str, new: str, db) -> bool:
+        """One decision wins (0.28.10): the row moves only from the state its decider read. Whether this one did."""
+        return db.execute("UPDATE mail_dates SET state=? WHERE key=? AND state=?", (new, key, old)).rowcount == 1
+
+    def _retire_card(self, key: str, db) -> None:
+        """A live Family card's buttons are used up and come off (a card not sent yet goes without them)."""
+        now = iso(self.ledger.now())
+        marks = ",".join("?" * len(CARD_KINDS))
+        posted = set()
+        for c in db.execute(f"SELECT * FROM choices WHERE target=? AND kind IN ({marks}) AND consumed_at IS NULL",
+                            (key, *CARD_KINDS)).fetchall():
+            db.execute("UPDATE choices SET consumed_at=? WHERE nonce=? AND consumed_at IS NULL", (now, c["nonce"]))
+            if c["message_id"]:
+                posted.add((c["chat_id"], c["message_id"]))
+            else:
+                for o in db.execute("SELECT id FROM outbox WHERE state IN ('queued','held') AND binds_json LIKE ?",
+                                    (f'%{c["nonce"]}%',)).fetchall():
+                    db.execute("UPDATE outbox SET buttons_json=NULL, binds_json=NULL WHERE id=?", (o["id"],))
+        for chat_id, message_id in sorted(posted):
+            self.ledger.enqueue(chat_id=chat_id, kind="unbutton", text=str(message_id), db=db)
+
+    def _post_card(self, row, text: str, options, db) -> None:
+        """A card for this date with these buttons, his to answer."""
+        buttons = []
+        for label, kind in options:
+            nonce = choices.mint(self.ledger, kind=kind, target=row["key"], chat_id=self.chat_id,
+                                 ttl_s=ASK_TTL_S, db=db)
+            buttons.append((label, choices.callback_data(nonce), nonce))
+        self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text),
+                            buttons=[[(label, data) for label, data, _ in buttons]],
+                            binds=[{"type": "choice", "nonce": n} for _, _, n in buttons], db=db)
+
+    def keep_card(self, key: str, chat_id: int, message_id: int, update_id: int) -> bool:
+        """His tap on Apply couldn't be checked (UNCHECKED): the card stays live with its buttons. The tap's use of
+        them is undone, only while the date still waits on this card. Whether it was."""
+        marks = ",".join("?" * len(CARD_KINDS))
+        with self.ledger.tx() as db:
+            row = db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()
+            if row is None or row["state"] != "ask":
+                return False
+            return db.execute(
+                f"UPDATE choices SET consumed_at=NULL, consumed_update_id=NULL WHERE chat_id=? AND message_id=?"
+                f" AND consumed_update_id=? AND target=? AND kind IN ({marks})",
+                (chat_id, message_id, update_id, key, *CARD_KINDS)).rowcount > 0
+
+    def _stale_cards(self) -> None:
+        """A live Family card whose date has since turned up on his calendars (he put it there himself): its
+        buttons come off, with the one line. Checked every STALE_EVERY. Unknown leaves the card as it is."""
+        now = self.monotonic()
+        if self._stale_at is not None and now - self._stale_at < STALE_EVERY.total_seconds():
+            return
+        self._stale_at = now
+        for row in self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='ask' AND cal IN (?,?)",
+                                          (FAMILY_CAL, UNCLEAR)).fetchall():
+            seen = self._on_calendars(row)
+            if not seen:
+                continue                           # absent, or unknown: the card stays
+            with self.ledger.tx() as db:
+                if not self._move_state(row["key"], "ask", "known", db):
+                    continue                       # his tap or reply came first
+                self._retire_card(row["key"], db)
+                self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1], "at": "card"}, db=db)
+                if self.chat_id is not None:
+                    self.ledger.enqueue(chat_id=self.chat_id, kind="reply",
+                                        text=render.fit(self._known_line(row, seen)), db=db)
+
+    def card_row(self, message_id: int):
+        """The mail date whose Family card this posted message in his chat is, in whatever state, or None."""
+        marks = ",".join("?" * len(CARD_KINDS))
+        got = self.ledger.db.execute(f"SELECT target FROM choices WHERE chat_id=? AND message_id=? AND kind IN ({marks})"
+                                     " ORDER BY created_at DESC LIMIT 1",
+                                     (self.chat_id, message_id, *CARD_KINDS)).fetchone()
+        if got is None:
+            return None
+        return self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (got["target"],)).fetchone()
+
+    def _offers(self, db, key: str, message_id: int, kind: str | None = None) -> bool:
+        """Review round 2: whether this posted message is the date's live card (his chat, not used up, not expired),
+        offering this choice when one is named. Read in the transaction that acts on it."""
+        kinds = (kind,) if kind else CARD_KINDS
+        marks = ",".join("?" * len(kinds))
+        now = self.ledger.now()
+        for c in db.execute(f"SELECT expires_at FROM choices WHERE target=? AND chat_id=? AND message_id=?"
+                            f" AND kind IN ({marks}) AND consumed_at IS NULL",
+                            (key, self.chat_id, message_id, *kinds)).fetchall():
+            if datetime.fromisoformat(c["expires_at"]) > now:
+                return True
+        return False
+
+    def on_words(self, message_id: int, text: str):
+        """0.28.10: his word reply to a Family card from his mail (handed over by Cain): (status, what to say), or None
+        when it isn't a reply to one, or the card is settled and the words aren't an answer to it (they go on as any
+        reply does). On a live card, only his whole reply decides; nothing Cain built from it is ever applied:
+          * "it's for me", "that's mine" and the like: his Leave it, LEFT_OFF, nothing added anywhere;
+          * a plain yes ("apply", "add it"): his Apply, checked against his calendars as a tap is;
+          * anything else: CLARIFY, nothing changes.
+        Review round 2: "mine" or a yes counts only when the message is the date's live card offering that choice
+        (Leave it, Apply), checked in the transaction that decides; on a retired, replaced or expired card nothing
+        changes and NOT_CURRENT says so."""
+        row = self.card_row(message_id)
+        if row is None:
+            return None
+        mine, yes = says_mine(text), says_apply(text)
+        if mine or yes:
+            with self.ledger.tx() as db:
+                live = self._offers(db, row["key"], message_id)
+            if not live:
+                return "not a change", NOT_CURRENT
+        elif row["state"] != "ask":
+            return None
+        if mine:
+            with self.ledger.tx() as db:
+                if not self._offers(db, row["key"], message_id, "mail_dates_skip"):
+                    return "not a change", NOT_CURRENT
+                if not self._move_state(row["key"], "ask", "skipped", db):
+                    return "not a change", render.plain(self._outcome(row["key"]))
+                self._retire_card(row["key"], db)
+                self.ledger.event("mail_date_left", {"day": row["day"], "at": "words"}, db=db)
+            return "not a change", LEFT_OFF
+        if not yes:
+            return "not a change", CLARIFY
+        said, added = self._apply(row, card=message_id)
+        return ("ok" if added else "not a change"), render.plain(said)
+
+    def _apply(self, row, card: int | None = None) -> tuple[str, bool]:
+        """His Apply, by tap or in words: what to say, and whether it's now going on Family. Both calendars are read
+        first: there, nothing is added and the card's buttons come off; unknown, nothing changes (UNCHECKED). `card`:
+        the posted message his words replied to, which must still be the live card offering Apply."""
+        key = row["key"]
+        f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=_at(row))
+        named = f"{title(f)}, {f.day:%a %b} {f.day.day}"
+        if self.to_family is None or not self.family_on():
+            return ("Nothing changed: adding it to Family needs the calendar_changes option, which is "
+                    "off."), False
+        seen = self._on_calendars(row)
+        if seen is None:
+            return KeepCard(UNCHECKED), False
+        with self.ledger.tx() as db:
+            if card is not None and not self._offers(db, key, card, "mail_dates_family"):
+                return NOT_CURRENT, False
+            if not self._move_state(key, "ask", "known" if seen else "to_family", db):
+                return self._outcome(key), False
+            self._retire_card(key, db)
+            if seen:
+                self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1], "at": "apply"}, db=db)
+            else:
+                self.ledger.set_meta(ADDING + key, iso(self.ledger.now()), db)
+        if seen:
+            return self._known_line(row, seen), False
+        return f"Putting {named} on the Family calendar now.", True   # 0.28.0: done on this tick, no second card
 
     def _where_chosen(self, kind: str, key: str) -> str:
         row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
@@ -1487,27 +2099,64 @@ class MailDates:
         f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=_at(row))
         named = f"{title(f)}, {f.day:%a %b} {f.day.day}"
         if kind == "mail_dates_skip":
-            self._set(key, "skipped")
-            return f"Skipped: {named}. It goes on no calendar."
+            with self.ledger.tx() as db:
+                if not self._move_state(key, "ask", "skipped", db):
+                    return self._outcome(key)
+                self._retire_card(key, db)
+            return f"Left it: {named}. It goes on no calendar."
         if kind == "mail_dates_gmail":
             # Only on a card from before 0.24.0: a school-type sender's date never goes on his Gmail.
             return f"Nothing changed: {named} is from a school-type sender, so it doesn't go on your Gmail."
-        if self.to_family is None or not self.family_on():
-            return ("Nothing changed: adding it to Family needs the calendar_changes option, which is "
-                    "off.")
-        self._set(key, "to_family")
-        return f"Thanks. I'll put {named} on the Family calendar."
+        return self._apply(row)[0]
 
     def _send_to_family(self) -> None:
         """Each date he sent to Family, handed over as a calendar change: its receipt and Undo
-        come from there."""
+        come from there. Read again just before; unknown waits, and after CHECK_WAIT goes back to its card."""
         if self.to_family is None:
             return
         for row in self.ledger.db.execute("SELECT * FROM mail_dates WHERE state='to_family'").fetchall():
             f = Found(row["what"], date.fromisoformat(row["day"]), row["kind"], at=_at(row))
+            key = row["key"]
+            seen = self._on_calendars(row)
+            if seen is None:
+                self._unchecked(row, f)
+                continue
+            if seen:
+                with self.ledger.tx() as db:
+                    if not self._move_state(key, "to_family", "known", db):
+                        continue
+                    db.execute("DELETE FROM meta WHERE key=?", (ADDING + key,))
+                    self.ledger.event("mail_date_known", {"day": row["day"], "where": seen[1], "at": "apply"}, db=db)
+                    if self.chat_id is not None:
+                        self.ledger.enqueue(chat_id=self.chat_id, kind="reply",
+                                            text=render.fit(self._known_line(row, seen)), db=db)
+                continue
             start = self._start_at(row, f.day) if f.at else None
             if self.to_family(title(f), f.day, start):
-                self._set(row["key"], "family")
+                with self.ledger.tx() as db:
+                    self._move_state(key, "to_family", "family", db)
+                    db.execute("DELETE FROM meta WHERE key=?", (ADDING + key,))
+
+    def _unchecked(self, row, f: Found) -> None:
+        """An Apply whose calendars can't be read: it waits; after CHECK_WAIT it goes back to ask, once, with its
+        buttons on a card of UNCHECKED."""
+        key = row["key"]
+        since = self.ledger.get_meta(ADDING + key)
+        if not since:
+            with self.ledger.tx() as db:           # from before this was kept: the wait starts now
+                self.ledger.set_meta(ADDING + key, iso(self.ledger.now()), db)
+            return
+        if self.ledger.now() - datetime.fromisoformat(since) < CHECK_WAIT or self.chat_id is None:
+            return
+        named = f"{f.day:%a %b} {f.day.day}{_clock(f.at)}: {render.escape(title(f))}"
+        with self.ledger.tx() as db:
+            if not self._move_state(key, "to_family", "ask", db):
+                return
+            db.execute("DELETE FROM meta WHERE key=?", (ADDING + key,))
+            self._retire_card(key, db)
+            self._post_card(row, f"<b>From your mail, for the Family calendar?</b>\n{named}\n{UNCHECKED}",
+                            (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip")), db)
+            self.ledger.event("mail_date_unchecked", {"day": row["day"]}, db=db)
 
     def _undo_requested(self) -> None:
         address = self.address()

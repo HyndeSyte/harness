@@ -1,6 +1,7 @@
 // Where the review service keeps things, and its limits, from the environment the
 // run script gives it (the add-on's options). Shared by the runner and review.sh.
 import { DEFAULTS, type RunnerConfig } from "./runner.ts";
+import { TWO_ROUND_CAP } from "./rounds.ts";
 import { capPaths } from "../capfiles.ts";
 
 const num = (v: string | undefined, d: number) => {
@@ -40,12 +41,20 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     // Cain 0.16.0: set by the run script from the App's options (root's /data/options.json) in the
     // runner's environment only. review.sh, run as Cain, never trusts its own environment for these:
     // it reads what the runner wrote to settingsFile (../guard.ts readSettings).
-    roundCap: Math.max(1, Math.floor(num(env.REVIEW_ROUND_CAP, d.roundCap!))) || d.roundCap,
+    // Cain 0.32.0: the App's review_rules option. Two-round: the cap is 2 unless the round cap option gives one.
+    rules: env.REVIEW_RULES === "two-round" ? "two-round" : "today",
+    roundCap: Math.max(1, Math.floor(num(env.REVIEW_ROUND_CAP, env.REVIEW_RULES === "two-round" ? TWO_ROUND_CAP : d.roundCap!))) || d.roundCap,
     reservePercent: Math.min(100, num(env.USAGE_RESERVE_PERCENT, d.reservePercent!)),
     // Round 2: the cap's and guard's paths are constants (../capfiles.ts), overridden only in test mode.
     roundsFile: capPaths(env).rounds,
     settingsFile: capPaths(env).settings,
     guardLog: capPaths(env).guardLog,
     grantsFile: capPaths(env).grants,
+    // 0.20.0: root's start counts (../other-cap.ts), shared with the link; only the runner (root) records in it.
+    otherStartsFile: capPaths(env).otherStarts,
+    // Cain 0.26.0: where the runner (root) fetches and diffs a cut (review/cut.ts), a folder only it writes.
+    cutDir: env.REVIEW_CUT_DIR || "/data/review-cut",
+    // Review round 1: the owner's taps at the review cap, which refuse a cut check once he has answered (cut.ts).
+    decisionsFile: capPaths(env).decisions,
   };
 }

@@ -33,7 +33,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
-               handover, policy, provenance, render, rules, scrub, vault, watch)
+               handover, policy, provenance, render, rules, scrub, vault, waiting, watch)
 from .calendar_change import CalendarChange
 from .chat import Decision, Incoming
 from .config import Config
@@ -96,14 +96,33 @@ def echoes_message(suggestion: str, message: str) -> bool:
     return len(shared) >= 2 and len(shared) * 2 >= len(said)
 
 
-def _note(suggestion: str, *, echoes: bool = False) -> str:
+_NOTE_SENT = re.compile(r"(?<=\[A suggestion from Cain) \(sent \d{4}-\d{2}-\d{2}\)")
+
+
+def _note(suggestion: str, *, echoes: bool = False, sent: str = "") -> str:
     """Cain's own words with a request of his, fenced so they're never taken for his. When they
     pass on what his message says, the fence says so: the request is his, and the details are
-    Cain's reading of it."""
+    Cain's reading of it. Harness 0.26.2, round 2: `sent`, the day the note came (an ISO date, his
+    time zone), in the fence, so a "today" in it is read against that day (calendar_change.note_parts)."""
+    head = NOTE_HEAD + (f" (sent {sent})" if sent else "")
     if echoes:
-        return (NOTE_HEAD + ", his assistant, passing on what he asks in this message. Act on his "
+        return (head + ", his assistant, passing on what he asks in this message. Act on his "
                 "message; these words only spell it out: " + suggestion + "]")
-    return NOTE_HEAD + ", his assistant. These are not his words: " + suggestion + "]"
+    return head + ", his assistant. These are not his words: " + suggestion + "]"
+
+
+def _has_buttons(row) -> bool:
+    """0.28.0: an outbox row posted with buttons of its own (a card he must see and tap), not a plain line."""
+    try:
+        got = json.loads(row["buttons_json"] or "null")
+    except (ValueError, TypeError, IndexError, KeyError):
+        return False
+    return bool(got) and any(bool(r) for r in got)
+
+
+def _undated(text: str) -> str:
+    """A note, or a request's text, with each note's sent day taken out: the same note on another day is the same."""
+    return _NOTE_SENT.sub("", text)
 
 
 def family_line(st: dict, tz: ZoneInfo) -> str:
@@ -129,14 +148,16 @@ class Controller:
                  status_box: dict | None = None, requests: "queue.Queue | None" = None,
                  poll_timeout: int = 25, calendar=None, family=None, mirror=None,
                  family_add=None, family_copy=None, family_gmail=None, calendar_change=None,
-                 mail_dates=None, meaning=None, meaning_live=None):
+                 mail_dates=None, meaning=None, meaning_live=None, sync=None, mail_judge=None):
+        self.sync = sync                   # the one sync (sync_engine.py), or None
         self.calendar_change = calendar_change   # changes he asks for (calendar_change.py), or None
         self.family_add = family_add       # the one calendar write (family_add.py), or None
         self.family_copy = family_copy     # Family kept true to Gmail (family_copy.py), or None
         self.family_gmail = family_gmail   # Gmail kept true to Family (family_gmail.py), or None
         self.mail_dates = mail_dates       # dates from his mail onto Gmail (mail_dates.py), or None
+        self.mail_judge = mail_judge       # what each email asks of him, in shadow (mail_judge.py), or None
         self.meaning = meaning             # the shadow judging of Family events (meaning.py), or None
-        self.meaning_live = meaning_live   # his answers, receipts and Undo (meaning_live.py), or None
+        self.meaning_live = meaning_live   # his answers (meaning_live.py), or None
         self.ledger = ledger
         self.vault = vault
         self.api = api
@@ -166,6 +187,8 @@ class Controller:
         self._discord_seen: str | None = None    # fingerprint of the token it identified with
         self._reconciled = False
         self._handover_jobs: dict[str, list] = {}
+        # 0.28.0: undos he asked Cain for in words: (the change's proposal, its request, the outbox row before it, h).
+        self._handover_undos: list[tuple] = []
         # The mutual watch on Cain's add-on (watch.py, set by __main__), and the last
         # thing Cain's link said about itself, for the settings page.
         self.cain_watch = None
@@ -299,6 +322,8 @@ class Controller:
         with self.ledger.tx() as db:
             job_id = self.ledger.made_job(owner, f"From his mail, for the Family calendar: {title}, "
                                                  f"{day:%a %b} {day.day}", kind="mail_family", db=db)
+            # 0.28.0: his Apply on the mail card was his choice: it runs at once, never a second card.
+            self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
         # His tap on the mail card is the go, so it runs with its receipt and Undo; mail never
         # reaches a calendar any other way (runner._offer puts anything else from mail on a card).
         self.runner._offer(self.ledger.job(job_id), d, params, {"source": "mail", "tapped": True}, [], None)
@@ -318,6 +343,13 @@ class Controller:
         else:
             self.notes.pop("family_add", None)
 
+    def sync_notice(self, text: str) -> None:
+        """One line from the one sync (a calendar stuck past its deadline, or working again), to him."""
+        if self.config is None or not text:
+            return
+        with self.ledger.tx() as db:
+            self.ledger.enqueue(chat_id=self.config.owner_user_id, kind="notice", db=db, text=render.fit(text))
+
     def _budget_ok(self, provider: str) -> bool:
         budget = self.base_config.monthly_budget_usd.get(provider)
         return budget is None or self.ledger.spend_month(provider) < budget
@@ -327,6 +359,8 @@ class Controller:
         hiccup at boot is a note in the digest, never a crash."""
         if not self.ledger.integrity_ok():
             self.notes["ledger"] = "the ledger failed its integrity check; restore a backup"
+        if getattr(self.ledger, "copy_revs_problem", ""):
+            self.notes["copy_revs"] = self.ledger.copy_revs_problem     # 0.26.3: the ended-copy path stays off
         integrity.check(self.ledger, self.base_config)
         self._family_note()
         for name, engine in self.engines.items():
@@ -343,6 +377,35 @@ class Controller:
                 self.notes[f"model:{name}"] = (f"{policy.MODELS[name].model} isn't available "
                                                "from the provider")
         self._publish()
+
+    def _count_unshown(self) -> None:
+        """0.24.7 (#115 follow-up): how many requests wait unapproved because their card couldn't be shown with his
+        words (Outbox.tell_unshown), on the status page and Cain's /health, so Cain can bring them back. Round 1 of
+        #117's review: apart from them, how many of those he wasn't told about either, the plain line itself refused
+        for good or aged out (`owner_unreachable`), so Cain knows the owner wasn't reached.
+
+        #117's successor: a request that ran out before it could be shown is no longer kept, but while its line
+        hasn't reached him it still counts as owner_unreachable; so does a line whose in-flight mark lapsed
+        (Outbox._lapse) until it is delivered, and one still in flight past its lease (Outbox.unreachable_lines)."""
+        try:
+            rows = self.ledger.db.execute(
+                "SELECT m.key, m.value, p.state FROM meta m JOIN proposals p"
+                " ON m.key = 'calendar_change_unshown:' || p.id"
+                " WHERE p.state IN ('proposed','expired')").fetchall()
+        except Exception:                      # noqa: BLE001: a count only; never stops the loop
+            return
+        n = sum(r["state"] == "proposed" for r in rows)
+        # Round 1 of the successor's review: counted by distinct line (one per request), not by the state its mark is
+        # in, so it holds at one through past its lease, owed and sent again, and clears once it is delivered.
+        try:
+            unreachable = len(self.outbox.unreachable_lines(rows))
+        except Exception:                      # noqa: BLE001: a count only
+            unreachable = 0
+        self.status_box["unshown"] = n or None
+        self.status_box["owner_unreachable"] = unreachable or None
+        if self.handovers is not None:
+            self.handovers.unshown = n
+            self.handovers.owner_unreachable = unreachable
 
     def _reconcile(self) -> None:
         if self._reconciled:
@@ -445,14 +508,28 @@ class Controller:
             self.calendar.maybe_start()
             self.calendar.collect()
         self._beat()
-        if self.family_copy is not None:
+        # 0.28.0: the one sync. While it's on (or testing itself) the old copiers stand aside.
+        held = False
+        if self.sync is not None and not commands.is_paused(self.ledger):
+            self.sync.tick()
+            held = self.sync.holds_old()
+            self._beat()
+        if self.family_copy is not None and not held:
             self.family_copy.run(paused=commands.is_paused(self.ledger))
             self._beat()
-        if self.family_gmail is not None:
+        if self.family_gmail is not None and not held:
             self.family_gmail.run(paused=commands.is_paused(self.ledger))
+            # 0.26.0: while no school-runs rule is set, one card asks him which runs go on ahead: whenever school
+            # runs are in use here (ask_school_rule checks), in proactive hours and not while stopped.
+            ask_rule = getattr(self.family_gmail, "ask_school_rule", None)
+            if ask_rule is not None and self._proactive_ok():
+                ask_rule(self.config.owner_user_id, paused=commands.is_paused(self.ledger))
             self._beat()
         if self.mail_dates is not None:
             self.mail_dates.run(paused=commands.is_paused(self.ledger))
+            self._beat()
+        if self.mail_judge is not None:
+            self.mail_judge.run(paused=commands.is_paused(self.ledger))
             self._beat()
         if self.meaning is not None:
             self.meaning.run(paused=commands.is_paused(self.ledger))   # judges; writes no calendar
@@ -466,6 +543,7 @@ class Controller:
         self._watch_inputs()
         self._daily(paused)
         self.outbox.flush()
+        self._count_unshown()
         self._publish()
 
     def _clarify_timeouts(self, *, restart: bool = False) -> None:
@@ -561,6 +639,8 @@ class Controller:
             return
         if self.handovers is not None and self.handovers.answer is None:
             self.handovers.answer = lambda callback, text: self.api.answer_callback(callback, text)
+        if self.handovers is not None and self.handovers.site_result is None and hasattr(self.api, "site_result"):
+            self.handovers.site_result = lambda callback, press: self.api.site_result(callback, press)
         if self.ledger.fenced or migrate.restore_staged(self.ledger.path):
             self._fence()
             self._fenced_tick()
@@ -571,10 +651,13 @@ class Controller:
         self._beat()
         self._release_digest()
         self._link_health()
+        if self.handovers is not None:
+            self.handovers.reporter.read(self.ledger)   # 0.29.0: the outbox counts for GET /report, once a minute
         self._beat()
         self._work()
         self._beat()
         self._finish_handovers()
+        self._finish_undos()
         self._wait(0.3 if (self._busy() or self._handover_jobs) else 3)
 
     FENCED = handover.FENCED_TAP
@@ -606,7 +689,7 @@ class Controller:
                 {"press": self._press, "digest": self._cain_digest,
                  "morning-posted": self._morning_posted,
                  "meanings": self._meanings, "places": self._places,
-                 "fastpath": self._fastpath}.get(h.kind, self._handover)(h)
+                 "fastpath": self._fastpath, "waiting": self._waiting}.get(h.kind, self._handover)(h)
             except LedgerBusy:
                 if h.kind == "press" and h.intent and self._tap_ingested(h.press):
                     # Seventeenth round: acted on in part (its intent written and the tap taken into the records),
@@ -834,7 +917,12 @@ class Controller:
             age = None if stalled else self._tap_age(row)
             if age is not None and age <= self.TAP_REPLAY_S:
                 log.warning("a tap the last run didn't finish is taken now")
-                self.handovers.give_back([handover.Handover(kind="press", press=p, journaled=True)])
+                again = handover.Handover(kind="press", press=p, journaled=True)
+                if p.get("app") == handover.SITE_APP:
+                    # Cain 0.28.0 review round 2: its reply was lost with the last run, so its result goes to the
+                    # link by itself once it has one.
+                    again.late, again.on_late = True, self.handovers.site_late
+                self.handovers.give_back([again])
             else:
                 late.append(p)
                 clock_tap = clock_tap or (stalled and self._choice_kind(p) == "migration_clock")
@@ -3094,6 +3182,9 @@ class Controller:
         self.outbox.api = self.discord_chat
         self._bind_owner(owner_i)
         self.runner.answers_to_cain = True
+        if self.calendar_change is not None:
+            from . import calendar_change as cc_module      # 0.28.0: no Undo or retry buttons on receipts; he asks Cain
+            self.calendar_change.taps_off = cc_module.CAIN_BUILDS
         self._reconcile()
         retried = self.runner.retry_recent_failures()     # often an update that fixed the cause
         if retried:
@@ -3114,16 +3205,20 @@ class Controller:
             self._refuse_tap(h, handover.UNRECORDED_TAP, journaled=False)
             return
         h.intent = journaled                   # seventeenth round: from here an exception leaves it unknown
-        self._press_inner(h, p)
+        # Cain 0.28.0: the press's result goes back in the reply ("press": "ok", or the refusal's reason), with what
+        # the card would have said to him alone, so an answer from his site is applied only on that yes.
+        out = self._press_inner(h, p)
+        got, said = out if isinstance(out, tuple) else (None, "")
+        got = got or "not taken"
         # Fourteenth round: answered (and struck off the tap journal) only once what it did is committed.
         # Fifteenth round: the commit is written in the journal itself first, so a replay never acts twice, even
         # after the ledger is put back from a backup that predates it. Sixteenth round: its result is checked.
         if journaled and not self.handovers.journal_commit(p):
             log.error("a tap was carried out but its outcome couldn't be written to the tap journal")
             told = self.handovers.tell(h, self.COMMIT_UNRECORDED)
-            h.finish("ok", self.COMMIT_UNRECORDED, journal_commit=False, told=told)
+            h.finish("ok", self.COMMIT_UNRECORDED, journal_commit=False, told=told, press=got)
             return                             # kept: the next start settles it by the records and the calendar
-        h.finish("ok")
+        h.finish("ok", said, press=got)
         if self.handovers is not None:
             self.handovers.journal_done(p)
 
@@ -3131,11 +3226,17 @@ class Controller:
                          "records are ever put back from a backup, it reads your calendar before doing anything with "
                          "this tap again.")
 
-    def _press_inner(self, h, p) -> None:
+    def _press_inner(self, h, p) -> tuple[str | None, str]:
+        """What the press did: ("ok", "") once the card took it, the card's refusal reason with what it would have
+        said to him alone, or None when nothing was taken."""
         owner = self.config.owner_user_id
         cid = str(p.get("custom_id", ""))
+        site = p.get("app") == handover.SITE_APP
+        self.callbacks.site_said = ""          # review round 4: cleared at the start of each press, nothing carried over
         if not cid.startswith(DISCORD_PREFIX):
-            return
+            return None, ""
+        if site and cid in (STOP, RESUME):
+            return "refused", "Stop and Turn back on are tapped in Discord only."
         if cid in (STOP, RESUME):
             text = self.commands._stop("") if cid == STOP else self.commands._resume("")
             with self.ledger.tx() as db:
@@ -3143,7 +3244,7 @@ class Controller:
                                     text=text, db=db)
                 if cid == RESUME and not commands.is_paused(self.ledger):
                     commands.card_stopped(self.ledger, owner, db)   # what he asked meanwhile
-            return
+            return "ok", ""
         try:
             inc = Incoming(update_id=int(p["id"]), kind="callback", user_id=owner,
                            chat_id=owner, chat_type="private",
@@ -3151,13 +3252,14 @@ class Controller:
                            callback_id=f"{p.get('app', '')}:{p.get('token', '')}",
                            callback_data=cid[len(DISCORD_PREFIX):])
         except (KeyError, ValueError, TypeError):
-            return
+            return None, ""
         if h.journaled and self.ledger.db.execute(
                 "SELECT 1 FROM updates WHERE bot_id=? AND update_id=? AND kind='callback'",
                 (self.ledger.bot_id(), inc.update_id)).fetchone():
-            return                             # a journaled tap the last run already took: not taken twice
+            return "already taken", ""         # a journaled tap the last run already took: not taken twice
         self.ledger.ingest([Decision(inc, True, None, None)])
-        self.callbacks.handle(inc)
+        got = self.callbacks.handle(inc)
+        return str(got or ""), (self.callbacks.site_said if site else "")
 
     def _handover(self, h) -> None:
         """Cain says he asked for a calendar change. Read the DM and act on his own words, never
@@ -3189,6 +3291,28 @@ class Controller:
                                 "a card to move them unrehearsed, on his tap. Nothing changed.",
                      waiting=migrate.waiting_summary(self.ledger))
             return
+        if h.undo and h.change:
+            h.finish("refused", "A handover carries a change or an undo, never both, so nothing was done. "
+                                "Nothing changed.")
+            return
+        if h.undo and not h.message:
+            # Review fix: an undo rests on his own message asking for it, read below like any request's.
+            h.finish("refused", "An undo needs his message asking for it (--message with its id), so nothing "
+                                "was undone.")
+            return
+        params = None
+        if h.change:
+            # 0.28.0: the change Cain built from his words. Checked here in plain code before anything is read or kept;
+            # his message is still read from the DM below, for its freshness, his own words and the quote.
+            if self.calendar_change is None or not self.calendar_change.on():
+                h.finish("refused", "Changing calendar events is off, so nothing changed. It's the calendar_changes "
+                                    "option in Harness's settings.")
+                return
+            try:
+                params = effects.REGISTRY[effects.CALENDAR_CHANGE].validate(h.change)
+            except effects.ParamError as e:
+                h.finish("refused", f"That change doesn't fit: {scrub.scrub(e)[:200]}. Nothing changed.")
+                return
         if h.smoke_run:
             # Tenth round: a handover only ever reads his own messages, so one naming the smoke run cites a
             # real request of his: it's never the run's (steps run from their script on his Start step tap).
@@ -3231,7 +3355,18 @@ class Controller:
                 + ", so nothing was done with it. Nothing changed."
                 + ("" if h.message else " Name the message it rests on with --message <its id>."))
             return
+        if h.undo:
+            self._undo_handover(h, str(m["id"]))
+            return
         text, flags, reply_to = self._discord_words(m, msgs, owner)
+        if reply_to and self.mail_dates is not None:
+            # 0.28.10: his words on a live Family card from his mail are decided there, from his whole reply: "it's for
+            # me" is his Leave it, a plain yes his Apply (checked against his calendars), anything else changes
+            # nothing. A change Cain built from those words is never applied.
+            got = self.mail_dates.on_words(reply_to, text)
+            if got is not None:
+                h.finish(*got)
+                return
         later = mine.index(m) if m in mine else 0            # his messages after it, newest first
         if age > FRESH_S:
             flags.append("late")                             # his tap is the go, not the handover
@@ -3239,10 +3374,11 @@ class Controller:
             flags.append("not_newest")                       # never without his tap (0.24.0)
         origin = {"quote": text, "sent_at": m.get("timestamp", ""), "after": later, "message": str(m["id"])}
         note = ""
-        if h.suggestion:
+        if h.suggestion and params is None:
             echoes = echoes_message(h.suggestion, text)
             flags.append("cain_detail" if echoes else "suggestion")
-            note = _note(h.suggestion, echoes=echoes)
+            note = _note(h.suggestion, echoes=echoes, sent=self.ledger.now().astimezone(
+                ZoneInfo(self.config.timezone)).date().isoformat())
             text += note
         if not text.strip():
             h.finish("nothing", "His message has no words to act on.")
@@ -3258,7 +3394,9 @@ class Controller:
         jobs = self.ledger.ingest([Decision(inc, True, None, "message")])
         if jobs:
             job_id = jobs[0]
-            fixed = self.ledger.get_meta(f"correction_of:{m['id']}")
+            fixed = self.ledger.get_meta(f"correction_of:{m['id']}") if params is None else None
+            if params is not None:
+                self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params))
             if fixed:
                 # Sent while a no-tap change of his was being written (calendar_change._finish): a
                 # correction of that change, never a request of its own, and on a card.
@@ -3282,10 +3420,96 @@ class Controller:
                 return
             job_id = row["id"]
             self.ledger.set_meta(f"job_origin:{job_id}", json.dumps(origin))   # how many after it, now
+            if params is not None and not self._change_again(job_id, params):
+                st = (self.ledger.job(job_id) or {"state": ""})["state"]
+                h.finish("already", "That message's request was already taken ("
+                         + {"proposed": "its card is waiting for his choice", "approved": "it's being done",
+                            "executed": "it's done"}.get(st, "it isn't open to change") + "). Nothing more was done.")
+                return
             if note:
                 self._note_for_question(job_id, note, flags)
         h.job = render.short(job_id)                       # for the log only
         self._handover_jobs.setdefault(job_id, []).append(h)
+
+    def _change_again(self, job_id: str, params: dict) -> bool:
+        """0.28.0: a second handover for the same message with a change Cain built anew (say, the day once he named it,
+        after he was asked which event): it runs in place when the request is waiting on a question, was answered or
+        refused in words, or failed. Never beside a card or a change being done. Whether it was taken."""
+        job = self.ledger.job(job_id)
+        if job is None or job["state"] not in ("needs_clarification", "answered", "no_action", "failed", "cancelled"):
+            return False
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
+            self.ledger.transition(job_id, "received", db=db)
+            db.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"clarify_due:{job_id}", f"job_scope_note:{job_id}"))
+            self.ledger.set_meta(f"job_rerun_after:{job_id}", str(db.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM outbox WHERE job_id=?", (job_id,)).fetchone()[0]), db)
+            self.ledger.event("job_change_again", {"job": job_id}, db=db)
+        return True
+
+    def _undo_handover(self, h, asked_in: str) -> None:
+        """0.28.0: "undo that", said to Cain: the last change of his still open to undo, or the newest one made from
+        the message Cain names (keeper.sh handover --undo last, or --undo <his message id>). It runs as his Undo tap
+        did; Cain hears how it went once its receipt is out. Review fix: `asked_in` is his message asking for it
+        (read and found fresh above). What it took is kept as undo_for:<that id>, and a repeat for the same message
+        is answered from that record, never resolved again (a retried "undo that" never undoes a second change)."""
+        cc = self.calendar_change
+        if cc is None or not cc.on():
+            h.finish("refused", "Changing calendar events is off, so nothing was undone.")
+            return
+        key = f"undo_for:{asked_in}"
+        try:
+            done = json.loads(self.ledger.get_meta(key) or "null")
+        except ValueError:
+            done = None
+        if isinstance(done, dict):
+            pid = done.get("proposal")
+            if not pid:
+                h.finish(done.get("status") or "nothing", done.get("words") or "Nothing was undone.")
+                return
+            row = self.ledger.db.execute("SELECT undo_state FROM calendar_changes WHERE proposal_id=?",
+                                         (pid,)).fetchone()
+            state = (row["undo_state"] if row is not None else "") or "none"
+            if state == "undone":
+                h.finish("undone", "That message's undo is already done: " + (done.get("words") or "") +
+                         " Nothing more was undone.")
+            elif state in ("requested", "undoing", "settling"):
+                h.finish("undoing", "That message's undo is already under way. Nothing more was undone.")
+            else:
+                h.finish("undo " + state, "That message's undo was already taken (" + (done.get("words") or "")
+                         + "). Nothing more was undone.")
+            return
+        status, words, pid = cc.undo_by_words(h.undo, self.config.owner_user_id)
+        if status != "stopped":              # stopped: nothing taken; his undo is asked again once he turns back on
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(key, json.dumps({"proposal": pid, "status": status, "words": words,
+                                                      "ref": h.undo}), db)
+        if pid is None:
+            h.finish(status, words)
+            return
+        row = self.ledger.db.execute("SELECT job_id FROM calendar_changes WHERE proposal_id=?", (pid,)).fetchone()
+        last = self.ledger.db.execute("SELECT COALESCE(MAX(id), 0) FROM outbox").fetchone()[0]
+        self._handover_undos.append((pid, row["job_id"] if row else "", last, h, words))
+
+    def _finish_undos(self) -> None:
+        """Answer Cain once an undo he handed over has settled and its receipt is out."""
+        for item in list(self._handover_undos):
+            pid, job_id, last, h, words = item
+            row = self.ledger.db.execute("SELECT undo_state FROM calendar_changes WHERE proposal_id=?",
+                                         (pid,)).fetchone()
+            if row is not None and row["undo_state"] in ("requested", "settling"):
+                continue
+            rows = self.ledger.db.execute("SELECT text, state, message_id, buttons_json FROM outbox WHERE job_id=?"
+                                          " AND id>? AND kind!='notice' ORDER BY id", (job_id, last)).fetchall()
+            if any(r["state"] not in ("sent", "dead") for r in rows):
+                continue
+            sent = [r for r in rows if r["state"] == "sent"]
+            said = "\n\n".join(render.plain(r["text"]) for r in sent) or words
+            state = (row["undo_state"] if row is not None else "") or "none"
+            h.finish("undone" if state == "undone" else "undo " + state, said,
+                     cards=[int(r["message_id"]) for r in sent if r["message_id"]],
+                     buttons=[int(r["message_id"]) for r in sent if r["message_id"] and _has_buttons(r)])
+            self._handover_undos.remove(item)
 
     def _note_for_question(self, job_id: str, note: str, flags: list[str]) -> None:
         """A note from Cain for a request of his reaches it: one waiting on its question, one
@@ -3303,7 +3527,7 @@ class Controller:
             return
         parts = json.loads(self.ledger.get_meta(f"job_parts:{job_id}") or "[]")
         family = [job_id] + parts
-        if any(note in self.ledger.job_text(j) for j in family):
+        if any(_undated(note) in _undated(self.ledger.job_text(j)) for j in family):
             return
         states = {j: (self.ledger.job(j) or {"state": ""})["state"] for j in family}
         in_place = job["state"] == "needs_clarification" or (
@@ -3328,7 +3552,9 @@ class Controller:
                                               reply_to=job["reply_to_message_id"], created_at=job["created_at"],
                                               state="received")
                 self.ledger.set_meta(f"job_flags:{target}", json.dumps(sorted(set(flagged + flags))), db)
-                self.ledger.set_meta(f"job_parent:{target}", job_id, db)
+                # Harness 0.26.2, round 2: the message's own request, the true root, as every other rerun keeps it.
+                self.ledger.set_meta(f"job_parent:{target}", self.ledger.get_meta(f"job_parent:{job_id}") or job_id,
+                                     db)
                 self.ledger.set_meta(f"job_parts:{job_id}", json.dumps(parts + [target]), db)
                 self.ledger.set_meta(f"job_rerun:{job_id}", target, db)
             self.ledger.event("job_note", {"job": target}, db=db)
@@ -3390,7 +3616,40 @@ class Controller:
             h.finish("none", "No calendar digest is waiting. Today's was already posted, "
                              "or it isn't 7:00 AM yet.")
             return
-        h.finish("ok", render.plain(self.ledger.get_meta("last_digest_text") or ""))
+        # Review round 1 of pull request 185: Cain's copy, whose waiting lines name no event (daily.deliver). Review
+        # round 2: only that copy, never the titled one (last_digest_text). When none is kept (a digest kept by an
+        # earlier version, or one made with no title-free copy), Cain gets no digest, and the held one goes to Dane
+        # on its own (_release_digest).
+        cain = self.ledger.get_meta("last_digest_cain_text")
+        if cain is None:
+            h.finish("none", "No calendar digest is kept for Cain. Today's goes to Dane on its own.")
+            return
+        h.finish("ok", render.plain(cain))
+
+    def _waiting(self, h) -> None:
+        """Cain's keeper.sh waiting (0.27.0): every request waiting on his tap, with its id, the change, calendar,
+        day and time, why it waits and its card's Discord message id, and no event title; or, on an explicit expire action naming exactly one
+        id (handover.waiting_body checks the body), that one request marked expired with a receipt. Refused for card
+        up, card on its way, held, and one it can't tell. Every title through the configured work screen. Never a
+        calendar write."""
+        if self.config is None:
+            h.finish("refused", "Harness has no settings to read its records with. Nothing changed.")
+            return
+        tz, screen = self.config.timezone, waiting.screen_for(self.config)
+        if h.state == "expire":
+            if not h.expire or not h.revision:
+                h.finish("refused", "Name one request: keeper.sh waiting expire <id> <revision>, both from keeper.sh "
+                                    "waiting. Nothing changed.")
+                return
+            status, said = waiting.expire(self.ledger, tz, h.expire, screen=screen, revision=h.revision, by="cain")
+            h.finish(status, said)
+            return
+        if h.state or h.expire or h.revision:
+            h.finish("refused", "keeper.sh waiting takes nothing, or expire <id> <revision>. Nothing changed.")
+            return
+        rows = waiting.listing(self.ledger, tz, screen=screen)
+        h.finish("ok", f"{len(rows)} request(s) waiting on his tap." if rows else "Nothing is waiting on his tap.",
+                 waiting=rows)
 
     def _fastpath(self, h) -> None:
         """Cain's keeper.sh fastpath (0.24.0, fourth to sixth rounds). "smoke-start" starts a smoke run
@@ -3599,7 +3858,7 @@ class Controller:
             # A request that ran again for a note answers with what it said this time.
             ids = [job_id] + parts
             rows = self.ledger.db.execute(
-                f"SELECT kind, text, state, message_id FROM outbox WHERE job_id IN ({','.join('?' * len(ids))})"
+                f"SELECT kind, text, state, message_id, buttons_json FROM outbox WHERE job_id IN ({','.join('?' * len(ids))})"
                 " AND kind!='notice' AND id>? ORDER BY id",
                 (*ids, int(self.ledger.get_meta(f"job_rerun_after:{job_id}") or 0))).fetchall()
             if any(r["state"] not in ("sent", "dead") for r in rows):
@@ -3618,13 +3877,41 @@ class Controller:
             status = {"answered": "not a change" if to_cain else "card",
                       "no_action": "not a change",
                       "proposed": "waiting for his tap"}.get(lead["state"], lead["state"])
+            again = self._asked_already(receipts) if lead["state"] == "needs_clarification" else ""
+            if again:
+                # Harness 0.26.2, round 2: the question was asked once already and isn't again: Cain is told so,
+                # never left with silence.
+                status = again
             if parts and "proposed" in states:
                 status = "waiting for his tap"
-            words = to_cain or "\n\n".join(said) or "Done."
+            words = to_cain or "\n\n".join(said) or ("Nothing changed: he was already asked which event this is, and "
+                                                      "what was added didn't say. A note naming its day or its id "
+                                                      "settles it." if again else "Done.")
             cards = [int(r["message_id"]) for r in sent if r["message_id"]]
+            # 0.28.0: the cards with buttons, the only ones he must see; the rest Cain says in his own words.
+            tap = [int(r["message_id"]) for r in sent if r["message_id"] and _has_buttons(r)]
+            scope = []
+            for j in ids:
+                try:
+                    scope += json.loads(self.ledger.get_meta(f"job_scope_note:{j}") or "[]")
+                except ValueError:
+                    pass
+            if scope:
+                words = words + "\n" + " ".join(scope)
             for h in waiting:
-                h.finish(status, words, cards=cards)
+                h.finish(status, words, cards=cards, buttons=tap)
             del self._handover_jobs[job_id]
+
+    @staticmethod
+    def _asked_already(receipts) -> str:
+        if not receipts:
+            return ""
+        try:
+            detail = json.loads(receipts[-1]["detail"] or "{}")
+        except ValueError:
+            return ""
+        return str(detail.get("status") or "") if isinstance(detail, dict) and \
+            detail.get("reason") == "calendar_change_unclear_again" else ""
 
     def _busy(self) -> bool:
         return bool(self.runner and self.runner.in_flight) or bool(
@@ -3729,8 +4016,6 @@ class Controller:
                         self.inputs.digest_sent(d.named)
                     except Exception as e:             # never at the cost of the receipts
                         log.warning("input watch: after the digest: %s", type(e).__name__)
-                if self.meaning_live:
-                    self.meaning_live.send_receipts()  # each new block's card, with Undo
                 if self.family_gmail is not None:
                     self.family_gmail.send_drive_receipts()   # his own appointments' drives, with Undo
 
@@ -3745,8 +4030,7 @@ class Controller:
                                 self.family_copy.digest_line() if self.family_copy else "",
                                 self.family_gmail.digest_line() if self.family_gmail else "",
                                 self.calendar_change.digest_line() if self.calendar_change else "",
-                                self.mail_dates.digest_line() if self.mail_dates else "",
-                                self.meaning_live.digest_line() if self.meaning_live else "")
+                                self.mail_dates.digest_line() if self.mail_dates else "")
                                 if x), watch=self.inputs)
 
     # -- status ------------------------------------------------------------------------------
@@ -3771,6 +4055,9 @@ class Controller:
                 far = self.family_gmail.school_far_line()
                 if far:
                     lines.append(far)
+                rule = getattr(self.family_gmail, "school_rule_line", lambda: "")()
+                if rule:
+                    lines.append(rule)
         if self.calendar_change is not None:
             lines.append(self.calendar_change.status_line())
         if last:
@@ -3836,6 +4123,7 @@ class Controller:
             "meaning_shadow": self.meaning.status() if self.meaning is not None else None,
             "discord": self._discord_status(),
             # Fifteenth round: mail skipped by kind (sender, subject, rule), and why mail_skip.json was ignored.
+            "mail_judge": self.mail_judge.status() if self.mail_judge is not None else None,
             "mail_skipped": self.mail_dates.skipped_status() if self.mail_dates is not None else None,
             "mail_skip_problem": (getattr(self.mail_dates, "skip_problem", "") or None)
             if self.mail_dates is not None else None,
