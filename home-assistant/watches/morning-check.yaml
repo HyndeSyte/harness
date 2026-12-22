@@ -1,120 +1,149 @@
 alias: "System: disk and backup check"
 description: >-
-  Daily at 7:30, to the owner's phone only, and only when something needs doing: the disk is
-  filling, the disk or line watch has no reading (Mondays), the cloud drive is disconnected or
-  filling, or backups are behind. Runs a backup when the last good one is over 12 hours old,
-  which fits a backup made each night: if that moves to before 7:30 PM, the 12 must move too.
-  A backup that fails is told by the backup-failed alert, not here.
-# restart, so a run stuck behind a hung backup never costs the next morning its checks.
-mode: restart
+  Once a day at 7:30, to the owner's phone only, and only when something needs doing: the disk
+  is filling or a watch has no reading (told once a week, Mondays), the disk is almost full,
+  the cloud drive is disconnected or filling, or backups are behind. It starts one thing
+  itself, a backup, when last night's is missing and the disk has room. A backup that fails is
+  told by the backup-failed alert, not here.
+  It looks every 10 minutes from 7:30 AM to 8 PM and stops once the day is done. A text helper
+  holds how far the day has come: "2026-12-22 told", then "tried" (it started a backup), then
+  "done". So a restart at 7:30 only makes it late, and a push the push service did not take,
+  which ends the run before that is noted, is tried again 10 minutes later. Not out by 8 PM,
+  it is looked at again the next morning, the weekly part too.
+# parallel, because the backup action does not return until the backup ends: a run that hangs
+# there must not cost the next morning its checks.
+mode: parallel
+max_exceeded: silent
 triggers:
-  - trigger: time
-    at: "07:30:00"
+  - trigger: time_pattern
+    minutes: "/10"
+variables:
+  before: "{{ states('input_text.morning_check') }}"
+  gone: "{{ before == 'unavailable' or states['input_text.morning_check'] is none }}"
+  stage: "{{ before[11:] if before[:10] == now().date() | string else 'new' }}"
+  # The last day told is before this week's Monday.
+  weekly: "{{ as_timestamp(before[:10], 0) < as_timestamp(today_at()) - now().weekday() * 86400 }}"
+  # No good backup since 7:30 PM yesterday. If the nightly one moves to before that, so must this.
+  late: >-
+    {{ as_timestamp(states('sensor.last_good_backup'), 0) < as_timestamp(today_at('07:30')) - 12 * 3600 }}
+conditions:
+  - condition: time
+    after: "07:30:00"
+    before: "20:00:00"
+  # With the helper gone nothing can be noted: then it looks once a day, and says so.
+  - condition: template
+    value_template: "{{ stage != 'done' and (not gone or now().strftime('%H:%M') == '07:30') }}"
 actions:
-  # Just after a restart the readings are not in yet. Normally this passes at once.
-  - wait_template: >-
-      {{ is_number(states('sensor.disk_use_percent'))
-         and is_number(states('sensor.line_check_a_packet_loss'))
-         and is_number(states('sensor.line_check_b_packet_loss')) }}
-    timeout: "00:10:00"
   - choose:
-      - conditions:
-          - condition: numeric_state
-            entity_id: sensor.disk_use_percent
-            above: 95
+      - conditions: "{{ stage == 'new' }}"
         sequence:
-          - action: notify.send_message
-            continue_on_error: true
-            target:
-              entity_id: notify.owner_phone
-            data:
-              title: The Pi's disk is almost full
-              message: >-
-                The Pi's disk is {{ states('sensor.disk_use_percent') | float(0) | round(0) | int }}
-                percent full. Ask Cain to find what grew and clear it today.
-      - conditions:
-          - condition: numeric_state
-            entity_id: sensor.disk_use_percent
-            above: 85
-          - condition: time
-            weekday: [mon]
-        sequence:
-          - action: notify.send_message
-            continue_on_error: true
-            target:
-              entity_id: notify.owner_phone
-            data:
-              title: The Pi's disk is filling up
-              message: >-
-                The Pi's disk is {{ states('sensor.disk_use_percent') | float(0) | round(0) | int }}
-                percent full. Ask Cain to find what grew and clear it this week.
-  - if:
-      - condition: time
-        weekday: [mon]
-      - condition: template
-        value_template: >-
-          {{ not (is_number(states('sensor.disk_use_percent'))
-             and is_number(states('sensor.line_check_a_packet_loss'))
-             and is_number(states('sensor.line_check_b_packet_loss'))) }}
-    then:
-      - action: notify.send_message
-        continue_on_error: true
-        target:
-          entity_id: notify.owner_phone
-        data:
-          title: A watch has stopped
-          message: The disk or line watch has no reading. Ask Cain to repair it.
-  # CLOUD-DRIVE: the old check's cloud drive step goes here, unchanged.
-  # The backup part is last, so its waits hold up nothing above.
-  - wait_template: "{{ is_state('sensor.backup_manager_state', 'idle') }}"
-    timeout: "02:00:00"
-  - if:
-      - condition: template
-        value_template: >-
-          {{ as_timestamp(states('sensor.last_good_backup'), 0) < now().timestamp() - 12 * 3600 }}
-    then:
-      - variables:
-          started: "{{ now().timestamp() | int }}"
-          free: "{{ is_state('sensor.backup_manager_state', 'idle') }}"
-      # Side by side, because the backup action does not return until the backup ends: after
-      # it, a hung backup would never be told.
-      - parallel:
-          - if:
-              - condition: template
-                value_template: "{{ free }}"
+          # Just after a restart the readings are not in yet. Normally this passes at once.
+          - wait_template: >-
+              {{ is_number(states('sensor.disk_use_percent'))
+                 and is_number(states('sensor.line_check_a_packet_loss'))
+                 and is_number(states('sensor.line_check_b_packet_loss'))
+                 and has_value('sensor.cloud_drive_state') }}
+            timeout: "00:05:00"
+          - variables:
+              found: >-
+                {% set say = [] %}
+                {% set disk = states('sensor.disk_use_percent') | float(0) %}
+                {% set drive = states('sensor.cloud_drive_state') %}
+                {% set left = states('sensor.cloud_drive_free_gb') | float(999) %}
+                {% if disk > 95 or (weekly and disk > 85) %}
+                  {% set say = say + ["The Pi's disk is " ~ disk | round(0) | int ~ ' percent full. '
+                    ~ 'Ask Cain to find what grew and clear it ' ~ ('today.' if disk > 95 else 'this week.')] %}
+                {% endif %}
+                {% if weekly and not (is_number(states('sensor.disk_use_percent'))
+                                      and is_number(states('sensor.line_check_a_packet_loss'))
+                                      and is_number(states('sensor.line_check_b_packet_loss'))
+                                      and has_value('timer.line_told')) %}
+                  {% set say = say + ['The disk or line watch has no reading. Ask Cain to repair it.'] %}
+                {% endif %}
+                {% if drive in ('unavailable', 'unknown') %}
+                  {% set say = say + ["Home Assistant can't reach the cloud drive, so backups get no copy there. "
+                    ~ 'The fix: Settings, Devices & services, the cloud drive, and sign in again.'] %}
+                {% elif drive in ('nearing', 'critical', 'exceeded') or left < 10 %}
+                  {% set say = say + ['There is little room left on the cloud drive' ~ (' (' ~ left | round(0) | int
+                    ~ ' GB)' if left < 999 else '') ~ '. Backups need about 6 GB, and your files stop syncing when it is full. '
+                    ~ 'The fix: empty its recycle bin or clear large files.'] %}
+                {% endif %}
+                {% if gone %}
+                  {% set say = say + ["This check's text helper is gone, so it can't watch the backups. "
+                    ~ 'Ask Cain to repair it.'] %}
+                {% endif %}
+                {{ say | join(' ') }}
+          - if: "{{ found != '' }}"
             then:
-              - action: backup.create_automatic
-                continue_on_error: true
-          - sequence:
-              - if:
-                  - condition: template
-                    value_template: "{{ free }}"
-                then:
-                  # Until a newer good backup, a failure the other alert has told, or nothing
-                  # running once an hour has gone. One still uploading then gets a second hour.
-                  - wait_template: >-
-                      {{ as_timestamp(states('sensor.last_good_backup'), 0) >= started
-                         or (is_state_attr('event.backup', 'event_type', 'failed')
-                             and as_timestamp(states('event.backup'), 0) >= started)
-                         or (is_state('sensor.backup_manager_state', 'idle')
-                             and now().timestamp() >= started + 3600) }}
-                    timeout: "02:00:00"
-              - if:
-                  - condition: template
-                    value_template: >-
-                      {{ as_timestamp(states('sensor.last_good_backup'), 0) < started
-                         and not (is_state_attr('event.backup', 'event_type', 'failed')
-                                  and as_timestamp(states('event.backup'), 0) >= started) }}
-                then:
-                  - action: notify.send_message
-                    continue_on_error: true
-                    target:
-                      entity_id: notify.owner_phone
-                    data:
-                      title: Backups are behind
-                      message: >-
-                        {% set last = as_timestamp(states('sensor.last_good_backup'), 0) %}
-                        Backups are behind.
-                        {% if last %}The last good one was {{ last | timestamp_custom('%A, %b %-d, %-I:%M %p') }}.
-                        {% else %}Home Assistant can't say when the last good one was.
-                        {% endif %}Open Settings, System, Backups and tap Back up now.
+              # The notify entity, because it gives an error when the push did not go.
+              - action: notify.send_message
+                target:
+                  entity_id: notify.owner_phone
+                data:
+                  title: The morning check found something
+                  message: "{{ found }}"
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.morning_check
+            data:
+              value: "{{ now().date() }} told"
+          # Otherwise it is on disk only 15 minutes later, too late for a power cut.
+          - action: homeassistant.save_persistent_states
+      # A backup is running: look again in 10 minutes, for 2 hours at most.
+      - conditions:
+          - "{{ late and now() - states['input_text.morning_check'].last_changed < timedelta(hours=2) }}"
+          - condition: not
+            conditions:
+              - condition: state
+                entity_id: sensor.backup_manager_state
+                state: idle
+                for: "00:01:00"
+        sequence:
+          - stop: A backup is running.
+      - conditions:
+          - "{{ late and stage == 'told' }}"
+          - condition: state
+            entity_id: sensor.backup_manager_state
+            state: idle
+          - condition: numeric_state
+            entity_id: sensor.disk_use_percent
+            below: 85
+        sequence:
+          # Noted first, so that it is never started twice in a day.
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.morning_check
+            data:
+              value: "{{ now().date() }} tried"
+          - action: homeassistant.save_persistent_states
+          - action: backup.create_automatic
+            continue_on_error: true
+    default:
+      - if:
+          - "{{ late }}"
+          - >-
+            {{ not (is_state_attr('event.backup', 'event_type', 'failed')
+                    and as_timestamp(states('event.backup'), 0) >= as_timestamp(today_at('07:30'))) }}
+        then:
+          - action: notify.send_message
+            target:
+              entity_id: notify.owner_phone
+            data:
+              title: Backups are behind
+              message: >-
+                {% set last = as_timestamp(states('sensor.last_good_backup'), 0) %}
+                Backups are behind.
+                {% if last %}The last good one was {{ last | timestamp_custom('%A, %b %-d, %-I:%M %p') }}.
+                {% else %}Home Assistant can't say when the last good one was.
+                {% endif %}
+                {%- if states('sensor.disk_use_percent') | float(0) >= 85 -%}
+                The Pi's disk is too full to make one now. Ask Cain to clear it.
+                {%- else -%}
+                Open Settings, System, Backups and tap Back up now.
+                {%- endif %}
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.morning_check
+        data:
+          value: "{{ now().date() }} done"
+      - action: homeassistant.save_persistent_states

@@ -1,31 +1,58 @@
 alias: "System: home internet dropping packets"
 description: >-
-  Tells the owner's phone when both test addresses have been losing packets for 15 minutes.
-  A push the push service did not take ends the run, and the next try is 5 minutes later. One
-  it took starts a wait, and a waiting run blocks new ones: that is the whole "say it once"
-  rule. He hears again only after 30 good minutes and a new fault, or after 12 hours.
+  Tells the owner's phone when both test addresses have been losing packets for 15 minutes,
+  then keeps quiet while a 12-hour timer helper runs. 30 good minutes stop the timer, so a new
+  fault is told. The timer needs its Restore box ticked: then a Home Assistant restart during
+  a long fault doesn't tell him again. A push the push service did not take ends the run
+  before the timer starts, and the next try is 5 minutes later.
 mode: single
 max_exceeded: silent
 triggers:
   - trigger: time_pattern
     minutes: "/5"
 conditions:
-  - condition: state
-    entity_id: binary_sensor.line_is_bad
-    state: "on"
-    for: "00:15:00"
+  - condition: or
+    conditions:
+      - condition: and
+        conditions:
+          - condition: state
+            entity_id: binary_sensor.line_is_bad
+            state: "on"
+            for: "00:15:00"
+          - condition: state
+            entity_id: timer.line_told
+            state: idle
+      - condition: and
+        conditions:
+          - condition: state
+            entity_id: binary_sensor.line_is_bad
+            state: "off"
+            for: "00:30:00"
+          - condition: state
+            entity_id: timer.line_told
+            state: active
 actions:
-  # The notify entity on purpose: it gives an error when the push did not go. The older
-  # notify action only logs one and goes on, which would start the wait with nothing told.
-  - action: notify.send_message
-    target:
-      entity_id: notify.owner_phone
-    data:
-      title: Home internet is bad
-      message: Home internet has been dropping packets for 15 minutes. Restart the router.
-  # A template and not a wait for the change to "off": the line can turn good while the push
-  # is going out, and a wait that starts after the change would sit deaf for the 12 hours.
-  - wait_template: >-
-      {{ is_state('binary_sensor.line_is_bad', 'off') and
-         (now() - states.binary_sensor.line_is_bad.last_changed).total_seconds() >= 1800 }}
-    timeout: "12:00:00"
+  - if:
+      - condition: state
+        entity_id: binary_sensor.line_is_bad
+        state: "on"
+    then:
+      # The notify entity on purpose: it gives an error when the push did not go. The older
+      # notify action only logs one and goes on, which would start the timer with nothing told.
+      - action: notify.send_message
+        target:
+          entity_id: notify.owner_phone
+        data:
+          title: Home internet is bad
+          message: Home internet has been dropping packets for 15 minutes. Restart the router.
+      - action: timer.start
+        target:
+          entity_id: timer.line_told
+        data:
+          duration: "12:00:00"
+    else:
+      - action: timer.cancel
+        target:
+          entity_id: timer.line_told
+  # Otherwise the timer is on disk only 15 minutes later, too late for a power cut.
+  - action: homeassistant.save_persistent_states
