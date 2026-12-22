@@ -15,6 +15,11 @@ only that: the location's text, cut short, never the title or notes, and only wi
 around home. A result counts only if every meaningful word of the text is in its name;
 otherwise it is not found, and he's asked. Found and not found are both kept, so a name goes
 out once. The block then carries the place's name and street address, so Maps opens it.
+
+A town, or a street with no number, that says its state ("Maple Hollow va") is no place's name, so
+it's then looked up as a town or street (_find_area). Only one near home, with no second place it
+could be, is taken: a wrong place is worse than asking him. With his zip, it's the one by that zip's
+own point: a town on the map often has no postcode, or only one of its few.
 """
 from __future__ import annotations
 
@@ -43,6 +48,9 @@ AROUND_SCHOOL = 1.0               # degrees: prefer a match this close, for an a
 AROUND_HOME = 1.0                 # degrees: a place found by name must be this close to home
 MAX_NAME_TEXT = 100               # a place's name as sent: longer is a note, not a name
 NAME_RESULTS = 5
+AREA_RESULTS = 40                 # the map's most: a list this long may leave a second place out
+AREA_METERS = 5000                # two map results for one town or street further apart are two places
+ZIP_METERS = 10000                # a town or street this close to the middle of his zip is the one he means
 MAX_LABEL = 60
 _NOT_NAME_WORDS = frozenset({"the", "a", "an", "of", "at", "and", "in", "on"})
 
@@ -71,6 +79,45 @@ _UNIT = re.compile(r"\s*,?\s*(?:(?:suite|ste|unit|apt|bldg|building|floor|fl|roo
 # code follows ("Town ST 12345", after a comma or not).
 _TOWN_STATE = re.compile(r"\s*,\s*(?:([A-Za-z][A-Za-z .'-]{1,40}?)\s*,\s*)?([A-Z]{2})(?:\s+(\d{5})(?:-\d{4})?)?\b"
                          r"|[\s,]+([A-Za-z][A-Za-z .'-]{1,40}?)\s+([A-Z]{2})\s+(\d{5})(?:-\d{4})?\b")
+
+
+# A map result's addresstype when it's a town, and where a result's address says its town.
+_TOWNS = ("city", "town", "village", "hamlet", "municipality", "census", "township", "borough", "suburb")
+_AFTER_STATE = re.compile(r"[\s,]*(?:\b(\d{5})(?:-\d{4})?)?(?:[\s,]+(?:usa?|united states))?[\s,.]*$", re.I)
+
+
+def _said(text: str) -> list[str]:
+    """A text's words in order, each in one spelling."""
+    words = re.findall(r"[^\W_]+", re.sub(r"['\u2019`.]", "", str(text or "").casefold()))
+    return [_ONE_WORD.get(w, w) for w in words]
+
+
+def _is_area(text: str, result: dict) -> bool:
+    """A map result is all the text says: a town and state, or a street, town and state. A side left
+    out ("North Main Street" for "Main St") is the same street."""
+    address = result["address"]
+    code, name = str(address["ISO3166-2-lvl4"]), _said(result["name"])
+    if result.get("addresstype") in _TOWNS:
+        places = [name]
+    elif result.get("category") == "highway":
+        towns = [_said(address[k]) for k in _TOWNS if address.get(k)]
+        places = [n + t for n in (name, [w for w in name if w not in _SIDES]) for t in towns]
+    else:
+        return False
+    states = [s for s in (_said(code[3:]), _said(address.get("state"))) if s and code.startswith("US-")]
+    return any(_said(text) == place + state for place in places for state in states)
+
+
+def _spots(answer: list, wanted) -> list[tuple[float, float]]:
+    """(lat, lon) of each map result that is wanted; one that can't be read isn't."""
+    out = []
+    for r in answer:
+        try:
+            if wanted(r):
+                out.append((float(r["lat"]), float(r["lon"])))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return out
 
 
 def is_online(place: str) -> bool:
@@ -204,6 +251,8 @@ _SAME_WORD = {"st": "street", "ave": "avenue", "av": "avenue", "rd": "road", "dr
               "expy": "expressway", "fwy": "freeway", "tpke": "turnpike", "trce": "trace", "cres": "crescent",
               "aly": "alley", "rt": "route", "rte": "route", "n": "north", "s": "south", "e": "east",
               "w": "west", "ne": "northeast", "nw": "northwest", "se": "southeast", "sw": "southwest"}
+_ONE_WORD = {**_SAME_WORD, "mt": "mount", "ft": "fort"}
+_SIDES = frozenset({"north", "south", "east", "west"})
 SAME_POINT_METERS = 40             # two map points this near are one place, when they decide (same_place)
 
 
@@ -393,8 +442,14 @@ class Drives:
         return self._read(found)
 
     def find_place(self, text: str) -> str:
-        """As _find_place, or LATER when this read's lookups are spent before it was asked."""
-        return self._later(self._find_place(text))
+        """As _find_place, else _find_area, or LATER when this read's lookups are spent before it was asked."""
+        found = self._find_place(text)
+        return self._later(self._find_area(" ".join((text or "").split())) if found == NO_ADDRESS else found)
+
+    def only_area(self, text: str) -> bool:
+        """The map says this is a town, or a street with no number, and nothing by that name. False when it
+        knows neither, and when it couldn't be asked now."""
+        return self._find_place(text) == NO_ADDRESS and self.find_place(text) not in (NO_ADDRESS, FAILED, LATER)
 
     def _find_place(self, text: str) -> str:
         """A place named on Family, by its name on the map near home: "Name, street address",
@@ -445,6 +500,46 @@ class Drives:
                 # Its point too, so the drive to it isn't a second lookup.
                 self._keep("drive_place:" + _hash(street_address(found).casefold()), point, db)
         return NO_ADDRESS if found in ("none", "") else found
+
+    def _find_area(self, query: str) -> str:
+        """A town or street's map point, NO_ADDRESS or FAILED. The search says nothing of home, so a bigger
+        place of that name further off shows. Kept apart from names, so one an older version kept as not
+        found is looked up."""
+        end = _AFTER_STATE.search(query)
+        text, code = query[:end.start()], end.group(1) or ""
+        if len(query) > MAX_NAME_TEXT or is_online(query) or re.search(r"\d", text) \
+                or not re.search(r",|\s[A-Za-z]{2}$", text):
+            return NO_ADDRESS
+        home = self._spot(HOME)
+        near = "" if home is None else home[1] or self._locate(home[2])
+        if near in ("", NO_ADDRESS, FAILED):
+            return FAILED if near else NO_ADDRESS
+        key = "drive_area:" + _hash("|".join((text.casefold(), code, near)))
+        found = self._kept(key)
+        if found is None:
+            fields = {"format": "jsonv2", "addressdetails": "1", "countrycodes": "us"}
+            answer = self._get(f"https://{GEOCODE_HOST}/search?" + urlencode(
+                {**fields, "q": text, "limit": str(AREA_RESULTS), "dedupe": "0"}))
+            if not isinstance(answer, list):
+                return FAILED
+            (lon, lat), spots = (float(x) for x in near.split(",")), _spots(answer, lambda r: _is_area(text, r))
+            if spots and code:
+                answer = self._get(f"https://{GEOCODE_HOST}/search?" + urlencode({**fields, "postalcode": code}))
+                if not isinstance(answer, list):
+                    return FAILED
+                zips = _spots(answer, lambda r: r["address"]["postcode"] == code)
+                spots = [(a, o) for a, o in spots if zips and _meters(
+                    f"{o},{a}", f"{zips[0][1]},{zips[0][0]}") <= ZIP_METERS]
+            elif len(answer) >= AREA_RESULTS:
+                spots = []
+            found = "none"
+            if spots and all(abs(a - lat) <= AROUND_HOME and abs(o - lon) <= AROUND_HOME
+                             and _meters(f"{o},{a}", f"{spots[0][1]},{spots[0][0]}") <= AREA_METERS
+                             for a, o in spots):
+                found = point_text("%s, %s" % spots[0]) or "none"
+            with self.ledger.tx() as db:
+                self._keep(key, found, db)
+        return NO_ADDRESS if found == "none" else found
 
     def _near(self) -> str:
         """Where an address with no town is most likely to be: near home, else near the school."""
