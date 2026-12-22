@@ -413,8 +413,7 @@ def school_horizon(now: datetime, tz: str) -> datetime:
 def _is_real(occ: ical.Occurrence) -> bool:
     """Not a block from here, and not a "Busy" hold, which may only be drive time. A timed
     appointment from his mail, written busy, is a real one of his (mail_dates.py)."""
-    uid = occ.uid.removesuffix("@google.com")
-    return not (google_cal.made_here(uid, occ.summary, occ.transparent) or google_cal.is_sync(uid)
+    return not (google_cal.not_his(occ.uid.removesuffix("@google.com"), occ.summary, occ.transparent)
                 or occ.summary.strip().casefold().startswith("busy"))
 
 
@@ -480,8 +479,7 @@ def _own_drive(occ: ical.Occurrence) -> bool:
     commute (_drive_words)."""
     uid = occ.uid.removesuffix("@google.com")
     return not occ.all_day and not occ.transparent and not _SYSTEM_ID.fullmatch(uid) \
-        and not google_cal.made_here(uid, occ.summary, occ.transparent) and not google_cal.is_sync(uid) \
-        and _drive_words(occ.summary)
+        and not google_cal.not_his(uid, occ.summary, occ.transparent) and _drive_words(occ.summary)
 
 
 def _ties_him_up(occ: ical.Occurrence, want: Want, tz: str) -> bool:

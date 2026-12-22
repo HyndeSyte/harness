@@ -87,7 +87,7 @@ class Want:
     # How it looks on Gmail. The defaults are how every block looked before these were kept.
     location: str = ""
     private: bool = True
-    free: bool | None = None         # shown free (a "maybe" never takes his time); None: as its title says
+    free: bool | None = None         # shown free (a "maybe"); the planner always sets it. None: old rows
 
 
 @dataclass(frozen=True)

@@ -687,7 +687,7 @@ class SyncEngine:
             if key is not None:
                 w = plan.wants[key]
                 # One that already looks as the want does is kept as it is; else its look is put right once.
-                said = want_hash(w) if look_of(w) == block.look() else h
+                said = want_hash(w) if look_of(w) == block.look(w.free) else h
                 adopted.append(OwnedRow(key, cal, rid, href if cal == FAMILY else "", etag, 0, w.role, w.title,
                                         w.start, w.end, w.all_day, w.source, w.day, LIVE, now, said))
             else:

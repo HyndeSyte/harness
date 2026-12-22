@@ -84,6 +84,11 @@ def made_here(uid: str, summary: str = "", transparent: bool = True) -> bool:
     return is_ours(uid) and not (summary.startswith(APPT) and not transparent)
 
 
+def not_his(uid: str, summary: str = "", transparent: bool = True) -> bool:
+    """Not an event of his: one made here (made_here), or the one sync's block, which carries an event's name."""
+    return made_here(uid, summary, transparent) or is_sync(uid)
+
+
 def event_id(key: str) -> str:
     return "hb" + hashlib.sha256(f"family_gmail:{key}".encode()).hexdigest()[:32]
 

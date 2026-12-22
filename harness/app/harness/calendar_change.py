@@ -482,6 +482,11 @@ def title_words(text: str) -> frozenset[str]:
     return frozenset(_WORD.findall(_norm(text)))
 
 
+def _drives(text: str) -> int:
+    """How many times "drive" is said in it."""
+    return _WORD.findall(_norm(text)).count("drive")
+
+
 def said(asked: str) -> tuple[frozenset[str], tuple[tuple[int, int, str], ...]]:
     """What he called it, and any clock time he gave it: (hour, minute, "a" | "p" | "")."""
     times: list[tuple[int, int, str]] = []
@@ -6876,11 +6881,13 @@ class CalendarChange:
     def _fits(self, asked: str, f: Found) -> int:
         """His words against the event, and against its copies: "Alex - PT" is that PT too. The sync's drive block
         carries its event's name, so that name alone is the event; the drive is what he named as a drive."""
-        leg = _LEGS.get(google_cal.sync_role(f.raw))
+        leg, drives = _LEGS.get(google_cal.sync_role(f.raw)), _drives(_CLOCK.sub(" ", asked))
         if leg:
-            named = "drive" in said(asked)[0] and "drive" not in title_words(_LEG_NAME.sub("", f.title))
+            named = drives > _drives(_LEG_NAME.sub("", f.title))       # "drive" said beyond its event's own name
             return max(fit(asked, leg), fit(asked, f.title) if named else 0)
-        return max(fit(asked, t) for t in [f.title, *(c.title for c in f.copies + f.taken)])
+        # A "drive" he said more often than its name holds one is a drive's, not this event's.
+        return max(fit(asked, t) if _drives(t) >= drives else 0
+                   for t in [f.title, *(c.title for c in f.copies + f.taken)])
 
     def _at(self, f: Found, times) -> bool:
         """At a clock time he gave: 8:00 is the morning's or the evening's, unless he said."""

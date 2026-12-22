@@ -12,18 +12,20 @@ import pytest
 
 from types import SimpleNamespace
 
-from harness import caldav, google_cal, ical, sync_read
+from harness import caldav, google_cal, ical, meaning, sync_read
 from harness import sync_store as ss
 from harness.family_copy import plan as copy_plan
 from harness.family_gmail import _is_real, _own_drive
-from harness.sync_model import FAMILY, PERSONAL, Plan, Want
-from harness.sync_write import (CREATE, EXCEPTION, UPDATE, Block, Op, _differs, _Writer, caldav_block, google_block,
-                                google_id, reconcile, want_hash)
+from harness.sync_model import ATTEND, DRIVE_BACK, DRIVE_THERE, FAMILY, KIDS, MAYBE, PERSONAL, Plan, Want
+from harness.sync_write import (CREATE, UPDATE, Block, Op, _differs, caldav_block, google_block, google_id, reconcile,
+                                want_hash)
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401
 from test_calendar_change import NY, ONE, change, r  # noqa: F401
 from test_school_runs_bulk_removal import CLEAR, HIS, ask, m  # noqa: F401
 from test_sync_read import ADDRESS, END, START, TZ, ics, one, timed
 from test_sync_write import NO, c, g, owned_for, want  # noqa: F401
+from test_sync_plan import GYM, PT, at as on, fam, run
+from test_sync_engine import w  # noqa: F401
 
 
 # -- read --------------------------------------------------------------------------------------------
@@ -104,7 +106,7 @@ def test_place_privacy_and_shown_as_are_sent_read_back_and_kept_true(g):
 
 def test_shown_free_is_the_blocks_own_flag_not_its_words(g):
     maybe = replace(want(title="Swim lesson", role="maybe"), free=True)
-    busy = replace(want("attend|family|x|", title="Maybe busy bees picnic", role="attend"), free=False)
+    busy = replace(planned()[ATTEND], title="Maybe busy bees picnic")      # the planner's own busy, words aside
     for w, says in ((maybe, "transparent"), (busy, "opaque")):
         assert g.w.apply(Op(CREATE, PERSONAL, w.key, w), g.fence).state == ss.READBACK
         assert g.fake.events[google_id(w.key, 0)]["transparency"] == says and plan(g, w) == []
@@ -264,7 +266,7 @@ def test_the_syncs_own_school_runs_come_off_by_the_rule(m):
 @pytest.mark.parametrize("named", ["School pickup", "Busy (school pickup)"])
 def test_a_school_run_comes_off_by_its_mark_never_an_attendance_block_named_like_one(m, named):
     """1. A sync block is a run by its role alone: an attendance block called "School pickup" on a day the
-    pickup comes off stays, even by the name the title fallback knows. A sync tick after leaves the run off: his removal reads as an exception."""
+    pickup comes off stays, even by the name the title fallback knows."""
     blocks = (("school_pick", "School pickup", "2026-11-12T15:00:00-05:00"),
               ("attend", named, "2026-11-12T16:00:00-05:00"),
               ("school_pick", "School pickup", "2026-11-13T15:00:00-05:00"))
@@ -273,24 +275,6 @@ def test_a_school_run_comes_off_by_its_mark_never_an_attendance_block_named_like
     m.tells(HIS, ask(CLEAR))                       # Nov 12, a Thursday: its pickup comes off
     m.tap("Approve")
     assert [m.gmail.events["hs" + n * 32]["status"] for n in "012"] == ["cancelled", "confirmed", "confirmed"]
-    # The sync owned that pickup and still wants it: a tick reads it cancelled, keeps that, and never writes it.
-    run = "hs" + "0" * 32
-    store = ss.SyncStore(m.ledger)
-    store.set_mode(ss.ACTIVE)
-    start = datetime.fromisoformat(blocks[0][2])
-    w = Want(PERSONAL, "school_pick|family|swim-1||", "school_pick", "School pickup", start,
-             start + timedelta(hours=1), False, "family|swim-1|", "2026-11-12")
-    store.upsert_owned(owned_for(w, run, '"1"'))
-    [op] = reconcile(PERSONAL, {w.key: w}, store.owned_in(PERSONAL), read_m(m, run), NO)
-    assert op.kind == EXCEPTION
-    _Writer(store)._exception(op)
-    wants = {k: x for k, x in {w.key: w}.items() if (x.role, x.day, x.source) not in store.exceptions()}
-    assert reconcile(PERSONAL, wants, store.owned_in(PERSONAL), read_m(m, run), NO) == []
-    assert m.gmail.events[run]["status"] == "cancelled"
-
-
-def read_m(m, ext):
-    return {ext: google_block(m.gmail.events[ext])}
 
 
 def his(title, at, uid="his2", hours=1):
@@ -331,16 +315,17 @@ def test_the_drive_rule_counts_drive_only_after_the_legs_own_words(r):
     assert PATH not in r.icloud.events and r.gmail.log == [], r.texts()[-1]
 
 
-def test_a_family_want_whose_title_reads_free_is_written_once_and_then_left(c):
-    """3. A Family block reads back with no shown-as of its own: the want's default is the same, so no rewrite."""
-    w = want(cal=FAMILY, title="Maybe busy (family)", role="copy")
-    assert w.free is None and want_hash(w) == Block(w.title, w.start, w.end, w.all_day).content_hash()
+@pytest.mark.parametrize("free", [None, False, True])
+def test_a_family_want_whose_title_reads_free_is_written_once_and_then_left(c, free):
+    """3. A Family block reads back with no shown-as of its own: it says the want's own, set or not, so no rewrite."""
+    w = replace(want(cal=FAMILY, title="Maybe busy (family)", role="copy"), free=free)
     assert c.w.apply(Op(CREATE, FAMILY, w.key, w), c.fence).state == ss.READBACK
     row = c.store.owned(w.key)
     for _ in range(3):
         raw = c.fake.events[caldav.href_path(row.href)][1]
         actual = {row.ext_id: caldav_block(raw, c.fake.events[caldav.href_path(row.href)][0])}
         assert reconcile(FAMILY, {w.key: w}, c.store.owned_in(FAMILY), actual, NO) == []
+        assert actual[row.ext_id].says(row.written_hash)           # and taking it off would know it as ours
 
 
 def test_a_place_over_several_lines_is_one_place_sent_kept_and_read_back(g):
@@ -418,3 +403,95 @@ def test_made_here_is_the_old_blocks_only_and_every_reader_of_his_events_leaves_
     # The old copier's cleanups list and read again only blocks with its own mark and id: never the sync's.
     gc = google_cal.GoogleCalendar(None, lambda: "k", lambda: s)
     assert gc.still_ours(ADDRESS, google_cal.Block(sync, "\"1\"", "Drive to Dentist", s, s)) is False
+
+
+# -- review round 2 ---------------------------------------------------------------------------------------
+
+def planned() -> dict[str, Want]:
+    """The planner's own Personal wants, one of each role it builds here, by role. None of them set by hand."""
+    recital = fam("r", "Recital", on(15, 18), on(15, 19), GYM)
+    kids = fam("k", "Kids home", on(16, 12), on(16, 13))
+    lunch = fam("u", "Lunch thing", on(14, 12), on(14, 13))
+    p = run([PT], [recital, kids, lunch], classes={recital.key: "attend", kids.key: "kids"})
+    assert all(isinstance(w.free, bool) for w in p.wants.values())          # Family copies too
+    return {w.role: w for w in p.wants.values() if w.cal == PERSONAL}
+
+
+def test_busy_or_free_is_the_planners_never_a_blocks_words(g):
+    """1. Every want the planner builds says busy or free itself: free only for a maybe. Named like a maybe, an
+    attend, kids or drive block is still written busy, and then left."""
+    wants = planned()
+    assert {ATTEND, KIDS, MAYBE, DRIVE_THERE, DRIVE_BACK} <= set(wants)
+    for role, w in wants.items():
+        assert w.free is (role == MAYBE), role
+        w = replace(w, title="Maybe busy bees picnic")
+        assert g.w.apply(Op(CREATE, PERSONAL, w.key, w), g.fence).state == ss.READBACK
+        says = "transparent" if role == MAYBE else "opaque"
+        assert g.fake.events[google_id(w.key, 0)]["transparency"] == says and plan(g, w) == [], role
+
+
+def test_a_block_read_back_with_no_shown_as_of_its_own_is_not_rewritten():
+    """1. A block with no stored shown-as is the want's explicit one, busy or free, whatever its words say."""
+    for title in ("Maybe busy (family)", "Dane - Swim"):
+        for free in (False, True):
+            w = replace(want(cal=FAMILY, title=title, role="copy"), free=free)
+            b = Block(w.title, w.start, w.end, w.all_day)
+            row = owned_for(w, "x", '"1"', href="x")
+            assert b.says(want_hash(w)) and not _differs(row, w, b) and b.look(w.free)[2] is free
+
+
+def test_not_his_is_one_helper_at_every_reader_of_his_events():
+    """2. Each made_here caller that asks "not his event" asks not_his: made here, or a sync block."""
+    sync, old = "hs" + "a1" * 16, "hb" + "a1" * 16
+    assert google_cal.not_his(sync, "Dentist", False) and google_cal.not_his(old, "Busy (watching kids)")
+    assert not google_cal.not_his("his-own", "Dentist", False)
+    assert not google_cal.not_his(old, google_cal.APPT + "Dentist", False)      # his appointment from his mail
+    s = datetime(2026, 11, 23, 9, tzinfo=NY)
+    occs = [ical.Occurrence(s, s + timedelta(hours=1), False, "Dentist", "his@gmail.com", uid=u + "@google.com")
+            for u in (sync, old, "his-own")]
+    calendar = SimpleNamespace(snapshot=SimpleNamespace(feeds={"g": SimpleNamespace(
+        ahead=SimpleNamespace(calendar="his@gmail.com", occurrences=occs))}))
+    item = SimpleNamespace(occ=occs[2])
+    lines = meaning._ctx_lines(item, calendar, "America/New_York")
+    assert lines == ["busy Mon Nov 23, 2026 9:00 AM to 10:00 AM, Gmail"]           # his own alone
+
+
+def test_the_drive_to_an_event_with_drive_in_its_name_is_that_drive(r):
+    """3. "The drive to the test drive" says drive once beyond the event's own name: the drive there is taken."""
+    r.icloud.seed(PATH, ONE.replace("Oil change", "Test drive"))
+    r.gmail.events[UID] = block("attend", "Test drive", AT_TEN)
+    with_drives(r, "Test drive")
+    r.tell(change(title="the drive to the test drive", dates="2026-12-01"))
+    assert PATH in r.icloud.events and r.gmail.events[UID]["status"] == "confirmed", r.texts()[-1]
+    assert [n for n in (0, 1) if r.gmail.events["hs" + "bc"[n] * 32]["status"] == "cancelled"] == [0], r.texts()
+
+
+def test_a_sync_school_run_he_had_taken_off_stays_off_through_the_engines_own_tick(w, tmp_path):
+    """4. The sync makes his school runs; he takes them off by the rule and taps Approve; the engine's next
+    ticks, plan and all, read each one cancelled, keep that as his, and write nothing to it."""
+    from conftest import Clock
+    from harness.ledger import Ledger
+    from test_plain_commands import Morning
+    from test_sync_asked_for_adds import SCHOOL_UID, asked, judged, wire
+    from test_sync_engine import activate, settle, store
+    wire(w)
+    path = asked(w, SCHOOL_UID, "Maple Room", w.clock() - timedelta(days=9), w.clock() - timedelta(days=9, hours=-6),
+                 rule="FREQ=WEEKLY;BYDAY=TU,TH,FR")
+    judged(w, path, "transport")
+    activate(w)
+    runs = {i: dict(e) for i, e in w.g.ours().items()}
+    assert len(runs) == 10
+    m = Morning(Ledger(str(tmp_path / "morning.sqlite"), clock=Clock()), tmp_path, Clock())
+    m.clock.t = w.clock()                          # the same Thursday, Dec 10
+    m.gmail.events.update({i: dict(e) for i, e in runs.items()})
+    m.tells(HIS, ask({**CLEAR, "dates": "2026-12-10"}))     # after today, all but the Friday pickups
+    m.tap("Approve")
+    off = [i for i in runs if m.gmail.events[i]["status"] == "cancelled"]
+    assert len(off) == 6, m.seen()                 # Dec 11 and 18 drop-offs, both runs on Dec 15 and 17
+    for i in off:                                  # what the Approve left on his Gmail, as the sync reads it
+        w.g.put(dict(m.gmail.events[i]))
+    wrote = len(w.g.writes)
+    settle(w, 5)
+    assert all(w.g.events[i]["status"] == "cancelled" for i in off)
+    assert not [x for x in w.g.writes[wrote:] if x[1] in off], w.g.writes[wrote:]
+    assert len(store(w).exceptions()) == 6 and len(w.g.ours()) == 4 and store(w).mode() == ss.ACTIVE

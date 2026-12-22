@@ -101,15 +101,20 @@ class Block:
         """Its title and times alone, as a hash was before the rest was kept."""
         return hash_of(self.title, self.start, self.end, self.all_day)
 
-    def look(self) -> tuple[str, bool, bool]:
-        """(place, private, shown free), as _look reads a journal row's."""
+    def look(self, free: bool | None = None) -> tuple[str, bool, bool]:
+        """(place, private, shown free), as _look reads a journal row's. One read back with no shown-as of its
+        own (a Family copy) takes `free`, the want's own, when given: its words never say busy or free."""
+        free = self.free if self.free is not None else free
         return place(self.location), bool(self.private), \
-            google_cal.shown_free(self.title) if self.free is None else bool(self.free)
+            google_cal.shown_free(self.title) if free is None else bool(free)
 
     def says(self, written: str) -> bool:
         """Still what was written. One written without a place, a privacy or a shown-as of its own is
-        judged by its title and times, as it always was: a place he put on it by hand is his."""
-        return written in (self.content_hash(), self.words_hash())
+        judged by its title and times, as it always was: a place he put on it by hand is his. One read back
+        with no shown-as of its own says either one, so a want's explicit busy or free is never rewritten."""
+        frees = (False, True) if self.free is None else ()
+        return written in (self.content_hash(), self.words_hash(), *(
+            hash_of(self.title, self.start, self.end, self.all_day, self.location, self.private, f) for f in frees))
 
 
 @dataclass(frozen=True)
@@ -212,7 +217,7 @@ def _same(after: dict, block: Block) -> bool:
     except (KeyError, ValueError):
         return False
     return (block.title == after.get("title") and type(s) is type(block.start) and type(e) is type(block.end)
-            and s == block.start and e == block.end and _look(after) == block.look())
+            and s == block.start and e == block.end and _look(after) == block.look(after.get("free")))
 
 
 class _Writer:

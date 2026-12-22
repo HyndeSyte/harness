@@ -227,7 +227,7 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
         all_day = not isinstance(fw.start, datetime)
         start, end = (fw.start, fw.end) if all_day else (_utc(fw.start, zone), _utc(fw.end, zone))
         out.wants[key] = Want(FAMILY, key, role, fw.title, start, end, all_day, src.key,
-                              _day(fw.start, zone))
+                              _day(fw.start, zone), free=False)
     return away
 
 
@@ -243,7 +243,7 @@ def _family_blocks(out: Plan, issues: "_Issues", family: list[Src], classes: dic
         if cls == CLS_ATTEND:
             key = want_key(ATTEND, src.key)
             out.wants[key] = Want(PERSONAL, key, ATTEND, ATTEND_TITLE, _utc(src.start, zone),
-                                  _utc(src.end, zone), False, src.key, day)
+                                  _utc(src.end, zone), False, src.key, day, free=False)
         elif cls in (CLS_KIDS, CLS_UNKNOWN):
             span = _work_overlap(src, cfg, zone)
             if span is None:
@@ -564,7 +564,7 @@ def _legs(out: Plan, stop: _Stop, zone: ZoneInfo) -> None:
         if end > start:
             key = want_key(role, src.key, leg)
             out.wants[key] = Want(PERSONAL, key, role, title, start.astimezone(_UTC), end.astimezone(_UTC),
-                                  False, src.key, day)
+                                  False, src.key, day, free=False)
 
     def before(at: datetime, minutes: int) -> datetime:
         if stop.since is not None:
