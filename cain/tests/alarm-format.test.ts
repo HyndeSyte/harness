@@ -416,8 +416,9 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
     expect(r.exitCode).toBe(0);
     return r.stdout.toString();
   };
-  // The probe's pass, with nothing kept before it (no probe folder, no notice state, no mark): his screen as
-  // the run script just read it, and notice.sh for real with stand-ins for his bot and Home Assistant.
+  // The probe's passes, with nothing kept before them (no probe folder, no notice state, no mark): his screen as
+  // the run script just read it, Claude Code's own error entry in his transcript, standing 10 minutes, and notice.sh
+  // for real with stand-ins for his bot and Home Assistant.
   async function probeOnce(screen: string, o: { bot?: "ok" | "none"; ha?: boolean } = {}) {
     const { paths, runPass } = await import("../rootfs/opt/cain/probe/main.ts");
     const { screenOf } = await import("../rootfs/opt/cain/probe/core.ts");
@@ -429,18 +430,21 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
     const notices: string[][] = [];
     const view = { capture: screen, prompt: "other" };
     for (const f of ["probe", "run", "c1", "alerted-login"]) expect([f, existsSync(join(w.d, f))]).toEqual([f, false]);   // no precondition kept
-    const r = await runPass({ p, now, tz: "America/New_York", mode: "own", plugin: () => true, tmux: () => true, screen: () => screenOf(view.capture, view.prompt),
-      view: () => view, ping: async () => true, notice: (...a: string[]) => { notices.push(a); return w.run(...a).exitCode ?? 1; } });
+    const tail = JSON.stringify({ type: "assistant", timestamp: new Date((now - 660) * 1000).toISOString(), isApiErrorMessage: true, error: "authentication_failed", message: { model: "<synthetic>", content: [] } });
+    const pass = (at: number) => runPass({ p, now: at, tz: "America/New_York", mode: "own", plugin: () => true, tmux: () => true, screen: () => screenOf(view.capture, view.prompt),
+      transcript: () => ({ sig: "1", tail }), view: () => view, ping: async () => true, notice: (...a: string[]) => { notices.push(a); return w.run(...a).exitCode ?? 1; } });
+    await pass(now - 600);
+    const r = await pass(now);
     return { w, r, notices };
   }
   const SCREENS = ["Invalid API key · Please run /login", "OAuth token has expired. Please obtain a new token or run /login",
     "API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\"}}", "Not logged in · Please run /login"];
-  test("every screen the run script calls login_needed: the probe raises needs-signin, his bot has it, and the told mark is set", async () => {
+  test("refused, under every screen the run script calls login_needed: the probe raises needs-signin, his bot has it, and the told mark is set", async () => {
     for (const s of SCREENS) {
       expect([s, runState(`some earlier output\n${s}\n`)]).toEqual([s, "login_needed"]);
       const { w, r, notices } = await probeOnce(`some earlier output\n${s}\n`, { ha: false });
       expect([s, r.status]).toEqual([s, "signin"]);
-      expect(notices.filter((n) => n[0] === "tell")).toEqual([["tell", "needs-signin", ""]]);
+      expect(notices.filter((n) => n[0] === "tell" && n[1] !== "fresh-lock")).toEqual([["tell", "needs-signin", ""]]);
       expect(readFileSync(join(w.d, "c1", "notice.d", "probe"), "utf8")).toMatch(/^kind needs-signin$/m);
       expect(w.lines("bot").filter((l) => l.includes("**Cain needs sign-in**")).length).toBe(1);
       expect([s, existsSync(join(w.d, "alerted-login"))]).toEqual([s, true]);

@@ -1,0 +1,314 @@
+// The sign-in alarm (probe/core.ts signedOut and transcriptSays, c1/signin-facts.ts state, notice.sh's needs-signin):
+// told once when Claude refuses his sign-in or it is gone, never while he works, whatever his screen or his output says.
+// The entries have the shape Claude Code 2.1.317 writes (seen in real transcripts); their text and ids are made up.
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+setDefaultTimeout(30_000);
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Hourly, limitInTranscript, screenOf, signedOut, transcriptSays } from "../rootfs/opt/cain/probe/core";
+import { type Faults, paths, runPass, signinLook, type PassDeps } from "../rootfs/opt/cain/probe/main";
+import { signinState, type SigninState } from "../rootfs/opt/cain/c1/signin-facts";
+
+const NOTICE = join(import.meta.dir, "../rootfs/opt/cain/notice.sh");
+const T = Date.parse("2026-11-20T15:00:00Z") / 1000, MIN = 60;
+let n = 0;
+const entry = (at: number, o: object) => JSON.stringify({ parentUuid: `u${n}`, isSidechain: false, type: "assistant", uuid: `u${++n}`,
+  timestamp: new Date(Math.round(at * 1000)).toISOString(), userType: "external", entrypoint: "cli", version: "2.1.317", ...o });
+const text = (model: string, t: string) => ({ message: { model, role: "assistant", type: "message", content: [{ type: "text", text: t }] } });
+const LOGIN = "Please run /login · API Error: 401 Invalid authentication credentials";
+const refusal = (at: number, o: object = {}) => entry(at, { ...text("<synthetic>", LOGIN), isApiErrorMessage: true, error: "authentication_failed", apiErrorStatus: 401, ...o });
+const failed = (at: number, error: string, t: string) => refusal(at, { ...text("<synthetic>", t), error, apiErrorStatus: undefined });
+const reply = (at: number, t = "Done.") => entry(at, text("claude-opus-5-5", t));
+const call = (at: number) => entry(at, { message: { model: "claude-opus-5-5", role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "tail log" } }] } });
+const result = (at: number, out: string) => entry(at, { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: out }] } });
+// Everything that looks like a refusal, as a tool prints it: the screen's lines and a raw transcript line.
+const LOOKALIKE = `● ${LOGIN}\n  ⎿  Not logged in · Please run /login\n${refusal(T)}\n`;
+const box = "─".repeat(20);
+const IDLE = `● Done.\n${box}\n> \n${box}\n? for shortcuts\n`;
+const NONE = { refused: 0, worked: 0 };
+
+// His session, seen as the probe sees it. claude: what a turn does now (null: nothing takes one, as at a login menu).
+function world(dir = mkdtempSync(join(tmpdir(), "signin-"))) {
+  const p = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw") });
+  const w = {
+    dir, p, said: [] as string[], pings: 0, code: 0, mode: "own", file: "ok" as SigninState, faults: {} as Faults,
+    lines: [] as string[] | null, capture: IDLE, prompt: "ready", claude: "works" as "works" | "refused" | null,
+    async pass(at: number) {
+      writeFileSync(join(dir, "delivered"), `${at - 60}\n`); writeFileSync(join(dir, "gw"), `connected ${at - 20}\n`);
+      const tail = w.lines?.join("\n") ?? "", view = { capture: w.capture, prompt: w.prompt };
+      const d: PassDeps = { p, now: at, tz: "America/New_York", mode: w.mode, plugin: () => true, tmux: () => true, screen: () => screenOf(w.capture, w.prompt),
+        view: () => view, transcript: () => w.lines ? { sig: String(tail.length), tail } : null, signin: () => w.file, faults: w.faults,
+        ping: async () => { w.pings++; return true; }, notice: (...a) => { if (a[1] !== "fresh-lock") w.said.push(a.slice(0, 2).join(" ")); return w.code; } };   // fresh-lock: a machine without flock
+      const r = await runPass(d);
+      if (existsSync(p.ask) && w.claude) {
+        rmSync(p.ask);
+        if (w.claude === "works") writeFileSync(p.answered, `${at + 5}\n`);
+        w.lines?.push(w.claude === "works" ? reply(at + 4) : refusal(at + 4));
+      }
+      return r;
+    },
+    async run(from: number, to: number) { for (let t = from; t <= to; t += 5 * MIN) await w.pass(t); },
+    session(at: number) { mkdirSync(p.run, { recursive: true, mode: 0o700 }); writeFileSync(p.session, JSON.stringify({ id: "a".repeat(16), at })); },
+    hourly: () => JSON.parse(readFileSync(p.hourly, "utf8")) as Hourly,
+  };
+  w.session(T - 3600);
+  return w;
+}
+const TOLD = "tell needs-signin", OVER = "clear probe";
+
+describe("never while he works", () => {
+  test("a long healthy turn whose output is full of refusal text, on his screen and in a tool result", async () => {
+    const w = world();
+    await w.pass(T);
+    w.claude = null; w.prompt = "other"; w.capture = `${LOOKALIKE}✻ Working… (600s · esc to interrupt)\n`;
+    for (let t = T + 5 * MIN; t <= T + 60 * MIN; t += 5 * MIN) { w.lines!.push(call(t - 30), result(t - 20, LOOKALIKE)); await w.pass(t); }
+    expect(w.said).toEqual([]);
+    expect(w.pings).toBe(13);
+  });
+  test("the refusal text within a second of a reply, and in his own words", () => {
+    for (const d of [-0.9, 0, 0.9]) expect(transcriptSays([reply(T), result(T + d, LOOKALIKE)].join("\n"), T + 60)).toEqual({ refused: 0, worked: T * 1000 });
+    expect(transcriptSays(reply(T, LOOKALIKE), T + 60)).toEqual({ refused: 0, worked: T * 1000 });
+  });
+  test("an idle screen left with the refusal's own line on it", async () => {
+    const w = world(); w.capture = `● ${LOGIN}\n${IDLE}`;
+    await w.run(T, T + 60 * MIN);
+    expect([w.said, w.pings]).toEqual([[], 13]);
+  });
+  test("a usage limit, a network error or a server error is not a sign-in fault, and hides none", () => {
+    const limit = failed(T, "rate_limit", "You've hit your weekly limit · resets 3pm");
+    for (const e of [limit, failed(T, "server_error", "API Error: Connection lost mid-response."), failed(T, "unknown", LOGIN), failed(T, "billing_error", "x")]) {
+      expect(transcriptSays(e, T + 60)).toEqual(NONE);
+      expect(transcriptSays([refusal(T - 60), e].join("\n"), T + 60)).toEqual({ refused: (T - 60) * 1000, worked: 0 });
+    }
+    expect(limitInTranscript(limit)).not.toBeNull();                       // it keeps its own alarm
+  });
+  test("a refusal that passes: asked again at once, answered, and nobody is told", async () => {
+    const w = world();
+    await w.pass(T);
+    w.lines!.push(refusal(T + 4 * MIN)); w.pings = 0;
+    const r = await w.pass(T + 5 * MIN);
+    expect([r.ok, r.status, w.pings, w.hourly().asked]).toEqual([false, "failed", 0, T + 5 * MIN]);
+    await w.run(T + 10 * MIN, T + 60 * MIN);
+    expect([w.said, w.hourly().out]).toEqual([[], undefined]);
+  });
+  test("signed in again by a turn of his own while the ask waits: that reply counts", async () => {
+    const w = world();
+    await w.pass(T);
+    w.claude = null; w.lines!.push(refusal(T + 4 * MIN));
+    await w.pass(T + 5 * MIN);
+    w.lines!.push(call(T + 6 * MIN)); w.prompt = "other"; w.capture = "✻ Working… (esc to interrupt)\n";
+    await w.run(T + 10 * MIN, T + 30 * MIN);
+    expect(w.said).toEqual([]);
+  });
+});
+
+describe("told once when it is refused or gone, and once when it is over", () => {
+  // from: the first pass that can see it. Told by 10 minutes on, with the refusal's own ask in between.
+  async function toldOnce(w: ReturnType<typeof world>, from: number) {
+    await w.run(from, from + 5 * MIN);
+    expect(w.said).toEqual([]);
+    await w.pass(from + 10 * MIN);
+    expect(w.said).toEqual([TOLD]);
+    await w.run(from + 15 * MIN, from + 3 * 60 * MIN);
+    expect(w.said).toEqual([TOLD]);                                        // no repeat, and no other alarm for the same thing
+  }
+  test("mid-turn, in the same second as a reply, with refusal text in a tool result too", async () => {
+    const w = world();
+    await w.pass(T);
+    w.claude = "refused"; w.capture = `${LOOKALIKE}${IDLE}`;
+    w.lines!.push(call(T + 60.1), result(T + 60.4, LOOKALIKE), refusal(T + 60.4));
+    await toldOnce(w, T + 5 * MIN);
+  });
+  test("idle: his own check is refused, and asked again at each pass until he is told", async () => {
+    const w = world();
+    await w.pass(T);
+    w.claude = "refused";
+    await w.pass(T + 5 * MIN); await w.pass(T + 10 * MIN);
+    await w.pass(T + 15 * MIN);                                            // the check that is refused
+    const at = T + 20 * MIN;
+    await w.pass(at); expect(w.hourly().asked).toBe(at);
+    await w.pass(at + 5 * MIN); expect(w.hourly().asked).toBe(at + 5 * MIN);
+    expect(w.said).toEqual([]);
+    await w.pass(at + 10 * MIN);
+    expect(w.said).toEqual([TOLD]);
+    // Signed in again: only what works ends it, a good file or a clean screen doesn't.
+    w.claude = null;
+    await w.run(at + 15 * MIN, at + 60 * MIN);
+    expect(w.said).toEqual([TOLD]);
+    w.claude = "works";
+    await w.run(at + 65 * MIN, at + 180 * MIN);
+    expect(w.said).toEqual([TOLD, OVER]);
+  });
+  test("the App or his session restarted, before and after it is told, his transcript missing or a new one", async () => {
+    for (const lines of [null, [] as string[], [result(T + 12 * MIN, "x")]]) {
+      const w = world();
+      await w.pass(T);
+      w.claude = null; w.lines!.push(refusal(T + 4 * MIN));
+      await w.pass(T + 5 * MIN);
+      const again = () => { const v = world(w.dir); v.claude = null; v.lines = lines; v.session(T + 6 * MIN); return v; };
+      const b = again();
+      await b.run(T + 10 * MIN, T + 15 * MIN);
+      expect(b.said).toEqual([TOLD]);
+      const c = again();
+      await c.run(T + 20 * MIN, T + 3 * 60 * MIN);
+      expect(c.said).toEqual([]);
+      c.claude = "works";                                                  // the check he answers is enough, with no transcript
+      await c.run(T + 185 * MIN, T + 240 * MIN);
+      expect(c.said).toEqual([OVER]);
+    }
+  });
+  test("no transcript, or one that can't be read, says nothing by itself", async () => {
+    const w = world(); w.lines = null;
+    await w.run(T, T + 60 * MIN);
+    expect(w.said).toEqual([]);
+    expect(transcriptSays(`${refusal(T).slice(40)}\nnot json\n{"type":"assistant"}\n`, T)).toEqual(NONE);
+  });
+  test("the file holds no sign-in and nothing works since; while he still works nobody is told, and a new session must show it again", async () => {
+    const w = world();
+    await w.pass(T);
+    w.file = "out";
+    await w.run(T + 5 * MIN, T + 60 * MIN);
+    expect(w.said).toEqual([]);                                            // the token he holds in memory still works
+    w.session(T + 62 * MIN); w.claude = null; w.prompt = "other"; w.capture = "Select login method:\n";
+    await toldOnce(w, T + 65 * MIN);
+    w.file = "ok";                                                         // signed in, and then he answers
+    const back = T + 5 * 60 * MIN;
+    await w.pass(back);
+    expect(w.said).toEqual([TOLD]);
+    w.claude = "works"; w.prompt = "ready"; w.capture = IDLE;
+    await w.run(back + 5 * MIN, back + 60 * MIN);
+    expect(w.said).toEqual([TOLD, OVER]);
+  });
+  test("a file good again before he is told takes back what only it said; one that can't be read changes nothing", () => {
+    const h: Hourly = {};
+    const look = (at: number, f: SigninState) => signedOut(h, at, NONE, f, false, null);
+    expect(look(T, "out")).toBe("open");
+    expect(look(T + 5 * MIN, "unread")).toBe("open");
+    expect(look(T + 6 * MIN, "ok")).toBeUndefined();
+  });
+  test("told only on notice.sh's exit 0, tried again at the next pass; a mark that couldn't be kept tells it again", async () => {
+    const w = world();
+    await w.pass(T);
+    w.claude = "refused"; w.lines!.push(refusal(T + 60)); w.code = 1;
+    await w.run(T + 5 * MIN, T + 20 * MIN);
+    expect(w.said).toEqual([TOLD, TOLD]);
+    w.code = 0; w.faults.write = (f) => { if (f === w.p.alarmed) throw new Error("the App ended here"); };
+    await expect(w.pass(T + 25 * MIN)).rejects.toThrow();
+    w.faults = {};
+    await w.run(T + 30 * MIN, T + 90 * MIN);
+    expect(w.said.length).toBe(4);                                         // notice.sh itself sends the same raise once (below)
+  });
+  test("an earlier alarm isn't cleared, nor a frozen session started fresh, while it is open", async () => {
+    const w = world();
+    await w.pass(T);
+    writeFileSync(w.p.alarmed, `${T} probe\n`);
+    w.claude = null; w.lines!.push(refusal(T + 60));
+    await w.run(T + 5 * MIN, T + 90 * MIN);
+    expect(w.said).toEqual([TOLD]);
+    expect(existsSync(w.p.fresh)).toBe(false);
+  });
+  test("not judged in the old way or while the App stopped him", async () => {
+    for (const mode of ["old", "none"]) {
+      const w = world(); w.mode = mode; w.file = "out"; w.lines = [refusal(T)];
+      await w.run(T, T + 60 * MIN);
+      expect([mode, w.said, w.pings]).toEqual([mode, [], mode === "old" ? 13 : 0]);
+    }
+  });
+});
+
+describe("the rule: the newest proof counts, and a tie is a refusal", () => {
+  const judge = (refused: number, worked: number) => signedOut({}, T, { refused, worked }, "unread", false, null) !== undefined;
+  test("strictly newer, to the millisecond", () => {
+    const t = T * 1000 - 5000;
+    expect([judge(t, t - 1), judge(t, t), judge(t, t + 1), judge(0, 0)]).toEqual([true, true, false, false]);
+  });
+  test("a new refusal after a reply counts anew, and an old one seen again doesn't", () => {
+    const h: Hourly = {};
+    const see = (at: number, says: { refused?: number; worked?: number }) => signedOut(h, at, { ...NONE, ...says }, "unread", false, null) !== undefined;
+    const old = { refused: (T - 50) * 1000 };
+    expect([see(T, old), see(T + 5, { worked: (T + 1) * 1000 }), see(T + 10, old), see(T + 20, { refused: (T + 15) * 1000 })]).toEqual([true, false, false, true]);
+  });
+  test("whatever their order in the file: a refusal written before an older or same-moment reply still stands", () => {
+    for (const d of [0, 0.4]) {
+      const says = transcriptSays([refusal(T), reply(T - d)].join("\n"), T + 9);
+      expect(says).toEqual({ refused: T * 1000, worked: (T - d) * 1000 });
+      expect(signedOut({}, T + 9, says, "unread", false, null)).toBe("open");
+    }
+  });
+  test("told on the file alone, with an older refusal long answered: the file good again doesn't end it", () => {
+    const h: Hourly = { refused: (T - 900) * 1000, worked: (T - 800) * 1000 };
+    signedOut(h, T, NONE, "out", false, null);
+    expect(signedOut(h, T + 600, NONE, "out", false, null)).toBe("proven");
+    expect(signedOut(h, T + 900, NONE, "ok", true, null)).toBe("proven");
+  });
+  test("told, with what showed it lost: only a success ends it", () => {
+    const h: Hourly = {};
+    expect(signedOut(h, T, NONE, "ok", true, null)).toBe("proven");
+    expect(signedOut(h, T + 300, NONE, "ok", true, null)).toBe("proven");
+    expect(signedOut(h, T + 600, { refused: 0, worked: (T + 500) * 1000 }, "ok", true, null)).toBeUndefined();
+  });
+  test("a time ahead of the clock proves nothing, and a clock put right hides nothing after it", () => {
+    expect(transcriptSays([reply(T + 3600), refusal(T + 3600), refusal(T, { timestamp: "x" })].join("\n"), T)).toEqual(NONE);
+    const h: Hourly = { worked: (T + 3600) * 1000 };
+    signedOut(h, T, NONE, "unread", false, null);
+    const g: Hourly = { gone: T + 3600 };                                  // the same for the file's own time, and a run's start
+    expect(signedOut(g, T, NONE, "out", false, T + 3600)).toBe("open");
+    expect(signedOut(g, T + 60, { refused: 0, worked: (T + 30) * 1000 }, "out", false, T + 3600)).toBeUndefined();
+    expect(signedOut(h, T + 60, { refused: (T + 30) * 1000, worked: 0 }, "unread", false, null)).toBe("open");
+  });
+  test("only his main line counts: not a helper's, nor Claude Code's filler, nor an error under a model's name", () => {
+    expect(transcriptSays(failed(T, "server_error", "x").replace("<synthetic>", "claude-opus-5-5"), T + 9)).toEqual(NONE);
+    expect(transcriptSays([refusal(T), entry(T + 1, { ...text("claude-opus-5-5", "x"), isSidechain: true }), entry(T + 2, text("<synthetic>", "No response requested."))].join("\n"), T + 9)).toEqual({ refused: T * 1000, worked: 0 });
+    expect(transcriptSays(refusal(T, { error: "invalid_request", apiError: "stored_login_refused" }), T + 9)).toEqual({ refused: T * 1000, worked: 0 });
+  });
+});
+
+describe("his sign-in file, as the probe asks for it", () => {
+  const now = T * 1000, day = 86400_000;
+  const st = (o: unknown) => signinState("/x", now, () => ({ ok: true, raw: Buffer.from(typeof o === "string" ? o : JSON.stringify({ claudeAiOauth: o })) }));
+  test("gone only when it surely holds none that can work", () => {
+    const both = { accessToken: "a", refreshToken: "r" };
+    expect(st({ ...both, expiresAt: now + 1, refreshTokenExpiresAt: now + day })).toBe("ok");
+    expect(st({ ...both, expiresAt: now + day, refreshTokenExpiresAt: now - 1 })).toBe("ok");
+    expect(st({ ...both, expiresAt: now - 1 })).toBe("ok");                            // no limit given: it renews itself
+    for (const o of [{ ...both, expiresAt: now - 1, refreshTokenExpiresAt: now }, { accessToken: "", refreshToken: "", refreshTokenExpiresAt: now + day }, undefined]) expect(st(o)).toBe("out");
+    expect(st('{"claudeAi')).toBe("unread");
+    for (const why of ["missing", "denied", "link", "unreadable"] as const) expect([why, signinState("/x", now, () => ({ ok: false, why }))]).toEqual([why, why === "missing" ? "out" : "unread"]);
+  });
+  test("its word, and anything else is unread", () => {
+    expect(["ok", "out", "unread", "", "out\nok", "error"].map(signinLook)).toEqual(["ok", "out", "unread", "unread", "unread", "unread"]);
+  });
+});
+
+describe("notice.sh sends it once and its end once", () => {
+  // His bot and Home Assistant as stand-ins; down: the bot takes nothing.
+  function sender(hook: boolean) {
+    const d = mkdtempSync(join(tmpdir(), "signin-notice-"));
+    mkdirSync(join(d, "opt")); mkdirSync(join(d, "bin"));
+    writeFileSync(join(d, "opt", "alert.sh"), `#!/bin/bash\n[ ! -f "${d}/down" ] || exit 1\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${d}/bot"\n`, { mode: 0o755 });
+    writeFileSync(join(d, "bin", "curl"), `#!/bin/bash\ncat > /dev/null\necho post >> "${d}/ha"\n`, { mode: 0o755 });
+    if (!Bun.which("flock")) writeFileSync(join(d, "bin", "flock"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+    writeFileSync(join(d, "options.json"), JSON.stringify(hook ? { notice_hook: "h".repeat(40) } : {}));
+    const env = { ...process.env, PATH: [join(d, "bin"), process.env.PATH ?? ""].join(process.platform === "win32" ? ";" : ":"), NOTICE_OPT: join(d, "opt"), NOTICE_DATA: d, NOTICE_DAY_S: "0" };
+    return { d, run: (...a: string[]) => Bun.spawnSync(["bash", NOTICE, ...a], { env }).exitCode,
+      lines: (f: string) => existsSync(join(d, f)) ? readFileSync(join(d, f), "utf8").trim().split("\n") : [] };
+  }
+  test("told again with the same words it sends nothing, a day later too", () => {
+    const s = sender(true);
+    for (let i = 0; i < 3; i++) expect(s.run("tell", "needs-signin", "")).toBe(0);
+    expect([s.lines("bot").length, s.lines("ha").length]).toEqual([1, 1]);
+    expect(s.lines("bot")[0]).toContain("Only you can sign him in.");
+    expect(s.run("clear", "probe")).toBe(0); s.run("clear", "probe");
+    expect(s.lines("bot").slice(1)).toEqual(["Cain's Claude sign-in works again, and his liveness checks pass."]);
+  });
+  test("its end isn't lost while his bot is down: it stays raised, and is said once the bot is back", () => {
+    const s = sender(false);
+    expect(s.run("tell", "needs-signin", "")).toBe(0);
+    writeFileSync(join(s.d, "down"), "");
+    expect(s.run("clear", "probe")).toBe(5);
+    rmSync(join(s.d, "down"));
+    expect(s.run("clear", "probe")).toBe(0);
+    expect(s.lines("bot").length).toBe(2);
+  });
+});

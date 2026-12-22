@@ -254,7 +254,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     probe) T="Cain's liveness checks failed"
       M="Cain may not be answering: the App's liveness checks of him failed${c}. These checks show his parts are running, not that he answers you. The App keeps bringing him back by itself. $SELFRESTART $DETAILS" ;;
     needs-signin) T="Cain needs sign-in"
-      M="Cain needs his Claude sign-in: his screen waits at it, so he can't answer. Only you can sign him in: the sign-in link is on the Cain page in Home Assistant, and the code it gives you goes in the box there." ;;
+      M="Claude doesn't accept Cain's sign-in, so he can't answer. Only you can sign him in. On the Cain page in Home Assistant, type /login in the box and send it, use the sign-in link it shows, and put the code it gives you in the same box. If he is refused again after that, his screen there says why." ;;
     api-down) T="The model's API isn't answering"
       M="The model's API isn't answering Cain: his screen shows its errors, so he can't answer for now. Nothing for you to do: it usually comes back by itself, and the App keeps checking." ;;
     restarts) T="Cain's session keeps exiting early"
@@ -344,7 +344,8 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     screen) CT="Cain is back"; CM="Cain is answering again: nothing waits on his screen." ;;
     deliver) CT="Cain is getting messages again"; CM="Cain is getting messages again: what the App types goes in." ;;
     phone) CT="Cain's alarms reach your phone again"; CM="Cain's alarms to your phone through Home Assistant passed their test again." ;;
-    probe) CT="Cain's checks pass again"; CM="Cain's liveness checks pass again." ;;
+    probe) CT="Cain's checks pass again"; CM="Cain's liveness checks pass again."
+      [ "$kind" != needs-signin ] || { CT="Cain is signed in again"; CM="Cain's Claude sign-in works again, and his liveness checks pass."; } ;;
     restarts) CT="Cain's session stays up"; CM="Cain's session has stopped exiting early." ;;
     self) CT="Cain's session stays up"; CM="Cain's session has stopped ending on its own." ;;
     boots) CT="Cain's App stopped restarting"; CM="Cain's App container has stopped starting again and again." ;;
@@ -466,8 +467,8 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
   local now="$1" h
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
-    # stop) and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|usage-limit|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    # stop), the sign-in alarm and each site feed alarm (0.21.0): again only when the hook changes.
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|usage-limit|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi
@@ -675,7 +676,13 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   for g in $groups; do
     load "$g" || continue
     if [ "$clear" != 1 ]; then
-      clear=1; cleared_text "$G"
+      cleared_text "$G"
+      # The sign-in alarm's end is said before it is kept as over: his bot not taking it, with no push of it to come
+      # down instead, leaves it raised, and its caller clears it again (exit 5).
+      if [ "$kind" = needs-signin ] && [ "$discord" = 1 ]; then
+        if discord_send "$CM" quiet; then discord=0; elif [ "$shown" != 1 ]; then rc=5; continue; fi
+      fi
+      clear=1
       save || { rc=1; continue; }
       if [ "$discord" = 1 ]; then discord_send "$CM" quiet || echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2; fi
     fi
