@@ -63,7 +63,8 @@ def output_schema(stage_at_least: Callable[[str], bool], *, family_add: bool = F
                            "enum": ["remove", "remove_runs", "end_series", "move", "add", "add_series", "rule"]},
                     "title": s, "dates": s, "start": s, "end": s, "days": s, "until": s,
                     "location": s, "every": {"type": "string", "enum": ["", "1", "2", "3", "4"]},
-                    "kind": {"type": "string", "enum": ["", "me", "kids", "school", "none", "runs"]}})
+                    "kind": {"type": "string", "enum": ["", "me", "kids", "school", "none", "runs", "family_stays",
+                                                       "family_goes"]}})
         shapes.append(_obj({
             "type": _kind("proposal"),
             "effect_type": {"type": "string", "enum": ["calendar_change"]},
@@ -122,13 +123,21 @@ CAIN_BUILDS_CHANGES = ("\nCalendar changes are not yours to make or propose: Cai
                        "hands it to the controller himself. If he asks to add, move or take off an event, or to set "
                        "what an event means, reply no_action with the reason \"a calendar change for Cain to hand "
                        "over\".\n")
+# 0.29.1: what a change says of the event's Family copy; and what Cain is told when one he built left it out.
+FAMILY_KIND = ("\nOne more use of kind, on a gmail move or remove: what happens to that event's Family copy, judged for "
+               "each event on its own from his words. family_stays: he wants it left there (\"take PT off my calendar, "
+               "the Family one should stay\"). family_goes: it changes too (\"take PT off Gmail and Family\"). Whenever "
+               "his message names Family, always give one of the two; otherwise leave it empty, and the copy goes along.")
+FAMILY_UNSAID = ("For Cain: read his message again and hand the change over again on it, with kind on each gmail move or "
+                 "remove: family_stays if he wants that event left on Family, family_goes if it changes there too. Ask "
+                 "him only if his words don't say.")
 
 
 def system_prompt(*, now: datetime, tz: str, rules: Iterable,
                   stage_at_least: Callable[[str], bool], family_add: bool = False,
                   calendar_change: bool = False) -> str:
     text = SYSTEM.format(proposal=(PROPOSAL if stage_at_least("S2") else "")
-                         + (PROPOSAL_CHANGE if calendar_change
+                         + (PROPOSAL_CHANGE + FAMILY_KIND if calendar_change
                             else PROPOSAL_FAMILY if family_add else ""))
     lines = []
     for r in rules:

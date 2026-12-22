@@ -1452,32 +1452,14 @@ def standing_for(c: dict, his: str) -> bool:
     return False
 
 
-# 0.29.1: his words that the Family one stays: said outright, or a removal "off Gmail" that doesn't name Family too.
-_FAM, _GM = r"\bfamily(?:\s+(?:calendar|copy|one))?\b", r"\b(?:gmail|google)(?:\s+(?:calendar|one))?\b"
-_STAYS = re.compile(r"(?<!n't )(?<!not )(?<!never )\b(?:leav(?:e|ing)|keep(?:ing)?|stays?)\b"
-                    r"(?:(?!(?<!dr)\.\s)[^;!?\n]){0,60}?(?:\bon (?:(?:the|our|my) )?family\b"
-                    rf"|\bfamily (?:calendar|copy|one|alone|as)\b)|{_FAM} (?:\w+ )?(?:stays?|keeps?)\b"
-                    r"|(?:n't|\bnot) (?:(?:touch|change|move|remove|delete|on|off|from|the|our) ){0,3}family\b"
-                    rf"|\bonly (?:\w+ ){{0,3}}{_GM}|{_GM} only\b")
-_TOO = r",? ?(?:&|\+|/|\band\b|\bor\b) ?(?:(?:off|from|the|my|our) )*"
-_BOTH_NAMED = re.compile(rf"{_GM}{_TOO}{_FAM}|{_FAM}{_TOO}{_GM}|\boff (?:of )?both\b.*", re.S)
-_OFF_GMAIL = re.compile(rf"\b(?:off|from|out)(?: of)?(?: the| my)? {_GM}|\bjust (?:\w+ ){{0,3}}{_GM}")
-
-
-def family_stays(c: dict, his: str) -> bool:
-    """0.29.1: his words keep the Family copy out of this change to a Gmail event."""
-    text = re.sub(r"[ \t]+", " ", (his or "").casefold().replace("\u2019", "'"))
-    if c.get("calendar") != "gmail" or c.get("op") not in ("move", "remove"):
-        return False
-    return bool(_STAYS.search(text) or c["op"] == "remove" and _OFF_GMAIL.search(_BOTH_NAMED.sub(" ", text)))
-
-
 def scope_guard(changes: list[dict], his: str) -> tuple[list[dict], list[dict], list[str]]:
     """0.28.0: Cain's changes held to his own words. (to run, to decide on one card, a line for each change taken as
     one day). Each change that reaches past one day is judged on its own (standing_for): without a clause of his
     holding a standing phrase and a word of its title, a series with no end becomes one add of its first day; a
     series ended from a day on becomes a removal of that one day; a standing rule or school runs taken off by a rule
-    waits for his choice on one card. Single-day words ("I'm off the hook Tuesday") never become every Tuesday."""
+    waits for his choice on one card. Single-day words ("I'm off the hook Tuesday") never become every Tuesday.
+    0.29.1: when his message names Family and a Gmail move or removal doesn't say whether the copy there stays, the
+    change says so ("family_unsaid"), and no copy is touched on it (_asked_copy)."""
     run, decide, notes = [], [], []
     for c in changes:
         if not reaches_past_one_day(c) or standing_for(c, his):
@@ -1490,7 +1472,11 @@ def scope_guard(changes: list[dict], his: str) -> tuple[list[dict], list[dict], 
             notes.append(f"Only that one day of {c['title']}: your message didn't say from then on.")
         else:
             decide.append(c)
-    return [{**c, "kind": "gmail_only"} if family_stays(c, his) else c for c in run], decide, notes
+    also = [(c["op"], c["title"].casefold()) for c in run if c["calendar"] == "family"]     # named there on its own
+    return [{**c, "kind": "family_unsaid"} if c["calendar"] == "gmail" and c["op"] in ("move", "remove")
+            and not c.get("kind") and (c["op"], c["title"].casefold()) not in also
+            and re.search(r"\bfamily\b", his.casefold().replace(c["title"].casefold(), " ")) else c for c in run], \
+        decide, notes
 
 
 def _phrase_days(phrase: str, sent: date) -> set[date]:
@@ -6907,8 +6893,8 @@ class CalendarChange:
         in the same part (g.copies), only when this very read leaves one answer: one event there with a copy's title
         (_kin) at exactly the Gmail event's start and end, no other Gmail event then, neither one repeating, and no
         earlier change that tied it to another event or left another copy behind (_ties). Anything less is left alone
-        and said (Part.left). A record only holds a copy back, never picks. Family is left alone too when his words
-        say so (family_stays) or the same request puts this event there; the change then carries it to any retry."""
+        and said (Part.left). A record only holds a copy back, never picks. Family is left alone too when the change
+        says so or the same request puts this event there; the change then carries it to any retry."""
         def beside(a: Found, f: Found) -> bool:
             return a.end is not None and _same_start(a.start, f.start) and _same_start(a.end, f.end)
         gid = str(g.raw.get("id") or "")
@@ -6924,11 +6910,18 @@ class CalendarChange:
             if _same_start(_when(str(a["start"])), g.start) and (
                     self._kin(g.title, replace(g, series="hm-", title=a["title"])) == "copy"
                     or any(fit(a["title"], f.title) for f in [g, *here, *made])):
-                c["kind"] = "gmail_only"
-        if c.get("kind"):
+                c["kind"] = "family_stays"
+        kind = c.get("kind", "")
+        unsaid = Refuse(f"you named Family, and it isn't clear whether {_quoted((made + here + [g])[0].title)} there "
+                        "stays or changes too") if kind == "family_unsaid" else None
+        if kind in ("family_stays", "family_unsaid"):
+            if unread:                     # a copy its sync made could be in what wasn't read
+                raise Refuse(f"I couldn't read all of Family, so I can't tell what would happen to a copy of "
+                             f"{_quoted(g.title)} there")
             if made:
-                raise Refuse(f"{_quoted(made[0].title)} on Family follows your Gmail event, so it can't stay as it is "
-                             "when that one changes")
+                raise unsaid or Refuse(f"{_quoted(made[0].title)} on Family follows your Gmail event, so it can't stay "
+                                       "as it is when that one changes")
+        if kind == "family_stays":
             return [(f"{self._stay(here)}, as you asked.", {f.series for f in here})] if here else []
         away = [f for f in family if f not in here and self._kin(g.title, f) == "copy"
                 and not any(beside(o, f) and self._kin(o.title, f) == "copy" for o in others)]
@@ -6968,6 +6961,8 @@ class CalendarChange:
             why = "its title starts with another name, so I can't be sure it's yours"
         elif self._kin(g.title, f) != "copy":
             why = "its title and your event's don't clearly match, so I can't be sure it's the copy"
+        elif unsaid:
+            raise unsaid
         else:
             g.copies.append(f)
             return out

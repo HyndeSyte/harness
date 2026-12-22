@@ -7,11 +7,11 @@ from datetime import datetime, timezone
 
 import pytest
 
-from harness import ics_edit
-from harness.calendar_change import Refuse, family_stays
+from harness import effects, ics_edit
+from harness.calendar_change import Refuse
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
-from test_plain_commands import (GMAIL, NY, TZ, Morning, at, change, later,  # noqa: F401
+from test_plain_commands import (GMAIL, NY, TZ, Morning, ask, at, change, later,  # noqa: F401
                                  nothing_he_shouldnt_see, plain_prompt)  # noqa: F401  (autouse)
 
 pytestmark = pytest.mark.cain_builds
@@ -66,13 +66,13 @@ def writes(m):
 
 def hand(m, *changes, says="the change he asked for"):
     out = m.handover(paired=OWNER, message=m.he_says(says),
-                     change={"changes": [dict(c, every="", kind="") for c in changes]})
+                     change={"changes": [{"every": "", "kind": "", **c} for c in changes]})
     nothing_he_shouldnt_see(m, out)
     return out
 
 
 def card(m, c):
-    return m.cc._preview_of(m.cc._plan_all({"changes": [dict(c, every="", kind="")]}, "preview")[0], [])
+    return m.cc._preview_of(m.cc._plan_all({"changes": [{"every": "", "kind": "", **c}]}, "preview")[0], [])
 
 
 def move(m, start=at(16), end=at(17, 30), on="2026-11-11", title=TITLE):
@@ -112,7 +112,7 @@ def test_an_event_and_its_copy_both_named_each_move_once(m, uid, step):
     on_gmail(m)
     on_family(m, uid=uid)
     out = hand(m, *[change(c, "move", TITLE, start=at(16).isoformat(), end=at(17, 30).isoformat())
-                    for c in ("gmail", "family")][::step])
+                    for c in ("gmail", "family")][::step], says="move Event A to 4 on Gmail and on Family")
     assert gmail(m) == family(m, uid) == NEW and writes(m) == 1 and "stays as it is" not in out["said"], out
 
 
@@ -341,37 +341,11 @@ def test_a_restart_in_the_middle_finishes_the_pair_and_writes_nothing_twice(m, m
     assert writes(m) == 1 and len(m.gmail.log) == 1                    # each calendar written once
 
 
-@pytest.mark.parametrize("op, says, stays", [
-    ("remove", "Take Event A off my Gmail, it's on Family", True),
-    ("remove", "take it off Gmail and leave it on Family", True),
-    ("remove", "It's on Gmail and Family. Take it off Gmail", True),
-    ("remove", "off my calendar, but keep the Family copy", True),
-    ("remove", "take Dr. Reed off Gmail, the Family one stays", True),
-    ("move", "move it to 4 but leave Dr. Reed on Family", True),
-    ("move", "move it to 4, but don't touch Family", True),
-    ("move", "only move the Gmail one", True),
-    ("remove", "take it off Gmail and Family", False),
-    ("remove", "take it off both, Gmail and the Family calendar", False),
-    ("remove", "don't leave it on Family", False),
-    ("remove", "cancel Event A, the family is away", False),
-    ("remove", "cancel Event A. Add lunch to my Gmail", False),
-    ("move", "move the one from my Gmail to 4", False),
-])
-def test_his_words_say_whether_family_stays(op, says, stays):
-    assert family_stays({"calendar": "gmail", "op": op}, says) is stays
+STAYS, GOES = {"kind": "family_stays"}, {"kind": "family_goes"}
 
 
 def add_on_family(title=TITLE, start=at(14), end=at(15)):
     return change("family", "add", title, "", start.isoformat(), end.isoformat())
-
-
-@pytest.mark.parametrize("title", [COPY, TITLE])
-def test_taken_off_gmail_and_left_on_family_stays_on_family(m, title):
-    on_gmail(m)
-    on_family(m, title=title)
-    out = hand(m, change("gmail", "remove", TITLE), says="take Event A off my Gmail, it's on Family")
-    assert gmail(m) is None and family(m) == OLD and not writes(m), out
-    assert "on Family stays as it is, as you asked" in out["said"], out
 
 
 @pytest.mark.parametrize("step", [1, -1])
@@ -403,10 +377,83 @@ def test_an_unrelated_family_add_then_doesnt_hold_the_copy_back(m):
     assert gmail(m) is None and family(m) is None, out
 
 
+def two(m):
+    """Event A and Lunch, each with the copy he asked for on Family."""
+    both(m)
+    on_gmail(m, at(18), at(19), uid=OTHER, title="Lunch")
+    on_family(m, at(18), at(19), uid=UID2, title="Alex - Lunch")
+    return (change("gmail", "move", TITLE, start=at(16).isoformat(), end=at(17, 30).isoformat()),
+            change("gmail", "move", "Lunch", start=at(20).isoformat(), end=at(21).isoformat()))
+
+
+def test_each_event_has_its_own_answer_about_family(m):
+    a, lunch = two(m)
+    out = hand(m, a | STAYS, lunch | GOES, says="Move Event A to 4 but leave it on Family. Move Lunch to 8")
+    assert gmail(m) == NEW and family(m) == OLD and gmail(m, OTHER)[0] == family(m, UID2)[0] == "11 20:00", out
+    assert out["said"].count("as you asked") == 1 and "\u201cAlex - Event A\u201d on Family stays" in out["said"], out
+
+
+@pytest.mark.parametrize("title, says, kind", [
+    (TITLE, "Remove Event A from my own calendar; the Family event should stay", STAYS),
+    (TITLE, "take Event A off Gmail and Family", GOES),
+    ("PT", "take PT off Gmail and Family", GOES)])                   # Harness's own copy: gone with it just the same
+def test_family_named_but_not_answered_changes_nothing_until_it_is(m, title, says, kind):
+    both(m)
+    c, mid = change("gmail", "remove", title), m.he_says(says)
+    out = m.handover(paired=OWNER, message=mid, change={"changes": [dict(c, every="", kind="")]})
+    assert "Nothing changed: you named Family" in out["said"] and "family_stays" in out["said"], out
+    assert not m.gmail.log and not writes(m) and "family_stays" not in "".join(m.seen())
+    out = m.handover(paired=OWNER, message=mid, change={"changes": [dict(c, every="", **kind)]})
+    assert m.gmail.log and "For Cain" not in out["said"], out
+    assert writes(m) == (kind is GOES) and (title == "PT" or (family(m) == OLD) == (kind is STAYS))
+
+
+@pytest.mark.parametrize("title, says", [(TITLE, "cancel Event A today"), ("Family dinner", "cancel family dinner")])
+def test_a_message_that_doesnt_name_the_family_calendar_is_never_asked(m, title, says):
+    on_gmail(m, title=title)
+    on_family(m, title=title)
+    out = hand(m, change("gmail", "remove", title), says=says)
+    assert gmail(m) is family(m) is None, out
+
+
+@pytest.mark.parametrize("kind", [STAYS, {}])
+def test_family_not_read_holds_a_change_whose_copy_should_stay(m, monkeypatch, kind):
+    both(m)
+    monkeypatch.setattr(m.cc, "_pool", lambda *a, real=m.cc._pool, **k: (*real(*a, **k)[:3], ["Family"]))
+    out = hand(m, change("gmail", "remove", TITLE) | kind, says="take it off Gmail and leave it on Family")
+    assert "Nothing changed: I couldn't read all of Family" in out["said"] and gmail(m) == OLD and not writes(m), out
+
+
+def test_the_card_keeps_the_answer_about_family_to_its_tap(m, monkeypatch):
+    from harness import calendar_change
+    monkeypatch.setattr(calendar_change, "CAIN_BUILDS", False)
+    monkeypatch.setattr(m.cc, "taps_off", False)
+    m.cc.check_changes()                                               # every change needs his tap
+    both(m)
+    m.tells("take Event A off Gmail, leave it on Family", ask(change("gmail", "remove", TITLE) | {"every": ""} | STAYS))
+    assert "on Family stays as it is, as you asked" in m.seen()[-1] and gmail(m) == OLD
+    m.tap("Approve")
+    assert gmail(m) is None and family(m) == OLD and not writes(m)
+
+
+@pytest.mark.parametrize("c", [
+    change("family", "remove", TITLE) | STAYS, add_on_family() | STAYS, change("gmail", "end_series", TITLE) | GOES,
+    change("gmail", "remove", TITLE) | {"kind": "stays"}, change("gmail", "remove", TITLE) | {"kind": "me"}])
+def test_a_wrong_answer_about_family_is_refused(c):
+    with pytest.raises(effects.ParamError):
+        effects.REGISTRY[effects.CALENDAR_CHANGE].validate({"changes": [c | {"every": ""}]})
+
+
+def test_a_repaired_reply_keeps_what_it_says_of_family():
+    c = {k: v for k, v in (change("gmail", "remove", TITLE) | STAYS).items() if k != "location"}
+    fixed = effects.repair({"type": "proposal", "effect_type": "calendar_change", "params": {"changes": [c]}})
+    assert fixed["params"]["changes"][0]["kind"] == "family_stays"
+
+
 def test_a_copy_that_cant_stay_without_its_gmail_event_is_said_and_nothing_changes(m):
     """PT's copy on Family is the one Harness's sync makes: it would go with the Gmail event a read later."""
     before = m.copy_times()
-    out = hand(m, change("gmail", "remove", "PT"), says="take PT off Gmail but leave it on Family")
+    out = hand(m, change("gmail", "remove", "PT") | STAYS, says="take PT off Gmail but leave it on Family")
     assert "Nothing changed" in out["said"] and "on Family follows your Gmail event" in out["said"], out
     assert m.copy_times() == before and not writes(m) and not m.gmail.log
 

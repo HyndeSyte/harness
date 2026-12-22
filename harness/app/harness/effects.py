@@ -233,6 +233,11 @@ def _change_time(text: str, *, day_ok: bool = False) -> bool:
         and _YEARS[0] <= when.year <= _YEARS[1]
 
 
+# 0.29.1: whether the Family copy stays when its Gmail event moves or comes off. The last is the App's own mark: his
+# message names Family and the change didn't say (calendar_change.scope_guard).
+FAMILY_KINDS = ("family_stays", "family_goes", "family_unsaid")
+
+
 def _one_change(c: Any) -> None:
     # "kind" came with rules and "every" with repeats; a change written before them has neither.
     if not isinstance(c, dict) or not _CHANGE_KEYS <= set(c) <= _CHANGE_KEYS | {"kind", "every"} \
@@ -263,8 +268,7 @@ def _one_change(c: Any) -> None:
         if any(c[k] for k in _CHANGE_KEYS - {"calendar", "op", "title"}):
             raise ParamError("rule doesn't fit dates or times")
         return
-    # 0.29.1: "gmail_only" leaves the Family copy where it is.
-    if c.get("kind") and not (c["kind"] == "gmail_only" and c["calendar"] == "gmail" and op in ("move", "remove")):
+    if c.get("kind") and not (c["kind"] in FAMILY_KINDS and c["calendar"] == "gmail" and op in ("move", "remove")):
         raise ParamError(f"{op} doesn't fit kind")
     if c.get("every", "") not in ("", "1", "2", "3", "4") or (c.get("every") and op != "add_series"):
         raise ChangeRefusal("I couldn't read how often that repeats")
@@ -382,7 +386,8 @@ def repair_fields(output) -> tuple[dict | None, list[str]]:
             v = c.get(key)
             if not isinstance(v, str) or not v or v != v.strip() or not _sound(key, v):
                 return None, []
-        keep = needs | {"calendar", "op", "title", "location"}
+        keep = needs | {"calendar", "op", "title", "location"} | (
+            {"kind"} if c["op"] in ("move", "remove") and c.get("kind") in FAMILY_KINDS else set())
         one = {}
         for key in sorted(_CHANGE_KEYS | {"kind", "every"}):
             v = c.get(key)

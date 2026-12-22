@@ -354,6 +354,9 @@ class Runner:
         if run:
             seen = cc.preview(job, receipt, {"changes": run})
             if seen is None:
+                if self._cain_builds() and any(c.get("kind") == "family_unsaid" for c in run):
+                    with self.ledger.tx() as db:
+                        self.ledger.set_meta(f"job_scope_note:{job['id']}", json.dumps([prompts.FAMILY_UNSAID]), db)
                 return                       # asked which event, or not possible: said in words, nothing more
             if seen.loose:
                 # An event like one he asked to add is already in its slot: his decision, on the one card.
