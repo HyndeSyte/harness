@@ -27,7 +27,7 @@ NOTES = "Bring the card; come early\nPark, rear"
 def test_an_add_reads_back_with_its_note(m, calendar):
     _, out = hand(m, "add the dentist at 3, bring the card",
                   item(calendar, "add", "Dentist", at(15), at(16), notes=NOTES, location="Suite 4"))
-    assert out["status"] == "executed" and out["said"].endswith("with the note")
+    assert out["status"] == "executed" and out["said"].endswith(f", with the note ({calendar.title()})")
     checks = [r[0] for r in m.ledger.db.execute("SELECT settle_json FROM calendar_changes")]
     assert '"holds": {"location": "Suite 4", "notes"' in checks[-1]        # both must read back, not the note alone
     if calendar == "gmail":
@@ -59,8 +59,20 @@ def test_a_move_puts_a_note_and_place_beside_what_the_event_holds(m, calendar):
 def test_a_place_on_a_move_is_written_and_said(m):
     _, out = hand(m, "PT moved to 11:30, at the new clinic", item("gmail", "move", "PT", at(11, 30), at(12, 30),
                                                                   location="New clinic"))
-    assert out["said"].endswith("with the place on Gmail")
+    assert out["said"].endswith("with the place on Gmail (Gmail and Family)")
     assert m.gmail.events[PT_ID]["location"] == "New clinic"
+
+
+@pytest.mark.parametrize("calendar", ["gmail", "family"])
+def test_a_set_over_several_dates_names_its_note_and_its_calendar(m, calendar):
+    days = (18, 20, 23)
+    _, out = hand(m, "add the dentist at 3 on the 18th, 20th and 23rd, bring the card", *(
+        item(calendar, "add", "Dentist", at(15, day=d), at(16, day=d), notes=NOTES) for d in days))
+    assert out["said"].endswith(f", with the note, {calendar.title()}") and out["said"].count("Dentist") == 1, out
+    _, out = hand(m, "the dentist is at 4 on all three, suite 9", *(
+        item(calendar, "move", "Dentist", at(16, day=d), at(17, day=d), dates=f"2026-11-{d}", location="Suite 9",
+             notes="Ask about the crown") for d in days))
+    assert out["said"].endswith(f", with the place and the note, {calendar.title()}"), out
 
 
 def test_a_note_for_an_event_already_there_is_said_not_to_be_on_it(m):
