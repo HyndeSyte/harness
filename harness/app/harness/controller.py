@@ -3430,13 +3430,11 @@ class Controller:
         self._handover_jobs.setdefault(job_id, []).append(h)
 
     def _change_again(self, job_id: str, params: dict) -> tuple[str, str] | None:
-        """0.28.0: a second handover for the same message with a change Cain built anew: (status, words) when nothing
-        is started, or None once it's taken. A message whose request ended in a question, an answer, a refusal or a
-        failure runs again in place, as it did. One whose change is done gets a request of its own for
-        what is different, linked to the message (corrections.judge says what that is), so the first is never
-        reopened and each has its receipt and its undo. Taken in one transaction, so a restart neither loses nor
-        doubles it."""
-        got = corrections.judge(self.ledger, self.calendar_change.in_flight, job_id, params,
+        """A second handover for the same message with a change Cain built anew: (status, words) when nothing is
+        started, or None once it's taken. A request that ended in a question, an answer, a refusal or a failure runs
+        again in place (0.28.0); one whose change is done gets a request of its own for what corrections.judge says is
+        different. In one transaction, so a restart neither loses nor doubles it."""
+        got = corrections.judge(self.ledger, self.calendar_change, job_id, params,
                                 answering=job_id in self._handover_jobs)
         if got.status:
             return got.status, got.words
@@ -3449,10 +3447,14 @@ class Controller:
                 target = self.ledger.made_job(job["chat_id"], self.ledger.job_text(job_id), kind="message", db=db,
                                               reply_to=job["reply_to_message_id"], created_at=job["created_at"],
                                               state="received")
-                self.ledger.set_meta(f"job_parent:{target}", job_id, db)
-                self.ledger.set_meta(f"job_parts:{job_id}", json.dumps([*family[1:], target]), db)
-                self.ledger.set_meta(f"job_flags:{target}", self.ledger.get_meta(f"job_flags:{job_id}") or "[]", db)
+                self.ledger.set_meta(f"job_parent:{target}", family[0], db)
+                for jid in {family[0], job_id}:          # the message's root, and the request that answers Cain
+                    parts = json.loads(self.ledger.get_meta(f"job_parts:{jid}") or "[]")
+                    self.ledger.set_meta(f"job_parts:{jid}", json.dumps([*parts, target]), db)
+                for key, none in (("job_flags", "[]"), ("job_origin", "{}")):
+                    self.ledger.set_meta(f"{key}:{target}", self.ledger.get_meta(f"{key}:{job_id}") or none, db)
                 self.ledger.set_meta(f"job_rerun:{job_id}", target, db)      # the one that answers for the message
+            self.ledger.set_meta(f"job_asked:{target}", json.dumps(params), db)      # whole, for a retry of it
             self.ledger.set_meta(f"job_change:{target}", json.dumps({**params, "changes": got.left}), db)
             db.execute("DELETE FROM meta WHERE key=?", (f"clarify_due:{target}",))
             for jid in family:                       # what an earlier answer said of its scope was said then
