@@ -14,8 +14,8 @@ Revised after its outside review (section 15).
    complete or recover, then the next change. Only a real content conflict goes back to a builder.
 4. Review is one full round and one fix-only round. Only six serious classes hold a change (section
    5), and a hold must start the second version or close the item in the same step.
-5. A clean change installs itself, with a health check and a code-only rollback: the previous version
-   goes back and his data is not touched. His tap stays only for changes that can send outward, spend
+5. A clean change installs itself, with a health check and a code-only rollback: the previous code
+   goes back as the next version (6.3) and his data is not touched. His tap stays only for changes that can send outward, spend
    money, delete his data or touch another person's calendar, plus changes to the gates themselves.
 6. Failed CI, a failed commit binding or an incomplete review never lands, tap or no tap.
 7. Size is planned before a Build starts: one outside review must see everything that affects a release.
@@ -56,7 +56,7 @@ R is the head a review saw. N is main now. C is the candidate the lane builds an
 | 8 | Lane: C = R, merged with N if behind, plus the stamp. Pushed to the pull request's own branch as a compare-and-swap on exact commits. CI runs on C | Link |
 | 9 | Land: the absolute requirements (6.1) hold for exactly R, N and C. Main is fast-forwarded to C; the landing is recorded; a tag is pushed | Link, with the deploy key |
 | 10 | Install exactly C: the token binds App, version, build id and C. Keeper watches each armed App for 15 minutes. Main takes no other release-affecting commit until this closes | Link, Cain, Ship job, Keeper |
-| 11 | A failed watch puts back the previous version's image, data untouched (6.3). That App's auto-install pauses until a tapped install of it passes | Keeper, link |
+| 11 | A failed watch puts back the previous code by a revert through the lane, data untouched (6.3). That App's auto-install pauses until a tapped install of it passes | Keeper, link |
 | 12 | One line in the morning message lists what installed, in the change notes' words | Link |
 | 13 | Each night, dead and passed waits are reopened | Scheduled job in the record's repository |
 
@@ -293,17 +293,19 @@ Runtime guards stay: the outbox's own authorization and duplicate protection.
   probe failure, or no PASS at 15 minutes. During the watch Keeper also checks cheap invariants the App
   reports: outbox or queue depth, error count, dead letters. An anomaly against the reading taken
   before the install fails the watch: a process can be up and silently dropping work.
-- **Rollback is code-only.** Keeper reinstalls the previous version's image. His data is not restored
-  and not touched. This is safe because a change that alters the format of kept data, or migrates it,
-  is tap class 3 and never goes alone. If such a tapped change fails its watch, nothing is put back
-  alone: he gets the card below.
+- **Rollback is a revert through the lane** (settled Dec 22). The old image can't be put back alone: our
+  Apps are built on the device, an update always builds the store's version and drops the old image, and
+  the only copy of the old code is in the App backup, whose restore replaces its data too. So on a failed
+  watch the link builds a revert of the change inside the open transaction, stamped as the next patch, and
+  installs it without a tap: it puts back reviewed code. His data is not touched. The failed version keeps
+  running meanwhile, so Keeper pages at the failure, and again if no later install is seen in 20 minutes.
+  This is safe because a change that alters the format of kept data, or migrates it, is tap class 3 and
+  never goes alone. If such a tapped change fails its watch, nothing is put back alone: he gets the card
+  below. If the revert fails too: his card, fix ready.
 - **No automatic data restore.** Restoring data is only ever his card: "Put back <App>'s data from <time>? That loses what
   was done since", with Keeper's phone page.
 - **Outward actions are recorded outside the rollback boundary.** Pending and done sends, invites and
   deletes are kept where no rollback or restore rewinds them, so a send is never replayed.
-- **Fallback.** Only if the old image can't be reinstalled, the link builds a revert of the change
-  inside the open transaction, stamped as the next patch, and installs it without a tap: it puts back
-  reviewed code. If that fails too: his card, fix ready.
 - After any rollback, that App's auto-install pauses until a tapped install of it passes, and the same
   head never goes alone again.
 - **Stop is written ahead.** The link writes each Stop to Keeper before it says "stopped" (and see
@@ -382,7 +384,7 @@ today's release path, with the new behaviour off. Nothing new can strand the pat
 | G | The nightly stall check with the needs-triage line | the record's repository | nothing |
 | H | The auto decision: tap paths, the caller map, mechanical checks and heuristics, seats' answers | `link/autogo.ts`, `link/tap-paths.ts`, `review/` | D, E |
 | I1 | Harness reports version, build id and invariants; outward actions recorded outside the rollback boundary; Keeper watches it | `harness/app/harness/`, `link/ship-pass.ts` | nothing |
-| I2 | Keeper: code-only rollback, the invariant watch, Stop copy and pause | `keeper/`, `link/` | I1 |
+| I2 | The revert through the lane; Keeper: no restore for named Apps, the pause and second page (drafted), the invariant watch, the Stop copy | `link/lane.ts`, `keeper/` | C, I1 |
 | J | The daily line; a replay over the 75 tapped changes | `link/core.ts`, a tool | H, I2 |
 | K | Remove today's form from the `pr` check, and Build step 10, once no legacy pull request is open | `check_pr.py`, RELEASING.md | all |
 
@@ -431,9 +433,10 @@ installs as today. Going alone is switched on later, after H, I2 and a rollback 
   ten-minute "no run" rule bounds the cost. This is also why candidates stay on the pull request's own
   branch.
 - **Not verified:** that the rulesets let the deploy key push tags. The tag is not a gate.
-- **Not verified:** that the device can reinstall a previous version's image of a local App without
-  touching its data. Piece I2 drills it first. If it can't, the fallback (a revert through the lane)
-  becomes the main route.
+- **Settled Dec 22, from the Supervisor's source, not tried on the device:** a previous version's image of
+  a local App can't be put back without its data, so the revert through the lane is the route. Its cost is
+  time: the checks and a build on the device, with the failed version running meanwhile. The drill
+  measures it before anything goes alone.
 - **Not verified:** whether Keeper is armed on the device today. Keeper watches no App today
   (`KEEPER_WATCHES` is empty). Until Harness is watched and drilled, clean Harness changes still get a
   card. This is the largest risk to the tap target.
