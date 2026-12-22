@@ -1,0 +1,11 @@
+# A template helper of the binary sensor kind (Settings > Devices & services > Helpers).
+# On while BOTH test addresses lose 2 of 5 packets or more, and for 6 minutes after.
+# Both at 100 is a full outage, which the outside check already tells, so that is "off".
+# No reading counts as 0: a dead sensor is told by the morning check, never as a bad line.
+name: Line is bad
+state: >-
+  {% set a = states('sensor.line_check_a_packet_loss') | float(0) %}
+  {% set b = states('sensor.line_check_b_packet_loss') | float(0) %}
+  {{ min(a, b) >= 30 and min(a, b) < 100 }}
+additional_options:
+  delay_off: {hours: 0, minutes: 6, seconds: 0}
