@@ -435,7 +435,7 @@ class MailJudge:
         call when no valid answer came back: the key, billing, the network or nothing left of what was set aside
         (False: about the model, not the email), or an answer refused, cut off or outside the three fields
         (True). Nothing is recorded as a call for it, and a billed answer's charge is kept like any other."""
-        with net.deadline(policy.HTTP_TIMEOUT_S):              # a byte at a time included: the worker comes back
+        with net.deadline(policy.HTTP_TIMEOUT_S):  # a byte at a time included: the worker comes back
             out = call_with_retries(meter, system=SYSTEM, user=user_content(m, text, today), schema=output_schema(),
                                     budget_s=60, sleep=self.sleep, monotonic=self.monotonic)
         if out.result is None:

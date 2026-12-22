@@ -1,20 +1,19 @@
 """Which routine mail could be filed out of his inbox: watch only (the mail_keeper option: off, the default and
 any other value, or shadow). It changes no mail: it reads, over read-only sessions, and records what it WOULD file.
-Filing itself is a later build, after its own design review.
 
 Only mail that arrives after shadow was turned on (a mark: the inbox's UIDVALIDITY and highest UID then), and only
 while mail_judge is on too. When a step can't tell, the mail would stay:
 - Code (sift): only mail with bulk headers; never a thread he wrote in, a sender his sent mail of the last
   WROTE_DAYS days names (to, cc, bcc or text), or mail with a calendar part; never ahead of the date reader.
 - The model: the mail trial's own call for that email (mail_judge.py, by Message-ID hash) must be "file", sure,
-  and of a kind in CLASSES. No model spend here.
+  and of a kind in CLASSES.
 
-Session can send only EXAMINE, LIST, SEARCH and two FETCHes that peek (tests/test_mail_keeper.py holds it to
-that allowlist). A missing or incomplete answer from Gmail is no answer: that email is tried again, after the
-others, and at MAX_TRIES looks it is left alone for good ("unclear": it stays). Kept (mail_keeper): a Message-ID
-hash, Gmail's id, the class, would or stays and why ("trial": by the trial's call alone, Gmail isn't asked); no
-sender, subject or text. Once he has the digest, one plain line counts what it would have filed the day before.
-When it can't look, the status page says so and, if that lasts, one digest.
+Session can send only EXAMINE, LIST, SEARCH and two FETCHes that peek (its tests hold it to that). A missing or
+incomplete answer is no answer: that email is tried again, after the others, and at MAX_TRIES looks it is left
+alone for good ("unclear": it stays). Kept (mail_keeper): a Message-ID hash, Gmail's id, the class, would or stays
+and why ("trial": by the trial's call alone, Gmail isn't asked); no sender, subject or text. Once he has the
+digest, one plain line counts what it would have filed the day before. When it can't look, the status page says so
+and, if that lasts, one digest.
 """
 from __future__ import annotations
 
@@ -88,7 +87,7 @@ class Unclear(Exception):
 
 
 class Rebuilt(Exception):
-    """A mailbox was numbered afresh since this session first opened it: its old numbers say nothing now."""
+    """A mailbox was numbered afresh since this session first opened it."""
 
 
 def _records(data) -> list:
@@ -206,7 +205,7 @@ class Session:
             raise
 
     def _cut(self) -> None:
-        try:  # the line itself: the TLS over it stays, so nothing goes in the clear
+        try:  # the line alone: its TLS stays, so nothing goes in the clear
             socket.socket.shutdown(self.imap.sock, socket.SHUT_RDWR)
         except OSError:
             pass
@@ -267,7 +266,7 @@ class Session:
                    None) if got else None
         if raw is None:
             raise Unclear
-        words = _shape(*got)  # below, =? is a file name in code: it isn't read, so it can't be told
+        words = _shape(*got)  # =? below: a file name in code, so it can't be told
         return (words is None or any(re.search(rb"^CALENDAR$|\.[IV]CS|=\?", w) for w in words),
                 email.message_from_bytes(raw, policy=email.policy.default))
 
@@ -276,7 +275,7 @@ class Session:
             self.imap.logout()
         except Exception:
             try:
-                self.imap.shutdown()  # no goodbye: the connection is still closed
+                self.imap.shutdown()
             except Exception:
                 pass
         if self._timer is not None:
@@ -373,7 +372,7 @@ def replay(imap, address: str, password: str, since: date, before: date,
 
 @dataclass
 class Out:
-    rows: list = field(default_factory=list)  # (key, class, why it stays, Gmail id)
+    rows: list = field(default_factory=list)  # as _keep takes them
     validity: str = ""
     top: int = 0
     turn: int = 0  # which turning-on this look belongs to
@@ -425,7 +424,6 @@ class MailKeeper:
         how = self.mode_fn() if self.judge_on() else "off"  # it goes only by the trial's calls
         return how if how in MODES else "off"
 
-    # -- each tick
     def run(self, *, paused: bool) -> None:
         try:
             self._collect()
@@ -488,7 +486,7 @@ class MailKeeper:
                 if why == UNCLEAR:
                     out.error = UNCLEAR
         except Rebuilt:
-            out = Out(turn=turn, error="rebuilt")  # nothing from this look: the next starts afresh
+            out = Out(turn=turn, error="rebuilt")  # nothing from this look counts
         except (OSError, imaplib.IMAP4.error, EOFError) as e:
             out.error = HIDDEN if e.args == (HIDDEN,) else failure(e)
         except Exception as e:
@@ -531,7 +529,6 @@ class MailKeeper:
             log.info("mail keeper: looked at %d%s", n, f"; stopped: {out.error}" if out.error else "")
             self.ledger.event("mail_kept", {"looked": n, "error": out.error})
 
-    # -- what he sees
     def daily_line(self) -> None:
         """Once he has today's digest (Cain may hold it for his morning message): a count of what it would have
         filed the day before."""
