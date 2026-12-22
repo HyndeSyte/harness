@@ -37,8 +37,7 @@ timeout: 30
 # Writing dates from his mail onto his Gmail calendar (mail_dates.py). Off: found, not written.
 # Judging what each email asks of him, in shadow (mail_judge.py): scored on the status page, changes no mail.
 # On, it sends each new email's sender, day and first 600 characters to the model: not its subject, never more.
-# mail_keeper: which routine mail could be filed out of his inbox (mail_keeper.py). off (the default); shadow
-# records what it would file, reads only and changes nothing. Needs mail_judge on. Filing itself is a later build.
+# mail_keeper: shadow records which routine mail could be filed (mail_keeper.py), changes none. Needs mail_judge on.
 # Judging what Family events mean for him, in shadow (meaning.py): scored in the log, writes no calendar.
 # Home, for drive blocks around the events he goes to (family_gmail.py): "lat, lon" or a street address.
 # Empty leaves drive blocks off.

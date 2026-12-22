@@ -212,8 +212,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                 password=lambda: "".join((vault.get("gmail_app_password") or "").split()),
                                 engine_fn=lambda: mail_engine, on_fn=lambda: mail_judge_on(data_dir),
                                 tz=base.timezone, budget_ok=lambda provider: controller._budget_ok(provider)),
-                            # What routine mail it would file out of his inbox (mail_keeper.py, read-only), on the
-                            # trial's worker so the two never run at once. Off until the mail_keeper option says shadow.
+                            # On the trial's worker, so the two never run at once.
                             mail_keeper=MailKeeper(
                                 ledger, mail_judge_executor, address=family_gmail._address,
                                 password=lambda: "".join((vault.get("gmail_app_password") or "").split()),

@@ -7,6 +7,7 @@ import imaplib
 import json
 import logging
 import pathlib
+import queue
 import re
 import ssl
 import threading
@@ -21,9 +22,11 @@ from harness.mail_dates import Message
 from harness.mail_judge import MailJudge, key_of
 from harness.mail_keeper import CLASSES, RUN_EVERY, MailKeeper, Session, replay
 from harness.outbox import Outbox
+from harness.setup_web import SetupApp, render_page
 from conftest import OWNER
 from fake_imap import Mail, Server
 from fakes import FakeBot, SyncExecutor
+from test_discord_keeper import Rig as CainRig
 
 ME, PASSWORD = "me@mail.example", "abcdefghijklmnop"
 SRC = pathlib.Path(mail_keeper.__file__).parent
@@ -84,6 +87,12 @@ class Rig:
         self.keeper.run(paused=paused)             # the look
         self.keeper.run(paused=paused)             # what it found, kept
 
+    def digest(self):
+        """This morning's digest reached him, as daily.deliver keeps it."""
+        with self.ledger.tx() as db:
+            self.ledger.set_meta("last_digest_at", self.clock().isoformat(), db)
+            self.ledger.set_meta("last_digest_sent", "yes", db)
+
     def row(self, n):
         r = self.ledger.db.execute("SELECT * FROM mail_keeper WHERE key=?", (key_of(f"<{n}@shop.example>"),)).fetchone()
         return (r["state"], r["cls"], r["why"]) if r else None
@@ -125,7 +134,7 @@ def test_a_look_reads_only_and_records_what_it_would_file(rig):
         'UID SEARCH X-GM-THRID 2001 X-GM-RAW "in:sent"',
         'UID SEARCH X-GM-RAW "in:sent newer_than:180d {to:\\"deals@shop.example\\" cc:\\"deals@shop.example\\" '
         'bcc:\\"deals@shop.example\\" \\"deals@shop.example\\"}"', "LOGOUT"]
-    assert r.keeper.status() == {"mode": "shadow", "today": {"would": 1}}
+    assert r.keeper.status() == {"mode": "shadow", "stuck": "", "today": {"would": 1}}
     looked = len(r.st.stream("FETCH", "SEARCH"))
     r.run()
     assert len(r.st.stream("FETCH", "SEARCH")) == looked                       # an email is looked at once
@@ -565,13 +574,18 @@ def test_the_daily_line_is_a_plain_count_with_no_buttons(rig):
     r.judged(1), r.judged(2), r.judged(3, kind="receipt"), r.judged(4)
     r.st.of(4).head = r.st.of(4).head.replace(b"List-Unsubscribe: <https://shop.example/u>\r\n", b"")   # a person's
     r.run()
+    r.digest()
     r.keeper.daily_line()
     assert r.said() == []                          # today's count comes tomorrow
     r.clock.advance(days=1)
     r.keeper.daily_line()
+    assert r.said() == []                          # yesterday's digest is not today's
+    r.digest()
+    r.keeper.daily_line()
     r.keeper.daily_line()                          # once a day
     assert r.said() == [("Would have filed 3 yesterday (Promotions 2, Receipts 1).", [])]
     r.clock.advance(days=1)
+    r.digest()
     r.keeper.daily_line()
     assert len(r.said()) == 1                      # a day with nothing has no line
 
@@ -586,10 +600,17 @@ def test_the_status_counts_every_judged_email_that_stays_not_only_routine_mail(r
     assert len(r.st.stream("FETCH")) == 3          # Gmail was asked about the one the trial would file
 
 
-def test_the_line_is_marked_said_only_when_there_was_one(rig):
+def test_a_day_is_counted_only_after_a_digest_that_was_sent(rig):
     r = rig([Mail(1)])
-    r.keeper.daily_line()
-    assert not r.ledger.get_meta("mail_keeper_line") and r.said() == []
+    r.judged(1)
+    r.run()
+    r.clock.advance(days=1)
+    for key, value in (("digest_held_at", r.clock().isoformat()), ("last_digest_sent", "no")):
+        r.digest()
+        r.ledger.set_meta(key, value)              # held for Cain's message, or kept silent
+        r.keeper.daily_line()
+        assert not r.ledger.get_meta("mail_keeper_line") and r.said() == []
+        r.ledger.set_meta("digest_held_at", "")
 
 
 def test_no_daily_line_while_it_is_off(rig):
@@ -597,9 +618,211 @@ def test_no_daily_line_while_it_is_off(rig):
     r.judged(1)
     r.run()
     r.clock.advance(days=1)
+    r.digest()
     r.mode = "off"
     r.keeper.daily_line()
     assert r.said() == []
+    r.mode = "shadow"
+    r.keeper.daily_line()
+    assert len(r.said()) == 1
+
+
+# -- when it can't look --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("fault, why", [("all mail", "Gmail isn't showing it All Mail"),
+                                        ("search", "Gmail isn't giving whole answers"), ("down", "couldn't reach Gmail"),
+                                        ("bug", "unexpected problem")])
+def test_looks_that_do_not_go_through_are_said_on_the_page_and_in_one_digest_and_never_sent(rig, ledger, fault, why):
+    r = rig([Mail(n) for n in range(1, 4)])
+    r.judged(1)
+    r.run()
+    assert r.row(1)[0] == "would" and r.keeper.status()["stuck"] == ""
+    r.judged(2)
+    if fault == "all mail":
+        r.st.all = []
+    elif fault == "search":
+        r.st.search_refused = True
+    elif fault == "down":
+        r.keeper.connect = lambda a, p: (_ for _ in ()).throw(OSError("down"))
+    else:
+        r.keeper.address = lambda: (_ for _ in ()).throw(ValueError("x"))
+    r.run()
+    assert (why in r.keeper.status()["stuck"]) == (fault != "search")          # one odd email is the count's to say
+    assert r.keeper.digest_line() == ""                                        # nor is one failed look for the digest
+    for _ in range(3):
+        r.run()
+    r.judged(3)                                    # by now the second is given up on, if Gmail answered at all
+    r.run()
+    assert why in r.keeper.status()["stuck"] and why in r.keeper.digest_line()
+    r.clock.advance(minutes=1)
+    ledger.set_meta("last_digest_at", r.clock().isoformat())                   # that digest went out
+    r.run()
+    assert r.keeper.digest_line() == "" and why in r.keeper.status()["stuck"]  # once; the page goes on saying it
+    today = r.keeper.status()["today"]
+    assert today == ({"would": 1, "unclear": 1} if fault == "search" else {"would": 1})
+    if fault == "all mail":                        # only this mailbox's searches are left to fail: still not said twice
+        r.st.search_refused, r.st.all = True, [ALL]
+        r.run()
+        assert r.keeper.digest_line() == ""
+    r.st.all, r.st.search_refused, r.keeper.connect = [ALL], False, r.connect
+    r.keeper.address = lambda: ME
+    r.run()
+    assert r.row(3) == ("would", "Promotions", "") and r.keeper.status()["stuck"] == ""
+    assert r.said() == []                          # never a message
+
+
+def test_a_look_with_no_email_to_ask_about_does_not_say_all_mail_or_its_searches_work(rig):
+    for fault in ("all", "search_refused"):
+        r = rig([Mail(1)])
+        r.judged(1)
+        setattr(r.st, fault, [] if fault == "all" else True)
+        for _ in range(6):
+            r.run()
+        stuck = json.loads(r.ledger.get_meta("mail_keeper_stuck"))
+        with r.ledger.tx() as db:                  # the trial lets go of it, so nothing is left to ask about
+            db.execute("DELETE FROM mail_pending"), db.execute("DELETE FROM mail_calls")
+        r.run()
+        assert json.loads(r.ledger.get_meta("mail_keeper_stuck")) == stuck
+        assert bool(r.keeper.digest_line()) == (fault == "all")                # the other gave up on its one email
+        r.mode = "off"
+        r.run()
+        assert r.keeper.digest_line() == ""        # off, it has nothing to say, and on again it starts afresh
+        r.mode = "shadow"
+        r.run()
+        assert r.keeper.status()["stuck"] == r.keeper.digest_line() == ""
+        with r.ledger.tx() as db:
+            db.execute("DELETE FROM mail_keeper")
+
+
+def test_when_all_reading_of_his_mail_is_down_the_digest_says_it_once_by_the_mail_input(rig, ledger):
+    r = rig([Mail(1)])
+    r.judged(1)
+    ledger.input_failed("mail", "couldn't reach Gmail", "unreachable")
+    r.keeper.connect = lambda a, p: (_ for _ in ()).throw(OSError("down"))
+    for _ in range(6):
+        r.run()
+    assert r.keeper.digest_line() == "" and "couldn't reach Gmail" in r.keeper.status()["stuck"]
+    r.clock.advance(minutes=1)
+    ledger.input_ok("mail")                        # the mail reads again and the keeper still can't look
+    r.run()
+    assert "couldn't reach Gmail" in r.keeper.digest_line()
+
+
+# -- in the App ----------------------------------------------------------------------------------
+
+@pytest.fixture
+def app(rig, ledger, clock, tmp_path):
+    """The controller behind Cain's link, with a real keeper that has one email to count tomorrow."""
+    a = CainRig(ledger, tmp_path, clock)
+    r = a.mail = rig([Mail(1)])
+    r.judged(1)
+    a.order = []
+
+    class Trial:
+        def run(self, paused):
+            a.order.append("trial")
+
+        def status(self):
+            return {}
+    a.c.mail_judge, a.c.mail_keeper, look, r.keeper.chat_id = Trial(), r.keeper, r.keeper.run, None
+    r.keeper.run = lambda paused: a.order.append(("keeper", paused)) or look(paused=paused)
+    owner, a.c.config = a.c.config.owner_user_id, None
+    a.c._bind_owner(owner)
+    clock.advance(minutes=15)
+    a.c.tick(), a.c.tick()                         # the look, and what it found
+    a.said = lambda: [x["text"] for x in ledger.db.execute("SELECT text FROM outbox ORDER BY id")]
+    a.page = lambda: render_page(SetupApp(a.vault, a.c.status_box, queue.Queue()), "u1", "Owner")
+    return a
+
+
+COUNT = "Would have filed 1 yesterday (Promotions 1)."
+
+
+def test_the_controller_runs_the_keeper_after_the_trial_and_the_page_shows_it(app):
+    assert app.order == ["trial", ("keeper", False)] * 2 and app.mail.row(1)[0] == "would"
+    assert "1 it would file, 0 it would leave in your inbox.</div>" in app.page()
+    app.mail.judged(2, mid="<2@shop.example>")
+    app.mail.st.all = []
+    app.mail.clock.advance(minutes=15)
+    app.c.tick(), app.c.tick()
+    assert "Gmail isn&#x27;t showing it All Mail" in app.page()
+    with app.ledger.tx() as db:
+        db.execute("UPDATE mail_keeper SET why='unclear', state='stays'")
+    app.c.tick()
+    assert "0 it would leave in your inbox, 1 left there because Gmail gave no whole answer." in app.page()
+    app.mail.mode = "off"
+    app.c.tick()
+    assert "Mail filing" not in app.page()
+
+
+@pytest.mark.parametrize("cain", [True, False])
+def test_on_discord_the_count_waits_until_he_has_the_digest(app, clock, cain):
+    clock.advance(days=1)
+    app.c.tick()
+    assert app.ledger.get_meta("digest_held_at") and app.said() == []          # the digest waits for Cain's message
+    if cain:
+        assert app.handover(kind="digest")["status"] == "ok" and app.said() == []
+        app.handover(kind="morning-posted")
+        app.c.tick()
+        assert app.said() == [COUNT] and "Would have filed 1" in app.link.last()["text"]
+    else:
+        clock.advance(minutes=41)
+        app.c.tick(), app.c.tick()
+        assert len(app.said()) == 2 and "didn't post his morning message" in app.said()[0] and app.said()[1] == COUNT
+    app.handover(kind="morning-posted")
+    app.c.tick()
+    assert app.said().count(COUNT) == 1
+
+
+def test_without_discord_the_count_follows_the_digest_and_a_stop_holds_it(app, clock):
+    app.c.discord = None
+    clock.advance(days=1)
+    app.c._daily(False)
+    app.ledger.set_meta("paused", "1")
+    app.c._work()
+    assert COUNT not in app.said()
+    app.ledger.set_meta("paused", "")
+    app.c._work()
+    kinds = [x["kind"] for x in app.ledger.db.execute("SELECT kind FROM outbox ORDER BY id")]
+    assert kinds == ["digest", "reply"] and app.said()[1] == COUNT
+
+
+def test_a_count_that_fails_costs_no_tick_and_is_tried_again(app, clock):
+    clock.advance(days=1)
+    app.c.tick()
+    count, app.mail.keeper.daily_line = app.mail.keeper.daily_line, lambda: 1 / 0
+    assert app.handover(kind="morning-posted")["status"] == "ok" and app.said() == []
+    app.mail.keeper.daily_line = count
+    app.c.tick()
+    assert app.said() == [COUNT]
+
+
+def test_the_digest_carries_the_line_when_its_looks_do_not_go_through(app, clock):
+    app.mail.judged(2, mid="<2@shop.example>")
+    app.mail.st.all = []
+    for _ in range(6):
+        clock.advance(minutes=15)
+        app.c.tick(), app.c.tick()
+    clock.advance(days=1)
+    app.c.tick()
+    line = "Mail filing (watching only) hasn't been able to look since"
+    for kept in ("last_digest_text", "last_digest_cain_text"):
+        assert app.ledger.get_meta(kept).count(line) == 1, kept
+    clock.advance(days=1)
+    app.c.tick()
+    assert line not in app.ledger.get_meta("last_digest_text")
+
+
+def test_the_app_is_built_with_the_keeper_on_the_trials_worker(tmp_path):
+    from harness.__main__ import build
+    controller, web, listener = build(str(tmp_path), port=0, family_port=0)
+    try:
+        assert isinstance(controller.mail_keeper, MailKeeper)
+        assert controller.mail_keeper.executor is controller.mail_judge.executor
+        assert controller.mail_keeper.status()["mode"] == "off"
+    finally:
+        web.shutdown(), listener.shutdown()
+        controller.executor.shutdown(wait=False)
 
 
 def test_shipped_values():
@@ -752,6 +975,7 @@ def test_no_sender_or_text_reaches_the_logs_the_report_or_the_records(rig, tmp_p
     r.keeper.address = lambda: (_ for _ in ()).throw(ValueError("quillfeather"))   # a bug outside the look
     r.run()
     r.clock.advance(days=1)
+    r.digest()
     r.keeper.daily_line()
     assert out.flush() == 1 and bot.texts() == ["Would have filed 1 yesterday (Promotions 1)."]
     said = report.Reporter()

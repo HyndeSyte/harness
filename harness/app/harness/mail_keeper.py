@@ -1,23 +1,20 @@
-"""Which routine mail could be filed out of his inbox: watch only (the mail_keeper option: off or shadow; off
-by default, and any other value is off).
+"""Which routine mail could be filed out of his inbox: watch only (the mail_keeper option: off, the default and
+any other value, or shadow). It changes no mail: it reads, over read-only sessions, and records what it WOULD file.
+Filing itself is a later build, after its own design review.
 
-This build changes no mail. It reads, over sessions opened read-only, and records what it WOULD file: new
-orders, receipts, newsletters and promotions. Filing itself comes in a later build, after its own design review.
-
-Only mail that arrives after shadow was turned on (a mark kept per mailbox: its UIDVALIDITY and highest UID
-then), and only while mail_judge is on too. Each step fails open (when it can't tell, the mail would stay):
+Only mail that arrives after shadow was turned on (a mark: the inbox's UIDVALIDITY and highest UID then), and only
+while mail_judge is on too. When a step can't tell, the mail would stay:
 - Code (sift): only mail with bulk headers; never a thread he wrote in, a sender his sent mail of the last
   WROTE_DAYS days names (to, cc, bcc or text), or mail with a calendar part; never ahead of the date reader.
 - The model: the mail trial's own call for that email (mail_judge.py, by Message-ID hash) must be "file", sure,
   and of a kind in CLASSES. No model spend here.
 
 Session can send only EXAMINE, LIST, SEARCH and two FETCHes that peek (tests/test_mail_keeper.py holds it to
-that allowlist, and holds this module to no word that changes mail). An answer from Gmail that is missing or
-incomplete is no answer: that email is passed by and tried again, after the others, and at MAX_TRIES looks it is
-left alone for good ("unclear": it stays). A pass is cut off after PASS_S. Kept
-(mail_keeper): a Message-ID hash, Gmail's id, the class, would or stays and why ("trial": the trial's call alone
-keeps it, and Gmail isn't asked); no sender, subject or text. After the digest, one plain line counts what it
-would have filed the day before. replay() runs the same rules over past mail.
+that allowlist). A missing or incomplete answer from Gmail is no answer: that email is tried again, after the
+others, and at MAX_TRIES looks it is left alone for good ("unclear": it stays). Kept (mail_keeper): a Message-ID
+hash, Gmail's id, the class, would or stays and why ("trial": by the trial's call alone, Gmail isn't asked); no
+sender, subject or text. Once he has the digest, one plain line counts what it would have filed the day before.
+When it can't look, the status page says so and, if that lasts, one digest.
 """
 from __future__ import annotations
 
@@ -33,14 +30,15 @@ import threading
 import time
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from email.utils import parseaddr
 from typing import Callable, Iterator
 from zoneinfo import ZoneInfo
 
 from . import render
+from .inputs import MAIL, down
 from .ledger import Ledger, iso
-from .mail_dates import failure, open_gmail
+from .mail_dates import WORDS, failure, open_gmail
 from .mail_judge import key_of
 
 log = logging.getLogger(__name__)
@@ -49,16 +47,21 @@ OPTION = "mail_keeper"
 MODES = ("off", "shadow")
 INBOX = "\\Inbox"
 CLASSES = {"order_shipping": "Orders", "receipt": "Receipts", "newsletter": "Newsletters",
-           "promotion": "Promotions"}             # the trial's kind -> the label it would get; other kinds stay
+           "promotion": "Promotions"}  # the trial's kind -> the label it would get; other kinds stay
 MAX_PER_PASS = 20
-AGAIN = 5                                         # of those, places kept for emails tried before
+AGAIN = 5  # of those, places kept for emails tried before
 WROTE_DAYS = 180
 RUN_EVERY = timedelta(minutes=15)
-PASS_S = 300                                      # the most one pass may hold the trial's worker
-MAX_TRIES = 4                                     # looks at one email Gmail gives no whole answer about
+PASS_S = 300  # the most one pass may hold the trial's worker
+MAX_TRIES = 4  # looks at one email Gmail gives no whole answer about
 UNCLEAR = "unclear"
 M_AT, M_SINCE, M_LINE = "mail_keeper_at", "mail_keeper_since", "mail_keeper_line"
-M_TRIES = "mail_keeper_tries"                     # {key: looks so far without a whole answer}
+M_TRIES = "mail_keeper_tries"  # {key: looks so far without a whole answer}
+M_STUCK = "mail_keeper_stuck"  # why it can't look, since when, and when that had lasted
+LASTING = timedelta(hours=1)  # longer than MAX_TRIES looks at one odd email
+HIDDEN = "all mail"
+STUCK = {**WORDS, UNCLEAR: "Gmail isn't giving whole answers about your email",
+         HIDDEN: "Gmail isn't showing it All Mail (Show in IMAP, under Labels in Gmail's settings)"}
 # The only parts, with pictures, that can't hold an invitation unseen. Mail with any other stays.
 PARTS = ((b"TEXT", b"PLAIN"), (b"TEXT", b"HTML"), (b"TEXT", b"X-AMP-HTML"), (b"APPLICATION", b"PDF"))
 MARKS = "(UID X-GM-MSGID X-GM-THRID X-GM-LABELS)"
@@ -66,7 +69,7 @@ HEAD = "(UID BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM DATE LIST-UN
 _QUOTED = re.compile(rb'"(?:[^"\\]|\\.)*"')
 _LABELS = re.compile(rb'X-GM-LABELS \(((?:"(?:[^"\\]|\\.)*"|[^()"])*)\)')
 _TOKEN = re.compile(rb'"((?:[^"\\]|\\.)*)"|([^\s"]+)')
-_ADDR = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}")   # safe inside a quoted search word
+_ADDR = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}")  # safe inside a quoted search word
 _WORD = re.compile(rb'"((?:[^"\\]|\\.)*)"|\{\d+\}|([()])|([^\s()"]+|")')
 _ALL = re.compile(rb'\([^)]*\\All\b[^)]*\) (?:"[^"]*"|NIL) (.+)')
 
@@ -89,8 +92,7 @@ class Rebuilt(Exception):
 
 
 def _records(data) -> list:
-    """A FETCH answer as its records, [text, [(the text before a literal, the literal)]], so one record is never
-    read as another (a server may add records nobody asked for)."""
+    """A FETCH answer as its records, [text, [(the text before a literal, the literal)]]: some may be unasked."""
     out: list = []
     for x in data or ():
         text, lit = (x[0], x[1]) if isinstance(x, tuple) else (x, None)
@@ -107,8 +109,7 @@ def _records(data) -> list:
 
 def _of(data, uid: int, need: bytes):
     """The record about this UID that holds `need`, read outside quoted words (a file name can't pose as an id).
-    None: no record names the UID, so it isn't there. One that names it without what was asked (a bare flag
-    update can come first) is no answer."""
+    None: no record names the UID. Only ones without what was asked (a bare flag update) are no answer."""
     named = False
     for text, lits in _records(data):
         bare = _QUOTED.sub(b'""', text)
@@ -123,14 +124,13 @@ def _of(data, uid: int, need: bytes):
 
 
 def _shape(text: bytes, lits: list) -> list | None:
-    """The words of a record's BODYSTRUCTURE, in capitals, or None unless it is whole and all understood: every
-    part has the whole shape a part has and is one of PARTS or a picture, and every bracket closes (none past 50
-    deep)."""
+    """The words of a record's BODYSTRUCTURE, in capitals, or None unless every bracket closes (none past 50 deep)
+    and every part has a part's whole shape and is one of PARTS or a picture."""
     after, given, stack = False, iter(lits), []
     for m in _WORD.finditer(text):
         word, bracket, atom = m.groups()
         if word is None and not bracket and atom is None:
-            word = next(given, (b"", None))[1]     # a literal: its value came beside the text
+            word = next(given, (b"", None))[1]  # a literal: its value came beside the text
             if word is None:
                 return None
         if not after:
@@ -140,7 +140,7 @@ def _shape(text: bytes, lits: list) -> list | None:
                 return None
             stack.append([])
         elif not stack:
-            return None                            # NIL, or a word: no structure
+            return None  # NIL, or a word: no structure
         elif bracket:
             top = stack.pop()
             if not stack:
@@ -156,12 +156,12 @@ def _shape(text: bytes, lits: list) -> list | None:
 
 
 # What each field of a part may be, by its letter in _fits.
-_FIELD = {"w": lambda x: isinstance(x, bytes) and x != b"",                    # a word
+_FIELD = {"w": lambda x: isinstance(x, bytes) and x != b"",  # a word
           "n": lambda x: isinstance(x, int),
           "s": lambda x: x is None or isinstance(x, bytes),
-          "p": lambda x: x is None or _strings(x) and len(x) % 2 == 0,         # names and values
-          "d": lambda x: x is None or isinstance(x, list) and len(x) == 2 and _fits(x, "wp"),      # disposition
-          "l": lambda x: x is None or isinstance(x, bytes) or _strings(x)}     # language
+          "p": lambda x: x is None or _strings(x) and len(x) % 2 == 0,  # names and values
+          "d": lambda x: x is None or isinstance(x, list) and len(x) == 2 and _fits(x, "wp"),  # disposition
+          "l": lambda x: x is None or isinstance(x, bytes) or _strings(x)}  # language
 
 
 def _strings(x) -> bool:
@@ -178,7 +178,7 @@ def _part(p) -> bool:
     if not isinstance(p, list):
         return False
     n = next((i for i, x in enumerate(p) if not isinstance(x, list)), len(p))
-    if n:                                          # parts, then how they go together
+    if n:  # parts, then how they go together
         return _fits(p[n:], "w", "pdls") and all(_part(x) for x in p[:n])
     # type, subtype, parameters, id, description, encoding, size and, for text, lines; then checksum and the rest
     return (_fits(p, "wwpsswn" + "n" * (p[:1] == [b"TEXT"]), "sdls")
@@ -191,7 +191,7 @@ def _words(p: list) -> list:
 
 class Session:
     """One IMAP session, read-only: every mailbox is opened with EXAMINE, and these methods are all it sends.
-    With a limit, the line is cut after that many seconds, so whatever is being waited for then fails."""
+    With a limit, the line is cut after that many seconds."""
 
     def __init__(self, imap, address: str, password: str, limit: float | None = None):
         self.imap, self._timer, self._validity = imap, None, {}
@@ -206,14 +206,14 @@ class Session:
             raise
 
     def _cut(self) -> None:
-        try:                                       # the line itself: the TLS over it stays, so nothing goes in the clear
+        try:  # the line itself: the TLS over it stays, so nothing goes in the clear
             socket.socket.shutdown(self.imap.sock, socket.SHUT_RDWR)
         except OSError:
             pass
 
     def select(self, box: str) -> tuple[str, int]:
-        """(its UIDVALIDITY, the highest UID it has given out). Without both there is no answer: a mark made from
-        half of it could take in mail from before. Rebuilt when it isn't the UIDVALIDITY of its first opening."""
+        """(its UIDVALIDITY, the highest UID it has given out): both, or a mark could take in mail from before.
+        Rebuilt when it isn't the UIDVALIDITY of its first opening."""
         typ, _ = self.imap.select(box, readonly=True)
         if typ != "OK":
             raise OSError("select")
@@ -229,18 +229,17 @@ class Session:
         return validity, num("UIDNEXT") - 1
 
     def all_mail(self) -> str:
-        """The name of All Mail, found by its \\All mark, not its name: an email's labels are whole only there (an
-        inbox fetch doesn't list \\Inbox)."""
+        """The name of All Mail, by its \\All mark: an email's labels are whole only there."""
         typ, data = self.imap.list()
         names = [m.group(1).decode() for x in data or () if isinstance(x, bytes) and (m := _ALL.match(x))]
         if typ != "OK" or len(names) != 1:
-            raise OSError("all mail")
+            raise OSError(HIDDEN)
         return names[0]
 
     def search(self, query: str) -> list[int]:
         typ, data = self.imap.uid("SEARCH", query)
         if typ != "OK" or not data or not all(isinstance(x, bytes) for x in data):
-            raise Unclear                          # none found is an empty answer; no answer at all is not that
+            raise Unclear  # none found is an empty answer; no answer at all is not that
         return sorted(int(x) for part in data for x in part.split())
 
     def fetch(self, uid: int) -> dict | None:
@@ -268,7 +267,7 @@ class Session:
                    None) if got else None
         if raw is None:
             raise Unclear
-        words = _shape(*got)                       # below, =? is a file name in code: it isn't read, so it can't be told
+        words = _shape(*got)  # below, =? is a file name in code: it isn't read, so it can't be told
         return (words is None or any(re.search(rb"^CALENDAR$|\.[IV]CS|=\?", w) for w in words),
                 email.message_from_bytes(raw, policy=email.policy.default))
 
@@ -277,7 +276,7 @@ class Session:
             self.imap.logout()
         except Exception:
             try:
-                self.imap.shutdown()               # no goodbye: the connection is still closed
+                self.imap.shutdown()  # no goodbye: the connection is still closed
             except Exception:
                 pass
         if self._timer is not None:
@@ -294,7 +293,7 @@ def _rule(info: dict, calendar: bool, h, key: str | None, me: str) -> str:
     except Exception:
         return "unreadable"
     if key is not None and key_of(mid) != key:
-        return "mismatch"                          # not the email the trial judged
+        return "mismatch"  # not the email the trial judged
     if not bulk:
         return "person"
     if calendar:
@@ -308,12 +307,12 @@ def _rule(info: dict, calendar: bool, h, key: str | None, me: str) -> str:
 
 
 def _why(s: Session, uid: int, info: dict, key: str | None, me: str, everything: str) -> str:
-    """Why one email stays by the code rules, or "". Each mailbox is opened afresh for it, so nothing left over
-    from another email's half answer is read as this one's."""
+    """Why one email stays by the code rules, or "". Each mailbox is opened afresh, so nothing left over from
+    another email's half answer is read as this one's."""
     s.select("INBOX")
     got = s.fetch(uid)
     if got is None:
-        if s.search(f"UID {int(uid)}"):            # gone only when Gmail says no email has that number
+        if s.search(f"UID {int(uid)}"):  # gone only when Gmail says no email has that number
             raise Unclear
         return "gone"
     calendar, h = s.head(uid)
@@ -324,19 +323,19 @@ def _why(s: Session, uid: int, info: dict, key: str | None, me: str, everything:
     uids = s.search(f"X-GM-MSGID {int(info['msgid'])}")
     got = s.fetch(uids[0]) if len(uids) == 1 else None
     if uids and (got is None or got["msgid"] != info["msgid"]):
-        raise Unclear                              # two answers, half of one, or another email's
+        raise Unclear  # two answers, half of one, or another email's
     if s.search(f'X-GM-THRID {info["thrid"]} X-GM-RAW "in:sent"'):
-        return "thread"                            # a thread he wrote in, from any of his addresses
+        return "thread"  # a thread he wrote in, from any of his addresses
     if s.search('X-GM-RAW "in:sent newer_than:%dd {to:\\"%s\\" cc:\\"%s\\" bcc:\\"%s\\" \\"%s\\"}"'
                 % (WROTE_DAYS, *[info["sender"]] * 4)):
-        return "wrote"                             # his sent mail names them: to, cc, bcc or its text
-    return "" if got and INBOX in got["labels"] else "moved"       # moved out of the inbox already
+        return "wrote"  # his sent mail names them: to, cc, bcc or its text
+    return "" if got and INBOX in got["labels"] else "moved"  # moved out of the inbox already
 
 
 def sift(s: Session, items: list, me: str) -> Iterator[tuple]:
     """The code rules over (key, inbox uid, tag) items, each given as (key, tag, why it stays or "", info) as it
-    is settled. One Gmail gives no whole answer about is UNCLEAR, and the rest go on; when the connection is lost
-    at one, that one is UNCLEAR and the loss is raised. Rebuilt is raised too: then none of them count."""
+    is settled. One with no whole answer is UNCLEAR and the rest go on, unless the connection was lost at it: that
+    is raised after it. Rebuilt is raised too: then none of them count."""
     everything = s.all_mail() if items else ""
     for key, uid, tag in items:
         info: dict = {}
@@ -354,10 +353,9 @@ def sift(s: Session, items: list, me: str) -> Iterator[tuple]:
 
 def replay(imap, address: str, password: str, since: date, before: date,
            judge: Callable[[int], str | None]) -> list[dict]:
-    """The shipped rules over the inbox mail of a date range, read-only. judge(inbox uid) gives the trial's kind
-    for an email it would file, sure, or None; it is asked only about mail the code rules pass. One row an
-    email: {"sent", "sender", "would": its class or "", "why": why it stays}. The rows name senders: for the
-    machine that holds the mailbox only, never a log. His sent mail is read as it is today."""
+    """The shipped rules over the past inbox mail of a date range, read-only. judge(inbox uid) gives the trial's kind
+    for an email it would file, sure, or None; it is asked only about mail the code rules pass. One row an email:
+    {"sent", "sender", "would": its class or "", "why": why it stays}. The rows name senders: never for a log."""
     s = Session(imap, address, password)
     try:
         s.select("INBOX")
@@ -375,10 +373,10 @@ def replay(imap, address: str, password: str, since: date, before: date,
 
 @dataclass
 class Out:
-    rows: list = field(default_factory=list)       # (key, class, why it stays, Gmail id)
+    rows: list = field(default_factory=list)  # (key, class, why it stays, Gmail id)
     validity: str = ""
     top: int = 0
-    turn: int = 0                                  # which turning-on this look belongs to
+    turn: int = 0  # which turning-on this look belongs to
     error: str = ""
 
 
@@ -399,40 +397,55 @@ class MailKeeper:
     def _today(self) -> date:
         return self.ledger.now().astimezone(ZoneInfo(self.tz)).date()
 
-    def _since(self) -> dict:
+    def _json(self, key: str) -> dict:
         try:
-            v = json.loads(self.ledger.get_meta(M_SINCE) or "{}")
+            v = json.loads(self.ledger.get_meta(key) or "{}")
         except ValueError:
             v = {}
-        ok = isinstance(v, dict) and v.get("validity") and type(v.get("uid")) is int and v["uid"] >= 0
-        return v if ok else {}                     # anything less is no mark, so nothing is looked at by it
+        return v if isinstance(v, dict) else {}
 
-    def _tries(self) -> dict:
-        return json.loads(self.ledger.get_meta(M_TRIES) or "{}")
+    def _since(self) -> dict:
+        v = self._json(M_SINCE)
+        ok = v.get("validity") and type(v.get("uid")) is int and v["uid"] >= 0
+        return v if ok else {}  # anything less is no mark, so nothing is looked at by it
+
+    def _note(self, why: str) -> None:
+        """What stops its looks, or "" when one went through. Not lasting while his mail can't be read at all: he
+        is told that already (inputs.py)."""
+        was, now = self._json(M_STUCK), self.ledger.now()
+        new = {"since": iso(now), **was, "why": why} if why else {}
+        if why and "lasted" not in was and now - datetime.fromisoformat(new["since"]) >= LASTING:
+            mail = self.ledger.inputs().get(MAIL)
+            if not (mail and down(mail)):
+                new["lasted"] = iso(now)
+        if new != was:
+            self.ledger.set_meta(M_STUCK, json.dumps(new))
 
     def _mode(self) -> str:
-        how = self.mode_fn() if self.judge_on() else "off"      # it goes only by the trial's calls
+        how = self.mode_fn() if self.judge_on() else "off"  # it goes only by the trial's calls
         return how if how in MODES else "off"
 
-    # -- each tick ------------------------------------------------------------------------
+    # -- each tick
     def run(self, *, paused: bool) -> None:
         try:
             self._collect()
+            if not paused:
+                self.daily_line()
             now, db = self.ledger.now(), self.ledger.db
             if self._mode() == "off":
-                self._turn += 1                    # a look still out belongs to before: its answer is dropped
+                self._turn += 1  # a look still out belongs to before: its answer is dropped
                 if self.ledger.get_meta(M_SINCE) or self.ledger.get_meta(M_AT):
-                    with self.ledger.tx() as tx:   # off, then shadow: the mark is taken again, from new mail
+                    with self.ledger.tx() as tx:  # off, then shadow: the mark is taken again, from new mail
                         self.ledger.set_meta(M_SINCE, "", tx)
-                        self.ledger.set_meta(M_AT, "", tx)     # and at once, not after the rest of the interval
+                        self.ledger.set_meta(M_AT, "", tx)  # and at once, not after the rest of the interval
                 return
             address, password = self.address(), self.password()
             last = self.ledger.meta_time(M_AT)
             if (self._future is not None or paused or not (address and password)
                     or (last is not None and now - last < RUN_EVERY)):
                 return
-            # Only what the trial judged that came after shadow was turned on, at or behind the date reader's
-            # cursor. Gmail is asked about what it called "file", of a class kind; the rest stays by that call.
+            # What the trial judged since shadow was turned on, at or behind the date reader's cursor. Gmail is
+            # asked about what it called "file", of a class kind; the rest stays by that call.
             validity, since = self.ledger.get_meta("mail_validity") or "", self._since()
             new = db.execute(
                 "SELECT p.key, p.uid, p.kind, c.outcome FROM mail_pending p JOIN mail_calls c ON c.key=p.key"
@@ -441,18 +454,19 @@ class MailKeeper:
                 ).fetchall() if validity and since.get("validity") == validity else []
             todo = [(r["key"], r["uid"], CLASSES[r["kind"]]) for r in new
                     if r["outcome"] == "file" and r["kind"] in CLASSES]
-            asked, tries = {t[0] for t in todo}, self._tries()
+            asked, tries = {t[0] for t in todo}, self._json(M_TRIES)
             fresh = [t for t in todo if t[0] not in tries]
             again = sorted((t for t in todo if t[0] in tries), key=lambda t: -tries[t[0]])
             again = again[:max(AGAIN, MAX_PER_PASS - len(fresh))]
-            todo = fresh[:MAX_PER_PASS - len(again)] + again       # those tried before go last, but always go
+            todo = fresh[:MAX_PER_PASS - len(again)] + again  # those tried before go last, but always go
             with self.ledger.tx() as tx:
                 self.ledger.set_meta(M_AT, iso(now), tx)
                 self._keep(tx, [(r["key"], "", "trial", "") for r in new if r["key"] not in asked])
             self._future = self.executor.submit(self._look, address, password, validity, todo, self._turn)
-        except Exception as e:                     # a bug here is a reported failure, never a stopped loop
+        except Exception as e:  # a bug here is a reported failure, never a stopped loop
             log.error("mail keeper: %s", type(e).__name__)
             self.ledger.event("mail_keeper_failed", {"error": type(e).__name__})
+            self._note("unexpected")
 
     def _keep(self, db, rows: list) -> int:
         """(key, class, why it stays, Gmail id) rows, each email once; how many were new."""
@@ -461,7 +475,7 @@ class MailKeeper:
                               " VALUES(?,?,?,?,?,?,?)", (key, cls, "stays" if why else "would", why, msgid, day,
                                                          now)).rowcount for key, cls, why, msgid in rows)
 
-    # -- in a worker: it doesn't touch the ledger -------------------------------------------
+    # -- in a worker: it doesn't touch the ledger
     def _look(self, address, password, validity, todo, turn) -> Out:
         out, s = Out(turn=turn), None
         try:
@@ -476,7 +490,7 @@ class MailKeeper:
         except Rebuilt:
             out = Out(turn=turn, error="rebuilt")  # nothing from this look: the next starts afresh
         except (OSError, imaplib.IMAP4.error, EOFError) as e:
-            out.error = failure(e)
+            out.error = HIDDEN if e.args == (HIDDEN,) else failure(e)
         except Exception as e:
             out.error = type(e).__name__
         finally:
@@ -484,22 +498,23 @@ class MailKeeper:
                 s.close()
         return out
 
-    # -- back on the main thread -----------------------------------------------------------
+    # -- back on the main thread
     def _collect(self) -> None:
         if self._future is None or not self._future.done():
             return
         fut, self._future = self._future, None
         out: Out = fut.result()
         if out.turn != self._turn or self._mode() != "shadow":
-            return                                 # looked before it was turned off: neither a mark nor a row
+            return  # looked before it was turned off: neither a mark nor a row
         n = 0
         with self.ledger.tx() as db:
             if out.validity and self._since().get("validity") != out.validity:
                 # Just turned on, or a rebuilt mailbox: only mail that comes after this is ever looked at.
                 self.ledger.set_meta(M_SINCE, json.dumps({"validity": out.validity, "uid": out.top}), db)
                 self.ledger.set_meta(M_TRIES, "", db)
-            elif out.rows:                         # each is whole by itself, whatever stopped the look after it
-                tries, rows = self._tries(), []
+                self.ledger.set_meta(M_STUCK, "", db)
+            elif out.rows:  # each is whole by itself, whatever stopped the look after it
+                tries, rows = self._json(M_TRIES), []
                 for row in out.rows:
                     looks = tries.pop(row[0], 0) + 1
                     if row[2] == UNCLEAR and looks < MAX_TRIES:
@@ -508,15 +523,22 @@ class MailKeeper:
                         rows.append(row)
                 self.ledger.set_meta(M_TRIES, json.dumps(tries) if tries else "", db)
                 n = self._keep(db, rows)
+        # A look that needed no search shows only that the line works, not that All Mail or a search does.
+        searched = any(row[2] in ("", "thread", "wrote", "moved") for row in out.rows)
+        if searched or out.error or self._json(M_STUCK).get("why") not in (UNCLEAR, HIDDEN):
+            self._note("" if searched else out.error)
         if n or out.error:
             log.info("mail keeper: looked at %d%s", n, f"; stopped: {out.error}" if out.error else "")
             self.ledger.event("mail_kept", {"looked": n, "error": out.error})
 
-    # -- what he sees ----------------------------------------------------------------------
+    # -- what he sees
     def daily_line(self) -> None:
-        """After the digest, while shadow is on: a plain count of what it would have filed the day before."""
-        today = self._today()
-        if self.chat_id is None or self._mode() != "shadow" or self.ledger.get_meta(M_LINE) == today.isoformat():
+        """Once he has today's digest (Cain may hold it for his morning message): a count of what it would have
+        filed the day before."""
+        today, meta, at = self._today(), self.ledger.get_meta, self.ledger.meta_time("last_digest_at")
+        if (self.chat_id is None or self._mode() != "shadow" or meta(M_LINE) == today.isoformat()
+                or meta("digest_held_at") or meta("last_digest_sent") != "yes"
+                or at is None or at.astimezone(ZoneInfo(self.tz)).date() != today):
             return
         with self.ledger.tx() as db:
             rows = db.execute("SELECT cls, COUNT(*) AS n FROM mail_keeper WHERE state='would' AND day=?"
@@ -526,10 +548,23 @@ class MailKeeper:
                 self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
                     f"Would have filed {sum(r['n'] for r in rows)} yesterday ("
                     + ", ".join(f"{r['cls']} {r['n']}" for r in rows) + ")."))
-                self.ledger.set_meta(M_LINE, today.isoformat(), db)
+            self.ledger.set_meta(M_LINE, today.isoformat(), db)
+
+    def _stuck(self) -> str:
+        s = self._json(M_STUCK)
+        if not s or s["why"] == UNCLEAR and "lasted" not in s:
+            return ""  # one odd email: the count says it
+        return ("Mail filing (watching only) hasn't been able to look since "
+                f"{render.since_words(datetime.fromisoformat(s['since']), self.ledger.now(), self.tz)}: "
+                f"{STUCK.get(s['why'], WORDS['unexpected'])}.")
+
+    def digest_line(self) -> str:
+        """Said once: in the first digest after it has lasted."""
+        lasted, said = self._json(M_STUCK).get("lasted", ""), self.ledger.get_meta("last_digest_at") or ""
+        return self._stuck() if self._mode() != "off" and lasted > said else ""
 
     def status(self) -> dict:
-        """For the status page: counts only, of the judged mail looked at today."""
-        return {"mode": self._mode(), "today": {r["state"]: r["n"] for r in self.ledger.db.execute(
-            "SELECT state, COUNT(*) AS n FROM mail_keeper WHERE day=? GROUP BY state",
-            (self._today().isoformat(),))}}
+        """For the status page: counts of the judged mail looked at today, and what stops its looks."""
+        return {"mode": self._mode(), "stuck": self._stuck(), "today": {r["k"]: r["n"] for r in self.ledger.db.execute(
+            "SELECT CASE why WHEN 'unclear' THEN why ELSE state END AS k, COUNT(*) AS n FROM mail_keeper"
+            " WHERE day=? GROUP BY k", (self._today().isoformat(),))}}

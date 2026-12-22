@@ -149,7 +149,7 @@ class Controller:
                  poll_timeout: int = 25, calendar=None, family=None, mirror=None,
                  family_add=None, family_copy=None, family_gmail=None, calendar_change=None,
                  mail_dates=None, meaning=None, meaning_live=None, sync=None, mail_judge=None, mail_keeper=None):
-        self.mail_keeper = mail_keeper     # what routine mail it would file, watch only (mail_keeper.py), or None
+        self.mail_keeper = mail_keeper     # which routine mail could be filed (mail_keeper.py), or None
         self.sync = sync                   # the one sync (sync_engine.py), or None
         self.calendar_change = calendar_change   # changes he asks for (calendar_change.py), or None
         self.family_add = family_add       # the one calendar write (family_add.py), or None
@@ -4023,8 +4023,6 @@ class Controller:
                         log.warning("input watch: after the digest: %s", type(e).__name__)
                 if self.family_gmail is not None:
                     self.family_gmail.send_drive_receipts()   # his own appointments' drives, with Undo
-                if self.mail_keeper is not None and not paused:
-                    self.mail_keeper.daily_line()             # a count of what it would have filed
 
     def _compose_digest(self, paused: bool):
         """The morning digest as composed from every input (no write: delivering it is daily.deliver's).
@@ -4037,7 +4035,8 @@ class Controller:
                                 self.family_copy.digest_line() if self.family_copy else "",
                                 self.family_gmail.digest_line() if self.family_gmail else "",
                                 self.calendar_change.digest_line() if self.calendar_change else "",
-                                self.mail_dates.digest_line() if self.mail_dates else "")
+                                self.mail_dates.digest_line() if self.mail_dates else "",
+                                self.mail_keeper.digest_line() if self.mail_keeper else "")
                                 if x), watch=self.inputs)
 
     # -- status ------------------------------------------------------------------------------

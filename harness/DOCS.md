@@ -1474,7 +1474,7 @@ that look is left out too, and so is mail that came while it was off.
 person, a thread you wrote in, a sender your sent mail of the last 180 days names (to, cc, bcc or in its text,
 from any of your addresses), or mail with an invitation or with any part that isn't text, a picture or a PDF. If
 Gmail gives no whole answer about an email, it is passed by and looked at again, after the others. After four
-such looks it is left in your inbox for good and counted as staying.
+such looks it is left in your inbox for good, and counted by itself on the status page.
 
 **How it reads.** With the Gmail app password already stored, over a connection that checks Gmail's
 certificate. Every mailbox is opened read-only and only a few headers are peeked, so no email is even marked
@@ -1482,11 +1482,17 @@ read. It costs nothing more: the mail trial has already made the call for each e
 five minutes is cut off, so it can't hold up the trial.
 
 **What you see.** After the morning digest, one plain line: "Would have filed N yesterday" with the count by
-kind. No buttons, and no line on a day with nothing. Today's counts are on Harness's status page: of the new
+kind. When Cain folds the digest into his morning message, it comes after that message; when he doesn't, after the
+digest that goes out on its own. No buttons, and no line on a day with nothing. Today's counts are on Harness's status page: of the new
 mail the trial has judged and this has looked at today, how much it would file and how much it would leave, mail
 the trial's own call keeps included. Mail not judged yet, or still to be looked at again, is in neither count.
 What it keeps for each email is Gmail's id, the kind, and whether it would file it or why not; no sender, subject
 or text. While an email is still to be looked at again, it keeps a count of its looks.
+
+**When it can't look.** If its looks don't go through (Gmail doesn't show it All Mail, or gives no whole
+answers), the status page says so under the counts, with the reason and since when, until one does. If that lasts
+an hour, the next morning digest says it too, once. It never sends a message about it. When Harness can't read
+your email at all, you are told that as before, and the digest doesn't say it twice.
 
 ## What your mail asks of you (a read-only trial)
 
