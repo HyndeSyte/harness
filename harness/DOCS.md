@@ -1867,12 +1867,12 @@ backup was taken is gone.
 - Change a calendar, with two exceptions, both as above: iCloud Family, and its own blocks
   on your Gmail calendar once you've entered a key. Otherwise Google calendars are read
   only, by GET, from calendar.google.com.
-- Talk to any host but Discord, Cain's add-on, Anthropic, OpenAI, calendar.google.com, the iCloud
+- Talk to any host but Discord, Cain's add-on, Anthropic, OpenAI, calendar.google.com, www.apple.com
+  (its public status page, read while iCloud turns the Family password down), the iCloud
   host in the Family calendar address you entered, and, for those blocks,
   oauth2.googleapis.com and www.googleapis.com. With the school's address entered, drive times
   also use nominatim.openstreetmap.org and router.project-osrm.org, by GET, and they get street
-  addresses, an event's place by name and map points only: never a title or a time. While
-  iCloud turns the Family password down, Apple's public status page (www.apple.com) is read.
+  addresses and map points only: never a title, name or time.
 - Act for anyone but the bot's owner, on his own fresh words in his DM with the bot. Messages
   from anyone else are never acted on and their text is never stored.
 - Keep messages that carry rights-protected document markers. (Screening by work
