@@ -295,7 +295,8 @@ def test_a_note_after_every_part_is_done_offers_nothing_again(m):
     assert m.block_state("drop") == "cancelled" and m.gmail_times(PT_ID) == ("11:30", "12:30")
     m.claude.script = [ask(MOVE_PT, DROP_OFF)]
     out = m.handover(paired=OWNER, message=mid, suggestion="PT moved to 11:30 today, from the clinic.")
-    assert len(m.claude.calls) == 1 and "Approve" not in m.labels() and out["status"] in ("executed", "card")
+    assert len(m.claude.calls) == 1 and "Approve" not in m.labels()
+    assert out["status"] == "already" and out["said"].startswith("Nothing was done with that note")
 
 
 # -- 5. a shape repair never fills a load-bearing field ----------------------------------------

@@ -3374,9 +3374,10 @@ class Controller:
             flags.append("not_newest")                       # never without his tap (0.24.0)
         origin = {"quote": text, "sent_at": m.get("timestamp", ""), "after": later, "message": str(m["id"])}
         note = ""
-        if h.suggestion and params is None:
+        if h.suggestion:
             echoes = echoes_message(h.suggestion, text)
-            flags.append("cain_detail" if echoes else "suggestion")
+            if params is None:                               # a built change is Cain's own already
+                flags.append("cain_detail" if echoes else "suggestion")
             note = _note(h.suggestion, echoes=echoes, sent=self.ledger.now().astimezone(
                 ZoneInfo(self.config.timezone)).date().isoformat())
             text += note
@@ -3427,7 +3428,10 @@ class Controller:
                             "executed": "it's done"}.get(st, "it isn't open to change") + "). Nothing more was done.")
                 return
             if note:
-                self._note_for_question(job_id, note, flags)
+                unused = self._note_for_question(job_id, note, flags)
+                if unused:
+                    h.finish("already", unused)
+                    return
         h.job = render.short(job_id)                       # for the log only
         self._handover_jobs.setdefault(job_id, []).append(h)
 
@@ -3511,7 +3515,7 @@ class Controller:
                      buttons=[int(r["message_id"]) for r in sent if r["message_id"] and _has_buttons(r)])
             self._handover_undos.remove(item)
 
-    def _note_for_question(self, job_id: str, note: str, flags: list[str]) -> None:
+    def _note_for_question(self, job_id: str, note: str, flags: list[str]) -> str:
         """A note from Cain for a request of his reaches it: one waiting on its question, one
         answered "not a change" to Cain alone, or one with a card still open or a change being done
         (one of its parts, when it was split). The note is fenced as Cain's (Nov 11: a second
@@ -3521,20 +3525,32 @@ class Controller:
         it addresses: the others stand, still offered (runner._address_open, 0.24.0, third round).
         While a change of that message is being done under its lease, it waits, then reads the
         result. What's already done isn't done again (runner._not_yet_done). A note it already has
-        changes nothing, and any change resting on it still gets his tap."""
+        changes nothing, and any change resting on it still gets his tap. Returns the words for a note that
+        nothing was done with, so it is never dropped behind an old answer; "" when it was taken."""
         job = self.ledger.job(job_id)
         if job is None:
-            return
+            return ""
         parts = json.loads(self.ledger.get_meta(f"job_parts:{job_id}") or "[]")
         family = [job_id] + parts
         if any(_undated(note) in _undated(self.ledger.job_text(j)) for j in family):
-            return
+            return ""
         states = {j: (self.ledger.job(j) or {"state": ""})["state"] for j in family}
         in_place = job["state"] == "needs_clarification" or (
             job["state"] in ("no_action", "answered") and self._answered_to_cain(job_id))
         beside = any(st in ("proposed", "approved") for st in states.values())
+        due = next((j for j in reversed(family) if states[j] == "received"), None)
+        if due:                            # not begun, or a change just handed over again with it: it starts with it
+            with self.ledger.tx() as db:
+                db.execute("UPDATE job_text SET text=? WHERE job_id=?", (self.ledger.job_text(due) + note, due))
+                was = json.loads(self.ledger.get_meta(f"job_flags:{due}") or "[]")
+                self.ledger.set_meta(f"job_flags:{due}", json.dumps(sorted(set(was + flags))), db)
+            return ""
         if not in_place and not beside and not self._all_closed(family):
-            return                       # a card he saw (a rule, a refusal) isn't sent again
+            # a card he saw (a rule, a refusal) isn't sent again
+            return ("Nothing was done with that note: that message's request is "
+                    + {"executed": "already done", "running": "still being worked out"}.get(job["state"], "closed")
+                    + ", and a note on its own changes nothing on a calendar. Hand over the change it asks for with "
+                      "--change.")
         marks = ",".join("?" * len(family))
         last = self.ledger.db.execute(f"SELECT COALESCE(MAX(id), 0) FROM outbox WHERE job_id IN ({marks})",
                                       tuple(family)).fetchone()[0]
@@ -3563,6 +3579,7 @@ class Controller:
             self.ledger.set_meta(f"job_rerun_after:{job_id}", str(last), db)
         log.info("handover: a note for job %s: it runs again%s", render.short(job_id),
                  "" if in_place else " beside its open cards")
+        return ""
 
     def _all_closed(self, family: list[str]) -> bool:
         """Every card of this message was declined or ran out, and nothing of it was done: a note
