@@ -879,6 +879,29 @@ def _when(text):
         return None
 
 
+def _late(now: datetime, since) -> bool:
+    """Past its day of tries. A since that is missing or can't be compared counts as late, for that record only."""
+    try:
+        return not isinstance(since, datetime) or now - since >= RETRY_FOR
+    except TypeError:
+        return True
+
+
+def _newest_first(p: dict) -> int:
+    try:
+        return -int(p.get("sequence") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _how_old(now: datetime, since) -> str:
+    try:
+        days = (now - since).days
+    except TypeError:
+        days = 0
+    return f", from mail {days} day{'s' * (days != 1)} ago" if days > 0 else ", from older mail"
+
+
 def _invite_record(key: str, frm: str, inv: imip.Invite, authenticated: bool, since: datetime) -> dict:
     """An invitation update kept for another try: its email's seen key, its From address, the invite itself."""
     return {"key": key, "from": frm, "authenticated": authenticated, "since": iso(since), "method": inv.method,
@@ -1156,19 +1179,23 @@ class MailDates:
         if not waiting or not self._invites_usable():
             return
         now = self.ledger.now()
-        keep, settled, said = [], [], []
-        for p in waiting:
-            inv = _invite_from(p)
-            sent = p.get("sent", {})               # {}: kept by a release before this was saved
-            late = now - _when(p["since"]) >= RETRY_FOR
-            if sent and late:
-                sent = {"name": sent.get("name")}  # tried for its whole time: only looked at now
-
-            def mark(was: dict, p=p) -> None:
-                p["sent"] = was
-                with self.ledger.tx() as db:
-                    self.ledger.set_meta(INVITE_RETRY, json.dumps(waiting), db)
+        keep, settled, applied = [], [], {}
+        for p in sorted(waiting, key=_newest_first):   # a newer update first: an older one for its event is no news
+            inv, late, first, outcome, words = None, True, False, "unknown", ""
             try:
+                inv = _invite_from(p)
+                since = _when(p.get("since"))
+                late = _late(now, since)
+                sent = p.get("sent", {})           # {}: kept by a release before this was saved
+                first = sent is None
+                if sent and late:
+                    sent = {"name": sent.get("name")}   # tried for its whole time: only looked at now
+
+                def mark(was: dict, p=p) -> None:
+                    p["sent"] = was                # those settled this loop stay off: a stop can't bring them back
+                    with self.ledger.tx() as db:
+                        self.ledger.set_meta(INVITE_RETRY, json.dumps(
+                            [x for x in waiting if all(x is not y for y, *_ in settled)]), db)
                 outcome, words = imip.apply(self.google, self.address(), inv, p["from"], self.tz,
                                             bool(p.get("authenticated")), sent=sent, mark=mark)
             except Exception as e:                 # this one's trouble only: the rest go on
@@ -1179,16 +1206,25 @@ class MailDates:
                     keep.append(p)
                     continue
                 outcome = "gave_up"
-                words = (f"An update to “{inv.summary or 'an event'}” from its organizer ({p['from']}) couldn't be "
-                         + ("confirmed on" if sent else "applied to" if sent is None else "checked on")
-                         + " your Gmail calendar in a day of tries.")
-            settled.append((p["key"], outcome, inv.method))
-            if words:
-                said.append(words)
+                if inv is not None:
+                    was = p.get("sent", {})        # the record's own, after apply's mark
+                    words = (f"An update to “{inv.summary or 'an event'}” from its organizer ({p['from']}) couldn't "
+                             "be " + ("confirmed on" if was else "applied to" if was is None else "checked on")
+                             + " your Gmail calendar in a day of tries.")
+            elif outcome == "done":
+                applied[inv.uid] = max(applied.get(inv.uid, -1), inv.sequence)
+                if first and late:
+                    words = words[:-1] + _how_old(now, since) + "."
+            settled.append((p, outcome, inv, words))
+        settled = [(p, "skipped", inv, "") if outcome == "gave_up" and inv is not None     # a newer one went: no news
+                   and applied.get(inv.uid, -1) > inv.sequence else (p, outcome, inv, words)
+                   for p, outcome, inv, words in settled]
+        said = [words for *_, words in settled if words]
         with self.ledger.tx() as db:               # the outcomes and his line in one step
-            for key, outcome, method in settled:
-                self.ledger.set_meta(key, iso(now), db)
-                self.ledger.event("imip_" + outcome, {"method": method}, db=db)
+            for p, outcome, inv, _ in settled:
+                if isinstance(p.get("key"), str):
+                    self.ledger.set_meta(p["key"], iso(now), db)
+                self.ledger.event("imip_" + outcome, {"method": inv.method if inv is not None else ""}, db=db)
             self.ledger.set_meta(INVITE_RETRY, json.dumps(keep), db)
             if said and self.chat_id is not None:
                 self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
@@ -1203,8 +1239,7 @@ class MailDates:
         out = []
         for p in got if isinstance(got, list) else []:
             try:
-                if isinstance(p, dict) and isinstance(p.get("key"), str) and isinstance(p.get("from"), str) \
-                        and isinstance(_when(p.get("since")), datetime):
+                if isinstance(p, dict) and isinstance(p.get("key"), str) and isinstance(p.get("from"), str):
                     _invite_from(p)
                     out.append(p)
             except (KeyError, TypeError, ValueError):

@@ -130,7 +130,7 @@ def test_one_that_landed_with_its_answer_lost_is_written_once_and_what_shows_is_
 
 
 @pytest.mark.parametrize("raw, word", [(invite(), "Moved"), (invite("CANCEL"), "Took off")])
-@pytest.mark.parametrize("how", ["drop", 400, 401, 403, 408, 412, 500])
+@pytest.mark.parametrize("how", ["drop", 401, 408, 412, 429, 500])
 def test_one_that_never_landed_goes_again_to_the_same_version(mail, raw, word, how):
     start(mail, {1: raw})
     lost(mail, how)
@@ -325,12 +325,122 @@ def test_two_events_in_one_email_are_both_updated(mail):
     assert event(mail)["sequence"] == event(mail, "practice2")["sequence"] == 2 and len(replies(mail)) == 1
 
 
+@pytest.mark.parametrize("raw", [invite(), invite("CANCEL")])
+@pytest.mark.parametrize("how", [400, 403, 404])
+def test_a_clear_refusal_is_settled_at_once_and_said_once(mail, raw, how):              # point 3
+    start(mail, {1: raw})
+    mail.google.fail.update(PATCH=how, DELETE=how)
+    read(mail)
+    mail.google.fail.clear()
+    mail.advance(days=2)
+    read(mail)
+    assert len(mail.google.wrote()) == 1 and event(mail)["status"] == "confirmed" and event(mail)["location"] == "Field 1"
+    [line] = replies(mail)
+    assert "Google refused the update to “Practice”" in line and "couldn't be" not in line
+    assert json.loads(mail.ledger.get_meta(mail_dates.INVITE_RETRY)) == []
+
+
+@pytest.mark.parametrize("since", ["absent", "", "soon", "2026-11-01T00:00:00", 5])
+def test_a_damaged_since_affects_only_its_own_record(mail, since):                     # point 4
+    practice(mail, "practice2", "evt-2@club.example")
+    start(mail, {1: invite(), 2: invite(uid="evt-2@club.example", mid="m2")})
+    monkey = mail.client.by_ical_uid
+    mail.client.by_ical_uid = lambda *a: None
+    read(mail)
+    mail.client.by_ical_uid = monkey
+    first, second = json.loads(mail.ledger.get_meta(mail_dates.INVITE_RETRY))
+    if since == "absent":
+        del first["since"]
+    else:
+        first["since"] = since
+    with mail.ledger.tx() as db:
+        mail.ledger.set_meta(mail_dates.INVITE_RETRY, json.dumps([first, second]), db)
+    read(mail)
+    assert event(mail)["sequence"] == event(mail, "practice2")["sequence"] == 2
+    [line] = replies(mail)
+    assert line.count("Moved") == 2 and "from older mail" in line
+
+
+def test_the_give_up_line_follows_what_the_record_says_after_the_try(mail, monkeypatch):    # point 5
+    start(mail, {1: invite()})
+    monkey = mail.client.by_ical_uid
+    mail.client.by_ical_uid = lambda *a: None
+    read(mail)
+    mail.client.by_ical_uid = monkey
+    mail.advance(days=1, minutes=5)
+    mail.google.lose_answer = True                                       # its first write, late, with no clear yes
+    read(mail)
+    [line] = replies(mail)
+    assert "couldn't be confirmed on" in line
+
+
+@pytest.mark.parametrize("newer", ["by Google", "in the same read", "late, in the same read"])
+def test_an_older_update_after_a_newer_one_went_is_settled_quietly(mail, newer):       # point 5
+    start(mail, {1: invite()})
+    lost(mail, "landed")                                                 # SEQUENCE 2: it landed, its answer lost
+    if newer == "by Google":
+        mail.google.hand_edit("practice1", sequence=3, location="Field 3")
+    else:
+        if newer.startswith("late"):
+            mail.advance(days=2)
+        start(mail, {1: invite(), 2: invite(seq=3, place="Field 3", mid="m2")})
+    read(mail)
+    read(mail)
+    assert event(mail)["location"] == "Field 3" and event(mail)["sequence"] == 3
+    assert all("shows" not in x and "puts" not in x and "couldn't" not in x for x in replies(mail))
+    assert len(replies(mail)) == (newer != "by Google")
+
+
+def test_a_first_write_that_comes_late_says_how_old_the_mail_is(mail):                 # point 5
+    start(mail, {1: invite()})
+    monkey = mail.client.by_ical_uid
+    mail.client.by_ical_uid = lambda *a: None
+    read(mail)
+    mail.client.by_ical_uid = monkey
+    mail.advance(days=2, minutes=5)
+    read(mail)
+    [line] = replies(mail)
+    assert "Moved" in line and "from mail 2 days ago." in line
+
+
+def test_a_stop_after_one_settled_never_brings_it_back(mail, monkeypatch):            # point 6
+    practice(mail, "practice2", "evt-2@club.example")
+    start(mail, {1: invite(), 2: invite(uid="evt-2@club.example", mid="m2")})
+    real = mail.client.change
+
+    def stop(address, uid, *a):
+        if uid == "practice2":
+            raise SystemExit
+        return real(address, uid, *a)
+    with monkeypatch.context() as mp:
+        mp.setattr(mail.client, "change", stop)
+        with pytest.raises(SystemExit):
+            read(mail)
+    start(mail, {1: invite(), 2: invite(uid="evt-2@club.example", mid="m2")})
+    read(mail)
+    read(mail)
+    assert event(mail)["location"] == event(mail, "practice2")["location"] == "Field 2"
+    assert mail.google.wrote() == ["PATCH", "PATCH"]
+    assert not any("shows" in x for x in replies(mail))
+
+
 # -- the general note --
 
-@pytest.mark.parametrize("status, state", [(408, "unknown"), (500, "unknown"), (412, "refused")])
-def test_a_time_out_or_a_server_error_is_noted_as_unknown(tmp_path, status, state):
+@pytest.mark.parametrize("kind", ["google", "caldav"])
+@pytest.mark.parametrize("status, state", [(408, "unknown"), (500, "unknown"), (503, "unknown"), (412, "refused")])
+def test_a_time_out_or_a_server_error_is_noted_as_unknown(tmp_path, kind, status, state):    # point 2
     path = str(tmp_path / outward.NAME)
     rec = outward.Record(path)
-    assert outward.recorded(rec, "google", "PATCH", "https://cal.example/x", b"{}", lambda: Answer(status)).status == status
-    assert [x["state"] for x in lines(path)] == ["pending", state]
-    assert outward.Record(path).unsettled() == (state == "unknown")      # and it reads back whole
+    assert outward.recorded(rec, kind, "PATCH", "https://cal.example/x", b"{}", lambda: Answer(status)).status == status
+    assert [(x["state"], x.get("ref")) for x in lines(path)] == [("pending", None), (state, status)]
+    again = outward.Record(path)
+    assert again.unsettled() == (state == "unknown") and again.malformed == 0      # and it reads back whole
+
+
+@pytest.mark.parametrize("status", [408, 500])
+def test_only_a_calendar_write_is_noted_unknown_on_a_time_out(tmp_path, monkeypatch, status):  # point 2
+    path = str(tmp_path / outward.NAME)
+    rec = outward.Record(path)
+    monkeypatch.setattr(outward, "KINDS", outward.KINDS + ("other",))
+    outward.recorded(rec, "other", "PATCH", "https://x.example/x", b"{}", lambda: Answer(status))
+    assert [x["state"] for x in lines(path)] == ["pending", "refused"]
