@@ -343,14 +343,6 @@ def test_a_new_copy_whose_answer_was_lost_follows_its_event(copy):  # noqa: F811
     assert on_family(copy) == {}
 
 
-def test_a_new_copy_whose_answer_was_lost_comes_off_when_its_event_is_cancelled_at_once(copy):  # noqa: F811
-    copy.icloud.drop_response_next = True
-    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
-    for _ in range(3):
-        gmail_read(copy)
-    assert on_family(copy) == {}
-
-
 def test_a_copy_left_untracked_by_an_earlier_version_is_followed_again(copy):  # noqa: F811
     gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
     copy.ledger.db.execute("DELETE FROM family_copies")

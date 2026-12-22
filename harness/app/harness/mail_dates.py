@@ -217,7 +217,7 @@ _GENERIC = frozenset({"pay", "bill", "due", "payment", "renews", "renewal", "ren
 MOVED = "moved"                       # a found row's batch while it waits: the email reschedules it
 MOVE_OK = "move_ok"                   # 0.28.0: its move, after his Apply on the card that asked
 MOVE_ASKED = "mail_move_asked:"       # review fix: + the new row's key: {"old": the note the card named, "etag"}, and
-                                      # once tried "since" and "tried" (the first and the last time) and "over" (_move_asked)
+                                      # once tried "since" and "tried" (first and last) and "over" (_move_asked)
 BUSY, HIS = 1, 2                      # mail_dates.busy: written busy; changed by him, so left alone
 RULES = "4"                           # what's found under older rules is found again under these
 AGAIN_EVERY = timedelta(hours=1)      # the look-up of emails behind appointments already written
@@ -1397,7 +1397,7 @@ class MailDates:
                 if self._move_asked(address, row, day):
                     moved.append(Found(row["what"], day, row["kind"]))
                     room -= 1
-                continue                           # else settled, or looked at again later: it holds up nothing else
+                continue                           # else settled, or tried again later: it holds up nothing
             if day not in days:
                 days[day] = self._on_day(address, day)
             if days[day] is None:
@@ -1529,8 +1529,7 @@ class MailDates:
         After any answer but a clear yes the note is looked at. Still that version: nothing landed and nobody touched
         it, so it is tried again for RETRY_FOR, then he is told nothing moved, or at once when a try can't work (a 400,
         or `over`: why it can't be made any more). Any other version, or the note gone: what happened isn't known, so
-        nothing is written again and he is told what his calendar shows. Once `over`, always: that is saved, and from
-        then on the note is only read."""
+        nothing is written again and he is told what his calendar shows. `over` is saved: the note is only read then."""
         try:
             asked = json.loads(self.ledger.get_meta(f"{MOVE_ASKED}{row['key']}") or "{}")
         except ValueError:

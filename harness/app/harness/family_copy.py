@@ -54,9 +54,6 @@ STOP_AFTER_REMOVED = 2
 HOLD_READS = 6                 # three hours: long enough for a bad read to pass, then it's real
 GIVE_UP_READS = 12             # six hours of a copy being there but not listed
 CONFIRM_AFTER = timedelta(minutes=2)   # the second look before a removal, not the next usual read
-# A copy whose write was never answered is found again by its own id. False goes back to deciding as before (its row is
-# then only written). The next release takes this switch out.
-FIND_AGAIN = True
 
 
 HOLD = "family_copy_hold:"     # meta, per copy: a read showing these old times is from before his change
@@ -403,7 +400,7 @@ class FamilyCopy:
         """A copy whose write had no clear yes, and is on Family by its own id with our mark: it landed, so its row
         goes on as written, and the look that follows moves it, takes it off or leaves it to whoever changed it, as for
         any copy. Without our mark someone made it theirs. One that isn't there is written again (_add_new)."""
-        on = {i.occ.uid: caldav.is_ours(i) for i in family.items} if FIND_AGAIN else {}
+        on = {i.occ.uid: caldav.is_ours(i) for i in family.items}
         for row in self.ledger.db.execute("SELECT * FROM family_copies WHERE state='lost' AND hand=0").fetchall():
             if on.get(row["uid"]) is False:
                 self._leave(row, "edited")
@@ -693,7 +690,7 @@ class FamilyCopy:
             # A finished copy is still on Family, so its event needs a new one; a lost one keeps the id it was sent by.
             uid = _uid(f"{key}:{_text(want.start)}") if again else \
                 row["uid"] if row is not None and row["state"] == "lost" and not row["hand"] else _uid(key)
-            ours = next((i for i in free if i.occ.uid == uid), None) if FIND_AGAIN else None
+            ours = next((i for i in free if i.occ.uid == uid), None)
             if ours is not None:
                 # Its id, with no row to say what was written. With our mark and at Gmail's times it is followed again
                 # (one that is over is finished). Without the mark it is someone's now. At any other time, either Gmail

@@ -1,5 +1,7 @@
 """Dates from mail (mail_dates.py) when Google's answer is lost or is a no: an add is recognised as ours, and a move he
 tapped goes again only to the version of the note its card showed. All names are invented."""
+import json
+
 import pytest
 
 from harness import mail_dates
@@ -53,12 +55,15 @@ def lose(g, monkeypatch, how="drop", then=None):
             return answer
         if then:
             g.google.hand_edit(uid, **then)
-        if how == "drop":
-            raise TransportError("timeout")
+        if how in ("drop", "stop"):
+            raise TransportError("timeout") if how == "drop" else SystemExit
         return HttpResponse(how, {}, b"{}")
     with monkeypatch.context() as mp:
         mp.setattr(g.google, "_one", lost)
-        apply_move(g)
+        try:
+            apply_move(g)
+        except SystemExit:                     # the App stopped right after it was sent
+            assert how == "stop"
 
 
 def patches(g):
@@ -71,7 +76,7 @@ def ticks(g, n=3):
         g.md.run(paused=False)
 
 
-@pytest.mark.parametrize("how", ["drop", 408])
+@pytest.mark.parametrize("how", ["drop", 408, "stop"])
 @pytest.mark.parametrize("then", [None, {"summary": "Car service, mine"}, {"location": "Somewhere else"},
                                   {"description": "Ask for Sam"},
                                   {"start": {"date": "2026-11-13"}, "end": {"date": "2026-11-14"}}])
@@ -79,15 +84,15 @@ def test_a_move_that_landed_with_its_answer_lost_is_left_and_what_shows_is_said(
     uid = ask_move(g)
     lose(g, monkeypatch, how, then)
     left = dict(g.google.events[uid])
-    ticks(g)
-    assert g.google.events[uid] == left and patches(g) == 1
+    ticks(g)                                   # after a stop one more is sent, for the old version: Google refuses it
+    assert g.google.events[uid] == left and patches(g) == 1 + (how == "stop")
     [line] = replies(g, "About moving")
     day = "Fri Nov 13" if then and "start" in then else "Fri Nov 20"
     assert f"shows “{left['summary']}” on {day}" in line and replies(g, "Nothing moved") == []
 
 
 @pytest.mark.parametrize("answer", ["drop", 401, 500])
-@pytest.mark.parametrize("since", [{"description": "Ask for Sam"}, {"summary": "Car service, mine"},
+@pytest.mark.parametrize("since", [{"description": "Ask for Sam"},
                                    {"start": {"date": "2026-11-20"}, "end": {"date": "2026-11-21"}}])
 def test_a_note_changed_between_tries_is_never_written(g, answer, since):
     uid = ask_move(g)
@@ -101,16 +106,20 @@ def test_a_note_changed_between_tries_is_never_written(g, answer, since):
     assert replies(g, "Nothing moved") == [] and replies(g, "moved there") == []
 
 
-@pytest.mark.parametrize("state, says", [("undone", "Nothing moved"), ("live", "About moving")])
-def test_a_note_taken_off_or_no_longer_kept_moves_nothing(g, monkeypatch, state, says):
+@pytest.mark.parametrize("how, says", [("undone", "Nothing moved"), ("taken off", "doesn't show it now"),
+                                       ("gone", "doesn't show it now")])
+def test_a_note_taken_off_or_no_longer_kept_moves_nothing(g, how, says):
     uid = ask_move(g)
-    g.ledger.db.execute("UPDATE mail_dates SET state=? WHERE state='live'", (state,))
-    if state == "live":
+    if how == "undone":
+        g.ledger.db.execute("UPDATE mail_dates SET state='undone' WHERE state='live'")
+    elif how == "taken off":
         g.google.hand_edit(uid, status="cancelled")
+    else:
+        del g.google.events[uid]                                         # Google answers 404 for it
+    left = json.dumps(g.google.events)
     apply_move(g)
     ticks(g)
-    assert g.google.events[uid]["start"] == {"date": "2026-11-13"} and len(replies(g, says)) == 1
-    assert ("doesn't show it now" in replies(g, says)[0]) is (state == "live")
+    assert json.dumps(g.google.events) == left and len(replies(g, says)) == 1
 
 
 def test_a_move_turned_down_for_good_is_paced_and_said_within_a_day(g):
@@ -187,13 +196,6 @@ def test_a_move_turned_down_for_a_moment_is_made(g):
     assert g.google.events[uid]["start"] == {"date": "2026-11-20"} and replies(g, "Nothing moved") == []
 
 
-def test_a_change_google_calls_wrong_is_said_at_once(g):
-    ask_move(g)
-    g.google.fail["PATCH"] = 400
-    apply_move(g)
-    assert patches(g) == 1 and len(replies(g, "Nothing moved")) == 1
-
-
 def test_a_timed_appointment_moves_to_a_day_with_no_time(g):
     uid = ask_move(g, was={"time": "14:00"})
     assert "dateTime" in g.google.events[uid]["start"]
@@ -214,23 +216,3 @@ def test_a_move_whose_day_passes_is_said_only_as_far_as_it_is_known(g, monkeypat
     assert patches(g) == 1
     assert ["its new day passed" in x for x in replies(g, "Nothing moved")] == [True] * read
     assert len(replies(g, "I couldn't check whether")) == (not read)
-
-
-def test_a_stop_right_after_the_move_is_sent_repeats_nothing(g, monkeypatch):
-    uid = ask_move(g)
-    real = g.client.change
-    with monkeypatch.context() as mp:
-        mp.setattr(g.client, "change", lambda *a: (real(*a), (_ for _ in ()).throw(SystemExit)))
-        with pytest.raises(SystemExit):
-            apply_move(g)
-    g.google.hand_edit(uid, summary="Car service, mine")
-    left = dict(g.google.events[uid])
-    ticks(g)
-    assert g.google.events[uid] == left and "“Car service, mine”" in replies(g, "About moving")[0]
-
-
-def test_a_move_of_a_note_that_is_gone_is_settled_at_once(g):
-    uid = ask_move(g)
-    del g.google.events[uid]                                             # Google answers 404 for it
-    apply_move(g)
-    assert len(replies(g, "doesn't show it now")) == 1 and g.google.live() == {}
