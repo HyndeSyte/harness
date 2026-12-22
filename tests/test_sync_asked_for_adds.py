@@ -347,3 +347,20 @@ def test_a_one_off_clash_like_a_weekly_one_is_still_said(w):
     settle(w, 10)
     [_, once] = runs_said(w)
     assert "Oak Room on Tue Dec 22 at 8:35 AM" in once and "later week" not in once
+
+
+def test_a_left_off_run_whose_line_failed_to_send_is_said_next_cycle_once(w):
+    wire(w)
+    activate(w)
+    sent = []
+
+    def send(text):
+        if "school run" in text and not sent:
+            sent.append(text)
+            raise OSError("Discord didn't answer")
+        w.told.append(text)
+    w.e.notify = send
+    clash(w, at(day(15), 8, 30), at(day(15), 8, 35))
+    settle(w, 10)
+    [said] = runs_said(w)
+    assert said == sent[0]

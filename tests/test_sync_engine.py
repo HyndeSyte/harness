@@ -652,7 +652,7 @@ def test_one_outage_seen_minutes_apart_on_each_calendar_is_one_line(w, monkeypat
     assert w.told[1:] == [OVER]
 
 
-def test_a_restart_right_after_working_again_is_sent_does_not_send_it_twice(w, monkeypatch):
+def test_a_restart_right_after_working_again_is_sent_may_say_it_again_but_never_loses_it(w, monkeypatch):
     down = lose(w, monkeypatch)
     down.add(FAMILY)
     tick(w, 60, 20)
@@ -666,9 +666,148 @@ def test_a_restart_right_after_working_again_is_sent_does_not_send_it_twice(w, m
     w.e.notify = dies
     with pytest.raises(KeyboardInterrupt):
         tick(w, 60, 10)
-    w.e = w.make()                             # restarted
+    w.e = w.make()                             # restarted: not recorded as said, so said again, once
+    tick(w, 60, 30)
+    assert w.told == [FAMILY_DOWN, OVER, OVER] and not store(w).cleared_told()
+
+
+WRITE_DOWN = "Calendar sync couldn't make some changes; it keeps trying."
+
+
+def flaky(w, part: str) -> None:
+    """The first line containing `part` fails to send; everything else goes out."""
+    failed = []
+
+    def send(text):
+        if part in text and not failed:
+            failed.append(text)
+            raise OSError("Discord didn't answer")
+        w.told.append(text)
+    w.e.notify = send
+
+
+def test_working_again_that_failed_to_send_goes_out_next_cycle_once(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    down.add(FAMILY)
+    tick(w, 60, 20)
+    down.clear()
+    flaky(w, OVER)
     tick(w, 60, 30)
     assert w.told == [FAMILY_DOWN, OVER] and not store(w).cleared_told()
+
+
+def swim_at_night(w, monkeypatch, hour: int, minute: int = 0):
+    """Active, past the first day, 11 PM: a Swim meet the next morning at `hour`, written to Google."""
+    classify(w, monkeypatch, {"Swim meet": "attend"})
+    activate(w)
+    w.told.clear()
+    w.clock.t = at(TOMORROW, 23)
+    settle(w)
+    sat = TOMORROW + timedelta(days=1)
+    w.ic.seed(FAMILY_PATH + "swim.ics", fam_ics("swim", "Swim meet", at(sat, hour, minute), at(sat, hour + 1)))
+    return sat
+
+
+def test_an_urgent_write_failure_at_night_that_failed_to_send_goes_out_next_cycle_once(w, monkeypatch):
+    w.g.fail = {"POST": 400, "PUT": 400}
+    swim_at_night(w, monkeypatch, 6)
+    flaky(w, WRITE_DOWN)
+    settle(w, 30)
+    assert w.told == [WRITE_DOWN]
+
+
+def test_a_write_failure_at_6_15_for_6_45_is_said_at_once(w, monkeypatch):
+    classify(w, monkeypatch, {"Swim meet": "attend"})
+    activate(w)
+    w.told.clear()
+    sat = TOMORROW + timedelta(days=1)
+    w.clock.t = at(sat, 6, 10)
+    settle(w)
+    w.g.fail = {"POST": 400, "PUT": 400}
+    w.ic.seed(FAMILY_PATH + "swim.ics", fam_ics("swim", "Swim meet", at(sat, 6, 45), at(sat, 8)))
+    settle(w, 5)
+    assert w.told == [WRITE_DOWN]
+
+
+@pytest.mark.parametrize("old,new", [(6, 9), (9, 6)])
+def test_a_failed_move_at_night_from_or_to_before_seven_is_said_at_once(w, monkeypatch, old, new):
+    sat = swim_at_night(w, monkeypatch, old)
+    settle(w, 10)
+    assert w.told == [] and w.g.ours()
+    w.g.fail = {"POST": 400, "PUT": 400, "PATCH": 400, "DELETE": 400}
+    w.ic.seed(FAMILY_PATH + "swim.ics", fam_ics("swim", "Swim meet", at(sat, new), at(sat, new + 1)))
+    settle(w, 10)
+    assert w.told == [WRITE_DOWN]
+
+
+def test_a_restart_at_night_with_a_write_failure_open_says_it(w, monkeypatch):
+    """After a restart the time of the block is unknown: it can't be weighed as able to wait."""
+    classify(w, monkeypatch, {})
+    activate(w)
+    w.told.clear()
+    w.clock.t = at(TOMORROW, 23)
+    store(w).raise_health(Issue("write|any", "write", WRITE_DOWN, w.clock() - timedelta(minutes=1)))
+    w.e = w.make()
+    w.e._health_lines(w.clock())
+    assert w.told == [WRITE_DOWN]
+
+
+def test_a_departure_exactly_at_the_morning_cutoff_is_not_held(w):
+    w.clock.t = at(TOMORROW, 23)
+    cutoff = at(TOMORROW + timedelta(days=1), 7) + sync_engine.SKEW
+    for when, held in ((cutoff, False), (cutoff + timedelta(minutes=1), True)):
+        w.e._when["k"] = when
+        assert w.e._can_wait(SimpleNamespace(key="k", kind="write"), w.clock()) is held
+
+
+def test_a_write_failure_beside_a_told_read_failure_is_told_when_the_read_is_over(w):
+    """Both begin together; the read is told and recovers; the writes go on failing: told too."""
+    t0 = w.clock()
+    store(w).raise_health(Issue("read|family", "read", FAMILY_DOWN, t0 + timedelta(minutes=15)))
+    store(w).raise_health(Issue("write|any", "write", WRITE_DOWN, t0 + timedelta(hours=1)))
+    w.clock.advance(minutes=16)
+    w.e._health_lines(w.clock())
+    store(w).clear_health("read|family")
+    w.clock.advance(minutes=45)
+    w.e._health_lines(w.clock())
+    assert w.told == [FAMILY_DOWN, WRITE_DOWN]
+
+
+def test_a_read_failure_fifteen_minutes_after_a_told_one_gets_its_own_line(w):
+    t0 = w.clock()
+    store(w).raise_health(Issue("read|family", "read", FAMILY_DOWN, t0 + timedelta(minutes=15)))
+    w.clock.advance(minutes=15)
+    w.e._health_lines(w.clock())
+    store(w).raise_health(Issue("read|personal", "read", GMAIL_DOWN, w.clock() + timedelta(minutes=45)))
+    w.clock.advance(minutes=46)
+    w.e._health_lines(w.clock())
+    assert w.told == [FAMILY_DOWN, GMAIL_DOWN]
+
+
+def run_off(inst: str, day: str, minute: int) -> Issue:
+    key = f"{sync_engine.RUN_OFF}|{FAMILY}|uid-maple|{inst}|drop"
+    return Issue(key, sync_engine.RUN_OFF, f"I left one school run off your calendar: the drop-off for Maple on "
+                 f"Tue Dec {day} at 8:{minute} AM. It's too close to the drop-off for Oak at 8:35 AM.", START)
+
+
+def test_a_run_whose_words_go_a_b_a_in_one_batch_is_told_each_change_and_ends_on_a(w):
+    store(w).set_mode(ss.ACTIVE)
+    batch = [run_off("20261215", "15", 30), run_off("20261222", "22", 28), run_off("20261229", "29", 30)]
+    for issue in batch:
+        store(w).raise_health(issue)
+    w.e._run_off_lines(w.clock())
+    [said] = w.told
+    assert said.split("\n\n")[:3] == [i.detail for i in batch]
+    [kept] = json.loads(w.ledger.get_meta(sync_engine.RUN_OFF_SAID)).values()
+    assert "8:30 AM" in kept["text"] and all(store(w).health(i.key).told_at for i in batch)
+
+
+def test_a_kept_run_with_no_time_is_as_if_never_said(w):
+    store(w).set_mode(ss.ACTIVE)
+    w.ledger.set_meta(sync_engine.RUN_OFF_SAID, json.dumps({"x": {"text": "y"}, "old words": ""}))
+    store(w).raise_health(run_off("20261215", "15", 30))
+    w.e._run_off_lines(w.clock())
+    assert len(w.told) == 1
 
 
 # -- 6. many removals at once ---------------------------------------------------------------------------
