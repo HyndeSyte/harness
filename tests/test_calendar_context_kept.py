@@ -37,6 +37,7 @@ def test_a_note_on_a_finished_request_is_answered_not_dropped(m):
 
 
 def test_the_same_note_sent_twice_still_gets_its_answer(m):
+    """Taken with the change it came beside, so a repeat is a retry: it hears how that request went, as before."""
     mid, first = hand(m, "add the dentist at 3", item("gmail", "add", "Dentist", at(15), at(16)), note="From his mail")
     _, out = hand(m, "", note="From his mail", message=mid)
     assert (out["status"], out["said"]) == (first["status"], first["said"])
@@ -120,3 +121,75 @@ def test_the_day_alone_beside_the_first_handover_still_asks(m):
     two(m, "days")
     _, out = hand(m, "PT is changed", item("gmail", "move", "PT", at(10), at(11)), note="PT today, from his message")
     assert out["status"] == "needs_clarification"
+
+
+def refused(m, pt, words, *more, **how):
+    """What he or Cain adds to a question already asked, and nothing changes, and nothing is asked again."""
+    before, was = json.dumps(m.gmail.events, sort_keys=True), len(asked(m))
+    _, out = hand(m, words, pt, *more, **how)
+    assert out["status"] == "already asked", out
+    assert json.dumps(m.gmail.events, sort_keys=True) == before and len(asked(m)) == was
+
+
+@pytest.mark.parametrize("words,picks", [("the 8:00 one or the 4:00 one", None), ("the 8:00 one or 4:00", None),
+                                         ("the new time is 4:00", None), ("the 4:00 one", "pttwo1111"),
+                                         ("the 8:00 one, to 4:00", "ptone1111")])
+def test_a_time_a_move_goes_to_still_counts_when_it_may_name_an_event(m, words, picks):
+    two(m, "times")
+    pt = item("gmail", "move", "PT", at(15), at(16)) if picks == "pttwo1111" else \
+        item("gmail", "move", "PT", at(16), at(17))
+    hand(m, "PT moved", pt)
+    if picks is None:
+        return refused(m, pt, words)
+    _, out = hand(m, words, pt)
+    assert out["status"] == "executed", out
+    assert m.gmail.events[picks]["start"]["dateTime"] == pt["start"]
+
+
+@pytest.mark.parametrize("words", ["move it to today", "I said move it today", "it goes to today"])
+def test_the_day_a_move_goes_to_is_not_the_day_it_is_on(m, words):
+    two(m, "days")                                # next week's PT may be the one that moves to today
+    pt = item("gmail", "move", "PT", at(10), at(11))
+    hand(m, "PT changed", pt)
+    refused(m, pt, words)
+
+
+@pytest.mark.parametrize("words", ["today's PT", "the one today, move it to 10:00", "move the one from today"])
+def test_the_day_it_is_on_settles_it_beside_where_it_goes(m, words):
+    two(m, "days")
+    pt = item("gmail", "move", "PT", at(10), at(11))
+    hand(m, "PT changed", pt)
+    assert hand(m, words, pt)[1]["status"] == "executed"
+    assert "T10:00" in m.gmail.events["ptone1111"]["start"]["dateTime"]
+
+
+@pytest.mark.parametrize("op", ["move", "remove"])
+@pytest.mark.parametrize("words", ["the clinic one next Wednesday", "the clinic one on Nov 18"])
+def test_an_answer_naming_another_day_picks_nothing_on_this_one(m, op, words):
+    two(m, "names")
+    pt = item("gmail", op, "PT", *((at(10), at(11)) if op == "move" else ()))
+    hand(m, "PT changed", pt)
+    refused(m, pt, words)
+
+
+def test_another_move_of_it_asks_its_own_question(m):
+    two(m, "names")
+    hand(m, "PT to 10", item("gmail", "move", "PT", at(10), at(11)))
+    _, out = hand(m, "PT to 2, after the clinic calls", item("gmail", "move", "PT", at(14), at(15)))
+    assert out["status"] == "needs_clarification" and len(asked(m)) == 2
+
+
+@pytest.mark.parametrize("how", ["answer", "note"])
+def test_words_about_one_change_never_pick_another_ones_event(m, how):
+    """"The 8:00 one" is about PT; the class at 8:00, handed over with it, was never asked about."""
+    two(m, "times")
+    gmail_event(m, "classone1", "Class", at(8), at(9))
+    gmail_event(m, "classtwo1", "Class", at(17), at(18))
+    pt, lesson = item("gmail", "remove", "PT"), item("gmail", "remove", "Class")
+    if how == "answer":
+        hand(m, "PT is off", pt)
+        _, out = hand(m, "the 8:00 one, and class is off", pt, lesson)
+    else:
+        _, out = hand(m, "class and PT are off", lesson, pt, note="PT is the 8:00 one")
+    assert out["status"] == "needs_clarification" and "Class" in asked(m)[-1]
+    assert all(e["status"] == "confirmed" for e in m.gmail.events.values())
