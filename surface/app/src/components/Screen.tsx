@@ -17,6 +17,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { BoardState } from "../data";
 import { notice } from "../model";
+import { signInAddress } from "../offline";
 import type { Board } from "../snapshot";
 import { bordered, columnFor, gutterFor, useTheme } from "../theme";
 import { updatedLabel } from "../time";
@@ -28,10 +29,10 @@ export const BAR = 52;
 const UPDATING = "Updating…";
 const PULL = 64;
 
-// Reloads the whole page, so Cloudflare Access can sign him in again.
+// Opens the whole page again, so Cloudflare Access can sign him in again.
 export function reloadPage() {
-  const loc = (globalThis as { location?: { reload(): void } }).location;
-  if (loc && typeof loc.reload === "function") loc.reload();
+  const loc = (globalThis as { location?: { href: string; replace(to: string): void } }).location;
+  if (loc && typeof loc.replace === "function") loc.replace(signInAddress(loc.href));
 }
 
 export function Screen({

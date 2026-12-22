@@ -34,6 +34,9 @@ const challenge = () =>
 // The Worker's answer to the owner's digest, and its two hostname settings as the API gives them.
 const workerDigest = () =>
   Response.json({ digest: "a".repeat(64), seq: 3, commit: "c".repeat(40), key_id: "k" }, { headers: { "cache-control": "private, no-store" } });
+const OUTAGES = "https://surface.example.com/outages";
+const outages = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "private, no-store" } });
+const ALERTS = "https://surface.example.com/alerts";
 const BINDINGS = [
   { type: "plain_text", name: "STORE_NAME", text: "latest" },
   { type: "plain_text", name: "APP_ORIGIN", text: "https://surface.example.com" },
@@ -57,6 +60,10 @@ function cloudflare(over: Record<string, () => Response> = {}, apps: App[] = APP
     // The owner's digest (the owner's Access token) is overridden by "owner <url>", apart from the anonymous asks.
     if (url === "https://surface.example.com/snapshot/digest" && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
       return over[`owner ${url}`] ? over[`owner ${url}`]() : workerDigest();
+    if (url === OUTAGES && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
+      return over[`owner ${url}`] ? over[`owner ${url}`]() : outages({ v: 1, state: "off" });
+    if (url === ALERTS && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
+      return over[`owner ${url}`] ? over[`owner ${url}`]() : Response.json({ v: 1, key: null, on: false, last: [] });
     if (over[url]) return over[url]();
     if (url.startsWith(`${API}/access/apps?`)) return Response.json({ success: true, result: apps, result_info: { total_pages: 1 } });
     if (url.startsWith(`${API}/access/apps/`)) {
@@ -83,29 +90,29 @@ describe("the after-deploy check", () => {
   test("everything as it should be passes, one line per check", async () => {
     const lines = await checkLive(S, cloudflare().f, noWait);
     expect(lines.every((l) => l.ok)).toBe(true);
-    expect(lines).toHaveLength(22);
+    expect(lines).toHaveLength(27);
     const r = report(lines);
     expect(r.code).toBe(0);
-    expect(r.text).toHaveLength(23);
+    expect(r.text).toHaveLength(28);
   });
 
-  test("it never writes: every request is a GET but the three anonymous inert POSTs; the API token goes only to the API, the owner's Access token only to the build id and the digest", async () => {
+  test("it never writes: every request is a GET but the four anonymous inert POSTs; the API token goes only to the API, the owner's Access token only to the build id, the digest, the outage count and alerts", async () => {
     const { f, seen } = cloudflare();
     await checkLive(S, f, noWait);
     const posts = seen.filter((r) => r.method !== "GET");
-    expect(posts.map((r) => [r.method, r.url])).toEqual([["POST", "https://surface.example.com/answers"], ["POST", "https://surface.example.com/devices"], ["POST", "https://ingest.example.com/answers/ack"]]);
+    expect(posts.map((r) => [r.method, r.url])).toEqual([["POST", "https://surface.example.com/answers"], ["POST", "https://surface.example.com/devices"], ["POST", "https://surface.example.com/alerts"], ["POST", "https://ingest.example.com/answers/ack"]]);
     for (const r of posts) {
       expect(r.body).toBe(INERT_BODY);
       expect(Object.keys(r.headers).sort()).toEqual(["content-type", "user-agent"]);
     }
     for (const r of seen) {
       expect([r.url, "authorization" in r.headers]).toEqual([r.url, r.url.startsWith("https://api.cloudflare.com/")]);
-      if ("cf-access-token" in r.headers) expect(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest"]).toContain(r.url);
+      if ("cf-access-token" in r.headers) expect(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES, ALERTS]).toContain(r.url);
       // Nothing of the exporter's credentials is ever sent.
       for (const h of ["cf-access-client-id", "cf-access-client-secret", "x-surface-publisher"]) expect(h in r.headers).toBe(false);
     }
-    // Exactly two asks carry the owner's token: the build id and the owner's digest.
-    expect(seen.filter((r) => "cf-access-token" in r.headers).map((r) => r.url)).toEqual(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest"]);
+    // Exactly four asks carry the owner's token: the build id, the owner's digest, the outage count and alerts.
+    expect(seen.filter((r) => "cf-access-token" in r.headers).map((r) => r.url)).toEqual(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES, ALERTS]);
     const src = await Bun.file(new URL("./check-live.ts", import.meta.url)).text();
     for (const name of ["SURFACE_ACCESS_CLIENT_ID", "SURFACE_ACCESS_CLIENT_SECRET", "SURFACE_PUBLISHER_TOKEN", "CLOUDFLARE_API_TOKEN"]) expect(src).not.toContain(name);
     expect(src).not.toMatch(/method:\s*"(PUT|DELETE|PATCH)"/);
@@ -127,7 +134,7 @@ describe("the after-deploy check", () => {
   });
 
   test("each data route, anonymous, must be Access's refusal with no-store", async () => {
-    for (const url of ["https://surface.example.com/snapshot", "https://surface.example.com/snapshot?x", "https://surface.example.com/snapshot/digest", "https://surface.example.com/answers", "https://surface.example.com/devices", "https://ingest.example.com/snapshot", "https://ingest.example.com/snapshot/digest", "https://ingest.example.com/answers?after=0"]) {
+    for (const url of ["https://surface.example.com/snapshot", "https://surface.example.com/snapshot?x", "https://surface.example.com/snapshot/digest", "https://surface.example.com/answers", "https://surface.example.com/devices", OUTAGES, "https://ingest.example.com/snapshot", "https://ingest.example.com/snapshot/digest", "https://ingest.example.com/answers?after=0"]) {
       expect(await failures({ [url]: () => Response.json({ error: "x" }, { status: 403 }) })).toEqual([`GET ${url} without credentials was not refused by Access: 403, but not from Access`]);
       expect((await failures({ [url]: () => Response.json({}) }))[0]).toMatch(/served without Access/);
     }
@@ -180,6 +187,32 @@ describe("the after-deploy check", () => {
     expect((await failures({ [preview]: () => new Response(null, { status: 302, headers: { location: "https://surface.example.com/" } }) }))[0]).toMatch(/not behind Access/);
     expect(pagesProblem(null, TEAM, "preview").problem).toMatch(/unknown/);
     expect(pagesProblem(new Response(null, { status: 404 }), TEAM, "preview").problem).not.toBeNull();
+  });
+
+  test("the outage count: the Worker's own answer, whichever of the three; Pages' page or another shape fails", async () => {
+    for (const [state, more] of [["off", {}], ["unknown", {}], ["counted", { days: 30, count: 3, open: false }]] as const) {
+      const lines = await checkLive(S, cloudflare({ [`owner ${OUTAGES}`]: () => outages({ v: 1, state, ...more }) }).f, noWait);
+      expect(lines.find((l) => l.text.startsWith(`GET ${OUTAGES} as the owner`))).toEqual({ ok: true, text: `GET ${OUTAGES} as the owner: ${state}` });
+    }
+    for (const make of [() => new Response("<html>"), () => outages({ v: 1, state: "fine" }), () => outages({ v: 1, state: "counted", days: 30, count: "3", open: false }), () => outages({ v: 1, state: "off", note: "x" }), () => outages({ error: "x" }, 503), () => Response.json({ v: 1, state: "off" })])
+      expect((await failures({ [`owner ${OUTAGES}`]: make }))[0]).toMatch(/not one of the Worker's three answers/);
+    // A page without end is not read to its end.
+    let sent = 0;
+    const endless = () => new Response(new ReadableStream({ pull: (c) => (++sent > 50 ? c.close() : c.enqueue(new Uint8Array(1024).fill(32))) }), { headers: { "cache-control": "private, no-store" } });
+    expect((await failures({ [`owner ${OUTAGES}`]: endless }))[0]).toMatch(/not one of the Worker's three answers/);
+    expect(sent).toBeLessThan(10);
+  });
+
+  test("alerts: whether the Worker has its sending key; Pages' page fails", async () => {
+    for (const [key, state] of [[null, "not set up"], ["BPub", "set up"]]) {
+      const lines = await checkLive(S, cloudflare({ [`owner ${ALERTS}`]: () => Response.json({ v: 1, key, on: false, last: [] }) }).f, noWait);
+      expect(lines.find((l) => l.text.startsWith(`GET ${ALERTS} as the owner`))).toEqual({ ok: true, text: `GET ${ALERTS} as the owner: ${state}` });
+    }
+    for (const [status, words] of [[403, "the push service answered 403"], [0, "no answer from the push service"]]) {
+      const lines = await checkLive(S, cloudflare({ [`owner ${ALERTS}`]: () => Response.json({ v: 1, key: "BPub", on: false, last: [], failed: { status, at: "2026-12-22T20:00:00.000Z" } }) }).f, noWait);
+      expect(lines.find((l) => l.text.startsWith(`GET ${ALERTS} as the owner`))!.text).toEndWith(`set up, but alerts aren't getting through: ${words} at 2026-12-22T20:00:00.000Z`);
+    }
+    expect((await failures({ [`owner ${ALERTS}`]: () => new Response("<html>") }))[0]).toMatch(/not the Worker's answer/);
   });
 
   test("workers.dev must answer, and never as the Worker", async () => {
