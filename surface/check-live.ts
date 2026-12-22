@@ -30,6 +30,7 @@
 //   SURFACE_APP_ACCESS_APP_ID, SURFACE_INGEST_ACCESS_APP_ID, SURFACE_EXPORTER_SERVICE_TOKEN_ID,
 //   SURFACE_WORKERS_SUBDOMAIN, SURFACE_PAGES_PROJECT, SURFACE_CHECK_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
 
+import { isIsoTime } from "./shared/canonical";
 import { isOutages } from "./worker/src/outages";
 import { parseJson, readCapped } from "./worker/src/worker";
 
@@ -262,11 +263,16 @@ export async function outagesState(res: Response | null): Promise<{ state: strin
   return { problem: `${res ? res.status : "no answer"}, not one of the Worker's three answers (does its route take /outages?)` };
 }
 
-// The owner's GET /alerts: whether the Worker has its sending key, or what is wrong.
+// The owner's GET /alerts: whether the Worker has its sending key and whether its last sends went through, or what
+// is wrong.
 export async function alertsState(res: Response | null): Promise<{ state: string } | { problem: string }> {
   const bytes = res && (await readCapped(res, 4096).catch(() => null));
-  const answer = bytes && (parseJson(bytes)?.value as { v?: unknown; key?: unknown } | null | undefined);
-  if (res?.status === 200 && answer?.v === 1 && (answer.key === null || typeof answer.key === "string")) return { state: answer.key ? "set up" : "not set up" };
+  const answer = bytes && (parseJson(bytes)?.value as { v?: unknown; key?: unknown; failed?: { status?: unknown; at?: unknown } | null } | null | undefined);
+  if (res?.status === 200 && answer?.v === 1 && (answer.key === null || typeof answer.key === "string")) {
+    const { status, at } = answer.failed ?? {};
+    const failing = Number.isInteger(status) && typeof at === "string" && isIsoTime(at) ? `, but alerts aren't getting through: ${status ? `the push service answered ${status}` : "no answer from the push service"} at ${at}` : "";
+    return { state: (answer.key ? "set up" : "not set up") + failing };
+  }
   return { problem: `${res ? res.status : "no answer"}, not the Worker's answer (does its route take /alerts?)` };
 }
 
