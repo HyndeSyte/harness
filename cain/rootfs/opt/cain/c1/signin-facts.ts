@@ -110,8 +110,8 @@ export function signinFacts(env: Record<string, string | undefined>, now = Date.
 //   out     signed out: no file, none his user can read, no sign-in in it, the tokens emptied (Claude Code does
 //           that when a renewal is refused, and leaves the old end date standing), or every time in it past;
 //   unread  the file couldn't be looked at, or isn't whole, so nothing is known.
-// The end is the renewal's (or the access's, should that last longer). Claude Code 2.1.317 writes it at a
-// sign-in from what the service answers, or as 30 days on when it answers nothing, and using it doesn't move
+// The end is the renewal's whenever there is one: access refreshed on its last day may outlast it, and that is
+// no new sign-in. Claude Code 2.1.317 writes it at a sign-in from what the service answers, or as 30 days on when it answers nothing, and using it doesn't move
 // it unless the service says so: a date to warn by, not a promise.
 export interface SigninState { state: "ok" | "out" | "unread"; end: number | null; why: string }
 export function signinState(env: Record<string, string | undefined>, now = Date.now(),
@@ -128,9 +128,9 @@ export function signinState(env: Record<string, string | undefined>, now = Date.
   try { o = JSON.parse(got.raw.toString("utf8"))?.claudeAiOauth; } catch { return { state: "unread", end: null, why: "the sign-in file isn't whole" }; }
   if (!o || typeof o !== "object" || !(o.accessToken || o.refreshToken)) return out("the sign-in file holds no sign-in");
   const access = o.accessToken ? ms(o.expiresAt) : null, renew = o.refreshToken ? ms(o.refreshTokenExpiresAt) : null;
-  const end = Math.max(access ?? 0, renew ?? 0);
-  if (!end || (o.refreshToken && renew === null)) return { state: "ok", end: null, why: "the sign-in file gives no end date" };
-  return end <= now ? out("the sign-in ended") : { state: "ok", end: Math.floor(end / 1000), why: "signed in" };
+  const last = Math.max(access ?? 0, renew ?? 0);
+  if (!last || (o.refreshToken && renew === null)) return { state: "ok", end: null, why: "the sign-in file gives no end date" };
+  return last <= now ? out("the sign-in ended") : { state: "ok", end: Math.floor((renew ?? last) / 1000), why: "signed in" };
 }
 
 // The line for anything that went wrong outside those (a fixed line: no error text, which could carry the file).

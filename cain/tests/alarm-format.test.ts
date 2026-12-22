@@ -237,18 +237,22 @@ describe("round 1: one sign-in alarm, told once", () => {
       expect(watch(world({ ha: false }).d, f, undefined, as)).toEqual(["tell stalled his screen has shown a sign-in for 0 minutes, though his sign-in file doesn't say he is signed out"]);
     expect(watch(world({ ha: false }).d, "", "Your login expires in 3 days · run /login to renew")).toEqual(["tell stalled his screen has shown something the App doesn't know for 0 minutes"]);
   }, 60_000);
-  test("the sign-in's end: once to his bot and Home Assistant, again only when it says something new", () => {
-    const w = world(), first = "in 15 days, about Wednesday, January 6";
-    for (const c of [first, first, "in 7 days, about Wednesday, January 6"]) expect(w.run("tell", "signin-ends", c).exitCode).toBe(0);
+  test("the sign-in's end: once to his bot and Home Assistant, again only when it says something new", async () => {
+    const now = Math.floor(Date.now() / 1000), end = now + 20 * 86400, tz = "America/New_York";
+    // The real words of both stages, one date: the second must still go out.
+    const { signinJudge } = await import("../rootfs/opt/cain/probe/core.ts");
+    const [first, last] = [signinJudge({}, { state: "ok", end, why: "" }, now, tz), signinJudge({ end, told: 30 }, { state: "ok", end, why: "" }, end - 86400, tz)].map((j) => j.tell![1]);
+    const w = world();
+    for (const c of [first, first, last]) expect(w.run("tell", "signin-ends", c).exitCode).toBe(0);
     // Two days on, nothing new to say: no daily repeat.
     const f = join(w.d, "c1", "notice.d", "signinend");
     writeFileSync(f, readFileSync(f, "utf8").replace(/^sent [0-9]+$/m, `sent ${Math.floor(Date.now() / 1000) - 2 * 86400}`));
     w.run("tick");
     expect(w.lines("ha")).toEqual(["on signin-ends", "on signin-ends"]);
-    expect(w.lines("bot").map((l) => l.split(". ")[0])).toEqual([first, "in 7 days, about Wednesday, January 6"].map((c) => `push|**Cain's sign-in ends soon** Cain's Claude sign-in ends ${c}`));
+    expect(w.lines("bot").map((l) => l.split(". ")[0])).toEqual([first, last].map((c) => `push|**Cain's sign-in ends soon** Cain's Claude sign-in ends ${c}`));
     expect(w.run("clear", "signinend").exitCode).toBe(0);
     expect(w.lines("ha").at(-1)).toBe("clear signin-ends");
-  }, 30_000);
+  }, 60_000);
 });
 
 describe("round 1: notice.sh say pushes unless its caller says quiet", () => {

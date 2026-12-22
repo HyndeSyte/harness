@@ -79,7 +79,7 @@
 # next good upload). Each clear name is its group's name (feed/core.ts GROUPS), "clear surface" the failures'.
 # "signinend" (kinds "signin-ends", his Claude sign-in ends in 30 days or fewer, then again at 7, and
 # "signin-unread", the App can't tell when it ends; probe/core.ts signinJudge): each told once, never repeated
-# daily; cleared once he is signed in anew, or the end can be read again.
+# daily; cleared once he is signed in anew, the end can be read again, or it has passed.
 # Since 0.28.0 (review round 2), "siteanswers" (kind "site-answers": the link couldn't fetch the answers he sends from
 # his site for 10 minutes, link/site.ts; cleared once a poll works, "clear siteanswers").
 # Within a group a newer
@@ -372,7 +372,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     review) CT="Cain's review safeguards are back on"; CM="Cain's review-round cap and usage guard are on again, and Ship decisions resume: their files are the App's alone." ;;
     decisions) CT="Cain's review-cap answers are kept again"; CM="The moved-aside copy of Cain's file of your review-cap answers is gone, so new answers are kept again." ;;
     stuck) CT="Cain is answering again"; CM="Cain answered the App's liveness check again: his session is back." ;;
-    signinend) CT="Cain's sign-in is good"; CM="Cain's sign-in is good, and the App can see when it ends." ;;
+    signinend) CT="Cain's sign-in warning is over"; CM="The earlier warning about when Cain's sign-in ends is over: he is signed in anew, its date can be read again, or that date has passed." ;;
     holds) CT="Cain's usage-guard holds are back under their limit"; CM="Cain's usage guard hold route stayed under its limit for an hour." ;;
     surfaceoff|surfacedrop|surfaceempty|surfacerot|surfacelock) CT="Your site is updating again"; CM="Cain's App uploaded a fresh snapshot to your site." ;;
     surfacestale) CT="Your site's record is fresh again"; CM="Cain's App read your record from GitHub again." ;;

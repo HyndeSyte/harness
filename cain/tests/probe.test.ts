@@ -329,22 +329,36 @@ describe("the sign-in alarm tells the truth", () => {
     const look = (i: number, end: number, f?: SigninFile) => { const now = T + i * day; if (!signinDue(k, now, TZ)) return; const j = signinJudge(k, f ?? { state: "ok", end, why: "" }, now, TZ); k = j.k; if (j.tell) told.push([String(i), ...j.tell]); if (j.clear) told.push([String(i), "clear"]); };
     const end = T + 40 * day;
     for (let i = 0; i < 39; i++) { look(i, end - i % 5); look(i, end); }
-    expect(told).toEqual([["10", "signin-ends", "in 30 days, about Wednesday, December 30"], ["33", "signin-ends", "in 7 days, about Wednesday, December 30"]]);
+    expect(told).toEqual([["10", "signin-ends", "on or about Wednesday, December 30"], ["33", "signin-ends", "on or about Wednesday, December 30, and this is the last reminder before then"]]);
     told.length = 0;
     for (let i = 39; i < 69; i++) look(i, T + 69 * day);            // renewed for 30 days
-    expect(told).toEqual([["39", "clear"], ["62", "signin-ends", "in 7 days, about Thursday, January 28"]]);
+    expect(told).toEqual([["39", "clear"], ["62", "signin-ends", "on or about Thursday, January 28, and this is the last reminder before then"]]);
     k = {}; told.length = 0;
     for (let i = 0; i < 60; i++) look(i, T + (i + 30) * day);       // an end that moves at every use
-    expect(told.filter((t) => t[1] !== "clear")).toEqual([["0", "signin-ends", "in 30 days, about Sunday, December 20"]]);
+    expect(told.filter((t) => t[1] !== "clear")).toEqual([["0", "signin-ends", "on or about Sunday, December 20"]]);
     expect(signinDue({}, localTime(2026, 11, 20, 8, 59, TZ), TZ)).toBe(false);
   });
+  test("only a real renewal takes the 7-day warning down: an end a little later leaves it standing", () => {
+    const k = { day: "2026-11-19", end: T + 2 * day, told: 7 };
+    for (const later of [3700, 5 * 3600, 2 * day]) expect(signinJudge(k, at("ok", k.end + later)(), T, TZ)).toEqual({ k: { day: "2026-11-20", end: k.end + later, told: 7 } });
+    expect(signinJudge(k, at("ok", T + 30 * day)(), T, TZ)).toEqual({ k: { day: "2026-11-20", end: T + 30 * day, told: 30 }, clear: true });
+  });
+  test("a warning whose date is past, or overtaken by the sign-out, is dropped at the next pass, once; the next sign-in starts quiet", async () => {
+    const kept = JSON.stringify({ day: "2026-11-20", end: T + 60, told: 7 });
+    for (const f of [at("ok", T + 60), at("out", null, "the sign-in ended"), at("unread", null, "the sign-in file couldn't be read")]) {
+      const dir = tmp(), { p } = passDeps(dir); mkdirSync(p.dir, { recursive: true }); writeFileSync(p.signin, kept);
+      const r = await passes(4, true, { signin: f }, dir);
+      expect(r.notices).toEqual([["clear", "signinend"]]);
+      expect((await passes(2, true, { signin: at("ok", T + 31 * day) }, dir, T + day)).notices).toEqual([]);
+    }
+  }, 30_000);
   test("an end already close is told at the first look, and kept over a restart; one notice.sh didn't take is told again", async () => {
     let code = 75; const told: string[][] = [];
     const over = { signin: at("ok", END), notice: (...a: string[]) => { told.push(a); return code; } };
     const r = await passes(1, true, over);
     code = 0;
     await passes(8, true, over, r.dir, T + 300);
-    expect(told).toEqual([1, 2].map(() => ["tell", "signin-ends", "in 15 days, about Saturday, December 5"]));
+    expect(told).toEqual([1, 2].map(() => ["tell", "signin-ends", "on or about Saturday, December 5"]));
   });
   test("a file that can't be read, or gives no end, is told once, after three looks; one bad look isn't", async () => {
     for (const f of [at("unread", null, "the sign-in file couldn't be read"), at("ok", null, "the sign-in file gives no end date")]) {

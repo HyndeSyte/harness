@@ -62,7 +62,7 @@ import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder"
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
-  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, signinDue, signinJudge, type SigninFile, type SigninKept, SELF_WINDOW_S, signedOut, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
+  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, signinDue, signinEnds, signinJudge, type SigninFile, type SigninKept, SELF_WINDOW_S, signedOut, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 
@@ -323,7 +323,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const answered = hourlyState(hh, now) === "answered";
   const had = (text(p.alarmed) ?? "").trim().split(/\s+/)[1] ?? (exists(p.alarmed) ? "probe" : "");
   const kept = json<SigninKept>(p.signin) ?? {};
-  const daily = own && !appStopped && signinDue(kept, now, d.tz);
+  const daily = own && !appStopped && (signinDue(kept, now, d.tz) || (kept.end ?? Infinity) <= now);
   const file = own && (!answered || daily) ? d.signin?.() ?? null : null;
   const { why, out } = appStopped ? { why: null, out: null } : signedOut({ ...hh, out: h.out }, now, file, screen, had, own);
   const result = pass(facts, hh, { screen, appStopped, out });
@@ -457,8 +457,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   } else if (result.status === "ok" && had) {
     if (d.notice("clear", "probe") <= 1) io.rm(p.alarmed);
   }
-  // Signed out is the alarm's above, not the daily look's, unless he answers all the same.
-  if (daily && file && (answered || file.state !== "out")) signinDaily(d, io, kept, file);
+  if (daily && file) signinDaily(d, io, kept, file);
   return result;
 }
 // The day's look at when his sign-in ends (core signinJudge). Kept only once notice.sh took what there was to
@@ -468,7 +467,7 @@ function signinDaily(d: PassDeps, io: Io, kept: SigninKept, file: SigninFile): v
   if (j.tell && d.notice("tell", ...j.tell) > 1) return;
   if (j.clear && d.notice("clear", "signinend") > 1) return;
   io.write(d.p.signin, JSON.stringify(j.k));
-  log(file.end !== null ? `his sign-in ends in ${Math.floor((file.end - d.now) / 86400)} days` : `when his sign-in ends isn't known: ${file.why}`);
+  log(`his sign-in's end: ${file.end !== null ? signinEnds(file.end, d.tz) : `not known, ${file.why}`}`);
 }
 
 // -- the quiet heal's fresh mark (Cain 0.25.2) -------------------------------------------------------

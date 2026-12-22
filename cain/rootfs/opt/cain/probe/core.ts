@@ -251,9 +251,10 @@ export function failedWords(p: Pass): string {
 // -- when his sign-in ends --------------------------------------------------------------------------
 // Looked at once a day, from SIGNIN_HOUR his time (c1/signin-facts.ts state, root's record signin.json): told
 // at SIGNIN_STAGES days or fewer, once each, and that it can't be known once SIGNIN_MISSES looks in a row gave
-// no end. A sign-in lasts about 30 days, so one just renewed is inside the first stage already: an end that
-// moved later is a renewal, and takes the stage it lands in as told (a service that moves the end at every use
-// never tells daily either). An end moved by under an hour is the same one.
+// no end. A real renewal is an end over a day later that is outside the last stage: anything less leaves what
+// was told standing. A sign-in lasts about 30 days, so a new one is inside the first stage already, and takes it
+// as told. Once the end is past, or the file says signed out, the warning is dropped, sent or still waiting to
+// be: the needs-signin alarm speaks from there.
 export interface SigninFile { state: "ok" | "out" | "unread"; end: number | null; why: string }
 // Does he look signed out (why), and is it proven by a failed answer (out)? "signin": the file says so.
 // "refused": only his screen does (Claude refuses a sign-in the file shows as good, or a sign-in is left
@@ -280,24 +281,27 @@ export function signinDue(k: SigninKept, now: number, tz: string): boolean {
   const day = dayIn(now, tz), [y, m, d] = day.split("-").map(Number);
   return k.day !== day && now >= localTime(y, m, d, SIGNIN_HOUR, 0, tz);
 }
-export function signinEnds(end: number, now: number, tz: string): string {
-  const n = Math.round((Date.parse(dayIn(end, tz)) - Date.parse(dayIn(now, tz))) / 86400000);
-  const on = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "long", month: "long", day: "numeric" }).format(new Date(end * 1000));
-  return n <= 0 ? "today" : `${n === 1 ? "tomorrow" : `in ${n} days`}, about ${on}`;
+// The date itself, never "today" or "in 7 days": it may be delivered days later. The last stage has words of its
+// own, or notice.sh would take it for the first one again and not send it.
+export const SIGNIN_LAST = ", and this is the last reminder before then";
+export function signinEnds(end: number, tz: string): string {
+  return "on or about " + new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "long", month: "long", day: "numeric" }).format(new Date(end * 1000));
 }
 export function signinJudge(k: SigninKept, f: SigninFile, now: number, tz: string): { k: SigninKept; tell?: [string, string]; clear?: true } {
   const day = dayIn(now, tz);
+  if (f.state === "out" || (f.end ?? k.end ?? Infinity) <= now)
+    return { k: { day, told: SIGNIN_STAGES.at(-1) }, ...(k.end !== undefined || k.unread ? { clear: true as const } : {}) };
   if (f.state !== "ok" || f.end === null) {
     const misses = (k.misses ?? 0) + 1;
     if (misses < SIGNIN_MISSES) return { k: { ...k, misses } };       // no day kept: looked at again next pass
     return { k: { ...k, day, misses, unread: true }, ...(k.unread ? {} : { tell: ["signin-unread", f.why] as [string, string] }) };
   }
   const stage = SIGNIN_STAGES.find((d) => f.end! - now <= d * 86400);
-  const renewed = k.end !== undefined && f.end > k.end + 3600;
+  const renewed = k.end !== undefined && f.end > k.end + 86400 && stage !== SIGNIN_STAGES[0];
   const told = renewed ? stage : k.told;
   const next: SigninKept = { day, end: f.end, ...(told !== undefined ? { told } : {}) };
   if (stage !== undefined && (told === undefined || stage < told))
-    return { k: { ...next, told: stage }, tell: ["signin-ends", signinEnds(f.end, now, tz)] };
+    return { k: { ...next, told: stage }, tell: ["signin-ends", signinEnds(f.end, tz) + (stage === SIGNIN_STAGES[0] ? SIGNIN_LAST : "")] };
   return { k: next, ...(k.unread || (renewed && k.told !== undefined) ? { clear: true as const } : {}) };
 }
 
