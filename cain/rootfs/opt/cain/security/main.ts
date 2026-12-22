@@ -88,6 +88,13 @@ export async function beatLoop(raw: string | undefined, o: { fetch: Fetch; file:
   }
 }
 
+// The wait before the first ping (SECURITY_FIRST_S: the tests only).
+export const HEALTHY_S = 61;
+export const firstPingS = (env: Record<string, string | undefined>) => {
+  const v = Number(env.SECURITY_FIRST_S ?? HEALTHY_S);
+  return Number.isFinite(v) && v >= 0 ? v : HEALTHY_S;
+};
+
 // -- keys -------------------------------------------------------------------------------------------
 // The hashes as seen now: the App's options from the environment (hashes made by the run script),
 // the bot token from its file, the link's keys from theirs.
@@ -161,6 +168,8 @@ if (import.meta.main) {
         try { keepKeys(env, p, dayOf(new Date(), tz), log); } catch (e) { log(`couldn't keep the key record: ${(e as Error).name}`); }
         lastKeys = Date.now();
       };
+      // The first ping only after a minute up (service_loop's failed start), so a crash loop never pings.
+      await Bun.sleep(firstPingS(env) * 1000);
       await beatLoop(url, { fetch: fetch as unknown as Fetch, file: p.beat, log, sleep: (ms) => Bun.sleep(ms), version, between: keys });
       break;
     }

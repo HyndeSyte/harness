@@ -464,11 +464,16 @@ while true; do sleep 10 & wait $! || true; done
     ["Discord upkeep", 60, "$OPT/discord/upkeep.ts"], ["Discord broker", 2, "$OPT/discord/broker-main.ts"],
     ["record keeper", 10, "$OPT/record/main.ts"], ["site feed", 10, "$OPT/feed/main.ts"], ["PC job keeper", 10, "$OPT/pcjobs/main.ts"],
     ["review runner", 10, "$OPT/review/main.ts"], ["security watch", 10, "/opt/cain/security/main.ts run"], ["probe", 10, "$OPT/probe/main.ts loop"],
+    ["data upkeep", 85500, "$OPT/data-upkeep.ts"],
   ];
   const runScript = () => src("rootfs/etc/services.d/cain/run").replace(/\r\n/g, "\n");
   test("no background service runs in a loop without the guard", () => {
     const code = runScript().split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
-    expect([...code.matchAll(/^\s*service_loop "([^"]+)" (\d+) /gm)].map((m) => [m[1], Number(m[2])])).toEqual(SERVICES.map(([n, s]) => [n, s]));
+    expect([...code.matchAll(/^\s*service_loop "([^"]+)" (\d+) /gm)].map((m) => [m[1], Number(m[2])]).sort()).toEqual(SERVICES.map(([n, s]) => [n, s]).sort());
+    // Each loop's pid is kept for the EXIT trap, which a TERM reaches too (PR 320 round 1, point 2).
+    expect(code.match(/svc_pids="\$svc_pids \$!"/g)?.length).toBe(SERVICES.length);
+    expect(code).toMatch(/^trap 'rc=\$\?; svc_stop 2>\/dev\/null \|\| true; /m);
+    expect(code).toMatch(/^trap '.*; trap - TERM; kill -TERM \$\$' TERM$/m);
     expect(code).not.toMatch(/while true; do\s+(\S+=\S+ )*bun [^\n&|]*(2>&1)?\s*;/);   // the bare form; the link's own loop puts its bun behind &
   });
 
@@ -491,12 +496,14 @@ case "$(wc -l < "$f" | tr -d ' ')" in 1) echo "secret-output"; exit 1 ;; 2) kill
     writeFileSync(join(dir, "t.sh"), `#!/bin/bash
 set -o errexit -o errtrace -o nounset -o pipefail
 PATH="$(cd "${dir}/bin" && pwd):$PATH"; export PATH
-OPT=/opt/cain; TOKEN_FILE=/nowhere
+OPT=/opt/cain; TOKEN_FILE=/nowhere; CAIN_AS=/opt/cain/as-cain
+relay() { echo "$1" >> "${dir}/relays"; }
+read() { return 142; }                                                # read's timeout, not waited out either
 bashio::config() { echo "option-$1"; }
 bashio::log.warning() { echo "$*" >> "${dir}/log"; }
 mkdir() { return 1; }                                                 # the review runner's folder can't be made either
 # The loop's own pause, not waited out: noted, failing the first time; the third ends this service's loop, and the test.
-sleep() { naps=$(( \${naps:-0} + 1 )); echo "$name $1" >> "${dir}/pauses"; [ "$naps" -lt 3 ] || { echo "$name" >> "${dir}/done"; exit 0; }; [ "$naps" -gt 1 ]; }
+sleep() { [ -n "\${name:-}" ] || return 0; naps=$(( \${naps:-0} + 1 )); echo "$name $1" >> "${dir}/pauses"; [ "$naps" -lt 3 ] || { echo "$name" >> "${dir}/done"; exit 0; }; [ "$naps" -gt 1 ]; }
 ${fn}
 ${blocks.join("\n")}
 wait
@@ -514,6 +521,7 @@ wait
         .toEqual([1, 137, 0].map((rc) => `Cain's ${name} ended (exit ${rc}): starting it again in ${pause} seconds`));
     }
     expect(log.length).toBe(SERVICES.length * 3 + 1);                 // and the folder that couldn't be made
+    expect(existsSync(join(dir, "relays"))).toBe(false);              // three ends in a row aren't a crash loop
     expect(log.join("\n")).not.toMatch(/secret-output|option-/);
   }, 30_000);
 });

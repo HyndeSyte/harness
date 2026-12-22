@@ -606,9 +606,13 @@ export function makeFeed(e: Env) {
     const pass = c.code === 0 && !!c.counts && !!c.approval && !!c.prints && c.counts.rowsIn > 0 && c.counts.up > 0;
     st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now };
     writeAtomic(p("dry-run", `${c.id}.txt`), c.text.toString("utf8"));
-    // Only the newest are kept, with the one the owner's enabled file names (C.oldDry).
+    // Only the newest are kept, with the one the owner's enabled file names and any still asked about (C.oldDry, C.dryKeeps).
     const on = readNoFollow(p("enabled"), 64);
-    for (const k of C.oldDry(st.dry, [c.id, typeof on === "string" ? "" : on.toString().trim()])) {
+    let there = true;
+    try { lstatSync(p("enabled")); } catch (err) { there = (err as NodeJS.ErrnoException).code !== "ENOENT"; }
+    const keep = C.dryKeeps(c.id, on, there, [st.raised["surface-dryrun"], st.owed?.["surface-dryrun"]?.cause]);
+    if (keep === null) log("the enabled file can't be read: no old dry run is cleared this round");
+    else for (const k of C.oldDry(st.dry, keep)) {
       rmSync(p("dry-run", `${k}.txt`), { force: true });
       delete st.dry[k];
     }

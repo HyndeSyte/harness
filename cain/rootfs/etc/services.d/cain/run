@@ -64,7 +64,10 @@ rm -f /run/cain/self-restart /run/cain-web/www/health-down 2>/dev/null || true
 # a crash. Fifth round: an exit 3 counts as the fallback only when self_exit wrote the word fallback into
 # the mark; a stray 3 (a command failing under errexit) is a crash like any other.
 term_caught=""
-trap 'rc=$?; if [ "$rc" -ne 0 ] && [ -z "$term_caught" ] && { [ "$rc" -ne 3 ] || ! grep -qw fallback /run/cain/self-restart 2>/dev/null; }; then rm -f /run/cain/self-restart 2>/dev/null || true; fi; if [ "$rc" -gt 0 ] && [ "$rc" -lt 128 ] && [ ! -e /run/cain/self-restart ]; then "$OPT/notice.sh" tell exited || true; fi' EXIT
+# The background services' loops (service_loop): the EXIT trap (a TERM's too) ends them and their services.
+svc_pids=""
+svc_stop() { [ -z "${svc_pids:-}" ] || kill -TERM ${svc_pids} 2>/dev/null || true; }
+trap 'rc=$?; svc_stop 2>/dev/null || true; if [ "$rc" -ne 0 ] && [ -z "$term_caught" ] && { [ "$rc" -ne 3 ] || ! grep -qw fallback /run/cain/self-restart 2>/dev/null; }; then rm -f /run/cain/self-restart 2>/dev/null || true; fi; if [ "$rc" -gt 0 ] && [ "$rc" -lt 128 ] && [ ! -e /run/cain/self-restart ]; then "$OPT/notice.sh" tell exited || true; fi' EXIT
 # The run of his session this script started, as it holds it in memory (probe/main.ts session-start
 # hands it back). A stop counts as asked only when root's mark, the run on file and this all name the
 # same run; after s6 restarts this script it is empty, and the run before is classed by its timing.
@@ -104,14 +107,37 @@ bg_wait() { local rc=0; "$@" & bg_pid=$!; wait "$bg_pid" || rc=$?; bg_pid=""; re
 out_file() { : > "$1" 2>/dev/null || bashio::log.warning "Couldn't create a work file in ${TMPDIR:-/run/cain/root-tmp} for the main loop"; }
 
 # A background service that must stay up: run again <pause> seconds after each end, however it ended. Under bashio's
-# errexit a bare "while true; do bun x; sleep 10; done" ended for good, with no word, at the service's first crash. None
-# of these ends by itself, so each end is said in the log, by name and exit code only, never the command or its output.
+# errexit a bare "while true; do bun x; sleep 10; done" ended for good, with no word, at the service's first crash. Each
+# end is said in the log, by name and exit code only, never the command or its output. A run under a minute is a failed
+# start (not a daily job's clean end): from the fifth in a row the pause doubles, to 15 minutes, and Cain hears once,
+# again only after a run of over a minute. The loop ends with the script that started it; a wait that can't be had
+# ends it too, said, rather than spin.
 service_loop() {   # service_loop <name> <pause seconds> <command...>
-  local name="$1" pause="$2" rc; shift 2
-  while true; do
-    rc=0; "$@" 2>&1 || rc=$?
-    bashio::log.warning "Cain's $name ended (exit $rc): starting it again in $pause seconds" || true
-    sleep "$pause" || true
+  local name="$1" pause="$2" rc t0 i short=0 wait told="" child="" owner="$$"; shift 2
+  trap '[ -z "$child" ] || kill -TERM "$child" 2>/dev/null || true; exit 0' TERM
+  while kill -0 "$owner" 2>/dev/null; do
+    t0=$SECONDS; rc=0
+    "$@" 2>&1 & child=$!
+    wait "$child" || rc=$?
+    child=""
+    if [ $(( SECONDS - t0 )) -ge 60 ] || { [ "$rc" -eq 0 ] && [ "$pause" -ge 900 ]; }; then short=0; told=""; else short=$(( short + 1 )); fi
+    wait="$pause"
+    if [ "$short" -ge 5 ]; then
+      wait=$(( pause * 2 )); for ((i = 5; i < short && wait < 900; i++)); do wait=$(( wait * 2 )); done
+      [ "$wait" -le 900 ] || wait=900; [ "$wait" -ge "$pause" ] || wait="$pause"
+      if [ -z "$told" ]; then
+        told=1
+        relay "The Cain App's $name fails at every start ($short times in a row, last exit $rc), so it is started again less often, up to every 15 minutes. Log it as a Build item (necessary fix)." 2>/dev/null || true
+      fi
+    fi
+    bashio::log.warning "Cain's $name ended (exit $rc): starting it again in $wait seconds" || true
+    if ! sleep "$wait" 2>/dev/null; then
+      rc=0; read -rt "$wait" <> <(:) || rc=$?
+      if [ "$rc" -le 128 ]; then
+        bashio::log.error "Cain's $name can't be started again: neither sleep nor read can wait between its starts, so its loop ends here" || true
+        return 1
+      fi
+    fi
   done
 }
 
@@ -368,14 +394,20 @@ fi
 # The Discord plugin's upkeep: a loud line if access.json isn't single-owner DM only, and its
 # inbox kept to 7 days and 200 MB.
 service_loop "Discord upkeep" 60 bun "$OPT/discord/upkeep.ts" &
+svc_pids="$svc_pids $!"
 
 # What /data holds (data-upkeep.ts): leftovers cleared and one line of folder sizes in the log, a quarter hour after the
 # start and then daily, at the lowest priority.
-( while true; do sleep 900; nice -n 19 bun "$OPT/data-upkeep.ts" 2>&1 || true; sleep 85500; done ) &
+(
+  sleep 900 || true
+  service_loop "data upkeep" 85500 env CAIN_AS="$CAIN_AS" nice -n 19 bun "$OPT/data-upkeep.ts"
+) &
+svc_pids="$svc_pids $!"
 
 # The broker (the new way only): the one way to the bot, the gate on every send.
 if [ "$mode" = own ]; then
   service_loop "Discord broker" 2 bun "$OPT/discord/broker-main.ts" &
+  svc_pids="$svc_pids $!"
 fi
 
 # Every tmux call is bounded: a hung tmux can't hold the start, or keep him running past a stop.
@@ -607,10 +639,12 @@ link_loop=$!
   export RECORD_TOKEN
   service_loop "record keeper" 10 bun "$OPT/record/main.ts"
 ) &
+svc_pids="$svc_pids $!"
 # The surface feed (feed/main.ts, 0.21.0): fills Dane's site after each change to his open list, as root,
 # uploading as its own user (surface), never as cain. It reads its tokens itself from /data/options.json,
 # through one descriptor, root's 0600 only; nothing of them goes into this environment.
 service_loop "site feed" 10 bun "$OPT/feed/main.ts" &
+svc_pids="$svc_pids $!"
 # The PC job keeper (pcjobs/main.ts): the one writer of jobs to the PC job queue (its own
 # private repo), run on Dane's PC by the worker in a Chrome profile of its own
 # (cain/docs/pc-jobs.md). Its token comes from the App's options and goes only into its
@@ -623,6 +657,7 @@ service_loop "site feed" 10 bun "$OPT/feed/main.ts" &
   export PC_JOBS_TOKEN PC_JOBS_REPO
   service_loop "PC job keeper" 10 bun "$OPT/pcjobs/main.ts"
 ) &
+svc_pids="$svc_pids $!"
 # The review runner (review/main.ts): outside-model reviews. Its keys come from the App's
 # options and go only into its environment, under names no other tool reads. Never printed.
 (
@@ -647,6 +682,7 @@ service_loop "site feed" 10 bun "$OPT/feed/main.ts" &
   mkdir -p -m 700 /data/codex || bashio::log.warning "Couldn't make /data/codex, the review runner's Codex folder"
   service_loop "review runner" 10 bun "$OPT/review/main.ts"
 ) &
+svc_pids="$svc_pids $!"
 # The security watch (security/main.ts), root's: the outside heartbeat (a ping every 5 minutes to
 # heartbeat_url, when set) and the key record (/data/keys.json: when each key was first seen,
 # by a hash of its value, never the value). The URL goes only into this one process's environment
@@ -667,6 +703,7 @@ service_loop "site feed" 10 bun "$OPT/feed/main.ts" &
   export HEARTBEAT_URL CAIN_DISCORD_ENV
   service_loop "security watch" 10 bun /opt/cain/security/main.ts run
 ) &
+svc_pids="$svc_pids $!"
 # The probe (probe/main.ts, Cain 0.14.0), root's, outside his session like watch.sh: every 5 minutes
 # with no model call (the plugin's process, his tmux session, the link's Discord gateway, typed
 # input since the last check-in), and once an hour a fixed line his session must answer through
@@ -682,6 +719,7 @@ service_loop "site feed" 10 bun "$OPT/feed/main.ts" &
   export PROBE_PING_URL
   service_loop "probe" 10 bun "$OPT/probe/main.ts" loop
 ) &
+svc_pids="$svc_pids $!"
 # Relayed taps, and check-ins at 7:10 AM, 12:30 PM and 5:30 PM. checkin.sh decides when, and
 # only types into an idle session (through as-cain, the new way). Started once, with his session.
 checking_in=""

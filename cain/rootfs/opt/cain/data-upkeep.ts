@@ -32,8 +32,13 @@ const run: Run = (cmd) => {
 
 // asCain: the as-cain launcher, or "" the old way (he is root there, and his folder isn't made yet).
 export function prune(data: string, asCain: string, exec: Run, say: (m: string) => void): void {
+  let skipped = false;
   for (const p of PRUNES) {
-    if (p.as === "cain" && !asCain) continue;
+    if (p.as === "cain" && !asCain) {
+      if (!skipped) say("Cain's own folder isn't cleared: CAIN_AS is empty");
+      skipped = true;
+      continue;
+    }
     const dir = join(data, p.dir), as = p.as === "cain" ? [asCain] : [];
     // Looked at as the same user, so a missing folder is no error and root never looks into his.
     if (exec([...as, "test", "-d", dir]).code !== 0) continue;
@@ -46,6 +51,8 @@ export function prune(data: string, asCain: string, exec: Run, say: (m: string) 
 // figure, so no name from inside Cain's work or the record gets into the log.
 const OPEN = new Set(["", "cain", "cain/.claude", "codex", "surface-feed", "link", "c1", "c1/before"]);
 export const DU_DEPTH = 3;      // the deepest folder a row can name, cain/.claude/projects
+// His home names only the tools' folders; the rest is one row, "cain other".
+const CAIN_TOOLS = new Set([".claude", ".bun", ".cache", ".config"]);
 
 // du's lines (kilobytes, a tab, the path) as the smallest set of rows that don't overlap. A folder that is opened
 // keeps a row of its own ("codex itself") for what lies directly in it.
@@ -59,11 +66,11 @@ export function rowsOf(du: string, data: string): { total: number; rows: Record<
   const parent = (k: string) => (k.includes("/") ? k.slice(0, k.lastIndexOf("/")) : "");
   const rows: Record<string, number> = {}, inside = new Map<string, number>();
   for (const [k, kb] of all) {
-    if (k === "" || !OPEN.has(parent(k))) continue;
+    if (k === "" || !OPEN.has(parent(k)) || (parent(k) === "cain" && !CAIN_TOOLS.has(k.slice(5)))) continue;
     inside.set(parent(k), (inside.get(parent(k)) ?? 0) + kb);
     if (!OPEN.has(k)) rows[k] = kb;
   }
-  for (const k of OPEN) if (all.has(k)) rows[k === "" ? "loose files" : `${k} itself`] = Math.max(0, all.get(k)! - (inside.get(k) ?? 0));
+  for (const k of OPEN) if (all.has(k)) rows[k === "" ? "loose files" : k === "cain" ? "cain other" : `${k} itself`] = Math.max(0, all.get(k)! - (inside.get(k) ?? 0));
   return { total: all.get("") ?? 0, rows };
 }
 
