@@ -45,7 +45,7 @@ import { atAfter, type Kept, type Owed, pruneTalk, receiptGone, receiptsIn, seal
 
 export const SITE_HOST = "ingest.heycain.com";      // the feed's PUT_HOST: the same Worker, its ingest hostname
 export const POLL_OPEN_MS = 5_000;                  // while any offer or enrollment is open
-export const POLL_IDLE_MS = 60_000;
+export const POLL_IDLE_MS = 10_000;
 export const POLL_BACKOFF_MAX_MS = 5 * 60_000;      // while polls fail, the wait doubles from POLL_OPEN_MS up to this
 export const ALARM_AFTER_MS = 10 * 60_000;          // failing this long: one alarm through the App's own path, cleared once it works
 // Review round 1 (Cain 0.30.0): a message of his Cain's session has had this long with no answer threaded to it reminds Cain
@@ -79,8 +79,11 @@ interface Pending { id: string; label: string; device_key: string; passkey: { id
 // stuck (review round 1): the messages that couldn't be delivered, waiting apart so the queue goes on (SiteAnswers.park).
 type TalkEnvelope = { kind: "message"; message: Message; sig: string } | { kind: "box"; box: BoxNote; sig: string };
 interface Stuck { seq: number; env: TalkEnvelope; tries: number; first: number; next: number; why: string }
+// A reply of Cain's that couldn't be noted in the thread, kept and tried again (handOff).
+interface Reply { tool: string; ids: string[]; reply_to?: string }
+interface Handoff extends Reply { since: number }
 interface SiteState { cursor: number; acked?: number; nonces: Record<string, number>; enroll?: Pending; codes?: Record<string, { id: string; at: number }>;
-  posting?: Record<string, Posting>; stuck?: Record<string, Stuck> }
+  posting?: Record<string, Posting>; stuck?: Record<string, Stuck>; handoffs?: Handoff[] }
 // Review round 2: what the link knows of a message being posted. `posted` is Discord's answer to the post, kept before the
 // thread save and the drop: a retry takes it from here and never posts again. `kept` and `dropped` say those steps ended.
 export interface Posted { id: string; chat_id: string; user: string; user_id: string }
@@ -772,10 +775,12 @@ export class SiteAnswers {
     let long = Object.values(this.d.store.state().stuck ?? {}).some((s) => now - s.first >= ALARM_AFTER_MS);
     // And one his session hasn't taken: posted and dropped, but with no receipt from the broker.
     try { long ||= this.thread().entries.some((e) => !!e.drop && !e.got && now - (e.posted ?? now) >= ALARM_AFTER_MS); } catch { /* thread() raised its own */ }
+    const lost = !long && this.handoffs().some((h) => now - h.since >= ALARM_AFTER_MS);
+    long ||= lost;
     if (long && !this.stuckAlarmed) {
       this.stuckAlarmed = true;
-      this.log("a message from his site hasn't reached Cain's session for 10 minutes: alarm raised");
-      try { this.d.alarm?.("a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again"); }
+      this.log(`${lost ? "an answer couldn't be noted for his site" : "a message from his site hasn't reached Cain's session"} for 10 minutes: alarm raised`);
+      try { this.d.alarm?.(lost ? "an answer from Cain couldn't be put on your site; look in Discord" : "a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again"); }
       catch (e) { this.log(`couldn't raise the alarm: ${String(e).slice(0, 80)}`); }
     } else if (!long && this.stuckAlarmed) {
       this.stuckAlarmed = false;
@@ -800,14 +805,38 @@ export class SiteAnswers {
   // reply_to, or naming anything else, never does, whatever is waiting. Only its ids are noted here, as owed: its words
   // are then read from Discord (bringOwed), so his site shows exactly what went out, one entry per Discord message, and
   // nothing is cut or put together again. An edit of an entry of Cain's owes its words again.
-  async captured(n: { tool: string; ids: string[]; reply_to?: string }): Promise<boolean> {
+  async captured(n: Reply): Promise<boolean> {
+    try { return await this.join(n); }
+    catch (e) {
+      if (n.tool !== "edit" && !n.reply_to) return false;   // it could never join
+      this.log(`couldn't note a reply of Cain's for his site (${String(e).slice(0, 80)}); tried again at every poll`);
+      this.keepHandoffs([...this.handoffs(), { ...n, since: this.d.now() }].slice(-100));
+      return false;
+    }
+  }
+  // The replies still to be noted: in site-state.json for a restart, and here for when that can't be saved either. Noting
+  // one twice changes nothing. One that can't be for ALARM_AFTER_MS raises the alarm (stuckAlarm).
+  private held: Handoff[] | null = null;
+  private handoffs(): Handoff[] { return (this.held ??= this.d.store.state().handoffs ?? []); }
+  private keepHandoffs(list: Handoff[]): void {
+    this.held = list;
+    try { this.d.store.saveState({ ...this.d.store.state(), handoffs: list }); }
+    catch (e) { this.log(`couldn't save the replies still to be noted: ${String(e).slice(0, 80)}`); }
+  }
+  private async handOff(): Promise<void> {
+    for (const h of this.handoffs()) {
+      try { await this.join(h); } catch { continue; }
+      this.keepHandoffs(this.handoffs().filter((x) => x !== h));
+    }
+  }
+  private async join(n: Reply): Promise<boolean> {
     const ids = n.ids.map(String);
     const joined = await this.talkSerial(async () => {
       const now = this.d.now();
       const f = this.thread();
       const cain = (id: string) => f.entries.find((e) => e.from === "cain" && e.id === id)?.answers ?? f.owed?.find((o) => o.id === id)?.his;
       const his = n.tool === "edit" ? cain(ids[0] ?? "")
-        : n.reply_to ? f.entries.find((e) => e.from === "you" && e.id === n.reply_to)?.id ?? cain(n.reply_to) : undefined;
+        : n.reply_to ? (Object.hasOwn(f.said, n.reply_to) ? n.reply_to : cain(n.reply_to)) : undefined;   // said outlives his entry
       if (!his) return false;
       // A note sent again is told already; an edit always owes its words anew, even while the first ones are being read.
       const fresh = n.tool === "edit" ? ids.slice(0, 1) : ids.filter((id) => !f.owed?.some((o) => o.id === id) && !f.entries.some((e) => e.id === id));
@@ -815,6 +844,7 @@ export class SiteAnswers {
       f.owed = [...(f.owed ?? []).filter((o) => !fresh.includes(o.id)), ...fresh.map((id) => ({ id, his, since: now }))];
       const mine = f.entries.find((e) => e.from === "you" && e.id === his);
       if (mine?.late) delete mine.late;                      // an answer joined: his site no longer says there is none
+      if (mine && !mine.got) { mine.got = true; mine.gotAt = now; }   // and Cain has it, its receipt read or not
       this.d.store.talk.save(f);
       this.talkAt = now;
       return true;
@@ -895,10 +925,13 @@ export class SiteAnswers {
         const joined = joinedTo(f, e);
         const late = !joined && e.reminded !== undefined;
         if (!!e.late !== late) { if (late) e.late = true; else delete e.late; changed = true; }
-        if (joined) continue;
+        if (joined && e.lateAlarm) { delete e.lateAlarm; this.lateWas = changed = true; }   // its alarm clears below
+        // Nothing to ask Cain while his answer waits to be noted (handOff). The alarm doesn't wait for a reminder that can't go.
+        if (joined || this.handoffs().some((h) => h.reply_to === e.id)) continue;
         if (e.reminded === undefined && now - e.gotAt >= ANSWER_WAIT_MS) {
           e.reminded = now; e.late = true; changed = true; remind.push({ ...e });
-        } else if (e.reminded !== undefined && !e.lateAlarm && now - e.reminded >= ANSWER_WAIT_MS) {
+        }
+        if (!e.lateAlarm && now - e.gotAt >= 2 * ANSWER_WAIT_MS) {
           e.lateAlarm = true; changed = true; alarm.push({ ...e });
         }
       }
@@ -917,7 +950,7 @@ export class SiteAnswers {
     }
     for (const _ of alarm) {
       this.log("a message from his site still has no answer 10 minutes after Cain was reminded: alarm raised");
-      try { this.d.alarm?.("a message you sent from your site has no answer from Cain 20 minutes after he had it, even after a reminder; look in Discord"); }
+      try { this.d.alarm?.("a message you sent from your site has no answer from Cain after 20 minutes; look in Discord"); }
       catch (x) { this.log(`couldn't raise the alarm: ${String(x).slice(0, 80)}`); }
     }
     const stands = this.lateStands();
@@ -958,7 +991,7 @@ export class SiteAnswers {
   // After every poll, whether or not the Worker answered it: the broker's receipts, the answers still owed, the watch on
   // answers, the alarm for a message Cain's session hasn't taken, then the thread sealed again.
   async talkTick(): Promise<void> {
-    for (const step of [() => this.receipts(), () => this.bringOwed(), () => this.answerWatch(), async () => this.stuckAlarm(), () => this.talkRefresh()])
+    for (const step of [() => this.receipts(), () => this.handOff(), () => this.bringOwed(), () => this.answerWatch(), async () => this.stuckAlarm(), () => this.talkRefresh()])
       try { await step(); } catch (e) { this.log(`the conversation on his site hit an error: ${String(e).slice(0, 80)}`); }
   }
 
@@ -1072,7 +1105,7 @@ export class SiteAnswers {
   health(): { ok: boolean; failing_since: number | null; last_ok: number | null } {
     return { ok: this.failingSince === null, failing_since: this.failingSince, last_ok: this.lastOk };
   }
-  // Every 5 seconds while any offer or enrollment is open, every 60 otherwise; while polls fail, from 5 seconds
+  // Every 5 seconds while any offer or enrollment is open, every 10 otherwise; while polls fail, from 5 seconds
   // doubling up to POLL_BACKOFF_MAX_MS. Never throws: a site.json or site-state.json it can't make sense of counts as
   // nothing open.
   interval(): number {
@@ -1123,7 +1156,8 @@ export function remindLine(e: Kept): string {
   const all = e.text.replace(/[\s«»]+/g, " ").trim();
   const words = all.split(" ").slice(0, 8).join(" ");
   const first = words.length > 60 ? `${words.slice(0, 60)}...` : words.length < all.length ? `${words}...` : words;
-  return `A message from his site, sent ${when}, has no answer threaded to it yet. It starts: «${first}». Answer it now with your reply tool, `
-    + `reply_to set to ${e.id} (its copy in his DM), so the answer shows on his site. If you already answered it without reply_to, `
-    + `answer again as a reply to that id, briefly.`;
+  return `A message from his site, sent ${when}, has no answer on his site yet. It starts: «${first}». Only the answer is missing: `
+    + `never do again what it asked for. First check what you already did and said about it (its copy in his DM is ${e.id}). Then answer `
+    + `briefly with your reply tool, reply_to set to ${e.id}: what you did or said, or your answer if you never got to it. `
+    + `If you can't tell whether something was done, say so instead of doing it.`;
 }

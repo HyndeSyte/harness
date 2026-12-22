@@ -219,7 +219,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(await verifyDeviceSig(d.raw, messageBytes(m), env.sig)).toBe(true);
     expect(JSON.stringify(env)).not.toContain("dentist");
     expect(await openMessage(inbox.privateKey, m)).toEqual({ about: null, text: "Book the dentist" });
-    expect(text(`talk-sent-${m.nonce}-status`)).toBe("Sending");
+    expect(text(`talk-sent-${m.nonce}-status`)).toBe("Sent. On its way to Cain.");
     expect(text(`talk-sent-${m.nonce}-text`)).toBe("Book the dentist");
     expect(outbox(ls)[m.nonce]).toMatchObject({ nonce: m.nonce, text: "Book the dentist", state: "sent" });
     // Home took it: his entry, carrying this message's nonce, is in the thread.
@@ -281,7 +281,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await confirmedTalk(d) }));
     await flush();
     await open();
-    expect(text(`talk-sent-${slow}-status`)).toBe("Home hasn't picked this up yet");
+    expect(text(`talk-sent-${slow}-status`)).toBe("Sent. No word back yet.");
     expect(screen.queryByTestId(`talk-sent-${slow}-again`)).toBeNull();
     expect(text(`talk-sent-${lost}-status`)).toBe("Not confirmed yet");
     expect(text(`talk-sent-${lost}`)).toContain("About Bike tune-up");
@@ -292,7 +292,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(env.kind).toBe("message");
     expect(env.message.nonce).toBe(lost);
     expect(await openMessage(inbox.privateKey, env.message)).toEqual({ about: "Bike tune-up", text: "Lost one" });
-    expect(text(`talk-sent-${lost}-status`)).toBe("Sending");
+    expect(text(`talk-sent-${lost}-status`)).toBe("Sent. On its way to Cain.");
     expect(outbox(ls)[lost]).toMatchObject({ nonce: lost, text: "Lost one", state: "sent" });
   });
 
@@ -413,7 +413,7 @@ describe("review round 1, point 2: unconfirmed is not failed", () => {
     fireEvent.click(screen.getByTestId(`talk-sent-${nonce}-again`));
     await flush();
     expect(bodies()[1].message.nonce).toBe(nonce);
-    expect(text(`talk-sent-${nonce}-status`)).toBe("Sending");
+    expect(text(`talk-sent-${nonce}-status`)).toBe("Sent. On its way to Cain.");
   });
 
   test("a post with no answer in time shows Not confirmed yet, not Not delivered", async () => {
@@ -482,6 +482,7 @@ describe("review round 1, point 3: the outbox, and the draft cleared only after 
     expect(putOut(ls, a)).toEqual({ kept: true });
     expect(putOut(ls, b)).toEqual({ kept: true });
     expect(readOut(ls, now).map((s) => s.text).sort()).toEqual(["From tab A", "From tab B"]);
+    expect(readOut(ls, now).every((s) => s.unconfirmed)).toBe(true);   // still sending when its page closed: never "Sent"
     // A record once delivered never goes back, whichever tab writes last.
     putOut(ls, { ...a, state: "delivered" });
     putOut(ls, { ...a, state: "sent" });

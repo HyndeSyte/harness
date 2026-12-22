@@ -1,6 +1,6 @@
 // The conversation with Cain on the site (the talk-on-site spec, Cain 0.29.0), the parts that are plain
 // functions: what this device keeps of the messages it sent, each one's line (Sending, Home has it, a refusal's
-// plain why, Home hasn't picked this up yet, Not confirmed yet, Send again), the thread as the sheet draws it, when to read the
+// plain why, No word back yet, Not confirmed yet, Send again), the thread as the sheet draws it, when to read the
 // snapshot fast, and when to send the box note. The keys, the posts and the timers live in src/talking.tsx;
 // the sealing is shared with the Pi (surface/shared/talk.ts).
 import { NONCE_KEEP_MS } from "../../shared/answer";
@@ -23,7 +23,7 @@ export interface Sent {
   unconfirmed?: boolean;
 }
 
-export const TALK_ALARM_MS = 3 * 60_000; // no word from home this long: "Home hasn't picked this up yet"
+export const TALK_ALARM_MS = 3 * 60_000; // no word from home this long: "No word back yet"
 // Past this with no word from home, a message's fate is unknown (it may have reached home with its result not
 // seen yet): Not confirmed yet, with Send again under the same message id.
 export const RESEND_MS = 10 * 60_000;
@@ -76,9 +76,9 @@ const FAILED: Record<Failure, string> = {
 
 // One sent message's line. "Home has it" once home accepted it: its entry in the thread (state delivered) or a
 // matching signed "applied" result, even when the entry can't be opened, is closed or has rotated out. A
-// refusal from the signed answers list, by nonce, with home's plain why. Until either, Sending, then after
-// three minutes that home hasn't picked it up, and after ten that it isn't confirmed yet: time alone never
-// says it wasn't delivered.
+// refusal from the signed answers list, by nonce, with home's plain why. Until either, Sending while its post
+// is out, Sent once the site's queue took it, after three minutes that no word came back (home may have it all the
+// same), and after ten that it isn't confirmed yet: time alone never says it wasn't delivered.
 export function sentStatus(p: Sent, results: readonly AnswerResult[] | undefined, now: Date): Status {
   if (p.state === "delivered") return { text: "Home has it", again: false, waiting: false };
   const r = results?.find((x) => x.nonce === p.nonce);
@@ -89,8 +89,8 @@ export function sentStatus(p: Sent, results: readonly AnswerResult[] | undefined
   if (p.unconfirmed) return { text: "Not confirmed yet", again: true, waiting: false, unknown: true };
   const age = now.getTime() - Date.parse(p.sent);
   if (age >= RESEND_MS) return { text: "Not confirmed yet", again: true, waiting: false, unknown: true };
-  if (age >= TALK_ALARM_MS) return { text: "Home hasn't picked this up yet", again: false, waiting: true };
-  return { text: "Sending", again: false, waiting: true };
+  if (age >= TALK_ALARM_MS) return { text: "Sent. No word back yet.", again: false, waiting: true };
+  return { text: "Sent. On its way to Cain.", again: false, waiting: true };
 }
 
 // The id a Send again goes with: a new one only when home refused this one (it has seen it, so the same id would

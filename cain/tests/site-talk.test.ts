@@ -393,7 +393,7 @@ describe("0.29.0: site.json's talk", () => {
       await t.site.bringOwed();
     }
     const kept = t.thread();
-    expect(kept.length).toBe(THREAD_MAX);
+    expect(kept.length).toBe(46);                                       // home keeps more than his site shows
     const talk = t.store.site().talk!;
     expect(talkProblem(talk)).toBeNull();
     expect(Buffer.byteLength(JSON.stringify(talk))).toBeLessThan(TALK_BYTES_MAX);
@@ -1137,7 +1137,7 @@ describe("review round 2: the damage check covers every field the thread's work 
 });
 
 describe("0.30.0 review round 1: a message Cain's session has, with no answer threaded to it", () => {
-  const LATE = "a message you sent from your site has no answer from Cain 20 minutes after he had it, even after a reminder; look in Discord";
+  const LATE = "a message you sent from your site has no answer from Cain after 20 minutes; look in Discord";
   // His message, handed to Cain's session and its receipt in (got), as the broker does it.
   async function had(text = "Can you look at the fence gate before Friday, please?") {
     const t = await setup();
@@ -1192,7 +1192,8 @@ describe("0.30.0 review round 1: a message Cain's session has, with no answer th
     expect(t.relays).toHaveLength(1);
     expect(t.relays[0]).toContain(`reply_to set to ${t.his.id}`);
     expect(t.relays[0]).toContain("«Can you look at the fence gate before...»");
-    expect(t.relays[0]).toContain("If you already answered it without reply_to, answer again as a reply to that id, briefly.");
+    expect(t.relays[0]).toContain("never do again what it asked for");
+    expect(t.relays[0].length).toBeLessThan(900);                      // the add-on cuts a line at 1000
     expect(t.relays[0]).not.toContain("—");
     expect((await t.says())[0]).toMatchObject({ got: true, late: true });
     expect(t.thread()[0]).toMatchObject({ late: true });
@@ -1284,6 +1285,71 @@ describe("0.30.0 review round 1: a message Cain's session has, with no answer th
     await t.site.talkTick();
     await t.site.talkTick();
     expect(t.relays).toHaveLength(1);
+  });
+
+  test("the alarm goes though the reminder never could, and clears once answered, across a restart", async () => {
+    const t = await had(), d = (t.site as any).d;
+    d.relay = () => { throw new Error("queue full"); };
+    t.r.later(2 * ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect((await t.says())[0]).toMatchObject({ late: false });         // his site never says a reminder went that didn't
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual([LATE]);
+    await t.answer(1, { reply_to: t.his.id });
+    const next = new SiteAnswers(d), cleared = t.alarms.cleared;
+    await next.talkTick();
+    await next.talkTick();
+    expect(t.alarms.cleared).toBe(cleared + 1);
+  });
+
+  test("however much is said after it, or how late, a message Cain hasn't taken stays in sight; his answer joins it, and says he has it", async () => {
+    const { KEPT_MAX, pruneTalk } = await import("../rootfs/opt/cain/link/talk");
+    const t = await setup(), d = await device();
+    t.pin(d);
+    t.q.push(await t.message(d, "First, and slow."));
+    await t.site.tick();
+    const his = t.thread()[0], f = t.store.talk.read();
+    const at = new Date(t.r.t.now).toISOString();
+    for (let i = 0; i < KEPT_MAX + 20; i++) f.entries.push({ id: String(300000000000000000n + BigInt(i)), from: "cain", at, about: null, text: "x", nonce: null, key: his.key });
+    pruneTalk(f, t.r.t.now);
+    expect(f.entries.length).toBe(KEPT_MAX);
+    t.store.talk.save(f);
+    await t.site.talkRefresh();
+    const seen = await t.opened(d);
+    expect(seen.length).toBe(THREAD_MAX);
+    expect(seen[0]).toMatchObject({ text: "First, and slow.", got: false });
+    pruneTalk(f, t.r.t.now + 31 * 24 * 60 * MIN);
+    expect(f.entries.map((e) => e.text)).toEqual(["First, and slow."]);
+    t.store.talk.save(f);
+    const answer = async (n: number, text: string) => {
+      const id = idAt(t.r.t.now, n);
+      t.r.posted[id] = { id, content: text, components: [], author: { id: BOT } };
+      await t.site.captured({ tool: "reply", ids: [id], reply_to: his.id });
+      await t.site.bringOwed();
+      return (await t.opened(d)).map((o) => [o!.text, o!.got]);
+    };
+    expect(await answer(1, "At last.")).toEqual([["First, and slow.", true], ["At last.", null]]);
+    t.store.talk.save({ ...t.store.talk.read(), entries: [] });          // his entry gone: a reply to it still joins
+    expect(await answer(2, "And more.")).toEqual([["And more.", null]]);
+  });
+
+  test("a reply whose ids couldn't be noted is tried again, across a restart, and told after 10 minutes", async () => {
+    const t = await had(), save = t.store.talk.save;
+    t.store.talk.save = () => { throw new Error("disk full"); };
+    await t.answer(1, { reply_to: t.his.id, text: "Thursday." });
+    const next = new SiteAnswers((t.site as any).d);
+    await next.talkTick();
+    expect(t.alarms.raised).toEqual([]);
+    t.r.later(10 * MIN);
+    await next.talkTick();
+    await next.talkTick();
+    expect(t.alarms.raised).toEqual(["an answer from Cain couldn't be put on your site; look in Discord"]);
+    t.store.talk.save = save;
+    const cleared = t.alarms.cleared;
+    await next.talkTick();
+    await next.talkTick();
+    expect((await t.says()).map((x) => x!.text)).toContain("Thursday.");
+    expect([t.thread().length, t.alarms.cleared, t.relays.length]).toEqual([2, cleared + 1, 0]);   // once; nothing to remind him of
   });
 
   test("talk.json's new marks are his alone, and each is checked", () => {

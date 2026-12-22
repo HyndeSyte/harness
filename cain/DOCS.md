@@ -306,7 +306,7 @@ waiting from what the link sends it, so tap Add it only when the two match. Only
 device waits at a time, and the card closes after 30 minutes. A device unused for 120 days is dropped. To remove
 one, ask Cain ("forget my iPad"): he finds the one you name, and a card in Discord asks "Remove Safari on iPad so
 it can't answer your cards from your site any more?" Only your Remove it tap there removes it, once.
-The link reads your site's answers every 5 seconds while something waits on you (every minute otherwise),
+The link reads your site's answers every 5 seconds while something waits on you (every 10 seconds otherwise),
 with the feed's own Access token, and checks each one before anything happens: the device and its signature,
 its time within 10 minutes, that it was never sent before, that the card is still open and unchanged since your
 site showed it, that the button is on it, and that no Stop or Turn back on came after you sent it (an answer's time

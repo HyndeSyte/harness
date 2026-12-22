@@ -109,4 +109,15 @@ describe("the first message, home's code and the site's together", () => {
     await h.send(phone, "From the phone");
     expect(await h.sees(pc)).toEqual({ texts: ["From the PC", "From the phone"], canSend: true });
   });
+
+  test("two devices send at once, before home sealed anything for either: both read both", async () => {
+    const h = await home(), pc = await device(), phone = await device();
+    h.add(pc);
+    h.add(phone);
+    expect((await h.sees(phone)).canSend).toBe(true);
+    await h.send(pc, "From the PC");
+    h.later(1_000);
+    await h.send(phone, "From the phone");
+    for (const d of [pc, phone]) expect(await h.sees(d)).toEqual({ texts: ["From the PC", "From the phone"], canSend: true });
+  });
 });
