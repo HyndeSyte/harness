@@ -556,9 +556,14 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   (`app/src/app/overdue.tsx`), and the line at the top never says all is clear, or in hand, above it. "No overdue
   promises" is only ever a counted zero; null, or anything malformed, says it can't tell; a snapshot from before
   version 8 shows no row at all. An old snapshot dates the count and the lateness.
-- **`later`**: what is put off, titles only, with the rows that have no title yet and the ones held back counted.
-- **Deploying.** As version 7: the site first, then the Worker, then the App. **Nothing sends version 8 yet.** What
-  does must wait until the Worker's `x-surface-reads` names 8. At one record revision versions 7 and 8 stand side by
+  The exporter gets it from the App's feed (the waiting file's `overdue`), which reads it from the record keeper's
+  status (`feed/core.ts`, `lateOf`): item and days only, null when the keeper marked it stale or it is over an hour old.
+- **`later`**: what is put off, titles only, read from the record's `state/later.md` (`export/lib.ts`, `laterOf`):
+  one table, `Id | Area | Title | Asked | Written`. A title passes the same privacy gates as an open item's, at the
+  read and again before signing; rows with no title yet, and rows held back, are only counted, and the dry run names
+  the held ones by line. No file, or not exactly one such table, is null, and never stops the rest of the upload.
+- **Deploying.** As version 7: the site first, then the Worker, then the App, whose feed sends version 8 only once
+  its link has seen the Worker's `x-surface-reads` name 8 (`overdue-live`), so an App installed early changes nothing. At one record revision versions 7 and 8 stand side by
   side in the Worker's order, so an App put back to version 7 still uploads.
 
 ### Privacy: it fails closed
