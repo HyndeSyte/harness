@@ -27,14 +27,6 @@ class Google(FakeGoogle):
         return HttpResponse(200, {}, json.dumps({"items": items}).encode())
 
     def _one(self, method, uid, headers, body):
-        if method == "PATCH":                  # a time or a date it isn't told to clear stays, and both are refused
-            fields = json.loads(body)
-            for side in {"start", "end"} & set(fields):
-                both = {**self.events[uid][side], **fields[side]}
-                fields[side] = {k: v for k, v in both.items() if v is not None}
-                if {"date", "dateTime"} <= set(fields[side]):
-                    return HttpResponse(400, {}, b"{}")
-            body = json.dumps(fields).encode()
         answer = super()._one(method, uid, headers, body)
         return self._maybe_lost(answer) if method == "DELETE" else answer
 
@@ -305,9 +297,19 @@ def test_a_copy_left_untracked_by_an_earlier_version_is_followed_again(copy):  #
     gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
     copy.ledger.db.execute("DELETE FROM family_copies")
     before = starts(copy)
-    for _ in range(2):
-        gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    for day in (5, 7):
+        gmail_read(copy, occ(uid="u1", start=when(copy, day)))
     assert len(on_family(copy)) == 1 and starts(copy) != before
+
+
+def test_a_copy_with_no_row_at_another_time_is_left_and_named(copy):  # noqa: F811
+    """Someone moved it on Family by hand, or Gmail moved: nothing here can tell, so it is never written over."""
+    gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    copy.ledger.db.execute("DELETE FROM family_copies")
+    before = starts(copy)
+    for _ in range(3):
+        gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    assert starts(copy) == before and "its time doesn't match Gmail" in copy.copy.digest_line()
 
 
 def test_a_lost_copy_someone_renamed_is_theirs(copy):  # noqa: F811

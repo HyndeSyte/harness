@@ -245,6 +245,13 @@ def note_span(day: date, start: datetime | None = None) -> dict:
     return span
 
 
+def note_moved(day: date, start: datetime | None = None) -> dict:
+    """note_span for a change to an event already there. The other kind is cleared: Google keeps what a change doesn't
+    name, and refuses a time and a date together."""
+    clear = {"dateTime": None, "timeZone": None} if start is None else {"date": None}
+    return {side: {**clear, **part} for side, part in note_span(day, start).items()}
+
+
 def note_placed(event: dict, day: date, start: datetime | None = None) -> bool:
     """Still where we put it: the same day, or the same start."""
     s = event.get("start") or {}

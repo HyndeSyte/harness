@@ -242,8 +242,12 @@ class FakeGoogle:
             e["status"] = "cancelled"
             e["etag"] = self._etag()
             return HttpResponse(204, {}, b"")
-        base = e if method == "PATCH" else {}          # PATCH keeps what it doesn't name, as Google does
-        self.events[uid] = {**base, **self._local(json.loads(body)), "etag": self._etag()}
+        base, new = (e if method == "PATCH" else {}), json.loads(body)
+        for side in {"start", "end"} & set(base) & set(new):   # PATCH keeps what it doesn't name, as Google does
+            new[side] = {k: v for k, v in {**base[side], **new[side]}.items() if v is not None}
+            if {"date", "dateTime"} <= set(new[side]):
+                return HttpResponse(400, {}, b"{}")            # a time and a date can't both stand
+        self.events[uid] = {**base, **self._local(new), "etag": self._etag()}
         return self._maybe_lost(HttpResponse(200, {}, json.dumps(self.events[uid]).encode()))
 
 

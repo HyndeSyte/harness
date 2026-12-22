@@ -691,8 +691,13 @@ class FamilyCopy:
             uid = _uid(f"{key}:{_text(want.start)}") if again else \
                 row["uid"] if row is not None and row["state"] == "lost" and not row["hand"] else _uid(key)
             ours = next((i for i in free if i.occ.uid == uid), None) if FIND_AGAIN else None
-            if ours is not None:               # ours already, with no row: kept as Family shows it, moved next read
+            if ours is not None:
+                # Ours already, with no row to say what was written. At Gmail's times it is followed again (one that is
+                # over is finished). At any other, either Gmail moved or someone changed it here: left alone, and said.
                 self._insert(key, replace(want, start=ours.occ.start, end=ours.occ.end), uid, "", hand=0)
+                if not self._landed(ours.occ, want) and self._moment(ours.occ.end) > now:
+                    self._leave(self.ledger.db.execute("SELECT * FROM family_copies WHERE key=?", (key,)).fetchone(),
+                                "off")
                 continue
             if want.word in stopped or want.quiet:
                 continue
