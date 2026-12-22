@@ -20,7 +20,7 @@ import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { syncFolder } from "./auth";
-import { drillRule, noteRule, NOTES, stamp, StampRefusal, stampTrailers, stepUp, type Kind, type Tree } from "./release";
+import { drillRule, noteRule, NOTES, stamp, stampMessage, StampRefusal, stampTrailers, stepUp, type Kind, type Tree } from "./release";
 
 export const ACTIONS_APP = 15368;               // GitHub Actions, the source of the required checks
 export const CHECKS = ["pytest", "bun", "pr"] as const;
@@ -90,7 +90,9 @@ export function landingLog(path: string, sync: (dir: string) => void = syncFolde
 }
 // reviewed (0.19.6): the earlier head of this pull request its review was of, when the card's head
 // only adds main to it (onlyMain); checked again here before anything is pushed.
-export interface Landing { repo: string; pr: number; head: string; reviewed?: string }
+// candidate: the lane's own call (lane.ts), and only its: head is the commit the lane's record has as its candidate
+// for that reviewed head and that main. Nothing in a commit ever sets it.
+export interface Landing { repo: string; pr: number; head: string; reviewed?: string; candidate?: { reviewed: string; main: string } }
 export type Landed =
   | { ok: true; already: boolean }
   | { ok: false; why: string; again: boolean; stopped?: boolean };
@@ -515,7 +517,7 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
   if (mr.code !== 0 || !SHA.test(m)) broke("the link doesn't have main");
   for (const [c, what] of [[r, "the reviewed head"], [h, "this head"], [m, "main"]] as const)
     if ((await pinned(d, ["cat-file", "-e", `${c}^{commit}`])).code !== 0) broke(`the link doesn't have ${what}'s commit`);
-  if (r === h) return stamped ? refuse("it has no stamp on top of the reviewed head") : undefined;
+  if (r === h) return stamped ? refuse("it has no stamp on top of the reviewed head") : [...(await entries(d, h)).keys()].some((p) => p.startsWith(NOTES)) ? refuse(UNSTAMPED) : undefined;
   if (!(await isAncestor(d, r, h))) refuse("the reviewed head isn't in this head's history");
   // Already in main (Cain 0.20.2): judged against the main the link recorded at its landing, and only that.
   if (await isAncestor(d, h, m)) m = await landedOn(d, h, m, landings);
@@ -906,11 +908,13 @@ export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
   if (!d.landings) return no("the link has no landing record to keep, so it lands nothing");
   const main = await sha(d, "refs/ship/main");
   if (!SHA.test(main)) return no("the link couldn't read the main it fetched", true);
-  const held = await laneOnly(d, l.head);
+  if (l.candidate && l.candidate.main !== main) return no(MAIN_MOVED);
+  const held = l.candidate ? null : await laneOnly(d, l.head);
   if (held) return held;
   let lease: string[] = [];
-  if (l.reviewed && l.reviewed.toLowerCase() !== l.head) {
-    const only = await onlyMain(d, l.reviewed, l.head, main);
+  const reviewed = l.candidate?.reviewed ?? l.reviewed;
+  if (reviewed && (l.candidate || reviewed.toLowerCase() !== l.head)) {
+    const only = await onlyMain(d, reviewed, l.head, main, undefined, !!l.candidate);
     if (only.result === "no") return no(`its review was of an earlier head, and that review can't stand for this one (${only.why}): it needs a review of its own`);
     if (only.result !== "yes") return no(`its review was of an earlier head, and whether this head only adds main to it can't be told yet (${"why" in only ? only.why : "no answer"})`, true);
     lease = [`--force-with-lease=refs/heads/main:${main}`];   // still a fast-forward (main is an ancestor of the head): only from the main judged
@@ -929,6 +933,84 @@ export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
   if (KEY_REFUSED.test(said) || /read.only|key is not/i.test(said)) return no(DEPLOY_KEY_REFUSED);
   if (/rule violation|protected branch|GH0\d\d/i.test(said)) return no(`GitHub refused it (${first(push.err)})`);
   return no(`the push to GitHub failed (${first(push.err) || `git exit ${push.code}`})`, true);
+}
+
+// ---- The lane's hands (lane.ts calls these; nothing else does) ----------------------------------
+export const MAIN_MOVED = "main moved on while it was in the lane";
+// The only branches the lane writes: claude/ and one plain name.
+export const LANE_BRANCH = /^claude\/(?!.*(?:\.\.|\.lock$|\.$))[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const LANE_TAG = /^refs\/tags\/[a-z0-9][a-z0-9_-]*-\d+\.\d+\.\d+$/;
+const WHO = "HyndeSyte", MAIL = `${WHO}@users.noreply.github.com`;
+type Not = Extract<Landed, { ok: false }>;
+const not = (why: string, again = false) => no(why, again) as Not;
+export interface Candidate { branch: string; main: string; candidate: string; tags: string[] }
+
+// The candidate for a reviewed head and main as it is now, made in the link's own copy, nothing pushed: main merged
+// in when the head is behind it, then the stamp commit, and onlyMain's yes on the result. at dates both commits, so
+// making it again for the same head and main gives the same commit.
+export async function makeCandidate(d: MergeDeps, l: Landing, at: number): Promise<{ ok: true; made: Candidate } | Not> {
+  const pull = await read(d, `/repos/${l.repo}/pulls/${l.pr}`), r = l.head;
+  if (!pull || pull === "missing") return not(pull ? "GitHub has no such pull request" : "GitHub didn't answer about the pull request", !pull);
+  const { ref: branch, sha: tip, repo } = pull.head ?? {};
+  if (pull.state !== "open" || pull.base?.ref !== "main" || String(repo?.full_name).toLowerCase() !== l.repo.toLowerCase()) return not("it isn't an open pull request into main from a branch here");
+  if (tip !== r) return not("its branch has newer work than the reviewed head");
+  if (!LANE_BRANCH.test(branch)) return not("its branch isn't named claude/ and one plain name, so the lane can't write to it");
+  const fetched = await fetchBoth(d, l, true);
+  if (fetched) return fetched as Not;
+  const dir = mkdtempSync(join(tmpdir(), "lane-")), blob = join(dir, "blob"), tags: string[] = [], date = `${Math.floor(at / 1000)} +0000`;
+  const own: G = { git: (args, o) => d.git(args, { ...o, env: { ...o?.env, GIT_WORK_TREE: dir, GIT_INDEX_FILE: join(dir, "index"), GIT_AUTHOR_NAME: WHO, GIT_AUTHOR_EMAIL: MAIL,
+    GIT_AUTHOR_DATE: date, GIT_COMMITTER_NAME: WHO, GIT_COMMITTER_EMAIL: MAIL, GIT_COMMITTER_DATE: date } }) };
+  const git = async (...args: string[]) => (await must(own, args, `make its candidate (${args[0]})`)).out.trim();
+  let n = "", candidate = "";
+  try {
+    let v = await verdict(async () => {
+      n = await git("rev-parse", "--verify", "refs/ship/main^{commit}");
+      if (await isAncestor(d, r, n)) refuse("the reviewed head is already in main");
+      const base = await oneBase(d, r, n);
+      let p = r;
+      if (base !== n) {
+        const mt = await mergeTree(d, base, r, n);
+        if (mt.conflicted.size) refuse(`merging main into it has conflicts (${[...mt.conflicted].sort().slice(0, 3).join(", ")}): merge main in on its branch and settle them, then it needs a review`);
+        p = await git("commit-tree", mt.tree, "-p", r, "-p", n, "-m", "Merge main into the reviewed head");
+      }
+      await git("read-tree", p);
+      for (const [path, text] of await stamp(await treeOf(d, p))) {
+        if (text === null) { await git("update-index", "--force-remove", "--", path); continue; }
+        writeFileSync(blob, text);
+        await git("update-index", "--add", "--cacheinfo", `100644,${await git("hash-object", "-w", "--no-filters", blob)},${path}`);
+        if (path.endsWith("/config.yaml")) tags.push(`${path.split("/")[0]}-${VERSION_LINE.exec(text)?.[2]}`);
+      }
+      candidate = await git("commit-tree", await git("write-tree"), "-p", p, "-m", stampMessage(r, n));
+    });
+    if (v.result === "yes") v = await onlyMain(d, r, candidate, n, undefined, true);
+    return v.result === "yes" ? { ok: true, made: { branch, main: n, candidate, tags } }
+      : v.result === "no" ? not(`it can't land as it is: ${v.why}`) : not(`whether it can land can't be told yet (${v.why})`, true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+// main and the branch as GitHub has them now, in one read (branch null: it's gone), and whether main has the candidate;
+// null: any of it can't be told.
+export async function laneHeads(d: MergeDeps, repo: string, c: Candidate): Promise<{ main: string; branch: string | null; landed: boolean } | null> {
+  const want = ["refs/heads/main", `refs/heads/${c.branch}`];
+  const r = await d.git(["ls-remote", where(d, repo), ...want], { ssh: true, timeoutMs: 60_000 });
+  const got = new Map(r.out.split("\n").filter(Boolean).map((l) => l.trim().split("\t").reverse() as [string, string]));
+  const main = got.get(want[0]) ?? "", branch = got.get(want[1]) ?? null;
+  if (r.code !== 0 || !SHA.test(main) || (branch !== null && !SHA.test(branch))) return null;
+  if (main === c.main || main === c.candidate) return { main, branch, landed: main === c.candidate };
+  if ((await inMain(d, repo, c.candidate)) === null) return null;      // it fetches main
+  try { return { main, branch, landed: await isAncestor(d, c.candidate, "refs/ship/main") }; } catch { return null; }
+}
+// One push of one ref, no tags with it: null when it went, else what git said. from: the pull request's own branch, only
+// while it holds exactly that commit. Without it a version's tag, never forced: git refuses one there on another commit.
+export async function lanePush(d: MergeDeps, repo: string, to: string, ref: string, from?: string): Promise<string | null> {
+  if (!SHA.test(to) || !(from ? SHA.test(from) && ref.startsWith("refs/heads/") && LANE_BRANCH.test(ref.slice(11)) : LANE_TAG.test(ref))) return "it isn't a ref the lane may push";
+  const r = await d.git(["push", "--porcelain", "--no-verify", "--no-follow-tags", ...(from ? [`--force-with-lease=${ref}:${from}`] : []), where(d, repo), `${to}:${ref}`], { ssh: true, timeoutMs: 60_000 });
+  return r.code === 0 ? null : first(r.err) || `git exit ${r.code}`;
+}
+// The candidate's checks in one read (GitHub gives the link 60 an hour): when to land. The landing reads them whole.
+export async function laneChecks(d: Pick<MergeDeps, "api">, repo: string, c: string): Promise<CheckState[] | null> {
+  const runs = await pagesOf(d, (page) => `/repos/${repo}/commits/${c}/check-runs?app_id=${ACTIONS_APP}&filter=latest&per_page=100&page=${page}`, "check_runs");
+  return Array.isArray(runs) ? judgeChecks(runs, runs.some((x) => x?.name === WINDOWS_CHECK)) : null;
 }
 
 // ---- The Windows gate, read without acting: the dry run and the probe's ship_gate step ----------

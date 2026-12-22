@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.3
+
+- Groundwork for landing changes one at a time by themselves once you have tapped Ship, so one landing no longer sends every waiting change back to be caught up. It is switched off: your Ship tap, the cards and installs work exactly as before.
+
 ## 0.35.2
 
 - Groundwork for giving a change its version number only when it lands, so two waiting changes can't claim the same one. Nothing uses it yet: your Ship tap lands changes as before, and turns away one written in the new form until the rest is in.

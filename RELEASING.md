@@ -304,7 +304,7 @@ file name order, and a blank line; the notes are deleted. Whatever it can't do e
 `check_pr.py`'s `stamp` and the link's copy must give the same bytes: both are tested against
 `tests/fixtures/stamp-vectors.json`.
 
-The link's copy (`cain/rootfs/opt/cain/link/release.ts`, Cain 0.35.2) is in and nothing calls it yet.
+The link's copy (`cain/rootfs/opt/cain/link/release.ts`, Cain 0.35.2) is in; only the lane (below, off) stamps with it.
 `onlyMain` (`link/merge.ts`) judges a stamped head only for a caller that asks, never because of its commit
 message. A Ship tap refuses a head that still carries change notes, or that is a stamp commit. In this form
 a drill release is one `bump: patch` note for Cain and nothing else (`drillRelease`, the same file).
@@ -317,6 +317,19 @@ Also before the switch goes on: `pr.yml`'s checkout is shallow, so git may find 
 behind `main`, and that head is then judged by today's rules and fails as not up to date. The pull
 request that switches the lane on must fetch enough history for the merge base, with a test on a
 shallow clone.
+
+### The lane
+
+`cain/rootfs/opt/cain/link/lane.ts` (Cain 0.35.3) lands changes in this form one at a time. **It is off**
+(`LANE_ON` is `false`) and nothing makes one yet: every change lands on his Ship tap as above. It makes the
+candidate (the reviewed head, `main` merged in if it is behind, the stamp), pushes it to the pull request's
+own branch, waits for its checks, reads everything again, moves `main` to exactly that commit and pushes its
+version tags. Each step is first written to `/data/link/lane.jsonl`, and only that record says what is its
+candidate. A change ends as landed, or handed back with the reason. It installs nothing.
+
+Before it goes on, besides the two points above: the link must run it and put tapped changes in line, no
+change may land while an earlier one's install is open, and a scratch pull request must show that a push
+with the deploy key starts `pytest`, `bun` and `pr` (and whether that key may push tags).
 
 ## Size before build
 
