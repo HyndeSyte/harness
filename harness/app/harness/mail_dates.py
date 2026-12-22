@@ -1155,6 +1155,9 @@ class MailDates:
         for p in waiting:
             inv = _invite_from(p)
             sent = p.get("sent", {})               # {}: kept by a release before this was saved
+            late = now - _when(p["since"]) >= RETRY_FOR
+            if sent and late:
+                sent = {"name": sent.get("name")}  # tried for its whole time: only looked at now
 
             def mark(was: dict, p=p) -> None:
                 p["sent"] = was
@@ -1167,12 +1170,12 @@ class MailDates:
                 log.warning("an invitation update failed: %s", type(e).__name__)
                 outcome, words = "unknown", ""
             if outcome == "unknown":
-                if now - _when(p["since"]) < RETRY_FOR:
+                if not late:
                     keep.append(p)
                     continue
                 outcome = "gave_up"
                 words = (f"An update to “{inv.summary or 'an event'}” from its organizer ({p['from']}) couldn't be "
-                         + ("applied to" if p.get("sent", {}) is None else "confirmed on")
+                         + ("confirmed on" if sent else "applied to" if sent is None else "checked on")
                          + " your Gmail calendar in a day of tries.")
             settled.append((p["key"], outcome, inv.method))
             if words:
