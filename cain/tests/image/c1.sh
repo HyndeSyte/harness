@@ -62,6 +62,8 @@ for S in record-write build-hook ship-card surface-feed signin-restart; do
   # The site feed's scenario takes the exporter's made-up fixtures (Cain 0.21.0), the plain lines too
   # (Cain 0.25.0: a version 4 export reads state/surface.md beside the open list).
   [ "$S" != surface-feed ] || cp "$T/../../../surface/export/fixtures/"{exporter.json,private-terms.txt} "$T/../../../surface/export/fixtures/synthetic/state/"{PENDING.md,surface.md} "$fp/"
+  # The count of tools (cain/tools, not in the image) reads what the image's own Claude Code wrote.
+  [ "$S" != build-hook ] || install -m 0644 "$T/../../tools/tool-count.ts" "$fp/tool-count.ts"
   step -- "$S" || die "the $S scenario failed (above)"
   sudo rm -rf "$d" "$fp"; ran=$((ran + 1))
   echo "$S: passed in the image"

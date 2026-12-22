@@ -73,6 +73,14 @@ describe("Cain's permissions", () => {
     }
   });
 
+  // The connector he reads Home Assistant with. No duty of his needs its app details (RELEASING.md, Ship).
+  test("the read-only Home Assistant connector's app details are refused, by exact name, and its other reads stay", () => {
+    // As Claude Code makes a tool's name from a claude.ai connector's.
+    const server = "claude.ai HA read-only (scheduled)".replace(/[^a-zA-Z0-9_-]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
+    expect(deny.filter((d) => d.startsWith(`mcp__${server}`))).toEqual([`mcp__${server}__ha_get_app`]);
+    expect(allow.filter((a) => a.startsWith("mcp__claude_ai_HA"))).toEqual([]);
+  });
+
   test("Microsoft 365: every tool that sends, files, changes or deletes is denied by name, and the reading tools stay usable", () => {
     for (const t of MICROSOFT_WRITES) {
       expect(deny).toContain(t);

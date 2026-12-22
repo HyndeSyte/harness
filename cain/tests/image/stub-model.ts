@@ -11,7 +11,7 @@ Bun.serve({ hostname: "127.0.0.1", port: Number(port), idleTimeout: 60, async fe
   // Its side requests (a title, say) offer no tools: they get plain words.
   const next = q.tools?.length ? calls[results.length] : undefined;
   if (q.tools?.length) writeFileSync(file, JSON.stringify(results.map((c: any) => ({ error: c.is_error === true, text: JSON.stringify(c.content) }))));
-  const block = next ? { type: "tool_use", id: `toolu_${results.length}`, name: next.name, input: {} } : { type: "text", text: "" };
+  const block = next ? { type: "tool_use", id: `toolu_${crypto.randomUUID()}`, name: next.name, input: {} } : { type: "text", text: "" };
   const delta = next ? { type: "input_json_delta", partial_json: JSON.stringify(next.input) } : { type: "text_delta", text: "done" };
   const stop_reason = next ? "tool_use" : "end_turn";
   const message = { id: "msg_1", type: "message", role: "assistant", model: q.model, content: [] as unknown[], stop_reason: null as string | null,

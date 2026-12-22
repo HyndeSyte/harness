@@ -694,6 +694,9 @@ build-hook)
   jq -e 'length == 1 and .[0].error == true and (.[0].text | contains("a made-up line") | not)' <<<"$r" >/dev/null \
     || fail "Claude Code didn't refuse when the hook's script isn't there: $(head -c 600 <<<"$r") $(tail -n 5 /fp/real.log | tr '\n' ' ')"
   "$OPT/c1/lock.sh" managed >/dev/null 2>&1 || fail "lock.sh managed"
+  # The count of tools, as his user, over the transcripts those two runs left: each Read once, one refused.
+  as_cain bun /fp/tool-count.ts > /fp/count.txt 2>&1 || fail "the count of tools isn't whole: $(head -c 600 /fp/count.txt)"
+  [ "$(tail -n +4 /fp/count.txt | cut -f 1,2,4)" = "$(printf '2\t1\tRead')" ] || fail "the count of tools is off: $(head -c 600 /fp/count.txt)"
   note "the RemoteTrigger hook, as his user, let a well-formed Build run and a tapped Ship run through, refused the others, and starts clean"
   ;;
 ship-card)
