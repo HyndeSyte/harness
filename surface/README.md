@@ -990,6 +990,40 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   Its mark is a filled green dot when the read is good and a grey ring when it isn't, and the line keeps
   its full strength while it updates.
 
+### Opening with no signal
+
+With no signal the app opens from the phone, on the last view it saved, with "You're offline." and when that
+view was updated. The view is where it always was, in the app's own saved cache (`app/src/data.ts`, at most 7
+days old). The page, its code and its fonts come from a service worker, `app/public/sw.js`:
+
+- **It keeps one build's files and nothing else.** `app/scripts/make-sw.mjs` writes their names and SHA-256
+  hashes into `dist/sw.js` after the export. The worker fetches exactly those, refusing a redirect, and keeps
+  the build only if every hash matches and the page names that build's scripts. So a sign-in page, an error, or
+  half of a deploy is never kept. Nothing he opens is added to it: `/snapshot`, `/answers`, `/devices` and every
+  other data address go to the network untouched, and so do posts and Access's `/cdn-cgi/` addresses.
+- **The network comes first.** Every opening asks it, so an expired sign-in goes to Access's page and a new
+  version shows at once. The kept page answers only when the network fails, or takes over 4 seconds. "Sign in
+  again" marks its own address (`?signin=1`), and that opening waits up to a minute for the network. With no kept
+  page and no network, a plain page says there's no signal.
+- **A new version** is fetched beside the old one and takes over only when all of it is here. The files of the
+  one before stay until the next, so a page left open on it still finds its own. That page reloads onto the new
+  version when he comes back to it after 5 minutes away, unless there are typed words on it
+  (`app/src/offline.ts`). Left open across two versions it can miss a screen's file; it then asks to reload.
+- **Nothing is sent later.** With no connection, a message or an answer says "You're offline, so it didn't
+  send", and only his tap sends it again.
+- **Signing out** at `/cdn-cgi/access/logout` drops the kept app, one still being kept included, so nothing
+  opens offline until he signs in again. An expired sign-in doesn't: offline, the phone can't know, and the
+  last view still opens. The saved view itself stays in the browser's storage, as before.
+
+**If the worker goes wrong**, turn it off with a deploy; he does nothing but open the app. Browsers look for a
+new `sw.js` on every opening, past the worker itself. Build as in Deploy, but run `bun scripts/make-sw.mjs
+--off`: that worker removes everything kept, then itself, and the next normal deploy turns it on again.
+**Never remove `sw.js` to turn it off**, and don't rely on the dashboard's Rollback to a build from before it:
+Pages answers a missing `/sw.js` with the app's page, which browsers refuse as a worker, so the old one stays
+(offline he gets the newer app). `check-dist.mjs` fails a dist whose `sw.js` is missing or doesn't list its
+files. A worker that never answers an opening holds back its own replacement, the off switch included (tried
+in Edge), so every wait in both has a limit and a change must keep it (`app/scripts/make-sw.test.ts`).
+
 ### Areas
 
 Home ends with **Your life**, after Needs you, Next and In motion, so their places don't move: one
@@ -1482,7 +1516,7 @@ revision).
    ```sh
    (cd surface/app && EXPO_OFFLINE=1 EXPO_PUBLIC_SURFACE_TALK_URL=<talk link> \
      EXPO_PUBLIC_SURFACE_PUBLIC_KEY="$(bun ../check-keys.ts --line --require-active)" bunx expo export --platform web \
-     && echo "$SHA" > dist/build-id.txt && bun scripts/check-dist.mjs)
+     && bun scripts/make-sw.mjs && echo "$SHA" > dist/build-id.txt && bun scripts/check-dist.mjs)
    "$W" pages deploy surface/app/dist --branch main --project-name surface --commit-hash "$SHA"
    ```
 
