@@ -5,12 +5,13 @@ different change now runs as its own request, with its own receipt and undo; the
 nothing is left out without a word. All names are invented.
 """
 import json
+from datetime import date, datetime, timezone
 
 import pytest
 
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
-from test_plain_commands import PT_ID, TZ, Morning, at, change, nothing_he_shouldnt_see, plain_prompt  # noqa: F401
+from test_plain_commands import NY, PT_ID, TZ, Morning, at, change, nothing_he_shouldnt_see, plain_prompt  # noqa: F401
 
 pytestmark = pytest.mark.cain_builds
 
@@ -63,6 +64,25 @@ def family(m, title):
     return [ics for _, ics in m.icloud.events.values() if f"SUMMARY:{title}" in ics]
 
 
+def swims(cal="gmail", h=17, day=11, until="2026-12-16"):
+    return {**add("Swim", h, h + 1, day=day, cal=cal), "op": "add_series", "days": "WE", "until": until}
+
+
+def listed(m, title, *days):
+    """Google's list has each day of a series; the stand-in has those read by their id once."""
+    for uid, e in list(m.gmail.events.items()):
+        if e.get("summary") == title and e.get("recurrence"):
+            start = datetime.fromisoformat(e["start"]["dateTime"]).astimezone(NY)
+            for d in days:
+                m.gmail.look("", f"{uid}_{start.replace(day=d).astimezone(timezone.utc):%Y%m%dT%H%M%SZ}")
+
+
+def on_day(m, title, day, cal="gmail"):
+    """The hours at which something of that name starts that day, read as the App reads it."""
+    got, _ = m.cc._read(cal, [date(2026, 11, day)])
+    return sorted(f.start.astimezone(NY).hour for f in got if f.title == title and f.first.day == day)
+
+
 def put(m, uid, title, h1, h2, day=11):
     m.gmail.events[uid] = {"id": uid, "summary": title, "status": "confirmed", "etag": '"5"',
                            "start": {"dateTime": at(h1, day=day).isoformat(), "timeZone": TZ},
@@ -108,6 +128,22 @@ def test_a_stay_added_again_shorter_comes_off_whole(m, cal):
     ends(m, "executed", mid, days(16))
     assert not gmail(m, "Coast stay") + family(m, "Coast stay")
     ends(m, "already", mid, days(17))                       # off now, so each day is done
+
+
+@pytest.mark.parametrize("cal", ["gmail", "family"])
+def test_a_later_day_of_a_series_put_back_since_still_comes_off(m, cal):
+    """The day taken off was one event; the series this message added since has that day too."""
+    hand(m, m.he_says("swim on the 18th"), add("Swim", 17, 18, day=18, cal=cal))
+    put(m, "x1", "Errand", 13, 14)
+    mid = told(m, "no swim on the 18th, and swim every Wednesday, and no errand",
+               off("Swim", cal=cal, dates="2026-11-18"))
+    ends(m, "executed", mid, swims(cal))
+    listed(m, "Swim", 18, 25)
+    ends(m, "executed", mid, off("Swim", cal=cal, dates="2026-11-18"), off("Errand"))
+    assert not gmail(m, "Errand") and not on_day(m, "Swim", 18, cal) and on_day(m, "Swim", 25, cal)
+    now = written(m)
+    ends(m, "already", mid, off("Swim", cal=cal, dates="2026-11-18"), swims(cal))         # that day is off it now
+    assert written(m) == now
 
 
 def test_the_drives_around_a_cancelled_appointment_come_off_after_it(m):
@@ -318,6 +354,83 @@ def test_a_restart_between_taking_it_and_writing_it_neither_loses_nor_doubles_it
     assert gmail(m, "Vet") == [("11 17", "11 18")]
     ends(m, "already", mid, add("Vet", 17, 18))
     assert len(gmail(m, "Vet")) == 1
+
+
+def test_restating_a_swap_never_takes_off_what_was_put_in(m):
+    put(m, "own", "Dentist", 9, 10)
+    put(m, "x1", "Errand", 13, 14)
+    swap = off("Dentist"), add("Dentist", 16, 17)
+    mid = told(m, "dentist is at 4 not 9, and no errand", *swap)
+    ends(m, "executed", mid, *swap, off("Errand"))
+    assert gmail(m, "Dentist") == [("11 16", "11 17")] and not gmail(m, "Errand")
+
+
+def test_an_add_done_first_is_not_taken_off_by_the_swap_that_follows(m):
+    put(m, "x1", "Errand", 13, 14)
+    mid = told(m, "dentist is at 4 not 9, and no errand", add("Dentist", 16, 17))
+    swap = off("Dentist"), add("Dentist", 16, 17), off("Errand")
+    ends(m, "executed", mid, *swap, said="The one there is the one this asks for")
+    assert gmail(m, "Dentist") == [("11 16", "11 17")] and not gmail(m, "Errand")
+    put(m, "own", "Dentist", 9, 10)                        # one of his own as well: he says which
+    assert "Which one?" in hand(m, mid, off("Dentist"), add("Dentist", 16, 17))["said"]
+    assert len(gmail(m, "Dentist")) == 2
+
+
+@pytest.mark.parametrize("cal", ["gmail", "family"])
+def test_one_day_of_a_series_is_replaced_never_doubled(m, cal):
+    """A later day than its first: taken off and put at another time, in one request or two."""
+    mid = told(m, "swim every Wednesday", swims(cal))
+    listed(m, "Swim", 11, 18, 25)
+
+    def day_off(d):
+        return off("Swim", cal=cal, dates=f"2026-11-{d}")
+
+    def at_7(d):
+        return add("Swim", 19, 20, day=d, cal=cal)
+    ends(m, "refused", mid, at_7(18))
+    ends(m, "refused", mid, day_off(18), at_7(25))                             # the 25th would have two
+    ends(m, "refused", mid, day_off(18), swims(cal, 19))                       # and here every Wednesday
+    ends(m, "executed", mid, day_off(18), at_7(18))
+    assert on_day(m, "Swim", 18, cal) == [19] and on_day(m, "Swim", 25, cal) == [17]
+    ends(m, "executed", mid, day_off(18))                                      # the one put there comes off too
+    ends(m, "executed", mid, at_7(18))
+    assert on_day(m, "Swim", 18, cal) == [19]
+
+
+def test_a_series_ended_by_the_message_keeps_the_days_before(m):
+    mid = told(m, "swim every Wednesday", swims("family"))
+    ends(m, "executed", mid, {**off("Swim", cal="family", dates="2026-11-25"), "op": "end_series"})
+    ends(m, "refused", mid, add("Swim", 19, 20, day=18, cal="family"))
+    ends(m, "executed", mid, swims("family", 19, day=25))
+    assert [on_day(m, "Swim", d, "family") for d in (18, 25)] == [[17], [19]]
+
+
+def test_a_series_day_that_cannot_be_read_is_tried_never_called_done(m, monkeypatch):
+    hand(m, m.he_says("swim on the 18th"), add("Swim", 17, 18, day=18))
+    mid = told(m, "no swim on the 18th, and swim every Wednesday", off("Swim", dates="2026-11-18"))
+    ends(m, "executed", mid, swims())
+    real = m.cc.google.look
+    monkeypatch.setattr(m.cc.google, "look", lambda a, uid: ("unknown", None) if "_" in uid else real(a, uid))
+    listed(m, "Swim", 18)
+    put(m, "x1", "Errand", 13, 14)
+    out = hand(m, mid, off("Swim", dates="2026-11-18"), off("Errand"))
+    assert out["status"] != "already" and "Already done" not in out["said"], out
+
+
+def test_a_card_turned_down_is_about_its_calendar_and_what_it_would_do(m):
+    put(m, "own", "Dentist appointment", 15, 16)
+    mid = m.he_says("the dentist")
+    ends(m, "waiting for his tap", mid, add("Dentist", 15, 16, cal="family"))
+    m.c.outbox.flush()
+    m.tap("Leave it")
+    m.c.tick()
+    ends(m, "already", mid, add("Dentist", 9, 10, cal="family"), said="(he turned down its card)")
+    ends(m, "executed", mid, add("Dentist", 9, 10, day=12))
+    assert gmail(m, "Dentist") == [("12 09", "12 10")] and not family(m, "Dentist")
+    m.icloud.events.clear()
+    hand(m, m.he_says("dentist on friday, family too"), add("Dentist", 9, 10, day=13, cal="family"))
+    ends(m, "executed", mid, off("Dentist", cal="family", dates="2026-11-13"))
+    assert not family(m, "Dentist")
 
 
 def test_a_request_that_ended_with_nothing_done_runs_again_in_place(m):
