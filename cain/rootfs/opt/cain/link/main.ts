@@ -72,10 +72,11 @@ import { ensureStop, readStop, TRUST_DIR, writeStop } from "../stop";
 import { KEEPER_SENT, noteAt } from "../gate/held";
 import { readHosts } from "../gate/hosts";
 import { appendGate, GATE_LOG, GATE_LOG_MAX } from "../gate/log";
+import { LandingPath, laneSwitch, reviewStands } from "./landing";
 import { discordError, Link, Protocol, PULL, type Pull, type State } from "./core";
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
-import { facts, headChecks, inMain, land, landingLog, onlyMainAt, type MergeDeps } from "./merge";
+import { facts, headChecks, inMain, landingLog, onlyMainAt, type MergeDeps } from "./merge";
 import { gateHeadRead, gateState, WATCH_DIR } from "./shipgate";
 import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, stateFile, TRANSCRIPTS, writeReplayReport } from "./publish";
 import { loadShipKey } from "./shipkey";
@@ -229,8 +230,8 @@ async function githubApi(path: string): Promise<{ status: number; body: any }> {
     headers: { accept: "application/vnd.github+json", "user-agent": "cain-link", "x-github-api-version": "2022-11-28" } });
   return { status: r.status, body: await r.json().catch(() => null) };
 }
-const SSH = sshArgs(DEPLOY_KEY, KNOWN_HOSTS);
-const gitRun = makeGit({ repoDir: REPO_DIR, ssh: SSH.join(" "), home: DIR, timeoutBin: timeoutBin() });
+const SSH = sshArgs(DEPLOY_KEY, KNOWN_HOSTS), TIMEOUT = timeoutBin();
+const gitRun = makeGit({ repoDir: REPO_DIR, ssh: SSH.join(" "), home: DIR, timeoutBin: TIMEOUT });
 // Cain 0.20.2: the main each landing went onto, kept here (root's, 0600 in the 0700 folder) before main is changed.
 const github: MergeDeps = { api: githubApi, git: gitRun, stopped: () => readStop().stopped, landings: landingLog(`${DIR}/landings.jsonl`) };
 const SHIP_REPO = "HyndeSyte/harness";
@@ -278,15 +279,16 @@ const link = new Link({
     return attestFlow({ get: (path) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path), post: (path, body) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body, 20_000),
       sign: (data) => edSign(null, data, shipPriv), now: Date.now }, id);
   } : undefined,
-  land: deployKey ? async ({ pr, head, reviewed, stopped }) => {
+  land: deployKey ? async ({ pr, head, reviewed, tapped, stopped }) => {
     const p = pullOf(pr);
     if (!p) return { ok: false, why: "that isn't a pull request's address", again: false };
-    return land({ ...github, stopped }, { repo: p.repo, pr: p.pr, head, ...(reviewed ? { reviewed } : {}) });
+    return landing.tap({ repo: p.repo, pr: p.pr, head, ...(reviewed ? { reviewed } : {}), tapped }, stopped);
   } : undefined,
+  laneHas: deployKey ? ({ pr, head }) => { const p = pullOf(pr); return !!p && landing.has({ repo: p.repo, pr: p.pr, head }); } : undefined,
   // 0.19.6: a review of an earlier head stands for a head that only adds main to it, read with git over the deploy key
   // (merge.ts onlyMainAt); without the key nothing could land, so no such card either.
   onlyMain: deployKey ? async (pr, reviewed, head) => { const p = pullOf(pr); return p ? onlyMainAt(github, p.repo, reviewed, head) : null; } : undefined,
-  landed: deployKey ? async ({ pr, head }) => { const p = pullOf(pr); return p ? inMain(github, p.repo, head) : null; } : undefined,
+  landed: deployKey ? async ({ pr, head }) => { const p = pullOf(pr); return p ? landing.landed({ repo: p.repo, pr: p.pr, head }, () => inMain(github, p.repo, head)) : null; } : undefined,
   facts: async (pr, head) => { const p = pullOf(pr); return p ? facts(github, p.repo, p.pr, head) : null; },
   // A Ship card reads the head's checks as the landing does (merge.ts headChecks, pcjobs-windows
   // included when the head's tests.yml names it), and the review
@@ -492,6 +494,11 @@ const loopback = (ip: string) => ip === "127.0.0.1" || ip === "::1" || ip === ":
 const SHIP_PASSES = process.env.CAIN_SHIP_PASSES ?? `${TRUST_DIR}/ship-passes.json`;
 const ACCEPT_WAIT_MS = acceptWaitMs(process.env.KEEPER_ACCEPT_MIN);   // Keeper 0.1.15 item 6
 const keeperPost = (path: string, body: unknown) => KEEPER_TOKEN ? keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body) : Promise.resolve(null);
+// The one way into main, for as long as this link runs (landing.ts): his Ship taps' landings and the lane, never two at once.
+const landing = new LandingPath({ git: github, file: `${DIR}/lane.jsonl`, now: Date.now, log: (line) => console.log(`[cain] link: ${line}`), sw: laneSwitch(`${DIR}/lane-switch.json`, Date.now), cut: !!deployKey && !!TIMEOUT,
+  stop: () => link.stopped(), review: (repo, pr, head) => reviewStands(readReviewed(), repo, pr, head), tell: (line) => link.relayLine(line) });
+if (!TIMEOUT) console.log("[cain] link: there is no timeout program, so the landing lane stays off");
+setInterval(() => { void landing.tick().catch((e) => console.log(`[cain] link: the lane hit an error: ${String(e).slice(0, 80)}`)); }, 120_000);
 // Cain 0.19.4: the keeper watches no install of Cain: KEEPER_WATCHES is WATCHED minus Cain (ship-pass.ts).
 const shipPassDeps: PassDeps = {
   pub: shipPub,

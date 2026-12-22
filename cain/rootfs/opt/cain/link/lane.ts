@@ -1,5 +1,5 @@
 // The lane (RELEASING.md "The lane"): changes land one at a time, each through one transaction this file owns. It is
-// OFF (LANE_ON), and nothing makes one yet. It never installs anything.
+// OFF (LANE_ON) but where landing.ts, the one place that makes one, says so. It never installs anything.
 //
 // waiting -> building -> pushing -> checks -> landing -> landed -> complete, or handed back from any before landed:
 //    building   the candidate C is made in the link's own copy: the reviewed head R, main N merged in if R is behind, the stamp
@@ -44,7 +44,7 @@ export interface Change extends Partial<Candidate> {
 }
 export interface LaneDeps extends MergeDeps {
   file: string; now: () => number; log: (line: string) => void;
-  voided: (since: number) => boolean;              // a Stop since then
+  voided: (since: number) => boolean | string;     // a Stop since then, or why else a go from then counts no more
   review: (repo: string, pr: number, head: string) => boolean | null;   // it stands for exactly that head; null: can't be read
   tell: (line: string) => void;                    // for Cain; throws when it didn't go
 }
@@ -52,7 +52,8 @@ type Full = Change & Candidate;
 type Heads = Awaited<ReturnType<typeof laneHeads>>;
 const SHA = /^[0-9a-f]{40}$/, REPO = /^[\w.-]+\/[\w.-]+$/;
 const isOpen = (c: Change) => c.state in LIMIT;
-const STOP = "Stop came before it landed", UNREAD = "GitHub couldn't be read";
+export const STOP = "Stop came before it landed";
+const UNREAD = "GitHub couldn't be read";
 const FIXED = ["repo", "pr", "head", "since", "branch", "main", "candidate", "tags"] as const;   // once kept, the same on every line of a change
 
 export class Lane {
@@ -256,7 +257,7 @@ export class Lane {
       : this.end(c, "handed back", { branchNow: said === null ? "is back at the reviewed head" : `still holds the lane's candidate (${said})` });
   }
 
-  private halted(c: Change): boolean { return this.d.stopped() || this.d.voided(c.since); }
+  private halted(c: Change): boolean { return this.d.stopped() || !!this.d.voided(c.since); }
   private moved(c: Full, h: NonNullable<Heads>, branch: string): string | null {
     return h.branch !== branch ? "its branch has newer work than the lane's" : h.main !== c.main ? MAIN_MOVED : null;
   }
@@ -275,6 +276,8 @@ export class Lane {
     return false;
   }
   private back(c: Change, why: string, stopped?: boolean): boolean {
+    const over = why === STOP && !this.d.stopped() && this.d.voided(c.since);
+    if (typeof over === "string") why = over;
     return c.candidate ? this.to(c, "returning", { why, stopped }) : this.end(c, "handed back", { why, stopped });
   }
   // It can't end yet: past its time, told once a day while it lasts.

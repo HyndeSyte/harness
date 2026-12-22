@@ -94,7 +94,7 @@ export function landingLog(path: string, sync: (dir: string) => void = syncFolde
 // for that reviewed head and that main. Nothing in a commit ever sets it.
 export interface Landing { repo: string; pr: number; head: string; reviewed?: string; candidate?: { reviewed: string; main: string } }
 export type Landed =
-  | { ok: true; already: boolean }
+  | { ok: true; already: boolean; lane?: true }    // lane: through the lane, which installs nothing
   | { ok: false; why: string; again: boolean; stopped?: boolean };
 
 const no = (why: string, again = false): Landed => ({ ok: false, why, again });
@@ -858,6 +858,16 @@ function stepOf(from: string, to: string): Kind | null {
 // The Ship card's reading of it (Cain 0.19.6): the pull request's head and main fetched over SSH
 // with the deploy key into refs of the card's own (the landing's stay its own, and it reads it all
 // again from its own fetch), then onlyMain. A fetch that fails is an error: no "yes".
+// Every path a pull request's head changes since the main it started from, both paths of a moved file. null: it can't be
+// told now, or the head is in main already.
+export async function changedIn(d: MergeDeps, l: Landing): Promise<string[] | null> {
+  if (await fetchBoth(d, l, true)) return null;
+  try {
+    const base = await oneBase(d, l.head, "refs/ship/main");
+    return (await must(d, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", base, l.head], "read what changed")).out.split("\0").filter(Boolean);
+  } catch { return null; }
+}
+
 export async function onlyMainAt(d: MergeDeps, repo: string, reviewed: string, head: string): Promise<OnlyMain> {
   const h = head.toLowerCase();
   if (!SHA.test(h)) return { result: "no", why: "this head isn't a full commit sha" };

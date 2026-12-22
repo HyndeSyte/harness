@@ -995,10 +995,11 @@ export interface Deps {
   armDrill?: (mode: DrillMode, version: string) => { ok: boolean; why: string };   // (Keeper 0.1.14) bound to the version the card names
   clearDrill?: () => boolean;                                      // (Keeper 0.1.15) his Clear tap: the refused drill intent removed
   // His Ship tap, landed in main with the deploy key (merge.ts); absent: no key, nothing lands.
-  land?: (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean }) => Promise<Landed>;
+  land?: (l: { pr: string; head: string; reviewed?: string; tapped: number; stopped: () => boolean }) => Promise<Landed>;
   // 0.19.6: whether head only adds main to the earlier head its review was of (merge.ts onlyMain); null: can't be read.
   onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
-  landed?: (ship: { pr: string; head: string }) => Promise<boolean | null>;   // that head in main now; null: can't tell
+  landed?: (ship: { pr: string; head: string }) => Promise<boolean | "lane" | null>;   // that head in main now ("lane": through the lane); null: can't tell
+  laneHas?: (ship: { pr: string; head: string }) => boolean;   // the lane may have moved main to that head: only its record says how it ended
   facts?: (pr: string, head?: string) => Promise<Facts | null>;    // what GitHub says the pull request changes (its Apps' versions read at head)
   checkRuns?: (pr: string, head: string) => Promise<HeadChecks | "missing" | null>;
   gateWatch?: (pr: string) => string[] | { unknown: string } | { owed: string };     // every unsuperseded head a ship_gate watch of this pull request accepted, the gate state unknown, or (twenty-eighth round) an acceptance with a supersede owed (shipgate.ts gateState)
@@ -4275,6 +4276,11 @@ export class Link {
     return st.stopped || (st.at !== null && st.at > tapped);
   }
 
+  // The same for his Ship tap, but not while the lane may have moved main for it: then its record says how it ended.
+  private over(m: Shown): boolean {
+    return this.voided(m.shipping!.at) && !this.d.laneHas?.(m.ship!);
+  }
+
   // Work on a landing goes in line behind the one before it, and the card is marked as
   // under way meanwhile, so nothing else starts on it.
   private queue(msgId: string, job: () => Promise<void>): Promise<void> {
@@ -4306,9 +4312,9 @@ export class Link {
       }
       const tapped = m.shipping.at;
       let r: Landed;
-      if (this.voided(tapped)) r = STOPPED_FIRST;
+      if (this.over(m)) r = STOPPED_FIRST;
       else {
-        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, ...(m.ship.reviewed ? { reviewed: m.ship.reviewed } : {}), stopped: () => this.voided(tapped) }); }
+        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, ...(m.ship.reviewed ? { reviewed: m.ship.reviewed } : {}), tapped, stopped: () => this.voided(tapped) }); }
         catch (e) { r = { ok: false, why: `the link hit an error (${String(e).slice(0, 80)})`, again: true }; }
       }
       await this.settleLanding(msgId, r);
@@ -4327,10 +4333,10 @@ export class Link {
     const tapped = m.shipping.at;
     const words = m.shipping.text;
     const tap = this.tapLine(m, "Ship", msgId, !!m.shipping.site);
-    if (!r.ok && (r.stopped || this.voided(tapped))) r = STOPPED_FIRST;   // a Stop since his tap ends it, even one undone since
+    if (!r.ok && (r.stopped || this.over(m))) r = STOPPED_FIRST;   // a Stop since his tap ends it, even one undone since
     // Its lines on his card are the link's own words, fixed (a reason can come from GitHub).
     const own = (t: string) => this.words("ship line", "link", t, { rules: AT.link }).text;
-    if (!r.ok && r.again && now - tapped < LANDING_TRY_MS) {
+    if (!r.ok && r.again && (now - tapped < LANDING_TRY_MS || this.d.laneHas?.(m.ship))) {
       const tries = (m.shipping.tries ?? 0) + 1;
       const waiting = own(`You tapped Ship. Waiting: ${r.why}. It lands by itself as soon as it can.`);
       const changed = m.shipping.line !== waiting;
@@ -4345,7 +4351,11 @@ export class Link {
       return;
     }
     let shown: string, line: string;
-    if (r.ok) {
+    if (r.ok && r.lane) {
+      shown = `Shipped: it's in main as of ${clockTime(now, this.d.tz)}. Nothing installs from it.`;
+      line = `${tap} The lane landed it: it's in main, on the version its checks passed. It installs nothing, so there's no Ship token and no Ship job to start.`;
+      m.shipping = { state: "landed", at: now, text: words, line: shown, edited: false };
+    } else if (r.ok) {
       const stopped = this.stopped().stopped, voided = this.voided(tapped), late = now - tapped >= LANDING_TRY_MS;
       const token = voided || late ? null : this.signFor(m.ship);
       shown = `Shipped: it's in main as of ${clockTime(now, this.d.tz)}. ${stopped ? "Installing it waits until you turn things back on."
@@ -4414,13 +4424,13 @@ export class Link {
       }
       if (sh.edited === false && now - sh.at < DAY) await this.showLanding(id);
       if (sh.state !== "landing") continue;
-      if (this.voided(sh.at)) { await this.settleLanding(id, STOPPED_FIRST); continue; }
+      if (this.over(m)) { await this.settleLanding(id, STOPPED_FIRST); continue; }
       if ((sh.next ?? sh.at + LANDING_STALE_MS) > now) continue;
       if (now - sh.at >= LANDING_TRY_MS) {
         const ship = m.ship, why = sh.why;
         void this.queue(id, async () => {
           const inMain = this.d.landed ? await this.d.landed(ship).catch(() => null) : null;
-          if (inMain === true) await this.settleLanding(id, { ok: true, already: true });
+          if (inMain) await this.settleLanding(id, { ok: true, already: true, ...(inMain === "lane" ? { lane: true } : {}) });
           else if (inMain === false) await this.settleLanding(id, { ok: false, why: `it couldn't land within 2 hours of the tap${why ? `: ${why}` : ""}`, again: false });
         });                                          // can't tell: the next sweep looks again
         continue;
@@ -4434,7 +4444,7 @@ export class Link {
   // its push, and says whether it landed first.
   private async cancelLandings(): Promise<void> {
     for (const [id, m] of Object.entries(this.d.load().messages))
-      if (m.shipping?.state === "landing" && !this.landingNow.has(id)) await this.settleLanding(id, STOPPED_FIRST);
+      if (m.shipping?.state === "landing" && !this.landingNow.has(id) && this.over(m)) await this.settleLanding(id, STOPPED_FIRST);
   }
 
   // Once a day: does GitHub still know the link's deploy key? A key added with an OAuth
