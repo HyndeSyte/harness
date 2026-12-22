@@ -1008,6 +1008,29 @@ until it is deleted, right after the check and at every start after an interrupt
 | `ship_public_key` | Cain's link's public Ship key, base64 (0.1.3). Pinned on first use; the first pin and every change need `key-confirm` (0.1.4; 0.1.5). |
 | `drill_days` | (0.1.8) 1 to 14, default 14: how many days the phone test and the missed-heartbeat drill count for arming. Keeper logs a reminder a day before each is due; running them is still by hand. |
 | `drill_followups_open` | (0.1.14) Default `true`: Keeper reads not armed while the drill plan's follow-up items are open (The drill runbook). Set it `false` once they have landed. Not in the drill records' binding: changing it drops nothing. |
+| `report` | (0.2.0) Each App whose own report is read, by its slug and optionally its port: `slug` or `slug:port`, the port 1 to 65535. Only Harness's slug, `0fcc2575_harness`, is allowed; default `0fcc2575_harness:8098`. Read and logged only (below). |
+
+**Reading an App's report (0.2.0).** Harness (0.29.0 and later) answers `GET /report` with the version and build id
+it runs and a few counts: messages not sent yet, messages given up on, requests queued, error lines since it started,
+and sends or calendar writes with no known outcome. Keeper reads it on every poll and writes to its log, on a line
+starting `report:`, the version and build when they first show or change, a changed status word, a report that
+stops answering, a report whose version isn't the one Home Assistant has installed, and (at most once an hour) a
+count of trouble that rose. Only a version, a build id of 16 hex digits, a status word and count names from fixed
+lists, and whole numbers are ever logged: a report with anything else in it, or over 8,192 bytes (counted as it
+arrives), is logged as `unreadable` and nothing of it is shown.
+That is all it does with it. It registers, backs up, restores, stops and pages nothing, it keeps nothing of it in its
+state, and Harness is not on the watch list: an install of Harness is still not checked or rolled back by Keeper.
+The address is never taken from the option: the host is the App's own hostname on the internal App network (its slug
+with underscores as hyphens, `0fcc2575-harness`) and the path is always `/report`, so the option can't point Keeper at
+itself, the Supervisor, Home Assistant, an IP address or a public host. Any other entry (another slug, a host, a path, a
+port outside 1 to 65535) is refused by the option's schema, and if one reaches Keeper anyway it is dropped and never
+read, with the fixed line `report: an entry is not a known report and is not read` and nothing of the entry in it. The
+whole read, headers and body, is given up on after 5 seconds, as no answer. The version Home Assistant has installed is
+looked up never twice at once, and waited for at most 5 seconds: when a version or build first shows, again once its
+answer is 10 minutes old, on every poll while it differs from the reported version, and after a lookup that failed or
+timed out, at most once a minute. A difference is logged once, and again in words when the two agree; it never stops a
+status change or a rising count from being logged.
+Empty the option to switch the reading off.
 
 The Healthchecks key is not an option since 0.1.7: it is entered once with `hc-key` (What you must set, 2).
 Options are read again every 30 seconds, through the Supervisor: a change needs no restart (and drops the

@@ -651,6 +651,8 @@ class Controller:
         self._beat()
         self._release_digest()
         self._link_health()
+        if self.handovers is not None:
+            self.handovers.reporter.read(self.ledger)   # 0.29.0: the outbox counts for GET /report, once a minute
         self._beat()
         self._work()
         self._beat()
