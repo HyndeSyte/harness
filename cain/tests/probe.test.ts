@@ -862,7 +862,9 @@ describe("the boundary", () => {
     expect(run).not.toMatch(/echo[^\n]*PROBE_PING_URL|log[^\n]*PROBE_PING_URL/);
     const main = src("rootfs/opt/cain/probe/main.ts");
     expect(main).toContain("delete env.PROBE_PING_URL");
-    expect(main.match(/Bun\.spawnSync\(/g)!.length).toBe(main.match(/PROBE_PING_URL: _drop/g)!.length);
+    // Every child gets an environment without it: taken out, or (git) nothing but PATH.
+    const bare = main.match(/Bun\.spawnSync\(\["git"[^\n]*env: \{ PATH: env\.PATH \} \}\)/g)!.length;
+    expect(main.match(/Bun\.spawnSync\(/g)!.length).toBe(main.match(/PROBE_PING_URL: _drop/g)!.length + bare);
     expect(main).not.toMatch(/log\([^)]*\$\{url|console\.[a-z]+\([^)]*\$\{url/);
     const drill = src("tools/probe-drill.sh");
     expect(drill).not.toMatch(/HASSIO_TOKEN|PROBE_PING_URL|probe_heartbeat_url|options\.json/);
