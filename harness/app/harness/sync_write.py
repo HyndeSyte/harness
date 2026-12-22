@@ -19,7 +19,7 @@ Only TransportError is caught (inside the clients), as everywhere: the stop sign
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -129,9 +129,30 @@ def _found(actual: dict[str, Block], row: OwnedRow) -> Block | None:
     return None
 
 
+def _his_look(row: OwnedRow, block: Block) -> bool:
+    """An old-worded one he has set a place, a privacy or a shown-as on by hand. (One of the old copiers', "hb",
+    may hold a place they wrote: that alone isn't his.)"""
+    seen = replace(block, location="") if row.ext_id.startswith("hb") else block
+    return seen.content_hash() != row.written_hash == block.words_hash()
+
+
+def _looks_only(row: OwnedRow, want: Want) -> bool:
+    """The same times: only what it's called, or how it looks, is to change."""
+    return (_norm(row.start), _norm(row.end)) == (_norm(want.start), _norm(want.end))
+
+
+def paced(ops: list[Op], limit: int) -> list[Op]:
+    """The ops with the changes of name or look alone held to `limit`, soonest first; the rest come in the next
+    cycles. A change of time never waits, nor does one that takes a name away (the event was made private)."""
+    later = sorted((o for o in ops if o.kind == UPDATE and o.row is not None and not o.want.private
+                    and _looks_only(o.row, o.want)), key=lambda o: (_norm(o.want.start), o.key))
+    held = {o.key for o in later[limit:]}
+    return [o for o in ops if o.key not in held]
+
+
 def _differs(row: OwnedRow, want: Want, block: Block | None) -> bool:
-    if row.written_hash != want_hash(want):
-        return True                 # the want moved on
+    if row.written_hash != want_hash(want):         # the want moved on
+        return block is None or not (_looks_only(row, want) and _his_look(row, block))
     return block is not None and not block.says(row.written_hash)    # a hand edit
 
 

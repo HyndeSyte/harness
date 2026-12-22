@@ -14,6 +14,7 @@ import random
 import subprocess
 import sys
 import types
+from dataclasses import replace
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -231,6 +232,11 @@ def test_a_base_that_cant_be_read_fails_and_never_skips(monkeypatch):
         _main_planner()
 
 
+def _unnamed(p):
+    """The blocks, whatever each release calls them on Gmail."""
+    return {k: replace(w, title=new.PLAIN_TITLES.get(w.role, w.title), location="", private=True) for k, w in p.wants.items()}
+
+
 @pytest.mark.parametrize("seed", range(4))
 def test_the_planner_against_mains(seed, monkeypatch):
     old = _main_planner()
@@ -272,7 +278,7 @@ def test_the_planner_against_mains(seed, monkeypatch):
         applies |= bool(over or _marks(needs) - _marks(spans) or _over(spans, [s[:2] for s in stops]))
         free_ok -= _marks(needs)
         if not applies:
-            if (p_new.wants, p_new.issues) != (p_old.wants, p_old.issues):
+            if (_unnamed(p_new), p_new.issues) != (_unnamed(p_old), p_old.issues):
                 wrong.append(f"differs from main where the rule doesn't apply, {what}")
             counted["same"] += 1
             continue

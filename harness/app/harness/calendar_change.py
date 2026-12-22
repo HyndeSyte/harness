@@ -420,8 +420,8 @@ def set_fast_path(ledger: Ledger, on: bool, smoke=None, by: str = "", db=None) -
 _MADE_GMAIL = re.compile(r"cm[0-9a-f]{32}")
 _MADE_FAMILY = re.compile(r"(?:^|/)hm-[0-9a-f]{32}\.ics$")
 STOPPED_UNDO = "I'm stopped, so I didn't undo that. It comes back as its own card after you turn me back on."
-RULE_WORDS = {"me": "are yours: Busy on Gmail and at work, unless you're already busy then",
-              "kids": "mean you have the kids: Busy (watching kids) on Gmail and at work",
+RULE_WORDS = {"me": "are yours: on Gmail by name and Busy at work, unless you're already busy then",
+              "kids": "mean you have the kids: on Gmail by name and Busy at work",
               "school": "are school days: drop-off and pickup runs on Gmail and at work",
               "none": "don't tie you up: nothing on Gmail, and I won't ask about them"}
 

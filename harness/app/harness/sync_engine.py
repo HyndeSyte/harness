@@ -25,7 +25,7 @@ from .ledger import Ledger, iso
 from .sync_model import CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, Issue, Plan, Want
 from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, ROLLED_BACK, SHADOW, SyncStore
 from .sync_write import (CONFLICT, CREATE, DELETE, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter, Op,
-                         caldav_block, google_block, hash_of, reconcile)
+                         caldav_block, google_block, hash_of, paced, reconcile)
 
 log = logging.getLogger("harness.sync")
 
@@ -35,6 +35,7 @@ FAMILY_EVERY = timedelta(minutes=2)
 FAMILY_EVERY_NIGHT = timedelta(minutes=10)
 NIGHT = (time(22, 0), time(6, 0))
 FULL_AT = time(3, 0)                   # the nightly full read of both
+RENAMES = 10                           # blocks given a new name or look alone in one cycle (sync_write.paced)
 PLAN_EVERY = timedelta(minutes=15)     # a plan at least this often, even with nothing read changing
 BACK = timedelta(days=1)
 AHEAD = timedelta(days=family_copy.AHEAD_DAYS)
@@ -460,6 +461,8 @@ class SyncEngine:
                 # old one it can't take off), as for an incomplete read.
                 ops = [o for o in ops if o.kind not in (CREATE, RECREATE, UPDATE, DELETE)]
             ops = self._guard_deletes(cal, ops, owned, now)
+            if cal == PERSONAL:
+                ops = paced(ops, RENAMES)
             writer = writers.get(cal)
             if writer is None:
                 continue
@@ -650,7 +653,7 @@ class SyncEngine:
 
     def _adoption(self, plan: Plan) -> tuple[list[OwnedRow], list[OwnedRow]]:
         """The old copiers' blocks, as their tables list them and a read still finds them: each that
-        matches a want (same calendar, title and times) becomes that want's, kept where it is; each other
+        matches a want (same calendar, times and old words) becomes that want's, renamed in place later; each other
         one comes off. Blocks in neither table (his own, a requested add) are never touched."""
         views = self._views()
         etags = {cal: {rid: r.etag for rid, r in self.store.source(cal).items()} for cal in CALENDARS}
@@ -658,7 +661,8 @@ class SyncEngine:
         free = {k: w for k, w in plan.wants.items() if self.store.owned(k) is None or not self.store.owned(k).live}
         by_shape: dict[tuple, str] = {}
         for k, w in free.items():
-            by_shape.setdefault((w.cal, hash_of(w.title, w.start, w.end, w.all_day)), k)
+            title = sync_plan.PLAIN_TITLES.get(w.role, w.title)
+            by_shape.setdefault((w.cal, hash_of(title, w.start, w.end, w.all_day)), k)
         now = iso(self.ledger.now())
         adopted, legacy = [], []
         # The old copier records href "" for each copy it makes itself (hand=0): it put it at its uid's
@@ -686,7 +690,7 @@ class SyncEngine:
             etag = block.etag or etags[cal].get(rid, "")
             if key is not None:
                 w = plan.wants[key]
-                adopted.append(OwnedRow(key, cal, rid, href if cal == FAMILY else "", etag, 0, w.role, w.title,
+                adopted.append(OwnedRow(key, cal, rid, href if cal == FAMILY else "", etag, 0, w.role, block.title,
                                         w.start, w.end, w.all_day, w.source, w.day, LIVE, now, h))
             else:
                 legacy.append(OwnedRow(f"legacy|{cal}|{rid}", cal, rid, href if cal == FAMILY else "", etag, 0,

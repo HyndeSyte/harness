@@ -59,6 +59,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable
@@ -68,20 +69,22 @@ from . import family_copy
 from .family_gmail import SCHOOL_WEEKS, school_horizon
 from .drive import is_a_call, same_place
 from .sync_model import (ATTEND, CLS_ATTEND, CLS_KIDS, CLS_SCHOOL, CLS_UNKNOWN, COPY, DRIVE_BACK, DRIVE_THERE,
-                         FAMILY, IMPOSSIBLE, KIDS, MAYBE, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, TRIP, UNCLASSIFIED,
-                         UNPLACED, Issue, Plan, Src, Want, want_key)
+                         FAMILY, FOR_EVENT, IMPOSSIBLE, KIDS, MAYBE, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, TRIP,
+                         UNCLASSIFIED, UNPLACED, Issue, Plan, Src, Want, want_key)
 
 NEAR_RUN = 180                 # minutes: an appointment further from a school run than this can't be in its way
 DRIVE_ROUND = 15               # minutes: drive blocks are rounded up to whole quarter hours (Dane, Nov 9)
 ONLINE = "online"              # what place() says for a video or phone event: no drive
 
-KIDS_TITLE = "Busy (watching kids)"
-ATTEND_TITLE = "Busy (family)"
-DROP_TITLE = "Busy (school drop-off)"
-PICK_TITLE = "Busy (school pickup)"
-THERE_TITLE = "Busy (drive there)"
-BACK_TITLE = "Busy (drive back)"
-MAYBE_TITLE = "Maybe busy (family)"
+# A block on Gmail, named for the event it is for (Dane, Dec 2).
+TITLES = {ATTEND: "{}", KIDS: "Watching kids ({})", MAYBE: "Maybe busy: {}", DRIVE_THERE: "Drive to {}",
+          DRIVE_BACK: "Drive back from {}", SCHOOL_DROP: "School drop-off", SCHOOL_PICK: "School pickup"}
+# How every block read before; one for a private event, or one with no name, still does.
+PLAIN_TITLES = {ATTEND: "Busy (family)", KIDS: "Busy (watching kids)", MAYBE: "Maybe busy (family)",
+                DRIVE_THERE: "Busy (drive there)", DRIVE_BACK: "Busy (drive back)",
+                SCHOOL_DROP: "Busy (school drop-off)", SCHOOL_PICK: "Busy (school pickup)"}
+_PT = re.compile(r"PT\b", re.ASCII)   # a title his work holds script widens by half an hour each side
+MAX_PLACE = 300
 
 _GOING = frozenset({"", "ACCEPTED", "TENTATIVE"})       # his answer, for a drive: his own, or he said yes
 _NOT_GOING = frozenset({"DECLINED", "NEEDS-ACTION"})    # never copied
@@ -241,20 +244,37 @@ def _family_blocks(out: Plan, issues: "_Issues", family: list[Src], classes: dic
         cls = classes.get(src.key, CLS_UNKNOWN)
         day = _day(src.start, zone)
         if cls == CLS_ATTEND:
-            key = want_key(ATTEND, src.key)
-            out.wants[key] = Want(PERSONAL, key, ATTEND, ATTEND_TITLE, _utc(src.start, zone),
-                                  _utc(src.end, zone), False, src.key, day)
+            _block(out, src, ATTEND, "", _utc(src.start, zone), _utc(src.end, zone), day)
         elif cls in (CLS_KIDS, CLS_UNKNOWN):
             span = _work_overlap(src, cfg, zone)
             if span is None:
                 continue
-            role, title = (KIDS, KIDS_TITLE) if cls == CLS_KIDS else (MAYBE, MAYBE_TITLE)
-            key = want_key(role, src.key)
-            out.wants[key] = Want(PERSONAL, key, role, title, span[0], span[1], False, src.key, day,
-                                  free=role == MAYBE)
+            _block(out, src, KIDS if cls == CLS_KIDS else MAYBE, "", span[0], span[1], day)
             if cls == CLS_UNKNOWN:
                 issues.add(UNCLASSIFIED, src, f"{_name(src)} on {_at(src.start, zone)} isn't sorted yet, "
                                               "so it shows as maybe busy.")
+
+
+def _tidy(text: str) -> str:
+    """On one line, single spaces, with nothing unseen in it but what joins an emoji."""
+    seen = (c for c in " ".join(text.split()) if c == "\u200d" or unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
+    return " ".join(unicodedata.normalize("NFC", "".join(seen)).split())
+
+
+def _block(out: Plan, src: Src, role: str, leg: str, start: datetime, end: datetime, day: str) -> None:
+    """A block on Gmail named for this event, with its place when it is over the event itself. A private event's
+    says only what it always did, and is marked private."""
+    key, name, free = want_key(role, src.key, leg), _tidy(src.title), role == MAYBE
+    if src.private or name in ("", "(no title)"):
+        out.wants[key] = Want(PERSONAL, key, role, PLAIN_TITLES[role], start, end, False, src.key, day, free=free)
+        return
+    title = TITLES[role].format(name)
+    if _PT.match(title):
+        title = "Family: " + title         # its drives have blocks of their own: never widened on top of them
+    lines = [x.strip(" ,") for x in src.location.splitlines()] if role in FOR_EVENT else []
+    place = _tidy(", ".join(x for x in lines if x))[:MAX_PLACE].strip()
+    out.wants[key] = Want(PERSONAL, key, role, title, start, end, False, src.key, day,
+                          location=place, private=False, free=free)
 
 
 def _work_overlap(src: Src, cfg: Cfg, zone: ZoneInfo) -> tuple[datetime, datetime] | None:
@@ -560,11 +580,9 @@ def _leg(stop: _Stop, way: str, beside: Src) -> str:
 def _legs(out: Plan, stop: _Stop, zone: ZoneInfo) -> None:
     src, day = stop.src, _day(stop.src.start, zone)
 
-    def put(role: str, leg: str, title: str, start: datetime, end: datetime) -> None:
+    def put(role: str, leg: str, start: datetime, end: datetime) -> None:
         if end > start:
-            key = want_key(role, src.key, leg)
-            out.wants[key] = Want(PERSONAL, key, role, title, start.astimezone(_UTC), end.astimezone(_UTC),
-                                  False, src.key, day)
+            _block(out, src, role, leg, start.astimezone(_UTC), end.astimezone(_UTC), day)
 
     def before(at: datetime, minutes: int) -> datetime:
         if stop.since is not None:
@@ -578,24 +596,23 @@ def _legs(out: Plan, stop: _Stop, zone: ZoneInfo) -> None:
 
     if stop.kind == EVENT or stop.there != _FAIL or stop.split:
         for role, leg, start, end in stop.rest:
-            put(role, leg, THERE_TITLE if role == DRIVE_THERE else BACK_TITLE, start, end)
+            put(role, leg, start, end)
     if stop.kind == EVENT:
         if stop.there > 0 or (stop.since is not None and stop.there != _FAIL):
-            put(DRIVE_THERE, "there", THERE_TITLE, before(stop.start, stop.there), stop.start)
+            put(DRIVE_THERE, "there", before(stop.start, stop.there), stop.start)
         if stop.back > 0:
-            put(DRIVE_BACK, "back", BACK_TITLE, stop.end, after(stop.end, stop.back))
+            put(DRIVE_BACK, "back", stop.end, after(stop.end, stop.back))
     elif stop.there == _FAIL:
         if stop.split and stop.back > 0:
             # No way there (said), but a gap split for something at home gave it a way home: that alone is drawn,
             # from the run's moment up to what he has at home (review round 1 of 0.28.9).
             moment = stop.start if stop.kind == DROP else stop.end
-            put(_RUN_ROLE[stop.kind], _RUN_LEG[stop.kind], DROP_TITLE if stop.kind == DROP else PICK_TITLE,
-                moment, after(moment, stop.back))
+            put(_RUN_ROLE[stop.kind], _RUN_LEG[stop.kind], moment, after(moment, stop.back))
     elif stop.kind == DROP:                                # a way home not known yet still leaves the way there
-        put(SCHOOL_DROP, "drop", DROP_TITLE, before(stop.start, stop.there), after(stop.start, max(0, stop.back)))
+        put(SCHOOL_DROP, "drop", before(stop.start, stop.there), after(stop.start, max(0, stop.back)))
     elif stop.back != _FAIL or stop.since is not None:
         # A pickup that holds a whole gap keeps it though its way on fails: that gap is his drive to it (0.28.9).
-        put(SCHOOL_PICK, "pick", PICK_TITLE, before(stop.end, stop.there), after(stop.end, max(0, stop.back)))
+        put(SCHOOL_PICK, "pick", before(stop.end, stop.there), after(stop.end, max(0, stop.back)))
 
 
 # -- small pieces ----------------------------------------------------------------------------------
