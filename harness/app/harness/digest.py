@@ -175,15 +175,17 @@ def _same(p, q) -> bool:
 
 def _once(occurrences: list) -> list[list]:
     """The day's events in order, each with its copies: first the one with a title, then one that
-    takes his time."""
+    takes his time. An event's copies with its id are found first, so one with none joins them all."""
     events: list[list] = []
-    for o in occurrences:
+    for o in sorted(occurrences, key=lambda o: not o.uid):
         for copies in events:
-            if all(_same(o, c) for c in copies):
+            if any(_same(o, c) for c in copies) and all(o.calendar != c.calendar for c in copies):
                 copies.append(o)
                 break
         else:
             events.append([o])
+    place = {id(o): i for i, o in enumerate(occurrences)}
+    events.sort(key=lambda copies: min(place[id(c)] for c in copies))
     return [sorted(copies, key=lambda c: (_title(c) in _NO_TITLE, c.transparent)) for copies in events]
 
 

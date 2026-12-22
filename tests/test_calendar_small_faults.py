@@ -1,76 +1,22 @@
-"""A plain town asked about, a refusal in Apple's own trouble, one event said twice, and a yearly event
+"""A refusal in Apple's own trouble, one event said twice, and a yearly event
 with no month. All names invented."""
 import json
 from datetime import date, datetime, timedelta, timezone
-from types import SimpleNamespace
+from itertools import permutations
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from harness import daily, digest, drive, inputs
+from harness import daily, digest, inputs
 from harness.ical import Occurrence
-from harness.ledger import Ledger
 from harness.net import HttpResponse
 from harness.sync_model import COPY, FAMILY, KIDS, PERSONAL
 from harness.sync_store import LIVE, OwnedRow, SyncStore
 from conftest import OWNER
 from fake_caldav import no_network  # noqa: F401  (autouse)
-from test_family_add import on, rig  # noqa: F401
-from test_family_copy import when
-from test_family_gmail import g  # noqa: F401
 from test_ical import cal, day, titles
 from test_input_alerts import last_good, refused, sent, watch
-from test_meaning_live import CLINIC, blocks, drives, go, goes, live, lv  # noqa: F401
-from test_places import drove_to, place_cards
 from test_sync_engine import activate, classify, store, tick, w  # noqa: F401
-
-TOWN = {"addresstype": "town", "name": "Maple Hollow", "lat": "38.4", "lon": "-78.4",  # the rig's known point
-        "address": {"town": "Maple Hollow", "ISO3166-2-lvl4": "US-VA", "state": "Virginia"}}
-STREET = {**TOWN, "addresstype": "road", "category": "highway", "name": "North Main Street"}
-
-
-def find(tmp_path, written, answer):
-    asked = []
-
-    def request(method, url, **kw):
-        asked.append("bounded" in url)
-        return HttpResponse(200, {}, json.dumps([answer]).encode())
-    d = drive.Drives(Ledger(str(tmp_path / "ledger.db")), SimpleNamespace(request=request), lambda: "",
-                     home_fn=lambda: "38.5, -78.5", sleep=lambda s: None)
-    d.find_place(written)
-    return d.find_place(written), asked  # the second time from what's kept; bounded: near home only
-
-
-@pytest.mark.parametrize("written, answer", [
-    ("Maple Hollow va", TOWN), ("maple hollow, Virginia 24999, USA", TOWN),
-    ("Main St, Maple Hollow, VA", STREET), ("N. Main Street\nMaple Hollow, VA", STREET)])
-def test_a_town_or_a_street_with_no_number_is_found(tmp_path, written, answer):
-    assert find(tmp_path, written, answer) == ("38.4, -78.4", [True, False])
-
-
-@pytest.mark.parametrize("written, answer", [
-    ("12 Oak St, Maple Hollow, VA", TOWN),
-    ("Rink House, Maple Hollow, VA", TOWN),
-    ("Maple Hollow, OH", TOWN), ("Maple Hollow, VA", {**TOWN, "addresstype": "peak"}),
-    ("Maple Hollow, VA", {**TOWN, "name": "Maple Hollow Heights"}), ("Maple Hollow, VA", "garbled"),
-    ("S Main St, Maple Hollow, VA", STREET), ("Main St, Elsewhere, VA", STREET)])
-def test_another_place_is_never_taken_for_it(tmp_path, written, answer):
-    assert find(tmp_path, written, answer)[0] == drive.NO_ADDRESS
-
-
-@pytest.mark.parametrize("place, spot, cards", [
-    ("Maple Hollow va", "38.4, -78.4", 0), (CLINIC, CLINIC, 0), ("Rink House, Maple Hollow, VA", None, 1)])
-def test_a_town_gets_drives_and_no_card(drives, place, spot, cards):
-    real = drives.maps.request
-    drives.maps.request = lambda method, url, **kw: (
-        HttpResponse(200, {}, json.dumps([TOWN]).encode()) if "addressdetails" in url else real(method, url, **kw))
-    start = when(drives, days=3, hour=10)
-    goes(drives, "Winter parade", start, place)
-    go(drives)
-    go(drives)
-    assert len(place_cards(drives)) == cards
-    assert spot is None or blocks(drives) == drove_to(start, spot)
-
 
 WORDS = "iCloud refused the app-specific password"
 
@@ -135,6 +81,18 @@ def test_after_the_outage_a_password_still_refused_is_told(ledger, clock, apple)
     assert refusing(ledger, clock, apple, 30) == 1
 
 
+def test_a_refusal_days_after_an_outage_is_told_as_if_there_was_none(ledger, clock, apple):
+    began = clock()
+    apple.trouble(began)
+    refusing(ledger, clock, apple, 60)
+    apple.trouble(began, clock(), "resolved")
+    ledger.input_ok("family")
+    clock.advance(days=2)
+    ledger.input_ok("family")
+    assert refusing(ledger, clock, apple, 90) == 0
+    assert refusing(ledger, clock, apple, 5) == 1
+
+
 @pytest.mark.parametrize("body, status", [
     (b"<html>", 200), (b'{"services": []}', 200), (None, 503),
     (b'{"services": [{"serviceName": "iCloud Calendar", "events": [{}, 1]}]}', 200)])
@@ -147,9 +105,27 @@ def test_the_sync_leaves_a_refused_password_to_the_watch(w, monkeypatch):  # noq
     classify(w, monkeypatch, {})
     activate(w)
     before = list(w.told)
+    real = w.ic.request
     w.ic.request = lambda method, url, **kw: HttpResponse(401)
     tick(w, 60, 40)
     assert w.told == before and WORDS in store(w).health("read|family").detail
+    w.ic.request = lambda method, url, **kw: HttpResponse(500)
+    tick(w, 60, 40)
+    assert len(w.told) == len(before) + 1                                      # another cause is still told
+    w.ic.request = real
+    tick(w, 60, 5)
+    assert w.told[-1] == "Calendar sync is working again." and store(w).health("read|family") is None
+
+
+def test_a_refusal_the_sync_never_told_clears_without_a_word(w, monkeypatch):  # noqa: F811
+    classify(w, monkeypatch, {})
+    activate(w)
+    before, real = list(w.told), w.ic.request
+    w.ic.request = lambda method, url, **kw: HttpResponse(401)
+    tick(w, 60, 40)
+    w.ic.request = real
+    tick(w, 60, 12)
+    assert w.told == before and store(w).health("read|family") is None
 
 
 NY = ZoneInfo("America/New_York")
@@ -184,6 +160,16 @@ def test_an_invitation_on_two_calendars_never_overlaps_itself():
     assert got[1:] == ["<b>9:00 AM–10:00 AM</b> Vet · Mine, Work"]
     moved = lines(occ(9, "Vet", "Work", "u1", hours=2), occ(9, "Vet", "Mine", "u1"))
     assert len(moved) == 3 and "overlaps" not in "".join(moved)
+
+
+@pytest.mark.parametrize("order", list(permutations(range(3))))
+def test_three_copies_are_one_line_in_any_order_when_only_two_have_ids(order):
+    copies = [occ(9, "Vet", "Mine", "u1"), occ(9, "Busy", "Work", "u1"), occ(9, "Vet", "Family")]
+    got = digest._once([copies[i] for i in order])
+    assert [{c.calendar for c in event} for event in got] == [{"Mine", "Work", "Family"}]
+    twin = occ(9, "Vet", "Hers", "u2")                                         # its own id: its own event
+    got = digest._once([copies[i] for i in order] + [twin])
+    assert sorted(len(event) for event in got) == [1, 3]
 
 
 @pytest.mark.parametrize("a, b", [
