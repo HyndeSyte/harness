@@ -94,8 +94,6 @@ import { holdLine, labelOf, logLine, type Label, type Verdict } from "../guard";
 import { countedRounds, decisionOf, type DecisionRec, type Rounds } from "../review/rounds";
 import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
-import { type Installing } from "./landing";
-import { passId } from "./ship-pass";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
@@ -497,7 +495,6 @@ export interface Shown {
   posted?: number;
   expires?: number | null;           // when its buttons stop mattering; null: no time of its own
   ship?: { pr: string; head: string; reviewed?: string };   // reviewed (0.19.6): the earlier head its review was of, when this one only adds main
-  noInstall?: boolean;               // a Ship card that said nothing installs
   own?: string;                      // a Ship card the link built: Cain's own line on it, the rest being the link's (0.11.0)
   buttons?: boolean;                 // it has buttons on Discord, as far as the link knows
   outcome?: "answered" | "expired" | "replaced";
@@ -508,10 +505,11 @@ export interface Shown {
   // His Ship tap, landing in main (0.8.1): when it began, how it ended, and the card's
   // words before it, for the line that says how it went.
   shipping?: { state: "landing" | "landed" | "not landed"; at: number; text: string; why?: string;
+    lane?: true;                      // tried while the lane was on: after a Stop, main is read before his card says how it ended;
+                                      // on one that landed: the lane landed it, so there is no token
     tries?: number; next?: number;    // it can't land yet: how often it was tried, and when it's tried next
     line?: string; edited?: boolean;  // the line his card shows now, and whether Discord took that edit
     site?: boolean; hold?: number;    // 0.28.0: tapped on his site, and it doesn't land before `hold` (a Stop meanwhile voids it)
-    pass?: string;                    // the Ship token it was given, by its id in the Ship passes (landing.ts openInstall)
     told?: boolean };                 // review round 2: a site Ship's own line to him went out (a new DM line, so it notifies);
                                       // a site Ship lands only once its card's edit (edited) and that line both went
   toggle?: string;                   // the link's own Stop notice: the button it carries (STOP or RESUME)
@@ -1003,7 +1001,7 @@ export interface Deps {
   // 0.19.6: whether head only adds main to the earlier head its review was of (merge.ts onlyMain); null: can't be read.
   onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
   landed?: (ship: { pr: string; head: string }) => Promise<boolean | "lane" | null>;   // that head in main now ("lane": through the lane); null: can't tell
-  laneHas?: (ship: { pr: string; head: string }) => boolean;   // the lane may have moved main to that head: only its record says how it ended
+  laneOn?: () => boolean;            // the lane is on, so a tap tried now may go through it (landing.ts)
   laneMade?: (ship: { pr: string; head: string }, tip: string) => Promise<boolean>;   // tip is the lane's own commit for that reviewed head
   facts?: (pr: string, head?: string) => Promise<Facts | null>;    // what GitHub says the pull request changes (its Apps' versions read at head)
   checkRuns?: (pr: string, head: string) => Promise<HeadChecks | "missing" | null>;
@@ -2143,9 +2141,9 @@ export class Link {
     return "rotation attested";
   }
 
-  // His landings that gave a Ship token, for landing.ts openInstall.
-  installing(): Installing[] {
-    return Object.values(this.d.load().messages).flatMap((m) => m.ship && m.shipping?.pass && !m.noInstall ? [{ pr: m.ship.pr, head: m.ship.head, at: m.shipping.at, pass: m.shipping.pass }] : []);
+  // The heads of his Ship taps that aren't over (landing.ts held): still landing, or landed less than ms ago, but by the lane.
+  openShips(ms: number): string[] {
+    return Object.values(this.d.load().messages).flatMap(({ ship, shipping: x }) => ship && x && (x.state === "landing" || (x.state === "landed" && !x.lane && this.d.now() - x.at < ms)) ? [ship.head] : []);
   }
 
   // -- the drill switch (Keeper 0.1.13, drill.ts) --
@@ -2962,7 +2960,7 @@ export class Link {
     const w = this.cainWords("ship", "Ship card", said, { rules: CARD_RULES, buttons: ["Ship", "Not now"], known: this.liveLabels() },
       { shipWords: true });
     // Without GitHub to read (only the tests' rig has none), the card is his words alone.
-    const built: { text: string; own?: string; reviewed?: string; noInstall?: boolean } = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
+    const built: { text: string; own?: string; reviewed?: string } = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");
     const options = ["Ship", "Not now"];
@@ -2971,7 +2969,7 @@ export class Link {
     const now = this.d.now();
     const s = this.d.load();
     this.remember(s, msg, { kind: "ship", item: meta.item, question: `ship:${m[3]}`, posted: now, expires: this.askExpiry(now),
-      ship: { pr, head, ...(built.reviewed ? { reviewed: built.reviewed } : {}) }, ...(built.own !== undefined ? { own: built.own } : {}), ...(built.noInstall ? { noInstall: true } : {}), buttons: true, labels: [...options],
+      ship: { pr, head, ...(built.reviewed ? { reviewed: built.reviewed } : {}) }, ...(built.own !== undefined ? { own: built.own } : {}), buttons: true, labels: [...options],
       q: { q: excerpt(text), options, used: false } });
     const replaced = this.markReplaced(s, String(msg.id));
     this.d.save(s);
@@ -3015,7 +3013,7 @@ export class Link {
     return null;
   }
 
-  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string; reviewed?: string; noInstall?: boolean }> {
+  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string; reviewed?: string }> {
     const own = words.trim();
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
     let rev: Reviewed | null = null;
@@ -3140,7 +3138,7 @@ export class Link {
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
-      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])])]), own, ...(earlier ? { reviewed: earlier } : {}), noInstall: f?.bumps?.length === 0 };
+      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])])]), own, ...(earlier ? { reviewed: earlier } : {}) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       // A held change's cut head never goes out on the plain card: without its lines and its checks it would be held.
@@ -4286,9 +4284,9 @@ export class Link {
     return st.stopped || (st.at !== null && st.at > tapped);
   }
 
-  // The same for his Ship tap, but not while the lane may have moved main for it: then its record says how it ended.
+  // The same for his Ship tap, but not one the lane may have landed: main says first how that ended (retryLandings).
   private over(m: Shown): boolean {
-    return this.voided(m.shipping!.at) && !this.d.laneHas?.(m.ship!);
+    return this.voided(m.shipping!.at) && !m.shipping!.lane;
   }
 
   // Work on a landing goes in line behind the one before it, and the card is marked as
@@ -4324,6 +4322,7 @@ export class Link {
       let r: Landed;
       if (this.over(m)) r = STOPPED_FIRST;
       else {
+        if (this.d.laneOn?.() && !m.shipping.lane) { const s = this.d.load(); s.messages[msgId].shipping!.lane = true; this.d.save(s); }   // kept before it is tried
         try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, ...(m.ship.reviewed ? { reviewed: m.ship.reviewed } : {}), tapped, stopped: () => this.voided(tapped) }); }
         catch (e) { r = { ok: false, why: `the link hit an error (${String(e).slice(0, 80)})`, again: true }; }
       }
@@ -4346,12 +4345,11 @@ export class Link {
     if (!r.ok && (r.stopped || this.over(m))) r = STOPPED_FIRST;   // a Stop since his tap ends it, even one undone since
     // Its lines on his card are the link's own words, fixed (a reason can come from GitHub).
     const own = (t: string) => this.words("ship line", "link", t, { rules: AT.link }).text;
-    if (!r.ok && r.again && (now - tapped < LANDING_TRY_MS || this.d.laneHas?.(m.ship))) {
+    if (!r.ok && r.again && (now - tapped < LANDING_TRY_MS || m.shipping.lane)) {
       const tries = (m.shipping.tries ?? 0) + 1;
-      // Only a change the lane may have moved main for is still here after a Stop (over).
+      // Only one the lane may have landed is still here after a Stop (over).
       const stopped = this.stopped().stopped, ending = stopped || !!r.ending || this.voided(tapped);
-      const waiting = own(stopped ? "You tapped Ship. It waits because you stopped the lane. Once you turn things back on, this card says how it ended."
-        : ending ? `You tapped Ship. Waiting: ${r.why}. Nothing more is sent to main for it, and this card says how it ended.`
+      const waiting = own(ending ? `You tapped Ship. Waiting: ${stopped ? "you stopped the lane" : r.why}. Nothing more is sent to main for it, and this card says how it ended.`
         : `You tapped Ship. Waiting: ${r.why}. It lands by itself as soon as it can.`);
       const changed = m.shipping.line !== waiting;
       m.shipping = { ...m.shipping, tries, next: now + Math.min(15, 2 ** tries) * 60_000, why: r.why,
@@ -4359,7 +4357,7 @@ export class Link {
       m.digest = digest(withLine(words, waiting), []);
       this.d.save(s);
       this.log(`his Ship tap is waiting (${r.why}); trying again`);
-      if (tries === 1) this.d.relay(ending ? `${tap} The lane had begun landing it and sends nothing more to main for it. Whether it landed isn't known yet; you'll hear when it is. Nothing to tell him: his card says so.` :
+      if (tries === 1) this.d.relay(ending ? `${tap} Nothing more is sent to main for it. Whether it landed isn't known yet; you'll hear when it is. Nothing to tell him: his card says so.` :
         `${tap} It can't land yet (${r.why}), so the link keeps trying for up to 2 hours and lands it by itself; you'll hear when it settles. Nothing to tell him: his card says so.`);
       if (changed) await this.showLanding(msgId);
       return;
@@ -4368,7 +4366,7 @@ export class Link {
     if (r.ok && r.lane) {
       shown = `Shipped: it's in main as of ${clockTime(now, this.d.tz)}. Nothing installs from it.`;
       line = `${tap} The lane landed it: it's in main, on the version its checks passed. It installs nothing, so there's no Ship token and no Ship job to start.`;
-      m.shipping = { state: "landed", at: now, text: words, line: shown, edited: false };
+      m.shipping = { state: "landed", at: now, text: words, line: shown, edited: false, lane: true };
     } else if (r.ok) {
       const stopped = this.stopped().stopped, voided = this.voided(tapped), late = now - tapped >= LANDING_TRY_MS;
       const token = voided || late ? null : this.signFor(m.ship);
@@ -4381,7 +4379,7 @@ export class Link {
         : token
           ? ` Ship token: ${token} (good for 2 hours): start the Ship job now to install it, with that token in its text as it is.`
           : " The link has no Ship key, so there's no Ship token and the install run will be refused: tell him in one line that it's in main but installing is down, and log a Build item.");
-      m.shipping = { state: "landed", at: now, text: words, line: shown, edited: false, ...(token ? { pass: passId(token) } : {}) };
+      m.shipping = { state: "landed", at: now, text: words, line: shown, edited: false };
     } else if (r.stopped) {
       shown = "You tapped Ship, but Stop came before it landed, so nothing shipped.";
       line = `${tap} The link didn't land it: his Stop came first. Nothing changed in main, and there's no Ship token. Once nothing is stopped, ask again with a new Ship card.`;
@@ -4422,8 +4420,8 @@ export class Link {
 
   // Landings due another try: one that can't land yet, and one the link was cut off from
   // (a restart). Each try starts by reading main, so one that landed is settled as landed.
-  // A Stop since his tap ends it. Over 2 hours after his tap nothing is pushed any more:
-  // main alone says whether it landed. The tries go in line and the sweep doesn't wait
+  // A Stop since his tap ends it. Over 2 hours after his tap (or after a Stop, when the lane
+  // may have landed it) nothing is pushed any more: main alone says whether it landed. The tries go in line and the sweep doesn't wait
   // for them, so other cards keep moving while GitHub is slow.
   private async retryLandings(): Promise<void> {
     const now = this.d.now();
@@ -4440,13 +4438,14 @@ export class Link {
       if (sh.state !== "landing") continue;
       if (this.over(m)) { await this.settleLanding(id, STOPPED_FIRST); continue; }
       if ((sh.next ?? sh.at + LANDING_STALE_MS) > now) continue;
-      if (now - sh.at >= LANDING_TRY_MS) {
-        const ship = m.ship, why = sh.why;
+      const stop = this.voided(sh.at);
+      if (stop || now - sh.at >= LANDING_TRY_MS) {
+        const ship = m.ship, why = sh.why, lane = sh.lane;
         void this.queue(id, async () => {
           const inMain = this.d.landed ? await this.d.landed(ship).catch(() => null) : null;
           if (inMain) await this.settleLanding(id, { ok: true, already: true, ...(inMain === "lane" ? { lane: true } : {}) });
-          else if (inMain === false) await this.settleLanding(id, { ok: false, why: `it couldn't land within 2 hours of the tap${why ? `: ${why}` : ""}`, again: false });
-          else if (this.d.laneHas?.(ship)) await this.settleLanding(id, { ok: false, why: why ?? "it was landing", again: true, ending: true });
+          else if (inMain === false) await this.settleLanding(id, stop ? STOPPED_FIRST : { ok: false, why: `it couldn't land within 2 hours of the tap${why ? `: ${why}` : ""}`, again: false });
+          else if (lane) await this.settleLanding(id, { ok: false, why: why ?? "it was landing", again: true, ending: true });
         });                                          // can't tell: the next sweep looks again
         continue;
       }

@@ -380,9 +380,6 @@ async function fetchBoth(d: MergeDeps, l: Landing, withHead: boolean): Promise<L
 }
 const KEY_REFUSED = /permission denied \(publickey\)|denied to deploy key|ERROR: Repository not found/i;
 const HOST_KEY = /host key verification failed|remote host identification has changed/i;
-// A git call to GitHub that failed for want of GitHub (the network, a cut-off, its own error), not for what GitHub said no to.
-export const unreached = (r: Git): boolean => r.code !== 0 && (r.code !== 1 || /internal server error|service unavailable/i.test(`${r.out}\n${r.err}`))
-  && !KEY_REFUSED.test(r.err) && !HOST_KEY.test(r.err);
 const DEPLOY_KEY_REFUSED = "GitHub refused the link's deploy key, so shipping needs its key set up again";
 
 async function sha(d: MergeDeps, ref: string): Promise<string> {
@@ -902,8 +899,13 @@ export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
     if (pull.state !== "open") return no("the pull request was closed");
     if (String(pull.base?.ref ?? "") !== "main") return no("it isn't a pull request into main");
     if (String(pull.head?.repo?.full_name ?? "").toLowerCase() !== repo) return no("its branch isn't in this repository");
-    const tip = String(pull.head?.sha ?? "").toLowerCase();
-    if (tip !== l.head) return (l.candidate ? null : await putBackOwn(d, l, String(pull.head?.ref ?? ""), tip)) ?? no("its branch moved on since the card: it has newer commits");
+    const tip = String(pull.head?.sha ?? "").toLowerCase(), ref = String(pull.head?.ref ?? "");
+    if (tip !== l.head) {
+      // main first: the lane may have landed it, and no longer know (its record lost).
+      const had = !l.candidate && LANE_BRANCH.test(ref) ? await inMain(d, l.repo, l.head) : false;
+      if (had !== false) return had ? { ok: true, already: true } : no("GitHub didn't answer about main", true);
+      return (l.candidate ? null : await putBackOwn(d, l, ref, tip)) ?? no("its branch moved on since the card: it has newer commits");
+    }
     const runs = await headChecks(d, l.repo, l.head);
     if (runs === "missing") return no("GitHub doesn't have that commit");
     if (!runs) return no("GitHub didn't answer about its checks", true);

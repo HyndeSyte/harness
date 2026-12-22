@@ -130,7 +130,7 @@ test("a stuck change never holds the next; a review that no longer stands doesn'
   await g.look(11); g.S.checks = "success"; await g.look(1);
   expect([g.state(1).state, g.state(2).state, g.ref("main")]).toEqual(["handed back", "complete", g.state(2).candidate!]);
   for (const [i, review] of [false, null].entries()) {
-    g.S.review = review; g.join(); await g.look(); await g.look(6);
+    g.S.review = review; g.join(); await g.look(); await g.look(120);
     expect(g.state(3 + i)).toMatchObject({ state: "handed back", why: review === null ? "the lane's landing step took too long: its review can't be read" : "its review no longer stands" });
   }
   expect(g.join().why).toStartWith("it is parked: the lane handed it back 3 times (CI didn't start");
@@ -197,7 +197,7 @@ test("GitHub's reads used up is a wait, not the change's time, and told when it 
 
 test("an error counts against the state's time: handed back, or held and told, and the next goes on", async () => {
   const g = rig();
-  g.join(); g.join(2, g.other); g.S.boom = true; await g.look(); await g.look(10);
+  g.join(); g.join(2, g.other); g.S.boom = true; await g.look(); await g.look(120);
   expect(g.state()).toMatchObject({ state: "handed back", why: "an error in the link (Error: no memory)" });
   g.S.boom = false; g.S.checks = "running"; await g.look(); expect(g.state(2).state).toBe("checks");
   g.S.boom = true; await g.look(120); await g.look(10);
@@ -222,20 +222,18 @@ test("a missing version tag is tried until it goes, and told after a day; a line
   expect([g.ref("refs/tags/cain-0.31.5"), g.state().untagged, g.S.told.length]).toEqual([g.state().candidate!, undefined, 2]);
 }, 120_000);
 
-test("GitHub out of reach for a while is no part of the pushing or landing step's time; past 2 hours it is handed back", async () => {
-  const back = "the lane's landing step took too long: the link couldn't fetch it from GitHub (no route)";
-  for (const [state, out, ends] of [["pushing", { deaf: "ls-remote" }, ""], ["landing", { deaf: "fetch" }, ""], ["landing", { down: "/pulls/" }, ""], ["landing", { deaf: "ls-remote", slow: true }, ""], ["landing", { deaf: "fetch" }, back]] as const) {
+test("GitHub out of reach for a while hands nothing back, and the record gets a line when it changes, not one a look", async () => {
+  for (const [state, out] of [["pushing", { deaf: "ls-remote" }], ["landing", { deaf: "fetch" }], ["landing", { down: "/pulls/" }], ["landing", { deaf: "ls-remote", slow: true }]] as const) {
     const g = rig(), slow = "slow" in out;
     g.join();
     if (state === "landing" && !slow) { g.S.checks = "running"; await g.look(); g.S.checks = "success"; }
     if (slow) { g.S.slow = true; await g.look(); }                      // the push to main never arrived, and then GitHub went
     Object.assign(g.S, out, { slow: false }); await g.look(1);
     const lines = readFileSync(g.d.file, "utf8").length;
-    for (const min of [2, 2, 2, 2, 60]) { await g.look(min); expect([out, g.state().state]).toEqual([out, state]); }
-    if (!slow) expect(readFileSync(g.d.file, "utf8").length).toBe(lines);   // a line when it changes, not one a look
-    if (ends) await g.look(60);
+    for (const min of [2, 2, 2, 60]) { await g.look(min); expect([out, g.state().state]).toEqual([out, state]); }
+    if (!slow) expect(readFileSync(g.d.file, "utf8").length).toBe(lines);
     Object.assign(g.S, { deaf: "", down: false }); await g.look(2);
-    expect([out, g.state().state, g.state().why, g.ref("main")]).toEqual(ends ? [out, "handed back", ends, g.A] : [out, "complete", undefined, g.state().candidate!]);
+    expect([out, g.state().state, g.ref("main")]).toEqual([out, "complete", g.state().candidate!]);
   }
 }, 240_000);
 
