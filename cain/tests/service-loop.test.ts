@@ -23,7 +23,8 @@ ${FN}
 `;
 async function bash(script: string, ms = 20_000) {
   const p = Bun.spawn(["bash", "-c", script], { stdout: "pipe", stderr: "pipe", timeout: ms });
-  return { code: await p.exited, err: await new Response(p.stderr).text() };
+  const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  return { code, out, err };
 }
 
 describe("service_loop", () => {
@@ -82,10 +83,13 @@ sleep() { echo "$1" >> "${dir}/waits"; [ "$(wc -l < "${dir}/waits")" -lt 20 ] ||
     writeFileSync(join(dir, "mock.ts"), `globalThis.fetch = (async (u: unknown) => { require("node:fs").appendFileSync(${JSON.stringify(join(dir, "pings"))}, String(u) + "\\n"); return new Response("", { status: 200 }); }) as typeof fetch;\n`);
     const env = `export HEARTBEAT_URL=https://hc.example.com/ping/abc PROBE_PING_URL=https://hc.example.com/ping/def SECURITY_HEARTBEAT_STATE="${dir}/beat.json" SECURITY_KEYS="${dir}/keys.json" CAIN_DISCORD_ENV=/nowhere LINK_DEPLOY_KEY=/nowhere LINK_SHIP_KEY=/nowhere`;
     const loop = (name: string, cmd: string) => `( ${env}; service_loop "${name}" 10 timeout -s KILL 2 bun --preload "${dir}/mock.ts" ${cmd} ) &`;
-    const { code } = await bash(head(dir, `sleep() { n=$(( \${n:-0} + 1 )); [ $n -lt 3 ] || exit 0; }`)
+    const { code, out } = await bash(head(dir, `sleep() { n=$(( \${n:-0} + 1 )); [ $n -lt 3 ] || exit 0; }`)
       + `${loop("security watch", join(CAIN, "rootfs/opt/cain/security/main.ts") + " run")}\n${loop("probe", join(CAIN, "rootfs/opt/cain/probe/main.ts") + " loop")}\nwait\n`, 30_000);
     expect(code).toBe(0);
-    expect(lines(join(dir, "log")).filter((l) => l.includes("ended (exit 137)"))).toHaveLength(6);   // three starts each
+    // Three starts each, every one really up (its start line said) and ended by the kill before its hold was out.
+    expect(lines(join(dir, "log")).filter((l) => /^warn Cain's (security watch|probe) ended \(exit \d+\)/.test(l))).toHaveLength(6);
+    expect(out.split("\n").filter((l) => l.includes("[security] outside heartbeat on"))).toHaveLength(3);
+    expect(out.split("\n").filter((l) => l.includes("liveness every 5 minutes; its outside heartbeat on"))).toHaveLength(3);
     expect(lines(join(dir, "pings"))).toEqual([]);
     // The run script sets neither wait itself; a watch that stays up does ping (the stand-in proves it can).
     expect(RUN).not.toMatch(/SECURITY_FIRST_S|PROBE_FIRST_S/);
