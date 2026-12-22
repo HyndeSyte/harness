@@ -169,10 +169,10 @@ export function verify(raw: unknown, publicKeys: string): boolean {
 
 const str = (v: unknown): v is string => typeof v === "string";
 // A time a row needs to be drawn: any text Date.parse reads, the rule rows have always been kept by. The
-// stricter check (time.ts, instant: an offset, a real date and clock) is the In motion proof's, not this
-// one's: an item whose last move has no offset or an impossible date stays on the board as can't be checked
-// (model.ts, proofOf), never dropped and counted as hidden. The same holds for a waiting row's posted time:
-// dropping it would hide an ask he used to see.
+// stricter check (shared/instant.ts: an offset, a real date and clock) is the In motion proof's, not this
+// one's. An item's last move is not needed to draw it: whatever it says, the item stays on the board, and one
+// that can't be read is can't be checked (model.ts, proofOf), never dropped and counted as hidden. A waiting
+// row's posted time is held to this looser rule too: the stricter one would hide an ask he used to see.
 const isTime = (v: unknown): v is string => str(v) && !Number.isNaN(Date.parse(v));
 const MOVE_ORDER: Record<Move, number> = { you: 0, cain: 1, queued: 2, parked: 3 };
 
@@ -199,7 +199,7 @@ export function toBoard(raw: {
     if (
       !str(r.id) || !str(r.title) || !r.title.trim() || !str(r.status) || !str(r.done) ||
       (r.waits !== null && !str(r.waits)) || (r.asked !== null && !isTime(r.asked)) ||
-      !isTime(r.since) || !isTime(r.last_moved)
+      !isTime(r.since)
     ) {
       dropped++;
       continue;
@@ -214,7 +214,7 @@ export function toBoard(raw: {
       move: (MOVES as readonly unknown[]).includes(r.move) ? (r.move as Move) : "queued",
       asked: (r.asked as string | null) ?? null,
       since: r.since,
-      last_moved: r.last_moved,
+      last_moved: str(r.last_moved) ? r.last_moved : "",
       fresh: r.fresh !== false,
     });
   }
@@ -268,10 +268,11 @@ export function toBoard(raw: {
 }
 
 // The order the app shows items in: Your move, Cain's on it, Queued, Parked; within each, newest move
-// first; ties keep the snapshot's order.
+// first, one whose last move can't be read after those; ties keep the snapshot's order.
 export function sortItems(items: Item[]): Item[] {
+  const at = (iso: string) => (isTime(iso) ? Date.parse(iso) : -Infinity);
   return items
-    .map((t, i) => ({ t, i, at: Date.parse(t.last_moved) }))
+    .map((t, i) => ({ t, i, at: at(t.last_moved) }))
     .sort((a, b) => MOVE_ORDER[a.t.move] - MOVE_ORDER[b.t.move] || b.at - a.at || a.i - b.i)
     .map((x) => x.t);
 }

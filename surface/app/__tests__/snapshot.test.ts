@@ -6,7 +6,7 @@ import { canonical, hex, toBase64 } from "../../shared/canonical";
 import { SIGNED_FIELDS_V4 } from "../../shared/v4";
 import { SIGNED_FIELDS_V7 } from "../../shared/v7";
 import { makeFixture } from "../src/dev/fixture";
-import { movedLine, UNCHECKED, unchecked } from "../src/model";
+import { askLine, movedLine, NO_STEP, UNCHECKED, unchecked, whenLine } from "../src/model";
 import { check, loadSnapshot, signedBytesV4, sortItems, toBoard, verify, wellFormedV4 } from "../src/snapshot";
 
 // Version 4 is signed here with a throwaway key, in the canonical form the exporter uses
@@ -117,19 +117,22 @@ describe("the board", () => {
     expect(b.items.length).toBe(1);
     expect(b.hidden).toBe(6);
   });
-  // Third follow-ups, item 5: a time toBoard used to keep is kept. One without an offset or with an
-  // impossible date stays on the board and is can't be checked by the proof (time.ts, instant), never dropped
-  // and counted as hidden; only text no Date.parse reads is still left out, as before.
-  test("an item whose last move has no offset stays on the board as can't be checked", () => {
-    const at = (last_moved: string) => toBoard({ made_at: "2026-12-03T14:02:00.000Z", items: [{ ...base, move: "cain", last_moved }], themes: [] });
+  // An item is never dropped for its last move: one that isn't an instant, or can't be read at all, leaves it on
+  // the board as can't be checked, never counted as hidden.
+  test("an item whose last move can't be read stays on the board as can't be checked", () => {
+    const at = (last_moved: unknown) => toBoard({ made_at: "2026-12-03T14:02:00.000Z", items: [{ ...base, move: "cain", last_moved }], themes: [] });
     expect(at("2026-12-02T14:02:00.000Z").items.length).toBe(1);
     expect(at("2026-12-02T09:02:00.250-05:00").items.length).toBe(1);
-    for (const kept of ["2026-12-02T14:02:00", "2026-02-30T10:00:00Z"]) {
+    for (const kept of ["2026-12-02T14:02:00", "2026-02-30T10:00:00Z", "garbage", "2026-12-02T10:00:00+05:60"]) {
       const b = at(kept);
       expect([kept, b.items.length, b.hidden]).toEqual([kept, 1, 0]);
       expect([kept, unchecked(b).map((i) => i.id), movedLine(b, b.items[0])]).toEqual([kept, [base.id], UNCHECKED]);
     }
-    for (const bad of ["garbage", "2026-12-02T10:00:00+05:60"]) expect([bad, at(bad).hidden]).toEqual([bad, 1]);
+    for (const none of ["", null, 7]) expect([none, at(none).hidden, movedLine(at(none), at(none).items[0])]).toEqual([none, 0, NO_STEP]);
+    // His own item's lines say so too, never an age made from nothing.
+    const his = { ...at("garbage").items[0], asked: null };
+    expect(whenLine(his, new Date("2026-12-03T14:02:00.000Z"))).toMatch(/ · last move can't be checked$/);
+    expect(askLine(his, new Date("2026-12-03T14:02:00.000Z"))).toBe("Outdoors · last move can't be checked");
   });
   test("a waiting row whose posted time has no offset is kept", () => {
     const link = "https://discord.com/channels/@me/100000000000000001/200000000000000001";
@@ -152,6 +155,8 @@ describe("the board", () => {
     const it = (id: string, move: "you" | "cain" | "queued" | "parked", d: string) => ({ ...base, id, move, last_moved: at(d) });
     const sorted = sortItems([it("a", "parked", "3"), it("b", "cain", "1"), it("c", "you", "1"), it("d", "cain", "3"), it("e", "queued", "2"), it("f", "cain", "3")]);
     expect(sorted.map((x) => x.id)).toEqual(["c", "d", "f", "b", "e", "a"]);
+    const unread = (id: string) => ({ ...it(id, "cain", "1"), last_moved: "garbage" });
+    expect(sortItems([unread("x"), it("b", "cain", "1"), unread("y"), it("d", "cain", "3")]).map((x) => x.id)).toEqual(["d", "b", "x", "y"]);
   });
 });
 
