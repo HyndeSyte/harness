@@ -1013,7 +1013,7 @@ export const RATE_LIMITED = "too many at once: wait a minute and try again";
 const QUEUE_UNREADABLE = `the answer queue is unreadable; ${RECOVER}`;
 
 // The body's bytes, read no further than max: null when it is longer.
-async function readCapped(request: Request | Response, max: number): Promise<Uint8Array | null> {
+export async function readCapped(request: Request | Response, max: number): Promise<Uint8Array | null> {
   const length = Number(request.headers.get("content-length") || "0");
   if (length > max) return null;
   if (!request.body) return new Uint8Array(0);
@@ -1038,7 +1038,7 @@ async function readCapped(request: Request | Response, max: number): Promise<Uin
   }
   return out;
 }
-const parseJson = (bytes: Uint8Array): { value: unknown } | null => {
+export const parseJson = (bytes: Uint8Array): { value: unknown } | null => {
   try {
     return { value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) };
   } catch {

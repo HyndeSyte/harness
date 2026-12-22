@@ -1384,9 +1384,13 @@ nothing of it. It answers `{"v":1,"state":"off"}`, `{"v":1,"state":"unknown"}` o
   `outages: not counted: <word>`: `setup` (a value missing in the file), `read` (no 200 within 5 seconds),
   `shape` (an answer it can't read), `key` (the key can write), `names` (a check missing, or two of one name),
   `settings` (another period or grace, a schedule, or pings ignored after a pause), `paused`, `new` (never
-  pinged), `history` (the check was made again in the window), `status` (its status and its changes disagree).
-- **Its settings** are in the file: for each check its exact `name`, `periodS` and `graceS` (`name`,
-  `timeout` and `grace` in the service's own list, `GET /api/v3/checks/` with the project's read-only key),
+  pinged), `history` (the check was made again, a change is missing from its list, or it was already down when
+  counting began: then set a later `COUNT_FROM`), `status` (its status and its changes disagree).
+- **How far back it can see:** the service's API page says it stores every change of this month and the two full
+  months before it, so an empty list is a check that stayed up. It stores a pause as going down and doesn't say
+  which it was. The next ping ends a pause, so only one with no ping for 10 minutes can count.
+- **Its settings** are in the file: for each check its exact `name`, `id`, `periodS` and `graceS` (`name`,
+  the first 8 characters of `unique_key`, `timeout` and `grace` in the service's own list, `GET /api/v3/checks/` with the project's read-only key),
   and `COUNT_FROM`, a UTC time. The key reads one project, so both checks are in that project. Changing a
   value or a 10 minute rule once counting is on needs a new `COUNT_FROM`: `outages.test.ts` pins them together.
 

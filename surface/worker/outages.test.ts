@@ -1,7 +1,7 @@
 // The outage count (src/outages.ts): what is one outage, what is none, and each reason it refuses to count.
 // The service's answers have the shape its API page shows; every value is made up.
 import { describe, expect, test } from "bun:test";
-import { COUNT_FROM, countOutages, JOIN_MS, pickCheck, Refused, RULES, SHORTEST_MS, startOf, WINDOW_DAYS, type Rules } from "./src/outages";
+import { COUNT_FROM, countOutages, isOutages, JOIN_MS, pickCheck, Refused, RULES, SHORTEST_MS, startOf, WINDOW_DAYS, type Rules } from "./src/outages";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -11,9 +11,9 @@ const OLD = NOW - 50 * DAY;
 const iso = (ms: number) => new Date(ms).toISOString().replace(".000Z", "+00:00");
 
 const EXAMPLE: Rules = {
-  from: "2027-01-10T00:00:00Z",
-  app: { name: "example-app", periodS: 300, graceS: 600 },
-  parts: { name: "example-parts", periodS: 300, graceS: 1200 },
+  from: "2027-02-10T00:00:00Z",
+  app: { name: "example-app", id: "aaaaaaaa", periodS: 300, graceS: 600 },
+  parts: { name: "example-parts", id: "bbbbbbbb", periodS: 300, graceS: 1200 },
 };
 type Over = Record<string, unknown>;
 const check = (which: "app" | "parts", over: Over = {}): Over => ({
@@ -61,7 +61,7 @@ describe("what the count rests on", () => {
   });
   test("a missing or bad value, one name for both, or a start still ahead: refused", () => {
     for (const which of ["app", "parts"] as const)
-      for (const field of ["name", "periodS", "graceS"]) expect(count({}, { ...EXAMPLE, [which]: { ...EXAMPLE[which], [field]: null } })).toBe("setup");
+      for (const field of ["name", "id", "periodS", "graceS"]) expect(count({}, { ...EXAMPLE, [which]: { ...EXAMPLE[which], [field]: null } })).toBe("setup");
     for (const over of [{ from: "soon" }, { from: "" }, { from: iso(NOW + DAY) }, { parts: EXAMPLE.app }]) expect(count({}, { ...EXAMPLE, ...over })).toBe("setup");
   });
 });
@@ -99,14 +99,32 @@ describe("counting", () => {
   test("a late ping still counts as up; a pause the next ping ended in minutes is none", () => {
     expect(count({ checks: both({ status: "grace", last_ping: iso(NOW - 8 * MIN) }), app: [...out(DAY, 4), up(OLD)] })).toEqual(counted(0));
   });
-  test("the same changes in another order, twice over, or in the API's other shape: the same number", () => {
+  test("the same changes in another order, or in the API's other shape: the same number", () => {
     const list = [...out(DAY, 20), ...out(3 * DAY, 45), up(OLD)];
-    for (const app of [list, [...list].reverse(), [...list, ...list], { flips: list }]) expect(count({ app })).toEqual(counted(2));
+    for (const app of [list, [...list].reverse(), { flips: list }]) expect(count({ app })).toEqual(counted(2));
   });
-  test("down and up in the same second leaves it as it was", () => {
+  test("changes in the same second, in either order, are the ones that can have happened", () => {
     const t = NOW - DAY;
-    expect(count({ app: [up(t), down(t), up(OLD)] })).toEqual(counted(0));
-    expect(count({ app: [up(t + 5 * MIN), down(t), up(t), down(t - 5 * MIN), up(OLD)] })).toEqual(counted(1));
+    for (const pair of [[up(t), down(t)], [down(t), up(t)]]) {
+      expect(count({ app: [...pair, up(OLD)] })).toEqual(counted(0));
+      expect(count({ app: [up(t + 5 * MIN), ...pair, down(t - 5 * MIN), up(OLD)] })).toEqual(counted(1));
+      // It was down in that second too, so it joins what is 8 minutes to each side.
+      expect(count({ app: [...out(DAY - 8 * MIN, 20), ...pair, ...out(DAY + 28 * MIN, 20), up(OLD)] })).toEqual(counted(1));
+    }
+    expect(count({ app: [up(t + 20 * MIN), down(t), up(t), down(t), up(OLD)] })).toEqual(counted(1));
+  });
+  test("no change listed is a check that stayed up: the service stores every change of at least the window", () => {
+    // By its API page: this month and the two full months before it.
+    for (let day = 0; day < 4 * 366; day++) {
+      const now = new Date(NOW + day * DAY);
+      expect(now.getTime() - WINDOW_DAYS * DAY).toBeGreaterThanOrEqual(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 1));
+    }
+    expect(count({ app: { flips: [] } })).toEqual(counted(0));
+  });
+  test("a down change older than what is stored, over before the window: nothing in it is lost", () => {
+    const old: Rules = { ...EXAMPLE, from: iso(NOW - 200 * DAY) };
+    expect(count({ app: [...out(DAY, 60), up(OLD)] }, old)).toEqual(counted(1));
+    expect(count({ app: [...out(DAY, 60), up(NOW - 20 * DAY)] }, old)).toBe("history");
   });
 });
 
@@ -124,13 +142,34 @@ describe("refused, never a lower number", () => {
     expect(count({ checks: both({}, { status: "new", last_ping: null }) })).toBe("new");
     expect(count({ checks: both({ last_ping: null }) })).toBe("new");
     expect(count({ checks: both({ status: "started" }) })).toBe("shape");
+    expect(count({ checks: both({ status: ["down"] }) })).toBe("shape");
   });
   test("the status and the stored changes disagree", () => {
     expect(count({ app: [down(NOW - DAY), up(OLD)] })).toBe("status");
     expect(count({ checks: both({ status: "down", last_ping: iso(NOW - DAY) }), app: [up(NOW - HOUR), down(NOW - DAY), up(OLD)] })).toBe("status");
     expect(count({ checks: both({ status: "down" }) })).toBe("status");
   });
-  test("a check made again inside the window", () => {
+  test("a check made again under the same name, whatever its changes say", () => {
+    for (const app of [[], [up(OLD)], [...out(DAY, 60)]]) expect(count({ app, checks: both({ unique_key: "c".repeat(40) }) })).toBe("history");
+  });
+  test("a change missing between two the same way, and one listed twice", () => {
+    const t = NOW - DAY;
+    expect(count({ app: [up(t + 150 * MIN), down(t + 120 * MIN), down(t), up(OLD)] })).toBe("history");
+    expect(count({ app: [up(t + 60 * MIN), up(t), down(t - 20 * MIN), up(OLD)] })).toBe("history");
+    expect(count({ app: [...out(DAY, 20), ...out(DAY, 20), up(OLD)] })).toBe("history");
+    // Before counting began it is no matter: a check paused and reset while it was being set up.
+    expect(count({ app: [...out(DAY, 20), up(OLD), down(OLD - HOUR), down(OLD - 2 * HOUR)] })).toEqual(counted(1));
+  });
+  test("already down when counting began: it began under other rules", () => {
+    const from = Date.parse(EXAMPLE.from);
+    const late: Rules = { ...EXAMPLE, from: iso(NOW - 3 * DAY) };
+    expect(count({ app: [up(NOW - 2 * DAY), down(NOW - 4 * DAY), up(OLD)] }, late)).toBe("history");
+    expect(count({ checks: both({ status: "down" }), app: [down(NOW - 4 * DAY), up(OLD)] }, late)).toBe("history");
+    expect(count({ checks: both({ status: "down", last_ping: iso(NOW - 4 * DAY) }) }, late)).toBe("history");
+    // Once that is out of the 30 days, the count is whole again.
+    expect(count({ app: [...out(DAY, 60), up(from + HOUR), down(from - HOUR), up(OLD)] })).toEqual(counted(1));
+  });
+  test("a history that begins by coming up inside the window", () => {
     expect(count({ app: [up(NOW - 5 * DAY)] })).toBe("history");
     expect(count({ parts: [...out(DAY, 60), up(NOW - 5 * DAY)] })).toBe("history");
   });
@@ -139,7 +178,14 @@ describe("refused, never a lower number", () => {
   });
   test("an answer of another shape", () => {
     for (const checks of [null, "x", [], { checks: {} }, { checks: [1] }, both({ unique_key: "../x" }), both({ last_ping: "today" })]) expect(count({ checks })).toBe("shape");
-    for (const app of [null, "x", { flips: {} }, [1], [{ timestamp: "yesterday", up: 1 }], [{ timestamp: iso(OLD), up: true }], [{ timestamp: iso(OLD) }], [down(NOW + HOUR)]])
+    for (const app of [null, "x", { flips: {} }, { flips: [up(OLD)], next: "page 2" }, [1], [{ timestamp: "yesterday", up: 1 }], [{ timestamp: iso(OLD), up: true }], [{ timestamp: iso(OLD) }], [down(NOW + HOUR)]])
       expect([app, count({ app })]).toEqual([app, "shape"]);
   });
+});
+
+test("isOutages: the three answers exactly, and nothing else", () => {
+  const good = counted(3, true);
+  for (const v of [{ v: 1, state: "off" }, { v: 1, state: "unknown" }, good, counted(0, false, 0)]) expect(isOutages(v)).toBe(true);
+  for (const v of [null, [], "off", { v: 2, state: "off" }, { v: 1, state: "fine" }, { v: 1, state: "off", days: 1 }, { v: 1, state: "counted" }, { ...good, more: 1 }, { ...good, count: "3" },
+    { ...good, count: -1 }, { ...good, count: 1.5 }, { ...good, days: 31 }, { ...good, open: 1 }, { ...good, count: 0 }]) expect([v, isOutages(v)]).toEqual([v, false]);
 });

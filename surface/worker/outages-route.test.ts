@@ -6,7 +6,7 @@ import type { Rules } from "./src/outages";
 import { CACHE_CONTROL, createWorker, MAX_BYTES, OUTAGES_API as API, OUTAGES_KEEP_MS, OUTAGES_KEEP_UNKNOWN_MS, type Env } from "./src/worker";
 
 const NOW = Date.parse("2027-03-20T12:00:00Z");
-const EXAMPLE: Rules = { from: "2027-01-10T00:00:00Z", app: { name: "one", periodS: 300, graceS: 600 }, parts: { name: "two", periodS: 300, graceS: 1200 } };
+const EXAMPLE: Rules = { from: "2027-01-10T00:00:00Z", app: { name: "one", id: "aaaaaaaa", periodS: 300, graceS: 600 }, parts: { name: "two", id: "bbbbbbbb", periodS: 300, graceS: 1200 } };
 const KEYS = ["a".repeat(40), "b".repeat(40)];
 const CHECKS = [EXAMPLE.app, EXAMPLE.parts].map((c, i) => ({ name: c.name, timeout: c.periodS, grace: c.graceS, status: "up", last_ping: "2027-03-20T11:59:00+00:00", manual_resume: false, unique_key: KEYS[i] }));
 const FLIPS = KEYS.map((k) => `${API}${k}/flips/`);

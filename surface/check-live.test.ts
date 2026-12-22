@@ -187,12 +187,17 @@ describe("the after-deploy check", () => {
   });
 
   test("the outage count: the Worker's own answer, whichever of the three; Pages' page or another shape fails", async () => {
-    for (const state of ["off", "unknown", "counted"]) {
-      const lines = await checkLive(S, cloudflare({ [`owner ${OUTAGES}`]: () => outages({ v: 1, state }) }).f, noWait);
+    for (const [state, more] of [["off", {}], ["unknown", {}], ["counted", { days: 30, count: 3, open: false }]] as const) {
+      const lines = await checkLive(S, cloudflare({ [`owner ${OUTAGES}`]: () => outages({ v: 1, state, ...more }) }).f, noWait);
       expect(lines.find((l) => l.text.startsWith(`GET ${OUTAGES} as the owner`))).toEqual({ ok: true, text: `GET ${OUTAGES} as the owner: ${state}` });
     }
-    for (const make of [() => new Response("<html>"), () => outages({ v: 1, state: "fine" }), () => outages({ error: "x" }, 503), () => Response.json({ v: 1, state: "off" })])
+    for (const make of [() => new Response("<html>"), () => outages({ v: 1, state: "fine" }), () => outages({ v: 1, state: "counted", days: 30, count: "3", open: false }), () => outages({ v: 1, state: "off", note: "x" }), () => outages({ error: "x" }, 503), () => Response.json({ v: 1, state: "off" })])
       expect((await failures({ [`owner ${OUTAGES}`]: make }))[0]).toMatch(/not one of the Worker's three answers/);
+    // A page without end is not read to its end.
+    let sent = 0;
+    const endless = () => new Response(new ReadableStream({ pull: (c) => (++sent > 50 ? c.close() : c.enqueue(new Uint8Array(1024).fill(32))) }), { headers: { "cache-control": "private, no-store" } });
+    expect((await failures({ [`owner ${OUTAGES}`]: endless }))[0]).toMatch(/not one of the Worker's three answers/);
+    expect(sent).toBeLessThan(10);
   });
 
   test("workers.dev must answer, and never as the Worker", async () => {

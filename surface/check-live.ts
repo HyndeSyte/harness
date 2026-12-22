@@ -30,6 +30,9 @@
 //   SURFACE_APP_ACCESS_APP_ID, SURFACE_INGEST_ACCESS_APP_ID, SURFACE_EXPORTER_SERVICE_TOKEN_ID,
 //   SURFACE_WORKERS_SUBDOMAIN, SURFACE_PAGES_PROJECT, SURFACE_CHECK_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
 
+import { isOutages } from "./worker/src/outages";
+import { parseJson, readCapped } from "./worker/src/worker";
+
 export const ROLLBACK =
   "Cloudflare's dashboard rollback (Workers and Pages: the deployment's Rollback) restores the last good deployment.";
 export const WORKER = "surface-snapshot";
@@ -251,10 +254,11 @@ export async function digestProblem(res: Response | null): Promise<string | null
 
 // The owner's GET /outages: which of its three answers the Worker gives, or what is wrong. "unknown" is no
 // fault of the deploy: the Worker's log says why it can't count.
+const OUTAGES_MAX = 1024;
 export async function outagesState(res: Response | null): Promise<{ state: string } | { problem: string }> {
-  const text = (await res?.text().catch(() => "")) ?? "";
-  const state = /^\{"v":1,"state":"(off|unknown|counted)"[,}]/.exec(text)?.[1];
-  if (res?.status === 200 && state && /private, no-store/.test(res.headers.get("cache-control") ?? "")) return { state };
+  const bytes = res && (await readCapped(res, OUTAGES_MAX).catch(() => null));
+  const answer = bytes && parseJson(bytes)?.value;
+  if (res?.status === 200 && isOutages(answer) && /private, no-store/.test(res.headers.get("cache-control") ?? "")) return { state: answer.state };
   return { problem: `${res ? res.status : "no answer"}, not one of the Worker's three answers (does its route take /outages?)` };
 }
 

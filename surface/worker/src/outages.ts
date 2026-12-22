@@ -9,6 +9,7 @@ const DAY = 24 * 60 * MIN;
 
 export interface CheckRule {
   name: string | null; // the check's exact name on the service (this file is public: a plain name)
+  id: string | null; // the first 8 characters of its "unique_key": a check made again under the name has another
   periodS: number | null; // its period in seconds ("timeout" in the service's API)
   graceS: number | null; // its grace in seconds
 }
@@ -17,21 +18,28 @@ export interface Rules {
   app: CheckRule;
   parts: CheckRule;
 }
-// What the live checks are set to, copied exactly. While a value is null nothing is counted.
+// What the live checks are set to, copied exactly once both have been pinged. While a value is null nothing is counted.
 // COUNT_FROM: when counting starts, a UTC time like 2027-01-31T00:00:00Z; blank is off. Changing a check here
 // or one of the three rules below needs a new time, so the line never mixes two rules (outages.test.ts).
 export const COUNT_FROM = "";
 export const RULES: Rules = {
   from: COUNT_FROM,
-  app: { name: null, periodS: null, graceS: null },
-  parts: { name: null, periodS: null, graceS: null },
+  app: { name: null, id: null, periodS: null, graceS: null },
+  parts: { name: null, id: null, periodS: null, graceS: null },
 };
-export const WINDOW_DAYS = 30;
+export const WINDOW_DAYS = 30; // at most what the service surely stores (spansOf)
 export const JOIN_MS = 10 * MIN; // down times less than this apart are one outage
 export const SHORTEST_MS = 10 * MIN; // a shorter outage is not counted
 const SKEW_MS = MIN; // how far the service's clock may be ahead
 
 export type Outages = { v: 1; state: "off" | "unknown" } | { v: 1; state: "counted"; days: number; count: number; open: boolean };
+// Whether a value is one of the three answers, and nothing more.
+export function isOutages(v: unknown): v is Outages {
+  if (!isObject(v) || v.v !== 1) return false;
+  const whole = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
+  if (v.state !== "counted") return (v.state === "off" || v.state === "unknown") && Object.keys(v).length === 2;
+  return Object.keys(v).length === 5 && whole(v.days) && Number(v.days) <= WINDOW_DAYS && whole(v.count) && typeof v.open === "boolean" && !(v.open && v.count === 0);
+}
 
 // Why it can't count, the one word the Worker logs.
 export type Why = "setup" | "read" | "shape" | "key" | "names" | "settings" | "paused" | "new" | "history" | "status";
@@ -50,7 +58,7 @@ const timeOf = (v: unknown): number => (typeof v === "string" && UTC.test(v) ? D
 
 // When counting starts. Refused while a value is missing.
 export function startOf({ from, app, parts }: Rules, now: number): number {
-  const whole = [app, parts].every((c) => c.name && [c.periodS, c.graceS].every((n) => Number.isSafeInteger(n) && Number(n) > 0));
+  const whole = [app, parts].every((c) => c.name && /^[0-9a-f]{8}$/.test(c.id ?? "") && [c.periodS, c.graceS].every((n) => Number.isSafeInteger(n) && Number(n) > 0));
   const start = timeOf(from.trim());
   return whole && app.name !== parts.name && start <= now ? start : refuse("setup");
 }
@@ -61,7 +69,7 @@ export interface Check {
   deadline: number; // when it goes down without another ping
 }
 // One of the two checks out of the service's list, exactly as expected.
-export function pickCheck({ name, periodS, graceS }: CheckRule, answer: unknown): Check {
+export function pickCheck({ name, id, periodS, graceS }: CheckRule, answer: unknown): Check {
   if (!isObject(answer) || !Array.isArray(answer.checks)) refuse("shape");
   const checks = (answer.checks as unknown[]).map((c) => (isObject(c) ? c : refuse("shape")));
   // Only a key that can write is shown these.
@@ -74,36 +82,49 @@ export function pickCheck({ name, periodS, graceS }: CheckRule, answer: unknown)
   if (c.status === "paused") refuse("paused");
   if (c.status === "new" || c.last_ping === null) refuse("new");
   const pinged = timeOf(c.last_ping);
+  const states: unknown[] = ["up", "grace", "down"];
   // "grace" is a ping a little late: still up.
-  if (!["up", "grace", "down"].includes(String(c.status)) || !Number.isFinite(pinged)) refuse("shape");
+  if (!states.includes(c.status) || !Number.isFinite(pinged)) refuse("shape");
   if (typeof c.unique_key !== "string" || !/^[0-9a-f]{40}$/.test(c.unique_key)) refuse("shape");
+  // Made again: its past is gone.
+  if (!c.unique_key.startsWith(String(id))) refuse("history");
   return { key: c.unique_key, down: c.status === "down", deadline: pinged + (Number(periodS) + Number(graceS)) * 1000 };
 }
 
 type Span = { start: number; end: number; open: boolean };
-// One check's down times, from its stored changes in any order. The service's API page shows them as a bare
-// list, its source code as {"flips": [...]}: both are read. A pause is stored as going down.
-function spansOf(check: Check, answer: unknown, since: number, now: number): Span[] {
-  const list = isObject(answer) ? answer.flips : answer;
+// One check's down times since counting began, from its stored changes in any order.
+//
+// How far back the answer goes, by the service's API page: asked with no time filter it is every stored
+// change, and the current month and the two full months before it are stored. That always covers the window
+// (outages.test.ts), and pickCheck has proven it is the check COUNT_FROM was set for, so a change that isn't
+// listed did not happen. The page shows a bare list, the service's source {"flips": [...]}: both are read, and
+// anything beside the list (a next page, say) is refused.
+//
+// The source stores a pause as going down, and nothing in the answer tells the two apart. The next ping ends a
+// pause and home pings every 5 minutes, so one that lasts 10 minutes is a time nothing was heard from home.
+function spansOf(check: Check, answer: unknown, from: number, since: number, now: number): Span[] {
+  const list = isObject(answer) && Object.keys(answer).length === 1 ? answer.flips : answer;
   if (!Array.isArray(list)) refuse("shape");
-  const at = new Map<number, Set<unknown>>();
-  for (const c of list as unknown[]) {
+  const changes = (list as unknown[]).map((c) => {
     if (!isObject(c) || (c.up !== 0 && c.up !== 1)) refuse("shape");
     const t = timeOf(c.timestamp);
-    if (!(t <= now + SKEW_MS)) refuse("shape");
-    at.set(t, (at.get(t) ?? new Set()).add(c.up));
-  }
-  const changes = [...at].sort((a, b) => a[0] - b[0]);
-  // A history that begins inside the window by coming up: the check was made again, and its past is gone.
-  if (changes.length && changes[0][0] > since && changes[0][1].has(1)) refuse("history");
+    return t <= now + SKEW_MS ? { t, up: c.up === 1 } : refuse("shape");
+  });
+  changes.sort((a, b) => a.t - b.t || Number(b.up) - Number(a.up));
+  const before = changes.filter((c) => c.t <= from).at(-1);
+  const after = changes.filter((c) => c.t > from);
   const spans: Span[] = [];
-  let start: number | null = null;
-  let lastUp = -Infinity;
-  for (const [t, ups] of changes) {
-    if (ups.has(1)) lastUp = t;
-    if (ups.size === 2) continue; // there and back in one second: as it was before
-    if (ups.has(0)) start ??= t;
-    else if (start !== null) {
+  // Down already when counting began, or down since before the oldest change still stored: no known start.
+  let start: number | null = (before ? before.up : !after[0]?.up) ? null : -Infinity;
+  for (let i = 0; i < after.length; i++) {
+    // Two in one second are listed to the second only: the one that is a change came first.
+    if (after[i].up === (start === null) && after[i + 1]?.t === after[i].t) [after[i], after[i + 1]] = [after[i + 1], after[i]];
+    const { t, up } = after[i];
+    // Twice the same way: a change between them is missing (or a paused check was reset).
+    if (up === (start === null)) refuse("history");
+    if (start === null) start = t;
+    else {
+      if (start === -Infinity && t > since) refuse("history");
       spans.push({ start, end: t, open: false });
       start = null;
     }
@@ -112,22 +133,24 @@ function spansOf(check: Check, answer: unknown, since: number, now: number): Spa
   if (start === null) {
     // Down with no stored change yet: down since the ping it missed.
     start = check.deadline;
-    if (start < lastUp || start > now + SKEW_MS) refuse("status");
+    if (start < (changes.at(-1)?.t ?? -Infinity) || start > now + SKEW_MS) refuse("status");
   }
-  return [...spans, { start, end: now, open: true }];
+  return start > from ? [...spans, { start, end: now, open: true }] : refuse("history");
 }
 
 // The count, from each check and the service's answer with its changes.
 export function countOutages(from: number, checks: [Check, unknown][], now: number): Outages {
   const since = Math.max(from, now - WINDOW_DAYS * DAY);
   const outages: Span[] = [];
-  for (const s of checks.flatMap(([c, changes]) => spansOf(c, changes, since, now)).sort((a, b) => a.start - b.start)) {
+  for (const s of checks.flatMap(([c, changes]) => spansOf(c, changes, from, since, now)).sort((a, b) => a.start - b.start)) {
     const last = outages.at(-1);
     if (last && s.start - last.end < JOIN_MS) {
       last.end = Math.max(last.end, s.end);
       last.open ||= s.open;
     } else outages.push(s);
   }
+  // An outage that began before the 30 days and reached into them counts, whole: home was down in them. One
+  // that began before counting did is refused above, since it began under other rules.
   const counted = outages.filter((s) => s.end - s.start >= SHORTEST_MS && s.end > since);
   return { v: 1, state: "counted", days: Math.floor((now - since) / DAY), count: counted.length, open: counted.some((s) => s.open) };
 }
