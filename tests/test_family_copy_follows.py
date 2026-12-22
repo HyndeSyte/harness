@@ -1,4 +1,4 @@
-"""Harness 0.29.1: the copy he asked for on Family follows a move or removal of its Gmail event, or he is told it stays.
+"""Harness 0.29.2: the copy he asked for on Family follows a move or removal of its Gmail event, or he is told it stays.
 
 Through Cain's handover, against fake calendars. All names invented.
 """

@@ -123,7 +123,7 @@ CAIN_BUILDS_CHANGES = ("\nCalendar changes are not yours to make or propose: Cai
                        "hands it to the controller himself. If he asks to add, move or take off an event, or to set "
                        "what an event means, reply no_action with the reason \"a calendar change for Cain to hand "
                        "over\".\n")
-# 0.29.1: what a change says of the event's Family copy.
+# 0.29.2: what a change says of the event's Family copy.
 FAMILY_KIND = ("\nOne more use of kind, always given on a gmail move or remove, for each event on its own: family_goes, its "
                "Family copy changes too (\"take PT off Friday\"), unless his words say the copy should stay or that only "
                "the Gmail one changes: then family_stays (\"only move the Gmail one\").")

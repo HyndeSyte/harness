@@ -85,7 +85,7 @@ class Gmail(FakeGmail):
 
 class Morning:
     """Cain's handover, his Discord DM, both calendars, and Harness's own copies and blocks."""
-    cain_answers = True            # 0.29.1: Cain says of each Gmail move or removal that its Family copy goes along
+    cain_answers = True            # 0.29.2: Cain says of each Gmail move or removal that its Family copy goes along
 
     def __init__(self, ledger, tmp_path, clock):
         clock.t = NOW
@@ -223,7 +223,7 @@ class Morning:
 
     # -- what he sees, and what's on the calendars -----------------------------------------------
     def seen(self):
-        """Every card Cain showed him, as he reads it: Discord's bold and escapes taken out. 0.29.1: the
+        """Every card Cain showed him, as he reads it: Discord's bold and escapes taken out. 0.29.2: the
         copy's title in a line is read as "(Gmail and Family)", which the tests before it look for."""
         return [re.sub(r"\\(.)", r"\1", re.sub(r"(?<!\\)\*+", "", self.link.cards[cid]["text"]))
                 .replace(BOTH, "(Gmail and Family)") for cid in sorted(self.link.cards)]

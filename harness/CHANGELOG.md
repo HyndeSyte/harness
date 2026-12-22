@@ -1,11 +1,16 @@
 # Changelog
 
-## 0.29.1
+## 0.29.2
 
 - **The Family copy moves with your event.** When you ask to move or take off an event on your Gmail calendar, a copy you had asked Harness to put on Family now moves or comes off in the same change, and the undo puts both back. It needs one clear match on Family: at exactly the same start and end, with the same title, or with your name first and a telling word in common ("Session with Dr. Reed" and "Alex - Reed session"). Words like session, call or doctor don't count. The card and the answer name every Family event they change, by its title.
 - **If a copy stays behind, you're told why.** When it could be more than one event, doesn't clearly match, starts with another name, repeats or wasn't added by Harness, or when Family or an earlier change's record couldn't be read, nothing on Family changes and the answer says so. A second copy at another time is named, with its time. Ending a repeating event leaves Family alone and names the copies there.
 - **Off Gmail, still on Family.** Say "take it off Gmail and leave it on Family" or "only move the Gmail one", or ask for it on Family and off Gmail in one message, and the Family one stays, each event judged on its own. A copy Harness makes by itself follows its Gmail event, so it can't stay alone: then nothing changes and you're told.
 - **A copy left behind isn't forgotten.** If Gmail changed and Family didn't, you hear it right away. Later changes to that event keep saying so until the copy is back in step or gone.
+
+## 0.29.1
+
+- **Drive blocks fit your day better.** A drive block no longer covers something you have at home, or runs into your next stop. When there isn't time to go home between two stops, the whole time between them shows busy, not just the drive. If you have things at home too close together to make the drive, the driving time between them shows busy too. And when a school pickup falls during something you're at at the school, the drive home shows after that ends, not over it.
+- The connection that reads your Gmail now checks that it is really talking to Google.
 
 ## 0.29.0
 

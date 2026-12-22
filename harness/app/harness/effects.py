@@ -233,7 +233,7 @@ def _change_time(text: str, *, day_ok: bool = False) -> bool:
         and _YEARS[0] <= when.year <= _YEARS[1]
 
 
-# 0.29.1: whether the Family copy stays when its Gmail event changes. On end_series too, which leaves Family alone: it
+# 0.29.2: whether the Family copy stays when its Gmail event changes. On end_series too, which leaves Family alone: it
 # may be taken as a removal of one day (calendar_change.scope_guard).
 FAMILY_KINDS, FAMILY_OPS = ("family_stays", "family_goes"), ("move", "remove", "end_series")
 

@@ -453,7 +453,7 @@ _FILLER = frozenset({"the", "a", "an", "my", "our", "his", "her", "their", "its"
                      "tomorrow", "tonight", "morning", "afternoon", "evening", "appointment", "event", "on",
                      "at", "in", "for", "with", "of", "to", "and", "from", "monday", "tuesday", "wednesday",
                      "thursday", "friday", "saturday", "sunday", "next", "session", "visit", "s"})
-# 0.29.1: words that say what kind of event it is, not which one: two titles sharing only these aren't one event (_kin).
+# 0.29.2: words that say what kind of event it is, not which one: two titles sharing only these aren't one event (_kin).
 _KIND_WORDS = frozenset({"meeting", "call", "phone", "video", "virtual", "online", "telehealth", "doctor", "follow"})
 # A clock time in his words ("the 8:00 drop-off", "PT at 11:30am"): which one, not what it's called.
 _CLOCK = re.compile(r"(?i)(?<![\w:+-])(\d{1,2})(?::([0-5]\d))?\s*([ap])\.?\s*m\.?(?![\w])"
@@ -822,7 +822,7 @@ def clip(text: str, limit: int = SUMMARY_MAX) -> str:
     return render.clip(text, limit)
 
 
-# 0.29.1: where a part's line says it happens, at its end: "(Gmail)", "(Family)", "(Gmail, and “Alex - PT” on Family)".
+# 0.29.2: where a part's line says it happens, at its end: "(Gmail)", "(Family)", "(Gmail, and “Alex - PT” on Family)".
 _WHERE = re.compile(r" \((Gmail and Family|Gmail|Family)(?:, and (\u201c.*\u201d) on Family)?\)$")
 
 
@@ -1300,7 +1300,7 @@ class Refuse(scrub.OwnerRefusal):
 
 
 class Unsaid(Refuse):
-    """0.29.1: a change touches a Family copy without saying whether it should: told to Cain alone."""
+    """0.29.2: a change touches a Family copy without saying whether it should: told to Cain alone."""
 
 
 class Unclear(Refuse):
@@ -1578,7 +1578,7 @@ class Part:
     found: Any = None
     # 0.25.0: a removal of school-run blocks by a rule (remove_runs): how many blocks in its days the rule keeps.
     kept: int = 0
-    # 0.29.1: what on Family may be its copy and stays: (the words, the UIDs meant) for each (_asked_copy)
+    # 0.29.2: what on Family may be its copy and stays: (the words, the UIDs meant) for each (_asked_copy)
     left: list = field(default_factory=list)
 
 
@@ -1614,7 +1614,7 @@ class CalendarChange:
                  address: Callable[[], str | None], tz: str, sleep: Callable[[float], None] = time.sleep,
                  name: Callable[[], str] = lambda: ""):
         self.ledger = ledger
-        self.name = name                   # 0.29.1: his first name, as a copy's title carries it ("Name - Title")
+        self.name = name                   # 0.29.2: his first name, as a copy's title carries it ("Name - Title")
         self.sleep = sleep                 # the pause before a read back is read once more
         self.client = client               # caldav.FamilyCalDav
         self.google = google               # google_cal.GoogleCalendar, or None
@@ -1780,7 +1780,7 @@ class CalendarChange:
             if p.loose:
                 lines.append(p.loose)
         summary, dated = self._summary(parts)
-        left = list(dict.fromkeys(_safe(x[0]) for p in parts for x in p.left))     # 0.29.1: what stays on Family
+        left = list(dict.fromkeys(_safe(x[0]) for p in parts for x in p.left))     # 0.29.2: what stays on Family
         lines, summary = lines + left, summary + left
         return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose],
                        summary, dated, self._runs_listed(parts), dict(settle or {}))
@@ -1897,7 +1897,7 @@ class CalendarChange:
             return clip(f"\u26a0 {render.escape(when)} not changed: {why}.", SET_LINE_MAX)
         if len(parts) == 1 and (len(days) <= 1 or c.get("op") not in ("move", "remove", "add")):
             line = first.already or (first.done if past else first.will)
-            m = _WHERE.search(line)            # 0.29.1: what it changes on Family is never cut off the line
+            m = _WHERE.search(line)            # 0.29.2: what it changes on Family is never cut off the line
             return clip(line[:m.start()]) + m[0] if m else clip(line)
         cals, own = {}, {}
         for part in parts:
@@ -5714,7 +5714,7 @@ class CalendarChange:
         self._forcing = bool(self.ledger.get_meta(f"calendar_change_force:{pid}"))
         skip = self._skip_now(pid) if run else set()
         self._skipping = skip
-        # 0.29.1: what this request puts on Family (_asked_copy), and the copies it touches without saying so.
+        # 0.29.2: what this request puts on Family (_asked_copy), and the copies it touches without saying so.
         self._unsaid, own, self._answer = [], set(), self._answers(pid)
         self._adds = [c for c in params["changes"] if c["calendar"] == "family" and c["op"] in ("add", "add_series")]
         # 0.25.0: a removal of school runs by a rule takes off, at the run, only the blocks its card named: one the
@@ -5761,7 +5761,7 @@ class CalendarChange:
                 if same is None:
                     parts.append(part)
                 elif same.key[1] == part.key[1] and (same.key[0] < part.key[0] or part.key[0] < same.key[0]):
-                    # 0.29.1: the event and its copy, each named for the same thing: once, as the pair.
+                    # 0.29.2: the event and its copy, each named for the same thing: once, as the pair.
                     if same.key[0] < part.key[0]:
                         parts[next(i for i, x in enumerate(parts) if x is same)] = part
                 elif same.key != part.key:
@@ -5791,7 +5791,7 @@ class CalendarChange:
         for part, key in zip(parts, sets):
             if part.exception in ("moved", "edited") and key is not None and sets.count(key) > 1:
                 self._keep_out(part)
-        # 0.29.1: a Family event he named himself in the same request is changed by its own part: no word that it stays.
+        # 0.29.2: a Family event he named himself in the same request is changed by its own part: no word that it stays.
         named = {x[1] for part in parts for x in (part.key[0] if part.key else ()) if x[0] == "family"}
         for part in parts:
             part.left = [x for x in part.left if not x[1] or not x[1] <= named]
@@ -6884,7 +6884,7 @@ class CalendarChange:
         return gmail, family
 
     def _kin(self, title: str, f: Found) -> str:
-        """0.29.1: is a Family event, by title, a Gmail event's copy? "copy": the same title, his name first or not, or
+        """0.29.2: is a Family event, by title, a Gmail event's copy? "copy": the same title, his name first or not, or
         one he asked for as "<his name> - ..." sharing a word that says which event ("Session with Dr. Reed", "Alex -
         Reed session"). "his": one he asked for, his name first, no such word. "other": the same title, but another
         name (or anything else) first, as "Robin - PT". "": not his, like a child's event."""
@@ -6905,7 +6905,7 @@ class CalendarChange:
         return f"{' and '.join(names)} on Family {'stay as they are' if names[1:] else 'stays as it is'}"
 
     def _asked_copy(self, g: Found, pool: list[Found], unread: bool, c: dict) -> list[tuple]:
-        """0.29.1: a copy he asked this App to put on Family ("hm-") goes with the Gmail event he moves or takes off,
+        """0.29.2: a copy he asked this App to put on Family ("hm-") goes with the Gmail event he moves or takes off,
         in the same part (g.copies), only when this very read leaves one answer: one event there with a copy's title
         (_kin) at exactly the Gmail event's start and end, no other Gmail event then, neither one repeating, and no
         earlier change that tied it to another event or left another copy behind (_ties). Anything less is left alone
@@ -6989,7 +6989,7 @@ class CalendarChange:
         return [(f"{self._stay(here)}: {why}.", {x.series for x in here})] + out
 
     def _answers(self, pid: str) -> str:
-        """0.29.1: how a change that touches a Family copy without saying whether it should is taken. "ask": Cain built
+        """0.29.2: how a change that touches a Family copy without saying whether it should is taken. "ask": Cain built
         it and is asked. "old": he built it before he was ever asked (no job_ask_family), so it runs as it would have
         then. "": anything else; its card names the copy, and his tap is the answer."""
         row = self.ledger.db.execute("SELECT job_id FROM proposals WHERE id=?", (pid,)).fetchone()
@@ -7008,7 +7008,7 @@ class CalendarChange:
             return "failed"
 
     def _ties(self, ident: str) -> tuple[set[tuple[str, str, str]], bool]:
-        """0.29.1: (Gmail event id, Family UID, its address) for each asked-for copy a change took with its Gmail
+        """0.29.2: (Gmail event id, Family UID, its address) for each asked-for copy a change took with its Gmail
         event, from the changes' own records naming `ident` (either id): kept before the first write (_execute), never
         deleted, whatever came of the change or its Undo. And whether one of those records can't be read."""
         out, lost = set(), False
@@ -7026,7 +7026,7 @@ class CalendarChange:
         return out, lost
 
     def _series_left(self, titles: list[str], days: list[date]) -> list[tuple]:
-        """0.29.1: ending a Gmail series never touches Family; what may be its copy there is named as staying."""
+        """0.29.2: ending a Gmail series never touches Family; what may be its copy there is named as staying."""
         if not self._readable("family"):
             return []
         try:
@@ -7389,7 +7389,7 @@ class CalendarChange:
         if f.block:
             return ""
         if f.calendar == "gmail":
-            # 0.29.1: every Family event it changes, by its own title: what he taps, and what he's told, says so.
+            # 0.29.2: every Family event it changes, by its own title: what he taps, and what he's told, says so.
             return _both([_quoted(x.title) for x in f.copies] if copies else [])
         return " (Family)"
 
@@ -7470,7 +7470,7 @@ class CalendarChange:
         except Unclear as why:
             _which(why, op)
             raise
-        # 0.29.1: a change he names on Gmail takes along the copy he asked for on Family; one named on Family doesn't.
+        # 0.29.2: a change he names on Gmail takes along the copy he asked for on Family; one named on Family doesn't.
         blind = "Family" in unread or bool(unreadable)
         if op == "remove":
             left = {id(f): self._asked_copy(f, first + rest, blind, c) for f in chosen
@@ -8812,7 +8812,7 @@ class CalendarChange:
         step = self._family_remove_one(f)
         step.what = "the Family copy"
         if not f.copy_of:
-            return step                    # 0.29.1: one he asked for (_asked_copy): his own event, no copier's record
+            return step                    # 0.29.2: one he asked for (_asked_copy): his own event, no copier's record
         step.removed = []
         step.rows = [{"table": "family_copies", "key": f.copy_of, "set": {"state": "asked_off"},
                       "was": {"state": "live", "missing": 0}, "undo_from": ["asked_off", "cancelled"],
