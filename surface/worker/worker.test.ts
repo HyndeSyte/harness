@@ -463,7 +463,7 @@ describe("wrangler.toml", () => {
   test("has workers_dev and preview_urls false", () => {
     expect(wranglerProblems(readFileSync(join(import.meta.dir, "wrangler.toml"), "utf8"))).toEqual([]);
   });
-  const R = 'routes = ["app-hostname.invalid/snapshot", "app-hostname.invalid/snapshot/digest", "app-hostname.invalid/answers", "app-hostname.invalid/devices", "app-hostname.invalid/outages", "app-hostname.invalid/alerts", "ingest-hostname.invalid/*"]\n';
+  const R = 'routes = ["app-hostname.invalid/snapshot", "app-hostname.invalid/snapshot/digest", "app-hostname.invalid/answers", "app-hostname.invalid/devices", "app-hostname.invalid/outages", "app-hostname.invalid/alerts", "app-hostname.invalid/counts", "ingest-hostname.invalid/*"]\n';
   const V = '[vars]\nAPP_ORIGIN = "https://app-hostname.invalid"\nINGEST_HOSTNAME = "ingest-hostname.invalid"\n';
   const DO = '[[durable_objects.bindings]]\nname = "STORE"\nclass_name = "SnapshotStore"\n[[migrations]]\ntag = "v1"\nnew_sqlite_classes = ["SnapshotStore"]\n' + V;
   test("the check fails if either is missing or true", () => {
@@ -489,8 +489,8 @@ describe("wrangler.toml", () => {
   const flags = "workers_dev = false\npreview_urls = false\n";
   test("the template's routes are exactly the two data paths and the two answer posts on the app hostname and the whole ingest hostname", () => {
     const config = Bun.TOML.parse(readFileSync(join(import.meta.dir, "wrangler.toml"), "utf8")) as Record<string, unknown>;
-    expect(config.routes).toEqual(["app-hostname.invalid/snapshot", "app-hostname.invalid/snapshot/digest", "app-hostname.invalid/answers", "app-hostname.invalid/devices", "app-hostname.invalid/outages", "app-hostname.invalid/alerts", "ingest-hostname.invalid/*"]);
-    expect(routesFor("a.example.com", "i.example.com")).toEqual(["a.example.com/snapshot", "a.example.com/snapshot/digest", "a.example.com/answers", "a.example.com/devices", "a.example.com/outages", "a.example.com/alerts", "i.example.com/*"]);
+    expect(config.routes).toEqual(["app-hostname.invalid/snapshot", "app-hostname.invalid/snapshot/digest", "app-hostname.invalid/answers", "app-hostname.invalid/devices", "app-hostname.invalid/outages", "app-hostname.invalid/alerts", "app-hostname.invalid/counts", "ingest-hostname.invalid/*"]);
+    expect(routesFor("a.example.com", "i.example.com")).toEqual(["a.example.com/snapshot", "a.example.com/snapshot/digest", "a.example.com/answers", "a.example.com/devices", "a.example.com/outages", "a.example.com/alerts", "a.example.com/counts", "i.example.com/*"]);
   });
   test("the check fails on a broader, missing or extra route, a route in an environment, or a hostname setting that disagrees", () => {
     for (const routes of [
@@ -512,7 +512,7 @@ describe("wrangler.toml", () => {
     const r = renderDeployConfig(template, " App.Example.com ", "ingest.example.com");
     if (!("text" in r)) throw new Error(r.problems.join("; "));
     const config = Bun.TOML.parse(r.text) as Record<string, Record<string, unknown>>;
-    expect(config.routes).toEqual(["app.example.com/snapshot", "app.example.com/snapshot/digest", "app.example.com/answers", "app.example.com/devices", "app.example.com/outages", "app.example.com/alerts", "ingest.example.com/*"]);
+    expect(config.routes).toEqual(["app.example.com/snapshot", "app.example.com/snapshot/digest", "app.example.com/answers", "app.example.com/devices", "app.example.com/outages", "app.example.com/alerts", "app.example.com/counts", "ingest.example.com/*"]);
     expect([config.vars.APP_ORIGIN, config.vars.INGEST_HOSTNAME]).toEqual(["https://app.example.com", "ingest.example.com"]);
     expect(r.text).not.toContain("hostname.invalid");
     expect(wranglerProblems(r.text, { app: "app.example.com", ingest: "ingest.example.com" })).toEqual([]);
@@ -2365,7 +2365,7 @@ describe("round 2 of pull request 109, item 2: each hostname's table of method a
 
   test("the table is exactly the owner's six routes on the app hostname and the exporter's four on the ingest hostname", () => {
     expect(ROUTES).toEqual({
-      app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/alerts": ["GET", "POST"] },
+      app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/alerts": ["GET", "POST"], "/counts": ["GET", "POST"] },
       ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"] },
     });
   });

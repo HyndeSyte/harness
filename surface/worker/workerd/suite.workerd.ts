@@ -653,6 +653,13 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     if (!night) expect([await pushed[0].text(), pushed[0].headers.get("ttl"), /^vapid t=/.test(pushed[0].headers.get("authorization") ?? "")]).toEqual(["", "86400", true]);
   }, 30_000);
 
+  test("use counts: one opening counted in the real store, and the week's total read back", async () => {
+    await fresh("counts", keys.publicEntry);
+    const owner = { "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin: "https://surface.example.com", "x-surface-reset": "counts", "content-type": "application/json" };
+    expect((await dispatch("https://surface.example.com/counts", { method: "POST", headers: owner, body: JSON.stringify({ screen: "home", device: "iPhone" }) })).status).toBe(202);
+    expect(await (await dispatch("https://surface.example.com/counts", { headers: owner })).json()).toEqual({ v: 1, days: 7, total: 1, screens: { home: 1 }, devices: { iPhone: 1 } });
+  });
+
   test("site answers: queued from the app hostname, read and acked from the ingest hostname, kept across a restart", async () => {
     await fresh("answers", keys.publicEntry);
     const APP_ANSWERS = "https://surface.example.com/answers";

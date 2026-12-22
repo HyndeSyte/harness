@@ -1,0 +1,169 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { Listen } from "../src/components/Listen";
+import { Visits } from "../src/components/Visits";
+import { count, screenOf } from "../src/counts";
+import { FIXTURE_ASKS, makeFixture } from "../src/dev/fixture";
+import { liveAsks, moreAsks, needCount, needsYou, stateLine } from "../src/model";
+import { AWAY_MS } from "../src/offline";
+import { toBoard, type Board } from "../src/snapshot";
+import { script } from "../src/speech";
+
+let mockPath = "/";
+jest.mock("expo-router", () => ({ usePathname: () => mockPath }));
+
+// The browser's voice, stood in for: what it was given, and the ending of what it is saying.
+class Said {
+  lang = "";
+  onend?: () => void;
+  onerror?: () => void;
+  constructor(public text: string) {}
+}
+let spoken: Said[];
+let cancelled: number;
+const now = new Date();
+const link = (n: number) => `https://discord.com/channels/@me/100000000000000000/10000000000000000${n}`;
+const board: Board = {
+  ...toBoard({ ...makeFixture(now), waiting: [1, 2].map((n) => ({ text: `Question ${n}?`, link: link(n), posted: now.toISOString(), item: null })) }),
+  asks: FIXTURE_ASKS,
+};
+beforeEach(() => {
+  spoken = [];
+  cancelled = 0;
+  mockPath = "/";
+  Object.assign(window, { SpeechSynthesisUtterance: Said, speechSynthesis: { speak: (u: Said) => spoken.push(u), cancel: () => void cancelled++ } });
+});
+const said = () => spoken.map((u) => u.text);
+const ends = () => act(() => spoken[spoken.length - 1].onend?.());
+const tap = (id: string) => fireEvent.click(screen.getByTestId(id));
+
+test("it reads in Home's order: the state line, what waits on his tap, then what else needs him", () => {
+  const { state, decisions } = script(board, now);
+  expect(state).toBe(stateLine(board, now));
+  expect(decisions.slice(0, 2)).toEqual(["Question 1?", "Question 2?"]);
+  expect(decisions.slice(2).map((t, i) => t.startsWith(FIXTURE_ASKS[needsYou(board)[i].id]?.question ?? needsYou(board)[i].title))).toEqual(needsYou(board).map(() => true));
+  expect(moreAsks(board)).toBe(0);
+  expect(decisions).toHaveLength(needCount(board));
+});
+
+test("nothing is said before his tap; it stops at each decision until Next, and ends after the last", () => {
+  render(<Listen board={board} now={now} />);
+  expect(said()).toEqual([]);
+  const of = script(board, now).decisions.length;
+  tap("listen-start");
+  ends();
+  expect(said()).toEqual([stateLine(board, now), `1 of ${of}. Question 1?`]);
+  expect(screen.queryByTestId("listen-line")).toBeNull(); // nothing for a screen reader to say over the voice
+  ends();
+  expect([said().length, screen.getByTestId("listen-line").textContent]).toEqual([2, `That was 1 of ${of}. Answer it below, or tap Next.`]);
+  for (let n = 2; n <= of; n++) {
+    tap("listen-next");
+    expect(said()[n]).toMatch(new RegExp(`^${n} of ${of}\\. `));
+    if (n === of) expect(screen.queryByTestId("listen-next")).toBeNull();
+    ends();
+  }
+  expect([said().length, !!screen.getByTestId("listen-start"), said().length - 1 === liveAsks(board).length + needsYou(board).length]).toEqual([of + 1, true, true]);
+});
+
+test("Next while it speaks moves on, Stop ends it, and a late ending of what was cut off starts nothing", () => {
+  render(<Listen board={board} now={now} />);
+  tap("listen-start");
+  tap("listen-next");
+  expect(said()[1]).toMatch(/^1 of /);
+  act(() => spoken[0].onend?.());
+  act(() => spoken[0].onerror?.());
+  expect(said()).toHaveLength(2);
+  const before = cancelled;
+  tap("listen-stop");
+  ends();
+  expect([cancelled, said().length, !!screen.getByTestId("listen-start")]).toEqual([before + 1, 2, true]);
+});
+
+test("it stops when he opens another screen, leaves the site, or Home goes away", () => {
+  const all = () => (
+    <>
+      <Listen board={board} now={now} />
+      <Visits />
+    </>
+  );
+  const { rerender, unmount } = render(all());
+  tap("listen-start");
+  mockPath = "/roadmap";
+  rerender(all());
+  expect(screen.getByTestId("listen-start")).toBeTruthy();
+  tap("listen-start");
+  const shown = jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  shown.mockRestore();
+  expect(screen.getByTestId("listen-start")).toBeTruthy();
+  tap("listen-start");
+  const before = cancelled;
+  unmount();
+  expect(cancelled).toBeGreaterThan(before);
+});
+
+test("nothing that needs him: the state line, and that is all", () => {
+  render(<Listen board={{ ...board, waiting: [], items: [] }} now={now} />);
+  tap("listen-start");
+  ends();
+  expect([said().length, !!screen.getByTestId("listen-start")]).toEqual([1, true]);
+});
+
+test("a voice that fails says so; a device with none shows no button; every button has its words", () => {
+  const { unmount } = render(<Listen board={board} now={now} />);
+  const label = (id: string) => screen.getByTestId(id).getAttribute("aria-label");
+  expect(label("listen-start")).toBe("Listen: read what needs you aloud");
+  tap("listen-start");
+  expect([label("listen-stop"), label("listen-next")]).toEqual(["Stop reading aloud", "Next: read the next thing that needs you"]);
+  act(() => spoken[0].onerror?.());
+  expect(screen.getByTestId("listen-line").textContent).toMatch(/didn't work on this device/);
+  unmount();
+  delete (window as { speechSynthesis?: unknown }).speechSynthesis;
+  render(<Listen board={board} now={now} />);
+  expect(screen.queryByTestId("listen")).toBeNull();
+});
+
+describe("use counts", () => {
+  const g = globalThis as { __DEV__?: boolean };
+  beforeEach(() => {
+    g.__DEV__ = false;
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    g.__DEV__ = true;
+    jest.useRealTimers();
+  });
+
+  test("each screen opened is sent once, a moment later: its name and the kind of device, never which area", () => {
+    const sent = (globalThis.fetch = jest.fn(async () => ({ ok: true }) as Response));
+    const { rerender } = render(<Visits />);
+    expect(sent).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(2000);
+    mockPath = "/area/farm";
+    rerender(<Visits />);
+    jest.advanceTimersByTime(2000);
+    const bodies = () => (sent.mock.calls as unknown[][]).map((c) => [c[0], JSON.parse(String((c[1] as RequestInit).body))]);
+    expect(bodies()).toEqual([["/counts", { device: expect.any(String), screen: "home" }], ["/counts", { device: expect.any(String), screen: "area" }]]);
+    // Back after a while counts as opening it again; a glance away doesn't.
+    const shown = jest.spyOn(document, "visibilityState", "get");
+    for (const away of [1000, AWAY_MS]) {
+      shown.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      jest.advanceTimersByTime(away);
+      shown.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      jest.advanceTimersByTime(2000);
+    }
+    shown.mockRestore();
+    expect(bodies()).toHaveLength(3);
+  });
+
+  test("a count that fails, or can't be sent, changes nothing; an unknown address isn't counted", async () => {
+    for (const fails of [() => Promise.reject(new TypeError("offline")), () => { throw new Error("no fetch"); }]) {
+      globalThis.fetch = jest.fn(fails);
+      count("home");
+      await jest.advanceTimersByTimeAsync(2000);
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    }
+    expect([screenOf("/"), screenOf("/needs-you"), screenOf("/area/farm"), screenOf("/nowhere")]).toEqual(["home", "needs-you", "area", null]);
+  });
+});
