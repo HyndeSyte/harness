@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SIGNIN_WAIT_S } from "../rootfs/opt/cain/probe/core.ts";
 
 const CAIN = join(import.meta.dir, "..", "rootfs", "opt", "cain");
 const NOTICE = join(CAIN, "notice.sh");
@@ -434,8 +435,9 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
   };
   // The probe's pass, with nothing kept before it (no probe folder, no notice state, no mark): his screen as
   // the run script just read it, and notice.sh for real with stand-ins for his bot and Home Assistant.
-  // Two passes, 10 minutes apart: the liveness check asked, then left unanswered.
-  async function probeOnce(screen: string, o: { bot?: "ok" | "none"; ha?: boolean } = {}, out = true) {
+  // Two passes, 10 minutes apart: the liveness check asked, then left unanswered; with until, more every 10 minutes
+  // up to that long after the first (round 2, point 2: a sign-out only the file shows waits behind a freeze that long).
+  async function probeOnce(screen: string, o: { bot?: "ok" | "none"; ha?: boolean } = {}, out = true, until = 600) {
     const { paths, runPass } = await import("../rootfs/opt/cain/probe/main.ts");
     const { screenOf } = await import("../rootfs/opt/cain/probe/core.ts");
     const w = world(o);
@@ -453,7 +455,8 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
     };
     await once(now);
     expect(notices).toEqual([]);                                                     // his screen's words alone tell nothing
-    const r = await once(now + 600);
+    let r = await once(now + 600);
+    for (let t = now + 1200; t <= now + until; t += 600) r = await once(t);
     return { w, r, notices };
   }
   const SCREENS = ["Invalid API key · Please run /login", "OAuth token has expired. Please obtain a new token or run /login",
@@ -477,20 +480,21 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
     expect(w.run("tell", "needs-signin", "earlier").exitCode).toBe(0);
     expect(w.lines("bot").join("\n")).toContain("Cain was signed out of Claude earlier, and he hasn't answered the App's check since. Only you can sign him in. On the Cain page");
   });
-  test("every screen the run script calls login_needed, his sign-in file signed out and a check unanswered: needs-signin, his bot has it, and the told mark is set", async () => {
+  test("every screen the run script calls login_needed, his sign-in file signed out and a check unanswered: needs-signin by the half hour, his bot has it, and the told mark is set", async () => {
     for (const s of SCREENS) {
       expect([s, runState(`some earlier output\n${s}\n`)]).toEqual([s, "login_needed"]);
-      const { w, r, notices } = await probeOnce(`some earlier output\n${s}\n`, { ha: false });
+      // His screen's words are no sighting (round 2, point 1): the file alone, so the freeze is told first.
+      const { w, r, notices } = await probeOnce(`some earlier output\n${s}\n`, { ha: false }, true, SIGNIN_WAIT_S);
       expect([s, r.status]).toEqual([s, "signin"]);
-      expect(notices.filter((n) => n[0] === "tell")).toEqual([["tell", "needs-signin", ""]]);
+      expect(notices.filter((n) => n[0] === "tell")).toEqual([["tell", "frozen-nostart", "asked 10 minutes ago, and there was no run of his session to start fresh"], ["tell", "needs-signin", ""]]);
       expect(readFileSync(join(w.d, "c1", "notice.d", "probe"), "utf8")).toMatch(/^kind needs-signin$/m);
       expect(w.lines("bot").filter((l) => l.includes("**Cain needs sign-in**")).length).toBe(1);
       expect([s, existsSync(join(w.d, "alerted-login"))]).toEqual([s, true]);
     }
   }, 60_000);
   test("bot down, Home Assistant takes it: the mark is set from the same path", async () => {
-    const { w } = await probeOnce(`${SCREENS[0]}\n`, { bot: "none" });
-    expect(w.lines("ha")).toEqual(["on needs-signin"]);
+    const { w } = await probeOnce(`${SCREENS[0]}\n`, { bot: "none" }, true, SIGNIN_WAIT_S);
+    expect(w.lines("ha")).toEqual(["on frozen-nostart", "on needs-signin"]);
     expect(existsSync(join(w.d, "alerted-login"))).toBe(true);
   });
   test("the probe not running: no mark, so watch.sh raises its own sign-in alarm", () => {
