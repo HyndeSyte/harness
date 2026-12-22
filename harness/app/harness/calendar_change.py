@@ -5754,6 +5754,10 @@ class CalendarChange:
             return []
         if isinstance(f.end, datetime) and f.end <= self.ledger.now():
             return []
+        c = part.change or {}
+        still = c.get("op") == "move" and not c.get("start")      # only its notes or place: no time changes
+        if still and not c.get("location"):
+            return []                          # no copy or block carries notes
         if self.ledger.get_meta(MODE) != ACTIVE:
             return [[c.title, "Family", True] for c in f.followed]
         keys = [self._sync_key(f)] if f.calendar == "gmail" else [
@@ -5761,8 +5765,8 @@ class CalendarChange:
         changed = {caldav.href_path(getattr(x.raw, "href", "") or "") for x in f.copies}     # with it, in its line
         rows = [r for k in keys for r in self.ledger.db.execute(
             "SELECT title, cal, role, href FROM sync_owned WHERE source=? AND state='live' ORDER BY start, key", (k,))]
-        return [[r["title"], "Family" if r["cal"] == FAMILY else "Gmail", r["role"] != MAYBE] for r in rows
-                if not (r["cal"] == FAMILY and caldav.href_path(r["href"]) in changed)]
+        return [[r["title"], "Family" if r["cal"] == FAMILY else "Gmail", r["role"] != MAYBE and not still]
+                for r in rows if not (r["cal"] == FAMILY and caldav.href_path(r["href"]) in changed)]
 
     def _follow_lines(self, done: list[Part]) -> list[str]:
         """When a change reaches his other calendars, the answer names them (the owner, Nov 17). Only what went
