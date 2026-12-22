@@ -59,7 +59,8 @@ const caches = {
   },
 };
 
-let pages = true;
+let pages = "https://surface.example.com/roadmap";
+let controlled = true;
 // One worker, as a browser runs dist/sw.js.
 function workerOf(dist: string) {
   const on: Record<string, (e: unknown) => void> = {};
@@ -70,7 +71,9 @@ function workerOf(dist: string) {
     addEventListener: (k: string, f: (e: unknown) => void) => void (on[k] = f),
     clients: {
       claim: async () => {},
-      matchAll: async () => (pages ? [{ postMessage: (m: unknown) => told.push(m), focus: async () => void told.push("focus") }] : []),
+      // The page open, when there is one: a worker is told of one it doesn't control only when it asks.
+      matchAll: async (o: { includeUncontrolled?: boolean }) =>
+        pages && (controlled || o.includeUncontrolled) ? [{ url: pages, postMessage: (m: unknown) => told.push(m), focus: async () => void told.push("focus") }] : [],
       openWindow: async (to: string) => void told.push(to),
     },
     registration: {
@@ -286,10 +289,16 @@ describe("the service worker", () => {
     const tap = () => w.fire("notificationclick", { notification: { close: () => w.told.push("closed") } });
     await tap();
     expect(w.told.splice(0)).toEqual(["closed", { question: true }, "focus"]);
-    pages = false;
+    controlled = false;
     await tap();
-    pages = true;
-    expect(w.told).toEqual(["closed", "/question"]);
+    controlled = true;
+    expect(w.told.splice(0)).toEqual(["closed", { question: true }, "focus"]);
+    const was = pages;
+    for (pages of ["", "https://surface.example.com/cdn-cgi/access/logout"]) {
+      await tap();
+      expect(w.told.splice(0)).toEqual(["closed", "/question"]);
+    }
+    pages = was;
     expect([site.asked, store.size]).toEqual([[], 0]);
   });
 

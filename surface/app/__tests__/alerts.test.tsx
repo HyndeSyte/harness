@@ -23,6 +23,7 @@ let sub: Sub | null;
 let devices: Set<string>;
 let key: string | null;
 let last: string[];
+let failed: object | null;
 let site: "up" | "down" | "old";
 let permission: string;
 let alertsWorker: boolean;
@@ -39,6 +40,7 @@ beforeEach(async () => {
   devices = new Set();
   key = KEY;
   last = [];
+  failed = null;
   site = "up";
   permission = "granted";
   alertsWorker = true;
@@ -56,7 +58,7 @@ beforeEach(async () => {
     if (site === "old") return res("text/html") as Response;
     if (body?.on === true) devices.add(body.url);
     if (body?.on === false) devices.delete(body.url);
-    return res("application/json", { json: async () => ({ v: 1, key, on: devices.has(body?.url), last }) }) as Response;
+    return res("application/json", { json: async () => ({ v: 1, key, on: devices.has(body?.url), last, failed }) }) as Response;
   });
   AbortSignal.timeout ??= () => new AbortController().signal;
   const reg = {
@@ -89,6 +91,18 @@ test("one tap turns this device on, one turns it off, and the line says which it
   fireEvent.click(button()!);
   await settle();
   expect([words(), sub, devices.size, await AsyncStorage.getItem(WANTED)]).toEqual([WORDS.off, null, 0, null]);
+});
+
+test("on, but its pushes don't get through: it says so in words, and off is still one tap", async () => {
+  sub = subOf();
+  devices.add(URL_HERE);
+  failed = { status: 403, at: "2026-12-22T20:00:00.000Z" };
+  render(<Alerts />);
+  await settle();
+  expect([words(), button()?.getAttribute("aria-label")]).toEqual([WORDS.failing, "Turn off alerts"]);
+  fireEvent.click(button()!);
+  await settle();
+  expect([words(), devices.size]).toEqual([WORDS.off, 0]);
 });
 
 test("off works with no signal, since the browser ends it; on doesn't, and says so", async () => {

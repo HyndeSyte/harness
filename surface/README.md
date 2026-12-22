@@ -1086,7 +1086,10 @@ else. The switch is the last thing on Home (`app/src/components/Alerts.tsx`, `ap
 - **What is stored:** at most 10 push addresses and the ids of the questions seen, in the same Durable Object,
   never in a snapshot, an answer or a log. A 404 or 410 from the push service drops that device. Any other failure is
   tried again after 1, 5, 30 and 120 minutes, for the devices it failed on only; the log line is a count and the
-  status numbers.
+  status numbers. Each device is crossed off as its push is taken, so a send that is cut off is finished for the
+  others, not started again.
+- **When they aren't getting through** to a device, Home says so on that device until one does, and the live check
+  prints the push service's status and the time.
 
 **Going live, in this order.** Nothing is sent before step 5, and before step 3 the site says "Alerts aren't
 set up yet."
@@ -1508,8 +1511,9 @@ nothing of it. It answers `{"v":1,"state":"off"}`, `{"v":1,"state":"unknown"}` o
   value or a 10 minute rule once counting is on needs a new `COUNT_FROM`: `outages.test.ts` pins them together.
 
 **The alerts route.** GET `/alerts` answers the owner `{"v":1,"key":<the public half, or null>,"on":false,
-"last":[<ids the last alert was about>]}`. POST `/alerts` `{"url":<push address>,"on":true|false}` turns a device on
-or off, and with no `on` says whether that address is on. It has the reset's checks (exact `Origin`,
+"last":[<ids the last alert was about>],"failed":<null, or the {"status","at"} of the last send that failed>}`, a
+status of 0 being no answer. POST `/alerts` `{"url":<push address>,"on":true|false}` turns a device on
+or off, and with no `on` says whether that address is on; `failed` is then its own. It has the reset's checks (exact `Origin`,
 `X-Surface-Reset: alerts`), takes JSON up to 2 KB and only the four push services' own addresses. 503 with no
 key, 507 with 10 devices already on.
 
@@ -1642,7 +1646,7 @@ It prints one plain line per check:
    file, the digest, the outage count and alerts, nowhere else); and the owner's GET `/snapshot/digest` there is the
    Worker's answer (its JSON, `private, no-store`: the digest, or "no snapshot yet"), not Pages' and not
    the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4); and
-   GET `/outages` there is one of the Worker's three answers (the line prints which), and GET `/alerts` says whether alerts are set up;
+   GET `/outages` there is one of the Worker's three answers (the line prints which), and GET `/alerts` says whether alerts are set up and getting through;
 2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
    hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
    Access and carries `Cache-Control` `no-store`; on the ingest hostname the refusal must be Access's own
