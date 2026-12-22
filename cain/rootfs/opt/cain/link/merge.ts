@@ -95,7 +95,7 @@ export function landingLog(path: string, sync: (dir: string) => void = syncFolde
 export interface Landing { repo: string; pr: number; head: string; reviewed?: string; candidate?: { reviewed: string; main: string } }
 export type Landed =
   | { ok: true; already: boolean; lane?: true }    // lane: through the lane, which installs nothing
-  | { ok: false; why: string; again: boolean; stopped?: boolean };
+  | { ok: false; why: string; again: boolean; stopped?: boolean; ending?: boolean };   // ending: the lane is taking it back, so it won't land by itself
 
 const no = (why: string, again = false): Landed => ({ ok: false, why, again });
 const first = (s: string) => s.split(/\r?\n/).map((l) => l.trim()).find(Boolean)?.slice(0, 120) ?? "";
@@ -380,6 +380,9 @@ async function fetchBoth(d: MergeDeps, l: Landing, withHead: boolean): Promise<L
 }
 const KEY_REFUSED = /permission denied \(publickey\)|denied to deploy key|ERROR: Repository not found/i;
 const HOST_KEY = /host key verification failed|remote host identification has changed/i;
+// A git call to GitHub that failed for want of GitHub (the network, a cut-off, its own error), not for what GitHub said no to.
+export const unreached = (r: Git): boolean => r.code !== 0 && (r.code !== 1 || /internal server error|service unavailable/i.test(`${r.out}\n${r.err}`))
+  && !KEY_REFUSED.test(r.err) && !HOST_KEY.test(r.err);
 const DEPLOY_KEY_REFUSED = "GitHub refused the link's deploy key, so shipping needs its key set up again";
 
 async function sha(d: MergeDeps, ref: string): Promise<string> {
@@ -899,7 +902,8 @@ export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
     if (pull.state !== "open") return no("the pull request was closed");
     if (String(pull.base?.ref ?? "") !== "main") return no("it isn't a pull request into main");
     if (String(pull.head?.repo?.full_name ?? "").toLowerCase() !== repo) return no("its branch isn't in this repository");
-    if (String(pull.head?.sha ?? "").toLowerCase() !== l.head) return no("its branch moved on since the card: it has newer commits");
+    const tip = String(pull.head?.sha ?? "").toLowerCase();
+    if (tip !== l.head) return (l.candidate ? null : await putBackOwn(d, l, String(pull.head?.ref ?? ""), tip)) ?? no("its branch moved on since the card: it has newer commits");
     const runs = await headChecks(d, l.repo, l.head);
     if (runs === "missing") return no("GitHub doesn't have that commit");
     if (!runs) return no("GitHub didn't answer about its checks", true);
@@ -964,8 +968,8 @@ export async function makeCandidate(d: MergeDeps, l: Landing, at: number): Promi
   if (!pull || pull === "missing") return not(pull ? "GitHub has no such pull request" : "GitHub didn't answer about the pull request", !pull);
   const { ref: branch, sha: tip, repo } = pull.head ?? {};
   if (pull.state !== "open" || pull.base?.ref !== "main" || String(repo?.full_name).toLowerCase() !== l.repo.toLowerCase()) return not("it isn't an open pull request into main from a branch here");
-  if (tip !== r) return not("its branch has newer work than the reviewed head");
   if (!LANE_BRANCH.test(branch)) return not("its branch isn't named claude/ and one plain name, so the lane can't write to it");
+  if (tip !== r) return await putBackOwn(d, l, branch, tip) ?? not("its branch has newer work than the reviewed head");
   const fetched = await fetchBoth(d, l, true);
   if (fetched) return fetched as Not;
   const dir = mkdtempSync(join(tmpdir(), "lane-")), blob = join(dir, "blob"), tags: string[] = [], date = `${Math.floor(at / 1000)} +0000`;
@@ -1020,9 +1024,42 @@ export async function lanePush(d: MergeDeps, repo: string, to: string, ref: stri
   return r.code === 0 ? null : first(r.err) || `git exit ${r.code}`;
 }
 // The candidate's checks in one read (GitHub gives the link 60 an hour): when to land. The landing reads them whole.
-export async function laneChecks(d: Pick<MergeDeps, "api">, repo: string, c: string): Promise<CheckState[] | null> {
+export async function laneChecks(d: Pick<MergeDeps, "api" | "git">, repo: string, c: string): Promise<CheckState[] | null> {
   const runs = await pagesOf(d, (page) => `/repos/${repo}/commits/${c}/check-runs?app_id=${ACTIONS_APP}&filter=latest&per_page=100&page=${page}`, "check_runs");
-  return Array.isArray(runs) ? judgeChecks(runs, runs.some((x) => x?.name === WINDOWS_CHECK)) : null;
+  return Array.isArray(runs) ? judgeChecks(runs, runs.some((x) => x?.name === WINDOWS_CHECK) || await startsWindows(d, c)) : null;
+}
+// Whether the candidate's own tests.yml names pcjobs-windows, so it is waited for before GitHub lists it, as the landing
+// asks for it (headChecks). Read in the link's copy, where the candidate was made; one that can't say counts as yes.
+async function startsWindows(d: G, c: string): Promise<boolean> {
+  const at = await d.git(["ls-tree", c, "--", TESTS_YML]);
+  if (at.code === 0 && !at.out.trim()) return false;
+  const yml = await d.git(["cat-file", "blob", `${c}:${TESTS_YML}`]);
+  return yml.code !== 0 || yml.out.includes(WINDOWS_CHECK);
+}
+
+// Whether a commit is exactly what the lane makes of this reviewed head: the head, a main that main still holds, and the
+// stamp, by what is in it (onlyMain), never by its message alone. So nobody's work is in it, whoever made it. For a lane
+// whose record was lost or restored older. null: it can't be told now.
+export async function laneMade(d: MergeDeps, l: Landing, tip: string): Promise<boolean | null> {
+  if (!SHA.test(tip) || tip === l.head) return false;
+  if (await fetchBoth(d, { ...l, head: tip }, true)) return null;
+  const v = await verdict(async () => {
+    const n = stampTrailers((await commitOf(d, tip)).message)?.main;
+    if (!n || !(await ancestor(d, n, "refs/ship/main")) || await ancestor(d, tip, "refs/ship/main")) return refuse("it isn't a candidate");
+    const only = await onlyMain(d, l.head, tip, n, undefined, true);
+    if (only.result !== "yes") throw new Verdict(only.result, only.why);
+  });
+  return v.result === "error" ? null : v.result === "yes";
+}
+// Such a commit on the pull request's branch: the branch goes back to the reviewed head, only from exactly it, and the
+// next try goes on from there. null: it isn't one, so it is someone's newer work.
+async function putBackOwn(d: MergeDeps, l: Landing, branch: string, tip: string): Promise<Not | null> {
+  const own = LANE_BRANCH.test(branch) && await laneMade(d, l, tip);
+  if (own === false) return null;
+  if (own === null) return not("what its branch holds can't be told yet", true);
+  if (d.stopped()) return { ok: false, why: "everything is stopped", again: false, stopped: true };
+  const said = await lanePush(d, l.repo, l.head, `refs/heads/${branch}`, tip);
+  return not(said === null ? "its branch held the lane's own commit and is back at the reviewed head" : `its branch holds the lane's own commit, and putting it back didn't go (${said})`, true);
 }
 
 // ---- The Windows gate, read without acting: the dry run and the probe's ship_gate step ----------

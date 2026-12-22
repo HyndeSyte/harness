@@ -1000,6 +1000,7 @@ export interface Deps {
   onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
   landed?: (ship: { pr: string; head: string }) => Promise<boolean | "lane" | null>;   // that head in main now ("lane": through the lane); null: can't tell
   laneHas?: (ship: { pr: string; head: string }) => boolean;   // the lane may have moved main to that head: only its record says how it ended
+  laneMade?: (ship: { pr: string; head: string }, tip: string) => Promise<boolean>;   // tip is the lane's own commit for that reviewed head
   facts?: (pr: string, head?: string) => Promise<Facts | null>;    // what GitHub says the pull request changes (its Apps' versions read at head)
   checkRuns?: (pr: string, head: string) => Promise<HeadChecks | "missing" | null>;
   gateWatch?: (pr: string) => string[] | { unknown: string } | { owed: string };     // every unsuperseded head a ship_gate watch of this pull request accepted, the gate state unknown, or (twenty-eighth round) an acceptance with a supersede owed (shipgate.ts gateState)
@@ -3089,7 +3090,7 @@ export class Link {
       ? within(Promise.resolve().then(() => gateHead(pr, wait)).catch((): { unknown: string } => ({ unknown: "the read of the pull request's head failed" })), wait)
       : Promise.resolve(null);
     const [f, runs, gh] = await Promise.all([ask(() => facts!(pr, head)), ask(checkRuns && (() => checkRuns(pr, head))), gateRead]);
-    if (f?.head && f.head !== head)
+    if (f?.head && f.head !== head && !(this.d.laneMade && await within(this.d.laneMade({ pr, head }, f.head).catch(() => false), wait)))
       throw new Refusal("GitHub has a newer head for that pull request than the one this card names: show the card for its head as it is now");
     // Shipped with the risk named (0.16.0): only while the rollback is armed for every App it installs.
     if (risk) {
@@ -4338,15 +4339,19 @@ export class Link {
     const own = (t: string) => this.words("ship line", "link", t, { rules: AT.link }).text;
     if (!r.ok && r.again && (now - tapped < LANDING_TRY_MS || this.d.laneHas?.(m.ship))) {
       const tries = (m.shipping.tries ?? 0) + 1;
-      const waiting = own(`You tapped Ship. Waiting: ${r.why}. It lands by itself as soon as it can.`);
+      // Only a change the lane may have moved main for is still here after a Stop (over).
+      const stopped = this.stopped().stopped, ending = stopped || !!r.ending || this.voided(tapped);
+      const waiting = own(stopped ? "You tapped Ship. It waits because you stopped the lane. Once you turn things back on, this card says how it ended."
+        : ending ? `You tapped Ship. Waiting: ${r.why}. Nothing more is sent to main for it, and this card says how it ended.`
+        : `You tapped Ship. Waiting: ${r.why}. It lands by itself as soon as it can.`);
       const changed = m.shipping.line !== waiting;
       m.shipping = { ...m.shipping, tries, next: now + Math.min(15, 2 ** tries) * 60_000, why: r.why,
         ...(changed ? { line: waiting, edited: false } : {}) };
       m.digest = digest(withLine(words, waiting), []);
       this.d.save(s);
       this.log(`his Ship tap is waiting (${r.why}); trying again`);
-      if (tries === 1)
-        this.d.relay(`${tap} It can't land yet (${r.why}), so the link keeps trying for up to 2 hours and lands it by itself; you'll hear when it settles. Nothing to tell him: his card says so.`);
+      if (tries === 1) this.d.relay(ending ? `${tap} The lane had begun landing it and sends nothing more to main for it. Whether it landed isn't known yet; you'll hear when it is. Nothing to tell him: his card says so.` :
+        `${tap} It can't land yet (${r.why}), so the link keeps trying for up to 2 hours and lands it by itself; you'll hear when it settles. Nothing to tell him: his card says so.`);
       if (changed) await this.showLanding(msgId);
       return;
     }
@@ -4432,6 +4437,7 @@ export class Link {
           const inMain = this.d.landed ? await this.d.landed(ship).catch(() => null) : null;
           if (inMain) await this.settleLanding(id, { ok: true, already: true, ...(inMain === "lane" ? { lane: true } : {}) });
           else if (inMain === false) await this.settleLanding(id, { ok: false, why: `it couldn't land within 2 hours of the tap${why ? `: ${why}` : ""}`, again: false });
+          else if (this.d.laneHas?.(ship)) await this.settleLanding(id, { ok: false, why: why ?? "it was landing", again: true, ending: true });
         });                                          // can't tell: the next sweep looks again
         continue;
       }
@@ -4444,7 +4450,8 @@ export class Link {
   // its push, and says whether it landed first.
   private async cancelLandings(): Promise<void> {
     for (const [id, m] of Object.entries(this.d.load().messages))
-      if (m.shipping?.state === "landing" && !this.landingNow.has(id) && this.over(m)) await this.settleLanding(id, STOPPED_FIRST);
+      if (m.shipping?.state === "landing" && !this.landingNow.has(id) && this.voided(m.shipping.at))
+        await this.settleLanding(id, this.over(m) ? STOPPED_FIRST : { ok: false, why: m.shipping.why ?? "it was landing", again: true });
   }
 
   // Once a day: does GitHub still know the link's deploy key? A key added with an OAuth
