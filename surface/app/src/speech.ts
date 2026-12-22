@@ -1,5 +1,6 @@
 // Listen (surface/README.md, Listen): reads the parts of a screen aloud with the browser's own speech, one at a
-// time. Nothing is sent anywhere by this code. It starts only from his tap, stops at each decision until he taps
+// time. Only a voice that is on the device is used: a browser may also offer voices made by a service, which would be
+// sent every word, so with none on the device there is no Listen. It starts only from his tap, stops at each decision until he taps
 // Next, and stops for good when he leaves (stopListening, called by components/Visits.tsx).
 import { useCallback, useEffect, useRef, useState } from "react";
 import { sentences } from "./components/Parts";
@@ -20,7 +21,36 @@ export function script(b: Board, now: Date): { state: string; decisions: string[
 }
 
 const speech = () => (typeof window !== "undefined" && "speechSynthesis" in window && "SpeechSynthesisUtterance" in window ? window.speechSynthesis : null);
-export const canListen = () => !!speech();
+
+// Apple also lists its novelty and robot voices ("Bells", "Rocko") among the rest: only when there is no other.
+const ODD = /eloquence|speech\.synthesis\.voice/i;
+// The voice to read with, or null: one made on this device, in his language, then in any English.
+export function pickVoice(voices: readonly SpeechSynthesisVoice[], his: string): SpeechSynthesisVoice | null {
+  const tag = (v: string) => v.replace("_", "-").toLowerCase();
+  const rank = (v: SpeechSynthesisVoice) => (ODD.test(v.voiceURI) ? 2 : 0) + (v.default ? 0 : 1);
+  const local = voices.filter((v) => v.localService === true).sort((a, b) => rank(a) - rank(b));
+  const language = tag(his).split("-")[0];
+  return local.find((v) => tag(v.lang) === tag(his)) ?? local.find((v) => tag(v.lang).split("-")[0] === language) ?? local.find((v) => tag(v.lang).split("-")[0] === "en") ?? null;
+}
+const voiceNow = () => pickVoice(speech()?.getVoices() ?? [], (typeof navigator === "undefined" ? "" : navigator.language) || "en-US");
+
+// Whether this device can read aloud by itself. Browsers fill in their voices a moment after the page opens, and
+// not every one says when.
+export function useCanListen(): boolean {
+  const [can, setCan] = useState(() => !!voiceNow());
+  useEffect(() => {
+    const look = () => setCan(!!voiceNow());
+    look();
+    const s = speech();
+    s?.addEventListener?.("voiceschanged", look);
+    const again = [300, 1000, 3000].map((ms) => setTimeout(look, ms));
+    return () => {
+      s?.removeEventListener?.("voiceschanged", look);
+      again.forEach(clearTimeout);
+    };
+  }, []);
+  return can;
+}
 
 // paused: a decision was read and waits for him. at: which decision, from 1 (0 is the state line).
 export type Listening = { phase: "idle" | "failed" } | { phase: "speaking" | "paused"; at: number; of: number };
@@ -41,8 +71,14 @@ export function useListen() {
   }, []);
   const say = useCallback((at: number) => {
     const of = words.current.length - 1;
+    said.current = null;
+    speech()?.cancel();
+    const voice = voiceNow();
+    // Gone since the button showed: never the browser's own choice, which may be a service's.
+    if (!voice) return setState({ phase: "failed" });
     const u = new SpeechSynthesisUtterance(words.current[at]);
-    u.lang = "en-US";
+    u.voice = voice;
+    u.lang = voice.lang;
     u.onend = () => {
       if (said.current !== u) return; // stopped, or moved on
       if (at === 0 && of) return say(1);
@@ -54,8 +90,6 @@ export function useListen() {
       said.current = null;
       setState({ phase: "failed" });
     };
-    said.current = null;
-    speech()!.cancel();
     said.current = u;
     setState({ phase: "speaking", at, of });
     speech()!.speak(u);

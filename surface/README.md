@@ -1112,11 +1112,12 @@ The button at the top of Home reads the state line and then each thing that need
 (`app/src/speech.ts`). It stops at each decision, so he can answer it, and goes on when he taps Next; Next while it
 speaks moves on, and Stop ends it.
 
-- **It is the browser's own speech**: no service of ours, no cost, and this site sends the words nowhere. Which voice
-  speaks, and whether it is made on the device, is the device's own setting.
+- **It is the browser's own speech, with a voice that is on the device**: no service, no cost, and the words go
+  nowhere. A browser may also offer voices made by a service (Edge and Chrome do); those are never used. His language
+  comes first, then any English.
 - **It starts only from his tap** and stops when he opens another screen, leaves the site or closes it.
 - What is read is what the page held at his tap, so an update never changes it midway.
-- A device whose browser can't speak shows no button. A voice that fails says so in a line.
+- A device with no voice of its own shows no button. A voice that fails says so in a line.
 
 ### Use counts
 

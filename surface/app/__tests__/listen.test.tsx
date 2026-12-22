@@ -6,7 +6,7 @@ import { FIXTURE_ASKS, makeFixture } from "../src/dev/fixture";
 import { liveAsks, moreAsks, needCount, needsYou, stateLine } from "../src/model";
 import { AWAY_MS } from "../src/offline";
 import { toBoard, type Board } from "../src/snapshot";
-import { script } from "../src/speech";
+import { pickVoice, script } from "../src/speech";
 
 let mockPath = "/";
 jest.mock("expo-router", () => ({ usePathname: () => mockPath }));
@@ -14,11 +14,15 @@ jest.mock("expo-router", () => ({ usePathname: () => mockPath }));
 // The browser's voice, stood in for: what it was given, and the ending of what it is saying.
 class Said {
   lang = "";
+  voice?: SpeechSynthesisVoice;
   onend?: () => void;
   onerror?: () => void;
   constructor(public text: string) {}
 }
 let spoken: Said[];
+const voice = (name: string, lang: string, localService = true, more = {}): SpeechSynthesisVoice => ({ name, lang, localService, default: false, voiceURI: name, ...more });
+let voices: SpeechSynthesisVoice[];
+let changed: (() => void) | undefined;
 let cancelled: number;
 const now = new Date();
 const link = (n: number) => `https://discord.com/channels/@me/100000000000000000/10000000000000000${n}`;
@@ -29,8 +33,9 @@ const board: Board = {
 beforeEach(() => {
   spoken = [];
   cancelled = 0;
+  voices = [voice("Far", "en-US", false, { default: true }), voice("Near", "en-US")];
   mockPath = "/";
-  Object.assign(window, { SpeechSynthesisUtterance: Said, speechSynthesis: { speak: (u: Said) => spoken.push(u), cancel: () => void cancelled++ } });
+  Object.assign(window, { SpeechSynthesisUtterance: Said, speechSynthesis: { speak: (u: Said) => spoken.push(u), cancel: () => void cancelled++, getVoices: () => voices, addEventListener: (_: string, f: () => void) => (changed = f), removeEventListener: () => {} } });
 });
 const said = () => spoken.map((u) => u.text);
 const ends = () => act(() => spoken[spoken.length - 1].onend?.());
@@ -99,6 +104,32 @@ test("it stops when he opens another screen, leaves the site, or Home goes away"
   const before = cancelled;
   unmount();
   expect(cancelled).toBeGreaterThan(before);
+});
+
+test("only a voice on the device reads: his language first, then any English, and never a service's", () => {
+  const far = voice("Far", "en-US", false, { default: true });
+  const pick = (vs: SpeechSynthesisVoice[], his = "en-US") => pickVoice(vs, his)?.name ?? null;
+  expect(pick([far, voice("Sam", "en-GB"), voice("Ann", "en_US")])).toBe("Ann");
+  expect(pick([far, voice("Bells", "en-US", true, { voiceURI: "com.apple.speech.synthesis.voice.Bells", default: true }), voice("Ann", "en-US")])).toBe("Ann");
+  expect(pick([voice("Ann", "en-US"), voice("Main", "en-US", true, { default: true })])).toBe("Main");
+  expect(pick([far, voice("Luc", "fr-FR"), voice("Sam", "en-GB")])).toBe("Sam");
+  expect(pick([voice("Sam", "en-GB"), voice("Luc", "fr-FR")], "fr-CA")).toBe("Luc");
+  expect([pick([far, voice("Luc", "fr-FR")]), pick([])]).toEqual([null, null]);
+});
+
+test("no button while only a service's voices are offered; it shows when one on the device does, and that one speaks", () => {
+  const near = voices[1];
+  voices = [voices[0]];
+  render(<Listen board={board} now={now} />);
+  expect(screen.queryByTestId("listen")).toBeNull();
+  voices = [voices[0], near];
+  act(() => changed!());
+  tap("listen-start");
+  expect([spoken[0].voice?.name, spoken[0].lang]).toEqual(["Near", "en-US"]);
+  // Gone midway: it stops rather than let the browser choose.
+  voices = [voices[0]];
+  tap("listen-next");
+  expect([said().length, screen.queryByTestId("listen-stop")]).toEqual([1, null]);
 });
 
 test("nothing that needs him: the state line, and that is all", () => {

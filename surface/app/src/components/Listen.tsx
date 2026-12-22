@@ -1,8 +1,8 @@
 // Listen, at the top of Home: one button that reads the state line and what needs him, stopping at each decision.
-// A device with no speech of its own shows nothing here.
+// A device with no voice of its own shows nothing here.
 import { StyleSheet, View } from "react-native";
 import type { Board } from "../snapshot";
-import { canListen, useListen } from "../speech";
+import { useCanListen, useListen } from "../speech";
 import { RADII, SPACE, useTheme } from "../theme";
 import { Press } from "./Press";
 import { T } from "./Text";
@@ -10,7 +10,7 @@ import { T } from "./Text";
 export function Listen({ board, now }: { board: Board; now: Date }) {
   const theme = useTheme();
   const { state, start, next, stop } = useListen();
-  if (!canListen()) return null;
+  if (!useCanListen()) return null;
   const active = state.phase === "speaking" || state.phase === "paused" ? state : null;
   const line =
     state.phase === "failed"
