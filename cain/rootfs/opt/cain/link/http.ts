@@ -56,6 +56,8 @@ export function linkRoutes(d: RouteDeps) {
         case "/decision": return json(await link.decision(b));
         // Keeper 0.1.13: Cain asks for the drill card (keeper.sh drill-arm); only the owner's tap on it sets the flag
         case "/drill-arm": return json(await link.drillCard(b.mode, b.version));
+        // Cain asks for the card (keeper.sh lane-switch); only the owner's tap on it turns the lane on or off
+        case "/lane-switch": return json(await link.laneCard(b.to));
         case "/review-grant": return json(await link.reviewGrant({ item: b.item, change: b.change, rounds: b.rounds, text: b.text, asked: b.asked, replyTo: b.reply_to, from: b.from }));
         // The usage guard's hold from a part of Cain's (round 2): the link decides again and logs it.
         case "/guard-hold": return json(link.guardHoldFor(b, caller));

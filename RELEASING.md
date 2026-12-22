@@ -321,7 +321,11 @@ shallow clone.
 ### The lane
 
 `cain/rootfs/opt/cain/link/lane.ts` lands changes in this form one at a time. **It is off**
-(nothing writes the switch `link/landing.ts` reads): every change lands on his Ship tap as above. It makes the
+until his tap on the link's own card (`keeper.sh lane-switch on`, kept in `/data/link/lane-switch.json`, left out
+of backups). `link/landing.ts` is the one way into `main`: Ship taps' landings and the lane take turns there. While
+it is on, only his Ship tap puts a change in line, and only one that installs nothing (`NOTHING_INSTALLED`) with
+both outside seats' own approval of that very head; every other tap lands as above. Letting it do more means
+stepping `SCOPE`, which turns it off until he taps again, on a new card: one that described an earlier scope turns nothing on, and the card expires as his others do. It makes the
 candidate (the reviewed head, `main` merged in if it is behind, the stamp), pushes it to the pull request's
 own branch, waits for its checks, reads everything again, moves `main` to exactly that commit and pushes its
 version tags. Only its record, `/data/link/lane.jsonl`, says what is its candidate. A change ends as landed,
@@ -332,8 +336,22 @@ from `main`, never from that record, and a Ship tap never waits for the lane: wh
 landing, or one that landed less than 2 hours and 35 minutes ago: its token's 2 hours, then a run's time to install and
 watch), the lane starts nothing and pushes nothing to `main`, and every tap lands as above. It installs nothing.
 
-Before it goes on, besides the two points above: the link must run it and put tapped changes in line, and a
-scratch pull request must show that a push with the deploy key starts `pytest`, `bun` and `pr` (and whether that key may push tags).
+**Before the card to turn it on.** The link reads two things from `main` itself, before the card goes out and again at his
+tap, and refuses while either is missing: `NOTE_FORM_ON = True` in `check_pr.py`, and `fetch-depth: 0` on the one checkout
+in `pr.yml`. These it can't read, so whoever asks for the card shows them first:
+
+1. A scratch pull request shows that a push with the deploy key starts `pytest`, `bun`, `pr` and `pcjobs-windows` (and
+   whether that key may push tags).
+2. What watches the link has been seen to tell of a link that stopped: the lane runs inside the link, so nothing else
+   notices a lane that stands still. (One change that is stuck, the lane tells of itself.)
+3. The review service can show a change of documents or tests alone: without both outside seats' approval of its head,
+   nothing goes into the lane.
+
+Then one documents-only change goes through it, watched, before it is left on. Until the lane takes App changes too,
+builds keep today's form: a head with a change note is refused by a Ship tap, and the lane takes none.
+
+Two tests are loose because every change in the lane has his own tap: which paths install nothing (`NOTHING_INSTALLED`) and
+when a review stands (`reviewStands`). Before anything lands without his tap, both must be tightened first.
 
 ## Size before build
 

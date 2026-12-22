@@ -4,8 +4,9 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { GO_MS, LandingPath, laneSwitch, NOTHING_INSTALLED, OPEN_MS, reviewStands, SCOPE, type PathDeps } from "../rootfs/opt/cain/link/landing";
+import { GO_MS, LandingPath, laneReady, laneSwitch, NOTHING_INSTALLED, OPEN_MS, reviewStands, SCOPE, type PathDeps } from "../rootfs/opt/cain/link/landing";
 import { STOP } from "../rootfs/opt/cain/link/lane";
+import { EXPIRED_TAP, LANE_ON_TEXT, siteChoices } from "../rootfs/opt/cain/link/core";
 import { ACTIONS_APP, CHECKS, landingLog } from "../rootfs/opt/cain/link/merge";
 import { MIN, rig as linkRig } from "./link-rig";
 
@@ -179,12 +180,67 @@ test("a review stands only for that very head, the newest one, from both outside
     .toEqual([true, false, false, false, false, false, false, false, false, null]);
 });
 
-test("the switch: off unless it says on for what this release does", async () => {
+test("the switch: off unless his own tap turned it on for what this release does", async () => {
   const file = join(mkdtempSync(join(tmpdir(), "landing-test-")), "sw.json"), sw = laneSwitch(file, () => 5);
   expect(sw.on()).toBe(false);
   for (const bad of ["", "{", "null", "true", '{"on":true}', `{"on":"true","scope":${SCOPE}}`, `{"on":true,"scope":${SCOPE + 1}}`]) { writeFileSync(file, bad); expect([bad, sw.on()]).toEqual([bad, false]); }
-  sw.set(true); expect(sw.on()).toBe(true);
+  sw.set(false);
+  const r = linkRig({ extra: { laneSwitch: { ...sw, ready: async () => null } } }), press = (id: string, over = {}) => r.tap(r.msg(id), r.ids(id)[0], over);
+  await expect(r.link.laneCard("yes")).rejects.toThrow("on or off");
+  expect((await r.link.laneCard("off")).said).toBe("The lane is off already.");
+  const id = (await r.link.laneCard("on")).message!;
+  expect([r.msg(id).content, r.buttons(id), sw.on(), siteChoices(r.state(), id, r.t.now)]).toEqual([LANE_ON_TEXT, ["Turn the lane on"], false, null]);
+  await press(id, { user: { id: "999" } }); await press(id, { guild_id: "1" }); expect(sw.on()).toBe(false);
+  r.stop.stopped = true; await press(id); expect(sw.on()).toBe(false); r.stop.stopped = false;
+  await press(id); expect([sw.on(), r.buttons(id), r.relayed.at(-1)]).toEqual([true, [], expect.stringContaining("the landing lane is on")]);
+  r.stop.stopped = true;                                              // off works while stopped
+  const off = (await r.link.laneCard("off")).message!; await press(off); expect(sw.on()).toBe(false);
+  await press(id); expect(sw.on()).toBe(false);                       // the old card is used up
 });
+
+test("the card to turn it on: not while main can't take what the lane lands, read again at the tap; only for what it described; and it expires", async () => {
+  let on = false, why: string | null = "main says no";
+  const r = linkRig({ extra: { laneSwitch: { on: () => on, set: (x: boolean) => { on = x; }, ready: async () => { if (why === "x") throw new Error("no memory"); return why; } } } });
+  const press = (id: string) => r.tap(r.msg(id), r.ids(id)[0]), card = async () => { r.t.now += 1000; return (await r.link.laneCard("on")).message!; };
+  expect([await r.link.laneCard("on"), r.posts()]).toEqual([{ status: "refused", said: expect.stringContaining("main says no") }, 0]);
+  why = "x"; expect((await r.link.laneCard("on")).said).toContain("can't be told (no memory)");
+  why = null; const id = await card();
+  why = "main changed"; await press(id);
+  expect([on, r.buttons(id), r.relayed.at(-1)]).toEqual([false, ["Turn the lane on"], expect.stringContaining("main changed")]);
+  why = null; const s = r.state(); s.messages[id].laneScope = SCOPE - 1; r.setState(s);          // a release since lets it do more
+  const next = await card(); expect(next).not.toBe(id);
+  const t = r.state(); Object.assign(t.messages[next], { laneScope: SCOPE - 1 }); r.setState(t); await press(next);
+  expect([on, r.relayed.at(-1), r.ephemerals().at(-1).content]).toEqual([false, expect.stringContaining("show him a new card"), expect.stringContaining("needs a new card")]);
+  const old = await card(); r.t.now += 25 * 60 * MIN; await press(old);
+  expect([on, r.ephemerals().at(-1).content]).toEqual([false, EXPIRED_TAP]);
+  // Two asks at once: one card. A tap while a card is being made waits, and counts on the card that is up.
+  r.t.now += 1000; const two = await Promise.all([r.link.laneCard("on"), r.link.laneCard("on")]);
+  expect([two.map((x) => x.status), two[0].message === two[1].message]).toEqual([["posted", "open"], true]);
+  await Promise.all([press(two[0].message!), press(two[0].message!)]); expect([on, r.relayed.filter((l) => l.includes("lane is on")).length]).toEqual([true, 1]);
+});
+
+test("main is ready for the lane only with the note form on and its whole history fetched for the pr check, by its own files", async () => {
+  const g = rig(false), real = (p: string) => readFileSync(join(import.meta.dir, "../..", p), "utf8").replaceAll("\r", ""), PY = ".github/scripts/check_pr.py", YML = ".github/workflows/pr.yml";
+  const py = (v: string) => { const s = real(PY).replace(/^NOTE_FORM_ON = (?:True|False)$/m, `NOTE_FORM_ON = ${v}`); expect(s).toContain(`\nNOTE_FORM_ON = ${v}\n`); return s; };
+  const bare = real(YML).replace(/^ +fetch-depth: .*\n/m, ""), whole = bare.replace(/^( +)persist-credentials: false$/m, "$&\n$1fetch-depth: 0"), NOTE = "NOTE_FORM_ON = True", DEPTH = "fetch-depth: 0";
+  expect(whole).not.toBe(bare);
+  let from = g.A;
+  const says = async (files: Files) => { from = commit(g.top, "main", files, from); return laneReady(g.d.git, repo); };
+  expect(await laneReady(g.d.git, repo)).toContain(NOTE);                // neither file there
+  expect(await says({ [PY]: py("False"), [YML]: whole })).toContain(NOTE);
+  expect(await says({ [PY]: `${py("True")}NOTE_FORM_ON = False\n` })).toContain(NOTE);
+  expect(await says({ [PY]: py("True"), [YML]: bare })).toContain(DEPTH);
+  for (const bad of [whole.replace("fetch-depth: 0", "fetch-depth: 50"), whole.replace("fetch-depth: 0", "# fetch-depth: 0"), whole.replace("git fetch --no-tags", "git fetch --depth=1 --no-tags")]) expect(await says({ [YML]: bad })).toContain(DEPTH);
+  // Another step's, or the checkout's own environment, is no depth of the checkout.
+  for (const bad of [bare.replace(/^( +)persist-credentials: false$/m, "$&\n        env:\n$1fetch-depth: 0"), bare.replace(/^( +)python-version: .*$/m, "$&\n$1fetch-depth: 0")]) { expect(bad).not.toBe(bare); expect(await says({ [YML]: bad })).toContain(DEPTH); }
+  expect(await says({ [YML]: whole })).toBeNull();
+  // main moving (another look's fetch) between the two files: both are still read from the one commit.
+  const later = commit(g.top, "main", { [YML]: bare }, from);
+  run(join(g.top, "hub"), ["update-ref", "refs/heads/main", from]);
+  const git: typeof g.d.git.git = async (args, o) => { const r = await g.d.git.git(args, o); if (args.at(-1)!.endsWith("check_pr.py")) { run(join(g.top, "link"), ["fetch", "--quiet", join(g.top, "work"), later]); run(join(g.top, "link"), ["update-ref", "refs/ship/ready", later]); } return r; };
+  expect(await laneReady({ ...g.d.git, git }, repo)).toBeNull();
+  expect(await laneReady({ ...g.d.git, git: async () => ({ code: 128, out: "", err: "no route" }) }, repo)).toContain("can't be read");
+}, 60_000);
 
 test("his card and Cain's line: the lane's landing gives no Ship token, and a Stop never denies what landed", async () => {
   const HEAD = "a".repeat(40), pr = "https://github.com/HyndeSyte/harness/pull/7";
@@ -232,4 +288,6 @@ test("a Ship card for the reviewed head is still good while the branch holds the
 test("the link makes one path, and lands by nothing else", () => {
   const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
   expect([main.split("new LandingPath(").length, /\bland\(|new Lane\(/.test(main), main.includes("landing.tap(")]).toEqual([2, false, true]);
+  expect(main).toMatch(/^  laneSwitch: \{ \.\.\.laneSw,/m);             // there without a deploy key or a timeout program too: off always works
+  expect(readFileSync(join(import.meta.dir, "../config.yaml"), "utf8")).toContain('  - "link/lane-switch*"');
 });

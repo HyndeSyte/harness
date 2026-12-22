@@ -59,7 +59,7 @@ export const KEEP_MS = 8 * 24 * 3_600_000;
 
 export const SPECIALIST_ROUTES = new Set(["/card", "/buttons", "/answer", "/relay", "/card-of"]);
 export const CAIN_ROUTES = new Set(["/show", "/ask", "/morning", "/ship", "/answered", "/replied", "/stopped",
-  "/look", "/cards", "/check", "/reply", "/key-note", "/replay", "/connector", "/guard-hold", "/guard-count", "/review-grant", "/ship-pass", "/drill-arm",
+  "/look", "/cards", "/check", "/reply", "/key-note", "/replay", "/connector", "/guard-hold", "/guard-count", "/review-grant", "/ship-pass", "/drill-arm", "/lane-switch",
   "/site-devices", "/site-forget"]);
 // /site-devices, /site-forget (0.28.0 review round 2): the devices that may answer from his site, ids and labels only, and
 // his "forget my iPad" (keeper.sh site-devices, site-forget). Forgetting only takes a device off; adding one is his tap alone.

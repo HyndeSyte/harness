@@ -2,7 +2,7 @@
 // turns here, so two never run at once. main itself, never the lane's record, says whether something landed; and git takes
 // a push to main only on top of the main it was made for, so of two that race one goes and the other is refused.
 //
-// The lane's switch is off, and nothing here turns it on yet: the card for his tap comes in the next piece. While it has
+// The lane's switch is off as shipped, and only his tap on the link's own card sets it (core.ts laneCard). While it has
 // never been on, a tap lands exactly as before. While it is on:
 //   - a tapped change that installs nothing (NOTHING_INSTALLED) and whose newest review stands (reviewStands) goes
 //     through the lane, unless another Ship is open (held). Every other tapped change lands as before;
@@ -17,7 +17,7 @@ import type { Reviewed } from "../reviewed";
 import type { StopState } from "../stop";
 import { writeSynced } from "./auth";
 import { Lane, STOP, type Change } from "./lane";
-import { changedIn, land, laneMade, type Landed, type Landing, type MergeDeps } from "./merge";
+import { changedIn, land, laneMade, remote, type Landed, type Landing, type MergeDeps } from "./merge";
 
 export const SCOPE = 1;
 export const GO_MS = 2 * 3_600_000;                // as long as a Ship tap lands (core.ts LANDING_TRY_MS)
@@ -26,13 +26,30 @@ export const GO_MS = 2 * 3_600_000;                // as long as a Ship tap land
 export const OPEN_MS = GO_MS + 35 * 60_000;
 const OFF = "the lane was switched off before it landed", OVER = "his Ship tap was over 2 hours old";
 
-// His switch: a file of root's, in /data/link (0700). Missing, unreadable, or for another scope: off.
+// His switch: a file of root's, in /data/link (0700) and left out of backups. Missing, unreadable, or for another scope: off.
 export interface Switch { on: () => boolean; set: (on: boolean) => void }
 export function laneSwitch(file: string, now: () => number): Switch {
   return {
     on: () => { try { const j = JSON.parse(readFileSync(file, "utf8")); return j?.on === true && j.scope === SCOPE; } catch { return false; } },
     set: (on) => writeSynced(file, JSON.stringify({ on, scope: SCOPE, at: now() })),
   };
+}
+
+// Why the lane couldn't land anything yet, read from main's own copies of what judges its candidates; null: nothing there
+// stands in its way. The card and his tap on it both ask (core.ts laneCard, laneTap). What main can't show is a listed step
+// (RELEASING.md "The lane").
+export async function laneReady(d: Pick<MergeDeps, "git" | "remote">, repo: string): Promise<string | null> {
+  const f = await d.git(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", d.remote?.(repo) ?? remote(repo), "+refs/heads/main:refs/ship/ready"], { ssh: true, timeoutMs: 60_000 });
+  if (f.code !== 0) return "main can't be read from GitHub right now";
+  const at = (await d.git(["rev-parse", "--verify", "refs/ship/ready^{commit}"])).out.trim();   // both files from one commit
+  const read = async (path: string) => { const r = await d.git(["cat-file", "blob", `${at}:${path}`]); return r.code === 0 ? r.out.replaceAll("\r", "") : ""; };
+  const set = (await read(".github/scripts/check_pr.py")).match(/^NOTE_FORM_ON\b.*$/gm) ?? [];
+  if (set.length !== 1 || !/^NOTE_FORM_ON = True *(?:#.*)?$/.test(set[0])) return "main's check_pr.py doesn't have NOTE_FORM_ON = True, so its pr check fails every candidate";
+  let steps: any[] = [];
+  try { steps = Object.values((Bun.YAML.parse(await read(".github/workflows/pr.yml")) as any).jobs).flatMap((j: any) => j.steps ?? []); } catch { /* none read: refused */ }
+  const out = steps.filter((s) => String(s?.uses).startsWith("actions/checkout@"));
+  return out.length === 1 && out[0].with?.["fetch-depth"] === 0 && !JSON.stringify(steps).includes("--depth") ? null
+    : "main's pr.yml doesn't fetch the whole history (fetch-depth: 0 on its checkout), so its pr check can't judge a head behind main";
 }
 
 // Paths that reach no App and nothing that runs: documents, tests, and an App's own tests and tools (check_pr.py leaves

@@ -40,6 +40,7 @@ backup: cold
 backup_exclude:
   - "link/deploy_key*"
   - "link/ship.key*"
+  - "link/lane-switch*"
   - "link/keeper-drill-spent*"
   - "trust/keeper-drill.json*"
   - "trust/keeper-drill-mark*"

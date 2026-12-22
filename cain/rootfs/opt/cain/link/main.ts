@@ -36,6 +36,7 @@
 //     POST /review-grant {item, change, rounds, text}   a card asking Dane to grant a change at its review cap
 //                                       1 to 3 more fix rounds (0.18.0); only his tap writes the grant
 //     POST /drill-arm {mode}                         (Keeper 0.1.13) the drill card; only Dane's tap on it sets the drill flag
+//     POST /lane-switch {to}            the card to turn the landing lane on or off (landing.ts); only the owner's tap on it does
 //     POST /ship-pass {token}           the RemoteTrigger hook, before a Ship run: the installs registered with the
 //                                       keeper App, "pending" until it accepted every watched one (backup made and
 //                                       verified), then each acceptance claimed and "ok" once, the token spent (a second
@@ -72,7 +73,7 @@ import { ensureStop, readStop, TRUST_DIR, writeStop } from "../stop";
 import { KEEPER_SENT, noteAt } from "../gate/held";
 import { readHosts } from "../gate/hosts";
 import { appendGate, GATE_LOG, GATE_LOG_MAX } from "../gate/log";
-import { LandingPath, laneSwitch, OPEN_MS, reviewStands } from "./landing";
+import { LandingPath, laneReady, laneSwitch, OPEN_MS, reviewStands } from "./landing";
 import { discordError, Link, Protocol, PULL, type Pull, type State } from "./core";
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
@@ -234,6 +235,7 @@ const SSH = sshArgs(DEPLOY_KEY, KNOWN_HOSTS), TIMEOUT = timeoutBin();
 const gitRun = makeGit({ repoDir: REPO_DIR, ssh: SSH.join(" "), home: DIR, timeoutBin: TIMEOUT });
 // Cain 0.20.2: the main each landing went onto, kept here (root's, 0600 in the 0700 folder) before main is changed.
 const github: MergeDeps = { api: githubApi, git: gitRun, stopped: () => readStop().stopped, landings: landingLog(`${DIR}/landings.jsonl`) };
+const laneSw = laneSwitch(`${DIR}/lane-switch.json`, Date.now);   // his switch, outside backups (config.yaml backup_exclude)
 const SHIP_REPO = "HyndeSyte/harness";
 const pullOf = (pr: string) => { const m = PULL.exec(pr); return m ? { repo: `${m[1]}/${m[2]}`, pr: Number(m[3]) } : null; };
 
@@ -285,6 +287,8 @@ const link = new Link({
     return landing.tap({ repo: p.repo, pr: p.pr, head, ...(reviewed ? { reviewed } : {}), tapped }, stopped);
   } : undefined,
   laneOn: () => landing.on(),
+  // Off always works; on takes the deploy key and the timeout program too.
+  laneSwitch: { ...laneSw, ready: async () => !deployKey ? "the link has no deploy key" : !TIMEOUT ? "the link has no timeout program" : laneReady(github, SHIP_REPO) },
   laneMade: deployKey ? async ({ pr, head }, tip) => { const p = pullOf(pr); return !!p && landing.made({ repo: p.repo, pr: p.pr, head }, tip); } : undefined,
   // 0.19.6: a review of an earlier head stands for a head that only adds main to it, read with git over the deploy key
   // (merge.ts onlyMainAt); without the key nothing could land, so no such card either.
@@ -496,7 +500,7 @@ const SHIP_PASSES = process.env.CAIN_SHIP_PASSES ?? `${TRUST_DIR}/ship-passes.js
 const ACCEPT_WAIT_MS = acceptWaitMs(process.env.KEEPER_ACCEPT_MIN);   // Keeper 0.1.15 item 6
 const keeperPost = (path: string, body: unknown) => KEEPER_TOKEN ? keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body) : Promise.resolve(null);
 // The one way into main, for as long as this link runs (landing.ts): his Ship taps' landings and the lane, never two at once.
-const landing = new LandingPath({ git: github, file: `${DIR}/lane.jsonl`, now: Date.now, log: (line) => console.log(`[cain] link: ${line}`), sw: laneSwitch(`${DIR}/lane-switch.json`, Date.now), cut: !!deployKey && !!TIMEOUT,
+const landing = new LandingPath({ git: github, file: `${DIR}/lane.jsonl`, now: Date.now, log: (line) => console.log(`[cain] link: ${line}`), sw: laneSw, cut: !!deployKey && !!TIMEOUT,
   stop: () => link.stopped(), review: (repo, pr, head) => reviewStands(readReviewed(), repo, pr, head), tell: (line) => link.relayLine(line),
   ships: () => link.openShips(OPEN_MS) });
 if (!TIMEOUT) console.log("[cain] link: there is no timeout program, so the landing lane stays off");

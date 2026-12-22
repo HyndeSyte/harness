@@ -94,6 +94,7 @@ import { holdLine, labelOf, logLine, type Label, type Verdict } from "../guard";
 import { countedRounds, decisionOf, type DecisionRec, type Rounds } from "../review/rounds";
 import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
+import { SCOPE } from "./landing";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
@@ -119,6 +120,14 @@ export const ROTATION_PREFIX = "k:rot:";
 // Keeper 0.1.13: the drill card's one button (drill.ts). Only his tap on it sets the drill flag.
 export const DRILL_LABEL = "Arm the drill";
 export const DRILL_PREFIX = "k:drill:";
+// The lane's switch card (landing.ts): only his tap on it turns the lane on or off.
+export const LANE_ON_LABEL = "Turn the lane on", LANE_OFF_LABEL = "Turn the lane off";
+const LANE_PREFIX = "k:lane:";
+// What he approves with the first: every sentence is what landing.ts does while it is on (SCOPE there).
+export const LANE_ON_TEXT = "Turn on the landing lane? What changes: when you tap Ship on a change that installs nothing (only documents, tests or tools), the link adds the newest main to it, "
+  + "waits for its checks to pass again, and lands it by itself, up to 2 hours after your tap. The link writes that merge to the change's own branch. "
+  + "Any other Ship tap lands as it does now and goes first: while one is landing, and for 2 hours and 35 minutes after, the lane lands nothing, and a change like that lands as it does now too. "
+  + "What doesn't change: nothing lands without your Ship tap, and the lane installs nothing. Stop halts it, and Cain can bring you a card to turn it off.";
 // Keeper 0.1.15 item 8: the refused-drill page's one button: his tap clears the refused intent, so installs go as usual again.
 export const DRILL_CLEAR_LABEL = "Clear the drill";
 export const DRILL_CLEAR = "k:drill-clear";
@@ -495,6 +504,8 @@ export interface Shown {
   posted?: number;
   expires?: number | null;           // when its buttons stop mattering; null: no time of its own
   ship?: { pr: string; head: string; reviewed?: string };   // reviewed (0.19.6): the earlier head its review was of, when this one only adds main
+  laneTo?: "on" | "off";             // the lane's switch card: what his tap on it sets
+  laneScope?: number;                // and for "on", what the lane did when the card described it (landing.ts SCOPE)
   own?: string;                      // a Ship card the link built: Cain's own line on it, the rest being the link's (0.11.0)
   buttons?: boolean;                 // it has buttons on Discord, as far as the link knows
   outcome?: "answered" | "expired" | "replaced";
@@ -1002,6 +1013,7 @@ export interface Deps {
   onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
   landed?: (ship: { pr: string; head: string }) => Promise<boolean | "lane" | null>;   // that head in main now ("lane": through the lane); null: can't tell
   laneOn?: () => boolean;            // the lane is on, so a tap tried now may go through it (landing.ts)
+  laneSwitch?: { on: () => boolean; set: (on: boolean) => void; ready: () => Promise<string | null> };   // landing.ts; ready: why it couldn't land anything yet
   laneMade?: (ship: { pr: string; head: string }, tip: string) => Promise<boolean>;   // tip is the lane's own commit for that reviewed head
   facts?: (pr: string, head?: string) => Promise<Facts | null>;    // what GitHub says the pull request changes (its Apps' versions read at head)
   checkRuns?: (pr: string, head: string) => Promise<HeadChecks | "missing" | null>;
@@ -2141,6 +2153,89 @@ export class Link {
     return "rotation attested";
   }
 
+  // -- the lane's switch (landing.ts) --
+  // Cain asks for the card (keeper.sh lane-switch on|off); it sets nothing. His tap does, checked to be his, in his DM.
+  async laneCard(to: unknown): Promise<{ status: "posted" | "open" | "stopped" | "quiet" | "refused"; message?: string; said: string }> {
+    if (to !== "on" && to !== "off") throw new Refusal("the lane's switch takes on or off");
+    return this.laneAlone(() => this.askLane(to));
+  }
+  // The card and his tap on it take turns, so two asks at once leave one card, and nothing changes under either.
+  private laneLine: Promise<unknown> = Promise.resolve();
+  private laneAlone<T>(f: () => Promise<T>): Promise<T> {
+    const run = this.laneLine.then(f);
+    this.laneLine = run.catch(() => {});
+    return run;
+  }
+  private async askLane(to: "on" | "off"): ReturnType<Link["laneCard"]> {
+    if (this.d.laneSwitch!.on() === (to === "on")) return { status: "refused", said: `The lane is ${to} already.` };
+    const not = to === "on" ? await this.laneNotReady() : null;
+    if (not) return { status: "refused", said: `No card went out, since the lane couldn't land anything yet: ${not}. RELEASING.md "The lane" lists what comes before the switch.` };
+    if (to === "on" && this.stopped().stopped) return { status: "stopped", said: "Everything is stopped, so no card to turn the lane on went out." };
+    if (to === "on" && this.quiet()) return { status: "quiet", said: "It's quiet hours for him (22:00 to 07:00), so no card went out: ask again after 7:00." };
+    const now = this.d.now(), open = Object.entries(this.d.load().messages).filter(([, m]) => m.laneTo && !m.outcome);
+    const prior = open.find(([, m]) => m.laneTo === to && live(m, now) && (to === "off" || m.laneScope === SCOPE));
+    if (prior) return { status: "open", message: prior[0], said: "That card is still up; nothing changes until his tap." };
+    const label = to === "on" ? LANE_ON_LABEL : LANE_OFF_LABEL;
+    const msg = await this.post(to === "on" ? LANE_ON_TEXT : "Turn off the landing lane? A change in it that hasn't landed is handed back, and every Ship tap lands as it did before.",
+      rows([[[label, `${LANE_PREFIX}${to}`]]], "k:"), { nonce: stableNonce("lane", `${to}:${now}`) });
+    const s = this.d.load();
+    for (const [id] of open) { const m = s.messages[id]; if (m && !m.outcome) { m.outcome = "replaced"; m.why = "replaced by a newer lane card"; } }
+    this.remember(s, msg, { kind: "notice", item: "none", question: `lane:${to}`, posted: now, buttons: true, labels: [label], laneTo: to,
+      ...(to === "on" ? { expires: this.askExpiry(now), laneScope: SCOPE } : { expires: null }) });   // turning it off is good at any time
+    this.d.save(s);
+    this.log(`a card to turn the lane ${to} went to him`);
+    return { status: "posted", message: String(msg.id), said: "Posted. Nothing changes until his tap; you hear when he taps." };
+  }
+  private async laneNotReady(): Promise<string | null> {
+    try { return await this.d.laneSwitch!.ready(); } catch (e) { return `whether main is ready for it can't be told (${reason(e)})`; }
+  }
+  private async laneTap(it: any, msgId: string): Promise<string> {
+    const rec = this.d.load().messages[msgId], to = rec?.laneTo;
+    if (!to || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered");
+    if (rec.expires != null && rec.expires <= this.d.now()) return this.deadTap(it, msgId, "expired");
+    let who = "";
+    try { who = await this.who(it); } catch { who = "check failed"; }
+    await this.answer(it, ACK);
+    if (who) { this.log(`a tap to turn the lane ${to} was refused: ${who}`); return `refused: ${who}`; }
+    return this.laneAlone(() => this.setLane(it, msgId, to));
+  }
+  private async setLane(it: any, msgId: string, to: "on" | "off"): Promise<string> {
+    const rec = this.d.load().messages[msgId];
+    if (!rec || rec.outcome) { await this.ephemeral(it, "A newer card replaced this one, or it was used already, so nothing changed."); return "refused: replaced"; }
+    if (to === "on" && rec.laneScope !== SCOPE) {                       // a release since lets the lane do something else than he read
+      const s = this.d.load(), m = s.messages[msgId];
+      if (m) { m.outcome = "replaced"; m.why = "the lane changed since this card"; }
+      this.d.save(s);
+      this.log("a tap to turn the lane on was refused: its card described an earlier version of it");
+      await this.ephemeral(it, "What the lane does has changed since this card, so it wasn't turned on. It needs a new card, and Cain knows.");
+      this.d.relay("He tapped an old card to turn the landing lane on. What the lane does has changed since, so nothing was turned on: show him a new card (keeper.sh lane-switch on).");
+      return "refused: old scope";
+    }
+    const not = to === "on" ? await this.laneNotReady() : null;
+    if (not) {
+      this.log(`a tap to turn the lane on was refused: ${not}`);
+      await this.ephemeral(it, "The lane couldn't land anything right now, so it wasn't turned on. The card is still up, and Cain knows why.");
+      this.d.relay(`He tapped "${LANE_ON_LABEL}", but the lane couldn't land anything yet, so it stays off: ${not}. Once that is so, his card works, or show him a new one (keeper.sh lane-switch on).`);
+      return "refused: not ready";
+    }
+    if (to === "on" && this.stopped().stopped) { await this.ephemeral(it, "Everything is stopped, so the lane wasn't turned on. The card is still up: tap it again once you turn things back on."); return "refused: stopped"; }
+    try { this.d.laneSwitch!.set(to === "on"); }
+    catch (e) {
+      this.log(`his tap to turn the lane ${to} wasn't kept: ${reason(e)}`);
+      await this.ephemeral(it, `That couldn't be saved, so the lane is as it was. The card is still up: tap it again in a minute.${to === "off" ? " Stop halts it meanwhile." : ""}`);
+      return "refused";
+    }
+    const content = withLine(String(it.message?.content ?? ""), `The lane is ${to}.`);
+    let edited = false;
+    try { const { dm } = await this.identity(); await this.rest("PATCH", `/channels/${dm}/messages/${msgId}`, { content, components: [], allowed_mentions: { parse: [] } }); edited = true; }
+    catch (e) { this.log(`couldn't mark the lane's card done: ${reason(e)}`); }
+    const s = this.d.load(), m = s.messages[msgId];
+    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = m.labels?.[0]; m.buttons = !edited; if (edited) m.digest = digest(content, []); }
+    this.d.save(s);
+    this.log(`his tap turned the lane ${to}`);
+    this.d.relay(`He tapped "${to === "on" ? LANE_ON_LABEL : LANE_OFF_LABEL}": the landing lane is ${to}. His card says so; nothing to tell him.`);
+    return `lane ${to}`;
+  }
   // The heads of his Ship taps that aren't over (landing.ts held): still landing, or landed less than ms ago, but by the lane.
   openShips(ms: number): string[] {
     return Object.values(this.d.load().messages).flatMap(({ ship, shipping: x }) => ship && x && (x.state === "landing" || (x.state === "landed" && !x.lane && this.d.now() - x.at < ms)) ? [ship.head] : []);
@@ -3541,6 +3636,7 @@ export class Link {
     if (rec.rotation && cid === `${ROTATION_PREFIX}${rec.rotation.id}`) return this.underKey(`rotation:${rec.rotation.id}`, () => this.rotationTap(it, msgId));
     // Keeper 0.1.13: his tap on a drill card, under that card's own lock
     if (rec.drill && cid === `${DRILL_PREFIX}${rec.drill.mode}`) return this.underKey(`drill:${rec.drill.mode}`, () => this.drillTap(it, msgId));
+    if (rec.laneTo && cid === `${LANE_PREFIX}${rec.laneTo}`) return this.underKey("lane", () => this.laneTap(it, msgId));
     // Keeper 0.1.15: his Clear tap on a refused-drill page, under the drill's own lock
     if (rec.drillPage?.clear && cid === DRILL_CLEAR) return this.underKey("drill:clear", () => this.drillClearTap(it, msgId));
     // Keeper 0.1.11: his tap on a retry card, under that card's own lock

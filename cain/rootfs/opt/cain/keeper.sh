@@ -202,6 +202,8 @@
 #                                        used for another change, and shows it whole (no --asked there);
 #                                        --from laptop: Cain's quote of his words, which the card names and the link can't check.
 #                                        Never run it unasked: you never ask or suggest more rounds
+#   keeper.sh lane-switch <on|off>       posts him the card that turns the landing lane on or off (link/landing.ts): only
+#                                        his tap on it does. This sets nothing itself.
 #   keeper.sh drill-arm <exit-on-start|verdict-fail> <version>
 #                                        (Keeper 0.1.13) posts Dane the drill card for the Keeper App: his tap on it,
 #                                        and only his tap, arms the next install of Cain as a drill that fails on
@@ -249,7 +251,7 @@ if [ "$cmd" = link-host ]; then exec bun "${CAIN_GATE_DIR:-/opt/cain/gate}/hosts
 case "$cmd" in
   handover|digest|meanings|places|waiting) url="$harness/$cmd"; ctx=harness-handover-v1 ;;
   fastpath) url="$harness/fastpath"; ctx=harness-handover-v1 ;;
-  show|ask|ship|answered|replied|morning|stopped|check|reply|replay|connector|review-grant|drill-arm) url="$link/$cmd"; ctx=harness-relay-v1 ;;
+  show|ask|ship|answered|replied|morning|stopped|check|reply|replay|connector|review-grant|drill-arm|lane-switch) url="$link/$cmd"; ctx=harness-relay-v1 ;;
   card) url="$link/look"; ctx=harness-relay-v1 ;;   # the link's /card is the specialist's
   site-devices|site-forget) url="$link/$cmd"; ctx=harness-relay-v1 ;;
   key-expiry|key-ack) url="$link/key-note"; ctx=harness-relay-v1 ;;
@@ -460,6 +462,9 @@ case "$cmd" in
     case "${1:-}" in exit-on-start|verdict-fail) ;; *) echo '{"status":"error","said":"drill-arm takes exit-on-start or verdict-fail, then the Cain version"}'; exit 2 ;; esac
     [[ "${2:-}" =~ ^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}$ ]] || { echo '{"status":"error","said":"drill-arm takes the Cain version the drill release carries, like 0.19.1"}'; exit 2; }
     body=$(jq -nc --arg m "$1" --arg v "$2" '{mode: $m, version: $v}') ;;
+  lane-switch)
+    case "${1:-}" in on|off) ;; *) echo '{"status":"error","said":"lane-switch takes on or off"}'; exit 2 ;; esac
+    body=$(jq -nc --arg t "$1" '{to: $t}') ;;
   review-grant)
     [[ "$rounds" =~ ^[1-3]$ ]] || { echo '{"status":"error","said":"--rounds takes 1, 2 or 3"}'; exit 2; }
     [ -n "$change" ] || { echo '{"status":"error","said":"--change takes the pull request url or the change key"}'; exit 2; }
