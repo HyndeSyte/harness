@@ -3540,17 +3540,21 @@ class Controller:
         beside = any(st in ("proposed", "approved") for st in states.values())
         due = next((j for j in reversed(family) if states[j] == "received"), None)
         if due:                            # not begun, or a change just handed over again with it: it starts with it
-            with self.ledger.tx() as db:
-                db.execute("UPDATE job_text SET text=? WHERE job_id=?", (self.ledger.job_text(due) + note, due))
-                was = json.loads(self.ledger.get_meta(f"job_flags:{due}") or "[]")
-                self.ledger.set_meta(f"job_flags:{due}", json.dumps(sorted(set(was + flags))), db)
-            return ""
+            with self.ledger.tx() as db:   # review round 1: only while it is still unclaimed
+                if db.execute("UPDATE job_text SET text=text || ? WHERE job_id=? AND EXISTS (SELECT 1 FROM jobs"
+                              " WHERE id=? AND state='received')", (note, due, due)).rowcount == 1:
+                    was = json.loads(self.ledger.get_meta(f"job_flags:{due}") or "[]")
+                    self.ledger.set_meta(f"job_flags:{due}", json.dumps(sorted(set(was + flags))), db)
+                    return ""
+            states = {j: (self.ledger.job(j) or {"state": ""})["state"] for j in family}
         if not in_place and not beside and not self._all_closed(family):
+            if "running" in states.values():
+                return ""                  # review round 1: it waits for that request, then reads how it went
             # a card he saw (a rule, a refusal) isn't sent again
             return ("Nothing was done with that note: that message's request is "
-                    + {"executed": "already done", "running": "still being worked out"}.get(job["state"], "closed")
-                    + ", and a note on its own changes nothing on a calendar. Hand over the change it asks for with "
-                      "--change.")
+                    + ("already done" if "executed" in states.values() else "closed")
+                    + ", and a note on its own changes nothing on a calendar. To change more, hand over only a new, "
+                      "different change with --change.")
         marks = ",".join("?" * len(family))
         last = self.ledger.db.execute(f"SELECT COALESCE(MAX(id), 0) FROM outbox WHERE job_id IN ({marks})",
                                       tuple(family)).fetchone()[0]

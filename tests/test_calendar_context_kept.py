@@ -84,7 +84,13 @@ def test_an_answer_settles_the_question(m, op, how, kind, answer):
             m.link.shown_as["777001"] = first["cards"][-1]
             reply = {"message_reference": {"message_id": "777001"}}
         _, out = hand(m, f"I said {answer}", pt, **reply)
-    assert out["status"] == "executed", out
+    if how in ("beside", "alone"):                 # a note picked it: on a card, never done by itself
+        assert out["status"] == "waiting for his tap" and "Approve" in m.labels(), out
+        assert all(e["status"] == "confirmed" and "T10:00" not in e["start"]["dateTime"]
+                   for e in m.gmail.events.values())
+        m.tap("Approve")
+    else:
+        assert out["status"] == "executed", out
     one, other = m.gmail.events["ptone1111"], m.gmail.events["pttwo1111"]
     assert one["status"] == "cancelled" if op == "remove" else "T10:00" in one["start"]["dateTime"]
     assert other["status"] == "confirmed" and "T16:00" in other["start"]["dateTime"]
@@ -229,8 +235,110 @@ def test_a_text_with_no_good_sent_day_asks_instead_of_failing(m, sent):
     c = item("gmail", "remove", "PT")
     with pytest.raises(Unclear) as why:
         m.cc._plan(c, "k", settle={"texts": []})
-    settle = {"asked": [why.value.which], "texts": [["reply", "the clinic one today", sent]]}
+    settle = {"answers": {why.value.which: [["reply", "the clinic one today", sent]]}}
     with pytest.raises(Unclear):
         m.cc._plan(c, "k", settle=settle)
-    settle["texts"][0][1] = "the clinic one on 2026-11-11"
+    settle["answers"][why.value.which][0][1] = "the clinic one on 2026-11-11"
     assert "clinic" in m.cc._plan(c, "k", settle=settle)[0][0].will
+
+
+# -- review round 1 -------------------------------------------------------------------------------
+@pytest.mark.parametrize("how,words", [("answer", "I'll ask the clinic"), ("note", "stretch or maybe something else")])
+def test_only_a_plain_choice_settles_it(m, how, words):
+    two(m, "names")
+    pt = item("gmail", "move", "PT", at(10), at(11))
+    mid, _ = hand(m, "PT to 10", pt)
+    if how == "answer":
+        return refused(m, pt, words)
+    refused(m, pt, "", note=words, message=mid)
+
+
+def test_an_answer_to_the_10_am_move_does_not_settle_a_2_pm_move(m):
+    two(m, "names")
+    _, first = hand(m, "PT to 10", item("gmail", "move", "PT", at(10), at(11)))
+    m.link.shown_as["777001"] = first["cards"][-1]
+    before = json.dumps(m.gmail.events, sort_keys=True)
+    _, out = hand(m, "the stretch one", item("gmail", "move", "PT", at(14), at(15)),
+                  message_reference={"message_id": "777001"})
+    assert out["status"] == "needs_clarification" and len(asked(m)) == 2, out
+    assert json.dumps(m.gmail.events, sort_keys=True) == before
+
+
+def test_an_answer_settles_only_the_question_open_when_it_came(m):
+    """Class at 8 and PT at 8: "the 8:00 one" answers the class question it came after, never PT's before it."""
+    two(m, "times")
+    gmail_event(m, "classone1", "Class", at(8), at(9))
+    gmail_event(m, "classtwo1", "Class", at(17), at(18))
+    pt, lesson = item("gmail", "move", "PT", at(10), at(11)), item("gmail", "move", "Class", at(14), at(15))
+    _, first = hand(m, "PT to 10", pt)
+    m.link.shown_as["777001"] = first["cards"][-1]
+    _, second = hand(m, "class to 2 as well", lesson, message_reference={"message_id": "777001"})
+    assert second["status"] == "needs_clarification" and "Class" in asked(m)[-1], second
+    m.link.shown_as["777002"] = second["cards"][-1]
+    before = json.dumps(m.gmail.events, sort_keys=True)
+    _, out = hand(m, "the 8:00 one", pt, lesson, message_reference={"message_id": "777002"})
+    assert out["status"] == "already asked" and json.dumps(m.gmail.events, sort_keys=True) == before, out
+    _, out = hand(m, "the 4:00 one", pt, lesson, message_reference={"message_id": "777002"})
+    assert out["status"] == "executed", out
+    assert "T14:00" in m.gmail.events["classone1"]["start"]["dateTime"]
+    assert "T10:00" in m.gmail.events["pttwo1111"]["start"]["dateTime"]
+    assert "T08:00" in m.gmail.events["ptone1111"]["start"]["dateTime"]
+
+
+def test_the_same_question_under_another_title_is_told_once_and_then_settled(m):
+    two(m, "names")
+    _, first = hand(m, "PT to 10", item("gmail", "move", "PT", at(10), at(11)))
+    m.link.shown_as["777001"] = first["cards"][-1]
+    again = item("gmail", "move", "PT appointment", at(10), at(11))
+    _, out = hand(m, "the PT appointment to 10", again, message_reference={"message_id": "777001"})
+    assert out["status"] == "already asked" and len(asked(m)) == 1, out
+    assert sum("won't ask the same question twice" in t for t in m.seen()) == 1
+    _, out = hand(m, "I said the stretch one", again)
+    assert out["status"] == "executed", out
+    assert "T10:00" in m.gmail.events["ptone1111"]["start"]["dateTime"]
+
+
+def test_a_question_asked_before_the_update_is_not_asked_again(m):
+    two(m, "names")
+    pt = item("gmail", "move", "PT", at(10), at(11))
+    mid, _ = hand(m, "PT to 10", pt)
+    with m.ledger.tx() as db:
+        key = next(r["key"] for r in db.execute("SELECT key FROM meta WHERE key LIKE 'clarify_asked:%'"))
+        kept = json.loads(m.ledger.get_meta(key))
+        kept["asked"] = [json.dumps(json.loads(x)[:2]) for x in kept["asked"]]
+        m.ledger.set_meta(key, json.dumps(kept), db)
+    _, out = hand(m, "I said the stretch one", pt)
+    assert out["status"] == "executed" and len(asked(m)) == 1, out
+
+
+def test_an_answer_by_a_new_message_closes_the_old_question(m):
+    two(m, "names")
+    pt = item("gmail", "move", "PT", at(10), at(11))
+    _, first = hand(m, "PT to 10", pt)
+    assert hand(m, "I said the stretch one", pt)[1]["status"] == "executed"
+    after = json.dumps(m.gmail.events, sort_keys=True)
+    m.link.shown_as["777001"] = first["cards"][-1]
+    hand(m, "the clinic one", pt, message_reference={"message_id": "777001"})
+    assert json.dumps(m.gmail.events, sort_keys=True) == after
+
+
+def test_one_event_on_the_day_runs_with_no_question(m):
+    two(m, "names")
+    del m.gmail.events["pttwo1111"]
+    _, out = hand(m, "PT to 10", item("gmail", "move", "PT", at(10), at(11)))
+    assert out["status"] == "executed" and not asked(m), out
+    assert "T10:00" in m.gmail.events["ptone1111"]["start"]["dateTime"]
+
+
+def test_the_question_shows_each_events_time_and_an_id_when_times_match(m):
+    two(m, "times")
+    gmail_event(m, "ptthree111", "PT", at(8), at(9))
+    hand(m, "PT is off", item("gmail", "remove", "PT"))
+    q = asked(m)[-1]
+    assert "8:00" in q and "4:00" in q and "ptone1111" in q and "ptthree111" in q and "pttwo1111" not in q, q
+
+
+def test_a_note_for_a_finished_request_says_it_is_done(m):
+    mid, _ = hand(m, "add the dentist at 3", item("gmail", "add", "Dentist", at(15), at(16)))
+    _, out = hand(m, "", note="Bring the card", message=mid)
+    assert "already done" in out["said"] and "new, different change" in out["said"], out

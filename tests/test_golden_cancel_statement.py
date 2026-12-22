@@ -176,11 +176,12 @@ def test_the_same_session_under_a_mail_made_title_is_not_a_rival(m):
     another title. Today the specialist asks which of the two he means: that exact answer, and nothing else written,
     is the known gap (KnownGap); any other outcome fails this test outright. When the gap is fixed the test passes,
     and the strict marker above makes that a failure until it comes off."""
-    gmail_event(m, mail_dates.note_id("msg-1:appointment"), "Appt: Workshop", at(15), at(16))
+    mail_id = mail_dates.note_id("msg-1:appointment")
+    gmail_event(m, mail_id, "Appt: Workshop", at(15), at(16))
     _, out = says(m, "Workshop cancelled today.")
     if (out.get("status") == "needs_clarification" and out.get("said") == (
-            "Nothing changed: more than one event today fits Workshop: Appt: Workshop at 3:00 (Gmail), "
-            "Workshop at Example Hall at 3:00 (Gmail and Family). Which one?")
+            f"Nothing changed: more than one event today fits Workshop: Appt: Workshop at 3:00 (Gmail), id {mail_id}, "
+            "Workshop at Example Hall at 3:00 (Gmail and Family), id work1111. Which one?")
             and m.gmail.log == [] and state(m, TODAY) == "confirmed" and m.family in m.icloud.events):
         raise KnownGap(out["said"])
     assert out["status"] == "executed", out

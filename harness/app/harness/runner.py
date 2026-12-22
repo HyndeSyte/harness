@@ -785,7 +785,7 @@ class Runner:
                     # so no card is ever approvable while its write would go to another id.
                     self.ledger.set_meta(f"calendar_change_keys:{pid}", json.dumps([str(k) for k in keys]), db)
             if change:                      # what it says it will do, for his tap and the record
-                from .calendar_change import changes_summary
+                from .calendar_change import BY_NOTE, changes_summary
                 summary = (seen.summary if seen is not None and seen.summary else None) \
                     or changes_summary(params["changes"], self.config.timezone, self.ledger.now())
                 self.calendar_change.note_lines(
@@ -796,7 +796,7 @@ class Runner:
                     # so the first write landing just before or after this one's can't make two. Not
                     # for the fresh card after a refused write: that one is bound to the event as it is.
                     self.calendar_change.inherit_versions(pid, olds, db)
-            if asked and decide is None:
+            if asked and decide is None and not (seen is not None and any(BY_NOTE in x for x in seen.checks)):
                 self.calendar_change.auto_approve(pid, job["id"], db)
                 self.ledger.event("proposal", {"job": job["id"], "proposal": pid,
                                                "receipt": receipt}, db=db)

@@ -813,7 +813,8 @@ def test_part_of_a_name_with_a_better_fit_on_another_day_is_asked(m):
                                                        start="2026-11-12T10:00:00-05:00",
                                                        end="2026-11-12T10:30:00-05:00")))
     assert out["status"] == "needs_clarification"
-    assert "PT - Example Clinic is today, and PT insurance call is tomorrow" in out["said"]
+    assert ("PT - Example Clinic at 12:00 (Gmail) is today, and PT insurance call at 9:00 (Gmail) is tomorrow"
+            in out["said"])
     assert m.gmail_times("ptcall12") == ("09:00", "09:30")
 
 
