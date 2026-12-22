@@ -679,6 +679,12 @@ build-hook)
   # environment are as unhelpful as they can be: hooks turned off, and every variable of the program's that
   # names a shell or a hook set to a program that does nothing.
   managed=/etc/claude-code/managed-settings.json
+  cp "$managed" /fp/managed.json   # as installed: each case below changes this copy's one entry
+  # Any bash started in the run says so here with the command it was given, before it runs it.
+  printf 'printf "%%s\\n" "$BASH_EXECUTION_STRING" >> /fp/shells\n' > /fp/shell-says && chmod 0644 /fp/shell-says
+  : > /fp/shells && chmod 0666 /fp/shells
+  as_cain env BASH_ENV=/fp/shell-says bash -c ': hook-probe.ts' && grep -q 'hook-probe[.]ts' /fp/shells || fail "a shell wouldn't have been noticed"
+  : > /fp/shells
   printf 'a made-up line\n' > $D/work/a.txt && chown cain:cain $D/work/a.txt
   mapfile -t odd < <(grep -aohE 'CLAUDE_CODE_[A-Z_]*(SHELL|HOOK)[A-Z_]*' /usr/local/bin/claude | sort -u)
   [ "${#odd[@]}" -gt 5 ] || fail "the program's own variables weren't found"
@@ -687,12 +693,12 @@ build-hook)
   chown cain:cain $D/cain/.claude/settings.json
   real() {   # real <what> <jq test of the one Read call's answer> [jq change to the entry's one hook]
     local got
-    jq "(.hooks.PreToolUse[] | select(.matcher == \"RemoteTrigger\")) |= (.matcher = \"Read\" | .hooks[0] |= (${3:-.}))" "$OPT/settings.json" > "$managed" || fail "couldn't write the settings"
+    jq "(.hooks.PreToolUse[] | select(.matcher == \"RemoteTrigger\")) |= (.matcher = \"Read\" | .hooks[0] |= (${3:-.}))" /fp/managed.json > "$managed" || fail "couldn't write the settings"
     rm -f /fp/results.json; : > /fp/model.log
     bun /t/stub-model.ts 18124 /fp/results.json '[{"name":"Read","input":{"file_path":"/data/work/a.txt"}}]' > /fp/model.log 2>&1 &
     srv=$!
     waitfor 20 "the stand-in model didn't start" grep -q up /fp/model.log
-    "$OPT/as-cain" env -C $D/work MADE_UP=1 "${odd[@]/%/=/bin/true}" CLAUDE_CODE_PLUGIN_SEED_DIR="$OPT/plugin-seed" DISABLE_AUTOUPDATER=1 \
+    "$OPT/as-cain" env -C $D/work MADE_UP=1 BASH_ENV=/fp/shell-says "${odd[@]/%/=/bin/true}" CLAUDE_CODE_PLUGIN_SEED_DIR="$OPT/plugin-seed" DISABLE_AUTOUPDATER=1 \
       ANTHROPIC_BASE_URL=http://127.0.0.1:18124 ANTHROPIC_API_KEY=sk-ant-api03-ci-only-not-a-real-key \
       timeout 120 claude -p --permission-mode auto --max-turns 3 "ok" < /dev/null > /fp/real.log 2>&1 || true
     kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
@@ -704,11 +710,12 @@ build-hook)
   # refuses it and says how it was started; and a hook that can't give an answer refuses, whatever the reason.
   probe='.args[-1] = "/t/hook-probe.ts"' stopped='.error and (.text | contains("blocking because onFailure is"))'
   real "the hook" '.error == false'
-  real "a refusal" '.error and (.text | test("The probe refuses: by (/usr/local/bin/)?claude, in /opt/cain, with HOME=/nonexistent[.]"))' "$probe"
+  real "a refusal" '.error and (.text | test("The probe refuses: by (/usr/local/bin/)?claude, in /opt/cain, with \\[HOME=/nonexistent\\][.]"))' "$probe"
   real "a hook that runs too long" "$stopped and (.text | contains(\"timed out\"))" "$probe | .args += [\"long\"]"
   real "a hook that is killed" "$stopped" "$probe | .args += [\"killed\"]"
   real "a missing script" "$stopped" '.args[-1] = "/opt/cain/hooks/not-there.ts"'
   real "a missing first program" "$stopped" '.command = "/command/not-there"'
+  ! grep -qE 'hook-probe[.]ts|remote-trigger[.]ts|not-there' /fp/shells || fail "a shell started the hook: $(head -c 600 /fp/shells)"
   "$OPT/c1/lock.sh" managed >/dev/null 2>&1 || fail "lock.sh managed"
   note "the RemoteTrigger hook, as his user, let a well-formed Build run and a tapped Ship run through and refused the others; Claude Code starts it clean, and refuses when it fails"
   ;;

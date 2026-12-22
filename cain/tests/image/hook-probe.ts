@@ -5,6 +5,6 @@ import { readFileSync } from "node:fs";
 if (process.argv[2] === "long") await Bun.sleep(600_000);
 if (process.argv[2] === "killed") { process.kill(process.pid, "SIGKILL"); await Bun.sleep(600_000); }
 const list = (path: string) => { try { return readFileSync(path, "utf8").split("\0").filter(Boolean); } catch (e: any) { return [String(e?.code)]; } };
-const seen = `by ${list(`/proc/${process.ppid}/cmdline`)[0]}, in ${process.cwd()}, with ${list("/proc/self/environ").join(" ")}`;
+const seen = `by ${list(`/proc/${process.ppid}/cmdline`)[0]}, in ${process.cwd()}, with [${list("/proc/self/environ").join(" ")}]`;
 process.stdout.write(JSON.stringify({ hookSpecificOutput: {
   hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `The probe refuses: ${seen}.` } }));
