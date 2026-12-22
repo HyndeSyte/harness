@@ -286,9 +286,8 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
         return any(_on(cc, w, now, x) for x in sorted(both - set(but)) if not before or x < before)
 
     def deals(d: dict, w: _Wrote, now: _Now, c: dict) -> bool:
-        """Another part of the same request moves or takes off the event as it stands. Not one taken off at the start
-        the new one has: the add would find it still there and add nothing, and he'd have neither. A series is dealt
-        with by its end, up to which it stays, or for a single new event by one day of it."""
+        """Another part of the same request moves or takes off the event as it stands. A series is dealt with by its
+        end, up to which it stays, or for a single new event by one day of it."""
         if d["calendar"] != w.key[0] or not fit(d["title"], c["title"]) or d["op"] not in (*_TAKES_OFF, "move"):
             return False
         if d["op"] == "end_series":
@@ -301,7 +300,7 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
         if now.series and shared(c, w, now, but=days):
             return False
         starts = [_on(cc, w, now, x) for x in days] if now.series else [now.start] if day(now.start) in days else []
-        return any(x and (d["op"] == "move" or _instant(x.isoformat()) != _instant(c["start"])) for x in starts)
+        return any(starts)
 
     def standing(c: dict, since: int = 0) -> list[tuple[_Wrote, _Now]]:
         """What this message put on that calendar, from its change number `since` on, that fits and is there now."""
@@ -426,7 +425,7 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
                 return Verdict("refused", (
                     f"Not started: that message already put \u201c{c['title']}\u201d on the calendar, and this would "
                     "add a second one. To change its day, time or end, hand over a move of it. For anything else, hand "
-                    "over its removal (or the end of its series), then the new one once that's done. If he wants both, "
+                    "over its removal (or the end of its series) and the new one together. If he wants two, "
                     "hand over both together. Nothing more was done."))
     except _Unread:
         return busy("I couldn't read that calendar just now")

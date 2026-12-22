@@ -181,8 +181,6 @@ def test_a_corrected_add_never_leaves_two(m):
     for wrong in (add("Dentist appointment", 15, 16), {**add("Dentist", 14, 15), "location": "12 Example Rd"}):
         ends(m, "refused", mid, wrong, said="hand over a move of it")
         assert gmail(m, "Dentist") == [("11 14", "11 15")] and not gmail(m, "Dentist appointment")
-    ends(m, "refused", mid, off("Dentist"), {**add("Dentist", 14, 15), "location": "12 Example Rd"})
-    assert len(gmail(m, "Dentist")) == 1                    # never taken off with nothing in its place
     ends(m, "executed", mid, add("Dentist", 14, 15), add("Dentist", 9, 10, day=12))         # he does want two
     assert gmail(m, "Dentist") == [("11 14", "11 15"), ("12 09", "12 10")]
 
@@ -238,12 +236,12 @@ def test_one_of_that_name_taken_off_its_old_day_is_another_event(m):
     assert gmail(m, "Dentist") == [("13 14", "13 15")]
 
 
-def test_after_a_move_it_is_never_taken_off_with_nothing_in_its_place(m):
+def test_after_a_move_it_is_taken_off_only_with_the_new_one_in_its_place(m):
     mid = told(m, "dentist this afternoon", add("Dentist", 14, 15))
     hand(m, mid, move("Dentist", 16, 17))
     new = {**add("Dentist", 16, 17), "location": "12 Example Rd"}
-    ends(m, "refused", mid, off("Dentist"), new)
-    assert len(gmail(m, "Dentist")) == 1
+    ends(m, "executed", mid, off("Dentist"), {**new, "location": "9 Sample St"})
+    assert gmail(m, "Dentist") == [("11 16", "11 17")]
     m.gmail.events[next(k for k, e in m.gmail.events.items() if e.get("summary") == "Dentist")]["start"][
         "dateTime"] = at(13).isoformat()                    # he has moved it himself since: the calendar says where
     ends(m, "executed", mid, off("Dentist"), new)
