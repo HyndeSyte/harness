@@ -1472,8 +1472,9 @@ that look is left out too, and so is mail that came while it was off.
 
 **What counts.** Only bulk mail that the mail trial called fileable and sure counts as "would file": never mail from a
 person, a thread you wrote in, a sender your sent mail of the last 180 days names (to, cc, bcc or in its text,
-from any of your addresses), or mail with an invitation. If Gmail can't answer one of those searches, or
-answers with half a record, nothing is recorded in that pass and the email is looked at again.
+from any of your addresses), or mail with an invitation or with any part that isn't text, a picture or a PDF. If
+Gmail gives no whole answer about an email, it is passed by and looked at again, after the others. After four
+such looks it is left in your inbox for good and counted as staying.
 
 **How it reads.** With the Gmail app password already stored, over a connection that checks Gmail's
 certificate. Every mailbox is opened read-only and only a few headers are peeked, so no email is even marked
@@ -1483,8 +1484,9 @@ five minutes is cut off, so it can't hold up the trial.
 **What you see.** After the morning digest, one plain line: "Would have filed N yesterday" with the count by
 kind. No buttons, and no line on a day with nothing. Today's counts are on Harness's status page: of the new
 mail the trial has judged and this has looked at today, how much it would file and how much it would leave, mail
-the trial's own call keeps included. Mail not judged yet, or one Gmail didn't answer about, is in neither count. What it keeps
-for each email is Gmail's id, the kind, and whether it would file it or why not; no sender, subject or text.
+the trial's own call keeps included. Mail not judged yet, or still to be looked at again, is in neither count.
+What it keeps for each email is Gmail's id, the kind, and whether it would file it or why not; no sender, subject
+or text. While an email is still to be looked at again, it keeps a count of its looks.
 
 ## What your mail asks of you (a read-only trial)
 

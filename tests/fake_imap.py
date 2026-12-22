@@ -43,6 +43,8 @@ class State:
         self.inbox_sees_all = False   # the inbox still lists mail whose \\Inbox label is gone
         self.noise = False            # an unasked FETCH record before each answer
         self.no_search = ""           # searches holding this text are answered OK with no SEARCH line at all
+        self.odd = {}                 # inbox number -> "head": its header FETCH has no header text; "none": that FETCH
+                                      # has no line at all; "all": every FETCH of it; "drop": the line ends at it
         self.no_next = False          # a mailbox opens without saying UIDNEXT
         self.no_login = False         # the password is turned down
         self.stall = None             # an Event: until it is set a search gets a line now and then, never its answer
@@ -112,6 +114,11 @@ class Handler(socketserver.StreamRequestHandler):
                 self.send("* SEARCH " + " ".join(map(str, self.search(st, box, cmd[11:]))) + "\r\n")
             elif verb == "FETCH":
                 m = self.find(st, box, int(cmd.split()[2]))
+                odd, asks_head = st.odd.get(m.inbox_uid) if m else None, "BODYSTRUCTURE" in cmd
+                if odd == "drop":
+                    return
+                if odd == "all" or odd == "none" and asks_head:
+                    m = None
                 if st.noise:
                     self.send('* 9 FETCH (UID 999 X-GM-MSGID 4242 X-GM-THRID 4242 X-GM-LABELS ("Taxes"))\r\n')
                 if m is not None and st.bare:
@@ -119,7 +126,9 @@ class Handler(socketserver.StreamRequestHandler):
                 if m is not None and st.bare != "only":
                     shown = m.labels - ({"\\Inbox"} if box == "INBOX" else set())
                     uid = m.inbox_uid if box == "INBOX" else m.all_uid
-                    if "BODYSTRUCTURE" in cmd:
+                    if asks_head and odd == "head":
+                        self.send(f"* 1 FETCH (UID {uid} BODYSTRUCTURE {m.shape})\r\n")
+                    elif asks_head:
                         self.send(f"* 1 FETCH (UID {uid} BODYSTRUCTURE {m.shape} BODY[HEADER.FIELDS (MESSAGE-ID FROM "
                                   f"DATE LIST-UNSUBSCRIBE LIST-ID PRECEDENCE)] {{{len(m.head)}}}\r\n")
                         self.send(m.head + b")\r\n")
@@ -140,6 +149,8 @@ class Handler(socketserver.StreamRequestHandler):
     @staticmethod
     def search(st, box, q):
         day = lambda s: datetime.strptime(s, "%d-%b-%Y").strftime("%Y-%m-%d")   # noqa: E731
+        if m := re.fullmatch(r"UID (\d+)", q):
+            return [int(m.group(1))] if Handler.find(st, box, int(m.group(1))) else []
         if m := re.fullmatch(r"X-GM-MSGID (\d+)", q):
             return [x.all_uid for x in st.mails if x.msgid == int(m.group(1))]
         if m := re.fullmatch(r'X-GM-THRID (\d+) X-GM-RAW "in:sent"', q):

@@ -119,7 +119,8 @@ def test_a_look_reads_only_and_records_what_it_would_file(rig):
     assert set(kept) == {"key", "cls", "state", "why", "msgid", "day", "at"}   # no sender, subject or text
     # The exact stream. (imaplib asks CAPABILITY by itself: allowed, left out here.)
     assert [re.sub(r'^LIST .*', "LIST", c) for c in r.st.commands if c != "CAPABILITY"] == [
-        "LOGIN", "EXAMINE INBOX", "UID FETCH 1 " + mail_keeper.MARKS, "UID FETCH 1 " + mail_keeper.HEAD, "LIST",
+        "LOGIN", "EXAMINE INBOX", "LIST", "EXAMINE INBOX", "UID FETCH 1 " + mail_keeper.MARKS,
+        "UID FETCH 1 " + mail_keeper.HEAD,
         "EXAMINE " + ALL, "UID SEARCH X-GM-MSGID 1001", "UID FETCH 501 " + mail_keeper.MARKS,
         'UID SEARCH X-GM-THRID 2001 X-GM-RAW "in:sent"',
         'UID SEARCH X-GM-RAW "in:sent newer_than:180d {to:\\"deals@shop.example\\" cc:\\"deals@shop.example\\" '
@@ -221,10 +222,19 @@ TEXT = '("TEXT" "PLAIN" NIL NIL NIL "7BIT" 10 1)'
 
 
 @pytest.mark.parametrize("shape, why", [
-    ("NIL", "unreadable"), ("()", "unreadable"), ('""', "unreadable"), ("(NIL NIL)", "unreadable"),
-    ('("TEXT")', "unreadable"), (f"({TEXT}{TEXT})", "unreadable"),             # no subtype
-    (f'({TEXT}() "MIXED")', "unreadable"), (f'({TEXT}("APPLICATION" NIL) "MIXED")', "unreadable"),
-    (f'({TEXT}("TEXT" ODD NIL NIL NIL "7BIT" 10 1) "MIXED")', "unreadable"),
+    ("NIL", "calendar"), ("()", "calendar"), ('""', "calendar"), ("(NIL NIL)", "calendar"),
+    ('("TEXT")', "calendar"), (f"({TEXT}{TEXT})", "calendar"),                 # no subtype
+    (f'({TEXT}() "MIXED")', "calendar"), (f'({TEXT}("APPLICATION" NIL) "MIXED")', "calendar"),
+    (f'({TEXT}("TEXT" ODD NIL NIL NIL "7BIT" 10 1) "MIXED")', "calendar"),
+    # Round 2: an email inside an email, whole or not, and any part that could hold an invitation unseen
+    (f'({TEXT}("MESSAGE" "RFC822" NIL NIL NIL "7BIT" 10) "MIXED")', "calendar"),
+    (f'({TEXT}("MESSAGE" "RFC822" NIL NIL NIL "7BIT" 10 (NIL "s" NIL NIL NIL NIL NIL NIL NIL NIL) {TEXT} 9) "MIXED")',
+     "calendar"),
+    (f'({TEXT}("APPLICATION" "MS-TNEF" NIL NIL NIL "BASE64" 10) "MIXED")', "calendar"),
+    (f'({TEXT}("TEXT" "X-VCALENDAR" NIL NIL NIL "7BIT" 10 1) "MIXED")', "calendar"),
+    (f'({TEXT}("APPLICATION" "PDF" ("NAME" "visit.ics") NIL NIL "BASE64" 10) "MIXED")', "calendar"),
+    ('("TEXT" "PLAIN" ("NAME" "=?UTF-8?B?dmlzaXQuaWNz?=") NIL NIL "7BIT" 10 1)', "calendar"),
+    (f'({TEXT}("IMAGE" "PNG" NIL NIL NIL "BASE64" 10)("APPLICATION" "PDF" NIL NIL NIL "BASE64" 10) "MIXED")', ""),
     (f'({TEXT}(("TEXT" "CALENDAR" NIL NIL NIL "7BIT" 10 1) "ALTERNATIVE") "MIXED")', "calendar"),
     (f'({TEXT}("application" "ics" NIL NIL NIL "BASE64" 10) "MIXED")', "calendar"),
     (TEXT, ""), (f'({TEXT}{TEXT} "ALTERNATIVE" ("BOUNDARY" "x)(") NIL NIL)', ""),
@@ -238,9 +248,73 @@ def test_a_structure_that_is_missing_or_odd_never_means_no_invitation(rig, shape
     assert r.row(1) == (("stays", "", why) if why else ("would", "Promotions", ""))
 
 
+@pytest.mark.parametrize("odd", ["head", "none", "all", "drop"])
+def test_an_email_gmail_answers_about_in_part_is_not_written_down_as_gone(rig, odd):
+    r = rig([Mail(1)])
+    r.judged(1)
+    r.st.odd = {1: odd}
+    r.run()
+    assert r.row(1) is None                        # still in the inbox: tried again
+    r.st.odd = {}
+    r.run()
+    assert r.row(1) == ("would", "Promotions", "") and not r.ledger.get_meta("mail_keeper_tries")
+
+
+def test_an_all_mail_copy_gmail_names_but_does_not_give_is_not_written_down_as_moved(rig, monkeypatch):
+    r = rig([Mail(1)])
+    r.judged(1)
+    real = Session.fetch
+    monkeypatch.setattr(Session, "fetch", lambda s, uid: None if uid == 501 else real(s, uid))
+    r.run()
+    assert r.row(1) is None
+
+
+@pytest.mark.parametrize("odd", ["head", "drop"])
+def test_emails_that_never_get_a_whole_answer_hold_up_no_others_and_are_left_alone(rig, odd):
+    """Round 2: more of them than one pass takes, all older than the good ones."""
+    bad, n = range(1, 24), mail_keeper.MAX_TRIES
+    if odd == "drop":                              # the connection is lost at it: one a pass
+        bad = range(1, 3)
+    r = rig([Mail(i) for i in range(1, 27)])
+    r.st.odd = {i: odd for i in bad}
+    for i in [*bad, 24, 25]:
+        r.judged(i)
+    for _ in range(3):
+        r.run()
+    assert r.row(24) == r.row(25) == ("would", "Promotions", "") and r.row(1) is None
+    for _ in range(2 * n + 2):
+        r.run()
+    assert all(r.row(i) == ("stays", "", "unclear") for i in bad) and not r.ledger.get_meta("mail_keeper_tries")
+    r.st.commands.clear()
+    r.run()
+    assert not r.st.stream("FETCH")                # left alone for good
+    r.judged(26)
+    r.run()
+    assert r.row(26) == ("would", "Promotions", "")
+
+
+def test_nothing_from_one_emails_failed_search_is_read_as_the_next_ones(rig, monkeypatch):
+    """An empty result line, then a refusal, for the first email; then no result line for the second."""
+    r = rig([Mail(1), Mail(2)], [{"names": "to: deals@shop.example", "days": 5}])
+    r.judged(1), r.judged(2)
+    real, n = imaplib.IMAP4.uid, []
+
+    def uid(self, command, *args):
+        if command == "SEARCH" and "newer_than" in args[0]:
+            n.append(1)
+            if len(n) == 1:
+                self.untagged_responses["SEARCH"] = [b""]
+                return "NO", [b"no"]
+            return self._untagged_response("OK", [b"done"], "SEARCH")
+        return real(self, command, *args)
+    monkeypatch.setattr(imaplib.IMAP4, "uid", uid)
+    r.run()
+    assert len(n) == 2 and r.row(1) is None and r.row(2) is None
+
+
 def test_words_of_a_structure_sent_as_literals_are_read_and_a_cut_one_is_not_whole():
-    text = b'1 (UID 1 BODYSTRUCTURE ({4} {8} NIL NIL NIL "7BIT" 10 1) BODY[HEADER.FIELDS (DATE)] {2}'
-    assert mail_keeper._shape(text, [(b"", b"TEXT"), (b"", b"calendar"), (b"", b"\r\n")]) == [b"TEXT", b"CALENDAR", b"7BIT"]
+    text = b'1 (UID 1 BODYSTRUCTURE ({4} {5} NIL NIL NIL "7BIT" 10 1) BODY[HEADER.FIELDS (DATE)] {2}'
+    assert mail_keeper._shape(text, [(b"", b"TEXT"), (b"", b"plain"), (b"", b"\r\n")]) == [b"TEXT", b"PLAIN", b"7BIT"]
     assert mail_keeper._shape(text, [(b"", b"TEXT")]) is None
     assert mail_keeper._shape(b'1 (UID 1 BODYSTRUCTURE (("TEXT" "PLAIN" NIL NIL NIL "7BIT" 10 1) "MIXED"', []) is None
     deep = "BODYSTRUCTURE " + "(" * 3000 + TEXT + ' "MIXED")' * 3000             # its sender chose the nesting
@@ -516,7 +590,7 @@ def test_the_module_names_no_command_that_changes_mail_and_opens_every_mailbox_r
 def test_the_session_opens_mailboxes_read_only_on_the_wire(rig):
     r = rig([Mail(1)])
     s = Session(r.connect(), ME, PASSWORD)
-    s.select("INBOX"), s.all_mail()
+    s.select("INBOX"), s.select(s.all_mail())
     s.close()
     assert r.st.stream("EXAMINE") == ["EXAMINE INBOX", "EXAMINE " + ALL] and not r.st.stream("SELECT", "STORE")
 
@@ -554,6 +628,15 @@ def test_a_pass_that_takes_too_long_is_cut_off_and_records_nothing(rig, monkeypa
     assert 0 < mail_keeper.PASS_S < RUN_EVERY.total_seconds()
     r.run()
     assert r.row(1) == ("would", "Promotions", "")
+
+
+def test_the_time_limit_counts_the_time_taken_to_connect(rig, monkeypatch):
+    r = rig([Mail(1)])
+    r.judged(1)
+    monkeypatch.setattr(mail_keeper, "PASS_S", 1.5)
+    r.keeper.connect = lambda a, p: time.sleep(2) or r.connect()
+    r.run()
+    assert r.row(1) is None
 
 
 def test_the_fake_server_names_anything_that_could_change_mail():

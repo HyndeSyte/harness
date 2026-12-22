@@ -13,7 +13,8 @@ then), and only while mail_judge is on too. Each step fails open (when it can't 
 
 Session can send only EXAMINE, LIST, SEARCH and two FETCHes that peek (tests/test_mail_keeper.py holds it to
 that allowlist, and holds this module to no word that changes mail). An answer from Gmail that is missing or
-incomplete is no answer: the pass ends and nothing is recorded. A pass is cut off after PASS_S. Kept
+incomplete is no answer: that email is passed by and tried again, after the others, and at MAX_TRIES looks it is
+left alone for good ("unclear": it stays). A pass is cut off after PASS_S. Kept
 (mail_keeper): a Message-ID hash, Gmail's id, the class, would or stays and why ("trial": the trial's call alone
 keeps it, and Gmail isn't asked); no sender, subject or text. After the digest, one plain line counts what it
 would have filed the day before. replay() runs the same rules over past mail.
@@ -29,11 +30,12 @@ import os
 import re
 import socket
 import threading
+import time
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from email.utils import parseaddr
-from typing import Callable
+from typing import Callable, Iterator
 from zoneinfo import ZoneInfo
 
 from . import render
@@ -51,8 +53,13 @@ CLASSES = {"order_shipping": "Orders", "receipt": "Receipts", "newsletter": "New
 MAX_PER_PASS = 20
 WROTE_DAYS = 180
 RUN_EVERY = timedelta(minutes=15)
-PASS_S = 300                                      # the most one pass may hold the trial's worker once connected
+PASS_S = 300                                      # the most one pass may hold the trial's worker
+MAX_TRIES = 4                                     # looks at one email Gmail gives no whole answer about
+UNCLEAR = "unclear"
 M_AT, M_SINCE, M_LINE = "mail_keeper_at", "mail_keeper_since", "mail_keeper_line"
+M_TRIES = "mail_keeper_tries"                     # {key: looks so far without a whole answer}
+# The only parts, with pictures, that can't hold an invitation unseen. Mail with any other stays.
+PARTS = ((b"TEXT", b"PLAIN"), (b"TEXT", b"HTML"), (b"TEXT", b"X-AMP-HTML"), (b"APPLICATION", b"PDF"))
 MARKS = "(UID X-GM-MSGID X-GM-THRID X-GM-LABELS)"
 HEAD = "(UID BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM DATE LIST-UNSUBSCRIBE LIST-ID PRECEDENCE)])"
 _QUOTED = re.compile(rb'"(?:[^"\\]|\\.)*"')
@@ -70,6 +77,10 @@ def mode(data_dir: str) -> str:
     except (OSError, ValueError, AttributeError):
         return "off"
     return v if v in MODES else "off"
+
+
+class Unclear(Exception):
+    """No whole answer about one email. The connection is fine."""
 
 
 def _records(data) -> list:
@@ -102,13 +113,13 @@ def _of(data, uid: int, need: bytes):
                 return text, lits
             named = True
     if named:
-        raise OSError("fetch")
+        raise Unclear
     return None
 
 
 def _shape(text: bytes, lits: list) -> list | None:
-    """The words of a record's BODYSTRUCTURE, in capitals, or None unless it is whole: every part names its type
-    and subtype and has all its fields, and every bracket closes (none past 50 deep, which no real email is)."""
+    """The words of a record's BODYSTRUCTURE, in capitals, or None unless it is whole and all understood: every
+    part is one of PARTS or a picture, with all its fields, and every bracket closes (none past 50 deep)."""
     after, given, stack = False, iter(lits), []
     for m in _WORD.finditer(text):
         word, bracket, atom = m.groups()
@@ -142,7 +153,7 @@ def _part(p) -> bool:
     if not (isinstance(p, list) and p):
         return False
     if not isinstance(p[0], list):
-        return len(p) >= 7 and bool(p[0]) and bool(p[1]) and isinstance(p[1], bytes)
+        return len(p) >= 7 and isinstance(p[5], bytes) and (p[0] == b"IMAGE" or (p[0], p[1]) in PARTS)
     n = next((i for i, x in enumerate(p) if not isinstance(x, list)), len(p))
     return n < len(p) and bool(p[n]) and all(_part(x) for x in p[:n])
 
@@ -187,26 +198,26 @@ class Session:
             return int(got[0])
         return str(num("UIDVALIDITY")), num("UIDNEXT") - 1
 
-    def all_mail(self) -> None:
-        """Opens All Mail, found by its \\All mark, not its name: an email's labels are whole only there (an
+    def all_mail(self) -> str:
+        """The name of All Mail, found by its \\All mark, not its name: an email's labels are whole only there (an
         inbox fetch doesn't list \\Inbox)."""
         typ, data = self.imap.list()
         names = [m.group(1).decode() for x in data or () if isinstance(x, bytes) and (m := _ALL.match(x))]
         if typ != "OK" or len(names) != 1:
             raise OSError("all mail")
-        self.select(names[0])
+        return names[0]
 
     def search(self, query: str) -> list[int]:
         typ, data = self.imap.uid("SEARCH", query)
         if typ != "OK" or not data or not all(isinstance(x, bytes) for x in data):
-            raise OSError("search")                # none found is an empty answer; no answer at all is not that
+            raise Unclear                          # none found is an empty answer; no answer at all is not that
         return sorted(int(x) for part in data for x in part.split())
 
     def fetch(self, uid: int) -> dict | None:
         """Its Gmail ids and labels, from the record for this UID alone. None when it isn't in the mailbox."""
         typ, data = self.imap.uid("FETCH", str(int(uid)), MARKS)
         if typ != "OK":
-            raise OSError("fetch")
+            raise Unclear
         got = _of(data, uid, b"X-GM-LABELS")
         if got is None:
             return None
@@ -214,23 +225,21 @@ class Session:
         ids = [re.search(k + rb" (\d+)", bare) for k in (rb"X-GM-MSGID", rb"X-GM-THRID")]
         found = _LABELS.search(got[0])
         if found is None or not all(ids):
-            raise OSError("fetch")
+            raise Unclear
         return {"msgid": ids[0].group(1).decode(), "thrid": ids[1].group(1).decode(),
                 "labels": [(re.sub(rb"\\(.)", rb"\1", a) if a or not b else b).decode("utf-8", "replace")
                            for a, b in _TOKEN.findall(found.group(1))]}
 
-    def head(self, uid: int) -> tuple | None:
-        """(whether it has a calendar part, None when that can't be told; a few peeked headers)."""
+    def head(self, uid: int) -> tuple:
+        """(whether it has a calendar part, or can't be told; a few peeked headers). It is there: fetch found it."""
         typ, data = self.imap.uid("FETCH", str(int(uid)), HEAD)
-        if typ != "OK":
-            raise OSError("fetch")
-        got = _of(data, uid, b"BODYSTRUCTURE")
+        got = _of(data, uid, b"BODYSTRUCTURE") if typ == "OK" else None
         raw = next((lit for text, lit in got[1] if re.search(rb"HEADER\.FIELDS \([A-Z -]+\)\] \{\d+\}$", text)),
                    None) if got else None
         if raw is None:
-            return None
-        words = _shape(*got)
-        return (None if words is None else any(w in (b"CALENDAR", b"ICS") or b".ICS" in w for w in words),
+            raise Unclear
+        words = _shape(*got)                       # below, =? is a file name in code: it isn't read, so it can't be told
+        return (words is None or any(re.search(rb"^CALENDAR$|\.[IV]CS|=\?", w) for w in words),
                 email.message_from_bytes(raw, policy=email.policy.default))
 
     def close(self) -> None:
@@ -245,7 +254,7 @@ class Session:
             self._timer.cancel()
 
 
-def _rule(info: dict, calendar: bool | None, h, key: str | None, me: str) -> str:
+def _rule(info: dict, calendar: bool, h, key: str | None, me: str) -> str:
     """Why this email stays, from its headers and structure alone, or "" when code leaves it to the model."""
     try:
         sender = parseaddr(str(h.get("From", "")))[1].lower()
@@ -258,8 +267,6 @@ def _rule(info: dict, calendar: bool | None, h, key: str | None, me: str) -> str
         return "mismatch"                          # not the email the trial judged
     if not bulk:
         return "person"
-    if calendar is None:
-        return "unreadable"
     if calendar:
         return "calendar"
     if not (_ADDR.fullmatch(sender) and _ADDR.fullmatch(me)):
@@ -270,33 +277,47 @@ def _rule(info: dict, calendar: bool | None, h, key: str | None, me: str) -> str
     return ""
 
 
-def sift(s: Session, items: list, me: str) -> tuple[list, list]:
-    """The code rules over (key, inbox uid, tag) items: (passed: (key, tag, info); stays: (key, why, info)). The
-    inbox must be open. A search Gmail won't run raises, so nothing in the pass is recorded."""
-    passed, stays = [], []
+def _why(s: Session, uid: int, info: dict, key: str | None, me: str, everything: str) -> str:
+    """Why one email stays by the code rules, or "". Each mailbox is opened afresh for it, so nothing left over
+    from another email's half answer is read as this one's."""
+    s.select("INBOX")
+    got = s.fetch(uid)
+    if got is None:
+        if s.search(f"UID {int(uid)}"):            # gone only when Gmail says no email has that number
+            raise Unclear
+        return "gone"
+    calendar, h = s.head(uid)
+    info.update(got, head=h)
+    if why := _rule(info, calendar, h, key, me):
+        return why
+    s.select(everything)
+    uids = s.search(f"X-GM-MSGID {int(info['msgid'])}")
+    got = s.fetch(uids[0]) if len(uids) == 1 else None
+    if uids and (got is None or got["msgid"] != info["msgid"]):
+        raise Unclear                              # two answers, half of one, or another email's
+    if s.search(f'X-GM-THRID {info["thrid"]} X-GM-RAW "in:sent"'):
+        return "thread"                            # a thread he wrote in, from any of his addresses
+    if s.search('X-GM-RAW "in:sent newer_than:%dd {to:\\"%s\\" cc:\\"%s\\" bcc:\\"%s\\" \\"%s\\"}"'
+                % (WROTE_DAYS, *[info["sender"]] * 4)):
+        return "wrote"                             # his sent mail names them: to, cc, bcc or its text
+    return "" if got and INBOX in got["labels"] else "moved"       # moved out of the inbox already
+
+
+def sift(s: Session, items: list, me: str) -> Iterator[tuple]:
+    """The code rules over (key, inbox uid, tag) items, each given as (key, tag, why it stays or "", info) as it
+    is settled. One Gmail gives no whole answer about is UNCLEAR, and the rest go on; when the connection is lost
+    at one, that one is UNCLEAR and the loss is raised."""
+    everything = s.all_mail() if items else ""
     for key, uid, tag in items:
-        info, top = s.fetch(uid), s.head(uid)
-        why = "gone" if not (info and top) else _rule(info, top[0], top[1], key, me)
-        (stays if why else passed).append((key, why or tag, {**(info or {}), "head": top[1] if top else None}))
-    if not passed:
-        return [], stays
-    s.all_mail()
-    out = []
-    for key, tag, info in passed:
-        uids = s.search(f"X-GM-MSGID {int(info['msgid'])}")
-        got = s.fetch(uids[0]) if len(uids) == 1 else None
-        if len(uids) > 1 or (got and got["msgid"] != info["msgid"]):
-            raise OSError("lookup")                # two answers, or another email: no answer
-        if s.search(f'X-GM-THRID {info["thrid"]} X-GM-RAW "in:sent"'):
-            stays.append((key, "thread", info))            # a thread he wrote in, from any of his addresses
-        elif s.search('X-GM-RAW "in:sent newer_than:%dd {to:\\"%s\\" cc:\\"%s\\" bcc:\\"%s\\" \\"%s\\"}"'
-                      % (WROTE_DAYS, *[info["sender"]] * 4)):
-            stays.append((key, "wrote", info))             # his sent mail names them: to, cc, bcc or its text
-        elif got is None or INBOX not in got["labels"]:
-            stays.append((key, "moved", info))             # he has moved it out of the inbox already
+        info: dict = {}
+        try:
+            why = _why(s, uid, info, key, me, everything)
+        except Exception as e:
+            yield key, tag, UNCLEAR, info
+            if isinstance(e, (OSError, EOFError, imaplib.IMAP4.abort)):
+                raise
         else:
-            out.append((key, tag, info))
-    return out, stays
+            yield key, tag, why, info
 
 
 def replay(imap, address: str, password: str, since: date, before: date,
@@ -309,19 +330,14 @@ def replay(imap, address: str, password: str, since: date, before: date,
     try:
         s.select("INBOX")
         uids = s.search(f"SINCE {since:%d-%b-%Y} BEFORE {before:%d-%b-%Y}")
-        passed, stays = sift(s, [(None, u, u) for u in uids], address)
+        found = list(sift(s, [(None, u, u) for u in uids], address))
     finally:
         s.close()
-
-    def row(info, would, why):
-        h = info.get("head") or {}
-        return {"sent": str(h.get("Date", "")), "sender": parseaddr(str(h.get("From", "")))[1].lower(),
-                "would": would, "why": why}
-
-    rows = [row(info, "", why) for _, why, info in stays]
-    for _, uid, info in passed:
-        cls = CLASSES.get(judge(uid) or "", "")
-        rows.append(row(info, cls, "" if cls else "model"))
+    rows = []
+    for _, uid, why, info in found:
+        h, cls = info.get("head") or {}, "" if why else CLASSES.get(judge(uid) or "", "")
+        rows.append({"sent": str(h.get("Date", "")), "sender": parseaddr(str(h.get("From", "")))[1].lower(),
+                     "would": cls, "why": why or ("" if cls else "model")})
     return rows
 
 
@@ -359,6 +375,9 @@ class MailKeeper:
         ok = isinstance(v, dict) and v.get("validity") and type(v.get("uid")) is int and v["uid"] >= 0
         return v if ok else {}                     # anything less is no mark, so nothing is looked at by it
 
+    def _tries(self) -> dict:
+        return json.loads(self.ledger.get_meta(M_TRIES) or "{}")
+
     def _mode(self) -> str:
         how = self.mode_fn() if self.judge_on() else "off"      # it goes only by the trial's calls
         return how if how in MODES else "off"
@@ -390,7 +409,8 @@ class MailKeeper:
                 ).fetchall() if validity and since.get("validity") == validity else []
             todo = [(r["key"], r["uid"], CLASSES[r["kind"]]) for r in new
                     if r["outcome"] == "file" and r["kind"] in CLASSES]
-            asked, todo = {t[0] for t in todo}, todo[:MAX_PER_PASS]
+            asked, tries = {t[0] for t in todo}, self._tries()
+            todo = sorted(todo, key=lambda t: tries.get(t[0], 0))[:MAX_PER_PASS]   # those tried before go last
             with self.ledger.tx() as tx:
                 self.ledger.set_meta(M_AT, iso(now), tx)
                 self._keep(tx, [(r["key"], "", "trial", "") for r in new if r["key"] not in asked])
@@ -410,12 +430,14 @@ class MailKeeper:
     def _look(self, address, password, validity, todo, turn) -> Out:
         out, s = Out(turn=turn), None
         try:
-            s = Session(self.connect(address, password), address, password, PASS_S)
-            got = s.select("INBOX")
-            files, stays = sift(s, todo if got[0] == validity else [], address)
-            out.rows = ([(key, "", why, "") for key, why, _ in stays]
-                        + [(key, cls, "", info["msgid"]) for key, cls, info in files])
-            out.validity, out.top = got            # last: a look that failed part way sets no mark
+            began = time.monotonic()
+            imap = self.connect(address, password)
+            s = Session(imap, address, password, max(0, PASS_S - (time.monotonic() - began)))
+            out.validity, out.top = s.select("INBOX")
+            for key, cls, why, info in sift(s, todo if out.validity == validity else [], address):
+                out.rows.append((key, "", why, "") if why else (key, cls, "", info["msgid"]))
+                if why == UNCLEAR:
+                    out.error = UNCLEAR
         except (OSError, imaplib.IMAP4.error, EOFError) as e:
             out.error = failure(e)
         except Exception as e:
@@ -438,8 +460,17 @@ class MailKeeper:
             if out.validity and self._since().get("validity") != out.validity:
                 # Just turned on, or a rebuilt mailbox: only mail that comes after this is ever looked at.
                 self.ledger.set_meta(M_SINCE, json.dumps({"validity": out.validity, "uid": out.top}), db)
-            elif not out.error:
-                n = self._keep(db, out.rows)
+                self.ledger.set_meta(M_TRIES, "", db)
+            elif out.rows:                         # each is whole by itself, whatever stopped the look after it
+                tries, rows = self._tries(), []
+                for row in out.rows:
+                    looks = tries.pop(row[0], 0) + 1
+                    if row[2] == UNCLEAR and looks < MAX_TRIES:
+                        tries[row[0]] = looks
+                    else:
+                        rows.append(row)
+                self.ledger.set_meta(M_TRIES, json.dumps(tries) if tries else "", db)
+                n = self._keep(db, rows)
         if n or out.error:
             log.info("mail keeper: looked at %d%s", n, f"; stopped: {out.error}" if out.error else "")
             self.ledger.event("mail_kept", {"looked": n, "error": out.error})
