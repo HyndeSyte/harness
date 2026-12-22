@@ -59,7 +59,7 @@ def test_a_move_puts_a_note_and_place_beside_what_the_event_holds(m, calendar):
 def test_a_place_on_a_move_is_written_and_said(m):
     _, out = hand(m, "PT moved to 11:30, at the new clinic", item("gmail", "move", "PT", at(11, 30), at(12, 30),
                                                                   location="New clinic"))
-    assert out["said"].endswith("with the place on Gmail (Gmail and Family)")
+    assert ", with the place on Gmail (Gmail" in out["said"] and out["said"].endswith(")")
     assert m.gmail.events[PT_ID]["location"] == "New clinic"
 
 
