@@ -264,21 +264,16 @@ export function failedWords(p: Pass): string {
 // "absent" (no file, or none his user can read) is a sighting only when his screen or transcript agrees.
 export interface SigninFile { state: "ok" | "out" | "absent" | "unread"; end: number | null; why: string }
 // What says he is signed out, this pass. "signin": his sign-in file. "refused": Claude refused him (his
-// transcript's last word, or his screen). "asks": a sign-in under way on his screen, or (words) the old broad sign-in
-// words in its last lines once his check timed out (signinWords).
+// transcript's last word, or his screen). "asks": a sign-in under way on his screen. Words about signing in
+// anywhere else in his output (another tool's "not logged in", chat about logging in) are never one.
 export type Seen = "signin" | "refused" | "asks";
-export function signinSeen(file: SigninFile | null, screen: Screen, says: TxSays, words = false): Seen | null {
-  const shown: Seen | null = says === "refused" || screen === "refused" ? "refused" : screen === "signin" || words ? "asks" : null;
+export function signinSeen(file: SigninFile | null, screen: Screen, says: TxSays): Seen | null {
+  const shown: Seen | null = says === "refused" || screen === "refused" ? "refused" : screen === "signin" ? "asks" : null;
   return file?.state === "out" || (file?.state === "absent" && shown) ? "signin" : shown;
 }
 // Claude Code's renewal notice, by its shape, wrapped onto a second line or not: never a sign-out (the run script and
-// watch.sh drop it the same way). Then the broad words, the lines joined so a wrapped or unmarked refusal still reads.
-const RENEWAL = /login expires[^\n]*?(?:\n[^\n]*?)?run[\s│]+\/login[\s│]+to[\s│]+renew[^\n]*/gi;
-const BROAD = /run \/login|not logged in|invalid api key|token has expired|authentication_error/i;
-export function signinWords(capture: string): boolean {
-  const last = capture.split("\n").filter((l) => l.trim()).slice(-12).join("\n").replace(RENEWAL, "");
-  return BROAD.test(last.replace(/[\s│]*\n[\s│]*/g, " ")) || BROAD.test(last.replace(/[ \t│]*\n[\s│]*/g, ""));
-}
+// watch.sh drop it the same way). The probe reads no broad sign-in words, so it only names the shape here.
+export const RENEWAL = /login expires[^\n]*?(?:\n[^\n]*?)?run[\s│]+\/login[\s│]+to[\s│]+renew[^\n]*/gi;
 // Has he answered a check since he was first seen signed out (h.out)? One answered before that, or in its second,
 // proves nothing.
 export function answeredSince(h: Hourly, now: number): boolean {
@@ -290,7 +285,7 @@ export function answeredSince(h: Hourly, now: number): boolean {
 //   seen now: his last check timed out, or none was answered for ANSWER_S;
 //   not seen now, or a sign-in under way the file doesn't call for: none answered for SIGNIN_WAIT_S;
 //   not seen now, and at a turn (or at one until this pass): none answered in the time a turn may take.
-// Every wait runs from the first word, so nothing that comes and goes puts it off. Once told, that stays, as
+// Every wait runs from the first word, kept when what says it changes, so nothing that comes and goes puts it off. Once told, that stays, as
 // what said it (by). own: false the old way, with no checks to answer: there it stands only while it is seen.
 // alone: only his file says so now, nothing on his screen or in his transcript: then a turn at work gets its time
 // (ANSWER_S, plus WORK_MAX_S while he is at one), never the sure ten minutes.
@@ -302,7 +297,7 @@ export function signedOut(h: Hourly, now: number, seen: Seen | null, screen: Scr
   const told = had === "needs-signin" ? "signin" : had === "signin-refused" ? "refused" : undefined;
   const by = told ?? (seen && (seen !== "asks" || !h.by) ? seen : h.by);
   if (!by) return {};
-  const out = h.out === undefined || (h.by === "asks" && by !== "asks") ? now : h.out;
+  const out = h.out ?? now;
   const busy = screen === "working" || h.busy !== undefined;
   const sure = !alone && (seen === "signin" || (seen === "refused" && screen !== "signin"));
   const wait = alone ? ANSWER_S + (busy ? WORK_MAX_S : 0) : sure ? ANSWER_S : !seen && busy ? ANSWER_S + WORK_MAX_S : SIGNIN_WAIT_S;
@@ -382,8 +377,9 @@ export function limitInTranscript(tail: string): string | null {
 }
 // What his transcript's last assistant entry says of his sign-in. "refused": it is Claude Code's own error entry
 // of that kind, which no words of his, a tool's or a message's make. "fine": it isn't, and it is newer than the
-// refusal's first sighting on his screen (line), or it belongs to the turn at work there (run: when his session's
-// run began, given only at work): of this run, with no prompt after it. Then that line is only his output.
+// refusal's first sighting on his screen (line), or, with no line, it belongs to the turn at work there (run: when his
+// session's run began, given only at work): of this run, with no prompt after it. Then that line is only his output.
+// While a line stands, only an entry strictly after it is "fine", on either route: one in its own second proves nothing.
 // null: it can't tell, and his screen counts.
 export type TxSays = "refused" | "fine" | null;
 export function transcriptSays(tail: string, line?: number, run?: number): TxSays {
@@ -394,7 +390,7 @@ export function transcriptSays(tail: string, line?: number, run?: number): TxSay
   if (last.isApiErrorMessage === true) return null;                      // an error of another kind is never "fine"
   const at = Math.floor(Date.parse(last.timestamp) / 1000);              // whole seconds, as line and run are
   const prompt = es.slice(i + 1).some((e) => e?.type === "user" && !(Array.isArray(e.message?.content) && e.message.content.some((c: any) => c?.type === "tool_result")));
-  return at > (line ?? Infinity) || (!prompt && at >= (run ?? Infinity)) ? "fine" : null;
+  return line !== undefined ? (at > line ? "fine" : null) : !prompt && at >= (run ?? Infinity) ? "fine" : null;
 }
 // A tool still running: the transcript's newest tool call has no result yet, and it started within
 // HOLD_MAX_S (its own bound).

@@ -62,7 +62,7 @@ import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder"
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
-  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, answeredSince, transcriptSays, shouldPing, type SigninFile, signinWords, SELF_WINDOW_S, signedOut, signinSeen, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
+  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, answeredSince, transcriptSays, shouldPing, type SigninFile, SELF_WINDOW_S, SIGNIN_WAIT_S, signedOut, signinSeen, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 
@@ -331,12 +331,11 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const answered = own && answeredSince(h, now);
   const had = (text(p.alarmed) ?? "").trim().split(/\s+/)[1] ?? (exists(p.alarmed) ? "probe" : "");
   const file = own && !answered ? d.signin?.() ?? null : null;
-  // Once his check timed out, the old broad sign-in words on his screen count too, as a sign-in under way.
+  // Words about signing in on his screen count for nothing: only Claude Code's own marked lines and screens do.
   const v = d.view?.() ?? null;
-  const words = own && !answered && v !== null && hourlyState(h, now, screen === "working") === "timeout" && signinWords(v.capture);
-  const seen = appStopped ? null : signinSeen(file, screen, says, words);
+  const seen = appStopped ? null : signinSeen(file, screen, says);
   // Only his file says so now: nothing on his screen or in his transcript agrees.
-  const alone = seen === "signin" && signinSeen(null, screen, says, words) === null;
+  const alone = seen === "signin" && signinSeen(null, screen, says) === null;
   let so: ReturnType<typeof signedOut> = appStopped ? {} : signedOut({ ...hh, out: h.out, by: h.by }, now, seen, screen, had, own, alone);
   h.out = so.out; h.by = so.by;
   // A sighting stands, unproven: no pass passes (no all-clear, no ping) until a fresh answer, or it is told.
@@ -423,8 +422,10 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     } else if (JSON.stringify(j.st) !== JSON.stringify(st)) keepStuck(p, j.st, io);
   };
   act(j);
-  // A stop raised while only his file says he is signed out wins: that sighting is told as nothing of its own.
-  if (alone && !appStopped && readStuck(p).raised !== undefined && so.proven) {
+  // A stop raised while only his file says he is signed out wins, judged anew each pass: only while that stop stands
+  // now and his check is still unanswered, and never past the sign-in wait from the first sighting: then he is told.
+  if (alone && !appStopped && so.proven && readStuck(p).raised !== undefined && hourlyState(h, now) !== "answered"
+      && so.out !== undefined && now - so.out < SIGNIN_WAIT_S) {
     so = { out: so.out, by: so.by };
     result = pass(facts, hh, { screen, appStopped, open: true });
   }
