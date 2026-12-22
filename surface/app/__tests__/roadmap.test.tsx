@@ -54,6 +54,14 @@ test("Next runs in the open list's order, not the snapshot's: oldest first, then
   expect(ids(roadmap(b).next)).toEqual(["A3", "A20", "A100", "A7"]);
 });
 
+test("one whose time on the list can't be read goes last, with no age, and leaves the others in their order", () => {
+  const lost = { since: "x", asked: null, title: "Undated" };
+  const b = board([item("A1", "queued", 1, 9, lost), item("A9", "queued", 4, 9), item("A5", "queued", 2, 9), item("A2", "queued", 6, 9)]);
+  expect(ids(roadmap(b).next)).toEqual(["A2", "A9", "A5", "A1"]);
+  show(<Roadmap />, b);
+  expect([screen.queryByTestId("age-A1"), text("age-A9")]).toEqual([null, "On the list 4 days"]);
+});
+
 test("each row says what it waits on and its age, and opens its sheet; Later stays closed until tapped", () => {
   show(<Roadmap />, toBoard(makeFixture(now)));
   expect(text("sub")).toBe("2 in motion, 3 next, 1 later.");

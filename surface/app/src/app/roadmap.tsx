@@ -89,9 +89,11 @@ function PlanRow({ item, now, onOpen }: { item: Item; now: Date; onOpen: () => v
         <T variant="subhead" color={theme.muted}>
           {waits}
         </T>
-        <T variant="footnote" color={theme.muted} testID={`age-${item.id}`}>
-          {age}
-        </T>
+        {age ? (
+          <T variant="footnote" color={theme.muted} testID={`age-${item.id}`}>
+            {age}
+          </T>
+        ) : null}
       </View>
     </Press>
   );

@@ -174,10 +174,11 @@ export const nextFromCain = (b: Board) => {
 // The Roadmap: every item that isn't his move, each in exactly one of three. In motion is what has its proof
 // (isMoving, the same count as everywhere else). Later is what is parked, whatever its last step says. Next is
 // the rest, the ones Cain has but that stand still included. Next and Later run longest on the list first: the
-// open list grows at its end, so that is its own order; two added at one time go by their record codes' numbers.
+// open list grows at its end, so that is its own order; two added at one time go by their record codes' numbers, and one whose time can't be read goes last.
 export function roadmap(b: Board): { moving: Item[]; next: Item[]; later: Item[] } {
   const code = (i: Item) => Number(/\d+$/.exec(i.id)?.[0] ?? 0);
-  const listed = [...b.items].sort((x, y) => Date.parse(x.since) - Date.parse(y.since) || code(x) - code(y));
+  const at = (i: Item) => (i.since ? Date.parse(i.since) : Infinity);
+  const listed = [...b.items].sort((x, y) => at(x) - at(y) || code(x) - code(y));
   return {
     moving: inMotion(b),
     next: listed.filter((i) => i.move !== "you" && i.move !== "parked" && !isMoving(b, i)),
