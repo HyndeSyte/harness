@@ -2,11 +2,8 @@
 
 ## 0.29.1
 
-- **Harness can watch which routine mail it could file, without touching any.** A new `mail_keeper` setting: `off` (as it ships) or `shadow`. In shadow it records which new orders and shipping notices, receipts, newsletters and promotions it would file out of your inbox. It changes no mail: nothing is labelled, archived, marked read or sent, and the setting has no value that does. Filing itself comes in a later build, after its own design review.
-- **Only mail that arrives after you turn it on.** Mail already in your inbox is left out. `mail_judge` has to be on, since the mail trial's own call decides what is routine, and it costs nothing more.
-- **When it can't tell, it counts the mail as staying.** Only bulk mail is ever counted as fileable: never mail from a person, a thread you wrote in, a sender your sent mail of the last 180 days names, or anything with a calendar invitation.
-- **One plain line after the digest.** "Would have filed N yesterday", by kind, with no buttons. The day's counts are on Harness's status page.
-- **Mail is read over a connection that checks Gmail's certificate.** The date reader and the mail trial use it too; before, the certificate was not checked.
+- **Drive blocks fit your day better.** A drive block no longer covers something you have at home, or runs into your next stop. When there isn't time to go home between two stops, the whole time between them shows busy, not just the drive. If you have things at home too close together to make the drive, the driving time between them shows busy too. And when a school pickup falls during something you're at at the school, the drive home shows after that ends, not over it.
+- The connection that reads your Gmail now checks that it is really talking to Google.
 
 ## 0.29.0
 
