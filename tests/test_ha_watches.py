@@ -1,4 +1,4 @@
-"""The Home Assistant watches (home-assistant/watches/): line, disk and backup age.
+"""The Home Assistant watches (home-assistant/watches/): line, disk, backup age and Apps.
 
 The text checks run anywhere. The rest runs the very files in Home Assistant's own engine, on
 a made-up clock that jumps from timer to timer, with made-up states and a fake phone. They
@@ -22,6 +22,7 @@ import random
 import re
 import selectors
 import sys
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -32,7 +33,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 DIR = Path(os.environ.get("WATCHES_DIR") or ROOT / "home-assistant" / "watches")
 NAMES = json.loads((DIR / "names.json").read_text("utf-8")) if (DIR / "names.json").exists() else {}
-FILES = ("line-is-bad", "line-watch", "morning-check")
+FILES = ("line-is-bad", "line-watch", "morning-check", "app-watch")
 
 
 def load(name):
@@ -50,6 +51,9 @@ PHONE, BAD = n("notify.owner_phone"), "binary_sensor.line_is_bad"
 A, B = n("sensor.line_check_a_packet_loss"), n("sensor.line_check_b_packet_loss")
 DISK, GOOD = n("sensor.disk_use_percent"), n("sensor.last_good_backup")
 MANAGER, EVENT = n("sensor.backup_manager_state"), n("event.backup")
+CAIN, HARNESS, KEEPER = (n(f"binary_sensor.app_{i}_running") for i in ("one", "two", "three"))
+UPDATE = {a: n(f"update.app_{i}_update") for a, i in ((CAIN, "one"), (HARNESS, "two"), (KEEPER, "three"))}
+MEMORY = "input_text.app_watch_told"
 
 
 def walk(x):
@@ -61,6 +65,12 @@ def walk(x):
             yield from walk(v)
 
 
+OTHER_ACTIONS = {
+    "morning-check": ("", "backup.create_automatic"),
+    "app-watch": ("", "input_text.set_value", "homeassistant.save_persistent_states"),
+}
+
+
 def test_only_the_owners_phone_is_told():
     for name in FILES[1:]:
         for step in walk(load(name)):
@@ -70,13 +80,14 @@ def test_only_the_owners_phone_is_told():
             elif action.startswith("notify."):
                 assert action == NAMES.get("notify.old_action"), "another phone, or a new way out"
             else:
-                assert action in ("", "backup.create_automatic")
+                assert action in OTHER_ACTIONS.get(name, ("",))
         assert "persistent_notification" not in json.dumps(load(name))
 
 
-def test_the_line_push_may_fail_loudly():
+@pytest.mark.parametrize("name", ["line-watch", "app-watch"])
+def test_the_push_comes_first_and_may_fail_loudly(name):
     """Its error is what makes the next try happen, so it must not be swallowed."""
-    push = load("line-watch")["actions"][0]
+    push = load(name)["actions"][0]
     assert push["action"] == "notify.send_message" and "continue_on_error" not in push
 
 
@@ -162,23 +173,49 @@ class House:
         at = dt_util.utcnow().isoformat("T", "milliseconds")
         self.set(EVENT, at, {"event_type": kind})
 
-    async def add(self, name):
-        cfg = load(name)
+    def app(self, app, state, updating=None):
+        self.set(app, state)
+        if updating is not None:
+            self.set(UPDATE[app], "on", {"in_progress": updating})
+
+    async def power_cut(self, minutes, *watches):
+        """Home Assistant dies with no goodbye and starts again on what it had on disk."""
+        jumping, self.selector.clock = self.selector.clock, None
+        await self.hass.async_block_till_done()  # files written long before, by this clock
+        await self.hass.async_stop(force=True)
+        self.hass = (await make(self.selector, self.hass.config.config_dir, self)).hass
+        for app in UPDATE:  # nothing is known of the Apps until the Supervisor has answered
+            self.app(app, "unavailable")
+        self.selector.clock = jumping
+        await self.wait(minutes * 60)
+        await self.add(*watches)
+
+    async def add(self, *names):
+        """All automations of a house go in with one call: Home Assistant sets each part up once."""
         jumping, self.selector.clock = self.selector.clock, None  # setting up uses real threads
-        if name == "line-is-bad":
-            sensor = {k: v for k, v in cfg.items() if k in ("name", "state")}
-            sensor["delay_off"] = cfg["additional_options"]["delay_off"]
-            assert await async_setup_component(self.hass, "template", {"template": [{"binary_sensor": [sensor]}]})
-        else:
+        automations = []
+        for name in names:
+            cfg = load(name)
+            if name == "line-is-bad":
+                sensor = {k: v for k, v in cfg.items() if k in ("name", "state")}
+                sensor["delay_off"] = cfg["additional_options"]["delay_off"]
+                assert await async_setup_component(self.hass, "template", {"template": [{"binary_sensor": [sensor]}]})
+                continue
             if sys.platform == "win32":  # Windows spells "no leading zero" another way
-                cfg = json.loads(json.dumps(cfg).replace("%-", "%#"))
-            cfg["id"] = name
-            assert await async_setup_component(self.hass, "automation", {"automation": [cfg]})
+                cfg = json.loads(re.sub(r"%-(?=[A-Za-z])", "%#", json.dumps(cfg)))
+            automations.append(cfg | {"id": name})
+            if name == "app-watch":
+                memory = {"input_text": {MEMORY.split(".")[1]: {"name": "App watch told"}}}
+                assert await async_setup_component(self.hass, "input_text", memory)
+        if automations:
+            assert await async_setup_component(self.hass, "automation", {"automation": automations})
+            loaded = [s.state for s in self.hass.states.async_all("automation")]
+            assert loaded == ["on"] * len(automations), "Home Assistant refused a file"
         await self.hass.async_block_till_done()
         self.selector.clock = jumping
 
 
-async def make(selector, tmp):
+async def make(selector, tmp, house=None):
     hass = core.HomeAssistant(str(tmp))
     hass.config.config_dir = str(tmp)
     hass.config.time_zone = "America/New_York"
@@ -193,7 +230,8 @@ async def make(selector, tmp):
         await part.async_load(hass)
     await condition.async_setup(hass)
     await trigger.async_setup(hass)
-    house = House(hass, selector)
+    house = copy.copy(house) if house else House(hass, selector)  # the lists stay the same ones
+    house.hass = hass
 
     async def send(call):
         house.tries.append(house.now())
@@ -212,6 +250,12 @@ async def make(selector, tmp):
         if house.on_backup:
             await house.on_backup(house)
 
+    async def save(call):
+        jumping, selector.clock = selector.clock, None  # writing a file uses a real thread
+        await restore_state.RestoreStateData.async_save_persistent_states(hass)
+        selector.clock = jumping
+
+    hass.services.async_register("homeassistant", "save_persistent_states", save)
     hass.services.async_register("notify", "send_message", send)
     if n("notify.old_action") != "notify.old_action":
         hass.services.async_register("notify", n("notify.old_action").split(".")[1], old_way)
@@ -223,13 +267,15 @@ async def make(selector, tmp):
     house.set(MANAGER, "idle")
     house.backup_event("completed")
     house.good(house.now().replace(hour=5, minute=20))
+    for app in UPDATE:
+        house.app(app, "on", updating=False)
     for extra, state in NAMES.get("extra_states", {}).items():
         house.set(extra, state)
     return house
 
 
 @pytest.fixture
-def play(tmp_path):
+def play(tmp_path, caplog):
     """play(start, story): runs the story in a new house whose clock starts there."""
 
     def run(start, story, *watches):
@@ -238,19 +284,21 @@ def play(tmp_path):
         loop = asyncio.SelectorEventLoop(selector)
 
         async def main(clock):
-            house = await make(selector, tmp_path)
-            for w in watches:
-                await house.add(w)
+            house = await make(selector, tempfile.mkdtemp(dir=tmp_path))
+            await house.add(*watches)
             selector.clock = clock
             await story(house)
             seen = copy.copy(house)  # what happens while it shuts down is not part of the story
             seen.told, seen.tries, seen.backups = house.told[:], house.tries[:], house.backups[:]
+            selector.clock = None  # its last writes use real threads
             await house.hass.async_stop(force=True)
             return seen
 
         with freezegun.freeze_time(at.astimezone(ZoneInfo("UTC")).replace(tzinfo=None)) as clock:
             try:
-                return loop.run_until_complete(main(clock))
+                seen = loop.run_until_complete(main(clock))
+                assert "Error rendering" not in caplog.text  # else a quiet house proves nothing
+                return seen
             finally:
                 loop.close()
 
@@ -559,3 +607,195 @@ def test_no_backup_time_at_all_counts_as_old(play, state):
 
     house = play("15 07:00", story, "morning-check")
     assert len(house.backups) == 1 and not house.told
+
+
+# The App watch.
+
+
+def stopped(name, verb="has"):
+    return f"{name} {verb} stopped. In Home Assistant, open Settings, Apps, {name} and tap Start."
+
+
+def back(name, verb="is"):
+    return f"{name} {verb} running again."
+
+
+def unsure(names, verb="is"):
+    return (f"Home Assistant can't tell if {names} {verb} running. Ask Cain to look. "
+            "If he doesn't answer, restart Home Assistant.")
+
+
+def app_story(*steps):
+    """Steps: minutes to let pass, or the arguments of House.app."""
+
+    async def story(h):
+        for step in steps:
+            if isinstance(step, tuple):
+                h.app(*step)
+            else:
+                await h.wait(step * 60)
+
+    return story
+
+
+@engine
+@pytest.mark.parametrize("app, name", [(CAIN, "Cain"), (HARNESS, "Harness"), (KEEPER, "Keeper")])
+def test_a_stopped_app_is_told_once_and_once_when_back(play, app, name):
+    house = play("15 14:00", app_story(5, (app, "off"), 300, (app, "on"), 300), "app-watch")
+    assert told(house) == [stopped(name), back(name)]
+    first, second = minutes(house, "14:00")
+    assert 15 <= first <= 16.1 and 307 <= second <= 308.1
+
+
+@engine
+@pytest.mark.parametrize("steps", [
+    ((CAIN, "off"), 9.5, (CAIN, "on"), 60),                           # a backup stops it for 3 minutes
+    ((CAIN, "off"), 8, (CAIN, "on"), 1, (CAIN, "off"), 8, (CAIN, "on"), 60),
+    ((CAIN, "off", True), 29, (CAIN, "on", False), 60),               # a slow update
+    ((CAIN, "on", True), 90, (CAIN, "on", False), 60),                # one still downloading, App up
+    # One missed fetch blanks every App for the 15 minutes until the next.
+    ((CAIN, "unavailable"), (HARNESS, "unavailable"), (KEEPER, "unavailable"), 15.5,
+     (CAIN, "on"), (HARNESS, "on"), (KEEPER, "on"), 60),
+])
+def test_not_a_stopped_app(play, steps):
+    assert not play("15 14:00", app_story(*steps), "app-watch").tries
+
+
+@engine
+def test_a_hung_update_is_told_after_30_minutes(play):
+    house = play("15 14:00", app_story((CAIN, "off", True), 180), "app-watch")
+    assert told(house) == [stopped("Cain")] and 30 <= minutes(house, "14:00")[0] <= 31.1
+
+
+@engine
+def test_an_update_that_ends_with_the_app_down_is_told(play):
+    house = play("15 14:00", app_story((CAIN, "off", True), 4, (CAIN, "off", False), 60), "app-watch")
+    assert told(house) == [stopped("Cain")] and 10 <= minutes(house, "14:00")[0] <= 11.1
+
+
+@engine
+def test_one_app_updating_does_not_hide_another_that_died(play):
+    steps = ((CAIN, "off", True), (HARNESS, "off"), 25, (CAIN, "on", False), 60)
+    house = play("15 14:00", app_story(*steps), "app-watch")
+    assert told(house) == [stopped("Harness")] and 10 <= minutes(house, "14:00")[0] <= 11.1
+
+
+@engine
+def test_two_at_once_are_one_message(play):
+    steps = ((CAIN, "off"), (HARNESS, "off"), 60, (CAIN, "on"), (HARNESS, "on"), 60)
+    house = play("15 14:00", app_story(*steps), "app-watch")
+    assert told(house) == [stopped("Cain and Harness", "have"), back("Cain and Harness", "are")]
+
+
+@engine
+def test_one_back_as_another_stops_is_one_message(play):
+    steps = ((CAIN, "off"), 30, (HARNESS, "off"), 8, (CAIN, "on"), 60)
+    house = play("15 14:00", app_story(*steps), "app-watch")
+    assert told(house) == [stopped("Cain"), f"{stopped('Harness')} {back('Cain')}"]
+
+
+@engine
+@pytest.mark.parametrize("state", ["unavailable", "unknown"])
+def test_no_reading_has_its_own_words_and_a_real_stop_is_still_told(play, state):
+    """The Supervisor is gone for an hour; when it answers, Cain turns out to be stopped."""
+    steps = ((CAIN, state), (HARNESS, state), (KEEPER, state), 60,
+             (CAIN, "off"), (HARNESS, "on"), (KEEPER, "on"), 60, (CAIN, "on"), 60)
+    house = play("15 14:00", app_story(*steps), "app-watch")
+    assert told(house) == [unsure("Cain and Harness and Keeper", "are"),
+                           back("Harness and Keeper", "are"), stopped("Cain"), back("Cain")]
+    assert 20 <= minutes(house, "14:00")[0] <= 21.1
+
+
+@engine
+def test_a_stopped_app_that_loses_its_reading_is_not_told_twice(play):
+    steps = ((CAIN, "off"), 30, (CAIN, "unavailable"), 60, (CAIN, "off"), 60, (CAIN, "on"), 60)
+    assert told(play("15 14:00", app_story(*steps), "app-watch")) == [stopped("Cain"), back("Cain")]
+
+
+@engine
+def test_a_sensor_left_switched_off_is_told_once(play):
+    async def story(h):
+        h.hass.states.async_remove(KEEPER)
+        await h.wait(5 * 3600)
+
+    house = play("15 14:00", story, "app-watch")
+    assert told(house) == [unsure("Keeper")] and 20 <= minutes(house, "14:00")[0] <= 21.1
+
+
+@engine
+def test_starting_and_dying_again_is_not_back(play):
+    loop = ((CAIN, "on"), 1.5, (CAIN, "off"), 5) * 10
+    house = play("15 14:00", app_story((CAIN, "off"), 20, *loop, (CAIN, "on"), 60), "app-watch")
+    assert told(house) == [stopped("Cain"), back("Cain")]
+    assert 87 <= minutes(house, "14:00")[1] <= 88.1  # after the last start, not the first
+
+
+@engine
+@pytest.mark.parametrize("after", ["on", "off"])
+def test_a_power_cut_right_after_the_message(play, after):
+    """What he was told is on disk: "back" still comes, and "stopped" does not come again."""
+
+    async def story(h):
+        h.app(CAIN, "off")
+        await h.wait(12 * 60)
+        await h.power_cut(1, "app-watch")
+        for app in UPDATE:
+            h.app(app, "on" if app != CAIN else after)
+        await h.wait(3 * 3600)
+        h.app(CAIN, "on")
+        await h.wait(3600)
+
+    assert told(play("15 14:00", story, "app-watch")) == [stopped("Cain"), back("Cain")]
+
+
+@engine
+def test_a_restart_with_every_app_up_says_nothing(play):
+    async def story(h):
+        await h.power_cut(3, "app-watch")
+        await h.wait(5 * 60)
+        for app in UPDATE:
+            h.app(app, "off")  # the Pi is still starting them
+        await h.wait(5 * 60)
+        for app in UPDATE:
+            h.app(app, "on")
+        await h.wait(3600)
+
+    assert not play("15 14:00", story, "app-watch").tries
+
+
+@engine
+def test_a_stop_that_a_restart_interrupts_is_still_told_once(play):
+    async def story(h):
+        h.app(HARNESS, "off")
+        await h.wait(6 * 60)
+        await h.power_cut(1, "app-watch")
+        for app in UPDATE:
+            h.app(app, "on" if app != HARNESS else "off")
+        await h.wait(3 * 3600)
+
+    assert told(play("15 14:00", story, "app-watch")) == [stopped("Harness")]
+
+
+@engine
+def test_an_app_message_that_cannot_get_out_is_tried_until_it_does(play):
+    async def story(h):
+        h.push_down = True
+        h.app(CAIN, "off")
+        await h.wait(60 * 60)
+        h.push_down = False
+        await h.wait(60 * 60)
+
+    house = play("15 14:00", story, "app-watch")
+    assert told(house) == [stopped("Cain")] and len(house.tries) > 30
+    assert 60 <= minutes(house, "14:00")[0] <= 61.1
+
+
+@engine
+def test_without_its_helper_it_speaks_once_an_hour(play):
+    async def story(h):
+        await h.hass.data["input_text"].component.async_remove_entity(MEMORY)
+        h.app(CAIN, "off")
+        await h.wait(179 * 60)
+
+    house = play("15 14:00", story, "app-watch")
+    assert told(house) == [stopped("Cain")] * 2

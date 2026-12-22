@@ -1,0 +1,78 @@
+alias: "System: an App has stopped"
+description: >-
+  Tells the owner's phone when one of his Apps has been stopped for 10 minutes, or for 30 when
+  Home Assistant says that App is being updated, and when it is back. It never starts or
+  restarts anything. No reading for 20 minutes has its own words: App readings are fetched
+  every 15 minutes, so one missed fetch blanks them for that long with every App running.
+  What he was told is kept in a text helper, so a Home Assistant restart neither repeats a
+  message nor loses the "running again" line. A push the push service did not take ends the
+  run before that is noted, and the next try is a minute later.
+mode: single
+max_exceeded: silent
+triggers:
+  - trigger: time_pattern
+    minutes: "/1"
+variables:
+  apps:
+    - {name: Cain, running: binary_sensor.app_one_running, updater: update.app_one_update}
+    - {name: Harness, running: binary_sensor.app_two_running, updater: update.app_two_update}
+    - {name: Keeper, running: binary_sensor.app_three_running, updater: update.app_three_update}
+  # told: what the helper should say next, "Cain" for told stopped, "Cain?" for told no reading.
+  # off, blind and back: the names to speak of now. "back" waits 2 minutes, for an App that
+  # starts and dies again. An App with no sensor at all counts from when this was switched on.
+  news: >-
+    {% set r = namespace(told=[], off=[], blind=[], back=[]) %}
+    {% set before = states('input_text.app_watch_told').split(',') %}
+    {% for a in apps %}
+      {% set s = states[a.running] %}
+      {% set state = 'missing' if s is none else s.state %}
+      {% set since = (states[this.entity_id] if s is none else s).last_changed %}
+      {% set minutes = (now() - since).total_seconds() / 60 %}
+      {% set limit = 30 if is_state_attr(a.updater, 'in_progress', true) else 10 %}
+      {% set known = a.name if a.name in before else a.name ~ '?' if a.name ~ '?' in before else '' %}
+      {% if state == 'off' and known != a.name and minutes >= limit %}
+        {% set r.off = r.off + [a.name] %}
+        {% set r.told = r.told + [a.name] %}
+      {% elif state not in ('on', 'off') and not known and minutes >= 20 %}
+        {% set r.blind = r.blind + [a.name] %}
+        {% set r.told = r.told + [a.name ~ '?'] %}
+      {% elif state == 'on' and known and minutes >= 2 %}
+        {% set r.back = r.back + [a.name] %}
+      {% elif known %}
+        {% set r.told = r.told + [known] %}
+      {% endif %}
+    {% endfor %}
+    {{ {'told': r.told, 'off': r.off, 'blind': r.blind, 'back': r.back} }}
+conditions:
+  - condition: template
+    value_template: "{{ (news.off + news.blind + news.back) | count > 0 }}"
+  # With the helper gone nothing can be remembered: then he hears once an hour, not each minute.
+  - condition: template
+    value_template: >-
+      {{ now().minute == 0 or not (states['input_text.app_watch_told'] is none
+         or is_state('input_text.app_watch_told', 'unavailable')) }}
+actions:
+  # The notify entity, because it gives an error when the push did not go (see line-watch.yaml).
+  - action: notify.send_message
+    target:
+      entity_id: notify.owner_phone
+    data:
+      title: >-
+        {{ 'An App has stopped' if news.off else "An App can't be checked" if news.blind
+           else 'An App is running again' }}
+      message: >-
+        {%- if news.off %}{{ news.off | join(' and ') }}
+        {{- ' has' if news.off | count == 1 else ' have' }} stopped. In Home Assistant, open
+        Settings, Apps, {{ news.off | join(' and ') }} and tap Start.{% endif %}
+        {%- if news.blind %} Home Assistant can't tell if {{ news.blind | join(' and ') }}
+        {{- ' is' if news.blind | count == 1 else ' are' }} running. Ask Cain to look. If he
+        doesn't answer, restart Home Assistant.{% endif %}
+        {%- if news.back %} {{ news.back | join(' and ') }}
+        {{- ' is' if news.back | count == 1 else ' are' }} running again.{% endif %}
+  - action: input_text.set_value
+    target:
+      entity_id: input_text.app_watch_told
+    data:
+      value: "{{ news.told | join(',') }}"
+  # Otherwise it is on disk only 15 minutes later, too late for a power cut.
+  - action: homeassistant.save_persistent_states
