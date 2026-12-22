@@ -37,14 +37,32 @@ actions:
         entity_id: binary_sensor.line_is_bad
         state: "on"
     then:
-      # The notify entity on purpose: it gives an error when the push did not go. The older
-      # notify action only logs one and goes on, which would start the timer with nothing told.
-      - action: notify.send_message
-        target:
-          entity_id: notify.owner_phone
-        data:
+      - variables:
           title: Home internet is bad
           message: Home internet has been dropping packets for 15 minutes. Restart the router.
+      # The notify entity on purpose: it gives an error when the push did not go. The older
+      # notify action only logs one and goes on, which would start the timer with nothing told.
+      # But a missing or unavailable entity returns with nothing sent and no error, so then it
+      # goes by the older action (named in names.json) and a notification in Home Assistant;
+      # a missing older action is an error, and the timer waits for a push that went.
+      - if: "{{ states['notify.owner_phone'] is not none and not is_state('notify.owner_phone', 'unavailable') }}"
+        then:
+          - action: notify.send_message
+            target:
+              entity_id: notify.owner_phone
+            data:
+              title: "{{ title }}"
+              message: "{{ message }}"
+        else:
+          - action: persistent_notification.create
+            data:
+              notification_id: line_watch
+              title: "{{ title }}"
+              message: "{{ message }}"
+          - action: notify.mobile_app_owner_phone
+            data:
+              title: "{{ title }}"
+              message: "{{ message }}"
       - action: timer.start
         target:
           entity_id: timer.line_told

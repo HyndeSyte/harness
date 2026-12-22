@@ -19,10 +19,11 @@ variables:
     - {name: Harness, running: binary_sensor.app_two_running, updater: update.app_two_update}
     - {name: Keeper, running: binary_sensor.app_three_running, updater: update.app_three_update}
   # told: what the helper should say next. "Cain": told stopped. "Cain?": told no reading.
-  # "Cain!": its sensor is gone and he has not been told; such a wait is timed by the helper.
+  # "Cain!1766400000": its sensor went missing at that time (seconds) and he has not been told;
+  # that time is kept while the sensor is missing, unknown or unavailable, until it reads again.
   # off, blind and back: the names to speak of now.
   # With the helper gone nothing is remembered: then each stop is told in one minute only, and
-  # "running again" never.
+  # "running again" never. The morning check names a missing helper every day.
   news: >-
     {% set r = namespace(told=[], off=[], blind=[], back=[]) %}
     {% set memory = states['input_text.app_watch_told'] %}
@@ -31,23 +32,26 @@ variables:
     {% for a in apps %}
       {% set s = states[a.running] %}
       {% set state = 'missing' if s is none else s.state %}
-      {% set known = before.split(',') | select('in', [a.name, a.name ~ '?', a.name ~ '!']) | join %}
-      {% set since = s if s is not none else memory %}
-      {% set minutes = 0 if since is none else (now() - since.last_changed).total_seconds() / 60 %}
+      {% set blind = state not in ('on', 'off') %}
+      {% set items = before.split(',') %}
+      {% set known = items | map('regex_replace', '!.*', '!') | select('in', [a.name, a.name ~ '?', a.name ~ '!']) | join %}
+      {% set kept = items | select('match', a.name ~ '!') | map('replace', a.name ~ '!', '') | join | int(0) %}
+      {% set first = kept if blind and known == a.name ~ '!' and kept > 0
+                     else now().timestamp() | int if s is none else 0 %}
+      {% set minutes = (now().timestamp() - (first or as_timestamp(s.last_changed))) / 60 %}
       {% set limit = 30 if state == 'off' and is_state_attr(a.updater, 'in_progress', true) else 20 %}
       {% set due = minutes >= limit and (not gone or minutes < limit + 1) %}
       {% if state == 'off' and known != a.name and due %}
         {% set r.off = r.off + [a.name] %}
         {% set r.told = r.told + [a.name] %}
-      {% elif state not in ('on', 'off') and due
-              and (known == a.name ~ '!' or (not known and s is not none)) %}
+      {% elif blind and due and (known == a.name ~ '!' or (not known and s is not none)) %}
         {% set r.blind = r.blind + [a.name] %}
         {% set r.told = r.told + [a.name ~ '?'] %}
       {% elif state == 'on' and known in (a.name, a.name ~ '?') and due %}
         {% set r.back = r.back + [a.name] %}
-      {% elif s is none and not known %}
-        {% set r.told = r.told + [a.name ~ '!'] %}
-      {% elif known and (s is none or known != a.name ~ '!') %}
+      {% elif (s is none and not known) or (blind and known == a.name ~ '!') %}
+        {% set r.told = r.told + [a.name ~ '!' ~ first] %}
+      {% elif known and known != a.name ~ '!' %}
         {% set r.told = r.told + [known] %}
       {% endif %}
     {% endfor %}
@@ -62,11 +66,7 @@ actions:
       - condition: template
         value_template: "{{ news.speak }}"
     then:
-      # The notify entity, because it gives an error when the push did not go (see line-watch.yaml).
-      - action: notify.send_message
-        target:
-          entity_id: notify.owner_phone
-        data:
+      - variables:
           title: >-
             {{ 'An App has stopped' if news.off else "An App can't be checked" if news.blind
                else 'An App is running again' }}
@@ -75,10 +75,34 @@ actions:
             {{- ' has' if news.off | count == 1 else ' have' }} stopped. In Home Assistant, open
             Settings, Apps, {{ news.off | join(' and ') }} and tap Start.{% endif %}
             {%- if news.blind %} Home Assistant can't tell if {{ news.blind | join(' and ') }}
-            {{- ' is' if news.blind | count == 1 else ' are' }} running. Ask Cain to look. If he
-            doesn't answer, restart Home Assistant.{% endif %}
+            {{- ' is' if news.blind | count == 1 else ' are' }} running.
+            {%- if 'Cain' in news.blind %} Open Settings, Apps, Cain and tap Restart. If it still
+            can't be checked, restart Home Assistant.
+            {%- else %} Ask Cain to look. If he doesn't answer, restart Home Assistant.{% endif %}
+            {%- endif %}
             {%- if news.back %} {{ news.back | join(' and ') }}
             {{- ' is' if news.back | count == 1 else ' are' }} running again.{% endif %}
+      # The notify entity, because it gives an error when the push did not go. Missing or
+      # unavailable, it would return with nothing sent: then the older action and a notification
+      # in Home Assistant (see line-watch.yaml).
+      - if: "{{ states['notify.owner_phone'] is not none and not is_state('notify.owner_phone', 'unavailable') }}"
+        then:
+          - action: notify.send_message
+            target:
+              entity_id: notify.owner_phone
+            data:
+              title: "{{ title }}"
+              message: "{{ message }}"
+        else:
+          - action: persistent_notification.create
+            data:
+              notification_id: app_watch
+              title: "{{ title }}"
+              message: "{{ message }}"
+          - action: notify.mobile_app_owner_phone
+            data:
+              title: "{{ title }}"
+              message: "{{ message }}"
   - action: input_text.set_value
     target:
       entity_id: input_text.app_watch_told

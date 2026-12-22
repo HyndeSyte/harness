@@ -1,10 +1,11 @@
 alias: "System: disk and backup check"
 description: >-
   Once a day at 7:30, to the owner's phone only, and only when something needs doing: the disk
-  is filling or a watch has no reading (told once a week, Mondays), the disk is almost full,
-  the cloud drive is disconnected or filling, or backups are behind. It starts one thing
-  itself, a backup, when last night's is missing and the disk has room. A backup that fails is
-  told by the backup-failed alert, not here.
+  is filling or has no reading (told once a week, Mondays), the disk is almost full, the line
+  watch or the App watch can't work, the cloud drive is disconnected or filling, backups are
+  behind, or there is no reading of the last good backup. It starts one thing itself, a backup,
+  when last night's is missing and the disk has room, never without that reading. A backup that
+  fails is also told by the backup-failed alert, so that one may come twice.
   It looks every 10 minutes from 7:30 AM to 8 PM and stops once the day is done. A text helper
   holds how far the day has come: "2026-12-22 told", then "tried" (it started a backup), then
   "done". So a restart at 7:30 only makes it late, and a push the push service did not take,
@@ -21,11 +22,17 @@ variables:
   before: "{{ states('input_text.morning_check') }}"
   gone: "{{ before == 'unavailable' or states['input_text.morning_check'] is none }}"
   stage: "{{ before[11:] if before[:10] == now().date() | string else 'new' }}"
-  # The last day told is before this week's Monday.
-  weekly: "{{ as_timestamp(before[:10], 0) < as_timestamp(today_at()) - now().weekday() * 86400 }}"
+  # The last day told is before this week's Monday, by the calendar here. A stored value that
+  # is not a date counts as never told.
+  weekly: >-
+    {% set told = strptime(before[:10], '%Y-%m-%d', none) %}
+    {{ told is none or told.date() < now().date() - timedelta(days=now().weekday()) }}
+  # Unknown, unavailable or not a time: no reading, and then no backup is started.
+  backup_read: "{{ as_timestamp(states('sensor.last_good_backup'), none) is not none }}"
   # No good backup since 7:30 PM yesterday. If the nightly one moves to before that, so must this.
   late: >-
-    {{ as_timestamp(states('sensor.last_good_backup'), 0) < as_timestamp(today_at('07:30')) - 12 * 3600 }}
+    {{ backup_read and as_timestamp(states('sensor.last_good_backup'))
+       < as_timestamp(today_at('19:30') - timedelta(days=1)) }}
 conditions:
   - condition: time
     after: "07:30:00"
@@ -42,7 +49,9 @@ actions:
               {{ is_number(states('sensor.disk_use_percent'))
                  and is_number(states('sensor.line_check_a_packet_loss'))
                  and is_number(states('sensor.line_check_b_packet_loss'))
-                 and has_value('sensor.cloud_drive_state') }}
+                 and has_value('sensor.cloud_drive_state')
+                 and not is_state('binary_sensor.line_is_bad', 'unavailable')
+                 and as_timestamp(states('sensor.last_good_backup'), none) is not none }}
             timeout: "00:05:00"
           - variables:
               found: >-
@@ -54,11 +63,23 @@ actions:
                   {% set say = say + ["The Pi's disk is " ~ disk | round(0) | int ~ ' percent full. '
                     ~ 'Ask Cain to find what grew and clear it ' ~ ('today.' if disk > 95 else 'this week.')] %}
                 {% endif %}
-                {% if weekly and not (is_number(states('sensor.disk_use_percent'))
-                                      and is_number(states('sensor.line_check_a_packet_loss'))
-                                      and is_number(states('sensor.line_check_b_packet_loss'))
-                                      and has_value('timer.line_told')) %}
-                  {% set say = say + ['The disk or line watch has no reading. Ask Cain to repair it.'] %}
+                {% if weekly and not is_number(states('sensor.disk_use_percent')) %}
+                  {% set say = say + ['The disk watch has no reading. Ask Cain to repair it.'] %}
+                {% endif %}
+                {# Every day: either one silences the line watch. Line is bad is unavailable while a
+                   Ping reading is not a number; it is unknown only for its 6 minutes after a start. #}
+                {% if states['binary_sensor.line_is_bad'] is none or is_state('binary_sensor.line_is_bad', 'unavailable') %}
+                  {% set say = say + ["The line watch can't work: Line is bad has no reading. "
+                    ~ 'Ask Cain to repair it.'] %}
+                {% endif %}
+                {% if not is_state('timer.line_told', ['idle', 'active']) %}
+                  {% set say = say + ["The line watch can't work: its Line told timer is missing or paused. "
+                    ~ 'Ask Cain to repair it.'] %}
+                {% endif %}
+                {% set app_memory = states['input_text.app_watch_told'] %}
+                {% if app_memory is none or app_memory.state == 'unavailable' %}
+                  {% set say = say + ["The App watch's text helper is gone, so a stopped App is told only in "
+                    ~ "its first minute and never when it is back. Ask Cain to repair it."] %}
                 {% endif %}
                 {% if drive in ('unavailable', 'unknown') %}
                   {% set say = say + ["Home Assistant can't reach the cloud drive, so backups get no copy there. "
@@ -75,13 +96,27 @@ actions:
                 {{ say | join(' ') }}
           - if: "{{ found != '' }}"
             then:
-              # The notify entity, because it gives an error when the push did not go.
-              - action: notify.send_message
-                target:
-                  entity_id: notify.owner_phone
-                data:
-                  title: The morning check found something
-                  message: "{{ found }}"
+              # The notify entity, because it gives an error when the push did not go. Missing
+              # or unavailable, it would return with nothing sent: then the older action and a
+              # notification in Home Assistant (see line-watch.yaml).
+              - if: "{{ states['notify.owner_phone'] is not none and not is_state('notify.owner_phone', 'unavailable') }}"
+                then:
+                  - action: notify.send_message
+                    target:
+                      entity_id: notify.owner_phone
+                    data:
+                      title: The morning check found something
+                      message: "{{ found }}"
+                else:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: morning_check
+                      title: The morning check found something
+                      message: "{{ found }}"
+                  - action: notify.mobile_app_owner_phone
+                    data:
+                      title: The morning check found something
+                      message: "{{ found }}"
           - action: input_text.set_value
             target:
               entity_id: input_text.morning_check
@@ -119,28 +154,38 @@ actions:
           - action: backup.create_automatic
             continue_on_error: true
     default:
-      - if:
-          - "{{ late }}"
-          - >-
-            {{ not (is_state_attr('event.backup', 'event_type', 'failed')
-                    and as_timestamp(states('event.backup'), 0) >= as_timestamp(today_at('07:30'))) }}
+      # A failed backup is told here too: that event shows it failed, not that he was told.
+      - if: "{{ late or not backup_read }}"
         then:
-          - action: notify.send_message
-            target:
-              entity_id: notify.owner_phone
-            data:
-              title: Backups are behind
+          - variables:
+              title: "{{ 'Backups are behind' if late else 'No reading of the last backup' }}"
               message: >-
-                {% set last = as_timestamp(states('sensor.last_good_backup'), 0) %}
-                Backups are behind.
-                {% if last %}The last good one was {{ last | timestamp_custom('%A, %b %-d, %-I:%M %p') }}.
-                {% else %}Home Assistant can't say when the last good one was.
-                {% endif %}
-                {%- if states('sensor.disk_use_percent') | float(0) >= 85 -%}
+                {% if not late %}Home Assistant can't say when the last good backup was.
+                {%- else %}Backups are behind. The last good one was
+                {{ as_timestamp(states('sensor.last_good_backup')) | timestamp_custom('%A, %b %-d, %-I:%M %p') }}.
+                {% if states('sensor.disk_use_percent') | float(0) >= 85 -%}
                 The Pi's disk is too full to make one now. Ask Cain to clear it.
                 {%- else -%}
                 Open Settings, System, Backups and tap Back up now.
-                {%- endif %}
+                {%- endif %}{% endif %}
+          - if: "{{ states['notify.owner_phone'] is not none and not is_state('notify.owner_phone', 'unavailable') }}"
+            then:
+              - action: notify.send_message
+                target:
+                  entity_id: notify.owner_phone
+                data:
+                  title: "{{ title }}"
+                  message: "{{ message }}"
+            else:
+              - action: persistent_notification.create
+                data:
+                  notification_id: morning_check_backup
+                  title: "{{ title }}"
+                  message: "{{ message }}"
+              - action: notify.mobile_app_owner_phone
+                data:
+                  title: "{{ title }}"
+                  message: "{{ message }}"
       - action: input_text.set_value
         target:
           entity_id: input_text.morning_check
