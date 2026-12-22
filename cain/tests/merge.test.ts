@@ -92,7 +92,7 @@ function gh(over: { pull?: any; runs?: any[]; parents?: Record<string, string>; 
         return { code: 0, out: `\t${sha}:refs/heads/main\t${state.main}`, err: "" };
       }
       // The head, read for change notes: none.
-      if (args.includes("cat-file")) return { code: 0, out: `tree ${M0}\n\nwork\n`, err: "" };
+      if (args.includes("cat-file")) return { code: 0, out: `tree ${M0}\nparent ${M0}\nauthor A <a@example.com> 1 +0000\ncommitter A <a@example.com> 1 +0000\n\nwork\n`, err: "" };
       if (args.includes("ls-tree")) return { code: 0, out: "", err: "" };
       return { code: 1, out: "", err: `unexpected git ${args.join(" ")}` };
     },
