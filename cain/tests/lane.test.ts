@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Lane, LANE_ON, SETTLE_MS, type LaneDeps } from "../rootfs/opt/cain/link/lane";
+import { Lane, LANE_ON, RECORD_KEEPS, RECORD_MAX, SETTLE_MS, type LaneDeps } from "../rootfs/opt/cain/link/lane";
 import { ACTIONS_APP, CHECKS, landingLog, onlyMain } from "../rootfs/opt/cain/link/merge";
 import { stampMessage } from "../rootfs/opt/cain/link/release";
 
@@ -33,7 +33,7 @@ function rig(files = FIX, moved?: Files) {
   };
   const A = commit("main", BASE), R = commit("claude/fix", files, A), other = commit("claude/other", { "harness/run.py": "pass\n", "changes/harness/o.md": NOTE }, A);
   const N = moved ? commit("main", moved, A) : A, ref = (r: string) => run(hub, ["rev-parse", "--verify", "--quiet", r]).out.trim();
-  const S = { now: 1.8e12, stop: 0, on: false, review: true as boolean | null, checks: "success", windows: false, down: false, calls: 0, remote: 0, pushes: [] as string[], told: [] as string[],
+  const S = { now: 1.8e12, stop: 0, on: false, review: true as boolean | null, checks: "success", windows: false, down: false as boolean | string, calls: 0, remote: 0, pushes: [] as string[], told: [] as string[],
     // slow: the next push to main is only started, and its link dies; late holds it.
     fail: "", dry: false, deaf: "", boom: false, mute: false, slow: false, late: [] as string[], die: (): any => {}, around: (_n: number, _done: boolean): any => {} };
   const d: LaneDeps = {
@@ -59,7 +59,7 @@ function rig(files = FIX, moved?: Files) {
       const body = pr ? { state: "open", base: { ref: "main" }, head: { ref: branch, sha: ref(branch), repo: { full_name: repo } } }
         : path.includes("/check-runs") ? { total_count: check_runs.length, check_runs } : path.includes("/actions/runs") ? { total_count: 0, workflow_runs: [] } : null;
       if (S.dry && pr) return { status: 403, body: { message: "API rate limit exceeded for 192.0.2.1." } };   // as the link sees it, no headers
-      return S.down ? { status: 500, body: null } : { status: body ? 200 : 404, body };
+      return S.down === true || (S.down && path.includes(S.down)) ? { status: 500, body: null } : { status: body ? 200 : 404, body };
     },
   };
   // Every look is by a link just started. die: this one is gone, and nothing after it runs.
@@ -222,6 +222,23 @@ test("a missing version tag is tried until it goes, and told after a day; a line
   expect([g.ref("refs/tags/cain-0.31.5"), g.state().untagged, g.S.told.length]).toEqual([g.state().candidate!, undefined, 2]);
 }, 120_000);
 
+test("GitHub out of reach for a while is no part of the pushing or landing step's time; past 2 hours it is handed back", async () => {
+  const back = "the lane's landing step took too long: the link couldn't fetch it from GitHub (no route)";
+  for (const [state, out, ends] of [["pushing", { deaf: "ls-remote" }, ""], ["landing", { deaf: "fetch" }, ""], ["landing", { down: "/pulls/" }, ""], ["landing", { deaf: "ls-remote", slow: true }, ""], ["landing", { deaf: "fetch" }, back]] as const) {
+    const g = rig(), slow = "slow" in out;
+    g.join();
+    if (state === "landing" && !slow) { g.S.checks = "running"; await g.look(); g.S.checks = "success"; }
+    if (slow) { g.S.slow = true; await g.look(); }                      // the push to main never arrived, and then GitHub went
+    Object.assign(g.S, out, { slow: false }); await g.look(1);
+    const lines = readFileSync(g.d.file, "utf8").length;
+    for (const min of [2, 2, 2, 2, 60]) { await g.look(min); expect([out, g.state().state]).toEqual([out, state]); }
+    if (!slow) expect(readFileSync(g.d.file, "utf8").length).toBe(lines);   // a line when it changes, not one a look
+    if (ends) await g.look(60);
+    Object.assign(g.S, { deaf: "", down: false }); await g.look(2);
+    expect([out, g.state().state, g.state().why, g.ref("main")]).toEqual(ends ? [out, "handed back", ends, g.A] : [out, "complete", undefined, g.state().candidate!]);
+  }
+}, 240_000);
+
 test("a record lost or restored older: the lane's own commit is taken off the branch and it lands; anyone else's stays", async () => {
   for (const how of ["lost", "older", "not ours"]) {
     const g = rig(FIX, MOVED);
@@ -239,6 +256,20 @@ test("a record lost or restored older: the lane's own commit is taken off the br
     expect([how, g.state().state, g.ref("main")]).toEqual([how, "complete", g.state().candidate!]);
   }
 }, 240_000);
+
+test("while GitHub's reads are used up the record gets no line a look; past its size it is written anew, without what is long over", async () => {
+  const g = rig(), text = () => readFileSync(g.d.file, "utf8");
+  g.S.dry = true; g.join(); await g.look(); const was = text();
+  for (let i = 0; i < 30; i++) await g.look(2);
+  expect([text() === was, g.state().state]).toEqual([true, "building"]);
+  const done = { at: 1, repo, pr: 9, head: g.R, since: 1, branch: "claude/x", main: g.A, candidate: g.other, tags: [], why: "x".repeat(900) };
+  const late = { ...done, id: 2, state: "handed back", pushed: 1 };     // its push may still arrive
+  writeFileSync(g.d.file, was + [late, ...Array.from({ length: 300 }, (_, i) => ({ ...done, id: 3 + i, state: "complete" }))].map((x) => `${JSON.stringify(x)}\n`).join(""));
+  expect(text().length).toBeGreaterThan(RECORD_MAX);
+  g.join(2, g.other);
+  expect(text().length).toBeLessThan(RECORD_MAX / 2);
+  expect(g.lane().changes()!.map((c) => c.id)).toEqual([1, 2, ...Array.from({ length: RECORD_KEEPS }, (_, i) => 203 + i), 303]);
+}, 120_000);
 
 test("pcjobs-windows is waited for before GitHub lists it, when the candidate's own tests.yml names it", async () => {
   const files = { ...FIX, ".github/workflows/tests.yml": "jobs:\n  pcjobs-windows:\n" }, g = rig(files), h = rig(files);
