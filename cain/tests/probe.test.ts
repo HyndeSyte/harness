@@ -8,7 +8,7 @@ import { join } from "node:path";
 import {
   afterStart, ago, ASK_EVERY_S, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
   lastCode, lastSlot, layers, localTime, logLine, parseAsked, parseBoots, parseSelf, parseStarts, parseUnseen, pass, PROBE_CHAT, PROBE_LINE,
-  PROBE_REPLY, refusedInTranscript, screenOf, shouldPing, type SigninFile, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
+  PROBE_REPLY, transcriptSays, screenOf, shouldPing, type SigninFile, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
 } from "../rootfs/opt/cain/probe/core";
 import {
   classify, markAsked, markGone, paths, since, recordBoot, recordInstall, recordStart, runPass, sessionLogLine, sessionStart, stopAsked, stopFinish, takeStopMark,
@@ -256,7 +256,7 @@ describe("the sign-in alarm tells the truth", () => {
   const NOTICE_LINE = "Your login expires in 3 days · run /login to renew\n";
   const day = 86400, END = T + 15 * day;
   const REFUSAL = "⎿ OAuth token revoked · Please run /login\n";
-  const said = (e: object) => ({ sig: "s", tail: JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Please run /login" }] }, ...e }) + "\n" });
+  const said = (e: object, at = T - 3600) => ({ sig: "s", tail: JSON.stringify({ type: "assistant", timestamp: new Date(at * 1000).toISOString(), message: { content: [{ type: "text", text: "Please run /login" }] }, ...e }) + "\n" });
   const REFUSED = said({ isApiErrorMessage: true, error: "authentication_failed" }), WORDS = said({});
   const at = (state: SigninFile["state"], end: number | null = null, why = "signed in") => () => ({ state, end, why });
   // Passes from T, one each 5 minutes, his session answering or not; what notice.sh was told.
@@ -333,26 +333,55 @@ describe("the sign-in alarm tells the truth", () => {
     }
   }, 60_000);
   test("a refusal seen once: a clean screen or a good file ends nothing, a turn at work gets its time, and an answer ends it", async () => {
-    const run = async (first: Partial<PassDeps>, then: Partial<PassDeps>, answers: boolean, n = 16) => {
+    const run = async (first: Partial<PassDeps>, then: Partial<PassDeps>, answers: boolean, kind = "refused", n = 16) => {
       const a = await passes(1, false, { signin: at("ok"), ...first });
-      return (await passes(n, answers, { signin: at("ok"), ...then }, a.dir, T + 300)).seen.indexOf("refused");
+      return (await passes(n, answers, { signin: at("ok"), ...then }, a.dir, T + 300)).seen.indexOf(kind);
     };
     const refused = { screen: () => "refused" as const }, turn = { screen: () => "working" as const };
     expect(await run(refused, { screen: () => "ready" }, false)).toBe(5);         // 30 minutes
-    expect(await run({ signin: at("out") }, { screen: () => "ready" }, false)).toBe(5);   // signed in anew meanwhile
+    expect(await run({ signin: at("out") }, { screen: () => "ready" }, false, "signin")).toBe(5);   // signed in anew meanwhile
     expect(await run(refused, turn, false)).toBe(13);                             // 70 minutes
     for (const then of [{ screen: () => "ready" as const }, turn]) expect(await run(refused, then, true)).toBe(-1);
     let i = 0;                                                                    // a 45-minute turn, then he answers
-    expect(await run(refused, { screen: () => ++i < 9 ? "working" : "ready" }, false, 9)).toBe(-1);
+    expect(await run(refused, { screen: () => ++i < 9 ? "working" : "ready" }, false, "refused", 9)).toBe(-1);
   }, 60_000);
-  test("his transcript tells a refusal from the same words on his screen, in a tool's output or his own", async () => {
+  test("his transcript tells a refusal from the same words in a tool's output: only its newest word, of this run and turn, or newer than the line", async () => {
     const view = { capture: `${REFUSAL}✻ Working (esc to interrupt)\n`, prompt: "other" };
     const over = { view: () => view, screen: (w: boolean) => screenOf(view.capture, view.prompt, w), signin: at("ok", T + 40 * day) };
-    const words = await passes(8, false, { ...over, transcript: () => WORDS });
-    expect([words.notices.filter((n) => n[1] === "needs-signin"), words.seen.includes("refused")]).toEqual([[], false]);
-    expect((await passes(4, false, { ...over, transcript: () => REFUSED })).notices).toEqual([["tell", "needs-signin", "refused"]]);
-    expect([refusedInTranscript(""), refusedInTranscript(WORDS.tail), refusedInTranscript(REFUSED.tail), refusedInTranscript(REFUSED.tail + WORDS.tail),
-      refusedInTranscript(said({ isApiErrorMessage: true, error: "rate_limit" }).tail)]).toEqual([null, false, true, false, false]);
+    const run = (dir: string) => { mkdirSync(join(dir, "run"), { recursive: true, mode: 0o700 }); writeFileSync(paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run") }).session, JSON.stringify({ id: "a".repeat(16), at: T - 600 })); return dir; };
+    const told = async (tail: string, n = 4) => (await passes(n, false, { ...over, transcript: () => ({ sig: "s", tail }) }, run(tmp()))).notices.filter((x) => x[1] === "needs-signin").length;
+    const prompt = JSON.stringify({ type: "user", message: { content: "hello" } }) + "\n", result = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result" }] } }) + "\n";
+    const now = said({}, T - 60).tail;
+    expect(await told(now + result)).toBe(0);                          // the turn at work wrote that line
+    expect(await told(now + prompt)).toBe(1);                          // a prompt since: the last word is the turn before's
+    expect(await told(WORDS.tail)).toBe(1);                            // an old good word, from before this run
+    expect(await told(REFUSED.tail)).toBe(1);
+    view.capture = REFUSAL;                                            // idle: no turn it could belong to
+    expect(await told(now)).toBe(1);
+    // Once a word newer than the line comes and he answers, the same line left on his screen starts nothing.
+    const r = await passes(12, true, { ...over, transcript: () => said({}, T + 400) }, run(tmp()));
+    expect([r.notices, new Set(r.seen)]).toEqual([[], new Set(["ok"])]);
+    expect([transcriptSays(""), transcriptSays(now, T), transcriptSays(now, T - 90), transcriptSays(REFUSED.tail), transcriptSays(REFUSED.tail + now, T - 90),
+      transcriptSays(said({ isApiErrorMessage: true, error: "rate_limit" }).tail, 0)]).toEqual([null, null, "fine", "refused", "fine", "fine"]);
+  }, 60_000);
+  test("a check answered before the refusal proves nothing: he is asked anew at once, and told though a restart wiped every trace of it", async () => {
+    for (const lost of [false, true]) {
+      const dir = tmp(), { d, p, notices } = passDeps(dir, { signin: at("ok", T + 40 * day) }), told: number[] = [];
+      mkdirSync(p.run, { recursive: true, mode: 0o700 });
+      for (let i = 0; i < 10; i++) {
+        const now = T + i * 300; world(dir, now, i < 2);                 // asked at 0, answered by 1, refused at 2
+        writeFileSync(p.session, JSON.stringify({ id: "a".repeat(16), at: lost && i > 2 ? T + 700 : T - 600 }));
+        await runPass({ ...d, now, screen: () => i === 2 || (i > 2 && !lost) ? "refused" : "ready" });
+        if (i === 2) expect(Number(readFileSync(p.ask, "utf8").split(" ")[0])).toBe(now);
+        if (notices.length) told.push(i);
+      }
+      expect([lost, notices, told[0]]).toEqual([lost, [["tell", "needs-signin", "refused"]], lost ? 8 : 4]);
+    }
+  }, 30_000);
+  test("what said it is kept: signed out by the file alone is never told as Claude refusing him", async () => {
+    const a = await passes(1, false, { signin: at("out") });
+    const r = await passes(8, false, { signin: at("ok"), screen: () => "ready" }, a.dir, T + 300);
+    expect(r.notices).toEqual([["tell", "needs-signin", "earlier"]]);
   });
   test("the old way, with no checks to answer: a refused sign-in left on his screen is told, and cleared once it is gone", async () => {
     let screen: "refused" | "ready" = "refused";

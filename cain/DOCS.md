@@ -1187,11 +1187,12 @@ back anything, it has no Supervisor access, and no switch.
   isn't answering" instead of a failure.
 - **His sign-in.** "Cain needs sign-in" goes out when his sign-in file says he is signed out (none there,
   none he can read, its tokens emptied by Claude Code, or past its end), or Claude refused him (Claude
-  Code's own error in his transcript, or on his screen where the transcript can't tell; the alarm then says
-  so), and no liveness check is answered for 10 minutes after that. It is 30 when that shows no more or he
-  is at a sign-in, and up to 70 while he is at a turn. Only an answered check ends it, never a clean screen,
-  a file that looks good again or a restart. Words about signing in, in his output or in Claude Code's "run
-  /login to renew" notice after a restart, raise nothing.
+  Code's own error in his transcript, or its line on his screen unless his transcript shows that line is only
+  his output; the alarm then says so), and no liveness check is answered for 10 minutes after that. He is
+  asked anew at once. It is 30 when that shows no more or he is at a sign-in, and up to 70 while he is at a
+  turn. Only a check answered after it was first seen ends it, never a clean screen, a file that looks good
+  again or a restart. Words about signing in, in his output or in Claude Code's "run /login to renew" notice
+  after a restart, raise nothing.
 - **The liveness check of his session** (every 15 minutes since 0.21.0; it was hourly): the App
   hands his session one fixed line on his Discord channel and he must answer it with a fixed reply.
   It shows his session takes a turn. It never reaches Discord or you, and costs a few short turns of

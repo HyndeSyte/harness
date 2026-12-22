@@ -93,8 +93,8 @@ export const LAYER_WORDS: Record<Layer, string> = {
 // What his screen shows, read from a capture of his pane (prompt-state.sh for his prompt, and the
 // sign-in and API-error screens by their words in the last lines). "signin" is a sign-in under way (its menu,
 // its link, the code to paste), with no prompt of his: no fresh start cuts into it. "refused": Claude Code says
-// there that his sign-in was refused, whatever else shows; not looked for (words: false) while his transcript
-// can tell. Neither means anything by itself (signedOut).
+// there that his sign-in was refused, whatever else shows; not looked for (words: false) once his transcript
+// says that line is only his output (transcriptSays). Neither means anything by itself (signedOut).
 export type Screen = "ready" | "working" | "signin" | "refused" | "api" | "other";
 const SIGNIN = /select login method|paste.*code|oauth\/authorize/i;
 // Claude Code's own refusal lines (their words in 2.1.317), told from the same words in his output by their
@@ -171,10 +171,11 @@ export function lastSlot(now: number, tz: string, grace = INPUT_GRACE_S): number
 // deferred: when the hourly line first came due and was held back (a turn at work, or the owner's
 // 5 minutes), cleared once it is asked. busy: when his screen was first seen at work in the current
 // stretch, cleared when it isn't. turnTold: the stretch (its busy) whose long turn was alarmed.
-// out, by: since when, and by what, he looks signed out with no check answered since (signedOut).
+// out, by: since when, and by what, he looks signed out with no check answered since (signedOut). line: since
+// when a refusal stands on his screen without a break (transcriptSays).
 // tx, grew, since: the stop signal's (stopJudge): his transcript as last seen, when it last changed, and
 // when the judgement last (re)started (a restart, a failed layer, the App's own stop).
-export interface Hourly { asked?: number; answered?: number; timedOut?: number; deferred?: number; busy?: number; turnTold?: number; out?: number; by?: Seen; tx?: string; grew?: number; since?: number }
+export interface Hourly { asked?: number; answered?: number; timedOut?: number; deferred?: number; busy?: number; turnTold?: number; out?: number; by?: Seen; line?: number; tx?: string; grew?: number; since?: number }
 export type HourlyState = "none" | "waiting" | "answered" | "timeout";
 // working: his screen is at work on a turn now. A long turn isn't a missed answer: the window
 // stretches while the screen is at work, up to WORK_MAX_S more.
@@ -260,20 +261,28 @@ export function failedWords(p: Pass): string {
 // The sign-in file as c1/signin-facts.ts state prints it: whether it still works, and its end.
 export interface SigninFile { state: "ok" | "out" | "unread"; end: number | null; why: string }
 // What says he is signed out, this pass. "signin": his sign-in file. "refused": Claude refused him (his
-// transcript, or his screen where that can't tell: refusedInTranscript). "asks": a sign-in under way on his screen.
+// transcript's last word, or his screen). "asks": a sign-in under way on his screen.
 export type Seen = "signin" | "refused" | "asks";
-export function signinSeen(file: SigninFile | null, screen: Screen, refused: boolean): Seen | null {
-  return file?.state === "out" ? "signin" : refused || screen === "refused" ? "refused" : screen === "signin" ? "asks" : null;
+export function signinSeen(file: SigninFile | null, screen: Screen, says: TxSays): Seen | null {
+  return file?.state === "out" ? "signin" : says === "refused" || screen === "refused" ? "refused" : screen === "signin" ? "asks" : null;
+}
+// Has he answered a check since he was first seen signed out (h.out)? One answered before that proves nothing.
+export function answeredSince(h: Hourly, now: number): boolean {
+  return hourlyState(h, now) === "answered" && (h.out === undefined || h.answered! >= h.out);
 }
 // Is he signed out? Once anything said so (by, since out) it stands until he answers a check, the only proof
-// that he works: a clean screen, a good-looking file or a restart is none. Proven, so told:
+// that he works: a clean screen, a good-looking file or a restart is none. A new sighting asks at once
+// (passOnce). Proven, so told:
 //   seen now: his last check timed out, or none was answered for ANSWER_S;
 //   not seen now, or a sign-in under way the file doesn't call for: none answered for SIGNIN_WAIT_S;
 //   not seen now, and at a turn (or at one until this pass): none answered in the time a turn may take.
-// Every wait runs from the first word, so nothing that comes and goes puts it off. Once told, that stays. own: false the old way, with no checks to answer: there it stands only while it is seen.
+// Every wait runs from the first word, so nothing that comes and goes puts it off. Once told, that stays, as
+// what said it (by). own: false the old way, with no checks to answer: there it stands only while it is seen.
 export const SIGNIN_WAIT_S = 30 * 60;
 export function signedOut(h: Hourly, now: number, seen: Seen | null, screen: Screen, had: string, own: boolean): { out?: number; by?: Seen; proven?: "signin" | "refused" } {
-  if (own ? hourlyState(h, now) === "answered" : !seen) return {};
+  const over = own && answeredSince(h, now);
+  if (!seen && (over || !own)) return {};
+  if (over) return { out: now, by: seen! };                                   // seen again since his answer: a new stretch
   const told = had === "needs-signin" ? "signin" : had === "signin-refused" ? "refused" : undefined;
   const by = told ?? (seen && (seen !== "asks" || !h.by) ? seen : h.by);
   if (!by) return {};
@@ -281,7 +290,7 @@ export function signedOut(h: Hourly, now: number, seen: Seen | null, screen: Scr
   const sure = seen === "signin" || (seen === "refused" && screen !== "signin");
   const wait = sure ? ANSWER_S : !seen && (screen === "working" || h.busy !== undefined) ? ANSWER_S + WORK_MAX_S : SIGNIN_WAIT_S;
   if (!told && now - out < wait && !(sure && hourlyState(h, now) === "timeout")) return { out, by };
-  return { out, by, proven: (told ?? seen) === "signin" ? "signin" : "refused" };
+  return { out, by, proven: by === "signin" ? "signin" : "refused" };
 }
 
 // -- the session stop signal (Cain 0.21.0) ---------------------------------------------------------
@@ -353,11 +362,20 @@ export function limitInTranscript(tail: string): string | null {
   if (!limitText(words)) return null;
   return `transcript ${String(last.uuid ?? last.timestamp ?? words).slice(0, 120)}`;
 }
-// Claude refusing his sign-in, as his transcript has it: its last assistant entry is Claude Code's own error
-// entry of that kind, which no words of his, a tool's or a message's make. null: no such entry to tell by.
-export function refusedInTranscript(tail: string): boolean | null {
-  const last = entries(tail).filter((e) => e?.type === "assistant" && e.isSidechain !== true).at(-1);
-  return last ? last.isApiErrorMessage === true && (last.error === "authentication_failed" || last.error === "oauth_org_not_allowed") : null;
+// What his transcript's last assistant entry says of his sign-in. "refused": it is Claude Code's own error entry
+// of that kind, which no words of his, a tool's or a message's make. "fine": it isn't, and it is newer than the
+// refusal's first sighting on his screen (line), or it belongs to the turn at work there (run: when his session's
+// run began, given only at work): of this run, with no prompt after it. Then that line is only his output.
+// null: it can't tell, and his screen counts.
+export type TxSays = "refused" | "fine" | null;
+export function transcriptSays(tail: string, line?: number, run?: number): TxSays {
+  const es = entries(tail).filter((e) => e?.isSidechain !== true);
+  const i = es.findLastIndex((e) => e?.type === "assistant"), last = es[i];
+  if (!last) return null;
+  if (last.isApiErrorMessage === true && (last.error === "authentication_failed" || last.error === "oauth_org_not_allowed")) return "refused";
+  const at = Date.parse(last.timestamp) / 1000;
+  const prompt = es.slice(i + 1).some((e) => e?.type === "user" && !(Array.isArray(e.message?.content) && e.message.content.some((c: any) => c?.type === "tool_result")));
+  return at > (line ?? Infinity) || (!prompt && at >= (run ?? Infinity)) ? "fine" : null;
 }
 // A tool still running: the transcript's newest tool call has no result yet, and it started within
 // HOLD_MAX_S (its own bound).

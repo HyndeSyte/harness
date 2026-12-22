@@ -256,7 +256,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain may not be answering: the App's liveness checks of him failed${c}. These checks show his parts are running, not that he answers you. The App keeps bringing him back by itself. $SELFRESTART $DETAILS" ;;
     needs-signin) T="Cain needs sign-in"
       M="Cain is signed out of Claude, and he didn't answer the App's check, so nothing reaches him."
-      # Not by his sign-in file (probe/core.ts signedOut).
+      # His file said so, and says so no more; or never his file, only Claude or his screen (probe/core.ts signedOut).
+      [ "${2:-}" != earlier ] || M="Cain was signed out of Claude earlier, and he hasn't answered the App's check since."
       [ "${2:-}" != refused ] || M="Cain doesn't answer, and his Claude sign-in seems to be why: Claude refused it or he was asked for one, though the sign-in the App has saved doesn't show it."
       M="$M Only you can sign him in. $SIGNIN_STEPS" ;;
     api-down) T="The model's API isn't answering"
