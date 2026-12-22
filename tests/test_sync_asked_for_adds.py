@@ -206,7 +206,7 @@ def test_a_run_left_off_every_week_is_said_once_until_it_changes(w):
     [first] = [t for t in w.told if "school run" in t]
     assert first.count("I left one school run off") == 2
     assert "on Tue Dec 15 at 8:35 AM" in first and "on Thu Dec 17 at 8:35 AM" in first
-    assert first.endswith("In later weeks I'll leave the same runs off, and only tell you if something changes.")
+    assert first.endswith("If one is left off again in a later week, I'll only say so if something about it changed.")
     # What the version before kept, the whole message with its date, counts as said too.
     w.ledger.set_meta(RUN_OFF_SAID, json.dumps({t: w.clock().isoformat() for t in first.split("\n\n")[:2]}))
     for d in (14, 21, 28):

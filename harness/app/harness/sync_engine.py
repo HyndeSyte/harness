@@ -615,7 +615,7 @@ class SyncEngine:
         if texts:
             # Titles come from a shared calendar: made safe as everywhere else he sees one.
             self.notify("\n\n".join(render.family_text(render.defang(render.no_dashes(t))) for t in texts.values())
-                        + "\n\nIn later weeks I'll leave the same runs off, and only tell you if something changes.")
+                        + "\n\nIf one is left off again in a later week, I'll only say so if something about it changed.")
         said.update({sync_plan.standing(h.detail): iso(now) for h in new})
         with self.ledger.tx() as db:
             self.ledger.set_meta(RUN_OFF_SAID, json.dumps(said), db)
