@@ -4,14 +4,14 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { boxBytes, messageBytes, makeBoxPair, newContentKey, openMessage, rawOf, sealEntry, type Entry, type Message, type Talk } from "../../shared/talk";
 import { deviceIdOf, verifyDeviceSig } from "../../shared/answer";
 import { AnsweringProvider, type WebEnv } from "../src/answering";
-import { BOX_NOTE_KEY, SENT_KEY, type Sent } from "../src/conversation";
+import { BOX_NOTE_KEY, SENDING_MS, SENT_KEY, type Sent } from "../src/conversation";
 import type { BoardState } from "../src/data";
 import { BOARD_KEY } from "../src/data";
 import type { StoredDevice } from "../src/device";
 import { makeFixture } from "../src/dev/fixture";
 import { NOT_SAVED, OUT_PREFIX, putOut, readOut } from "../src/outbox";
 import { toBoard, type Board } from "../src/snapshot";
-import { boxRetryMs, postTimed, TALK_TIMING } from "../src/talking";
+import { boxRetryMs, postTimed, TALK_POST_MS, TALK_TIMING } from "../src/talking";
 
 // Talking to Cain on the site, as he sees it in the Talk sheet: the conversation opened with this device's box
 // key, then the box; Send seals and posts from a device he added whose box key home confirmed, and each line
@@ -482,7 +482,6 @@ describe("review round 1, point 3: the outbox, and the draft cleared only after 
     expect(putOut(ls, a)).toEqual({ kept: true });
     expect(putOut(ls, b)).toEqual({ kept: true });
     expect(readOut(ls, now).map((s) => s.text).sort()).toEqual(["From tab A", "From tab B"]);
-    expect(readOut(ls, now).every((s) => s.unconfirmed)).toBe(true);   // still sending when its page closed: never "Sent"
     // A record once delivered never goes back, whichever tab writes last.
     putOut(ls, { ...a, state: "delivered" });
     putOut(ls, { ...a, state: "sent" });
@@ -501,6 +500,26 @@ describe("review round 1, point 3: the outbox, and the draft cleared only after 
       window.dispatchEvent(new StorageEvent("storage", { key: OUT_PREFIX + nonce }));
     });
     expect(text(`talk-sent-${nonce}-text`)).toBe("From the other tab");
+  });
+
+  test("a message another tab is still posting says Sending, with no Send again; one whose page closed says Not confirmed yet", async () => {
+    expect(SENDING_MS).toBeGreaterThan(TALK_POST_MS);
+    const d = await storedDevice();
+    const ls = memoryStorage();
+    live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await confirmedTalk(d) }));
+    await flush();
+    await open();
+    const [posting, left] = ["c".repeat(32), "d".repeat(32)];
+    for (const [nonce, ago] of [[posting, 0], [left, 2 * SENDING_MS]] as const) {
+      putOut(ls, { nonce, about: null, text: "From the other tab", sent: new Date(Date.now() - ago).toISOString(), state: "sending" });
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent("storage", { key: OUT_PREFIX + nonce }));
+      });
+    }
+    expect(text(`talk-sent-${posting}-status`)).toBe("Sending");
+    expect(screen.queryByTestId(`talk-sent-${posting}-again`)).toBeNull();
+    expect(text(`talk-sent-${left}-status`)).toBe("Not confirmed yet");
+    expect(screen.getByTestId(`talk-sent-${left}-again`)).toBeTruthy();
   });
 
   test("when the outbox record can't be written, nothing is posted, his words stay in the box, and the sheet says why", async () => {

@@ -24,6 +24,9 @@ export interface Sent {
 }
 
 export const TALK_ALARM_MS = 3 * 60_000; // no word from home this long: "No word back yet"
+// A record still "sending" after this has no post behind it: the page that sent it closed (a post gives up after
+// TALK_POST_MS, src/talking.tsx). Before it, another tab may still be posting it.
+export const SENDING_MS = 45_000;
 // Past this with no word from home, a message's fate is unknown (it may have reached home with its result not
 // seen yet): Not confirmed yet, with Send again under the same message id.
 export const RESEND_MS = 10 * 60_000;
@@ -85,10 +88,9 @@ export function sentStatus(p: Sent, results: readonly AnswerResult[] | undefined
   if (r?.state === "applied") return { text: "Home has it", again: false, waiting: false };
   if (r) return { text: r.why ?? "Home couldn't take it.", again: true, waiting: false };
   if (p.state === "failed") return { text: FAILED[p.failure ?? "other"], again: true, waiting: false };
-  if (p.state === "sending") return { text: "Sending", again: false, waiting: true };
-  if (p.unconfirmed) return { text: "Not confirmed yet", again: true, waiting: false, unknown: true };
   const age = now.getTime() - Date.parse(p.sent);
-  if (age >= RESEND_MS) return { text: "Not confirmed yet", again: true, waiting: false, unknown: true };
+  if (p.state === "sending" && age < SENDING_MS) return { text: "Sending", again: false, waiting: true };
+  if (p.state === "sending" || p.unconfirmed || age >= RESEND_MS) return { text: "Not confirmed yet", again: true, waiting: false, unknown: true };
   if (age >= TALK_ALARM_MS) return { text: "Sent. No word back yet.", again: false, waiting: true };
   return { text: "Sent. On its way to Cain.", again: false, waiting: true };
 }

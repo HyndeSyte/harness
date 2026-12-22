@@ -225,7 +225,8 @@ const opened = (id: string, from: "you" | "cain", nonce: string | null, text = "
 
 describe("each sent message's line", () => {
   test("Sending, Sent once the queue took it, No word back yet after three minutes, then not confirmed yet (never Not delivered) after ten", () => {
-    expect(sentStatus(sent({ state: "sending" }), [], now)).toEqual({ text: "Sending", again: false, waiting: true });
+    expect(sentStatus(sent({ state: "sending", sent: ago(30_000) }), [], now)).toEqual({ text: "Sending", again: false, waiting: true });
+    expect(sentStatus(sent({ state: "sending" }), [], now)).toMatchObject({ text: "Not confirmed yet", again: true });
     expect(sentStatus(sent(), [], now).text).toBe("Sent. On its way to Cain.");
     expect(sentStatus(sent({ sent: ago(4 * 60_000) }), [], now)).toEqual({ text: "Sent. No word back yet.", again: false, waiting: true });
     const late = sentStatus(sent({ sent: ago(11 * 60_000) }), [], now);

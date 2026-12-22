@@ -41,7 +41,7 @@ import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
 import { type BoxNote, boxBytes, type Message, messageBytes, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
-import { atAfter, type Kept, type Owed, pruneTalk, receiptGone, receiptsIn, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
+import { atAfter, type Kept, KEPT_MAX, type Owed, pruneTalk, receiptGone, receiptsIn, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
 
 export const SITE_HOST = "ingest.heycain.com";      // the feed's PUT_HOST: the same Worker, its ingest hostname
 export const POLL_OPEN_MS = 5_000;                  // while any offer or enrollment is open
@@ -242,7 +242,7 @@ export class SiteAnswers {
   private soonTimer: ReturnType<typeof setTimeout> | null = null;
   private running: Promise<void> | null = null;
   private notYet = false;
-  constructor(private d: SiteDeps) {}
+  constructor(private d: SiteDeps) { this.unreadAt = d.now(); }
   private log(line: string) { this.d.log(`[cain] link: site answers: ${line}`); }
 
   // -- site.json ---------------------------------------------------------------
@@ -529,6 +529,7 @@ export class SiteAnswers {
   private drops(): string | null { return this.d.talkIn ?? null; }
   private failWhy = "";                                 // why the last delivery of a message from his site didn't go
   private damaged = false;                              // the thread file couldn't be read: the alarm went, once
+  private unreadAt: number;                             // when it last couldn't be, or this run began (stuckAlarm)
   private stuckAlarmed = "";                            // what is stuck now, a message or an answer, whose alarm went (stuckAlarm)
 
   // The thread as kept. Review round 1: a file that can't be read, or isn't a thread, raises the alarm through the App's
@@ -543,6 +544,7 @@ export class SiteAnswers {
       }
       return f;
     } catch (e) {
+      this.unreadAt = this.d.now();
       if (!this.damaged) {
         this.damaged = true;
         this.log(`the thread for his site can't be read; it is left as it is, and nothing joins it: ${String(e).slice(0, 120)}`);
@@ -772,13 +774,16 @@ export class SiteAnswers {
   }
   private stuckAlarm(): void {
     const now = this.d.now();
-    let long = Object.values(this.d.store.state().stuck ?? {}).some((s) => now - s.first >= ALARM_AFTER_MS);
-    // And one his session hasn't taken: posted and dropped, but with no receipt from the broker.
-    try { long ||= this.thread().entries.some((e) => !!e.drop && !e.got && now - (e.posted ?? now) >= ALARM_AFTER_MS); } catch { /* thread() raised its own */ }
+    let long = false;
+    // One his session hasn't taken: posted and dropped, but with no receipt from the broker.
+    try { long = this.thread().entries.some((e) => !!e.drop && !e.got && now - (e.posted ?? now) >= ALARM_AFTER_MS); } catch { /* thread() raised its own */ }
+    long ||= Object.values(this.d.store.state().stuck ?? {}).some((s) => now - s.first >= ALARM_AFTER_MS);
     // His messages and Cain's answers apart: the alarm goes once as each gets stuck, saying all that is stuck then, never
     // again because one of them recovered, and clears once neither is. Both together fit notice.sh's 160 characters.
+    // An answer's wait counts only while the thread reads: until then nobody can tell that it is for his site, and
+    // thread()'s own alarm stands.
     const due = [long && "a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again",
-      this.handoffs().some((h) => now - h.since >= ALARM_AFTER_MS) && "an answer from Cain couldn't be put on your site; look in Discord"].filter((c): c is string => !!c);
+      this.handoffs().some((h) => now - Math.max(h.since, this.unreadAt) >= ALARM_AFTER_MS) && "an answer from Cain couldn't be put on your site; look in Discord"].filter((c): c is string => !!c);
     const was = this.stuckAlarmed, why = this.stuckAlarmed = due.join("; ");
     if (due.some((c) => !was.includes(c))) {
       this.log(`alarm raised: ${why}`);
@@ -820,7 +825,9 @@ export class SiteAnswers {
   // one twice changes nothing. One that can't be for ALARM_AFTER_MS raises the alarm (stuckAlarm). None is dropped to make
   // room or given up on: each is a few ids, its words are in Discord, and the alarm says so. One that fails keeps its
   // place, and only its own conversation waits behind it (`behind`): the replies to the same message, and the replies to
-  // it or edits of it, which would come out of order or find nothing to join. All the others go on.
+  // it or edits of it, which would come out of order or find nothing to join. All the others go on. While talk.json can't
+  // be read, any reply of Cain's may be one, so only the first KEPT_MAX wait: nothing new of his is posted meanwhile, so
+  // the answers to his messages come first, and one left out is asked for again once the file reads (answerWatch).
   private held: Handoff[] | null = null;
   private handoffs(): Handoff[] { return (this.held ??= this.d.store.state().handoffs ?? []); }
   private keepHandoffs(list: Handoff[]): void {
@@ -828,7 +835,10 @@ export class SiteAnswers {
     try { this.d.store.saveState({ ...this.d.store.state(), handoffs: list }); }
     catch (e) { this.log(`couldn't save the replies still to be noted: ${String(e).slice(0, 80)}`); }
   }
-  private hold(n: Reply): void { this.keepHandoffs([...this.handoffs(), { ...n, since: this.d.now() }]); }
+  private hold(n: Reply): void {
+    if (this.damaged && this.handoffs().length >= KEPT_MAX) return;
+    this.keepHandoffs([...this.handoffs(), { ...n, since: this.d.now() }]);
+  }
   private behind(n: Reply, held: Reply[]): boolean {
     return held.some((h) => [n.reply_to, ...n.ids].some((x) => !!x && (x === h.reply_to || h.ids.includes(x))));
   }

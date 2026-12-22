@@ -1482,6 +1482,28 @@ describe("0.30.0 review round 1: a message Cain's session has, with no answer th
     expect([t.thread().length, t.alarms.cleared, t.relays.length]).toEqual([2, cleared + 1, 0]);   // once; nothing to remind him of
   });
 
+  test("while the thread can't be read, its own alarm is the only one, and only so many replies wait; the first ones join once it reads", async () => {
+    const { KEPT_MAX } = await import("../rootfs/opt/cain/link/talk");
+    const t = await had(), good = readFileSync(t.store.talk.path, "utf8"), before = t.alarms.raised.length;
+    writeFileSync(t.store.talk.path, "{not json");
+    await t.answer(1, { reply_to: t.his.id, text: "Thursday." });
+    const link = t.site as any, other = (i: number) => ({ tool: "reply", ids: [String(i + 1)], reply_to: "123" });
+    link.keepHandoffs([...link.handoffs(), ...Array.from({ length: KEPT_MAX - 2 }, (_, i) => ({ ...other(i), since: t.r.t.now }))]);
+    for (const i of [500, 501, 502]) await t.site.captured(other(i));
+    expect(t.store.state().handoffs!.length).toBe(KEPT_MAX);
+    link.keepHandoffs(link.handoffs().slice(0, 3));                      // the rest say no more, and each takes a disk write
+    for (let i = 0; i < 3; i++) { t.r.later(10 * MIN); await t.site.talkTick(); }
+    // The file is put right: neither the running link nor one just started raises an alarm before it notes them.
+    writeFileSync(t.store.talk.path, good);
+    link.stuckAlarm();
+    t.restart();
+    (t.site as any).stuckAlarm();
+    await t.site.talkTick();
+    expect(t.alarms.raised.slice(before)).toEqual(["the conversation kept for your site can't be read; it is left as it is until it is looked at"]);
+    expect((await t.says()).map((x) => x!.text)).toContain("Thursday.");
+    expect(t.store.state().handoffs).toEqual([]);
+  });
+
   test("talk.json's new marks are his alone, and each is checked", () => {
     const base = { id: "1", from: "you", at: "2026-12-12T10:00:00.000Z", about: null, text: "x", key: "k", nonce: "n" };
     const f = (e: object) => ({ v: 1, entries: [e], said: {} });
