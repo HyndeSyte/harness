@@ -51,7 +51,7 @@
 # Since 0.21.0, "stuck" (the session stop signal, probe/core.ts stopJudge: kind "usage-limit", his session
 # stopped on a Claude usage limit, or "frozen", it didn't answer the liveness check by its deadline while
 # nothing excused it; since 0.25.2 a frozen session is first started fresh quietly, and "frozen-unhealed"
-# (that hasn't brought him back in time), "frozen-again" (he froze again within the hour after one did),
+# (that didn't bring him back), "frozen-again" (he froze again within the hour after one did),
 # "frozen-tried" (he froze again within the hour after a fresh start that isn't known to have brought him
 # back) and "frozen-nostart" (the App couldn't start him fresh) tell the rest). Told once a stop, his bot and Home Assistant at the raise, never repeated daily;
 # cleared only when he answers a liveness check asked after the raise.
@@ -339,7 +339,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     site-answers) T="Answers from your site are waiting"
       M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS" ;;
     surface-stopped) T="Your site's feed stopped running"
-      M="Cain's App's site feed stopped running${c}. Your site keeps its last snapshot with its time showing. The App starts the feed again by itself, and this clears once it is running again. $DETAILS" ;;
+      M="Cain's App's site feed stopped running${c}. Your site keeps its last snapshot with its time showing. The App starts the feed again by itself, and this clears once your site is up to date again. $DETAILS" ;;
     surface-behind) T="Your site isn't being updated"
       M="Your site has been behind your list since ${2:-a while ago}: Cain's App's site feed is running, but nothing it tried went up. If it waits on an OK of yours, that came in a message of its own. The App keeps trying, and says so once your site is up to date. $DETAILS" ;;
     surface-ready) T="Your site's old key is checked"
@@ -772,16 +772,18 @@ tick() {
   # (at most 6 minutes each), over FEED_STALE_S old; or none at all once the App has run that long (round 1).
   # Its own kind and group (round 2). A feed that writes its status can still leave the site behind (it once did for
   # 42 hours): "current", beside it, is when the site last had everything (feed/main.ts), none before the first
-  # upload. One alarm an outage, whichever comes first, none while "Your site stopped updating" stands, and none until
-  # the App has run FEED_STALE_S, the time it was off being no fault of the feed; cleared once both are fresh.
+  # upload; lost after one, it counts as behind. One alarm an outage, whichever comes first, none while "Your site stopped
+  # updating" stands, and none until the App has run FEED_STALE_S, the time it was off being no fault of the feed. Down
+  # only once "current" is fresh too (renewed every minute while nothing waits): a feed that runs again isn't enough.
   local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}" now boot cur
   now="$(date +%s)"; boot="${NOTICE_BOOT:-$(stat -c %Y /proc/1 2>/dev/null || echo 0)}"
-  cur="$(stat -c %Y "${fs%/*}/current" 2>/dev/null || echo "$now")"
+  cur="$(stat -c %Y "${fs%/*}/current" 2>/dev/null || { grep -qs "last upload [0-9]" "$fs" && echo 0 || echo "$now"; })"
   if [ $((now - boot)) -le "$FEED_STALE_S" ]; then :
   elif [ ! -f "$fs" ]; then stands surfacewd || tell surface-stopped "the feed has written no status since the App started" || rc=1
   elif [ $((now - $(stat -c %Y "$fs"))) -gt "$FEED_STALE_S" ]; then stands surfacewd || tell surface-stopped "the feed stopped writing its status" || rc=1
-  elif [ $((now - cur)) -le "$FEED_BEHIND_S" ]; then clear_groups surfacewd || rc=1
-  elif ! stands surfacewd && ! stands surfaceoff; then tell surface-behind "$(date -d "@$cur" '+%A at %-I:%M %p')" || rc=1; fi
+  elif [ $((now - cur)) -le "$FEED_STALE_S" ]; then clear_groups surfacewd || rc=1
+  elif [ $((now - cur)) -gt "$FEED_BEHIND_S" ] && ! stands surfacewd && ! stands surfaceoff; then
+    tell surface-behind "$([ "$cur" = 0 ] || date -d "@$cur" '+%A at %-I:%M %p')" || rc=1; fi
   for g in $GROUPS_ALL; do
     load "$g" || continue
     if [ "$clear" = 1 ]; then finish_clear || rc=1; else deliver || rc=1; fi

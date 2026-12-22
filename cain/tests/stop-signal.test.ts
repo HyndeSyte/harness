@@ -35,6 +35,7 @@ function world() {
   const p = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw") });
   const notices: string[][] = [];
   const w = {
+    boot: T - 86400,                                                  // the machine's start: moved to set the clock
     dir, p, notices, now: T, mode: "own", answers: true, transcript: "" as string, wrote: undefined as number | undefined, tmux: true, capture: true, code: 0,
     view: { capture: READY, prompt: "ready", screen: "ready" } as View,
     // The run script's loop (services.d/cain/run, the fresh_for block): 10 seconds after each pass it takes
@@ -53,7 +54,7 @@ function world() {
       writeFileSync(join(dir, "delivered"), `${at - 60}\n`);
       writeFileSync(join(dir, "gw"), `connected ${at - 20}\n`);
       const d: PassDeps = {
-        p, now: at, quick, tz: TZ, mode: w.mode, plugin: () => true, tmux: () => w.tmux, screen: () => w.capture ? w.view.screen as any : "other",
+        p, now: at, up: at - w.boot, quick, tz: TZ, mode: w.mode, plugin: () => true, tmux: () => w.tmux, screen: () => w.capture ? w.view.screen as any : "other",
         view: () => w.capture ? { capture: w.view.capture, prompt: w.view.prompt } : null,
         transcript: () => w.transcript ? { sig: w.transcript, tail: w.transcript, at: w.wrote } : null,
         between: w.between, faults: w.faults, ping: w.ping ?? (async () => true), notice: (...a) => {
@@ -114,7 +115,7 @@ async function run(w: ReturnType<typeof world>, from: number, until: number, eac
 // The pass at `t`, and the App's own rest before it (the quick looks while a fresh start is under way).
 async function step(w: ReturnType<typeof world>, t: number, each?: (t: number) => void) {
   let at = w.now;
-  if (at < t && at >= t - PASS_EVERY_S) await restOf(w.p, async () => { if (at < t) await w.pass(at, true); }, async (ms) => { at += ms / 1000; });
+  if (at < t && at >= t - PASS_EVERY_S) await restOf(w.p, async () => { if (at < t) await w.pass(at, true); }, async (ms) => { at += ms / 1000; }, () => at);
   each?.(t);
   await w.pass(t);
 }
@@ -697,8 +698,8 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
     for (const jump of [4 * 3600, -4 * 3600]) {
       const w = world();
       await run(w, T, T + 600);
-      const to = w.now + jump;
-      w.session(E, Math.min(T - 600, to - 600));
+      const to = w.now + jump;                                       // his run's own start is left on the clock before
+      w.boot += jump;
       await run(w, to, to + 1200);
       expect([jump, w.tells(), w.raised(), w.runs]).toEqual([jump, [], false, 1]);
       w.answers = false;                                             // and a freeze after it is still told in time
@@ -707,16 +708,50 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
       expect([jump, w.tells().length, w.toldAt! - (to + 1230) <= STOP_BOUND_S]).toEqual([jump, 1, true]);
     }
   });
+  test("the clock set forward while a fresh start is under way: judged afresh too, nothing told at once", async () => {
+    const w = world();
+    w.runner = false;
+    const to = await frozen(w) + 30 + 4 * 3600;
+    w.boot += 4 * 3600;
+    await w.pass(to, true);
+    expect([w.tells(), w.raised(), w.fresh()]).toEqual([[], false, null]);
+    await run(w, to + 270, to + STOP_BOUND_S);                         // still frozen: told in time from there
+    expect([w.tells().length, w.toldAt! - to <= STOP_BOUND_S]).toEqual([1, true]);
+  });
+  test("the App itself held up for 20 minutes is no clock change: a freeze through it is still told in time", async () => {
+    const w = world();
+    await w.pass(T);
+    w.answers = false;
+    w.runner = false;
+    await w.pass(T + ASK_EVERY_S);
+    await run(w, T + ASK_EVERY_S + 1200, T + ASK_EVERY_S + 1800);
+    expect(w.tells().length).toBe(1);
+    expect(w.toldAt! - (T + ASK_EVERY_S)).toBeLessThanOrEqual(STOP_BOUND_S);
+    const v = world();                                                // one that had answered all it was asked: left alone
+    await run(v, T, T + 600);
+    await run(v, T + 4200, T + 4800);
+    expect([v.tells(), v.raised(), v.runs]).toEqual([[], false, 1]);
+  });
+  test("the time a look takes adds nothing: they begin 30 seconds apart, and the passes 5 minutes", async () => {
+    const w = world();
+    w.runner = false;
+    await frozen(w);
+    let at = 0;
+    const began: number[] = [];
+    await restOf(w.p, async () => { began.push(at); at += 25; }, async (ms) => { at += ms / 1000; }, () => (at ||= 20), 0);   // the pass before took 20
+    expect([began, at]).toEqual([[30, 60, 90, 120, 150, 180, 210, 240, 270], 300]);
+  });
   test("while a fresh start is under way the App looks every 30 seconds, and otherwise rests the 5 minutes whole", async () => {
     const w = world();
     const slept: number[] = [];
-    let looks = 0;
-    await restOf(w.p, async () => { looks++; }, async (ms) => { slept.push(ms / 1000); });
+    let looks = 0, at = 0;
+    const sleep = async (ms: number) => { slept.push(ms / 1000); at += ms / 1000; };
+    await restOf(w.p, async () => { looks++; }, sleep, () => at);
     expect([slept, looks]).toEqual([[PASS_EVERY_S], 0]);
     w.runner = false;
     await frozen(w);
     slept.length = 0;
-    await restOf(w.p, async () => { if (++looks === 3) rmSync(w.p.stuck); }, async (ms) => { slept.push(ms / 1000); });
+    await restOf(w.p, async () => { if (++looks === 3) rmSync(w.p.stuck); }, sleep, () => at);
     expect([slept, looks]).toEqual([[30, 30, 30, 210], 3]);
     // A quick look judges and asks; it isn't one of the counted passes, and pings nothing.
     const before = readFileSync(w.p.passes, "utf8");
@@ -809,6 +844,16 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
       expect([how, w.tells().map((n) => n[1])]).toEqual([how, how === "restart" ? ["frozen-unhealed"] : []]);
     }
   });
+  test("no step of the fresh start is told while he already heard of the outage, nor right after it is over", () => {
+    const f = { h: { asked: T }, limit: null, excused: false, judge: true };
+    const st = { raised: "frozen" as const, at: T, told: false, life: T, fresh: T, freshRun: E, freshPass: "a".repeat(16) };
+    for (const step of [{}, { taken: T + 10 }, { taken: T + 10, ended: T + 15 }, { taken: T + 10, ended: T + 15, restarted: T + 20 }]) {
+      const now = T + STOP_BOUND_S, j = stopJudge({ ...st, ...step }, { ...f, now, elsewhere: true });
+      expect([step, j.tell, j.st.told, j.st.life]).toEqual([step, undefined, false, now]);
+      if ("restarted" in step) expect(stopJudge(j.st, { ...f, now: now + 30 }).tell).toBeUndefined();   // his new session gets its time
+      else expect(stopJudge(j.st, { ...f, now: now + 30 }).tell?.kind).toBe("frozen-nostart");         // still true once that is over
+    }
+  });
   test("the state is kept before the mark: when it can't be, no mark, and told as before (round 1, 6)", async () => {
     const w = world();
     w.runner = false;
@@ -892,8 +937,7 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
     const told = stopJudge(c.st, { ...f, now: bound, judge: false });
     expect(told).toMatchObject({ st: { ...c.st, told: true }, tell: { kind: "frozen-unhealed" } });
     expect(stopJudge(c.st, { ...f, now: bound, elsewhere: true }).tell).toBeUndefined();     // he heard another way
-    // A clock set back since: the bound from now. A stop kept before this version, with no life: from the raise.
-    expect(stopJudge(c.st, { ...f, now: T - 5000 }).st.life).toBe(T - 5000);
+    // A stop kept before this version, with no life: from the raise.
     const old = { ...c.st, life: undefined };
     expect(stopJudge(old, { ...f, now: T + ANSWER_S + HEAL_MAX_S - 1 }).tell).toBeUndefined();
     expect(stopJudge(old, { ...f, now: T + ANSWER_S + HEAL_MAX_S }).tell?.kind).toBe("frozen-unhealed");

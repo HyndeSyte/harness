@@ -990,6 +990,33 @@ describe("round 2", () => {
     expect(state(dir, "surfaceoff")).toContain("the upload failed (exit 1)");
   });
 
+  test("a feed that runs again with its uploads held isn't back; a lost mark counts as behind once uploads have begun", () => {
+    const dir = mkdtempSync(join(tmpdir(), "feed-held-"));
+    const env: Record<string, string | undefined> = { ...process.env, ...home(dir), NOTICE_BOOT: "0" };
+    const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+    mkdirSync(join(dir, "surface-feed"));
+    const fs = join(dir, "surface-feed", "status.txt"), cur = join(dir, "surface-feed", "current");
+    const at = (f: string, ago: string) => { writeFileSync(f, ""); Bun.spawnSync(["touch", "-d", `${ago} ago`, f]); };
+    at(fs, "20 minutes"); at(cur, "20 minutes");
+    n("tick");
+    expect(sent(dir).length).toBe(1);
+    at(fs, "1 minute");                                                // running again, its uploads held: not back, and no
+    n("tick");                                                         // second alarm once that is 2 hours
+    at(cur, "3 hours");
+    n("tick"); n("tick");
+    expect(sent(dir).length).toBe(1);
+    at(cur, "1 minute");
+    n("tick"); n("tick");
+    expect([sent(dir).length, state(dir, "surfacewd")]).toEqual([2, ""]);
+    rmSync(cur);                                                       // the mark can't be kept: behind once uploads have begun
+    writeFileSync(fs, "surface feed: held; last upload never\n");
+    n("tick");
+    expect(sent(dir).length).toBe(2);
+    writeFileSync(fs, "surface feed: held; last upload 2026-11-20 15:00 (3 up, 1 left out)\n");
+    n("tick"); n("tick");
+    expect(sent(dir).length).toBe(3);
+    expect(sent(dir).at(-1)).toContain("behind your list since a while ago:");
+  }, 30_000);
   test("a feed that writes its status but leaves the site behind for 2 hours is told once, on his phone, and cleared once the site has everything", () => {
     const dir = mkdtempSync(join(tmpdir(), "feed-behind-"));
     const env: Record<string, string | undefined> = { ...process.env, ...home(dir) };

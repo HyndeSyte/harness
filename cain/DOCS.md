@@ -408,7 +408,7 @@ is told again only when that changes: one notice per refusal, and one per outage
 status over 15 minutes old, or missing 15 minutes after the App started), "Your site isn't being updated" (the feed
 runs, but your site has been behind your list for 2 hours, whatever holds it, a dry run waiting on your OK included).
 Those two push, and only one comes for an outage, none in the App's first 15 minutes, and not the second while "Your
-site stopped updating" stands; one line says when your site is kept up to date again. "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
+site stopped updating" stands; one line says when your site is up to date again, not merely when the feed runs again. "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
 matches GitHub), "Your site held an upload" or "...an empty list", "Your site's keys need you" (options
 unset or the old key unchecked a day after the first start, the rotation unproven a day, failing after
 uploads began, any probe answered 200, or the token 30 days from expiring), "Your site's feed is waiting on
@@ -1224,7 +1224,7 @@ back anything, it has no Supervisor access, and no switch.
   You hear "Cain is frozen" only if he still hasn't answered 30 minutes after his last sign of life, whatever
   step the fresh start is at (meanwhile the probe looks every 30 seconds instead of every 5 minutes); the fresh
   start goes on after that, and one line says when he answers. An alarm you already had for the same outage (his
-  parts down, a sign-in) stands in for it. You hear it at once, worded as a session that
+  parts down, a sign-in) stands in for it. A clock that was set starts the count again. You hear it at once, worded as a session that
   could not be started fresh, if a step is more than 5 minutes and the slack late: the mark not taken, the
   taken run not ended, or no replacement run after the old one ended. "Cain froze again" comes at once if
   he freezes within an hour of a fresh start that brought him back, and a freeze within an hour of one

@@ -55,15 +55,17 @@
 // (probe/folder.ts): root's, 0700, not a symlink, or the probe refuses and alarms once.
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
+import { uptime } from "node:os";
 import { dlopen, FFIType } from "bun:ffi";
 import { dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
+import { across, HEAL_PASS_S, SLACK_S } from "./core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
   parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, answeredSince, transcriptSays, shouldPing, signinDue, signinEnds, signinJudge, type SigninFile, type SigninKept, SELF_WINDOW_S, signedOut, signinSeen, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
-  HEAL_PASS_S, SLACK_S, unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
+  unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 
 const env = process.env;
@@ -282,6 +284,7 @@ export function gatewayState(p: Paths): Facts["gateway"] {
 
 export interface PassDeps {
   p: Paths; now: number; tz: string; mode: string;
+  up?: number;                                       // the machine's uptime at `now`, which setting the clock doesn't move
   plugin: () => boolean; tmux: () => boolean; screen: (words: boolean) => Screen;
   view?: () => { capture: string; prompt: string } | null;   // the capture the screen was read from (stop signal)
   transcript?: () => { sig: string; tail: string; at?: number } | null;   // the active session's transcript (stop signal)
@@ -306,16 +309,25 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   // The fresh lock's flock, loadable (round 3, 3): told once when it isn't.
   flockCheck(d.notice);
   const h: Hourly = json<Hourly>(p.hourly) ?? {};
-  // The clock set back, or forward past what two rests take (or the App not looking that long): the times kept say
-  // nothing about his session now, so it is asked again and judged afresh from here.
-  const last = num(p.alive);
-  if (last !== null && (now < last - SLACK_S || now - last > 2 * PASS_EVERY_S + SLACK_S)) {
-    for (const k of ["asked", "answered", "timedOut", "grew"] as const) delete h[k];
-    io.rm(p.answered);
-    h.since = now;
+  // The clock was set when it moved and the machine's uptime didn't move with it (a slow pass moves both). The times
+  // kept then say nothing about his session, so it is asked again and judged afresh, a quiet fresh start too.
+  if (d.up !== undefined) {
+    const off = now - d.up;
+    if (h.off !== undefined && Math.abs(off - h.off) > SLACK_S) {
+      for (const k of ["asked", "answered", "timedOut", "grew"] as const) delete h[k];
+      io.rm(p.answered);
+      h.since = now;
+      // Set back: his run would look started later than any ask, so none of them would be judged.
+      const st = readStuck(p), r = readRun(p);
+      if (r && r.at > now) io.write(p.session, JSON.stringify({ ...r, at: now }));
+      if (st.raised === "frozen" && !stopTold(st)) { drop(p.fresh, io); drop(p.freshTaken, io); drop(p.freshDone, io); keepStuck(p, across(st), io); }
+    }
+    h.off = off;
   }
   const ans = num(p.answered);
   if (ans && h.asked && ans >= h.asked && !(h.answered && h.answered >= h.asked)) h.answered = ans;
+  // Longer without a look than two rests take: his silence through it counts only against an ask that was open.
+  if (now - (num(p.alive) ?? now) > 2 * PASS_EVERY_S + SLACK_S && (!h.asked || (h.answered ?? 0) >= h.asked)) h.since = now;
   const own = d.mode === "own";
   const facts: Facts = {
     now, plugin: d.plugin(), tmux: d.tmux(), gateway: gatewayState(p),
@@ -479,13 +491,17 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
 }
 
 // The rest between two passes: while a quiet fresh start is under way, a quick look every HEAL_PASS_S, so the new
-// session is asked as soon as it is there and the bound of the stop signal holds.
-export async function restOf(p: Paths, quick: () => Promise<unknown>, sleep: (ms: number) => Promise<unknown> = Bun.sleep): Promise<void> {
-  for (let left = PASS_EVERY_S; left > 0;) {
-    const st = readStuck(p), step = st.raised === "frozen" && !stopTold(st) ? HEAL_PASS_S : left;
-    await sleep(step * 1000);
-    left -= step;
-    if (left > 0) await quick();
+// session is asked as soon as it is there and the bound of the stop signal holds. Counted from when the pass or the
+// look before it began (from: that pass, by clock), so the time they take adds nothing.
+export async function restOf(p: Paths, quick: () => Promise<unknown>, sleep: (ms: number) => Promise<unknown> = Bun.sleep,
+  clock: () => number = () => performance.now() / 1000, from = clock()): Promise<void> {
+  for (let at = from; ;) {
+    const st = readStuck(p), end = from + PASS_EVERY_S;
+    const next = st.raised === "frozen" && !stopTold(st) ? Math.min(at + HEAL_PASS_S, end) : end;
+    await sleep(Math.max(0, next - clock()) * 1000);
+    at = clock();
+    if (at >= end - 1) return;
+    await quick();
   }
 }
 
@@ -1159,7 +1175,7 @@ if (import.meta.main) {
   const mode = () => (text(p.mode) ?? "").trim();
   // One capture a pass: the screen and the stop signal read the same one.
   let lastView: { capture: string; prompt: string } | null = null;
-  const deps = (): PassDeps => { lastView = viewNow(p); return { p, now: now(), tz, mode: mode(), plugin: () => pluginUp(p.proc), tmux: tmuxUp, screen: (words) => screenFrom(lastView, words), view: () => lastView,
+  const deps = (): PassDeps => { lastView = viewNow(p); return { p, now: now(), up: uptime(), tz, mode: mode(), plugin: () => pluginUp(p.proc), tmux: tmuxUp, screen: (words) => screenFrom(lastView, words), view: () => lastView,
     transcript: () => transcriptTail(p.transcripts), signin: signinNow, ping: () => pingOnce(url), notice: noticeCall(p) }; };
   const [cmd, arg] = process.argv.slice(2);
   const idArg = (a: string | undefined) => /^[0-9a-f]{16}$/.test(a ?? "") ? a! : "";
@@ -1173,10 +1189,11 @@ if (import.meta.main) {
       for (;;) {
         try { tamperCleared(p, noticeCall(p), first); } catch { /* told at the next pass */ }
         first = false;
+        const from = performance.now() / 1000;
         await look(false);
         try { const m = moment(noticeCall(p), tellsCall(p)); try { checkStarts(p, now(), m); checkBoots(p, now(), m); } finally { m.flush(); } }
         catch (e) { if (!onTamper(e, noticeCall(p))) log(`the start count failed: ${(e as Error).name}`); }
-        await restOf(p, () => look(true));
+        await restOf(p, () => look(true), undefined, undefined, from);
       }
     } else if (cmd === "pass") {
       const r = await runPass(deps());
