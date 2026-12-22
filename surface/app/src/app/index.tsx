@@ -1,6 +1,7 @@
 import { useRouter } from "expo-router";
 import { useContext } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
+import { AlertOver, Alerts } from "../components/Alerts";
 import { AnswerBlock } from "../components/Answer";
 import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile, WaitCard } from "../components/Parts";
 import { Screen } from "../components/Screen";
@@ -14,7 +15,7 @@ import { longDate } from "../time";
 
 // Home reads top to bottom as three things: what needs him (the one tinted card), what Cain is doing
 // (Next from Cain, then In motion) and his life (the nine areas). Always in that order, each section
-// present even when empty.
+// present even when empty. Whether alerts are on for this device comes last.
 export default function Home() {
   const state = useBoard();
   const router = useRouter();
@@ -109,7 +110,7 @@ export default function Home() {
             </View>
           </>
         );
-        return twoUp ? (
+        const page = twoUp ? (
           <View style={styles.split} testID="split">
             <View style={{ width: main }} testID="split-main">
               {needs}
@@ -118,6 +119,7 @@ export default function Home() {
             <View style={{ width: sideW }} testID="split-side">
               {life}
               {cainAside ? cain : null}
+              <Alerts />
             </View>
           </View>
         ) : (
@@ -125,6 +127,13 @@ export default function Home() {
             {needs}
             {cain}
             {life}
+            <Alerts />
+          </>
+        );
+        return (
+          <>
+            <AlertOver />
+            {page}
           </>
         );
       }}

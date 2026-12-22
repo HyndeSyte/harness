@@ -59,6 +59,8 @@ const caches = {
   },
 };
 
+let pages = "https://surface.example.com/roadmap";
+let controlled = true;
 // One worker, as a browser runs dist/sw.js.
 function workerOf(dist: string) {
   const on: Record<string, (e: unknown) => void> = {};
@@ -67,8 +69,18 @@ function workerOf(dist: string) {
     location: { origin: ORIGIN },
     skipWaiting() {},
     addEventListener: (k: string, f: (e: unknown) => void) => void (on[k] = f),
-    clients: { claim: async () => {}, matchAll: async () => [{ postMessage: (m: unknown) => told.push(m) }] },
-    registration: { unregister: async () => void told.push("gone") },
+    clients: {
+      claim: async () => {},
+      // The page open, when there is one: a worker is told of one it doesn't control only when it asks.
+      matchAll: async (o: { includeUncontrolled?: boolean }) =>
+        pages && (controlled || o.includeUncontrolled) ? [{ url: pages, postMessage: (m: unknown) => told.push(m), focus: async () => void told.push("focus") }] : [],
+      openWindow: async (to: string) => void told.push(to),
+    },
+    registration: {
+      unregister: async () => void told.push("gone"),
+      showNotification: async (...n: unknown[]) => void told.push(n),
+      pushManager: { getSubscription: async () => ({ unsubscribe: async () => void told.push("alerts off") }) },
+    },
   };
   const text = readFileSync(join(dist, "sw.js"), "utf8").replace("SLOW_MS = 4000", "SLOW_MS = 5").replace("LONG_MS = 60_000", "LONG_MS = 100").replace("STUCK_MS = 2000", "STUCK_MS = 30").replace("FILL_MS = 120_000", "FILL_MS = 1000").replace("5000", "50");
   new Function("self", "caches", "fetch", text)(self, caches, net);
@@ -221,7 +233,7 @@ describe("the service worker", () => {
       await w.fire("activate");
       await w.get("/cdn-cgi/access/logout");
       await off.start();
-      expect(off.told).toEqual(["gone"]);
+      expect(off.told.sort()).toEqual(["alerts off", "gone"]);
     } finally {
       Object.assign(caches, real);
     }
@@ -270,14 +282,43 @@ describe("the service worker", () => {
     expect(await words(await w.get("/"))).toContain(`entry-${hash("a")}`);
   });
 
-  test("the off switch removes what was kept and itself, and answers nothing", async () => {
+  test("a push shows the fixed words and nothing else, whatever it carries; a tap opens the question", async () => {
+    const w = workerOf(a);
+    await w.fire("push", { data: { text: () => "private words" } });
+    expect(w.told.splice(0)).toEqual([["Cain has a question for you", { tag: "question", renotify: true, icon: "/icons/icon-192.png" }]]);
+    const tap = () => w.fire("notificationclick", { notification: { close: () => w.told.push("closed") } });
+    await tap();
+    expect(w.told.splice(0)).toEqual(["closed", { question: true }, "focus"]);
+    controlled = false;
+    await tap();
+    controlled = true;
+    expect(w.told.splice(0)).toEqual(["closed", { question: true }, "focus"]);
+    const was = pages;
+    for (pages of ["", "https://surface.example.com/cdn-cgi/access/logout"]) {
+      await tap();
+      expect(w.told.splice(0)).toEqual(["closed", "/question"]);
+    }
+    pages = was;
+    expect([site.asked, store.size]).toEqual([[], 0]);
+  });
+
+  test("only a worker that shows alerts says it can: the off switch doesn't", async () => {
+    const said: unknown[] = [];
+    const ports = [{ postMessage: (m: unknown) => said.push(m) }];
+    await workerOf(a).fire("message", { data: "alerts?", ports });
+    writeFileSync(join(a, "sw.js"), OFF);
+    await workerOf(a).fire("message", { data: "alerts?", ports });
+    expect(said).toEqual([true]);
+  });
+
+  test("the off switch removes what was kept, this device's alerts and itself, and answers nothing", async () => {
     await workerOf(a).start();
     await caches.open("another");
     writeFileSync(join(a, "sw.js"), OFF);
     const w = workerOf(a);
     await w.start();
     expect([...store.keys()]).toEqual(["another"]);
-    expect(w.told).toEqual(["gone"]);
+    expect(w.told.sort()).toEqual(["alerts off", "gone"]);
     expect(await words(await w.get("/"))).toBe("not handled");
   });
 });
