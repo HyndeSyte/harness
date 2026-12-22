@@ -62,6 +62,8 @@ describe("the state line, in Cain's voice", () => {
     expect(stateLine(board({ items: [] }))).toBe("Nothing needs you. Cain is working on his own fixes.");
     expect(stateLine(board({ items: [], themes: [] }))).toBe("All clear. Nothing is open.");
     expect(stateLine(board({ items: [fx.items[0]], themes: [] }))).toBe("One thing needs you.");
+    // Nor when this update couldn't count the overdue promises: what moves is said, and nothing is vouched for.
+    expect(stateLine({ ...board({ items: makeFixture(now).items.slice(1, 3) }), overdue: null })).toBe("Nothing needs you. Two are moving.");
     // Rows still being written up carry no proof: said neutrally, never "Cain has it in hand".
     expect(stateLine(board({ items: [], unwritten_rows: 2 }))).toBe("Nothing needs you. Two are being written up.");
     expect(stateLine(board({ items: [fx.items[0]] }))).toBe("One thing needs you. Cain is working on his own fixes.");
