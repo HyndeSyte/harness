@@ -315,7 +315,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     const off = now - d.up;
     if (h.off !== undefined && Math.abs(off - h.off) > SLACK_S) {
       for (const k of ["asked", "answered", "timedOut", "grew"] as const) delete h[k];
-      io.rm(p.answered);
+      io.rm(p.answered); io.rm(p.heard);
       h.since = now;
       // Set back: his run would look started later than any ask, so none of them would be judged.
       const st = readStuck(p), r = readRun(p);
@@ -492,12 +492,14 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
 
 // The rest between two passes: while a quiet fresh start is under way, a quick look every HEAL_PASS_S, so the new
 // session is asked as soon as it is there and the bound of the stop signal holds. Counted from when the pass or the
-// look before it began (from: that pass, by clock), so the time they take adds nothing.
+// look before it began (from: that pass, by clock), so the time they take adds nothing. Not while another alarm, or the
+// App's own stop, owns the outage (elsewhere): that may last days.
 export async function restOf(p: Paths, quick: () => Promise<unknown>, sleep: (ms: number) => Promise<unknown> = Bun.sleep,
   clock: () => number = () => performance.now() / 1000, from = clock()): Promise<void> {
   for (let at = from; ;) {
     const st = readStuck(p), end = from + PASS_EVERY_S;
-    const next = st.raised === "frozen" && !stopTold(st) ? Math.min(at + HEAL_PASS_S, end) : end;
+    const heal = st.raised === "frozen" && !stopTold(st) && !exists(p.alarmed) && (text(p.mode) ?? "").trim() !== "none";
+    const next = heal ? Math.min(at + HEAL_PASS_S, end) : end;
     await sleep(Math.max(0, next - clock()) * 1000);
     at = clock();
     if (at >= end - 1) return;
