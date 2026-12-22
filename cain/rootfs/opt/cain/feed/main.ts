@@ -844,6 +844,10 @@ export function makeFeed(e: Env) {
           const entry = existsSync(p("key", "surface.pub.entry")) ? readFileSync(p("key", "surface.pub.entry"), "utf8").trim() : "none yet";
           writeAtomic(p("status.txt"), `surface feed: ${why}${said.length ? ` (${said.join("; ")})` : ""}; key-list line ${entry}; old material: ${rot.a?.verdict === "pass" ? "checked live" : "not checked"}; ` +
             `rotation: ${rot.b?.pass ? "proven" : "not proven"}; last upload ${t(st.last?.at)}${st.last ? ` (${st.last.up} up, ${st.last.left} left out)` : ""}\n`, 0o644);
+          // When the site last had everything there is, for the watch in notice.sh (surface-behind); the clock starts at
+          // the first upload, or here on an install from before this.
+          if (why === "up to date" || why === "uploaded" || (st.last && !existsSync(p("current"))))
+            try { writeAtomic(p("current"), ""); } catch { /* the watch then sees the older time */ }
           save();
         }
       } finally { closeSync(fd); }

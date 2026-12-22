@@ -1114,9 +1114,9 @@ while session_up; do
   # this run was ended for the mark. The timeouts below bound that at 2 minutes 13 seconds from the taken
   # marker (probe/core.ts TAKE_WORST_S); a take with no fresh-done one probe interval past that counts as
   # abandoned. The
-  # replacement run's own start record confirms the fresh start, and the probe's 30 minutes and its hour
-  # both run from that recorded start. The owner is told only when the fresh start doesn't bring him back,
-  # when it can't be made in time, or when one was already made within the hour before this freeze.
+  # replacement run's own start record confirms the fresh start, and the probe's hour runs from it. The owner
+  # is told only when he hasn't answered 30 minutes after his last sign of life, when the fresh start can't be
+  # made in time, or when one was already made within the hour before this freeze.
   if [ -e /run/cain/probe/fresh ]; then
     fresh_out="${TMPDIR:-/run/cain/root-tmp}/fresh-take.$$"; out_file "$fresh_out"
     bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-take "${run_id:-}" "$mode" > "$fresh_out" 2>/dev/null || true
