@@ -9,6 +9,7 @@ import logging
 import pathlib
 import queue
 import re
+import socket
 import ssl
 import threading
 import time
@@ -292,12 +293,9 @@ def test_an_all_mail_copy_gmail_names_but_does_not_give_is_not_written_down_as_m
     assert r.row(1) is None
 
 
-@pytest.mark.parametrize("odd", ["head", "drop"])
-def test_emails_that_never_get_a_whole_answer_hold_up_no_others_and_are_left_alone(rig, odd):
-    """Round 2: more of them than one pass takes, all older than the good ones."""
-    bad, n = range(1, 24), mail_keeper.MAX_TRIES
-    if odd == "drop":                              # the connection is lost at it: one a pass
-        bad = range(1, 3)
+def test_emails_that_never_get_a_whole_answer_hold_up_no_others_and_are_left_alone(rig):
+    """Round 2: more of them than one pass takes, all older than the good ones. (A lost line: test_a_lost_line_...)"""
+    bad, n, odd = range(1, 24), mail_keeper.MAX_TRIES, "head"
     r = rig([Mail(i) for i in range(1, 27)])
     r.st.odd = {i: odd for i in bad}
     for i in [*bad, 24, 25]:
@@ -629,8 +627,7 @@ def test_no_daily_line_while_it_is_off(rig):
 
 # -- when it can't look --------------------------------------------------------------------------
 
-@pytest.mark.parametrize("fault, why", [("all mail", "Gmail isn't showing it All Mail"),
-                                        ("search", "Gmail isn't giving whole answers"), ("down", "couldn't reach Gmail"),
+@pytest.mark.parametrize("fault, why", [("all mail", "Gmail isn't showing it All Mail"), ("down", "couldn't reach Gmail"),
                                         ("bug", "unexpected problem")])
 def test_looks_that_do_not_go_through_are_said_on_the_page_and_in_one_digest_and_never_sent(rig, ledger, fault, why):
     r = rig([Mail(n) for n in range(1, 4)])
@@ -640,14 +637,12 @@ def test_looks_that_do_not_go_through_are_said_on_the_page_and_in_one_digest_and
     r.judged(2)
     if fault == "all mail":
         r.st.all = []
-    elif fault == "search":
-        r.st.search_refused = True
     elif fault == "down":
         r.keeper.connect = lambda a, p: (_ for _ in ()).throw(OSError("down"))
     else:
         r.keeper.address = lambda: (_ for _ in ()).throw(ValueError("x"))
     r.run()
-    assert (why in r.keeper.status()["stuck"]) == (fault != "search")          # one odd email is the count's to say
+    assert why in r.keeper.status()["stuck"]       # one odd email is the count's to say: test_an_odd_email_...
     assert r.keeper.digest_line() == ""                                        # nor is one failed look for the digest
     for _ in range(3):
         r.run()
@@ -659,7 +654,7 @@ def test_looks_that_do_not_go_through_are_said_on_the_page_and_in_one_digest_and
     r.run()
     assert r.keeper.digest_line() == "" and why in r.keeper.status()["stuck"]  # once; the page goes on saying it
     today = r.keeper.status()["today"]
-    assert today == ({"would": 1, "unclear": 1} if fault == "search" else {"would": 1})
+    assert today == {"would": 1}
     if fault == "all mail":                        # only this mailbox's searches are left to fail: still not said twice
         r.st.search_refused, r.st.all = True, [ALL]
         r.run()
@@ -839,14 +834,15 @@ def test_the_module_names_no_command_that_changes_mail_and_opens_every_mailbox_r
     words = ["STORE", "COPY", "MOVE", "APPEND", "EXPUNGE", "CREATE", "DELETE", "RENAME", "FLAGS"]
     assert not [w for w in words if re.search(r"\b" + w + r"\b", code)]
     writers = [r"smtplib", r"\.append\(\s*['\"]", r"\.expunge", r"\.copy\(", r"\.create\(", r"\.delete\(", r"\.rename\(",
-               r"\.store\(", r"\.uid\(\s*(?!\"SEARCH\"|\"FETCH\")", r"readonly\s*=\s*(?!True\b)", r"\bwrite\b"]
+               r"\.store\(", r"\.uid\(\s*(?!\"SEARCH\"|\"FETCH\"|command, \*args\))", r"readonly\s*=\s*(?!True\b)",
+               r"\bwrite\b"]
     assert not [w for w in writers if re.search(w, code, re.IGNORECASE)]
     # select (always readonly=True), response, list, uid for SEARCH and two FETCHes, logout: all it can send.
     # sock and shutdown only close the line.
     assert sorted(re.findall(r"self\.imap\.(\w+)", code)) == [
-        "list", "logout", "response", "select", "shutdown", "sock", "uid", "uid", "uid"]
-    assert code.count("imap.login(") == 1
-    assert code.count("self.imap.select(") == 1 and "self.imap.select(box, readonly=True)" in code
+        "list", "login", "logout", "response", "select", "shutdown", "sock", "uid", "uid", "uid"]
+    assert code.count("imap.login(") == 1 and code.count("self._imap.uid(command, *args)") == 1
+    assert code.count("self.imap.select(") == 1 and "self.imap.select(wire, readonly=True)" in code
     assert "BODY.PEEK[" in mail_keeper.HEAD and "BODY[" not in mail_keeper.HEAD and "BODY" not in mail_keeper.MARKS
     assert not hasattr(Session, "store") and not hasattr(MailKeeper, "on_choice")
     for p in SRC.glob("*.py"):                     # and nothing else in the App writes to mail
@@ -1012,10 +1008,208 @@ def test_replay_runs_the_same_rules_over_a_date_range_read_only(rig):
         asked.append(uid)
         return {1: "promotion", 4: "money"}.get(uid)
 
-    rows = replay(r.connect(), ME, PASSWORD, date(2026, 10, 19), date(2026, 12, 19), judge)
+    rows = replay(r.connect(), ME, PASSWORD, date(2026, 10, 19), date(2026, 12, 19), judge, names=True)
     assert asked == [1, 4]                                                     # the model only where code allows
     assert sorted((x["sender"], x["would"], x["why"]) for x in rows) == [
         ("ana@people.example", "", "person"), ("deals@shop.example", "", "model"),
         ("deals@shop.example", "Promotions", ""), ("news@paper.example", "", "wrote")]
     assert all(x["sent"] for x in rows)
     assert not r.st.stream("STORE", "SELECT")
+
+
+# -- round 1 of pull request 296's review ----------------------------------------------------------
+
+def test_a_greeting_trickled_a_byte_at_a_time_ends_the_look_at_the_limit_and_is_told(rig, monkeypatch):
+    """Point 1: the limit was started after connecting, so a stuck greeting held the trial's worker."""
+    r = rig([Mail(1)])
+    r.judged(1)
+    srv, stop = socket.create_server(("127.0.0.1", 0)), threading.Event()
+
+    def drip():
+        try:
+            conn = srv.accept()[0]
+            for b in b"* OK ready\r\n":            # whole after 3.6 seconds
+                if stop.wait(0.3):
+                    break
+                conn.sendall(bytes([b]))
+            stop.wait(5)
+        except OSError:
+            pass
+    threading.Thread(target=drip, daemon=True).start()
+    monkeypatch.setattr(mail_keeper, "PASS_S", 0.5)
+    r.keeper.connect = lambda a, p: imaplib.IMAP4("127.0.0.1", srv.getsockname()[1])
+    try:
+        began = time.monotonic()
+        r.run()
+        assert time.monotonic() - began < 2.5 and r.row(1) is None
+        assert "couldn't reach Gmail" in r.keeper.status()["stuck"]
+    finally:
+        stop.set()
+        srv.close()
+
+
+def test_a_lost_line_is_told_even_when_each_pass_settles_an_email(rig):
+    """Point 2: an email done before the line dropped cleared the failure, and the drop spent the other's tries."""
+    r = rig([Mail(i) for i in range(1, 6)] + [Mail(9)])
+    r.st.odd = {9: "drop"}
+    r.judged(9)
+    for i in range(1, 5):                          # four passes: one email settled, then the line is lost
+        r.judged(i)
+        r.run()
+        assert r.row(i) == ("would", "Promotions", "") and r.row(9) is None
+        assert "couldn't reach Gmail" in r.keeper.status()["stuck"]
+    assert json.loads(r.ledger.get_meta("mail_keeper_tries")) == {key_of("<9@shop.example>"): 0}   # no try spent
+    r.judged(5)
+    r.run()                                        # an hour on: the digest says it too
+    assert r.row(5)[0] == "would" and "couldn't reach Gmail" in r.keeper.digest_line()
+
+
+class Stub:
+    """An IMAP object that answers OK and keeps what it was asked."""
+    def __init__(self, listed=()):
+        self.asked, self.listed = [], list(listed)
+
+    def __getattr__(self, name):
+        return lambda *a, **k: self.asked.append((name, a, k)) or ("OK", self.listed if name == "list" else [b""])
+
+
+def test_all_mail_is_named_without_its_quotes_from_gmails_own_list_line():
+    """Point 3: as Gmail sends it, \\All after \\HasNoChildren and the name quoted."""
+    stub = Stub([b'(\\HasNoChildren) "/" "INBOX"', b'(\\HasChildren \\Noselect) "/" "[Gmail]"',
+                 b'(\\All \\HasNoChildren) "/" "[Gmail]/All Mail"', b'(\\HasNoChildren \\Sent) "/" "[Gmail]/Sent Mail"'])
+    s = Session(stub, ME, PASSWORD)
+    assert s.all_mail() == "[Gmail]/All Mail"
+    stub.listed = [b'(\\HasNoChildren \\All) "/" "[Gmail]/Todo \\"el\\" correo"']
+    assert s.all_mail() == '[Gmail]/Todo "el" correo'
+    with pytest.raises(OSError):
+        s.select(s.all_mail())                     # the stub has no UIDVALIDITY to give
+    assert [x[1] for x in stub.asked if x[0] == "select"][-1] == ('"[Gmail]/Todo \\"el\\" correo"',)   # quoted again on the wire
+
+
+def test_anything_but_the_reads_is_refused_at_run_time_before_it_is_sent(rig):
+    """Point 4: the session's object, not only its source text."""
+    stub = Stub()
+    ro = mail_keeper.ReadOnly(stub)
+    for go in (lambda: ro.store("1", "+FLAGS", "(\\Seen)"), lambda: ro.copy("1", "x"), lambda: ro.move("1", "x"),
+               lambda: ro.expunge(), lambda: ro.append("x", None, None, b""), lambda: ro.create("x"), lambda: ro.delete("x"),
+               lambda: ro.select("INBOX"), lambda: ro.select("INBOX", readonly=False),
+               lambda: ro.uid("STORE", "1", "+X-GM-LABELS", "(\\Trash)"), lambda: ro.uid("COPY", "1", "x"),
+               lambda: ro.uid("MOVE", "1", "x"), lambda: ro.uid("EXPUNGE", "1"),
+               lambda: ro.uid("FETCH", "1", "(BODY[])"), lambda: ro.uid("FETCH", "1", "(UID BODY[HEADER])"),
+               lambda: ro.uid("FETCH", "1", mail_keeper.MARKS, "x"), lambda: ro.uid("SEARCH", "ALL\r\nA9 EXPUNGE")):
+        with pytest.raises(mail_keeper.Refused):
+            go()
+    assert stub.asked == []
+    ro.login(ME, PASSWORD), ro.select("INBOX", readonly=True), ro.list(), ro.uid("SEARCH", "ALL")
+    ro.uid("FETCH", "1", mail_keeper.MARKS), ro.uid("FETCH", "1", mail_keeper.HEAD), ro.logout()
+    assert [x[0] for x in stub.asked] == ["login", "select", "list", "uid", "uid", "uid", "logout"]
+    r = rig([Mail(1)])                             # and on a real session nothing reaches the server
+    s = Session(r.connect(), ME, PASSWORD)
+    with pytest.raises(mail_keeper.Refused):
+        s.imap.uid("STORE", "1", "+FLAGS", "(\\Deleted)")
+    s.close()
+    assert not r.st.stream("STORE")
+
+
+LIST = "List-Id: Friends <friends.groups.example>\r\nList-Post: <mailto:friends@groups.example>\r\n"
+
+
+@pytest.mark.parametrize("sender_line, extra, why", [
+    ("From: Ana <ana@people.example>", LIST, "list"),                          # a person's post through a list
+    ("From: Ana <ana@people.example>", "List-Id: <friends.groups.example>\r\n", "list"),
+    ("From: Friends <friends@groups.example>", LIST, ""),                      # the list's own address
+    ("From: Paper <news@paper.example>", "List-Id: <news.paper.example>\r\n", ""),
+    ("From: Shop <no-reply@shop.example>", LIST, ""),
+    ("From: Ana <ana@people.example>\r\nFrom: Shop <deals@shop.example>", "", "unreadable"),   # two From lines
+    ("From: Ana <ana@people.example>, Shop <deals@shop.example>", "", "unreadable"),          # two mailboxes
+    ("From: Shop <deals@shop.example", "", "unreadable"),                     # a defect
+    ("From: Shop <deals@shop.example>", "Message-ID: <2@shop.example>\r\n", "unreadable"),  # two Message-IDs
+])
+def test_a_personal_post_through_a_list_stays_and_odd_headers_are_unreadable(rig, sender_line, extra, why):
+    """Point 5: a sure newsletter call was enough to file a friend's post to a group."""
+    r = rig([Mail(1, sender_line=sender_line, extra=extra)])
+    r.judged(1, kind="newsletter")
+    r.run()
+    assert r.row(1) == (("stays", "", why) if why else ("would", "Newsletters", ""))
+
+
+def test_mail_with_no_message_id_is_unreadable(rig):
+    m = Mail(1)
+    m.head = m.head.replace(b"Message-ID: <1@shop.example>\r\n", b"")
+    r = rig([m])
+    r.judged(1, kind="newsletter")
+    r.run()
+    assert r.row(1) == ("stays", "", "unreadable")
+
+
+def test_counts_are_stamped_with_the_day_mail_came_and_go_by_the_trials_own_call(rig):
+    """Point 6: the look's day, and a class taken from what was queued, not from the trial's call."""
+    r = rig([Mail(1, day="2026-10-19"), Mail(2), Mail(3), Mail(4)])
+    r.judged(1), r.judged(2), r.judged(3), r.judged(4, kind="health")
+    r.executor = Later()
+    r.keeper = r.make()
+    r.clock.advance(minutes=15)
+    r.keeper.run(paused=False)
+    r.executor.go()                                # looked at; while it was out the trial's calls changed
+    with r.ledger.tx() as db:
+        db.execute("UPDATE mail_calls SET outcome='leave' WHERE key=?", (key_of("<2@shop.example>"),))
+        db.execute("UPDATE mail_pending SET kind='receipt' WHERE key=?", (key_of("<3@shop.example>"),))
+    r.keeper.run(paused=False)
+    day = lambda n: r.ledger.db.execute("SELECT day FROM mail_keeper WHERE key=?",           # noqa: E731
+                                        (key_of(f"<{n}@shop.example>"),)).fetchone()[0]
+    assert r.row(1) == ("would", "Promotions", "") and day(1) == "2026-10-19"
+    assert r.row(2) == r.row(3) == r.row(4) == ("stays", "", "trial")
+    assert day(4) == "2026-10-20"                  # trial-only: the day the trial judged it
+
+
+def test_a_rebuilt_mailbox_records_no_trial_only_rows(rig):
+    """Point 6: they were kept before the look had seen which mailbox it was."""
+    r = rig([Mail(1)])
+    r.judged(1, kind="health")
+    r.st.validity, r.st.next = "8", 2
+    r.run()
+    assert r.row(1) is None and json.loads(r.ledger.get_meta("mail_keeper_since"))["validity"] == "8"
+
+
+def test_an_odd_email_settled_ends_its_incident_and_a_later_one_starts_afresh(rig):
+    """Point 7: one that used its four tries kept the incident open, so the next odd email was said at once."""
+    n = mail_keeper.MAX_TRIES
+    r = rig([Mail(i) for i in range(1, 5)])
+    r.st.odd = {i: "head" for i in range(1, 5)}
+    r.judged(1)
+    for _ in range(n):
+        r.run()
+    assert r.row(1) == ("stays", "", "unclear") and r.keeper._json("mail_keeper_stuck") == {}
+    r.clock.advance(hours=2)
+    r.judged(2)
+    r.run()
+    stuck = json.loads(r.ledger.get_meta("mail_keeper_stuck"))
+    assert stuck["why"] == "unclear" and stuck["since"] == r.clock().isoformat() and "lasted" not in stuck
+    assert r.keeper.status()["stuck"] == r.keeper.digest_line() == ""
+    r.run()
+    r.judged(3)                                    # odd emails one after another, over an hour: then it is said
+    for _ in range(3):
+        r.run()
+    assert "Gmail isn't giving whole answers" in r.keeper.digest_line()
+
+
+def test_the_replay_is_held_to_the_time_limit_and_hashes_senders(rig, monkeypatch):
+    """Point 9."""
+    r = rig([Mail(1, sender="quillfeather@shop.example")])
+    rows = replay(r.connect(), ME, PASSWORD, date(2026, 10, 1), date(2026, 11, 1), lambda uid: "promotion")
+    assert rows[0]["sender"] == key_of("quillfeather@shop.example") and "quillfeather" not in json.dumps(rows)
+    r.st.stall = threading.Event()
+    monkeypatch.setattr(mail_keeper, "PASS_S", 0.5)
+    began = time.monotonic()
+    with pytest.raises((OSError, imaplib.IMAP4.error)):
+        replay(r.connect(), ME, PASSWORD, date(2026, 10, 1), date(2026, 11, 1), lambda uid: "promotion")
+    assert time.monotonic() - began < 5
+    r.st.stall.set()
+
+
+def test_the_controller_beats_after_the_trial_with_no_keeper(app):
+    """Point 9: the trial's own heartbeat had moved into the keeper's block."""
+    app.c.mail_keeper, app.order[:] = None, []
+    app.c._beat = lambda: app.order.append("beat")
+    app.c.tick()
+    assert app.order[app.order.index("trial") + 1] == "beat"

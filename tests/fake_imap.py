@@ -7,8 +7,8 @@ import socketserver
 import threading
 from datetime import datetime
 
-MARKS = "(UID X-GM-MSGID X-GM-THRID X-GM-LABELS)"
-HEAD = "(UID BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM DATE LIST-UNSUBSCRIBE LIST-ID PRECEDENCE)])"
+MARKS = "(UID X-GM-MSGID X-GM-THRID X-GM-LABELS INTERNALDATE)"
+HEAD = "(UID BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM DATE LIST-UNSUBSCRIBE LIST-ID LIST-POST PRECEDENCE)])"
 BOX = r'"\[Gmail\]/[A-Za-z ]+"'
 # The whole allowlist. Nothing here can change mail: mailboxes are opened with EXAMINE, and both FETCHes peek.
 ALLOWED = [r"CAPABILITY", r'LOGIN \S+ "?[a-z]+"?', r"LOGOUT", r'LIST "" "?\*"?', r"EXAMINE (INBOX|" + BOX + ")",
@@ -17,12 +17,13 @@ ALLOWED = [r"CAPABILITY", r'LOGIN \S+ "?[a-z]+"?', r"LOGOUT", r'LIST "" "?\*"?',
 
 class Mail:
     def __init__(self, n, sender="deals@shop.example", bulk=True, calendar=False, ics=False, thrid=None,
-                 day="2026-10-20", labels=("\\Inbox", "\\Important")):
+                 day="2026-10-21", labels=("\\Inbox", "\\Important"), sender_line=None, extra=""):
         self.msgid, self.thrid, self.inbox_uid, self.all_uid = 1000 + n, thrid or 2000 + n, n, 500 + n
         self.labels, self.day, self.first = set(labels), day, set(labels)
         self.mid = f"<{n}@shop.example>"
         d = datetime.strptime(day, "%Y-%m-%d")
-        self.head = (f"Message-ID: {self.mid}\r\nFrom: Example Store <{sender}>\r\n"
+        self.came = f"{d:%d-%b-%Y} 12:00:00 +0000"     # Gmail's INTERNALDATE: when it arrived
+        self.head = (f"Message-ID: {self.mid}\r\n{sender_line or f'From: Example Store <{sender}>'}\r\n{extra}"
                      f"Date: {d:%a, %d %b %Y} 12:00:00 +0000\r\n"
                      + ("List-Unsubscribe: <https://shop.example/u>\r\n" if bulk else "") + "\r\n").encode()
         text = '("TEXT" "PLAIN" NIL NIL NIL "7BIT" 10 1)'
@@ -97,7 +98,7 @@ class Handler(socketserver.StreamRequestHandler):
                 self.send("* CAPABILITY IMAP4rev1\r\n")
             elif verb == "LIST":
                 self.send('* LIST (\\HasNoChildren) "/" "INBOX"\r\n'
-                          + "".join(f'* LIST (\\All \\HasNoChildren) "/" {name}\r\n' for name in st.all))
+                          + "".join(f'* LIST (\\HasNoChildren \\All) "/" {name}\r\n' for name in st.all))
             elif verb == "EXAMINE":
                 box = cmd.split(" ", 1)[1]
                 if box != "INBOX" and box not in st.all:
@@ -132,11 +133,11 @@ class Handler(socketserver.StreamRequestHandler):
                         self.send(f"* 1 FETCH (UID {uid} BODYSTRUCTURE {m.shape})\r\n")
                     elif asks_head:
                         self.send(f"* 1 FETCH (UID {uid} BODYSTRUCTURE {m.shape} BODY[HEADER.FIELDS (MESSAGE-ID FROM "
-                                  f"DATE LIST-UNSUBSCRIBE LIST-ID PRECEDENCE)] {{{len(m.head)}}}\r\n")
+                                  f"DATE LIST-UNSUBSCRIBE LIST-ID LIST-POST PRECEDENCE)] {{{len(m.head)}}}\r\n")
                         self.send(m.head + b")\r\n")
                     else:
                         self.send(f"* 1 FETCH (UID {uid} X-GM-MSGID {m.msgid} X-GM-THRID {m.thrid} X-GM-LABELS "
-                                  f"({_labels(shown)}))\r\n")
+                                  f'({_labels(shown)}) INTERNALDATE "{m.came}")\r\n')
             elif verb == "LOGOUT":
                 self.send(f"* BYE\r\n{tag} OK\r\n")
                 return

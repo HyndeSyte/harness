@@ -840,3 +840,41 @@ def test_a_call_answered_a_byte_at_a_time_gives_the_worker_back(rig, monkeypatch
         stop.set()
         srv.close()
         work.shutdown(wait=False)
+
+
+def test_a_body_that_trickles_after_whole_headers_ends_the_whole_loop_near_the_limit(rig, monkeypatch):
+    """Round 1 of pull request 296: the limit must hold the whole retry loop, its back-off waits included."""
+    srv, stop = socket.create_server(("127.0.0.1", 0)), threading.Event()
+
+    def drip():
+        while not stop.is_set():
+            try:
+                conn = srv.accept()[0]
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{")
+                while not stop.wait(0.1):
+                    conn.sendall(b" ")
+            except OSError:
+                pass
+    threading.Thread(target=drip, daemon=True).start()
+    r, work = rig([msg(1, "One")]), ThreadPoolExecutor(max_workers=1)
+    r.mj = r.judge(work)
+    r.mj.sleep = time.sleep                        # real waits: 2 seconds each, three of them, unless held
+    try:
+        with monkeypatch.context() as short:
+            short.setattr(policy, "HTTP_TIMEOUT_S", 0.5)
+            short.setattr(policy, "RETRY_BACKOFF_S", (2, 2, 2))
+            r.engine = AnthropicEngine(spec(), lambda: "k", UrllibTransport(use_env_proxy=False),
+                                       base=f"http://127.0.0.1:{srv.getsockname()[1]}")
+            r.clock.advance(seconds=READ_EVERY.total_seconds())
+            began = time.monotonic()
+            r.mj.run(paused=False)
+            r.mj._future.result(timeout=15)
+            elapsed = time.monotonic() - began
+        assert 0.4 <= elapsed < 1.5, elapsed
+        r.mj.run(paused=False)
+        assert r.calls() == {}
+    finally:
+        stop.set()
+        srv.close()
+        work.shutdown(wait=False)

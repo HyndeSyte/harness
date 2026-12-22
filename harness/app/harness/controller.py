@@ -533,6 +533,7 @@ class Controller:
             self._beat()
         if self.mail_judge is not None:
             self.mail_judge.run(paused=commands.is_paused(self.ledger))
+            self._beat()
         if self.mail_keeper is not None:           # after the trial: it goes by the trial's calls
             self.mail_keeper.run(paused=commands.is_paused(self.ledger))
             self._beat()
