@@ -148,8 +148,6 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                        lambda: vault.get("google_service_key"), ledger.now, seen=seen)
     # Judges Family events (meaning.py): in shadow it only scores; with meaning_live on, its
     # judgments decide the Gmail blocks (meaning_live.py) and the old title rules stand aside.
-    # It judges one batch at a time; every call ends by itself, and the spare workers are for one
-    # stuck all the same (looking up the address), given up on.
     judging = meaning.MeaningShadow(
         ledger, client, calendar, ThreadPoolExecutor(max_workers=3, thread_name_prefix="meaning"),
         engine_fn=lambda: judge_engine,
@@ -185,6 +183,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         option_fn=lambda: sync_engine.mode_from_options(data_dir), drives=drives, places=live.places,
         notify=lambda text: controller.sync_notice(text), build_fn=app_build)
     sync.proof = sync_proof.Proof(sync, build_fn=app_build)
+    sync.held = lambda: controller.inputs.holds(inputs.FAMILY)
     controller = Controller(ledger=ledger, vault=vault, api=chat, engines=engines,
                             executor=executor, base_config=base, status_box=status,
                             requests=requests, calendar=calendar,

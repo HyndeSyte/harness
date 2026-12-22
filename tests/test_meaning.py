@@ -518,6 +518,30 @@ def test_a_batch_given_up_on_mid_call_makes_no_more_calls_and_the_one_out_is_cou
     assert m.ledger.db.execute("SELECT COUNT(*) FROM meaning_judgments").fetchone()[0] == 0
 
 
+def test_a_paid_call_then_a_hang_near_the_months_limit_keeps_both_back(m, monkeypatch):
+    for n in range(2):
+        seed(m, f"Kid sitting {n}", when(m, days=3 + n))
+    monkeypatch.setattr(policy, "MEANING_MONTHLY_USD", 0.25 + meaning.worst_usd("") / 2)
+    now, work, ask, seen = [0.0], Hung(), m.judge.complete, []
+    m.m.monotonic, m.m.executor = lambda: now[0], work
+    go(m)
+
+    def hangs(**kw):                                                            # the second call: past the limit
+        if m.judge.calls:
+            now[0] += meaning.GIVE_UP_AFTER.total_seconds() + 1
+            m.tick()                                                            # given up on
+            go(m)                                                               # the next read
+            seen.append((m.m.spent_month(), len(work.pending), m.ledger.inputs()["meaning"]["last_error"]))
+        return ask(**kw)
+
+    monkeypatch.setattr(m.judge, "complete", hangs)
+    m.judge.script = [judged(usd=0.25)] * 2
+    work.answer(0)
+    assert seen == [(0.25, 1, "this month's limit for sorting Family events is used up")]
+    m.tick()
+    assert m.m.spent_month() == 0.5 and m.m._late == [] and m.m._held == 0
+
+
 def test_a_batch_no_worker_ever_took_costs_no_calls_when_given_up_on(m):
     seed(m, "Kid sitting", when(m, days=3))
     now = [0.0]

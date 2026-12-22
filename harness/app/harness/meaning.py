@@ -127,6 +127,13 @@ def shown(title: str) -> str:
 
 # -- what the model may say ------------------------------------------------------------------
 
+def worst_usd(user: str) -> float:
+    """The most one call can cost: a token a byte sent, at a cache write's price; the answer at its limit."""
+    s = policy.MODELS[policy.engine_for(PURPOSE)]
+    sent = len((SYSTEM + user + json.dumps(output_schema())).encode()) + 1000
+    return (sent * s.usd_in_per_mtok * 1.25 + s.max_output_tokens * s.usd_out_per_mtok) / 1e6
+
+
 def output_schema() -> dict:
     s = {"type": "string"}
     item = {"type": "object", "additionalProperties": False,
@@ -1017,7 +1024,8 @@ class MeaningShadow:
         self._items: list[caldav.Item] | None = None
         self._future: Future | None = None
         self._started = 0.0                # when that batch went to the worker (monotonic)
-        self._late: list[Future] = []      # batches given up on that may still finish: what they cost is counted
+        self._late: list[list] = []        # batches given up on, [future, results so far, counted, worst of each]
+        self._held = 0.0                   # what their calls still out may cost, kept back from the month's money
         self._dropped = threading.Event()  # set when the batch now out is given up on: it makes no further call
         self._batch: dict = {}
         self._backlog = False
@@ -1090,7 +1098,7 @@ class MeaningShadow:
                                       - now).total_seconds()))
         day, used = self._calls_today()
         room = min(MAX_PER_TICK, MAX_PER_DAY - used)
-        allowance = policy.MEANING_MONTHLY_USD - self.spent_month()
+        allowance = policy.MEANING_MONTHLY_USD - self.spent_month() - self._held
         engine = self.engine_fn()
         spec = policy.MODELS[policy.engine_for(PURPOSE)]
         if not todo or room <= 0 or allowance <= 0 or engine is None or not self.budget_ok(spec.provider):
@@ -1118,14 +1126,14 @@ class MeaningShadow:
         self._evs = evs
         self._started = self.monotonic()
         self._dropped = threading.Event()
-        self._future = self.executor.submit(self._judge, engine, jobs, allowance, self._dropped)
+        self._jobs, self._out = jobs, []
+        self._future = self.executor.submit(self._judge, engine, jobs, allowance, self._dropped, self._out)
 
     def _judge(self, engine, jobs: list[tuple[str, str]], allowance: float,
-               dropped: threading.Event) -> list:
-        """In a worker: model calls only, no ledger. Stops at the money left this month, once given up on, and
-        at a key or billing problem. Each call ends at its time limit, even one still answering a byte at a
-        time, so the worker always comes back."""
-        out, spent = [], 0.0
+               dropped: threading.Event, out: list) -> list:
+        """In a worker: model calls only, no ledger. Stops at the money left this month, and at
+        a key or billing problem."""
+        spent = 0.0
         schema = output_schema()
         for key, user in jobs:
             if spent >= allowance or dropped.is_set():
@@ -1146,25 +1154,30 @@ class MeaningShadow:
         return out
 
     def _give_up(self) -> None:
-        """A batch that never came back: said to the input watch, and its events are judged again after the next
-        read, on another worker. Its calls count toward the day's; its judgments, if they ever come, are dropped."""
+        """Said to the input watch; judged again after the next read. Its calls count; its judgments don't."""
         self._dropped.set()
         fut, self._future = self._future, None
         batch, self._batch = self._batch, {}
         self._backlog = False              # tried again at the next read, not on every pass
         if not fut.cancel():               # it had started: its calls were made, and may still be paid for
-            self._late.append(fut)
+            self._late.append([fut, self._out, 0, [worst_usd(user) for _, user in self._jobs]])
             self._count_calls(len(batch))
         log.warning("meaning: the sorting took too long, given up on")
         self.ledger.input_failed("meaning", "sorting took too long", "error")
 
     def _count_late(self) -> None:
-        """What a batch given up on cost, once it does finish: the month's limit counts it."""
-        for fut in [f for f in self._late if f.done()]:
-            self._late.remove(fut)
-            for _, res, _ in (fut.result() if fut.exception() is None else []):
+        """Each call of a batch given up on is paid as it ends; the one still out keeps back its worst."""
+        self._held = 0.0
+        for late in list(self._late):
+            fut, out, n, worst = late
+            done, late[2] = fut.done(), len(out)       # done first: then nothing more comes
+            for _, res, _ in out[n:late[2]]:
                 if res is not None:
                     self._add_spend(res)
+            if done:
+                self._late.remove(late)
+            elif late[2] < len(worst):
+                self._held += worst[late[2]]
 
     def _count_calls(self, n: int) -> None:
         day, used = self._calls_today()
@@ -1177,12 +1190,11 @@ class MeaningShadow:
                               usd=res.usd)
 
     def _collect(self) -> None:
+        if self._future is not None and not self._future.done() \
+                and self.monotonic() - self._started > GIVE_UP_AFTER.total_seconds():
+            self._give_up()
         self._count_late()
-        if self._future is None:
-            return
-        if not self._future.done():
-            if self.monotonic() - self._started > GIVE_UP_AFTER.total_seconds():
-                self._give_up()
+        if self._future is None or not self._future.done():
             return
         fut, self._future = self._future, None
         try:

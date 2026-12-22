@@ -12,9 +12,6 @@ unlogged, and the digest named only the calendar feeds. Now:
   told at once from its second in an outage, so a stray refusal with a success after it never makes
   him replace a working password. He's told once an outage, with the fix he can do from his phone;
   a new key starts that over, its clock and counts too.
-- iCloud also refuses good passwords while Apple is in trouble, which Apple may post an hour late (Nov
-  17), so Family's refusal is told once it has lasted APPLE_WAIT outside any trouble on Apple's page.
-  A page that can't be read holds nothing back longer.
 - Anything else is told once a failure is seen six hours or more after the first: a pause, a stop
   or a clock jump alone never does it. It's looked at on the quarter hour (:00, :15, :30, :45), and
   everything due then goes in one message, with whatever else has been unreachable for an hour or
@@ -291,6 +288,11 @@ class Watch:
         """Not told yet: it may be its service's trouble, posted or not."""
         return (row["kind"] == REFUSED and row["name"] in self.trouble
                 and (seen_for(row) < APPLE_WAIT or self._theirs(row, now)))
+
+    def holds(self, name: str) -> bool:
+        """Its refusal held back now (_hold)."""
+        row = self.ledger.inputs().get(name)
+        return row is not None and down(row) and not self._told(row) and self._hold(row, self.ledger.now())
 
     def tell(self, chat_id: int) -> int:
         """Each outage he hasn't heard about, once. What only he can fix: from its second in the

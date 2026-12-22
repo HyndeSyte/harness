@@ -1,8 +1,8 @@
 """A refusal in Apple's own trouble, one event said twice, and a yearly event
 with no month. All names invented."""
 import json
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
-from itertools import permutations
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -101,9 +101,10 @@ def test_an_unreadable_status_page_never_keeps_a_refusal_from_him(ledger, clock,
     assert refusing(ledger, clock, apple, 100) == 1
 
 
-def test_the_sync_leaves_a_refused_password_to_the_watch(w, monkeypatch):  # noqa: F811
+def test_the_sync_leaves_a_refused_password_to_the_watch_while_it_holds_it(w, monkeypatch):  # noqa: F811
     classify(w, monkeypatch, {})
     activate(w)
+    w.e.held = lambda: True
     before = list(w.told)
     real = w.ic.request
     w.ic.request = lambda method, url, **kw: HttpResponse(401)
@@ -120,6 +121,7 @@ def test_the_sync_leaves_a_refused_password_to_the_watch(w, monkeypatch):  # noq
 def test_a_refusal_the_sync_never_told_clears_without_a_word(w, monkeypatch):  # noqa: F811
     classify(w, monkeypatch, {})
     activate(w)
+    w.e.held = lambda: True
     before, real = list(w.told), w.ic.request
     w.ic.request = lambda method, url, **kw: HttpResponse(401)
     tick(w, 60, 40)
@@ -142,9 +144,9 @@ def lines(*events):
 
 
 def test_a_two_calendar_day_says_the_duplicate_once_and_keeps_the_look_alike():
-    whole = [Occurrence(date(2026, 10, 21), date(2026, 10, 22), True, t, c, True)
-             for t, c in (("Hay day", "Mine"), ("Hay day", "Family"), ("Fair", "Family"))]
-    assert lines(*whole, occ(9, "Vet", "Mine", "u1"), occ(9, "vet ", "Family", free=True),
+    whole = [Occurrence(date(2026, 10, 21), date(2026, 10, 22), True, t, c, True, u)
+             for t, c, u in (("Hay day", "Mine", "h"), ("Hay day", "Family", "h"), ("Fair", "Family", ""))]
+    assert lines(*whole, occ(9, "Vet", "Mine", "u1"), occ(9, "vet ", "Family", "u1", free=True),
                  occ(14, "Swim", "Mine", "u2"), occ(14, "Swim lesson", "Family", free=True),
                  occ(16, "Swim", "Family", free=True)) == [
         "<b>Today</b>",
@@ -155,21 +157,31 @@ def test_a_two_calendar_day_says_the_duplicate_once_and_keeps_the_look_alike():
         "<b>4:00 PM–5:00 PM</b> Swim · Family"]
 
 
-def test_an_invitation_on_two_calendars_never_overlaps_itself():
+def test_an_invitation_on_two_calendars_is_one_line_and_a_moved_copy_still_overlaps():
     got = lines(occ(9, "Busy", "Work", "u1"), occ(9, "Vet", "Mine", "u1"))
     assert got[1:] == ["<b>9:00 AM–10:00 AM</b> Vet · Mine, Work"]
     moved = lines(occ(9, "Vet", "Work", "u1", hours=2), occ(9, "Vet", "Mine", "u1"))
-    assert len(moved) == 3 and "overlaps" not in "".join(moved)
+    assert len(moved) == 3 and all("overlaps" in x for x in moved[1:])           # not proven one occurrence
 
 
-@pytest.mark.parametrize("order", list(permutations(range(3))))
-def test_three_copies_are_one_line_in_any_order_when_only_two_have_ids(order):
-    copies = [occ(9, "Vet", "Mine", "u1"), occ(9, "Busy", "Work", "u1"), occ(9, "Vet", "Family")]
-    got = digest._once([copies[i] for i in order])
-    assert [{c.calendar for c in event} for event in got] == [{"Mine", "Work", "Family"}]
-    twin = occ(9, "Vet", "Hers", "u2")                                         # its own id: its own event
-    got = digest._once([copies[i] for i in order] + [twin])
-    assert sorted(len(event) for event in got) == [1, 3]
+@pytest.mark.parametrize("flip", [False, True])
+def test_a_copy_that_could_join_either_of_two_joins_neither(flip):
+    may = [occ(9, "Vet", "Mine", "u1"), occ(9, "Vet again", "Mine", "u1"), occ(9, "Busy", "Work", "u1")]
+    got = lines(*(may[::-1] if flip else may))
+    assert len(got) == 4 and not any("overlaps" in x for x in got)              # copies all the same
+
+
+def test_with_no_id_nothing_is_joined_and_a_moved_instance_is_its_series():
+    assert len(lines(occ(9, "Vet", "Mine"), occ(9, "Vet", "Family"))) == 3
+    assert len(lines(occ(9, "", "Mine"), occ(9, "", "Family"))) == 3
+    moved = [replace(occ(h, "Swim", c, "s1"), instance="20261021T130000Z") for h, c in ((9, "Mine"), (10, "Family"))]
+    assert lines(*moved)[1:] == ["<b>9:00 AM–10:00 AM</b> Swim · Mine, Family"]
+
+
+def test_two_of_a_series_or_two_with_no_id_still_overlap():
+    a, b = (replace(occ(h, "Swim", "Mine", "s1", hours=2), instance=str(h)) for h in (9, 10))
+    for pair in ((a, b), (occ(9, "Vet", "Mine"), occ(9, "Vet", "Family"))):
+        assert all("⚠ overlaps" in x for x in lines(*pair)[1:])
 
 
 @pytest.mark.parametrize("a, b", [
@@ -208,7 +220,7 @@ def night_lines(*events):
 
 def test_the_hour_that_comes_twice_is_two_times():
     first = night("Feed", "Mine", (1, 15), (1, 45), "u1")
-    again = night("Feed", "Family", (1, 15), (1, 45), second=(True, True))
+    again = night("Feed", "Family", (1, 15), (1, 45), "u1", second=(True, True))
     assert night_lines(first, again) == ["<b>1:15 AM–1:45 AM</b> Feed · Mine",
                                          "<b>1:15 AM–1:45 AM</b> Feed · Family"]
     assert night_lines(night("Feed", "Mine", (1, 15), (1, 45), "u1", second=(True, True)), again) == [
@@ -247,3 +259,30 @@ def test_a_yearly_event_needs_its_month_or_no_day_at_all(rule, read):
     """The standard reads the last as the 5th of every month: the event is what's mended."""
     got = day(2026, 10, 5, cal(f"DTSTART;VALUE=DATE:20251005\nDTEND;VALUE=DATE:20251006\nRRULE:{rule}\nSUMMARY:Party"))
     assert (titles(got), got.unreadable) == ((["Party"], 0) if read else ([], 1))
+
+
+def test_through_build_a_family_401_is_told_after_the_apple_wait(tmp_path, monkeypatch, clock):
+    from harness import __main__ as main
+    from harness import sync_read
+    from fake_caldav import APP_PASSWORD, APPLE_ID, FAMILY_URL
+    monkeypatch.setattr(main, "serve", lambda *a, **k: None)
+    monkeypatch.setattr(main.family, "serve", lambda *a, **k: None)
+    c, _, _ = main.build(str(tmp_path))
+    try:
+        c.ledger.clock, told, start = clock, [], clock()
+        for k, v in (("family_apple_id", APPLE_ID), ("family_app_password", APP_PASSWORD),
+                     ("family_calendar_url", FAMILY_URL)):
+            c.vault.set_key(k, v, by="Owner")
+        c.inputs.trouble[inputs.FAMILY] = inputs.AppleStatus(Page())             # Apple: no trouble
+        c.sync.client.transport.request = lambda method, url, **kw: HttpResponse(401)
+        c.sync.notify = lambda text: told.append((clock() - start, text))
+        for _ in range(24):                                                     # two hours, every five minutes
+            clock.advance(minutes=5)
+            c.sync._take(FAMILY, sync_read.read_family(c.sync.client, {}, full=True), clock())
+            c.inputs.drain()
+            c.sync._health_lines(clock())
+            told += [(clock() - start, "watch")] * c.inputs.tell(OWNER)
+        wait = timedelta(minutes=5) + inputs.APPLE_WAIT                         # from the first refusal
+        assert told == [(wait, f"Calendar sync couldn't read the Family calendar: {WORDS}."), (wait, "watch")]
+    finally:
+        c.executor.shutdown(wait=False)

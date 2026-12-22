@@ -66,7 +66,7 @@ import re
 import ssl
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
@@ -252,6 +252,7 @@ CANT_COMPARE = "I can't compare this one with your calendars."
 NOT_CURRENT = "That card isn't current any more, so nothing changed."
 NEWER_CARD = "There's a newer card for that date, and that one still works."
 NO_APPLY = "Nothing changed: that card has no Apply button. To put it on Family, ask in a new message."
+NO_LEAVE = "Nothing changed: that card has no Leave it button."
 DUE = "mail_card_due_at:"             # + a row's key: when its card was first due while his calendars couldn't be read
 
 
@@ -747,11 +748,12 @@ def _at(row) -> str:
 
 
 def _day_in(v: date | datetime, tz: ZoneInfo) -> date:
-    """The day an all-day start or end names. One given as an instant (local midnight, written in UTC) is that day
-    in the calendar's own time zone, whatever zone it came in; one with no zone is already local."""
-    if not isinstance(v, datetime):
-        return v
-    return (v.astimezone(tz) if v.tzinfo is not None else v).date()
+    """The day an all-day start or end names: an instant at midnight UTC names its UTC date; any other instant, its
+    date in the calendar's zone; one with no zone is already local."""
+    if isinstance(v, datetime) and v.tzinfo is not None:
+        u = v.astimezone(timezone.utc)
+        return u.date() if u.time() == time(0) else v.astimezone(tz).date()
+    return v.date() if isinstance(v, datetime) else v
 
 
 def _start_of(e: dict) -> datetime | None:
@@ -2042,27 +2044,25 @@ class MailDates:
             return None
         return self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (got["target"],)).fetchone()
 
-    def _offers(self, db, key: str, message_id: int | None, kind: str | None = None) -> bool:
+    def _offers(self, db, key: str, message_id: int, kind: str | None = None, *, other=False) -> bool:
         """Review round 2: whether this posted message is the date's live card (his chat, not used up, not expired),
-        offering this choice when one is named. No message: whether any posted card of the date's is. Read in the
-        transaction that acts on it."""
+        offering this choice when one is named. Read in the transaction that acts on it."""
         kinds = (kind,) if kind else CARD_KINDS
         marks = ",".join("?" * len(kinds))
-        now = self.ledger.now()
-        for c in db.execute(f"SELECT expires_at FROM choices WHERE target=? AND chat_id=? AND message_id IS NOT NULL"
-                            f" AND message_id=COALESCE(?, message_id) AND kind IN ({marks}) AND consumed_at IS NULL",
+        now, op = self.ledger.now(), "<>" if other else "="
+        for c in db.execute(f"SELECT expires_at FROM choices WHERE target=? AND chat_id=? AND message_id{op}?"
+                            f" AND kind IN ({marks}) AND consumed_at IS NULL",
                             (key, self.chat_id, message_id, *kinds)).fetchall():
             if datetime.fromisoformat(c["expires_at"]) > now:
                 return True
         return False
 
-    def _not_current(self, key: str, db) -> str:
-        """His answer on a card that no longer counts: nothing changed, and where the date stands: what became of it
-        once it's settled, or that a newer card is up for it."""
+    def _not_current(self, key: str, db, card: int) -> str:
+        """NOT_CURRENT, with what became of the date, or that a newer card is up."""
         row = db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()
         if row is not None and row["state"] != "ask":
             return f"{NOT_CURRENT} {render.plain(self._outcome(key))}"
-        return f"{NOT_CURRENT} {NEWER_CARD}" if self._offers(db, key, None) else NOT_CURRENT
+        return f"{NOT_CURRENT} {NEWER_CARD}" if self._offers(db, key, card, other=True) else NOT_CURRENT
 
     def on_words(self, message_id: int, text: str):
         """0.28.10: his word reply to a Family card from his mail (handed over by Cain): (status, what to say), or None
@@ -2073,7 +2073,7 @@ class MailDates:
           * anything else: CLARIFY, nothing changes.
         Review round 2: "mine" or a yes counts only when the message is the date's live card offering that choice
         (Leave it, Apply), checked in the transaction that decides; on a retired, replaced or expired card nothing
-        changes and NOT_CURRENT says so, with what became of the date (_not_current)."""
+        changes and NOT_CURRENT says so."""
         row = self.card_row(message_id)
         if row is None:
             return None
@@ -2081,13 +2081,15 @@ class MailDates:
         if mine or yes:
             with self.ledger.tx() as db:
                 if not self._offers(db, row["key"], message_id):
-                    return "not a change", self._not_current(row["key"], db)
+                    return "not a change", self._not_current(row["key"], db, message_id)
+                if not self._offers(db, row["key"], message_id, "mail_dates_skip" if mine else "mail_dates_family"):
+                    return "not a change", NO_LEAVE if mine else NO_APPLY
         elif row["state"] != "ask":
             return None
         if mine:
             with self.ledger.tx() as db:
                 if not self._offers(db, row["key"], message_id, "mail_dates_skip"):
-                    return "not a change", self._not_current(row["key"], db)
+                    return "not a change", NOT_CURRENT
                 if not self._move_state(row["key"], "ask", "skipped", db):
                     return "not a change", render.plain(self._outcome(row["key"]))
                 self._retire_card(row["key"], db)
@@ -2113,8 +2115,7 @@ class MailDates:
             return KeepCard(UNCHECKED), False
         with self.ledger.tx() as db:
             if card is not None and not self._offers(db, key, card, "mail_dates_family"):
-                # Sent while calendar_changes was off, it is still the live card: only its Apply is missing.
-                return NO_APPLY if self._offers(db, key, card) else self._not_current(key, db), False
+                return self._not_current(key, db, card), False
             if not self._move_state(key, "ask", "known" if seen else "to_family", db):
                 return self._outcome(key), False
             self._retire_card(key, db)

@@ -20,8 +20,8 @@ import json
 from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates
 from harness.handover import Handover
 from harness.ledger import iso
-from harness.mail_dates import (CANT_COMPARE, CLARIFY, DUE, LEFT_OFF, NEWER_CARD, NO_APPLY, NOT_CURRENT, UNCHECKED,
-                                MailDates, says_apply, says_mine)
+from harness.mail_dates import (CANT_COMPARE, CLARIFY, DUE, LEFT_OFF, NEWER_CARD, NO_APPLY, NO_LEAVE, NOT_CURRENT,
+                                UNCHECKED, MailDates, says_apply, says_mine)
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from fakes import SyncExecutor
 from test_discord_keeper import OWNER
@@ -238,6 +238,19 @@ def test_an_all_day_family_item_given_as_datetimes_counts_by_its_dates(m):
 def test_an_all_day_family_item_given_in_utc_counts_on_its_day_in_the_calendars_zone(m, day, state_after):
     m.md.tz = "Europe/Berlin"                          # east of UTC: its midnight is the day before in UTC
     start = datetime(2026, 11, day - 1, 23, tzinfo=timezone.utc)
+    occ = ical.Occurrence(start, start + timedelta(days=1), True, "Soccer game", "Family", False, "soccer")
+    m.client.items_between = lambda *a, **k: caldav.Read([caldav.Item(occ, "h", "e")], 0)
+    key = found(m, what="Soccer game", hour="")
+    m.c.tick()
+    assert state(m, key) == state_after
+
+
+@pytest.mark.parametrize("start, state_after", [
+    (datetime(2026, 11, 19, tzinfo=timezone.utc), "known"),           # midnight UTC: its UTC date
+    (datetime(2026, 11, 19, 8, tzinfo=timezone.utc), "known"),        # his midnight, written in UTC
+    (datetime(2026, 11, 20, tzinfo=timezone.utc), "ask")])
+def test_an_all_day_family_item_west_of_utc_counts_on_the_day_it_names(m, start, state_after):
+    m.md.tz = "America/Los_Angeles"
     occ = ical.Occurrence(start, start + timedelta(days=1), True, "Soccer game", "Family", False, "soccer")
     m.client.items_between = lambda *a, **k: caldav.Read([caldav.Item(occ, "h", "e")], 0)
     key = found(m, what="Soccer game", hour="")
@@ -771,6 +784,23 @@ def test_a_yes_on_a_live_card_sent_with_no_apply_button_names_no_other_card(m):
     assert he_replies(m, cid, "add it") == {"status": "not a change", "said": NO_APPLY}
     m.c.tick()
     assert everything(m) == before and m.md.on_words(cid, "mine") == ("not a change", LEFT_OFF)     # Leave it works
+
+
+def test_a_yes_on_a_card_with_no_apply_says_so_while_his_calendars_cant_be_read(m):
+    m.md.family_on = lambda: False
+    key = found(m, what="Bake sale")
+    cid = card_out(m)
+    m.md.family_on = lambda: True
+    gmail_down(m)
+    assert m.md.on_words(cid, "add it") == ("not a change", NO_APPLY) and state(m, key) == "ask"
+
+
+def test_mine_on_a_card_with_no_leave_it_says_so_and_points_at_no_other_card(m):
+    key = found(m, what="Bake sale")
+    cid = card_out(m)
+    with m.ledger.tx() as db:
+        db.execute("DELETE FROM choices WHERE target=? AND kind='mail_dates_skip'", (key,))
+    assert m.md.on_words(cid, "mine") == ("not a change", NO_LEAVE) and state(m, key) == "ask"
 
 
 def test_a_yes_on_an_expired_card_adds_nothing(m):
