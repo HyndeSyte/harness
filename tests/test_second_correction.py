@@ -95,6 +95,21 @@ def test_a_stay_added_a_day_too_long_is_shortened(m):
     assert "DTEND;VALUE=DATE:20261122" in ics, ics
 
 
+@pytest.mark.parametrize("cal", ["gmail", "family"])
+def test_a_stay_added_again_shorter_comes_off_whole(m, cal):
+    def stay(first):
+        return change(cal, "add", "Coast stay", dates="", start=f"2026-11-{first}", end="2026-11-21")
+
+    def days(first):
+        return off("Coast stay", cal=cal, dates=",".join(f"2026-11-{d}" for d in range(first, 22)))
+    mid = told(m, "the coast stay is booked", stay(15))
+    ends(m, "executed", mid, days(15))
+    ends(m, "executed", mid, stay(16))
+    ends(m, "executed", mid, days(16))
+    assert not gmail(m, "Coast stay") + family(m, "Coast stay")
+    ends(m, "already", mid, days(17))                       # off now, so each day is done
+
+
 def test_the_drives_around_a_cancelled_appointment_come_off_after_it(m):
     for uid, title, h1, h2 in (("d1", "Drive there", 14, 15), ("c1", "Checkup", 15, 16),
                                ("d2", "Drive home", 16, 17)):

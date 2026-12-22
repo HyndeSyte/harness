@@ -124,22 +124,26 @@ def _record(n: int, changes: list[dict], raw: str | None) -> list[_Wrote]:
     return out
 
 
-def _live(cc, w: _Wrote) -> tuple[str, object] | None:
-    """The event as it is on the calendar now, read by its id: (title, start), or None when it's gone."""
+def _live(cc, w: _Wrote) -> tuple | None:
+    """The event as it is on the calendar now, read by its id: (title, start, (first day, last day)), or None when it's
+    gone."""
     try:
         if w.key[0] == "gmail":
             kind, ev = cc.google.look(cc._gmail_address(), w.ident)
             if kind in ("ok", "gone"):
                 gone = kind == "gone" or ev.get("status") == "cancelled"
-                return None if gone else (ev.get("summary", ""), cc._gmail_when(ev.get("start")))
+                if gone:
+                    return None
+                start, end = cc._gmail_when(ev.get("start")), cc._gmail_when(ev.get("end"))
+                return ev.get("summary", ""), start, cc._span(start, end)
         else:
             out, body = cc.client.fetch(cc.client.href_for(w.ident.removesuffix(".ics")))
             if out.kind == "gone":
                 return None
             if out.kind == "ok":
                 near = [cc._today() - timedelta(days=30), cc._today() + timedelta(days=effects.MAX_DAYS_AHEAD)]
-                return next(((occ.summary, occ.start) for occ in cc._occurrences(body, *cc._bounds(near))
-                             if w.key[2] in ("", occ.instance)), None)
+                return next(((occ.summary, occ.start, cc._span(occ.start, occ.end))
+                             for occ in cc._occurrences(body, *cc._bounds(near)) if w.key[2] in ("", occ.instance)), None)
     except (Refuse, ical.Unreadable, ValueError, KeyError, TypeError, AttributeError) as e:
         raise _Unread from e
     raise _Unread
@@ -210,7 +214,7 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
         return d["op"] == "end_series" or day(start) in d["dates"].split(",") and (
             d["op"] == "move" or _instant(start.isoformat()) != _instant(c["start"]))
 
-    def standing(c: dict, since: int = 0) -> list[tuple[_Wrote, object]]:
+    def standing(c: dict, since: int = 0) -> list[tuple]:
         """What this message put on that calendar, from its change number `since` on, that fits and is there now."""
         out = []
         for w in wrote:
@@ -218,7 +222,7 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
                     x.off and _covers(x, w) for x in wrote if x.row > w.row):
                 now = _live(cc, w)
                 if now is not None and (fit(c["title"], now[0]) or c["op"] in _ADDS and fit(now[0], c["title"])):
-                    out.append((w, now[1]))
+                    out.append((w, *now[1:]))
         return out
 
     def stands(c: dict) -> bool:
@@ -229,7 +233,8 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
         if last is None:
             return False
         if c["op"] in _TAKES_OFF:
-            return not any(c["op"] == "end_series" or day(start) in c["dates"] for _, start in standing(c, last[0]))
+            return not any(c["op"] == "end_series" or first.isoformat() <= c["dates"] <= end.isoformat()
+                           for _, _, (first, end) in standing(c, last[0]))      # any day it covers, not its first alone
         mine = [w for w in wrote if (w.row, w.change) == last]
         return bool(mine) and not any(_covers(x, w) and (x.off or c["op"] not in _ADDS)
                                       for w in mine for x in wrote if x.row > w.row)
@@ -252,7 +257,7 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
                            "nothing in it is left to do", " " + " ".join(notes))
         # An add beside an event this message put there itself would leave two.
         for c in left:
-            for w, start in standing(c) if c["op"] in _ADDS else ():
+            for w, start, _ in standing(c) if c["op"] in _ADDS else ():
                 if form(asked[w.row][w.change]) in want or any(deals(d, w, start, c) for d in left):
                     continue
                 return Verdict("refused", (
