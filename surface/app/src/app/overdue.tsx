@@ -12,7 +12,7 @@ export default function Overdue() {
   return (
     <Screen state={state} barTitle="Overdue" heading={() => "Overdue"} sub={() => "Promises past their date and not kept."} testID="overdue">
       {(board) => {
-        const { rows, elsewhere } = overdueRows(board);
+        const { rows, elsewhere } = overdueRows(board, state.now);
         const line = overdueLine(board, state.now);
         if (!overdueOf(board)?.count) return <Empty testID="overdue-none">{line}</Empty>;
         return (

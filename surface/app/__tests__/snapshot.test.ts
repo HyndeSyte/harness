@@ -96,9 +96,9 @@ describe("version 4: shape and signature", () => {
     expect(verify({ ...clone(), key_id: id2 }, list)).toBe(false);
   });
 
-  test("version 3, 1 or 8, another app or another purpose is unsupported, before the signature is read", () => {
+  test("version 3, 1 or 9, another app or another purpose is unsupported, before the signature is read", () => {
     expect(check(v3, v3pub)).toEqual({ ok: false, reason: "unsupported" });
-    for (const over of [{ version: 1 }, { version: 3 }, { version: 8 }, { app: "other" }, { purpose: "command" }]) {
+    for (const over of [{ version: 1 }, { version: 3 }, { version: 9 }, { app: "other" }, { purpose: "command" }]) {
       expect(check({ ...clone(), ...over }, pub)).toEqual({ ok: false, reason: "unsupported" });
     }
   });
@@ -360,20 +360,22 @@ describe("version 7: the sealed talk", () => {
     expect(check(noTalk, pub)).toEqual({ ok: false, reason: "unverified" });
   });
 
-  test("the overdue count is optional and signed: with it or without it a version 7 loads; added, changed or dropped after signing it doesn't", () => {
+  test("version 8 carries the overdue count, signed: added, changed or dropped after signing it doesn't verify, and version 7 has none", () => {
     const overdue = { count: 2, list: [{ item: "F2", days: 4 }, { item: null, days: 1 }] };
-    const over = signed({ ...v6, version: 7, talk, overdue });
+    const eight = (over: unknown) => signed({ ...v6, version: 8, talk, overdue: over, later: null });
+    const over = eight(overdue);
     const board = (s: unknown) => {
       const r = check(s, pub);
       return r.ok ? r.board.overdue : r.reason;
     };
-    expect([board(over), board(seven), board(signed({ ...v6, version: 7, talk, overdue: null }))]).toEqual([overdue, undefined, null]);
+    expect([board(over), board(seven), board(eight(null))]).toEqual([overdue, undefined, null]);
     const { overdue: _o, ...dropped } = over;
     for (const bad of [dropped, { ...seven, overdue }, { ...over, overdue: { count: 0, list: [] } }]) expect(board(bad)).toBe("unverified");
-    // Signed but not a count: the rest still loads, and the count can't be told.
-    expect(board(signed({ ...v6, version: 7, talk, overdue: { count: 0, list: overdue.list } }))).toBeNull();
+    // Signed but not a count, or on a thing this snapshot doesn't have: the rest still loads, and the count can't be told.
+    for (const bad of [{ count: 0, list: overdue.list }, { count: 1, list: [{ item: "P999", days: 4 }] }, { count: 1, list: [{ item: "any words", days: 4 }] }])
+      expect(board(eight(bad))).toBeNull();
     // No other version carries it.
-    expect(board(signed({ ...v6, overdue }))).toBe("unverified");
+    for (const v of [v6, { ...v6, version: 7, talk }]) expect(board(signed({ ...v, overdue }))).toBe("unverified");
   });
 
   test("a talk outside its shape is refused, signed or not", () => {

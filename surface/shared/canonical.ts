@@ -29,6 +29,7 @@ import {
 // talk.ts imports this file too; nothing here reads talk.ts until a function runs, so the cycle is safe.
 import { talkProblem } from "./talk";
 import { SIGNED_FIELDS_V7, SNAPSHOT_VERSION_7 } from "./v7";
+import { LATE_FIELDS, LATER_FIELDS, LATER_ROW_FIELDS, OVERDUE_FIELDS, SIGNED_FIELDS_V8, SNAPSHOT_VERSION_8 } from "./v8";
 
 // Sorted keys at every level, no whitespace. JSON.stringify writes strings and numbers.
 export function canonical(value: unknown): string {
@@ -57,8 +58,9 @@ export function canonical(value: unknown): string {
 export const SNAPSHOT_VERSION = SNAPSHOT_VERSION_4;
 // Every version a reader (the Worker, the app) takes: version 3, the one before 4, 5, and 6 (shared/v6.ts,
 // Cain 0.28.0: version 5 plus answer offers, settled answers and enrolled devices), and 7 (shared/v7.ts, Cain
-// 0.29.0: version 6 plus the sealed talk from the site).
-export const READ_VERSIONS: readonly number[] = [3, SNAPSHOT_VERSION_4, SNAPSHOT_VERSION_5, SNAPSHOT_VERSION_6, SNAPSHOT_VERSION_7];
+// 0.29.0: version 6 plus the sealed talk from the site), and 8 (shared/v8.ts: version 7 plus the overdue promises
+// and what is put off).
+export const READ_VERSIONS: readonly number[] = [3, SNAPSHOT_VERSION_4, SNAPSHOT_VERSION_5, SNAPSHOT_VERSION_6, SNAPSHOT_VERSION_7, SNAPSHOT_VERSION_8];
 // Fixed identifiers inside the signed bytes: which app the bytes are for and what they are for. A
 // later command envelope gets its own purpose (and its own key), so a snapshot's signature can never
 // be replayed as a command, nor a command's as a snapshot.
@@ -75,7 +77,7 @@ export const SIGNED_FIELDS_V3 = ["version", "app", "purpose", "key_id", "made_at
 // The signed fields of a version, or null for one no reader takes. The version is itself signed, so the
 // same values under another version are other bytes.
 export function signedFieldsOf(version: unknown): readonly string[] | null {
-  return version === SNAPSHOT_VERSION_7 ? SIGNED_FIELDS_V7 : version === SNAPSHOT_VERSION_6 ? SIGNED_FIELDS_V6 : version === SNAPSHOT_VERSION_5 ? SIGNED_FIELDS_V5 : version === SNAPSHOT_VERSION_4 ? SIGNED_FIELDS_V4 : version === 3 ? SIGNED_FIELDS_V3 : null;
+  return version === SNAPSHOT_VERSION_8 ? SIGNED_FIELDS_V8 : version === SNAPSHOT_VERSION_7 ? SIGNED_FIELDS_V7 : version === SNAPSHOT_VERSION_6 ? SIGNED_FIELDS_V6 : version === SNAPSHOT_VERSION_5 ? SIGNED_FIELDS_V5 : version === SNAPSHOT_VERSION_4 ? SIGNED_FIELDS_V4 : version === 3 ? SIGNED_FIELDS_V3 : null;
 }
 // A version 3 thread's fields, every one of them signed. `phase` is one fixed word: "in motion",
 // "next" or "later" (surface/README.md, The roadmap).
@@ -103,6 +105,9 @@ export const SCHEMA_V6 = {
   device: DEVICE_FIELDS,
   pending: PENDING_FIELDS,
 } as const;
+// Version 8's: version 6's rows (version 7 added only the sealed talk, talk.ts) with a promise's and a put-off
+// row's fields.
+export const SCHEMA_V8 = { ...SCHEMA_V6, version: SNAPSHOT_VERSION_8, signed: SIGNED_FIELDS_V8, overdue: OVERDUE_FIELDS, late: LATE_FIELDS, later: LATER_FIELDS, put_off: LATER_ROW_FIELDS } as const;
 
 // The version and the two identifiers, checked before a signature is: an unknown version is
 // refused whatever it carries, since its signed fields may not be these.
@@ -192,7 +197,7 @@ export function itemProblem(t: unknown): string | null {
 // WAITING_FIELDS: a line of text, a link to one Discord message in his DM, a time, and null or the record
 // code of one of the snapshot's own items (itemIds); no message twice; newest posted first.
 export function waitingProblem(v: unknown, itemIds: readonly string[], version: number = SNAPSHOT_VERSION_5): string | null {
-  const withOffer = version === SNAPSHOT_VERSION_6 || version === SNAPSHOT_VERSION_7;
+  const withOffer = version === SNAPSHOT_VERSION_6 || version === SNAPSHOT_VERSION_7 || version === SNAPSHOT_VERSION_8;
   const fields = withOffer ? WAITING_FIELDS_V6 : WAITING_FIELDS;
   if (!Array.isArray(v) || v.length > WAITING_MAX) return `not a list of at most ${WAITING_MAX} rows`;
   const links = new Set<string>();
@@ -319,15 +324,50 @@ export function wellFormed(s: unknown): s is WellFormed {
   if (s.version === 3) return Array.isArray(s.threads) && s.threads.every((t) => isPlainObject(t) && hasExactly(t, THREAD_FIELDS));
   if (!Array.isArray(s.items) || !s.items.every((t) => itemProblem(t) === null)) return false;
   if (themesProblem(s.themes) !== null || !isCount(s.unwritten_rows)) return false;
-  if (s.version !== SNAPSHOT_VERSION_5 && s.version !== SNAPSHOT_VERSION_6 && s.version !== SNAPSHOT_VERSION_7) return true;
+  if (s.version !== SNAPSHOT_VERSION_5 && s.version !== SNAPSHOT_VERSION_6 && s.version !== SNAPSHOT_VERSION_7 && s.version !== SNAPSHOT_VERSION_8) return true;
   const more = waitingMoreOf(s);
   if (!isCount(s.live) || more === null) return false;
   // Rows past WAITING_MAX are only counted, so a count comes only with a full list.
   if (more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
-  if (waitingProblem(s.waiting, (s.items as { id: string }[]).map((t) => t.id), s.version) !== null) return false;
+  const ids = (s.items as { id: string }[]).map((t) => t.id);
+  if (waitingProblem(s.waiting, ids, s.version) !== null) return false;
   if (s.version === SNAPSHOT_VERSION_5) return true;
   if (answersProblem(s.answers) !== null || devicesProblem(s.devices) !== null || pendingProblem(s.pending) !== null) return false;
-  return s.version !== SNAPSHOT_VERSION_7 || talkProblem(s.talk) === null;
+  if (s.version === SNAPSHOT_VERSION_6) return true;
+  if (talkProblem(s.talk) !== null) return false;
+  return s.version === SNAPSHOT_VERSION_7 || (overdueProblem(s.overdue, ids) === null && laterProblem(s.later) === null);
+}
+
+// Version 8's overdue promises' problem, or null (shared/v8.ts): null, or exactly {count, list} with one entry for
+// each promise counted, each exactly {item, days}: null or the code of one of the snapshot's own items (itemIds),
+// as a waiting row's is, and a day or more. A count that disagrees with its list is no count.
+export function overdueProblem(v: unknown, itemIds: readonly string[]): string | null {
+  if (v === null) return null;
+  if (!isPlainObject(v) || !hasExactly(v, OVERDUE_FIELDS)) return "not null or exactly a count and its list";
+  if (!isCount(v.count) || !Array.isArray(v.list) || v.list.length !== v.count) return "count: not the length of its list";
+  for (let i = 0; i < v.list.length; i++) {
+    const e = v.list[i];
+    if (!isPlainObject(e) || !hasExactly(e, LATE_FIELDS)) return `list[${i}]: not exactly an item and its days`;
+    if (e.item !== null && !(typeof e.item === "string" && itemIds.includes(e.item))) return `list[${i}].item: not null or one of the snapshot's items`;
+    if (!isCount(e.days) || e.days < 1) return `list[${i}].days: not a day or more`;
+  }
+  return null;
+}
+
+// Version 8's put-off list's problem, or null: null, or exactly {unwritten, excluded, list}, each row a fixed area,
+// a title as an item's, and two times or null.
+export function laterProblem(v: unknown): string | null {
+  if (v === null) return null;
+  if (!isPlainObject(v) || !hasExactly(v, LATER_FIELDS)) return "not null or exactly a list and its counts";
+  if (!isCount(v.unwritten) || !isCount(v.excluded) || !Array.isArray(v.list)) return "not two counts and a list";
+  for (let i = 0; i < v.list.length; i++) {
+    const r = v.list[i];
+    if (!isPlainObject(r) || !hasExactly(r, LATER_ROW_FIELDS)) return `list[${i}]: not exactly a put-off row's fields`;
+    if (!(AREAS as readonly unknown[]).includes(r.area)) return `list[${i}].area: not a fixed word`;
+    if (!isLine(r.title, TITLE_MAX)) return `list[${i}].title: not a line of at most ${TITLE_MAX} characters`;
+    for (const k of ["asked", "since"] as const) if (r[k] !== null && !isIsoTime(r[k])) return `list[${i}].${k}: not null or a time`;
+  }
+  return null;
 }
 
 // --- the key lists ------------------------------------------------------------------------------
