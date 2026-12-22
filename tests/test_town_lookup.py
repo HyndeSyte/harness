@@ -8,9 +8,9 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from harness import drive
+from harness import drive, sync_plan
 from harness.ledger import Ledger
-from harness.net import HttpResponse
+from harness.net import HttpResponse, TransportError
 from harness.places import PlaceBook
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
@@ -109,28 +109,91 @@ def test_a_town_gets_drives_and_no_card(drives, place, spot, cards):  # noqa: F8
     assert spot is None or blocks(drives) == drove_to(start, spot)
 
 
-@pytest.mark.parametrize("all_day", [False, True])
-def test_a_school_day_at_only_a_town_still_runs_to_the_school(w, monkeypatch, all_day):  # noqa: F811
-    """What he goes to in that town is a drive to the town; the school runs are to the school. An all-day
-    event has no run at all."""
-    asked = set()
+class Map:
+    """The map as the App asks it: each kind of search answers its list, or "down"."""
+
+    def __init__(self):
+        self.named, self.area = [], [TOWN, STREET]
+
+    def request(self, method, url, **kw):
+        got = self.named if "bounded" in url else self.area
+        if got == "down":
+            raise TransportError("timeout")
+        return HttpResponse(200, {}, json.dumps(got).encode())
+
+
+@pytest.fixture
+def school(w, monkeypatch):  # noqa: F811
+    """plan(): one pass over "School trip" (school runs) and "Fair" (he goes), both at `place`. It gives the
+    place the planner was given for the trip, and everywhere drives were worked out to."""
     classify(w, monkeypatch, {"School trip": "school", "Fair": "attend"})
-    w.e.home_fn, w.e.school_fn = lambda: "1 Home Rd, Town, VA 24999", lambda: SCHOOL
-    w.e.places = PlaceBook(w.ledger, tz="America/Chicago")
-    w.e.drives = SimpleNamespace(
-        begin=lambda: None, between=lambda a, b: asked.add((a, b)) or 20.0,
-        find_place=lambda text, area=True: HERE if area else drive.NO_ADDRESS)
-    for n, title in enumerate(("School trip", "Fair")):
-        start = at(TOMORROW, 9) + timedelta(days=n)
-        ics = fam_ics(f"e{n}", title, start, start + timedelta(hours=5)).replace(
-            "END:VEVENT", "LOCATION:Maple Hollow\\, VA\r\nEND:VEVENT")
-        if all_day:
-            ics = re.sub(r"DT(START|END):(\d{8})T\d+Z",
-                         lambda m: f"DT{m[1]};VALUE=DATE:{int(m[2]) + (m[1] == 'END')}", ics)
-        w.ic.seed(f"{FAMILY_PATH}e{n}.ics", ics)
-    tick(w)
-    assert len(w.e.store.source("family")) == 2
-    if all_day:
-        assert asked == set()
-        return
-    assert {(drive.HOME, SCHOOL), (SCHOOL, drive.HOME), (drive.HOME, HERE), (HERE, drive.HOME)} == asked
+    seen, real = [], sync_plan.plan
+    monkeypatch.setattr(sync_plan, "plan", lambda world, **kw: seen.append(world) or real(world, **kw))
+
+    def set_up(place, all_day=False, address=SCHOOL, titles=("School trip", "Fair")):
+        for n, title in enumerate(titles):
+            start = at(TOMORROW, 9) + timedelta(days=n)
+            ics = fam_ics(f"e{n}", title, start, start + timedelta(hours=5)).replace(
+                "END:VEVENT", "LOCATION:" + place.replace(",", "\\,") + "\r\nEND:VEVENT")
+            if all_day:
+                ics = re.sub(r"DT(START|END):(\d{8})T\d+Z",
+                             lambda m: f"DT{m[1]};VALUE=DATE:{int(m[2]) + (m[1] == 'END')}", ics)
+            w.ic.seed(f"{FAMILY_PATH}e{n}.ics", ics)
+        tick(w)
+        assert len(w.e.store.source("family")) == len(titles)
+        w.map = Map()
+        w.e.home_fn, w.e.school_fn = lambda: "38.5, -78.5", lambda: address
+        w.e.places = PlaceBook(w.ledger, tz="America/Chicago")
+        w.e.drives = drive.Drives(w.ledger, w.map, w.e.school_fn, home_fn=w.e.home_fn, sleep=lambda s: None)
+        w.to = set()
+        w.e.drives.between = lambda a, b: w.to.add(b) or 20.0
+
+    def plan():
+        w.to.clear()
+        w.issues = w.e.plan_now(w.clock())[0].issues
+        return next(s.location for s in seen[-1].family if s.title == "School trip"), w.to - {drive.HOME}
+    w.set_up, w.plan = set_up, plan
+    return w
+
+
+MUSEUM = "Fossil Museum, Maple Hollow, VA"
+
+
+@pytest.mark.parametrize("place", ["Maple Hollow, VA", "Main St, Maple Hollow, VA"])
+def test_a_school_day_at_only_a_town_or_a_street_still_runs_to_the_school(school, place):
+    """What he goes to there is a drive to the town; the school runs are to the school. Each pass alike."""
+    school.set_up(place)
+    assert [school.plan(), school.plan()] == [("", {SCHOOL, HERE})] * 2
+
+
+def test_a_school_trip_to_a_place_the_map_doesnt_know_keeps_its_place(school):
+    school.set_up(MUSEUM)
+    assert [school.plan()[0], school.plan()[0]] == [MUSEUM] * 2
+    assert HERE not in school.to
+
+
+@pytest.mark.parametrize("place, then", [("Maple Hollow, VA", ""), ("Main St, Maple Hollow, VA", ""), (MUSEUM, MUSEUM)])
+@pytest.mark.parametrize("trouble", ["no answer", "no answer on the town", "budget", "budget on the town"])
+def test_a_lookup_that_failed_for_now_is_never_kept_as_only_a_town(school, monkeypatch, trouble, place, then):
+    school.set_up(place, titles=("School trip",))
+    with monkeypatch.context() as m:
+        if trouble.startswith("budget"):
+            m.setattr(drive, "MAX_REQUESTS_PER_READ", 1 if "town" in trouble else 0)
+        else:
+            setattr(school.map, "area" if "town" in trouble else "named", "down")
+        assert school.plan() == (place, {SCHOOL})                              # as an unknown place goes today
+    school.map.named, school.map.area = [], [TOWN, STREET]
+    assert [school.plan(), school.plan()] == [(then, {SCHOOL})] * 2
+
+
+@pytest.mark.parametrize("place", ["Maple Hollow, VA", MUSEUM])
+def test_with_no_school_address_he_reads_the_same_words_as_for_any_unknown_place(school, place):
+    school.set_up(place, address="", titles=("School trip",))
+    for _ in range(2):
+        assert school.plan()[1] == set()
+        assert any("the place isn't known yet" in i.detail for i in school.issues.values())
+
+
+def test_an_all_day_school_event_has_no_run(school):
+    school.set_up("Maple Hollow, VA", all_day=True)
+    assert school.plan()[1] == set()

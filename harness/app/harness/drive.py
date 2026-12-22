@@ -441,13 +441,15 @@ class Drives:
             self._keep(key, found, db)
         return self._read(found)
 
-    def find_place(self, text: str, *, area: bool = True) -> str:
-        """As _find_place, or LATER when this read's lookups are spent before it was asked. area=False: a
-        town or a street with no number is NO_ADDRESS."""
-        found = self._later(self._find_place(text))
-        if found != NO_ADDRESS or not area:
-            return found
-        return self._later(self._find_area(" ".join((text or "").split())))
+    def find_place(self, text: str) -> str:
+        """As _find_place, else _find_area, or LATER when this read's lookups are spent before it was asked."""
+        found = self._find_place(text)
+        return self._later(self._find_area(" ".join((text or "").split())) if found == NO_ADDRESS else found)
+
+    def only_area(self, text: str) -> bool:
+        """The map says this is a town, or a street with no number, and nothing by that name. False when it
+        knows neither, and when it couldn't be asked now."""
+        return self._find_place(text) == NO_ADDRESS and self.find_place(text) not in (NO_ADDRESS, FAILED, LATER)
 
     def _find_place(self, text: str) -> str:
         """A place named on Family, by its name on the map near home: "Name, street address",

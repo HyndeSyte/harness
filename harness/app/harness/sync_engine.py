@@ -18,7 +18,6 @@ import json
 import logging
 from dataclasses import replace
 from datetime import datetime, time, timedelta
-from functools import partial
 from zoneinfo import ZoneInfo
 
 from . import caldav, family_copy, render, sync_classes, sync_plan, sync_read
@@ -318,14 +317,16 @@ class SyncEngine:
 
     def _at_school(self, src: Src, until: datetime) -> Src:
         """A school event at only a town, or a street with no number: its runs go to the school, never to
-        the middle of the town, so the planner sees no place on it."""
-        if src.all_day or sync_plan._utc(src.start, ZoneInfo(self.tz)) >= until:
+        the middle of the town, so the planner sees no place on it. Any other place stays as it is, one
+        nothing knows or that couldn't be looked up now too: the planner has its own rule for those."""
+        only_area = getattr(self.drives, "only_area", None)
+        if only_area is None or self.places is None or src.all_day \
+                or sync_plan._utc(src.start, ZoneInfo(self.tz)) >= until:
             return src
-        if self._place(src.location, area=False):
-            return src
-        return replace(src, location="")
+        _, unknown = self.places.resolve(src.location)     # to his book, and with no address in it
+        return replace(src, location="") if unknown and only_area(src.location) else src
 
-    def _place(self, location: str, *, area: bool = True) -> str | None:
+    def _place(self, location: str) -> str | None:
         if not location.strip():
             return None
         if is_online(location):
@@ -333,7 +334,7 @@ class SyncEngine:
         if self.places is None:
             return None
         find = getattr(self.drives, "find_place", None)
-        found, _ = self.places.resolve(location, find=find if area or find is None else partial(find, area=False))
+        found, _ = self.places.resolve(location, find=find)
         if found:
             return found
         # His book says to skip it, or the map has nothing and the book will ask: no drive is guessed.
