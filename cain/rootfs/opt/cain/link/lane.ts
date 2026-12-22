@@ -2,52 +2,61 @@
 // OFF (LANE_ON), and nothing makes one yet. It never installs anything.
 //
 // waiting -> building -> pushing -> checks -> landing -> landed -> complete, or handed back from any before landed:
-//    building   the candidate C is made in the link's own copy: the reviewed head R, main N merged in if R is behind,
-//               the stamp on top. C, N and the branch are kept before any push
+//    building   the candidate C is made in the link's own copy: the reviewed head R, main N merged in if R is behind, the stamp
 //    pushing    C goes to the pull request's own branch, only from exactly R
 //    checks     CI runs on C
 //    landing    everything is read again (merge.ts land), then main goes to C, only from exactly N
 //    landed     main has C; its version tags are pushed (a record, not a gate)
-//    returning  before handed back: the branch goes back to R, only from exactly C, never over newer work
+//    returning  before handed back: the branch goes back to R, only from exactly C, never over newer work. After a push to
+//               main was started, only once it has had time to end and main, read again, doesn't have C
+// No wait proves that such a push won't still go, so main is looked at for C at every later look, before the next candidate
+// is made, until main has moved on without it (its lease is then dead).
 //
 // Only its own record (/data/link/lane.jsonl, root's 0600) says what is its candidate, never a commit's message, author
 // or branch. A line is a change's whole state, synced before the step it allows, and each step starts from it and from
-// GitHub as it is: a restart goes on to the same result or hands back. An entry has one candidate, ever; another try is
-// another entry. A revert of what landed (a later piece) is another caller of join.
+// GitHub as it is. An entry has one candidate, ever; another try is another entry. A revert of what landed (a later
+// piece) is another caller of join.
 import { existsSync, readFileSync, truncateSync } from "node:fs";
 import { appendSynced, writeSynced } from "./auth";
-import { land, LANE_BRANCH, laneChecks, laneHeads, lanePush, MAIN_MOVED, makeCandidate, type Candidate, type MergeDeps } from "./merge";
+import { land, LANE_BRANCH, laneChecks, laneHeads, lanePush, MAIN_MOVED, MAIN_PUSH_MS, makeCandidate, type Candidate, type MergeDeps } from "./merge";
 
 export const LANE_ON: boolean = false;
-const MIN = 60_000;
+const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 // How long a state may last. It is tried once more before that counts, so a restart settles what is true first.
 const LIMIT = { waiting: 1440 * MIN, building: 10 * MIN, pushing: 5 * MIN, checks: 30 * MIN, landing: 5 * MIN, landed: 5 * MIN, returning: 10 * MIN };
 const NO_RUN_MS = 10 * MIN;                        // a check not started this long after the push
+// How long a push to main has to end: its own timeout to be cut off in (even with the link gone), two more for GitHub to
+// finish with what it had by then.
+export const SETTLE_MS = 3 * MAIN_PUSH_MS;
 const PARK_AFTER = 3;                              // hand-backs of a pull request before it can't rejoin by itself
 
 export interface Change extends Partial<Candidate> {
   id: number; state: keyof typeof LIMIT | "complete" | "handed back"; at: number;   // at: when it came into this state
   repo: string; pr: number; head: string;          // head: R
   since: number;                                   // when its go was given: a Stop after it voids it
-  tried?: boolean;                                 // main may have been pushed
+  pushed?: number;                                 // when a push of C to main was last started, kept before it
+  past?: boolean;                                  // handed back, and main has moved on without it: it can't land any more
+  owed?: string; toldAt?: number;                  // a line still to be told; when it was last told held or untagged
   waits?: string; why?: string; stopped?: boolean; branchNow?: string; untagged?: string;   // what it waits on; how it ended
 }
 export interface LaneDeps extends MergeDeps {
   file: string; now: () => number; log: (line: string) => void;
   voided: (since: number) => boolean;              // a Stop since then
   review: (repo: string, pr: number, head: string) => boolean | null;   // it stands for exactly that head; null: can't be read
-  tell: (line: string) => void;                    // how a change ended, for Cain
+  tell: (line: string) => void;                    // for Cain; throws when it didn't go
 }
 type Full = Change & Candidate;
 type Heads = Awaited<ReturnType<typeof laneHeads>>;
 const SHA = /^[0-9a-f]{40}$/, REPO = /^[\w.-]+\/[\w.-]+$/;
 const isOpen = (c: Change) => c.state in LIMIT;
 const STOP = "Stop came before it landed", UNREAD = "GitHub couldn't be read";
+const FIXED = ["repo", "pr", "head", "since", "branch", "main", "candidate", "tags"] as const;   // once kept, the same on every line of a change
 
 export class Lane {
   private d: LaneDeps;
   private busy = false;
-  private told = false;                            // that the record can't be read, once a start
+  private heldAt = 0; private tagsAt = 0;          // when it last told what its record can't hold, and tried missing tags
+  private said = "";                               // a line told but not yet struck off
   constructor(d: LaneDeps, private on = LANE_ON) {
     // Refs of its own in the link's copy: a tap's landing at the same time reads other ones.
     this.d = { ...d, git: (args, o) => d.git(args.map((a) => a.replaceAll("refs/ship/", "refs/lane/")), o) };
@@ -57,13 +66,15 @@ export class Lane {
   changes(): Change[] | null {
     const all = new Map<number, Change>();
     try {
-      // After the last line end: nothing, or a write cut off, whose step was never taken.
+      // After the last line end: nothing, or a write cut off (even the only line), whose step was never taken.
       for (const line of existsSync(this.d.file) ? readFileSync(this.d.file, "utf8").split("\n").slice(0, -1) : []) {
         const x: Change = JSON.parse(line), was = all.get(x.id);
         const made = SHA.test(x.main!) && SHA.test(x.candidate!) && LANE_BRANCH.test(x.branch!) && Array.isArray(x.tags);
-        if (![x.id, x.pr, x.at, x.since].every(Number.isFinite) || !REPO.test(x.repo) || !SHA.test(x.head) || !(isOpen(x) || ["complete", "handed back"].includes(x.state))
+        if (![x.id, x.pr, x.at, x.since, x.pushed ?? 0, x.toldAt ?? 0].every(Number.isFinite) || !REPO.test(x.repo) || !SHA.test(x.head) || !(isOpen(x) || ["complete", "handed back"].includes(x.state))
           || (!made && (x.candidate || !["waiting", "building", "handed back"].includes(x.state)))
-          || (was && (!isOpen(was) || was.pr !== x.pr || was.head !== x.head || (was.candidate && was.candidate !== x.candidate)))) return null;
+          || (was && FIXED.some((k) => was[k] !== undefined && String(was[k]) !== String(x[k])))
+          // After its end: only what is still owed or untagged, or that it landed after all.
+          || (was && !isOpen(was) && was.state !== x.state && !(was.pushed && was.state === "handed back" && x.state === "complete"))) return null;
         all.set(x.id, x);
       }
     } catch { return null; }
@@ -94,27 +105,57 @@ export class Lane {
   async tick(): Promise<void> {
     if (!this.on || this.busy) return;
     this.busy = true;
-    try { while (await this.step()); }
-    catch (e) { this.d.log(`the lane hit an error and tries again: ${String(e).slice(0, 120)}`); }
-    finally { this.busy = false; }
+    for (const part of [async () => { while (await this.step()); }, () => this.retag(), async () => this.say()])
+      try { await part(); } catch (e) { this.d.log(`the lane hit an error and tries again: ${String(e).slice(0, 120)}`); }
+    this.busy = false;
   }
 
   // One step of the change under way, else of the next in line. true: it moved to another state.
   private async step(): Promise<boolean> {
-    const all = this.changes(), open = all?.filter(isOpen) ?? [];
-    if (!all && !this.told) { this.told = true; this.d.tell("The lane's record can't be read, so no change lands through it until a laptop session repairs it. Log it as a Build item."); }
-    const c = open.find((x) => x.state !== "waiting") ?? open[0];
+    const all = this.changes(), now = this.d.now();
+    if (!all) {
+      if (now - this.heldAt >= DAY) { this.d.tell("The lane's record can't be read, so no change lands through it until a laptop session repairs it. Log it as a Build item."); this.heldAt = now; }
+      return false;
+    }
+    const known = await this.landedLate(all), open = all.filter(isOpen), c = open.find((x) => x.state !== "waiting") ?? open[0];
     if (!c) return false;
-    const late = this.d.now() - c.at >= LIMIT[c.state as keyof typeof LIMIT];
+    const late = now - c.at >= LIMIT[c.state as keyof typeof LIMIT];
+    try { return await this.act(c, late, known); }
+    catch (e) {
+      // It counts against the state's time like any wait. Past it: handed back, or held when that is what fails.
+      const why = `an error in the link (${String(e).slice(0, 120)})`;
+      try { if (late && c.state !== "landed" && c.state !== "returning") return this.back(c, why); } catch { /* held */ }
+      return this.hold(c, late, why, "It goes on once that stops; if it doesn't, a laptop session has to look at the link's log and disk.");
+    }
+  }
+
+  private async act(c: Change, late: boolean, known: boolean): Promise<boolean> {
     if (!["landing", "landed", "returning"].includes(c.state) && this.halted(c)) return this.back(c, STOP, true);
+    if (!known && !c.candidate) return this.wait(c, late, "whether an earlier change landed after all can't be read");
     if (c.state === "waiting") return late ? this.back(c, "it waited a day for its turn") : this.to(c, "building");
     if (c.state === "building") {
       const r = await makeCandidate(this.d, { repo: c.repo, pr: c.pr, head: c.head }, c.at);
       return r.ok === true ? this.to(c, "pushing", r.made) : r.again ? this.wait(c, late, r.why) : this.back(c, r.why);
     }
-    const f = c as Full, h = await laneHeads(this.d, c.repo, f);
-    return c.state === "pushing" ? this.push(f, h, late) : c.state === "checks" ? this.checks(f, h, late) : c.state === "landing" ? this.land(f, h, late)
-      : c.state === "landed" ? this.tag(f, late) : this.putBack(f, h, late);
+    const f = c as Full;
+    if (c.state === "landed") return this.tag(f, late);
+    const settled = !c.pushed || this.d.now() - c.pushed >= SETTLE_MS;  // before main is read
+    const h = await laneHeads(this.d, c.repo, f);
+    return c.state === "pushing" ? this.push(f, h, late) : c.state === "checks" ? this.checks(f, h, late) : c.state === "landing" ? this.land(f, h, late) : this.putBack(f, h, late, settled);
+  }
+
+  // Changes handed back whose push to main went after all. false: it can't be told now, so no candidate is made.
+  private async landedLate(all: Change[]): Promise<boolean> {
+    try {
+      for (const c of all.filter((x) => x.state === "handed back" && x.pushed && !x.past)) {
+        const h = await laneHeads(this.d, c.repo, c as Full);
+        if (!h) return false;
+        if (h.landed) this.to(c, "complete", { why: undefined, stopped: undefined, branchNow: undefined, untagged: "it landed late",
+          owed: `Pull request ${c.pr} landed in main after all: its push finished after the lane had handed it back (${c.why}). Nothing was installed.` });
+        else if (h.main !== c.main) this.keep({ ...c, past: true });
+      }
+      return true;
+    } catch (e) { this.d.log(`the lane couldn't look for a late landing: ${String(e).slice(0, 120)}`); return false; }
   }
 
   private async push(c: Full, h: Heads, late: boolean): Promise<boolean> {
@@ -134,22 +175,24 @@ export class Lane {
     if (!all) return this.wait(c, late, "GitHub didn't answer about its checks");
     const is = (s: string) => all.find((x) => x.state === s), bad = is("failed"), none = is("missing"), slow = none ?? is("running");
     if (bad) return this.back(c, `CI's ${bad.name} check didn't pass on it (${bad.conclusion})`);
-    if (!slow) return this.to(c, "landing", { tried: true });
+    if (!slow) return this.to(c, "landing");
     if (none && this.d.now() - c.at >= NO_RUN_MS) return this.back(c, `CI didn't start ${none.name} on it within 10 minutes`);
     return this.wait(c, late, `CI's ${slow.name} check hasn't finished`);
   }
 
-  // Main first: a push may have gone before a restart or a lost answer. While main can't be read, whether it landed
-  // can't be told, so it is never called handed back (nothing behind it could land then either).
+  // Main first: a push may have gone before a restart or a lost answer. While main can't be read after one, it is held,
+  // never called handed back.
   private async land(c: Full, h: Heads, late: boolean): Promise<boolean> {
-    if (!h) return this.wait(c, false, UNREAD);
+    if (!h) return c.pushed ? this.unread(c, late) : this.wait(c, late, UNREAD);
     if (h.landed) return this.to(c, "landed");
     if (this.halted(c)) return this.back(c, STOP, true);
     if (this.moved(c, h, c.candidate)) return this.back(c, this.moved(c, h, c.candidate)!);
     if (late) return this.wait(c, late, c.waits ?? "");
     let review: boolean | null = true;                                // read with Stop, right before the push
     const stopped = () => (review = this.d.review(c.repo, c.pr, c.head)) !== true || this.halted(c);
-    const r = await land({ ...this.d, stopped }, { repo: c.repo, pr: c.pr, head: c.candidate, candidate: { reviewed: c.head, main: c.main } });
+    // land keeps its record right before the push: the lane's own line goes in just ahead.
+    const landings = this.d.landings && { ...this.d.landings, keep: (head: string, before: string) => { this.keep(Object.assign(c, { pushed: this.d.now() })); this.d.landings!.keep(head, before); } };
+    const r = await land({ ...this.d, stopped, landings }, { repo: c.repo, pr: c.pr, head: c.candidate, candidate: { reviewed: c.head, main: c.main } });
     if (r.ok === true) return this.to(c, "landed");
     if (r.stopped && review) return this.back(c, STOP, true);
     if (r.stopped) return review === null ? this.wait(c, late, "its review can't be read") : this.back(c, "its review no longer stands");
@@ -157,16 +200,36 @@ export class Lane {
   }
 
   private async tag(c: Full, late: boolean): Promise<boolean> {
-    let untagged: string | null = null;
-    for (const t of c.tags) untagged ??= this.d.stopped() ? "everything is stopped" : await lanePush(this.d, c.repo, c.candidate, `refs/tags/${t}`);
+    const untagged = await this.pushTags(c);
     return untagged && !late ? this.wait(c, false, `its version tag didn't go (${untagged})`) : this.end(c, "complete", untagged ? { untagged } : {});
   }
+  private async pushTags(c: Full): Promise<string | null> {
+    try {
+      for (const t of c.tags) {
+        const said = this.d.stopped() ? "everything is stopped" : await lanePush(this.d, c.repo, c.candidate, `refs/tags/${t}`);
+        if (said) return said;
+      }
+      return null;
+    } catch (e) { return String(e).slice(0, 120); }
+  }
+  // Version tags still missing: tried again every hour, and told once when a day has gone.
+  private async retag(): Promise<void> {
+    const now = this.d.now(), all = (this.changes() ?? []).filter((c) => c.state === "complete" && c.untagged);
+    if (!all.length || now - this.tagsAt < HOUR) return;
+    this.tagsAt = now;
+    for (const c of all) {
+      const untagged = await this.pushTags(c as Full) ?? undefined, tell = untagged && now - c.at >= DAY && (c.toldAt ?? 0) < c.at + DAY;
+      if (tell || untagged !== c.untagged) this.keep({ ...c, untagged, ...(tell ? { toldAt: now,
+        owed: `Pull request ${c.pr} landed, but a day later its version tag (${c.tags!.join(", ")}) still isn't on GitHub: ${untagged}. The lane keeps trying; if the key may not push tags, a laptop session has to.` } : {}) });
+    }
+  }
 
-  private async putBack(c: Full, h: Heads, late: boolean): Promise<boolean> {
+  private async putBack(c: Full, h: Heads, late: boolean, settled: boolean): Promise<boolean> {
     if (h?.landed) return this.to(c, "landed", { why: undefined, stopped: undefined });   // the push's answer was lost, and it had gone
-    if (!h && (c.tried || !late)) return this.wait(c, false, UNREAD);
+    if (!h) { if (c.pushed) return this.unread(c, late); if (!late) return this.wait(c, false, UNREAD); }
+    if (!settled) return this.wait(c, false, "its push to main may still be under way");
     if (h?.branch !== c.candidate) return this.end(c, "handed back", { branchNow: !h ? "couldn't be read" : h.branch === c.head ? "is at the reviewed head" : "has newer work, left alone" });
-    if (this.d.stopped()) return false;                               // put back once things are on again
+    if (this.d.stopped()) return this.hold(c, late, "everything is stopped", "Its branch still holds the lane's commit: turning things back on puts it back.");
     const said = await lanePush(this.d, c.repo, c.head, `refs/heads/${c.branch}`, c.candidate);
     return said !== null && !late ? this.wait(c, false, said)
       : this.end(c, "handed back", { branchNow: said === null ? "is back at the reviewed head" : `still holds the lane's candidate (${said})` });
@@ -185,12 +248,29 @@ export class Lane {
   private back(c: Change, why: string, stopped?: boolean): boolean {
     return c.candidate ? this.to(c, "returning", { why, stopped }) : this.end(c, "handed back", { why, stopped });
   }
-  // Told before it is kept: a crash between the two tells it twice, never not at all.
+  // It can't end yet: past its time, told once a day while it lasts.
+  private hold(c: Change, late: boolean, why: string, wayOut: string): boolean {
+    const now = this.d.now();
+    if (!late || now - Math.max(c.toldAt ?? 0, this.heldAt) < DAY) return this.wait(c, false, why);
+    const owed = `The lane is held on pull request ${c.pr}, and nothing behind it can land: ${why}. ${wayOut}`;
+    try { this.keep({ ...c, waits: why, toldAt: now, owed }); }
+    catch { this.d.tell(owed); this.heldAt = now; }                   // its record can't be written: told all the same
+    return false;
+  }
+  private unread(c: Change, late: boolean): boolean {
+    return this.hold(c, late, `${UNREAD}, so whether it landed can't be told`, "It goes on once GitHub answers; if GitHub is up, a laptop session has to look at the link's network and deploy key.");
+  }
   private end(c: Change, state: "complete" | "handed back", more: Partial<Change>): boolean {
     const x = { ...c, ...more };
-    this.d.tell(state === "complete" ? `Pull request ${c.pr} landed in main through the lane (${c.tags!.join(", ") || "no version step"}). Nothing was installed.${x.untagged ? ` Its version tag didn't go: ${x.untagged}.` : ""}`
-      : `The lane handed pull request ${c.pr} back, and nothing of it landed: ${x.why}.${x.branchNow ? ` Its branch ${x.branchNow}.` : ""}`);
-    return this.to(c, state, more);
+    return this.to(c, state, { ...more, owed: state === "complete" ? `Pull request ${c.pr} landed in main through the lane (${c.tags!.join(", ") || "no version step"}). Nothing was installed.${x.untagged ? ` Its version tag didn't go yet: ${x.untagged}.` : ""}`
+      : `The lane handed pull request ${c.pr} back, and nothing of it landed: ${x.why}.${x.branchNow ? ` Its branch ${x.branchNow}.` : ""}` });
+  }
+  // Kept as owed, told, then struck off: one that didn't go is tried again, and a crash between tells it twice.
+  private say(): void {
+    for (const c of this.changes() ?? []) if (c.owed) {
+      if (this.said !== c.owed) this.d.tell(c.owed);
+      this.said = c.owed; this.keep({ ...c, owed: undefined }); this.said = "";
+    }
   }
   private to(c: Change, state: Change["state"], more: Partial<Change> = {}): boolean {
     this.keep({ ...c, waits: undefined, ...more, state, at: this.d.now() });

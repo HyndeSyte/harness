@@ -324,8 +324,9 @@ shallow clone.
 (`LANE_ON` is `false`) and nothing makes one yet: every change lands on his Ship tap as above. It makes the
 candidate (the reviewed head, `main` merged in if it is behind, the stamp), pushes it to the pull request's
 own branch, waits for its checks, reads everything again, moves `main` to exactly that commit and pushes its
-version tags. Each step is first written to `/data/link/lane.jsonl`, and only that record says what is its
-candidate. A change ends as landed, or handed back with the reason. It installs nothing.
+version tags. Only its record, `/data/link/lane.jsonl`, says what is its candidate. A change ends as landed,
+or handed back with the reason; one whose push to `main` finishes after that is recorded as landed after
+all. What can't end (GitHub unreadable, Stop on) is told once a day. It installs nothing.
 
 Before it goes on, besides the two points above: the link must run it and put tapped changes in line, no
 change may land while an earlier one's install is open, and a scratch pull request must show that a push

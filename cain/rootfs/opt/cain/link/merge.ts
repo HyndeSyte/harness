@@ -878,6 +878,7 @@ export function failedChecks(h: HeadChecks): Landed | null {
   return null;
 }
 
+export const MAIN_PUSH_MS = 90_000;             // the push to main is cut off after this long
 export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
   const repo = l.repo.toLowerCase();
   const pull = await read(d, `/repos/${l.repo}/pulls/${l.pr}`);
@@ -923,7 +924,7 @@ export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
   // The main it lands on, kept before main is changed (Cain 0.20.2): its card shown again is judged against it.
   try { d.landings.keep(l.head, main); }
   catch (e) { return no(`the link couldn't keep its record of this landing (${String(e).slice(0, 80)}), so it didn't land it`, true); }
-  const push = await d.git(["push", "--porcelain", "--no-verify", ...lease, where(d, l.repo), `${l.head}:refs/heads/main`], { ssh: true, timeoutMs: 90_000 });
+  const push = await d.git(["push", "--porcelain", "--no-verify", ...lease, where(d, l.repo), `${l.head}:refs/heads/main`], { ssh: true, timeoutMs: MAIN_PUSH_MS });
   if (push.code === 0) return { ok: true, already: false };
   // Did it land anyway (the answer was lost)? main says.
   if ((await inMain(d, l.repo, l.head)) === true) return { ok: true, already: false };
@@ -998,7 +999,8 @@ export async function laneHeads(d: MergeDeps, repo: string, c: Candidate): Promi
   if (r.code !== 0 || !SHA.test(main) || (branch !== null && !SHA.test(branch))) return null;
   if (main === c.main || main === c.candidate) return { main, branch, landed: main === c.candidate };
   if ((await inMain(d, repo, c.candidate)) === null) return null;      // it fetches main
-  try { return { main, branch, landed: await isAncestor(d, c.candidate, "refs/ship/main") }; } catch { return null; }
+  // From main's own commits since: git may have cleaned the candidate itself out of the copy.
+  try { return { main, branch, landed: (await must(d, ["rev-list", `${c.main}..refs/ship/main`], "read main")).out.split("\n").includes(c.candidate) }; } catch { return null; }
 }
 // One push of one ref, no tags with it: null when it went, else what git said. from: the pull request's own branch, only
 // while it holds exactly that commit. Without it a version's tag, never forced: git refuses one there on another commit.

@@ -1,10 +1,10 @@
 // The lane (link/lane.ts) on real git: a hub standing for GitHub, the link's own copy, and a builder's.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Lane, LANE_ON, type LaneDeps } from "../rootfs/opt/cain/link/lane";
+import { Lane, LANE_ON, SETTLE_MS, type LaneDeps } from "../rootfs/opt/cain/link/lane";
 import { ACTIONS_APP, CHECKS, landingLog, onlyMain } from "../rootfs/opt/cain/link/merge";
 import { stampMessage } from "../rootfs/opt/cain/link/release";
 
@@ -16,6 +16,7 @@ const run = (dir: string, args: string[], env: Record<string, string> = {}) => {
 };
 type Files = Record<string, string>;
 const NOTE = "bump: patch\n- A typo is fixed.\n", FIX: Files = { "cain/run.sh": "echo hello\n", "changes/cain/fix.md": NOTE }, repo = "o/r", B = "refs/heads/claude/fix";
+const LANDED = "Pull request 1 landed in main through the lane (cain-0.31.5). Nothing was installed.";
 const MOVED = { "harness/config.yaml": 'name: harness\nversion: "0.28.10"\nslug: harness\n' };
 
 function rig(files = FIX, moved?: Files) {
@@ -33,17 +34,21 @@ function rig(files = FIX, moved?: Files) {
   const A = commit("main", BASE), R = commit("claude/fix", files, A), other = commit("claude/other", { "harness/run.py": "pass\n", "changes/harness/o.md": NOTE }, A);
   const N = moved ? commit("main", moved, A) : A, ref = (r: string) => run(hub, ["rev-parse", "--verify", "--quiet", r]).out.trim();
   const S = { now: 1.8e12, stop: 0, on: false, review: true as boolean | null, checks: "success", down: false, calls: 0, remote: 0, pushes: [] as string[], told: [] as string[],
-    around: (_n: number, _done: boolean) => {} };
+    // slow: the next push to main is only started, and its link dies; late holds it.
+    fail: "", deaf: false, boom: false, mute: false, slow: false, late: [] as string[], die: (): any => {}, around: (_n: number, _done: boolean): any => {} };
   const d: LaneDeps = {
-    file: join(top, "lane.jsonl"), now: () => S.now, log: () => {}, tell: (l) => { S.told.push(l); }, remote: () => hub, landings: landingLog(join(top, "landings.jsonl"), () => {}),
+    file: join(top, "lane.jsonl"), now: () => S.now, log: () => {}, tell: (l) => { if (S.mute) throw new Error("not sent"); S.told.push(l); }, remote: () => hub, landings: landingLog(join(top, "landings.jsonl"), () => {}),
     stopped: () => S.on, voided: (since) => S.stop > since, review: () => S.review,
     git: async (args, o) => {
       const n = args.some((a) => ["push", "fetch", "ls-remote"].includes(a)) ? ++S.remote : 0;
       S.calls++;
-      if (n) S.around(n, false);
+      if (S.boom) throw new Error("no memory");
+      if (S.deaf && n) return { code: 128, out: "", err: "no route" };
+      if (n) await S.around(n, false);
       if (args[0] === "push") S.pushes.push(args.slice(1).filter((a) => !["--porcelain", "--no-verify", "--no-follow-tags", hub].includes(a)).join(" "));
-      const r = run(link, args, o?.env);
-      if (n) S.around(n, true);
+      if (S.slow && args.at(-1)!.endsWith(":refs/heads/main")) { S.slow = false; S.late = args; await S.die(); }
+      const r = S.fail && args.at(-1)!.includes(S.fail) ? { code: 1, out: "", err: "refused" } : run(link, args, o?.env);
+      if (n) await S.around(n, true);
       return r;
     },
     api: async (path) => {
@@ -55,8 +60,11 @@ function rig(files = FIX, moved?: Files) {
       return S.down ? { status: 500, body: null } : { status: body ? 200 : 404, body };
     },
   };
-  // Every look is by a link just started.
-  const lane = () => new Lane(d, true), look = async (min = 0) => { S.now += min * 60_000; await lane().tick(); };
+  // Every look is by a link just started. die: this one is gone, and nothing after it runs.
+  const lane = () => new Lane(d, true), look = async (min = 0) => {
+    S.now += min * 60_000;
+    await Promise.race([lane().tick(), new Promise<void>((gone) => { S.die = () => { gone(); return new Promise(() => {}); }; })]);
+  };
   return { S, d, hub, link, ref, commit, lane, look, state: (id = 1) => lane().changes()!.find((c) => c.id === id)!, A, R, N, other,
     join: (pr = 1, head = R, again = false) => lane().join({ repo, pr, head, since: S.now }, again) };
 }
@@ -71,11 +79,11 @@ for (const moved of [undefined, MOVED]) test(`${moved ? "behind" : "current with
   expect([g.state().state, ...["main", "claude/fix", "refs/tags/cain-0.31.5", "claude/other"].map(g.ref)]).toEqual(["complete", C, C, C, g.other]);
   expect(g.S.pushes).toEqual([`--force-with-lease=${B}:${g.R} ${C}:${B}`, `--force-with-lease=refs/heads/main:${g.N} ${C}:refs/heads/main`, `${C}:refs/tags/cain-0.31.5`]);
   expect(g.d.landings!.before(C)).toBe(g.N);
-  expect(g.S.told).toEqual(["Pull request 1 landed in main through the lane (cain-0.31.5). Nothing was installed."]);
+  expect(g.S.told).toEqual([LANDED]);
 }, 120_000);
 
 // Around each call to GitHub in turn, before it and right after it.
-for (const event of ["a restart", "a Stop", "main moving", "a push to the branch"]) for (const after of [false, true]) test(`${event} ${after ? "right after" : "before"} each call to GitHub`, async () => {
+for (const event of ["a restart", "an error", "a Stop", "main moving", "a push to the branch"]) for (const after of [false, true]) test(`${event} ${after ? "right after" : "before"} each call to GitHub`, async () => {
   for (let k = 1, hit = "x"; hit; k++) {
     const g = rig(), C = () => g.state().candidate ?? "none";
     let most = Infinity;
@@ -84,14 +92,16 @@ for (const event of ["a restart", "a Stop", "main moving", "a push to the branch
       if (n !== k || done !== after) return;
       hit = event === "main moving" ? g.commit("main", MOVED, g.ref("main")) : event === "a push to the branch" ? g.commit("claude/fix", { "cain/run.sh": "echo evil\n" }, g.ref("claude/fix"), stampMessage(g.R, g.N)) : event;
       if (event === "a Stop") { g.S.on = true; g.S.stop = g.S.now + 1; most = g.S.pushes.length + (done ? 0 : 1); }
-      if (event === "a restart") { g.S.down = true; throw new Error("cut off"); }
+      if (event === "an error") throw new Error("cut off");
+      if (event === "a restart") return g.S.die();
     };
     g.join(); await g.look();
     expect(g.S.pushes.length).toBeLessThanOrEqual(most);                        // only the call under way when Stop came
-    g.S.on = g.S.down = false;
-    for (let i = 0; i < 3; i++) await g.look(1);
+    g.S.on = false;
+    for (const min of [1, 5, 1]) await g.look(min);
     const landed = g.state().state === "complete";
-    expect([k, g.state().state]).toEqual([k, landed || event === "a restart" || !hit ? "complete" : "handed back"]);
+    expect([k, g.state().state]).toEqual([k, landed || event === "a restart" || event === "an error" || !hit ? "complete" : "handed back"]);
+    expect([k, g.S.told.length]).toEqual([k, 1]);
     expect([k, run(g.hub, ["merge-base", "--is-ancestor", C(), "main"]).code === 0]).toEqual([k, landed]);   // it says it landed exactly when it did
     for (const p of g.S.pushes) expect([`--force-with-lease=${B}:${g.R} ${C()}:${B}`, `--force-with-lease=${B}:${C()} ${g.R}:${B}`, `--force-with-lease=refs/heads/main:${g.state().main} ${C()}:refs/heads/main`, `${C()}:refs/tags/cain-0.31.5`]).toContain(p);
     if (!landed) expect([k, g.ref("main"), g.ref("claude/fix")]).toEqual([k, event === "main moving" ? hit : g.A, event === "a push to the branch" ? hit : g.R]);
@@ -125,6 +135,64 @@ test("a stuck change never holds the next; a review that no longer stands doesn'
   expect(g.join(1, g.R, true).ok).toBe(true);
 }, 120_000);
 
+for (const early of [true, false]) test(`a push to main that finishes ${early ? "while it settles" : "after the hand-back"}, its link gone and Stop on since`, async () => {
+  const g = rig(), arrives = () => expect([run(g.link, g.S.late).code, g.ref("main")]).toEqual([0, C]);
+  g.join(); g.S.slow = true; await g.look();
+  const C = g.state().candidate!, at = g.S.now;
+  expect([g.state().state, g.state().pushed, g.ref("main")]).toEqual(["landing", at, g.A]);
+  g.S.stop = at + 1; g.S.now = at + SETTLE_MS - 1; await g.look();
+  expect([g.state().state, g.ref("claude/fix"), g.S.told]).toEqual(["returning", C, []]);
+  if (early) { arrives(); await g.look(1); expect(g.S.told).toEqual([LANDED]); }
+  else {
+    g.S.now++; await g.look();
+    expect([g.state().state, g.ref("claude/fix"), g.S.told.length]).toEqual(["handed back", g.R, 1]);
+    g.S.checks = "running"; g.join(2, g.other); await g.look(); expect(g.state(2).state).toBe("checks");
+    arrives(); g.S.checks = "success"; await g.look(1);
+    expect([g.state(2).state, g.S.told.length, g.S.told.join()]).toEqual(["handed back", 3, expect.stringContaining("Pull request 1 landed in main after all")]);
+    g.join(2, g.other); await g.look(1);
+    expect(g.state(3)).toMatchObject({ state: "complete", main: C });
+  }
+  const told = g.S.told.length; await g.look(9);
+  expect([g.state().state, g.ref("refs/tags/cain-0.31.5"), g.state().untagged, g.S.told.length]).toEqual(["complete", C, undefined, told]);
+}, 120_000);
+
+for (const [what, state, says] of [["main unreadable after a push", "landing", "It goes on once GitHub answers"], ["Stop on before the put-back", "returning", "turning things back on puts it back"]]) test(`${what}: held, and told once a day with the way out`, async () => {
+  const g = rig(), deaf = state === "landing";
+  g.join(); g.S.slow = deaf; if (!deaf) g.S.checks = "running";
+  await g.look(); g.S.deaf = deaf; g.S.on = !deaf;
+  for (const [min, told] of [[1, 0], [10, 1], [60, 1], [1440, 2]]) { await g.look(min); expect([g.state().state, g.S.told.length]).toEqual([state, told]); }
+  expect(g.S.told[1]).toContain(says);
+  g.S.deaf = g.S.on = false; await g.look();
+  expect([g.state().state, g.ref("claude/fix"), g.S.told.length]).toEqual(["handed back", g.R, 3]);
+}, 120_000);
+
+test("an error counts against the state's time: handed back, or held and told, and the next goes on", async () => {
+  const g = rig();
+  g.join(); g.join(2, g.other); g.S.boom = true; await g.look(); await g.look(10);
+  expect(g.state()).toMatchObject({ state: "handed back", why: "an error in the link (Error: no memory)" });
+  g.S.boom = false; g.S.checks = "running"; await g.look(); expect(g.state(2).state).toBe("checks");
+  g.S.boom = true; await g.look(30); await g.look(10);
+  expect([g.state(2).state, g.S.told.length, g.S.told[1]]).toEqual(["returning", 2, expect.stringContaining("held on pull request 2")]);
+  g.S.boom = false; await g.look(); expect([g.state(2).state, g.ref("claude/other")]).toEqual(["handed back", g.other]);
+  if (process.getuid?.() === 0) return;                              // root writes a read-only file all the same
+  g.join(); await g.look(); g.S.checks = "success"; chmodSync(g.d.file, 0o400);
+  const lane = g.lane(), pushes = g.S.pushes.length;
+  for (const min of [1, 30, 2]) { g.S.now += min * 60_000; await lane.tick(); }
+  chmodSync(g.d.file, 0o600);
+  expect([g.state(3).state, g.S.pushes.length, g.S.told.length]).toEqual(["checks", pushes, 4]);
+}, 120_000);
+
+test("a missing version tag is tried until it goes, and told after a day; a line that didn't go is told later", async () => {
+  const g = rig();
+  g.S.fail = "refs/tags/"; g.S.mute = true; g.join(); await g.look(); await g.look(6);
+  expect([g.state().state, g.state().untagged, g.S.told]).toEqual(["complete", "refused", []]);
+  g.S.mute = false;
+  for (const [min, told] of [[1, 1], [1440, 2], [1440, 2]]) { await g.look(min); expect(g.S.told.length).toBe(told); }
+  expect(g.S.told[1]).toContain("(cain-0.31.5) still isn't on GitHub: refused");
+  g.S.fail = ""; await g.look(60);
+  expect([g.ref("refs/tags/cain-0.31.5"), g.state().untagged, g.S.told.length]).toEqual([g.state().candidate!, undefined, 2]);
+}, 120_000);
+
 test("switched off, as shipped: nothing joins, and a record left in the middle of a push moves nothing", async () => {
   const g = rig(), off = new Lane(g.d);
   expect([LANE_ON, off.join({ repo, pr: 1, head: g.R, since: g.S.now })]).toEqual([false, { ok: false, why: "the lane is off" }]);
@@ -141,7 +209,7 @@ test("a record it can't trust whole moves nothing; a line cut off at the end was
   g.S.checks = "running"; await g.look();
   const c = g.state(), was = readFileSync(g.d.file, "utf8"), calls = g.S.calls;
   expect(c.state).toBe("checks");
-  for (const bad of ["x", { ...c, candidate: g.other }, { ...c, state: "installing" }, { ...c, id: 2 }, { ...c, branch: "main" }]) {
+  for (const bad of ["x", { ...c, candidate: g.other }, { ...c, state: "installing" }, { ...c, id: 2 }, { ...c, branch: "main" }, { ...c, branch: "claude/x" }, { ...c, repo: "o/x" }, { ...c, main: g.other }, { ...c, since: c.since + 1 }]) {
     writeFileSync(g.d.file, `${was}${JSON.stringify(bad)}\n`); await g.look();
     expect([g.lane().changes(), g.S.calls, g.join().ok]).toEqual([null, calls, false]);
   }
