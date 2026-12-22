@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { LIMITS, TermsUnreadable, loadTerms, normalizeText, privacyCheck, type TermsText } from "../rootfs/opt/cain/review/core.ts";
 
-export type PublicText = { what: string; text: string };
+export type PublicText = { what: string; text: string; plain?: string };   // plain: a signed tag's message, base64 lines out
 
 // A no-reply address ends where it ends: <name>@users.noreply.github.com.<more> isn't one.
 const NOREPLY = /(?<![A-Z0-9._%+-])(?:noreply@[A-Z0-9.-]+\.[A-Z]{2,}|[A-Z0-9._%+-]+@users\.noreply\.github\.com)(?![A-Z0-9-]|\.[A-Z0-9])/gi;
@@ -114,138 +114,109 @@ export function readTerms(file: string): TermsText {
   catch { return new TermsUnreadable("the private-terms list isn't valid UTF-8 text"); }
 }
 
-// A tag message without its signature's bytes. Only a trailing block that is exactly a known signature loses them:
-// from the last BEGIN line (as git reads one) to the message's end, either a PGP signature (armor headers, a blank
-// line, base64 of nothing but whole signature packets, an optional =checksum that must match) or an SSH signature
-// (base64 of one SSHSIG blob read to its last byte). Only the base64 and the checksum line go: a PGP block's armor
-// headers (Comment:, Version:, any) stay, checked as text. Anything else, a quoted header, a fake block, text inside
-// or after one, is checked whole; and text a signer put inside a signature (a PGP notation or signer's user id, an SSH
-// namespace or reserved field) is added to it decoded, since its base64 shows nothing.
-const ARMOR = /^-----BEGIN (PGP|SSH) SIGNATURE-----\n((?:[^\n]*\n)*?)-----END \1 SIGNATURE-----\n?$/;
-export function unsigned(message: string): string {
-  const at = message.lastIndexOf("-----BEGIN ");
-  if (at < 0 || (at > 0 && message[at - 1] !== "\n")) return message;
-  const m = ARMOR.exec(message.slice(at));
-  if (!m) return message;
-  let lines = m[2].split("\n").slice(0, -1), sum: string | undefined, headers = "";
-  if (m[1] === "PGP") {
-    const blank = lines.indexOf("");
-    if (blank < 0 || !lines.slice(0, blank).every((l) => /^[A-Za-z][A-Za-z0-9-]*: \S/.test(l))) return message;
-    headers = lines.slice(0, blank).map((l) => `${l}\n`).join("");
-    lines = lines.slice(blank + 1);
-    if (/^=[A-Za-z0-9+\/]{4}$/.test(lines.at(-1) ?? "")) sum = lines.pop()!.slice(1);
+// A tag's message as it is checked: the whole message as plain text, always, so a block that looks like a signature is
+// never left off (its shape proves nothing: made-up bytes can fill every field of a well-formed one). Beside it, the
+// base64 in each such block is decoded three ways: the block's base64 lines joined into one stream (once the lines as
+// written, once with spaces and tabs inside a line taken out), each line on its own, and each line's pieces between
+// characters base64 doesn't use. Known limit: a stray base64 letter at the start of a payload line shifts that line's
+// decoding, since only characters outside the alphabet are taken out. Each run of bytes is read as UTF-8 as it is, again
+// with bytes that aren't text as line breaks, and again as every string a length could frame (framed). That is all this reads; a block too big to read so within the caps is an error, never skipped.
+// A real signature's random bytes can match a short term by chance. Tagging again gives a new signature but the same
+// public key, so a match inside the key comes back every time: SIGNATURE_MATCH says what to do (signatureHint).
+const BLOCK = /^[ \t]*-----BEGIN [^]*?(?=[\r\n][ \t]*-----(?:BEGIN|END) |(?![^]))/gm;
+const readable = (b: Buffer) => b.toString("utf8").replace(/[\p{Cc}\uFFFD]+/gu, "\n");
+export const SIGNATURE_MATCH = "A match only in a signature block's base64 or what it decodes to can be chance in its random bytes: tag again. If the same line comes back, it is in the public key or in text the signer set: use another key, take that text out, or don't sign the tag.";
+const B64 = /^[A-Za-z0-9+\/=_-]+$/;   // the url-safe alphabet too
+export function tagMessage(message: string, id = "the tag", used?: { work: number; size: number }): PublicText[] | { error: string } {
+  const blocks = [...message.matchAll(BLOCK)].map((m) => m[0]);
+  const tooBig = { error: `${id}: its message holds a signature block too big to check; sign it with a plain signature, or not at all` };
+  if (blocks.reduce((n, x) => n + x.length, 0) > LIMITS.body) return tooBig;
+  const pieces = new Set<string>();
+  for (const x of blocks) {   // each block joined on its own, its lines as written and without inner spaces and tabs
+    const written = x.split(/[\r\n]+/).slice(1).map((l) => l.trim()), lines = written.map((l) => l.replace(/[ \t]+/g, ""));
+    for (const ls of [written, lines]) for (const p of ls.filter((l) => B64.test(l)).join("").split(/=+/)) pieces.add(p);
+    for (const l of lines) for (const p of [...l.split(/=+/).map((p) => p.replace(/[^A-Za-z0-9+\/_-]+/g, "")), ...(l.match(/[A-Za-z0-9+\/_-]+/g) ?? [])]) pieces.add(p);
   }
-  const b64 = lines.join("");
-  if (!lines.every((l) => /^[A-Za-z0-9+\/=]+$/.test(l)) || !/^[A-Za-z0-9+\/]+={0,2}$/.test(b64)) return message;
-  const bytes = Buffer.from(b64, "base64");
-  if (bytes.toString("base64") !== b64) return message;
-  const said: string[] = [];
-  const ok = m[1] === "SSH" ? isSshSig(bytes, said) : isPgpSigs(bytes, said) && (sum === undefined || Buffer.from(sum, "base64").readUIntBE(0, 3) === crc24(bytes));
-  return ok ? message.slice(0, at) + headers : message + said.map((t) => `${t}\n`).join("");
+  const runs = [...pieces].filter(Boolean).map((r) => Buffer.from(r, "base64"));
+  const strings = framed(runs, used);
+  if (!strings) return tooBig;
+  // Each text gets its own name (pushTexts takes a name once), in texts short enough to be checked.
+  const texts = [message], names = ["its message"];
+  const plain = message.replace(BLOCK, (x) => x.replace(/^[ \t]*[A-Za-z0-9+\/=_-]+[ \t]*$/gm, ""));
+  const pack = (all: string[], name: string, sep: string, numbered: boolean) => {
+    for (let i = 0, n = 1; i < all.length; n++) {
+      let t = "";
+      while (i < all.length && (!t || t.length + all[i].length < LIMITS.body / 2)) t += `${all[i++]}${sep}`;
+      texts.push(t); names.push(numbered || n > 1 ? `${name} (${n})` : name);
+    }
+  };
+  pack(runs.map(readable), "its signature block decoded", "\n", false);
+  pack(runs.map((r) => r.toString("utf8")), "its signature block decoded, control bytes kept", "\n", false);
+  pack(strings, "its signature block's fields", "\n|\n", true);
+  return texts.map((text, i) => ({ what: `${id}, ${names[i]}`, text, ...(i || !blocks.length ? {} : { plain }) })).filter((p) => p.text);
 }
-// SSHSIG: magic, version 1, five length-prefixed fields (public key, namespace, reserved, hash, signature), with
-// git's namespace and nothing in the reserved field: anything else could carry text, so the block is checked whole.
-// The namespace and reserved field are added decoded whenever the block stays, even when the fields after them are cut.
-function isSshSig(b: Buffer, said: string[]): boolean {
-  if (b.length < 10 || b.toString("latin1", 0, 6) !== "SSHSIG" || b.readUInt32BE(6) !== 1) return false;
-  let i = 10;
-  const fields: Buffer[] = [];
-  while (fields.length < 5 && i + 4 <= b.length && i + 4 + b.readUInt32BE(i) <= b.length) {
-    const n = b.readUInt32BE(i);
-    fields.push(b.subarray(i + 4, i + 4 + n)); i += 4 + n;
-  }
-  if (fields.length === 5 && i === b.length && fields[1].toString("latin1") === "git" && fields[2].length === 0) return true;
-  said.push(...fields.slice(1, 3).map((f) => f.toString("utf8")));
-  return false;
+// Whether a refusal gets SIGNATURE_MATCH: some list line or rule is hit in a tag's message or decoded block and not in
+// that message with its blocks' base64 lines blanked out (a plain-text hit, an armor header's included, is no chance).
+// A message given without that blanked text (parts that don't hold it) counts as plain text whole.
+export function signatureHint(found: string[], parts: PublicText[] = [], terms: TermsText = ""): boolean {
+  const at = (f: string) => /^(.*?), its (message|signature block[^:]*): (.*)$/.exec(f);
+  const signed = parts.filter((p) => p.plain !== undefined), ids = new Set(signed.map((p) => at(`${p.what}: `)?.[1]));
+  const key = (m: RegExpExecArray | null) => (m ? `${m[1]}\0${m[3]}` : "");
+  const plain = new Set([...checkPublicText(signed.map((p) => ({ what: p.what, text: p.plain! })), terms).map(at),
+    ...found.map(at).filter((m) => m?.[2] === "message" && !ids.has(m[1]))].map(key));
+  return found.map(at).some((m) => m && !plain.has(key(m)));
 }
-// A version 4 signature packet's body read to its last byte: its subpacket areas whole, a creation time among the
-// hashed ones, and the signature's own numbers in the shape its algorithm gives. Every subpacket, hashed or not, must
-// be one of the plain kinds below at its own size; any other (a notation, a signer's user id, a policy URI, a
-// preferred keyserver, a regular expression, a revocation reason, an embedded signature, an experimental or unknown
-// kind) could carry text a signer chose: then it isn't left off, and its data is added decoded. A version 5 or 6
-// signature, or one by an algorithm not listed, is never left off either. Every subpacket that can be read is decoded,
-// whatever else fails: both areas of a version 4, 5 or 6 signature, the second even when the first's subpackets break.
-const SIG_SHAPE: Record<number, number[] | number> = { 1: [1], 3: [1], 17: [2], 19: [2], 22: [2], 27: 64, 28: 114 };
-// Subpacket kind: the data sizes it may have. Creation and expiry times, exportable, trust level, revocable, key
-// expiry, revocation key, issuer key id, primary user id, key flags, keyserver and feature flags, issuer and intended
-// recipient fingerprints (version 4 or 6 keys).
-const PLAIN_SUBPACKET: Record<number, number[]> = { 2: [4], 3: [4], 4: [1], 5: [2], 7: [1], 9: [4], 12: [22, 34], 16: [8], 23: [1], 25: [1],
-  27: [1, 2], 30: [1], 33: [21, 33], 35: [21, 33] };
-function isPgpSig(b: Buffer, said: string[]): boolean {
-  const width = b[0] === 4 ? 2 : b[0] === 5 || b[0] === 6 ? 4 : 0;   // an area's length field: 4 bytes from version 5
-  if (!width) return false;
-  const shape = SIG_SHAPE[b[2]];
-  let i = 4, created = false, ok = b[0] === 4 && shape !== undefined;
-  for (const hashed of [true, false]) {
-    if (i + width > b.length) return false;
-    const end = i + width + b.readUIntBE(i, width);
-    if (end > b.length) return false;
-    for (i += width; i < end;) {
-      const o = b[i++];
-      let len = 0;
-      if (o < 192) len = o;
-      else if (o < 255) { if (i < end) len = ((o - 192) << 8) + b[i++] + 192; }
-      else if (i + 4 <= end) { len = b.readUInt32BE(i); i += 4; }
-      if (len < 1 || i + len > end) { ok = false; break; }
-      const type = b[i] & 0x7f;
-      if (!PLAIN_SUBPACKET[type]?.includes(len - 1)) {
-        ok = false;
-        const d = b.subarray(i + 1, i + len), n = d.length >= 8 ? d.readUInt16BE(4) : -1, v = d.length >= 8 ? d.readUInt16BE(6) : -1;
-        said.push(type === 20 && 8 + n + v === d.length ? `${d.toString("utf8", 8, 8 + n)} ${d.toString("utf8", 8 + n)}` : d.toString("utf8"));
+// Every string the bytes could frame, whatever the format: at every offset, a length of 1, 2 or 4 bytes (big-endian),
+// OpenPGP's own two-byte length, or a notation's two lengths with its name then its value; and, as OpenPGP counts a
+// type byte in a length, each string less its first byte. Of each, the text at its start and at its end (what is between
+// has breaks on both sides in the whole decoded text), and a string with a control byte in it also whole, whatever its
+// length, its control bytes kept, so a term split by a tab is read as it was. Null when that is too much to read (the
+// caps: CAPS). used, when given, gets the work and size it took.
+export const CAPS = { work: 8_000_000, size: 1_000_000 };
+function framed(runs: Buffer[], used?: { work: number; size: number }): string[] | null {
+  const out = new Set<string>();
+  let work = 0, size = 0;
+  for (const b of runs) {
+    const len = b.length, control = (i: number) => b[i] < 32 || b[i] === 127;
+    const to = new Int32Array(len + 1).fill(len), from = new Int32Array(len + 1);   // the ends of the run of text at i
+    for (let i = len - 1; i >= 0; i--) to[i] = control(i) ? i : to[i + 1];
+    for (let i = 1; i <= len; i++) from[i] = control(i - 1) ? i : from[i - 1];
+    const add = (at: number, n: number) => {
+      const end = at + n;
+      if (n < 2 || end > len) return;
+      if (to[at] < end) { const w = b.toString("utf8", at, end); work += n; if (!out.has(w)) { out.add(w); size += w.length; } }
+      const first = b.subarray(at, Math.min(end, to[at])), last = b.subarray(Math.max(at, from[end]), end);
+      work += first.length + last.length;
+      for (const t of [readable(first).split("\n")[0], readable(last).split("\n").at(-1)!]) if (t.length > 1 && !out.has(t)) { out.add(t); size += t.length; }
+    };
+    const both = (at: number, n: number) => { add(at, n); add(at + 1, n - 1); };
+    // A notation's name and value also as one text with a space between, so a term of two words split over them is seen.
+    const pair = (at: number, n: number, v: number) => {
+      const mid = at + n, a = b.subarray(Math.max(at, from[mid]), mid), z = b.subarray(mid, Math.min(mid + v, to[mid]));
+      if (!a.length || !z.length) return;
+      const t = `${readable(a).split("\n").at(-1)} ${readable(z).split("\n")[0]}`;
+      work += a.length + z.length;
+      if (t.length > 2 && !out.has(t)) { out.add(t); size += t.length; }
+    };
+    for (let i = 0; i < len; i++) {
+      both(i + 1, b[i]);
+      if (i + 2 <= len) {
+        both(i + 2, b.readUInt16BE(i));
+        if (b[i] >= 192 && b[i] < 255) both(i + 2, ((b[i] - 192) << 8) + b[i + 1] + 192);
       }
-      if (type === 2 && hashed && len === 5) created = true;
-      i += len;
+      if (i + 4 <= len) {
+        both(i + 4, b.readUInt32BE(i));
+        const n = b.readUInt16BE(i), v = b.readUInt16BE(i + 2);
+        if (i + 4 + n + v <= len) { add(i + 4, n); add(i + 4 + n, v); pair(i + 4, n, v); }
+      }
+      if (used) Object.assign(used, { work, size });
+      if (work > CAPS.work || size > CAPS.size) return null;
     }
-    i = end;
   }
-  if (!ok || !created || i + 2 > b.length) return false;
-  i += 2;   // the hash's first two bytes
-  if (typeof shape === "number") return i + shape === b.length;
-  for (let n = 0; n < shape[0]; n++) {
-    if (i + 2 > b.length) return false;
-    const bits = b.readUInt16BE(i);
-    i += 2 + Math.ceil(bits / 8);
-    if (bits === 0 || i > b.length) return false;
-  }
-  return i === b.length;
-}
-// OpenPGP packets, every one a signature (tag 2) of definite length that isPgpSig reads whole. Every packet that can
-// be framed is read, whatever the ones before it were: a signature's subpackets, and any other packet (a user id, a
-// literal) whole, are added decoded.
-function isPgpSigs(b: Buffer, said: string[]): boolean {
-  let i = 0, ok = b.length > 0;
-  while (i < b.length) {
-    const h = b[i++];
-    let tag: number, len: number;
-    if (!(h & 0x80)) return false;
-    if (h & 0x40) {
-      tag = h & 0x3f;
-      const o = b[i++];
-      if (o === undefined || (o >= 224 && o < 255)) return false;
-      if (o < 192) len = o;
-      else if (o < 224) { if (i >= b.length) return false; len = ((o - 192) << 8) + b[i++] + 192; }
-      else { if (i + 4 > b.length) return false; len = b.readUInt32BE(i); i += 4; }
-    } else {
-      tag = (h >> 2) & 0xf;
-      const n = [1, 2, 4][h & 3];
-      if (!n || i + n > b.length) return false;
-      len = b.readUIntBE(i, n); i += n;
-    }
-    if (i + len > b.length) return false;
-    const body = b.subarray(i, i + len);
-    if (tag !== 2) { ok = false; said.push(body.toString("utf8")); }
-    else if (!isPgpSig(body, said)) ok = false;
-    i += len;
-  }
-  return ok;
-}
-function crc24(b: Buffer): number {
-  let c = 0xb704ce;
-  for (const x of b) { c ^= x << 16; for (let k = 0; k < 8; k++) { c <<= 1; if (c & 0x1000000) c ^= 0x1864cfb; } }
-  return c & 0xffffff;
+  return [...out];
 }
 
-// An annotated tag's name, tagger and message (unsigned), and those of any tag it points to in turn.
+// An annotated tag's name, tagger and message, and those of any tag it points to in turn.
 export function tagTexts(cwd: string, sha: string): PublicText[] | { error: string } {
   const out: PublicText[] = [];
   for (let obj = sha, depth = 0; depth < 10; depth++) {
@@ -258,9 +229,10 @@ export function tagTexts(cwd: string, sha: string): PublicText[] | { error: stri
     const head = (cut < 0 ? text : text.slice(0, cut)).split("\n"), body = cut < 0 ? "" : text.slice(cut + 2);
     const field = (k: string) => head.find((l) => l.startsWith(`${k} `))?.slice(k.length + 1) ?? "";
     const id = `tag ${obj.slice(0, 10)}`;
+    const said = tagMessage(body, id);
+    if ("error" in said) return said;
     out.push({ what: `${id}, its name`, text: field("tag") },
-      { what: `${id}, its tagger`, text: field("tagger").replace(/\s+\d+\s+[+-]\d{4}$/, "") },
-      { what: `${id}, its message`, text: unsigned(body) });
+      { what: `${id}, its tagger`, text: field("tagger").replace(/\s+\d+\s+[+-]\d{4}$/, "") }, ...said);
     obj = field("object");
     if (!/^[0-9a-f]{40,64}$/.test(obj)) return out;
   }
