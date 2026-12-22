@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from harness import caldav, sync_read
+from harness import caldav, family_copy, sync_read
 from harness.calendar_change import Part
 from harness.sync_store import ACTIVE, MODE, OFF, OwnedRow, SyncStore
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401
@@ -173,6 +173,96 @@ def test_nothing_is_promised_for_a_write_refused_or_a_sync_that_is_off(r):
     SyncStore(r.ledger).set_mode(OFF)
     r.tell(move("family", "Oil change"))
     assert "Moved" in r.texts()[-1] and "follow" not in r.texts()[-1]
+
+
+@pytest.mark.parametrize("title", [COPY, "Dr Reed"])
+def test_with_the_sync_off_he_is_told_the_copy_stays(r, title):
+    path = copied(r, on_gmail(r))
+    SyncStore(r.ledger).set_mode(OFF)
+    before = r.icloud.events[path]
+    r.tell(move("family", title))
+    assert r.gmail.events[EVENT]["start"]["dateTime"].startswith("2026-12-01T16:00") and r.icloud.events[path] == before
+    assert f"\u201c{COPY}\u201d on Family stays as it is while the calendar sync is off." in r.texts()[-1]
+    r.gmail.events.clear()
+    r.tell(move("family", COPY, hour=17))
+    assert "copy won't change by itself while the calendar sync is off" in r.texts()[-1]
+    assert "follows" not in r.texts()[-1] and r.icloud.events[path] == before
+
+
+def test_a_lone_blocks_refusal_promises_nothing_with_the_sync_off(r):
+    on_gmail(r, "hs" + "a1" * 16, title="Oil change",
+             extendedProperties={"private": {"harness": "onesync", "sync_key": "attend|family|x||"}})
+    for mode, said in ((ACTIVE, "the block follows"), (OFF, "block won't change by itself while the calendar sync is off")):
+        SyncStore(r.ledger).set_mode(mode)
+        r.tell(move("gmail", "Oil change"))
+        assert said in r.texts()[-1] and r.gmail.log == []
+
+
+def test_an_old_copiers_copy_with_no_record_left_is_never_changed_itself(r):
+    src = on_gmail(r)
+    [g] = [f for f in r.cc._read("gmail", [at(1).date()])[0] if f.series == EVENT]
+    for uid, known in ((family_copy._uid(r.cc._copy_key(g)), True), ("hx-" + "c3" * 16, False)):
+        path = f"{FAMILY_PATH}{uid}.ics"
+        r.icloud.seed(path, caldav.build_copy_ics(uid, COPY, at(14), at(15), r.ledger.now()))
+        r.tell(move("family", COPY))
+        assert family_writes(r) == [] and path in r.icloud.events
+        assert r.gmail.events[EVENT]["start"]["dateTime"].startswith("2026-12-01T16:00" if known else "2026-12-01T14:00")
+        assert known or "copy of a Gmail event" in r.texts()[-1]
+        del r.icloud.events[path]
+        r.gmail.events[EVENT].update(src and {"start": {"dateTime": at(14).isoformat()}, "end": {"dateTime": at(15).isoformat()}})
+
+
+def test_an_event_he_asked_to_add_to_family_is_no_copy(r):
+    uid = caldav.uid_for("p1")
+    r.icloud.seed(PATH, caldav.build_ics(uid, {"title": "Picnic", "start": at(14).isoformat(), "end": at(15).isoformat()},
+                                         r.ledger.now()))
+    r.tell(move("family", "Picnic"))
+    assert family_writes(r) == [] and "copy of a Gmail event" in r.texts()[-1]         # nothing says it's his
+    r.ledger.db.execute("PRAGMA foreign_keys=OFF")
+    with r.ledger.tx() as db:
+        db.execute("INSERT INTO family_adds(proposal_id, job_id, uid, state, created_at, updated_at)"
+                   " VALUES('p1', 'j1', ?, 'done', '', '')", (uid,))
+    r.tell(move("family", "Picnic"))
+    assert family_writes(r) == ["PUT"]
+
+
+BLOCK = "Alex - Boston (out Tue 9:00 AM ZZ 101)"
+
+
+def trip(r, *flights):
+    """A stay of Dec 1 to 4 and its flights on Gmail, and the one block for them on Family."""
+    src = on_gmail(r, "stay", title="Stay at Harbor Inn", start=at(9))
+    r.gmail.events["stay"].update(start={"date": "2026-12-01"}, end={"date": "2026-12-05"})
+    for n, day in enumerate(flights):
+        on_gmail(r, f"flight{n}", at(9, day), f"Flight to {'Boston' if day == 1 else 'Fernhill'} (ZZ 10{n})")
+    uid, d = "hs-" + "a1" * 16, at(0).date()
+    path = f"{FAMILY_PATH}{uid}.ics"
+    r.icloud.seed(path, caldav.build_sync_ics(uid, f"trip|{src.key}|", BLOCK, d, d + timedelta(days=4), r.ledger.now()))
+    owned(r, src, "family", "trip", BLOCK, at(0), at(0, 5), path)
+
+
+def gone(r):
+    return [k for k, e in r.gmail.events.items() if e["status"] == "cancelled"]
+
+
+@pytest.mark.parametrize("calendar", ["family", "gmail"])
+@pytest.mark.parametrize("flights", [(1, 4), (1,), (4,)])
+def test_a_trip_block_with_several_events_behind_it_is_asked(r, calendar, flights):
+    trip(r, *flights)
+    days = "2026-12-01,2026-12-02,2026-12-03,2026-12-04"
+    r.tell(change(calendar, title="Alex - Boston", dates=days))
+    assert gone(r) == [] and r.gmail.log == [] and family_writes(r) == []
+    text = r.texts()[-1]
+    assert "more than one event on Gmail" in text and "Stay at Harbor Inn on" in text and "Which one?" in text
+    assert text.count("Flight to") == len(flights)
+    r.tell(change(calendar, title="Stay at Harbor Inn", dates=days))              # named itself, it is that one
+    assert gone(r) == ["stay"]
+
+
+def test_a_trip_block_with_one_event_behind_it_goes_with_it(r):
+    trip(r)
+    r.tell(change("family", title="Alex - Boston", dates="2026-12-01,2026-12-02,2026-12-03,2026-12-04"))
+    assert gone(r) == ["stay"] and family_writes(r) == []
 
 
 def test_nothing_is_promised_when_the_sync_is_turned_off_before_the_answer(r):
