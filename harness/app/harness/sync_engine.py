@@ -56,7 +56,7 @@ ROLLED_BUILD = "sync_rolled_build"     # the build that rolled back: a new build
 NIGHTLY = "sync_full_day"              # the local day the nightly full read last ran
 FAILS = "sync_fails"                   # [iso times] of failed or conflicting writes in the first day
 RUN_OFF_SAID = "sync_run_off_said"     # {message: when}: the school runs left off he was told about
-MONTH_SAID = "sync_month_said"         # [address]: the yearly events with no month he was told about
+MONTH_SAID = "sync_month_said"         # ["address|UID"]: the yearly events with no month he was told about
 TOLD_ON = "sync_told_on"               # the build whose activation he was told about
 
 

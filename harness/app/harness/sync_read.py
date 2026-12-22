@@ -426,8 +426,8 @@ def expand_family(view: dict[str, str], start: datetime, end: datetime, tz: str,
     """Every occurrence on Family in [start, end), each resource expanded by ical.window (its series,
     excluded dates and changed days; a cancelled one is no occurrence). Hrefs with an event that
     couldn't be placed are added to `unreadable`, when given, and its Unreadable reason to `reasons`
-    (then the caller says so, once per change: nothing is logged here). `month_open`, when given: each href whose
-    yearly series names no month (ical.month_unnamed), to its title and first day."""
+    (then the caller says so, once per change: nothing is logged here), and Window.month_open by href and UID to
+    `month_open`."""
     local = ZoneInfo(tz)
     quiet = unreadable is not None
     unread = unreadable if unreadable is not None else set()
@@ -445,8 +445,8 @@ def expand_family(view: dict[str, str], start: datetime, end: datetime, tz: str,
         if w.unreadable:
             unread.add(rid)
             why.setdefault(rid, "; ".join(w.reasons) or "an event couldn't be placed")
-        if month_open is not None and w.month_open:
-            month_open[rid] = w.month_open[0]
+        if month_open is not None:
+            month_open.update({f"{rid}|{uid}": (title, first) for uid, title, first in w.month_open})
         for o in w.occurrences:
             s, f = o.start, o.end
             if isinstance(s, datetime):

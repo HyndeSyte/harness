@@ -167,7 +167,7 @@ def _live(cc, w: _Wrote) -> _Now | None:
 def _family(cc, w: _Wrote, body: str, first: date, last: date) -> list:
     """What a Family event has between two days."""
     start, end = cc._bounds([first, last])
-    got = ical.window(body, start=start, end=end, tz=cc.tz)
+    got = ical.window(body, start=start, end=end, tz=cc.tz, start_month=True)
     if got.unreadable:
         raise _Unread
     return [o for o in got.occurrences if w.key[2] in ("", o.instance)]
