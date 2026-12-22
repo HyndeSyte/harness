@@ -160,11 +160,12 @@ function Bar({
             {updated ? (
               // When it was updated is also the way to update it: one tap, on any device (a desktop has no pull).
               // Its mark is a filled green dot when the read is good and a grey ring when it isn't, so the two
-              // differ by shape. While it updates the words say so, at full strength, so a tap shows it was taken.
-              <Press onPress={() => void refresh()} label={busy ? UPDATING : `${updated}. Update now`} testID="refresh" disabled={busy} dim={false} style={styles.fresh} containerStyle={{ flexShrink: 1 }}>
+              // differ by shape. While it updates the line says so beside the age of what is on screen, never in its
+              // place, and at full strength, so a tap shows it was taken.
+              <Press onPress={() => void refresh()} label={busy ? `${updated}. ${UPDATING}` : `${updated}. Update now`} testID="refresh" disabled={busy} dim={false} style={styles.fresh} containerStyle={{ flexShrink: 1 }}>
                 <View style={[styles.freshDot, fresh ? { backgroundColor: theme.ok } : { borderWidth: 2, borderColor: theme.muted }]} testID={fresh ? "fresh-dot" : "stale-ring"} />
                 <T variant="footnote" color={theme.muted} testID="updated">
-                  {busy ? UPDATING : updated}
+                  {busy ? `${updated} · ${UPDATING}` : updated}
                 </T>
               </Press>
             ) : null}

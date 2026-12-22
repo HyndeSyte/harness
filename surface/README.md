@@ -989,7 +989,8 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   The text always has the full width.
 - When it was updated, at the top of Home, is also the control that updates it (a desktop has no pull).
   Its mark is a filled green dot when the read is good and a grey ring when it isn't, and the line keeps
-  its full strength and says "Updating…" while it updates.
+  its full strength. While it updates it adds "Updating…" beside the age of what is on screen; with no whole
+  answer in 20 seconds it stops, and one line says the site is taking too long to answer, with Retry.
 - **Control edges** (`edge`): the message box, the talk bar and a notice's button are set off by their outline
   alone, so it is 3:1 or better on every surface. Hairlines round rows and cards are decoration and fainter.
 - **Large text** (`BIG_TEXT`, from 1.2 times): a card's two answers stack at every width.

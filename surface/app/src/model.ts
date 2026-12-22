@@ -384,6 +384,7 @@ export function notice(
       if (reason === "unsupported") return { text: `The newest update is in a format this app doesn't know yet.${shown}`, action: "retry" };
       if (reason === "unverified") return { text: `The newest update couldn't be checked, so it isn't shown.${shown}`, action: "retry" };
       if (reason === "offline") return { text: madeAt ? `You're offline.${shown}` : "You're offline, so there's nothing to show yet.", action: "retry" };
+      if (reason === "slow") return { text: `The site is taking too long to answer.${shown}`, action: "retry" };
       return { text: `Couldn't get the newest update.${shown}`, action: "retry" };
   }
 }
