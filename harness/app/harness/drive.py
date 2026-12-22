@@ -18,7 +18,8 @@ out once. The block then carries the place's name and street address, so Maps op
 
 A town, or a street with no number, that says its state ("Maple Hollow va") is no place's name, so
 it's then looked up as a town or street (_find_area). Only one near home, with no second place it
-could be, is taken: a wrong place is worse than asking him.
+could be, is taken: a wrong place is worse than asking him. With his zip, it's the one by that zip's
+own point: a town on the map often has no postcode, or only one of its few.
 """
 from __future__ import annotations
 
@@ -47,8 +48,9 @@ AROUND_SCHOOL = 1.0               # degrees: prefer a match this close, for an a
 AROUND_HOME = 1.0                 # degrees: a place found by name must be this close to home
 MAX_NAME_TEXT = 100               # a place's name as sent: longer is a note, not a name
 NAME_RESULTS = 5
-AREA_RESULTS = 10
+AREA_RESULTS = 40                 # the map's most: a list this long may leave a second place out
 AREA_METERS = 5000                # two map results for one town or street further apart are two places
+ZIP_METERS = 10000                # a town or street this close to the middle of his zip is the one he means
 MAX_LABEL = 60
 _NOT_NAME_WORDS = frozenset({"the", "a", "an", "of", "at", "and", "in", "on"})
 
@@ -104,6 +106,18 @@ def _is_area(text: str, result: dict) -> bool:
         return False
     states = [s for s in (_said(code[3:]), _said(address.get("state"))) if s and code.startswith("US-")]
     return any(_said(text) == place + state for place in places for state in states)
+
+
+def _spots(answer: list, wanted) -> list[tuple[float, float]]:
+    """(lat, lon) of each map result that is wanted; one that can't be read isn't."""
+    out = []
+    for r in answer:
+        try:
+            if wanted(r):
+                out.append((float(r["lat"]), float(r["lon"])))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return out
 
 
 def is_online(place: str) -> bool:
@@ -501,19 +515,21 @@ class Drives:
         key = "drive_area:" + _hash("|".join((text.casefold(), code, near)))
         found = self._kept(key)
         if found is None:
-            fields = {"format": "jsonv2", "limit": str(AREA_RESULTS), "q": text, "addressdetails": "1",
-                      "countrycodes": "us"}
-            answer = self._get(f"https://{GEOCODE_HOST}/search?{urlencode(fields)}")
+            fields = {"format": "jsonv2", "addressdetails": "1", "countrycodes": "us"}
+            answer = self._get(f"https://{GEOCODE_HOST}/search?" + urlencode(
+                {**fields, "q": text, "limit": str(AREA_RESULTS), "dedupe": "0"}))
             if not isinstance(answer, list):
                 return FAILED
-            (lon, lat), spots = (float(x) for x in near.split(",")), []
-            for r in answer:
-                try:
-                    theirs = str(r["address"].get("postcode") or "")
-                    if _is_area(text, r) and (not code or not theirs or code in theirs):
-                        spots.append((float(r["lat"]), float(r["lon"])))
-                except (AttributeError, KeyError, TypeError, ValueError):
-                    continue
+            (lon, lat), spots = (float(x) for x in near.split(",")), _spots(answer, lambda r: _is_area(text, r))
+            if spots and code:
+                answer = self._get(f"https://{GEOCODE_HOST}/search?" + urlencode({**fields, "postalcode": code}))
+                if not isinstance(answer, list):
+                    return FAILED
+                zips = _spots(answer, lambda r: r["address"]["postcode"] == code)
+                spots = [(a, o) for a, o in spots if zips and _meters(
+                    f"{o},{a}", f"{zips[0][1]},{zips[0][0]}") <= ZIP_METERS]
+            elif len(answer) >= AREA_RESULTS:
+                spots = []
             found = "none"
             if spots and all(abs(a - lat) <= AROUND_HOME and abs(o - lon) <= AROUND_HOME
                              and _meters(f"{o},{a}", f"{spots[0][1]},{spots[0][0]}") <= AREA_METERS
