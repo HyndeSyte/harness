@@ -183,7 +183,6 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         option_fn=lambda: sync_engine.mode_from_options(data_dir), drives=drives, places=live.places,
         notify=lambda text: controller.sync_notice(text), build_fn=app_build)
     sync.proof = sync_proof.Proof(sync, build_fn=app_build)
-    sync.held = lambda: controller.inputs.holds(inputs.FAMILY)
     controller = Controller(ledger=ledger, vault=vault, api=chat, engines=engines,
                             executor=executor, base_config=base, status_box=status,
                             requests=requests, calendar=calendar,
@@ -224,6 +223,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         inputs.MAIL_JUDGE: lambda: mail_judge_on(data_dir),      # the mail trial, while he has it on
     }, feeds=calendar.inputs, account=google.account,
         trouble={inputs.FAMILY: inputs.AppleStatus(MapTransport(inputs.APPLE_HOSTS))})
+    sync.held = lambda: controller.inputs.holds(inputs.FAMILY)
     google.mine = family_gmail._address         # what Google says about his calendar, not another's
     store = KeeperStore(os.path.join(data_dir, "discord.json"))
     keeper = DiscordKeeper(DiscordAPI(discord_token, DiscordTransport()), store.get, store.set)

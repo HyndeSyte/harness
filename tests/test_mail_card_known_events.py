@@ -12,6 +12,7 @@ sends the card with CANT_COMPARE, and a read that keeps failing holds a card at 
 only on the date's live card; an all-day Family item counts by its dates.
 """
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -248,6 +249,7 @@ def test_an_all_day_family_item_given_in_utc_counts_on_its_day_in_the_calendars_
 @pytest.mark.parametrize("start, state_after", [
     (datetime(2026, 11, 19, tzinfo=timezone.utc), "known"),           # midnight UTC: its UTC date
     (datetime(2026, 11, 19, 8, tzinfo=timezone.utc), "known"),        # his midnight, written in UTC
+    (datetime(2026, 11, 19, tzinfo=ZoneInfo("Europe/Berlin")), "known"),  # midnight Berlin: its own date
     (datetime(2026, 11, 20, tzinfo=timezone.utc), "ask")])
 def test_an_all_day_family_item_west_of_utc_counts_on_the_day_it_names(m, start, state_after):
     m.md.tz = "America/Los_Angeles"

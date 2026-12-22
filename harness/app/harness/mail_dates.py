@@ -66,7 +66,7 @@ import re
 import ssl
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
@@ -748,11 +748,10 @@ def _at(row) -> str:
 
 
 def _day_in(v: date | datetime, tz: ZoneInfo) -> date:
-    """The day an all-day start or end names: an instant at midnight UTC names its UTC date; any other instant, its
-    date in the calendar's zone; one with no zone is already local."""
-    if isinstance(v, datetime) and v.tzinfo is not None:
-        u = v.astimezone(timezone.utc)
-        return u.date() if u.time() == time(0) else v.astimezone(tz).date()
+    """The day an all-day start or end names: midnight in its own zone, or no zone, names its own date; any other
+    instant, its date in the calendar's zone."""
+    if isinstance(v, datetime) and v.tzinfo is not None and v.time() != time(0):
+        return v.astimezone(tz).date()
     return v.date() if isinstance(v, datetime) else v
 
 

@@ -93,6 +93,16 @@ def test_a_refusal_days_after_an_outage_is_told_as_if_there_was_none(ledger, clo
     assert refusing(ledger, clock, apple, 5) == 1
 
 
+def test_the_watch_holds_a_refusal_held_or_told_while_family_is_watched_and_reads_no_page(ledger, clock, apple):
+    assert not apple.w.holds(inputs.FAMILY)
+    refusing(ledger, clock, apple, 5)
+    assert apple.w.holds(inputs.FAMILY)
+    assert refusing(ledger, clock, apple, 90) == 1 and apple.w.holds(inputs.FAMILY)          # told: still the watch's
+    asked = apple.asked
+    apple.w.active[inputs.FAMILY] = lambda: False
+    assert not apple.w.holds(inputs.FAMILY) and apple.asked == asked                       # not watched: the sync's
+
+
 @pytest.mark.parametrize("body, status", [
     (b"<html>", 200), (b'{"services": []}', 200), (None, 503),
     (b'{"services": [{"serviceName": "iCloud Calendar", "events": [{}, 1]}]}', 200)])
@@ -171,11 +181,18 @@ def test_a_copy_that_could_join_either_of_two_joins_neither(flip):
     assert len(got) == 4 and not any("overlaps" in x for x in got)              # copies all the same
 
 
-def test_with_no_id_nothing_is_joined_and_a_moved_instance_is_its_series():
+def test_with_no_id_nothing_is_joined_and_a_moved_instance_stays_apart():
     assert len(lines(occ(9, "Vet", "Mine"), occ(9, "Vet", "Family"))) == 3
     assert len(lines(occ(9, "", "Mine"), occ(9, "", "Family"))) == 3
-    moved = [replace(occ(h, "Swim", c, "s1"), instance="20261021T130000Z") for h, c in ((9, "Mine"), (10, "Family"))]
-    assert lines(*moved)[1:] == ["<b>9:00 AM–10:00 AM</b> Swim · Mine, Family"]
+    moved = [replace(occ(h, "Swim", c, "s1", hours=2), instance="I1") for h, c in ((9, "Mine"), (10, "Family"))]
+    assert lines(*moved)[1:] == ["<b>9:00 AM–11:00 AM</b> Swim · Mine ⚠ overlaps",
+                                 "<b>10:00 AM–12:00 PM</b> Swim · Family ⚠ overlaps"]
+
+
+def test_a_moved_copy_like_one_instance_and_timed_like_another_joins_neither():
+    mine, family = (replace(occ(9, "Swim", c, "s1"), instance=i) for c, i in (("Mine", "I1"), ("Family", "I2")))
+    work = replace(occ(10, "Swim", "Work", "s1"), instance="I1")
+    assert len(lines(mine, family, work)) == 4
 
 
 def test_two_of_a_series_or_two_with_no_id_still_overlap():
@@ -261,7 +278,8 @@ def test_a_yearly_event_needs_its_month_or_no_day_at_all(rule, read):
     assert (titles(got), got.unreadable) == ((["Party"], 0) if read else ([], 1))
 
 
-def test_through_build_a_family_401_is_told_after_the_apple_wait(tmp_path, monkeypatch, clock):
+@pytest.mark.parametrize("watch_first", [False, True])
+def test_through_build_a_family_401_is_told_once_after_the_apple_wait(tmp_path, monkeypatch, clock, watch_first):
     from harness import __main__ as main
     from harness import sync_read
     from fake_caldav import APP_PASSWORD, APPLE_ID, FAMILY_URL
@@ -280,9 +298,10 @@ def test_through_build_a_family_401_is_told_after_the_apple_wait(tmp_path, monke
             clock.advance(minutes=5)
             c.sync._take(FAMILY, sync_read.read_family(c.sync.client, {}, full=True), clock())
             c.inputs.drain()
-            c.sync._health_lines(clock())
-            told += [(clock() - start, "watch")] * c.inputs.tell(OWNER)
-        wait = timedelta(minutes=5) + inputs.APPLE_WAIT                         # from the first refusal
-        assert told == [(wait, f"Calendar sync couldn't read the Family calendar: {WORDS}."), (wait, "watch")]
+            steps = [lambda: c.sync._health_lines(clock()),
+                     lambda: told.extend([(clock() - start, "watch")] * c.inputs.tell(OWNER))]
+            for step in steps[::-1] if watch_first else steps:
+                step()
+        assert told == [(timedelta(minutes=5) + inputs.APPLE_WAIT, "watch")]     # from the first refusal
     finally:
         c.executor.shutdown(wait=False)

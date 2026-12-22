@@ -290,9 +290,8 @@ class Watch:
                 and (seen_for(row) < APPLE_WAIT or self._theirs(row, now)))
 
     def holds(self, name: str) -> bool:
-        """Its refusal held back now (_hold)."""
-        row = self.ledger.inputs().get(name)
-        return row is not None and down(row) and not self._told(row) and self._hold(row, self.ledger.now())
+        """Its refusal is the watch's to tell, or told: watched and refused. Reads no status page."""
+        return any(r["name"] == name and r["kind"] == REFUSED for r, _ in self._down())
 
     def tell(self, chat_id: int) -> int:
         """Each outage he hasn't heard about, once. What only he can fix: from its second in the

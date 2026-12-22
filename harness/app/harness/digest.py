@@ -167,20 +167,21 @@ def _in_utc(o):
     return replace(o, start=o.start.astimezone(timezone.utc), end=o.end.astimezone(timezone.utc))
 
 
-def _copies(p, q, *, instance=False) -> bool:
-    """One occurrence: the same id, and the same times (or, with `instance`, the same instance of its series)."""
-    return bool(p.uid) and p.uid == q.uid and ((p.all_day, p.start, p.end) == (q.all_day, q.start, q.end)
-                                               or instance and bool(p.instance) and p.instance == q.instance)
+def _copies(p, q) -> bool:
+    """One occurrence: the same id and times, and not two instances of its series."""
+    return bool(p.uid) and p.uid == q.uid and (p.all_day, p.start, p.end) == (q.all_day, q.start, q.end) \
+        and not (p.instance and q.instance and p.instance != q.instance)
 
 
 def _once(occurrences: list) -> list[list]:
-    """The day's events in order, each with its copies (_copies), first the one with a title, then one that takes
-    his time. Two on one calendar can't be told apart: none of those join."""
+    """The day's events in order, each with its copies, first the one with a title, then one that takes his time.
+    Copies join only when each is a copy of every other (_copies), each on its own calendar: else none of them do."""
     events: list[list] = []
     for o in occurrences:
-        near = [e for e in events if any(_copies(o, c, instance=True) for c in e)]
+        near = [e for e in events if any(_copies(o, c) for c in e)]
         events = [e for e in events if e not in near] + [[c for e in near for c in e] + [o]]
-    events = [g for e in events for g in ([e] if len({c.calendar for c in e}) == len(e) else [[c] for c in e])]
+    events = [g for e in events for g in ([e] if len({c.calendar for c in e}) == len(e)
+                                           and all(_copies(p, q) for p in e for q in e) else [[c] for c in e])]
     place = {id(o): i for i, o in enumerate(occurrences)}
     events.sort(key=lambda copies: min(place[id(c)] for c in copies))
     return [sorted(copies, key=lambda c: (c.summary.casefold().strip() in _NO_TITLE, c.transparent))
@@ -203,8 +204,8 @@ def agenda_lines(a: Agenda, *, now: datetime, local: ZoneInfo) -> list[str]:
     names = {id(copies[0]): ", ".join(model_text(_short(c.calendar)) for c in copies) for copies in events}
     timed = [copies[0] for copies in events if not copies[0].all_day]
     clash: set[int] = set()
-    busy = [(i, [o for o in copies if not o.transparent])
-            for i, copies in enumerate(c for c in events if not c[0].all_day) if copies[0].end > copies[0].start]
+    busy = [(i, copies) for i, copies in enumerate(c for c in events if not c[0].all_day)
+            if copies[0].end > copies[0].start and not all(o.transparent for o in copies)]
     for x in range(len(busy)):
         for y in range(x + 1, len(busy)):
             (i, ps), (j, qs) = busy[x], busy[y]
