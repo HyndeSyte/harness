@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DIGEST_BODY_MAX, DIGEST_KEYS, lastUploadFile, main as exporter, parseDigest, REDIRECTED } from "../export/index";
@@ -463,7 +463,7 @@ describe("wrangler.toml", () => {
   test("has workers_dev and preview_urls false", () => {
     expect(wranglerProblems(readFileSync(join(import.meta.dir, "wrangler.toml"), "utf8"))).toEqual([]);
   });
-  const R = 'routes = ["app-hostname.invalid/snapshot", "app-hostname.invalid/snapshot/digest", "app-hostname.invalid/answers", "app-hostname.invalid/devices", "ingest-hostname.invalid/*"]\n';
+  const R = 'routes = ["app-hostname.invalid/snapshot", "app-hostname.invalid/snapshot/digest", "app-hostname.invalid/answers", "app-hostname.invalid/devices", "app-hostname.invalid/outages", "ingest-hostname.invalid/*"]\n';
   const V = '[vars]\nAPP_ORIGIN = "https://app-hostname.invalid"\nINGEST_HOSTNAME = "ingest-hostname.invalid"\n';
   const DO = '[[durable_objects.bindings]]\nname = "STORE"\nclass_name = "SnapshotStore"\n[[migrations]]\ntag = "v1"\nnew_sqlite_classes = ["SnapshotStore"]\n' + V;
   test("the check fails if either is missing or true", () => {
@@ -489,8 +489,8 @@ describe("wrangler.toml", () => {
   const flags = "workers_dev = false\npreview_urls = false\n";
   test("the template's routes are exactly the two data paths and the two answer posts on the app hostname and the whole ingest hostname", () => {
     const config = Bun.TOML.parse(readFileSync(join(import.meta.dir, "wrangler.toml"), "utf8")) as Record<string, unknown>;
-    expect(config.routes).toEqual(["app-hostname.invalid/snapshot", "app-hostname.invalid/snapshot/digest", "app-hostname.invalid/answers", "app-hostname.invalid/devices", "ingest-hostname.invalid/*"]);
-    expect(routesFor("a.example.com", "i.example.com")).toEqual(["a.example.com/snapshot", "a.example.com/snapshot/digest", "a.example.com/answers", "a.example.com/devices", "i.example.com/*"]);
+    expect(config.routes).toEqual(["app-hostname.invalid/snapshot", "app-hostname.invalid/snapshot/digest", "app-hostname.invalid/answers", "app-hostname.invalid/devices", "app-hostname.invalid/outages", "ingest-hostname.invalid/*"]);
+    expect(routesFor("a.example.com", "i.example.com")).toEqual(["a.example.com/snapshot", "a.example.com/snapshot/digest", "a.example.com/answers", "a.example.com/devices", "a.example.com/outages", "i.example.com/*"]);
   });
   test("the check fails on a broader, missing or extra route, a route in an environment, or a hostname setting that disagrees", () => {
     for (const routes of [
@@ -512,7 +512,7 @@ describe("wrangler.toml", () => {
     const r = renderDeployConfig(template, " App.Example.com ", "ingest.example.com");
     if (!("text" in r)) throw new Error(r.problems.join("; "));
     const config = Bun.TOML.parse(r.text) as Record<string, Record<string, unknown>>;
-    expect(config.routes).toEqual(["app.example.com/snapshot", "app.example.com/snapshot/digest", "app.example.com/answers", "app.example.com/devices", "ingest.example.com/*"]);
+    expect(config.routes).toEqual(["app.example.com/snapshot", "app.example.com/snapshot/digest", "app.example.com/answers", "app.example.com/devices", "app.example.com/outages", "ingest.example.com/*"]);
     expect([config.vars.APP_ORIGIN, config.vars.INGEST_HOSTNAME]).toEqual(["https://app.example.com", "ingest.example.com"]);
     expect(r.text).not.toContain("hostname.invalid");
     expect(wranglerProblems(r.text, { app: "app.example.com", ingest: "ingest.example.com" })).toEqual([]);
@@ -2037,13 +2037,13 @@ describe("review round 2 of pull request 101, item 4: no shared cache on data ro
   // answer of a data route be kept where another viewer could be served it.
   const CACHE_SOURCE = /\bcaches\b|cacheEverything|cacheTtl|cacheKey|cacheTags|cacheTtlByStatus|\bcf\s*:|\bcache\s*:/;
   test("the Worker's source never names the Cache API or a cache-enabled subrequest", () => {
-    for (const file of ["worker.ts", "index.ts"]) {
+    for (const file of readdirSync(join(import.meta.dir, "src"))) {
       const src = readFileSync(join(import.meta.dir, "src", file), "utf8").replace(/^\s*\/\/.*$/gm, "");
       expect([file, CACHE_SOURCE.exec(src)?.[0] ?? null]).toEqual([file, null]);
     }
-    // The one subrequest the Worker makes, the team's certs, goes through deps.fetch with the URL alone:
-    // no init, so no cache options can ride on it.
-    expect(readFileSync(join(import.meta.dir, "src", "index.ts"), "utf8")).toContain("createWorker({ fetch: (u) => fetch(u), now: () => Date.now() })");
+    // The Worker's subrequests, the team's certs and the outage count's reads, go through deps.fetch, whose
+    // options (the count's only) are written in the files above, so no cache option can ride on one unseen.
+    expect(readFileSync(join(import.meta.dir, "src", "index.ts"), "utf8")).toContain("createWorker({ fetch: (u, init) => fetch(u, init), now: () => Date.now() })");
     // The check itself catches what it is for.
     for (const bad of ["await caches.default.put(req, res)", "fetch(u, { cf: { cacheEverything: true } })", "fetch(u, { cache: 'force-cache' })"]) expect(CACHE_SOURCE.test(bad)).toBe(true);
   });
@@ -2363,9 +2363,9 @@ describe("round 2 of pull request 109, item 2: each hostname's table of method a
   const APP = "https://surface.example.com";
   const INGEST = "https://ingest.example.com";
 
-  test("the table is exactly the owner's five routes on the app hostname and the exporter's four on the ingest hostname", () => {
+  test("the table is exactly the owner's six routes on the app hostname and the exporter's four on the ingest hostname", () => {
     expect(ROUTES).toEqual({
-      app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"] },
+      app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"] },
       ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"] },
     });
   });
