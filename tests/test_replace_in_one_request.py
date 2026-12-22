@@ -93,6 +93,16 @@ def test_the_same_event_in_every_way_is_left_and_that_is_said(m, cal):
 
 
 @BOTH
+@pytest.mark.parametrize("more, same", [({}, True), ({"kind": ""}, True), ({"kind": "off"}, False),
+                                        ({"made_up_later": "x"}, False)])
+def test_an_add_carrying_anything_more_is_never_the_same_event(m, cal, more, same):
+    seed(m, cal)
+    parts, _ = m.cc._plan_all({"changes": [off("Dentist", cal=cal), {**add("Dentist", 14, 15, cal=cal), **more}]}, "p")
+    assert parts[0].will.startswith("Nothing to change") == same
+    assert [bool(p.steps) for p in parts] == ([False] if same else [True, True])
+
+
+@BOTH
 def test_one_with_a_note_of_its_own_is_replaced_and_undo_brings_it_back(m, cal):
     def notes():
         return str([e for e in m.gmail.events.values() if e["status"] != "cancelled"] + family(m, "Dentist"))

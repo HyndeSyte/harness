@@ -5868,10 +5868,12 @@ class CalendarChange:
 
     def _no_different(self, off: Part, c: dict) -> bool:
         """The event `off` takes off is, in every way, the one this add would make: the same calendar, name, times and
-        place, a one-off, and nothing else set on it (a calendar's own default alert aside)."""
+        place, a one-off, and nothing else set on it (a calendar's own default alert aside). An add that carries
+        anything not compared here is a different one."""
         f = off.found
         if f is None or off.change.get("op") != "remove" or c["op"] != "add" or f.repeats or f.block \
-                or f.calendar != c["calendar"] or f.title.strip() != c["title"].strip():
+                or f.calendar != c["calendar"] or f.title.strip() != c["title"].strip() \
+                or any(c[k] for k in c.keys() - {"op", "calendar", "title", "start", "end", "location"}):
             return False
         start, end, _ = self._new_times(c)
         if f.end is None or not (_same_start(f.start, start) and _same_start(f.end, end)):
