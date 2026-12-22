@@ -4,7 +4,7 @@ another or a stop, on any calendar, and no minute he needs for a drive shows fre
 from __future__ import annotations
 
 import random
-from datetime import timedelta, timezone
+from datetime import timedelta
 
 import pytest
 
@@ -12,7 +12,7 @@ import test_sync_plan_fuzz as fz
 from harness import sync_plan
 from harness.sync_model import DRIVE_BACK, DRIVE_THERE, FAMILY, IMPOSSIBLE, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, Src
 
-HOME, SCHOOL, (A, B) = fz.HOME, fz.SCHOOL, fz.SPOTS[:2]
+HOME, SCHOOL, (A, B), UTC = fz.HOME, fz.SCHOOL, fz.SPOTS[:2], fz.UTC
 NOON = fz.DAY.replace(hour=12)
 ROLES = {DRIVE_THERE: "there", DRIVE_BACK: "back", SCHOOL_DROP: "drop", SCHOOL_PICK: "pick"}
 
@@ -93,6 +93,25 @@ def test_a_short_gap_after_a_pickup_starts_when_a_visit_running_past_it_ends():
     assert (30, 50, "there") in blocks and not [b for b in blocks if b[0] < 30 and b[1] > 0]
 
 
+@pytest.mark.parametrize("bank,straight,want,late", [
+    (45, 35, [], ["bank"]),                                             # judged on the 15 he has, not from the pickup
+    (45, 10, [(30, 45, "there")], []),
+    (90, 35, [(30, 60, "back"), (60, 90, "there")], []),                # the drive home is the visit's, after it
+])
+def test_he_leaves_a_visit_that_a_pickup_falls_in_when_the_visit_ends(bank, straight, want, late):
+    school = Src(FAMILY, "s", "", NOON - timedelta(hours=4), NOON, False, "School", SCHOOL, calendar_name="Family")
+    day = [_event("class", -60, 30, SCHOOL), _event("bank", bank, 120, A)]
+    blocks, said = _blocks(day, _drives(HA=30, HS=30, SA=straight), [school])
+    assert [b for b in blocks if -60 <= b[0] < 120 and b[1] > -60] == want and said == late
+
+
+@pytest.mark.parametrize("known,straight,late", [("HA", None, ["bank"]), ("HB", None, ["bank"]), ("HA", 5, [])])
+def test_a_known_drive_home_longer_than_the_gap_is_said_unless_he_can_go_straight_on(known, straight, late):
+    day = [_event("haircut", -60, 0, A), _event("bank", 15, 60, B)]
+    blocks, said = _blocks(day, _drives(**{known: 45, **({"AB": straight} if straight else {})}))
+    assert [b[:2] for b in blocks if 0 <= b[0] < 15] == [(0, 15)] and said == late
+
+
 # -- 3: a leg he can't make for something at home --------------------------------------------------------------
 
 @pytest.mark.parametrize("homes,want,late", [
@@ -112,10 +131,24 @@ def test_a_leg_he_cant_make_for_something_at_home_keeps_its_drive_minutes(homes,
     assert [b for b in blocks if 0 <= b[0] < 58] == want and said == late
 
 
+def test_a_piece_of_a_drive_keeps_its_key_when_another_comes():
+    """Else its block is taken off his calendar and made again."""
+    def pieces(*homes):
+        day = [_event("haircut", -60, 0, A), _event("bank", 58, 90, B)]
+        day += [_event(f"home{n}", *x, HOME) for n, x in homes]
+        p = fz._plan(sync_plan, day, [], _drives(HA=20, HB=30, AB=10))
+        return {k: (w.start, w.end) for k, w in p.wants.items() if "|event-" in k}
+    alone = pieces((1, (5, 8)), (2, (25, 28)))
+    assert len(alone) == 1
+    out_too, earlier = pieces((1, (5, 8)), (2, (40, 48))), pieces((0, (2, 3)), (1, (5, 8)), (2, (25, 28)))
+    assert len(out_too) == len(earlier) == 2
+    assert alone.items() <= out_too.items() and alone.items() <= earlier.items()
+
+
 # -- all of it, over made-up days --------------------------------------------------------------------------------
 
 def _any_day(rng):
-    """Stops one after another, some in a school day, and things at home anywhere around them."""
+    """Stops, some in a school day, some begun before the last is over, and things at home anywhere around them."""
     personal, family = [], []
     school = rng.random() < 0.5
     t = start = fz.DAY + timedelta(minutes=rng.randrange(0, 60))
@@ -124,7 +157,8 @@ def _any_day(rng):
         end = t + timedelta(minutes=rng.choice([rng.randrange(1, 15), rng.randrange(10, 90)]))
         personal.append(Src(PERSONAL, f"a{n}", "", t, end, False, f"Visit {n}", rng.choice([SCHOOL, *fz.SPOTS]),
                             calendar_name="me"))
-        t = end
+        if rng.random() < 0.8:                                          # else the next one, or the pickup, is during it
+            t = end
     if school:
         t += timedelta(minutes=rng.randrange(0, 90))
         family.append(Src(FAMILY, "s", "", start, t, False, "School", SCHOOL, calendar_name="Family"))
@@ -143,7 +177,7 @@ def test_on_any_day_the_blocks_keep_clear_and_no_driving_shows_free(seed, monkey
     chain = sync_plan._chain
 
     def recording(stops, *args, **kw):
-        kept.append([(s.start, s.end, s.place, s.kind) for s in stops])
+        kept.append([(s.start, s.end, s.place, s.kind, s.src.key) for s in stops])
         return chain(stops, *args, **kw)
 
     monkeypatch.setattr(sync_plan, "_chain", recording)
@@ -159,16 +193,20 @@ def test_on_any_day_the_blocks_keep_clear_and_no_driving_shows_free(seed, monkey
         stops = kept[0]
         blocks = [(w.role, w.cal, w.start, w.end) for w in p.wants.values() if w.role in ROLES]
         spans = [b[2:] for b in blocks]
-        homes = [(s.start.astimezone(timezone.utc), s.end.astimezone(timezone.utc)) for s in personal
-                 if s.location == HOME]
-        away = [(s, e) for s, e, _, kind in stops if kind == "event"]
+        homes = [(s.start.astimezone(UTC), s.end.astimezone(UTC)) for s in personal if s.location == HOME]
+        away = [s[:2] for s in stops if s[3] == "event"]
         known = all(v is not None for v in drives.values())
-        need, clear = [], []
-        for prev, stop, legs, inside in fz._needed(stops, homes, lambda a, b: drives.get(frozenset({a, b}))):
+        said = {k.split("|", 1)[1] for k, i in p.issues.items() if i.kind == IMPOSSIBLE}
+        need, clear, untold = [], [], False
+        for prev, stop, legs, inside, late in fz._needed(stops, homes, lambda a, b: drives.get(frozenset({a, b}))):
             clear += inside
+            told = bool(said & {stop and stop[4], *(s.key for s in personal if s.location == HOME
+                                                    and (s.start.astimezone(UTC), s.end.astimezone(UTC)) in inside)})
             # A run with a drive not known yet may have no block (said).
             if known or all(x is None or x[3] == "event" for x in (prev, stop)):
                 need += legs
+                # A known drive he can't make is said, and one drawn short of it is, too.
+                untold |= (late or bool(fz._marks(legs) - fz._marks(spans))) and not told
         what = f"day {seed}.{n}: stops {stops}, home {homes}, {drives}, blocks {blocks}"
         if any(e <= s for s, e in spans):
             wrong.append(f"an empty block, {what}")
@@ -179,6 +217,8 @@ def test_on_any_day_the_blocks_keep_clear_and_no_driving_shows_free(seed, monkey
         free = fz._marks(need) - fz._marks(spans + away + homes)
         if free:
             wrong.append(f"driving shown free at {sorted(free)[:3]}, {what}")
+        if untold:
+            wrong.append(f"a drive he can't make, or drawn short, and not said, {what}, said {said}")
         unknown += not known
         at_home += bool(clear)
         split += any("-" in w.key.rsplit("|", 1)[1] for w in p.wants.values())

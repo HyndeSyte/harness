@@ -187,7 +187,8 @@ Rules:
      gap he'd go straight on in sends him by home. In any gap, before the day's first stop or after its
      last, no block goes over something at home: the drive back ends when the first of it begins, the
      drive there starts when the last of it ends. A leg he can't make is `Issue(kind=impossible)`, and
-     what that drive still needs between things at home is a block of its own (leg `event-back1`, ...).
+     what that drive still needs between things at home is a block of its own (leg
+     `event-back-<hash of the thing at home beside it>`).
      Something at home over the gap's edge (all day, or from before the last stop ends) changes nothing
      there.
    - None for online or call events (`drive.is_a_call`), or between two events at the same place
@@ -197,6 +198,10 @@ Rules:
      the quarter hour, the two can be longer than the gap, so the drive there is cut short, or left
      out when no time is left: since 0.28.9, only where no known drive straight on fits. A drive back
      never runs past the next stop's start.
+   - A stop over before an earlier one is (a pickup during a visit at the school) is none he leaves
+     from: the drive back or on starts when the earlier one ends.
+   - With one drive home not known, a known one longer than the gap is `Issue(kind=impossible)`, unless
+     he can go straight on: then that is the block.
    - An unresolved place gives no block and raises `Issue(kind=unplaced)`.
 6. **Trips:** days inside a trip (from family_copy's stays) get no school runs and no local drives.
 7. **Unclassified:** a timed Family event in work hours with class `""` gives a provisional kids

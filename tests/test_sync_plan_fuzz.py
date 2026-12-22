@@ -140,13 +140,26 @@ def _over(spans, events):
     return bad | (seen & _marks(events))
 
 
+def _outer(stops):
+    """The stops he leaves for the next from: not one over before an earlier one is (a pickup during a visit)."""
+    out = []
+    for s in stops:
+        if not out or s[1] >= out[-1][1]:
+            out.append(s)
+    return out
+
+
 def _needed(stops, homes, drive):
-    """For each gap between two stops (start, end, place, kind), before the first and after the last: when he drives or
-    is out, by the rules of ONESYNC.md (5) worked out apart from the planner, and what he has at home wholly inside
-    it. A drive not known, or straight on that can't be made, has no block by rule and is left out."""
+    """For each gap between two _outer stops (start, end, place, kind), before the first and after the last: when he
+    drives or is out, by the rules of ONESYNC.md (5) worked out apart from the planner; what he has at home wholly
+    inside it; and whether a known drive can't be made in it, which must be said. A drive not known, or straight on
+    that can't be made, has no block by rule and is left out."""
     def m(n):
         return timedelta(minutes=math.ceil(n))
-    out = []
+
+    def short(minutes, a, b):
+        return minutes is not None and a is not None and b is not None and (b - a).total_seconds() / 60 < minutes
+    out, stops = [], _outer(stops)
     for prev, stop in zip([None, *stops], [*stops, None]):
         lo, hi = prev and prev[1], stop and stop[0]
         mine = sorted((s, e) for s, e in homes if (lo is None or lo <= s) and (hi is None or e <= hi))
@@ -154,19 +167,20 @@ def _needed(stops, homes, drive):
         there = drive(HOME, stop[2]) if stop else None
         legs = [(lo, lo + m(back))] if back is not None else []
         legs += [(hi - m(there), hi)] if there is not None else []
+        late = short(back, lo, mine[0][0] if mine else hi) or short(there, max(e for _, e in mine) if mine else lo, hi)
         if prev and stop:
             gap, here = (hi - lo).total_seconds() / 60, prev[2] == stop[2]
             known = back is not None and there is not None
             on = 0 if here else drive(prev[2], stop[2])
             fits = on is not None and on <= gap
-            if here and (not known or gap < back + there):
-                legs = []                                               # he stays there
-            elif known and gap < new._round(back) + new._round(there):
-                if fits and not mine:
-                    legs = [(lo, hi)]                                   # straight on: out for all of it
-                elif gap < back + there and not fits:
-                    legs = []                                           # no way on he can make, or known: said
-        out.append((prev, stop, [(max(s, lo or s), min(e, hi or e)) for s, e in legs], mine))
+            no_home = gap < (back or 0) + (there or 0)
+            if here and (not known or no_home):
+                legs, late = [], known and bool(mine)                   # he stays there
+            elif gap < 0 or known and no_home and not fits:
+                legs, late = [], on is not None                         # no way on he can make, or known
+            elif fits and not mine and (no_home or known and gap < new._round(back) + new._round(there)):
+                legs, late = [(lo, hi)], False                          # straight on: out for all of it
+        out.append((prev, stop, [(max(s, lo or s), min(e, hi or e)) for s, e in legs], mine, late))
     return out
 
 
@@ -174,7 +188,7 @@ def _overrun(wants, stops):
     """Minutes main's drive back ran on past the start of the next stop, or its drive there began before the last
     one's end: a rounding, or the other drive not known. Only that stop's own block, found by its role and source, on
     its own calendar; never a minute another block of main's rightly holds (a run's drive home, say)."""
-    past = {w.key: set() for w in wants}
+    past, stops = {w.key: set() for w in wants}, _outer(stops)
     for prev, stop in zip(stops, stops[1:]):
         a, b = prev[1], stop[0]
         for w in wants if a <= b else ():
@@ -246,10 +260,11 @@ def test_the_planner_against_mains(seed, monkeypatch):
         assert len(kept) == 1
         stops, main = kept[0], [w for w in p_old.wants.values() if w.role in BLOCKS]
         over = _overrun(main, stops)
-        for prev, stop, need, inside in _needed(stops, at_home, drive):
+        for prev, stop, need, inside, _ in _needed(stops, at_home, drive):
             by_home += inside
             needs += need
-            if inside:                                 # he is at home around it, but for the drives themselves
+            during = prev and any(s[0] >= prev[0] and s[1] < prev[1] for s in stops)      # main left from that one
+            if inside or during:                       # he is at home around it, but for the drives themselves
                 applies = True
                 free_ok |= _marks([(max(s, prev[1]) if prev else s, min(e, stop[0]) if stop else e)
                                    for s, e in ((w.start, w.end) for w in main)])
@@ -268,11 +283,7 @@ def test_the_planner_against_mains(seed, monkeypatch):
         counted["rule applies"] += 1
         events = [(s.start.astimezone(UTC), s.end.astimezone(UTC)) for s in personal if s.location != HOME]
         freed = False
-        # All calendars together. Two stops at once (a pickup during a visit at the school) are as in main.
-        bad = _over([x for spans in new_by.values() for x in spans], events + by_home)
-        if any(stop[0] < prev[1] for prev, stop in zip(stops, stops[1:])):
-            bad -= _over([x for spans in old_by.values() for x in spans], events + by_home)
-        if bad:
+        if _over([x for spans in new_by.values() for x in spans], events + by_home):       # all calendars together
             wrong.append(f"blocks that overlap or go over an event, {what}")
         for cal in sorted(set(new_by) | set(old_by)):              # every calendar a block is written to
             new_spans, old_spans = new_by.get(cal, []), old_by.get(cal, [])
