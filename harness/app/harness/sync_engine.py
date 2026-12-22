@@ -37,6 +37,9 @@ NIGHT = (time(22, 0), time(6, 0))
 FULL_AT = time(3, 0)                   # the nightly full read of both
 RENAMES = 10                           # blocks on one calendar given a new name or look alone in one cycle (paced)
 RENAME_TRIES = 2                       # then one that doesn't read back as sent waits for the night's full read
+NEW_COPIES = 5                         # new copies on Family in one cycle, soonest first: each may alert the family
+NEW_A_DAY = family_copy.MAX_WRITES_PER_DAY   # and in one day, but for what starts within SOON
+SOON = timedelta(days=2)
 PLAN_EVERY = timedelta(minutes=15)     # a plan at least this often, even with nothing read changing
 BACK = timedelta(days=1)
 AHEAD = timedelta(days=family_copy.AHEAD_DAYS)
@@ -360,7 +363,7 @@ class SyncEngine:
             self.drives.begin()
         world = sync_plan.World(personal=planned, family=family, classes=classes,
                                 exceptions=self.store.exceptions(), cfg=self._cfg(), now=now, kept=self._kept(),
-                                held=held)
+                                held=held, copies=self._typed_copies())
         plan = sync_plan.plan(world, drive=self._drive, place=self._place)
         plan.blind = frozenset(cal for cal in CALENDARS if unmapped[cal])
         sources = {s.key: s for s in personal + family}
@@ -430,6 +433,35 @@ class SyncEngine:
                  if r.role in (SCHOOL_DROP, SCHOOL_PICK)}
         return frozenset(keys)
 
+    def _typed_copies(self) -> frozenset[str]:
+        """Family resources kept as copies whatever their uid: one he typed that the old copier took over."""
+        hrefs = {r.href or r.ext_id for r in self.store.owned_in(FAMILY, live_only=True).values()}
+        hrefs |= {r["href"] for r in self.ledger.db.execute(
+            "SELECT href FROM family_copies WHERE state='live' AND href!=''")}
+        return frozenset(caldav.href_path(h) for h in hrefs)
+
+    def _few_new(self, ops: list[Op], now: datetime) -> list[Op]:
+        """The ops with the new copies on Family held to NEW_COPIES a cycle and NEW_A_DAY a day, soonest first, one
+        that failed today last. What starts within SOON goes before the rest and past the day's number."""
+        new = [o for o in ops if o.kind == CREATE]
+        if not new:
+            return ops
+        zone = ZoneInfo(self.tz)
+        midnight = datetime.combine(now.astimezone(zone).date(), time(0), zone)
+        today = self.ledger.db.execute("SELECT key, state FROM sync_journal WHERE cal=? AND op=? AND at>=?",
+                                       (FAMILY, CREATE, iso(midnight))).fetchall()
+        done = [r["key"] for r in today if r["state"] != "failed"]    # each one put on, one taken off and put back too
+        failed = {r["key"] for r in today} - set(done)
+
+        def begins(o: Op) -> datetime:
+            s = o.want.start
+            return _now_utc(s if isinstance(s, datetime) else datetime.combine(s, time(0), zone))
+        new.sort(key=lambda o: (o.key in failed, begins(o), o.key))
+        soon = [o for o in new if begins(o) <= now + SOON]
+        later = [o for o in new if o not in soon][:max(0, NEW_A_DAY - len(done) - len(soon))]
+        go = {o.key for o in (soon + later)[:NEW_COPIES]}
+        return [o for o in ops if o.kind != CREATE or o.key in go]
+
     def _cycle(self, now: datetime) -> None:
         plan, sources = self.plan_now(now)
         self.last_plan, self.last_sources = plan, sources
@@ -464,7 +496,8 @@ class SyncEngine:
                 # old one it can't take off), as for an incomplete read.
                 ops = [o for o in ops if o.kind not in (CREATE, RECREATE, UPDATE, DELETE)]
             ops = self._guard_deletes(cal, ops, owned, now)
-            todo += paced([o for o in ops if not self._kept_odd(o)], RENAMES)
+            ops = paced([o for o in ops if not self._kept_odd(o)], RENAMES)
+            todo += self._few_new(ops, now) if cal == FAMILY and mode == ACTIVE else ops
         # What hides a private event goes before every other write, on Family first: writes can stall.
         todo.sort(key=lambda o: (not o.hides, o.hides and o.cal != FAMILY))
         for op in todo:

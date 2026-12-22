@@ -5,7 +5,8 @@ from the two lookups the engine passes, which read caches only. The same world a
 always give an equal Plan.
 
 What it makes:
-  * Family copies and trips, decided by family_copy.plan() (rule 1).
+  * Family copies, picked by how he shows each event (_for_family), and trips, worked out by
+    family_copy.plan() (rule 1).
   * On Personal: kids blocks, "maybe busy" blocks for Family events not judged yet, a block for each
     Family event he goes to, school runs, and drives to and from the places he goes (rules 2 to 7).
   * Issues for what it can't settle: a place or a drive time not known yet, a drive that can't fit,
@@ -65,7 +66,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import family_copy, ical
+from . import family_copy, google_cal, ical
 from .family_gmail import SCHOOL_WEEKS, school_horizon
 from .drive import is_a_call, same_place
 from .sync_model import (ATTEND, CLS_ATTEND, CLS_KIDS, CLS_SCHOOL, CLS_UNKNOWN, COPY, DRIVE_BACK, DRIVE_THERE,
@@ -164,6 +165,7 @@ class World:
     now: datetime
     kept: frozenset[str] = frozenset()             # copies on Family (want keys and copy keys), school runs on Gmail
     held: frozenset[str] = frozenset()             # sources a read couldn't place ("cal|uid"): left as they are
+    copies: frozenset[str] = frozenset()           # Family resources kept as copies though someone typed them (ext_id)
 
 
 # A day's stops, in time order. A school run is two stops at the school: the drop-off at the start
@@ -200,11 +202,16 @@ def plan(world: World, *, drive: Callable[[str, str], float | None],
     cfg = world.cfg
     zone = ZoneInfo(cfg.tz)
     out = Plan()
-    personal = sorted(world.personal, key=_src_order)
+    # One found in his mail that he has since put on his own calendar too is that event: once, drives and all. One
+    # Google made gets no drives (_goes), so beside it this App's own keeps its drives, and gives way on Family alone.
+    visits = [x for x in world.personal if _timed(x) and not _noted(x) and _for_family(x)
+              and x.partstat.upper() not in _NOT_GOING and not family_copy._is_flight(x.occurrence())]
+    own = [x for x in visits if not x.transparent]
+    personal = [s for s in sorted(world.personal, key=_src_order) if not _same_visit(s, own, "", his=True)]
     family = sorted(world.family, key=_src_order)
     issues = _Issues(out, world.now, zone)
 
-    trip_days = _copies(out, personal, cfg, zone, world.kept)
+    trip_days = _copies(out, personal, family, world, zone, visits)
     _family_blocks(out, issues, family, world.classes, cfg, zone)
     at_home: dict[date, list[tuple[datetime, datetime, Src]]] = {}
     stops = _stops(issues, personal, family, world, zone, trip_days, place, at_home)
@@ -232,55 +239,146 @@ def plan(world: World, *, drive: Callable[[str, str], float | None],
 
 # -- rule 1: copies and trips on Family ------------------------------------------------------------
 
-def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
-            kept: frozenset[str] = frozenset()) -> set[date]:
+NOTE_NEAR = timedelta(minutes=15)      # as mail_dates.py tells a date from his mail from what is there already
+_OFF = frozenset({"outOfOffice", google_cal.DAY_OFF})      # what says an all-day event is a day he is off or away
+
+
+def _copies(out: Plan, personal: list[Src], family: list[Src], world: World, zone: ZoneInfo,
+            visits: list[Src]) -> set[date]:
     """Family copies (when his name is set) and the days he's away. Trips are worked out even with
     copies off: they still keep school runs and local drives off those days (rule 6). A copy inside a
-    trip is planned only when it is already on Family (its want key or copy key in `kept`)."""
-    sources = [s for s in personal if not s.ours and not s.cancelled and not s.transparent
+    trip is planned only when it is already on Family (its want key or copy key in `kept`); so is one of an
+    event over already."""
+    cfg, kept = world.cfg, world.kept
+    sources = [s for s in personal if not s.ours and not s.cancelled and not s.free
                and s.partstat.upper() not in _NOT_GOING]
     by_copy = {family_copy._key(s.occurrence()): s for s in sources}
-    # A flight he marked private is left out of its trip's words. One Google found in his mail stays: Google marks
-    # every one of those private by itself, so that isn't his word, and the family needs the trip.
+    # A flight he marked private is left out of its trip's words. One Google made stays: that mark isn't his word
+    # (Src.found), and the family needs the trip.
     said = [o for s in sources for o in (s.occurrence(),) if not (
-        s.marked and not s.mail and family_copy._is_flight(o))]
-    planned = family_copy.plan(said, cfg.name or "x", cfg.tz)
-    away: set[date] = set()
-    for copy_key in sorted(planned):
-        fw = planned[copy_key]
-        src = by_copy[copy_key]
-        if fw.word == family_copy.TRIP:
-            day = fw.start
-            while day < fw.end:
-                away.add(day)
-                day += timedelta(days=1)
-        if not cfg.name:
-            continue
-        role = TRIP if fw.word == family_copy.TRIP else COPY
+        s.marked and not s.found and family_copy._is_flight(o))]
+    listed = family_copy.plan(said, cfg.name or "x", cfg.tz)
+    trips = {k for k, fw in listed.items() if fw.word == family_copy.TRIP}
+    away = {listed[k].start + timedelta(days=n) for k in trips for n in range((listed[k].end - listed[k].start).days)}
+    if not cfg.name:
+        return away
+    theirs = _on_family(family, world.copies)
+    typed = [s for s in family if _timed(s) and s.ext_id not in world.copies]
+    said_at: dict[tuple, str] = {}
+    # A trip first, then what is on Family already (the old copier's too, by its own key), so of two alike that stays.
+    for copy_key in sorted(by_copy, key=lambda c: (
+            c not in trips, want_key(COPY, by_copy[c].key) not in kept, c not in kept, c)):
+        src, fw = by_copy[copy_key], listed.get(copy_key)
+        role = TRIP if copy_key in trips else COPY
         key = want_key(role, src.key)
-        if fw.quiet and key not in kept and copy_key not in kept:
-            continue                # inside a trip: followed if already there, never added
-        all_day = not isinstance(fw.start, datetime)
-        start, end = (fw.start, fw.end) if all_day else (_utc(fw.start, zone), _utc(fw.end, zone))
-        title, place, private = _copy_words(src, role, fw.title, cfg.name)
-        out.old_words[key] = fw.title
-        out.wants[key] = Want(FAMILY, key, role, title, start, end, all_day, src.key, _day(fw.start, zone),
-                              location=place, private=private, free=False)
+        what = fw if role == TRIP else src
+        all_day = not isinstance(what.start, datetime)
+        start, end = (what.start, what.end) if all_day else (_utc(what.start, zone), _utc(what.end, zone))
+        if role == COPY:
+            there = key in kept or copy_key in kept
+            over = end <= (_local(world.now, zone).date() if all_day else _utc(world.now, zone))
+            if not there and (over or _local_day(src.start, zone) in away):
+                continue
+            if not _for_family(src) or _has(theirs, src, cfg.name) or _same_visit(
+                    src, typed, cfg.name) or _same_visit(src, visits, "", his=True):
+                continue
+        title, where, private = _copy_words(src, role, fw.title if fw else _fixed(src, cfg.name), cfg.name)
+        if said_at.setdefault((title.casefold(), start, end), key) != key:
+            continue                # the same thing twice on his own calendar is once on Family
+        if fw:
+            out.old_words[key] = fw.title
+        out.wants[key] = Want(FAMILY, key, role, title, start, end, all_day, src.key, _day(start, zone),
+                              location=where, private=private, free=False)
     return away
+
+
+def _for_family(src: Src) -> bool:
+    """Whether this event of his goes on Family (the owner, Nov 24 and Dec 2): a timed one he shows as busy, his own
+    or an invitation he accepted; an all-day one only when something says he is off or away: Google's out of office,
+    or the mark on one he asked for as a day off. Never told by its title, length or place. The caller has left out
+    what is shown free, declined or not answered."""
+    if not family_copy.is_gmail(src.occurrence()):
+        return False
+    if src.all_day:
+        return src.kind in _OFF and not _invited(src)
+    return _timed(src) and (not _invited(src) or src.partstat.upper() == "ACCEPTED")
+
+
+def _invited(src: Src) -> bool:
+    """Someone else's invitation: its words are theirs, so none of them go on Family (family_copy.word_for)."""
+    return not family_copy._his(src.occurrence())
+
+
+def _on_family(family: list[Src], copies: frozenset[str]) -> dict[object, list[Src]]:
+    """What the family put on Family themselves, by when each starts: a moment, or a date when it is all day."""
+    out: dict[object, list[Src]] = {}
+    for s in family:
+        if not s.ours and not s.cancelled and s.ext_id not in copies:
+            out.setdefault(_utc(s.start, _UTC) if isinstance(s.start, datetime) else s.start, []).append(s)
+    return out
+
+
+def _ends_with(a: Src, b: Src) -> bool:
+    return a.all_day == b.all_day and (a.end == b.end if a.all_day else _utc(a.end, _UTC) == _utc(b.end, _UTC))
+
+
+def _has(theirs: dict[object, list[Src]], src: Src, name: str) -> bool:
+    """Whether Family already has this: an event of the family's own starting then that carries his name, with all
+    the words of one in the other ("Alex PT" for "PT with Sam"); or, with no name on it, ending then too, in just
+    the same words. Anything less may be someone else's: it is copied, since twice is better than missing."""
+    his = family_copy._words(src.title, name)
+    for x in theirs.get(_utc(src.start, _UTC) if isinstance(src.start, datetime) else src.start, ()):
+        got = family_copy._words(x.title, name)
+        if his and got and (his == got and _ends_with(x, src) or _named(x.title, name) and (his <= got or got <= his)):
+            return True
+    return False
+
+
+def _noted(src: Src) -> bool:
+    """A date this App found in his mail and put on his Gmail (mail_dates.py)."""
+    return src.kind == google_cal.NOTE_MARK["harness"]
+
+
+def _same_visit(src: Src, others: list[Src], name: str, *, his: bool = False) -> bool:
+    """Whether one of these is the appointment this date from his mail is for, whose title is the sender's words, so
+    rarely his. One of his (on his own calendar, or with his name in it) that starts then, or within a quarter of an
+    hour with all the words of one in the other. Else one on Family at just its times that says no more than it does:
+    "Dentist" for "Appt: Dentist, Dr Reed", never "Robin dentist"."""
+    if not _noted(src) or not _timed(src):
+        return False
+    mine = family_copy._words(src.title, name) - {"appt", "appointment"}
+    for x in others:
+        apart = abs(_utc(x.start, _UTC) - _utc(src.start, _UTC))
+        got = family_copy._words(x.title, name) - {"appt", "appointment"}
+        if his or _named(x.title, name):
+            if not apart or apart <= NOTE_NEAR and mine and got and (mine <= got or got <= mine):
+                return True
+        elif not apart and _ends_with(x, src) and got and got <= mine:
+            return True
+    return False
+
+
+def _named(title: str, name: str) -> bool:
+    return set(re.findall(r"\w+", name.casefold())) <= set(re.findall(r"\w+", title.casefold()))
+
+
+def _fixed(src: Src, name: str) -> str:
+    """The words for one found in his mail that no listed word fits: a flight's city and number, else only busy."""
+    flight = family_copy._is_flight(src.occurrence()) and family_copy._FLIGHT.match(src.title)
+    return f"{name} - Flight to {flight.group(1)} ({flight.group(2)})" if flight else f"{name} busy"
 
 
 def _copy_words(src: Src, role: str, fixed: str, name: str) -> tuple[str, str, bool]:
     """(title, place, shows no name) of his event's copy on Family (the owner's decision of Dec 2). One he marked
-    private says only whose it is. A trip keeps its own words, and so does one found in his mail, whose title is the
-    sender's: Google marks those private by itself, so a mark on a trip from his mail isn't his."""
-    if src.marked and not (src.mail and role == TRIP):
+    private says only whose it is, and so does someone else's invitation. A trip keeps its own words, and so does one
+    found in his mail, whose title is the sender's; the private mark on one Google made isn't his (Src.found)."""
+    if src.marked and not src.found or _invited(src):
         return f"{name} busy", "", True
     whole = src.title if len(src.title) < ical.MAX_SUMMARY else src.title.rsplit(" ", 1)[0]    # cut in a word
     said = "" if src.mail or role == TRIP else _shared(whole)
     if said in ("", "(no title)"):
         return fixed, "", True
-    known = set(re.findall(r"\w+", name.casefold())) <= set(re.findall(r"\w+", said.casefold()))
-    return said if known else f"{name} - {said}", _place(src, _shared), False
+    return said if _named(said, name) else f"{name} - {said}", _place(src, _shared), False
 
 
 def _shared(text: str) -> str:
@@ -720,12 +818,13 @@ def _src_order(src: Src):
 
 def _timed(src: Src) -> bool:
     """A timed, busy event that is not one of ours and not cancelled."""
-    return (not src.ours and not src.cancelled and not src.transparent and not src.all_day
+    return (not src.ours and not src.cancelled and not src.free and not src.all_day
             and isinstance(src.start, datetime) and _after_utc(src.end, src.start))
 
 
 def _goes(src: Src) -> bool:
-    """His own in-person event: timed, busy, his or answered yes, with a place that isn't a call."""
+    """His own in-person event: timed, busy, his or answered yes, with a place that isn't a call. Never one shown as
+    free, a flight Google made included: no drives to airports."""
     return (not src.ours and not src.cancelled and not src.transparent and not src.all_day
             and isinstance(src.start, datetime) and _after_utc(src.end, src.start)
             and src.partstat.upper() in _GOING and bool(src.location.strip())
@@ -762,8 +861,12 @@ def _utc(when: datetime, zone: ZoneInfo) -> datetime:
     return _aware(when, zone).astimezone(_UTC)
 
 
+def _local_day(when, zone: ZoneInfo) -> date:
+    return _local(when, zone).date() if isinstance(when, datetime) else when
+
+
 def _day(when, zone: ZoneInfo) -> str:
-    return (_local(when, zone).date() if isinstance(when, datetime) else when).isoformat()
+    return _local_day(when, zone).isoformat()
 
 
 def _name(src: Src) -> str:

@@ -4,6 +4,8 @@ import json
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from harness import caldav, sync_read
 from harness.net import HttpResponse
 from harness.sync_model import FAMILY, PERSONAL
@@ -220,6 +222,26 @@ def test_ours_by_mark_or_id_and_our_tombstones():
     read = sync_read.read_personal(gc, ADDRESS, first.cursor)
     assert read.removed == {hs, hb, "plain1", "marked2"}
     assert sync_read.our_tombstones(read) == {hs, "marked2"}
+
+
+@pytest.mark.parametrize("eid, mark, ours", [
+    ("hb" + "1" * 32, "mail_dates", False),               # an appointment from his mail: his, by its mark
+    ("hb" + "1" * 32, "family_gmail", True), ("hb" + "1" * 32, None, True), ("hs" + "1" * 32, "onesync", True),
+    ("hs" + "1" * 32, "mail_dates", True), ("hs" + "1" * 32, None, True), ("copied1", "onesync", True),
+])
+def test_what_the_app_made_is_told_by_its_mark_never_taken_for_his(eid, mark, ours):
+    def e(uid, **kw):
+        kw.update({"extendedProperties": {"private": {"harness": mark}}} if mark else {})
+        return timed(uid, "Appt: Dentist", "2026-12-14T10:00:00-05:00", "2026-12-14T11:00:00-05:00",
+                     visibility="private", **kw)
+    day = moved(eid, "2026-12-15T10:00:00-05:00", "2026-12-15T12:00:00-05:00", "2026-12-15T13:00:00-05:00")
+    for events in ([e(eid)], [{**e(eid), "recurrence": ["RRULE:FREQ=DAILY;COUNT=3"]}, day]):       # one, or repeated by hand
+        g = FakeGoogleSync()
+        for x in events:
+            g.put(x)
+        srcs = personal(sync_read.apply({}, sync_read.read_personal(client(g), ADDRESS, {})))
+        assert srcs and {s.ours for s in srcs} == {ours}
+        assert all((s.mail and s.marked and s.kind == "mail_dates") == (mark == "mail_dates") for s in srcs)
 
 
 def test_a_moved_day_across_the_clock_change_keeps_its_original_key():

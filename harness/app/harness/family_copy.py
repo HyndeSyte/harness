@@ -23,7 +23,8 @@ A copy removed from Family, with its source still on Gmail, stays removed. Two r
 of a kind and it stops copying that kind.
 
 While the one sync runs (sync_engine.py) it makes the copies, and names each for its event unless it is private
-(sync_plan._copy_words); this file still picks which events are copied and words the trips.
+(sync_plan._copy_words). It picks them too, by how he shows each event (sync_plan._for_family); this file's
+list of words picks none then, and this file still words the trips.
 
 This is separate from family_add: the bake-in count and record there are about adds he
 asks for, and nothing here counts toward them or changes them.

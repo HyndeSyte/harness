@@ -126,6 +126,13 @@ def timed(eid, title, start, end, **more):
             "end": {"dateTime": end.isoformat(), "timeZone": TZ}, **more}
 
 
+def found(event):
+    """As Google puts one on his calendar from his mail: private, shown as free, he alone on it, as its organizer."""
+    me = {"email": ADDRESS, "self": True}
+    return {**event, "eventType": "fromGmail", "transparency": "transparent", "visibility": "private",
+            "organizer": me, "attendees": [{**me, "responseStatus": "accepted"}]}
+
+
 def fam_ics(uid, title, start, end):
     def u(v):
         return v.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -346,7 +353,7 @@ def test_active_copies_follow_and_blocks_are_kept(w, monkeypatch):
     assert (title, s, e) == ("Dane - Dentist", at(TOMORROW, 15), at(TOMORROW, 16))
     # Another Personal change plans again before the Family read has seen the copy.
     w.e._next[FAMILY] = w.clock() + timedelta(minutes=5)
-    w.g.put(timed("lunch1", "Lunch", at(TOMORROW, 12), at(TOMORROW, 13)))
+    w.g.put(timed("lunch1", "Lunch", at(TOMORROW, 12), at(TOMORROW, 13), transparency="transparent"))
     tick(w, 60)
     assert puts_to(w.ic, path) == 1, "a copy already made isn't sent again while the Family read catches up"
     settle(w, 6)
@@ -356,7 +363,7 @@ def test_active_copies_follow_and_blocks_are_kept(w, monkeypatch):
              end={"dateTime": at(TOMORROW, 18).isoformat(), "timeZone": TZ})
     tick(w, 60)
     w.e._next[FAMILY] = w.clock() + timedelta(minutes=5)       # moved; Family not read again yet
-    w.g.put(timed("lunch2", "Lunch", at(TOMORROW, 12), at(TOMORROW, 13)))
+    w.g.put(timed("lunch2", "Lunch", at(TOMORROW, 12), at(TOMORROW, 13), transparency="transparent"))
     tick(w, 60)
     assert puts_to(w.ic, path) == 2
     settle(w, 6)
@@ -534,7 +541,7 @@ def test_many_sources_gone_in_one_delta_wait_for_a_full_read(w, monkeypatch):
     for n in range(12):
         day = TOMORROW + timedelta(days=n)
         w.g.put(timed(f"dentist{n}", "Dentist", at(day, 15), at(day, 16)))
-    settle(w)
+    settle(w, 10)                                       # new copies go a few a cycle
     assert len(copies(w.ic)) == 12
     for n in range(12):
         w.g.cancel(f"dentist{n}")
@@ -786,7 +793,7 @@ def test_a_trip_over_a_day_whose_copy_is_there_keeps_and_follows_it(w, monkeypat
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
     activate(w)
     [path] = copies(w.ic, "Dane - Dentist")
-    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW, TOMORROW + timedelta(days=2)))
+    w.g.put(found(all_day("stay1", "Stay at Harbor Inn", TOMORROW, TOMORROW + timedelta(days=2))))
     settle(w)
     assert copies(w.ic, "Dane - Dentist") == {path: ("Dane - Dentist", at(TOMORROW, 15), at(TOMORROW, 16))}
     w.g.edit("dentist1", start={"dateTime": at(TOMORROW, 17).isoformat(), "timeZone": TZ},
@@ -802,7 +809,7 @@ def test_a_trip_over_a_day_whose_copy_is_there_keeps_and_follows_it(w, monkeypat
 
 def test_a_trip_over_a_day_with_no_copy_adds_none(w, monkeypatch):
     classify(w, monkeypatch, {})
-    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW, TOMORROW + timedelta(days=2)))
+    w.g.put(found(all_day("stay1", "Stay at Harbor Inn", TOMORROW, TOMORROW + timedelta(days=2))))
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
     activate(w)
     assert copies(w.ic, "Dane - Dentist") == {}
@@ -811,7 +818,7 @@ def test_a_trip_over_a_day_with_no_copy_adds_none(w, monkeypatch):
 
 def test_take_over_keeps_an_old_copiers_copy_inside_a_trip(w, monkeypatch):
     classify(w, monkeypatch, {})
-    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW, TOMORROW + timedelta(days=2)))
+    w.g.put(found(all_day("stay1", "Stay at Harbor Inn", TOMORROW, TOMORROW + timedelta(days=2))))
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
     proof_passed(w)
     tick(w)

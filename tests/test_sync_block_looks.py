@@ -19,6 +19,7 @@ from harness.sync_write import CREATE, UPDATE, Op, google_block, google_id, reco
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401
 from test_calendar_change import NY, ONE, change, r  # noqa: F401
 from test_school_runs_bulk_removal import CLEAR, HIS, ask, m  # noqa: F401
+from test_sync_engine import found
 from test_sync_read import ADDRESS, END, START, TZ, ics, one, timed
 from test_sync_write import NO, g, want  # noqa: F401
 
@@ -43,7 +44,7 @@ def test_private_is_read_from_gmail_and_an_event_from_his_mail_is_private():
         return json.dumps({**timed(eid, eid, "2026-12-14T10:00:00-05:00", "2026-12-14T11:00:00-05:00"),
                            "iCalUID": eid, "etag": '"1"', **more})
     view = {"a": ev("a", visibility="private"), "b": ev("b", visibility="confidential"), "c": ev("c"),
-            "d": ev("d", visibility="public"), "e": ev("e", eventType="fromGmail"),
+            "d": ev("d", visibility="public"), "e": ev("e", **found({})),
             "f": ev("f", visibility="private", recurrence=["RRULE:FREQ=DAILY;COUNT=2"]),
             "f1": ev("f1", recurringEventId="f", iCalUID="f", originalStartTime={
                 "dateTime": "2026-12-15T10:00:00-05:00"})}

@@ -11,7 +11,7 @@ from harness.sync_model import COPY, TRIP, Want
 from fake_caldav import FAMILY_PATH, no_network, props  # noqa: F401
 from test_sync_engine import (TOMORROW, TZ, activate, at, classify, copies, copy_key, fam_ics, family_events,  # noqa: F401
                               old_copy, proof_passed, settle, store, tick, timed, uid_at, w as world)
-from test_sync_plan import CFG, FLIGHT, STAY, at as on, k, mine, run as plan_run
+from test_sync_plan import CFG, FLIGHT, STAY, at as on, found, k, mine, run as plan_run
 
 PLACE = "5 Main St, Suite 1200, Boise, ID 83702-1234"
 
@@ -83,13 +83,13 @@ def test_a_long_place_is_cut_before_it_is_searched(monkeypatch):
 
 
 def test_a_trip_keeps_its_own_words_and_a_private_one_none():
-    def trip(**kw):
-        stay, flight = (mine(s.uid, s.title, s.start, s.end, PLACE, **kw.get(s.uid, {})) for s in (STAY, FLIGHT))
+    def trip(make=mine, **kw):
+        stay, flight = (make(s.uid, s.title, s.start, s.end, PLACE, **kw.get(s.uid, {})) for s in (STAY, FLIGHT))
         got = run([stay, flight]).wants[k(TRIP, stay)]
         assert (got.location, got.start, got.end) == ("", date(2026, 12, 14), date(2026, 12, 17))
         return got.title
-    marked, mail = {"private": True, "marked": True}, {"private": True, "mail": True, "marked": True}
-    assert trip() == trip(stay=mail, fl=mail) == "Alex - Denver (out Mon 7:00 AM UA 123)"
+    marked = {"private": True, "marked": True}
+    assert trip() == trip(found) == "Alex - Denver (out Mon 7:00 AM UA 123)"
     assert trip(stay=marked) == "Alex busy"
     assert trip(fl=marked) == "Alex - away"
 
@@ -139,7 +139,9 @@ def test_install_renames_each_copy_where_it_is_a_few_at_a_time_then_writes_nothi
                       **({"visibility": "private"} if n == 12 else {})))
     with monkeypatch.context() as m:
         before_names(m)
+        m.setattr(sync_engine, "NEW_A_DAY", 20)
         activate(w)
+        settle(w)
         was = copies(w.ic)
         first = min(was, key=lambda p: was[p][1])
         w.ic.human_edit(first, "END:VEVENT", "LOCATION:Old place\r\n" + ADDED)
