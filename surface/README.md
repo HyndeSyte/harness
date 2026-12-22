@@ -901,13 +901,13 @@ rows, never motion.
   sheet clears itself when its item leaves the board. `instant()` checks every part of the clock and the
   offset itself.
 - **Third follow-ups (Dec 20).** With more than five asks the state line still says the unknown count when
-  nothing is known to stand still. A late close from the modal, for a sheet already cleared because its item
-  left, leaves a sheet opened since. A parked item whose step can't be told is listed under "Can't be
+  nothing is known to stand still. A close counts only for the opening it names (`sheet.tsx`), so a late one
+  leaves a sheet opened since, and a closed one is always taken off the screen, whatever the library does. A parked item whose step can't be told is listed under "Can't be
   checked" on In motion (its chip still Parked), as Home counts it with the unknown ones. A row reads only
-  the shared clock (`useNow`), never `useBoard`, so a list of rows opens no board query each. `toBoard` keeps
-  every row it used to (any time `Date.parse` reads): an item whose last move has no offset or an impossible
-  date stays on the board as can't be checked, never dropped and counted as hidden, and a waiting row whose
-  posted time has no offset still shows. Only the proof reads times with `instant()`. `instant()` refuses years 0000 to 0099 on
+  the shared clock (`useNow`), never `useBoard`, so a list of rows opens no board query each. `toBoard` never
+  drops an item for its last move: one with no offset, an impossible date or no time at all stays on the board as
+  can't be checked, and a waiting row whose posted time has no offset still shows. Only the proof reads times with
+  `instant()` (`shared/instant.ts`, which the exporter's tests hold its signed times to). `instant()` refuses years 0000 to 0099 on
   purpose: nothing written is that old, so such a time reads as can't be checked.
 - **The line agrees with the section.** The day count is whole elapsed days, floored ("within the hour",
   "5 hours ago", "a day ago", "2 days ago", "3 days ago" at exactly three days), and anything past exactly
