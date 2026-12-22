@@ -63,6 +63,7 @@ import json
 import logging
 import os
 import re
+import ssl
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -585,13 +586,18 @@ def text_of(raw: bytes) -> str:
 
 # -- reading mail ---------------------------------------------------------------------
 
+def open_gmail():
+    """Gmail over TLS with its certificate and name checked, which imaplib does not do by itself."""
+    return imaplib.IMAP4_SSL(HOST, PORT, ssl_context=ssl.create_default_context(), timeout=30)
+
+
 class Mailbox:
     """One read-only look at the inbox. Built per read and closed after."""
 
     def __init__(self, address: str, password: str, connect: Callable | None = None):
         self.address = address
         self.password = password
-        self.connect = connect or (lambda: imaplib.IMAP4_SSL(HOST, PORT, timeout=30))
+        self.connect = connect or open_gmail
 
     def _open(self) -> None:
         self.imap = self.connect()

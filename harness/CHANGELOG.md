@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.1
+
+- **Drive blocks fit your day better.** A drive block no longer covers something you have at home, or runs into your next stop. When there isn't time to go home between two stops, the whole time between them shows busy, not just the drive. If you have things at home too close together to make the drive, the driving time between them shows busy too. And when a school pickup falls during something you're at at the school, the drive home shows after that ends, not over it.
+- The connection that reads your Gmail now checks that it is really talking to Google.
+
 ## 0.29.0
 
 - **Nothing you'll notice.** Harness now says which version and build it is running, with a few counts (messages not sent yet, messages given up on, requests queued, errors), so the Keeper App can read them. Numbers only: no message, name or address is in it. Keeper only reads and logs them for now.

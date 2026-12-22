@@ -1207,3 +1207,13 @@ def test_apply_after_the_note_changed_moves_nothing_picks_no_other_and_says_so(g
     assert "the event changed" in g.bot.sent[-1][1]
     g.md.run(paused=False)
     assert g.google.events == before
+
+
+def test_the_mail_connection_checks_gmails_certificate_and_name(monkeypatch):
+    import ssl
+    from harness import mail_dates
+    seen = {}
+    monkeypatch.setattr(mail_dates.imaplib, "IMAP4_SSL", lambda *a, **k: seen.update(k) or "the session")
+    assert mail_dates.Mailbox("someone@example.org", "x").connect() == "the session"
+    ctx = seen["ssl_context"]
+    assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname is True
