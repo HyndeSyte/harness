@@ -342,7 +342,10 @@ and told in a line. What follows describes the checks every change still goes th
 
 With the `calendar_changes` option on, a change you ask for (move, take off, add, end) is done
 straight away when it's clear, with one receipt and an *Undo* button: "Moved PT to 11:30 to
-12:30 today (Gmail and Family)", "Took off today's 8:00 drop-off". No Approve tap.
+12:30 today (Gmail, and “Alex - PT” on Family)", "Took off today's 8:00 drop-off". No Approve tap.
+A copy you asked it to put on Family goes along when it is the one event there at the same start and end with the
+same title, or your name first and a telling word in common (not session, call or doctor). On any doubt, or a
+repeating event, Family is left alone and the answer says why.
 
 - **Clear** means every event you name is found as exactly one event on that day, and every
   time is plain. Your words match a title either way round: "PT" finds "PT - Clinic", and
@@ -354,9 +357,6 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
   under it, and a match only on the calendar you didn't name is asked too.
 - **Copies follow.** Moving or taking off a Gmail event moves or takes off the Family copy this
   add-on keeps of it, in the same change, and Undo puts both back.
-  A copy you asked it to put on Family goes along too, when one event there has the same start and end, and the
-  same title or your name first and a telling word in common (not session, call or doctor). On any doubt, or a
-  repeating event, Family is left alone and the answer says why. A copy left behind is said each time.
 - **Its own blocks are found where they are.** A school drop-off or pickup, a drive or a
   "Busy (...)" block is on your Gmail calendar, whichever calendar you name.
 - **Every part, or what failed.** When one part can't be done, the others still are, and the

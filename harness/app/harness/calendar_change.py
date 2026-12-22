@@ -822,6 +822,22 @@ def clip(text: str, limit: int = SUMMARY_MAX) -> str:
     return render.clip(text, limit)
 
 
+# 0.29.1: where a part's line says it happens, at its end: "(Gmail)", "(Family)", "(Gmail, and “Alex - PT” on Family)".
+_WHERE = re.compile(r" \((Gmail and Family|Gmail|Family)(?:, and (\u201c.*\u201d) on Family)?\)$")
+
+
+def _quoted(title: str) -> str:
+    return f"\u201c{clip(_safe(title), NAME_MAX)}\u201d"
+
+
+def _own(m: re.Match) -> list[str]:
+    return re.split("(?<=\u201d) and (?=\u201c)", m[2]) if m[2] else []
+
+
+def _both(own: list[str]) -> str:
+    return f" (Gmail, and {' and '.join(own)} on Family)" if own else " (Gmail)"
+
+
 def changes_summary(changes: list[dict], tz: str, now: datetime) -> list[str]:
     """The card's line for each set of changes, from the request alone (when the calendar couldn't be
     read to say it from what's there): one change as render.change_line says it, a set by its dates."""
@@ -1558,7 +1574,8 @@ class Part:
     found: Any = None
     # 0.25.0: a removal of school-run blocks by a rule (remove_runs): how many blocks in its days the rule keeps.
     kept: int = 0
-    left: tuple = ()     # 0.29.1: (why something on Family that may be its copy stays, the UIDs meant) (_asked_copy)
+    # 0.29.1: what on Family may be its copy and stays: (the words, the UIDs meant) for each (_asked_copy)
+    left: list = field(default_factory=list)
 
 
 @dataclass
@@ -1754,7 +1771,7 @@ class CalendarChange:
             if p.loose:
                 lines.append(p.loose)
         summary, dated = self._summary(parts)
-        left = [_safe(p.left[0]) for p in parts if p.left]      # 0.29.1: what stays behind on Family, before his tap too
+        left = list(dict.fromkeys(_safe(x[0]) for p in parts for x in p.left))     # 0.29.1: what stays on Family
         lines, summary = lines + left, summary + left
         return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose],
                        summary, dated, self._runs_listed(parts), dict(settle or {}))
@@ -1870,14 +1887,15 @@ class CalendarChange:
             why = self.EXCEPTION_WORDS.get(first.exception, "it's different from the rest, so it stays as it is")
             return clip(f"\u26a0 {render.escape(when)} not changed: {why}.", SET_LINE_MAX)
         if len(parts) == 1 and (len(days) <= 1 or c.get("op") not in ("move", "remove", "add")):
-            return clip(first.already or (first.done if past else first.will))
-        cals: list[str] = []
+            line = first.already or (first.done if past else first.will)
+            m = _WHERE.search(line)            # 0.29.1: what it changes on Family is never cut off the line
+            return clip(line[:m.start()]) + m[0] if m else clip(line)
+        cals, own = {}, {}
         for part in parts:
-            m = re.search(r"\(([^()]*)\)$", part.will)
-            for cal in (m.group(1).split(" and ") if m else []):
-                if cal not in cals:
-                    cals.append(cal)
-        where = f", {' and '.join(cals)}" if cals else ""
+            if m := _WHERE.search(part.will):
+                cals.update(dict.fromkeys(m[1].split(" and ")))
+                own.update(dict.fromkeys(_own(m)))
+        where = (f", {' and '.join(cals)}" if cals else "") + (f", and {' and '.join(own)} on Family" if own else "")
         name = first.name or _safe(str(c.get("title", "")))
         # Round 2: the length the events have now, when the set changes it, so the line shows both.
         was = next((part.length[0] for part in parts if part.length), None)
@@ -5639,8 +5657,12 @@ class CalendarChange:
             if not any(r is rec for r in part["steps"]):
                 continue
             for k in ("will", "done"):
-                if part.get(k, "").endswith(" (Gmail and Family)"):
-                    part[k] = part[k][:-len(" (Gmail and Family)")] + " (Gmail)"
+                m = _WHERE.search(part.get(k, ""))
+                if m and m[0] != " (Family)":
+                    own, gone = _own(m), _quoted(found.get("title", ""))
+                    if gone in own:
+                        own.remove(gone)
+                    part[k] = part[k][:m.start()] + _both(own)
             part["expect"] = [e for e in part.get("expect") or []
                               if not (e.get("calendar") == "family" and e.get("series") == found.get("series"))]
         self._note(plan, f"left:{(rec.get('spec') or {}).get('ended', {}).get('key') or found.get('series')}", words)
@@ -5748,9 +5770,8 @@ class CalendarChange:
         # 0.29.1: a Family event he named himself in the same request is changed by its own part: no word that it stays.
         named = {x[1] for part in parts for x in (part.key[0] if part.key else ()) if x[0] == "family"}
         for part in parts:
-            if part.left and part.left[1] and part.left[1] <= named:
-                part.left = ()
-        return parts, notes + list(dict.fromkeys(part.left[0] for part in parts if part.left))
+            part.left = [x for x in part.left if not x[1] or not x[1] <= named]
+        return parts, notes + list(dict.fromkeys(x[0] for part in parts for x in part.left))
 
     def _keep_out(self, part: Part) -> None:
         """Round 2: a day kept out of its set writes nothing. Nothing is bound to it either, so a day that's no
@@ -6841,23 +6862,30 @@ class CalendarChange:
     def _kin(self, title: str, f: Found) -> str:
         """0.29.1: is a Family event, by title, a Gmail event's copy? "copy": the same title, his name first or not, or
         one he asked for as "<his name> - ..." sharing a word that says which event ("Session with Dr. Reed", "Alex -
-        Reed session"). "his": one he asked for, his name first, no such word. "": not his, like a child's event."""
+        Reed session"). "his": one he asked for, his name first, no such word. "other": the same title, but another
+        name (or anything else) first, as "Robin - PT". "": not his, like a child's event."""
         name, called, asked = (exact_title(x) for x in (self.name() or "", f.title, title))
+        head = re.match(r"\s*(.+?)\s*[-\u2013\u2014]\s", f.title)
+        who = exact_title(head[1]) if head else ""
         if asked and called in (asked, f"{name} {asked}"):
-            return "copy"
+            return "other" if name and who not in ("", name) else "copy"
         if not name or not f.series.startswith("hm-") or not f"{called} ".startswith(f"{name} "):
             return ""
         a, b = ({w for w in title_words(_CLOCK.sub(" ", t)) - _FILLER - _KIND_WORDS - set(name.split())
                  if w in ("pt", "ot") or len(w) > 2 and not w.isdigit()} for t in (title, f.title))
-        dashed = re.match(rf"\s*{re.escape(self.name().strip())}\s+[-\u2013]\s", f.title, re.I)
-        return "copy" if dashed and a & b else "his"
+        return "copy" if who == name and a & b else "his"
 
-    def _asked_copy(self, g: Found, pool: list[Found], unread: bool) -> tuple:
+    @staticmethod
+    def _stay(events: list[Found]) -> str:
+        names = list(dict.fromkeys(f"\u201c{f.title}\u201d" for f in events))
+        return f"{' and '.join(names)} on Family {'stay as they are' if names[1:] else 'stays as it is'}"
+
+    def _asked_copy(self, g: Found, pool: list[Found], unread: bool) -> list[tuple]:
         """0.29.1: a copy he asked this App to put on Family ("hm-") goes with the Gmail event he moves or takes off,
         in the same part (g.copies), only when this very read leaves one answer: one event there with a copy's title
         (_kin) at exactly the Gmail event's start and end, no other Gmail event then, neither one repeating, and no
         earlier change that tied it to another event or left another copy behind (_ties). Anything less is left alone
-        and said (Part.left); () when nothing there could be its copy. A record only holds a copy back, never picks."""
+        and said (Part.left). A record only holds a copy back, never picks."""
         def beside(a: Found, f: Found) -> bool:
             return a.end is not None and _same_start(a.start, f.start) and _same_start(a.end, f.end)
         gid = str(g.raw.get("id") or "")
@@ -6869,83 +6897,85 @@ class CalendarChange:
         away = [f for f in family if f not in here and self._kin(g.title, f) == "copy"
                 and not any(beside(o, f) and self._kin(o.title, f) == "copy" for o in others)]
         if unread:                         # one more match could be in what wasn't read
-            return f"I couldn't read all of Family, so any copy of \u201c{g.title}\u201d there stays as it is.", set()
-        apart = {uid for gmail, uid, href in self._ties(gid) if gmail == gid and all(f.series != uid for f in here)
-                 and self.client.fetch(href)[0].kind != "gone"}
-        if apart:
-            return (f"A copy of \u201c{g.title}\u201d on Family may still be at an earlier time. It isn't with the "
-                    "event now, so I left it there.", apart)
-        if not here and not away:
-            return ()
-        f = (here or away)[0]
+            return [(f"I couldn't read all of Family, so any copy of \u201c{g.title}\u201d there stays as it is.", set())]
+        ties, lost = self._ties(gid)
+        if lost:
+            return [(f"I can't read the record of an earlier change to \u201c{g.title}\u201d, so any copy of it on Family "
+                     "stays as it is.", set())]
+        old = {uid: self._still(href) for gmail, uid, href in ties if gmail == gid and all(f.series != uid for f in here)}
+        old = {uid: kind for uid, kind in old.items() if kind != "gone"}
+        if old:
+            return [(f"A copy of \u201c{g.title}\u201d on Family may still be at an earlier time. It isn't with the event "
+                     "now, so I left it there." if "ok" in old.values() else
+                     f"I couldn't check an earlier copy of \u201c{g.title}\u201d on Family, so any copy there stays as it "
+                     "is.", set(old))] \
+                + ([(f"{self._stay(here)}: an earlier copy may still be there too.", {x.series for x in here})] if here
+                   else [])
+        out = [(f"{self._stay([f])} ({self._when_words(f.start, f.end)}): it isn't at the same time as your event, so I "
+                "can't be sure it's the copy.", {f.series}) for f in away]
+        if not here:
+            return out
+        f = here[0]
+        ties, lost = self._ties(f.series)
         if g.repeats or g.raw.get("recurrence") or f.repeats:
             why = "I leave repeating events and their copies there alone"
-        elif not here:
-            why = "it isn't at the same time as your event, so I can't be sure it's the copy"
         elif len(here) > 1 or any(beside(o, f) and (isinstance(o.start, datetime) or self._kin(o.title, f))
                                   for o in others):
             why = "more than one event could be the match"
-        elif any(uid == f.series and gmail != gid for gmail, uid, _ in self._ties(f.series)):
+        elif lost:
+            why = "I can't read the record of an earlier change to it"
+        elif any(uid == f.series and gmail != gid for gmail, uid, _ in ties):
             why = "an earlier change took it as the copy of another event"
         elif not f.series.startswith("hm-"):
             why = "I didn't add it there, so I can't be sure it's the copy"
+        elif self._kin(g.title, f) == "other":
+            why = "its title starts with another name, so I can't be sure it's yours"
         elif self._kin(g.title, f) != "copy":
             why = "its title and your event's don't clearly match, so I can't be sure it's the copy"
         else:
             g.copies.append(f)
-            return ()
-        names = list(dict.fromkeys(f"\u201c{x.title}\u201d" for x in here or [f]))
-        return (f"{' and '.join(names)} on Family {'stay as they are' if names[1:] else 'stays as it is'}: {why}.",
-                {x.series for x in here or away})
+            return out
+        return [(f"{self._stay(here)}: {why}.", {x.series for x in here})] + out
 
-    def _ties(self, ident: str) -> set[tuple[str, str, str]]:
+    def _still(self, href: str) -> str:
+        """Whether an event is at its Family address now: "ok", "gone", or anything else when that can't be told."""
+        try:
+            return self.client.fetch(href)[0].kind
+        except Exception as e:                     # a check for a warning is never what stops his change
+            log.warning("an earlier Family copy couldn't be checked: %s", type(e).__name__)
+            return "failed"
+
+    def _ties(self, ident: str) -> tuple[set[tuple[str, str, str]], bool]:
         """0.29.1: (Gmail event id, Family UID, its address) for each asked-for copy a change took with its Gmail
         event, from the changes' own records naming `ident` (either id): kept before the first write (_execute), never
-        deleted, whatever came of the change or its Undo."""
-        out = set()
+        deleted, whatever came of the change or its Undo. And whether one of those records can't be read."""
+        out, lost = set(), False
         for row in self.ledger.db.execute("SELECT settle_json FROM calendar_changes WHERE instr(settle_json, ?)",
                                           (ident,)).fetchall():
             try:
-                for part in _plan(row).get("parts") or []:
-                    found = [f for r in part["steps"] for f in (r.get("spec") or {}).get("found") or []]
+                for part in json.loads(row[0]).get("parts") or []:
+                    found = [f for r in part.get("steps") or [] for f in (r.get("spec") or {}).get("found") or []]
                     gmail = [f["raw"]["id"] for f in found if f["calendar"] == "gmail"]
                     out |= {(gmail[0], f["series"], f["raw"]["href"]) for f in found
-                            if gmail and f["calendar"] == "family" and not f["copy_of"]}
-            except (KeyError, TypeError, AttributeError):
+                            if gmail and f["calendar"] == "family" and not f.get("copy_of", "?")}
+            except (ValueError, KeyError, TypeError, AttributeError):
+                lost = True
                 log.warning("a change's record couldn't be read for its Family copy")
-        return out
+        return out, lost
 
-    def _series_left(self, titles: list[str], days: list[date]) -> tuple:
+    def _series_left(self, titles: list[str], days: list[date]) -> list[tuple]:
         """0.29.1: ending a Gmail series never touches Family; what may be its copy there is named as staying."""
         if not self._readable("family"):
-            return ()
+            return []
         try:
-            there = self._read("family", days, END_AHEAD)[0]
+            there, bad = self._read("family", days, END_AHEAD)
         except Refuse:
-            return "I couldn't read Family, so any copy of it there stays as it is.", set()
-        like = [f for f in there if any(self._kin(t, f) == "copy" for t in titles) and f.first >= days[0]
+            return [("I couldn't read Family, so any copy of it there stays as it is.", set())]
+        like = [f for f in there if any(self._kin(t, f) in ("copy", "other") for t in titles) and f.first >= days[0]
                 and not f.series.startswith(("hx-", "hs-"))]
-        return (f"\u201c{like[0].title}\u201d on Family stays as it is: I leave repeating events and their copies there "
-                "alone.", {f.series for f in like}) if like else ()
-
-    def _copies_apart(self, plan: dict) -> str:
-        """0.29.1: after an undo, a copy the change never moved that isn't where it was found: said, never written."""
-        out = ""
-        for part in plan.get("parts") or []:
-            for r in part.get("steps") or []:
-                f = ((r.get("spec") or {}).get("found") or [{}])[0]
-                if r.get("what") != "the Family copy" or r.get("status") == "landed" or f.get("copy_of"):
-                    continue
-                try:
-                    got, body = self.client.fetch(f["raw"]["href"])
-                    if got.kind == "ok" and self._family_shows(
-                            {"kind": "starts", "start": f["start"], "end": f["end"], "instance": ""}, body):
-                        continue
-                except (ValueError, KeyError, TypeError, ical.Unreadable):
-                    pass
-                out += (f" The Family copy, \u201c{_safe(f.get('title', ''))}\u201d, may not be at that time: this change "
-                        "never moved it, and I left it as it is.")
-        return out
+        return ([(f"{self._stay(like)}: I leave repeating events and their copies there alone.",
+                  {f.series for f in like})] if like else []) \
+            + ([("I couldn't read all of Family, so any other copy of it there stays as it is.", set())] if bad else [])
 
     def _over_today(self, g: Found) -> bool:
         """0.26.3: a Gmail event that, by its times in this read, ended before now, and ended today (after this
@@ -7297,11 +7327,8 @@ class CalendarChange:
         if f.block:
             return ""
         if f.calendar == "gmail":
-            # 0.29.1: a copy he asked for under a title of its own is named by it.
-            own = [f"\u201c{_safe(x.title)}\u201d" for x in f.copies if copies and not x.copy_of
-                   and exact_title(x.title) != exact_title(f.title)]
-            return f" (Gmail, and {' and '.join(own)} on Family)" if own else \
-                " (Gmail and Family)" if copies else " (Gmail)"
+            # 0.29.1: every Family event it changes, by its own title: what he taps, and what he's told, says so.
+            return _both([_quoted(x.title) for x in f.copies] if copies else [])
         return " (Family)"
 
     def _at_words(self, start, end) -> str:
@@ -7388,7 +7415,7 @@ class CalendarChange:
                     if calendar == f.calendar == "gmail" and not f.block}
             parts, said_here = self._plan_remove(c["title"], days, chosen, first + rest, unreadable, unread)
             for part in parts:
-                part.left = left.get(id(part.found), ())
+                part.left = left.get(id(part.found), [])
             if pinned:
                 # Round 2: an event picked by its id always comes on a card, never on a path with no tap.
                 for part in parts:
@@ -7403,7 +7430,7 @@ class CalendarChange:
         if hit.repeats and hit.first != days[0]:
             raise Refuse(f"that day of {hit.title} starts on {_day_words(hit.first)}. Name that day")
         start, end, _ = self._new_times(c)
-        left = self._asked_copy(hit, first + rest, blind) if calendar == hit.calendar == "gmail" and not hit.block else ()
+        left = self._asked_copy(hit, first + rest, blind) if calendar == hit.calendar == "gmail" and not hit.block else []
         if _same_start(hit.start, start) and hit.end is not None and _same_start(hit.end, end) \
                 and all(_same_start(x.start, start) for x in hit.copies):
             # Already at that time (0.24.0, fourth round): the current time is checked again at the
@@ -9855,7 +9882,6 @@ class CalendarChange:
                 self.sleep(READ_BACK_PAUSE_S)
                 back = [self._undone_reads(step) for step in first.values()]
             log.info("undo of %s read back: %s", render.short(row["proposal_id"]), ",".join(back))
-            apart = self._copies_apart(plan)
             owners = {(st["cal"], st.get("href") or st.get("id") or st.get("said")): g for st, g in zip(steps, groups)}
             if groups and groups[0][0] == "part" and (edited or failed or any(b != "ok" for b in back)):
                 # Round 2: a set's Undo says each date's outcome: put back, left because it was edited since, or
@@ -9876,7 +9902,7 @@ class CalendarChange:
                                    " WHERE proposal_id=?", (json.dumps(plan) if plan else "", iso(self.ledger.now()),
                                                             row["proposal_id"]))
                         self._say(db, self.chat_id, row["job_id"], words + self._ended_undo_words(family_left, kept_rows)
-                                  + apart + self._rcw_words())
+                                  + self._rcw_words())
                 if failed:
                     self._reopen(row, words + " Undo tries the dates not put back again." + self._rcw_words())
                 return
@@ -9901,7 +9927,7 @@ class CalendarChange:
                 elif family_left:
                     words = "<b>Undone on Gmail only.</b>"     # 0.26.3: an ended copy left off Family
                 self._say(db, self.chat_id, row["job_id"], words + self._runs_rule_words(steps)
-                          + self._ended_undo_words(family_left, kept_rows) + apart + self._rcw_words())
+                          + self._ended_undo_words(family_left, kept_rows) + self._rcw_words())
             return
         if problem == "unknown":
             self._undo_not_yet(row)

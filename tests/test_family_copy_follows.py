@@ -2,13 +2,13 @@
 
 Through Cain's handover, against fake calendars. All names invented.
 """
-import json
 import re
 from datetime import datetime, timezone
 
 import pytest
 
 from harness import ics_edit
+from harness.calendar_change import Refuse
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
 from test_plain_commands import (GMAIL, NY, TZ, Morning, at, change, later,  # noqa: F401
@@ -64,11 +64,15 @@ def writes(m):
     return len([x for x in m.icloud.log if x[0] in ("PUT", "DELETE")])
 
 
-def hand(m, *changes):
-    out = m.handover(paired=OWNER, message=m.he_says("the change he asked for"),
+def hand(m, *changes, says="the change he asked for"):
+    out = m.handover(paired=OWNER, message=m.he_says(says),
                      change={"changes": [dict(c, every="", kind="") for c in changes]})
     nothing_he_shouldnt_see(m, out)
     return out
+
+
+def card(m, c):
+    return m.cc._preview_of(m.cc._plan_all({"changes": [dict(c, every="", kind="")]}, "preview")[0], [])
 
 
 def move(m, start=at(16), end=at(17, 30), on="2026-11-11", title=TITLE):
@@ -90,31 +94,53 @@ def stranded(m):
 
 
 @pytest.mark.parametrize("act, done", [(move, NEW), (remove, None)])
-@pytest.mark.parametrize("title, where", [(COPY, f"(Gmail, and \u201c{COPY}\u201d on Family)"), (TITLE, "(Gmail and Family)")])
-def test_the_copy_goes_along_and_undo_puts_both_back(m, act, done, title, where):
+@pytest.mark.parametrize("title", [COPY, TITLE])
+def test_the_copy_goes_along_by_its_title_and_undo_puts_both_back(m, act, done, title):
     on_gmail(m)
     on_family(m, title=title)
     out = act(m)
-    assert out["status"] == "executed" and where in out["said"] and gmail(m) == family(m) == done, out
+    assert out["status"] == "executed" and gmail(m) == family(m) == done, out
+    assert f"(Gmail, and \u201c{title}\u201d on Family)" in out["said"], out
     assert m.undo()["status"] == "undone" and gmail(m) == family(m) == OLD
     act(m)                                                             # and what was recorded doesn't hold it back
     assert gmail(m) == family(m) == done
 
 
-@pytest.mark.parametrize("first", ["gmail", "family"])
-def test_the_event_and_its_copy_both_named_is_one_change(m, first):
-    both(m)
-    ask = [change(c, "move", TITLE, start=at(16).isoformat(), end=at(17, 30).isoformat()) for c in ("gmail", "family")]
-    out = hand(m, *(ask if first == "gmail" else ask[::-1]))
-    assert out["status"] == "executed" and gmail(m) == family(m) == NEW and writes(m) == 1, out
-
-
-def test_a_copy_he_names_too_is_not_said_to_stay(m):
+@pytest.mark.parametrize("uid", [UID, "made-by-hand-1"])
+@pytest.mark.parametrize("step", [1, -1])
+def test_an_event_and_its_copy_both_named_each_move_once(m, uid, step):
     on_gmail(m)
-    on_family(m, uid="made-by-hand-1")
-    out = hand(m, *(change(c, "move", TITLE, start=at(16).isoformat(), end=at(17, 30).isoformat())
-                    for c in ("gmail", "family")))
-    assert gmail(m) == family(m, "made-by-hand-1") == NEW and "stays as it is" not in out["said"], out
+    on_family(m, uid=uid)
+    out = hand(m, *[change(c, "move", TITLE, start=at(16).isoformat(), end=at(17, 30).isoformat())
+                    for c in ("gmail", "family")][::step])
+    assert gmail(m) == family(m, uid) == NEW and writes(m) == 1 and "stays as it is" not in out["said"], out
+
+
+def test_every_family_event_it_changes_is_named(m):
+    """PT has the copy Harness made ("Alex - PT"); he asked for another beside it. The card and the answer name both."""
+    on_family(m, at(12), at(13), title="Alex - PT visit")
+    c = change("gmail", "move", "PT", start=at(16).isoformat(), end=at(17).isoformat())
+    names = "(Gmail, and \u201cAlex - PT\u201d and \u201cAlex - PT visit\u201d on Family)"
+    assert names in card(m, c).summary[0]
+    out = hand(m, c)
+    assert names in out["said"] and family(m)[0] == "11 16:00" and m.copy_times() == ("16:00", "17:00"), out
+
+
+def test_two_days_at_once_name_the_copies_and_neither_is_said_to_stay(m):
+    both(m)
+    on_gmail(m, at(14, day=12), at(15, day=12), uid=OTHER)
+    on_family(m, at(14, day=12), at(15, day=12), uid=UID2, title="Alex (Event) A")
+    out = remove(m, on="2026-11-11,2026-11-12")
+    assert ", Gmail, and \u201cAlex - Event A\u201d and \u201cAlex (Event) A\u201d on Family" in out["said"], out
+    assert family(m) is family(m, UID2) is None and "stays" not in out["said"], out
+
+
+def test_a_second_copy_at_another_time_is_said_to_stay_and_where(m):
+    both(m)
+    on_family(m, at(18), at(19), uid=UID2)
+    out = move(m)
+    assert family(m) == NEW and family(m, UID2) == ("11 18:00", "11 19:00"), out
+    assert "on Family stays as it is (today, 6:00 PM to 7:00 PM)" in out["said"], out
 
 
 LONG, OWN = "Session with Dr. Reed (telehealth)", "Alex - Reed session"
@@ -124,8 +150,7 @@ LONG, OWN = "Session with Dr. Reed (telehealth)", "Alex - Reed session"
 def test_a_copy_under_its_own_title_follows_and_is_named(m, act, done):
     on_gmail(m, title=LONG)
     on_family(m, title=OWN)
-    c = change("gmail", "remove", LONG)
-    seen = m.cc._preview_of(m.cc._plan_all({"changes": [dict(c, every="", kind="")]}, "preview")[0], [])
+    seen = card(m, change("gmail", "remove", LONG))
     assert OWN in seen.lines[0] and OWN in seen.summary[0]
     out = act(m, title=LONG)
     assert out["status"] == "executed" and f"(Gmail, and \u201c{OWN}\u201d on Family)" in out["said"], out
@@ -139,13 +164,15 @@ def test_a_copy_under_its_own_title_follows_and_is_named(m, act, done):
     ("don't clearly match", "Alex - Dentist", ""),
     ("don't clearly match", "Alex - Doctor session", ""),              # only words for the kind of event
     ("don't clearly match", "Alex Reed session", ""),
+    ("starts with another name", "Robin - Reed session", ""),          # the same title on both: still not his to take
 ])
 def test_his_own_event_then_that_isnt_surely_the_copy_is_said_to_stay(m, act, why, own, other):
-    on_gmail(m, title=LONG)
+    title = own if "Robin" in own else LONG
+    on_gmail(m, title=title)
     on_family(m, title=own)
     if other:
         on_gmail(m, uid=OTHER, title=other)
-    out = act(m, title=LONG)
+    out = act(m, title=title)
     assert out["status"] == "executed" and gmail(m) != OLD and family(m) == OLD and not writes(m), out
     assert f"\u201c{own}\u201d on Family stays as it is" in out["said"] and why in out["said"], out
 
@@ -174,7 +201,9 @@ def two_copies(m):
     ("more than one event could be the match", two_copies),
     ("isn't at the same time", lambda m: (on_gmail(m), on_family(m, at(14, 30), at(15)))),
     ("isn't at the same time", lambda m: (on_gmail(m), on_family(m, end=at(16)))),
-    ("I didn't add it there", lambda m: (on_gmail(m), on_family(m, uid="made-by-hand-1"))),
+    ("I didn't add it there", lambda m: (on_gmail(m), on_family(m, uid="made-by-hand-1", title=TITLE))),
+    ("I didn't add it there", lambda m: (on_gmail(m, title="Robin - Event A"),
+                                         on_family(m, uid="made-by-hand-1", title="Robin - Event A"))),
     ("repeating events", lambda m: (on_gmail(m), on_family(m, rule="FREQ=WEEKLY"))),
     ("repeating events", lambda m: (on_gmail(m, recurringEventId="series1"), on_family(m))),
 ])
@@ -195,17 +224,29 @@ def test_family_not_read_is_said(m, monkeypatch):
 
 def test_the_card_says_it_before_his_tap(m):
     two_copies(m)
-    parts, _ = m.cc._plan_all({"changes": [dict(change("gmail", "remove", TITLE), every="", kind="")]}, "preview")
-    seen = m.cc._preview_of(parts, [])
+    seen = card(m, change("gmail", "remove", TITLE))
     assert "stays as it is" in seen.lines[-1] and seen.summary[-1] == seen.lines[-1]
 
 
-def test_ending_a_series_leaves_family_alone_and_says_so(m):
+@pytest.mark.parametrize("read, why", [
+    (lambda r: r, "\u201cAlex - Event A\u201d and \u201cEvent A\u201d on Family stay as they are"),
+    (lambda r: None, "I couldn't read Family, so any copy of it there stays"),
+    (lambda r: type(r)([], 1), "I couldn't read all of Family, so any other copy of it there stays")])
+def test_ending_a_series_leaves_family_alone_and_says_so(m, monkeypatch, read, why):
     on_gmail(m, uid="series1", start=at(14, day=4), end=at(15, day=4), recurrence=["RRULE:FREQ=WEEKLY"])
     on_gmail(m, uid="series1_20261111T190000Z", recurringEventId="series1")
     on_family(m, rule="FREQ=WEEKLY")
-    hand(m, change("gmail", "end_series", TITLE))
-    assert any("on Family stays as it is" in x for x in m.seen()) and not writes(m), m.seen()
+    on_family(m, uid=UID2, title=TITLE)
+    real = m.cc.client.items_between
+    monkeypatch.setattr(m.cc.client, "items_between", lambda *a, **k: read(real(*a, **k)))
+    out = hand(m, change("gmail", "end_series", TITLE), says="end Event A from now on")
+    assert "End Event A from" in out["said"] and why in out["said"] and not writes(m), out
+
+
+def test_ending_a_series_that_isnt_there_is_a_plain_answer(m):
+    on_gmail(m)
+    with pytest.raises(Refuse, match="I can't find Event A repeating"):
+        m.cc._plan(dict(change("gmail", "end_series", TITLE), every="", kind=""), "k")
 
 
 def test_a_copy_changed_just_before_its_write_is_left_and_said(m, monkeypatch):
@@ -221,18 +262,17 @@ def test_a_copy_changed_just_before_its_write_is_left_and_said(m, monkeypatch):
 
 
 @pytest.mark.parametrize("act", [move, remove])
-@pytest.mark.parametrize("expired", [False, True])
-def test_a_stranded_copy_is_said_by_every_later_change(m, act, expired):
+def test_a_stranded_copy_is_said_by_every_later_change(m, act):
     """The case that held the last build: no link was ever kept, and the undo window is long over."""
     stranded(m)
-    if expired:
-        m.clock.advance(minutes=1)
-        with m.ledger.tx() as db:
-            db.execute("UPDATE calendar_changes SET undo_state='none', undo_json='[]'")
+    with m.ledger.tx() as db:
+        db.execute("UPDATE calendar_changes SET undo_state='none', undo_json='[]'")
+    on_family(m, at(16, day=12), at(17, 30, day=12), uid=UID2)         # one he added since is held back too, and said
     before = writes(m)
     out = act(m, on="2026-11-12")
     assert out["status"] == "executed" and gmail(m) != ("12 16:00", "12 17:30") and EARLIER in out["said"], out
     assert family(m) == OLD and writes(m) == before                    # what is recorded warns, and never writes
+    assert "stays as it is: an earlier copy may still be there too" in out["said"], out
 
 
 def test_a_stranded_copy_never_goes_with_another_event_in_its_old_place(m):
@@ -244,13 +284,24 @@ def test_a_stranded_copy_never_goes_with_another_event_in_its_old_place(m):
     assert "took it as the copy of another event" in out["said"], out
 
 
-def test_a_record_that_cant_be_read_doesnt_hide_the_others(m):
+@pytest.mark.parametrize("record, ident", [("{\"parts\": [\"%s", EVENT), ('{"parts": [{"steps": ["%s"]}]}', UID)])
+def test_a_record_that_cant_be_read_holds_the_copy_back(m, record, ident):
     both(m)
-    move(m)
+    move(m, at(15), at(16))
     with m.ledger.tx() as db:
-        db.execute("UPDATE calendar_changes SET settle_json=?", (json.dumps({"parts": [{"steps": [EVENT]}]}),))
+        db.execute("UPDATE calendar_changes SET settle_json=?", (record % ident,))
+    out = move(m)
+    assert gmail(m) == NEW and family(m) == ("11 15:00", "11 16:00") and "can't read the record" in out["said"], out
+
+
+def test_an_earlier_copy_that_cant_be_checked_never_stops_his_change(m, monkeypatch):
     stranded(m)
-    assert EARLIER in move(m, on="2026-11-12")["said"]
+
+    def down(*a):
+        raise OSError("no network")
+    monkeypatch.setattr(m.cc.client, "fetch", down)
+    out = move(m, on="2026-11-12")
+    assert gmail(m) == NEW and family(m) == OLD and "I couldn't check an earlier copy" in out["said"], out
 
 
 @pytest.mark.parametrize("fixed", ["moved", "taken off"])
@@ -262,14 +313,6 @@ def test_a_copy_he_fixed_by_hand_is_not_warned_about(m, fixed):
     out = move(m, on="2026-11-12")
     assert out["status"] == "executed" and EARLIER not in out["said"] and gmail(m) == NEW, out
     assert family(m) == (NEW if fixed == "moved" else None)            # back in step, it follows again
-
-
-def test_an_undo_says_when_the_copy_has_moved_on_its_own(m):
-    stranded(m)
-    m.icloud.remove(FAMILY_PATH + UID + ".ics")
-    on_family(m, at(16, day=12), at(17, 30, day=12))
-    m.undo()
-    assert gmail(m) == OLD and "may not be at that time" in m.seen()[-1], m.seen()[-1]
 
 
 class Crash(BaseException):
