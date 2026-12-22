@@ -84,9 +84,9 @@ describe("version 8 built, signed and checked", () => {
     ] as const) expect(() => checkSigned(bad, policy)).toThrow(why);
   });
 
-  test("the waiting file's overdue is null or a list of items and days late, else the file is refused", () => {
+  test("the waiting file's overdue is null or a list of items and days late; anything else is null, and holds nothing up", () => {
     expect([parseWaiting(waiting(null)).overdue, parseWaiting(waiting([{ item: "P1", days: 2, text: "x" }])).overdue, "overdue" in parseWaiting(waiting(undefined))]).toEqual([null, [{ item: "P1", days: 2 }], false]);
-    for (const bad of [3, {}, [{ item: "P1" }], [{ item: 1, days: 2 }], [{ item: "P1", days: 0 }]]) expect(() => parseWaiting(waiting(bad))).toThrow("overdue");
+    for (const bad of [3, {}, [{ item: "P1" }], [{ item: 1, days: 2 }], [{ item: "P1", days: 0 }]]) expect(parseWaiting(waiting(bad)).overdue).toBeNull();
   });
 });
 

@@ -2113,9 +2113,9 @@ export function parseWaiting(text: string): WaitingInput {
   }
   let late: Pick<WaitingInput, "overdue"> = {};
   if (v.overdue !== undefined) {
-    if (v.overdue !== null && !(Array.isArray(v.overdue) && v.overdue.every((e) => isPlainObject(e) && typeof e.item === "string" && isCount(e.days) && e.days > 0)))
-      throw new Error("the waiting file's overdue is not null or a list of items and days");
-    late = { overdue: v.overdue && (v.overdue as LateIn[]).map((e) => ({ item: e.item, days: e.days })) };
+    // One that can't be read is null, can't tell: it never holds up his cards and the rest.
+    const ok = Array.isArray(v.overdue) && v.overdue.every((e) => isPlainObject(e) && typeof e.item === "string" && isCount(e.days) && e.days > 0);
+    late = { overdue: ok ? (v.overdue as LateIn[]).map((e) => ({ item: e.item, days: e.days })) : null };
   }
   if (v.site === undefined) return { live, dm, rows: out, ...run, ...late };
   try {
