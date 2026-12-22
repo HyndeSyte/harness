@@ -115,16 +115,66 @@ export function readTerms(file: string): TermsText {
 }
 
 // A tag's message as it is checked: all of it, always. A block that looks like a signature is never left off, since its
-// shape proves nothing (made-up bytes can fill every field of a well-formed one), and what its base64 holds is added
-// decoded, so a name inside a notation, a signer's user id or any other field is read too. Bytes that aren't text
-// become line breaks, so they never join up into a word. A real signature's random bytes can match a short term by
-// chance (4 in 1,500 with 125 invented terms and a 4096-bit key): the push is refused, and tagging again gives new bytes.
-const BLOCK = /^-----BEGIN [^\n]*\n([^]*?)(?=^-----|(?![^]))/gm;
-export function tagMessage(message: string): string {
-  const decoded = [...message.matchAll(BLOCK)].flatMap((m) =>
-    m[1].split("\n").map((l) => l.trim()).filter((l) => /^[A-Za-z0-9+\/]+=*$/.test(l)).join("").split(/=+/).filter(Boolean)
-      .map((run) => Buffer.from(run, "base64").toString("utf8").replace(/[\p{Cc}\uFFFD]+/gu, "\n")));
-  return [message, ...decoded].join("\n");
+// shape proves nothing (made-up bytes can fill every field of a well-formed one). What its base64 holds is read too:
+// decoded whole, bytes that aren't text as line breaks, and again as every string a length could frame (framed), so a
+// field's neighbour never joins a word. A block too big to read that way is an error, never skipped.
+// A real signature's random bytes can match a short term by chance. Tagging again gives a new signature but the same
+// public key, so a match inside the key comes back every time: SIGNATURE_MATCH says what to do.
+const BLOCK = /^[ \t]*-----BEGIN [^]*?(?=[\r\n][ \t]*-----(?:BEGIN|END) |(?![^]))/gm;
+const readable = (b: Buffer) => b.toString("utf8").replace(/[\p{Cc}\uFFFD]+/gu, "\n");
+export const SIGNATURE_MATCH = "A match in a signature block (the message holds the block, so it may be named too) can be chance in its random bytes: tag again. If the same line comes back, it is in the public key or in text the signer set: use another key, take that text out, or don't sign the tag.";
+export function tagMessage(message: string, id = "the tag"): PublicText[] | { error: string } {
+  const blocks = [...message.matchAll(BLOCK)].map((m) => m[0]);
+  const tooBig = { error: `${id}: its message holds a signature block too big to check; sign it with a plain signature, or not at all` };
+  if (blocks.reduce((n, x) => n + x.length, 0) > LIMITS.body) return tooBig;
+  const runs = blocks.flatMap((x) => x.split(/[\r\n]+/).slice(1).map((l) => l.trim()).filter((l) => /^[A-Za-z0-9+\/=_-]+$/.test(l)).join("").split(/=+/))
+    .filter(Boolean).map((r) => Buffer.from(r, "base64"));   // the url-safe alphabet too
+  const strings = framed(runs);
+  if (!strings) return tooBig;
+  // Each text gets its own name: pushTexts takes a name once. The strings go in texts short enough to be checked.
+  const texts = [message, blocks.join("\n"), runs.map(readable).join("\n")], names = ["its message", "its signature block as written", "its signature block decoded"];
+  for (let i = 0, n = 1; i < strings.length; n++) {
+    let t = "";
+    while (i < strings.length && (!t || t.length + strings[i].length < LIMITS.body / 2)) t += `${strings[i++]}\n|\n`;
+    texts.push(t); names.push(`its signature block's fields (${n})`);
+  }
+  return texts.map((text, i) => ({ what: `${id}, ${names[i]}`, text })).filter((p) => p.text);
+}
+// Every string the bytes could frame, whatever the format: at every offset, a length of 1, 2 or 4 bytes (big-endian),
+// OpenPGP's own two-byte length, or a notation's two lengths with its name then its value; and, as OpenPGP counts a
+// type byte in a length, each string less its first byte. Of each, only the text at its start and at its end: what is
+// between has breaks on both sides in the whole decoded text. Null when that is too much to read.
+function framed(runs: Buffer[]): string[] | null {
+  const out = new Set<string>();
+  let work = 0, size = 0;
+  for (const b of runs) {
+    const len = b.length, control = (i: number) => b[i] < 32 || b[i] === 127;
+    const to = new Int32Array(len + 1).fill(len), from = new Int32Array(len + 1);   // the ends of the run of text at i
+    for (let i = len - 1; i >= 0; i--) to[i] = control(i) ? i : to[i + 1];
+    for (let i = 1; i <= len; i++) from[i] = control(i - 1) ? i : from[i - 1];
+    const add = (at: number, n: number) => {
+      const end = at + n;
+      if (n < 2 || end > len) return;
+      const first = b.subarray(at, Math.min(end, to[at])), last = b.subarray(Math.max(at, from[end]), end);
+      work += first.length + last.length;
+      for (const t of [readable(first).split("\n")[0], readable(last).split("\n").at(-1)!]) if (t.length > 1 && !out.has(t)) { out.add(t); size += t.length; }
+    };
+    const both = (at: number, n: number) => { add(at, n); add(at + 1, n - 1); };
+    for (let i = 0; i < len; i++) {
+      both(i + 1, b[i]);
+      if (i + 2 <= len) {
+        both(i + 2, b.readUInt16BE(i));
+        if (b[i] >= 192 && b[i] < 255) both(i + 2, ((b[i] - 192) << 8) + b[i + 1] + 192);
+      }
+      if (i + 4 <= len) {
+        both(i + 4, b.readUInt32BE(i));
+        const n = b.readUInt16BE(i), v = b.readUInt16BE(i + 2);
+        if (i + 4 + n + v <= len) { add(i + 4, n); add(i + 4 + n, v); }
+      }
+      if (work > 8_000_000 || size > 1_000_000) return null;
+    }
+  }
+  return [...out];
 }
 
 // An annotated tag's name, tagger and message, and those of any tag it points to in turn.
@@ -140,9 +190,10 @@ export function tagTexts(cwd: string, sha: string): PublicText[] | { error: stri
     const head = (cut < 0 ? text : text.slice(0, cut)).split("\n"), body = cut < 0 ? "" : text.slice(cut + 2);
     const field = (k: string) => head.find((l) => l.startsWith(`${k} `))?.slice(k.length + 1) ?? "";
     const id = `tag ${obj.slice(0, 10)}`;
+    const said = tagMessage(body, id);
+    if ("error" in said) return said;
     out.push({ what: `${id}, its name`, text: field("tag") },
-      { what: `${id}, its tagger`, text: field("tagger").replace(/\s+\d+\s+[+-]\d{4}$/, "") },
-      { what: `${id}, its message`, text: tagMessage(body) });
+      { what: `${id}, its tagger`, text: field("tagger").replace(/\s+\d+\s+[+-]\d{4}$/, "") }, ...said);
     obj = field("object");
     if (!/^[0-9a-f]{40,64}$/.test(obj)) return out;
   }

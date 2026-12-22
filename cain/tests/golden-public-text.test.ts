@@ -211,7 +211,12 @@ function crc24(b: Buffer) {
 const sshSig = (namespace: string, reserved: string) =>
   armor("SSH", Buffer.concat([Buffer.from("SSHSIG"), u32(1), str(Buffer.alloc(51, 7)), str(namespace), str(reserved), str("sha512"), str(Buffer.alloc(83, 9))]).toString("base64").match(/.{1,70}/g)!.join("\n"));
 
-const signedWith = (block: string) => check("m", tagMessage(`Rel\n${block}`));
+// A tag message's findings, each once by its list line, wherever in the message or its block it was.
+const inTag = (message: string, terms = TERMS) => {
+  const t = tagMessage(message);
+  return Array.isArray(t) ? [...new Set(checkPublicText(t, terms).map((f) => f.replace(/^.*?: /, "m: ")))] : [t.error];
+};
+const signedWith = (block: string, terms = TERMS) => inTag(`Rel\n${block}`, terms);
 
 describe("golden: a private remote is one exact repository, and no signature block is left off a tag", () => {
   test("an exemption never covers another port, path case, scheme, form or ssh user; the record's own forms are listed", () => {
@@ -231,7 +236,7 @@ describe("golden: a private remote is one exact repository, and no signature blo
   });
 
   test("a name between signature lines is always checked: as plain text, spelled in the base64, or in any field of a well-formed block", () => {
-    const list = "Acme Corp\nZarvo\n", hit = (block: string, n: number) => expect(check("m", tagMessage(`Rel\n${block}`), list)).toContain(term(n));
+    const list = "Acme Corp\nZarvo\n", hit = (block: string, n: number) => expect(signedWith(block, list)).toContain(term(n));
     for (const kind of ["SSH", "PGP"]) for (const eol of ["\n", "\r\n"]) for (const [line, n] of [["Zarvo", 2], ["AcmeCorp", 1], ["for Acme Corp", 1]] as [string, number][])
       hit(armor(kind, `\n${line}`).replaceAll("\n", eol), n);
     // A block of exactly the right shape, whose key, hash or signature is made up: every field is read.
@@ -250,7 +255,50 @@ describe("golden: a private remote is one exact repository, and no signature blo
     for (const around of [`${SSH}and Acme Corp after\n`, `-----BEGIN PGP SIGNATURE-----\nAs Acme Corp asked\n${SSH}`, `Acme Corp\n${SSH}`]) hit(around, 1);
     // Plain signatures pass, whatever their line ends; a message with none is unchanged.
     for (const sig of [SSH, PGP, pgpSig(), sshSig("git", "")]) for (const eol of ["\n", "\r\n"]) expect(signedWith(sig.replaceAll("\n", eol))).toEqual([]);
-    expect(tagMessage("Rel\n\nword\n")).toBe("Rel\n\nword\n");
+    expect(tagMessage("Rel\n\nword\n")).toEqual([{ what: "the tag, its message", text: "Rel\n\nword\n" }]);
+  });
+
+  test("a field's neighbour never joins a word: a length that reads as a letter, a notation's name, the next field's length", () => {
+    const list = "Zarvo\nAcme\nre:\\bqux\\b\n", hit = (block: string, n: number) => expect(signedWith(block, list)).toEqual([term(n)]);
+    const notation = (name: string, value: string) => sub(20, Buffer.concat([Buffer.from([0x80, 0, 0, 0, 0, name.length, 0, Buffer.byteLength(value)]), Buffer.from(name + value)]));
+    for (const [word, n] of [["Zoë", 1], ["Acme", 2], ["qux", 3]] as [string, number][]) {
+      const terms = list.replace("Zarvo", "Zoë"), caught = (block: string) => expect(signedWith(block, terms)).toEqual([term(n)]);
+      const filled = (at: number) => word + " ".repeat(at - Buffer.byteLength(word));
+      // 65 bytes: the length's last byte is an A right before the word; then with a control byte in the field too.
+      caught(sshSig(filled(65), ""));
+      caught(sshSig(`${filled(64)}\x01`, ""));
+      expect(Buffer.from(sshSig(filled(65), "").split("\n").slice(1, -2).join(""), "base64").toString()).toContain(`A${word}`);
+      // A notation whose name runs into its value, and a value that runs into the next subpacket's length (66, a B).
+      caught(pgpSig([CREATED, notation("note", word)]));
+      caught(pgpSig([CREATED, notation("note", `for ${word}`), sub(26, "-".repeat(65))]));
+      caught(pgpSig([CREATED, notation("note", word), sub(26, "-".repeat(65))]));
+      // A kind of subpacket whose number is a letter (100, a d), and a field over 255 bytes in OpenPGP's own length.
+      caught(pgpSig([CREATED, sub(100, word)]));
+      const long = Buffer.from(filled(300)), wide = 301 - 192;
+      caught(pgpSig([CREATED, Buffer.concat([Buffer.from([192 + (wide >> 8), wide & 255, 100]), long])]));
+    }
+    // The built-in rules read a field on its own too: 53 bytes, a 5 right before the number.
+    expect(signedWith(sshSig("555-010-1234".padEnd(53), ""), list)).toEqual(["m: a phone number"]);
+    // Base64 as it is seldom written: padding inside a line, indented lines, the url-safe letters, old line ends.
+    const b64 = (t: string) => Buffer.from(t).toString("base64"), url = Buffer.from([0xfb, 0xff, 0xbf, ...Buffer.from("for Zarvo")]).toString("base64url");
+    expect(url).toMatch(/[-_]/);
+    for (const body of [`${b64("a")}${b64("for Zarvo")}`, `  ${b64("for Zarvo")}`, `\t${b64("for Zarvo")}\t`, url]) hit(armor("SSH", body), 1);
+    hit(armor("SSH", b64("for Zarvo")).replace(/^/gm, "  "), 1);
+    hit(armor("SSH", b64("for Zarvo")).replaceAll("\n", "\r"), 1);
+  });
+
+  test("a block too big to read is refused with its reason, fast; a finding says which part of the tag it is in", () => {
+    const seconds = (f: () => void) => { const t = Date.now(); f(); return (Date.now() - t) / 1000; };
+    const fill = (n: number, byte: (i: number) => number) => Buffer.from(Uint8Array.from({ length: n }, (_, i) => byte(i))).toString("base64").replace(/.{70}/g, "$&\n");
+    // 600 KB, and what fits the size limit at its worst: one letter, mixed text, many small blocks, spread bytes.
+    for (const block of [armor("SSH", fill(450_000, () => 65)), armor("SSH", fill(40_000, () => 65)), armor("SSH", fill(40_000, (i) => 33 + ((i * i) % 90))),
+      armor("SSH", "QUFB").repeat(9_000)]) expect(seconds(() => expect(signedWith(block)).toEqual([expect.stringContaining("signature block too big to check")]))).toBeLessThan(5);
+    expect(seconds(() => signedWith(armor("SSH", fill(40_000, (i) => (i * 7919 + (i >> 3) * 104729) & 255))))).toBeLessThan(10);
+    // A long but plain note (500 letters) in a signature is still read, not refused.
+    expect(signedWith(sshSig("a plain note ".repeat(40), ""))).toEqual([]);
+    const found = checkPublicText(tagMessage(`Rel\n${sshSig("for Acme Corp", "")}`, "tag 0a1b2c3") as { what: string; text: string }[], TERMS);
+    expect(found).toContain("tag 0a1b2c3, its signature block decoded: private term on line 2 of the list");
+    expect(found.join()).not.toContain("its message");
   });
 
   test("through the hook: a tag's message, tagger and a fake or quoted signature block are checked; a plain signed one goes", () => {
@@ -262,7 +310,11 @@ describe("golden: a private remote is one exact repository, and no signature blo
     tag("v2", `Rel\n${armor("SSH", "AcmeCorp")}`);
     // Exactly an SSH signature's shape, with a name for its hash.
     tag("v3", `Rel\n${armor("SSH", Buffer.concat([Buffer.from("SSHSIG"), u32(1), ...["key", "git", "", "for Acme Corp", "sig"].map(str)]).toString("base64"))}`);
-    for (const v of ["v1", "v2", "v3"]) refused(h.push("origin", `refs/tags/${v}`));
+    for (const v of ["v1", "v2"]) refused(h.push("origin", `refs/tags/${v}`));
+    const p = h.push("origin", "refs/tags/v3");
+    refused(p, "its signature block decoded: private term on line 2 of the list");
+    expect(p.err).toContain("tag again. If the same line comes back, it is in the public key");
+    expect(p.err).not.toContain("Acme");
     h.git("tag", "-a", "v8", "-m", "As Acme Corp asked");
     refused(h.push("origin", "refs/tags/v8"));
     h.git("-c", "user.name=Zoë", "tag", "-a", "v9", "-m", "A plain release");
@@ -281,7 +333,7 @@ describe("golden: the review of 267, a signature hides nothing and the hook read
     expect(signedWith(real("Version: GnuPG v2\nComment: for Acme Corp\n"))).toEqual([term(2)]);
     expect(signedWith(real("Version: zorblax7\nComment: x\n"))).toEqual([term(4)]);
     expect(signedWith(real("Version: GnuPG v2\nComment: a plain note\n"))).toEqual([]);
-    expect(check("m", tagMessage(`Rel for Zoë\n${real("")}`))).toEqual([term(3)]);
+    expect(inTag(`Rel for Zoë\n${real("")}`)).toEqual([term(3)]);
   });
 
   test("2. a notation or a signer's user id in a PGP signature, or an SSH namespace or reserved field, is read", () => {
