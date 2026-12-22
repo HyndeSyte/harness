@@ -994,7 +994,7 @@ def test_a_403_over_a_limit_is_busy_not_a_calendar_not_shared(clock):
     client = google_cal.GoogleCalendar(Limits(), lambda: KEY, clock, seen=seen)
     client.mine = lambda: GMAIL
     assert client.events_between(GMAIL, clock(), clock() + DAY) is None
-    assert seen.take() == {"google": ("unreachable", "Google isn't answering right now")}
+    assert seen.take() == {"google": ("unreachable", google_cal.LIMIT)}
 
 
 def test_the_clock_reason_has_its_own_words_and_steps(ledger, clock):

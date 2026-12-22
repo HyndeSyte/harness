@@ -217,8 +217,12 @@ class _Writer:
         A confirmed one landed (its 2xx came) and only its read back is owed: it is read, never sent again."""
         out = []
         for j in self.store.unresolved(self.cal):
-            if key is None or j.key == key:
-                out.append(self._settle(j, landed=j.state == CONFIRMED))
+            now = self.store.ledger.now()
+            if (key is None or j.key == key) and self.store.waits.due(j.id, now):
+                got = self._settle(j, landed=j.state == CONFIRMED)
+                if got.state == UNKNOWN:
+                    self.store.waits.failed(j.id, now)      # not again at every tick
+                out.append(got)
         return out
 
     def _exception(self, op: Op) -> Result:
@@ -280,7 +284,7 @@ class _Writer:
 
 
 def _google_why(out: google_cal.Outcome) -> str:
-    return {"auth": "Google refused the key", "no_key": "no Google key is set",
+    return out.why or {"auth": "Google refused the key", "no_key": "no Google key is set",
             "denied": "Google says the calendar isn't shared with Harness",
             "unknown": "Google didn't answer", "gone": "it was already removed"}.get(
         out.kind, "Google refused the change")

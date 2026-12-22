@@ -24,14 +24,17 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 from urllib.parse import quote, urlencode
 
 from . import drive, ical
-from .net import REDACT, TransportError
+from .net import REDACT, HttpResponse, TransportError
+
+log = logging.getLogger("harness.google")
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://www.googleapis.com/calendar/v3/calendars"
@@ -46,6 +49,16 @@ TIMEOUT_S = 20
 MAX_PAGES = 20
 INPUT = "google"                            # its name among the inputs (inputs.GOOGLE)
 DENIED = "Google says your calendar isn't shared with Harness"
+# Any other 403 or 429 (refusal), by Google's reason codes: its error guide, google/api/error_reason.proto.
+LIMIT = "Google says Harness has used up its requests for now"
+OFF = "Google has calendar access turned off for Harness"
+READ_ONLY = 'Google says your calendar isn\'t shared with Harness for "Make changes and see event details"'
+ORGANIZER = "Google says only that event's organizer can change it"
+AWAY = "Google turned Harness's request down"
+LIMIT_CODES = ("LimitExceeded", "quotaExceeded", "LIMIT_EXCEEDED", "QUOTA_EXCEEDED")    # endings
+OFF_CODES = frozenset({"accessNotConfigured", "SERVICE_DISABLED", "BILLING_DISABLED", "CONSUMER_SUSPENDED",
+                       "CONSUMER_INVALID", "GCP_SUSPENDED"})
+SHARE_CODES = frozenset({"forbidden", "requiredAccessLevel"})
 REFUSALS = ("invalid_grant", "invalid_client", "unauthorized_client")   # Google turning the key itself down
 _ID_RE = re.compile(r"hb[0-9a-f]{32}")      # Google allows a-v and 0-9 in an id it's given
 _ANY_ID_RE = re.compile(r"[a-zA-Z0-9_-]{1,1024}")     # one day of a series is its id, _, a time
@@ -171,8 +184,9 @@ def assertion(email: str, pem: str, now: datetime) -> str:
 
 @dataclass(frozen=True)
 class Outcome:
-    kind: str     # ok | gone | changed | exists | auth | denied | failed | unknown | no_key
+    kind: str     # ok | gone | changed | exists | auth | denied | off | refused | failed | unknown | no_key
     status: int | None = None
+    why: str = field(default="", compare=False)    # a 403 or 429, in his words (refusal)
 
 
 @dataclass(frozen=True)
@@ -326,14 +340,47 @@ def _kind(event: dict) -> str:
     return OWN_DRIVE if private.get(KIND) == OWN_DRIVE else ""
 
 
-def _too_many(r) -> bool:
-    """Google's 403 can mean slow down rather than no access. The reason is read, not shown."""
+def _codes(r) -> list[str]:
+    """The reason codes in Google's error answer, never its free text."""
     try:
-        errors = r.json()["error"]["errors"]
-        return any(str(e.get("reason", "")).endswith(("LimitExceeded", "quotaExceeded"))
-                   for e in errors)                  # rateLimitExceeded, dailyLimitExceeded, ...
+        error = r.json()["error"]
+        return [str(e["reason"]) for part in ("details", "errors") for e in error.get(part) or []
+                if "reason" in e]
     except (ValueError, KeyError, TypeError, AttributeError):
-        return False
+        return []
+
+
+def refusal(r) -> tuple[str, str] | None:
+    """What a 403 or 429 was: (kind, his words), or None for any other answer."""
+    if r.status not in (403, 429):
+        return None
+    codes = _codes(r)
+    if r.status == 429 or any(c.endswith(LIMIT_CODES) for c in codes):
+        return "limit", LIMIT
+    if OFF_CODES.intersection(codes):
+        return "off", OFF
+    if codes and SHARE_CODES.issuperset(codes):
+        return "denied", READ_ONLY
+    return "refused", ORGANIZER if "forbiddenForNonOrganizer" in codes else AWAY
+
+
+class Waits:
+    """A growing wait for each thing that keeps failing: 10 seconds, doubling to 5 minutes."""
+    FIRST, MOST = timedelta(seconds=10), timedelta(minutes=5)
+
+    def __init__(self) -> None:
+        self._at: dict = {}                # what: (tries, not before)
+
+    def due(self, what, now: datetime) -> bool:
+        _, until = self._at.get(what, (0, now))
+        return not until - self.MOST <= now < until      # a clock set back never strands one
+
+    def failed(self, what, now: datetime) -> None:
+        tries, _ = self._at.get(what, (0, now))
+        self._at[what] = tries + 1, now + min(self.FIRST * 2 ** min(tries, 9), self.MOST)
+
+    def over(self, what) -> None:
+        self._at.pop(what, None)
 
 
 def _turned_down(r) -> tuple[str, str]:
@@ -362,6 +409,8 @@ class GoogleCalendar:
         self.key = key                     # the stored service account key
         self.clock = clock
         self._token: tuple[str, str, datetime] | None = None   # (key it came from, token, until)
+        self._refused: dict = {}           # what Google refuses now: its answer
+        self._waits = Waits()
         # inputs.Seen: what Google answered, so a turned-down key is told at once. Called from
         # worker threads too (calendar_feed's fresh reads, a job's context), so it only notes.
         self.seen = seen or (lambda *a: None)
@@ -421,6 +470,14 @@ class GoogleCalendar:
 
     def _call(self, token: str, method: str, url: str, *, body: dict | None = None,
               etag: str | None = None, fresh: bool = False):
+        """What Google refuses isn't sent again until a growing wait is over: until then its last answer
+        stands. A limit or access turned off holds every read or every write, another refusal that one."""
+        now, reads = self.clock(), method == "GET"
+        one = method, url.split("?")[0], str(body)
+        for what in (reads, one):
+            held = self._refused.get(what)
+            if held and not self._waits.due(what, now):
+                return held
         headers = {"Authorization": "Bearer " + token}
         if fresh:                       # a read back read once more: past any cache on the way
             headers["Cache-Control"] = "no-cache"
@@ -436,13 +493,33 @@ class GoogleCalendar:
             if his:
                 self.seen(INPUT, "unreachable", "couldn't reach Google")
             raise
+        no = refusal(r)
+        every = no is not None and no[0] in ("limit", "off")
+        if no:
+            what = reads if every else one
+            if what not in self._refused:
+                log.warning("google: refused with %d: %s", r.status, ", ".join(
+                    c for c in _codes(r) if re.fullmatch(r"\w{1,64}", c)) or "no reason code")
+            self._refused[what] = HttpResponse(r.status, {"held": "1"}, r.body)
+            self._waits.failed(what, now)
+        elif r.status < 500:
+            for what in (reads, one):
+                self._refused.pop(what, None)
+                self._waits.over(what)
         # What one event's answer says (gone, changed, not his) is about that event: only an answer
         # that worked, or none yet, says anything about the calendar. Its reads say the rest.
         if his and 200 <= r.status < 300:
             self.seen(INPUT)
-        elif his and (r.status >= 500 or r.status in (408, 429) or (r.status == 403 and _too_many(r))):
+        elif his and every:
+            self.seen(INPUT, "off" if no[0] == "off" else "unreachable", no[1])
+        elif his and (r.status >= 500 or r.status == 408):
             self.seen(INPUT, "unreachable", "Google isn't answering right now")
         return r
+
+    def holding(self) -> str:
+        """Why Google refuses every write now, in his words, or ""."""
+        r = self._refused.get(False)
+        return refusal(r)[1] if r else ""
 
     def _his(self, url: str) -> bool:
         """A request about his calendar. Asked from worker threads too: never a stop."""
@@ -456,8 +533,13 @@ class GoogleCalendar:
     def _shut_out(self, r, url: str) -> None:
         """A read of his whole calendar Google won't give: it isn't shared with Harness. Writes Google
         turns down aren't taken for that: one event can be turned down on its own."""
-        if self._his(url) and r.status in (403, 404) and not _too_many(r):
+        kind = "denied" if r.status == 404 else (refusal(r) or ("",))[0]
+        if "held" in r.headers or not self._his(url):  # held: no second refusal
+            return
+        if kind == "denied":
             self.seen(INPUT, "denied", DENIED)
+        elif kind == "refused":
+            self.seen(INPUT, "error", AWAY)
 
     @staticmethod
     def _events(address: str) -> str | None:
@@ -471,10 +553,11 @@ class GoogleCalendar:
         if status == 401:
             self._token = None
             return Outcome("auth", status)
-        if status == 429 or (status == 403 and _too_many(r)):
-            return Outcome("unknown", status)  # the next read tries again
-        if status in (403, 404):
-            return Outcome("denied", status)   # not shared, or shared read-only
+        no = refusal(r)
+        if no:                     # a limit: the next read tries again
+            return Outcome("unknown" if no[0] == "limit" else no[0], status, no[1])
+        if status == 404:
+            return Outcome("denied", status)   # not shared
         return Outcome("unknown" if status >= 500 else "failed", status)
 
     def list_ours(self, address: str, start: datetime, end: datetime) -> tuple[list[Block] | None, Outcome | None]:

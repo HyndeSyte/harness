@@ -225,6 +225,7 @@ def test_google_lost_answer_is_settled_by_reading_the_id_not_by_sending_again(g)
     again = g.w.apply(Op(CREATE, PERSONAL, w.key, w), g.fence)
     assert again.state == ss.UNKNOWN and g.fake.writes() == ["POST"]
     # A restart: recover reads the exact id and finds the write landed.
+    g.store.waits = google_cal.Waits()
     del g.fake.fail["GET"]
     [settled] = g.w.recover()
     assert settled.state == ss.READBACK and g.fake.writes() == ["POST"]

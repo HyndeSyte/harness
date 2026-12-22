@@ -504,8 +504,8 @@ def utcnow() -> datetime:
 
 
 # Failures only he can fix (a key turned down, Gmail wanting a sign-in on the web first, a calendar
-# not shared): counted apart (inputs.py).
-NEEDS_HIM = ("refused", "web", "denied")
+# not shared, or turned off): counted apart (inputs.py).
+NEEDS_HIM = ("refused", "web", "denied", "off")
 
 
 def told(row) -> bool:
