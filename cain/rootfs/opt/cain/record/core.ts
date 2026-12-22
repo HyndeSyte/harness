@@ -30,7 +30,7 @@ export type Op =
   | { op: "expect"; item: string; hash?: string; state?: "open" | "done" }
   // Commitments (docs/design/nothing-stalls.md, part 1): state/commitments.json, the keeper's own.
   | { op: "commit"; item: string; step: StepIn; due: string; waits: Party; redates?: string; reason?: string; outside?: Outside }
-  | { op: "reply"; item: string; from: string; at: string; message?: string; thread?: string }   // word from someone outside it waits on
+  | { op: "reply"; item: string; from: string; at: string; message?: string }   // word from someone outside it waits on
   | { op: "keep"; item: string; commitment: string; evidence: EvidenceIn }
   | { op: "commit-release"; item: string; commitment: string; tap: string };   // his tap only: the link's record of it
 
@@ -611,7 +611,7 @@ export type Commitment = {
   redates?: string; reason?: string;                        // a re-date: the commitment it follows, and why
   kept?: { at: string; evidence: Evidence; late: boolean };
   released?: { at: string; message: string };
-  outside?: Outside; replies?: Reply[];                     // it waits on someone outside, and what came back
+  outside?: Outside; replies?: Reply[];                     // who outside it waits on, and what came back
 };
 export type Commitments = { format: 1; next: number; enforced?: boolean; list: Commitment[] };
 // What the keeper last saw of the store, kept in its own /data state: once the store has existed, a
@@ -622,7 +622,7 @@ export type StoreSeen = { next: number; count: number };
 
 export const STEP_TYPES: StepType[] = ["gate-closed", "owner-answer", "outcome-recorded"];
 export const FIRST_DATE_DAYS = 7;          // section 1: assistant work, and a question waiting on the owner
-export const OUTSIDE_DATE_DAYS = 14;       // section 1: a check on an outside party
+export const OUTSIDE_DATE_DAYS = 14;       // section 1: a check on an outside party, from the day they were asked
 export const RELEASE_LABEL = "Release it"; // the option his release tap carries, on an ask whose question id is the commitment's
 export const DONE_LABEL = "Done";          // the option that records an outcome on his tap, the same way
 const KID = /^K[1-9]\d{0,6}$/;
@@ -637,16 +637,15 @@ export const okDay = (d: unknown): d is string => {
 };
 
 // ---- Waiting on someone outside (section 3, the part that asks and sends nothing) ----
-// The assistant's own commitment to have an answer by a date, naming who it waits on, overdue like any other.
-// A reply is recorded by a session (the keeper reads no mail): it changes what the overdue list says, and never
-// keeps, releases or re-dates anything. Both fields are optional: a store without them reads as before, and an
-// older keeper reads and rewrites a store that has them without losing them.
-export type Outside = { name: string; since: string; senders: string[]; thread?: string };   // senders: "a@b.example" or "@b.example"
+// The assistant's own commitment to have an answer by a date, overdue like any other. A session records a reply
+// (the keeper reads no mail): it changes what the overdue list says, and never keeps, releases or re-dates anything.
+// Both fields are optional, so an older store reads here, and an older keeper reads and keeps a newer one.
+export type Outside = { name: string; since: string; senders: string[]; thread?: string };   // senders: "a@b.example" or "@b.example"; thread: a pointer, never matched
 export type Reply = { from: string; at: string; logged: string; message?: string };          // at: when it arrived; logged: the keeper's time
 export const MAX_SENDERS = 10, MAX_REPLIES = 20, MAX_ADDRESS = 254;
 const HOST = "(?:[a-z0-9](?:[a-z0-9-]{0,62})\\.)+[a-z0-9-]{2,63}";
 const ADDRESS = new RegExp(`^[a-z0-9.!#$%&'*+/=?^_{}~-]{1,64}@${HOST}$`), SENDER_HOST = new RegExp(`^@${HOST}$`);
-const MAIL_ID = /^[!-{}~]{1,200}$/;        // a mail or thread id: printable, no space and no |
+const okMailId = (v: unknown) => v === undefined || (typeof v === "string" && /^[!-{}~]{1,200}$/.test(v));   // printable, no space, no |
 const okAddress = (a: unknown): a is string => typeof a === "string" && a.length <= MAX_ADDRESS && ADDRESS.test(a);
 const okStamp = (t: unknown): t is string => typeof t === "string" && /^\d{4}-/.test(t) && Number.isFinite(Date.parse(t)) && new Date(t).toISOString() === t;
 // Every limit in one place: the op's check and the store's reader (parseCommitments) both use these two.
@@ -657,14 +656,14 @@ export function outsideProblem(v: any): string | null {
   if (!Array.isArray(v.senders) || !v.senders.length || v.senders.length > MAX_SENDERS
     || !v.senders.every((a: unknown) => okAddress(a) || (typeof a === "string" && a.length <= MAX_ADDRESS && SENDER_HOST.test(a))))
     return `outside senders must be 1 to ${MAX_SENDERS} bare addresses (a@b.example) or domains (@b.example)`;
-  if (v.thread !== undefined && !(typeof v.thread === "string" && MAIL_ID.test(v.thread))) return "outside thread must be a mail thread's id";
+  if (!okMailId(v.thread)) return "outside thread must be a mail thread's id";
   return null;
 }
 export function replyProblem(v: any): string | null {
   if (!v || typeof v !== "object" || Array.isArray(v)) return "a reply must be {from, at}";
   if (!okAddress(v.from)) return "from must be the sender's bare address (a@b.example)";
   if (!okStamp(v.at)) return "at must be when it arrived, a time with its zone";
-  if (v.message !== undefined && !(typeof v.message === "string" && MAIL_ID.test(v.message))) return "message must be a mail's id";
+  if (!okMailId(v.message)) return "message must be a mail's id";
   return null;
 }
 const waitOk = (c: any) => (c.outside === undefined || !outsideProblem(c.outside))
@@ -675,15 +674,14 @@ const waitOk = (c: any) => (c.outside === undefined || !outsideProblem(c.outside
 const SHARED_HOSTS = ("gmail.com googlemail.com icloud.com me.com mac.com aol.com ymail.com mail.com gmx.com gmx.net proton.me "
   + "protonmail.com pm.me fastmail.com hey.com zoho.com tutanota.com yandex.com comcast.net xfinity.com verizon.net att.net "
   + "sbcglobal.net bellsouth.net cox.net charter.net spectrum.net rr.com optonline.net earthlink.net frontier.com windstream.net centurylink.net "
-  + "zendesk.com freshdesk.com helpscout.net intercom-mail.com hubspotemail.net salesforce.com atlassian.net docusign.net sendgrid.net "
-  + "amazonses.com mailgun.org onmicrosoft.com googlegroups.com groups.io").split(" ");
-export const sharedHost = (h: string) => /(^|\.)(yahoo|hotmail|outlook|live|msn)\.[a-z]{2,3}(\.[a-z]{2})?$/.test(h) || SHARED_HOSTS.some((s) => h === s || h.endsWith(`.${s}`));
-// Theirs: in the request's own thread, whoever wrote it; a listed address; or exactly a listed domain, never a shared one.
-export function fromOutside(r: { from: string; thread?: string }, o: Outside): boolean {
-  if (r.thread !== undefined && r.thread === o.thread) return true;
-  const host = r.from.slice(r.from.lastIndexOf("@") + 1);
-  return o.senders.includes(r.from) || (!sharedHost(host) && o.senders.includes(`@${host}`));
+  + "zendesk.com freshdesk.com helpscout.net intercom-mail.com salesforce.com atlassian.net docusign.net onmicrosoft.com googlegroups.com groups.io").split(" ");
+const sharedHost = (h: string) => /(^|\.)(yahoo|hotmail|outlook|live|msn)\.[a-z]{2,3}(\.[a-z]{2})?$/.test(h) || SHARED_HOSTS.some((s) => h === s || h.endsWith(`.${s}`));
+// Theirs: a listed address, or exactly a listed domain, never a shared one. The thread isn't enough: his own mail is in it.
+export function fromOutside(from: string, o: Outside): boolean {
+  const host = from.slice(from.lastIndexOf("@") + 1);
+  return o.senders.includes(from) || (!sharedHost(host) && o.senders.includes(`@${host}`));
 }
+const sameParty = (a: Outside, b: Outside) => a.name.trim().toLowerCase() === b.name.trim().toLowerCase() || a.senders.some((x) => b.senders.includes(x));
 // For the overdue list. replied: the last reply's day. late: the first came after the date.
 export type WaitState = { name: string; since: string; replied?: string; late?: boolean };
 export function waitState(c: Commitment, tz = "America/New_York"): WaitState | undefined {
@@ -691,18 +689,17 @@ export function waitState(c: Commitment, tz = "America/New_York"): WaitState | u
   const days = (c.replies ?? []).map((r) => dayOf(new Date(r.at), tz)).sort();
   return { name: c.outside.name, since: c.outside.since, ...(days.length ? { replied: days[days.length - 1], late: days[0] > c.due } : {}) };
 }
-const extraKey = (o: object, known: string[]) => Object.keys(o).find((k) => !known.includes(k));
+const extraKey = (o: object, known: string) => Object.keys(o).find((k) => !known.split(" ").includes(k));
 
 export function commitOpProblem(o: any): string | null {
   const at = `${o.op} ${o.item}`;
   if (o.op === "reply") {
-    const extra = extraKey(o, ["op", "item", "from", "at", "message", "thread"]);
+    const extra = extraKey(o, "op item from at message");
     if (extra) return `${at}: has a field it can't hold (${clean(extra, 30)})`;
     if (typeof o.from === "string") o.from = o.from.toLowerCase();
     // Any time that names its zone, kept in one form; a date that isn't real is refused below.
     if (typeof o.at === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(o.at) && okDay(o.at.slice(0, 10)) && Number.isFinite(Date.parse(o.at)))
       o.at = new Date(o.at).toISOString();
-    if (o.thread !== undefined && !(typeof o.thread === "string" && MAIL_ID.test(o.thread))) return `${at}: thread must be a mail thread's id`;
     const why = replyProblem(o);
     return why && `${at}: ${why}`;
   }
@@ -719,13 +716,13 @@ export function commitOpProblem(o: any): string | null {
     if (s.type === "owner-answer" && KID.test(s.question)) return `${at}: ${s.question} is a commitment's id, kept for his keep and release taps; name the question he is asked`;
     if (s.gate) s.gate = s.gate.toUpperCase();
     if (!okDay(o.due)) return `${at}: due must be a date, YYYY-MM-DD`;
-    if (o.waits === "third-party" || o.waits === "party") return `${at}: a third party is named under outside ({name, since, senders}), on a commitment that waits on the assistant`;
+    if (o.waits === "third-party" || o.waits === "party") return `${at}: name a third party under outside, on a commitment that waits on the assistant`;
     if (o.waits !== "owner" && o.waits !== "assistant") return `${at}: waits must be owner or assistant`;
     if (o.outside !== undefined) {
       if (Array.isArray(o.outside?.senders)) o.outside.senders = [...new Set(o.outside.senders.map((a: unknown) => typeof a === "string" ? a.toLowerCase() : a))];
       const why = outsideProblem(o.outside);
       if (why) return `${at}: ${why}`;
-      const extra = extraKey(o.outside, ["name", "since", "senders", "thread"]);
+      const extra = extraKey(o.outside, "name since senders thread");
       if (extra) return `${at}: outside has a field it can't hold (${clean(extra, 30)})`;
       const shared = o.outside.senders.find((a: string) => a.startsWith("@") && sharedHost(a.slice(1)));
       if (shared) return `${at}: ${shared} is a mail host many people share; list their exact address there`;
@@ -825,8 +822,8 @@ export function overdue(s: Commitments, now: Date, tz = "America/New_York", area
   const today = dayOf(now, tz);
   const list = s.list.filter((c) => isOverdue(c, now, tz))
     .map((c) => ({ id: c.id, item: c.item, due: c.due, class: c.class, text: c.step.text, area: areas.get(c.item.toUpperCase()) ?? "",
-      days: Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${c.due}T00:00:00Z`)) / 86_400_000),
-      ...(c.outside ? { outside: waitState(c, tz) } : {}) }))
+      ...(c.outside ? { outside: waitState(c, tz) } : {}),
+      days: Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${c.due}T00:00:00Z`)) / 86_400_000) }))
     .sort(overdueOrder);
   const freeze = list.some((c) => (c.class === "owner" || c.class === "assistant") && c.area !== "dock");
   return { count: list.length, at: now.toISOString(), freeze, list };
@@ -1242,9 +1239,10 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         if (!open) return conflict(`${id} isn't an open row in ${PENDING_PATH}; a commitment is made only on an open item`);
         const today = dayOf(at, tz);
         if (o.due < today) return rejected(`commit ${id}: due ${o.due} has already passed`);
-        const most = o.outside ? OUTSIDE_DATE_DAYS : FIRST_DATE_DAYS;
-        if (o.due > addDays(today, most)) return rejected(`commit ${id}: due at most ${most} days out (${addDays(today, most)}); promise the next step, not the finish`);
         if (o.outside && o.outside.since > today) return rejected(`commit ${id}: they can't have been asked on ${o.outside.since}, a day still to come`);
+        const plain = addDays(today, FIRST_DATE_DAYS), asked = o.outside ? addDays(o.outside.since, OUTSIDE_DATE_DAYS) : plain;
+        if (o.due > plain && o.due > asked) return rejected(asked > plain ? `commit ${id}: due ${asked} at the latest, ${OUTSIDE_DATE_DAYS} days from the day they were asked`
+          : `commit ${id}: due at most ${FIRST_DATE_DAYS} days out (${plain}); promise the next step, not the finish`);
         if (o.waits === "owner" && o.step.type !== "owner-answer") return rejected(`commit ${id}: a commitment waiting on the owner is his answer (owner-answer)`);
         if (o.waits === "assistant" && o.step.type === "owner-answer") return rejected(`commit ${id}: an owner answer waits on the owner`);
         if (o.step.type === "gate-closed" && (o.step.gate === id || !pendOpen.has(o.step.gate!)))
@@ -1253,25 +1251,29 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
           const was = s.list.find((c) => c.id === o.redates);
           if (!was || was.item !== id) return rejected(`commit ${id}: ${o.redates} isn't a commitment of ${id}`);
           if (was.state !== "outstanding") return rejected(`commit ${id}: ${o.redates} is ${was.state}; only an outstanding commitment is re-dated`);
+          // A re-date never restarts the 14 days, at any step back.
+          for (let c: Commitment | undefined = was, n = s.list.length; o.outside && c && n--; c = s.list.find((x) => x.id === c!.redates))
+            if (c.outside && sameParty(o.outside, c.outside) && o.outside.since > c.outside.since)
+              return rejected(`commit ${id}: ${c.id} says they were asked on ${c.outside.since}; a re-date keeps that day`);
         }
         const step: StepIn = { type: o.step.type, text: o.step.text.trim(), ...(o.step.gate ? { gate: o.step.gate } : {}), ...(o.step.question ? { question: o.step.question } : {}) };
         // A re-date is a new commitment: the one it follows stays outstanding, with its date, until kept or released.
         s.list.push({ id: `K${s.next}`, item: id, step, due: o.due, waits: o.waits, class: o.waits, made: iso, by: clean(sender, 80), state: "outstanding",
-          ...(o.redates ? { redates: o.redates, reason: o.reason!.trim() } : {}),
-          ...(o.outside ? { outside: { ...o.outside, name: o.outside.name.trim() } } : {}) });
+          ...(o.outside ? { outside: { ...o.outside, name: o.outside.name.trim() } } : {}),
+          ...(o.redates ? { redates: o.redates, reason: o.reason!.trim() } : {}) });
         s.next++;
       } else if (o.op === "reply") {
         // On every open wait it answers, so a re-dated one never reads as silent beside the first.
         if (Date.parse(o.at) > at.getTime()) return rejected(`reply ${id}: ${o.at} is still to come`);
         const waits = s.list.filter((c) => c.item === id && c.state === "outstanding" && c.outside);
         if (!waits.length) return rejected(`reply ${id}: it holds no open wait on anyone outside`);
-        const theirs = waits.filter((c) => fromOutside(o, c.outside!) && dayOf(new Date(o.at), tz) >= c.outside!.since);
-        if (!theirs.length) return rejected(`reply ${id}: ${o.from} isn't a sender its waits name (${clean(waits.map((c) => `${c.id}: ${c.outside!.senders.join(", ")}`).join("; "), 300)}) nor in their thread, or it came before they were asked`);
-        const fresh = theirs.filter((c) => !(c.replies ?? []).some((r) => (o.message !== undefined && r.message === o.message) || (r.from === o.from && r.at === o.at)));
+        const theirs = waits.filter((c) => fromOutside(o.from, c.outside!) && dayOf(new Date(o.at), tz) >= c.outside!.since);
+        if (!theirs.length) return rejected(`reply ${id}: ${o.from} isn't a sender its waits name (${clean(waits.map((c) => `${c.id}: ${c.outside!.senders.join(", ")}`).join("; "), 300)}), or it came before they were asked`);
+        const fresh = theirs.filter((c) => !(c.replies ?? []).some((r) => o.message !== undefined && r.message !== undefined ? r.message === o.message : r.from === o.from && r.at === o.at));
         if (!fresh.length) return rejected(`reply ${id}: already recorded`);
-        const room = fresh.filter((c) => (c.replies ?? []).length < MAX_REPLIES);
-        if (!room.length) return rejected(`reply ${id}: ${fresh.map((c) => c.id).join(", ")} already holds ${MAX_REPLIES} replies; act on those`);
-        for (const c of room) c.replies = [...(c.replies ?? []), { from: o.from, at: o.at, logged: iso, ...(o.message !== undefined ? { message: o.message } : {}) }];
+        const full = fresh.find((c) => (c.replies ?? []).length >= MAX_REPLIES);
+        if (full) return rejected(`reply ${id}: ${full.id} already holds ${MAX_REPLIES} replies, so it is recorded on none; act on those`);
+        for (const c of fresh) c.replies = [...(c.replies ?? []), { from: o.from, at: o.at, logged: iso, ...(o.message !== undefined ? { message: o.message } : {}) }];
       } else {
         const c = s.list.find((x) => x.id === o.commitment);
         if (!c || c.item !== id) return rejected(`${o.op} ${id}: ${o.commitment} isn't a commitment of ${id}`);
@@ -1452,7 +1454,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       }
     }
   }
-  // The one place the store leaves by: read back as the next round will, so no op leaves one that can't be read.
+  // The one place the store leaves by: read back here as the next round will read it.
   const stored = writes.get(COMMITMENTS_PATH);
   if (typeof stored === "string" && !parseCommitments(stored, ctx.storeSeen))
     return rejected(`this change would leave ${COMMITMENTS_PATH} unreadable, so nothing is written`);

@@ -15,7 +15,7 @@ import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, 
 import { dirname, join } from "node:path";
 import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
   COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
-  type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree, type WaitState } from "./core.ts";
+  type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
 import { SURFACE_FILE } from "../surface/export/lib.ts";
 
@@ -776,7 +776,7 @@ export async function keep(cfg: Config, o: {
   }
 }
 
-const waitText = (w: WaitState | undefined) => !w ? ""
+const waitText = (w: Overdue["list"][number]["outside"]) => !w ? ""
   : w.replied ? ` [${clean(w.name, 120)} replied ${clean(w.replied, 10)}${w.late ? ", late" : ""}: act on it]`
   : ` [waits on ${clean(w.name, 120)} since ${clean(w.since, 10)}: no reply recorded]`;
 // record.sh overdue: the overdue count and each missed commitment, as the keeper last worked it out in
