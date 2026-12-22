@@ -35,6 +35,7 @@ import { capPaths } from "./capfiles.ts";
 export const LINK_DECIDES_BUILDS = true;
 export const LABELS = ["core", "commitment", "necessary-fix", "other"] as const;
 export type Label = typeof LABELS[number];
+export const HOLD_DEDUPE_MS = 10 * 60_000;      // an identical refusal (label and description) is logged once in this time (link/core.ts)
 export const DEFAULT_RESERVE_PERCENT = 25;
 export const STALE_MS = 2 * 3_600_000;           // 0.20.0: as plan-usage.ts PLAN_STALE_MS, which judges it first
 export const SETTINGS_FORMAT = 1;

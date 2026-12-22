@@ -1393,6 +1393,9 @@ describe("round 3, fix 2: the hold route is bounded", () => {
       expect(t.hold(bad).status).toBe("held");
       expect([bad, t.lines.map((l) => l.split("\t")[2])]).toEqual([bad, ["a build labelled other"]]);
     }
+    const cut = holdRig();
+    cut.hold("Build on claude/x: lamps \u2014 now");
+    expect(cut.lines.map((l) => l.split("\t")[2])).toEqual(["Build on claude/x"]);
     const ok = holdRig();
     ok.hold("Build on claude/cap-in-code");
     expect(ok.lines.map((l) => l.split("\t")[2])).toEqual(["Build on claude/cap-in-code"]);

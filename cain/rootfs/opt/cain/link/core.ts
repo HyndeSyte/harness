@@ -90,7 +90,7 @@ import { effectiveCap, GRANT_MAX, grantedRounds, grantsFor, GrantUnsaved, lastRo
 import { freshReviewed, type Reviewed } from "../reviewed";
 import { DECISION_OPTIONS, RISK, armedFor, decisionSummary, decisionText, DecisionsUnsaved, fallbackText, namesRoundPastCap, type CapState, type Decided } from "./cap";
 import { answeredSince } from "../review/cut";
-import { holdLine, labelOf, logLine, type Label, type Verdict } from "../guard";
+import { HOLD_DEDUPE_MS, holdLine, labelOf, logLine, type Label, type Verdict } from "../guard";
 import { countedRounds, decisionOf, type DecisionRec, type Rounds } from "../review/rounds";
 import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
@@ -190,10 +190,9 @@ export const EXPIRED = "Expired";
 // The one card gate (round 3): asks, Ship cards, the review cap's decision card and a usage-guard hold's
 // description all go through cainWords with this rule set, the same object, never a copied list.
 export const CARD_RULES = AT.cain;
-// The guard-hold route's bounds (round 3): calls a minute per caller, and how long an identical refusal
-// (label and description) is logged once.
+// The guard-hold route's bounds (round 3): calls a minute per caller, and HOLD_DEDUPE_MS (../guard.ts).
 export const HOLDS_PER_MINUTE = 6;
-export const HOLD_DEDUPE_MS = 10 * 60_000;
+export { HOLD_DEDUPE_MS };
 export const HOLD_ALARM_QUIET_MS = 3_600_000;
 export const REPLACED = "Replaced by a newer card";
 const COMPONENT = 3;
@@ -2786,7 +2785,8 @@ export class Link {
   // Round 3, bounded: at most HOLDS_PER_MINUTE calls a minute per caller (one alarm when that's hit), an
   // identical refusal (label and description) logged once in HOLD_DEDUPE_MS, the log capped in size and
   // rotated root-side (main.ts, cap.ts appendCapped), and the description put through the card gate
-  // before it's logged: one that fails becomes "a build labelled <label>".
+  // before it's logged: of one that fails, what stands before its first colon is kept if that passes ("Build on
+  // <branch>", by which ../probe/late.ts knows whose Build it was), else it becomes "a build labelled <label>".
   private holdCalls = new Map<string, number[]>();
   private holdSeen = new Map<string, number>();
   private holdAlarmAt: number | null = null;
@@ -2811,7 +2811,8 @@ export class Link {
     const raw = String(b.what ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 160);
     if (!raw) throw new Refusal("a hold says what was refused");
     if (!this.d.guardHold) throw new Refusal("the link has no usage guard to log with");
-    const what = this.cardGate("hold", "hold's description", raw) ?? `a build labelled ${label}`;
+    const gated = (t: string) => this.cardGate("hold", "hold's description", t);
+    const what = gated(raw) ?? (raw.includes(":") ? gated(raw.split(":")[0]) : null) ?? `a build labelled ${label}`;
     const first = this.d.guardHold(label, what);
     // A Build the guard let through is recorded, so the counts show it (and relabelling); never held for it.
     if (first.ok && b.kind === "build") {
