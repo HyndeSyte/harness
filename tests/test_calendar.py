@@ -5,6 +5,7 @@ import json
 import logging
 import queue
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -15,6 +16,7 @@ from harness.config import Config
 from fakes import own, TestController as Controller
 from harness.ical import Occurrence
 from harness.net import REDACT, RedactingFilter, TransportError
+from harness.sync_engine import SyncEngine
 from harness.vault import Vault, VaultError
 from conftest import OWNER, Clock, msg
 from fakes import FakeBot, FakeEngine, FakeTransport, ManualExecutor, SyncExecutor, result
@@ -142,6 +144,43 @@ def test_the_address_never_reaches_a_log_line():
 
 
 # -- the feeds over a day ---------------------------------------------------------------
+
+def yearly(*events):
+    body = "".join(f"BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART;VALUE=DATE:20251021\r\n"
+                   f"RRULE:FREQ=YEARLY;BYMONTHDAY=21\r\nSUMMARY:{title}\r\nEND:VEVENT\r\n" for uid, title in events)
+    return f"BEGIN:VCALENDAR\r\nX-WR-CALNAME:someone@example.com\r\n{body}END:VCALENDAR\r\n".encode()
+
+
+@pytest.mark.parametrize("day, listed", [(date(2026, 10, 21), ["Car papers"]), (date(2026, 11, 21), [])])
+def test_a_yearly_event_with_no_month_is_read_in_the_month_it_starts(day, listed):
+    b = bounds(day)
+    t = FakeTransport([(200, yearly(("y1", "Car papers")))])
+    r = fetch_one(t, U1, **b, ahead_until=b["end"] + timedelta(days=9))
+    for w in (r.window, r.ahead):
+        assert [o.summary for o in w.occurrences] == listed and w.unreadable == 0
+
+
+def test_a_feed_standing_in_for_googles_own_read_is_not_the_whole_calendar(ledger):
+    body = yearly(("y1", "Car papers")).replace(b"someone@example.com", b"someone@gmail.com")
+    f = CalendarFeeds(ledger, FakeTransport([(200, body)]), None, lambda: U1, "America/New_York", ahead_days=9,
+                      ahead_from=lambda *_: None)
+    b = bounds(date(2026, 11, 21))
+    r = f._read(U1, b["start"], b["end"], b["end"] + timedelta(days=9))
+    assert (r.ahead.unreadable, r.feed_ahead.unreadable, r.window.unreadable) == (1, 0, 0)
+
+
+def test_it_is_named_once_in_the_daily_summary(ledger, clock):
+    x = Feeds(ledger, [(200, yearly(("y1", "Car papers"))), (200, yearly(("y1", "Car papers"), ("y2", "Boiler")))])
+
+    def line():
+        return SyncEngine.digest_line(SimpleNamespace(ledger=ledger))
+    x.f.maybe_start(); x.f.collect()
+    assert line() == ("\u201cCar papers\u201d on your Gmail calendar repeats every year on a day of the month, but "
+                      "doesn't say which month. I read it as once a year, in October, and follow no other month. I "
+                      "didn't change the event.")
+    clock.advance(minutes=31); x.f.maybe_start(); x.f.collect()
+    assert line().count("Car papers") == line().count("Boiler") == 1
+
 
 class Feeds:
     def __init__(self, ledger, replies, urls=U1, executor=None):
