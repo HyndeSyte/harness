@@ -68,7 +68,7 @@ if [ "$at" = draft ]; then
   rc=0; own_try "$lines" "$(width)" || rc=$?
   [ "$rc" != 2 ] || odd="draft $(printf '%s' "$lines" | cksum | cut -d' ' -f1)"
 elif [ "$at" = other ] && [ -n "$(printf '%s' "$screen" | tr -d '[:space:]')" ]; then
-  if printf '%s\n' "$screen" | awk 'NF' | tail -n 16 | sed 's/^[[:space:]│]*//; /login expires in [0-9]/d' \
+  if printf '%s\n' "$screen" | awk 'NF' | tail -n 16 | sed -E 's/^[[:space:]│]*//; /login expires/I{/run[[:space:]│]+\/login[[:space:]│]+to[[:space:]│]+renew/I!N;/login expires.*run[[:space:]│]+\/login[[:space:]│]+to[[:space:]│]+renew/I d}' \
        | grep -Eqi '^(paste code here|select login method|do you trust the files|choose the text style)|run /login|not logged in|invalid api key|token has expired|login expired'; then
     [ -f "$ALERTED" ] || odd=signin
   else
@@ -90,8 +90,10 @@ if [ -n "$odd_since" ] && [ "$odd" = signin ] && [ $((now - odd_since)) -ge "$OD
   if [ -z "$(num told)" ]; then
     # Only ever as his user: with none named (the old way, or only blanks), nothing is read.
     as="${CAIN_AS:-}"
-    case "$([ -z "${as//[[:space:]]/}" ] || timeout -k 2 10 $as bun "$OPT/c1/signin-facts.ts" state 2>/dev/null)" in
-      "out "*) kind=signin ;;
+    case "$([ -z "${as//[[:space:]]/}" ] || timeout -k 2 10 $as bun "$OPT/c1/signin-facts.ts" state /data/cain/.claude 2>/dev/null)" in
+      # His session's own config folder, named (probe/main.ts SESSION_CONFIG_DIR). No file, or none he can read,
+      # counts here: his screen shows a sign-in, so it agrees.
+      "out "*|"absent "*) kind=signin ;;
       *) cause="his screen has shown a sign-in $cause, though his sign-in file doesn't say he is signed out" ;;
     esac
   fi

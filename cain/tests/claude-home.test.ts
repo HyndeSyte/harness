@@ -458,7 +458,22 @@ describe("whether his sign-in works and when it ends, as the probe and watch.sh 
   test("signed out: ended, emptied by Claude Code (its old end date still there), no sign-in, no file, not readable", () => {
     for (const o of [{ ...tok, expiresAt: NOW - 2 * D, refreshTokenExpiresAt: NOW - D }, { accessToken: "", refreshToken: "", expiresAt: 0, refreshTokenExpiresAt: NOW + 9 * D },
       { accessToken: "madeupaccess", expiresAt: NOW - 1 }, undefined, "{}"]) expect([o, at(o).state]).toEqual([o, "out"]);
-    for (const why of ["missing", "denied"] as const) expect(signinState({ HOME: "/h" }, NOW, () => ({ ok: false, why })).state).toBe("out");
+  });
+  test("no file, or none his user can read, is absent: never signed out by itself (the probe needs his screen to agree)", () => {
+    for (const why of ["missing", "denied"] as const) expect(signinState({ HOME: "/h" }, NOW, () => ({ ok: false, why }))).toMatchObject({ state: "absent", end: null });
+  });
+  test("never a past end: a renewal at or before now gives the access's end while that is ahead, else none", () => {
+    for (const renew of [NOW - D, NOW]) {
+      expect(at({ ...tok, expiresAt: NOW + 3_600_000, refreshTokenExpiresAt: renew })).toEqual({ state: "ok", end: (NOW + 3_600_000) / 1000, why: "signed in" });
+      expect(at({ ...tok, expiresAt: NOW - 1, refreshTokenExpiresAt: renew }).state).toBe("out");
+    }
+  });
+  test("a Claude Code 2.1 file with no renewal limit: signed in, and no end read from it, whatever its access time", () => {
+    // The shape a Claude Code 2.1 sign-in file is commonly seen with (Claude Code's docs name the file and say it holds
+    // the sign-in, not its fields): claudeAiOauth with accessToken, refreshToken, expiresAt (milliseconds), scopes and
+    // subscriptionType, and no refreshTokenExpiresAt. The renewal token renews access by itself, so nothing ends it.
+    const real = { accessToken: "madeupaccess", refreshToken: "madeuprenewal", expiresAt: NOW + 8 * 3_600_000, scopes: ["user:inference", "user:profile"], subscriptionType: "max" };
+    for (const expiresAt of [NOW + 8 * 3_600_000, NOW - D]) expect(at({ ...real, expiresAt })).toEqual({ state: "ok", end: null, why: "the sign-in file gives no end date" });
   });
   test("a file that isn't whole, perhaps half written, is unread, never signed out", () => {
     for (const cut of ["", '{"claudeAiOauth":{"accessToken":"madeup']) expect(at(cut)).toEqual({ state: "unread", end: null, why: "the sign-in file isn't whole" });
@@ -480,15 +495,33 @@ describe("whether his sign-in works and when it ends, as the probe and watch.sh 
   test.skipIf(!linux)("the script's state line is one the probe reads, with nothing else of the file", async () => {
     const { signinLook } = await import("../rootfs/opt/cain/probe/main.ts");
     const home = mkdtempSync(join(tmpdir(), "signin-state-"));
-    const line = () => { const r = Bun.spawnSync(["bun", join(R, "opt/cain/c1/signin-facts.ts"), "state"], { env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: "" } }); return [r.exitCode, r.stdout.toString()] as [number, string]; };
-    expect(line()).toEqual([0, "out - there is no sign-in file\n"]);
+    // The folder named, never this process's own: HOME and CLAUDE_CONFIG_DIR point elsewhere.
+    const line = (...dir: string[]) => { const r = Bun.spawnSync(["bun", join(R, "opt/cain/c1/signin-facts.ts"), "state", ...dir], { env: { ...process.env, HOME: "/nowhere", CLAUDE_CONFIG_DIR: "/nowhere/else" } }); return [r.exitCode, r.stdout.toString()] as [number, string]; };
+    expect(line()).toEqual([0, "unread - no config folder was named\n"]);
+    expect(line("relative/.claude")).toEqual([0, "unread - no config folder was named\n"]);
+    expect(line(join(home, ".claude"))).toEqual([0, "absent - there is no sign-in file\n"]);
+    expect(signinLook(line(join(home, ".claude"))[1])).toEqual({ state: "absent", end: null, why: "there is no sign-in file" });
     mkdirSync(join(home, ".claude"));
     const end = Date.now() + 9 * D;
     writeFileSync(join(home, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { ...tok, expiresAt: Date.now() + D, refreshTokenExpiresAt: end } }));
-    expect(line()).toEqual([0, `ok ${Math.floor(end / 1000)} signed in\n`]);
-    expect(signinLook(line()[1])).toEqual({ state: "ok", end: Math.floor(end / 1000), why: "signed in" });
+    expect(line(join(home, ".claude"))).toEqual([0, `ok ${Math.floor(end / 1000)} signed in\n`]);
+    expect(signinLook(line(join(home, ".claude"))[1])).toEqual({ state: "ok", end: Math.floor(end / 1000), why: "signed in" });
     for (const bad of ["", "ok soon signed in", "out - x\nmadeupaccess"]) expect(signinLook(bad).state).toBe("unread");
     rmSync(home, { recursive: true, force: true });
+  });
+  test("the probe and watch.sh name the very folder his session's Claude Code reads", async () => {
+    const { SESSION_CONFIG_DIR } = await import("../rootfs/opt/cain/probe/main.ts");
+    const { CLAUDE_DIR } = await import("../rootfs/opt/cain/c1/claude-home.ts");
+    // His session, the new way: session.sh's HOME, with as-cain's env -i and neither setting CLAUDE_CONFIG_DIR.
+    const session = read("opt/cain/session.sh"), as = read("opt/cain/as-cain");
+    const home = /if \[ "\$\{CAIN_MODE:-\}" = own \]; then\n\s+export HOME=(\S+) /.exec(session)?.[1];
+    expect(home).toBe("/data/cain");
+    expect(as).toContain(`env -i HOME=${home} `);
+    for (const f of [session, as]) expect(f).not.toContain("CLAUDE_CONFIG_DIR");
+    expect(configDir({ HOME: home }).dir).toBe(join(home!, CLAUDE_DIR));
+    expect(SESSION_CONFIG_DIR).toBe(`${home}/${CLAUDE_DIR}`);
+    expect(read("opt/cain/probe/main.ts")).toContain("/opt/cain/c1/signin-facts.ts state ${SESSION_CONFIG_DIR} 2>/dev/null");
+    expect(read("opt/cain/watch.sh")).toContain(`bun "$OPT/c1/signin-facts.ts" state ${SESSION_CONFIG_DIR} 2>/dev/null`);
   });
 });
 

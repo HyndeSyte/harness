@@ -235,8 +235,14 @@ describe("round 1: one sign-in alarm, told once", () => {
     // With no user of his named, unset, empty or only blanks, the file is never read as the caller, root perhaps.
     for (const [f, as] of [["ok 1799000000 signed in", "env"], ["", "env"], ["out - the sign-in ended", null], ["out - the sign-in ended", ""], ["out - the sign-in ended", "  "]] as const)
       expect(watch(world({ ha: false }).d, f, undefined, as)).toEqual(["tell stalled his screen has shown a sign-in for 0 minutes, though his sign-in file doesn't say he is signed out"]);
-    expect(watch(world({ ha: false }).d, "", "Your login expires in 3 days · run /login to renew")).toEqual(["tell stalled his screen has shown something the App doesn't know for 0 minutes"]);
+    for (const n of ["Your login expires in 3 days · run /login to renew", "Your login expires today · run /login to renew", "Your login expires soon · run /login to renew",
+      "Your login expires in 3 days · run /login\n  to renew", "Your login expires in 3 days ·\n  run /login to renew"])
+      expect([n, watch(world({ ha: false }).d, "out - the sign-in ended", n)]).toEqual([n, ["tell stalled his screen has shown something the App doesn't know for 0 minutes"]]);
   }, 60_000);
+  test("watch.sh asks about his session's own sign-in file, and no file there counts while his screen shows a sign-in", () => {
+    expect(readFileSync(join(CAIN, "watch.sh"), "utf8")).toContain('bun "$OPT/c1/signin-facts.ts" state /data/cain/.claude 2>/dev/null');
+    expect(watch(world({ ha: false }).d, "absent - there is no sign-in file")).toEqual(["tell signin for 0 minutes"]);
+  }, 30_000);
 });
 
 describe("round 1: notice.sh say pushes unless its caller says quiet", () => {
@@ -452,8 +458,12 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
   }
   const SCREENS = ["Invalid API key · Please run /login", "OAuth token has expired. Please obtain a new token or run /login",
     "API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\"}}", "Not logged in · Please run /login"];
-  test("the run script doesn't call the renewal notice a sign-out", () => {
-    expect(runState("some earlier output\nYour login expires in 3 days · run /login to renew\n")).not.toBe("login_needed");
+  // Claude Code's renewal notice, by its shape: any tail, and wrapped onto a second line (review round 1, point 6).
+  const NOTICES = ["Your login expires in 3 days · run /login to renew", "Your login expires today · run /login to renew", "Your login expires soon · run /login to renew",
+    "Your login expires in 3 days · run /login\n  to renew", "Your login expires in 3 days ·\n  run /login to renew"];
+  test("the run script doesn't call the renewal notice a sign-out, in any of its shapes", () => {
+    for (const n of NOTICES) expect([n, runState(`some earlier output\n${n}\n`)]).not.toEqual([n, "login_needed"]);
+    expect(runState("some earlier output\nNot logged in · Please run /login\n")).toBe("login_needed");
   });
   test("the same screen with a good sign-in file, unanswered: told as Claude refusing him, never as signed out", async () => {
     const { notices, w } = await probeOnce(`⎿  ${SCREENS[0]}\n`, { ha: false }, false);

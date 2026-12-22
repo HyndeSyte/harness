@@ -12,8 +12,9 @@
 // a pipe, too big, unreadable) gets a fixed line, and the start goes on.
 //   bun signin-facts.ts     prints the line; exits 0, or 3 with its fixed failure line (FAILED), which
 //                           the run script logs as its warning
-//   bun signin-facts.ts state   the same file as the probe and watch.sh judge it (signinState): one line,
-//                           "<ok|out|unread> <its end in epoch seconds, or -> <fixed words>"
+//   bun signin-facts.ts state <config folder>   the sign-in file in the config folder his session uses, named by
+//                           the caller (the probe and watch.sh), judged by signinState: one line,
+//                           "<ok|out|absent|unread> <its end in epoch seconds, or -> <fixed words>"
 import { closeSync, constants as C, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 
@@ -107,20 +108,23 @@ export function signinFacts(env: Record<string, string | undefined>, now = Date.
 
 // Whether the sign-in still works as the file has it, and when it ends (probe/core.ts, watch.sh):
 //   ok      a sign-in is there: `end` is when it stops working without him, or null when the file gives none;
-//   out     signed out: no file, none his user can read, no sign-in in it, the tokens emptied (Claude Code does
-//           that when a renewal is refused, and leaves the old end date standing), or every time in it past;
+//   out     signed out: no sign-in in it, the tokens emptied (Claude Code does that when a renewal is refused,
+//           and leaves the old end date standing), or every time in it past;
+//   absent  no file, or none his user can read: signed out only if his screen or transcript agrees (probe/core.ts
+//           signinSeen), since a wrong folder or a passing permission fault looks the same;
 //   unread  the file couldn't be looked at, or isn't whole, so nothing is known.
-// The end is the renewal's whenever there is one: access refreshed on its last day may outlast it, and that is
-// no new sign-in. Claude Code 2.1.317 writes it at a sign-in from what the service answers, or as 30 days on
-// when it answers nothing, and using it doesn't move it unless the service says so.
-export interface SigninState { state: "ok" | "out" | "unread"; end: number | null; why: string }
+// The end is the renewal's while it is ahead: access refreshed on its last day may outlast it, and that is no new
+// sign-in. A renewal at or before now gives the access's end if that is ahead, else none: never a past end.
+// A file with a renewal token and no renewal limit (the shape a Claude Code 2.1 sign-in is commonly seen with)
+// gives no end: it renews itself.
+export interface SigninState { state: "ok" | "out" | "absent" | "unread"; end: number | null; why: string }
 export function signinState(env: Record<string, string | undefined>, now = Date.now(),
                             read: (f: string) => Got = (f) => readSignin(f)): SigninState {
   const got = read(join(configDir(env).dir, SIGNIN_FILE));
   const out = (why: string): SigninState => ({ state: "out", end: null, why });
   if (!got.ok) {
-    if (got.why === "missing") return out("there is no sign-in file");
-    if (got.why === "denied") return out("his user can't read the sign-in file");
+    if (got.why === "missing") return { state: "absent", end: null, why: "there is no sign-in file" };
+    if (got.why === "denied") return { state: "absent", end: null, why: "his user can't read the sign-in file" };
     return { state: "unread", end: null, why: got.why === "unreadable" ? "the sign-in file couldn't be read" : `the sign-in file is ${got.why === "link" ? "a link" : got.why}` };
   }
   let o: any;
@@ -130,7 +134,9 @@ export function signinState(env: Record<string, string | undefined>, now = Date.
   const access = o.accessToken ? ms(o.expiresAt) : null, renew = o.refreshToken ? ms(o.refreshTokenExpiresAt) : null;
   const last = Math.max(access ?? 0, renew ?? 0);
   if (!last || (o.refreshToken && renew === null)) return { state: "ok", end: null, why: "the sign-in file gives no end date" };
-  return last <= now ? out("the sign-in ended") : { state: "ok", end: Math.floor((renew ?? last) / 1000), why: "signed in" };
+  if (last <= now) return out("the sign-in ended");
+  const end = renew !== null && renew > now ? renew : access !== null && access > now ? access : null;
+  return { state: "ok", end: end === null ? null : Math.floor(end / 1000), why: "signed in" };
 }
 
 // The line for anything that went wrong outside those (a fixed line: no error text, which could carry the file).
@@ -144,10 +150,16 @@ export function factsMain(env: Record<string, string | undefined>, print: (l: st
   return rc;
 }
 
-if (import.meta.main && process.argv[2] === "state") {
+// The folder is the caller's to name, always: the probe and watch.sh pass his session's own, so they judge the very
+// file his session reads, whatever this process's HOME or CLAUDE_CONFIG_DIR.
+export function stateLine(dir: string | undefined, now = Date.now()): string {
   let s: SigninState;
-  try { s = signinState(process.env); } catch { s = { state: "unread", end: null, why: "the sign-in file couldn't be looked at" }; }
-  console.log(`${s.state} ${s.end ?? "-"} ${s.why}`);
+  if (!dir || !dir.startsWith("/")) s = { state: "unread", end: null, why: "no config folder was named" };
+  else try { s = signinState({ CLAUDE_CONFIG_DIR: dir }, now); } catch { s = { state: "unread", end: null, why: "the sign-in file couldn't be looked at" }; }
+  return `${s.state} ${s.end ?? "-"} ${s.why}`;
+}
+if (import.meta.main && process.argv[2] === "state") {
+  console.log(stateLine(process.argv[3]));
   process.exit(0);
 }
 if (import.meta.main) process.exit(factsMain(process.env));

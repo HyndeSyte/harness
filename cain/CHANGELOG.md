@@ -5,6 +5,7 @@
 - "Cain needs sign-in" now goes out only when he looks signed out of Claude and doesn't answer the App's check. A restart, or Claude's own notice that a renewal is due, no longer sets it off.
 - If Claude refuses Cain's sign-in while the saved one still looks good, you are now told that, with the steps to sign him in again.
 - That alarm ends only once Cain answers again, not because his screen looks clean after a restart.
+- While Cain may be signed out but it isn't settled yet, no all-clear for his other alarms goes out until he answers.
 
 ## 0.35.3
 

@@ -1192,7 +1192,9 @@ back anything, it has no Supervisor access, and no switch.
   asked anew at once. It is 30 when that shows no more or he is at a sign-in, and up to 70 while he is at a
   turn. Only a check answered after it was first seen ends it, never a clean screen, a file that looks good
   again or a restart. Words about signing in, in his output or in Claude Code's "run /login to renew" notice
-  after a restart, raise nothing.
+  after a restart, raise nothing, though once a check has gone unanswered those words on his screen count as a
+  sign-in under way. While a sign-in sighting is unproven, at most 70 minutes, no all-clear and no outside
+  heartbeat go out, the model's API alarm still does, and a usage limit or other stop found meanwhile is told as that.
 - **The liveness check of his session** (every 15 minutes since 0.21.0; it was hourly): the App
   hands his session one fixed line on his Discord channel and he must answer it with a fixed reply.
   It shows his session takes a turn. It never reaches Discord or you, and costs a few short turns of

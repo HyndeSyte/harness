@@ -8,13 +8,14 @@ import { join } from "node:path";
 import {
   afterStart, ago, ASK_EVERY_S, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
   lastCode, lastSlot, layers, localTime, logLine, parseAsked, parseBoots, parseSelf, parseStarts, parseUnseen, pass, PROBE_CHAT, PROBE_LINE,
-  PROBE_REPLY, transcriptSays, screenOf, shouldPing, type SigninFile, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
+  PROBE_REPLY, transcriptSays, screenOf, shouldPing, type SigninFile, startsIn, ANSWER_S, WORK_MAX_S, SIGNIN_WAIT_S, answeredSince, signinWords, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
 } from "../rootfs/opt/cain/probe/core";
 import {
   classify, markAsked, markGone, paths, since, recordBoot, recordInstall, recordStart, runPass, sessionLogLine, sessionStart, stopAsked, stopFinish, takeStopMark,
   writeWhole, type PassDeps,
 } from "../rootfs/opt/cain/probe/main";
 import { aboveWhy, chainVerdicts, folderWhy } from "../rootfs/opt/cain/probe/folder";
+import { signinState } from "../rootfs/opt/cain/c1/signin-facts";
 import { chmodSync, linkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { BrokerSession } from "../rootfs/opt/cain/discord/broker";
 import { INTENTS } from "../rootfs/opt/cain/link/core";
@@ -270,7 +271,8 @@ describe("the sign-in alarm tells the truth", () => {
     for (const capture of [NOTICE_LINE, "⎿ Invalid API key · Please run /login\n"]) {
       const view = { capture, prompt: "ready" };
       const r = await passes(8, true, { view: () => view, screen: (w: boolean) => screenOf(view.capture, view.prompt, w), signin: at("ok", T + 40 * day) });
-      expect([r.notices, new Set(r.seen)]).toEqual([[], new Set(["ok"])]);
+      // The refusal line is a sighting until he answers after it (no pass passes meanwhile); then it is old output.
+      expect([r.notices, r.seen]).toEqual([[], [capture === NOTICE_LINE ? "ok" : "failed", ...Array(7).fill("ok")]]);
     }
   });
   test("a file that says signed out raises nothing while he answers, nor before the first check has failed", async () => {
@@ -362,7 +364,7 @@ describe("the sign-in alarm tells the truth", () => {
     const r = await passes(12, true, { ...over, transcript: () => said({}, T + 400) }, run(tmp()));
     expect([r.notices, new Set(r.seen)]).toEqual([[], new Set(["ok"])]);
     expect([transcriptSays(""), transcriptSays(now, T), transcriptSays(now, T - 90), transcriptSays(REFUSED.tail), transcriptSays(REFUSED.tail + now, T - 90),
-      transcriptSays(said({ isApiErrorMessage: true, error: "rate_limit" }).tail, 0)]).toEqual([null, null, "fine", "refused", "fine", "fine"]);
+      transcriptSays(said({ isApiErrorMessage: true, error: "rate_limit" }).tail, 0)]).toEqual([null, null, "fine", "refused", "fine", null]);
   }, 60_000);
   test("a check answered before the refusal proves nothing: he is asked anew at once, and told though a restart wiped every trace of it", async () => {
     for (const lost of [false, true]) {
@@ -394,6 +396,72 @@ describe("the sign-in alarm tells the truth", () => {
   test("a sign-in under way with a good file (the owner renewing early) has half an hour before it is told", async () => {
     const r = await passes(12, false, { signin: at("ok", T + 40 * day), screen: () => "signin" as const, view: () => ({ capture: "Paste code here if prompted >\n", prompt: "other" }) });
     expect([r.notices, r.seen.indexOf("refused")]).toEqual([[["tell", "needs-signin", "refused"]], 6]);
+  });
+  // Review round 1 of pull request 302, points 1 to 8.
+  test("point 1: no all-clear while a sighting is unproven; a probe or API alarm ends only on a fresh answer, once", async () => {
+    const GOOD = at("ok", T + 40 * day), LOGIN = { screen: () => "signin" as const, view: () => ({ capture: "Select login method:\n", prompt: "dialog" }), signin: GOOD };
+    for (const [kind, raise] of [["probe", { plugin: () => false }], ["api-down", { screen: () => "api" as const }]] as const)
+      for (const [what, sight] of [["a sign-in screen", LOGIN], ["a file that says out", { signin: at("out", null, "the sign-in ended") }]] as const) {
+        const dir = tmp(), { d, notices, pings } = passDeps(dir, { signin: GOOD });
+        const step = async (now: number, answer: boolean, over: Partial<PassDeps>) => { world(dir, now, answer); return (await runPass({ ...d, ...over, now })).status; };
+        await step(T, false, raise); await step(T + 300, false, raise);                      // the ask at T stays open
+        expect([kind, what, notices.map((n) => n.slice(0, 2))]).toEqual([kind, what, [["tell", kind]]]);
+        const before = pings.length;
+        // Seen, then a pass inside its wait: nothing clears, nothing pings.
+        for (const now of [T + 420, T + 480]) expect([what, await step(now, false, sight)]).not.toEqual([what, "ok"]);
+        expect([kind, what, notices.filter((n) => n[0] === "clear"), pings.length]).toEqual([kind, what, [], before]);
+        // A fresh answer after the sighting: the clear, exactly once.
+        for (const now of [T + 540, T + 840, T + 1140]) await step(now, true, { signin: GOOD });
+        expect([kind, what, notices.filter((n) => n[0] === "clear")]).toEqual([kind, what, [["clear", "probe"]]]);
+      }
+  }, 60_000);
+  test("point 2: a long turn while only the file says out raises nothing until the turn's time has passed", async () => {
+    const r = await passes(20, false, { signin: at("out", null, "the sign-in ended"), screen: () => "working" });
+    expect([r.notices.filter((n) => n[1] === "needs-signin"), r.seen.indexOf("signin")]).toEqual([[["tell", "needs-signin", ""]], (ANSWER_S + WORK_MAX_S) / 300]);
+    // Not at work: the ten minutes.
+    expect((await passes(4, false, { signin: at("out", null, "the sign-in ended"), screen: () => "ready" })).seen.indexOf("signin")).toBe(ANSWER_S / 300);
+  }, 30_000);
+  test("point 2: no sign-in file with a clean screen raises no sign-in alarm; with a login screen it is a sure sighting", async () => {
+    const empty = tmp();                                                  // a config folder with no sign-in file in it
+    const file = () => signinState({ CLAUDE_CONFIG_DIR: empty }) as SigninFile;
+    expect(file().state).toBe("absent");
+    const r = await passes(12, false, { signin: file, screen: () => "ready" });
+    expect([r.notices.filter((n) => n[1] === "needs-signin"), r.seen.includes("signin")]).toEqual([[], false]);
+    const login = await passes(4, false, { signin: file, screen: () => "signin", view: () => ({ capture: "Select login method:\n", prompt: "dialog" }) });
+    expect([login.notices, login.seen.indexOf("signin")]).toEqual([[["tell", "needs-signin", ""]], 2]);
+  });
+  test("point 2: a usage limit found while only the file says out is told as the stop, never as a sign-out", async () => {
+    const view = { capture: "● Working on it.\n  ⎿  5-hour limit reached ∙ resets 3pm\n> \n", prompt: "ready" };
+    const r = await passes(8, false, { signin: at("out", null, "the sign-in ended"), screen: () => "ready", view: () => view });
+    expect(r.notices.map((n) => n[1])).toEqual(["usage-limit"]);
+    expect(r.seen.includes("signin")).toBe(false);
+  });
+  test("point 4: an API error entry of any other kind is no verdict, never fine", () => {
+    for (const error of ["rate_limit", "unknown", undefined]) expect(transcriptSays(said({ isApiErrorMessage: true, error }, T + 60).tail, T)).toBeNull();
+    expect(transcriptSays(said({}, T + 60).tail, T)).toBe("fine");
+  });
+  test("point 5: same-second boundaries: an answer or a transcript word in the sighting's own second proves nothing", () => {
+    for (const [answered, yes] of [[T, false], [T + 1, true]] as const) expect(answeredSince({ asked: T - 60, answered, out: T }, T + 5)).toBe(yes);
+    expect([transcriptSays(said({}, T + 0.5).tail, T), transcriptSays(said({}, T + 1).tail, T)]).toEqual([null, "fine"]);
+  });
+  test("point 6: the renewal notice, by its shape and wrapped, is no sign-in words", () => {
+    for (const n of [NOTICE_LINE, "Your login expires today · run /login to renew\n", "Your login expires soon · run /login to renew\n", "Your login expires in 3 days · run /login\n  to renew\n",
+      "Your login expires in 3 days ·\n  run /login to renew\n"]) expect([n, signinWords(`some output\n${n}> \n`)]).toEqual([n, false]);
+  });
+  test("point 7: once his check timed out, a wrapped or unmarked refusal counts, with the half hour's wait", async () => {
+    for (const capture of ["Invalid API key · Please run /login\n> \n", "● Not logged in · Please run\n  /login\n> \n", "⎿ API Error: 401 OAuth token has\n  expired\n> \n"]) {
+      expect([capture, signinWords(capture), screenOf(capture, "ready")]).toEqual([capture, true, "ready"]);
+      const view = { capture, prompt: "ready" };
+      const r = await passes(12, false, { view: () => view, screen: (w: boolean) => screenOf(view.capture, view.prompt, w), signin: at("ok", T + 40 * day) });
+      expect([capture, r.notices, r.seen.indexOf("refused")]).toEqual([capture, [["tell", "needs-signin", "refused"]], (ANSWER_S + SIGNIN_WAIT_S) / 300]);
+    }
+  }, 30_000);
+  test("point 8: while a sighting is open the model's API not answering is still told", async () => {
+    const dir = tmp(), { d, notices } = passDeps(dir, { signin: at("out", null, "the sign-in ended") });
+    world(dir, T, false); await runPass(d);
+    world(dir, T + 300, false); await runPass({ ...d, now: T + 300, screen: () => "api" });
+    expect(notices).toEqual([["tell", "api-down", ""]]);
+    expect(src("DOCS.md")).toContain("While a sign-in sighting is unproven");
   });
   test("the App reads the file as his user, and only while he hasn't answered", async () => {
     expect(src("rootfs/opt/cain/probe/main.ts")).toContain("/opt/cain/as-cain bun /opt/cain/c1/signin-facts.ts state");
