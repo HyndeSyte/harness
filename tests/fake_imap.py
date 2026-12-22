@@ -48,6 +48,7 @@ class State:
                                       # has no line at all; "all": every FETCH of it; "drop": the line ends at it
         self.rebuilt = {}             # mailbox -> from which opening of it on (1 is the first) it says UIDVALIDITY 8
         self.no_next = False          # a mailbox opens without saying UIDNEXT
+        self.no_examine = ""          # this mailbox's EXAMINE is answered NO
         self.no_login = False         # the password is turned down
         self.stall = None             # an Event: until it is set a search gets a line now and then, never its answer
         self.closed = 0               # connections that have ended
@@ -101,7 +102,7 @@ class Handler(socketserver.StreamRequestHandler):
                           + "".join(f'* LIST (\\HasNoChildren \\All) "/" {name}\r\n' for name in st.all))
             elif verb == "EXAMINE":
                 box = cmd.split(" ", 1)[1]
-                if box != "INBOX" and box not in st.all:
+                if box != "INBOX" and box not in st.all or box == st.no_examine:
                     self.send(f"{tag} NO no such mailbox\r\n")
                     continue
                 new = box in st.rebuilt and st.commands.count(cmd) >= st.rebuilt[box]

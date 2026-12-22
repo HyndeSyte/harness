@@ -628,7 +628,7 @@ def test_no_daily_line_while_it_is_off(rig):
 # -- when it can't look --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("fault, why", [("all mail", "Gmail isn't showing it All Mail"), ("down", "couldn't reach Gmail"),
-                                        ("bug", "unexpected problem")])
+                                        ("search", "Gmail isn't answering its searches"), ("bug", "unexpected problem")])
 def test_looks_that_do_not_go_through_are_said_on_the_page_and_in_one_digest_and_never_sent(rig, ledger, fault, why):
     r = rig([Mail(n) for n in range(1, 4)])
     r.judged(1)
@@ -637,6 +637,8 @@ def test_looks_that_do_not_go_through_are_said_on_the_page_and_in_one_digest_and
     r.judged(2)
     if fault == "all mail":
         r.st.all = []
+    elif fault == "search":                        # round 2 of 296, point 1: each refusal spent a try, then cleared it
+        r.st.search_refused = True
     elif fault == "down":
         r.keeper.connect = lambda a, p: (_ for _ in ()).throw(OSError("down"))
     else:
@@ -654,7 +656,7 @@ def test_looks_that_do_not_go_through_are_said_on_the_page_and_in_one_digest_and
     r.run()
     assert r.keeper.digest_line() == "" and why in r.keeper.status()["stuck"]  # once; the page goes on saying it
     today = r.keeper.status()["today"]
-    assert today == {"would": 1}
+    assert today == ({"would": 1, "unclear": 1} if fault == "search" else {"would": 1})   # its tries spent, still said
     if fault == "all mail":                        # only this mailbox's searches are left to fail: still not said twice
         r.st.search_refused, r.st.all = True, [ALL]
         r.run()
@@ -678,7 +680,7 @@ def test_a_look_with_no_email_to_ask_about_does_not_say_all_mail_or_its_searches
             db.execute("DELETE FROM mail_pending"), db.execute("DELETE FROM mail_calls")
         r.run()
         assert json.loads(r.ledger.get_meta("mail_keeper_stuck")) == stuck
-        assert bool(r.keeper.digest_line()) == (fault == "all")                # the other gave up on its one email
+        assert r.keeper.digest_line()              # its one email given up on, Gmail's searches still fail
         r.mode = "off"
         r.run()
         assert r.keeper.digest_line() == ""        # off, it has nothing to say, and on again it starts afresh
@@ -999,7 +1001,8 @@ def test_the_replay_logs_nothing_and_nothing_in_the_app_runs_it(rig, caplog):
 
 def test_replay_runs_the_same_rules_over_a_date_range_read_only(rig):
     mails = [Mail(1, day="2026-10-19"), Mail(2, bulk=False, sender="ana@people.example", day="2026-10-25"),
-             Mail(3, sender="news@paper.example", day="2026-11-02"), Mail(4, day="2026-11-03"),
+             Mail(3, sender="news@paper.example", day="2026-11-02",
+                                                                     extra="List-Id: <news.paper.example>\r\n"), Mail(4, day="2026-11-03"),
              Mail(5, day="2026-12-19"), Mail(6, day="2026-10-18")]
     r = rig(mails, [{"names": "to: news@paper.example", "days": 20}])
     asked = []
@@ -1058,7 +1061,7 @@ def test_a_lost_line_is_told_even_when_each_pass_settles_an_email(rig):
         r.run()
         assert r.row(i) == ("would", "Promotions", "") and r.row(9) is None
         assert "couldn't reach Gmail" in r.keeper.status()["stuck"]
-    assert json.loads(r.ledger.get_meta("mail_keeper_tries")) == {key_of("<9@shop.example>"): 0}   # no try spent
+    assert json.loads(r.ledger.get_meta("mail_keeper_tries")) == {key_of("<9@shop.example>"): [0, "lost"]}   # no try spent
     r.judged(5)
     r.run()                                        # an hour on: the digest says it too
     assert r.row(5)[0] == "would" and "couldn't reach Gmail" in r.keeper.digest_line()
@@ -1120,6 +1123,8 @@ LIST = "List-Id: Friends <friends.groups.example>\r\nList-Post: <mailto:friends@
     ("From: Friends <friends@groups.example>", LIST, ""),                      # the list's own address
     ("From: Paper <news@paper.example>", "List-Id: <news.paper.example>\r\n", ""),
     ("From: Shop <no-reply@shop.example>", LIST, ""),
+    ("From: Ana <ana@people.example>", "", "list"),       # round 2 of 296, point 4: List-Unsubscribe alone
+    ("From: Shop <deals@e.shop.example>", "", ""),        # sent from near the host it unsubscribes at
     ("From: Ana <ana@people.example>\r\nFrom: Shop <deals@shop.example>", "", "unreadable"),   # two From lines
     ("From: Ana <ana@people.example>, Shop <deals@shop.example>", "", "unreadable"),          # two mailboxes
     ("From: Shop <deals@shop.example", "", "unreadable"),                     # a defect
@@ -1213,3 +1218,71 @@ def test_the_controller_beats_after_the_trial_with_no_keeper(app):
     app.c._beat = lambda: app.order.append("beat")
     app.c.tick()
     assert app.order[app.order.index("trial") + 1] == "beat"
+
+
+# -- round 2 of pull request 296's review ----------------------------------------------------------
+
+def test_a_lost_line_email_does_not_keep_an_unrelated_unclear_incident_open(rig):
+    """Point 1: a key held at no tries by a lost line kept the odd email's incident open after it was settled."""
+    r = rig([Mail(1), Mail(9)])
+    r.st.odd = {1: "head", 9: "drop"}
+    r.judged(1), r.judged(9)
+    r.run()
+    tries = json.loads(r.ledger.get_meta("mail_keeper_tries"))
+    assert tries == {key_of("<1@shop.example>"): [1, "unclear"], key_of("<9@shop.example>"): [0, "lost"]}
+    with r.ledger.tx() as db:                      # the trial lets go of the lost one
+        db.execute("DELETE FROM mail_pending WHERE uid=9")
+    r.st.odd = {1: "head"}
+    for _ in range(mail_keeper.MAX_TRIES - 1):
+        r.run()
+    assert r.row(1) == ("stays", "", "unclear") and key_of("<9@shop.example>") in r.ledger.get_meta("mail_keeper_tries")
+    assert r.keeper._json("mail_keeper_stuck") == {}
+
+
+def test_a_refused_mailbox_is_no_lost_line_and_spends_a_try(rig):
+    """Point 2: a NO on opening All Mail was taken for a lost line, so it never spent a try."""
+    r = rig([Mail(1), Mail(9)])
+    r.judged(1)
+    r.st.no_examine = ALL
+    r.run()
+    assert json.loads(r.ledger.get_meta("mail_keeper_tries")) == {key_of("<1@shop.example>"): [1, "unclear"]}
+    assert r.keeper._json("mail_keeper_stuck")["why"] == "unclear"
+    with pytest.raises(mail_keeper.Declined):      # and on its own, not an OSError
+        s = Session(r.connect(), ME, PASSWORD)
+        try:
+            s.select("[Gmail]/All Mail")
+        finally:
+            s.close()
+    r.st.no_examine, r.st.odd = "", {9: "drop"}    # a real lost line still spends none
+    r.judged(9)
+    r.run()
+    assert json.loads(r.ledger.get_meta("mail_keeper_tries"))[key_of("<9@shop.example>")] == [0, "lost"]
+    assert "couldn't reach Gmail" in r.keeper.status()["stuck"]
+
+
+def test_connecting_is_held_to_the_limit_and_one_stuck_connect_is_never_joined_by_another(rig, monkeypatch, ledger):
+    """Point 3: each stalled look left one more thread behind."""
+    seen = {}
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", lambda host, port, **kw: seen.update(kw))
+    monkeypatch.setattr(mail_keeper, "PASS_S", 0.2)
+    MailKeeper(ledger, None, address=None, password=None, mode_fn=None, tz="UTC").connect(ME, PASSWORD)
+    assert seen["timeout"] == 0.2
+    monkeypatch.undo()
+    r = rig([Mail(1)])
+    r.judged(1)
+    monkeypatch.setattr(mail_keeper, "PASS_S", 0.2)
+    gate, calls = threading.Event(), []
+    r.keeper.connect = lambda a, p: calls.append(1) or gate.wait(30) and None
+    before = threading.active_count()
+    try:
+        for _ in range(4):
+            r.run()
+            assert "couldn't reach Gmail" in r.keeper.status()["stuck"]
+        assert len(calls) == 1 and threading.active_count() <= before + 1
+    finally:
+        gate.set()
+    assert until(lambda: threading.active_count() <= before)
+    monkeypatch.undo()
+    r.keeper.connect = r.connect
+    r.run()
+    assert r.row(1) == ("would", "Promotions", "")

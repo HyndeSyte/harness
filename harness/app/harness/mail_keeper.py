@@ -55,11 +55,12 @@ PASS_S = 300  # the most one pass may hold the trial's worker
 MAX_TRIES = 4  # looks at one email Gmail gives no whole answer about
 UNCLEAR = "unclear"
 M_AT, M_SINCE, M_LINE = "mail_keeper_at", "mail_keeper_since", "mail_keeper_line"
-M_TRIES = "mail_keeper_tries"  # {key: looks so far without a whole answer}
+M_TRIES = "mail_keeper_tries"  # {key: [looks so far without a whole answer, why the last one failed]}
 M_STUCK = "mail_keeper_stuck"  # why it can't look, since when, and when that had lasted
 LASTING = timedelta(hours=1)  # longer than MAX_TRIES looks at one odd email
-HIDDEN = "all mail"
+HIDDEN, SEARCH = "all mail", "search"  # SEARCH: a search refused or unanswered; open until one goes through
 STUCK = {**WORDS, UNCLEAR: "Gmail isn't giving whole answers about your email",
+         SEARCH: "Gmail isn't answering its searches",
          HIDDEN: "Gmail isn't showing it All Mail (Show in IMAP, under Labels in Gmail's settings)"}
 # The only parts, with pictures, that can't hold an invitation unseen. Mail with any other stays.
 PARTS = ((b"TEXT", b"PLAIN"), (b"TEXT", b"HTML"), (b"TEXT", b"X-AMP-HTML"), (b"APPLICATION", b"PDF"))
@@ -93,6 +94,14 @@ class Rebuilt(Exception):
     """A mailbox was numbered afresh since this session first opened it."""
 
 
+class Unsearched(Unclear):
+    """No whole answer to a search: the mailbox's searches, not one email."""
+
+
+class Declined(imaplib.IMAP4.error):
+    """Gmail said no (a NO): the line is fine, so it is no lost line."""
+
+
 class Refused(Exception):
     """Not one of the reads: never sent."""
 
@@ -120,9 +129,11 @@ class ReadOnly:
         return self._imap.uid(command, *args)
 
 
-def _in_time(go: Callable, limit: float):
+def _in_time(go: Callable, limit: float, held: list):
     """go() on its own thread, waited for until limit. One stuck (a greeting a byte at a time) is left behind,
-    closed if it ever comes back, and the look fails."""
+    closed if it ever comes back, and the look fails. While one is (held), none is started: the look fails."""
+    if held and held[0].is_alive():
+        raise TimeoutError("connect")
     got, lock = {}, threading.Lock()
 
     def run():
@@ -135,6 +146,7 @@ def _in_time(go: Callable, limit: float):
         if late and hasattr(v, "shutdown"):
             v.shutdown()
     t = threading.Thread(target=run, daemon=True)
+    held[:] = [t]
     t.start()
     t.join(max(0.0, limit))
     with lock:
@@ -274,7 +286,7 @@ class Session:
         wire = box if box == "INBOX" else '"%s"' % box.replace("\\", "\\\\").replace('"', '\\"')
         typ, _ = self.imap.select(wire, readonly=True)
         if typ != "OK":
-            raise OSError("select")
+            raise Declined("select")
 
         def num(name: str) -> int:
             got = self.imap.response(name)[1]
@@ -296,9 +308,14 @@ class Session:
         return names[0]
 
     def search(self, query: str) -> list[int]:
-        typ, data = self.imap.uid("SEARCH", query)
+        try:
+            typ, data = self.imap.uid("SEARCH", query)
+        except imaplib.IMAP4.abort:
+            raise
+        except imaplib.IMAP4.error:  # a BAD
+            raise Unsearched from None
         if typ != "OK" or not data or not all(isinstance(x, bytes) for x in data):
-            raise Unclear  # none found is an empty answer; no answer at all is not that
+            raise Unsearched  # none found is an empty answer; no answer at all is not that
         return sorted(int(x) for part in data for x in part.split())
 
     def fetch(self, uid: int) -> dict | None:
@@ -352,14 +369,21 @@ def _one(h, name: str):
     return got[0] if len(got) == 1 and not got[0].defects else None
 
 
+def _near(sender: str, unsub: str) -> bool:
+    """Whether the sender's host is one List-Unsubscribe names, or above or below it (shop.example, e.shop.example)."""
+    a = "." + sender.rpartition("@")[2]
+    return any(min(a, b, key=len).count(".") > 1 and (a.endswith(b) or b.endswith(a)) for b in
+               ("." + u for u in re.findall(r"<(?:mailto:[^<>@\s]+@|https?://)([a-z0-9.-]+)", unsub.lower())))
+
+
 def _rule(info: dict, calendar: bool, h, key: str | None, me: str) -> str:
     """Why this email stays, from its headers and structure alone, or "" when code leaves it to the model."""
     try:
         frm, mid = _one(h, "From"), str(_one(h, "Message-ID") or "").strip()
         boxes = frm.addresses if frm is not None else ()
         sender = boxes[0].addr_spec.lower() if len(boxes) == 1 else ""
-        lid, post = (str(h.get(x, "")) for x in ("List-Id", "List-Post"))
-        bulk = bool(h.get("List-Unsubscribe") or lid or post
+        lid, post, unsub = (str(h.get(x, "")) for x in ("List-Id", "List-Post", "List-Unsubscribe"))
+        bulk = bool(unsub or lid or post
                     or str(h.get("Precedence", "")).strip().lower() == "bulk")
     except Exception:
         return "unreadable"
@@ -375,10 +399,11 @@ def _rule(info: dict, calendar: bool, h, key: str | None, me: str) -> str:
         return "unreadable"
     if sender == me.lower():
         return "own"
-    if lid or post:  # a post to a list may be a person's: only the list's own address or a no-reply goes on
-        own = {m.group(1).lower() for m in (re.search(r"<mailto:([^>?\s]+)", post, re.I),) if m}
+    if lid or post or unsub:  # a post to a list may be a person's: only the list's own address or a no-reply goes on
+        own = {m.group(1).lower() for x in (post, unsub) for m in re.finditer(r"<mailto:([^>?\s]+)", x, re.I)}
         own |= {m.group(1).lower() for m in (re.search(r"<([^<>\s]+)>", lid),) if m}  # name.host
-        if not (_NOREPLY.match(sender) or sender in own or sender.replace("@", ".") in own):
+        near = not (lid or post) and _near(sender, unsub)  # List-Unsubscribe alone: or a host it names
+        if not (_NOREPLY.match(sender) or sender in own or sender.replace("@", ".") in own or near):
             return "list"
     info["sender"] = sender
     return ""
@@ -424,6 +449,8 @@ def sift(s: Session, items: list, me: str) -> Iterator[tuple]:
         except (OSError, EOFError, imaplib.IMAP4.abort):
             yield key, tag, LOST, info
             raise
+        except Unsearched:
+            yield key, tag, SEARCH, info
         except Exception:
             yield key, tag, UNCLEAR, info
         else:
@@ -468,10 +495,10 @@ class MailKeeper:
                  judge_on: Callable[[], bool] = lambda: True, connect: Callable | None = None):
         self.ledger, self.executor, self.address, self.password = ledger, executor, address, password
         self.mode_fn, self.judge_on, self.tz = mode_fn, judge_on, tz
-        self.connect = connect or (lambda a, p: open_gmail())
+        self.connect = connect or (lambda a, p: open_gmail(min(30, PASS_S)))
         self.chat_id: int | None = None
         self._future: Future | None = None
-        self._turn = 0
+        self._turn, self._held = 0, []  # the connect thread left behind, if one is
 
     def bind(self, owner: int) -> None:
         self.chat_id = owner
@@ -490,6 +517,9 @@ class MailKeeper:
         v = self._json(M_SINCE)
         ok = v.get("validity") and type(v.get("uid")) is int and v["uid"] >= 0
         return v if ok else {}  # anything less is no mark, so nothing is looked at by it
+
+    def _tries(self) -> dict:
+        return {k: v for k, v in self._json(M_TRIES).items() if isinstance(v, list) and len(v) == 2}
 
     def _note(self, why: str) -> None:
         """What stops its looks, or "" when one went through. Not lasting while his mail can't be read at all: he
@@ -536,9 +566,9 @@ class MailKeeper:
             day = {r["key"]: self._day(datetime.fromisoformat(r["judged_at"])) for r in new}
             todo = [(r["key"], r["uid"], (CLASSES[r["kind"]], day[r["key"]])) for r in new
                     if r["outcome"] == "file" and r["kind"] in CLASSES]
-            asked, tries = {t[0] for t in todo}, self._json(M_TRIES)
+            asked, tries = {t[0] for t in todo}, self._tries()
             fresh = [t for t in todo if t[0] not in tries]
-            again = sorted((t for t in todo if t[0] in tries), key=lambda t: -tries[t[0]])
+            again = sorted((t for t in todo if t[0] in tries), key=lambda t: -tries[t[0]][0])
             again = again[:max(AGAIN, MAX_PER_PASS - len(fresh))]
             todo = fresh[:MAX_PER_PASS - len(again)] + again  # those tried before go last, but always go
             self.ledger.set_meta(M_AT, iso(now))
@@ -564,7 +594,7 @@ class MailKeeper:
         out, s = Out(turn=turn), None
         try:
             began = time.monotonic()  # PASS_S holds it all: connecting (DNS, TLS, greeting) through logout
-            imap = _in_time(lambda: self.connect(address, password), PASS_S)
+            imap = _in_time(lambda: self.connect(address, password), PASS_S, self._held)
             s = Session(imap, address, password, max(0, PASS_S - (time.monotonic() - began)))
             out.validity, out.top = s.select("INBOX")
             same = out.validity == validity
@@ -573,6 +603,7 @@ class MailKeeper:
                 day = self._day(info["came"]) if "came" in info else day  # the day it came, not the look's
                 out.rows.append((key, "", why, "", day) if why else (key, cls, "", info["msgid"], day))
                 out.unclear |= why == UNCLEAR
+                out.error = SEARCH if why == SEARCH else out.error
         except Rebuilt:
             out = Out(turn=turn, error="rebuilt")  # nothing from this look counts
         except (OSError, imaplib.IMAP4.error, EOFError) as e:
@@ -600,14 +631,15 @@ class MailKeeper:
                 self.ledger.set_meta(M_TRIES, "", db)
                 self.ledger.set_meta(M_STUCK, "", db)
             elif out.rows:  # each is whole by itself, whatever stopped the look after it
-                tries, rows = self._json(M_TRIES), []
+                tries, rows = self._tries(), []
                 for key, cls, why, msgid, day in out.rows:
-                    looks = tries.pop(key, 0)
+                    had = tries.pop(key, [0, LOST])
                     if why == LOST:
-                        tries[key] = looks  # no try spent; it goes after the others
-                    elif why == UNCLEAR and looks + 1 < MAX_TRIES:
-                        tries[key] = looks + 1
+                        tries[key] = had  # no try spent; it goes after the others
+                    elif why in (UNCLEAR, SEARCH) and had[0] + 1 < MAX_TRIES:
+                        tries[key] = [had[0] + 1, why]
                     else:
+                        why = UNCLEAR if why == SEARCH else why
                         call = db.execute("SELECT c.outcome, p.kind FROM mail_calls c LEFT JOIN mail_pending p"
                                           " ON p.key=c.key WHERE c.key=?", (key,)).fetchone()
                         if not (why or call and call["outcome"] == "file" and CLASSES.get(call["kind"]) == cls):
@@ -623,9 +655,9 @@ class MailKeeper:
         elif searched:
             self._note("")
         elif out.unclear or was == UNCLEAR:  # an odd email settled at MAX_TRIES ends its incident
-            self._note(UNCLEAR if self._json(M_TRIES) else "")
-        elif was != HIDDEN:
-            self._note("")
+            self._note(UNCLEAR if any(v[1] == UNCLEAR for v in self._tries().values()) else "")
+        else:  # All Mail or its searches stay open, and can last, until a search goes through
+            self._note(was if was in (HIDDEN, SEARCH) else "")
         error = out.error or (UNCLEAR if out.unclear else "")
         if n or error:
             log.info("mail keeper: looked at %d%s", n, f"; stopped: {error}" if error else "")
