@@ -56,6 +56,7 @@ ROLLED_BUILD = "sync_rolled_build"     # the build that rolled back: a new build
 NIGHTLY = "sync_full_day"              # the local day the nightly full read last ran
 FAILS = "sync_fails"                   # [iso times] of failed or conflicting writes in the first day
 RUN_OFF_SAID = "sync_run_off_said"     # {message: when}: the school runs left off he was told about
+MONTH_SAID = "sync_month_said"         # ["address|UID"]: the yearly events with no month he was told about
 TOLD_ON = "sync_told_on"               # the build whose activation he was told about
 
 
@@ -334,9 +335,11 @@ class SyncEngine:
         why: dict[str, dict[str, str]] = {cal: {} for cal in CALENDARS}
         personal = sync_read.expand_personal(views[PERSONAL], self.address_fn(), start, end, self.tz,
                                              unreadable=unread[PERSONAL], reasons=why[PERSONAL])
-        family = sync_read.expand_family(views[FAMILY], start, end, self.tz,
-                                         unreadable=unread[FAMILY], reasons=why[FAMILY])
+        month_open: dict[str, tuple] = {}
+        family = sync_read.expand_family(views[FAMILY], start, end, self.tz, unreadable=unread[FAMILY],
+                                         reasons=why[FAMILY], month_open=month_open)
         self._say_unreadable(unread, why)
+        self._note_month_open(month_open)
         # An event a read couldn't place is absent from the expansion: without this its blocks would look
         # orphaned and come off. Each block owned for it stays exactly as it is until it reads again.
         resolved = {cal: sync_read.resolve_uids(cal, views[cal], unread[cal]) for cal in CALENDARS}
@@ -376,6 +379,31 @@ class SyncEngine:
             if not any(c == cal and r == rid for c, r, _ in now):
                 log.info("sync: %s reads again", rid)
         self._unread_said = now
+
+    def _note_month_open(self, found: dict[str, tuple]) -> None:
+        """Each yearly Family event that names no month, noted once ever for the next daily summary (digest_line)."""
+        try:
+            said = list(json.loads(self.ledger.get_meta(MONTH_SAID) or "[]"))
+        except (ValueError, TypeError):
+            said = []
+        new = sorted(set(found) - set(said))
+        if not new:
+            return
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(MONTH_SAID, json.dumps(said + new), db)
+            for rid in new:
+                title, first = found[rid]
+                self.ledger.event("sync_month_unnamed", {"title": title, "month": f"{first:%B}"}, db=db)
+
+    def digest_line(self) -> str:
+        since = self.ledger.meta_time("last_digest_at")
+        return " ".join(
+            f"\u201c{render.defang(render.no_dashes(d['title']))}\u201d on Family repeats every year "
+            f"on a day of the month, but doesn't say which month. I read it as once a year, in {d['month']}, and follow "
+            "no other month. I didn't change the event."
+            for d in (json.loads(r["detail"]) for r in self.ledger.db.execute(
+                "SELECT detail FROM events WHERE kind='sync_month_unnamed' AND at>=? ORDER BY rowid",
+                (iso(since) if since else "",))))
 
     def _say_blind(self, unmapped: dict[str, set[str]]) -> None:
         """Unreadable resources that map to no event, logged once when the set of them changes."""

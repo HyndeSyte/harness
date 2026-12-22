@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from fake_caldav import no_network  # noqa: F401  (autouse)
+from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
 from test_plain_commands import NY, PT_ID, TZ, Morning, at, change, nothing_he_shouldnt_see, plain_prompt  # noqa: F401
 
@@ -526,3 +526,14 @@ def test_a_request_that_ended_with_nothing_done_runs_again_in_place(m):
     ends(m, "executed", mid, move("PT", 9, 10))
     assert m.gmail_times(PT_ID) == ("09:00", "10:00")
     assert len(m.ledger.db.execute("SELECT 1 FROM jobs").fetchall()) == 2
+
+
+def test_a_yearly_event_with_no_month_can_be_corrected(m):
+    m.icloud.seed(FAMILY_PATH + "car.ics", "\r\n".join([
+        "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:car", "DTSTAMP:20251101T120000Z",
+        "DTSTART:20251111T190000Z", "DTEND:20251111T200000Z", "RRULE:FREQ=YEARLY;BYMONTHDAY=11",
+        "SUMMARY:Car papers", "END:VEVENT", "END:VCALENDAR", ""]))
+    mid = told(m, "car papers at 4", move("Car papers", 16, 17, cal="family"))
+    ends(m, "refused", mid, add("Car papers", 17, 18, cal="family"), said="hand over a move of it")
+    ends(m, "executed", mid, move("Car papers", 17, 18, cal="family"))
+    assert on_day(m, "Car papers", 11, "family") == [17]
