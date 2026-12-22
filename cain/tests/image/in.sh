@@ -8,7 +8,8 @@
 #                           point when given); then, in this same container, what uid 1000
 #                           can read, and the old tree, are checked. Prints "rc=<n>".
 #   in.sh final             the switch is done: state cut, nothing secret readable, the
-#                           planted files quarantined, his folders his, the start's checks pass
+#                           planted files quarantined, his folders his, the start's checks pass,
+#                           and a file he attaches reaches the discord user (attach_file)
 #   in.sh <scenario>        the named scenarios below (record-write, build-hook and ship-card on an
 #                           empty /data: the three paths every day's work goes through)
 set -uo pipefail
@@ -196,6 +197,53 @@ waitfor() {   # waitfor <seconds> <what failed> <command...>: on failure, the en
   fail "$what"
 }
 modes() { stat -c '%U:%G %a' "$1" 2>/dev/null; }
+
+# A reply's file goes the whole way, over the App's real paths and users: his user hands it to the bridge,
+# the real broker stages it in the folder lock.sh made, and the server (stub-files.ts), as the discord
+# user under the broker's own setpriv line, opens it. While it waits there his user reaches none of it.
+attach_file() {
+  local g=/run/cain/root-tmp/attach sock=/run/cain/attach.sock box=/run/cain-outbox go=/tmp/attach-go broker client staged bad i
+  [ "$(modes /run/cain)" = "root:cain 710" ] || fail "/run/cain is $(modes /run/cain), not root:cain 710"
+  [ "$(modes "$box")" = "root:discord 750" ] || fail "lock.sh run made $box $(modes "$box"), not root:discord 750"
+  rm -rf "$g" "$go"; mkdir -p -m 0700 "$g"
+  printf 'an attached file\n' > $D/work/attach.txt && chown cain:cain $D/work/attach.txt && chmod 0600 $D/work/attach.txt
+  jq -cn --argjson at "$(date +%s%3N)" '{written_at: $at, owner: "", dm: "100000000000000001", cards: [], sent: []}' > "$g/cards.json"
+  ( umask 027; exec env -u CAIN_DISCORD_OUTBOX CAIN_DISCORD_SOCK="$sock" CAIN_BROKER_SMOKE=1 CAIN_CARDS="$g/cards.json" CAIN_LINK_SOCK="$g/no-link.sock" \
+    CAIN_GATE_LOG="$g/report.jsonl" CAIN_GATE_TRIES="$g/tries.json" CAIN_GATE_DM="$g/dm.json" CAIN_GATE_REPLIED="$g/replied.json" \
+    CAIN_DISCORD_SERVER_CMD='["setpriv","--reuid=discord","--regid=discord","--init-groups","--no-new-privs","--inh-caps=-all","--bounding-set=-all","env","HOME=/data/discord","/usr/local/bin/bun","/t/stub-files.ts"]' \
+    bun "$OPT/discord/broker-main.ts" ) > "$g/broker.log" 2>&1 &
+  broker=$!
+  for i in $(seq 1 50); do [ -S "$sock" ] && break; sleep 0.2; done
+  bun /t/fake-claude.ts "$sock" 100000000000000001 $D/work/attach.txt > "$g/answer" 2> "$g/client.err" &
+  client=$!
+  # The server says so in the broker's log once it has opened the file, then holds its answer until $go.
+  for i in $(seq 1 100); do grep -q 'plugin: opened' "$g/broker.log" && break; kill -0 "$client" 2>/dev/null || break; sleep 0.2; done
+  grep -q 'plugin: opened' "$g/broker.log" || fail "the discord user couldn't open a staged file: $(tail -n 2 "$g/client.err" "$g/broker.log" | tr '\n' ' ')"
+  staged="$(find "$box" -mindepth 2 -type f)"
+  [ "$(basename "$staged")" = attach.txt ] || fail "not one staged file in $box: $staged"
+  [ "$(modes "$staged")" = "root:discord 640" ] && [ "$(modes "$(dirname "$staged")")" = "root:discord 750" ] \
+    || fail "the staged file is $(modes "$staged"), its folder $(modes "$(dirname "$staged")")"
+  bad="$(setpriv --reuid=1000 --regid=1000 --init-groups bash -c '
+    ls "$1" && echo "listed the outbox"
+    ls "$(dirname "$2")" && echo "listed the reply folder"
+    cat "$2" && echo "read the file"
+    : >> "$2" && echo "wrote the file"
+    : > "$1/x" && echo "made a file in the outbox"
+    mv "$(dirname "$2")" "$1/moved" && echo "moved the reply folder"
+    mv "$1" /run/cain-outbox.moved && echo "moved the outbox"
+    ls /run/cain && echo "listed /run/cain"
+    true' _ "$box" "$staged" 2>/dev/null)"
+  [ -z "$bad" ] || fail "his user, at the outbox: $bad"
+  # And the discord user gained nothing: /run/cain is as closed to it as before.
+  if setpriv --reuid=discord --regid=discord --init-groups test -x /run/cain; then fail "the discord user can pass through /run/cain"; fi
+  touch "$go"
+  wait "$client" || fail "the reply with a file didn't go: $(tail -n 2 "$g/client.err" | tr '\n' ' ')"
+  grep -qx 'sent (id: 100000000000000005) as uid 1001: attach.txt = an attached file' "$g/answer" || fail "the server read something else: $(cat "$g/answer")"
+  [ -z "$(ls -A "$box")" ] || fail "the outbox wasn't emptied after the answer: $(ls -A "$box" | tr '\n' ' ')"
+  kill "$broker" 2>/dev/null; wait "$broker" 2>/dev/null
+  rm -rf "$g" "$go" "$sock" $D/work/attach.txt
+  note "a reply's file reached the discord user, and his user reached none of it"
+}
 
 case "${1:-}" in
 points) exec "$OPT/c1/cutover.sh" points ;;
@@ -394,6 +442,7 @@ final)
       || fail "his user can't read cards.json (write $i)"
   done
   "$OPT/c1/lock.sh" verify || fail "the start's check doesn't hold with cards.json his to read"
+  attach_file
   note "final checks held ($other couldn't be installed; loaded: $loaded)"
   ;;
 health-serve)

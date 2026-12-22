@@ -21,7 +21,8 @@ const SOCK = env.CAIN_DISCORD_SOCK ?? "/run/cain/discord.sock";
 const TOKEN_FILE = env.CAIN_DISCORD_TOKEN_FILE ?? "/data/link/discord.env";
 const STATE = env.CAIN_DISCORD_STATE ?? "/data/discord";
 const PLUGIN = env.CAIN_DISCORD_PLUGIN ?? "/opt/cain/discord/plugin";
-const OUTBOX = env.CAIN_DISCORD_OUTBOX ?? "/run/cain/outbox";
+// Not under /run/cain: only his group may pass through that, and the server runs as discord (c1/lock.sh).
+const OUTBOX = env.CAIN_DISCORD_OUTBOX ?? "/run/cain-outbox";
 const LINK_SOCK = env.CAIN_LINK_SOCK ?? "/run/cain/link.sock";
 const LINK_STATE = env.CAIN_LINK_STATE ?? "/data/link/state.json";
 const CARDS = env.CAIN_CARDS ?? "/data/trust/cards.json";
