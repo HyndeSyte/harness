@@ -42,13 +42,16 @@ function real(data: string, dir: string): boolean {
   return true;
 }
 
+// A name on the disk may be one Cain made, so only plain characters of it reach the log.
+const plain = (s: string) => s.replace(/[^\w.\/@ -]/g, "?");
+
 function clear(e: Env): string[] {
   const failed: string[] = [];
   for (const l of LEFTOVERS) try {
     if (!real(e.data, l.dir)) continue;
     if (l.his && !e.asCain) { e.log(`${l.what} aren't cleared: Cain doesn't run as his own user`); continue; }
-    const r = e.exec([...(l.his ? [e.asCain] : []), "find", `${e.data}/${l.dir}`, "-mindepth", "1", "-maxdepth", "1", ...l.find]);
-    if (r.code !== 0) { e.log(`${l.what}: ${r.err.split("\n")[0].slice(0, 200)}`); throw new Error(`find ended with ${r.code}`); }
+    const r = e.exec([...(l.his ? [e.asCain] : []), "find", `${e.data}/${l.dir}`, "-ignore_readdir_race", "-mindepth", "1", "-maxdepth", "1", ...l.find]);
+    if (r.code !== 0) { e.log(`${l.what}: ${plain(r.err.split("\n")[0].slice(0, 200))}`); throw new Error(`find ended with ${r.code}`); }
   } catch (x) { failed.push(`${l.what}: ${(x as Error).message.slice(0, 100)}`); }
   return failed;
 }
@@ -60,7 +63,7 @@ export function sizeLine(du: string, data: string): string | null {
   const mb = (kb: number) => `${Math.round(kb / 1024)} MB`, all = rows.find((r) => !r.name);
   if (!all) return null;
   const big = rows.filter((r) => r.name && (!r.name.includes("/") || SHOWN.has(r.name))).sort((a, b) => b.kb - a.kb).slice(0, 6);
-  return `/data holds ${mb(all.kb)}. Biggest: ${big.map((r) => `${r.name.replace(/[^\w.\/@ -]/g, "?")} ${mb(r.kb)}`).join(", ")}`;
+  return `/data holds ${mb(all.kb)}. Biggest: ${big.map((r) => `${plain(r.name)} ${mb(r.kb)}`).join(", ")}`;
 }
 
 // The App is stopped while its own (cold) backup or an install is made, so nothing runs then. What it can know is that one is

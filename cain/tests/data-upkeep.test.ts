@@ -63,6 +63,13 @@ describe("what it deletes", () => {
     expect(his(r).map((c) => c[0])).toEqual(["/opt/cain/as-cain"]);
     expect(his(old)).toEqual([]);
   });
+  test("a file that goes away while find looks is no failure, and find's words reach the log as plain characters only", () => {
+    const r = rig((c) => (c.includes("find") ? { code: 1, out: "", err: "find: '/data/a\x1b[31m\u202e<b>.pile': no\nmore" } : good(c)));
+    folders(r);
+    expect(r.at(0)).toBe("failed");
+    expect(r.runs.filter((c) => c.includes("find")).map((c) => c[c.indexOf("find") + 2])).toEqual(LEFTOVERS.map(() => "-ignore_readdir_race"));
+    expect(r.log[0]).toBe("Bun's compiled copies: find? ?/data/a??31m??b?.pile?? no");
+  });
   test("after a restore with every left-out folder gone: a usual run", () => {
     const r = rig();
     expect(r.at(0)).toBe("done");
