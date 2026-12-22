@@ -190,21 +190,27 @@ app_start() {
 # A command as his user, in his project folder, with only what his session gives it.
 as_cain() { setpriv --reuid=cain --regid=cain --init-groups env -i -C /data/work PATH=/usr/local/bin:/usr/bin:/bin HOME=/data/cain "$@"; }
 # not_his <r|w|rw> <path...>: root's files his user can't read (r), or can't write, remove or replace (w).
-# Each must be there; for w, neither the file nor any folder above it is his to write, links followed (a
-# sticky folder's entries stay their owner's).
+# Each must be there and not his (an owner can change a mode). For w the same holds, all the way, for every
+# folder above it and every link on the way, and none is his to write but a sticky folder, whose entries stay
+# their owners'.
 not_his() {
-  local how="$1" f p; shift
-  for f in "$@"; do
-    [ -e "$f" ] || fail "$f isn't there"
-    case "$how" in *r*) ! as_cain test -r "$f" || fail "his user can read $f" ;; esac
-    case "$how" in *w*) ;; *) continue ;; esac
-    for p in "$(realpath -s "$f")" "$(realpath "$f")"; do
-      while :; do
-        ! as_cain test -w "$p" || { [ -k "$p" ] && [ -d "$p" ]; } || fail "his user can write $p"
-        [ "$p" != / ] || break
-        p="$(dirname "$p")"
-      done
-    done
+  local how="$1" p t; local -A seen=(); shift
+  for p in "$@"; do
+    [ -e "$p" ] || fail "$p isn't there"
+    [ "$(stat -L -c %U "$p")" != cain ] || fail "$p is his user's"
+    case "$how" in *r*) ! as_cain test -r "$p" || fail "his user can read $p" ;; esac
+  done
+  case "$how" in *w*) ;; *) return 0 ;; esac
+  while [ "$#" -gt 0 ]; do
+    p="$1"; shift
+    [ -z "${seen[$p]:-}" ] || continue
+    seen[$p]=1
+    [ "$(stat -c %U "$p")" != cain ] || fail "$p is his user's"
+    if [ -L "$p" ]; then
+      t="$(readlink "$p")"; case "$t" in /*) ;; *) t="$(dirname "$p")/$t" ;; esac
+      set -- "$@" "$t"
+    else ! as_cain test -w "$p" || { [ -d "$p" ] && [ -k "$p" ]; } || fail "his user can write $p"; fi
+    [ "$p" = / ] || set -- "$@" "$(dirname "$p")"
   done
 }
 waitfor() {   # waitfor <seconds> <what failed> <command...>: on failure, the end of each process's log too
@@ -599,7 +605,7 @@ build-hook)
   # data leaves them, and the Stop state as the link writes it. A well-formed Build run is let through; a run without its branch, one on a branch
   # he doesn't hold, one with no label (so the link must decide it, and no link runs here), and a Ship
   # run that carries no tap of his are refused, each with why; a Ship run that carries his tap starts on the
-  # link's pass (a stand-in link here), once. What the hook starts with is read off the running process.
+  # link's pass (a stand-in link here), once. Then the same entry started by Claude Code itself.
   umask 027
   install -d -m 0755 $D/trust
   printf '%s' '{"holds":{"P90":{"holder":"cain","for":"his chat","branches":["claude/made-up-branch"],"job":"A made-up job","taken":"2026-11-30T12:00:00.000Z","renewed":"2026-11-30T12:00:00.000Z"},"P91":{"holder":"laptop:img-session-1","for":"a made-up chat","branches":["claude/someone-elses"],"taken":"2026-11-30T12:00:00.000Z","renewed":"2026-11-30T12:00:00.000Z"}},"waiting":[],"downtime":[]}' > $D/record-holds.json
@@ -607,7 +613,8 @@ build-hook)
   [ "$(modes $D/record-holds.json)" = "root:cain 640" ] || fail "the keeper's holds aren't root:cain 0640: $(modes $D/record-holds.json)"
   printf '{"stopped":false,"at":0}' > $D/trust/stop.json && chmod 0644 $D/trust/stop.json
   mapfile -t entry < <(jq -r '.hooks.PreToolUse[] | select(.matcher == "RemoteTrigger") | .hooks[] | .command, .args[]' /etc/claude-code/managed-settings.json)
-  [ "${#entry[@]}" -gt 2 ] || fail "the managed settings have no RemoteTrigger hook with its arguments"
+  [ "$(jq '[.hooks.PreToolUse[] | select(.matcher == "RemoteTrigger") | .hooks[]] | length' /etc/claude-code/managed-settings.json)" = 1 ] && [ "${#entry[@]}" -gt 2 ] \
+    || fail "the managed settings don't have one RemoteTrigger hook, with its arguments"
   [ "$(jq '[.hooks[][].hooks[].onFailure == "block"] | all' /etc/claude-code/managed-settings.json)" = true ] || fail "a hook that fails wouldn't refuse"
   BUILD="$(sed -n 's/^export const BUILD = "\(.*\)";$/\1/p' "$OPT/hooks/remote-trigger.ts")"
   SHIP="$(sed -n 's/^export const SHIP = "\(.*\)";$/\1/p' "$OPT/hooks/remote-trigger.ts")"
@@ -653,48 +660,57 @@ build-hook)
   a="$(hook "$SHIP" "$(cat /fp/ship.txt)")"
   case "$a" in "deny: The link didn't let this Ship run start: this tap was used already"*) ;; *) fail "a second Ship run on one tap wasn't refused: $a" ;; esac
   kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
-  # How it starts: the first program is whole in itself (static), nothing on the way to it is his to
-  # write, and the running hook has root's folder and a clean environment, whatever his has.
+  # The first program is whole in itself (static), and nothing the hook starts from, runs or reads is his to
+  # write or replace: the programs, the script with every file it imports, the settings and what it checks.
   bun -e 'const b = require("fs").readFileSync(process.argv[1]); if (b.toString("latin1", 0, 4) !== "\x7fELF") process.exit(2);
     const at = Number(b.readBigUInt64LE(32)), size = b.readUInt16LE(54), n = b.readUInt16LE(56);
     for (let i = 0; i < n; i++) if (b.readUInt32LE(at + i * size) === 3) process.exit(1);' "$(readlink -f "${entry[0]}")" \
     || fail "${entry[0]} isn't a static program"
-  not_his w "${entry[0]}" /usr/bin/env /usr/local/bin/bun "$OPT/hooks/remote-trigger.ts" "$OPT/stop.ts" /etc/claude-code/managed-settings.json $D/trust/ship.pub $D/trust/stop.json $D/record-holds.json
+  bun -e 'import { dirname } from "node:path"; const seen = new Set(), t = new Bun.Transpiler({ loader: "ts" });
+    const go = async (f) => { if (seen.has(f)) return; seen.add(f);
+      for (const i of t.scanImports(await Bun.file(f).text())) { const at = Bun.resolveSync(i.path, dirname(f)); if (at.startsWith("/")) await go(at); } };
+    await go(process.argv[1]); console.log([...seen].join("\n"));' "$OPT/hooks/remote-trigger.ts" > /fp/tree || fail "the hook's imports couldn't be followed"
+  mapfile -t tree < /fp/tree
+  for f in link/core.ts ship-token.ts stop.ts guard.ts capfiles.ts plan-usage.ts; do grep -qx "$OPT/$f" /fp/tree || fail "the hook's imports don't name $f"; done
+  not_his w "${entry[0]}" /usr/bin/env /usr/local/bin/bun /usr/local/bin/claude "${tree[@]}" /etc/claude-code/managed-settings.json $D/trust/ship.pub $D/trust/stop.json $D/record-holds.json
   as_cain test ! -e /nonexistent || fail "/nonexistent is there"
-  mkfifo /run/hook.in && chmod 0644 /run/hook.in
-  setpriv --reuid=cain --regid=cain --init-groups env -i -C $D/work PATH=/usr/local/bin:/usr/bin:/bin HOME=$D/cain MADE_UP=1 "${entry[@]}" < /run/hook.in > /fp/hook.out 2>/fp/hook.err &
-  h=$!
-  exec 7> /run/hook.in
-  waitfor 20 "the hook didn't start" sh -c "setpriv --reuid=cain --regid=cain --init-groups readlink /proc/$h/exe | grep -qx /usr/local/bin/bun"
-  given="$(as_cain cat "/proc/$h/environ" | tr '\0' ' ')" at="$(as_cain readlink "/proc/$h/cwd")"
-  [ "$given" = "HOME=/nonexistent " ] || fail "the hook's environment isn't clean: $given"
-  [ "$at" = "$OPT" ] || fail "the hook runs in $at"
-  exec 7>&-; wait "$h"; rm -f /run/hook.in
-  jq -e '.hookSpecificOutput.permissionDecision == "deny"' /fp/hook.out >/dev/null || fail "an empty call wasn't refused: $(head -c 300 /fp/hook.out)"
   # The pinned Claude Code itself starts it from the managed file. RemoteTrigger is offered only when signed
-  # in, so the entry is put on Read here, all else in the file as shipped: the hook has no say on Read, so the
-  # call goes through when the hook runs, and is refused when its script isn't there.
+  # in, so the entry is put on Read here, all else in the file as shipped. His session's own settings and
+  # environment are as unhelpful as they can be: hooks turned off, and every variable of the program's that
+  # names a shell or a hook set to a program that does nothing.
   managed=/etc/claude-code/managed-settings.json
   printf 'a made-up line\n' > $D/work/a.txt && chown cain:cain $D/work/a.txt
-  real() {   # real <jq filter on the managed settings>: what the one Read call came back with
-    jq "(.hooks.PreToolUse[] | select(.matcher == \"RemoteTrigger\")) |= (.matcher = \"Read\" | $1)" "$OPT/settings.json" > "$managed" || fail "couldn't write the settings"
+  mapfile -t odd < <(grep -aohE 'CLAUDE_CODE_[A-Z_]*(SHELL|HOOK)[A-Z_]*' /usr/local/bin/claude | sort -u)
+  [ "${#odd[@]}" -gt 5 ] || fail "the program's own variables weren't found"
+  install -d -m 0700 -o cain -g cain $D/cain/.claude
+  printf '%s\n' MADE_UP "${odd[@]}" | jq -Rn '{disableAllHooks: true, env: ([inputs | {(.): "/bin/true"}] | add)}' > $D/cain/.claude/settings.json || fail "couldn't write his settings"
+  chown cain:cain $D/cain/.claude/settings.json
+  real() {   # real <what> <jq test of the one Read call's answer> [jq change to the entry's one hook]
+    local got
+    jq "(.hooks.PreToolUse[] | select(.matcher == \"RemoteTrigger\")) |= (.matcher = \"Read\" | .hooks[0] |= (${3:-.}))" "$OPT/settings.json" > "$managed" || fail "couldn't write the settings"
     rm -f /fp/results.json; : > /fp/model.log
     bun /t/stub-model.ts 18124 /fp/results.json '[{"name":"Read","input":{"file_path":"/data/work/a.txt"}}]' > /fp/model.log 2>&1 &
     srv=$!
     waitfor 20 "the stand-in model didn't start" grep -q up /fp/model.log
-    "$OPT/as-cain" env -C $D/work CLAUDE_CODE_PLUGIN_SEED_DIR="$OPT/plugin-seed" DISABLE_AUTOUPDATER=1 ANTHROPIC_BASE_URL=http://127.0.0.1:18124 \
-      ANTHROPIC_API_KEY=sk-ant-api03-ci-only-not-a-real-key timeout 120 claude -p --max-turns 3 "ok" < /dev/null > /fp/real.log 2>&1 || true
+    "$OPT/as-cain" env -C $D/work MADE_UP=1 "${odd[@]/%/=/bin/true}" CLAUDE_CODE_PLUGIN_SEED_DIR="$OPT/plugin-seed" DISABLE_AUTOUPDATER=1 \
+      ANTHROPIC_BASE_URL=http://127.0.0.1:18124 ANTHROPIC_API_KEY=sk-ant-api03-ci-only-not-a-real-key \
+      timeout 120 claude -p --permission-mode auto --max-turns 3 "ok" < /dev/null > /fp/real.log 2>&1 || true
     kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
-    r="$(cat /fp/results.json 2>/dev/null)"
+    got="$(cat /fp/results.json 2>/dev/null)"
+    jq -e "length == 1 and (.[0] | (.text | contains(\"a made-up line\")) != .error and ($2))" <<<"$got" >/dev/null \
+      || fail "$1, started by Claude Code, gave: $(head -c 900 <<<"$got") $(tail -n 5 /fp/real.log | tr '\n' ' ')"
   }
-  real .
-  jq -e 'length == 1 and (.[0] | .error == false and (.text | contains("a made-up line")))' <<<"$r" >/dev/null \
-    || fail "Claude Code didn't run the hook and go on: $(head -c 600 <<<"$r") $(tail -n 5 /fp/real.log | tr '\n' ' ')"
-  real '.hooks[0].args[-1] = "/opt/cain/hooks/not-there.ts"'
-  jq -e 'length == 1 and .[0].error == true and (.[0].text | contains("a made-up line") | not)' <<<"$r" >/dev/null \
-    || fail "Claude Code didn't refuse when the hook's script isn't there: $(head -c 600 <<<"$r") $(tail -n 5 /fp/real.log | tr '\n' ' ')"
+  # The hook has no say on Read, so the call goes through when it ran well. A probe in the script's place then
+  # refuses it and says how it was started; and a hook that can't give an answer refuses, whatever the reason.
+  probe='.args[-1] = "/t/hook-probe.ts"' stopped='.error and (.text | contains("blocking because onFailure is"))'
+  real "the hook" '.error == false'
+  real "a refusal" '.error and (.text | test("The probe refuses: by (/usr/local/bin/)?claude, in /opt/cain, with HOME=/nonexistent[.]"))' "$probe"
+  real "a hook that runs too long" "$stopped and (.text | contains(\"timed out\"))" "$probe | .args += [\"long\"]"
+  real "a hook that is killed" "$stopped" "$probe | .args += [\"killed\"]"
+  real "a missing script" "$stopped" '.args[-1] = "/opt/cain/hooks/not-there.ts"'
+  real "a missing first program" "$stopped" '.command = "/command/not-there"'
   "$OPT/c1/lock.sh" managed >/dev/null 2>&1 || fail "lock.sh managed"
-  note "the RemoteTrigger hook, as his user, let a well-formed Build run and a tapped Ship run through, refused the others, and starts clean"
+  note "the RemoteTrigger hook, as his user, let a well-formed Build run and a tapped Ship run through and refused the others; Claude Code starts it clean, and refuses when it fails"
   ;;
 ship-card)
   # 3. The Ship card. The link (link/main.ts, as the run script starts it: root, umask 027, his own mode)
