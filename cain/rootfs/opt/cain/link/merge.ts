@@ -20,6 +20,7 @@ import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { syncFolder } from "./auth";
+import { drillRule, noteRule, NOTES, stamp, StampRefusal, stampTrailers, stepUp, type Kind, type Tree } from "./release";
 
 export const ACTIONS_APP = 15368;               // GitHub Actions, the source of the required checks
 export const CHECKS = ["pytest", "bun", "pr"] as const;
@@ -443,6 +444,15 @@ export async function inMain(d: MergeDeps, repo: string, head: string): Promise<
 // "yes": it only adds main and its bookkeeping. "no": it doesn't, why in plain words. "error": git
 // failed or answered in a shape it never should, so it can't be told (trying later may: the
 // commits weren't all here, say). Only "yes" counts.
+//
+// A stamped candidate C (docs/design/build-and-ship.md, 3.4): only a caller that asks (stamped; the lane
+// will, nothing does yet) gets this judgment, never a head by its commit message, which anyone can write.
+// Every other caller's rules are those above. R is the reviewed head the caller names, N main as read here:
+//   - the graph: C has one parent, P. P is R itself when R holds N, or else the merge of R (first) and N,
+//     with git's own merge tree and no conflict. No other commit between, and R isn't itself a stamp;
+//   - C's message is exactly the stamp's, naming R and N;
+//   - the unstamped change follows the note rule by itself: R against the main it came from, P against N;
+//   - C's tree is P's with exactly the stamp computed here from P, and no other path different.
 export type OnlyMain = { result: "yes" } | { result: "no"; why: string } | { result: "error"; why: string };
 export const WALK_MAX = 50;
 const NOT_MAIN = "it has a commit since the reviewed head that isn't a merge of main or its version step";
@@ -469,15 +479,27 @@ async function must(d: G, args: string[], what: string, codes = [0]): Promise<Gi
   return r;
 }
 
-export async function onlyMain(d: G, reviewed: string, head: string, main: string, landings?: Landings): Promise<OnlyMain> {
-  try { await judgeOnlyMain(d, reviewed, head, main, landings); return { result: "yes" }; }
+export async function onlyMain(d: G, reviewed: string, head: string, main: string, landings?: Landings, stamped = false): Promise<OnlyMain> {
+  return verdict(() => judgeOnlyMain(d, reviewed, head, main, landings, stamped));
+}
+// Whether a head's own change is a drill release in the note form (release.ts drillRule).
+export async function drillRelease(d: G, head: string, main: string): Promise<OnlyMain> {
+  return verdict(async () => {
+    if (!SHA.test(head) || !SHA.test(main)) refuse("the head or main isn't a full commit sha");
+    const onMain = await treeOf(d, main);
+    await drillRule(await treeOf(d, await oneBase(d, head, main)), await treeOf(d, head), onMain);
+  });
+}
+async function verdict(judge: () => Promise<void>): Promise<OnlyMain> {
+  try { await judge(); return { result: "yes" }; }
   catch (e) {
+    if (e instanceof StampRefusal) return { result: "no", why: e.message };
     if (e instanceof Verdict) return e.kind === "no" ? { result: "no", why: e.message } : { result: "error", why: e.message };
     return { result: "error", why: `the link hit an error (${String(e).slice(0, 80)})` };
   }
 }
 
-async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: string, landings?: Landings): Promise<void> {
+async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: string, landings: Landings | undefined, stamped: boolean): Promise<void> {
   const r = reviewed.toLowerCase(), h = head.toLowerCase();
   if (!SHA.test(r) || !SHA.test(h)) refuse("the reviewed head or this head isn't a full commit sha");
   // The copy: whole, with no attributes of its own.
@@ -493,10 +515,11 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
   if (mr.code !== 0 || !SHA.test(m)) broke("the link doesn't have main");
   for (const [c, what] of [[r, "the reviewed head"], [h, "this head"], [m, "main"]] as const)
     if ((await pinned(d, ["cat-file", "-e", `${c}^{commit}`])).code !== 0) broke(`the link doesn't have ${what}'s commit`);
-  if (r === h) return;
+  if (r === h) return stamped ? refuse("it has no stamp on top of the reviewed head") : undefined;
   if (!(await isAncestor(d, r, h))) refuse("the reviewed head isn't in this head's history");
   // Already in main (Cain 0.20.2): judged against the main the link recorded at its landing, and only that.
   if (await isAncestor(d, h, m)) m = await landedOn(d, h, m, landings);
+  if (stamped) return judgeStamped(d, r, h, m);
 
   // The walk: H's first-parent chain back to R, at most WALK_MAX commits.
   const w = await must(d, ["rev-list", "--first-parent", "--parents", `--max-count=${WALK_MAX + 1}`, h], "list this head's commits");
@@ -552,6 +575,61 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
   const final = await entries(d, h);
   sameOutside(await entries(d, whole.tree), final, book.exempt, "its files aren't what merging main into the reviewed head gives");
   for (const [p, want] of book.want) if (final.get(p) !== `100644 blob ${want.oid}`) refuse(want.why);
+  if ([...final.keys()].some((p) => p.startsWith(NOTES))) refuse(UNSTAMPED);
+}
+
+const UNSTAMPED = "it carries change notes, which only the lane stamps and lands";
+async function judgeStamped(d: G, r: string, c: string, n: string): Promise<void> {
+  const top = await commitOf(d, c), said = stampTrailers(top.message);
+  if (!said) return refuse("its newest commit isn't a stamp commit");
+  if (said.reviewed !== r) refuse("its stamp names another reviewed head");
+  if (said.main !== n) refuse("it was stamped for another main");
+  if (top.parents.length !== 1) refuse("its stamp commit doesn't have exactly one parent");
+  if (stampTrailers((await commitOf(d, r)).message)) refuse("the reviewed head is itself a stamp commit");
+  if (await isAncestor(d, r, n)) refuse("the reviewed head is already in main");
+  const [p] = top.parents, base = await oneBase(d, r, n), main = await treeOf(d, n);
+  if (base === n) {
+    if (p !== r) refuse("its stamp isn't right on top of the reviewed head");
+  } else {
+    if ((await commitOf(d, p)).parents.join(" ") !== `${r} ${n}`) refuse("its stamp isn't on top of one merge of the reviewed head and main");
+    if (!(await isAncestor(d, n, c))) refuse("main isn't in its history");
+    const mt = await mergeTree(d, base, r, n);
+    if (mt.conflicted.size) refuse("merging main into the reviewed head has conflicts");
+    const tree = (await must(d, ["rev-parse", "--verify", `${p}^{tree}`], "read a merge's tree")).out.trim();
+    if (tree !== mt.tree) refuse("its merge of main isn't the merge git makes by itself");
+    await noteRule(await treeOf(d, base), await treeOf(d, r), main);
+  }
+  const before = await treeOf(d, p), after = await treeOf(d, c);
+  await noteRule(main, before, main);
+  const want = await stamp(before);
+  sameOutside(before.entries, after.entries, new Set(want.keys()), "its stamp commit changes something a stamp doesn't");
+  for (const [path, text] of want)
+    if (after.entries.get(path) !== (text === null ? undefined : `100644 blob ${await hashText(d, text)}`)) refuse(`${path} isn't what the stamp of its change notes gives`);
+}
+// A commit's parents and its whole message, as it is stored. git counts as parents only the lines right after
+// the tree's, and keeps a commit that names another one further down: that one is refused, never counted.
+async function commitOf(d: G, c: string): Promise<{ parents: string[]; message: string }> {
+  const { out } = await must(d, ["cat-file", "commit", c], "read a commit");
+  const at = out.indexOf("\n\n"), head = out.slice(0, at).split("\n");
+  const end = head.findIndex((l, i) => i > 0 && !l.startsWith("parent ")), parents = head.slice(1, end).map((l) => l.slice(7));
+  if (at < 0 || end < 1 || !/^tree [0-9a-f]{40}$/.test(head[0]) || parents.some((p) => !SHA.test(p))) broke("git read a commit in a shape it never should");
+  if (head.slice(end).some((l) => l.startsWith("parent "))) refuse("a commit in it names a parent where git doesn't read one");
+  return { parents, message: out.slice(at + 2) };
+}
+// A commit's files, for release.ts. A name that isn't UTF-8 can't be told from another here.
+async function treeOf(d: G, c: string): Promise<Tree> {
+  const e = await entries(d, c);
+  if ([...e.keys()].some((p) => p.includes("\ufffd"))) broke("a file's name isn't UTF-8");
+  return { entries: e, read: (p) => blobText(d, e.get(p)!.slice(-40), p) };
+}
+// A head today's landing doesn't take: a stamp commit, or one whose change notes would land with no version
+// stepped. null: neither, so it lands as ever.
+async function laneOnly(d: G, head: string): Promise<Landed | null> {
+  try {
+    if (stampTrailers((await commitOf(d, head)).message)) return no("it is a stamped candidate, which only the lane lands");
+    const notes = await must(d, ["ls-tree", "-r", "--name-only", "--full-tree", head, "--", NOTES], "look for change notes");
+    return notes.out.trim() ? no(UNSTAMPED) : null;
+  } catch (e) { return no(`whether it carries change notes can't be told yet (${e instanceof Verdict ? e.message : String(e).slice(0, 80)})`, true); }
 }
 
 // The main a head already in main landed on, as the link's landing record has it, checked against the
@@ -770,14 +848,9 @@ function ownSection(base: string, r: string, version: string): { body: string; e
   return { body, eol };
 }
 // Version steps, as the pr check counts them (.github/scripts/check_pr.py next_steps).
-type Kind = "major" | "minor" | "patch";
 function stepOf(from: string, to: string): Kind | null {
   for (const k of ["patch", "minor", "major"] as Kind[]) if (stepUp(from, k) === to) return k;
   return null;
-}
-function stepUp(v: string, k: Kind): string {
-  const [a, b, c] = v.split(".").map(Number);
-  return k === "major" ? `${a + 1}.0.0` : k === "minor" ? `${a}.${b + 1}.0` : `${a}.${b}.${c + 1}`;
 }
 
 // The Ship card's reading of it (Cain 0.19.6): the pull request's head and main fetched over SSH
@@ -833,6 +906,8 @@ export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
   if (!d.landings) return no("the link has no landing record to keep, so it lands nothing");
   const main = await sha(d, "refs/ship/main");
   if (!SHA.test(main)) return no("the link couldn't read the main it fetched", true);
+  const held = await laneOnly(d, l.head);
+  if (held) return held;
   let lease: string[] = [];
   if (l.reviewed && l.reviewed.toLowerCase() !== l.head) {
     const only = await onlyMain(d, l.reviewed, l.head, main);
