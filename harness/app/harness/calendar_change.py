@@ -7097,6 +7097,9 @@ class CalendarChange:
                   and not google_cal.sync_role(f.raw)
                   and (op != "remove" or f.last >= today)
                   and ((f.repeats and fit(asked, f.title)) or (not named and fit(asked, f.title) >= HEAD))]
+        rivals = sorted(rivals, key=lambda f: abs((f.first - days[0]).days))[:1]
+        self._fold(rivals)                         # marks the sync's copy, which stands for his Gmail event
+        rivals = self._events(rivals)
         if rivals:
             other = min(rivals, key=lambda f: abs((f.first - days[0]).days))
             # Round 2: the question is the same one again when it shows him the same two events.
@@ -7251,13 +7254,41 @@ class CalendarChange:
         name = block_name(f.title) if f.block else f.title
         if isinstance(f.start, datetime):
             name += f" at {render.clock_words(f.start.astimezone(ZoneInfo(self.tz)))}"
-        where = "" if f.block else " (Gmail and Family)" if f.copies else f" ({f.calendar.title()})"
+        if f.followed and not any(c.first <= f.first <= c.last for c in f.followed):
+            name += f", now on {_day_words(f.first)}"          # its copy is still on the day it moved from
+        where = "" if f.block else " (Gmail and Family)" if f.copies or f.followed else f" ({f.calendar.title()})"
         return name + where
+
+    def _event_of(self, copy: Found) -> Found | None:
+        """The Gmail event a copy of the sync's follows, looked for up to a month either way: until the sync brings
+        the copy along, its event can be on another day."""
+        month = timedelta(days=31)
+        try:
+            near, _ = self._read("gmail", [copy.first - month, copy.first + month])
+        except Refuse:
+            return None
+        gmail, _ = self._fold([*near, copy])
+        return next((g for g in gmail if any(c is copy for c in g.followed)), None)
+
+    def _events(self, offered: list[Found]) -> list[Found]:
+        """What he is asked to pick from: the sync's copy is never a choice of its own, but the event it follows.
+        One whose event can't be found is refused as when he names it (_guard)."""
+        out: list[Found] = []
+        for f in offered:
+            event = self._event_of(f) if f.copy_of == SYNCS else f
+            if event is None:
+                self._guard(f)
+            elif _ident(event) not in map(_ident, out):
+                out.append(event)
+        return out
 
     def _missing(self, asked: str, days: list[date], found: list[Found], unreadable: int,
                  unread: list[str] = ()) -> Unclear:
         day = days[0]
-        on = sorted((f for f in found if f.first <= day <= f.last), key=self._order)
+        copies = {id(c) for g in found for c in g.followed}
+        found = [g for f in found if id(f) not in copies
+                 and (g := self._event_of(f) if f.copy_of == SYNCS and f.first <= day <= f.last else f)]
+        on = sorted((f for f in found if any(x.first <= day <= x.last for x in [f, *f.followed])), key=self._order)
         when = render.day_words(day, self._today())
         words = (f"I can't find {asked} {when}. That day has: "
                  f"{', '.join(self._shown(f) for f in on) or 'nothing'}")
@@ -7269,6 +7300,7 @@ class CalendarChange:
         return Unclear(words, "Which did you mean?" if on else "", events=[_ident(f) for f in on])
 
     def _several(self, asked: str, days: list[date], events: list[Found]) -> Unclear:
+        events = self._events(events)
         when = render.day_words(days[0], self._today()) if len(days) == 1 else f"on {_list(days)}"
         named = ", ".join(self._shown(f) for f in sorted(events, key=self._order))
         return Unclear(f"more than one event {when} fits {asked}: {named}", "Which one?",

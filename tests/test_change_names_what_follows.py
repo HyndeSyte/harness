@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from harness import caldav, family_copy, sync_read
-from harness.calendar_change import Part
+from harness.calendar_change import Part, Refuse, Unclear
 from harness.sync_store import ACTIVE, MODE, OFF, OwnedRow, SyncStore
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401
 from test_calendar_change import NY, ONE, change, r  # noqa: F401
@@ -122,6 +122,44 @@ def test_a_copy_left_on_the_old_day_is_not_taken_for_a_family_event_like_it(r):
     assert family_writes(r) == [] and r.gmail.log == [], r.texts()[-1]
     r.tell(move("family", COPY))
     assert family_writes(r) == [] and "copy of a Gmail event" in r.texts()[-1]
+
+
+def asked(r, c):
+    with pytest.raises(Unclear) as why:
+        r.cc._plan(c, "k")
+    return str(why.value), why.value.events
+
+
+@pytest.mark.parametrize("op", ["move", "remove"])
+def test_a_copy_is_never_a_choice_of_its_own(r, op):
+    """Asked which, he is offered the Gmail event, also while its copy is still on the day it moved from."""
+    def named(title, calendar="family"):
+        return move(calendar, title) if op == "move" else change(calendar, title=title, dates=DAY)
+    path = copied(r, on_gmail(r, start=at(14, 3)), start=at(14))
+    seed(r, PATH, "Dr Reed's talk", at(9), "hers@example.com")
+    hers, his = "family:hers@example.com:", f"gmail:{EVENT}:{EVENT}"
+    words, events = asked(r, named("Reed"))
+    assert "Dr Reed at 2:00, now on Dec 3 (Gmail and Family)" in words and COPY not in words
+    assert sorted(events) == [hers, his]
+    words, events = asked(r, named("Bake sale"))
+    assert COPY not in words and sorted(events) == [hers, his]
+    on_gmail(r)                                                      # back on the copy's day: one event, said once
+    for title in ("Reed", "Bake sale"):
+        words, events = asked(r, named(title))
+        assert "Dr Reed at 2:00 (Gmail and Family)" in words and COPY not in words and sorted(events) == [hers, his]
+    r.gmail.events.clear()                                           # no event to find: refused, never offered
+    with pytest.raises(Refuse, match="copy of a Gmail event") as why:
+        r.cc._plan(named("Reed"), "k")
+    assert not isinstance(why.value, Unclear)
+    words, events = asked(r, named("Bake sale"))
+    assert COPY not in words and events == [hers] and path in r.icloud.events
+
+
+def test_a_copy_on_another_day_that_fits_better_is_asked_as_its_event(r):
+    copied(r, on_gmail(r, start=at(14, 3)), title="Dr Reed", start=at(14, 3))
+    seed(r, PATH, "Dr Reed's talk", at(9), "hers@example.com")
+    _, events = asked(r, move("family", "Dr Reed"))
+    assert events == ["family:hers@example.com:", f"gmail:{EVENT}:{EVENT}"]
 
 
 def test_a_removal_names_the_copy_that_goes_and_a_lone_copy_is_left(r):
