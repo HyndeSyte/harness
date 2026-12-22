@@ -103,6 +103,18 @@ bg_wait() { local rc=0; "$@" & bg_pid=$!; wait "$bg_pid" || rc=$?; bg_pid=""; re
 # An output file of a main loop step, made empty first; one that can't be made is said in the log (the step then can't run).
 out_file() { : > "$1" 2>/dev/null || bashio::log.warning "Couldn't create a work file in ${TMPDIR:-/run/cain/root-tmp} for the main loop"; }
 
+# A background service that must stay up: run again <pause> seconds after each end, however it ended. Under bashio's
+# errexit a bare "while true; do bun x; sleep 10; done" ended for good, with no word, at the service's first crash. None
+# of these ends by itself, so each end is said in the log, by name and exit code only, never the command or its output.
+service_loop() {   # service_loop <name> <pause seconds> <command...>
+  local name="$1" pause="$2" rc; shift 2
+  while true; do
+    rc=0; "$@" 2>&1 || rc=$?
+    bashio::log.warning "Cain's $name ended (exit $rc): starting it again in $pause seconds" || true
+    sleep "$pause" || true
+  done
+}
+
 relay() { printf '%s\n' "$(jq -cn --arg t "$1" '{text: $t}')" >> /data/relay.queue; }
 # Each failed try of the switch reaches Dane from root (notice.sh; C1 second review: the first
 # included, not only the third) and Cain for the laptop session, once, and as he really runs
@@ -355,11 +367,11 @@ fi
 
 # The Discord plugin's upkeep: a loud line if access.json isn't single-owner DM only, and its
 # inbox kept to 7 days and 200 MB.
-( while true; do bun "$OPT/discord/upkeep.ts" 2>&1; sleep 60; done ) &
+service_loop "Discord upkeep" 60 bun "$OPT/discord/upkeep.ts" &
 
 # The broker (the new way only): the one way to the bot, the gate on every send.
 if [ "$mode" = own ]; then
-  ( while true; do bun "$OPT/discord/broker-main.ts" 2>&1; sleep 2; done ) &
+  service_loop "Discord broker" 2 bun "$OPT/discord/broker-main.ts" &
 fi
 
 # Every tmux call is bounded: a hung tmux can't hold the start, or keep him running past a stop.
@@ -589,14 +601,12 @@ link_loop=$!
   RECORD_TOKEN="$(bashio::config 'github_token' 2>/dev/null || true)"
   [ "$RECORD_TOKEN" = "null" ] && RECORD_TOKEN=""
   export RECORD_TOKEN
-  while true; do bun "$OPT/record/main.ts" 2>&1; sleep 10; done
+  service_loop "record keeper" 10 bun "$OPT/record/main.ts"
 ) &
 # The surface feed (feed/main.ts, 0.21.0): fills Dane's site after each change to his open list, as root,
 # uploading as its own user (surface), never as cain. It reads its tokens itself from /data/options.json,
 # through one descriptor, root's 0600 only; nothing of them goes into this environment.
-(
-  while true; do bun "$OPT/feed/main.ts" 2>&1; sleep 10; done
-) &
+service_loop "site feed" 10 bun "$OPT/feed/main.ts" &
 # The PC job keeper (pcjobs/main.ts): the one writer of jobs to the PC job queue (its own
 # private repo), run on Dane's PC by the worker in a Chrome profile of its own
 # (cain/docs/pc-jobs.md). Its token comes from the App's options and goes only into its
@@ -607,7 +617,7 @@ link_loop=$!
   PC_JOBS_REPO="$(bashio::config 'pc_jobs_repo' 2>/dev/null || true)"
   [ "$PC_JOBS_REPO" = "null" ] && PC_JOBS_REPO=""
   export PC_JOBS_TOKEN PC_JOBS_REPO
-  while true; do bun "$OPT/pcjobs/main.ts" 2>&1; sleep 10; done
+  service_loop "PC job keeper" 10 bun "$OPT/pcjobs/main.ts"
 ) &
 # The review runner (review/main.ts): outside-model reviews. Its keys come from the App's
 # options and go only into its environment, under names no other tool reads. Never printed.
@@ -630,8 +640,8 @@ link_loop=$!
   export REVIEW_GEMINI_KEY REVIEW_PERPLEXITY_KEY REVIEW_ANTHROPIC_KEY REVIEW_LIMIT_USD \
     REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS \
     REVIEW_ROUND_CAP USAGE_RESERVE_PERCENT
-  mkdir -p -m 700 /data/codex
-  while true; do bun "$OPT/review/main.ts" 2>&1; sleep 10; done
+  mkdir -p -m 700 /data/codex || bashio::log.warning "Couldn't make /data/codex, the review runner's Codex folder"
+  service_loop "review runner" 10 bun "$OPT/review/main.ts"
 ) &
 # The security watch (security/main.ts), root's: the outside heartbeat (a ping every 5 minutes to
 # heartbeat_url, when set) and the key record (/data/keys.json: when each key was first seen,
@@ -651,7 +661,7 @@ link_loop=$!
   CAIN_DISCORD_ENV="$TOKEN_FILE"
   HEARTBEAT_URL="$(opt heartbeat_url)"
   export HEARTBEAT_URL CAIN_DISCORD_ENV
-  while true; do bun /opt/cain/security/main.ts run 2>&1; sleep 10; done
+  service_loop "security watch" 10 bun /opt/cain/security/main.ts run
 ) &
 # The probe (probe/main.ts, Cain 0.14.0), root's, outside his session like watch.sh: every 5 minutes
 # with no model call (the plugin's process, his tmux session, the link's Discord gateway, typed
@@ -666,7 +676,7 @@ link_loop=$!
   v="$(bashio::config 'probe_heartbeat_url' 2>/dev/null || true)"; [ "$v" = "null" ] && v=""
   PROBE_PING_URL="$v"; unset v
   export PROBE_PING_URL
-  while true; do bun "$OPT/probe/main.ts" loop 2>&1; sleep 10; done
+  service_loop "probe" 10 bun "$OPT/probe/main.ts" loop
 ) &
 # Relayed taps, and check-ins at 7:10 AM, 12:30 PM and 5:30 PM. checkin.sh decides when, and
 # only types into an idle session (through as-cain, the new way). Started once, with his session.

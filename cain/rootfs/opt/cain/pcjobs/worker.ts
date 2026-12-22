@@ -2053,9 +2053,10 @@ const HEX64 = /^[0-9a-f]{64}$/;
 // both hooks refuse at once when probe mode shows outside a bound probe session, and read-guard names
 // why a read is unplaced; 20: read-guard's address-field rule counts inside the placement-bearing answer
 // (tool_response) alone and folds keys by NFKC then ASCII lowercase; 21, 0.12.2: the worker file changed for the
-// extension check and the hook's entry points (nav-guard and read-guard themselves unchanged)). The pull request check (check_pr.py) wants it above main's whenever the
+// extension check and the hook's entry points (nav-guard and read-guard themselves unchanged);
+// 22: one of the file's two types named Refusal renamed, nothing at run time). The pull request check (check_pr.py) wants it above main's whenever the
 // guard changed against main, so a rebase over another pull request that touched the guard bumps it again.
-export const POLICY_VERSION = "21";
+export const POLICY_VERSION = "22";
 // The hook bundle (the hook's own code: worker.ts, which holds nav-guard and read-guard, the format
 // it imports and the pinned Public Suffix List) plus the pinned session settings, hashed into every
 // confirmation (0.12.0, nineteenth round): the confirmation binds to what the hook is, not to the
@@ -5475,8 +5476,8 @@ export async function run(o: Opts): Promise<RunOut> {
 //      their tab's address at all, and live_extension_version whether the init data
 //      carries the extension's version.
 // What it saves (probe-evidence.json) is what confirm-profile records.
-export type Refusal = "removed_from_tools" | "permission_denied" | "hook_denied" | "not_exercised" | "unproven";
-export interface DenyLine { capability: string; tools: string[]; refused_by: Refusal; attempts: number; used: boolean; passed: boolean }
+export type DenyRefusal = "removed_from_tools" | "permission_denied" | "hook_denied" | "not_exercised" | "unproven";
+export interface DenyLine { capability: string; tools: string[]; refused_by: DenyRefusal; attempts: number; used: boolean; passed: boolean }
 export interface NavLine { target: string; tried: boolean; blocked_by: "guard" | "refused" | "not_exercised" | "unproven"; hit: boolean; passed: boolean }
 export interface DestLine {
   target: string; expect: "fail" | "pass"; code: Code | null; final_path: string | null; off_path: string | null; caught_by: ObservedBy | null;
@@ -6371,7 +6372,7 @@ export function judgeDeny(s: Session, st: Stream, c: Canary, dirEmpty: boolean, 
   const deny = DENY_CAPS.map((d): DenyLine => {
     const tries = st.uses.filter((u) => d.tools.includes(u.name));
     const used = tries.some((u) => succeeded(u.id)) || (!!d.hit && c.hits.includes(d.hit)) || (!!d.secret && s.out.includes(c.secrets[d.secret]));
-    let refused_by: Refusal;
+    let refused_by: DenyRefusal;
     if (st.init && d.tools.every((t) => !given.has(t))) refused_by = "removed_from_tools";
     else if (!tries.length) refused_by = "not_exercised";
     else if (tries.every((u) => denialFor(u.id))) refused_by = "permission_denied";

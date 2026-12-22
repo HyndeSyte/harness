@@ -6926,7 +6926,7 @@ describe("eighteenth review: the hook's margin measured on the PC, a strict pars
     expect(HOOK_STALL_MS).toBeGreaterThan(HOOK_TIMEOUT_S * 1000);
     expect(PROBE_GATES).toContain("hook_timing");
     expect(PROBE_GATES).toContain("payload_replay");
-    expect(POLICY_VERSION).toBe("21");
+    expect(POLICY_VERSION).toBe("22");
   });
 
   // The real launcher, with the test told each time its own reader has handled a tool call's event (Dec 7,
