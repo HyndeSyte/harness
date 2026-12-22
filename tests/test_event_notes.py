@@ -1,13 +1,16 @@
 """Notes and a place given with a calendar change are written on the event, read back, and undone with it."""
+import json
+
 import pytest
 
 from fake_caldav import no_network  # noqa: F401
-from harness import effects, event_text, google_cal, ics_edit
+from harness import effects, event_text, google_cal, ics_edit, sync_read
 from harness.calendar_change import Stopped
 from harness.runner import _change_key
+from harness.sync_store import ACTIVE, OwnedRow, SyncStore
 from test_calendar_context_kept import hand, item, m  # noqa: F401
 from test_family_add import on, rig  # noqa: F401
-from test_family_copy import seed, when as on_day
+from test_family_copy import GMAIL, seed, when as on_day
 from test_family_gmail import g, go, local, school, school_day  # noqa: F401
 from test_plain_commands import PT_ID, at
 
@@ -55,6 +58,19 @@ def test_a_note_and_place_alone_go_on_an_event_beside_what_it_holds(m, calendar)
     assert holds()[1].count("crown") == 1
     m.undo()
     assert holds() == ("", "Bring the card")
+
+
+def test_a_note_alone_names_no_calendar_where_nothing_changes(m):
+    """The one sync keeps a copy of the event on Family, and his work calendar its busy time: neither has a note."""
+    hand(m, "add the dentist at 3", item("gmail", "add", "Dentist", at(15), at(16)))
+    m.gmail.events[dentist(m)["id"]].setdefault("iCalUID", f"{dentist(m)['id']}@google.com")
+    [src] = [s for s in sync_read.expand_personal({"x": json.dumps(dentist(m))}, GMAIL, at(0), at(23), TZ)]
+    store = SyncStore(m.ledger)
+    store.set_mode(ACTIVE)
+    store.upsert_owned(OwnedRow(f"copy|{src.key}|", "family", "x.ics", "x.ics", '"1"', 0, "copy", "Alex - Dentist", at(15),
+                                at(16), False, src.key, "2026-11-11", "live", "", "h"))
+    _, out = hand(m, "note on it: bring the card", item("gmail", "move", "Dentist", notes="Bring the card"))
+    assert out["said"] == "Done. Put the note on Dentist, 3:00 to 4:00 today (Gmail)"
 
 
 def test_a_place_on_a_move_is_written_and_said(m):
