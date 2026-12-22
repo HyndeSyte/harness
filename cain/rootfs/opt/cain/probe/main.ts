@@ -515,7 +515,7 @@ function usageLook(d: PassDeps, io: Io): void {
   const j = usageJudge(kept, d.usage!(), d.now, d.tz);
   if (j.k === kept || (j.tell && d.notice("tell", ...j.tell) > 1) || (j.clear && d.notice("clear", "usage") > 1)) return;
   io.write(d.p.usage, JSON.stringify(j.k));
-  log(j.clear ? "the week's plan usage told of is over" : `the week's plan usage reached ${j.k!.stage} percent`);
+  log(j.clear ? "the week's plan usage told of is over" : `told that the week's plan usage is at ${j.k!.stage} percent`);
 }
 
 // The day's look at when his sign-in ends (core signinJudge). Kept only once notice.sh took what there was to
