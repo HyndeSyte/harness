@@ -12,6 +12,7 @@ import { Miniflare } from "miniflare";
 import { buildSnapshot, buildSnapshotV3, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../../export/lib";
 import { canonical, signedBytes, toBase64 } from "../../shared/canonical";
 import { snapshotId } from "../../shared/snapshot";
+import { sendAt } from "../src/alerts";
 import { DOWNGRADE_V6, REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
 import { keysLine, keysOfFile } from "../../check-keys";
 import { verifyVerdict } from "../../shared/snapshot";
@@ -85,6 +86,8 @@ const bindings = (publicKeys: string) => ({
   INGEST_HOSTNAME: "ingest.example.com",
   EXPORTER_ROTATION: "none",
 });
+const PHONE = "https://web.push.apple.com/made-up";
+const pushed: Request[] = [];
 const options = (publicKeys: string) => ({
   modules: [{ type: "ESModule" as const, path: "index.js", contents: script }],
   compatibilityDate: "2026-07-01",
@@ -92,9 +95,10 @@ const options = (publicKeys: string) => ({
   // The real binding: the SnapshotStore class, SQLite-backed, kept on disk across option changes.
   durableObjects: { STORE: { className: "SnapshotStore", useSQLite: true } },
   durableObjectsPersist: persist,
-  // Access's signing keys; any other outbound request fails the test.
+  // Access's signing keys and one made-up phone's push address; any other outbound request fails the test.
   outboundService: (req: Request) => {
     if (req.url === `${TEAM}/cdn-cgi/access/certs`) return Response.json({ keys: [jwk] });
+    if (req.url === PHONE && req.method === "POST") return void pushed.push(req), new Response(null, { status: 201 });
     return new Response("no outbound requests in this suite", { status: 599 });
   },
 });
@@ -622,6 +626,32 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     const res = await dispatch(OUTAGES, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } });
     expect([res.status, res.headers.get("cache-control"), await bodyOf(res)]).toEqual([200, "private, no-store", { v: 1, state: "off" }]);
   });
+
+  test("alerts: a device turned on, a new question, and the object's own alarm sends one empty push", async () => {
+    const { kty, crv, x, y, d } = await crypto.subtle.exportKey("jwk", ((await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"])) as CryptoKeyPair).privateKey);
+    await mf.dispose();
+    mf = new Miniflare({ ...options(keys.publicEntry), bindings: { ...bindings(keys.publicEntry), STORE_NAME: "alerts", PUSH_KEY: JSON.stringify({ kty, crv, x, y, d }) } });
+    await mf.ready;
+    const on = await dispatch("https://surface.example.com/alerts", {
+      method: "POST",
+      body: JSON.stringify({ url: PHONE, on: true }),
+      headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin: "https://surface.example.com", "x-surface-reset": "alerts", "content-type": "application/json" },
+    });
+    expect([on.status, await bodyOf(on)]).toEqual([200, { v: 1, key: expect.any(String), on: true, last: [] }]);
+    const { sig: _, ...v4 }: Record<string, unknown> = { ...signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(), { seq: 1, commit: "a".repeat(40), policy: POLICY }).snapshot, privateKey(keys.privatePem), policy) };
+    const signRaw = (seq: number, waiting: unknown[]) => {
+      const s = { ...v4, version: 5, revision: { seq, commit: String(seq).repeat(40), policy: POLICY }, waiting, waiting_more: 0, live: 1 };
+      return { ...s, sig: toBase64(new Uint8Array(sign(null, signedBytes(s), privateKey(keys.privatePem)))) };
+    };
+    expect((await put(signRaw(1, []))).status).toBe(200);
+    const row = { text: "A question waits in Discord", link: "https://discord.com/channels/@me/100000000000000001/100000000000000002", posted: new Date().toISOString(), item: null };
+    expect((await put(signRaw(2, [row]))).status).toBe(200);
+    // At night, home's time, the alarm is set for the morning instead.
+    const night = sendAt(Date.now()) > Date.now() + 1000;
+    for (let i = 0; i < 50 && !pushed.length; i++) await new Promise((r) => setTimeout(r, night ? 10 : 100));
+    expect(pushed.length).toBe(night ? 0 : 1);
+    if (!night) expect([await pushed[0].text(), pushed[0].headers.get("ttl"), /^vapid t=/.test(pushed[0].headers.get("authorization") ?? "")]).toEqual(["", "86400", true]);
+  }, 30_000);
 
   test("site answers: queued from the app hostname, read and acked from the ingest hostname, kept across a restart", async () => {
     await fresh("answers", keys.publicEntry);

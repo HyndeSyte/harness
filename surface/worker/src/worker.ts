@@ -19,6 +19,7 @@ import { DOWNGRADE } from "../../shared/v5";
 import { DOWNGRADE_V6 } from "../../shared/v6";
 import { BODY_MAX, envelopeProblem, type Envelope, type QueueEntry } from "../../shared/answer";
 import { DOWNGRADE_V7 } from "../../shared/v7";
+import { isPushAddress, lastAlert, noteQuestions, pushKey, questionsOf, sendAlerts, setDevice } from "./alerts";
 import { countOutages, pickCheck, refuse, Refused, RULES, startOf, type Outages, type Rules } from "./outages";
 
 // --- the store: one Durable Object --------------------------------------------------------------
@@ -28,6 +29,8 @@ export interface DOStorage {
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown): Promise<void>;
   delete(key: string): Promise<boolean>;
+  // Wakes the object (its alarm()) at a time; one at most is set.
+  setAlarm?(at: number): Promise<void>;
 }
 export interface DOState {
   storage: DOStorage;
@@ -81,7 +84,7 @@ export type WriteResult =
   | { result: "unreadable" }
   | { result: "failed" };
 
-export async function compareAndWrite(state: DOState, candidate: Stored, activeKeys: readonly string[]): Promise<WriteResult> {
+export async function compareAndWrite(state: DOState, candidate: Stored, activeKeys: readonly string[], stored?: (before: Stored | undefined) => Promise<void>): Promise<WriteResult> {
   return state.blockConcurrencyWhile(async () => {
     let held: unknown;
     try {
@@ -105,6 +108,8 @@ export async function compareAndWrite(state: DOState, candidate: Stored, activeK
     } catch {
       return { result: "failed" } as const;
     }
+    // The snapshot is in, whatever becomes of what follows it (alerts).
+    await stored?.(held).catch(() => {});
     return { result: "stored", id: candidate.id, made_at: candidate.made_at, received_at: candidate.received_at, replaced_retired: replacedRetired } as const;
   });
 }
@@ -399,9 +404,32 @@ async function queueFetch(state: DOState, path: string, request: Request): Promi
 // has already checked Access, the publisher and the signature: GET reads what is held, PUT compares
 // and writes, DELETE resets, and POST /answers/... runs the answer queue (queueFetch).
 export class SnapshotStore {
-  constructor(private state: DOState) {}
+  constructor(
+    private state: DOState,
+    private env: Partial<Env> = {},
+    private deps: Deps = { fetch: (u, init) => fetch(u, init), now: () => Date.now() },
+  ) {}
+  // Set by an upload that brought a new question (./alerts.ts).
+  async alarm(): Promise<void> {
+    const { fetch, now, log = console.error } = this.deps;
+    await sendAlerts(this.state, await pushKey(this.env.PUSH_KEY), this.env.APP_ORIGIN ?? "", () => this.unanswered(), { fetch, now, log });
+  }
+  // The questions still waiting on him: those in the held snapshot, less any whose answer from the site is on its way.
+  private async unanswered(): Promise<string[]> {
+    const { storage } = this.state;
+    const held = await storage.get(STORE_KEY);
+    const index = await storage.get(QUEUE_INDEX);
+    const queued = await Promise.all((isIndex(index) ? index.entries : []).map((e) => storage.get(QUEUE_ENTRY + e.seq)));
+    const cards = queued.filter(isQueueEntry).flatMap(({ body }) => (body.kind === "batch" ? body.batch.answers : "answer" in body ? [body.answer] : [])).map((a) => a.card);
+    return isStored(held) ? questionsOf(held.snapshot).filter((id) => !cards.includes(id)) : [];
+  }
+  private async alerts(request: Request): Promise<Response> {
+    const { url, on } = (await request.json()) as { url?: string; on?: boolean };
+    return Response.json({ on: url ? await setDevice(this.state, url, on) : false, last: await lastAlert(this.state.storage) });
+  }
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
+    if (path === "/alerts") return this.alerts(request);
     if (path.startsWith("/answers/")) return request.method === "POST" ? queueFetch(this.state, path, request) : new Response(null, { status: 405 });
     if (request.method === "GET") {
       let held: unknown;
@@ -424,7 +452,11 @@ export class SnapshotStore {
       const active = c?.active_keys;
       if (!c || !isStored(c.candidate) || !Array.isArray(active) || !active.every((k) => typeof k === "string"))
         return Response.json({ result: "failed" });
-      return Response.json(await compareAndWrite(this.state, c.candidate, active));
+      const next = c.candidate;
+      const note = async (before?: Stored) => {
+        if (this.env.PUSH_KEY) await noteQuestions(this.state.storage, before?.snapshot ?? null, next.snapshot, this.deps.now());
+      };
+      return Response.json(await compareAndWrite(this.state, next, active, note));
     }
     if (request.method === "DELETE") {
       let body: unknown;
@@ -485,6 +517,8 @@ export interface Env {
   EXPORTER_ROTATION?: string;
   // The outside watching service's read-only API key, for GET /outages. Optional: "off" without it. A secret.
   OUTAGES_READ_KEY?: string;
+  // The key alerts are sent with (./alerts.ts). Optional: alerts aren't set up without it. A secret.
+  PUSH_KEY?: string;
 }
 
 export interface Deps {
@@ -746,7 +780,7 @@ export function publisherSecrets(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_T
 // - any other hostname (a workers.dev host, a preview or alias host) is a plain 404, checked first of all.
 export type HostRole = "app" | "ingest";
 export const ROUTES: Readonly<Record<HostRole, Readonly<Record<string, readonly string[]>>>> = {
-  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"] },
+  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/alerts": ["GET", "POST"] },
   ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"] },
 };
 // The table's answer for one request on a served hostname: null when the pair is in the table, else the
@@ -908,6 +942,8 @@ export type DataRoute =
   | "POST /answers"
   | "POST /devices"
   | "GET /outages"
+  | "GET /alerts"
+  | "POST /alerts"
   | "GET /answers"
   | "POST /answers/ack";
 export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env, nowMs: number): boolean {
@@ -1128,6 +1164,33 @@ async function ackAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
   throw new Unavailable("the answer queue could not be written");
 }
 
+// /alerts (app hostname, the owner; ./alerts.ts). GET: the public key a device turns alerts on with, null while they
+// aren't set up, and the questions the last alert was about. POST {url, on?}, with the same guard as the other
+// writes: turns the device with that push address on or off, or with no `on` only says whether it is on.
+export const DEVICES_FULL = "too many devices have alerts on: turn one off first";
+async function alerts(request: Request, env: Env, deps: Deps): Promise<Response> {
+  let ask: { url?: string; on?: boolean } = {};
+  if (request.method === "POST") {
+    const refused = await ownerWriteRefusal("POST /alerts", request, env, deps);
+    if (refused) return refused;
+    if ((request.headers.get(RESET_HEADER) ?? "").trim() !== "alerts") return json(403, { error: `the ${RESET_HEADER} header must be "alerts" on this route` });
+    if (!JSON_TYPE.test(request.headers.get("content-type") ?? "")) return json(415, { error: "the body must be JSON (Content-Type application/json)" });
+    const bytes = await readCapped(request, 2048);
+    const v = bytes && (parseJson(bytes)?.value as { url?: unknown; on?: unknown } | null | undefined);
+    if (!v || !isPushAddress(v.url) || !(v.on === undefined || typeof v.on === "boolean")) return json(400, { error: "the body must be a push address, and on or off" });
+    ask = { url: v.url, on: v.on };
+  } else {
+    const who = await accessClaims(request, env, deps);
+    if (typeof who === "string") return json(403, { error: who });
+    if (!routeAllows("GET /alerts", request, who, env, deps.now())) return json(403, { error: "not the owner" });
+  }
+  const key = (await pushKey(env.PUSH_KEY))?.pub ?? null;
+  if (ask.on && !key) return json(503, { error: "alerts aren't set up" });
+  const r = await askQueue(env, "/alerts", ask);
+  if (r?.on === "full") return json(507, { error: DEVICES_FULL });
+  return json(200, { v: 1, key, on: r?.on === true, last: r?.last });
+}
+
 // GET /outages (app hostname, the owner): the outage count (./outages.ts). Off with no start time or no key.
 // An answer is kept in memory 5 minutes, an unknown one 1, so the app's looks don't each ask the service.
 export const OUTAGES_API = "https://healthchecks.io/api/v3/checks/";
@@ -1226,6 +1289,7 @@ function innerWorker(deps: Deps) {
         if (url.pathname === "/devices") return await postQueue("devices", request, env, deps);
         if (url.pathname === "/answers") return await getAnswers(request, env, deps);
         if (url.pathname === "/answers/ack") return await ackAnswers(request, env, deps);
+        if (url.pathname === "/alerts") return await alerts(request, env, deps);
         if (url.pathname === "/outages") {
           const who = await accessClaims(request, env, deps);
           if (typeof who === "string") return json(403, { error: who });

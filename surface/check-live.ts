@@ -1,8 +1,8 @@
 // The after-deploy check (surface/README.md, Deploy): a read-only script the operator runs by hand after
-// deploying from a main commit. It never writes anything: every request it makes is a GET but three anonymous
+// deploying from a main commit. It never writes anything: every request it makes is a GET but four anonymous
 // POSTs with an inert body (below), and the only
 // credentials it reads are a read-only Cloudflare API token (Access: Apps and Policies, Read; Workers
-// Scripts, Read) and, for the build id file, the digest and the outage count, the owner's own short-lived Access
+// Scripts, Read) and, for the build id file, the digest, the outage count and alerts, the owner's own short-lived Access
 // token for the app hostname. It never reads or
 // sends the exporter's credentials. It checks:
 // - the app hostname serves the expected build id (/build-id.txt, read through Access as the owner);
@@ -13,7 +13,7 @@
 // - the data routes on both hostnames, asked anonymously, are refused by Access and carry Cache-Control
 //   no-store; on the ingest hostname the refusal must be Access's own 401 or 403, never a redirect to a
 //   sign-in page (that would mean its policy is Allow, not Service Auth: round 1 of pull request 109, item 3);
-// - the answer routes that take a POST (/answers and /devices on the app hostname, /answers/ack on the ingest
+// - the answer routes that take a POST (/answers, /devices and /alerts on the app hostname, /answers/ack on the ingest
 //   hostname), asked anonymously with an inert body no route accepts, are refused by Access the same way and
 //   carry Cache-Control no-store (Cain 0.28.0 review round 4);
 // - the Worker's workers.dev host gives no Worker response;
@@ -262,6 +262,14 @@ export async function outagesState(res: Response | null): Promise<{ state: strin
   return { problem: `${res ? res.status : "no answer"}, not one of the Worker's three answers (does its route take /outages?)` };
 }
 
+// The owner's GET /alerts: whether the Worker has its sending key, or what is wrong.
+export async function alertsState(res: Response | null): Promise<{ state: string } | { problem: string }> {
+  const bytes = res && (await readCapped(res, 4096).catch(() => null));
+  const answer = bytes && (parseJson(bytes)?.value as { v?: unknown; key?: unknown } | null | undefined);
+  if (res?.status === 200 && answer?.v === 1 && (answer.key === null || typeof answer.key === "string")) return { state: answer.key ? "set up" : "not set up" };
+  return { problem: `${res ? res.status : "no answer"}, not the Worker's answer (does its route take /alerts?)` };
+}
+
 async function api<T>(fetchFn: Fetch, s: Settings, path: string): Promise<{ result: T; info?: Rule } | string> {
   try {
     const res = await fetchFn(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(s.account)}${path}`, {
@@ -301,8 +309,11 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   const og = await outagesState(await ask(fetchFn, `${app}/outages`, { "cf-access-token": s.ownerAccessToken }, 4, wait));
   line("problem" in og ? `GET ${app}/outages as the owner: ${og.problem}` : null, `GET ${app}/outages as the owner: ${"state" in og ? og.state : ""}`);
 
+  const al = await alertsState(await ask(fetchFn, `${app}/alerts`, { "cf-access-token": s.ownerAccessToken }, 4, wait));
+  line("problem" in al ? `GET ${app}/alerts as the owner: ${al.problem}` : null, `GET ${app}/alerts as the owner: ${"state" in al ? al.state : ""}`);
+
   // 2. The data routes, anonymous: refused by Access, never cached.
-  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${app}/outages`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`, `${ingest}/answers?after=0`]) {
+  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${app}/outages`, `${app}/alerts`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`, `${ingest}/answers?after=0`]) {
     const res = await ask(fetchFn, url, {}, 4, wait);
     const why = refusalProblem(res, s.team, !url.startsWith(`${ingest}/`));
     const cache = res?.headers.get("cache-control") ?? "";
@@ -314,7 +325,7 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   }
 
   // 2b. The answer routes that take a POST, anonymous, with the inert body: refused by Access, never cached.
-  for (const url of [`${app}/answers`, `${app}/devices`, `${ingest}/answers/ack`]) {
+  for (const url of [`${app}/answers`, `${app}/devices`, `${app}/alerts`, `${ingest}/answers/ack`]) {
     const res = await poke(fetchFn, url, 4, wait);
     const why = refusalProblem(res, s.team, !url.startsWith(`${ingest}/`));
     const cache = res?.headers.get("cache-control") ?? "";
