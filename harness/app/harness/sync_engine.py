@@ -442,7 +442,7 @@ class SyncEngine:
 
     def _few_new(self, ops: list[Op], now: datetime) -> list[Op]:
         """The ops with the new copies on Family held to NEW_COPIES a cycle and NEW_A_DAY a day, soonest first, one
-        that failed today last. What starts within SOON doesn't wait for another day."""
+        that failed today last. What starts within SOON goes before the rest and past the day's number."""
         new = [o for o in ops if o.kind == CREATE]
         if not new:
             return ops
@@ -450,16 +450,16 @@ class SyncEngine:
         midnight = datetime.combine(now.astimezone(zone).date(), time(0), zone)
         today = self.ledger.db.execute("SELECT key, state FROM sync_journal WHERE cal=? AND op=? AND at>=?",
                                        (FAMILY, CREATE, iso(midnight))).fetchall()
-        failed = {r["key"] for r in today if r["state"] == "failed"}
-        room = NEW_A_DAY - len({r["key"] for r in today} - failed)
+        done = {r["key"] for r in today if r["state"] != "failed"}         # tried again and landed: it counts
+        failed = {r["key"] for r in today} - done
 
         def begins(o: Op) -> datetime:
             s = o.want.start
             return _now_utc(s if isinstance(s, datetime) else datetime.combine(s, time(0), zone))
-        go: set[str] = set()
-        for o in sorted(new, key=lambda o: (o.key in failed, begins(o), o.key))[:NEW_COPIES]:
-            if begins(o) <= now + SOON or len(go) < room:
-                go.add(o.key)
+        new.sort(key=lambda o: (o.key in failed, begins(o), o.key))
+        soon = [o for o in new if begins(o) <= now + SOON]
+        later = [o for o in new if o not in soon][:max(0, NEW_A_DAY - len(done) - len(soon))]
+        go = {o.key for o in (soon + later)[:NEW_COPIES]}
         return [o for o in ops if o.kind != CREATE or o.key in go]
 
     def _cycle(self, now: datetime) -> None:

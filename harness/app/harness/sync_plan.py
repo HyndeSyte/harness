@@ -192,7 +192,10 @@ def plan(world: World, *, drive: Callable[[str, str], float | None],
     cfg = world.cfg
     zone = ZoneInfo(cfg.tz)
     out = Plan()
-    personal = sorted(world.personal, key=_src_order)
+    # One found in his mail that he has since put on his own calendar too is that event: once, drives and all.
+    personal = [s for s in sorted(world.personal, key=_src_order) if not _same_visit(
+        s, [x for x in world.personal if _timed(x) and not _noted(x) and _for_family(x)
+            and x.partstat.upper() not in _NOT_GOING], "", his=True)]
     family = sorted(world.family, key=_src_order)
     issues = _Issues(out, world.now, zone)
 
@@ -224,6 +227,7 @@ def plan(world: World, *, drive: Callable[[str, str], float | None],
 
 # -- rule 1: copies and trips on Family ------------------------------------------------------------
 
+NOTE_NEAR = timedelta(minutes=15)      # as mail_dates.py tells a date from his mail from what is there already
 _OFF = frozenset({"outOfOffice", google_cal.DAY_OFF})      # what says an all-day event is a day he is off or away
 
 
@@ -246,8 +250,11 @@ def _copies(out: Plan, personal: list[Src], family: list[Src], world: World, zon
     if not cfg.name:
         return away
     theirs = _on_family(family, world.copies)
+    typed = [s for s in family if _timed(s) and s.ext_id not in world.copies]
     said_at: dict[tuple, str] = {}
-    for copy_key in sorted(by_copy, key=lambda c: (want_key(COPY, by_copy[c].key) not in kept, c)):
+    # A trip first, then what is on Family already (the old copier's too, by its own key), so of two alike that stays.
+    for copy_key in sorted(by_copy, key=lambda c: (
+            c not in trips, want_key(COPY, by_copy[c].key) not in kept, c not in kept, c)):
         src, fw = by_copy[copy_key], listed.get(copy_key)
         role = TRIP if copy_key in trips else COPY
         key = want_key(role, src.key)
@@ -259,7 +266,7 @@ def _copies(out: Plan, personal: list[Src], family: list[Src], world: World, zon
             over = end <= (_local(world.now, zone).date() if all_day else _utc(world.now, zone))
             if not there and (over or _local_day(src.start, zone) in away):
                 continue
-            if not _for_family(src) or _has(theirs, src, cfg.name):
+            if not _for_family(src) or _has(theirs, src, cfg.name) or _same_visit(src, typed, cfg.name):
                 continue
         title, where, private = _copy_words(src, role, fw.title if fw else _fixed(src, cfg.name), cfg.name)
         if said_at.setdefault((title.casefold(), start, end), key) != key:
@@ -288,22 +295,51 @@ def _invited(src: Src) -> bool:
     return not family_copy._his(src.occurrence())
 
 
-def _on_family(family: list[Src], copies: frozenset[str]) -> dict[object, list[str]]:
-    """The titles of what the family put on Family themselves, by when each starts."""
-    out: dict[object, list[str]] = {}
+def _on_family(family: list[Src], copies: frozenset[str]) -> dict[object, list[Src]]:
+    """What the family put on Family themselves, by when each starts: a moment, or a date when it is all day."""
+    out: dict[object, list[Src]] = {}
     for s in family:
         if not s.ours and not s.cancelled and s.ext_id not in copies:
-            out.setdefault(_utc(s.start, _UTC) if isinstance(s.start, datetime) else s.start, []).append(s.title)
+            out.setdefault(_utc(s.start, _UTC) if isinstance(s.start, datetime) else s.start, []).append(s)
     return out
 
 
-def _has(theirs: dict[object, list[str]], src: Src, name: str) -> bool:
-    """Whether Family already has this: an event of the family's own starting then, in the same words; or, when
-    it carries his name, with all the words of one in the other ("Alex PT" for "PT with Sam")."""
+def _ends_with(a: Src, b: Src) -> bool:
+    return a.all_day == b.all_day and (a.end == b.end if a.all_day else _utc(a.end, _UTC) == _utc(b.end, _UTC))
+
+
+def _has(theirs: dict[object, list[Src]], src: Src, name: str) -> bool:
+    """Whether Family already has this: an event of the family's own starting then that carries his name, with all
+    the words of one in the other ("Alex PT" for "PT with Sam"); or, with no name on it, ending then too, in just
+    the same words. Anything less may be someone else's: it is copied, since twice is better than missing."""
     his = family_copy._words(src.title, name)
-    for title in theirs.get(_utc(src.start, _UTC) if isinstance(src.start, datetime) else src.start, ()):
-        got = family_copy._words(title, name)
-        if his and got and (his == got or _named(title, name) and (his <= got or got <= his)):
+    for x in theirs.get(_utc(src.start, _UTC) if isinstance(src.start, datetime) else src.start, ()):
+        got = family_copy._words(x.title, name)
+        if his and got and (his == got and _ends_with(x, src) or _named(x.title, name) and (his <= got or got <= his)):
+            return True
+    return False
+
+
+def _noted(src: Src) -> bool:
+    """A date this App found in his mail and put on his Gmail (mail_dates.py)."""
+    return src.kind == google_cal.NOTE_MARK["harness"]
+
+
+def _same_visit(src: Src, others: list[Src], name: str, *, his: bool = False) -> bool:
+    """Whether one of these is the appointment this date from his mail is for, whose title is the sender's words, so
+    rarely his. One of his (on his own calendar, or with his name in it) that starts then, or within a quarter of an
+    hour with all the words of one in the other. Else one on Family at just its times that says no more than it does:
+    "Dentist" for "Appt: Dentist, Dr Reed", never "Robin dentist"."""
+    if not _noted(src) or not _timed(src):
+        return False
+    mine = family_copy._words(src.title, name) - {"appt", "appointment"}
+    for x in others:
+        apart = abs(_utc(x.start, _UTC) - _utc(src.start, _UTC))
+        got = family_copy._words(x.title, name) - {"appt", "appointment"}
+        if his or _named(x.title, name):
+            if not apart or apart <= NOTE_NEAR and mine and got and (mine <= got or got <= mine):
+                return True
+        elif not apart and _ends_with(x, src) and got and got <= mine:
             return True
     return False
 

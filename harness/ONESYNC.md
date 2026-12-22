@@ -94,8 +94,9 @@ class Issue:                    # a health item the planner raises
   - `status: cancelled` on an instance removes that instance. On a single event or a master, it
     removes the event or the whole series.
   - Blocks this App derived are marked `ours`: private extended property `harness` in
-    (`family_gmail`, `onesync`), or an id matching `hb…` or `hs…`. Events he asked to add (`cm…`)
-    and dates from his mail are his own events and count as sources.
+    (`family_gmail`, `onesync`), or an id matching `hs…`, or one matching `hb…` without the mark `mail_dates`.
+    Events he asked to add (`cm…`) and dates from his mail (`hb…` with that mark) are his own events and count as
+    sources.
 - **Family (iCloud CalDAV, `caldav.FamilyCalDav` transport):**
   - First a PROPFIND for `getctag` and `sync-token`. An unchanged ctag means nothing to read.
   - When it changed: REPORT `sync-collection` with the stored token. Changed hrefs are fetched with
@@ -149,9 +150,11 @@ Rules:
    as all-day, only when something says he is off or away: Google's out-of-office type, or the mark
    (`google_cal.DAY_OFF`) on one he asked for as a day off, a holiday or travel (an add with kind `off`). Shown as
    busy says nothing for an all-day one.
-   An event over already and anything on a trip's days are never added. Nor is what the family has there already: an
-   event of theirs starting then in the same words, or with his name and all the words of one in the other (`_has`).
-   Two of his that would read the same there give one copy. `family_copy.plan` works out the trips, their words and
+   An event over already and anything on a trip's days are never added. Nor is what the family has there already (`_has`):
+   an event of theirs starting then with his name and all the words of one in the other, or one with no name at just
+   its times and in just its words. Anything less may be someone else's, so it is copied.
+   Two of his that would read the same there give one copy: the trip, else the one with a copy there already. A date Harness found in his mail (`mail_dates.py`) is
+   a source like his own, and one he or the family has put there themselves is that event (`_same_visit`). `family_copy.plan` works out the trips, their words and
    their days; its list of words picks nothing here, and its title for a copy is how the old copier's is known.
    Each becomes a `Want(cal=FAMILY, role=copy or trip)`, with rule 12's name and place.
    Its key is the copy key plus the source key. A Personal source that is transparent, cancelled,
@@ -266,8 +269,8 @@ Rules:
     What hides a private event (`Op.hides`) goes before every other write, on Family first, and is never held by that
     or by the ten a cycle.
     Adoption matches the old words, and the block is then renamed where it is.
-    New copies on Family go five a cycle and twelve a day, soonest first, and what starts within two days doesn't
-    wait for another day (`SyncEngine._few_new`). One waiting is no problem to tell him of.
+    New copies on Family go five a cycle and twelve a day, soonest first. What starts within two days goes before the
+    rest, and past the twelve if need be (`SyncEngine._few_new`). One waiting is no problem to tell him of.
   - An owned row with no want: delete, but only if its source is proven gone or its want has a
     rule reason (the source moved out of class, an exception, or past). The engine passes `proof`.
   - An owned Personal row whose block was deleted by hand (a tombstone for our id): no op. The

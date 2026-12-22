@@ -31,7 +31,7 @@ log = logging.getLogger(__name__)
 
 MAX_PAGES = 400                       # Google pages of up to 2500 events, at most, in one read
 OURS_MARKS = frozenset({"family_gmail", "onesync"})   # derived blocks only: his asked-for adds (cm) and mail dates are his own
-_OURS_GOOGLE_ID = re.compile(r"(hb|hs)[0-9a-v]{32}")
+_OURS_GOOGLE_ID = re.compile(r"(hb|hs)[0-9a-v]{32}")               # a date from his mail has an "hb" id too: its mark tells
 _OUR_SYNC_ID = re.compile(r"hs[0-9a-v]{32}")                       # sync_write's Google ids
 # Family: derived copies only (family_copy.py and family_add.py, sync_write.py). An event he asked the App to
 # add (calendar_change.py, "hm-") is his own, a source like any other on Family, as "cm" is on Google.
@@ -195,11 +195,21 @@ def _zone_of(part: dict, local: ZoneInfo) -> ZoneInfo:
         raise ical.Unreadable(f"time zone {name!r}") from None
 
 
-def _ours_google(e: dict) -> bool:
-    private = (e.get("extendedProperties") or {}).get("private") or {}
-    if isinstance(private, dict) and private.get("harness") in OURS_MARKS:
+def _marks(*events: dict) -> set[str]:
+    """Who made it, by the mark this App writes on everything it puts on his Gmail."""
+    said = ((e.get("extendedProperties") or {}).get("private") for e in events)
+    return {str(p.get("harness") or "") for p in said if isinstance(p, dict)}
+
+
+def _ours_google(*events: dict) -> bool:
+    """Something this App derived (a block, a drive), so nothing is derived from it, by the mark on it or its series.
+    A date from his mail is his only by its own mark, with neither a derived one nor the sync's id: one of our ids
+    with no mark left on it is taken for ours."""
+    marks = _marks(*events)
+    ids = {str(e.get(k) or "") for e in events for k in ("id", "recurringEventId")}
+    if marks & OURS_MARKS or any(_OUR_SYNC_ID.fullmatch(i) for i in ids):
         return True
-    return any(_OURS_GOOGLE_ID.fullmatch(str(e.get(k) or "")) for k in ("id", "recurringEventId"))
+    return google_cal.NOTE_MARK["harness"] not in marks and any(_OURS_GOOGLE_ID.fullmatch(i) for i in ids)
 
 
 def _partstat(e: dict) -> str:
@@ -210,16 +220,19 @@ def _partstat(e: dict) -> str:
     return ""
 
 
-def _said_kind(e: dict) -> str:
-    """The mark on a day off he asked for, else Google's own type of event."""
+def _said_kind(e: dict, whose: dict) -> str:
+    """The mark on a day off he asked for or on a date from his mail, else Google's own type of event."""
+    if google_cal.NOTE_MARK["harness"] in _marks(e, whose):
+        return google_cal.NOTE_MARK["harness"]
     private = (e.get("extendedProperties") or {}).get("private") or {}
     return google_cal.DAY_OFF if private.get(google_cal.KIND) == google_cal.DAY_OFF else str(e.get("eventType") or "")
 
 
 def _private(*events: dict) -> dict[str, bool]:
-    """Marked private on the event or its series, or put there by Google from his mail (Src's three fields)."""
+    """Marked private on the event or its series, or put there from his mail, by Google or by this App (Src's three
+    fields)."""
     marked = any(e.get("visibility") in ("private", "confidential") for e in events)
-    mail = any(e.get("eventType") == "fromGmail" for e in events)
+    mail = any(e.get("eventType") == "fromGmail" for e in events) or google_cal.NOTE_MARK["harness"] in _marks(*events)
     return {"private": marked or mail, "marked": marked, "mail": mail}
 
 
@@ -335,9 +348,9 @@ def expand_personal(view: dict[str, str], address: str, start: datetime, end: da
             title=title, location=str(e.get("location") or "").strip(),
             transparent=e.get("transparency") == "transparent", cancelled=False,
             organizer=str((e.get("organizer") or {}).get("email", "")).lower(), partstat=_partstat(e),
-            ours=_ours_google(e) or _ours_google(whose), ext_id=str(e.get("id")), calendar_name=address,
+            ours=_ours_google(e, whose), ext_id=str(e.get("id")), calendar_name=address,
             attendees=tuple(str(a.get("email", "")).lower() for a in people), **_private(e, whose),
-            kind=_said_kind(e)))
+            kind=_said_kind(e, whose)))
 
     def one(e: dict, inst: str, owner: dict | None = None) -> None:
         try:

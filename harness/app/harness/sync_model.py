@@ -61,8 +61,9 @@ class Src:
     attendees: tuple[str, ...] = ()
     private: bool = False            # marked private or confidential, or found in his mail
     marked: bool = False             # marked private or confidential
-    mail: bool = False               # found in his mail: its title is the sender's, and Google may mark it itself
-    kind: str = ""                   # Google's own type of event ("outOfOffice") or his day off (google_cal.DAY_OFF)
+    mail: bool = False               # found in his mail: its title is the sender's, and what put it there marks it private
+    kind: str = ""                   # Google's own type of event ("outOfOffice"), his day off (google_cal.DAY_OFF),
+                                     # or a date this App found in his mail (google_cal.NOTE_MARK)
 
     @property
     def key(self) -> str:
