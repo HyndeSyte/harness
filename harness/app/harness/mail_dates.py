@@ -1143,7 +1143,7 @@ class MailDates:
         """0.28.0: each invitation update that qualifies (imip.check), applied to his Gmail calendar with no card, once
         per email, and told to him as a plain line. One that doesn't qualify changes nothing and is never asked about.
 
-        Each is marked "sent" (the event as it was) just before its write, and leaves the list only in the step that
+        Each is marked "sent" (the event as it was; "no" once Google turned it down) just before its write, and leaves the list only in the step that
         queues his line. So one with no clear answer, or cut short by a stop, is settled at the next read by what his
         calendar shows (imip._settle), and one turned down is tried again: for RETRY_FOR, then one line says so."""
         if items:
@@ -1167,8 +1167,8 @@ class MailDates:
             except Exception as e:                 # this one's trouble only: the rest go on
                 log.warning("an invitation update failed: %s", type(e).__name__)
                 outcome, words = "unknown", ""
-            if outcome == "refused":
-                p["sent"] = before                 # a clear no: this try wrote nothing
+            if outcome == "refused":           # a clear no: nothing landed, unless an earlier try with no answer did
+                p["sent"]["no"] = not before or bool(before.get("no"))
                 outcome = "refused" if SETTLE else "skipped"
             if outcome in ("unknown", "refused"):
                 if now - _when(p["since"]) < RETRY_FOR:
@@ -1176,7 +1176,7 @@ class MailDates:
                     continue
                 words = (f"An update to “{inv.summary or 'an event'}” from its organizer ({p['from']}) "
                          + ("may or may not have reached your Gmail calendar: Google gave no clear answer for a day."
-                            if p.get("sent") else "couldn't be applied to your Gmail calendar in a day of tries."))
+                            if p.get("sent") and not p["sent"].get("no") else "couldn't be applied to your Gmail calendar in a day of tries."))
                 outcome = "gave_up"
             settled.append((p["key"], outcome, inv.method))
             if words:
@@ -1376,11 +1376,7 @@ class MailDates:
         for row in rows:
             day = date.fromisoformat(row["day"])
             if day < today or self._already(row) or non_event(row["what"]):
-                if SETTLE and row["batch"] == MOVE_OK:     # he tapped Apply: never dropped without a word
-                    self._move_asked(address, row, day, "its day passed before Google took the change"
-                                     if day < today else "it's already on your calendar that day")
-                else:
-                    self._set(row["key"], "skipped")
+                self._set(row["key"], "skipped")
                 continue
             if room <= 0:
                 break
@@ -1395,26 +1391,21 @@ class MailDates:
                 if got:
                     continue                       # no one to ask yet
             if row["batch"] == MOVE_OK:
-                done = self._move_asked(address, row, day)
+                done = self._move(address, row, day)
                 if done is None:
                     break                          # Google is having trouble: next tick
                 if done:
                     moved.append(Found(row["what"], day, row["kind"]))
                     room -= 1
-                continue                           # turned down: tried again next tick, and holds up nothing else
+                    continue                       # else it's new to his calendar: added below
             if day not in days:
                 days[day] = self._on_day(address, day)
             if days[day] is None:
                 break                              # his calendar can't be read: next tick
-            start = self._start_at(row, day)
             if self._there(row, days[day]):
-                # From him or a copy; or our own, its answer lost, which add_note then finds by its id.
-                state, e = self.google.look(address, row["event_id"]) if SETTLE else ("gone", None)
-                if state == "unknown":
-                    break
-                if state != "ok" or e.get("status") == "cancelled" or not google_cal.note_placed(e, day, start):
-                    self._set(row["key"], "skipped")
-                    continue
+                self._set(row["key"], "skipped")   # already on his calendar, from him or a copy
+                continue
+            start = self._start_at(row, day)
             busy = self._real(row) and start is not None
             place = self._place_for(row) if busy else ""
             f = Found(row["what"], day, row["kind"], at=f"{start:%H:%M}" if start else "", place=place)
@@ -1525,12 +1516,25 @@ class MailDates:
                        (MOVE_OK, key))
         return f"Moving {named} now."
 
-    def _move_asked(self, address: str, row, day: date, over: str = "") -> bool | None:
+    def _move(self, address: str, row, day: date) -> bool | None:
+        """A rescheduled email moves the note from the date it replaces, so the old day doesn't
+        keep a stale one, once he chose Apply on its card. True: moved (after his Apply: or settled, nothing moved,
+        told); False: nothing of ours to move (or he changed it, which makes it his); None: Google can't say."""
+        if row["batch"] == MOVE_OK:
+            return self._move_asked(address, row, day)
+        got = self._movable(address, row, day)
+        if not got:
+            return got
+        old, e = got
+        kind = self._write_move(address, row, day, old, e.get("etag"))
+        if kind != "ok":
+            return None if kind == "unknown" else False
+        return True
+
+    def _move_asked(self, address: str, row, day: date) -> bool | None:
         """Review fix: his Apply moves only the note its card named, and only as the card showed it (a write guarded
         by that version). Gone or changed since: nothing moves, nothing else is picked and nothing is added; the row
-        is settled and he is told in one line. A move that landed with its answer lost reads as changed too, so the
-        note is read before that is said. `over`: why it can't be made any more, so nothing is written and he is told.
-        True: settled; False: turned down, tried again next tick; None: Google can't say (tried again next tick)."""
+        is settled and he is told in one line. True: settled; None: Google can't say (tried again next tick)."""
         try:
             asked = json.loads(self.ledger.get_meta(f"{MOVE_ASKED}{row['key']}") or "{}")
         except ValueError:
@@ -1539,40 +1543,22 @@ class MailDates:
         if isinstance(asked, dict) and asked.get("old") and asked.get("etag"):
             old = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=? AND state='live'",
                                          (asked["old"],)).fetchone()
-        kind = "changed" if old is None or over else self._write_move(address, row, day, old, asked["etag"])
+        kind = self._write_move(address, row, day, old, asked["etag"]) if old is not None else "changed"
         if kind == "unknown":
             return None
         if kind != "ok":
             named = title(Found(row["what"], day, row["kind"]))
-            now = self._move_shows(address, row, day, old, named) if SETTLE and old is not None else "gone"
-            if now == "moved":
-                return self._write_move(address, row, day, old, None, landed=True) == "ok"
-            if now == "unknown" and not over:
-                return None
-            if now == "there" and kind != "changed":
-                return False
-            said = (f"I can't tell whether {render.escape(named)} moved: Google gave no clear answer."
-                    if now == "unknown" else f"Nothing moved for {render.escape(named)}: "
-                    + (over or "the event changed since the card, so I left it as it is") + ".")
             with self.ledger.tx() as db:
                 db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
                 self.ledger.event("mail_date_move_refused", {"to": row["day"]}, db=db)
                 if self.chat_id is not None:
-                    self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(said))
+                    self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                        f"Nothing moved for {render.escape(named)}: the event changed since the card, so I left "
+                        "it as it is."))
         return True
 
-    def _move_shows(self, address: str, row, day: date, old, named: str) -> str:
-        """What the note shows of this move: "moved" (its new title, day and time are on it), "there" (they aren't),
-        "gone", or "unknown" when Google can't say."""
-        state, e = self.google.look(address, old["event_id"])
-        if state != "ok" or e.get("status") == "cancelled":
-            return "unknown" if state == "unknown" else "gone"
-        return "moved" if e.get("summary") == named and google_cal.note_placed(e, day, self._start_at(row, day)) \
-            else "there"
-
-    def _write_move(self, address: str, row, day: date, old, etag: str | None, landed: bool = False) -> str:
-        """The note `old` moved to `day` as this email says, guarded by `etag`. Google's answer's kind. `landed`: an
-        earlier try did it, so it is only recorded."""
+    def _write_move(self, address: str, row, day: date, old, etag: str | None) -> str:
+        """The note `old` moved to `day` as this email says, guarded by `etag`. Google's answer's kind."""
         start = self._start_at(row, day)
         busy = self._real(row) and start is not None
         place = (self._place_for(row) or old["shown"]) if busy else ""
@@ -1580,7 +1566,7 @@ class MailDates:
                   **google_cal.note_span(day, start), "reminders": {"useDefault": start is not None}}
         if busy:                               # the new email's time, and its place when it has one
             fields.update(transparency="opaque", **({"location": place} if place else {}))
-        out = google_cal.Outcome("ok") if landed else self.google.change(address, old["event_id"], fields, etag)
+        out = self.google.change(address, old["event_id"], fields, etag)
         if out.kind != "ok":
             return out.kind
         with self.ledger.tx() as db:
