@@ -13,6 +13,7 @@
 // index.html names a script by a relative path.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { swProblems } from "./make-sw.mjs";
 
 // The policy's directives: name to its list of sources.
 export function parseCsp(value) {
@@ -159,6 +160,7 @@ if (import.meta.main) {
   else problems.push(...cspProblems(readFileSync(headers, "utf8")));
   const files = existsSync(dist) ? htmlFiles(dist) : [];
   if (!files.length) problems.push("dist has no .html file");
+  if (existsSync(dist)) problems.push(...swProblems(dist));
   for (const file of files)
     for (const tag of inlineScripts(readFileSync(file, "utf8")))
       problems.push(`dist/${relative(dist, file)} has an inline script: ${tag}`);

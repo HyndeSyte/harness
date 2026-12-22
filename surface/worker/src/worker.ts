@@ -19,6 +19,7 @@ import { DOWNGRADE } from "../../shared/v5";
 import { DOWNGRADE_V6 } from "../../shared/v6";
 import { BODY_MAX, envelopeProblem, type Envelope, type QueueEntry } from "../../shared/answer";
 import { DOWNGRADE_V7 } from "../../shared/v7";
+import { countOutages, pickCheck, refuse, Refused, RULES, startOf, type Outages, type Rules } from "./outages";
 
 // --- the store: one Durable Object --------------------------------------------------------------
 
@@ -482,14 +483,18 @@ export interface Env {
   // secret is always accepted; the previous one only before that time. A record that is missing, "none"
   // or unreadable means no previous secret, never a refusal of the current one. A secret.
   EXPORTER_ROTATION?: string;
+  // The outside watching service's read-only API key, for GET /outages. Optional: "off" without it. A secret.
+  OUTAGES_READ_KEY?: string;
 }
 
 export interface Deps {
-  fetch: (url: string) => Promise<Response>;
+  fetch: (url: string, init?: RequestInit) => Promise<Response>;
   now: () => number;
   // Where the Worker's loud lines go (console.error, so Workers Logs and wrangler tail show them; tests
   // pass their own).
   log?: (line: string) => void;
+  // The tests' own outage rules; the Worker runs on RULES (./outages.ts).
+  outageRules?: Rules;
 }
 
 export const MAX_BYTES = 512 * 1024;
@@ -741,7 +746,7 @@ export function publisherSecrets(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_T
 // - any other hostname (a workers.dev host, a preview or alias host) is a plain 404, checked first of all.
 export type HostRole = "app" | "ingest";
 export const ROUTES: Readonly<Record<HostRole, Readonly<Record<string, readonly string[]>>>> = {
-  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"] },
+  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"] },
   ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"] },
 };
 // The table's answer for one request on a served hostname: null when the pair is in the table, else the
@@ -902,6 +907,7 @@ export type DataRoute =
   | "GET /snapshot/digest"
   | "POST /answers"
   | "POST /devices"
+  | "GET /outages"
   | "GET /answers"
   | "POST /answers/ack";
 export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env, nowMs: number): boolean {
@@ -1008,7 +1014,7 @@ export const RATE_LIMITED = "too many at once: wait a minute and try again";
 const QUEUE_UNREADABLE = `the answer queue is unreadable; ${RECOVER}`;
 
 // The body's bytes, read no further than max: null when it is longer.
-async function readCapped(request: Request, max: number): Promise<Uint8Array | null> {
+export async function readCapped(request: Request | Response, max: number): Promise<Uint8Array | null> {
   const length = Number(request.headers.get("content-length") || "0");
   if (length > max) return null;
   if (!request.body) return new Uint8Array(0);
@@ -1033,7 +1039,7 @@ async function readCapped(request: Request, max: number): Promise<Uint8Array | n
   }
   return out;
 }
-const parseJson = (bytes: Uint8Array): { value: unknown } | null => {
+export const parseJson = (bytes: Uint8Array): { value: unknown } | null => {
   try {
     return { value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) };
   } catch {
@@ -1122,6 +1128,46 @@ async function ackAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
   throw new Unavailable("the answer queue could not be written");
 }
 
+// GET /outages (app hostname, the owner): the outage count (./outages.ts). Off with no start time or no key.
+// An answer is kept in memory 5 minutes, an unknown one 1, so the app's looks don't each ask the service.
+export const OUTAGES_API = "https://healthchecks.io/api/v3/checks/";
+export const OUTAGES_KEEP_MS = 5 * 60_000;
+export const OUTAGES_KEEP_UNKNOWN_MS = 60_000;
+const OUTAGES_READ_MS = 5_000;
+async function readService(url: string, key: string, deps: Deps): Promise<unknown> {
+  let bytes: Uint8Array | null;
+  try {
+    const res = await deps.fetch(url, { headers: { "x-api-key": key }, redirect: "manual", signal: AbortSignal.timeout(OUTAGES_READ_MS) });
+    if (res.status !== 200) return refuse("read");
+    bytes = await readCapped(res, MAX_BYTES);
+  } catch {
+    return refuse("read");
+  }
+  return ((bytes && parseJson(bytes)) ?? refuse("shape")).value;
+}
+function outageReader(deps: Deps): (env: Env) => Promise<Outages> {
+  const rules = deps.outageRules ?? RULES;
+  let kept: { answer: Outages; until: number } | null = null;
+  return async (env) => {
+    const key = (env.OUTAGES_READ_KEY ?? "").trim();
+    if (!rules.from.trim() || !key) return { v: 1, state: "off" };
+    if (kept && deps.now() < kept.until) return kept.answer;
+    let answer: Outages;
+    try {
+      const from = startOf(rules, deps.now());
+      const list = await readService(OUTAGES_API, key, deps);
+      const checks = [pickCheck(rules.app, list), pickCheck(rules.parts, list)];
+      const changes = await Promise.all(checks.map((c) => readService(`${OUTAGES_API}${c.key}/flips/`, key, deps)));
+      answer = countOutages(from, checks.map((c, i) => [c, changes[i]]), deps.now());
+    } catch (e) {
+      (deps.log ?? console.error)(`outages: not counted: ${e instanceof Refused ? e.why : "fault"}`);
+      answer = { v: 1, state: "unknown" };
+    }
+    kept = { answer, until: deps.now() + (answer.state === "unknown" ? OUTAGES_KEEP_UNKNOWN_MS : OUTAGES_KEEP_MS) };
+    return answer;
+  };
+}
+
 // The one Cache-Control wrapper: whatever the handler answers (any status, 304 and 401 included, any
 // method, HEAD included) or throws, the response leaves with Cache-Control: private, no-store, any
 // other value it carried replaced. A handler that throws answers 503.
@@ -1147,6 +1193,7 @@ export function createWorker(deps: Deps) {
 }
 
 function innerWorker(deps: Deps) {
+  const outages = outageReader(deps);
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
       const url = new URL(request.url);
@@ -1179,6 +1226,12 @@ function innerWorker(deps: Deps) {
         if (url.pathname === "/devices") return await postQueue("devices", request, env, deps);
         if (url.pathname === "/answers") return await getAnswers(request, env, deps);
         if (url.pathname === "/answers/ack") return await ackAnswers(request, env, deps);
+        if (url.pathname === "/outages") {
+          const who = await accessClaims(request, env, deps);
+          if (typeof who === "string") return json(403, { error: who });
+          if (!routeAllows("GET /outages", request, who, env, deps.now())) return json(403, { error: "not the owner" });
+          return json(200, await outages(env));
+        }
         if (request.method === "DELETE") return await reset(request, env, deps);
         return request.method === "PUT" ? await put(request, env, deps) : await get(request, env, deps);
       } catch (e) {
