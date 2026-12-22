@@ -1171,7 +1171,8 @@ class MailDates:
 
         Each is marked "sent" just before its first write, and leaves the list only in the step that queues his line.
         So one with no clear yes, or cut short by a stop, comes back at the next read, where imip.apply decides whether
-        it may go again. After RETRY_FOR one line says it couldn't be done."""
+        it may go again; an older one for its event waits while a newer one does. After RETRY_FOR one line says it
+        couldn't be done."""
         if items:
             with self.ledger.tx() as db:
                 self._keep_invites(items, db)
@@ -1179,7 +1180,7 @@ class MailDates:
         if not waiting or not self._invites_usable():
             return
         now = self.ledger.now()
-        keep, settled, applied = [], [], {}
+        left, applied, open_ = list(waiting), {}, {}   # by UID: the newest SEQUENCE done, and the newest unsettled
         for p in sorted(waiting, key=_newest_first):   # a newer update first: an older one for its event is no news
             inv, late, first, outcome, words = None, True, False, "unknown", ""
             try:
@@ -1194,16 +1195,21 @@ class MailDates:
                 def mark(was: dict, p=p) -> None:
                     p["sent"] = was                # those settled this loop stay off: a stop can't bring them back
                     with self.ledger.tx() as db:
-                        self.ledger.set_meta(INVITE_RETRY, json.dumps(
-                            [x for x in waiting if all(x is not y for y, *_ in settled)]), db)
-                outcome, words = imip.apply(self.google, self.address(), inv, p["from"], self.tz,
-                                            bool(p.get("authenticated")), sent=sent, mark=mark)
+                        self.ledger.set_meta(INVITE_RETRY, json.dumps(left), db)
+                if applied.get(inv.uid, -1) > inv.sequence:
+                    outcome = "skipped"            # a newer one went: this one is no news
+                elif open_.get(inv.uid, -1) > inv.sequence:
+                    continue                       # a newer one may still land: this one waits for it
+                else:
+                    outcome, words = imip.apply(self.google, self.address(), inv, p["from"], self.tz,
+                                                bool(p.get("authenticated")), sent=sent, mark=mark)
             except Exception as e:                 # this one's trouble only: the rest go on
                 log.warning("an invitation update failed: %s", type(e).__name__)
                 outcome, words = "unknown", ""
             if outcome == "unknown":
                 if not late:
-                    keep.append(p)
+                    if inv is not None:
+                        open_[inv.uid] = max(open_.get(inv.uid, -1), inv.sequence)
                     continue
                 outcome = "gave_up"
                 if inv is not None:
@@ -1211,24 +1217,19 @@ class MailDates:
                     words = (f"An update to “{inv.summary or 'an event'}” from its organizer ({p['from']}) couldn't "
                              "be " + ("confirmed on" if was else "applied to" if was is None else "checked on")
                              + " your Gmail calendar in a day of tries.")
-            elif outcome == "done":
+            elif outcome in ("done", "gone"):
                 applied[inv.uid] = max(applied.get(inv.uid, -1), inv.sequence)
-                if first and late:
+                if outcome == "done" and first and late:
                     words = words[:-1] + _how_old(now, since) + "."
-            settled.append((p, outcome, inv, words))
-        settled = [(p, "skipped", inv, "") if outcome == "gave_up" and inv is not None     # a newer one went: no news
-                   and applied.get(inv.uid, -1) > inv.sequence else (p, outcome, inv, words)
-                   for p, outcome, inv, words in settled]
-        said = [words for *_, words in settled if words]
-        with self.ledger.tx() as db:               # the outcomes and his line in one step
-            for p, outcome, inv, _ in settled:
+            left = [x for x in left if x is not p]
+            with self.ledger.tx() as db:           # off the list, its outcome and his line in one step
+                self.ledger.set_meta(INVITE_RETRY, json.dumps(left), db)
                 if isinstance(p.get("key"), str):
                     self.ledger.set_meta(p["key"], iso(now), db)
                 self.ledger.event("imip_" + outcome, {"method": inv.method if inv is not None else ""}, db=db)
-            self.ledger.set_meta(INVITE_RETRY, json.dumps(keep), db)
-            if said and self.chat_id is not None:
-                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
-                    "<b>From an invitation update in your mail:</b>\n" + "\n".join(render.escape(x) for x in said)))
+                if words and self.chat_id is not None:
+                    self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                        "<b>From an invitation update in your mail:</b>\n" + render.escape(words)))
 
     def _invite_retries(self) -> list[dict]:
         """The invitation updates kept for another try (INVITE_RETRY); [] when there are none or they don't read."""

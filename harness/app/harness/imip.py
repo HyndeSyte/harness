@@ -308,7 +308,7 @@ def _which(address: str, event: dict) -> dict:
 def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: bool, *, sent: dict | None = None,
           mark: Callable[[dict], None] = lambda sent: None) -> tuple[str, str]:
     """(outcome, a line for him). Outcome: "done", "skipped" (the update doesn't qualify; nothing written), "shown"
-    (below), "refused" (Google said a clear no: nothing written) or "unknown" (his calendar couldn't be read, or gave no clear yes: to be tried again). authenticated is
+    (below), "gone" (a cancel that found the event gone already), "refused" (Google said a clear no: nothing written) or "unknown" (his calendar couldn't be read, or gave no clear yes: to be tried again). authenticated is
     sender()'s third value: an email Gmail doesn't vouch for is turned down before his calendar is even read.
 
     mark saves the event (_which: its calendar, id and etag) and its name just before the first write, which doesn't go
@@ -354,6 +354,8 @@ def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: b
         out = google.change(address, event["id"], _fields(inv), event["etag"])
     if out.kind == "ok":
         return "done", _done(inv, name, tz)
+    if inv.method == "CANCEL" and out.status in (404, 410):   # already gone: done, but not by this
+        return "gone", f"“{name}” was cancelled by its organizer. {shown(None, tz)}"
     if out.kind != "unknown" and refused(out.status):
         return "refused", (f"Google refused the update to “{inv.summary or name}” from its organizer, so your Gmail "
                            "calendar wasn't changed.")
