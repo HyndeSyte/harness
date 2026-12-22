@@ -9,8 +9,6 @@ Anything else that would decide whether an event happens in the window
 (another RRULE part, RDATE, a time zone zoneinfo doesn't know) is not
 guessed at: the event is counted as unread and the digest says so. An
 agenda that silently drops a meeting is worse than one that admits a gap.
-One such rule, on Family only, is read as far as every reading of it agrees,
-and he's told so once (month_unnamed).
 """
 from __future__ import annotations
 

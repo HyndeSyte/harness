@@ -366,8 +366,8 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
                 return Verdict("refused", (
                     f"Not started: that message already put \u201c{c['title']}\u201d on the calendar, and this would "
                     "add a second one. To change its day, time or end, hand over a move of it. For anything else, hand "
-                    "over its removal (or the end of its series) and the new one together. If he wants two, hand over "
-                    "the add of each together. Nothing more was done."))
+                    "over its removal (or the end of its series) and the new one together. If he wants two, "
+                    "hand over both together. Nothing more was done."))
     except _Unread:
         return busy("I couldn't read that calendar just now")
     return Verdict(left=left, notes=notes, lead=lead if states[lead] in REOPENS else None)

@@ -2493,7 +2493,6 @@ class CalendarChange:
             start, end, rule = self._new_times(c)
         except (Refuse, ValueError, KeyError, TypeError):
             return False
-        self._others = []
         return self._already_there(c, start, end, rule)[0] is not None
 
     def _is_duplicate(self, c: dict) -> bool:
@@ -5775,7 +5774,7 @@ class CalendarChange:
         off only then (Part.after, _held_back), so he never ends with neither. Where the two are the same event in
         every way, nothing is written, and that's said."""
         pairs = [(off, [new for new in parts if self._replaces(new, off)]) for off in parts if off.steps]
-        dropped: list[Part] = []
+        dropped, self._others = [], []                   # planned: a later check reads the calendar as it is
         for off, news in pairs:
             if any(new.exception == "clock" for new in news):
                 off.exception = "unreplaced"
@@ -8250,8 +8249,7 @@ class CalendarChange:
         the same calendar, title and start with another end, all-day status or repetition, or at
         the same start on either calendar with one name holding the other's words, like "School
         drop-off" and Harness's "Busy (school drop-off)" block). An empty or very short title is
-        never already there. A read that fails finds nothing, and the add goes as asked. An event the
-        same request takes off or moves away isn't there for it (_leaves)."""
+        never already there. A read that fails finds nothing, and the add goes as asked."""
         want = exact_title(c["title"])
         if len(want) < SHORT_TITLE:
             return None, None
