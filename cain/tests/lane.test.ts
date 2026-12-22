@@ -48,6 +48,7 @@ function rig(files = FIX, moved?: Files) {
       if (args[0] === "push") S.pushes.push(args.slice(1).filter((a) => !["--porcelain", "--no-verify", "--no-follow-tags", hub].includes(a)).join(" "));
       if (S.slow && args.at(-1)!.endsWith(":refs/heads/main")) { S.slow = false; S.late = args; await S.die(); }
       const r = S.fail && args.at(-1)!.includes(S.fail) ? { code: 1, out: "", err: "refused" } : run(link, args, o?.env);
+      if (args.includes("--absolute-git-dir")) r.out = r.out.replace(/^[A-Z]:/, "");   // a Windows laptop's path, as the Pi's would be
       if (n) await S.around(n, true);
       return r;
     },
