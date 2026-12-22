@@ -122,6 +122,10 @@ describe("privacy gate", () => {
     expect(hit("Patio furniture")).toEqual({ ok: true });          // word boundaries
     expect(hit("Project  Nightjar launch")).toMatchObject({ ok: false });
     expect(hit("mail dane@example.com")).toEqual({ ok: false, why: ["an email address"] });
+    // Long unbroken text around an address, and none: found and passed alike, without trying every start again.
+    const long = "x".repeat(50_000);
+    expect(hit(`${long}@example.com`)).toEqual({ ok: false, why: ["an email address"] });
+    expect(hit(long)).toMatchObject({ ok: true });
     expect(hit("call 555-867-5309")).toEqual({ ok: false, why: ["a phone number"] });
     expect(hit("card 4111 1111 1111 1111")).toEqual({ ok: false, why: ["an account or card number"] });
     expect(hit("ssn 123-45-6789")).toMatchObject({ ok: false });

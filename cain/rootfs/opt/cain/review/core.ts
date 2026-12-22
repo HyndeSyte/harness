@@ -191,7 +191,9 @@ export function digest(b: Brief): string {
 
 export type Terms = { entries: { line: number; re: RegExp }[] };
 const BUILT_IN: { what: string; re: RegExp }[] = [
-  { what: "an email address", re: /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i },
+  // One character before the @ is enough to say an address is there, and it finds the same texts as a run of them.
+  // A run ("+") is tried again from every character, so a long unbroken text took seconds (50,000 characters: 1.7 s a try).
+  { what: "an email address", re: /[A-Z0-9._%+-]@[A-Z0-9.-]+\.[A-Z]{2,}/i },
   { what: "a phone number", re: /(?<![\w-])(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?![\w-])/ },
   { what: "a phone number", re: /(?<![\w-])\+\d{1,3}[\s.-]?\d(?:[\s.-]?\d){6,13}(?![\w-])/ },
   { what: "an account or card number", re: /(?<![\d-])\d(?: ?\d){7,}(?![\d-])/ },
