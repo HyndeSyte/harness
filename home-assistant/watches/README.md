@@ -24,12 +24,14 @@ sensors of two Ping entries, for two public addresses run by two companies. Ping
 sensors off until they are switched on.
 
 Each push goes to the phone's notify entity (`notify.owner_phone`), which gives an error when the
-push does not go. But a notify entity that is missing or unavailable takes the push without an
-error and sends nothing. So before each push the watch looks at it, and when it is missing or
-unavailable it goes the other way: the older notify action of the Companion app
-(`notify.mobile_app_owner_phone`, put the house's own in `names.json` too) and a notification in
-Home Assistant. It notes a message as told only once the entity or that older action took it; a
-missing older action is an error, and the message is tried again.
+push does not go, and only a push it took counts as told. A notify entity that is missing or
+unavailable takes the push without an error and sends nothing, so before each push the watch
+looks at it. When it is missing or unavailable the push goes by the older notify action of the
+Companion app (`notify.mobile_app_owner_phone`, put the house's own in `names.json` too) as a best
+effort, at most once an hour for the same thing, since that action returns as if it went even
+when it did not. Nothing is noted as told then: the watch tries the entity again on its next run
+and tells it there once the entity is back. Nothing is ever shown in Home Assistant itself, where
+every user of the house would see it.
 
 Make these helpers first, by these names. A watch keeps what it has told in them, so that a
 restart neither repeats it nor loses it.
@@ -41,16 +43,18 @@ restart neither repeats it nor loses it.
 | text, left empty | App watch told (`input_text.app_watch_told`) | `app-watch.yaml` |
 
 If one is deleted later: the line watch goes silent, and the morning check says so that day and
-every day after (also when the timer is paused, or Line is bad is missing or stays unavailable);
-the morning check still looks once a day, says that its helper is gone, and leaves the backups
-alone. Without its helper the App watch tells a stop only in a one-minute window, 20 minutes
-after it stopped, so a push that fails in that minute is lost, and it never says "running again".
-The morning check names that missing helper every day.
+every day after (also when the timer is paused, or Line is bad is missing or has had no reading
+for an hour; a shorter gap is told as "no reading since" its time); the morning check still
+looks once a day, says that its helper is gone, and leaves the backups alone. Without its helper
+the App watch tells a stop only in a one-minute window, 20 minutes after it stopped, so a push
+that fails in that minute is lost, and it never says "running again". A Running sensor that is
+missing can't be reported at all while that helper is gone too, because the time it went missing
+can't be kept. The morning check names that missing helper every day.
 
 `app-watch.yaml` also needs each App's "Running" sensor. Home Assistant makes it switched off:
 open Settings, Devices & services, Home Assistant Supervisor, the App, its Running entity, the
 gear, and enable it. One left off is told as an App that can't be checked, 20 minutes after the
-watch is switched on.
+watch is switched on; for Cain's the message says to enable it.
 
 It can't speak when Home Assistant or the whole Pi is down (the outside check does), and it
 trusts "running": an App that runs but does nothing is for that App's own checks. One that keeps

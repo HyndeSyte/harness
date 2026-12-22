@@ -9,8 +9,9 @@ description: >-
   It looks every 10 minutes from 7:30 AM to 8 PM and stops once the day is done. A text helper
   holds how far the day has come: "2026-12-22 told", then "tried" (it started a backup), then
   "done". So a restart at 7:30 only makes it late, and a push the push service did not take,
-  which ends the run before that is noted, is tried again 10 minutes later. Not out by 8 PM,
-  it is looked at again the next morning, the weekly part too.
+  or one that could not go through the phone's notify entity, ends the run before that is
+  noted and is tried again 10 minutes later. Not out by 8 PM, it is looked at again the next
+  morning, the weekly part too.
 # parallel, because the backup action does not return until the backup ends: a run that hangs
 # there must not cost the next morning its checks.
 mode: parallel
@@ -33,6 +34,9 @@ variables:
   late: >-
     {{ backup_read and as_timestamp(states('sensor.last_good_backup'))
        < as_timestamp(today_at('19:30') - timedelta(days=1)) }}
+  # With the phone's notify entity missing or unavailable, the older action is used at most once
+  # an hour: on the runs at 7:30, 8:30 and so on.
+  older_due: "{{ ((now() - today_at('07:30')).total_seconds() / 60) % 60 < 10 }}"
 conditions:
   - condition: time
     after: "07:30:00"
@@ -68,9 +72,13 @@ actions:
                 {% endif %}
                 {# Every day: either one silences the line watch. Line is bad is unavailable while a
                    Ping reading is not a number; it is unknown only for its 6 minutes after a start. #}
-                {% if states['binary_sensor.line_is_bad'] is none or is_state('binary_sensor.line_is_bad', 'unavailable') %}
+                {% set line = states['binary_sensor.line_is_bad'] %}
+                {% if line is none or (line.state == 'unavailable' and now() - line.last_changed >= timedelta(hours=1)) %}
                   {% set say = say + ["The line watch can't work: Line is bad has no reading. "
                     ~ 'Ask Cain to repair it.'] %}
+                {% elif line.state == 'unavailable' %}
+                  {% set say = say + ['Line is bad has had no reading since '
+                    ~ as_local(line.last_changed).strftime('%-I:%M %p') ~ '.'] %}
                 {% endif %}
                 {% if not is_state('timer.line_told', ['idle', 'active']) %}
                   {% set say = say + ["The line watch can't work: its Line told timer is missing or paused. "
@@ -96,9 +104,10 @@ actions:
                 {{ say | join(' ') }}
           - if: "{{ found != '' }}"
             then:
-              # The notify entity, because it gives an error when the push did not go. Missing
-              # or unavailable, it would return with nothing sent: then the older action and a
-              # notification in Home Assistant (see line-watch.yaml).
+              # Told only through the notify entity, because it gives an error when the push did
+              # not go. Missing or unavailable, it would return with nothing sent: then the older
+              # action as a best effort, and the day is not noted, so the next run tries again
+              # (see line-watch.yaml).
               - if: "{{ states['notify.owner_phone'] is not none and not is_state('notify.owner_phone', 'unavailable') }}"
                 then:
                   - action: notify.send_message
@@ -108,15 +117,13 @@ actions:
                       title: The morning check found something
                       message: "{{ found }}"
                 else:
-                  - action: persistent_notification.create
-                    data:
-                      notification_id: morning_check
-                      title: The morning check found something
-                      message: "{{ found }}"
-                  - action: notify.mobile_app_owner_phone
-                    data:
-                      title: The morning check found something
-                      message: "{{ found }}"
+                  - if: "{{ older_due }}"
+                    then:
+                      - action: notify.mobile_app_owner_phone
+                        data:
+                          title: The morning check found something
+                          message: "{{ found }}"
+                  - stop: The phone's notify entity is missing or unavailable.
           - action: input_text.set_value
             target:
               entity_id: input_text.morning_check
@@ -177,15 +184,13 @@ actions:
                   title: "{{ title }}"
                   message: "{{ message }}"
             else:
-              - action: persistent_notification.create
-                data:
-                  notification_id: morning_check_backup
-                  title: "{{ title }}"
-                  message: "{{ message }}"
-              - action: notify.mobile_app_owner_phone
-                data:
-                  title: "{{ title }}"
-                  message: "{{ message }}"
+              - if: "{{ older_due }}"
+                then:
+                  - action: notify.mobile_app_owner_phone
+                    data:
+                      title: "{{ title }}"
+                      message: "{{ message }}"
+              - stop: The phone's notify entity is missing or unavailable.
       - action: input_text.set_value
         target:
           entity_id: input_text.morning_check

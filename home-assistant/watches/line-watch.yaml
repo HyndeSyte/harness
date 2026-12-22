@@ -3,13 +3,20 @@ description: >-
   Tells the owner's phone when both test addresses have been losing packets for 15 minutes,
   then keeps quiet while a 12-hour timer helper runs. 30 good minutes stop the timer, so a new
   fault is told. The timer needs its Restore box ticked: then a Home Assistant restart during
-  a long fault doesn't tell him again. A push the push service did not take ends the run
-  before the timer starts, and the next try is 5 minutes later.
+  a long fault doesn't tell him again. A push the push service did not take, or one that could
+  not go through the phone's notify entity, ends the run before the timer starts, and the next
+  try is 5 minutes later.
 mode: single
 max_exceeded: silent
 triggers:
   - trigger: time_pattern
     minutes: "/5"
+variables:
+  # The runs that may use the older action: the first one told, then one an hour (runs are 5
+  # minutes apart, and the first comes 15 to 20 minutes after Line is bad went on).
+  older_due: >-
+    {% set s = states['binary_sensor.line_is_bad'] %}
+    {{ s is not none and ((now() - s.last_changed).total_seconds() / 60 - 15) % 60 < 5 }}
 conditions:
   - condition: or
     conditions:
@@ -40,11 +47,11 @@ actions:
       - variables:
           title: Home internet is bad
           message: Home internet has been dropping packets for 15 minutes. Restart the router.
-      # The notify entity on purpose: it gives an error when the push did not go. The older
-      # notify action only logs one and goes on, which would start the timer with nothing told.
-      # But a missing or unavailable entity returns with nothing sent and no error, so then it
-      # goes by the older action (named in names.json) and a notification in Home Assistant;
-      # a missing older action is an error, and the timer waits for a push that went.
+      # Told only through the notify entity: it gives an error when the push did not go. The
+      # older notify action only logs one and goes on, and a missing or unavailable entity returns
+      # with nothing sent. So with the entity missing or unavailable the older action (named in
+      # names.json) gets it as a best effort, once an hour at most, and the timer waits: the next
+      # run tries the entity again.
       - if: "{{ states['notify.owner_phone'] is not none and not is_state('notify.owner_phone', 'unavailable') }}"
         then:
           - action: notify.send_message
@@ -53,21 +60,18 @@ actions:
             data:
               title: "{{ title }}"
               message: "{{ message }}"
+          - action: timer.start
+            target:
+              entity_id: timer.line_told
+            data:
+              duration: "12:00:00"
         else:
-          - action: persistent_notification.create
-            data:
-              notification_id: line_watch
-              title: "{{ title }}"
-              message: "{{ message }}"
-          - action: notify.mobile_app_owner_phone
-            data:
-              title: "{{ title }}"
-              message: "{{ message }}"
-      - action: timer.start
-        target:
-          entity_id: timer.line_told
-        data:
-          duration: "12:00:00"
+          - if: "{{ older_due }}"
+            then:
+              - action: notify.mobile_app_owner_phone
+                data:
+                  title: "{{ title }}"
+                  message: "{{ message }}"
     else:
       - action: timer.cancel
         target:

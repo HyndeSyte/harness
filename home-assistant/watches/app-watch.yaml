@@ -6,8 +6,9 @@ description: >-
   start and stop at once, but one that gets lost is put right only by the reading Home
   Assistant fetches every 15 minutes, and that is also how long one missed fetch blanks them.
   What he was told is kept in a text helper, so a Home Assistant restart neither repeats a
-  message nor loses the "running again" line. A push the push service did not take ends the
-  run before that is noted, and the next try is a minute later.
+  message nor loses the "running again" line. A push the push service did not take, or one that
+  could not go through the phone's notify entity, is not noted, and the next try is a minute
+  later.
 mode: single
 max_exceeded: silent
 triggers:
@@ -21,11 +22,15 @@ variables:
   # told: what the helper should say next. "Cain": told stopped. "Cain?": told no reading.
   # "Cain!1766400000": its sensor went missing at that time (seconds) and he has not been told;
   # that time is kept while the sensor is missing, unknown or unavailable, until it reads again.
-  # off, blind and back: the names to speak of now.
+  # keep: what the helper should say next when the push can't go through the phone's notify
+  # entity: what is spoken now stays untold, and is tried again the next minute.
+  # off, blind and back: the names to speak of now. missing: those of them whose sensor is gone.
+  # older: one of them is in its first minute, or a whole hour after it, for the older action.
   # With the helper gone nothing is remembered: then each stop is told in one minute only, and
-  # "running again" never. The morning check names a missing helper every day.
+  # "running again" never, and a missing Running sensor can't be reported at all, since the time
+  # it went missing can't be kept. The morning check names a missing helper every day.
   news: >-
-    {% set r = namespace(told=[], off=[], blind=[], back=[]) %}
+    {% set r = namespace(told=[], keep=[], off=[], blind=[], back=[], missing=[], older=false) %}
     {% set memory = states['input_text.app_watch_told'] %}
     {% set gone = memory is none or memory.state == 'unavailable' %}
     {% set before = '' if gone or memory.state == 'unknown' else memory.state %}
@@ -41,23 +46,36 @@ variables:
       {% set minutes = (now().timestamp() - (first or as_timestamp(s.last_changed))) / 60 %}
       {% set limit = 30 if state == 'off' and is_state_attr(a.updater, 'in_progress', true) else 20 %}
       {% set due = minutes >= limit and (not gone or minutes < limit + 1) %}
+      {% set mine = items | select('match', a.name ~ '([?]|![0-9]*)?$') | list %}
+      {% set speak, had = true, r.told | count %}
       {% if state == 'off' and known != a.name and due %}
         {% set r.off = r.off + [a.name] %}
         {% set r.told = r.told + [a.name] %}
       {% elif blind and due and (known == a.name ~ '!' or (not known and s is not none)) %}
         {% set r.blind = r.blind + [a.name] %}
+        {% set r.missing = r.missing + ([a.name] if s is none else []) %}
         {% set r.told = r.told + [a.name ~ '?'] %}
       {% elif state == 'on' and known in (a.name, a.name ~ '?') and due %}
         {% set r.back = r.back + [a.name] %}
-      {% elif (s is none and not known) or (blind and known == a.name ~ '!') %}
-        {% set r.told = r.told + [a.name ~ '!' ~ first] %}
-      {% elif known and known != a.name ~ '!' %}
-        {% set r.told = r.told + [known] %}
+      {% else %}
+        {% set speak = false %}
+        {% if (s is none and not known) or (blind and known == a.name ~ '!') %}
+          {% set r.told = r.told + [a.name ~ '!' ~ first] %}
+        {% elif known and known != a.name ~ '!' %}
+          {% set r.told = r.told + [known] %}
+        {% endif %}
+      {% endif %}
+      {% if speak %}
+        {% set r.keep = r.keep + mine %}
+        {% set r.older = r.older or (minutes - limit) % 60 < 1 %}
+      {% else %}
+        {% set r.keep = r.keep + r.told[had:] %}
       {% endif %}
     {% endfor %}
-    {{ {'told': r.told | join(','), 'off': r.off, 'blind': r.blind, 'back': r.back,
+    {{ {'told': r.told | join(','), 'keep': r.keep | join(','), 'off': r.off, 'blind': r.blind,
+        'back': r.back, 'missing': r.missing, 'older': r.older,
         'speak': (r.off + r.blind + r.back) | count > 0,
-        'note': not gone and r.told | join(',') != before} }}
+        'note': not gone and r.told | join(',') != before, 'gone': gone, 'before': before} }}
 conditions:
   - condition: template
     value_template: "{{ news.speak or news.note }}"
@@ -76,15 +94,18 @@ actions:
             Settings, Apps, {{ news.off | join(' and ') }} and tap Start.{% endif %}
             {%- if news.blind %} Home Assistant can't tell if {{ news.blind | join(' and ') }}
             {{- ' is' if news.blind | count == 1 else ' are' }} running.
-            {%- if 'Cain' in news.blind %} Open Settings, Apps, Cain and tap Restart. If it still
+            {%- if 'Cain' in news.missing %} Its Running sensor is missing: open Settings, Devices &
+            services, Home Assistant Supervisor, Cain, its Running entity, the gear, and enable it.
+            {%- elif 'Cain' in news.blind %} Open Settings, Apps, Cain and tap Restart. If it still
             can't be checked, restart Home Assistant.
             {%- else %} Ask Cain to look. If he doesn't answer, restart Home Assistant.{% endif %}
             {%- endif %}
             {%- if news.back %} {{ news.back | join(' and ') }}
             {{- ' is' if news.back | count == 1 else ' are' }} running again.{% endif %}
-      # The notify entity, because it gives an error when the push did not go. Missing or
-      # unavailable, it would return with nothing sent: then the older action and a notification
-      # in Home Assistant (see line-watch.yaml).
+      # Told only through the notify entity, because it gives an error when the push did not
+      # go. Missing or unavailable, it would return with nothing sent: then what is spoken stays
+      # untold in the helper, the older action gets it as a best effort once an hour at most,
+      # and the next minute tries the entity again (see line-watch.yaml).
       - if: "{{ states['notify.owner_phone'] is not none and not is_state('notify.owner_phone', 'unavailable') }}"
         then:
           - action: notify.send_message
@@ -94,15 +115,21 @@ actions:
               title: "{{ title }}"
               message: "{{ message }}"
         else:
-          - action: persistent_notification.create
-            data:
-              notification_id: app_watch
-              title: "{{ title }}"
-              message: "{{ message }}"
-          - action: notify.mobile_app_owner_phone
-            data:
-              title: "{{ title }}"
-              message: "{{ message }}"
+          - if: "{{ not news.gone and news.keep != news.before }}"
+            then:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.app_watch_told
+                data:
+                  value: "{{ news.keep }}"
+              - action: homeassistant.save_persistent_states
+          - if: "{{ news.older }}"
+            then:
+              - action: notify.mobile_app_owner_phone
+                data:
+                  title: "{{ title }}"
+                  message: "{{ message }}"
+          - stop: The phone's notify entity is missing or unavailable.
   - action: input_text.set_value
     target:
       entity_id: input_text.app_watch_told
