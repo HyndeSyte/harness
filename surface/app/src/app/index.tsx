@@ -7,7 +7,7 @@ import { Screen } from "../components/Screen";
 import { FontScale } from "../components/Text";
 import { useBoard } from "../data";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, homeLayout, liveAsks, motionSummary, needCount, needsYou, nextFromCain, overdueKnown, overdueLine, overdueOldest, stateLine } from "../model";
+import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, homeLayout, liveAsks, motionSummary, needCount, needsYou, nextFromCain, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine } from "../model";
 import { useSheet } from "../sheet";
 import { contentWidth } from "../theme";
 import { longDate } from "../time";
@@ -85,6 +85,9 @@ export default function Home() {
             ) : (
               <Empty testID="empty-motion">Nothing is moving right now.</Empty>
             )}
+            <View style={styles.under}>
+              <LinkRow title="Roadmap" line={roadmapLine(board, state.now)} label={`Roadmap. ${roadmapLine(board, state.now)}`} onPress={() => router.push("/roadmap")} testID="roadmap-row" />
+            </View>
             {overdueKnown(board) ? (
               <View style={styles.under}>
                 {oldest ? (
