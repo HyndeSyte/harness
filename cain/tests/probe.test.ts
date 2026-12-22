@@ -456,6 +456,18 @@ describe("the sign-in alarm tells the truth", () => {
     let n = 0;
     expect((await passes(4, true, { signin: () => n++ ? at("ok", T + 40 * day)() : at("unread")() })).notices).toEqual([]);
   }, 30_000);
+  test("told it can't be read, and still can't when the old end passes: not told again; once it reads, that is taken back", async () => {
+    let k: SigninKept = { day: "2026-11-19", end: T + 3 * day, told: 30, at: T + 3 * day }; const seen: string[] = [];
+    for (let i = 0; i < 30; i++) { const j = signinJudge(k, i < 28 ? at("unread", null, "x")() : at("ok", T + 60 * day)(), T + i * day / 3, TZ); k = j.k; if (j.clear) seen.push(`${i} clear`); if (j.tell) seen.push(`${i} ${j.tell[0]}`); }
+    expect(seen).toEqual(["2 signin-unread", "28 clear"]);
+  });
+  test("a renewal seen at an open check, after the day's look, takes the warning back at once", async () => {
+    let end = T + 5 * day;
+    const over = { signin: () => at("ok", end)() }, a = await passes(2, true, over);
+    expect(a.notices.map((n) => n[1])).toEqual(["signin-ends"]);
+    end = T + 30 * day;
+    expect((await passes(3, false, over, a.dir, T + 900)).notices).toEqual([["clear", "signinend"]]);
+  });
   test("the App reads the file as his user, and only while he hasn't answered or once a day", async () => {
     expect(src("rootfs/opt/cain/probe/main.ts")).toContain("/opt/cain/as-cain bun /opt/cain/c1/signin-facts.ts state");
     let looks = 0;

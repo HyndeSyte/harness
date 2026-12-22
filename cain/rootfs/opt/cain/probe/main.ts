@@ -462,7 +462,8 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   } else if (result.status === "ok" && had) {
     if (d.notice("clear", "probe") <= 1) io.rm(p.alarmed);
   }
-  if (daily && file) signinDaily(d, io, kept, file);
+  // Seen at an open check, a later end is taken at once too, so a warning still waiting to be sent is taken back.
+  if (file && (daily || (file.end ?? 0) > (kept.end ?? Infinity) + 86400)) signinDaily(d, io, kept, file);
   return result;
 }
 

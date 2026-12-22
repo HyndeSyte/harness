@@ -317,8 +317,10 @@ export function signinEnds(end: number, tz: string): string {
 }
 export function signinJudge(k: SigninKept, f: SigninFile, now: number, tz: string): { k: SigninKept; tell?: [string, string]; clear?: true } {
   const day = dayIn(now, tz);
-  if (f.state === "out" || (f.end ?? k.end ?? Infinity) <= now)
-    return { k: { day, told: SIGNIN_STAGES.at(-1) }, ...(k.end !== undefined || k.unread ? { clear: true as const } : {}) };
+  if (f.state === "out" || (f.end ?? k.end ?? Infinity) <= now) {
+    const blind = k.unread && f.state !== "out" && f.end === null;    // told it can't be read, and it still can't: that stands
+    return { k: { day, told: SIGNIN_STAGES.at(-1), ...(blind ? { unread: true as const } : {}) }, ...(!blind && (k.end !== undefined || k.unread) ? { clear: true as const } : {}) };
+  }
   if (f.state !== "ok" || f.end === null) {
     const misses = (k.misses ?? 0) + 1;
     if (misses < SIGNIN_MISSES) return { k: { ...k, misses } };       // no day kept: looked at again next pass
