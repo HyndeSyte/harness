@@ -46,7 +46,7 @@ function world() {
     return routes(req, new URL(req.url), "cain", await req.text());
   } });
   const post = (l: any, w: string) => postHold(l, w, { url: `http://127.0.0.1:${server.port}`, key: "cain-key", kind: "build" });
-  const holds = keeperHolds({ P9: { holder: "cain", branches: ["claude/x"], job: "a" } });
+  const holds = keeperHolds({ P9: { holder: "cain", branches: ["claude/x"] } });
   const env = { stop: { stopped: false, at: null } };
   // The hook's own reading, from the same files: it only words a refusal; the link decides ordinary runs.
   const own = (label: any) => guardDecide(label, { plan: reader(), seats: [], floor: 25 }, new Date());

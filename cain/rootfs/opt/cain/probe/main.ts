@@ -60,6 +60,7 @@ import { dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
 import { latePass } from "./late";
+import { capPaths } from "../capfiles";
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
@@ -1078,12 +1079,14 @@ function noticeCall(p: Paths) {
   };
 }
 
-// Jobs that didn't finish (late.ts): the record keeper's own file, its copy of the record, and the PC job queue's.
+// Jobs that didn't finish (late.ts): the record keeper's own file, its copy of the record, the PC
+// job queue's, and the usage guard's log and start counts.
 export function lateJobs(p: Paths, tz: string, now = Date.now(), notice: Notice = noticeCall(p)): void {
-  const kept = join(p.dir, "late-jobs.json"), record = env.RECORD_DIR ?? "/data/record", queue = join(env.PC_JOBS_DIR ?? "/data/pc-jobs", "jobs");
+  const files = capPaths(), kept = join(p.dir, "late-jobs.json"), record = env.RECORD_DIR ?? "/data/record", queue = join(env.PC_JOBS_DIR ?? "/data/pc-jobs", "jobs");
   latePass({ now, tz, log, kept: () => text(kept), keep: (t) => writeWhole(kept, t), say: (t) => notice("say", t) === 0,
-    read: (f) => text(f === "holds" ? env.RECORD_HOLDS ?? "/data/record-holds.json" : join(record, f)),
-    jobs: () => { try { return readdirSync(queue).filter((n) => n.endsWith(".json")).map((n) => text(join(queue, n)) ?? ""); } catch { return []; } } });
+    read: (f) => f === "guard" ? `${text(`${files.guardLog}.1`) ?? ""}\n${text(files.guardLog) ?? ""}`
+      : text(f === "holds" ? env.RECORD_HOLDS ?? "/data/record-holds.json" : f === "starts" ? files.otherStarts : join(record, f)),
+    jobs: () => { try { return readdirSync(queue).filter((n) => n.endsWith(".json")).map((n) => text(join(queue, n))); } catch (e: any) { return e?.code === "ENOENT" ? "missing" : [null]; } } });
 }
 
 async function pingOnce(raw: string | undefined): Promise<boolean> {

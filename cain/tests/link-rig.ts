@@ -32,7 +32,7 @@ export function pendingWith(open: string[], done: string[]): string {
 export function keeperHolds(holds: Record<string, { holder: string; branches?: string[]; job?: string }>): string {
   const full: Record<string, unknown> = {};
   for (const [k, h] of Object.entries(holds))
-    full[k] = { for: "his chat", branches: [], taken: "2026-11-11T12:00:00.000Z", renewed: "2026-11-11T12:00:00.000Z", ...h };
+    full[k] = { for: "his chat", branches: [], taken: "2026-11-11T12:00:00.000Z", renewed: "2026-11-11T12:00:00.000Z", ...(h.holder === "cain" && h.branches?.length ? { job: "a" } : {}), ...h };
   return JSON.stringify({ holds: full, waiting: [], downtime: [] });
 }
 

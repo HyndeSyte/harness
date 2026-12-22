@@ -119,7 +119,7 @@ describe("the hook lets one Ship run through per token", () => {
     const stopped = await decideAll(call, keeperHolds({}), { ...ENV, stop: { stopped: true, at: NOW } }, () => ({ ok: true }), async () => ({ logged: true }), pass);
     expect(stopped).not.toBe("");
     const build = { tool_name: "RemoteTrigger", tool_input: { action: "run", trigger_id: "trig_015FTxexzFDZyjYjzw39bPv8", body: { text: "Branch: claude/x\nLabel: core" } } };
-    await decideAll(build, keeperHolds({ P1: { holder: "cain", branches: ["claude/x"], job: "a" } }), ENV, () => ({ ok: true }), async () => ({ logged: true }), pass);
+    await decideAll(build, keeperHolds({ P1: { holder: "cain", branches: ["claude/x"] } }), ENV, () => ({ ok: true }), async () => ({ logged: true }), pass);
     expect(asked).toBe(0);
   });
   test("a link that doesn't answer refuses the run", async () => {
