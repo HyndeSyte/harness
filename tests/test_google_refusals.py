@@ -30,7 +30,7 @@ SHARE, BUSY, GONE_OFF = says("requiredAccessLevel"), says("userRateLimitExceeded
 @pytest.mark.parametrize("r, words", [
     (BUSY, LIMIT), (says("quotaExceeded"), LIMIT), (says(status=429), LIMIT),
     (says("forbidden", "RATE_LIMIT_EXCEEDED"), LIMIT), (GONE_OFF, OFF), (says("forbidden", "SERVICE_DISABLED"), OFF),
-    (SHARE, READ_ONLY), (says("forbidden"), READ_ONLY), (says("forbiddenForNonOrganizer"), ORGANIZER),
+    (SHARE, READ_ONLY), (says("forbidden"), AWAY), (says("forbiddenForNonOrganizer"), ORGANIZER),
     (says("forbidden", "NEW_REASON"), AWAY), (says(), AWAY)])
 def test_a_refusal_is_read_from_its_code_never_its_text(clock, r, words):
     assert google_cal.refusal(r)[1] == words
@@ -70,6 +70,14 @@ def test_a_limit_holds_every_write_longer_each_time(clock, caplog):
     assert c.look(GMAIL, "a")[0] == "gone" and c.holding()
     clock.advance(minutes=5)
     assert c.drop(GMAIL, "a", None).status == 404 and c.holding() == ""
+
+
+def test_a_refusal_after_a_limit_is_over_takes_the_limits_place(clock):
+    c = client(clock, BUSY)
+    assert c.drop(GMAIL, "a", None).why == LIMIT == c.holding()
+    clock.advance(minutes=5)
+    c.fake.r = says("forbiddenForNonOrganizer")
+    assert c.drop(GMAIL, "a", None).why == ORGANIZER and c.holding() == ""
 
 
 @pytest.mark.parametrize("r", [SHARE, says("forbiddenForNonOrganizer")])

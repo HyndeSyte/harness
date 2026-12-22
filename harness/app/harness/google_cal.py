@@ -359,7 +359,7 @@ def refusal(r) -> tuple[str, str] | None:
         return "limit", LIMIT
     if OFF_CODES.intersection(codes):
         return "off", OFF
-    if codes and SHARE_CODES.issuperset(codes):
+    if "requiredAccessLevel" in codes and SHARE_CODES.issuperset(codes):      # "forbidden" alone says nothing of sharing
         return "denied", READ_ONLY
     return "refused", ORGANIZER if "forbiddenForNonOrganizer" in codes else AWAY
 
@@ -502,6 +502,9 @@ class GoogleCalendar:
                     c for c in _codes(r) if re.fullmatch(r"\w{1,64}", c)) or "no reason code")
             self._refused[what] = HttpResponse(r.status, {"held": "1"}, r.body)
             self._waits.failed(what, now)
+            if not every:                # it got past the limit, so that no longer says why
+                self._refused.pop(reads, None)
+                self._waits.over(reads)
         elif r.status < 500:
             for what in (reads, one):
                 self._refused.pop(what, None)
