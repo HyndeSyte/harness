@@ -168,11 +168,12 @@ export function verify(raw: unknown, publicKeys: string): boolean {
 }
 
 const str = (v: unknown): v is string => typeof v === "string";
-// A time a row needs to be drawn: any text Date.parse reads, the rule rows have always been kept by. The
-// stricter check (shared/instant.ts: an offset, a real date and clock) is the In motion proof's, not this
-// one's. An item's last move is not needed to draw it: whatever it says, the item stays on the board, and one
-// that can't be read is can't be checked (model.ts, proofOf), never dropped and counted as hidden. A waiting
-// row's posted time is held to this looser rule too: the stricter one would hide an ask he used to see.
+// A time that can be drawn: any text Date.parse reads, the rule rows have always been kept by. The stricter
+// check (shared/instant.ts: an offset, a real date and clock) is the In motion proof's, not this one's. None of
+// an item's times is needed to draw it, so none ever drops it: a last move that can't be read is can't be checked
+// (model.ts, proofOf); an asked day that can't be read is none, so the item's time on the list says its age; and
+// with that unreadable too it shows with no age. A waiting row's posted time is held to this looser rule too: the
+// stricter one would hide an ask he used to see.
 const isTime = (v: unknown): v is string => str(v) && !Number.isNaN(Date.parse(v));
 const MOVE_ORDER: Record<Move, number> = { you: 0, cain: 1, queued: 2, parked: 3 };
 
@@ -198,8 +199,7 @@ export function toBoard(raw: {
     const r = (it && typeof it === "object" ? it : {}) as Record<string, unknown>;
     if (
       !str(r.id) || !str(r.title) || !r.title.trim() || !str(r.status) || !str(r.done) ||
-      (r.waits !== null && !str(r.waits)) || (r.asked !== null && !isTime(r.asked)) ||
-      !isTime(r.since)
+      (r.waits !== null && !str(r.waits))
     ) {
       dropped++;
       continue;
@@ -212,8 +212,8 @@ export function toBoard(raw: {
       waits: (r.waits as string | null) || null,
       done: r.done,
       move: (MOVES as readonly unknown[]).includes(r.move) ? (r.move as Move) : "queued",
-      asked: (r.asked as string | null) ?? null,
-      since: r.since,
+      asked: isTime(r.asked) ? r.asked : null,
+      since: isTime(r.since) ? r.since : "",
       last_moved: str(r.last_moved) ? r.last_moved : "",
       fresh: r.fresh !== false,
     });
