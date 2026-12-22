@@ -29,7 +29,7 @@ export const RULES: Rules = {
 };
 export const WINDOW_DAYS = 30; // at most what the service surely stores (spansOf)
 export const JOIN_MS = 10 * MIN; // down times less than this apart are one outage
-export const SHORTEST_MS = 10 * MIN; // a shorter outage is not counted
+export const SHORTEST_MS = 10 * MIN; // an outage counts when some stretch of it, unbroken, is this long
 const SKEW_MS = MIN; // how far the service's clock may be ahead
 
 export type Outages = { v: 1; state: "off" | "unknown" } | { v: 1; state: "counted"; days: number; count: number; open: boolean };
@@ -141,16 +141,22 @@ function spansOf(check: Check, answer: unknown, from: number, since: number, now
 // The count, from each check and the service's answer with its changes.
 export function countOutages(from: number, checks: [Check, unknown][], now: number): Outages {
   const since = Math.max(from, now - WINDOW_DAYS * DAY);
-  const outages: Span[] = [];
+  // "run" is the unbroken stretch being read, "long" whether the outage has had one of SHORTEST_MS: two short
+  // pauses near each other are one outage, but never one that counts.
+  const outages: (Span & { run: number; long: boolean })[] = [];
   for (const s of checks.flatMap(([c, changes]) => spansOf(c, changes, from, since, now)).sort((a, b) => a.start - b.start)) {
     const last = outages.at(-1);
     if (last && s.start - last.end < JOIN_MS) {
+      if (s.start > last.end) last.run = s.start;
       last.end = Math.max(last.end, s.end);
+      last.long ||= last.end - last.run >= SHORTEST_MS;
       last.open ||= s.open;
-    } else outages.push(s);
+    } else outages.push({ ...s, run: s.start, long: s.end - s.start >= SHORTEST_MS });
   }
   // An outage that began before the 30 days and reached into them counts, whole: home was down in them. One
-  // that began before counting did is refused above, since it began under other rules.
-  const counted = outages.filter((s) => s.end - s.start >= SHORTEST_MS && s.end > since);
+  // that began before counting did is refused, since it began under other rules: above when one check shows
+  // it, here when the other check's down time carried it on.
+  const counted = outages.filter((s) => s.long && s.end > since);
+  if (counted.some((s) => s.start === -Infinity)) refuse("history");
   return { v: 1, state: "counted", days: Math.floor((now - since) / DAY), count: counted.length, open: counted.some((s) => s.open) };
 }

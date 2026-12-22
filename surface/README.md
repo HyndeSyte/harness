@@ -1377,9 +1377,10 @@ nothing of it. It answers `{"v":1,"state":"off"}`, `{"v":1,"state":"unknown"}` o
 - **Off** while `COUNT_FROM` is blank or the Worker has no `OUTAGES_READ_KEY`.
 - **What it reads:** the list of checks, then the stored changes of two: `app` (pinged while the App runs)
   and `parts` (pinged while the assistant answers). A good answer is kept in memory 5 minutes, an unknown one 1.
-- **What counts:** down times of either check that overlap or sit under 10 minutes apart are one outage; one
-  under 10 minutes in all is dropped. So several short stops close together can add up to one outage. A
-  planned stop of 10 minutes or more counts too.
+- **What counts:** down times of either check that overlap or sit under 10 minutes apart are one outage, and
+  it counts when some stretch of it lasted 10 minutes without a break. So short stops close together never add
+  up to one. The service doesn't tell a pause from a stop, so the number is of times nothing was heard from
+  home for that long, whatever the reason: a planned stop of 10 minutes or more counts too.
 - **Unknown, never a lower number**, when anything isn't exactly as expected. The Worker then logs
   `outages: not counted: <word>`: `setup` (a value missing in the file), `read` (no 200 within 5 seconds),
   `shape` (an answer it can't read), `key` (the key can write), `names` (a check missing, or two of one name),

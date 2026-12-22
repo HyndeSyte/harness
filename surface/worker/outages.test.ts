@@ -82,6 +82,14 @@ describe("counting", () => {
     expect([count({ app: pair(9) }), count({ app: pair(11) })]).toEqual([counted(1), counted(2)]);
     for (const [mins, n] of [[1, 0], [9, 0], [10, 1], [12, 1]]) expect([mins, count({ app: [...out(DAY, mins), up(OLD)] })]).toEqual([mins, counted(n)]);
   });
+  test("short stops near each other never add up to one that counts; one long stretch among them does", () => {
+    // Two pauses of 4 minutes, 3 apart: 11 minutes from end to end, and home was heard from all along.
+    expect(count({ app: [...out(DAY - 7 * MIN, 4), ...out(DAY, 4), up(OLD)] })).toEqual(counted(0));
+    expect(count({ app: [...out(DAY, 4), up(OLD)], parts: [...out(DAY - 7 * MIN, 4), up(OLD)] })).toEqual(counted(0));
+    expect(count({ app: [...out(DAY - 7 * MIN, 12), ...out(DAY, 4), up(OLD)] })).toEqual(counted(1));
+    // One check takes over from the other without a break: 6 and 6 minutes, 11 in one stretch.
+    expect(count({ app: [...out(DAY, 6), up(OLD)], parts: [...out(DAY - 5 * MIN, 6), up(OLD)] })).toEqual(counted(1));
+  });
   test("a long outage in one check covers short ones inside it", () => {
     expect(count({ app: [...out(DAY, 300), up(OLD)], parts: [...out(DAY - 200 * MIN, 20), ...out(DAY - 30 * MIN, 20), up(OLD)] })).toEqual(counted(1));
   });
@@ -125,6 +133,9 @@ describe("counting", () => {
     const old: Rules = { ...EXAMPLE, from: iso(NOW - 200 * DAY) };
     expect(count({ app: [...out(DAY, 60), up(OLD)] }, old)).toEqual(counted(1));
     expect(count({ app: [...out(DAY, 60), up(NOW - 20 * DAY)] }, old)).toBe("history");
+    // Over a minute before the window, but the other check carried it on into it.
+    const edge = 30 * DAY + MIN;
+    expect(count({ app: [up(NOW - edge)], parts: [...out(edge - MIN, 30), up(OLD)] }, old)).toBe("history");
   });
 });
 
