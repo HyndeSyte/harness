@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.30.0
+
+- **The Family copy moves with your event.** When you ask to move or take off an event on your Gmail calendar, a copy you had asked Harness to put on Family now moves or comes off in the same change, and the undo puts both back. That holds only when there is one clear match on Family: the same title (or your name and the title), at exactly the same start and end.
+- **If a copy stays behind, you're told why.** When it could be more than one event, is at another time, repeats, or wasn't added by Harness, or when Family couldn't be read, nothing on Family changes and the answer says so.
+- **A copy left behind isn't forgotten.** If Gmail changed and Family didn't, you hear it right away. Later changes to that event keep saying its copy may still be at an earlier time, until it's back in step or gone. Harness never moves such a copy by itself: ask, and it moves.
+
 ## 0.29.0
 
 - **Nothing you'll notice.** Harness now says which version and build it is running, with a few counts (messages not sent yet, messages given up on, requests queued, errors), so the Keeper App can read them. Numbers only: no message, name or address is in it. Keeper only reads and logs them for now.

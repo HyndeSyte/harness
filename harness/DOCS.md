@@ -354,6 +354,10 @@ straight away when it's clear, with one receipt and an *Undo* button: "Moved PT 
   under it, and a match only on the calendar you didn't name is asked too.
 - **Copies follow.** Moving or taking off a Gmail event moves or takes off the Family copy this
   add-on keeps of it, in the same change, and Undo puts both back.
+  A copy you asked it to put on Family goes along too, when one event there has
+  the same title (or your name and the title) at the same start and end. Any doubt, or a repeating event, and
+  Family is left alone and the answer says why. A copy an earlier change left behind is said each time, and never
+  moved by itself.
 - **Its own blocks are found where they are.** A school drop-off or pickup, a drive or a
   "Busy (...)" block is on your Gmail calendar, whichever calendar you name.
 - **Every part, or what failed.** When one part can't be done, the others still are, and the
