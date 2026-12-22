@@ -836,6 +836,18 @@ def test_a_yearly_family_event_with_no_month_is_followed_and_named_once(w, monke
     assert w.e.digest_line() == "" and w.ic.events[path][1] == changed
 
 
+def test_each_such_event_in_one_file_is_named(w):
+    path, day = FAMILY_PATH + "y1.ics", at(TOMORROW, 10)
+    first, second = _yearly_ics(day, "Car papers"), _yearly_ics(day, "Boiler check").replace("UID:y1", "UID:y2")
+    event = second[second.index("BEGIN:VEVENT"):second.index("END:VCALENDAR")]
+    w.ic.seed(path, first)
+    settle(w)
+    assert "Car papers" in w.e.digest_line() and "Boiler check" not in w.e.digest_line()
+    w.ic.seed(path, first.replace("END:VCALENDAR", event + "END:VCALENDAR"))
+    settle(w)
+    assert [w.e.digest_line().count(x) for x in ("Car papers", "Boiler check")] == [1, 1]
+
+
 def test_the_daily_summary_carries_the_syncs_line(ledger, tmp_path, clock, monkeypatch):
     from types import SimpleNamespace
     from harness import daily

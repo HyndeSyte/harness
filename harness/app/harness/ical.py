@@ -9,8 +9,6 @@ Anything else that would decide whether an event happens in the window
 (another RRULE part, RDATE, a time zone zoneinfo doesn't know) is not
 guessed at: the event is counted as unread and the digest says so. An
 agenda that silently drops a meeting is worse than one that admits a gap.
-One such rule, on Family only, is read as far as every reading of it agrees,
-and he's told so once (month_unnamed).
 """
 from __future__ import annotations
 
@@ -82,7 +80,8 @@ class Window:
     # Of those, the ones whose repeat rule ends (UNTIL or COUNT): a series that can stop, so the
     # old half of a "this and following" split (family_gmail.py).
     bounded: set = field(default_factory=set)
-    # The title and first day of each series read in its start's month only (month_unnamed).
+    # The UID, title and first day (by its own clock, as its rule is read) of each series read in its start's month
+    # only (month_unnamed).
     month_open: list = field(default_factory=list)
 
 
@@ -625,8 +624,8 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
                 out.bounded.add(uid)
             if month_unnamed(rule) and _maybe_relevant(ev, ev.first("RRULE"), start, end, default, local):
                 title = unescape(ev.first("SUMMARY").value) if ev.first("SUMMARY") else ""
-                out.month_open.append((" ".join(title.split())[:MAX_SUMMARY] or "(no title)",
-                                       s0.astimezone(local).date() if isinstance(s0, datetime) else s0))
+                out.month_open.append((uid, " ".join(title.split())[:MAX_SUMMARY] or "(no title)",
+                                       s0.date() if isinstance(s0, datetime) else s0))
         except Unreadable as exc:
             if _maybe_relevant(ev, ev.first("RRULE"), start, end, default, local):
                 out.unreadable += 1
