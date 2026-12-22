@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ACTIONS_APP, drillRelease, land, onlyMain, type MergeDeps } from "../rootfs/opt/cain/link/merge";
-import { DRILL_PROBE, stamp, StampRefusal, stampMessage, stampTrailers, type Tree } from "../rootfs/opt/cain/link/release";
+import { DRILL_PROBE, noteRule, stamp, StampRefusal, stampMessage, stampTrailers, type Tree } from "../rootfs/opt/cain/link/release";
 
 const VECTORS = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "tests", "fixtures", "stamp-vectors.json"), "utf8"));
 const treeOf = (files: Record<string, string | null>): Tree => ({
@@ -26,6 +26,16 @@ describe("the stamp", () => {
       t.entries.set(p, "120000 blob x");
       expect(await stamp(t).catch((e) => e)).toBeInstanceOf(StampRefusal);
     }
+  });
+  test("a version that changes on a line that doesn't say so is a version change; an executable Dockerfile is only read", async () => {
+    const cfg = (v: string) => `name: cain\ndescription: "its version"\n"\\x76ersion": "${v}"\n`;
+    const main = treeOf({ ...VECTORS.base, "cain/config.yaml": cfg("0.31.4") }), note = "bump: patch\n- x\n";
+    const after = (v: string) => { const t = treeOf({ ...VECTORS.base, "cain/config.yaml": cfg(v), "changes/cain/fix.md": note }); t.entries.set("cain/config.yaml", `100644 blob ${v}`); return t; };
+    expect((await noteRule(main, after("0.32.0"), main).catch((e) => e)).message).toBe("cain/config.yaml's version changed: it is stamped from the change note");
+    expect(await noteRule(main, after("0.31.4"), main)).toBeUndefined();
+    const t = treeOf({ ...VECTORS.base, "cain/Dockerfile": "FROM x\n", "changes/cain/fix.md": note });
+    t.entries.set("cain/Dockerfile", "100755 blob x");
+    expect((await stamp(t)).has("cain/config.yaml")).toBe(true);
   });
   test("only exactly its message reads back", () => {
     const r = "a".repeat(40), m = "b".repeat(40), said = stampMessage(r, m);
@@ -112,6 +122,17 @@ describe("a stamped candidate, as onlyMain judges it", () => {
     expect(await g.judge(g.git("commit-tree", tree, "-p", P, "-p", g.N, "-m", stampMessage(g.R, g.N).trim()))).toEqual(no("its stamp commit doesn't have exactly one parent"));
     g.git("reset", "--quiet", "--hard", P); g.put({ "cain/run.sh": "echo evil\n" }); g.git("commit", "--quiet", "-a", "--amend", "--no-edit");
     expect(await g.judge(await g.stampHere())).toEqual(no("its merge of main isn't the merge git makes by itself"));
+  });
+
+  test("behind main, a merge that names main as a parent where git doesn't read one refuses", async () => {
+    const g = repo(CAIN, MOVED);
+    run(g.dir, ["merge", "--quiet", "--no-edit", "main"]);
+    const tree = g.git("rev-parse", "HEAD^{tree}"), who = "t <t@example.com> 1700000000 +0000";
+    writeFileSync(join(g.dir, ".git/forged"), `tree ${tree}\nparent ${g.R}\nauthor ${who}\ncommitter ${who}\nparent ${g.N}\n\nmerge\n`);
+    const P = g.git("hash-object", "-t", "commit", "-w", join(g.dir, ".git/forged"));
+    expect(run(g.dir, ["merge-base", "--is-ancestor", g.N, P]).code).toBe(1);   // git keeps it, and main isn't in it
+    g.git("reset", "--quiet", "--hard", P);
+    expect(await g.judge(await g.stampHere())).toEqual(no("a commit in it names a parent where git doesn't read one"));
   });
 
   test("a real conflict with main refuses", async () => {

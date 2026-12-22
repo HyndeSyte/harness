@@ -64,7 +64,7 @@ export async function stamp(t: Tree): Promise<Map<string, string | null>> {
   }
   for (const [app, paths] of notes) {
     const cfg = `${app}/config.yaml`, log = `${app}/CHANGELOG.md`, dock = `${app}/Dockerfile`;
-    if (t.entries.has(dock) && (await text(t, dock)).includes(LABEL)) no(`${app}'s Dockerfile carries its own version label: change notes need the build to supply the version first`);
+    if (t.entries.has(dock) && (await t.read(dock)).includes(LABEL)) no(`${app}'s Dockerfile carries its own version label: change notes need the build to supply the version first`);
     const read: { bump: Kind; text: string }[] = [];
     for (const p of paths) { read.push(await noteAt(t, p)); out.set(p, null); }
     const { next, config } = stepped(cfg, await text(t, cfg), BUMPS[Math.max(...read.map((n) => BUMPS.indexOf(n.bump)))]);
@@ -132,8 +132,14 @@ export async function noteRule(before: Tree, after: Tree, main: Tree): Promise<v
   }
   if (changed.includes("repository.yaml") && !noted.size) no("repository.yaml changed with no change note");
 }
-const versionLines = async (t: Tree, path: string): Promise<string | null> =>
-  t.entries.has(path) ? (await text(t, path)).split("\n").filter((l) => l.includes("version")).join("\n") : null;
+// What of a config.yaml the stamp owns: its lines that mention version, and its version as parsed.
+async function versionLines(t: Tree, path: string): Promise<string | null> {
+  if (!t.entries.has(path)) return null;
+  const raw = await text(t, path);
+  let read: unknown;
+  try { read = yamlVersion(path, raw); } catch (e) { if (!(e instanceof StampRefusal)) throw e; read = { unread: e.message }; }
+  return JSON.stringify([raw.split("\n").filter((l) => l.includes("version")), read ?? null]);
+}
 
 // A drill release (RELEASING.md) in the note form: a Cain patch that is its note alone, the probe untouched.
 export const DRILL_PROBE = "cain/rootfs/opt/cain/probe/keeper.ts";

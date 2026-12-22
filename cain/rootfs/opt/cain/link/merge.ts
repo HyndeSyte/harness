@@ -592,6 +592,7 @@ async function judgeStamped(d: G, r: string, c: string, n: string): Promise<void
     if (p !== r) refuse("its stamp isn't right on top of the reviewed head");
   } else {
     if ((await commitOf(d, p)).parents.join(" ") !== `${r} ${n}`) refuse("its stamp isn't on top of one merge of the reviewed head and main");
+    if (!(await isAncestor(d, n, c))) refuse("main isn't in its history");
     const mt = await mergeTree(d, base, r, n);
     if (mt.conflicted.size) refuse("merging main into the reviewed head has conflicts");
     const tree = (await must(d, ["rev-parse", "--verify", `${p}^{tree}`], "read a merge's tree")).out.trim();
@@ -605,12 +606,14 @@ async function judgeStamped(d: G, r: string, c: string, n: string): Promise<void
   for (const [path, text] of want)
     if (after.entries.get(path) !== (text === null ? undefined : `100644 blob ${await hashText(d, text)}`)) refuse(`${path} isn't what the stamp of its change notes gives`);
 }
-// A commit's parents and its whole message, as it is stored.
+// A commit's parents and its whole message, as it is stored. git counts as parents only the lines right after
+// the tree's, and keeps a commit that names another one further down: that one is refused, never counted.
 async function commitOf(d: G, c: string): Promise<{ parents: string[]; message: string }> {
   const { out } = await must(d, ["cat-file", "commit", c], "read a commit");
   const at = out.indexOf("\n\n"), head = out.slice(0, at).split("\n");
-  const parents = head.filter((l) => l.startsWith("parent ")).map((l) => l.slice(7));
-  if (at < 0 || !/^tree [0-9a-f]{40}$/.test(head[0]) || parents.some((p) => !SHA.test(p))) broke("git read a commit in a shape it never should");
+  const end = head.findIndex((l, i) => i > 0 && !l.startsWith("parent ")), parents = head.slice(1, end).map((l) => l.slice(7));
+  if (at < 0 || end < 1 || !/^tree [0-9a-f]{40}$/.test(head[0]) || parents.some((p) => !SHA.test(p))) broke("git read a commit in a shape it never should");
+  if (head.slice(end).some((l) => l.startsWith("parent "))) refuse("a commit in it names a parent where git doesn't read one");
   return { parents, message: out.slice(at + 2) };
 }
 // A commit's files, for release.ts. A name that isn't UTF-8 can't be told from another here.
