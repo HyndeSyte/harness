@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.2
+
+- An item can now say who outside it waits on, since when and by when (at most 14 days from the day they were asked, or 7 from today if that is later). Past its date it counts as an overdue promise, and the list says whether they have answered.
+- A reply from them can be recorded on the item. It never ends the wait by itself: your Done tap does. Nothing is sent to anyone.
+- The record keeper checks that it can read its promises file back before it accepts any change to it.
+
 ## 0.35.1
 
 - Fewer taps lost to an update. While Cain restarts for an update (a few minutes), the buttons on his open cards show greyed out. Once he is back they come back by themselves, and your tap works as before. Only the buttons change: the words on a card stay as they are. This is done as far as the few seconds of a stop allow: a card Discord is too slow to grey in time stays as it was.
