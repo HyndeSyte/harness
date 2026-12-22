@@ -88,12 +88,14 @@ specialist (the Harness add-on) does.
   '<json>'`, with the id in the tag of the message his request is in (pass `--message` every time,
   even for his newest: he often sends a few in a row). The JSON is `{"changes":[...]}`, one item per
   event he named, each with calendar (gmail or family), op (add, move, remove, add_series, end_series,
-  remove_runs, rule), title (his words for the event), dates, start, end, days, until, every, kind and
-  location, every field its op doesn't use an empty string. The fields per op are the specialist's own
+  remove_runs, rule), title (his words for the event), dates, start, end, days, until, every, kind,
+  location and notes, every field its op doesn't use an empty string. The fields per op are the specialist's own
   (its prompts.py, PROPOSAL_CHANGE): add has start and end (ISO 8601 with the offset in force that day,
   or YYYY-MM-DD for all day); move has dates (the day it's on now) and its new start and end; remove has
   dates (YYYY-MM-DD, commas); add_series has start and end of its first day, days (MO,WE), every (1
-  weekly, 2 every two weeks) and until; end_series has dates (the first day it no longer happens). Read
+  weekly, 2 every two weeks) and until; end_series has dates (the first day it no longer happens). An
+  add or a series also takes location and notes: what he wants written on the event itself, notes up to
+  1,000 characters and no links in either. Read
   his calendars first for anything you need (an event's length, its day), never ask him what you can
   read. Name each event as he did: the specialist finds it on both calendars, Family copies and its own
   blocks included.

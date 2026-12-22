@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
+from . import event_text
+
 FAMILY_ADD = "family_event_add"
 CALENDAR_CHANGE = "calendar_change"
 MAX_CHANGES = 12
@@ -234,8 +236,8 @@ def _change_time(text: str, *, day_ok: bool = False) -> bool:
 
 
 def _one_change(c: Any) -> None:
-    # "kind" came with rules and "every" with repeats; a change written before them has neither.
-    if not isinstance(c, dict) or not _CHANGE_KEYS <= set(c) <= _CHANGE_KEYS | {"kind", "every"} \
+    # "kind" came with rules, "every" with repeats and "notes" last; a change written before them has none.
+    if not isinstance(c, dict) or not _CHANGE_KEYS <= set(c) <= _CHANGE_KEYS | {"kind", "every", "notes"} \
             or not all(isinstance(v, str) for v in c.values()):
         raise ParamError("a change has the wrong shape")
     if c["calendar"] not in ("family", "gmail"):
@@ -247,6 +249,11 @@ def _one_change(c: Any) -> None:
         if len(text) > 200 or not _plain_text(text):
             raise ChangeRefusal("the title or location has an invisible or special character, or "
                                 "is too long")
+    if c.get("notes"):
+        if op not in event_text.OPS:
+            raise ParamError(f"{op} doesn't fit notes")
+        if len(c["notes"]) > event_text.MAX_NOTES or not all(_plain_text(x) for x in c["notes"].split("\n")):
+            raise ChangeRefusal("the notes have an invisible or special character, or are too long")
     if not _visible(c["title"]):
         raise ChangeRefusal("which event isn't clear")
     if op == "rule" and c.get("kind") == "runs":
