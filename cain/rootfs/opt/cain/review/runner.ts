@@ -161,7 +161,9 @@ function roundFile(queueDir: string, x: Counted): { open: boolean; answered: boo
   try {
     const r = loadReview(queueDir, x.id)!;
     const seats = r.status === BLOCKED ? [] : r.seats.filter((s) => s.state === "done");
-    const findings = seats.flatMap((s) => s.findings!.map((f) => `${seatName(s)}${f.severity ? ` [${f.severity}]` : ""}: ${oneLine(f.problem, 400)}`));
+    const all = seats.flatMap((s) => s.findings!.map((f) => ({ s, f })));
+    if (all.length > 30) all.sort((a, b) => +(b.f.severity === "serious") - +(a.f.severity === "serious"));   // only 30 go: the serious first
+    const findings = all.slice(0, 30).map(({ s, f }) => `${seatName(s)}${f.severity ? ` [${f.severity}]` : ""}: ${oneLine(f.problem, 400)}`);
     if (r.change !== x.key || (x.state === "answered" && !seats.length)) return null;
     return { open: !FINAL.includes(r.status), answered: seats.length > 0, clean: !findings.length && seats.every((s) => s.verdict === "approve"), findings };
   } catch { return null; }
@@ -173,7 +175,8 @@ function roundFile(queueDir: string, x: Counted): { open: boolean; answered: boo
 // linked to by supersedes; each by its id) and the queue record each left, which must be that round of that change.
 // Nothing a brief or request carries reaches them. id: the source round's, so a recheck can tell it is the same. pending
 // and whole: rounds.ts Look. A round that surely had no answer is passed over; one whose answer can't be told is not: it
-// never holds the change as running, never counts as read, and no older round's answer stands in for it.
+// never holds the change as running, never counts as read, and no older round's answer stands in for it. It matters until a round is found whose findings,
+// or clean approval, settle what is handed on: an answer that named nothing doesn't.
 export function earlierOf(queueDir: string, done: Counted[]): { id: string | null; earlier: string[]; pending: string | null; whole: boolean } {
   let id: string | null = null, earlier: string[] = [], pending: string | null = null, answered = false, gone = false;
   for (const x of [...done].reverse()) {
@@ -181,8 +184,8 @@ export function earlierOf(queueDir: string, done: Counted[]): { id: string | nul
     if (f?.open) pending ??= x.id;
     else if (f?.answered) {
       answered = true;
-      if (!id && (f.clean || f.findings.length)) { id = x.id; earlier = f.findings.length > 30 ? [...f.findings].sort((a, b) => +b.includes(" [serious]: ") - +a.includes(" [serious]: ")).slice(0, 30) : f.findings; }
-    } else if (!f) gone ||= !answered && (x.state !== "lost" || !!x.unsure);
+      if (!id && (f.clean || f.findings.length)) { id = x.id; earlier = f.findings; }
+    } else if (!f) gone ||= !id && (x.state !== "lost" || !!x.unsure);
   }
   return { id, earlier, pending, whole: gone || !answered };
 }

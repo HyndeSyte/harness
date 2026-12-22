@@ -78,7 +78,7 @@ type Say = string[] | Error | "reject";
 const DOWN = new SeatError("refused", "x"), RETRY = new SeatError("timeout", "x");
 const damage = (text: string | null) => (f: string) => (text === null ? rmSync(f) : writeFileSync(f, text));
 const edit = (over: object) => (f: string) => writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), ...over }));
-const STATES: [string, { gemini?: Say; claude?: Say; body?: string; hurt?: (f: string) => void; restart?: boolean }, "wait" | "whole" | string[]][] = [
+const STATES: [string, { gemini?: Say; claude?: Say; body?: string; first?: (f: string) => void; hurt?: (f: string) => void; restart?: boolean }, "wait" | "whole" | string[]][] = [
   ["queued", {}, "wait"],
   ["running, no seat answered", { gemini: RETRY }, "wait"],
   ["running, one seat answered", { gemini: ["B"], claude: RETRY }, "wait"],
@@ -88,6 +88,7 @@ const STATES: [string, { gemini?: Say; claude?: Say; body?: string; hurt?: (f: s
   ["answered by one seat, clean", { gemini: [], claude: DOWN }, []],
   ["clean from one seat, findings from the other", { gemini: [], claude: ["C"] }, ["Claude: C"]],
   ["not approved, nothing named: it clears nothing", { gemini: "reject" }, ["Gemini: A"]],
+  ["not approved, nothing named, and the round before it damaged", { gemini: "reject", first: damage("{") }, "whole"],
   ["lost: no seat answered", { gemini: DOWN }, ["Gemini: A"]],
   ["lost, and its file damaged since", { gemini: DOWN, hurt: damage("{") }, ["Gemini: A"]],
   ["blocked for privacy: it never counts", { gemini: ["B"], body: "Acme Corp" }, ["Gemini: A"]],
@@ -117,16 +118,17 @@ for (const alone of [false, true]) test(`the round before, in every state, again
     const b = plan("st-2", "states", { ...(s.claude ? { seats: ["gemini", "claude"] } : {}), ...(s.body ? { body: s.body } : {}) });
     expect(t.runner.admitAndQueue(b)).toBeNull();
     if (s.gemini) await t.runner.tick();
+    if (!alone) s.first?.(join(t.cfg.queueDir, "st-1.json"));
     s.hurt?.(join(t.cfg.queueDir, "st-2.json"));
     const next = s.restart ? new Runner(t.cfg, { seats: {}, now: () => new Date("2026-12-20T16:00:00Z"), log: () => {} }) : t.runner;
     if (s.restart) next.recoverLost();
     const fixes = next.admitAndQueue(plan("st-3", "states")), full = fixes === null ? null : next.admitAndQueue(plan("st-3", "states", { round_kind: "full" }));
     const got = fixes?.includes("still running") && full?.includes("still running") ? "wait" : fixes?.includes("send the whole change") && full === null && t.get("st-3").unread ? "whole" : fixes ?? t.get("st-3").earlier ?? "first";
     // With no older round: after a lost one nothing was read, a blocked one leaves this the first, one that named nothing hands on none.
-    const only = !alone || !Array.isArray(want) || !want.includes("Gemini: A") ? want : s.gemini === "reject" ? [] : s.body ? "first" : "whole";
+    const only = alone && s.gemini === "reject" ? [] : !alone || !Array.isArray(want) || !want.includes("Gemini: A") ? want : s.body ? "first" : "whole";
     const plain = Array.isArray(got) ? got.map((x) => x.replace(" [serious]", "")) : got;
     expect([name, plain]).toEqual([name, only]);
-    if (want === "whole") expect(t.get("st-3").earlier).toBeUndefined();
+    if (only === "whole") expect(t.get("st-3").earlier).toBeUndefined();
     if (Array.isArray(plain)) expect(next.admitAndQueue(plan("st-4", "states", { round_kind: "full" }))).toContain("refused");
   }
 });
