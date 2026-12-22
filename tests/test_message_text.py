@@ -65,6 +65,7 @@ ALLOWED = [
      "the fix for a wrong clock, sent only when only he can fix it, with the exact path"),
     ("meaning.py", " more)", "the shadow score's log lines, which stay on the Pi"),
     ("mail_dates.py", "UID ", "an IMAP command to the mail server, never a message"),
+    ("mail_keeper.py", "UID {}", "the same: an IMAP search, never a message"),
 ]
 
 
