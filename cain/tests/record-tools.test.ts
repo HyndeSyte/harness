@@ -181,7 +181,10 @@ describe("the pre-push hook", () => {
     l.inbox(["1.json", { id: "lap-take-1", from: A, ops: [take("P33", "chat: x", { branches: ["claude/record-holds"] })] }]);
     cycle(l.cfg);
     const hook = (session: string | undefined, input: string) => l.tool("record-prepush.ts", ["origin", "https://github.com/HyndeSyte/harness.git"], { session, input });
-    expect(hook(SA, pushLine("claude/record-holds")).code).toBe(0);
+    // Held, so the guard lets it by; this line's made-up commit id then can't be scanned for keys, which is no pass.
+    const held = hook(SA, pushLine("claude/record-holds"));
+    expect(held.err).not.toContain("hold");
+    expect(held.err).toContain("push refused: the secret scan couldn't finish, so it isn't a pass");
     const other = hook(SA, pushLine("claude/link-cards"));
     expect(other.code).toBe(1);
     expect(other.err).toContain(`push refused: claude/link-cards isn't in any hold of this session (${A})`);

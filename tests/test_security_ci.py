@@ -193,9 +193,13 @@ def test_builds_run_the_secrets_check_before_they_push():
     assert re.search(r'^VERSION="([^"]+)"$', script, re.M).group(1) == env["GITLEAKS_VERSION"]
     assert re.search(r'^SHA256="([0-9a-f]{64})"$', script, re.M).group(1) == env["GITLEAKS_SHA256"]
     scan = next(s for s in tests["jobs"]["secrets"]["steps"] if s.get("name") == "Scan")["run"]
-    flags = "git --no-banner --redact --exit-code 1 --gitleaks-ignore-path .gitleaksignore"
-    assert flags in scan and flags + ' --log-opts="$range" .' in script
-    assert 'range="${1:-origin/main..HEAD}"' in script and "sha256sum -c" in script
+    # The flags that decide what is found are the check's own; only the exit code and the report differ.
+    before, after = "git --no-banner --redact --exit-code ", ' --gitleaks-ignore-path .gitleaksignore --log-opts="$range" '
+    assert f"{before}1{after}." in scan and f"{before}10{after}" in script
+    assert 'range="origin/main..$commit"' in script and "sha256sum -c" in script
+    # A laptop's push runs it through the pre-push hook, never fetching a tool there.
+    hook = (ROOT / "cain/tools/record-prepush.ts").read_text(encoding="utf-8")
+    assert '/../../.github/scripts/secrets-scan.sh`, "--installed-only", sha]' in hook
     build = (ROOT / "RELEASING.md").read_text(encoding="utf-8").split("## Build (a branch")[1].split("\n## ")[0]
     assert ".github/scripts/secrets-scan.sh` before every push" in build
     assert "cain/tests/fake-secrets.ts" in build and "tests/fake_secrets.py" in build

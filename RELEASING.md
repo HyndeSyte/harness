@@ -372,10 +372,12 @@ above, which is off.
    - Cain: `bun test cain/tests` (install Bun if missing).
    - Keeper: `bun test keeper/tests`.
    - Secrets: `.github/scripts/secrets-scan.sh` before every push, the `secrets` check's own
-     scan over the branch's commits not in main. A finding in a commit not yet pushed is
-     fixed in that commit (rewrite it locally, take the value from the fakes above); never
-     list a new made-up value in `.gitleaksignore` to get past it. That file is only for a
-     value already pushed, under the owner's Nov 19 rule.
+     scan over the branch's commits not in main. The laptop's pre-push hook runs it by itself
+     (with the gitleaks already there; with none it says the scan did not run); a Build runs
+     it by hand. A finding names the file and line, never the value. In a commit not yet
+     pushed it is fixed in that commit (rewrite it locally, take the value from the fakes
+     above); never list a new made-up value in `.gitleaksignore` to get past it. That file is
+     only for a value already pushed, under the owner's Nov 19 rule.
    - A change to Cain's managed settings (`cain/rootfs/opt/cain/settings.json`) also needs
      the connector check, `cain/tools/connector-check.sh`, which CI can't run (no signed-in
      account; `cain/docs/connector-check.md`). Cain runs it himself on the live server (the
