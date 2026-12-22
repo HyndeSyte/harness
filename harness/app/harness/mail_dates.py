@@ -251,6 +251,7 @@ UNCHECKED = "I couldn't check your calendars, so nothing was added yet; the card
 CANT_COMPARE = "I can't compare this one with your calendars."
 NOT_CURRENT = "That card isn't current any more, so nothing changed."
 NEWER_CARD = "There's a newer card for that date, and that one still works."
+NO_APPLY = "Nothing changed: that card has no Apply button. To put it on Family, ask in a new message."
 DUE = "mail_card_due_at:"             # + a row's key: when its card was first due while his calendars couldn't be read
 
 
@@ -2112,7 +2113,8 @@ class MailDates:
             return KeepCard(UNCHECKED), False
         with self.ledger.tx() as db:
             if card is not None and not self._offers(db, key, card, "mail_dates_family"):
-                return self._not_current(key, db), False
+                # Sent while calendar_changes was off, it is still the live card: only its Apply is missing.
+                return NO_APPLY if self._offers(db, key, card) else self._not_current(key, db), False
             if not self._move_state(key, "ask", "known" if seen else "to_family", db):
                 return self._outcome(key), False
             self._retire_card(key, db)

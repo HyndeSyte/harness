@@ -487,15 +487,35 @@ def test_a_judge_that_never_answers_is_given_up_on_and_said_and_tried_at_the_nex
     assert m.m._calls_today()[1] == 1 and len(work.pending) == 1                # its call counts; no new one yet
     go(m)                                                                       # the next read: judged again
     assert len(work.pending) == 2
-    m.judge.script = [judged(usd=0.25), judged(usd=0.5)]
-    work.answer(0)                                                              # the first answers after all
+    m.judge.script = [judged(usd=0.25)]
+    work.answer(0)                                                              # unstuck before its first call
     m.tick()
-    assert m.m.spent_month() == 0.25 and m.ledger.inputs()["meaning"]["last_success_at"] is None
+    assert m.judge.calls == [] and m.ledger.inputs()["meaning"]["last_success_at"] is None
     assert m.ledger.db.execute("SELECT COUNT(*) FROM meaning_judgments").fetchone()[0] == 0     # dropped
     work.answer(1)
     m.tick()
-    assert m.m.spent_month() == 0.75 and m.ledger.inputs()["meaning"]["last_success_at"]
+    assert m.m.spent_month() == 0.25 and m.ledger.inputs()["meaning"]["last_success_at"]
     assert m.ledger.db.execute("SELECT COUNT(*) FROM meaning_judgments").fetchone()[0] == 1
+
+
+def test_a_batch_given_up_on_mid_call_makes_no_more_calls_and_the_one_out_is_counted(m, monkeypatch):
+    for n in range(3):
+        seed(m, f"Kid sitting {n}", when(m, days=3 + n))
+    now, work, ask = [0.0], Hung(), m.judge.complete
+    m.m.monotonic, m.m.executor = lambda: now[0], work
+    go(m)
+
+    def stalls(**kw):                                                           # past the limit, then it answers
+        now[0] += meaning.GIVE_UP_AFTER.total_seconds() + 1
+        m.tick()
+        return ask(**kw)
+
+    monkeypatch.setattr(m.judge, "complete", stalls)
+    m.judge.script = [judged(usd=0.25)] * 3
+    work.answer(0)
+    m.tick()
+    assert len(m.judge.calls) == 1 and m.m.spent_month() == 0.25
+    assert m.ledger.db.execute("SELECT COUNT(*) FROM meaning_judgments").fetchone()[0] == 0
 
 
 def test_a_batch_no_worker_ever_took_costs_no_calls_when_given_up_on(m):

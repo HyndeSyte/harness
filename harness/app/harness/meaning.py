@@ -45,6 +45,7 @@ import json
 import logging
 import os
 import re
+import threading
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -1017,6 +1018,7 @@ class MeaningShadow:
         self._future: Future | None = None
         self._started = 0.0                # when that batch went to the worker (monotonic)
         self._late: list[Future] = []      # batches given up on that may still finish: what they cost is counted
+        self._dropped = threading.Event()  # set when the batch now out is given up on: it makes no further call
         self._batch: dict = {}
         self._backlog = False
         self.last: dict | None = None      # the latest score, for the add-on page
@@ -1115,16 +1117,18 @@ class MeaningShadow:
             self._batch[ev.key] = (ev, item, [c.id for c in cands], ver, feats)
         self._evs = evs
         self._started = self.monotonic()
-        self._future = self.executor.submit(self._judge, engine, jobs, allowance)
+        self._dropped = threading.Event()
+        self._future = self.executor.submit(self._judge, engine, jobs, allowance, self._dropped)
 
-    def _judge(self, engine, jobs: list[tuple[str, str]], allowance: float) -> list:
-        """In a worker: model calls only, no ledger. Stops at the money left this month, and at
-        a key or billing problem. Each call ends at its time limit, even one still answering a byte at a
+    def _judge(self, engine, jobs: list[tuple[str, str]], allowance: float,
+               dropped: threading.Event) -> list:
+        """In a worker: model calls only, no ledger. Stops at the money left this month, once given up on, and
+        at a key or billing problem. Each call ends at its time limit, even one still answering a byte at a
         time, so the worker always comes back."""
         out, spent = [], 0.0
         schema = output_schema()
         for key, user in jobs:
-            if spent >= allowance:
+            if spent >= allowance or dropped.is_set():
                 break
             try:
                 with net.deadline(policy.HTTP_TIMEOUT_S):
@@ -1144,6 +1148,7 @@ class MeaningShadow:
     def _give_up(self) -> None:
         """A batch that never came back: said to the input watch, and its events are judged again after the next
         read, on another worker. Its calls count toward the day's; its judgments, if they ever come, are dropped."""
+        self._dropped.set()
         fut, self._future = self._future, None
         batch, self._batch = self._batch, {}
         self._backlog = False              # tried again at the next read, not on every pass

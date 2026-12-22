@@ -20,8 +20,8 @@ import json
 from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates
 from harness.handover import Handover
 from harness.ledger import iso
-from harness.mail_dates import (CANT_COMPARE, CLARIFY, DUE, LEFT_OFF, NEWER_CARD, NOT_CURRENT, UNCHECKED, MailDates,
-                                says_apply, says_mine)
+from harness.mail_dates import (CANT_COMPARE, CLARIFY, DUE, LEFT_OFF, NEWER_CARD, NO_APPLY, NOT_CURRENT, UNCHECKED,
+                                MailDates, says_apply, says_mine)
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from fakes import SyncExecutor
 from test_discord_keeper import OWNER
@@ -760,6 +760,17 @@ def test_mine_on_the_old_card_leaves_the_new_card_up(m):
     assert out == {"status": "not a change", "said": f"{NOT_CURRENT} {NEWER_CARD}"}
     m.c.outbox.flush()
     assert state(m, key) == "ask" and live(m, new)
+
+
+def test_a_yes_on_a_live_card_sent_with_no_apply_button_names_no_other_card(m):
+    m.md.family_on = lambda: False
+    key = found(m, what="Bake sale")
+    cid = card_out(m)
+    m.md.family_on = lambda: True                      # turned on after the card went out
+    before = everything(m)
+    assert he_replies(m, cid, "add it") == {"status": "not a change", "said": NO_APPLY}
+    m.c.tick()
+    assert everything(m) == before and m.md.on_words(cid, "mine") == ("not a change", LEFT_OFF)     # Leave it works
 
 
 def test_a_yes_on_an_expired_card_adds_nothing(m):
