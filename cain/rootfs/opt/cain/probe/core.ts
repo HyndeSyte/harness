@@ -377,9 +377,8 @@ export function limitInTranscript(tail: string): string | null {
 }
 // What his transcript's last assistant entry says of his sign-in. "refused": it is Claude Code's own error entry
 // of that kind, which no words of his, a tool's or a message's make. "fine": it isn't, and it is newer than the
-// refusal's first sighting on his screen (line), or, with no line, it belongs to the turn at work there (run: when his
-// session's run began, given only at work): of this run, with no prompt after it. Then that line is only his output.
-// While a line stands, only an entry strictly after it is "fine", on either route: one in its own second proves nothing.
+// refusal's first sighting on his screen (line), or it belongs to the turn at work there (run: when his session's
+// run began, given only at work): of this run, with no prompt after it. Then that line is only his output.
 // null: it can't tell, and his screen counts.
 export type TxSays = "refused" | "fine" | null;
 export function transcriptSays(tail: string, line?: number, run?: number): TxSays {
@@ -390,7 +389,7 @@ export function transcriptSays(tail: string, line?: number, run?: number): TxSay
   if (last.isApiErrorMessage === true) return null;                      // an error of another kind is never "fine"
   const at = Math.floor(Date.parse(last.timestamp) / 1000);              // whole seconds, as line and run are
   const prompt = es.slice(i + 1).some((e) => e?.type === "user" && !(Array.isArray(e.message?.content) && e.message.content.some((c: any) => c?.type === "tool_result")));
-  return line !== undefined ? (at > line ? "fine" : null) : !prompt && at >= (run ?? Infinity) ? "fine" : null;
+  return at > (line ?? Infinity) || (!prompt && at >= (run ?? Infinity)) ? "fine" : null;
 }
 // A tool still running: the transcript's newest tool call has no result yet, and it started within
 // HOLD_MAX_S (its own bound).

@@ -354,8 +354,7 @@ describe("the sign-in alarm tells the truth", () => {
     const told = async (tail: string, n = 4) => (await passes(n, false, { ...over, transcript: () => ({ sig: "s", tail }) }, run(tmp()))).notices.filter((x) => x[1] === "needs-signin").length;
     const prompt = JSON.stringify({ type: "user", message: { content: "hello" } }) + "\n", result = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result" }] } }) + "\n";
     const now = said({}, T - 60).tail;
-    expect(await told(now + result)).toBe(1);                          // the turn's word before the line proves nothing (round 2, 3)
-    expect(await told(said({}, T + 60).tail + result)).toBe(0);        // one after it: the line is the turn's output
+    expect(await told(now + result)).toBe(0);                          // the turn at work wrote that line
     expect(await told(now + prompt)).toBe(1);                          // a prompt since: the last word is the turn before's
     expect(await told(WORDS.tail)).toBe(1);                            // an old good word, from before this run
     expect(await told(REFUSED.tail)).toBe(1);
@@ -469,10 +468,6 @@ describe("the sign-in alarm tells the truth", () => {
     expect(r.notices).toEqual([["tell", "needs-signin", ""]]);
     expect(r.seen.indexOf("signin")).toBe(SIGNIN_WAIT_S / 300);
   }, 30_000);
-  test("round 2, point 3: with a refusal line, a same-second entry is no proof on the run route either", () => {
-    expect([transcriptSays(said({}, T).tail, T, T - 600), transcriptSays(said({}, T + 1).tail, T, T - 600), transcriptSays(said({}, T).tail, undefined, T - 600)])
-      .toEqual([null, "fine", "fine"]);
-  });
   test("round 2, point 4: the first sighting's time stands when what says it changes, so the 70 minutes hold", async () => {
     const dir = tmp(), login = { screen: () => "signin" as const, view: () => ({ capture: "Select login method:\n", prompt: "dialog" }), signin: at("ok", T + 40 * day) };
     await passes(5, false, login, dir);
