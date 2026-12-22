@@ -3,7 +3,7 @@
 // words exactly as he will.
 import type { Area, Move, Theme } from "../../shared/v4";
 import type { Board, Item, Reason } from "./snapshot";
-import { WIDE_AT } from "./theme";
+import { BIG_TEXT, WIDE_AT } from "./theme";
 import { asOf, daysAgo, elapsedAgo, instant, madeWhen, word } from "./time";
 
 // The nine areas, in the fixed order of the tiles. Their places never move.
@@ -45,7 +45,7 @@ export const THEME_LABEL: Record<Theme, { title: string; about: string }> = {
 
 // Area tiles: three columns; two when text is large or the screen is narrow.
 export function tileColumns(width: number, fontScale: number): number {
-  return fontScale >= 1.2 || Math.min(width, 440) < 360 ? 2 : 3;
+  return fontScale >= BIG_TEXT || Math.min(width, 440) < 360 ? 2 : 3;
 }
 
 // How many Next from Cain rows Home shows.

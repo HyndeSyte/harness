@@ -37,7 +37,7 @@ import AreaScreen from "../src/app/area/[id]";
 import Home from "../src/app/index";
 import InMotion from "../src/app/in-motion";
 import NeedsYou from "../src/app/needs-you";
-import { ItemRow } from "../src/components/Parts";
+import { ItemRow, QUESTION_LONG } from "../src/components/Parts";
 import { TalkBar } from "../src/components/TalkBar";
 import { OUT_MS, SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -701,17 +701,35 @@ describe("raised, flat and tinted", () => {
     expect(screen.getByTestId("need-F1-heading").style.fontSize).toBe("28px");
     unmount();
     const long = "Should Cain book a tune-up slot this week, or wait until the new tyres are fitted?";
+    expect(long.length).toBeGreaterThan(QUESTION_LONG);
     set({ ...fixture(), asks: { F1: { ...FIXTURE_ASKS.F1, question: long } } });
     show(<Home />);
     expect(text("need-F1-heading")).toBe(long);
     expect(screen.getByTestId("need-F1-heading").style.fontSize).toBe("22px");
   });
 
-  test("the Updated line keeps its full strength while it updates, and its mark has a shape for fresh and one for stale", () => {
+  // In dark each step is its own fill and hairline (in light raised and resting share a fill), so a row that slid
+  // down a step shows here.
+  test("in dark: a moving row and a full tile are raised, idle ones flat, and what needs him is tinted", () => {
+    const { dark } = require("../src/theme") as typeof import("../src/theme");
+    const g = globalThis as { mockDark?: boolean };
+    g.mockDark = true;
+    try {
+      show(<Home />);
+      for (const id of ["row-F2", "tile-outdoors", "motion-row"]) expect([id, fill(id), rgb(look(id).borderTopColor)]).toEqual([id, rgb(dark.raised), rgb(dark.lineRaised)]);
+      expect([fill("tile-farm"), rgb(look("tile-farm").borderTopColor)]).toEqual([null, rgb(dark.line)]);
+      expect(rgb(getComputedStyle(screen.getByTestId("need-F1")).backgroundColor)).toEqual(rgb(dark.accentSoft));
+    } finally {
+      g.mockDark = false;
+    }
+  });
+
+  test("the Updated line keeps its full strength and says Updating while it updates, and its mark has a shape for fresh and one for stale", () => {
     mockState = { ...mockState, refreshing: true };
     const { unmount } = show(<Home />);
     expect(screen.getByTestId("refresh").getAttribute("aria-disabled")).toBe("true");
     expect(look("refresh").opacity).not.toBe("0.5");
+    expect([text("updated"), screen.getByTestId("refresh").getAttribute("aria-label")]).toEqual(["Updating…", "Updating…"]);
     expect(screen.getByTestId("fresh-dot")).toBeTruthy();
     unmount();
     set(fixture(), "stale");

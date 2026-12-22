@@ -25,6 +25,7 @@ import { Press } from "./Press";
 import { T } from "./Text";
 
 export const BAR = 52;
+const UPDATING = "Updating…";
 const PULL = 64;
 
 // Reloads the whole page, so Cloudflare Access can sign him in again.
@@ -159,11 +160,11 @@ function Bar({
             {updated ? (
               // When it was updated is also the way to update it: one tap, on any device (a desktop has no pull).
               // Its mark is a filled green dot when the read is good and a grey ring when it isn't, so the two
-              // differ by shape; while it updates the line stays at full strength (it is still what he reads).
-              <Press onPress={() => void refresh()} label={`${updated}. Update now`} testID="refresh" disabled={busy} dim={false} style={styles.fresh} containerStyle={{ flexShrink: 1 }}>
+              // differ by shape. While it updates the words say so, at full strength, so a tap shows it was taken.
+              <Press onPress={() => void refresh()} label={busy ? UPDATING : `${updated}. Update now`} testID="refresh" disabled={busy} dim={false} style={styles.fresh} containerStyle={{ flexShrink: 1 }}>
                 <View style={[styles.freshDot, fresh ? { backgroundColor: theme.ok } : { borderWidth: 2, borderColor: theme.muted }]} testID={fresh ? "fresh-dot" : "stale-ring"} />
                 <T variant="footnote" color={theme.muted} testID="updated">
-                  {updated}
+                  {busy ? UPDATING : updated}
                 </T>
               </Press>
             ) : null}
@@ -202,7 +203,7 @@ function Notice({ text, action, onRetry, busy }: { text: string; action: "retry"
           label={action === "signin" ? "Sign in again" : "Retry"}
           testID={action === "signin" ? "sign-in" : "retry"}
           disabled={busy}
-          style={[styles.noticeBtn, { backgroundColor: theme.card, borderColor: theme.line }]}
+          style={[styles.noticeBtn, { backgroundColor: theme.card, borderColor: theme.edge }]}
         >
           <T variant="subheadStrong">{action === "signin" ? "Sign in again" : "Retry"}</T>
         </Press>
