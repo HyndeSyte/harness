@@ -59,7 +59,8 @@ import { dlopen, FFIType } from "bun:ffi";
 import { dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
-import { latePass } from "./late";
+import { ENDED_H, latePass } from "./late";
+import { parseHolds } from "../record/core";
 import { capPaths } from "../capfiles";
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
@@ -1082,9 +1083,14 @@ function noticeCall(p: Paths) {
 // Jobs that didn't finish (late.ts), with the files it reads.
 export function lateJobs(p: Paths, tz: string, now = Date.now(), notice: Notice = noticeCall(p)): void {
   const files = capPaths(), kept = join(p.dir, "late-jobs.json"), record = env.RECORD_DIR ?? "/data/record", queue = join(env.PC_JOBS_DIR ?? "/data/pc-jobs", "jobs");
-  latePass({ now, tz, log, kept: () => text(kept), keep: (t) => writeWhole(kept, t), say: (t) => notice("say", t) === 0,
+  const git = (...a: string[]) => { const r = Bun.spawnSync(["git", "-C", record, ...a], { stderr: "ignore", timeout: 20_000, env: { PATH: env.PATH } }); return r.exitCode === 0 ? r.stdout.toString() : ""; };
+  latePass({ now, tz, kept: () => text(kept), keep: (t) => writeWhole(kept, t), say: (t) => notice("say", t) === 0,
     read: (f) => f === "guard" ? `${text(`${files.guardLog}.1`) ?? ""}\n${text(files.guardLog) ?? ""}`
       : text(f === "holds" ? env.RECORD_HOLDS ?? "/data/record-holds.json" : f === "starts" ? files.otherStarts : join(record, f)),
+    ended: () => git("log", `--since=${new Date(now - ENDED_H * 3_600_000).toISOString()}`, "--grep=^Holds: .* ended after a day", "--format=%H %s").split("\n").filter(Boolean).flatMap((l) => {
+      const [commit, ...said] = l.split(" ");
+      return Object.entries(parseHolds(git("show", `${commit}^:state/holds.json`)) ?? {}).filter(([id]) => said.includes(id));
+    }),
     jobs: () => { try { return readdirSync(queue).filter((n) => n.endsWith(".json")).map((n) => text(join(queue, n))); } catch (e: any) { return e?.code === "ENOENT" ? "missing" : [null]; } } });
 }
 

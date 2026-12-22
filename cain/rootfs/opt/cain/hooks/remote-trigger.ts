@@ -4,7 +4,7 @@
 //   - only run, list_runs and get_run_log, and only on the Build and Ship routines;
 //     a run's body is {"text": ...} and nothing else;
 //   - a Build run names its branch ("Branch: claude/<slug>"), and every branch it names
-//     is in a hold of Cain's marked "job" (taken for the job first), in the record keeper's own
+//     is in a hold of Cain's (taken for the job first), in the record keeper's own
 //     holds file; it names no pull request, and no branch someone else holds, anywhere;
 //   - a Ship run carries the Ship token from his Ship tap (../ship-token.ts): signed by
 //     the link's Ship key, not expired, and for the pull request and full head sha the

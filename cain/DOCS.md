@@ -1347,9 +1347,8 @@ back anything, it has no Supervisor access, and no switch.
   his bot says it once, with a push, all the late ones in one message. No list is kept: a job is read from what its own
   work leaves behind. A Build is late 4 hours, and an install 2 hours, after his last word on its item (his hold, marked "job",
   which a Build can't start without) or the Build's start; one the usage guard refused isn't late. Work on the laptop is late
-  23 hours after that session's last word; the nightly check of the open list 30 hours after its last run; a PC job the PC
-  had begun, once it failed, is in doubt, or its lease ran out. When the holds or the PC job queue can't be read for an hour,
-  that is said once. What is owed and told is in `/data/probe/late-jobs.json`.
+  23 hours after its last word; the nightly check of the open list 30 hours after its last run; a PC job once it failed, is
+  in doubt, or its lease ran out. When the holds or the PC job queue can't be read for an hour, that is said once.
 - **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or
   two (`notice.sh dm <alarm> [cause]` shows it). The stock sentences (that the App's log has the details,
   who can ask for a stop, the documentation's way back, that nothing rolls back by itself) stay in Home
