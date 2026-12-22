@@ -61,9 +61,10 @@ test("a word from him moves its time; finished before it: nothing; finished afte
   hold("P7", "cain", 0, "a"); w.holds.P7.renewed = iso(3);
   expect(pass(6)).toEqual([]);
   delete w.holds.P7; hold("P8", "cain", 5, "ship b");
-  expect(pass(7)).toEqual([`${ONE}An install: Porch light timer. No word since 3:00 PM; due by 5:00 PM.`]);
+  expect(pass(7.99)).toEqual([]);
+  expect(pass(8)).toEqual([`${ONE}An install: Porch light timer. No word since 3:00 PM; due by 6:00 PM.`]);
   delete w.holds.P8;
-  expect(pass(8)).toHaveLength(1);
+  expect(pass(9)).toHaveLength(1);
 });
 test("two late at once are one message; more than fit: none cut off, the rest at the next pass", () => {
   const { w, hold, pass } = world();
@@ -92,6 +93,28 @@ test("one the usage guard refused isn't late: the real hook, link and log line. 
   w.guard += w.guard.replace(iso(1), iso(7));   // a retry refused later hides nothing
   expect(pass(9.99)).toHaveLength(1);
   expect(pass(10)[1]).toContain("A build: Clearer lamp cards. No word since 4:00 PM; due by 8:00 PM.");
+});
+test("one refused, then started, with words for longer than the starts are kept: told once it goes quiet", () => {
+  const { w, hold, pass } = world();
+  hold("P7", "cain", 0, "a"); w.holds.P7.renewed = iso(27);
+  w.guard = `${iso(1)}\tother\tBuild on claude/x\tplan: low\n`;   // its start, at 2, is off the file by now
+  expect(pass(30.99)).toEqual([]);
+  expect(pass(31)).toEqual([expect.stringContaining("Clearer lamp cards")]);
+});
+test("one refused isn't late when the link won't log its title, or when it was let go and taken again within the link's ten minutes", async () => {
+  const { w, hold, pass } = world(), link = linkRig().link as any, v = { ok: false as const, floor: "plan", why: "low" };
+  let at = 0;
+  Object.assign(link.d, { now: () => ms(at), guardHold: () => v, holdLog: (l: string) => { w.guard += l; } });
+  const refuse = (h: number) => { at = h; return decideWithGuard(run("Title: lamps \u2014 and 3 more"), JSON.stringify({ holds: w.holds }), RUNNING, () => v,
+    async (label: any, what: string) => { const a = link.guardHoldFor({ label, what, kind: "build" }); return { logged: a.status === "held", why: a.why }; }); };
+  hold("P7", "cain", 0, "a"); await refuse(MIN5);
+  expect(w.guard).toBe(logLine(new Date(ms(MIN5)), "other", "Build on claude/x", v));
+  expect(pass(5)).toEqual([]);
+  hold("P7", "cain", 2 * MIN5, "a"); await refuse(2.5 * MIN5);
+  expect(w.guard.trim().split("\n")).toHaveLength(1);
+  expect(pass(5)).toEqual([]);
+  hold("P7", "cain", 3.1 * MIN5, "a");                          // past the ten minutes: it says nothing of this take
+  expect(pass(5)).toHaveLength(1);
 });
 
 test("a closed laptop is no alarm for most of a day; then each item is said on its own time, as the keeper ends each", () => {
@@ -156,7 +179,7 @@ test("a PC job that began and failed, or whose PC went away, is said once; done,
   w.pc[0] = job("j-5");   // closed by the keeper: the same job
   expect(pass(3)).toHaveLength(1);
   w.pc.push(job("j-6"));
-  expect(pass(4)).toHaveLength(2);
+  expect(pass(4)[1]).toContain("It started, then failed.");
 });
 test("a queue that can't be read is said once after an hour, never read as empty, and what failed meanwhile is still told", () => {
   const { w, pass } = world();
@@ -164,7 +187,7 @@ test("a queue that can't be read is said once after an hour, never read as empty
   w.pc = [job("j-1", { state: "claimed", lease_until: iso(99) })]; pass(6);
   w.pc = "missing"; pass(7); expect(pass(7.9)).toEqual([]);
   for (const x of ["{}", null, "{half"]) { w.pc = [x]; pass(8); }
-  expect(w.sent).toEqual(["**Cain can't tell if a job is late**\nHis App hasn't been able to read the list of jobs for your PC since 5:00 PM. A job that doesn't finish won't be named here until it can."]);
+  expect(w.sent).toEqual(["**Cain can't tell if a job is late**\nCain hasn't been able to read the list of jobs for your PC since 5:00 PM. A job that doesn't finish won't be named here until it can."]);
   w.pc = [job("j-1")];
   expect(pass(64)[1]).toContain("A PC job, to read orders");   // its day passed while it couldn't be read
 });
@@ -175,7 +198,7 @@ for (const [name, set] of [["unreadable", { raw: "{half" }], ["no longer moving"
     hold("P7", "cain", 0, "a"); Object.assign(w, set);
     expect(pass(5)).toEqual([]);
     for (let i = 0; i < 30; i++) pass(6 + i * MIN5);
-    expect(w.sent).toEqual(["**Cain can't tell if a job is late**\nHis App hasn't been able to read your record since 3:00 PM. A job that doesn't finish won't be named here until it can."]);
+    expect(w.sent).toEqual(["**Cain can't tell if a job is late**\nCain hasn't been able to read your list since 3:00 PM. A job that doesn't finish won't be named here until it can."]);
     Object.assign(w, back);
     expect(pass(9)[1]).toContain("Clearer lamp cards");
     Object.assign(w, set);

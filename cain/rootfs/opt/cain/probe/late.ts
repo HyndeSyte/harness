@@ -3,7 +3,7 @@
 // behind, and its due time worked out from that.
 // - A Build or an install of Cain's: his hold marked "job" (a Build can't start without one, hooks/remote-trigger.ts),
 //   BUILD_H or SHIP_H hours after his last word on it, or the Build's start if later. One the usage guard refused,
-//   that never started, isn't late.
+//   that never started, isn't late for a day: after that nothing shows it didn't start later.
 // - Work on the laptop: a laptop session's hold, an hour before the keeper would end it. Each hold has its own
 //   clock, as the keeper's have: a session's word on one item renews only that one.
 // - The nightly check: NIGHT_H hours after the "Last run" in the record's state/stall-check.md.
@@ -18,10 +18,12 @@
 // once more: twice is better than never.
 import { parseHolds, type Downtime, type Hold } from "../record/core.ts";
 import { SKEW_MS, STATES } from "../pcjobs/core.ts";
+import { HOLD_DEDUPE_MS } from "../guard.ts";
+import { WINDOW_MS } from "../other-cap.ts";
 
 const H = 3_600_000;
 export const BUILD_H = 4;     // no Build that was alive went longer without a word in December
-export const SHIP_H = 2;      // an install takes minutes, and his Ship tap itself lasts 2 hours
+export const SHIP_H = 3;      // his Ship tap itself lasts 2 hours, and healthy ones were quiet a little longer
 export const LAPTOP_H = 23;   // seen while it still stands: the keeper ends a hold at 24
 export const NIGHT_H = 30;    // a day, and 6 hours for GitHub to start it late
 export const ENDED_H = 48;
@@ -77,12 +79,14 @@ export function plainName(s: string, branches: string[] = []): string {
 
 // When a Build of this hold last started (0: no start on record), and whether the usage guard refused one with none
 // started, by the link's start counts and the guard's log, both naming "Build on <branch>" (hooks/remote-trigger.ts; a
-// job names one). With no starts to read, a refusal counts for nothing: he hears of the job rather than not.
+// job names one). A refusal counts only while a start after it would still be on record: with no starts to read, or
+// past their WINDOW_MS, he hears of the job rather than not. Both are looked for from HOLD_DEDUPE_MS before the take,
+// as the same refusal isn't logged twice within it.
 function buildRun(d: LateDeps, h: Hold): { start: number; refused: boolean } {
-  const last = (rows: [string, string][]) => Math.max(0, ...rows.filter(([at, what]) => Date.parse(at) >= Date.parse(h.taken)
+  const last = (rows: [string, string][]) => Math.max(0, ...rows.filter(([at, what]) => Date.parse(at) > Date.parse(h.taken) - HOLD_DEDUPE_MS
     && h.branches.some((b) => `${what}:`.startsWith(`Build on ${b}:`))).map(([at]) => Date.parse(at)));
   const s = parse(d.read("starts")), start = last([...(s?.starts ?? []), ...(s?.urgent ?? [])].map((x: any) => [x.at, x.what]));
-  return { start, refused: !!s && !start && last((d.read("guard") ?? "").split("\n").map((l) => l.split("\t")).filter((c) => c[1] === "other").map((c) => [c[0], c[2]])) > 0 };
+  return { start, refused: !!s && !start && last((d.read("guard") ?? "").split("\n").map((l) => l.split("\t")).filter((c) => c[1] === "other").map((c) => [c[0], c[2]])) > d.now - WINDOW_MS };
 }
 
 function recordJobs(d: LateDeps, holds: Record<string, Hold>, downtime: Downtime, kept: Kept): Job[] {
@@ -110,7 +114,7 @@ function pcJob(j: any, now: number): Job | null {
   if (typeof j?.id !== "string" || !STATES.includes(j.state) || !Date.parse(j.expires) || !/^[a-z0-9.-]+ [a-z0-9_]+$/.test(`${j.site} ${j.action}`)) return null;
   const dead = j.state === "failed" || j.state === "in_doubt" || (j.state === "claimed" && now - Date.parse(j.lease_until) > 5 * SKEW_MS);
   return { key: `pc|${j.id}`, late: dead && !!j.attempt && now - Date.parse(j.expires) < PC_MS,
-    line: `A PC job, to ${j.action.replace(/_/g, " ")} on ${j.site}. It started, and nothing says it finished.` };
+    line: `A PC job, to ${j.action.replace(/_/g, " ")} on ${j.site}. ${j.state === "failed" ? "It started, then failed" : "It started, and nothing says it finished"}.` };
 }
 
 export function latePass(d: LateDeps): void {
@@ -130,7 +134,7 @@ export function latePass(d: LateDeps): void {
   for (const [key, at] of Object.entries(kept.told)) if (!live.has(key) && (key.startsWith("pc|") ? pc : record) && now - at > KEEP_MS) delete kept.told[key];
   let size = 0;
   const news = jobs.filter((j) => j.late && !(j.key in kept.told) && (size += j.line.length + 3) <= BODY_MAX);
-  const blind = ([["record", "your record"], ["pc", "the list of jobs for your PC"]] as const).filter(([n]) => kept[n] && !kept[n]!.told && now - kept[n]!.since >= BLIND_MS);
+  const blind = ([["record", "your list"], ["pc", "the list of jobs for your PC"]] as const).filter(([n]) => kept[n] && !kept[n]!.told && now - kept[n]!.since >= BLIND_MS);
   // Written before anything is sent: with nowhere to keep the mark nothing goes out, rather than the same every pass.
   if (news.length || blind.length || JSON.stringify(kept) !== before) save();
   if (news.length) {
@@ -140,7 +144,7 @@ export function latePass(d: LateDeps): void {
       save();
     }
   }
-  if (blind.length && d.say(`**Cain can't tell if a job is late**\n${blind.map(([n, what]) => `His App hasn't been able to read ${what} since ${when(kept[n]!.since, now, tz)}.`).join(" ")} A job that doesn't finish won't be named here until it can.`)) {
+  if (blind.length && d.say(`**Cain can't tell if a job is late**\n${blind.map(([n, what]) => `Cain hasn't been able to read ${what} since ${when(kept[n]!.since, now, tz)}.`).join(" ")} A job that doesn't finish won't be named here until it can.`)) {
     for (const [n] of blind) kept[n]!.told = true;
     save();
   }

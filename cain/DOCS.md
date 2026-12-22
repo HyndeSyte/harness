@@ -767,7 +767,7 @@ send theirs to the link, which checks the guard again itself and writes only a r
 link can't be reached the run is still refused, and the refusal says the hold wasn't logged. Since
 the third round of fixes that route is bounded: at most 6 holds a minute from each caller, an
 identical hold logged once in 10 minutes, its description checked like a card (one that fails is
-logged as "a build labelled" and its label), and the log rotated at 256 KB keeping one previous file
+cut at its first colon, or logged as "a build labelled" and its label), and the log rotated at 256 KB keeping one previous file
 (`/data/review-guard.log.1`), with one alarm when a limit is hit. The
 guard's, the cap's and the plan reader's paths are fixed in the code; the environment can move them
 only in the tests' own mode (`CAIN_TEST_MODE`), which the App never sets, and the Build hook refuses
@@ -1345,9 +1345,9 @@ back anything, it has no Supervisor access, and no switch.
   One install's start once sent four messages at once.
 - **Jobs that didn't finish** (`probe/late.ts`): every 5 minutes the probe looks for a job past its due time, and
   his bot says it once, with a push, all the late ones in one message. No list is kept: a job is read from what its own
-  work leaves behind. A Build is late 4 hours, and an install 2 hours, after his last word on its item (his hold, marked "job",
-  which a Build can't start without) or the Build's start; one the usage guard refused isn't late. Work on the laptop is late
-  23 hours after its last word; the nightly check of the open list 30 hours after its last run; a PC job once it failed, is
+  work leaves behind. A Build is late 4 hours, and an install 3 hours, after his last word on its item (his hold, marked "job",
+  which a Build can't start without) or the Build's start; one the usage guard refused isn't late for
+  a day. Work on the laptop is late 23 hours after its last word; the nightly check of the open list 30 hours after its last run; a PC job once it failed, is
   in doubt, or its lease ran out. When the holds or the PC job queue can't be read for an hour, that is said once.
 - **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or
   two (`notice.sh dm <alarm> [cause]` shows it). The stock sentences (that the App's log has the details,
