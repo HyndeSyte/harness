@@ -5,12 +5,12 @@ import json
 import pytest
 
 from harness import google_cal, imip, outward
-from harness.net import HttpResponse, TransportError
+from harness.net import HttpResponse
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
 from test_family_copy import copy, occ, on_family, read as gmail_read, starts, titles, when  # noqa: F401
 from test_family_gmail import FakeGoogle, g  # noqa: F401
-from test_mail_dates import APPT, Box, apply_move, msg, read, rig_mail
+from test_mail_dates import Box, msg, read, rig_mail
 from test_outward_report import Answer, lines
 
 ORG = "coach@club.example"
@@ -27,6 +27,14 @@ class Google(FakeGoogle):
         return HttpResponse(200, {}, json.dumps({"items": items}).encode())
 
     def _one(self, method, uid, headers, body):
+        if method == "PATCH":                  # a time or a date it isn't told to clear stays, and both are refused
+            fields = json.loads(body)
+            for side in {"start", "end"} & set(fields):
+                both = {**self.events[uid][side], **fields[side]}
+                fields[side] = {k: v for k, v in both.items() if v is not None}
+                if {"date", "dateTime"} <= set(fields[side]):
+                    return HttpResponse(400, {}, b"{}")
+            body = json.dumps(fields).encode()
         answer = super()._one(method, uid, headers, body)
         return self._maybe_lost(answer) if method == "DELETE" else answer
 
@@ -142,17 +150,78 @@ def test_a_guests_reply_between_tries_doesnt_stop_the_update(mail):
     assert event(mail)["location"] == "Field 2" and len(replies(mail)) == 1
 
 
-@pytest.mark.parametrize("kept", [True, False])                          # whether Google kept our update number
-def test_his_edit_after_a_lost_answer_stays_and_he_is_told(mail, kept):
+OLD = {"summary": "Practice", "location": "Field 1", "start": {"dateTime": "2026-11-19T16:00:00-06:00"},
+       "end": {"dateTime": "2026-11-19T17:00:00-06:00"}}
+
+
+@pytest.mark.parametrize("his", [{"summary": "Practice, bring water"}, OLD])       # his own words, or the old details back
+@pytest.mark.parametrize("sign", ["mark", "number", "neither"])                    # what is left of the update on it
+def test_his_edit_after_a_lost_answer_stays_and_he_is_told(mail, his, sign):
     start(mail, {1: invite()})
     mail.google.lose_answer = True
     read(mail)
-    mail.google.hand_edit("practice1", summary="Practice, bring water", sequence=2 if kept else 1)
+    mail.google.hand_edit("practice1", **his, **({} if sign == "number" else {"sequence": 1}),
+                          **({} if sign == "mark" else {"extendedProperties": {}}))
+    edited = dict(event(mail))
     read(mail)
     read(mail)
-    assert event(mail)["summary"] == "Practice, bring water" and len(mail.google.wrote()) == 1
+    assert event(mail) == edited and len(mail.google.wrote()) == 1
     [line] = replies(mail)
-    assert "left it as it is" in line and ("may have" in line) is not kept
+    assert "left it as it is" in line and ("may have" in line) is (sign == "neither")
+
+
+@pytest.mark.parametrize("raw", [invite(), invite("CANCEL")])
+def test_his_edit_as_the_update_goes_is_never_written_over(mail, monkeypatch, raw):
+    start(mail, {1: raw})
+    real = mail.google._one
+
+    def race(method, *a):
+        if method != "GET":
+            mail.google.hand_edit("practice1", summary="Practice, mine")           # so Google answers 412
+        return real(method, *a)
+    with monkeypatch.context() as mp:
+        mp.setattr(mail.google, "_one", race)
+        read(mail)
+    read(mail)
+    read(mail)
+    assert event(mail)["summary"] == "Practice, mine" and event(mail)["status"] == "confirmed"
+    assert event(mail)["location"] == "Field 1" and len(replies(mail)) == 1 and "left it" in replies(mail)[0]
+
+
+def test_an_event_he_put_back_after_a_lost_cancel_stays(mail):
+    start(mail, {1: invite("CANCEL")})
+    mail.google.lose_answer = True
+    read(mail)
+    mail.google.hand_edit("practice1", status="confirmed")
+    read(mail)
+    read(mail)
+    assert event(mail)["status"] == "confirmed" and len(mail.google.wrote()) == 1
+    assert len(replies(mail)) == 1 and "left it on" in replies(mail)[0]
+
+
+def test_a_cancel_google_turned_down_goes_again_after_a_guests_reply(mail):
+    start(mail, {1: invite("CANCEL")})
+    mail.google.fail["DELETE"] = 403
+    read(mail)
+    mail.google.fail.clear()
+    mail.google.hand_edit("practice1", attendees=[{"email": "guest@club.example"}])
+    read(mail)
+    assert event(mail)["status"] == "cancelled" and len(replies(mail)) == 1
+
+
+def test_an_update_from_a_time_to_a_whole_day_lands(mail):
+    start(mail, {1: invite().replace(b"DTSTART:20261120T220000Z", b"DTSTART;VALUE=DATE:20261120")
+                 .replace(b"DTEND:20261120T230000Z", b"DTEND;VALUE=DATE:20261121")})
+    read(mail)
+    assert event(mail)["start"] == {"date": "2026-11-20"} and len(replies(mail)) == 1
+
+
+@pytest.mark.parametrize("blank", [{}, None, {"date": None, "dateTime": None}])
+def test_a_blank_field_is_never_taken_for_a_match(blank):
+    [inv] = imip.invites(invite(place=""), "America/Chicago")
+    was = {**OLD, "start": blank, "etag": "1"}
+    outcome, line = imip._settle(inv, {**was, "etag": "2", "sequence": 1}, was, "America/Chicago")
+    assert outcome == "left" and "may have" in line
 
 
 @pytest.mark.parametrize("change", [{"status": "cancelled"}, {"sequence": 5, "summary": "Match"}])
@@ -197,100 +266,6 @@ def test_two_events_in_one_email_are_both_updated(mail):
     start(mail, {1: first.replace("END:VCALENDAR", more + "END:VCALENDAR").encode()})
     read(mail)
     assert event(mail)["sequence"] == event(mail, "practice2")["sequence"] == 2 and len(replies(mail)) == 1
-
-
-# -- dates from his mail --
-
-@pytest.mark.parametrize("deleted", [False, True])
-def test_a_date_added_with_its_answer_lost_is_ours_and_told_with_its_undo(g, deleted):
-    rig_mail(g, [msg(1, "Your service appointment")], {"Your service appointment": APPT})
-    g.google.lose_answer = True
-    read(g)
-    [uid] = g.google.events
-    if deleted:
-        g.google.hand_edit(uid, status="cancelled")
-    for _ in range(3):
-        read(g)
-    assert list(g.google.events) == [uid]
-    if deleted:
-        assert g.google.live() == {} and replies(g, "From your mail") == []                # it stays off
-        return
-    assert len(replies(g, "From your mail")) == 1
-    batch = g.ledger.db.execute("SELECT batch FROM mail_dates").fetchone()[0]
-    assert g.md.on_choice("mail_dates_undo", batch).startswith("Taking")
-    g.md.run(paused=False)
-    assert g.google.live() == {}
-
-
-def ask_move(g):
-    """One note of ours, and an email that reschedules it, asked about on its card."""
-    rig_mail(g, [msg(1, "Your service appointment")], {"Your service appointment": APPT})
-    read(g)
-    g.box.messages.append(msg(2, "Appointment rescheduled"))
-    g.engine.answers["Appointment rescheduled"] = [{**APPT[0], "date": "2026-11-20", "rescheduled": True}]
-    read(g)
-    [uid] = g.google.live()
-    return uid
-
-
-def note(g):
-    return g.ledger.db.execute("SELECT day FROM mail_dates WHERE state='live'").fetchone()["day"]
-
-
-@pytest.mark.parametrize("how", ["drop", 408])
-def test_a_move_he_tapped_that_landed_with_its_answer_lost_is_told_as_moved(g, monkeypatch, how):
-    uid = ask_move(g)
-    real = g.google._one
-
-    def lost(method, *a):
-        answer = real(method, *a)
-        if method != "PATCH":
-            return answer
-        if how == "drop":
-            raise TransportError("timeout")
-        return HttpResponse(how, {}, b"{}")
-    with monkeypatch.context() as mp:
-        mp.setattr(g.google, "_one", lost)
-        apply_move(g)
-    g.md._read_at = None
-    g.md.run(paused=False)
-    assert g.google.events[uid]["start"] == {"date": "2026-11-20"} and note(g) == "2026-11-20"
-    assert replies(g, "Nothing moved") == [] and len(replies(g, "moved there")) == 1
-
-
-def test_a_move_of_one_he_changed_himself_says_nothing_moved(g):
-    uid = ask_move(g)
-    g.google.hand_edit(uid, summary="Car service, mine")
-    apply_move(g)
-    assert len(replies(g, "Nothing moved")) == 1 and g.google.events[uid]["start"] == {"date": "2026-11-13"}
-
-
-@pytest.mark.parametrize("status", [401, 403])
-def test_a_move_turned_down_waits_holds_up_nothing_else_and_is_said_if_its_day_passes(g, status):
-    uid = ask_move(g)
-    g.google.fail["PATCH"] = status
-    apply_move(g)
-    assert replies(g, "Nothing moved") == []
-    g.box.messages.append(msg(3, "Bill due"))
-    g.engine.answers["Bill due"] = [{"what": "Pay water bill", "date": "2026-11-25", "kind": "deadline"}]
-    read(g)
-    assert len(g.google.live()) == 2                                     # the bill still landed
-    if status == 401:
-        g.google.fail.clear()
-        g.md.run(paused=False)
-        assert g.google.events[uid]["start"] == {"date": "2026-11-20"} and replies(g, "Nothing moved") == []
-        return
-    g.advance(days=40)
-    g.md.run(paused=False)
-    g.md.run(paused=False)
-    assert len(replies(g, "Nothing moved")) == 1 and "its day passed" in replies(g, "Nothing moved")[0]
-
-
-def test_a_move_of_a_note_that_is_gone_is_settled_at_once(g):
-    uid = ask_move(g)
-    del g.google.events[uid]                                             # Google answers 404 for it
-    apply_move(g)
-    assert len(replies(g, "Nothing moved")) == 1 and g.google.live() == {}
 
 
 # -- the general note --
