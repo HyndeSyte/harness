@@ -284,6 +284,8 @@ def _one_change(c: Any) -> None:
         return
     need = {"remove": ("dates",), "end_series": ("dates",), "move": ("dates", "start", "end"),
             "add": ("start", "end"), "add_series": ("start", "end", "days")}[op]
+    if op == "move" and not c["start"] and not c["end"] and event_text.asked(c):
+        need = ("dates",)                             # only its notes or place: it stays at its time
     for key in _CHANGE_KEYS - {"calendar", "op", "title", "location"}:
         if key == "days" and op == "end_series":      # only those days of the week, if named
             continue

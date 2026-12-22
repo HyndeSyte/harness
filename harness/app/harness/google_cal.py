@@ -42,6 +42,7 @@ MARK = {"harness": "family_gmail"}
 # them from a Family event's blocks and drives, which never carry it.
 KIND = "harness_kind"
 OWN_DRIVE = "own_drive"
+NOTED = "harness_noted"    # a print of the notes he had put on a block (calendar_change.py): they don't make it his
 TIMEOUT_S = 20
 MAX_PAGES = 20
 INPUT = "google"                            # its name among the inputs (inputs.GOOGLE)
@@ -185,6 +186,7 @@ class Block:
     plain: bool = True     # still only what this code wrote, but for its place
     location: str = ""     # its place as Google has it: the caller knows what it wrote there
     kind: str = ""         # OWN_DRIVE: a drive block around his own appointment; "" any other
+    notes: str = ""        # its notes as Google has them, kept when it moves
 
 
 FREE_PREFIX = "Maybe busy"                  # a provisional block (meaning.py): shown free
@@ -197,10 +199,18 @@ def shown_free(title: str) -> bool:
     return title.startswith(FREE_PREFIX) or title in FREE_TITLES
 
 
+def noted(event: dict, notes: str) -> dict:
+    """The event's marks, with these notes' print (NOTED)."""
+    private = (event.get("extendedProperties") or {}).get("private") or {}
+    return {"private": {**private, NOTED: hashlib.sha256(notes.encode()).hexdigest()[:16]}}
+
+
 def _plain(event: dict, location: str | None = None) -> bool:
     """A note, a guest, a color, a reminder or a shown-as change makes it his. So does a place
     other than the one written, when that's given; when it isn't, the caller compares the
     place itself (Block.location), since only it knows what it wrote."""
+    if event.get("description") and event.get("extendedProperties") == noted(event, event["description"]):
+        event = {**event, "description": ""}         # he asked for it here (NOTED), so it's still ours
     if any(event.get(k) for k in ("description", "attendees", "colorId")):
         return False
     if location is not None and str(event.get("location") or "").strip() != location:
@@ -217,9 +227,12 @@ def _sound_place(location: str) -> bool:
     return drive.sound_place(location)
 
 
-def _body(uid: str, title: str, start: datetime, end: datetime, location: str = "", kind: str = "") -> dict:
-    place = {"location": location} if location else {}
+def _body(uid: str, title: str, start: datetime, end: datetime, location: str = "", kind: str = "",
+          notes: str = "") -> dict:
+    place = {**({"location": location} if location else {}), **({"description": notes} if notes else {})}
     mark = {**MARK, KIND: kind} if kind else dict(MARK)
+    if notes:
+        mark = noted({"extendedProperties": {"private": mark}}, notes)["private"]
     return {"id": uid, "summary": title, "status": "confirmed", **place,
             "start": {"dateTime": start.isoformat()}, "end": {"dateTime": end.isoformat()},
             "visibility": "private", "transparency": "transparent" if shown_free(title) else "opaque",
@@ -512,7 +525,8 @@ class GoogleCalendar:
                                          datetime.fromisoformat(event["start"][side]),
                                          datetime.fromisoformat(event["end"][side]),
                                          timed and _plain(event),
-                                         str(event.get("location") or "").strip(), _kind(event)))
+                                         str(event.get("location") or "").strip(), _kind(event),
+                                         event.get("description") or ""))
                 following = page.get("nextPageToken")
             except (ValueError, KeyError, TypeError, AttributeError):
                 return None, Outcome("failed", r.status)   # not read is not empty
@@ -791,7 +805,7 @@ class GoogleCalendar:
             return problem
         try:
             r = self._call(token, "PUT", f"{url}/{block.id}?sendUpdates=none",
-                           body=_body(block.id, title, start, end, location, block.kind), etag=block.etag)
+                           body=_body(block.id, title, start, end, location, block.kind, block.notes), etag=block.etag)
         except TransportError as e:
             return Outcome("failed" if e.kind == "blocked" else "unknown")
         if r.status == 200:
