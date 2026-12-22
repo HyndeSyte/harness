@@ -1347,12 +1347,13 @@ there is no question of which one takes precedence, and the owner can't be locke
 application on his own hostname.
 
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
-  served by Pages, and the Worker's four routes, exactly `<app hostname>/snapshot`, `<app
-  hostname>/snapshot/digest`, `<app hostname>/answers` and `<app hostname>/devices`, so the app reads
+  served by Pages, and the Worker's five routes, exactly `<app hostname>/snapshot`, `<app
+  hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices` and `<app
+  hostname>/outages`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
-  (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, and the site's POST `/answers`
-  and POST `/devices`: The answer queue, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
+  and POST `/devices`: The answer queue, below, and GET `/outages`: Outages, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
@@ -1369,14 +1370,14 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers` and POST `/devices`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, POST `/answers`, POST `/devices` and GET `/outages`; the ingest hostname takes PUT `/snapshot`, GET
 `/snapshot/digest`, GET `/answers` and POST `/answers/ack`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
@@ -1400,6 +1401,33 @@ checks shapes and sizes only (`shared/answer.ts` `envelopeProblem`); the Pi is t
   device waiting. `seq` grows and never repeats; a new queue (a new `STORE_NAME`) starts from the clock
   in milliseconds, so a cursor the Pi kept from the old one never hides a new entry. Seqs are not
   contiguous.
+
+**Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
+times the home system was down in the last 30 days. The Worker counts it from what an outside watching
+service, Healthchecks, recorded: nothing at home is asked, nothing is stored, and the snapshot carries
+nothing of it. It answers `{"v":1,"state":"off"}`, `{"v":1,"state":"unknown"}` or
+`{"v":1,"state":"counted","days":30,"count":3,"open":false}`, and no check, time or cause.
+
+- **Off** while `COUNT_FROM` is blank or the Worker has no `OUTAGES_READ_KEY`.
+- **What it reads:** the list of checks, then the stored changes of two: `app` (pinged while the App runs)
+  and `parts` (pinged while the assistant answers). A good answer is kept in memory 5 minutes, an unknown one 1.
+- **What counts:** down times of either check that overlap or sit under 10 minutes apart are one outage, and
+  it counts when some stretch of it lasted 10 minutes without a break. So short stops close together never add
+  up to one. The service doesn't tell a pause from a stop, so the number is of times nothing was heard from
+  home for that long, whatever the reason: a planned stop of 10 minutes or more counts too.
+- **Unknown, never a lower number**, when anything isn't exactly as expected. The Worker then logs
+  `outages: not counted: <word>`: `setup` (a value missing in the file), `read` (no 200 within 5 seconds),
+  `shape` (an answer it can't read), `key` (the key can write), `names` (a check missing, or two of one name),
+  `settings` (another period or grace, a schedule, or pings ignored after a pause), `paused`, `new` (never
+  pinged), `history` (the check was made again, a change is missing from its list, or it was already down when
+  counting began: then set a later `COUNT_FROM`), `status` (its status and its changes disagree).
+- **How far back it can see:** the service's API page says it stores every change of this month and the two full
+  months before it, so an empty list is a check that stayed up. It stores a pause as going down and doesn't say
+  which it was. The next ping ends a pause, so only one with no ping for 10 minutes can count.
+- **Its settings** are in the file: for each check its exact `name`, `id`, `periodS` and `graceS` (`name`,
+  the first 8 characters of `unique_key`, `timeout` and `grace` in the service's own list, `GET /api/v3/checks/` with the project's read-only key),
+  and `COUNT_FROM`, a UTC time. The key reads one project, so both checks are in that project. Changing a
+  value or a 10 minute rule once counting is on needs a new `COUNT_FROM`: `outages.test.ts` pins them together.
 
 **Which answers a data path on the app hostname: the Worker, not Pages.** Cloudflare's Workers docs
 (Routes, as of December 2026) say a route takes precedence over a Custom Domain configured on the same
@@ -1527,9 +1555,10 @@ It prints one plain line per check:
 
 1. the app hostname serves the expected build id (`/build-id.txt`, read through Access with the owner's
    own short-lived Access token, from `cloudflared access login https://<app hostname>`; it goes to that
-   file and to the digest below, nowhere else); and the owner's GET `/snapshot/digest` there is the
+   file, the digest and the outage count, nowhere else); and the owner's GET `/snapshot/digest` there is the
    Worker's answer (its JSON, `private, no-store`: the digest, or "no snapshot yet"), not Pages' and not
-   the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4);
+   the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4); and
+   GET `/outages` there is one of the Worker's three answers (the line prints which);
 2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
    hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
    Access and carries `Cache-Control` `no-store`; on the ingest hostname the refusal must be Access's own
@@ -1701,6 +1730,8 @@ repository or GitHub.
   (`bun surface/worker/rotation.ts 2026-12-08T12:00:00Z | wrangler secret put EXPORTER_ROTATION`; all
   with `wrangler secret put`); switch the Pi's `SURFACE_PUBLISHER_TOKEN` to the new value; after
   the end time, `wrangler secret delete PUBLISHER_TOKEN_PREVIOUS` and put `none`.
+- `OUTAGES_READ_KEY` (optional): the outside watching service's **read-only** API key, for GET `/outages`
+  (Outages, above). Without it the answer is `off`.
 - `APP_ORIGIN` (variable, in the deploy file): `https://<app hostname>`: the hostname the owner's routes
   are taken on, and the one Origin the owner's reset is taken from.
 - `INGEST_HOSTNAME` (variable, in the deploy file): `<ingest hostname>`, lower case: the hostname the
