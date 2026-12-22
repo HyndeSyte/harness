@@ -8,6 +8,7 @@ from harness import google_cal, imip, outward
 from harness.net import HttpResponse, TransportError
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
+from test_family_copy import copy, occ, on_family, read as gmail_read, starts, titles, when  # noqa: F401
 from test_family_gmail import FakeGoogle, g  # noqa: F401
 from test_mail_dates import APPT, Box, apply_move, msg, read, rig_mail
 from test_outward_report import Answer, lines
@@ -301,3 +302,56 @@ def test_a_time_out_or_a_server_error_is_noted_as_unknown(tmp_path, status, stat
     assert outward.recorded(rec, "google", "PATCH", "https://cal.example/x", b"{}", lambda: Answer(status)).status == status
     assert [x["state"] for x in lines(path)] == ["pending", state]
     assert outward.Record(path).unsettled() == (state == "unknown")      # and it reads back whole
+
+# -- Family copies ----------------------------------------------------------------------------------------------------
+
+def test_a_new_copy_whose_answer_was_lost_follows_its_event(copy):  # noqa: F811
+    copy.icloud.drop_response_next = True
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    assert len(on_family(copy)) == 1
+    before = starts(copy)
+    for _ in range(2):                                                   # moved: found, then in step
+        gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    assert len(on_family(copy)) == 1 and starts(copy) != before
+    for _ in range(3):
+        gmail_read(copy)
+    assert on_family(copy) == {}
+
+
+def test_a_new_copy_whose_answer_was_lost_comes_off_when_its_event_is_cancelled_at_once(copy):  # noqa: F811
+    copy.icloud.drop_response_next = True
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    for _ in range(3):
+        gmail_read(copy)
+    assert on_family(copy) == {}
+
+
+def test_a_copy_left_untracked_by_an_earlier_version_is_followed_again(copy):  # noqa: F811
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    copy.ledger.db.execute("DELETE FROM family_copies")
+    before = starts(copy)
+    for _ in range(2):
+        gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    assert len(on_family(copy)) == 1 and starts(copy) != before
+
+
+def test_a_lost_copy_someone_renamed_is_theirs(copy):  # noqa: F811
+    copy.icloud.drop_response_next = True
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    [path] = on_family(copy)
+    copy.icloud.seed(path, on_family(copy)[path].replace("Sam - PT", "Sam - PT with Lee"))
+    for _ in range(3):
+        gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    assert titles(copy) == ["Sam - PT with Lee"]
+    assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == "hands_off"
+
+
+def test_the_second_copy_of_an_event_that_moved_on_is_found_again_after_another_move(copy):  # noqa: F811
+    gmail_read(copy, occ(uid="u1", start=when(copy, 1)))
+    copy.advance(days=3)
+    gmail_read(copy, occ(uid="u1", start=when(copy, -2)))                # over: finished
+    copy.icloud.drop_response_next = True
+    gmail_read(copy, occ(uid="u1", start=when(copy, 4)))
+    for _ in range(3):
+        gmail_read(copy, occ(uid="u1", start=when(copy, 6)))
+    assert len(on_family(copy)) == 2                                     # the finished one, and one more
