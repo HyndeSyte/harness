@@ -4,8 +4,8 @@
 //   - only run, list_runs and get_run_log, and only on the Build and Ship routines;
 //     a run's body is {"text": ...} and nothing else;
 //   - a Build run names its branch ("Branch: claude/<slug>"), and every branch it names
-//     is in a hold of Cain's (taken for the job first), in the record keeper's own
-//     holds file; it names no pull request, and no branch someone else holds, anywhere;
+//     is in a hold of Cain's marked "job" (taken for the job first), in the record keeper's own
+//     holds file, which is also how the App knows a Build is running (../probe/late.ts); it names no pull request, and no branch someone else holds, anywhere;
 //   - a Ship run carries the Ship token from his Ship tap (../ship-token.ts): signed by
 //     the link's Ship key, not expired, and for the pull request and full head sha the
 //     job names;
@@ -125,10 +125,10 @@ export function decide(call: any, holdsText: string | null, env: Env = {}): stri
     for (const b of branches) {
       if (!/^claude\/[A-Za-z0-9._-]+$/.test(b) || b.includes(".."))
         return `"${clip(b)}" isn't a Build branch: name it as claude/<slug>.`;
-      const mine = Object.values(holds).some((h) => String(h?.holder ?? "") === "cain" && Array.isArray(h?.branches)
+      const mine = Object.values(holds).some((h: any) => String(h?.holder ?? "") === "cain" && h.job && Array.isArray(h?.branches)
         && h.branches.map(String).includes(b));
       if (!mine)
-        return `${b} isn't in a hold of yours. Take the job's item first, with "job" and that branch, and run Build once the take is done.`;
+        return `${b} isn't in a hold of yours marked "job". Take the job's item first, with "job" and that branch, and run Build once the take is done.`;
     }
     // The usage guard, last: only a run that would otherwise start is held, and logged.
     const title = (text.split("\n").find((l) => /^\s*title:/i.test(l)) ?? `Build on ${branches[0]}`).trim().slice(0, 100);

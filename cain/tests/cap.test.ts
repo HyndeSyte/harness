@@ -1041,7 +1041,7 @@ describe("E: labels and the usage guard", () => {
     const v = guard("other", "Build on claude/x", o);
     expect(v).toMatchObject({ ok: false, floor: "seat gemini" });
     expect((v as any).why).toContain("Gemini has 20% of its monthly cap left");
-    const holds = keeperHolds({ P9: { holder: "cain", branches: ["claude/x"] } });
+    const holds = keeperHolds({ P9: { holder: "cain", branches: ["claude/x"], job: "a" } });
     const run = (text: string, body: any = {}) => ({ tool_name: "RemoteTrigger", tool_input: { action: "run", trigger_id: BUILD, body: { text, ...body } } });
     const env = { stop: { stopped: false, at: null }, guard: (label: any, what: string) => guard(label, what, o) };
     expect(hookDecide(run("Branch: claude/x\nLabel: other\nDo it."), holds, env)).toContain("Held by the usage guard");
@@ -1161,7 +1161,7 @@ describe("round 2, fix 2: the guard's log is root's; holds from Cain's side go t
     return { settingsFile: settings, spendFile: spend, log, tz: "America/New_York", now: NOW, plan: fresh };
   };
   const build = (text: string) => ({ tool_name: "RemoteTrigger", tool_input: { action: "run", trigger_id: BUILD, body: { text } } });
-  const holds = keeperHolds({ P9: { holder: "cain", branches: ["claude/x"] } });
+  const holds = keeperHolds({ P9: { holder: "cain", branches: ["claude/x"], job: "a" } });
 
   test("the hook's refusal reaches the log through the link's route, and only the link writes it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hold-"));
@@ -1527,7 +1527,7 @@ describe("round 3, fix 4: the self-check's alarm says what it stops, and the che
 
 describe("round 3, fix 6 (0.20.0): the link decides an ordinary run, so its pass starts it", () => {
   test("hook refuses, link passes: the run starts", async () => {
-    const holds = keeperHolds({ P9: { holder: "cain", branches: ["claude/x"] } });
+    const holds = keeperHolds({ P9: { holder: "cain", branches: ["claude/x"], job: "a" } });
     const call = { tool_name: "RemoteTrigger", tool_input: { action: "run", trigger_id: BUILD, body: { text: "Branch: claude/x\nLabel: other\nDo it." } } };
     const reading = () => ({ ok: false as const, floor: "plan", why: "the plan's usage is unknown" });
     const fake = (async () => new Response(JSON.stringify({ status: "passes" }), { status: 200 })) as unknown as typeof fetch;

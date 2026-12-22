@@ -124,7 +124,8 @@
 #   notice.sh probe                  the probe, now
 #   notice.sh proven                 0 when a probe was read back moved within two days (no lock)
 #   notice.sh hooked                 0 when notice_hook is set, well formed (no lock)
-#   notice.sh say <line> [quiet]     one line to his bot, as it is (no lock, no state): the keeper App's
+#   notice.sh say <line> [quiet]     one line to his bot, as it is (no lock, no state), or a few, each cut at
+#                                    400 (the jobs that didn't finish, probe/late.ts): the keeper App's
 #                                    lines, and the probe's count of quiet heals (0.25.2); exits 0 only
 #                                    once his bot took it, 1 otherwise (its caller keeps it and tries again).
 #                                    It pushes to his phone unless "quiet" is given (0.27.2): the count of
@@ -775,7 +776,7 @@ case "${1:-}" in tell|tells|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "
   # (0.19.0) One line to his bot, as it is, once per call: the probe calls it once per line and keeps
   # which line it said (probe/keeper.ts; since 0.25.2 also the day's quiet heals, probe/main.ts runPass,
   # kept until this exits 0). No group, no repeat, no Home Assistant push. Exit 0 only on delivery.
-  say) l="$(printf '%s' "${2:-}" | tr '\r\n' '  ' | sed 's/ *\xe2\x80\x94 */, /g; s/add-on/App/g; s/  */ /g; s/ $//' | cut -c1-400)"
+  say) l="$(printf '%s' "${2:-}" | tr '\r' ' ' | sed 's/ *\xe2\x80\x94 */, /g; s/add-on/App/g; s/  */ /g; s/ $//' | cut -c1-400)"
     [ -n "$l" ] || exit 2
     # (round 1, 4) It pushes unless its caller says the line is quiet: only the self-healing ones do.
     q=""; [ "${3:-}" = quiet ] && q=quiet

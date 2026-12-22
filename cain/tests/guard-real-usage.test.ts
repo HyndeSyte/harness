@@ -171,7 +171,7 @@ describe("the floor holds ordinary work, no daily count does (Builds and reviews
       return routes(req, new URL(req.url), "cain", await req.text());
     } });
     const post = (l: any, w: string) => postHold(l, w, { url: `http://127.0.0.1:${server.port}`, key: "cain-key", kind: "build" });
-    const holds = keeperHolds({ P9: { holder: "cain", branches: ["claude/x"] } });
+    const holds = keeperHolds({ P9: { holder: "cain", branches: ["claude/x"], job: "a" } });
     const env = { stop: { stopped: false, at: null } };
     const call = (label: string, n: number) => ({ tool_name: "RemoteTrigger", tool_input: { action: "run", trigger_id: BUILD,
       body: { text: `Branch: claude/x\nLabel: ${label}\nTitle: job ${n}\nDo it.` } } });
@@ -326,7 +326,7 @@ describe("the floor holds ordinary work, no daily count does (Builds and reviews
 });
 
 describe("the link decides every ordinary Build run", () => {
-  const holds = keeperHolds({ P9: { holder: "cain", branches: ["claude/x"] } });
+  const holds = keeperHolds({ P9: { holder: "cain", branches: ["claude/x"], job: "a" } });
   const call = (label: string) => ({ tool_name: "RemoteTrigger", tool_input: { action: "run", trigger_id: BUILD, body: { text: `Branch: claude/x\nLabel: ${label}\nDo it.` } } });
   const env = { stop: { stopped: false, at: null } };
   const passes: Verdict = { ok: true };
