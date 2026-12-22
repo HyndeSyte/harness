@@ -160,6 +160,14 @@ function framed(runs: Buffer[]): string[] | null {
       for (const t of [readable(first).split("\n")[0], readable(last).split("\n").at(-1)!]) if (t.length > 1 && !out.has(t)) { out.add(t); size += t.length; }
     };
     const both = (at: number, n: number) => { add(at, n); add(at + 1, n - 1); };
+    // A notation's name and value also as one text with a space between, so a term of two words split over them is seen.
+    const pair = (at: number, n: number, v: number) => {
+      const mid = at + n, a = b.subarray(Math.max(at, from[mid]), mid), z = b.subarray(mid, Math.min(mid + v, to[mid]));
+      if (!a.length || !z.length) return;
+      const t = `${readable(a).split("\n").at(-1)} ${readable(z).split("\n")[0]}`;
+      work += a.length + z.length;
+      if (t.length > 2 && !out.has(t)) { out.add(t); size += t.length; }
+    };
     for (let i = 0; i < len; i++) {
       both(i + 1, b[i]);
       if (i + 2 <= len) {
@@ -169,7 +177,7 @@ function framed(runs: Buffer[]): string[] | null {
       if (i + 4 <= len) {
         both(i + 4, b.readUInt32BE(i));
         const n = b.readUInt16BE(i), v = b.readUInt16BE(i + 2);
-        if (i + 4 + n + v <= len) { add(i + 4, n); add(i + 4 + n, v); }
+        if (i + 4 + n + v <= len) { add(i + 4, n); add(i + 4 + n, v); pair(i + 4, n, v); }
       }
       if (work > 8_000_000 || size > 1_000_000) return null;
     }

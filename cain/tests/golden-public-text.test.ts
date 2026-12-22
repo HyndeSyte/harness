@@ -279,6 +279,8 @@ describe("golden: a private remote is one exact repository, and no signature blo
     }
     // The built-in rules read a field on its own too: 53 bytes, a 5 right before the number.
     expect(signedWith(sshSig("555-010-1234".padEnd(53), ""), list)).toEqual(["m: a phone number"]);
+    // A term of two words split over a notation's name and value.
+    expect(signedWith(pgpSig([CREATED, notation("Jane", "Doe")]), "Jane Doe\n")).toEqual([term(1)]);
     // Base64 as it is seldom written: padding inside a line, indented lines, the url-safe letters, old line ends.
     const b64 = (t: string) => Buffer.from(t).toString("base64"), url = Buffer.from([0xfb, 0xff, 0xbf, ...Buffer.from("for Zarvo")]).toString("base64url");
     expect(url).toMatch(/[-_]/);
