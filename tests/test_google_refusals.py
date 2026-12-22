@@ -17,6 +17,7 @@ from test_input_alerts import readable, sent, watch
 from test_sync_engine import TOMORROW, activate, at, classify, fam_ics, store, tick, w  # noqa: F401
 
 DAY = timedelta(days=1)
+BLOCK = google_cal.event_id("the sync's own")
 
 
 def says(reason="", info="", status=403):
@@ -104,10 +105,10 @@ def test_a_change_he_asks_for_is_sent_though_the_sync_waits(his, no):
 
     def held():
         c.fake.r = no
-        c.drop(GMAIL, "b", None)
+        c.drop(GMAIL, BLOCK, None)
         c.list_ours(GMAIL, his.clock(), his.clock() + DAY)
         n = c.fake.n
-        c.drop(GMAIL, "b", None)
+        c.drop(GMAIL, BLOCK, None)
         assert c.fake.n == n and c.holding()                   # the sync waits
     held()
     c.fake.r = None
@@ -184,4 +185,79 @@ def test_the_sync_tries_a_stuck_write_slowly_and_tells_him_once(w, monkeypatch, 
     assert len(w.told) == 1 and words in w.told[0], w.told
     w.g.request = real
     tick(w, 30, 40)
-    assert len(w.g.ours()) == 1 and store(w).unresolved() == []
+    assert len(w.g.ours()) == 1 and store(w).unresolved() == [] and store(w).waits._at == {}
+
+
+def his_rig(his, no):
+    """His Gmail, whose adds Google answers with `no` (None: taken)."""
+    c = client(his.clock, None)
+    his.gmail = c
+    his.start()
+    his.cc.address = lambda: GMAIL
+
+    def insert(event):
+        if no is not None:
+            return no
+        c.fake.events[event["id"]] = {**event, "etag": c.fake._etag()}
+        return HttpResponse(200, {}, json.dumps(c.fake.events[event["id"]]).encode())
+    c.fake._insert = insert
+    return c
+
+
+def test_his_preview_leaves_the_syncs_held_write_held(his):
+    c = his_rig(his, None)
+    c.fake.r = BUSY
+    c.drop(GMAIL, BLOCK, None)
+    c.list_ours(GMAIL, his.clock(), his.clock() + DAY)
+    c.fake.r, n = None, c.fake.n
+    his.tell(change("gmail", "add", "Haircut", start="2026-11-12T10:00:00-05:00", end="2026-11-12T11:00:00-05:00"))
+    assert c.fake.n > n and any(b[2] for b in his.bot.sent)              # his preview read his calendar
+    n = c.fake.n
+    assert c.drop(GMAIL, BLOCK, None).why == LIMIT == c.holding() and c.fake.n == n
+
+
+@pytest.mark.parametrize("no, words", [(GONE_OFF, OFF), (says("forbiddenForNonOrganizer"), ORGANIZER),
+                                       (says("forbidden"), AWAY)])
+def test_his_change_refused_is_told_with_googles_reason(his, no, words):
+    his_rig(his, no)
+    his.tell(change("gmail", "add", "Haircut", start="2026-11-12T10:00:00-05:00", end="2026-11-12T11:00:00-05:00"))
+    his.approve()
+    his.tick()
+    assert words in his.bot.sent[-1][1], his.bot.sent[-1][1]
+
+
+def test_every_kind_has_words():
+    assert calendar_change.WORDS["refused"] and calendar_change.WORDS["off"] == OFF
+    assert calendar_change._no(google_cal.Outcome("refused", 403), None).words == ""     # then WORDS says it
+
+
+@pytest.mark.parametrize("r, words", [(BUSY, LIMIT), (GONE_OFF, OFF)])
+def test_a_read_held_is_told_too(clock, r, words):
+    c = client(clock, r)
+    c.list_ours(GMAIL, clock(), clock() + DAY)
+    assert c.holding() == words
+
+
+def test_the_wait_starts_when_the_refusal_came(clock):
+    c = client(clock, BUSY)
+    real = c.fake.request
+    c.fake.request = lambda m, url, **kw: (clock.advance(seconds=8), real(m, url, **kw))[1]
+    c.drop(GMAIL, BLOCK, None)
+    n = c.fake.n
+    clock.advance(seconds=4)                      # 12 seconds after it was sent, 4 after Google answered
+    c.drop(GMAIL, BLOCK, None)
+    assert c.fake.n == n
+    clock.advance(seconds=6)
+    c.drop(GMAIL, BLOCK, None)
+    assert c.fake.n == n + 1
+
+
+def test_old_refusals_are_forgotten_and_never_kept_by_their_text(clock):
+    c = client(clock, says("forbiddenForNonOrganizer"))
+    for i in range(5):
+        c.insert(GMAIL, {"id": f"e{i}", "summary": "Dentist with Dr Quill"})
+    assert len(c._refused) == 5 and "Quill" not in repr(list(c._refused))
+    clock.advance(hours=1)
+    c.fake.r = None
+    c.look(GMAIL, "a")
+    assert c._refused == {} and c._waits._at == {}

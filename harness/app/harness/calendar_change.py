@@ -149,6 +149,7 @@ WORDS = {"unknown": "I couldn't confirm it yet",
          "no_key": "the Google key isn't set on the Harness page",
          "denied": "Google says this calendar isn't shared for changes",
          "off": google_cal.OFF,
+         "refused": "Google turned the change down",     # its own reason when it gave one (_no)
          "exists": "that one is already there",
          "not_made": "that event was there before the add, so Undo leaves it",
          "read_back": "the calendar doesn't read back that way",
@@ -1336,6 +1337,12 @@ class Stopped(Exception):
         super().__init__(kind)
         self.kind, self.status, self.words, self.undo = kind, status, words, undo
         self.unsent = False              # eighth round: stale before any write went out (_card_etag)
+
+
+def _no(out, entry: dict | None) -> Stopped:
+    """A write Google didn't take. A refusal says its own reason; a lost answer is read back by its entry."""
+    return Stopped(out.kind, out.status, words=getattr(out, "why", "") if out.kind == "refused" else "",
+                   undo=entry if out.kind == "unknown" else None)
 
 
 NOTE_HEAD = "\n\n[A suggestion from Cain"        # how a note of Cain's is fenced in a request's text (controller)
@@ -8387,7 +8394,7 @@ class CalendarChange:
         if out.kind == "changed" and title:
             self._fenced("family", "", {"kind": check.get("kind"), "check": check}, title, href, guard)
         if out.kind != "ok":
-            raise Stopped(out.kind, out.status, undo=entry if out.kind == "unknown" else None)
+            raise _no(out, entry)
         entry["etag"] = out.etag or ""
         back, body = self.client.fetch(href)
         if back.kind != "ok":
@@ -8433,7 +8440,7 @@ class CalendarChange:
         if out.kind == "changed" and title:
             self._fenced("family", "", {"kind": "gone"}, title, href, guard)
         if out.kind != "ok":
-            raise Stopped(out.kind, out.status, undo=entry if out.kind == "unknown" else None)
+            raise _no(out, entry)
         back, _ = self.client.fetch(href)
         if back.kind != "gone":             # still there, or the read failed: a read settles it
             raise Stopped("unknown", back.status, undo=entry)
@@ -8638,7 +8645,7 @@ class CalendarChange:
             if out.kind in ("exists", "changed") and c.get("anyway"):
                 raise Stopped("exists", out.status, words=ANYWAY_THERE)   # If-None-Match refused: it's there
             if out.kind != "ok":
-                raise Stopped(out.kind, out.status, undo=entry if out.kind == "unknown" else None)
+                raise _no(out, entry)
             entry["etag"] = out.etag or ""
             back, body = self.client.fetch(href)
             if back.kind != "ok":
@@ -8756,7 +8763,7 @@ class CalendarChange:
     def _gmail_send(self, out, entry: dict) -> None:
         """A write's answer: "no" means it never landed; a lost one leaves it to a read."""
         if out.kind != "ok":
-            raise Stopped(out.kind, out.status, undo=entry if out.kind == "unknown" else None)
+            raise _no(out, entry)
 
     def _gmail_fresh(self, address: str, e: dict) -> dict:
         """As it is now. A change to another day of a series can give this day a new version,

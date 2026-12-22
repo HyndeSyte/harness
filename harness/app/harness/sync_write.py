@@ -216,12 +216,14 @@ class _Writer:
         """Each planned, sent, unknown or confirmed row of this calendar settled by reading its exact id.
         A confirmed one landed (its 2xx came) and only its read back is owed: it is read, never sent again."""
         out = []
+        self.store.waits.prune(self.store.ledger.now())
         for j in self.store.unresolved(self.cal):
-            now = self.store.ledger.now()
-            if (key is None or j.key == key) and self.store.waits.due(j.id, now):
+            if (key is None or j.key == key) and self.store.waits.due(j.id, self.store.ledger.now()):
                 got = self._settle(j, landed=j.state == CONFIRMED)
                 if got.state == UNKNOWN:
-                    self.store.waits.failed(j.id, now)      # not again at every tick
+                    self.store.waits.failed(j.id, self.store.ledger.now())      # not again at every tick
+                else:
+                    self.store.waits.over(j.id)
                 out.append(got)
         return out
 

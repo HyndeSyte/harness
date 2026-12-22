@@ -26,6 +26,7 @@ import hashlib
 import json
 import logging
 import re
+import threading
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable
@@ -382,6 +383,14 @@ class Waits:
     def over(self, what) -> None:
         self._at.pop(what, None)
 
+    def prune(self, now: datetime) -> None:
+        """What has had no new failure for a whole longest wait after its own is forgotten."""
+        for what in [w for w, (_, until) in self._at.items() if now >= until + self.MOST]:
+            del self._at[what]
+
+    def __contains__(self, what) -> bool:
+        return what in self._at
+
 
 def _turned_down(r) -> tuple[str, str]:
     """What a sign-in Google didn't give was. Refused: a 400, 401 or 403 saying the key itself is
@@ -411,6 +420,7 @@ class GoogleCalendar:
         self._token: tuple[str, str, datetime] | None = None   # (key it came from, token, until)
         self._refused: dict = {}           # what Google refuses now: its answer
         self._waits = Waits()
+        self._lock = threading.Lock()      # both, from any thread
         # inputs.Seen: what Google answered, so a turned-down key is told at once. Called from
         # worker threads too (calendar_feed's fresh reads, a job's context), so it only notes.
         self.seen = seen or (lambda *a: None)
@@ -471,13 +481,17 @@ class GoogleCalendar:
     def _call(self, token: str, method: str, url: str, *, body: dict | None = None,
               etag: str | None = None, fresh: bool = False):
         """What Google refuses isn't sent again until a growing wait is over: until then its last answer
-        stands. A limit or access turned off holds every read or every write, another refusal that one."""
-        now, reads = self.clock(), method == "GET"
-        one = method, url.split("?")[0], str(body)
-        for what in (reads, one):
-            held = self._refused.get(what)
-            if held and not self._waits.due(what, now):
-                return held
+        stands. A limit or access turned off holds every read, every write to his events or every write to
+        Harness's blocks (the sync's), another refusal that one request."""
+        path = url.split("?")[0]
+        side = "read" if method == "GET" else "block" if _ID_RE.fullmatch(
+            str((body or {}).get("id") or path.rsplit("/", 1)[-1])) else "his"
+        one = side, method, path, hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
+        with self._lock:
+            for what in (side, one):
+                held = self._refused.get(what)
+                if held and not self._waits.due(what, self.clock()):
+                    return held
         headers = {"Authorization": "Bearer " + token}
         if fresh:                       # a read back read once more: past any cache on the way
             headers["Cache-Control"] = "no-cache"
@@ -495,20 +509,21 @@ class GoogleCalendar:
             raise
         no = refusal(r)
         every = no is not None and no[0] in ("limit", "off")
-        if no:
-            what = reads if every else one
-            if what not in self._refused:
-                log.warning("google: refused with %d: %s", r.status, ", ".join(
-                    c for c in _codes(r) if re.fullmatch(r"\w{1,64}", c)) or "no reason code")
-            self._refused[what] = HttpResponse(r.status, {"held": "1"}, r.body)
-            self._waits.failed(what, now)
-            if not every:                # it got past the limit, so that no longer says why
-                self._refused.pop(reads, None)
-                self._waits.over(reads)
-        elif r.status < 500:
-            for what in (reads, one):
-                self._refused.pop(what, None)
+        with self._lock:
+            now = self.clock()           # the wait starts when the refusal came
+            for what in (side,) if no and not every else () if no or r.status >= 500 else (side, one):
+                self._refused.pop(what, None)   # past the limit, or taken: that no longer says why
                 self._waits.over(what)
+            if no:
+                what = side if every else one
+                if what not in self._refused:
+                    log.warning("google: refused with %d: %s", r.status, ", ".join(
+                        c for c in _codes(r) if re.fullmatch(r"\w{1,64}", c)) or "no reason code")
+                self._refused[what] = HttpResponse(r.status, {"held": "1"}, r.body)
+                self._waits.failed(what, now)
+            self._waits.prune(now)
+            for what in [w for w in self._refused if w not in self._waits]:
+                del self._refused[what]
         # What one event's answer says (gone, changed, not his) is about that event: only an answer
         # that worked, or none yet, says anything about the calendar. Its reads say the rest.
         if his and 200 <= r.status < 300:
@@ -520,13 +535,21 @@ class GoogleCalendar:
         return r
 
     def ask_again(self) -> None:
-        """He asked for something himself, so Google is asked, not its last answer. Refused again, the wait goes on."""
-        self._refused.clear()
+        """He asked for something himself: his calendar's reads and the writes to his own events are asked, not
+        answered from Google's last answer. The sync's writes to its blocks still wait. Refused again, the wait
+        goes on."""
+        with self._lock:
+            for what in [w for w in self._refused if (w if isinstance(w, str) else w[0]) != "block"]:
+                del self._refused[what]
 
     def holding(self) -> str:
-        """Why Google refuses every write now, in his words, or "". Once the wait is over, it isn't known to."""
-        r = None if self._waits.due(False, self.clock()) else self._refused.get(False)
-        return refusal(r)[1] if r else ""
+        """Why Google refuses every write, or every read, now, in his words, or "". Once the wait is over, it
+        isn't known to."""
+        with self._lock:
+            now = self.clock()
+            held = [self._refused[w] for w in ("block", "his", "read")
+                    if w in self._refused and not self._waits.due(w, now)]
+        return refusal(held[0])[1] if held else ""
 
     def _his(self, url: str) -> bool:
         """A request about his calendar. Asked from worker threads too: never a stop."""
