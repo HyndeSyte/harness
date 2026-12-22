@@ -69,7 +69,7 @@ export const CUT_GUARD_RETRY_MS = 30 * 60_000;
 // per-review limit before the call.
 export const GEMINI_OUT = 32_768;
 export function maxOutFor(cfg: Pick<RunnerConfig, "maxOut">, seat: SeatName): number {
-  return seat === "gemini" ? GEMINI_OUT : cfg.maxOut[seat];
+  return seat === "gemini" ? Math.max(cfg.maxOut.gemini, GEMINI_OUT) : cfg.maxOut[seat];   // a limit set higher is kept
 }
 
 export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile" | "termsFile" | "recordQueue" | "relayFile"> = {
@@ -344,6 +344,9 @@ export class Runner {
     // so no round's record can stand for two changes and a fix-only round never reads another's findings.
     const other = Object.entries(rounds.changes).find(([k, c]) => k !== a.key && c.rounds.some((x) => x.id === b.id));
     if (other) return `refused: the id ${b.id} is already a round of another change, so it can't be a round of ${a.key}: give this round a new id. Nothing was queued.`;
+    // A fix-only round with no earlier answer to check against would check nothing and could still pass.
+    const src = a.kind === "fixes" ? this.earlierFindings(rounds, a.key, undefined, a.links) : null;
+    if (src && !src.answered && !src.lost) return `refused: no earlier round of ${a.key}, or of a change it supersedes, has an answer on record, so there are no findings to check the fixes against. Submit this again once one has; if none is running, log it as a Build item. Nothing was queued.`;
     const label = labelOf(b.label)!;
     if (this.cfg.settingsFile && this.cfg.guardLog && this.cfg.spendFile) {
       const g = guard(label, `review ${b.id} (${a.key}, round ${a.round})`, { settingsFile: this.cfg.settingsFile, spendFile: this.cfg.spendFile,
@@ -365,9 +368,9 @@ export class Runner {
     // and the whole check runs over what will be sent (prepareEarlier), so what advance() checks is exactly what
     // runSeat sends. Held, the round keeps only the reasons, never the findings, and advance() blocks it as an
     // earlierCheck failure: counted now, then blocked, so it doesn't count.
-    if (a.kind === "fixes") {
+    if (src) {
+      if (src.lost) r.unread = true;
       const terms = this.terms();
-      const src = this.earlierFindings(rounds, a.key);
       const e = prepareEarlier(src.earlier, terms);
       if (e.ok) { r.earlier = e.earlier; r.earlier_blanked = e.blanked; r.earlier_terms = termsDigest(terms); r.earlier_src = earlierSource(src.id, src.earlier); }
       else r.earlier_held = e.why;
@@ -566,22 +569,35 @@ export class Runner {
 
   // The findings of the change's latest round that answered, for a fix-only round to check the fixes against.
   // Read only from the runner's own files: the rounds recorded under this change's own key in the rounds file
-  // (each round by its id; Cain 0.18.1: not a linked change's) and the queue record that round left, which
-  // must be that round of this change. Nothing a brief or request carries reaches them.
+  // (each round by its id), then under the changes it supersedes, and the queue record that round left, which
+  // must be that round of that change. No findings a brief or request carries reach them.
   // before (Cain 0.30.6): a round's own id, to read only the rounds kept before it, as when it was taken.
   // Round 2: with the source round's id (null when none had findings to give), so a recheck can tell it is the same.
-  private earlierFindings(rounds: Rounds, key: string, before?: string): { id: string | null; earlier: string[] } {
-    let kept = rounds.changes[key]?.rounds ?? [];
-    if (before !== undefined) { const i = kept.findIndex((x) => x.id === before); kept = i < 0 ? [] : kept.slice(0, i); }
-    const own = kept.filter((x) => !x.blocked).sort((a, b) => a.at.localeCompare(b.at)).reverse();
-    for (const x of own) {
+  // answered: any of those rounds has an answer on record, with findings or without. lost: every one of them was lost.
+  private earlierFindings(rounds: Rounds, key: string, before?: string, links: string[] = []): { id: string | null; earlier: string[]; answered: boolean; lost: boolean } {
+    const of = (k: string) => (rounds.changes[k]?.rounds ?? []).map((x) => ({ ...x, key: k }));
+    const keys = new Set([key, ...links]);   // it grows as it is walked
+    for (const k of keys) for (const l of rounds.changes[k]?.links ?? []) keys.add(l);
+    keys.delete(key);
+    let kept = of(key), older = [...keys].flatMap(of);
+    if (before !== undefined) {
+      const i = kept.findIndex((x) => x.id === before);
+      older = older.filter((x) => i >= 0 && x.at <= kept[i].at);
+      kept = kept.slice(0, Math.max(i, 0));
+    }
+    const newest = (l: typeof kept) => l.filter((x) => !x.blocked).sort((a, b) => a.at.localeCompare(b.at)).reverse();
+    const all = [...newest(kept), ...newest(older)];
+    const lost = all.length > 0 && all.every((x) => x.state === "lost");
+    let answered = false;
+    for (const x of all) {
       const prev = loadReview(this.cfg.queueDir, x.id);
-      if (!prev || prev.id !== x.id || prev.change !== key || prev.status === "blocked: privacy") continue;
+      if (!prev || prev.id !== x.id || prev.change !== x.key || prev.status === "blocked: privacy") continue;
+      answered ||= prev.seats.some((s) => s.state === "done");
       const list = prev.seats.filter((s) => s.state === "done").flatMap((s) => (s.findings ?? []).map((f) =>
         `${seatName(s)}${f.severity ? ` [${f.severity}]` : ""}: ${oneLine(f.problem, 400)}`));
-      if (list.length) return { id: x.id, earlier: list.slice(0, 30) };
+      if (list.length) return { id: x.id, earlier: list.slice(0, 30), answered, lost };
     }
-    return { id: null, earlier: [] };
+    return { id: null, earlier: [], answered, lost };
   }
   // Cain 0.30.6: at send time, a fix-only round whose private-terms list changed since its earlier findings were
   // prepared has them prepared again from the originals (the previous round's own record, read as at admission)
@@ -786,7 +802,7 @@ export class Runner {
     const hourly = s.state !== "queued";
     const fn = this.fnFor(s.seat);
     const b = r.brief!;
-    const out = outbound(b, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined,
+    const out = outbound(b, r.round_kind === "fixes" && !r.unread ? { earlier: r.earlier ?? [] } : undefined,
       r.cut ? { earlier: r.earlier ?? [] } : undefined);   // throws on a wrong kind: nothing is sent
     if (this.cfg.rules === "two-round") out.rules = "two-round";
     const maxOut = maxOutFor(this.cfg, s.seat);
@@ -839,7 +855,7 @@ export class Runner {
     delete s.next_at;
     if (r.consequential && JUDGES.includes(s.seat) && !s.stands_in_for && r.wait_until && now.toISOString() < r.wait_until)
       s.next_at = new Date(now.getTime() + this.cfg.hourlyS * 1000).toISOString();
-    if (["auth", "credit", "unconfigured"].includes(kind)) this.markHealth(s.seat, s.error, true, version);
+    if (["auth", "credit", "limit", "unconfigured"].includes(kind)) this.markHealth(s.seat, s.error, true, version);
   }
 
   // A stand-in only when a seat is down, once per seat, and only from Claude.

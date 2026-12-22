@@ -505,7 +505,9 @@ and doesn't count toward the cap.
 
 The earlier findings come only from the runner's own record: it reads the change's previous round
 from the rounds recorded under that change's own key in its rounds file (each round by its id) and the
-queue record that round left, which must be that round of that change. A brief has no field for them,
+queue record that round left, which must be that round of that change; with no findings there, from the
+change it supersedes, the same way. A fix-only round with no earlier answer on record is refused, unless
+every round before was lost: then the seats read the change whole. A brief has no field for them,
 so a brief carrying earlier findings, or any field not in its allowlist, is refused whole and nothing
 is queued. A round id is one change's: a brief whose id is already a round of another change is
 refused and nothing is queued.
@@ -566,8 +568,9 @@ seat: a finding holds a change only if the change itself causes it, and a risk t
 without it is filed as its own Build item instead. Every seat marks each finding SERIOUS or FOLLOW-UP;
 in a fix-only round an unmarked one still counts as serious.
 
-A review of a pull request can carry the real diff in its brief, after Cain's short statement of
-scope, so the seats judge code they were shown rather than a summary. `review.sh diff <base> <head>
+A review of a pull request carries the real diff in its brief, after Cain's short statement of scope, so
+the seats judge code they were shown rather than a summary. A brief with no diff is refused (one of only
+documents or tests shows those); whether it is whole, or the named head's, isn't checked. `review.sh diff <base> <head>
 [checkout] [room]` builds that part from a checkout on the Pi with git alone. Vendored and generated
 files are left out and named. When the rest doesn't fit the room (50,000 characters by default, of the
 brief's 60,000), tests and docs go first and are named; a code file that still doesn't fit is named

@@ -672,7 +672,7 @@ second view adds value; skip it for small, obvious things.
   question, body and id are checked against it, and a brief that matches is blocked
   before anything is sent ("blocked: privacy"); fix the brief and send it under a new
   id. With no list, nothing goes out.
-- A review of a pull request carries the real diff in body, after a short plain statement of its scope:
+- A review of a pull request carries the real diff in body (else it is refused), after a short plain statement of its scope:
   `/opt/cain/review.sh diff <base sha> <head sha> <checkout folder>` prints that part from a local checkout.
   It names what it left out (vendored and generated files; tests and docs past the room; a code file
   that still doesn't fit; lines the privacy check blocks) and puts `[date]`, `[email]` or `[mode]` where
@@ -699,7 +699,8 @@ second view adds value; skip it for small, obvious things.
   work names `"supersedes": "<earlier key or pull request url>"`: its rounds carry over. The first
   round is full; every later one is fix-only (`"round_kind": "fixes"`, the default then): its body
   lists only the fixes (as a diff, for a pull request), and the runner sends the seats the earlier
-  findings to check them against. Every round's seats mark each finding serious or follow-up by his
+  findings to check them against (from the change it supersedes when it has none of its own). Submit it once
+  the round before has answered, or it is refused; if every round before was lost, send the whole change. Every round's seats mark each finding serious or follow-up by his
   test, a first sort; yours, against the diff, is the one that counts. A fourth round is refused, under any id or pull request. After the
   last round, by his review rule (rules/R-013 in the record): a serious finding holds the change only
   when the change itself causes it. Sort the findings yourself, against the diff: nothing serious that

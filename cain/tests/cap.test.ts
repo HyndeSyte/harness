@@ -67,9 +67,9 @@ const EMAIL = ["someone", "example.com"].join(AT_SIGN);
 const unexcused = (sent: string[]) => sent.flatMap((f) => accountRuns(normalizeText(f)).filter((r) => !r.excused));
 
 describe("A: the runner counts rounds per change and refuses past the cap", () => {
-  test("three rounds go, the fourth is refused with the count and the rule, under a new id too", () => {
+  test("three rounds go, the fourth is refused with the count and the rule, under a new id too", async () => {
     const t = runnerRig();
-    expect(t.runner.admitAndQueue(brief({ id: "cap-r1" }))).toBeNull();
+    expect(t.runner.admitAndQueue(brief({ id: "cap-r1" }))).toBeNull(); await t.runner.tick();
     expect(t.runner.admitAndQueue(brief({ id: "cap-r2" }))).toBeNull();          // fixes by default now
     expect(t.runner.admitAndQueue(brief({ id: "cap-r3", round_kind: "fixes" }))).toBeNull();
     expect(t.get("cap-r2")).toMatchObject({ change: "pr-40", round: 2, cap: 3, round_kind: "fixes" });
@@ -80,9 +80,9 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(countedRounds(t.rounds(), "pr-40").length).toBe(3);
   });
 
-  test("a replacement pull request carries the count over, and so does going back to the old one", () => {
+  test("a replacement pull request carries the count over, and so does going back to the old one", async () => {
     const t = runnerRig();
-    t.runner.admitAndQueue(brief({ id: "rep-1" }));
+    t.runner.admitAndQueue(brief({ id: "rep-1" })); await t.runner.tick();
     t.runner.admitAndQueue(brief({ id: "rep-2" }));
     // The same scope moves to pull request 41: one round left between them.
     expect(t.runner.admitAndQueue(brief({ id: "rep-3", pr: PRN(41), supersedes: PRN(40) }))).toBeNull();
@@ -92,10 +92,10 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(t.runner.admitAndQueue(brief({ id: "rep-6", pr: PRN(42), supersedes: PRN(41) }))).toContain("has had 3");
   });
 
-  test("a plan's change key counts the same way, and the count survives a restart", () => {
+  test("a plan's change key counts the same way, and the count survives a restart", async () => {
     const t = runnerRig();
     const plan = { pr: undefined, change: "garden-plan" };
-    for (const id of ["gp-1", "gp-2", "gp-3"]) expect(t.runner.admitAndQueue(brief({ id, ...plan }))).toBeNull();
+    for (const id of ["gp-1", "gp-2", "gp-3"]) { expect(t.runner.admitAndQueue(brief({ id, ...plan }))).toBeNull(); await t.runner.tick(); }
     const again = new Runner(t.cfg, { seats: {}, now: () => NOW, log: () => {} });
     expect(again.admitAndQueue(brief({ id: "gp-4", ...plan }))).toContain("garden-plan has had 3");
     expect(again.admitAndQueue(brief({ id: "gp-5", pr: undefined, change: "garden-plan-v2", supersedes: "garden-plan" }))).toContain("has had 3");
@@ -631,7 +631,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     // review.sh submit, with that list: refused with the reason, nothing left in the inbox. (Read as text with
     // replacement characters, its first line would still have been a usable list and the brief would have passed.)
     const bf = join(dir, "b.json");
-    writeFileSync(bf, JSON.stringify(brief({ id: "cli-unreadable" })));
+    writeFileSync(bf, JSON.stringify(brief({ id: "cli-unreadable", body: "@@ -1 +1 @@\n+x" })));
     const env = { ...process.env, REVIEW_QUEUE: join(dir, "q"), REVIEW_INBOX: join(dir, "in"), REVIEW_TERMS: f, REVIEW_SPEND: join(dir, "spend.json"),
       REVIEW_ROUNDS: join(dir, "rounds.json"), REVIEW_SETTINGS: join(dir, "settings.json") };
     const cli = (...a: string[]) => spawnSync(process.execPath, [join(import.meta.dir, "../rootfs/opt/cain/review/cli.ts"), ...a], { encoding: "utf8", env });
@@ -836,11 +836,11 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(t.get("src-6").blocked_why).toContain("a phone number");
   });
 
-  test("review.sh prints the refusal and leaves nothing, reading the runner's cap and rounds", () => {
+  test("review.sh prints the refusal and leaves nothing, reading the runner's cap and rounds", async () => {
     const t = runnerRig();
-    for (const id of ["cl-1", "cl-2", "cl-3"]) t.runner.admitAndQueue(brief({ id }));
+    for (const id of ["cl-1", "cl-2", "cl-3"]) { t.runner.admitAndQueue(brief({ id })); await t.runner.tick(); }
     const f = join(t.dir, "b.json");
-    writeFileSync(f, JSON.stringify(brief({ id: "cl-4" })));
+    writeFileSync(f, JSON.stringify(brief({ id: "cl-4", body: "@@ -1 +1 @@\n+x" })));
     mkdirSync(join(t.dir, "in"), { recursive: true });
     const r = spawnSync("bun", [join(import.meta.dir, "../rootfs/opt/cain/review/cli.ts"), "submit", f], { encoding: "utf8", env: { ...process.env,
       REVIEW_QUEUE: t.cfg.queueDir, REVIEW_INBOX: join(t.dir, "in"), REVIEW_TERMS: t.cfg.termsFile, REVIEW_SPEND: t.cfg.spendFile,
@@ -1085,20 +1085,20 @@ describe("F: the plan-usage reader, and an unknown or stale reading fails closed
 });
 
 describe("G: review.sh spend prints the runner's caps and the round counts; guard prints two lines", () => {
-  test("spend reads the caps the runner wrote, not its own environment's", () => {
+  test("spend reads the caps the runner wrote, not its own environment's", async () => {
     const t = runnerRig();
     t.cfg.caps = { gemini: 12, perplexity: 6, claude: 45, openaiRuns: 321 };
     t.runner.writeSettings();
     // The CLI counts a change as open by the wall clock (a round in the last 30 days), as the live runner
     // does with its own clock; so the rounds are seeded now, not at the rig's fixed NOW, or this fails a month on.
     t.later(Date.now() - NOW.getTime());
-    t.runner.admitAndQueue(brief({ id: "sp-1" }));
+    t.runner.admitAndQueue(brief({ id: "sp-1" })); await t.runner.tick();
     t.runner.admitAndQueue(brief({ id: "sp-2" }));
     const env = { ...process.env, REVIEW_SPEND: t.cfg.spendFile, REVIEW_ROUNDS: t.cfg.roundsFile, REVIEW_SETTINGS: join(t.dir, "settings.json"),
       REVIEW_CAP_GEMINI_USD: "8", REVIEW_CAP_CODEX_RUNS: "200", CAIN_HOME: join(t.dir, "home"), REVIEW_GUARD_LOG: join(t.dir, "guard.log"), CAIN_TEST_MODE: "1" };
     const cli = (cmd: string) => spawnSync("bun", [join(import.meta.dir, "../rootfs/opt/cain/review/cli.ts"), cmd], { encoding: "utf8", env });
     const out = cli("spend").stdout;
-    expect(out).toContain("Gemini: $0.00 / $12.00");
+    expect(out).toContain("Gemini: $0.01 / $12.00");
     expect(out).toContain("OpenAI: $0.00 / 321 runs");
     expect(out).toContain("Claude: $0.00 / $45.00");
     expect(out).not.toContain("/ $8.00");

@@ -23,6 +23,7 @@ export function scrub(text: string, secrets: (string | undefined)[]): string {
 
 const HTTP_REASON: Partial<Record<ErrorKind, string>> = {
   credit: "out of credit or over a billing limit", auth: "the key was refused", quota: "rate limited",
+  limit: "the usage limit set on this API account is reached",
   transient: "the service had an error", refused: "the service refused the request",
 };
 
@@ -47,7 +48,9 @@ export async function postJson(fetcher: Fetch, url: string, headers: Record<stri
     // The provider's words only decide the kind; what is kept is the status and a
     // fixed reason, so no echoed brief text or key ends up in the queue or the record.
     const kind = classifyHttp(r.status, `${msg} ${text}`);
-    throw new SeatError(kind, `HTTP ${r.status}: ${HTTP_REASON[kind] ?? HTTP_REASON.refused}`);
+    // Only the date a usage limit ends is read out of them, digits only.
+    const back = kind === "limit" ? /regain access on (\d{4}-\d{2}-\d{2}(?: at \d{2}:\d{2} UTC)?)/i.exec(msg) : null;
+    throw new SeatError(kind, `HTTP ${r.status}: ${HTTP_REASON[kind] ?? HTTP_REASON.refused}${back ? `, back on ${back[1]}` : ""}`);
   }
   try { return JSON.parse(text); } catch { throw new SeatError("bad_output", "the service answered with something that was not JSON"); }
 }
