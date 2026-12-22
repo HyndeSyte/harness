@@ -6,7 +6,7 @@ import { canonical, hex, toBase64 } from "../../shared/canonical";
 import { SIGNED_FIELDS_V4 } from "../../shared/v4";
 import { SIGNED_FIELDS_V7 } from "../../shared/v7";
 import { makeFixture } from "../src/dev/fixture";
-import { askLine, movedLine, NO_STEP, UNCHECKED, unchecked, whenLine } from "../src/model";
+import { askLine, movedLine, NO_STEP, UNCHECKED, unchecked, whenLine, stateLine } from "../src/model";
 import { check, loadSnapshot, signedBytesV4, sortItems, toBoard, verify, wellFormedV4 } from "../src/snapshot";
 
 // Version 4 is signed here with a throwaway key, in the canonical form the exporter uses
@@ -133,6 +133,21 @@ describe("the board", () => {
     const his = { ...at("garbage").items[0], asked: null };
     expect(whenLine(his, new Date("2026-12-03T14:02:00.000Z"))).toMatch(/ · last move can't be checked$/);
     expect(askLine(his, new Date("2026-12-03T14:02:00.000Z"))).toBe("Outdoors · last move can't be checked");
+  });
+  test("an item whose asked or since time can't be read stays on the board: its other time says its age, or none does", () => {
+    const now = new Date("2026-12-03T14:02:00.000Z");
+    const line = (over: object) => {
+      const b = toBoard({ made_at: now.toISOString(), items: [{ ...base, ...over }], themes: [] });
+      expect([over, b.items.length, b.hidden, stateLine(b, now)]).toEqual([over, 1, 0, "One thing needs you."]);
+      return whenLine(b.items[0], now, false);
+    };
+    for (const bad of ["garbage", "", 7, undefined]) {
+      expect(line({ asked: bad })).toBe("Outdoors · On the list 18 days");
+      expect(line({ since: bad })).toBe("Outdoors · You asked 18 days ago");
+      expect(line({ asked: bad, since: bad })).toBe("Outdoors");
+    }
+    const none = toBoard({ made_at: now.toISOString(), items: [{ ...base, asked: null, since: "x", last_moved: "" }], themes: [] }).items[0];
+    expect([whenLine(none, now), askLine(none, now)]).toEqual(["Outdoors · last move can't be checked", "Outdoors · last move can't be checked"]);
   });
   test("a waiting row whose posted time has no offset is kept", () => {
     const link = "https://discord.com/channels/@me/100000000000000001/200000000000000001";

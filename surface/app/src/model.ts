@@ -329,16 +329,16 @@ const lastMove = (item: Item, now: Date) => (Number.isFinite(Date.parse(item.las
 // false leaves out the moved part: the sheet of an item that isn't his move shows its proof line instead
 // (movedLine, against made_at), so the two can't disagree.
 export function whenLine(item: Item, now: Date, withMoved = true): string {
-  const days = (iso: string) => daysAgo(iso, now);
-  const start = item.asked
-    ? `You asked ${daysAgo(item.asked, now, true)}`
-    : days(item.since) === "today"
-      ? "Added today"
-      : days(item.since) === "yesterday"
-        ? "Added yesterday"
-        : `On the list ${days(item.since).replace(/ ago$/, "")}`;
-  const moved = withMoved && item.last_moved !== item.since ? ` · ${lastMove(item, now)}` : "";
-  return `${areaName(item.area)} · ${start}${moved}`;
+  const moved = withMoved && (!item.since || item.last_moved !== item.since) ? lastMove(item, now) : null;
+  return [areaName(item.area), ageLine(item, now), moved].filter(Boolean).join(" · ");
+}
+
+// How old an item is: "You asked 18 days ago", else "On the list 18 days"; null when neither time can be read.
+export function ageLine(item: Item, now: Date): string | null {
+  if (item.asked) return `You asked ${daysAgo(item.asked, now, true)}`;
+  if (!item.since) return null;
+  const since = daysAgo(item.since, now);
+  return since === "today" || since === "yesterday" ? `Added ${since}` : `On the list ${since.replace(/ ago$/, "")}`;
 }
 
 // The Needs you card's small line: "Outdoors · you asked 18 days ago".
