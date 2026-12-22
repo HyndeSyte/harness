@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { TermsUnreadable, privacyCheck } from "../rootfs/opt/cain/review/core.ts";
-import { PRIVATE_REMOTE_DEFAULT, checkPublicText, destinationReadable, isPrivateRemote, pushRecords, remoteId, shown, unsigned } from "../tools/public-text-check.ts";
+import { PRIVATE_REMOTE_DEFAULT, checkPublicText, destinationReadable, isPrivateRemote, pushRecords, remoteId, shown, tagMessage } from "../tools/public-text-check.ts";
 import { cleanEnv, sh } from "./rig.ts";
 
 const TOOLS = resolve(import.meta.dir, "../tools");
@@ -152,6 +152,11 @@ describe("golden: the pre-push hook checks what a push makes public, on every pa
     h.git("fetch", "--quiet", "mirror");
     refused(h.push(h.origin, "HEAD:refs/heads/claude/stand-in"));
     refused(h.push("origin", "HEAD:refs/heads/claude/stand-in"));
+    // A custom fetch refspec that fills origin's own tracking refs from the mirror proves nothing about origin.
+    h.git("config", "remote.mirror.fetch", "+refs/heads/*:refs/remotes/origin/*");
+    h.git("fetch", "--quiet", "mirror");
+    expect(h.git("rev-parse", "refs/remotes/origin/claude/stand-in")).toBe(h.git("rev-parse", "HEAD"));
+    refused(h.push("origin", "HEAD:refs/heads/claude/stand-in"));
     h.git("remote", "add", "pub", mirror);
     h.git("config", "remote.pub.pushurl", h.origin);
     h.git("fetch", "--quiet", "pub");
@@ -206,13 +211,17 @@ function crc24(b: Buffer) {
 const sshSig = (namespace: string, reserved: string) =>
   armor("SSH", Buffer.concat([Buffer.from("SSHSIG"), u32(1), str(Buffer.alloc(51, 7)), str(namespace), str(reserved), str("sha512"), str(Buffer.alloc(83, 9))]).toString("base64").match(/.{1,70}/g)!.join("\n"));
 
-describe("golden: a private remote is one exact repository, and only a real signature is left off a tag", () => {
+const signedWith = (block: string) => check("m", tagMessage(`Rel\n${block}`));
+
+describe("golden: a private remote is one exact repository, and no signature block is left off a tag", () => {
   test("an exemption never covers another port, path case, scheme, form or ssh user; the record's own forms are listed", () => {
     const v = "ssh://host.example:2222/Private.git";
-    for (const u of ["ssh://host.example:22/private.git", "ssh://host.example:2222/private.git", "ssh://host.example/Private.git",
+    for (const u of ["ssh://host.example:22/private.git", "ssh://host.example:22/Private.git", "ssh://host.example:2222/private.git", "ssh://host.example/Private.git",
       "https://host.example/Private.git", "host.example:Private.git", "ssh://host.example:2222/Private", "ssh://bob@host.example:2222/Private.git"])
       expect(isPrivateRemote(v, u)).toBe(false);
     for (const u of [v, "ssh://HOST.example:2222/Private.git/"]) expect(isPrivateRemote(v, u)).toBe(true);
+    // Another address of the same repository is exempt only when it is listed itself.
+    expect(isPrivateRemote(`${v} host.example:Private.git`, "host.example:Private.git")).toBe(true);
     expect(isPrivateRemote("alice@h.example:r.git", "bob@h.example:r.git")).toBe(false);
     expect(isPrivateRemote("https://h.example/a/B.git", "https://builder@h.example/a/B.git")).toBe(true);
     for (const u of ["https://github.com/HyndeSyte/org.git", "https://github.com/HyndeSyte/org", "git@github.com:HyndeSyte/org.git"]) expect(isPrivateRemote(undefined, u)).toBe(true);
@@ -221,23 +230,39 @@ describe("golden: a private remote is one exact repository, and only a real sign
     for (const w of ["git", "record", "github.com", "HyndeSyte"]) expect(isPrivateRemote(w, "https://github.com/HyndeSyte/org.git")).toBe(false);
   });
 
-  test("a signature block is left off only when it is exactly an SSH or PGP signature; a term inside a fake one is checked", () => {
-    for (const sig of [SSH, pgpSig(), pgpSig().replace(/\n=.*\n-----END/, "\n-----END")]) expect(unsigned(`Rel\n${sig}`)).toBe("Rel\n");
-    const lines = SSH.split("\n");
-    for (const fake of [armor("SSH", "Alice"), armor("SSH", "AcmeCorp"), armor("PGP", "\nAcmeCorp"), pgpSig().replace(/\n=.*\n-----END/, "\n=AAAA\n-----END"),
-      pgpSig().replace("\n\n", "\n"), [...lines.slice(0, 2), "QWxpY2U=", ...lines.slice(2)].join("\n"), SSH.replace("U1NIU0lH", "U1NIU0lI"),
-      armor("PGP", "\nmQENBGD="), SSH + "and after\n", `> ${SSH}`]) expect(unsigned(`Rel\n${fake}`)).toBe(`Rel\n${fake}`);
-    expect(unsigned(`Rel\n-----BEGIN PGP SIGNATURE-----\nAs Acme Corp asked\n${SSH}`)).toContain("Acme");
+  test("a name between signature lines is always checked: as plain text, spelled in the base64, or in any field of a well-formed block", () => {
+    const list = "Acme Corp\nZarvo\n", hit = (block: string, n: number) => expect(check("m", tagMessage(`Rel\n${block}`), list)).toContain(term(n));
+    for (const kind of ["SSH", "PGP"]) for (const eol of ["\n", "\r\n"]) for (const [line, n] of [["Zarvo", 2], ["AcmeCorp", 1], ["for Acme Corp", 1]] as [string, number][])
+      hit(armor(kind, `\n${line}`).replaceAll("\n", eol), n);
+    // A block of exactly the right shape, whose key, hash or signature is made up: every field is read.
+    const ssh = (f: (string | Buffer)[]) => armor("SSH", Buffer.concat([Buffer.from("SSHSIG"), u32(1), ...f.map(str)]).toString("base64").match(/.{1,70}/g)!.join("\n"));
+    const plain = ["key", "git", "", "sha512", "sig"];
+    for (let i = 0; i < 5; i++) for (const eol of ["\n", "\r\n"]) hit(ssh(plain.map((x, n) => (n === i ? "for Acme Corp" : x))).replaceAll("\n", eol), 1);
+    const spelled = ssh([Buffer.concat([Buffer.alloc(1), Buffer.from("+Zarvo+Zarvo+Zarvo++", "base64")]), "git", "", "sha512", "sig"]);
+    expect(spelled).toContain("Zarvo");
+    hit(spelled, 2);
+    hit(pgpSig([CREATED], [ISSUER], 27, Buffer.from("for Acme Corp".padEnd(64))), 1);
+    hit(pgpSig([CREATED, sub(33, Buffer.from("\x04Acme Corp".padEnd(21)))]), 1);
+    // A packet cut short, a block with no END line, a fake block before a real one, text around one.
+    hit(armor("PGP", `\n${Buffer.concat([Buffer.from([0xc2, 0xff]), Buffer.from("for Acme Corp")]).toString("base64")}`), 1);
+    hit(sshSig("Acme Corp", "").replace(/-----END[^]*/, ""), 1);
+    hit(`-----BEGIN PGP SIGNATURE-----\nword\n${sshSig("Acme Corp", "")}`, 1);
+    for (const around of [`${SSH}and Acme Corp after\n`, `-----BEGIN PGP SIGNATURE-----\nAs Acme Corp asked\n${SSH}`, `Acme Corp\n${SSH}`]) hit(around, 1);
+    // Plain signatures pass, whatever their line ends; a message with none is unchanged.
+    for (const sig of [SSH, PGP, pgpSig(), sshSig("git", "")]) for (const eol of ["\n", "\r\n"]) expect(signedWith(sig.replaceAll("\n", eol))).toEqual([]);
+    expect(tagMessage("Rel\n\nword\n")).toBe("Rel\n\nword\n");
   });
 
-  test("through the hook: a tag's message, tagger and a fake or quoted signature block are checked; a real one is left off", () => {
+  test("through the hook: a tag's message, tagger and a fake or quoted signature block are checked; a plain signed one goes", () => {
     const h = hookRig();
     const head = h.git("rev-parse", "HEAD");
     const tag = (name: string, message: string) =>
       h.git("update-ref", `refs/tags/${name}`, sh(["git", "mktag"], h.work, { input: `object ${head}\ntype commit\ntag ${name}\ntagger Builder <b@users.noreply.github.com> 1766000000 +0000\n\n${message}` }));
     tag("v1", `Rel\n-----BEGIN PGP SIGNATURE-----\nAs Acme Corp asked\n${SSH}`);
     tag("v2", `Rel\n${armor("SSH", "AcmeCorp")}`);
-    for (const v of ["v1", "v2"]) refused(h.push("origin", `refs/tags/${v}`));
+    // Exactly an SSH signature's shape, with a name for its hash.
+    tag("v3", `Rel\n${armor("SSH", Buffer.concat([Buffer.from("SSHSIG"), u32(1), ...["key", "git", "", "for Acme Corp", "sig"].map(str)]).toString("base64"))}`);
+    for (const v of ["v1", "v2", "v3"]) refused(h.push("origin", `refs/tags/${v}`));
     h.git("tag", "-a", "v8", "-m", "As Acme Corp asked");
     refused(h.push("origin", "refs/tags/v8"));
     h.git("-c", "user.name=Zoë", "tag", "-a", "v9", "-m", "A plain release");
@@ -250,34 +275,21 @@ describe("golden: a private remote is one exact repository, and only a real sign
 });
 
 // The first outside review of pull request 267: each test fails without its fix.
-describe("golden: the review of 267, a signature hides only its own bytes and the hook reads only what git gives", () => {
-  test("1. a valid PGP block's armor headers are text: a term in a Comment header is caught; framed bytes hide nothing around them", () => {
-    const signed = (headers: string) => armor("PGP", `${headers}\niBQFBQUFBQUFBQUFBQUFBQUFBQUFBQ==\n=NZ/d`);
-    expect(unsigned(`Rel\n${signed("Version: GnuPG v2\nComment: for Acme Corp\n")}`)).toContain("Comment: for Acme Corp\n");
-    expect(check("m", unsigned(`Rel\n${signed("Comment: for Acme Corp\n")}`))).toEqual([term(2)]);
-    expect(check("m", unsigned(`Rel\n${signed("Version: zorblax7\nComment: x\n")}`))).toEqual([term(4)]);
-    expect(check("m", unsigned(`Rel for Zoë\n${signed("Comment: a plain note\n")}`))).toEqual([term(3)]);
-    const real = pgpSig().replace("-----\n\n", "-----\nComment: for Acme Corp\n\n");
-    expect(unsigned(`Rel\n${real}`)).toBe("Rel\nComment: for Acme Corp\n");
-    expect(check("m", unsigned(`Rel\n${real}`))).toEqual([term(2)]);
+describe("golden: the review of 267, a signature hides nothing and the hook reads only what git gives", () => {
+  test("1. a PGP block's armor headers are text: a term in a Comment header is caught, and so is one around the block", () => {
+    const real = (headers: string) => pgpSig().replace("-----\n\n", `-----\n${headers}\n`);
+    expect(signedWith(real("Version: GnuPG v2\nComment: for Acme Corp\n"))).toEqual([term(2)]);
+    expect(signedWith(real("Version: zorblax7\nComment: x\n"))).toEqual([term(4)]);
+    expect(signedWith(real("Version: GnuPG v2\nComment: a plain note\n"))).toEqual([]);
+    expect(check("m", tagMessage(`Rel for Zoë\n${real("")}`))).toEqual([term(3)]);
   });
 
-  test("2. a PGP signature carrying a notation or a signer's user id, or an SSH one outside git's namespace, is checked whole", () => {
-    expect(unsigned(`Rel\n${pgpSig()}`)).toBe("Rel\n");
-    expect(unsigned(`Rel\n${pgpSig([CREATED, sub(33, Buffer.alloc(21, 4))], [ISSUER], 22, Buffer.concat([mpi(32), mpi(32)]))}`)).toBe("Rel\n");
-    expect(unsigned(`Rel\n${pgpSig([CREATED], [ISSUER], 27, Buffer.alloc(64, 3))}`)).toBe("Rel\n");
+  test("2. a notation or a signer's user id in a PGP signature, or an SSH namespace or reserved field, is read", () => {
     const notation = (name: string, value: string) => sub(20, Buffer.concat([Buffer.from([0x80, 0, 0, 0, 0, name.length, 0, value.length]), Buffer.from(name + value)]));
     for (const sig of [pgpSig([CREATED, notation("note@x.example", "for Acme Corp")]), pgpSig([CREATED], [ISSUER, notation("note@x.example", "for Acme Corp")]),
-      pgpSig([CREATED, sub(28 | 0x80, "Acme Corp <a@x.example>")]), pgpSig([CREATED], [ISSUER, sub(28, "Acme Corp <a@x.example>")])]) {
-      expect(unsigned(`Rel\n${sig}`)).toStartWith(`Rel\n${sig}`);
-      expect(check("m", unsigned(`Rel\n${sig}`))).toContain(term(2));
-    }
-    // Framed packets whose insides aren't a signature's shape are text too: the old fixture, no creation time, short numbers.
-    for (const sig of [PGP, pgpSig([], [ISSUER]), pgpSig([CREATED], [ISSUER], 1, mpi(256).subarray(0, 100)), pgpSig([CREATED], [ISSUER], 99)])
-      expect(unsigned(`Rel\n${sig}`)).toBe(`Rel\n${sig}`);
-    expect(unsigned(`Rel\n${sshSig("git", "")}`)).toBe("Rel\n");
-    for (const sig of [sshSig("file", ""), sshSig("Acme Corp", ""), sshSig("git", "Acme Corp")]) expect(unsigned(`Rel\n${sig}`)).toStartWith(`Rel\n${sig}`);
-    for (const [ns, reserved] of [["Acme Corp", ""], ["git", "Acme Corp"]]) expect(check("m", unsigned(`Rel\n${sshSig(ns, reserved)}`))).toContain(term(2));
+      pgpSig([CREATED, sub(28 | 0x80, "Acme Corp <a@x.example>")]), pgpSig([CREATED], [ISSUER, sub(28, "Acme Corp <a@x.example>")]),
+      sshSig("Acme Corp", ""), sshSig("git", "Acme Corp")]) expect(signedWith(sig)).toContain(term(2));
+    expect(signedWith(sshSig("Zoë", ""))).toEqual([term(3)]);
   });
 
   test("3. the hook reads git's input strictly: four fields split by single spaces with real ids, or the push is refused", () => {
@@ -385,47 +397,30 @@ describe("golden: the second review of 267, the destination read is the destinat
     h.done();
   }, 60_000);
 
-  test("2. a PGP signature is left off only when every subpacket is plain fixed-size data; any other kind is checked whole with its text", () => {
-    const plain = [CREATED, sub(3, Buffer.alloc(4, 1)), sub(4, [1]), sub(7, [0]), sub(33, Buffer.alloc(21, 4)), sub(27 | 0x80, [3])];
-    expect(unsigned(`Rel\n${pgpSig(plain, [ISSUER])}`)).toBe("Rel\n");
-    // Policy URI, preferred keyserver, regular expression, revocation reason, embedded signature, experimental, unknown,
-    // and a plain kind at a size that isn't its own.
+  test("2. any kind of subpacket is read, hashed or not", () => {
     for (const [type, data] of [[26, "https://x.example/for Acme Corp"], [24, "hkps://x.example/Acme Corp"], [6, "Acme Corp\0"], [29, "\0for Acme Corp"],
       [32, "\x04\0\x01\x08for Acme Corp"], [100, "for Acme Corp"], [50, "for Acme Corp"], [16, "for Acme Corp"], [2, "for Acme Corp"]] as [number, string][])
-      for (const sig of [pgpSig([CREATED, sub(type, data)]), pgpSig([CREATED], [ISSUER, sub(type, data)])]) {
-        expect(unsigned(`Rel\n${sig}`)).toStartWith(`Rel\n${sig}`);
-        expect(check("m", unsigned(`Rel\n${sig}`))).toContain(term(2));
-      }
-    // A version 5 or 6 signature, or one by an unknown algorithm, is never left off.
-    const wide = (v: number) => { const a = Buffer.concat([CREATED, ISSUER]);
-      return pgpArmor([Buffer.concat([Buffer.from([v, 0, 27, 10]), u32(a.length), a, u32(0), Buffer.from([0xab, 0xcd, 16]), Buffer.alloc(16, 1), Buffer.alloc(64, 3)])]); };
-    for (const sig of [wide(5), wide(6), pgpSig([CREATED], [ISSUER], 99)]) expect(unsigned(`Rel\n${sig}`)).toBe(`Rel\n${sig}`);
+      for (const sig of [pgpSig([CREATED, sub(type, data)]), pgpSig([CREATED], [ISSUER, sub(type, data)])]) expect(signedWith(sig)).toContain(term(2));
   });
 
-  test("3. every readable packet and subpacket is decoded before deciding, so a later one's text is never lost", () => {
+  test("3. every packet and subpacket is decoded, so a later one's text is never lost, whatever is broken before it", () => {
     const notation = (value: string) => sub(20, Buffer.concat([Buffer.from([0x80, 0, 0, 0, 0, 14, 0, value.length]), Buffer.from(`note@x.example${value}`)]));
     const body = (hashed: Buffer[], unhashed: Buffer[] = [ISSUER], algo = 1) => Buffer.concat([Buffer.from([4, 0, algo, 8]), area(hashed), area(unhashed), Buffer.from([0xab, 0xcd]), mpi(256)]);
     const wide = (v: number, hashed: Buffer[]) => { const a = Buffer.concat(hashed);
       return Buffer.concat([Buffer.from([v, 0, 27, 10]), u32(a.length), a, u32(0), Buffer.from([0xab, 0xcd, 16]), Buffer.alloc(16, 1), Buffer.alloc(64, 3)]); };
     const blocks = [
-      pgpArmor([body([CREATED, notation("a plain note")]), body([CREATED, notation("for Acme Corp")])]),   // the first keeps the block
-      pgpArmor([body([CREATED], [ISSUER], 99), body([CREATED], [ISSUER, sub(28, "Acme Corp <a@x.example>")])]),   // the first fails its shape
+      pgpArmor([body([CREATED, notation("a plain note")]), body([CREATED, notation("for Acme Corp")])]),
+      pgpArmor([body([CREATED], [ISSUER], 99), body([CREATED], [ISSUER, sub(28, "Acme Corp <a@x.example>")])]),   // an unknown algorithm first
       pgpArmor([body([CREATED]), Buffer.from("Acme Corp <a@x.example>")], [2, 13]),   // a user id packet after a real signature
       pgpArmor([body([CREATED, Buffer.from([0x50, 2])], [ISSUER, notation("for Acme Corp")])]),   // a broken hashed area, text after it
       pgpArmor([wide(6, [CREATED, notation("for Acme Corp")])]), pgpArmor([wide(5, [CREATED, sub(28, "Acme Corp")])]),
       pgpArmor([body([CREATED, notation("for Acme Corp")], [ISSUER], 99)]),
     ];
-    for (const sig of blocks) {
-      expect(unsigned(`Rel\n${sig}`)).toStartWith(`Rel\n${sig}`);
-      expect(check("m", unsigned(`Rel\n${sig}`))).toContain(term(2));
-    }
+    for (const sig of blocks) expect(signedWith(sig)).toContain(term(2));
     // SSHSIG: the namespace and reserved field are read even when the fields after them are cut short.
     const cut = (ns: string, reserved: string) => armor("SSH", Buffer.concat([Buffer.from("SSHSIG"), u32(1), str(Buffer.alloc(51, 7)), str(ns), str(reserved), u32(100), Buffer.from("sha")])
       .toString("base64").match(/.{1,70}/g)!.join("\n"));
-    for (const sig of [cut("Acme Corp", ""), cut("git", "for Acme Corp")]) {
-      expect(unsigned(`Rel\n${sig}`)).toStartWith(`Rel\n${sig}`);
-      expect(check("m", unsigned(`Rel\n${sig}`))).toContain(term(2));
-    }
+    for (const sig of [cut("Acme Corp", ""), cut("git", "for Acme Corp")]) expect(signedWith(sig)).toContain(term(2));
   });
 
   test("4. the destination read can't hang: ssh in batch mode, cut off after about 15 seconds, and a full check said on one line", () => {
