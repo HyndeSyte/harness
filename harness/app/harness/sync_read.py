@@ -210,6 +210,12 @@ def _partstat(e: dict) -> str:
     return ""
 
 
+def _said_kind(e: dict) -> str:
+    """The mark on a day off he asked for, else Google's own type of event."""
+    private = (e.get("extendedProperties") or {}).get("private") or {}
+    return google_cal.DAY_OFF if private.get(google_cal.KIND) == google_cal.DAY_OFF else str(e.get("eventType") or "")
+
+
 def _private(*events: dict) -> dict[str, bool]:
     """Marked private on the event or its series, or put there by Google from his mail (Src's three fields)."""
     marked = any(e.get("visibility") in ("private", "confidential") for e in events)
@@ -330,7 +336,8 @@ def expand_personal(view: dict[str, str], address: str, start: datetime, end: da
             transparent=e.get("transparency") == "transparent", cancelled=False,
             organizer=str((e.get("organizer") or {}).get("email", "")).lower(), partstat=_partstat(e),
             ours=_ours_google(e) or _ours_google(whose), ext_id=str(e.get("id")), calendar_name=address,
-            attendees=tuple(str(a.get("email", "")).lower() for a in people), **_private(e, whose)))
+            attendees=tuple(str(a.get("email", "")).lower() for a in people), **_private(e, whose),
+            kind=_said_kind(e)))
 
     def one(e: dict, inst: str, owner: dict | None = None) -> None:
         try:

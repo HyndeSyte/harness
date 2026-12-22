@@ -346,7 +346,7 @@ def test_active_copies_follow_and_blocks_are_kept(w, monkeypatch):
     assert (title, s, e) == ("Dane - Dentist", at(TOMORROW, 15), at(TOMORROW, 16))
     # Another Personal change plans again before the Family read has seen the copy.
     w.e._next[FAMILY] = w.clock() + timedelta(minutes=5)
-    w.g.put(timed("lunch1", "Lunch", at(TOMORROW, 12), at(TOMORROW, 13)))
+    w.g.put(timed("lunch1", "Lunch", at(TOMORROW, 12), at(TOMORROW, 13), transparency="transparent"))
     tick(w, 60)
     assert puts_to(w.ic, path) == 1, "a copy already made isn't sent again while the Family read catches up"
     settle(w, 6)
@@ -356,7 +356,7 @@ def test_active_copies_follow_and_blocks_are_kept(w, monkeypatch):
              end={"dateTime": at(TOMORROW, 18).isoformat(), "timeZone": TZ})
     tick(w, 60)
     w.e._next[FAMILY] = w.clock() + timedelta(minutes=5)       # moved; Family not read again yet
-    w.g.put(timed("lunch2", "Lunch", at(TOMORROW, 12), at(TOMORROW, 13)))
+    w.g.put(timed("lunch2", "Lunch", at(TOMORROW, 12), at(TOMORROW, 13), transparency="transparent"))
     tick(w, 60)
     assert puts_to(w.ic, path) == 2
     settle(w, 6)
@@ -534,7 +534,7 @@ def test_many_sources_gone_in_one_delta_wait_for_a_full_read(w, monkeypatch):
     for n in range(12):
         day = TOMORROW + timedelta(days=n)
         w.g.put(timed(f"dentist{n}", "Dentist", at(day, 15), at(day, 16)))
-    settle(w)
+    settle(w, 10)                                       # new copies go a few a cycle
     assert len(copies(w.ic)) == 12
     for n in range(12):
         w.g.cancel(f"dentist{n}")

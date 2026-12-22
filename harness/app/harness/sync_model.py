@@ -62,6 +62,7 @@ class Src:
     private: bool = False            # marked private or confidential, or found in his mail
     marked: bool = False             # marked private or confidential
     mail: bool = False               # found in his mail: its title is the sender's, and Google may mark it itself
+    kind: str = ""                   # Google's own type of event ("outOfOffice") or his day off (google_cal.DAY_OFF)
 
     @property
     def key(self) -> str:

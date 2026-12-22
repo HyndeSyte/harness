@@ -8933,8 +8933,10 @@ class CalendarChange:
             event["location"] = c["location"]
         if rule:
             event["recurrence"] = ["RRULE:" + rule]
+        if c.get("kind"):                      # a day off, by what he asked: the sync puts it on Family too
+            event["extendedProperties"] = {"private": {google_cal.KIND: google_cal.DAY_OFF}}
         if c.get("smoke"):
-            event["extendedProperties"] = {"private": {SMOKE_PROP: c["smoke"]}}
+            event.setdefault("extendedProperties", {"private": {}})["private"][SMOKE_PROP] = c["smoke"]
             if c.get("smoke_nonce"):
                 event["extendedProperties"]["private"][SMOKE_NONCE_PROP] = c["smoke_nonce"]
 

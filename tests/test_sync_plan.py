@@ -92,7 +92,7 @@ PT = mine("pt", "PT", at(14, 10), at(14, 11), CLINIC)
     (mine("d5", "Doctor", at(14, 13), at(14, 14), cancelled=True), False),
     (mine("d6", "Doctor", at(14, 13), at(14, 14), ours=True), False),
     (mine("d7", "Doctor", at(14, 13), at(14, 14), organizer="office@clinic.example"), False),
-    (mine("d8", "Team standup", at(14, 13), at(14, 14)), False),
+    (mine("d8", "Team standup", at(14, 13), at(14, 14)), True),
 ])
 def test_copies_follow_family_copy_rules(src, copied):
     p = run([src])
@@ -562,7 +562,9 @@ def test_a_family_event_is_never_left_out_for_looking_like_one_of_his(his):
     assert span(p, k(ATTEND, recital)) == (at(16, 18), at(16, 19)) and not p.issues
     drives = sorted((w.role, w.start, w.end) for w in p.wants.values() if w.role in (DRIVE_THERE, DRIVE_BACK))
     alone = run([his])
-    assert drives == sorted((w.role, w.start, w.end) for w in alone.wants.values()) and len(drives) == 2
+    assert drives == sorted((w.role, w.start, w.end) for w in alone.wants.values() if w.cal == PERSONAL)
+    assert len(drives) == 2 and k(COPY, his) in alone.wants
+    assert k(COPY, his) not in p.wants                            # on Family already: not put there twice
 
 
 # -- rule 8: exceptions ------------------------------------------------------------------------------

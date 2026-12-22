@@ -1563,8 +1563,12 @@ and `/status` says if the Gmail calendar isn't being read.
 - **Appointments** go on with their own title and place: "Name - Dentist, Dr. Reed". One you mark private in
   Google Calendar says only "Name busy", with no place, and changes at the next read if you mark it later. One
   Google made from your mail keeps a fixed word ("Name - Doctor"). Notes, guests and alerts are never copied, and
-  links, email addresses, phone numbers and codes are taken out of a title or place. Which events are copied is
-  picked by words in the title, so mark private any you don't want named there.
+  links, email addresses, phone numbers and codes are taken out of a title or place.
+- **Which ones:** every event with a time that you show as busy, and an invitation you accepted, which says only
+  "Name busy". An all-day event goes on only if it's a day off, a holiday or travel you asked for as one, or an
+  out-of-office event. Not copied: anything you show as free, invitations you haven't accepted, other all-day
+  events, and what the family already has there. To keep one off, show it as free.
+- **A few at a time:** up to twelve new ones a day, soonest first; one in the next two days doesn't wait.
 - **Trips** are one block, from a "Stay at" event: "Name - Springfield (out Tue 3:15 PM ZZ 101, back
   Fri 1:40 PM ZZ 101)", or "Name - away".
 - **Moved or cancelled** on Gmail, the copy follows. For a timed event that already ended today (its end

@@ -125,7 +125,9 @@ def test_install_renames_each_copy_where_it_is_a_few_at_a_time_then_writes_nothi
                       **({"visibility": "private"} if n == 12 else {})))
     with monkeypatch.context() as m:
         before_names(m)
+        m.setattr(sync_engine, "NEW_A_DAY", 20)
         activate(w)
+        settle(w)
         was = copies(w.ic)
         first = min(was, key=lambda p: was[p][1])
         w.ic.human_edit(first, "END:VEVENT", "LOCATION:Old place\r\n" + ADDED)

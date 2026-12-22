@@ -143,9 +143,17 @@ Classes for Family events: `kids` (her own appointment, or anything judged as hi
 100), `school_place`.
 
 Rules:
-1. **Copies to Family:** `family_copy.plan(personal occurrences, name, tz)` decides which events are
-   copied, their titles, trips and quiet days. Each becomes a `Want(cal=FAMILY, role=copy or trip)`.
-   A copy's name and place are rule 12's; `plan`'s title for it is only how the old copier's is known.
+1. **Copies to Family** (`sync_plan._for_family`; the owner's decisions of Nov 24 and Dec 2): never picked by a word
+   in the title, a length or a place. A timed event is copied when he shows it as busy. Someone else's invitation is
+   copied once he has accepted it, and says only "Name busy", since its words are theirs. An all-day event is copied,
+   as all-day, only when something says he is off or away: Google's out-of-office type, or the mark
+   (`google_cal.DAY_OFF`) on one he asked for as a day off, a holiday or travel (an add with kind `off`). Shown as
+   busy says nothing for an all-day one.
+   An event over already and anything on a trip's days are never added. Nor is what the family has there already: an
+   event of theirs starting then in the same words, or with his name and all the words of one in the other (`_has`).
+   Two of his that would read the same there give one copy. `family_copy.plan` works out the trips, their words and
+   their days; its list of words picks nothing here, and its title for a copy is how the old copier's is known.
+   Each becomes a `Want(cal=FAMILY, role=copy or trip)`, with rule 12's name and place.
    Its key is the copy key plus the source key. A Personal source that is transparent, cancelled,
    declined or not answered (partstat `NEEDS-ACTION`) is dropped before plan().
 2. **Kids blocks on Personal:** a timed, opaque, not-cancelled Family event classed `kids` that
@@ -221,10 +229,12 @@ Rules:
    event marked private, one from his mail or one with no name still gives, with no place and visibility
    private. Free or busy is the block's own field (`Want.free`), never read from its title.
 12. **Copies' names** (`sync_plan._copy_words`; the same decision): a copy on Family is his name and the event's own
-   title ("Name - Dentist"), with its place. One he marked private is "Name busy" with no place. A trip keeps the
+   title ("Name - Dentist"), with its place. One he marked private is "Name busy" with no place, and so is someone
+   else's invitation. A trip keeps the
    words `family_copy.plan` gives it, less any flight he marked private, and so does an event Google found in his
-   mail, whose title is the sender's. No note, guest or alert is ever read for a copy, and `_KEPT_BACK` takes links,
-   email addresses, phone numbers and codes out of a title or a place.
+   mail, whose title is the sender's ("Name busy" when `plan` has no words for it). No note, guest or alert is
+   ever read for a copy, and `_KEPT_BACK` takes links, email addresses, phone numbers and codes out of a title or
+   a place.
 
 ## Store (`sync_store.py`): tables added to `ledger.SCHEMA` with `CREATE TABLE IF NOT EXISTS`
 
@@ -256,6 +266,8 @@ Rules:
     What hides a private event (`Op.hides`) goes before every other write, on Family first, and is never held by that
     or by the ten a cycle.
     Adoption matches the old words, and the block is then renamed where it is.
+    New copies on Family go five a cycle and twelve a day, soonest first, and what starts within two days doesn't
+    wait for another day (`SyncEngine._few_new`). One waiting is no problem to tell him of.
   - An owned row with no want: delete, but only if its source is proven gone or its want has a
     rule reason (the source moved out of class, an exception, or past). The engine passes `proof`.
   - An owned Personal row whose block was deleted by hand (a tombstone for our id): no op. The
