@@ -307,11 +307,11 @@ def test_a_drop_off_covers_the_drive_home_unless_he_goes_straight_on():
     p = run([fits], [school], classes, now=DEC_14)
     assert span(p, drop) == (at(16, 7, 45), at(16, 8, 15))
     assert span(p, k(DRIVE_THERE, fits, "there")) == (at(16, 8, 15), at(16, 8, 45))
-    # 20 between: straight on, so the block ends at the school and his own drive starts no earlier.
+    # 20 between: straight on, so the block ends at the school and his own drive starts there, filling the gap.
     soon = mine("pt", "PT", at(16, 8, 20), at(16, 9, 30), CLINIC)
     p = run([soon], [school], classes, now=DEC_14)
     assert span(p, drop) == (at(16, 7, 45), at(16, 8))
-    assert span(p, k(DRIVE_THERE, soon, "there")) == (at(16, 8, 5), at(16, 8, 20))
+    assert span(p, k(DRIVE_THERE, soon, "there")) == (at(16, 8), at(16, 8, 20))
 
 
 def test_a_drop_off_with_one_drive_not_known_yet():
@@ -332,9 +332,9 @@ def test_school_pickup_from_his_last_stop():
     school = fam("s", "School", at(16, 8), at(16, 15))
     pt = mine("pt", "PT", at(16, 14), at(16, 14, 40), CLINIC)
     p = run([pt], [school], {school.key: "school"}, now=DEC_14)
-    # 20 minutes after PT; home and back to school would take 30: straight on, 12 rounds to 15.
+    # 20 minutes after PT; home and back to school would take 30: straight on, filling the gap.
     assert k(DRIVE_BACK, pt, "back") not in p.wants
-    assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 14, 45), at(16, 15, 15))
+    assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 14, 40), at(16, 15, 15))
 
 
 def test_already_at_school_pickup_has_no_drive_in():
@@ -662,7 +662,7 @@ def test_a_gap_shorter_than_both_rounded_drives_never_overlaps_them(straight):
     first = mine("a", "Haircut", at(14, 10), at(14, 11), NEAR_A)
     second = mine("b", "Bank", at(14, 11, 14), at(14, 12), NEAR_B)
     p = _run_near([first, second], straight=straight)
-    assert span(p, k(DRIVE_BACK, first, "back")) == (at(14, 11), at(14, 11, 15))
+    assert span(p, k(DRIVE_BACK, first, "back")) == (at(14, 11), at(14, 11, 14))     # and never runs into the bank
     assert k(DRIVE_THERE, second, "there") not in p.wants      # no room left after the drive back
     assert _no_overlap(_drives(p)), _drives(p)
 
