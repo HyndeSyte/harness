@@ -367,6 +367,7 @@ def test_a_read_back_tells_one_entry_from_the_whole_calendar(g):
         g.google.fail["GET"] = failure
         assert g.client.read_back(GMAIL, uid) == ("down", None), failure
     del g.google.fail["GET"]
+    g.clock.advance(minutes=5)             # the 429's wait is over
     assert g.client.read_back(GMAIL, uid)[0] == "ok"
 
 
