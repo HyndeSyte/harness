@@ -13,7 +13,7 @@ import pytest
 from harness import caldav, family_copy, google_cal, sync_classes, sync_engine, sync_proof
 from harness import sync_store as ss
 from harness.net import HttpResponse
-from harness.sync_model import FAMILY, PERSONAL
+from harness.sync_model import FAMILY, PERSONAL, Issue
 from harness.sync_proof import Proof
 from harness.sync_write import _after, caldav_uid, google_id
 from fake_caldav import APP_PASSWORD, APPLE_ID, FAMILY_PATH, FAMILY_URL, FakeICloud, no_network, props  # noqa: F401
@@ -588,6 +588,23 @@ def test_at_night_a_line_waits_for_the_morning_and_what_is_over_by_then_is_not_s
     assert w.told == []
     tick(w, 600, 2)
     assert w.told == [FAMILY_DOWN]
+
+
+def test_a_problem_back_at_night_in_other_words_still_gets_its_working_again(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    w.clock.t = at(TOMORROW, 21)
+    down.add(FAMILY)
+    tick(w, 60, 20)
+    assert w.told == [FAMILY_DOWN]
+    w.clock.t = at(TOMORROW, 23)
+    down.clear()
+    tick(w, 60, 3)
+    store(w).raise_health(Issue("read|family", "read", "Another reason.", w.clock() + timedelta(minutes=15)))
+    tick(w, 60, 10)                                     # read again: over, and its row is gone as never told
+    assert store(w).health("read|family") is None and w.told == [FAMILY_DOWN]
+    w.clock.t = at(TOMORROW + timedelta(days=1), 7, 5)
+    tick(w, 60, 3)
+    assert w.told == [FAMILY_DOWN, OVER]
 
 
 # -- 6. many removals at once ---------------------------------------------------------------------------

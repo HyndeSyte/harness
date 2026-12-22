@@ -58,6 +58,7 @@ SHADOW_REPORT = "sync_shadow"          # what shadow mode would have done at its
 ROLLED_BUILD = "sync_rolled_build"     # the build that rolled back: a new build starts over in shadow
 NIGHTLY = "sync_full_day"              # the local day the nightly full read last ran
 FAILS = "sync_fails"                   # [iso times] of failed or conflicting writes in the first day
+TOLD_DOWN = "sync_told_down"          # set while he has been told of a problem and not yet that all works again
 RUN_OFF_SAID = "sync_run_off_said"     # {sync_plan.standing(message): when last left off}: the runs he was told of
 TOLD_ON = "sync_told_on"               # the build whose activation he was told about
 
@@ -585,15 +586,22 @@ class SyncEngine:
             due += [h for h in self.store.open_health() if h.kind in TOLD and h.told_at is None and h not in due
                     and now - datetime.fromisoformat(h.first_at) >= SAME_NEWS]
             self.notify("\n\n".join(h.detail for h in due if h.kind in TOLD))
+            self._set_down("1")
         for h in due:
             self.store.told(h.key)
         over = self.store.cleared_told()
         if any(h.kind in TOLD for h in self.store.open_health()):
             over = [h for h in over if h.kind not in TOLD]      # said once the last of them is over
-        if any(h.kind in TOLD for h in over):
+        # The mark, and not the row alone: a problem back at night in other words starts its row over as not told.
+        elif self.ledger.get_meta(TOLD_DOWN) or any(h.kind in TOLD for h in over):
             self.notify("Calendar sync is working again.")
+            self._set_down("")
         for h in over:
             self.store.forget_health(h.key)
+
+    def _set_down(self, value: str) -> None:
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(TOLD_DOWN, value, db)
 
     def _run_off_lines(self, now: datetime) -> None:
         """School runs left off because he can't do both (sync_plan._one_run_at_a_time): one message for all that
