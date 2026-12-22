@@ -1079,8 +1079,7 @@ function noticeCall(p: Paths) {
   };
 }
 
-// Jobs that didn't finish (late.ts): the record keeper's own file, its copy of the record, the PC
-// job queue's, and the usage guard's log and start counts.
+// Jobs that didn't finish (late.ts), with the files it reads.
 export function lateJobs(p: Paths, tz: string, now = Date.now(), notice: Notice = noticeCall(p)): void {
   const files = capPaths(), kept = join(p.dir, "late-jobs.json"), record = env.RECORD_DIR ?? "/data/record", queue = join(env.PC_JOBS_DIR ?? "/data/pc-jobs", "jobs");
   latePass({ now, tz, log, kept: () => text(kept), keep: (t) => writeWhole(kept, t), say: (t) => notice("say", t) === 0,

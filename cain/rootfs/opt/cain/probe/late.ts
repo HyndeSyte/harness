@@ -1,31 +1,27 @@
 // Jobs that didn't finish: one push, once a job, in plain words. Read by the probe's loop (main.ts) every
-// 5 minutes, as root, with no model call. There is no list of jobs here and nobody adds to one: each job is
-// read from what its own work already leaves behind, and its due time is worked out from that.
-//   a Build or an install of Cain's   his hold marked "job" in the record keeper's own file. A Build can't
-//                                     start without one (hooks/remote-trigger.ts). Late: BUILD_H or SHIP_H
-//                                     hours after his last word on it, or after the Build's start if later.
-//                                     One the usage guard refused and nothing started since isn't late.
-//   work on the laptop                a laptop session's hold, late an hour before the keeper would end it for a
-//                                     day without a word, and only while that session is quiet on everything
-//                                     it holds: a closed laptop is no alarm before that.
-//   the nightly stall check           its "Last run" in the record's state/stall-check.md: NIGHT_H hours.
-//   a PC job the PC had begun         its file in the PC job queue's copy: failed, in doubt, or its lease out.
-//                                     (One never begun is told by the PC job keeper's own notices.)
-// Hours are counted between moments, never on a wall clock, so a clock change moves nothing, and time the
-// record keeper itself was down puts the due time off (dueAt). While the keeper's file or the PC job queue
-// can't be read, or the file has stopped moving, nothing is judged from it and nothing about it forgotten,
-// and past an hour that is said, once.
-// A job found late is owed to him, in /data, until notice.sh says his bot took the message: a restart repeats
-// nothing, and a message that didn't go is tried again at each pass, even once the job's own trace is gone.
-// Dropped when the job finishes first. An App that dies between the send and the save says it once more:
-// twice is better than never.
+// 5 minutes, as root, with no model call. No list of jobs is kept and nobody adds to one: each job is read
+// from what its own work leaves behind, and its due time is worked out from that.
+// - A Build or an install of Cain's: his hold marked "job" in the record keeper's file (a Build can't start
+//   without one, hooks/remote-trigger.ts), BUILD_H or SHIP_H hours after his last word on it, or the Build's
+//   start if later. One the usage guard refused, with nothing started since, isn't late.
+// - Work on the laptop: a laptop session's hold, an hour before the keeper would end it, and only while that
+//   session is quiet on everything it holds.
+// - The nightly stall check: NIGHT_H hours after the "Last run" in the record's state/stall-check.md.
+// - A PC job the PC had begun: its file in the queue's copy says failed, in doubt, or its lease is out. (One
+//   never begun is told by the PC job keeper's own notices.)
+// Hours are counted between moments, so a clock change moves nothing, and the record keeper's own downtime puts
+// the due time off (dueAt). While the keeper's file or the PC job queue can't be read, or the file has stopped
+// moving, nothing is judged from it or forgotten, and past an hour that is said, once.
+// A late job is owed to him, in /data, until notice.sh says his bot took the message: a restart repeats
+// nothing, and what didn't go is tried again at each pass, unless the job finished first. An App that dies
+// between the send and the save says it once more: twice is better than never.
 import { HOLD_IDLE_MS, parseHolds, type Downtime, type Hold } from "../record/core.ts";
 import { SKEW_MS } from "../pcjobs/core.ts";
 
 const H = 3_600_000;
-export const BUILD_H = 4;     // a Build says something within about an hour; none that was alive went past 4 in December
+export const BUILD_H = 4;     // no Build that was alive went longer without a word in December
 export const SHIP_H = 2;      // an install takes minutes, and his Ship tap itself lasts 2 hours
-export const LAPTOP_H = 23;   // the keeper ends a hold at 24 (HOLD_IDLE_MS), so it is seen while it still stands
+export const LAPTOP_H = 23;   // seen while it still stands: the keeper ends a hold at 24 (HOLD_IDLE_MS)
 export const NIGHT_H = 30;    // a day, and 6 hours for GitHub to start it late
 const QUIET_MS = 30 * 60_000, BLIND_MS = H, KEEP_MS = 3 * 24 * H;
 const BODY_MAX = 1700;        // one Discord message, with room for its title
@@ -33,7 +29,7 @@ const BODY_MAX = 1700;        // one Discord message, with room for its title
 // end: when the job's trace goes by itself. Gone sooner, the job finished.
 interface Job { key: string; late: boolean; line: string; end: number }
 interface Blind { since: number; told?: boolean }
-// night: the nightly check's last run (ran), or the first look. queue: when the PC job queue was last read whole.
+// night: the nightly check's last run, or the first look. queue: when the PC job queue was last read whole.
 interface Kept { told: Record<string, number>; owed: Record<string, { line: string; end: number }>; night?: { at: number; ran: boolean };
   queue?: number; record?: Blind; pc?: Blind }
 export interface LateDeps {
@@ -51,14 +47,14 @@ const when = (at: number, now: number, tz: string): string => {
   const day: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
   return `${f(day) === f(day, now) ? "" : `${f(day)} at `}${f({ hour: "numeric", minute: "2-digit" })}`;
 };
-// The moment `from` has gone `ms` without counting the keeper's downtime (record/core.ts idleMs, turned round):
-// the one time both the rule and his message use.
+// `ms` after `from`, the keeper's downtime not counted (record/core.ts idleMs, turned round): the one time both
+// the rule and his message use.
 export function dueAt(from: number, ms: number, downtime: Downtime): number {
   let due = from + ms;
   for (const [a, b] of downtime.map((d) => d.map(Date.parse)).sort((x, y) => x[0] - y[0])) if (a < due && b > from) due += b - Math.max(a, from);
   return due;
 }
-// One cell of an item's row, by its column's name, in the first table that has both. "" when there is none.
+// One cell of an item's row, by its column's name.
 function cell(text: string | null, id: string, column: string): string {
   let at = -1;
   for (const l of (text ?? "").split("\n")) {
@@ -69,8 +65,7 @@ function cell(text: string | null, id: string, column: string): string {
   return "";
 }
 // A name as he may read it, or "" when what is left isn't plainly words: no item codes, pull request numbers,
-// branches (the hold's own, by name), paths, asides or marks, and never long. A row's own words often run on:
-// past 20 characters, only what stands before its first colon or semicolon.
+// branches, paths, asides or marks, and never long: past 20 characters it ends at its first colon or semicolon.
 export function plainName(s: string, branches: string[] = []): string {
   for (const b of branches) for (const x of [b, b.replace(/^.*\//, "")]) if (/[-/]/.test(x)) s = s.replaceAll(x, " ");
   const t = s.replace(/\([^)]*\)?/g, " ").replace(/\b(pull requests?|PRs?)[\s#-]*\d+((\s*,\s*|\s+and\s+)#?\d+)*/gi, " ")
@@ -80,9 +75,9 @@ export function plainName(s: string, branches: string[] = []): string {
   return t.length <= 80 ? t : `${t.slice(0, 80).replace(/\s+\S*$/, "")}...`;
 }
 
-// When a Build of this hold last started since it was taken (0: no start on record), and whether the usage guard
-// refused it after that: the guard's log and the link's start counts, both naming "Build on <branch>"
-// (hooks/remote-trigger.ts). Starts that can't be read refuse nothing: he hears of the job rather than not.
+// When a Build of this hold last started (0: no start on record), and whether the usage guard refused it since:
+// the link's start counts and the guard's log, both naming "Build on <branch>" (hooks/remote-trigger.ts). With no
+// starts to read, a refusal counts for nothing: he hears of the job rather than not.
 function buildRun(d: LateDeps, h: Hold): { start: number; refused: boolean } {
   const last = (rows: [string, string][]) => Math.max(0, ...rows.filter(([at, what]) => Date.parse(at) >= Date.parse(h.taken)
     && h.branches.some((b) => `${what}:`.startsWith(`Build on ${b}:`))).map(([at]) => Date.parse(at)));
@@ -107,15 +102,14 @@ function recordJobs(d: LateDeps, holds: Record<string, Hold>, downtime: Downtime
   }
   const ran = Date.parse(/^Last run: (\S+)/m.exec(d.read("state/stall-check.md") ?? "")?.[1] ?? "");
   if (Number.isFinite(ran)) kept.night = { at: ran, ran: true };
-  const n = kept.night ??= { at: now, ran: false }, due = n.at + NIGHT_H * H;      // never run yet: counted from the first look
+  const n = kept.night ??= { at: now, ran: false }, due = n.at + NIGHT_H * H;
   out.push({ key: `nightly|${n.at}`, late: now > due, end: Number.MAX_SAFE_INTEGER,
     line: `The nightly check of your open list. ${n.ran ? `It last finished ${when(n.at, now, tz)}` : "It hasn't finished once yet"}; due by ${when(due, now, tz)}.` });
   return out;
 }
 
 function pcJobs(d: LateDeps, files: any[], kept: Kept): Job[] {
-  // Old ones stay in the queue for good: only a job whose own time ran out less than a day before the queue was
-  // last read counts, so one that failed while it couldn't be is still told.
+  // Old ones stay in the queue: a job counts while its own time ran out less than a day before the last read.
   const since = Math.min(d.now, kept.queue ?? d.now) - 24 * H;
   return files.filter((j) => j?.attempt && Date.parse(j.expires) > since && /^[a-z0-9.-]{3,100}$/.test(j.site) && /^[a-z][a-z0-9_]{2,39}$/.test(j.action)).map((j) => {
     const failed = j.state === "failed" || j.state === "in_doubt";
@@ -131,12 +125,12 @@ export function latePass(d: LateDeps): void {
 
   const st = parse(d.read("holds")), holds = parseHolds(JSON.stringify(st?.holds ?? null));
   const record = holds !== null && now - Date.parse(st.alive) < QUIET_MS;
-  const got = d.jobs(), files = got === "missing" ? [] : got.map(parse);       // missing: no queue set up, unless it was read before
+  const got = d.jobs(), files = got === "missing" ? [] : got.map(parse);   // missing: never set up, unless it was read before
   const pc = got === "missing" ? kept.queue === undefined : files.every(Boolean);
   for (const [name, ok] of [["record", record], ["pc", pc]] as const) if (ok) delete kept[name]; else kept[name] ??= { since: now };
 
   const jobs = [...(record ? recordJobs(d, holds, Array.isArray(st.downtime) ? st.downtime : [], kept) : []), ...pcJobs(d, files, kept)];
-  if (pc && got !== "missing" && !(now - kept.queue! < H)) kept.queue = now;      // within the hour is near enough: no write a pass
+  if (pc && got !== "missing" && !(now - kept.queue! < H)) kept.queue = now;   // to the hour: no write a pass
   const live = new Set(jobs.map((j) => j.key)), seen = (key: string) => (key.startsWith("pc|") ? pc : record);
   for (const [key, at] of Object.entries(kept.told)) if (!live.has(key) && seen(key) && now - at > KEEP_MS) delete kept.told[key];
   for (const j of jobs) if (j.late && !(j.key in kept.told)) kept.owed[j.key] = { line: j.line, end: j.end }; else delete kept.owed[j.key];
@@ -145,8 +139,8 @@ export function latePass(d: LateDeps): void {
   let size = 0;
   const news = Object.entries(kept.owed).filter(([, o]) => (size += o.line.length + 3) <= BODY_MAX);
   const blind = ([["record", "your record"], ["pc", "the list of jobs for your PC"]] as const).filter(([n]) => kept[n] && !kept[n]!.told && now - kept[n]!.since >= BLIND_MS);
-  // Written before anything is sent: with nowhere to keep the mark nothing goes out, rather than the same
-  // message every pass (a /data that can't be written fails the probe's own pass, which has its own alarm).
+  // Written before anything is sent: with nowhere to keep the mark nothing goes out, rather than the same message
+  // every pass (the probe's own pass fails then too, with its own alarm).
   if (news.length || blind.length || JSON.stringify(kept) !== before) save();
   if (news.length) {
     const head = news.length === 1 ? "A job didn't finish on time" : `${news.length} jobs didn't finish on time`;

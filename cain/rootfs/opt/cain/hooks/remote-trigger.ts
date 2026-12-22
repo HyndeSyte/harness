@@ -5,7 +5,7 @@
 //     a run's body is {"text": ...} and nothing else;
 //   - a Build run names its branch ("Branch: claude/<slug>"), and every branch it names
 //     is in a hold of Cain's marked "job" (taken for the job first), in the record keeper's own
-//     holds file, which is also how the App knows a Build is running (../probe/late.ts); it names no pull request, and no branch someone else holds, anywhere;
+//     holds file; it names no pull request, and no branch someone else holds, anywhere;
 //   - a Ship run carries the Ship token from his Ship tap (../ship-token.ts): signed by
 //     the link's Ship key, not expired, and for the pull request and full head sha the
 //     job names;
@@ -131,7 +131,7 @@ export function decide(call: any, holdsText: string | null, env: Env = {}): stri
         return `${b} isn't in a hold of yours marked "job". Take the job's item first, with "job" and that branch, and run Build once the take is done.`;
     }
     // The usage guard, last: only a run that would otherwise start is held, and logged.
-    // The branch leads, so the late jobs' check can tell this hold's Build from another's (../probe/late.ts).
+    // The branch leads: ../probe/late.ts tells whose Build it was by it.
     const title = `Build on ${branches[0]}${/^[ \t]*title(:.*)/im.exec(text)?.[1] ?? ""}`.trim().slice(0, 160);
     const g = lab.label !== "other" ? { ok: true as const }
       : env.guard ? env.guard(lab.label, title) : { ok: false as const, floor: "guard", why: "the usage guard couldn't run" };

@@ -235,7 +235,6 @@ describe("round 1: notice.sh say pushes unless its caller says quiet", () => {
     expect(w.run("say", "Cain was rolled back to 0.27.1").exitCode).toBe(0);
     expect(w.run("say", "Cain froze and was restarted 4 times today.", "quiet").exitCode).toBe(0);
     expect(w.lines("bot").map((l) => l.split("|")[0])).toEqual(["push", "quiet"]);
-    // A few lines (the late jobs) are each cut at 400, never the message as a whole.
     expect(w.run("say", `**Two jobs**\n- first\n- ${"x".repeat(500)}`).exitCode).toBe(0);
     expect(w.lines("bot")[2]).toBe(`push|**Two jobs** - first - ${"x".repeat(398)}`);
     const main = readFileSync(join(CAIN, "probe", "main.ts"), "utf8");
