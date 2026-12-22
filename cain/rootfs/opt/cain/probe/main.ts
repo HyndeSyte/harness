@@ -63,8 +63,9 @@ import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
   parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, answeredSince, transcriptSays, shouldPing, signinDue, signinEnds, signinJudge, type SigninFile, type SigninKept, SELF_WINDOW_S, signedOut, signinSeen, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
-  HEAL_PASS_S, SLACK_S, unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
+  HEAL_PASS_S, SLACK_S, usageJudge, type UsageKept, weekSpent, unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
+import { readWeekUsed, type WeekUsed } from "../plan-usage.ts";
 
 const env = process.env;
 // The probe's two folders, looked at before every read or write under them (guard).
@@ -81,6 +82,7 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     stuck: join(D, "stuck.json"),
     // When his sign-in ends, as last looked at, and what he was told of it (core signinJudge).
     signin: join(D, "signin.json"),
+    usage: join(D, "usage.json"),                    // what was told of the week's plan usage (core usageJudge)
     // His session's own project folder of transcripts (session.sh runs him in /data/work): the newest
     // one is the active session's, read for the usage limit and its progress (transcriptTail).
     transcripts: e.CAIN_TRANSCRIPTS ?? "/data/cain/.claude/projects/-data-work",
@@ -286,6 +288,7 @@ export interface PassDeps {
   view?: () => { capture: string; prompt: string } | null;   // the capture the screen was read from (stop signal)
   transcript?: () => { sig: string; tail: string; at?: number } | null;   // the active session's transcript (stop signal)
   quick?: boolean;                                   // a look between passes (restOf): the stop signal and its ask only
+  usage?: () => WeekUsed | null;                     // the week's plan usage (readWeekUsed); none given: never judged
   signin?: () => SigninFile;                         // his sign-in file (signinNow); none given: never looked at
   ping: () => Promise<boolean>;                      // false: not sent (unset, or it failed)
   notice: (...args: string[]) => number;             // notice.sh's exit code
@@ -379,7 +382,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     j = judge();
   }
   const tellStop = (kind: string, cause: string, keep: Stuck): boolean => {
-    if (d.notice("tell", kind, cause) !== 0) return false;
+    if (!(kind === "usage-limit" && weekSpent(json<UsageKept>(p.usage), now)) && d.notice("tell", kind, cause) !== 0) return false;
     if (kind !== "frozen-unhealed") { drop(p.fresh, io); drop(p.freshTaken, io); }   // that fresh start goes on
     keepStuck(p, keep, io); log(`the session stop signal: ${kind}, ${cause}`);
     return true;
@@ -473,6 +476,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   } else if (result.status === "ok" && had) {
     if (d.notice("clear", "probe") <= 1) io.rm(p.alarmed);
   }
+  if (d.usage && !appStopped) usageLook(d, io);
   // Seen at an open check, a later end is taken at once too, so a warning still waiting to be sent is taken back.
   if (file && (daily || (file.end ?? 0) > (kept.end ?? Infinity) + 86400)) signinDaily(d, io, kept, file);
   return result;
@@ -487,6 +491,15 @@ export async function restOf(p: Paths, quick: () => Promise<unknown>, sleep: (ms
     left -= step;
     if (left > 0) await quick();
   }
+}
+
+// The week's plan usage (core usageJudge), kept only once notice.sh took what there was to say, as for the sign-in.
+function usageLook(d: PassDeps, io: Io): void {
+  const kept = json<UsageKept>(d.p.usage), st = readStuck(d.p);
+  const j = usageJudge(kept, d.usage!(), d.now, d.tz, st.raised === "usage-limit" && stopTold(st));
+  if (j.k === kept || (j.tell && d.notice("tell", ...j.tell) > 1) || (j.clear && d.notice("clear", "usage") > 1)) return;
+  io.write(d.p.usage, JSON.stringify(j.k));
+  log(j.clear ? "the week's plan usage told of is over" : `the week's plan usage reached ${j.k!.stage} percent`);
 }
 
 // The day's look at when his sign-in ends (core signinJudge). Kept only once notice.sh took what there was to
@@ -1160,7 +1173,7 @@ if (import.meta.main) {
   // One capture a pass: the screen and the stop signal read the same one.
   let lastView: { capture: string; prompt: string } | null = null;
   const deps = (): PassDeps => { lastView = viewNow(p); return { p, now: now(), tz, mode: mode(), plugin: () => pluginUp(p.proc), tmux: tmuxUp, screen: (words) => screenFrom(lastView, words), view: () => lastView,
-    transcript: () => transcriptTail(p.transcripts), signin: signinNow, ping: () => pingOnce(url), notice: noticeCall(p) }; };
+    transcript: () => transcriptTail(p.transcripts), signin: signinNow, usage: () => readWeekUsed(), ping: () => pingOnce(url), notice: noticeCall(p) }; };
   const [cmd, arg] = process.argv.slice(2);
   const idArg = (a: string | undefined) => /^[0-9a-f]{16}$/.test(a ?? "") ? a! : "";
   try {

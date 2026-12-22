@@ -80,7 +80,8 @@
 # next good upload). Each clear name is its group's name (feed/core.ts GROUPS), "clear surface" the failures'.
 # "signinend" (kinds "signin-ends", his Claude sign-in ends in 30 days or fewer, then again at 7, and
 # "signin-unread", the App can't tell when it ends; probe/core.ts signinJudge): each told once, never repeated
-# daily; cleared once he is signed in anew, the end can be read again, or it has passed.
+# daily; cleared once he is signed in anew, the end can be read again, or it has passed. "usage" the same way (kinds
+# "usage-most" and "usage-all", 80 percent of the week's plan usage and all of it; usageJudge), cleared at the reset.
 # Since 0.28.0 (review round 2), "siteanswers" (kind "site-answers": the link couldn't fetch the answers he sends from
 # his site for 10 minutes, link/site.ts; cleared once a poll works, "clear siteanswers").
 # Within a group a newer
@@ -154,7 +155,7 @@ URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
 FEED_BEHIND_S=7200 # a change goes up within a minute or two; by now a failing upload was tried five times (feed/core.ts retryBackoff)
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock signinend"
+GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock signinend usage"
 SIGNIN_STEPS="On the Cain page in Home Assistant, type /login in the box and send it, use the sign-in link it shows, and put the code it gives you in the same box."
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
@@ -192,6 +193,7 @@ group_of() {
     heals-unsaid) echo heals ;;
     fresh-lock) echo freshlock ;;
     signin-ends|signin-unread) echo signinend ;;
+    usage-most|usage-all) echo usage ;;
     surface-off) echo surfaceoff ;;
     surface-dropped) echo surfacedrop ;;
     surface-empty) echo surfaceempty ;;
@@ -271,6 +273,10 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's Claude sign-in ends ${2:-soon}. He works until then; after it he can't answer you until you sign him in again. Only you can renew it, and any time before then is fine. $SIGNIN_STEPS" ;;
     signin-unread) T="Cain's sign-in end date can't be read"
       M="The App can't tell when Cain's Claude sign-in ends${c}, so it can't warn you ahead of that day. He keeps working. If he does get signed out, you still hear it once he misses the App's check. Nothing for you to do: the App looks again every day." ;;
+    usage-most) T="Cain has used most of the week's Claude allowance"
+      M="At least 80 percent of this week's Claude allowance is used. It resets ${2:-later this week}. Cain goes on as before; if all of it is used first, he may not answer you until then, and you hear it." ;;
+    usage-all) T="The week's Claude allowance is all used"
+      M="All of this week's Claude allowance is used, so Cain may not answer you until it resets ${2:-later this week}. The App keeps running meanwhile." ;;
     api-down) T="The model's API isn't answering"
       M="The model's API isn't answering Cain: his screen shows its errors, so he can't answer for now. Nothing for you to do: it usually comes back by itself, and the App keeps checking." ;;
     restarts) T="Cain's session keeps exiting early"
@@ -379,6 +385,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     decisions) CT="Cain's review-cap answers are kept again"; CM="The moved-aside copy of Cain's file of your review-cap answers is gone, so new answers are kept again." ;;
     stuck) CT="Cain is answering again"; CM="Cain answered the App's liveness check again: his session is back." ;;
     signinend) CT="Cain's sign-in warning is over"; CM="The earlier warning about when Cain's sign-in ends is over: he is signed in anew, its date can be read again, or that date has passed." ;;
+    usage) CT="A new week's Claude allowance"; CM="The week's Claude allowance has reset." ;;
     holds) CT="Cain's usage-guard holds are back under their limit"; CM="Cain's usage guard hold route stayed under its limit for an hour." ;;
     surfaceoff|surfacedrop|surfaceempty|surfacerot|surfacelock) CT="Your site is updating again"; CM="Cain's App uploaded a fresh snapshot to your site." ;;
     surfacestale) CT="Your site's record is fresh again"; CM="Cain's App read your record from GitHub again." ;;
@@ -486,7 +493,7 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop) and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|usage-limit|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock|signin-ends|signin-unread) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|usage-limit|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock|signin-ends|signin-unread|usage-most|usage-all) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi
@@ -689,7 +696,7 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
-    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers|signinend) groups="$1" ;;
+    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers|signinend|usage) groups="$1" ;;
     *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd or siteanswers" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue

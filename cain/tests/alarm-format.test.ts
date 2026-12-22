@@ -52,7 +52,7 @@ describe("what his bot says for an alarm (Cain 0.27.2)", () => {
   });
   test("what needs him, or means he can't answer, still pushes", () => {
     for (const k of ["restarts", "unseen-loop", "start-loop", "boots", "update-starts", "self-loop", "update-exits", "update-unseen", "update-boots",
-      "needs-signin", "signin", "signin-ends", "signin-unread", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
+      "needs-signin", "signin", "signin-ends", "signin-unread", "usage-most", "usage-all", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
       expect([k, dm(k).mode]).toEqual([k, "push"]);
   });
   test("the site's dry run: counts in plain words and the filter's id, no command", () => {
@@ -252,6 +252,21 @@ describe("round 1: one sign-in alarm, told once", () => {
     expect(w.lines("bot").map((l) => l.split(". ")[0])).toEqual([first, last].map((c) => `push|**Cain's sign-in ends soon** Cain's Claude sign-in ends ${c}`));
     expect(w.run("clear", "signinend").exitCode).toBe(0);
     expect(w.lines("ha").at(-1)).toBe("clear signin-ends");
+  }, 60_000);
+});
+
+describe("the week's plan usage in notice.sh", () => {
+  test("each stage once to his bot and Home Assistant, one Discord missed is retried, one the reset overtakes is never sent late", () => {
+    const w = world(), at = "on Sunday, November 22 at 10:00 AM";
+    for (const k of ["usage-most", "usage-most", "usage-all"]) expect(w.run("tell", k, at).exitCode).toBe(0);
+    const f = join(w.d, "c1", "notice.d", "usage");
+    writeFileSync(f, readFileSync(f, "utf8").replace(/^sent [0-9]+$/m, `sent ${Math.floor(Date.now() / 1000) - 2 * 86400}`));
+    w.run("tick");                                                   // two days on: no daily repeat
+    expect(w.lines("ha")).toEqual(["on usage-most", "on usage-all"]);
+    expect(w.lines("bot").map((l) => l.split("** ")[0])).toEqual(["push|**Cain has used most of the week's Claude allowance", "push|**The week's Claude allowance is all used"]);
+    expect(w.lines("bot").every((l) => l.includes(at))).toBe(true);
+    expect(w.run("clear", "usage").exitCode).toBe(0);
+    expect(w.lines("ha").at(-1)).toBe("clear usage-all");
   }, 60_000);
 });
 

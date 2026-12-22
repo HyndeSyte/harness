@@ -59,7 +59,7 @@ export function planRecord(input: any, now: Date, at: Date = now): PlanRecord | 
 
 // The kept record as a fraction, or why it can't be one. mtimeMs: the file's modification time as the
 // reader saw it; the reading's age is from the older of that and the record's own `at`.
-export function planFraction(text: string | null, now: Date, mtimeMs?: number): { fraction: number; at: string; reason: string } | { fraction: null; reason: string } {
+export function planFraction(text: string | null, now: Date, mtimeMs?: number): { fraction: number; at: string; reason: string; resets: number } | { fraction: null; reason: string } {
   if (text === null) return { fraction: null, reason: "Cain's status line hasn't written the week's usage yet" };
   let r: any;
   try { r = JSON.parse(text); } catch { return { fraction: null, reason: "the week's usage file doesn't parse" }; }
@@ -75,7 +75,7 @@ export function planFraction(text: string | null, now: Date, mtimeMs?: number): 
     return { fraction: null, reason: `Claude Code's weekly window reset at ${new Date(rec.resets_at * 1000).toISOString()}, after the last reading, and no reading of the new week has arrived` };
   const oldest = Math.min(at, Number.isFinite(mtimeMs) ? mtimeMs! : at);
   if (now.getTime() - oldest > PLAN_STALE_MS) return { fraction: null, reason: "the week's usage reading is more than 2 hours old" };
-  return { fraction: rec.used_percentage / 100, at: new Date(oldest).toISOString(), reason: "Claude Code's own weekly figure, from Cain's status line (advisory: root's cap limits ordinary work)" };
+  return { fraction: rec.used_percentage / 100, resets: rec.resets_at, at: new Date(oldest).toISOString(), reason: "Claude Code's own weekly figure, from Cain's status line (advisory: root's cap limits ordinary work)" };
 }
 
 // The plan file, read defensively (the link and the runner read it as root): opened without following a
@@ -139,6 +139,15 @@ export function lineTokens(line: string, since: number): number {
     if (Number.isFinite(v) && v > 0) n += v;
   }
   return n;
+}
+
+// The week's figure alone, as a percentage, and when its window resets (epoch seconds): for the probe, which looks every
+// 5 minutes and needs no transcript read. null: unknown.
+export type WeekUsed = { used: number; resets: number };
+export function readWeekUsed(o: { file?: string; uid?: number; now?: Date } = {}): WeekUsed | null {
+  const f = readPlanFile(o.file ?? planFile(), o.uid ?? planUid());
+  const p = !f || typeof f === "string" ? null : planFraction(f.text, o.now ?? new Date(), f.mtimeMs);
+  return p && p.fraction !== null ? { used: p.fraction * 100, resets: p.resets } : null;
 }
 
 export function readPlanUsage(o: { dir?: string; file?: string; uid?: number; now?: Date } = {}): PlanReading {
