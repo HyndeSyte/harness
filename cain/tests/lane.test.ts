@@ -35,7 +35,7 @@ function rig(files = FIX, moved?: Files) {
   const N = moved ? commit("main", moved, A) : A, ref = (r: string) => run(hub, ["rev-parse", "--verify", "--quiet", r]).out.trim();
   const S = { now: 1.8e12, stop: 0, on: false, review: true as boolean | null, checks: "success", down: false, calls: 0, remote: 0, pushes: [] as string[], told: [] as string[],
     // slow: the next push to main is only started, and its link dies; late holds it.
-    fail: "", deaf: false, boom: false, mute: false, slow: false, late: [] as string[], die: (): any => {}, around: (_n: number, _done: boolean): any => {} };
+    fail: "", dry: false, deaf: "", boom: false, mute: false, slow: false, late: [] as string[], die: (): any => {}, around: (_n: number, _done: boolean): any => {} };
   const d: LaneDeps = {
     file: join(top, "lane.jsonl"), now: () => S.now, log: () => {}, tell: (l) => { if (S.mute) throw new Error("not sent"); S.told.push(l); }, remote: () => hub, landings: landingLog(join(top, "landings.jsonl"), () => {}),
     stopped: () => S.on, voided: (since) => S.stop > since, review: () => S.review,
@@ -43,7 +43,7 @@ function rig(files = FIX, moved?: Files) {
       const n = args.some((a) => ["push", "fetch", "ls-remote"].includes(a)) ? ++S.remote : 0;
       S.calls++;
       if (S.boom) throw new Error("no memory");
-      if (S.deaf && n) return { code: 128, out: "", err: "no route" };
+      if (S.deaf && n && args.some((a) => a.includes(S.deaf))) return { code: 128, out: "", err: "no route" };
       if (n) await S.around(n, false);
       if (args[0] === "push") S.pushes.push(args.slice(1).filter((a) => !["--porcelain", "--no-verify", "--no-follow-tags", hub].includes(a)).join(" "));
       if (S.slow && args.at(-1)!.endsWith(":refs/heads/main")) { S.slow = false; S.late = args; await S.die(); }
@@ -57,6 +57,7 @@ function rig(files = FIX, moved?: Files) {
       const check_runs = CHECKS.filter((c) => S.checks && (!name || name === c)).map((c, id) => ({ id, name: c, app: { id: ACTIONS_APP }, status: S.checks === "running" ? "queued" : "completed", conclusion: S.checks }));
       const body = pr ? { state: "open", base: { ref: "main" }, head: { ref: branch, sha: ref(branch), repo: { full_name: repo } } }
         : path.includes("/check-runs") ? { total_count: check_runs.length, check_runs } : path.includes("/actions/runs") ? { total_count: 0, workflow_runs: [] } : null;
+      if (S.dry && pr) return { status: 403, body: { message: "API rate limit exceeded for 192.0.2.1." } };   // as the link sees it, no headers
       return S.down ? { status: 500, body: null } : { status: body ? 200 : 404, body };
     },
   };
@@ -71,7 +72,7 @@ function rig(files = FIX, moved?: Files) {
 
 for (const moved of [undefined, MOVED]) test(`${moved ? "behind" : "current with"} main: exactly the checked candidate lands, and is tagged`, async () => {
   const g = rig(FIX, moved);
-  g.join(); g.S.checks = "running"; await g.look();
+  g.join(); g.S.checks = "running"; await g.look(); await g.look(45);      // CI takes over half an hour
   const C = g.state().candidate!, base = run(g.hub, ["rev-parse", `${C}^`]).out.trim();
   expect([g.state().state, g.ref("claude/fix"), g.ref("main")]).toEqual(["checks", C, g.N]);
   expect(moved ? run(g.hub, ["rev-parse", `${base}^1`, `${base}^2`]).out.trim().split("\n") : base).toEqual(moved ? [g.R, g.N] : g.R);
@@ -111,8 +112,8 @@ for (const event of ["a restart", "an error", "a Stop", "main moving", "a push t
 test("what can't land is handed back in words, its branch at the reviewed head, and main untouched", async () => {
   const label = { ...FIX, "cain/Dockerfile": 'LABEL io.hass.version="0.31.4"\n' }, slow = "the lane's checks step took too long: ";
   for (const [why, files, moved, checks, min, down] of [["(cain/run.sh): merge main in on its branch", FIX, { "cain/run.sh": "echo main\n" }], ["take its io.hass.version line out", label], ["cain changed with no change note", { "cain/run.sh": "x\n" }],
-    ["CI's pytest check didn't pass on it (failure)", FIX, , "failure"], ["CI didn't start pytest on it within 10 minutes", FIX, , "", 11], [`${slow}CI's pytest check hasn't finished`, FIX, , "running", 31],
-    [`${slow}GitHub didn't answer about its checks`, FIX, , "running", 31, true]] as [string, Files, Files?, string?, number?, boolean?][]) {
+    ["CI's pytest check didn't pass on it (failure)", FIX, , "failure"], ["CI didn't start pytest on it within 10 minutes", FIX, , "", 11], [`${slow}CI's pytest check hasn't finished`, FIX, , "running", 121],
+    [`${slow}GitHub didn't answer about its checks`, FIX, , "running", 121, true]] as [string, Files, Files?, string?, number?, boolean?][]) {
     const g = rig(files, moved);
     g.S.checks = checks ?? "success"; g.join(); await g.look();
     if (min) { expect(g.state().state).toBe("checks"); g.S.down = !!down; await g.look(min); }
@@ -156,14 +157,41 @@ for (const early of [true, false]) test(`a push to main that finishes ${early ? 
   expect([g.state().state, g.ref("refs/tags/cain-0.31.5"), g.state().untagged, g.S.told.length]).toEqual(["complete", C, undefined, told]);
 }, 120_000);
 
-for (const [what, state, says] of [["main unreadable after a push", "landing", "It goes on once GitHub answers"], ["Stop on before the put-back", "returning", "turning things back on puts it back"]]) test(`${what}: held, and told once a day with the way out`, async () => {
-  const g = rig(), deaf = state === "landing";
-  g.join(); g.S.slow = deaf; if (!deaf) g.S.checks = "running";
-  await g.look(); g.S.deaf = deaf; g.S.on = !deaf;
+for (const [what, state, says] of [["main unreadable after a push", "landing", "whether it landed can't be told. It goes on once GitHub answers"], ["Stop on before the put-back", "returning", "turning things back on puts it back"],
+  ["GitHub unreadable before the put-back", "returning", "its branch can't be put back"]]) test(`${what}: held, and told once a day with the way out`, async () => {
+  const g = rig(), pushed = state === "landing", stop = what.startsWith("Stop");
+  g.join(); g.S.slow = pushed; if (!pushed) g.S.checks = "running";
+  await g.look(); g.S.deaf = stop ? "" : "ls-remote"; g.S.on = stop;
+  if (!pushed && !stop) await g.look(120);
   for (const [min, told] of [[1, 0], [10, 1], [60, 1], [1440, 2]]) { await g.look(min); expect([g.state().state, g.S.told.length]).toEqual([state, told]); }
   expect(g.S.told[1]).toContain(says);
-  g.S.deaf = g.S.on = false; await g.look();
+  g.S.deaf = ""; g.S.on = false; await g.look();
   expect([g.state().state, g.ref("claude/fix"), g.S.told.length]).toEqual(["handed back", g.R, 3]);
+}, 120_000);
+
+test("a push to main nobody can account for: no other goes to main, and it is told once a day with nothing in line", async () => {
+  const g = rig();
+  g.join(); g.S.slow = true; await g.look(); g.S.stop = g.S.now + 1; await g.look(1); await g.look(5);
+  g.S.checks = "running"; g.join(2, g.other); await g.look(); g.S.checks = "success";
+  g.S.deaf = B; await g.look(1);                                     // only the first change can't be read
+  expect([g.state().state, g.state(2).state, g.ref("main")]).toEqual(["handed back", "landing", g.A]);
+  g.S.stop = g.S.now + 1; await g.look(1); expect([g.state(2).state, g.S.told.length]).toEqual(["handed back", 2]);
+  expect(run(g.link, g.S.late).code).toBe(0);
+  for (const [min, told] of [[1, 2], [10, 3], [60, 3], [1440, 4]]) { await g.look(min); expect(g.S.told.length).toBe(told); }
+  expect(g.S.told[3]).toContain("held on pull request 1, and nothing behind it can land: GitHub couldn't be read, so whether it landed");
+  g.S.deaf = ""; await g.look();
+  expect([g.state().state, g.S.told.length, g.S.told[4]]).toEqual(["complete", 5, expect.stringContaining("landed in main after all")]);
+}, 120_000);
+
+test("GitHub's reads used up is a wait, not the change's time, and told when it lasts; a logger that throws stops nothing", async () => {
+  const g = rig(), lane = (g.d.log = () => { throw new Error("no log"); }, g.lane()), look = async (min: number) => { g.S.now += min * 60_000; await lane.tick(); };
+  g.S.dry = true; g.join(); g.S.checks = "running"; await look(0); await look(50);
+  expect([g.state().state, g.S.told]).toEqual(["building", []]);
+  g.S.dry = false; await look(2); expect(g.state().state).toBe("checks");
+  g.S.dry = true; g.S.checks = "success"; await look(2);
+  for (const [min, told] of [[50, 0], [80, 1], [60, 1]]) { await look(min); expect([g.state().state, g.S.told.length]).toEqual(["landing", told]); }
+  expect(g.S.told[0]).toContain("allowance of reads is used up");
+  g.S.dry = false; await look(2); expect([g.state().state, g.ref("main")]).toEqual(["complete", g.state().candidate!]);
 }, 120_000);
 
 test("an error counts against the state's time: handed back, or held and told, and the next goes on", async () => {
@@ -171,13 +199,13 @@ test("an error counts against the state's time: handed back, or held and told, a
   g.join(); g.join(2, g.other); g.S.boom = true; await g.look(); await g.look(10);
   expect(g.state()).toMatchObject({ state: "handed back", why: "an error in the link (Error: no memory)" });
   g.S.boom = false; g.S.checks = "running"; await g.look(); expect(g.state(2).state).toBe("checks");
-  g.S.boom = true; await g.look(30); await g.look(10);
+  g.S.boom = true; await g.look(120); await g.look(10);
   expect([g.state(2).state, g.S.told.length, g.S.told[1]]).toEqual(["returning", 2, expect.stringContaining("held on pull request 2")]);
   g.S.boom = false; await g.look(); expect([g.state(2).state, g.ref("claude/other")]).toEqual(["handed back", g.other]);
   if (process.getuid?.() === 0) return;                              // root writes a read-only file all the same
   g.join(); await g.look(); g.S.checks = "success"; chmodSync(g.d.file, 0o400);
   const lane = g.lane(), pushes = g.S.pushes.length;
-  for (const min of [1, 30, 2]) { g.S.now += min * 60_000; await lane.tick(); }
+  for (const min of [1, 120, 2]) { g.S.now += min * 60_000; await lane.tick(); }
   chmodSync(g.d.file, 0o600);
   expect([g.state(3).state, g.S.pushes.length, g.S.told.length]).toEqual(["checks", pushes, 4]);
 }, 120_000);
