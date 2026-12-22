@@ -203,12 +203,10 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
         return (start.astimezone(ZoneInfo(cc.tz)).date() if isinstance(start, datetime) else start).isoformat()
 
     def deals(d: dict, w: _Wrote, start, c: dict) -> bool:
-        """Another part of the same request moves or takes off the event as it stands. Not one taken off at the start
-        the new one has: the add would find it still there and add nothing, and he'd have neither."""
+        """Another part of the same request moves or takes off the event as it stands."""
         if d["calendar"] != w.key[0] or not fit(d["title"], c["title"]) or d["op"] not in (*_TAKES_OFF, "move"):
             return False
-        return d["op"] == "end_series" or day(start) in d["dates"].split(",") and (
-            d["op"] == "move" or _instant(start.isoformat()) != _instant(c["start"]))
+        return d["op"] == "end_series" or day(start) in d["dates"].split(",")
 
     def standing(c: dict, since: int = 0) -> list[tuple[_Wrote, object]]:
         """What this message put on that calendar, from its change number `since` on, that fits and is there now."""
@@ -258,8 +256,8 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
                 return Verdict("refused", (
                     f"Not started: that message already put \u201c{c['title']}\u201d on the calendar, and this would "
                     "add a second one. To change its day, time or end, hand over a move of it. For anything else, hand "
-                    "over its removal (or the end of its series), then the new one once that's done. If he wants both, "
-                    "hand over both together. Nothing more was done."))
+                    "over its removal (or the end of its series) and the new one together. If he wants two, hand over "
+                    "the add of each together. Nothing more was done."))
     except _Unread:
         return busy("I couldn't read that calendar just now")
     return Verdict(left=left, notes=notes, lead=lead if states[lead] in REOPENS else None)
