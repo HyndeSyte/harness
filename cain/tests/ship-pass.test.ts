@@ -201,7 +201,7 @@ describe("the registration with the keeper App (Keeper 0.1.5: register, then pol
     const r = await registerInstalls({ ...k.deps, watched: new Set<string>() }, TOKEN, c);
     expect(k.posted).toEqual([]);
     expect(k.got).toEqual([]);
-    expect(r).toEqual({ ok: true, accepted: [], said: [] });
+    expect(r).toEqual({ ok: true, accepted: [], said: [], installs: ["Cain", "Harness"] });
   });
   test("Cain 0.19.4: the link itself hands the keeper WATCHED minus Cain", () => {
     const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
@@ -218,7 +218,7 @@ describe("the registration with the keeper App (Keeper 0.1.5: register, then pol
       probe_hash: createHash("sha256").update("// the probe\n").digest("hex").slice(0, 16) }]);
     expect(k.got).toEqual([`/attempt/${ACC.attempt}`, `/attempt/${ACC.attempt}`, `/attempt/${ACC.attempt}`]);
     expect(k.notes).toEqual([{ apps: 1 }, { attempt: ACC.attempt }]);
-    expect(r).toEqual({ ok: true, accepted: [ACC], said: ["Cain 0.18.0 to 0.19.0 accepted as ship-46-cain-01234567, backup kb1"], fp: FPR });
+    expect(r).toEqual({ ok: true, accepted: [ACC], said: ["Cain 0.18.0 to 0.19.0 accepted as ship-46-cain-01234567, backup kb1"], fp: FPR, installs: ["Cain", "Harness"] });
     expect(k.enrolled).toEqual(REC);   // the owner's confirm seen
   });
   // Keeper 0.1.10
@@ -275,7 +275,7 @@ describe("the registration with the keeper App (Keeper 0.1.5: register, then pol
     const harnessOnly = apiWith({ [`cain/config.yaml@${SHA}`]: b64('version: "0.18.0"\n') });
     const k = keeper([acceptance]);
     const r = await registerInstalls({ ...k.deps, api: harnessOnly }, TOKEN, c);
-    expect(r).toEqual({ ok: true, accepted: [], said: [] });
+    expect(r).toEqual({ ok: true, accepted: [], said: [], installs: ["Harness"] });
     expect(k.posted.length).toBe(0);
   });
 });

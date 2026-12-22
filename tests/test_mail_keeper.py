@@ -5,6 +5,7 @@ in it can change mail: the session is read-only, the module names no command tha
 value that files. All names are invented."""
 import imaplib
 import json
+import logging
 import pathlib
 import re
 import ssl
@@ -13,13 +14,14 @@ from datetime import date, datetime, timezone
 
 import pytest
 
-from harness import mail_dates, mail_keeper
+from harness import mail_dates, mail_keeper, outward, report
 from harness.mail_dates import Message
 from harness.mail_judge import MailJudge, key_of
 from harness.mail_keeper import CLASSES, RUN_EVERY, MailKeeper, Session, replay
+from harness.outbox import Outbox
 from conftest import OWNER
 from fake_imap import Mail, Server
-from fakes import SyncExecutor
+from fakes import FakeBot, SyncExecutor
 
 ME, PASSWORD = "me@mail.example", "abcdefghijklmnop"
 SRC = pathlib.Path(mail_keeper.__file__).parent
@@ -463,7 +465,41 @@ def test_every_mail_session_checks_gmails_certificate_and_name(monkeypatch, ledg
     assert k.connect(ME, PASSWORD) == "the session" and seen["ssl_context"].verify_mode == ssl.CERT_REQUIRED
     sources = {p.name: p.read_text(encoding="utf-8") for p in SRC.glob("*.py")}
     assert "IMAP4_SSL" not in sources["mail_keeper.py"]
-    assert sum(s.count("IMAP4_SSL(") for s in sources.values()) == 1           # one place opens Gmail, and it checks
+    opens = [m for s in sources.values() for m in re.findall(r"IMAP4\w*\(", s)]
+    assert opens == ["IMAP4_SSL("]                 # one place opens Gmail, it checks, and none opens it in the clear
+    for name, text in sources.items():
+        assert not re.search(r"CERT_NONE|_create_unverified|check_hostname\s*=\s*False", text), name
+
+
+def test_no_sender_or_text_reaches_the_logs_the_report_or_the_records(rig, tmp_path, caplog):
+    """What leaves the look: counts and fixed words only, when it works, when Gmail refuses with words of its own,
+    and when a bug raises with the email in hand."""
+    caplog.set_level(logging.DEBUG)
+    r = rig([Mail(1, sender="quillfeather@shop.example"), Mail(2, sender="quillfeather@shop.example", bulk=False)])
+    path, bot, out = str(tmp_path / outward.NAME), FakeBot(), Outbox(r.ledger, None, sleep=lambda s: None)
+    out.api, out.record = bot, outward.Record(path)
+    r.judged(1), r.judged(2)
+    for error in (imaplib.IMAP4.error, ValueError):
+        r.keeper.connect = lambda a, p, error=error: (_ for _ in ()).throw(error("quillfeather said " + PASSWORD))
+        r.run()
+    r.keeper.connect = r.connect
+    r.run()
+    assert r.row(1)[0] == "would" and r.row(2) == ("stays", "", "person")
+    r.keeper.address = lambda: (_ for _ in ()).throw(ValueError("quillfeather"))   # a bug outside the look
+    r.run()
+    r.clock.advance(days=1)
+    r.keeper.daily_line()
+    assert out.flush() == 1 and bot.texts() == ["Would have filed 1 yesterday (Promotions 1)."]
+    said = report.Reporter()
+    said.record = out.record
+    said.read(r.ledger)
+    kept = [str(tuple(x)) for t in ("mail_keeper", "events", "outbox", "meta")
+            for x in r.ledger.db.execute(f"SELECT * FROM {t}")]
+    everything = "\n".join([caplog.text, json.dumps(said.report()), json.dumps(r.keeper.status()), *kept,
+                            pathlib.Path(path).read_text(encoding="utf-8")])
+    assert "mail keeper: looked at 2" in everything and "mail_keeper_failed" in everything   # it did look and log
+    for private in ("quillfeather", "Example Store", "@shop.example", PASSWORD, ME):
+        assert private not in everything, private
 
 
 # -- the replay -----------------------------------------------------------------------------------

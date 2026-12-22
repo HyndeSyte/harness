@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -699,7 +700,11 @@ class Ledger:
             "calendar_changes": (("settle_json", "TEXT NOT NULL DEFAULT ''"),),
             # 0.26.3: a copy's record revision (FAMILY_COPY_REVS), the write identity an ended copy's removal
             # and its Undo compare, never a clock reading.
-            "family_copies": (("rev", "INTEGER NOT NULL DEFAULT 0"),)}
+            "family_copies": (("rev", "INTEGER NOT NULL DEFAULT 0"),),
+            # 0.29.0: a random token minted with each outbox row as it is queued, the key of its send in the outward
+            # record (outward.py, Outbox._mark): a rewound ledger queuing the same row again matches its line, and a
+            # new row, even one given the same row id, never does. A row from before has none and isn't recorded.
+            "outbox": (("token", "TEXT NOT NULL DEFAULT ''"),)}
         with self.tx() as db:              # all or nothing: a stop halfway leaves the file as it was
             unread = "reads" not in {r[1] for r in db.execute("PRAGMA table_info(meaning_receipts)")}
             unseen = "seen" not in {r[1] for r in db.execute("PRAGMA table_info(family_gmail)")}
@@ -1204,11 +1209,11 @@ class Ledger:
             now = iso(self.now())
             cur = conn.execute(
                 "INSERT INTO outbox(chat_id, job_id, kind, text, buttons_json, binds_json,"
-                " state, not_before, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                " state, not_before, created_at, token) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (chat_id, job_id, kind, text,
                  json.dumps(buttons) if buttons else None,
                  json.dumps(binds) if binds else None,
-                 "held" if held else "queued", now, now))
+                 "held" if held else "queued", now, now, secrets.token_hex(16)))
             oid = int(cur.lastrowid)
             if kind == "card":
                 self.stamp_card_run_time(job_id=job_id, binds=binds, db=conn)   # waiting.expire's age evidence

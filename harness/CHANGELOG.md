@@ -1,12 +1,29 @@
 # Changelog
 
-## 0.29.0
+## 0.29.1
 
 - **Harness can watch which routine mail it could file, without touching any.** A new `mail_keeper` setting: `off` (as it ships) or `shadow`. In shadow it records which new orders and shipping notices, receipts, newsletters and promotions it would file out of your inbox. It changes no mail: nothing is labelled, archived, marked read or sent, and the setting has no value that does. Filing itself comes in a later build, after its own design review.
 - **Only mail that arrives after you turn it on.** Mail already in your inbox is left out. `mail_judge` has to be on, since the mail trial's own call decides what is routine, and it costs nothing more.
 - **When it can't tell, it counts the mail as staying.** Only bulk mail is ever counted as fileable: never mail from a person, a thread you wrote in, a sender your sent mail of the last 180 days names, or anything with a calendar invitation.
 - **One plain line after the digest.** "Would have filed N yesterday", by kind, with no buttons. The day's counts are on Harness's status page.
 - **Mail is read over a connection that checks Gmail's certificate.** The date reader and the mail trial use it too; before, the certificate was not checked.
+
+## 0.29.0
+
+- **Nothing you'll notice.** Harness now says which version and build it is running, with a few counts (messages not sent yet, messages given up on, requests queued, errors), so the Keeper App can read them. Numbers only: no message, name or address is in it. Keeper only reads and logs them for now.
+- **What Harness sends is also written down apart from its records.** Each message to you, and each write or delete on a calendar, is noted in a small file of its own before it goes and again when its outcome is known. If Harness's records are ever set back, a message the file shows sent is not sent again, for 400 days after it went, and a new message is never mistaken for an old one. This holds only for versions that read the file, from this one on: 0.28.10 and earlier don't, so putting one of those back relies on Cain's own check for repeats, as today. The file holds no text, only ids, times and outcomes.
+
+## 0.28.10
+
+- **A date from your mail that's already on your calendar gets no card.** Before a card asks whether a date from your mail goes on Family, Harness reads your Gmail calendar and Family. A date with a time counts as there when an event starts within 15 minutes of it with exactly the same name words in its title; a date with no time, when an all-day event that day has them. Anything less, like "Alex piano lesson" beside "Sam piano lesson", still gets its card, and you decide. Words like appt, appointment, session and with don't count, and neither does your own "Dane - " at the front of a title. Harness's own Busy blocks and the date's own note never count.
+- **Apply checks again first.** A tap on Apply, or a plain yes in words ("add it", "apply"), reads both calendars again. If it's there by then, nothing is added, the card's buttons come off, and one line says it's already on your calendar, naming the event and the calendar it's on.
+- **A card says when it couldn't compare a date with your calendars.** When there's nothing to compare it with (your Gmail isn't set up, or the date's title has no name words), the card goes out anyway with its own line, "I can't compare this one with your calendars.", and Apply adds it as before. When a read keeps failing, the card waits at most an hour, then goes out with that same line.
+- **When your calendars can't be read, nothing is added yet.** An Apply then gets one line, "I couldn't check your calendars, so nothing was added yet; the card stays up.", and the card keeps its buttons. An Apply that still can't be checked an hour later comes back to you as a card with Apply and Leave it, with that same line, once.
+- **A card goes quiet when you add the event yourself.** If the same event turns up on your calendars while its card is still waiting, the card's buttons come off with that same one line.
+- **"It's for me" leaves it off Family.** Replying to the card that it's yours ("it's for me", "that's mine", "mine") works like Leave it: nothing is added to any calendar, the buttons come off, and you get one line, "Left it off Family." Any other reply to the card that isn't a plain yes changes nothing.
+- **A reply to an old card changes nothing.** "Mine" or a yes counts only on the date's current card. On a card that's been replaced, answered or has run out, nothing changes and one line says "That card isn't current any more, so nothing changed."
+- **No guessing whose it is.** When the email doesn't say whose a date is, the card says just that. It no longer suggests the kids' school or a coach.
+- **One answer counts.** If you tap and reply at nearly the same moment, or the card goes quiet as you tap, only the first takes effect, and the other says what already happened.
 
 ## 0.28.9
 

@@ -135,7 +135,7 @@ def test_cain_config_denies_every_api_and_mapping():
     assert text.split("options:\n")[1] == (
         '  github_token: ""\n  gemini_api_key: ""\n  perplexity_api_key: ""\n  anthropic_api_key: ""\n'
         "  review_limit_usd: 1.5\n  gemini_monthly_usd: 8\n  perplexity_monthly_usd: 4\n"
-        '  anthropic_monthly_usd: 30\n  codex_monthly_runs: 200\n  review_round_cap: 3\n  usage_reserve_percent: 25\n'
+        '  anthropic_monthly_usd: 30\n  codex_monthly_runs: 200\n  review_round_cap: 3\n  usage_reserve_percent: 25\n  review_rules: today\n'
         '  owner_user_id: ""\n  notice_hook: ""\n'
         '  pc_jobs_token: ""\n  pc_jobs_repo: "HyndeSyte/pc-jobs"\n  heartbeat_url: ""\n  probe_heartbeat_url: ""\n'
         '  keeper_url: "http://0fcc2575-keeper:8097"\n  keeper_token: ""\n  keeper_accept_min: 5\n'
@@ -143,7 +143,7 @@ def test_cain_config_denies_every_api_and_mapping():
         "  github_token: password?\n  gemini_api_key: password?\n  perplexity_api_key: password?\n"
         "  anthropic_api_key: password?\n  review_limit_usd: float(0,20)\n  gemini_monthly_usd: float(0,200)\n"
         "  perplexity_monthly_usd: float(0,200)\n  anthropic_monthly_usd: float(0,200)\n"
-        "  codex_monthly_runs: int(0,5000)\n  review_round_cap: int(1,10)\n  usage_reserve_percent: int(0,90)\n"
+        "  codex_monthly_runs: int(0,5000)\n  review_round_cap: int(1,10)\n  usage_reserve_percent: int(0,90)\n  review_rules: list(today)?\n"
         "  owner_user_id: match(^([0-9a-f]{32})?$)?\n  notice_hook: password?\n"
         "  pc_jobs_token: password?\n  pc_jobs_repo: match(^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$)?\n"
         "  heartbeat_url: password?\n  probe_heartbeat_url: password?\n"
@@ -729,8 +729,11 @@ def test_no_stop_is_silent(tmp_path):
     # decision after the Supervisor's restart call, and from the Pi drill's root-only mark.
     # Keeper 0.1.13: the drill's exit-on-start, only for the version root's drill mark names (link/drill.ts).
     # Keeper 0.1.15: and the drill's abort (Keeper couldn't confirm the start is the drill): that start stops too.
+    # Cain 0.34.1: and the link loop's own TERM trap, in its background subshell: it passes the stop to the link, waits
+    # for it and ends the loop only. The App's stop itself still goes through the TERM trap above, told as before.
     assert sorted(exits) == sorted(['fail_closed() { bashio::log.error "Cain couldn\'t be shown stopped, so the App stops itself"; exit 1; }', "  exit 3",
-                                    "           exit 1 ;;", "           exit 1 ;;"])
+                                    "           exit 1 ;;", "           exit 1 ;;",
+                                    '  trap \'[ -z "$link_pid" ] || { kill -TERM "$link_pid" 2>/dev/null || true; wait "$link_pid" 2>/dev/null || true; }; exit 0\' TERM'])
     # Keeper 0.1.14: the helper runs only when a mark exists, with Cain's keeper token in its own environment (it asks Keeper
     # whether the mark's attempt is a drill still in its watch), and its log lines reach the App's log. Keeper 0.1.15: it retries
     # for 90 seconds inside a 120 second bound, and a helper killed or failed with a mark present is an abort (fail closed).
@@ -752,7 +755,7 @@ def test_no_stop_is_silent(tmp_path):
     assert 'nap "${C1_SELF_STOP_WAIT_S:-120}"' in self_fn and "timeout: 30" in (CAIN / "config.yaml").read_text()
     # And the self-restart mark (with the health page's) is cleared at the very top, before both traps.
     top = run.index("rm -f /run/cain/self-restart /run/cain-web/www/health-down")
-    assert top < run.index("trap 'rc=$?;") < run.index("trap 'term_caught=1; stop_asked;")
+    assert top < run.index("trap 'rc=$?;") < run.index("trap 'term_caught=1; link_stop; bg_stop; stop_asked;")
     fin = (CAIN / "rootfs/etc/services.d/cain/finish").read_text()
     assert fin.index("[ -e /run/cain/self-restart ]") < fin.index("rm -f /run/cain/self-restart") < fin.index("heartbeat_fail \"restarting itself")
     assert run.count("self_exit\n") == 1 and "drill-exit-route" in run
@@ -2968,6 +2971,19 @@ def test_the_switch_waits_until_the_alarm_channel_is_shown_to_work():
     assert '( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; sleep 600; done ) &' in run
     assert 'timeout -k 5 60 "$OPT/watch.sh" || true' in loop
     assert loop.index('"$OPT/unstick.sh"') < loop.index('"$OPT/watch.sh"')
+    # Cain 0.34.1 (PR 284 review round 1): each long step of the main loop runs as "& wait" (bg_wait, as nap), so a TERM
+    # runs the trap at once and the stop reaches the link in time.
+    assert 'bg_wait() { local rc=0; "$@" & bg_pid=$!; wait "$bg_pid" || rc=$?; bg_pid=""; return "$rc"; }' in run
+    # PR 284 review round 2: the TERM trap ends bg_wait's child right after the link, and the work files' folder is made
+    # before the main loop.
+    assert "trap 'term_caught=1; link_stop; bg_stop; stop_asked; trap - TERM; kill -TERM $$' TERM" in run
+    assert 'bg_stop() { [ -z "${bg_pid:-}" ] || kill -TERM "$bg_pid" 2>/dev/null || true; }' in run
+    assert run.index('mkdir -p "${TMPDIR:-/run/cain/root-tmp}"') < run.index("\nwhile true; do\nif [ -n \"$held\" ]; then hold; fi")
+    assert 'out_file "$fresh_out"' in run and 'out_file "$unstick_out"' in run
+    for step in ('bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-take', 'bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-done',
+                 'bg_wait timeout -k 5 90 "$OPT/unstick.sh"', 'bg_wait timeout -k 5 60 "$OPT/watch.sh" || true'):
+        assert step in loop, step
+    assert not re.search(r'^\s*(timeout|bun) ', loop.split("\nsession_gone\n")[0], re.M)
     assert 'export CAIN_AS="$OPT/as-cain"' in run and 'export CAIN_AS=""' in run
 
 

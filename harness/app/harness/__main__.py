@@ -26,7 +26,7 @@ from .discord_api import DiscordAPI, DiscordTransport
 from .cain_relay import CainLink
 from .discord_chat import LinkChat
 from .discord_keeper import DiscordKeeper, KeeperStore
-from . import commands, handover, inputs, scrub, watch
+from . import commands, handover, inputs, outward, report, scrub, watch
 from .engines import AnthropicEngine, OpenAIEngine
 from .family_add import FamilyAdd
 from .family_copy import AHEAD_DAYS, FamilyCopy, name_from_options
@@ -87,6 +87,8 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         if os.path.exists(path + migrate.SWAP_MARKER):
             raise migrate.SwapRefused(f"a restore swap couldn't finish ({type(e).__name__})") from e
     ledger = Ledger(path)
+    # 0.29.0: what goes out is noted beside the ledger, apart from it (outward.py)
+    sent = outward.Record(os.path.join(data_dir, outward.NAME))
     transport = UrllibTransport()
     # Discord, through Cain: cards go to Cain's link, which shows them when Cain says;
     # taps come back to /press. The bot token reads his DM when Cain hands a request over.
@@ -133,14 +135,17 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     listener = family.serve(inbox, port=family_port) if base.family_entity else None
     # What iCloud and Google answer, from any thread, for the watch on inputs (inputs.py).
     seen = inputs.Seen()
+    family_transport = CalDavTransport(lambda: caldav.host_of(vault.get("family_calendar_url")))
+    google_transport = GoogleTransport(google_cal.HOSTS)
+    family_transport.record = google_transport.record = sent
     client = caldav.FamilyCalDav(
-        CalDavTransport(lambda: caldav.host_of(vault.get("family_calendar_url"))),
+        family_transport,
         lambda: (vault.get("family_apple_id"), vault.get("family_app_password"),
                  vault.get("family_calendar_url")), seen=seen)
     adds = FamilyAdd(ledger, client, tz=base.timezone, policy_version=base.policy_version,
                      model=policy.MODELS[policy.engine_for("message")].model,
                      creds_stamp=vault.family_stamp)
-    google = google_cal.GoogleCalendar(GoogleTransport(google_cal.HOSTS),
+    google = google_cal.GoogleCalendar(google_transport,
                                        lambda: vault.get("google_service_key"), ledger.now, seen=seen)
     # Judges Family events (meaning.py): in shadow it only scores; with meaning_live on, its
     # judgments decide the Gmail blocks (meaning_live.py) and the old title rules stand aside.
@@ -241,6 +246,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     # Fifteenth round: across a restore (swapped in at this start, or staged at it) no tap written down before is
     # taken by itself; they're listed for him instead (Controller._replay_taps).
     controller.restored_at_start = bool(swapped.get("ok")) or migrate.restore_staged(path)
+    controller.outbox.record = controller.handovers.reporter.record = sent
     try:
         handover.serve(controller.handovers,
                        port=int(os.environ.get("HARNESS_HANDOVER_PORT", handover.PORT)))
@@ -359,6 +365,7 @@ def main() -> int:
     scrub_environment()
     os.umask(0o077)            # the ledger holds his words: owner-only files
     configure_logging()
+    report.count_errors()      # 0.29.0: error lines counted for GET /report
     log = logging.getLogger("harness")
     data_dir = os.environ.get("HARNESS_DATA", "/data")
     port = int(os.environ.get("HARNESS_PORT", "8099"))

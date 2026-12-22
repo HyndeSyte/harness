@@ -4,7 +4,7 @@
 # page is Ingress: a terminal for the one-time sign-in, reachable only through
 # Home Assistant (nginx admits the Ingress proxy and nothing else).
 name: Cain
-version: "0.31.4"
+version: "0.35.1"
 slug: cain
 description: >-
   A Claude Code session that stays running on this box and answers your private
@@ -96,6 +96,7 @@ options:
   codex_monthly_runs: 200
   review_round_cap: 3
   usage_reserve_percent: 25
+  review_rules: today
   owner_user_id: ""
   notice_hook: ""
   pc_jobs_token: ""
@@ -121,6 +122,7 @@ schema:
   codex_monthly_runs: int(0,5000)
   review_round_cap: int(1,10)
   usage_reserve_percent: int(0,90)
+  review_rules: list(today)?
   owner_user_id: match(^([0-9a-f]{32})?$)?
   notice_hook: password?
   pc_jobs_token: password?
