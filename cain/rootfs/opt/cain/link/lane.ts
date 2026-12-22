@@ -15,7 +15,8 @@
 // Only its own record (/data/link/lane.jsonl, root's 0600) says what is its candidate, never a commit's message, author
 // or branch. A line is a change's whole state, synced before the step it allows, and each step starts from it and from
 // GitHub as it is. An entry has one candidate, ever; another try is another entry. A revert of what landed (a later
-// piece) is another caller of join.
+// piece) is another caller of join. A record lost or restored older no longer knows a candidate left on a branch: one that
+// is by its content exactly what the lane makes of the reviewed head is taken off it again (merge.ts putBackOwn), never landed.
 import { existsSync, readFileSync, truncateSync } from "node:fs";
 import { appendSynced, writeSynced } from "./auth";
 import { land, LANE_BRANCH, laneChecks, laneHeads, lanePush, MAIN_MOVED, MAIN_PUSH_MS, makeCandidate, RATE_LIMITED, refusalOf, type Candidate, type MergeDeps } from "./merge";
@@ -155,7 +156,7 @@ export class Lane {
     if (c.state === "waiting") return late ? this.back(c, "it waited a day for its turn") : this.to(c, "building");
     if (c.state === "building") {
       const r = await makeCandidate(this.d, { repo: c.repo, pr: c.pr, head: c.head }, c.at);
-      return r.ok === true ? this.to(c, "pushing", r.made) : r.again ? this.wait(c, late, r.why) : this.back(c, r.why);
+      return r.ok === true ? this.to(c, "pushing", r.made) : r.stopped ? this.back(c, STOP, true) : r.again ? this.wait(c, late, r.why) : this.back(c, r.why);
     }
     const f = c as Full;
     if (c.state === "landed") return this.tag(f, late);

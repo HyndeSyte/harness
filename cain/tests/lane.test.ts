@@ -1,7 +1,7 @@
 // The lane (link/lane.ts) on real git: a hub standing for GitHub, the link's own copy, and a builder's.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Lane, LANE_ON, SETTLE_MS, type LaneDeps } from "../rootfs/opt/cain/link/lane";
@@ -33,7 +33,7 @@ function rig(files = FIX, moved?: Files) {
   };
   const A = commit("main", BASE), R = commit("claude/fix", files, A), other = commit("claude/other", { "harness/run.py": "pass\n", "changes/harness/o.md": NOTE }, A);
   const N = moved ? commit("main", moved, A) : A, ref = (r: string) => run(hub, ["rev-parse", "--verify", "--quiet", r]).out.trim();
-  const S = { now: 1.8e12, stop: 0, on: false, review: true as boolean | null, checks: "success", down: false, calls: 0, remote: 0, pushes: [] as string[], told: [] as string[],
+  const S = { now: 1.8e12, stop: 0, on: false, review: true as boolean | null, checks: "success", windows: false, down: false, calls: 0, remote: 0, pushes: [] as string[], told: [] as string[],
     // slow: the next push to main is only started, and its link dies; late holds it.
     fail: "", dry: false, deaf: "", boom: false, mute: false, slow: false, late: [] as string[], die: (): any => {}, around: (_n: number, _done: boolean): any => {} };
   const d: LaneDeps = {
@@ -48,13 +48,14 @@ function rig(files = FIX, moved?: Files) {
       if (args[0] === "push") S.pushes.push(args.slice(1).filter((a) => !["--porcelain", "--no-verify", "--no-follow-tags", hub].includes(a)).join(" "));
       if (S.slow && args.at(-1)!.endsWith(":refs/heads/main")) { S.slow = false; S.late = args; await S.die(); }
       const r = S.fail && args.at(-1)!.includes(S.fail) ? { code: 1, out: "", err: "refused" } : run(link, args, o?.env);
+      if (args.includes("--absolute-git-dir")) r.out = r.out.replace(/^[A-Z]:/, "");   // a Windows laptop's path, as the Pi's would be
       if (n) await S.around(n, true);
       return r;
     },
     api: async (path) => {
       S.calls++;
       const pr = /\/pulls\/(\d)$/.exec(path)?.[1], branch = pr === "1" ? "claude/fix" : "claude/other", name = new URL(`http://x${path}`).searchParams.get("check_name");
-      const check_runs = CHECKS.filter((c) => S.checks && (!name || name === c)).map((c, id) => ({ id, name: c, app: { id: ACTIONS_APP }, status: S.checks === "running" ? "queued" : "completed", conclusion: S.checks }));
+      const check_runs = [...CHECKS, ...(S.windows ? ["pcjobs-windows"] : [])].filter((c) => S.checks && (!name || name === c)).map((c, id) => ({ id, name: c, app: { id: ACTIONS_APP }, status: S.checks === "running" ? "queued" : "completed", conclusion: S.checks }));
       const body = pr ? { state: "open", base: { ref: "main" }, head: { ref: branch, sha: ref(branch), repo: { full_name: repo } } }
         : path.includes("/check-runs") ? { total_count: check_runs.length, check_runs } : path.includes("/actions/runs") ? { total_count: 0, workflow_runs: [] } : null;
       if (S.dry && pr) return { status: 403, body: { message: "API rate limit exceeded for 192.0.2.1." } };   // as the link sees it, no headers
@@ -219,6 +220,33 @@ test("a missing version tag is tried until it goes, and told after a day; a line
   expect(g.S.told[1]).toContain("(cain-0.31.5) still isn't on GitHub: refused");
   g.S.fail = ""; await g.look(60);
   expect([g.ref("refs/tags/cain-0.31.5"), g.state().untagged, g.S.told.length]).toEqual([g.state().candidate!, undefined, 2]);
+}, 120_000);
+
+test("a record lost or restored older: the lane's own commit is taken off the branch and it lands; anyone else's stays", async () => {
+  for (const how of ["lost", "older", "not ours"]) {
+    const g = rig(FIX, MOVED);
+    g.join(); const was = readFileSync(g.d.file, "utf8");
+    g.S.checks = "running"; await g.look();
+    const C = g.state().candidate!;
+    expect(g.ref("claude/fix")).toBe(C);
+    if (how === "older") writeFileSync(g.d.file, was); else rmSync(g.d.file);
+    g.commit("main", { "docs/z.md": "z\n" }, g.N);
+    const theirs = how === "not ours" && g.commit("claude/fix", { "cain/run.sh": "echo evil\n" }, C, stampMessage(g.R, g.N));
+    g.S.checks = "success"; g.join(); await g.look(2);
+    if (theirs) { expect([g.state().why, g.ref("claude/fix")]).toEqual(["its branch has newer work than the reviewed head", theirs]); continue; }
+    expect([how, g.ref("claude/fix"), g.S.pushes.at(-1)]).toEqual([how, g.R, `--force-with-lease=${B}:${C} ${g.R}:${B}`]);
+    await g.look(2);
+    expect([how, g.state().state, g.ref("main")]).toEqual([how, "complete", g.state().candidate!]);
+  }
+}, 240_000);
+
+test("pcjobs-windows is waited for before GitHub lists it, when the candidate's own tests.yml names it", async () => {
+  const files = { ...FIX, ".github/workflows/tests.yml": "jobs:\n  pcjobs-windows:\n" }, g = rig(files), h = rig(files);
+  g.join(); await g.look(); await g.look(9);
+  expect([g.state().state, g.state().waits, g.ref("main")]).toEqual(["checks", "CI's pcjobs-windows check hasn't finished", g.A]);
+  g.S.windows = true; await g.look(); expect([g.state().state, g.ref("main")]).toEqual(["complete", g.state().candidate!]);
+  h.join(); await h.look(); await h.look(11);
+  expect(h.state()).toMatchObject({ state: "handed back", why: "CI didn't start pcjobs-windows on it within 10 minutes" });
 }, 120_000);
 
 test("switched off, as shipped: nothing joins, and a record left in the middle of a push moves nothing", async () => {

@@ -1,14 +1,14 @@
 // The one way into main (link/landing.ts): his Ship taps and the lane taking turns, on real git; and the lane's switch.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { GO_MS, INSTALL_MS, LandingPath, laneSwitch, NOTHING_INSTALLED, openInstall, reviewStands, SCOPE, type PathDeps } from "../rootfs/opt/cain/link/landing";
 import { STOP } from "../rootfs/opt/cain/link/lane";
 import { ACTIONS_APP, CHECKS, landingLog } from "../rootfs/opt/cain/link/merge";
 import { passId } from "../rootfs/opt/cain/link/ship-pass";
-import { rig as linkRig } from "./link-rig";
+import { MIN, rig as linkRig } from "./link-rig";
 
 const BASE = JSON.parse(readFileSync(join(import.meta.dir, "../../tests/fixtures/stamp-vectors.json"), "utf8")).base;
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -117,6 +117,15 @@ test("an approval past 2 hours, a switch turned off, and a head that changed mea
   }
 }, 180_000);
 
+test("the lane's record lost and its switch off: his tap takes the lane's own commit off the branch, then lands as before", async () => {
+  const g = rig(false); g.S.checks = "running"; await g.tap(); await g.path.settled();
+  const C = g.ref("claude/doc"), l = { repo, pr: 1, head: g.doc };
+  expect([C === g.doc, await g.path.made(l, C), await g.path.made(l, g.app), await g.path.made(l, g.doc)]).toEqual([false, true, false, false]);
+  rmSync(g.d.file); g.sw.set(false); g.restart(); g.S.checks = "success"; g.S.now += 60_000;
+  expect(await g.tap(1, g.doc, g.S.now)).toEqual(waits("its branch held the lane's own commit and is back at the reviewed head"));
+  expect([g.ref("claude/doc"), await g.tap(1, g.doc, g.S.now), g.ref("main")]).toEqual([g.doc, { ok: true, already: false }, g.doc]);
+}, 180_000);
+
 test("only a change that installs nothing, with its own review, goes through the lane; anything else lands as before", async () => {
   const g = rig(false);
   expect(await g.tap(2)).toEqual({ ok: true, already: false });      // an App's file: today's way, no lane record
@@ -180,8 +189,27 @@ test("his card and Cain's line: the lane's landing gives no Ship token, a plain 
   expect(lane.card).toContain("Nothing installs from it."); expect(lane.said).not.toContain("Ship token:"); expect(lane.r.link.installing()).toEqual([]);
   const plain = await go({ ok: true, already: false });
   expect(plain.r.link.installing()).toEqual([{ pr, head: HEAD, at: expect.any(Number), pass: passId(/Ship token: (\S+)/.exec(plain.said)![1]) }]);
-  expect((await go(waits("it is landing now"), true, true)).card).toContain("Waiting: it is landing now");
+  // Stopped once the lane had begun landing it: his card says it waits for that, not that it lands by itself.
+  const held = await go(waits("it is landing now"), true, true);
+  expect(held.card).toContain("It waits because you stopped the lane."); expect(held.card + held.said).not.toContain("by itself");
+  const r = linkRig({ extra: { laneHas: () => true } }); r.github.answers.push(waits("it is landing now"), waits("its branch is being put back"));
+  const { message } = await r.link.ship({ text: "A page is clearer.", item: "none", pr, head: HEAD });
+  await r.tap(r.msg(message), r.ids(message)[0]); await r.link.whenLanded();
+  expect(r.msg(message).content).toContain("Waiting: it is landing now. It lands by itself");
+  r.t.now += 5; await r.tap(r.msg(message), "k:stop"); expect(r.msg(message).content).toContain("because you stopped the lane");
+  r.stop.stopped = false; r.t.now += 16 * MIN; await r.link.sweep(); await r.link.whenLanded();
+  expect(r.msg(message).content).toContain("its branch is being put back. Nothing more is sent to main for it");
   expect((await go(waits("its checks are running"), false, true)).card).toContain("Stop came before it landed");
+});
+
+test("a Ship card for the reviewed head is still good while the branch holds the lane's own commit for it", async () => {
+  const HEAD = "a".repeat(40), pr = "https://github.com/HyndeSyte/harness/pull/7", ship = (mine: boolean) => {
+    const r = linkRig({ facts: true, extra: { laneMade: async (s: { head: string }, tip: string) => mine && s.head === HEAD && tip === "c".repeat(40) } });
+    r.github.facts = { head: "c".repeat(40), commits: 1, files: 1, areas: [], title: "Words", bumps: [] };
+    return r.link.ship({ text: "A page is clearer.", item: "none", pr, head: HEAD });
+  };
+  await expect(ship(false)).rejects.toThrow("newer head");
+  expect((await ship(true)).status).toBe("posted");
 });
 
 test("the link makes one path, and lands by nothing else", () => {

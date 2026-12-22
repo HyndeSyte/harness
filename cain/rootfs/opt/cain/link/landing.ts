@@ -16,7 +16,7 @@ import type { Reviewed } from "../reviewed";
 import type { StopState } from "../stop";
 import { writeSynced } from "./auth";
 import { Lane, STOP, type Change } from "./lane";
-import { changedIn, land, type Landed, type Landing, type MergeDeps } from "./merge";
+import { changedIn, land, laneMade, type Landed, type Landing, type MergeDeps } from "./merge";
 
 export const SCOPE = 1;
 export const GO_MS = 2 * 3_600_000;                // as long as a Ship tap lands (core.ts LANDING_TRY_MS)
@@ -134,8 +134,13 @@ export class LandingPath {
   }
   private is(c: Change, l: Landing): boolean { return c.repo === l.repo && c.pr === l.pr && c.head === l.head; }
   private outcome(c: Change): Landed {
-    return c.state === "complete" ? { ok: true, already: false, lane: true } : c.state === "handed back" ? no(c.why ?? "it couldn't land") : no(WHERE[c.state], true);
+    return c.state === "complete" ? { ok: true, already: false, lane: true } : c.state === "handed back" ? no(c.why ?? "it couldn't land")
+      : { ...no(WHERE[c.state], true), ...(c.state === "returning" ? { ending: true } : {}) };
   }
+
+  // Whether what the branch holds is the lane's own commit for that reviewed head (merge.ts laneMade): a Ship card for the
+  // head is then still good, and his tap on it puts the branch back.
+  made(l: Landing, tip: string): Promise<boolean> { return this.alone(async () => (await laneMade(this.d.git, l, tip)) === true); }
 
   // Whether the lane may have moved main to that head: a Stop then can't say nothing of it landed.
   has(l: Landing): boolean {
