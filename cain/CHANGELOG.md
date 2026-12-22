@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.4
+
+- "Cain needs sign-in" now goes out only when he looks signed out of Claude and doesn't answer the App's check. A restart, or Claude's own notice that a renewal is due, no longer sets it off.
+- If Claude refuses Cain's sign-in while the saved one still looks good, you are now told that, with the steps to sign him in again.
+- That alarm ends only once Cain answers again, not because his screen looks clean after a restart.
+
 ## 0.35.3
 
 - Cain can send you files again. Every attachment failed because the part of the App that talks to Discord wasn't allowed to open the folder where the files waited. That folder now sits where it can. Nothing else about sending changes: the same limits on number and size, and Cain can still attach only files he can read himself.
