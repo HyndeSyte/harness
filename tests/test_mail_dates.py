@@ -1198,7 +1198,7 @@ def test_apply_after_the_note_changed_moves_nothing_picks_no_other_and_says_so(g
     before = {uid: dict(e) for uid, e in g.google.events.items()}
     g.c.outbox.flush()
     told = len(g.bot.sent)
-    assert _move_now(g, key, day) is True                                # settled, nothing written
+    assert _move_now(g, key, day) is False                               # settled, nothing written
     assert g.google.events == before and len(g.google.live()) == 2      # the other note untouched, nothing added
     assert g.google.events[second]["start"] == {"date": "2026-12-11"}
     assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "skipped"

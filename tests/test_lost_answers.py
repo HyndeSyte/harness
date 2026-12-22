@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from harness import google_cal, imip, mail_dates, outward
+from harness import caldav, google_cal, imip, mail_dates, outward
 from harness.net import HttpResponse
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
@@ -390,3 +390,33 @@ def test_the_second_copy_of_an_event_that_moved_on_is_found_again_after_another_
     for _ in range(3):
         gmail_read(copy, occ(uid="u1", start=when(copy, 6)))
     assert len(on_family(copy)) == 2                                     # the finished one, and one more
+
+
+@pytest.mark.parametrize("status", [401, 403, 409, 412])
+def test_a_new_copy_refused_outright_is_not_taken_for_one_that_landed(copy, status):  # noqa: F811
+    copy.icloud.force_status = status
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    assert on_family(copy) == {}
+    for _ in range(3):                                                   # its event moved meanwhile: written as it is now
+        gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    assert len(on_family(copy)) == 1
+    [row] = copy.ledger.db.execute("SELECT state, start FROM family_copies").fetchall()
+    assert row["state"] == "live" and row["start"].startswith(f"{when(copy, 7):%Y-%m-%d}")
+    assert copy.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind='family_copy_added'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("row", ["lost", "none"])
+def test_an_event_at_a_copys_id_without_our_mark_is_someone_elses(copy, row):  # noqa: F811
+    copy.icloud.drop_response_next = True
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    [path] = on_family(copy)
+    copy.icloud.seed(path, on_family(copy)[path].replace(f"{caldav.MARKER}:1\r\n", ""))
+    if row == "none":
+        copy.ledger.db.execute("DELETE FROM family_copies")
+    left = on_family(copy)
+    for day in (5, 7, 7):
+        gmail_read(copy, occ(uid="u1", start=when(copy, day)))
+    for _ in range(3):
+        gmail_read(copy)
+    assert on_family(copy) == left
+    assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == "hands_off"

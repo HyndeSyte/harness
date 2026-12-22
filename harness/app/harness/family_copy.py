@@ -400,11 +400,14 @@ class FamilyCopy:
         self._problem(next((p for p in problems if p), ""))
 
     def _found_again(self, family: caldav.Read) -> None:
-        """A copy whose write had no answer, and is on Family by its own id: it landed, so its row goes on as written,
-        and the look that follows moves it, takes it off or leaves it to whoever changed it, as for any copy."""
-        on = {i.occ.uid for i in family.items} if FIND_AGAIN else ()
+        """A copy whose write had no clear yes, and is on Family by its own id with our mark: it landed, so its row
+        goes on as written, and the look that follows moves it, takes it off or leaves it to whoever changed it, as for
+        any copy. Without our mark someone made it theirs. One that isn't there is written again (_add_new)."""
+        on = {i.occ.uid: caldav.is_ours(i) for i in family.items} if FIND_AGAIN else {}
         for row in self.ledger.db.execute("SELECT * FROM family_copies WHERE state='lost' AND hand=0").fetchall():
-            if row["uid"] in on:
+            if on.get(row["uid"]) is False:
+                self._leave(row, "edited")
+            elif row["uid"] in on:
                 self._update(row, state="live", missing=0)
                 self._log("family_copy_added", row["key"])
 
@@ -692,12 +695,14 @@ class FamilyCopy:
                 row["uid"] if row is not None and row["state"] == "lost" and not row["hand"] else _uid(key)
             ours = next((i for i in free if i.occ.uid == uid), None) if FIND_AGAIN else None
             if ours is not None:
-                # Ours already, with no row to say what was written. At Gmail's times it is followed again (one that is
-                # over is finished). At any other, either Gmail moved or someone changed it here: left alone, and said.
+                # Its id, with no row to say what was written. With our mark and at Gmail's times it is followed again
+                # (one that is over is finished). Without the mark it is someone's now. At any other time, either Gmail
+                # moved or someone changed it here. Those two are left alone, and said.
                 self._insert(key, replace(want, start=ours.occ.start, end=ours.occ.end), uid, "", hand=0)
-                if not self._landed(ours.occ, want) and self._moment(ours.occ.end) > now:
+                marked = caldav.is_ours(ours)
+                if self._moment(ours.occ.end) > now and not (marked and self._landed(ours.occ, want)):
                     self._leave(self.ledger.db.execute("SELECT * FROM family_copies WHERE key=?", (key,)).fetchone(),
-                                "off")
+                                "off" if marked else "edited")
                 continue
             if want.word in stopped or want.quiet:
                 continue

@@ -369,6 +369,10 @@ def _is_ours(ics: str, uid: str) -> bool:
     return _is_plain(ics)
 
 
+def is_ours(item: Item) -> bool:
+    return _is_ours(item.data, item.occ.uid)
+
+
 # -- the client -----------------------------------------------------------------
 
 @dataclass(frozen=True)

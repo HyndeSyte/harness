@@ -2,6 +2,7 @@
 tapped goes again only to the version of the note its card showed. All names are invented."""
 import pytest
 
+from harness import mail_dates
 from harness.net import HttpResponse, TransportError
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
@@ -129,8 +130,51 @@ def test_a_move_turned_down_for_good_is_paced_and_said_within_a_day(g):
     g.advance(days=1)
     g.md.run(paused=False)
     g.md.run(paused=False)
-    assert patches(g) == 3 and replies(g, "Nothing moved")[0].endswith("Google didn't take the change.")
+    assert patches(g) == 2 and replies(g, "Nothing moved")[0].endswith("Google didn't take the change.")
     assert len(replies(g, "Nothing moved")) == 1
+
+
+@pytest.mark.parametrize("since", [None, {"summary": "Car service, mine"}])
+def test_a_move_past_its_day_of_tries_is_only_read_even_with_google_back(g, since):
+    uid = ask_move(g)
+    g.google.fail["PATCH"] = "drop"
+    apply_move(g)
+    g.google.fail.clear()
+    if since:
+        g.google.hand_edit(uid, **since)
+    left = dict(g.google.events[uid])
+    g.advance(days=2)
+    ticks(g)
+    assert g.google.events[uid] == left and patches(g) == 1
+    assert len(replies(g, "About moving")) == bool(since) and len(replies(g, "Nothing moved")) == (not since)
+
+
+def test_a_change_google_calls_wrong_is_never_sent_again_when_the_read_after_it_fails(g, monkeypatch):
+    uid = ask_move(g)
+    g.google.fail["PATCH"] = 400
+    with monkeypatch.context() as mp:
+        mp.setattr(g.client, "look", lambda *a: ("unknown", None))
+        apply_move(g)
+        ticks(g)
+    g.google.fail.clear()
+    assert replies(g, "moved") == []
+    ticks(g)
+    assert patches(g) == 1 and g.google.events[uid]["start"] == {"date": "2026-11-13"}
+    assert len(replies(g, "Nothing moved")) == 1
+
+
+def test_a_move_given_up_uses_none_of_the_days_allowance(g, monkeypatch):
+    ask_move(g)
+    g.google.fail["PATCH"] = 400
+    g.box.messages.append(msg(3, "Bill due"))
+    g.engine.answers["Bill due"] = [{"what": "Pay water bill", "date": "2026-11-25", "kind": "deadline"}]
+    with monkeypatch.context() as mp:                                    # both wait for one and the same pass
+        mp.setattr(type(g.md), "_write_found", lambda self: None)
+        read(g)
+        apply_move(g)
+    monkeypatch.setattr(mail_dates, "MAX_WRITES_PER_DAY", g.md._writes_today() + 1)
+    g.md._write_found()
+    assert len(replies(g, "Nothing moved")) == 1 and len(g.google.live()) == 2
 
 
 def test_a_move_turned_down_for_a_moment_is_made(g):

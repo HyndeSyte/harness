@@ -217,7 +217,7 @@ _GENERIC = frozenset({"pay", "bill", "due", "payment", "renews", "renewal", "ren
 MOVED = "moved"                       # a found row's batch while it waits: the email reschedules it
 MOVE_OK = "move_ok"                   # 0.28.0: its move, after his Apply on the card that asked
 MOVE_ASKED = "mail_move_asked:"       # review fix: + the new row's key: {"old": the note the card named, "etag"}, and
-                                      # once tried "since" and "tried" (the first and the last time)
+                                      # once tried "since" and "tried" (the first and the last time) and "over" (_move_asked)
 BUSY, HIS = 1, 2                      # mail_dates.busy: written busy; changed by him, so left alone
 RULES = "4"                           # what's found under older rules is found again under these
 AGAIN_EVERY = timedelta(hours=1)      # the look-up of emails behind appointments already written
@@ -1397,7 +1397,7 @@ class MailDates:
                 if self._move_asked(address, row, day):
                     moved.append(Found(row["what"], day, row["kind"]))
                     room -= 1
-                continue                           # else tried again later, and holds up nothing else
+                continue                           # else settled, or looked at again later: it holds up nothing else
             if day not in days:
                 days[day] = self._on_day(address, day)
             if days[day] is None:
@@ -1523,12 +1523,14 @@ class MailDates:
 
     def _move_asked(self, address: str, row, day: date, over: str = "") -> bool:
         """Review fix: his Apply moves only the note its card named, and only the version (etag) of it the card showed:
-        every try is guarded by that etag. True: settled, and told; False: tried again after READ_EVERY.
+        every try is guarded by that etag. True: moved; False: nothing moved, either settled and told, or looked at
+        again after READ_EVERY.
 
         After any answer but a clear yes the note is looked at. Still that version: nothing landed and nobody touched
         it, so it is tried again for RETRY_FOR, then he is told nothing moved, or at once when a try can't work (a 400,
         or `over`: why it can't be made any more). Any other version, or the note gone: what happened isn't known, so
-        nothing is written again and he is told what his calendar shows."""
+        nothing is written again and he is told what his calendar shows. Once `over`, always: that is saved, and from
+        then on the note is only read."""
         try:
             asked = json.loads(self.ledger.get_meta(f"{MOVE_ASKED}{row['key']}") or "{}")
         except ValueError:
@@ -1538,17 +1540,25 @@ class MailDates:
         if tried is not None and now - tried < READ_EVERY:
             return False
         since = _when(asked.get("since")) or now
-        asked.update(since=iso(since), tried=iso(now))
-        with self.ledger.tx() as db:           # saved first: a stop from here on may leave it moved
-            self.ledger.set_meta(f"{MOVE_ASKED}{row['key']}", json.dumps(asked), db)
         old = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (asked.get("old") or "",)).fetchone()
         if old is None or old["state"] != "live" or not asked.get("etag"):
             over = over or "I no longer keep the entry its card named"
+        if now - since >= RETRY_FOR:
+            over = over or "Google didn't take the change"
+
+        def save() -> None:
+            asked.update(since=iso(since), tried=iso(now), over=asked.get("over") or over)
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(f"{MOVE_ASKED}{row['key']}", json.dumps(asked), db)
+        save()                                 # first: a stop from here on may leave it moved
+        over = asked["over"]
         if not over:
             out = self._write_move(address, row, day, old, asked["etag"])
             if out.kind == "ok":
                 return True
-            over = "Google didn't take the change" if out.status == 400 or now - since >= RETRY_FOR else ""
+            if out.status == 400:
+                over = "Google didn't take the change"
+                save()
         state, e = self.google.look(address, old["event_id"]) if old is not None else ("unknown", None)
         named = title(Found(row["what"], day, row["kind"]))
         if state == "unknown":
@@ -1566,7 +1576,7 @@ class MailDates:
             self.ledger.event("mail_date_move_refused", {"to": row["day"]}, db=db)
             if self.chat_id is not None:
                 self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(render.escape(said)))
-        return True
+        return False
 
     def _write_move(self, address: str, row, day: date, old, etag: str) -> google_cal.Outcome:
         """The note `old` moved to `day` as this email says, guarded by `etag`."""
