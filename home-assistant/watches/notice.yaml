@@ -1,0 +1,99 @@
+blueprint:
+  name: A notice on the owner's phone
+  description: >-
+    Says one thing once when it starts and once when it is over, and does nothing else. An on/off
+    helper of its own remembers whether it has been said. It looks every 5 minutes, so what could
+    not be sent is sent later, if it still holds then.
+  domain: automation
+  source_url: https://github.com/HyndeSyte/harness/blob/main/home-assistant/watches/notice.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    phone:
+      name: The phone's notify entity
+      selector: {entity: {domain: notify}}
+    told:
+      name: The on/off helper of this notice alone
+      selector: {entity: {domain: input_boolean}}
+    trouble:
+      name: What must hold to say it
+      selector: {condition: {}}
+    over:
+      name: What must hold to say it is over
+      selector: {condition: {}}
+    title:
+      name: Title of both messages
+      selector: {text: {}}
+    message:
+      name: What to say when it starts
+      selector: {text: {multiline: true}}
+    over_message:
+      name: What to say when it is over
+      selector: {text: {multiline: true}}
+    from:
+      name: Not before
+      default: "00:00:00"
+      selector: {time: {}}
+    until:
+      name: Not after
+      default: "23:59:59"
+      selector: {time: {}}
+
+mode: single
+max_exceeded: silent
+triggers:
+  - trigger: time_pattern
+    minutes: "/5"
+conditions:
+  - condition: time
+    after: !input from
+    before: !input until
+  # A push to an entity that is unavailable goes nowhere and gives no error. One that is missing
+  # makes this condition an error, which counts as not met. Either way the notice waits.
+  - condition: not
+    conditions:
+      - condition: state
+        entity_id: !input phone
+        state: unavailable
+  - condition: or
+    conditions:
+      - condition: and
+        conditions:
+          - condition: state
+            entity_id: !input told
+            state: "off"
+          - condition: and
+            conditions: !input trouble
+      - condition: and
+        conditions:
+          - condition: state
+            entity_id: !input told
+            state: "on"
+          - condition: and
+            conditions: !input over
+actions:
+  # A push that fails is an error here. It ends the run before the helper changes, so the next
+  # run tries again.
+  - if:
+      - condition: state
+        entity_id: !input told
+        state: "off"
+    then:
+      - action: notify.send_message
+        target:
+          entity_id: !input phone
+        data:
+          title: !input title
+          message: !input message
+    else:
+      - action: notify.send_message
+        target:
+          entity_id: !input phone
+        data:
+          title: !input title
+          message: !input over_message
+  - action: input_boolean.toggle
+    target:
+      entity_id: !input told
+  # Otherwise the helper is on disk only 15 minutes later, too late for a power cut.
+  - action: homeassistant.save_persistent_states

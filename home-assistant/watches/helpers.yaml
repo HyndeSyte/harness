@@ -1,0 +1,33 @@
+# Three template helpers of the binary sensor kind. The keys are the fields of the helper's form.
+
+# On while BOTH test addresses lose 2 of 5 packets or more, and for 6 minutes after. Nothing at
+# all coming back is a full outage, which the outside check tells, so that is not "bad" here.
+- name: Line is bad
+  state: >-
+    {% set least = min(states('sensor.line_check_a_packet_loss') | float(0),
+                       states('sensor.line_check_b_packet_loss') | float(0)) %}
+    {{ least >= 30 and least < 100 }}
+  additional_options:
+    delay_off: {hours: 0, minutes: 6, seconds: 0}
+
+# On only while packets are measured and come back. In a full outage, or with no reading, the line
+# is neither bad nor good: nothing is said and nothing is over.
+- name: Line is good
+  state: >-
+    {{ is_number(states('sensor.line_check_a_packet_loss'))
+       and is_number(states('sensor.line_check_b_packet_loss'))
+       and min(states('sensor.line_check_a_packet_loss') | float(100),
+               states('sensor.line_check_b_packet_loss') | float(100)) < 30 }}
+
+# On while anything a notice reads, or a helper it remembers with, is missing, unknown or
+# unavailable.
+- name: A watch is blind
+  state: >-
+    {{ ['sensor.line_check_a_packet_loss', 'sensor.line_check_b_packet_loss',
+        'binary_sensor.line_is_bad', 'binary_sensor.line_is_good',
+        'binary_sensor.app_one_running', 'binary_sensor.app_two_running',
+        'binary_sensor.app_three_running',
+        'sensor.disk_use_percent', 'sensor.last_good_backup',
+        'input_boolean.told_line', 'input_boolean.told_cain', 'input_boolean.told_harness',
+        'input_boolean.told_keeper', 'input_boolean.told_disk', 'input_boolean.told_backup']
+       | reject('has_value') | list | count > 0 }}

@@ -1,0 +1,124 @@
+# The notices: automations made from notice.yaml. Each has an on/off helper of its own.
+
+- alias: "Notice: home internet"
+  use_blueprint:
+    path: HyndeSyte/notice.yaml
+    input:
+      phone: notify.owner_phone
+      told: input_boolean.told_line
+      trouble:
+        - {condition: state, entity_id: binary_sensor.line_is_bad, state: "on", for: "00:15:00"}
+      over:
+        - {condition: state, entity_id: binary_sensor.line_is_good, state: "on", for: "00:30:00"}
+      title: Home internet
+      message: Home internet has been dropping packets for 15 minutes. Restart the router.
+      over_message: Home internet has been good again for 30 minutes.
+
+# 30 minutes, because an App is down for its nightly backup and for an update, and when the word
+# that it is up again gets lost, the next reading comes up to 15 minutes later. 20 good minutes
+# always span two readings, so an App that starts and dies again is not "running again".
+- alias: "Notice: Cain"
+  use_blueprint:
+    path: HyndeSyte/notice.yaml
+    input:
+      phone: notify.owner_phone
+      told: input_boolean.told_cain
+      trouble:
+        - {condition: state, entity_id: binary_sensor.app_one_running, state: "off", for: "00:30:00"}
+      over:
+        - {condition: state, entity_id: binary_sensor.app_one_running, state: "on", for: "00:20:00"}
+      title: Cain
+      message: Cain has stopped. In Home Assistant, open Settings, Apps, Cain and tap Start.
+      over_message: Cain is running again.
+
+- alias: "Notice: Harness"
+  use_blueprint:
+    path: HyndeSyte/notice.yaml
+    input:
+      phone: notify.owner_phone
+      told: input_boolean.told_harness
+      trouble:
+        - {condition: state, entity_id: binary_sensor.app_two_running, state: "off", for: "00:30:00"}
+      over:
+        - {condition: state, entity_id: binary_sensor.app_two_running, state: "on", for: "00:20:00"}
+      title: Harness
+      message: Harness has stopped. In Home Assistant, open Settings, Apps, Harness and tap Start.
+      over_message: Harness is running again.
+
+- alias: "Notice: Keeper"
+  use_blueprint:
+    path: HyndeSyte/notice.yaml
+    input:
+      phone: notify.owner_phone
+      told: input_boolean.told_keeper
+      trouble:
+        - {condition: state, entity_id: binary_sensor.app_three_running, state: "off", for: "00:30:00"}
+      over:
+        - {condition: state, entity_id: binary_sensor.app_three_running, state: "on", for: "00:20:00"}
+      title: Keeper
+      message: Keeper has stopped. In Home Assistant, open Settings, Apps, Keeper and tap Start.
+      over_message: Keeper is running again.
+
+# The rest can wait for the day.
+- alias: "Notice: the Pi's disk"
+  use_blueprint:
+    path: HyndeSyte/notice.yaml
+    input:
+      phone: notify.owner_phone
+      told: input_boolean.told_disk
+      trouble:
+        - {condition: numeric_state, entity_id: sensor.disk_use_percent, above: 85}
+      over:
+        - {condition: numeric_state, entity_id: sensor.disk_use_percent, below: 80}
+      title: The Pi's disk
+      message: >-
+        The Pi's disk is {{ states('sensor.disk_use_percent') | float(0) | round(0) | int }} percent
+        full. Ask Cain to find what grew and clear it this week.
+      over_message: The Pi's disk has room again.
+      from: "09:30:00"
+      until: "20:00:00"
+
+# By age alone: a template, because no condition of Home Assistant's own compares a sensor's time
+# with now. 26 hours, because the nightly backup ends at a slightly different time each night.
+- alias: "Notice: backups"
+  use_blueprint:
+    path: HyndeSyte/notice.yaml
+    input:
+      phone: notify.owner_phone
+      told: input_boolean.told_backup
+      trouble:
+        - condition: template
+          value_template: >-
+            {{ has_value('sensor.last_good_backup')
+               and as_datetime(states('sensor.last_good_backup')) < now() - timedelta(hours=26) }}
+      over:
+        - condition: template
+          value_template: >-
+            {{ has_value('sensor.last_good_backup')
+               and as_datetime(states('sensor.last_good_backup')) >= now() - timedelta(hours=26) }}
+      title: Backups
+      message: >-
+        Backups are behind. The last good one was
+        {{ as_timestamp(states('sensor.last_good_backup')) | timestamp_custom('%A, %b %-d, %-I:%M %p') }}.
+        Open Settings, System, Backups and tap Back up now.
+      over_message: Backups are up to date again.
+      from: "09:30:00"
+      until: "20:00:00"
+
+- alias: "Notice: a watch is blind"
+  use_blueprint:
+    path: HyndeSyte/notice.yaml
+    input:
+      phone: notify.owner_phone
+      told: input_boolean.told_blind
+      trouble:
+        - {condition: state, entity_id: binary_sensor.a_watch_is_blind, state: "on", for: "01:00:00"}
+      over:
+        - {condition: state, entity_id: binary_sensor.a_watch_is_blind, state: "off", for: "01:00:00"}
+      title: Home watches
+      message: >-
+        For an hour Home Assistant has had no reading of something it watches: the home internet,
+        the disk, the backups or an App. Ask Cain to find which one.
+      over_message: Everything Home Assistant watches has a reading again.
+      from: "09:30:00"
+      until: "20:00:00"
