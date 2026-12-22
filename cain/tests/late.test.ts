@@ -175,8 +175,8 @@ describe("a PC job", () => {
     w.pc = "missing";
     at(0); expect(at(5)).toEqual([]);   // no queue was ever set up
     w.pc = [job({ state: "claimed", lease_until: iso(T0 + 99 * H) })]; at(6);
-    w.pc = [null]; at(7); expect(at(7.9)).toEqual([]);
-    for (const x of [[null], "missing", ["{half"]] as any[]) { w.pc = x; at(8); }
+    w.pc = "missing"; at(7); expect(at(7.9)).toEqual([]);
+    for (const x of [[null], ["{half"]] as any[]) { w.pc = x; at(8); }
     expect(w.sent).toEqual(["**Cain can't tell if a job is late**\nHis App hasn't been able to read the list of jobs for your PC since 5:00 PM. A job that doesn't finish won't be named here until it can."]);
     w.pc = [job({})];
     expect(at(20 + 24 + 30)[1]).toContain("A PC job, to read orders");   // its day passed while it couldn't be read
@@ -231,9 +231,9 @@ test("the probe reads the real files, says it through notice.sh say, and keeps t
   const h = (b: string) => ({ holder: "cain", for: "x", branches: [b], job: "a", taken: iso(T0), renewed: iso(T0) });
   file("holds", JSON.stringify({ alive: iso(T0 + 5 * H), downtime: [], holds: { P7: h("claude/a"), P8: h("claude/b") } }));
   file("state/surface.md", SURFACE);
-  file("starts", '{"format":1,"starts":[]}');
+  file("st", '{"format":1,"starts":[]}');
   file("guard.1", `${iso(T0 + H)}\tother\tBuild on claude/b\tplan: low\n`);   // refused, in the log's older half
-  const set = { RECORD_HOLDS: "holds", RECORD_DIR: "", PC_JOBS_DIR: "", REVIEW_GUARD_LOG: "guard", OTHER_STARTS: "starts" };
+  const set = { RECORD_HOLDS: "holds", RECORD_DIR: "", PC_JOBS_DIR: "", REVIEW_GUARD_LOG: "guard", OTHER_STARTS: "st" };
   for (const [k, n] of Object.entries(set)) process.env[k] = join(d, n);
   process.env[TEST_MODE_VAR] = "1";
   try {
