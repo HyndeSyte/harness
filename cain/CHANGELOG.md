@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.2
+
+- Groundwork for giving a change its version number only when it lands, so two waiting changes can't claim the same one. Nothing uses it yet: your Ship tap lands changes as before, and turns away one written in the new form until the rest is in.
+
 ## 0.35.1
 
 - Fewer taps lost to an update. While Cain restarts for an update (a few minutes), the buttons on his open cards show greyed out. Once he is back they come back by themselves, and your tap works as before. Only the buttons change: the words on a card stay as they are. This is done as far as the few seconds of a stop allow: a card Discord is too slow to grey in time stays as it was.
