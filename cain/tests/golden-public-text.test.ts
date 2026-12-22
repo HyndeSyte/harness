@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { TermsUnreadable, privacyCheck } from "../rootfs/opt/cain/review/core.ts";
-import { PRIVATE_REMOTE_DEFAULT, checkPublicText, destinationReadable, isPrivateRemote, pushRecords, remoteId, shown, tagMessage } from "../tools/public-text-check.ts";
+import { PRIVATE_REMOTE_DEFAULT, checkPublicText, destinationReadable, isPrivateRemote, pushRecords, remoteId, shown, signatureHint, tagMessage } from "../tools/public-text-check.ts";
 import { cleanEnv, sh } from "./rig.ts";
 
 const TOOLS = resolve(import.meta.dir, "../tools");
@@ -503,6 +503,45 @@ describe("golden: the second review of 267, the destination read is the destinat
     h.git("commit", "--quiet", "--amend", "-m", "Fix what the owner saw");
     expect(h.push("origin", "HEAD^{/Fix what}:refs/heads/claude/stand-in").code).toBe(0);
     expect(h.pushed()).toEqual(["refs/heads/claude/stand-in", "refs/heads/main"]);
+    h.done();
+  }, 60_000);
+});
+
+// The first outside review of pull request 288: each test fails without its fix.
+describe("golden: the review of 288, the decoder keeps what the old one read and decodes each line on its own", () => {
+  const notation = (name: string, value: string) => sub(20, Buffer.concat([Buffer.from([0x80, 0, 0, 0, 0, name.length, 0, Buffer.byteLength(value)]), Buffer.from(name + value)]));
+  test("1. a term split by a tab in an SSH namespace or reserved field, or a PGP notation's value, is still caught, by a pattern and a plain term", () => {
+    // Each field's neighbours join it (a length byte that is a letter, a notation's name, the next length), so only the
+    // field read whole with its tab finds it. The text's whitespace, a tab included, is a space to every rule.
+    expect(privacyCheck({ id: "t-1", topic: "t", question: "q", body: "Acme\tCorp", needs_facts: false, consequential: false }, "Acme Corp\n").ok).toBe(false);
+    const fields = [sshSig("git", "Acme\tCorp".padEnd(65)), sshSig("Acme\tCorp".padEnd(65), ""), pgpSig([CREATED, notation("note", "Acme\tCorp"), sub(26, "-".repeat(65))])];
+    for (const list of ["re:\\bAcme\\sCorp\\b\n", "Acme Corp\n"]) for (const sig of fields) expect(signedWith(sig, list)).toEqual([term(1)]);
+  });
+
+  test("2. spaces or tabs inside a base64 line are taken out before it is read", () => {
+    for (const line of ["WmFy dm8=", "WmFy\tdm8=", "Wm Fy\t dm 8=", "  WmFy dm8=\t"]) expect(signedWith(armor("SSH", line), "Zarvo\n")).toEqual([term(1)]);
+  });
+
+  test("3. each line is decoded on its own and in pieces: an extra line before a payload, or a stray character on its line, hides nothing", () => {
+    for (const body of ["A\nWmFydm8=", "QUJD\nA\nWmFydm8=\nQUJD", "!WmFydm8=", "WmFydm8=!", "WmFy!dm8=", "Wm#Fy.dm8="]) expect(signedWith(armor("SSH", body), "Zarvo\n")).toEqual([term(1)]);
+    // The same is never skipped when it is too much to read: a big block is still refused.
+    expect(signedWith(armor("SSH", "A\nQUFB!".repeat(9_000)))).toEqual([expect.stringContaining("signature block too big to check")]);
+  });
+
+  test("5. the tag-again hint is only for a hit that is in the decoded block alone; a term in a Comment header gets none", () => {
+    const real = pgpSig().replace("-----\n\n", "-----\nVersion: GnuPG v2\nComment: for Acme Corp\n\n");
+    const found = checkPublicText(tagMessage(`Rel\n${real}`, "tag 0a1b2c3") as { what: string; text: string }[], TERMS);
+    expect(found).toContain("tag 0a1b2c3, its message: private term on line 2 of the list");
+    expect(found.join()).not.toContain("its signature block as written");
+    expect(signatureHint(found)).toBe(false);
+    expect(signatureHint(["tag 0a1b2c3, its signature block decoded: private term on line 2 of the list"])).toBe(true);
+    expect(signatureHint(["tag 0a1b2c3, its message: a phone number", "tag 0a1b2c3, its signature block's fields (1): private term on line 2 of the list"])).toBe(true);
+    const h = hookRig();
+    const head = h.git("rev-parse", "HEAD");
+    h.git("update-ref", "refs/tags/v1", sh(["git", "mktag"], h.work, { input: `object ${head}\ntype commit\ntag v1\ntagger Builder <b@users.noreply.github.com> 1766000000 +0000\n\nRel\n${real}` }));
+    const p = h.push("origin", "refs/tags/v1");
+    refused(p);
+    expect(p.err).not.toContain("tag again");
     h.done();
   }, 60_000);
 });
