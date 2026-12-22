@@ -19,6 +19,7 @@ that event, its organizer. So it is applied with no card, but only when every on
 
 An update moves the event to the new start and end and takes its new title and place; a cancel takes it off his
 calendar. Nothing is sent to anyone (sendUpdates=none). What was done goes to him as a plain line, with no button.
+A write whose answer was lost is settled by what his calendar shows at the next look (_settle), never sent again blind.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from email.utils import getaddresses
+from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import ical
@@ -248,41 +250,97 @@ def check(inv: Invite, frm: str, event: dict | None, authenticated: bool) -> str
     return ""
 
 
-def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: bool) -> tuple[str, str]:
-    """(outcome, a line for him). Outcome: "done", "skipped" (the update doesn't qualify; nothing written) or
-    "unknown" (his calendar couldn't be read or didn't answer). authenticated is sender()'s third value: an email
-    Gmail doesn't vouch for is turned down before his calendar is even read."""
+def _words(value) -> str:
+    return " ".join(str(value or "").split())
+
+
+def _moment(part) -> datetime | date | None:
+    try:
+        if "dateTime" in part:
+            return datetime.fromisoformat(str(part["dateTime"]).replace("Z", "+00:00"))
+        return date.fromisoformat(part["date"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _shows(event: dict, fields: dict) -> bool:
+    """Whether the event has every one of these fields: times compared as moments, words however they're spaced."""
+    return all(_moment(event.get(k)) == _moment(v) is not None if k in ("start", "end")
+               else _words(event.get(k)) == _words(v) for k, v in fields.items() if k != "sequence")
+
+
+def _fields(inv: Invite) -> dict:
+    """What an update writes on the event."""
+    return {"start": _side(inv.start), "end": _side(inv.end if inv.end is not None else inv.start),
+            "sequence": inv.sequence, **({"summary": inv.summary} if inv.summary else {}),
+            **({"location": inv.location} if inv.location else {})}
+
+
+def _done(inv: Invite, name: str, tz: str) -> tuple[str, str]:
+    if inv.method == "CANCEL":
+        return "done", f"Took off “{name}” from your Gmail calendar: its organizer cancelled it."
+    when = inv.start.astimezone(ZoneInfo(tz)) if isinstance(inv.start, datetime) else inv.start
+    said = f"{when:%a %b} {when.day}" + (f" at {when.strftime('%I:%M %p').lstrip('0')}"
+                                         if isinstance(when, datetime) else "")
+    return "done", (f"Moved “{inv.summary or name}” on your Gmail calendar to {said}: its organizer "
+                    "updated the invitation.")
+
+
+def _settle(inv: Invite, event: dict | None, was: dict, tz: str) -> tuple[str, str] | None:
+    """What became of a write that got no clear answer, by what his calendar shows now; None when it never landed, so
+    it goes again. `was` is the event just before that write: one that shows neither that nor the update was changed
+    since, and is left alone, whether or not Google keeps the update number it is sent. A guest's reply changes the
+    event's version, not these fields, so it doesn't stop the update."""
+    name = _words(was.get("summary")) or inv.summary or "an event"
+    if inv.method == "CANCEL":
+        return _done(inv, name, tz) if event is None else None
+    if event is None:
+        return "skipped", ""                   # gone since: nothing of ours to correct
+    if _shows(event, _fields(inv)):
+        return _done(inv, name, tz)
+    try:
+        number = int(event.get("sequence") or 0)
+    except (TypeError, ValueError):
+        number = 0
+    if number > inv.sequence:
+        return "skipped", ""                   # a newer update is on it
+    if number < inv.sequence and _shows(event, was):
+        return None
+    how = "reached" if number == inv.sequence else "may have reached"
+    return "left", (f"An update to “{name}” from its organizer {how} your Gmail calendar. The event was changed after "
+                    "that, so I left it as it is.")
+
+
+def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: bool, *, sent: dict | None = None,
+          mark: Callable[[dict], None] = lambda was: None) -> tuple[str, str]:
+    """(outcome, a line for him). Outcome: "done", "skipped" (the update doesn't qualify; nothing written), "left"
+    (_settle: changed after it landed), "unknown" (his calendar couldn't be read or gave no clear answer) or "refused"
+    (a clear no: nothing written, it can be tried again). authenticated is sender()'s third value: an email
+    Gmail doesn't vouch for is turned down before his calendar is even read. mark saves the event as it is just
+    before the write, which doesn't go if that raises; sent is what it saved for an earlier try at this update."""
     if not authenticated:
         log.info("invitation update for one event not applied: %s", check(inv, frm, None, authenticated))
         return "skipped", ""
     found = google.by_ical_uid(address, inv.uid)
     if found is None:
         return "unknown", ""
-    event = found[0] if len(found) == 1 else None
+    found = [e for e in found if e.get("status") != "cancelled"]
     if len(found) > 1:
         return "skipped", ""
+    event = found[0] if found else None
+    settled = _settle(inv, event, sent, tz) if sent else None
+    if settled is not None:
+        return settled
     why = check(inv, frm, event, authenticated)
     if why:
         log.info("invitation update for one event not applied: %s", why)
         return "skipped", ""
-    name = (event.get("summary") or inv.summary or "an event").strip()
+    mark({k: event.get(k) for k in ("start", "end", "summary", "location")})
     if inv.method == "CANCEL":
         out = google.drop(address, event["id"], event.get("etag"))
-        if out.kind not in ("ok", "gone"):
-            return "unknown", ""
-        return "done", f"Took off “{name}” from your Gmail calendar: its organizer cancelled it."
-    fields = {"start": _side(inv.start), "end": _side(inv.end if inv.end is not None else inv.start),
-              "sequence": inv.sequence}
-    if inv.summary:
-        fields["summary"] = inv.summary
-    if inv.location:
-        fields["location"] = inv.location
-    out = google.change(address, event["id"], fields, event.get("etag"))
-    if out.kind != "ok":
-        return ("unknown" if out.kind == "unknown" else "skipped"), ""
-    when = inv.start.astimezone(ZoneInfo(tz)) if isinstance(inv.start, datetime) else inv.start
-    said = (f"{when:%a %b} {when.day}" if isinstance(when, date) and not isinstance(when, datetime) else
-            f"{when:%a %b} {when.day} at {when.strftime('%I:%M %p').lstrip('0')}") if when is not None else ""
-    return "done", (f"Moved “{inv.summary or name}” on your Gmail calendar to {said}: its organizer "
-                    "updated the invitation.")
-
+    else:
+        out = google.change(address, event["id"], _fields(inv), event.get("etag"))
+    if out.kind == "ok" or (out.kind == "gone" and inv.method == "CANCEL"):
+        return _done(inv, (event.get("summary") or inv.summary or "an event").strip(), tz)
+    # A 408 comes from google_cal as "failed", but it is no clear no.
+    return ("unknown" if out.kind == "unknown" or getattr(out, "status", None) == 408 else "refused"), ""

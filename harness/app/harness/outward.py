@@ -6,7 +6,7 @@ ledger rewinds it, and every version from 0.29.0 reads its one line shape (FORMA
 is not sent again (Outbox._deliver asks here first). Earlier versions don't read it; the link's own check stands.
 
 A line: {"f": 1, "at": <seconds>, "key": ..., "kind": "message"|"google"|"caldav", "state": ..., "ref": ...}.
-States: pending, done, refused (answered no), unknown (no answer: it may have gone); a key's newest line is its
+States: pending, done, refused (answered no), unknown (no answer, a 408 or a 5xx: it may have gone); a key's newest line is its
 state, except that a done line is never replaced by a later non-done one for the same key (in memory and when
 the file is read again), so an overlapping attempt that timed out can't undo a confirmed send. No text, address or
 URL is written: a message's key is "outbox-" and the random token minted with its outbox row when the row was
@@ -237,5 +237,8 @@ def recorded(rec: Record | None, kind: str, method: str, url: str, body: bytes |
     except BaseException:
         rec.note(key, "unknown", kind)
         raise
-    rec.note(key, "done" if answer.status < 400 else "refused", kind, answer.status)
+    if answer.status == 408 or answer.status >= 500:
+        rec.note(key, "unknown", kind)       # no clear no: the write may have landed
+    else:
+        rec.note(key, "done" if answer.status < 400 else "refused", kind, answer.status)
     return answer
