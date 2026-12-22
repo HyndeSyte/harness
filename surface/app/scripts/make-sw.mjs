@@ -9,14 +9,18 @@ import { join, relative } from "node:path";
 const LINE = /^const SHELL = .*;$/m;
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-export const OFF = `// The off switch (scripts/make-sw.mjs --off): takes over from any earlier worker, removes what it kept, then itself.
+export const OFF = `// The off switch (scripts/make-sw.mjs --off): takes over from any earlier worker, removes what it kept and itself.
+// Both start at once, and neither is waited on for long.
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) =>
   e.waitUntil(
-    (async () => {
-      for (const k of await caches.keys()) await caches.delete(k);
-      await self.registration.unregister();
-    })(),
+    Promise.race([
+      Promise.allSettled([
+        self.registration.unregister(),
+        caches.keys().then((ks) => Promise.all(ks.filter((k) => /^(shell-|signed-out$)/.test(k)).map((k) => caches.delete(k)))),
+      ]),
+      new Promise((done) => setTimeout(done, 5000)),
+    ]),
   ),
 );
 `;
@@ -30,7 +34,7 @@ export function shellOf(dist) {
     if (existsSync(join(dist, dir)))
       for (const f of under(join(dist, dir)).sort()) {
         const path = "/" + relative(dist, f).split("\\").join("/");
-        if (!/[.-][0-9a-f]{32}(@\d(\.\d+)?x)?\.\w+$/.test(path)) throw new Error(`dist${path} has no hash in its name, so the service worker can't tell two builds of it apart`);
+        if (!/[.-][0-9a-f]{32}(@\d(\.\d+)?x)?\.\w+$/.test(path)) throw new Error(`dist${path} has no hash in its name`);
         files[new URL(path, "https://x.example").pathname] = sha256(readFileSync(f));
       }
   const html = readFileSync(join(dist, "index.html"), "utf8");

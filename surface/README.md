@@ -1003,26 +1003,26 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
   other data address go to the network untouched, and so do posts and Access's `/cdn-cgi/` addresses.
 - **The network comes first.** Every opening asks it, so an expired sign-in goes to Access's page and a new
   version shows at once. The kept page answers only when the network fails, or takes over 4 seconds. "Sign in
-  again" waits up to a minute for the network.
+  again" marks its own address (`?signin=1`), and that opening waits up to a minute for the network. With no kept
+  page and no network, a plain page says there's no signal.
 - **A new version** is fetched beside the old one and takes over only when all of it is here. The files of the
   one before stay until the next, so a page left open on it still finds its own. That page reloads onto the new
   version when he comes back to it after 5 minutes away, unless there are typed words on it
-  (`app/src/offline.ts`).
+  (`app/src/offline.ts`). Left open across two versions it can miss a screen's file; it then asks to reload.
 - **Nothing is sent later.** With no connection, a message or an answer says "You're offline, so it didn't
   send", and only his tap sends it again.
-- **Signing out** at `/cdn-cgi/access/logout` drops the kept app, so nothing opens offline until he signs in
-  again. An expired sign-in doesn't: offline, the phone can't know, and the last view still opens. The saved
-  view itself stays in the browser's storage, as before.
+- **Signing out** at `/cdn-cgi/access/logout` drops the kept app, one still being kept included, so nothing
+  opens offline until he signs in again. An expired sign-in doesn't: offline, the phone can't know, and the
+  last view still opens. The saved view itself stays in the browser's storage, as before.
 
 **If the worker goes wrong**, turn it off with a deploy; he does nothing but open the app. Browsers look for a
 new `sw.js` on every opening, past the worker itself. Build as in Deploy, but run `bun scripts/make-sw.mjs
---off` in place of `bun scripts/make-sw.mjs`: that worker removes everything kept, then itself. The next normal
-deploy turns it on again. **Never remove `sw.js` to turn it off**, and don't rely on the dashboard's Rollback to
-a build from before it: Pages answers a missing `/sw.js` with the app's page, which browsers refuse as a worker,
-so the old one stays (online he gets the rolled-back app, offline the newer one). `check-dist.mjs` fails a dist
-with no `sw.js`, or one that doesn't list its own files. The one fault the off switch
-can't reach is a worker that never answers an opening at all: the browser then holds back its replacement (tried
-in Edge). So every wait in `sw.js` has a limit, and a change there must keep it (`app/scripts/make-sw.test.ts`).
+--off`: that worker removes everything kept, then itself, and the next normal deploy turns it on again.
+**Never remove `sw.js` to turn it off**, and don't rely on the dashboard's Rollback to a build from before it:
+Pages answers a missing `/sw.js` with the app's page, which browsers refuse as a worker, so the old one stays
+(offline he gets the newer app). `check-dist.mjs` fails a dist whose `sw.js` is missing or doesn't list its
+files. A worker that never answers an opening holds back its own replacement, the off switch included (tried
+in Edge), so every wait in both has a limit and a change must keep it (`app/scripts/make-sw.test.ts`).
 
 ### Areas
 

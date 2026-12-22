@@ -10,7 +10,7 @@ import { makeSw, OFF, shellOf, swProblems } from "./make-sw.mjs";
 const ORIGIN = "https://app.example";
 const hash = (c: string) => c.repeat(32);
 
-// A dist as the export leaves it: a page naming its script, a lazy screen, a font and the unfilled worker.
+// A dist as the export leaves it.
 function distOf(mark: string) {
   const dir = mkdtempSync(join(tmpdir(), "surface-sw-"));
   mkdirSync(join(dir, "_expo"));
@@ -60,7 +60,7 @@ const caches = {
 };
 
 // One worker, as a browser runs dist/sw.js.
-function workerOf(dist: string, slowMs = 5) {
+function workerOf(dist: string) {
   const on: Record<string, (e: unknown) => void> = {};
   const told: unknown[] = [];
   const self = {
@@ -70,7 +70,7 @@ function workerOf(dist: string, slowMs = 5) {
     clients: { claim: async () => {}, matchAll: async () => [{ postMessage: (m: unknown) => told.push(m) }] },
     registration: { unregister: async () => void told.push("gone") },
   };
-  const text = readFileSync(join(dist, "sw.js"), "utf8").replace("SLOW_MS = 4000", `SLOW_MS = ${slowMs}`).replace("STUCK_MS = 2000", "STUCK_MS = 50");
+  const text = readFileSync(join(dist, "sw.js"), "utf8").replace("SLOW_MS = 4000", "SLOW_MS = 5").replace("LONG_MS = 60_000", "LONG_MS = 100").replace("STUCK_MS = 2000", "STUCK_MS = 30").replace("FILL_MS = 120_000", "FILL_MS = 1000").replace("5000", "50");
   new Function("self", "caches", "fetch", text)(self, caches, net);
   const fire = async (k: string, e: Record<string, unknown> = {}) => {
     const waits: Promise<unknown>[] = [];
@@ -89,6 +89,8 @@ const built = (mark: string) => {
   makeSw(d);
   return d;
 };
+// The builds kept (a sign-out leaves only its own mark).
+const kept = () => [...store.keys()].filter((k) => k.startsWith("shell-"));
 const words = async (r: Response | undefined) => (r && r.type !== "error" && r.status ? r.text() : (r?.type ?? "not handled"));
 const everything = async () => (await Promise.all([...store.values()].flatMap((c) => [...c.values()].map((r) => r.clone().text())))).join("\n");
 
@@ -115,8 +117,8 @@ describe("the build step", () => {
   });
   test("a file with no hash in its name, or no sw.js, is refused", () => {
     writeFileSync(join(a, "assets", "logo.png"), "x");
-    expect(swProblems(a)[0]).toContain("dist/assets/logo.png has no hash in its name");
-    expect(swProblems(mkdtempSync(join(tmpdir(), "surface-sw-")))[0]).toContain("dist/sw.js is missing");
+    expect(swProblems(a)[0]).toContain("has no hash in its name");
+    expect(swProblems(join(a, "assets"))[0]).toContain("is missing");
   });
 });
 
@@ -184,40 +186,85 @@ describe("the service worker", () => {
     expect(await everything()).not.toContain("screen a");
   });
 
-  test("a signal too weak to answer opens the kept page; Sign in again waits for the network", async () => {
+  test("a signal too weak to answer opens the kept page; only an opening that says Sign in again waits longer", async () => {
     const w = workerOf(a);
     await w.start();
-    let answer = () => {};
-    site.signedIn = false;
-    site.slow = new Promise((r) => (answer = r));
-    const slow = w.get("/");
-    setTimeout(() => answer(), 40);
-    expect(await words(await slow)).toContain(`entry-${hash("a")}`);
-    site.slow = new Promise((r) => setTimeout(r, 40));
-    await w.fire("message", { data: "network" });
-    expect((await w.get("/"))?.type).toBe("opaqueredirect");
+    Object.assign(site, { signedIn: false, slow: new Promise((r) => setTimeout(r, 40)) });
+    // Two tabs at once: the mark is the opening's own, so neither takes it from the other.
+    const [signingIn, plain] = [w.get("/?signin=1"), w.get("/")];
+    expect(await words(await plain)).toContain(`entry-${hash("a")}`);
+    expect((await signingIn)?.type).toBe("opaqueredirect");
   });
 
-  test("storage that never answers can't hold an opening: the network's page comes through", async () => {
+  test("with the kept app gone and the network stalled, every answer still ends: a plain page, a failed file", async () => {
     const w = workerOf(a);
     await w.start();
-    const match = caches.match;
-    caches.match = () => new Promise(() => {});
-    site.slow = new Promise((r) => setTimeout(r, 20));
-    const page = w.get("/");
-    const file = w.get(`/_expo/entry-${hash("a")}.js`, "cors");
-    expect([await words(await page), await words(await file)]).toEqual([expect.stringContaining("entry-"), "entry a"]);
-    caches.match = match;
+    store.clear();
+    site.slow = new Promise(() => {});
+    const page = await w.get("/");
+    expect([page?.status, await page?.text()]).toEqual([503, expect.stringContaining("No signal")]);
+    expect((await w.get(`/_expo/entry-${hash("a")}.js`, "cors"))?.type).toBe("error");
   });
 
-  test("signing out drops the kept app, so nothing opens offline until he has signed in again; so does losing the cache", async () => {
+  test("storage that never answers holds nothing: not an opening, an install, a takeover, signing out or the off switch", async () => {
+    const w = workerOf(a);
+    await w.start();
+    writeFileSync(join(b, "sw.js"), OFF);
+    const off = workerOf(b);
+    const real = { ...caches };
+    const never = () => new Promise<never>(() => {});
+    Object.assign(caches, { keys: never, delete: never, match: never, open: never });
+    try {
+      expect(await words(await w.get("/"))).toContain("entry-");
+      expect(await words(await w.get(`/_expo/entry-${hash("a")}.js`, "cors"))).toBe("entry a");
+      await expect(w.fire("install")).rejects.toThrow("took too long");
+      await w.fire("activate");
+      await w.get("/cdn-cgi/access/logout");
+      await off.start();
+      expect(off.told).toEqual(["gone"]);
+    } finally {
+      Object.assign(caches, real);
+    }
+  });
+
+  test("signing out while a new version is being kept wins, wherever it falls", async () => {
+    // The old worker takes the sign-out while the new one keeps its files.
+    for (const at of [`/_expo/entry-${hash("b")}.js`, "/"]) {
+      for (const when of ["opening", "before", "after"]) {
+        store.clear();
+        site.dist = a;
+        const old = workerOf(a);
+        await old.start();
+        site.dist = b;
+        const open = caches.open;
+        let out = 0;
+        caches.open = async (k: string) => {
+          if (when === "opening" && k !== "signed-out" && !out++) await old.get("/cdn-cgi/access/logout");
+          const c = await open(k);
+          return {
+            put: async (path: string, r: Response) => {
+              if (when === "after") await c.put(path, r);
+              if (when !== "opening" && k !== "signed-out" && path === at && !out++) await old.get("/cdn-cgi/access/logout");
+              if (when !== "after") await c.put(path, r);
+            },
+          };
+        };
+        await workerOf(b).start().catch(() => {});
+        caches.open = open;
+        expect([at, when, out, kept()]).toEqual([at, when, 1, []]);
+      }
+    }
+  });
+
+  test("after signing out nothing opens offline until he has signed in again", async () => {
     const w = workerOf(a);
     await w.start();
     await w.get("/cdn-cgi/access/logout");
-    expect(store.size).toBe(0);
+    expect(kept()).toEqual([]);
     site.up = false;
-    expect(await words(await w.get("/"))).toBe("error");
+    expect(await words(await w.get("/"))).toContain("No signal");
     site.up = true;
+    await new Promise((r) => setTimeout(r, 2));
     await w.get("/");
     site.up = false;
     expect(await words(await w.get("/"))).toContain(`entry-${hash("a")}`);
@@ -225,10 +272,11 @@ describe("the service worker", () => {
 
   test("the off switch removes what was kept and itself, and answers nothing", async () => {
     await workerOf(a).start();
+    await caches.open("another");
     writeFileSync(join(a, "sw.js"), OFF);
     const w = workerOf(a);
     await w.start();
-    expect(store.size).toBe(0);
+    expect([...store.keys()]).toEqual(["another"]);
     expect(w.told).toEqual(["gone"]);
     expect(await words(await w.get("/"))).toBe("not handled");
   });
