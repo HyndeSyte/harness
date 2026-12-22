@@ -171,6 +171,43 @@ export const nextFromCain = (b: Board) => {
   const his = b.items.filter((i) => i.move === "cain" && i.area !== "dock");
   return [...his.filter((i) => isMoving(b, i)), ...his.filter((i) => !isMoving(b, i))].slice(0, NEXT_ON_HOME);
 };
+// The Roadmap: every item that isn't his move, each in exactly one of three. In motion is what has its proof
+// (isMoving, the same count as everywhere else). Later is what is parked, whatever its last step says. Next is
+// the rest, the ones Cain has but that stand still included. Next and Later run longest on the list first: the
+// open list grows at its end, so that is its own order; two added at one time go by their record codes' numbers.
+export function roadmap(b: Board): { moving: Item[]; next: Item[]; later: Item[] } {
+  const code = (i: Item) => Number(/\d+$/.exec(i.id)?.[0] ?? 0);
+  const listed = [...b.items].sort((x, y) => Date.parse(x.since) - Date.parse(y.since) || code(x) - code(y));
+  return {
+    moving: inMotion(b),
+    next: listed.filter((i) => i.move !== "you" && i.move !== "parked" && !isMoving(b, i)),
+    later: listed.filter((i) => i.move === "parked"),
+  };
+}
+// Later by area, in the tiles' fixed order, only the areas with something in them.
+export const laterByArea = (b: Board) => {
+  const { later } = roadmap(b);
+  return AREA_LIST.map((a) => ({ ...a, items: later.filter((i) => i.area === a.id) })).filter((a) => a.items.length);
+};
+// "2 in motion, 12 next, 18 later."; with an old snapshot, when that was true.
+export function roadmapLine(b: Board, now: Date): string {
+  const { moving, next, later } = roadmap(b);
+  const at = motionAsOf(b, now);
+  const line = moving.length + next.length + later.length ? `${moving.length} in motion, ${next.length} next, ${later.length} later` : "Nothing in motion, next or later";
+  return `${line}${at ? `, ${at}` : ""}.`;
+}
+// What the Roadmap counts but doesn't list: what needs him (Home's own cards) and Cain's own fixes (sent as counts).
+export const needsLine = (b: Board) => {
+  const n = needCount(b);
+  return n ? `${cap(things(n))} ${n === 1 ? "needs" : "need"} you, up top on Home.` : null;
+};
+export const fixesLine = (b: Board) => {
+  const n = fixesTotal(b);
+  return n ? `Cain also has ${n} of his own ${n === 1 ? "fix" : "fixes"} open, counted in Dry dock.` : null;
+};
+// The things for later that never reached the open list: no snapshot carries them yet, so the Roadmap says so,
+// never that there are none.
+export const LATER_UNSHOWN = "Ideas saved for later that aren't on the open list can't be shown yet.";
 export const inArea = (b: Board, area: Area) => b.items.filter((i) => i.area === area);
 
 // The state line, in Cain's voice, from the data alone. Many asks are not counted out loud: one is
@@ -357,16 +394,15 @@ const lastMove = (item: Item, now: Date) => (Number.isFinite(Date.parse(item.las
 // false leaves out the moved part: the sheet of an item that isn't his move shows its proof line instead
 // (movedLine, against made_at), so the two can't disagree.
 export function whenLine(item: Item, now: Date, withMoved = true): string {
-  const days = (iso: string) => daysAgo(iso, now);
-  const start = item.asked
-    ? `You asked ${daysAgo(item.asked, now, true)}`
-    : days(item.since) === "today"
-      ? "Added today"
-      : days(item.since) === "yesterday"
-        ? "Added yesterday"
-        : `On the list ${days(item.since).replace(/ ago$/, "")}`;
   const moved = withMoved && item.last_moved !== item.since ? ` · ${lastMove(item, now)}` : "";
-  return `${areaName(item.area)} · ${start}${moved}`;
+  return `${areaName(item.area)} · ${ageLine(item, now)}${moved}`;
+}
+
+// How old an item is: "You asked 18 days ago", else "On the list 18 days".
+export function ageLine(item: Item, now: Date): string {
+  if (item.asked) return `You asked ${daysAgo(item.asked, now, true)}`;
+  const since = daysAgo(item.since, now);
+  return since === "today" || since === "yesterday" ? `Added ${since}` : `On the list ${since.replace(/ ago$/, "")}`;
 }
 
 // The Needs you card's small line: "Outdoors · you asked 18 days ago".

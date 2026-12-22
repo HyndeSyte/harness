@@ -156,7 +156,7 @@ export function List({ children }: { children: ReactNode }) {
 }
 
 // Lines read as one label, each ending once with its own stop.
-const sentences = (...lines: (string | null)[]) =>
+export const sentences = (...lines: (string | null)[]) =>
   lines
     .filter((l): l is string => !!l)
     .map((l) => (/[.?!]$/.test(l.trim()) ? l.trim() : `${l.trim()}.`))
