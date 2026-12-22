@@ -476,7 +476,12 @@ list fails closed), so a blanked run can't break up what they would catch: an em
 local part is a run of digits, a phone number, or a private term with digits in it still blocks the
 round, nothing sent, and the round keeps only the reasons, never the findings. Only then does it
 blank the runs, and finally it runs the whole check over the blanked text, so what is checked is
-exactly what is sent. The blanking and the check find the runs with one shared matcher, and look
+exactly what is sent. An address at a domain reserved for examples (`example.com`, `.net` and `.org` with
+anything under them, and names ending in `.example`, `.test`, `.invalid` or `.localhost`) is replaced whole
+by `[email]` before the address pattern runs, so it doesn't block the round and never leaves; every other
+address still blocks, the other patterns and your list still read the findings as they were, and a brief's
+own text and the cut check are not touched.
+The blanking and the check find the runs with one shared matcher, and look
 for them in each finding on its own, as each is sent (one numbered line each). In a fix-only round
 the earlier findings are therefore sent in normalized form (the canonical form the check reads:
 compatibility characters folded, invisible characters dropped, each run of spaces or line breaks one

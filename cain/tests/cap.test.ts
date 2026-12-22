@@ -63,7 +63,7 @@ const SSN = `${D(1, 3)}-${D(4, 2)}-${D(6, 4)}`;
 const PHONE = `${D(5, 3)}-${D(8, 3)}-${D(7, 4)}`;
 // Cain 0.30.6: the email fixtures are built at runtime too, so this file holds no literal address.
 const AT_SIGN = String.fromCharCode(64);
-const EMAIL = ["someone", "example.com"].join(AT_SIGN);
+const EMAIL = ["someone", "notexample.com"].join(AT_SIGN);     // not a domain reserved for examples: it blocks
 const unexcused = (sent: string[]) => sent.flatMap((f) => accountRuns(normalizeText(f)).filter((r) => !r.excused));
 
 describe("A: the runner counts rounds per change and refuses past the cap", () => {
@@ -288,7 +288,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
   // the round never blanks it: the float is shown blanked only by the standalone blankEarlierNumbers call below.
   const TAIL = ` and the ${FLOAT} total.`;
   for (const [id, name, words, why, digits] of [
-    ["oe", "an email whose local part ends in a run that is blanked", `Mail ${LOCAL}${AT_SIGN}example.com about it${TAIL}`, "an email address in the earlier findings", D(1, 2) + D(2, 3)],
+    ["oe", "an email whose local part ends in a run that is blanked", `Mail ${LOCAL}${AT_SIGN}notexample.com about it${TAIL}`, "an email address in the earlier findings", D(1, 2) + D(2, 3)],
     ["ot", "a private term whose digits are a run that is blanked", `The config names ${TERM} in full${TAIL}`, "private term on line 3 of the list, in the earlier findings", D(3, 9)],
     ["op", "a spaced phone number, itself a run that is blanked", `Call ${D(5, 3)} ${D(8, 3)} ${D(7, 4)} about it${TAIL}`, "a phone number in the earlier findings", `${D(8, 3)} ${D(7, 4)}`],
     ["oi", "an international phone number, mostly a run that is blanked", `Call ${INTL} about it${TAIL}`, "a phone number in the earlier findings", `${D(7, 4)} ${D(9, 4)}`],
@@ -323,6 +323,53 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
       expect(countedRounds(t.rounds(), "pr-40").length).toBe(1);        // blocked, so it doesn't count, as before
     });
   }
+  // An address at a domain reserved for examples (RFC 2606, 6761) is masked in the earlier findings; no other is.
+  const at = (l: string, d: string) => l + AT_SIGN + d;
+  test("earlier findings with example addresses go out masked: checked as sent, the source round's record unchanged", async () => {
+    const words = [`A reply to ${at("alice", "example.com")} and <${at("bob.b", "mail.Example.org")}>, prints ${FLOAT}.`, `Not ${at("x", "example.net")}.`];
+    const t = runnerRig({ seat: answerWith(...words) });
+    t.runner.admitAndQueue(brief({ id: "ex-1" }));
+    await t.runner.tick();
+    const file = join(t.cfg.queueDir, "ex-1.json"), kept = readFileSync(file, "utf8");
+    expect(t.runner.admitAndQueue(brief({ id: "ex-2", body: "Fix: gone." }))).toBeNull();
+    writeFileSync(t.cfg.termsFile, `${TERMS}Globex\n`);                 // so the send prepares them again and compares
+    await t.runner.tick();
+    const sent = ["Gemini: A reply to [email] and <[email]>, prints 0.[number].", "Gemini: Not [email]."];
+    expect(t.calls.length).toBe(2);
+    expect(t.calls[1].brief.earlier).toEqual(sent);
+    expect(t.get("ex-2").earlier).toEqual(sent);
+    expect(earlierCheck(sent, TERMS)).toEqual({ ok: true });
+    expect(readFileSync(file, "utf8")).toBe(kept);
+    expect(kept).toContain(at("alice", "example.com"));
+  });
+  test("only a whole address at a reserved domain is masked; a lookalike, a longer one or one beside it still blocks", () => {
+    const mail = "an email address in the earlier findings";
+    for (const d of ["example.com", "EXAMPLE.net", "example.org", "a.b.example.com", "corp.example", "x.test", "a.x.invalid", "app.localhost"])
+      expect(prepareEarlier([`to '${at("a.b+c", d)}'. Then`], TERMS)).toEqual({ ok: true, earlier: ["to '[email]'. Then"], blanked: 0 });
+    for (const w of [at("a", "example.com.evil.net"), at("a", "notexample.com"), at("a", "my-example.com"), at("a", "example.co"), at("a", "x.tests"),
+      at("a", "x.test.net"), at("a", "example.com-x.net"), at("a", "example.com..evil.net"), at("a", "example.com\u200B.evil.net"), at("a", "example.com\u00E9.net"),
+      at(at("a", "evil.net"), "example.com"), at(at("a", "example.com"), "evil.net"), at(at("a", "example.com."), "evil.net"),
+      `${at("a", "example.com")},${at("b", "evil.net")}`, `${D(1, 4)} ${at(D(2, 4), "example.com")}`])
+      expect(prepareEarlier([`to ${w} now`], TERMS)).toEqual({ ok: false, why: [mail] });
+    // Each finding on its own, and the check of a cut (earlierCheck alone) and of a brief as before.
+    expect(prepareEarlier([`to ${at("a", "example.com")}`, `to ${EMAIL}`], TERMS)).toEqual({ ok: false, why: [mail] });
+    expect(earlierCheck([at("a", "example.com")], TERMS, { joined: true })).toEqual({ ok: false, why: [mail] });
+    expect(privacyCheck(brief({ body: at("a", "example.com") }), TERMS)).toEqual({ ok: false, why: ["an email address"] });
+  });
+  test("a private term or a number inside or beside a masked address still blocks, and it is named", () => {
+    const terms = `${TERMS}Globex\n${at("sam", "example.com")}\n`, line = (n: number) => `private term on line ${n} of the list, in the earlier findings`;
+    for (const [w, why] of [
+      [at("globex", "example.com"), line(3)], [at("a", "globex.example"), line(3)], [`Globex ${at("a", "example.com")}`, line(3)],
+      [`Acme Corp<${at("a", "example.com")}>`, line(2)], [at("sam", "example.com"), line(4)],
+      [at(PHONE, "example.com"), "a phone number in the earlier findings"], [at(SSN, "example.com"), "an SSN-shaped number in the earlier findings"],
+    ]) expect(prepareEarlier([w], terms)).toEqual({ ok: false, why: ["an email address in the earlier findings", why] });
+    expect(prepareEarlier([at("a", "example.com")], null)).toMatchObject({ ok: false });   // no list: fails closed
+  });
+  test("masking stays fast on long unbroken text", () => {
+    const n = 50_000, t0 = performance.now();
+    for (const w of ["a".repeat(n), at("a", "b".repeat(n)), at("a", "b.".repeat(n / 2)), at("a", "").repeat(n / 2), at("a", "example.com") + ".".repeat(n)]) prepareEarlier([w], TERMS);
+    expect(performance.now() - t0).toBeLessThan(1_000);
+  });
   // Cain 0.30.6: the private-terms list is read again at send time. A term added after the round was taken is
   // checked against the earlier findings as they were, not only against the blanked text.
   test("a term added between admission and send that overlaps a blanked run blocks the round, nothing sent", async () => {

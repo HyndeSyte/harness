@@ -366,9 +366,13 @@ export function blankEarlierNumbers(earlier: string[]): { earlier: string[]; bla
 // A failure returns only the reasons (never the text): the caller keeps no findings, sends nothing, and blocks
 // the round as an earlierCheck failure does.
 export function prepareEarlier(earlier: string[], termsText: TermsText): { ok: true; earlier: string[]; blanked: number } | { ok: false; why: string[] } {
-  const before = earlierOtherCheck(earlier, termsText);
+  // An address at a domain reserved for examples (RFC 2606, 6761) goes out as [email], if it is the whole address.
+  const example = /(?<![\w.%+@-]|\d (?=\d))[\w.%+-]+@([\w-]+\.)*(example\.(com|net|org)|[\w-]+\.(example|test|invalid|localhost))(?![.%+-]*[\p{L}\p{M}\p{N}_@])/giu;
+  const masked = earlier.map((e) => normalizeText(String(e)).replace(example, "[email]"));
+  let before = earlierOtherCheck(earlier, termsText);
+  if (!before.ok && before.why.every((w) => w.startsWith("an email"))) before = earlierOtherCheck(masked, termsText);
   if (!before.ok) return before;
-  const e = blankEarlierNumbers(earlier);
+  const e = blankEarlierNumbers(masked);
   const after = earlierCheck(e.earlier, termsText);
   if (!after.ok) return after;
   return { ok: true, ...e };
