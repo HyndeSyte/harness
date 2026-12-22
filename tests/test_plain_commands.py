@@ -85,6 +85,7 @@ class Gmail(FakeGmail):
 
 class Morning:
     """Cain's handover, his Discord DM, both calendars, and Harness's own copies and blocks."""
+    cain_answers = True            # 0.29.1: Cain says of each Gmail move or removal that its Family copy goes along
 
     def __init__(self, ledger, tmp_path, clock):
         clock.t = NOW
@@ -175,6 +176,9 @@ class Morning:
     def send(self, h):
         if h.kind == "handover" and not h.change and not h.undo:
             self._built_by_cain(h)
+        for c in (h.change or {}).get("changes", []) if self.cain_answers else []:
+            if c.get("calendar") == "gmail" and c.get("op") in ("move", "remove") and not c.get("kind"):
+                h.change = {"changes": [x | {"kind": "family_goes"} if x is c else x for x in h.change["changes"]]}
         self.c.handovers.submit(h)
         for _ in range(6):
             self.c.tick()

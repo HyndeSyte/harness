@@ -3397,6 +3397,7 @@ class Controller:
             fixed = self.ledger.get_meta(f"correction_of:{m['id']}") if params is None else None
             if params is not None:
                 self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params))
+                self.ledger.set_meta(f"job_ask_family:{job_id}", "1")     # 0.29.1: not a request saved before it
             if fixed:
                 # Sent while a no-tap change of his was being written (calendar_change._finish): a
                 # correction of that change, never a request of its own, and on a card.
@@ -3440,6 +3441,7 @@ class Controller:
             return False
         with self.ledger.tx() as db:
             self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
+            self.ledger.set_meta(f"job_ask_family:{job_id}", "1", db)
             self.ledger.transition(job_id, "received", db=db)
             db.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"clarify_due:{job_id}", f"job_scope_note:{job_id}"))
             self.ledger.set_meta(f"job_rerun_after:{job_id}", str(db.execute(

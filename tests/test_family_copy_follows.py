@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 from harness import effects, ics_edit
-from harness.calendar_change import Refuse
+from harness.calendar_change import Preview, Refuse
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
 from test_plain_commands import (GMAIL, NY, TZ, Morning, ask, at, change, later,  # noqa: F401
@@ -393,35 +393,92 @@ def test_each_event_has_its_own_answer_about_family(m):
     assert out["said"].count("as you asked") == 1 and "\u201cAlex - Event A\u201d on Family stays" in out["said"], out
 
 
-@pytest.mark.parametrize("title, says, kind", [
-    (TITLE, "Remove Event A from my own calendar; the Family event should stay", STAYS),
-    (TITLE, "take Event A off Gmail and Family", GOES),
-    ("PT", "take PT off Gmail and Family", GOES)])                   # Harness's own copy: gone with it just the same
-def test_family_named_but_not_answered_changes_nothing_until_it_is(m, title, says, kind):
+@pytest.fixture
+def silent(m):
+    """Cain hands changes over without the answer about Family."""
+    m.cain_answers = False
+    return m
+
+
+@pytest.mark.parametrize("c, says, kind", [
+    (change("gmail", "move", TITLE, start=at(16).isoformat(), end=at(17, 30).isoformat()),
+     "Only move the Gmail one to 4", STAYS),
+    (change("gmail", "remove", TITLE), "take Event A off today", GOES),
+    (change("gmail", "end_series", TITLE), "no Event A today", GOES),                         # taken as that one day
+    (change("gmail", "remove", "PT"), "cancel PT", GOES)])                                    # Harness's own copy
+def test_a_copy_touched_without_an_answer_changes_nothing_and_only_cain_hears(silent, c, says, kind):
+    m = silent
     both(m)
-    c, mid = change("gmail", "remove", title), m.he_says(says)
-    out = m.handover(paired=OWNER, message=mid, change={"changes": [dict(c, every="", kind="")]})
-    assert "Nothing changed: you named Family" in out["said"] and "family_stays" in out["said"], out
-    assert not m.gmail.log and not writes(m) and "family_stays" not in "".join(m.seen())
+    mid, shown = m.he_says(says), len(m.seen())
+    for _ in range(2):                                                 # the same again is answered the same
+        out = m.handover(paired=OWNER, message=mid, change={"changes": [dict(c, every="", kind="")]})
+        name = "Alex - PT" if c["title"] == "PT" else COPY
+        assert f"this also touches \u201c{name}\u201d on Family" in out["said"] and "family_goes" in out["said"], out
+        assert not m.gmail.log and not writes(m) and len(m.seen()) == shown and not out["cards"], out
     out = m.handover(paired=OWNER, message=mid, change={"changes": [dict(c, every="", **kind)]})
-    assert m.gmail.log and "For Cain" not in out["said"], out
-    assert writes(m) == (kind is GOES) and (title == "PT" or (family(m) == OLD) == (kind is STAYS))
+    assert out["status"] == "executed" and m.gmail.log and writes(m) == (kind is GOES), out
 
 
-@pytest.mark.parametrize("title, says", [(TITLE, "cancel Event A today"), ("Family dinner", "cancel family dinner")])
-def test_a_message_that_doesnt_name_the_family_calendar_is_never_asked(m, title, says):
-    on_gmail(m, title=title)
-    on_family(m, title=title)
-    out = hand(m, change("gmail", "remove", title), says=says)
-    assert gmail(m) is family(m) is None, out
+def test_one_days_answer_never_stands_for_another_day(silent):
+    """The same title on two days: today's copy has its own item, tomorrow's was left unanswered."""
+    m = silent
+    both(m)
+    on_gmail(m, at(14, day=12), at(15, day=12), uid=OTHER)
+    on_family(m, at(14, day=12), at(15, day=12), uid=UID2)
+    today, tomorrow = [change("gmail", "remove", TITLE), change("family", "remove", TITLE)], "2026-11-12"
+    out = hand(m, *today, change("gmail", "remove", TITLE, tomorrow))
+    assert "family_goes" in out["said"] and not m.gmail.log and not writes(m), out
+    out = hand(m, *today)                                              # its own item is the answer
+    assert out["status"] == "executed" and gmail(m) is family(m) is None and family(m, UID2), out
 
 
-@pytest.mark.parametrize("kind", [STAYS, {}])
-def test_family_not_read_holds_a_change_whose_copy_should_stay(m, monkeypatch, kind):
+@pytest.mark.parametrize("weekly", [False, True])
+def test_an_event_with_no_copy_needs_no_answer(silent, weekly):
+    m = silent
+    on_gmail(m, **({"recurrence": ["RRULE:FREQ=WEEKLY"]} if weekly else {}))
+    out = hand(m, change("gmail", "remove", TITLE))
+    assert m.gmail.log and "Family" not in out["said"], out
+
+
+def test_a_repeating_copy_is_never_touched_so_needs_no_answer(silent):
+    m = silent
+    on_gmail(m)
+    on_family(m, rule="FREQ=WEEKLY")
+    out = hand(m, change("gmail", "remove", TITLE))
+    assert gmail(m) is None and not writes(m) and "I leave repeating events" in out["said"], out
+
+
+@pytest.mark.parametrize("title", [TITLE, "PT"])
+def test_a_request_saved_before_the_answer_existed_runs_once_as_it_would_have(silent, monkeypatch, title):
+    """Taken by the version before, run by this one: its own copy goes along as then; one he asked for stays, said."""
+    m = silent
+    both(m)
+    real = m.ledger.get_meta
+    monkeypatch.setattr(m.ledger, "get_meta", lambda k, *a: None if k.startswith("job_ask_family:") else real(k, *a))
+    out = hand(m, change("gmail", "remove", title))
+    assert out["status"] == "executed" and len(m.gmail.log) == 1 and writes(m) == (title == "PT"), out
+    assert title == "PT" or family(m) == OLD and "I wasn't told whether it should change too" in out["said"]
+    for _ in range(3):
+        later(m, 5)
+    assert len(m.gmail.log) == 1 and writes(m) == (title == "PT")
+
+
+def test_family_not_read_holds_a_change_whose_copy_should_stay_or_isnt_answered(silent, monkeypatch):
+    m = silent
     both(m)
     monkeypatch.setattr(m.cc, "_pool", lambda *a, real=m.cc._pool, **k: (*real(*a, **k)[:3], ["Family"]))
-    out = hand(m, change("gmail", "remove", TITLE) | kind, says="take it off Gmail and leave it on Family")
-    assert "Nothing changed: I couldn't read all of Family" in out["said"] and gmail(m) == OLD and not writes(m), out
+    for kind, says in ((STAYS, "Nothing changed: I couldn't read all of Family"), ({}, "any copy of \u201cEvent A\u201d")):
+        out = hand(m, change("gmail", "remove", TITLE) | kind)
+        assert says in out["said"] and gmail(m) == OLD and not writes(m), out
+
+
+def test_a_copy_only_the_run_sees_stops_it_before_any_write(silent, monkeypatch):
+    m = silent
+    both(m)
+    monkeypatch.setattr(m.cc, "preview", lambda *a: Preview([]))        # it couldn't look first
+    out = hand(m, change("gmail", "remove", TITLE))
+    assert "I wasn't told whether it should" in out["said"] and "Cain" not in out["said"], out
+    assert not m.gmail.log and not writes(m) and family(m) == OLD
 
 
 def test_the_card_keeps_the_answer_about_family_to_its_tap(m, monkeypatch):
@@ -437,7 +494,7 @@ def test_the_card_keeps_the_answer_about_family_to_its_tap(m, monkeypatch):
 
 
 @pytest.mark.parametrize("c", [
-    change("family", "remove", TITLE) | STAYS, add_on_family() | STAYS, change("gmail", "end_series", TITLE) | GOES,
+    change("family", "remove", TITLE) | STAYS, add_on_family() | STAYS,
     change("gmail", "remove", TITLE) | {"kind": "stays"}, change("gmail", "remove", TITLE) | {"kind": "me"}])
 def test_a_wrong_answer_about_family_is_refused(c):
     with pytest.raises(effects.ParamError):

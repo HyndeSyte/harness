@@ -1299,6 +1299,10 @@ class Refuse(scrub.OwnerRefusal):
     (scrub.OwnerRefusal), so the owner scrub takes it as his words."""
 
 
+class Unsaid(Refuse):
+    """0.29.1: a change touches a Family copy without saying whether it should: told to Cain alone."""
+
+
 class Unclear(Refuse):
     """What he named isn't one event: none fits, or more than one does. He's asked, by name;
     `ask` is the question, which only makes sense before anything is approved."""
@@ -1457,9 +1461,7 @@ def scope_guard(changes: list[dict], his: str) -> tuple[list[dict], list[dict], 
     one day). Each change that reaches past one day is judged on its own (standing_for): without a clause of his
     holding a standing phrase and a word of its title, a series with no end becomes one add of its first day; a
     series ended from a day on becomes a removal of that one day; a standing rule or school runs taken off by a rule
-    waits for his choice on one card. Single-day words ("I'm off the hook Tuesday") never become every Tuesday.
-    0.29.1: when his message names Family and a Gmail move or removal doesn't say whether the copy there stays, the
-    change says so ("family_unsaid"), and no copy is touched on it (_asked_copy)."""
+    waits for his choice on one card. Single-day words ("I'm off the hook Tuesday") never become every Tuesday."""
     run, decide, notes = [], [], []
     for c in changes:
         if not reaches_past_one_day(c) or standing_for(c, his):
@@ -1472,11 +1474,7 @@ def scope_guard(changes: list[dict], his: str) -> tuple[list[dict], list[dict], 
             notes.append(f"Only that one day of {c['title']}: your message didn't say from then on.")
         else:
             decide.append(c)
-    also = [(c["op"], c["title"].casefold()) for c in run if c["calendar"] == "family"]     # named there on its own
-    return [{**c, "kind": "family_unsaid"} if c["calendar"] == "gmail" and c["op"] in ("move", "remove")
-            and not c.get("kind") and (c["op"], c["title"].casefold()) not in also
-            and re.search(r"\bfamily\b", his.casefold().replace(c["title"].casefold(), " ")) else c for c in run], \
-        decide, notes
+    return run, decide, notes
 
 
 def _phrase_days(phrase: str, sent: date) -> set[date]:
@@ -1661,6 +1659,7 @@ class CalendarChange:
         # 0.28.0: with Cain in front (controller, on Discord), a receipt carries no Undo, Try again, Start again or
         # Add anyway button: he undoes a change by asking Cain, who hands the undo over (undo_by_words).
         self.taps_off = False
+        self._job = None                                 # the request preview is reading for (_answers)
 
     def asked(self, job_id: str) -> bool:
         """0.28.0: a request whose change Cain built from his words and handed over (runner._start_change), or a
@@ -1725,6 +1724,7 @@ class CalendarChange:
         and None. When the read itself goes wrong here, no lines: the run reads again and says
         what it finds."""
         settle = self._settle_of(job["id"])
+        self._job = job["id"]
         try:
             parts, _ = self._plan_all(params, "preview", settle=settle)
         except Unclear as why:
@@ -1734,10 +1734,12 @@ class CalendarChange:
         except Refuse as why:
             # Titles in it come from a calendar anyone can invite him to: made safe, like a receipt.
             log.info("calendar change job %s: not possible, said why", render.short(job["id"]))
+            to_cain = {"said_to_cain": owner_scrubbed(why)} if isinstance(why, Unsaid) else {}
             with self.ledger.tx() as db:
                 self.ledger.transition(job["id"], "no_action", db=db, receipt=json.dumps(
-                    {**receipt, "reason": "calendar_change_impossible"}))
-                self._say(db, job["chat_id"], job["id"], f"Nothing changed: {_safe(owner_scrubbed(why))}.")
+                    {**receipt, "reason": "calendar_change_impossible", **to_cain}))
+                if not to_cain:
+                    self._say(db, job["chat_id"], job["id"], f"Nothing changed: {_safe(owner_scrubbed(why))}.")
                 self.clarify_clear(job["id"], db)            # round 2: the request closed
             return None
         except (ValueError, KeyError, TypeError, ical.Unreadable, ics_edit.Cant) as e:
@@ -1755,6 +1757,7 @@ class CalendarChange:
         Twentieth round: `keys`, the keys its fixed ids are made from when they're already known (a
         retry's, from its first offer), so the preview reads the very ids the write will."""
         settle = self._settle_of(job["id"])
+        self._job = job["id"]
         try:
             parts, _ = self._plan_all(params, "preview", keys=keys, settle=settle)
         except (Refuse, ValueError, KeyError, TypeError, ical.Unreadable, ics_edit.Cant):
@@ -5711,7 +5714,8 @@ class CalendarChange:
         self._forcing = bool(self.ledger.get_meta(f"calendar_change_force:{pid}"))
         skip = self._skip_now(pid) if run else set()
         self._skipping = skip
-        # 0.29.1: what this request puts on Family (_asked_copy).
+        # 0.29.1: what this request puts on Family (_asked_copy), and the copies it touches without saying so.
+        self._unsaid, own, self._answer = [], set(), self._answers(pid)
         self._adds = [c for c in params["changes"] if c["calendar"] == "family" and c["op"] in ("add", "add_series")]
         # 0.25.0: a removal of school runs by a rule takes off, at the run, only the blocks its card named: one the
         # school-run sync wrote since stays (and one gone since stops the run before any write, _drifted).
@@ -5748,6 +5752,8 @@ class CalendarChange:
                 raise
             notes += said_here
             for part in more:
+                if change["calendar"] == "family" and part.key:
+                    own |= part.key[0]             # a copy changed by its own item, by its id: that is the answer
                 for b in part.bound:
                     b.setdefault("change", index)
                 part.change = part.change or dict(change)    # what to offer again on a fresh card
@@ -5769,6 +5775,16 @@ class CalendarChange:
             if part is None:
                 raise _which(why, str(change.get("op", "")))
             parts.append(part)
+        names = list(dict.fromkeys(name for key, name, _ in self._unsaid if key not in own))
+        if names and run:                          # there since the preview, or not readable then
+            raise Refuse(f"{' and '.join(names)} on Family may change too, and I wasn't told whether it should")
+        if names:
+            raise Unsaid(f"Nothing changed yet: this also touches {' and '.join(names)} on Family, and the change "
+                         "doesn't say if it should. For Cain: hand it over again for the same message with kind on each "
+                         "Gmail event: family_goes, or family_stays if his words say the copy stays or only the Gmail "
+                         "one changes. He hasn't seen this and needn't be asked.")
+        for _, _, change in self._unsaid:
+            change["kind"] = "family_goes"         # its run plans the same, and a retry carries it
         # Round 2: a day of a set already moved or edited on its own is kept out of the set and left as it is: its
         # line says "not changed" and it writes nothing (a cancelled day already writes nothing, _cancelled_day).
         sets = [ask_key(part.change, self.tz) if part.change else None for part in parts]
@@ -6912,17 +6928,19 @@ class CalendarChange:
                     or any(fit(a["title"], f.title) for f in [g, *here, *made])):
                 c["kind"] = "family_stays"
         kind = c.get("kind", "")
-        unsaid = Refuse(f"you named Family, and it isn't clear whether {_quoted((made + here + [g])[0].title)} there "
-                        "stays or changes too") if kind == "family_unsaid" else None
-        if kind in ("family_stays", "family_unsaid"):
+        if kind == "family_stays":
             if unread:                     # a copy its sync made could be in what wasn't read
                 raise Refuse(f"I couldn't read all of Family, so I can't tell what would happen to a copy of "
                              f"{_quoted(g.title)} there")
             if made:
-                raise unsaid or Refuse(f"{_quoted(made[0].title)} on Family follows your Gmail event, so it can't stay "
-                                       "as it is when that one changes")
-        if kind == "family_stays":
+                raise Refuse(f"{_quoted(made[0].title)} on Family follows your Gmail event, so it can't stay as it is "
+                             "when that one changes")
             return [(f"{self._stay(here)}, as you asked.", {f.series for f in here})] if here else []
+        ask = self._answer == "ask" and not kind
+        if ask and unread:
+            self._unsaid.append((None, f"any copy of {_quoted(g.title)}", c))
+        elif ask:
+            self._unsaid += [(("family", f.series, f.instance), _quoted(f.title), c) for f in made]
         away = [f for f in family if f not in here and self._kin(g.title, f) == "copy"
                 and not any(beside(o, f) and self._kin(o.title, f) == "copy" for o in others)]
         if unread:                         # one more match could be in what wasn't read
@@ -6961,12 +6979,25 @@ class CalendarChange:
             why = "its title starts with another name, so I can't be sure it's yours"
         elif self._kin(g.title, f) != "copy":
             why = "its title and your event's don't clearly match, so I can't be sure it's the copy"
-        elif unsaid:
-            raise unsaid
+        elif self._answer == "old" and not kind:
+            why = "I wasn't told whether it should change too"
         else:
+            if ask:
+                self._unsaid.append((("family", f.series, f.instance), _quoted(f.title), c))
             g.copies.append(f)
             return out
         return [(f"{self._stay(here)}: {why}.", {x.series for x in here})] + out
+
+    def _answers(self, pid: str) -> str:
+        """0.29.1: how a change that touches a Family copy without saying whether it should is taken. "ask": Cain built
+        it and is asked. "old": he built it before he was ever asked (no job_ask_family), so it runs as it would have
+        then. "": anything else; its card names the copy, and his tap is the answer."""
+        row = self.ledger.db.execute("SELECT job_id FROM proposals WHERE id=?", (pid,)).fetchone()
+        job = row[0] if row else self._job
+        if not self.asked(job):
+            return ""
+        root = self.ledger.get_meta(f"job_parent:{job}") or job
+        return "ask" if any(self.ledger.get_meta(f"job_ask_family:{x}") for x in (job, root)) else "old"
 
     def _still(self, href: str) -> str:
         """Whether an event is at its Family address now: "ok", "gone", or anything else when that can't be told."""

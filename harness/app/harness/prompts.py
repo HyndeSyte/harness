@@ -123,14 +123,10 @@ CAIN_BUILDS_CHANGES = ("\nCalendar changes are not yours to make or propose: Cai
                        "hands it to the controller himself. If he asks to add, move or take off an event, or to set "
                        "what an event means, reply no_action with the reason \"a calendar change for Cain to hand "
                        "over\".\n")
-# 0.29.1: what a change says of the event's Family copy; and what Cain is told when one he built left it out.
-FAMILY_KIND = ("\nOne more use of kind, on a gmail move or remove: what happens to that event's Family copy, judged for "
-               "each event on its own from his words. family_stays: he wants it left there (\"take PT off my calendar, "
-               "the Family one should stay\"). family_goes: it changes too (\"take PT off Gmail and Family\"). Whenever "
-               "his message names Family, always give one of the two; otherwise leave it empty, and the copy goes along.")
-FAMILY_UNSAID = ("For Cain: read his message again and hand the change over again on it, with kind on each gmail move or "
-                 "remove: family_stays if he wants that event left on Family, family_goes if it changes there too. Ask "
-                 "him only if his words don't say.")
+# 0.29.1: what a change says of the event's Family copy.
+FAMILY_KIND = ("\nOne more use of kind, always given on a gmail move or remove, for each event on its own: family_goes, its "
+               "Family copy changes too (\"take PT off Friday\"), unless his words say the copy should stay or that only "
+               "the Gmail one changes: then family_stays (\"only move the Gmail one\").")
 
 
 def system_prompt(*, now: datetime, tz: str, rules: Iterable,
