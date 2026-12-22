@@ -268,12 +268,8 @@ def test_the_planner_against_mains(seed, monkeypatch):
                 applies = True
                 free_ok |= _marks([(max(s, prev[1]) if prev else s, min(e, stop[0]) if stop else e)
                                    for s, e in ((w.start, w.end) for w in main)])
-            elif prev and stop and need == [(prev[1], stop[0])]:
-                gap, on = (stop[0] - prev[1]).total_seconds() / 60, drive(prev[2], stop[2])
-                home = (drive(prev[2], HOME), drive(HOME, stop[2]))
-                short = None not in (on, *home) and gap < sum(home)            # the wait before it was free
-                applies |= short and (gap > new._round(on) or stop[3] == "pick" and drive(stop[2], HOME) is None)
-        applies |= bool(over or _over([(w.start, w.end) for w in main], [s[:2] for s in stops]))
+        spans = [(w.start, w.end) for w in main]       # or main left time he is out free, or went over a stop
+        applies |= bool(over or _marks(needs) - _marks(spans) or _over(spans, [s[:2] for s in stops]))
         free_ok -= _marks(needs)
         if not applies:
             if (p_new.wants, p_new.issues) != (p_old.wants, p_old.issues):

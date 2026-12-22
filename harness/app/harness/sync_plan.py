@@ -157,7 +157,7 @@ class _Stop:
     since: datetime | None = None   # the drive there starts at this moment exactly (0.28.9)
     cap: datetime | None = None     # the drive back ends no later than this: something at home, or the next stop, begins
     split: bool = False             # the gap after it goes by home for something there: its way home is drawn alone
-    rest: list[tuple[str, str, datetime, datetime]] = field(default_factory=list)   # (role, leg): driving left past cap or floor
+    rest: list[tuple[str, str, datetime, datetime]] = field(default_factory=list)   # what a cut drive still needs
 
     def sort_key(self):
         return (self.start, _ORDER[self.kind], self.end, self.src.key)

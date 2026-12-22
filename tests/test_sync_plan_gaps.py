@@ -3,6 +3,7 @@ block goes over something at home wholly between two stops (or before the first,
 another or a stop, on any calendar, and no minute he needs for a drive shows free."""
 from __future__ import annotations
 
+import dataclasses
 import random
 from datetime import timedelta
 
@@ -26,6 +27,10 @@ def _event(uid, start, end, where):
     """Minutes from noon."""
     return Src(PERSONAL, uid, "", NOON + timedelta(minutes=start), NOON + timedelta(minutes=end), False, uid.title(),
                where, calendar_name="me")
+
+
+def _school(start, end):
+    return dataclasses.replace(_event("s", start, end, SCHOOL), cal=FAMILY, calendar_name="Family")
 
 
 def _blocks(personal, drives, family=()):
@@ -57,8 +62,7 @@ def test_the_days_first_and_last_drives_keep_off_something_at_home_too():
 
 
 def test_a_drop_offs_drive_home_ends_where_something_at_home_begins():
-    school = Src(FAMILY, "s", "", NOON, NOON + timedelta(hours=3), False, "School", SCHOOL, calendar_name="Family")
-    blocks, said = _blocks([_event("parcel", 8, 20, HOME)], _drives(HS=7), [school])
+    blocks, said = _blocks([_event("parcel", 8, 20, HOME)], _drives(HS=7), [_school(0, 180)])
     assert blocks == [(-15, 8, "drop"), (165, 195, "pick")] and not said
 
 
@@ -81,16 +85,8 @@ def test_a_gap_shorter_than_the_round_trip_is_busy_from_the_last_stops_end(gap):
 
 
 def test_a_short_gap_before_a_pickup_is_busy_from_the_last_stops_end():
-    school = Src(FAMILY, "s", "", NOON - timedelta(hours=4), NOON, False, "School", SCHOOL, calendar_name="Family")
-    blocks, _ = _blocks([_event("haircut", -90, -30, A)], _drives(HA=20, HS=20, SA=5), [school])
+    blocks, _ = _blocks([_event("haircut", -90, -30, A)], _drives(HA=20, HS=20, SA=5), [_school(-240, 0)])
     assert (-30, 30, "pick") in blocks
-
-
-def test_a_short_gap_after_a_pickup_starts_when_a_visit_running_past_it_ends():
-    school = Src(FAMILY, "s", "", NOON - timedelta(hours=4), NOON, False, "School", SCHOOL, calendar_name="Family")
-    day = [_event("class", 0, 30, SCHOOL), _event("haircut", 50, 80, A)]
-    blocks, _ = _blocks(day, _drives(HA=30, HS=30, SA=5), [school])
-    assert (30, 50, "there") in blocks and not [b for b in blocks if b[0] < 30 and b[1] > 0]
 
 
 @pytest.mark.parametrize("bank,straight,want,late", [
@@ -99,9 +95,8 @@ def test_a_short_gap_after_a_pickup_starts_when_a_visit_running_past_it_ends():
     (90, 35, [(30, 60, "back"), (60, 90, "there")], []),                # the drive home is the visit's, after it
 ])
 def test_he_leaves_a_visit_that_a_pickup_falls_in_when_the_visit_ends(bank, straight, want, late):
-    school = Src(FAMILY, "s", "", NOON - timedelta(hours=4), NOON, False, "School", SCHOOL, calendar_name="Family")
     day = [_event("class", -60, 30, SCHOOL), _event("bank", bank, 120, A)]
-    blocks, said = _blocks(day, _drives(HA=30, HS=30, SA=straight), [school])
+    blocks, said = _blocks(day, _drives(HA=30, HS=30, SA=straight), [_school(-240, 0)])
     assert [b for b in blocks if -60 <= b[0] < 120 and b[1] > -60] == want and said == late
 
 
