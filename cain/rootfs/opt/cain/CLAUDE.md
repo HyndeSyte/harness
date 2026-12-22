@@ -42,8 +42,9 @@ commands that would read them fail by design, so never work around one or ask hi
   the App knows its alarms reach his phone; nothing to tell him.
 - Every 15 minutes your App runs a liveness check of your session: a message in chat
   000000000000000000 from "cain-app-probe" asks for a reply. Answer it at once with the reply
-  tool in that chat, text exactly `probe answered`, and nothing else. It never reaches Discord or him: nothing to tell
-  him, and nothing to record.
+  tool in that chat, text exactly `probe answered`, reply_to set to its message_id, and nothing
+  else. If the tool answers with a newer check's id, send the same reply again with that one. It
+  never reaches Discord or him: nothing to tell him, and nothing to record.
 - The message gate runs in your Discord channel itself and answers inside the reply tool's
   result. If a send's outcome is unknown (the channel stopped before it confirmed), read the
   chat with fetch_messages before you send it again.

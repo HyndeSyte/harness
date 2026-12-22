@@ -8,7 +8,7 @@
 //     typed input went into his session since the last check-in over an hour old. These show his
 //     parts are running, not that he answers you: they can say alive while messages are lost;
 //   - the hourly liveness check of his session: a fixed line handed to his session by root's
-//     broker, which he must answer with the fixed reply through the reply tool. It shows his
+//     broker, which he must answer with the fixed reply, naming that check, through the reply tool. It shows his
 //     session takes a turn, not that your messages reach him. A real round trip is a later item.
 //   - repeated early exits of his session: every start is kept in /data with how the run before it
 //     ended. More than 3 early exits (an unasked end within 5 minutes of the run's start) in 30
@@ -80,7 +80,18 @@ export const CHECKIN_SLOTS = ["0710", "1230", "1730"];
 // broker answers a reply to it itself and never sends it on, to Discord or to the gate.
 export const PROBE_CHAT = "000000000000000000";
 export const PROBE_REPLY = "probe answered";
-export const PROBE_LINE = `The liveness check from your App, not from Dane: answer at once with the reply tool, chat_id ${PROBE_CHAT}, text exactly "${PROBE_REPLY}", and nothing else. Nothing to tell him.`;
+export const PROBE_LINE = `The liveness check from your App, not from Dane: answer at once with the reply tool, chat_id ${PROBE_CHAT}, text exactly "${PROBE_REPLY}", reply_to set to this message's message_id, and nothing else. Nothing to tell him.`;
+// Each check is named by the time of its ask (the ask file's first field, in seconds), padded to a message id no
+// Discord message has. The answer names its check, so a late answer to an older check never counts for a newer one.
+export const checkId = (ask: number): string => String(ask).padStart(17, "0");
+const firstTwo = (file: string | null) => (file ?? "").trim().split(/\s+/).slice(0, 2).map((x) => (/^\d{1,12}$/.test(x) ? Number(x) : 0));
+export function askTime(file: string | null): number | null { return firstTwo(file)[0] || null; }
+// The broker's answered mark: "<time of the ask> <time of the answer>". probe/keeper.ts reads the first field alone.
+export const answerMark = (ask: number, at: number): string => `${ask} ${at}\n`;
+export function readAnswer(file: string | null): { ask: number; at: number } | null {
+  const [ask, at] = firstTwo(file);
+  return ask ? { ask, at: at || ask } : null;
+}
 
 export type Layer = "plugin" | "tmux" | "gateway" | "input";
 export const LAYER_WORDS: Record<Layer, string> = {
@@ -161,11 +172,19 @@ export function lastSlot(now: number, tz: string, grace = INPUT_GRACE_S): number
 // when the judgement last (re)started (a restart, a failed layer, the App's own stop).
 export interface Hourly { asked?: number; answered?: number; timedOut?: number; deferred?: number; busy?: number; turnTold?: number; tx?: string; grew?: number; since?: number }
 export type HourlyState = "none" | "waiting" | "answered" | "timeout";
+// Was the made-up check answered? The one place that says so: when he answered the check h waits on (or one asked
+// after it), from what the probe kept or, given the broker's answered mark, from that; else null.
+export function checkAnswered(h: Hourly, mark: string | null = null): number | null {
+  if (!h.asked) return null;
+  if (h.answered && h.answered >= h.asked) return h.answered;
+  const a = readAnswer(mark);
+  return a && a.ask >= h.asked ? Math.max(a.at, h.asked) : null;
+}
 // working: his screen is at work on a turn now. A long turn isn't a missed answer: the window
 // stretches while the screen is at work, up to WORK_MAX_S more.
 export function hourlyState(h: Hourly, now: number, working = false): HourlyState {
   if (!h.asked) return "none";
-  if (h.answered && h.answered >= h.asked) return "answered";
+  if (checkAnswered(h) !== null) return "answered";
   const age = now - h.asked;
   if (age < ANSWER_S) return "waiting";
   if (working && age < ANSWER_S + WORK_MAX_S) return "waiting";
@@ -487,7 +506,7 @@ export function stopJudge(st: Stuck, f: StopFacts): {
     // that end (after the replacement run started, once one did; after the take, once it was abandoned):
     // root's own fact. An answer from the old run between the take and its end never counts.
     const from = s.at === undefined ? undefined : Math.max(s.at, s.restarted ?? s.ended ?? s.taken ?? 0);
-    if (!pending && h.asked !== undefined && from !== undefined && h.asked > from && h.answered !== undefined && h.answered >= h.asked) {
+    if (!pending && h.asked !== undefined && from !== undefined && h.asked > from && checkAnswered(h) !== null) {
       const keep: Stuck = { ...across(s), ...(sig ? { sig } : {}) };
       if (told) return { st: keep, clear: true, told: true };
       // Back by himself before any fresh start, or after a take that was abandoned (round 2, E): no fresh
@@ -541,7 +560,7 @@ export function stopJudge(st: Stuck, f: StopFacts): {
   }
   const keep: Stuck = { ...across(st), ...(sig ? { sig } : {}) };
   if (!f.judge) return { st: keep };
-  const open = h.asked !== undefined && h.asked >= (f.since ?? 0) && !(h.answered !== undefined && h.answered >= h.asked);
+  const open = h.asked !== undefined && h.asked >= (f.since ?? 0) && checkAnswered(h) === null;
   const late = open && !f.excused && f.now - h.asked! >= ANSWER_S - SLACK_S;
   const quiet = f.alive !== undefined ? f.now - f.alive : 0;
   if (late || quiet >= HOLD_MAX_S - SLACK_S) {
@@ -565,7 +584,7 @@ export function stopJudge(st: Stuck, f: StopFacts): {
 // An ask still open from before his session's current run started went to a session that is gone:
 // asked again, not judged, so a restart neither raises nor clears.
 export function askStale(h: Hourly, runAt: number | null): boolean {
-  return h.asked !== undefined && runAt !== null && runAt > h.asked && !(h.answered !== undefined && h.answered >= h.asked);
+  return h.asked !== undefined && runAt !== null && runAt > h.asked && checkAnswered(h) === null;
 }
 
 // -- starts of his session, and of the App's container -----------------------------------------------

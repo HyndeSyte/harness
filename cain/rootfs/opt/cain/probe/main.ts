@@ -60,7 +60,7 @@ import { dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
 import {
-  afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
+  afterStart, alarmFor, askDue, bootKind, checkAnswered, readAnswer, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
   parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
@@ -294,8 +294,8 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   // The fresh lock's flock, loadable (round 3, 3): told once when it isn't.
   flockCheck(d.notice);
   const h: Hourly = json<Hourly>(p.hourly) ?? {};
-  const ans = num(p.answered);
-  if (ans && h.asked && ans >= h.asked && !(h.answered && h.answered >= h.asked)) h.answered = ans;
+  const takeAnswer = () => { h.answered = checkAnswered(h, text(p.answered)) ?? h.answered; };
+  takeAnswer();
   const own = d.mode === "own";
   const facts: Facts = {
     now, plugin: d.plugin(), tmux: d.tmux(), gateway: gatewayState(p),
@@ -338,8 +338,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   // after an abandoned take clears quietly instead of the tell.
   if (j.tell?.kind === "frozen-nostart" && st.fresh !== undefined) {
     d.between?.();
-    const ans2 = num(p.answered);
-    if (ans2 && h.asked && ans2 >= h.asked && !(h.answered && h.answered >= h.asked)) h.answered = ans2;
+    takeAnswer();
     j = judge();
   }
   const tellStop = (kind: string, cause: string, keep: Stuck): boolean => {
@@ -665,7 +664,7 @@ function takeOnce(p: Paths, now: number, mem: string, mode: string, io: TakeIO, 
   const st = readStuck(p);
   if (st.raised !== "frozen" || st.told !== false || st.freshRun !== run || st.freshPass !== pass) return aside("no quiet stop asks for it");
   const h = json<Hourly>(p.hourly) ?? {};
-  if (Math.max(num(p.answered) ?? 0, h.answered ?? 0) >= t) return aside("he answered since");
+  if (Math.max(readAnswer(text(p.answered))?.at ?? 0, h.answered ?? 0) >= t) return aside("he answered since");
   // His transcript and his screen, live: anything moving or waiting on him declines the take.
   const live = (n: number): string | null => {
     const tx = io.transcript();
@@ -691,7 +690,7 @@ function takeOnce(p: Paths, now: number, mem: string, mode: string, io: TakeIO, 
     const now2 = readStuck(p);
     if (now2.raised !== "frozen" || now2.told !== false || now2.freshRun !== run || now2.freshPass !== pass || now2.fresh !== t) return aside("no quiet stop asks for it now");
     const h2 = json<Hourly>(p.hourly) ?? {};
-    if (Math.max(num(p.answered) ?? 0, h2.answered ?? 0) >= t) return aside("he answered since");
+    if (Math.max(readAnswer(text(p.answered))?.at ?? 0, h2.answered ?? 0) >= t) return aside("he answered since");
     if ((h2.grew ?? 0) > t) return aside("his transcript moved since");
     const why2 = live(n);
     if (why2) return aside(why2);
