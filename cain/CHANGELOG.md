@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.2
+
+- The privacy check before an outside review no longer slows down on a very long unbroken text. It looked for an email address in a way that took seconds on 50,000 characters; it now takes a few milliseconds and finds the same addresses. This also ends the check that failed by timing alone and held up other changes.
+
 ## 0.35.1
 
 - Fewer taps lost to an update. While Cain restarts for an update (a few minutes), the buttons on his open cards show greyed out. Once he is back they come back by themselves, and your tap works as before. Only the buttons change: the words on a card stay as they are. This is done as far as the few seconds of a stop allow: a card Discord is too slow to grey in time stays as it was.
