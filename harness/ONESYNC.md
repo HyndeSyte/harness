@@ -177,7 +177,8 @@ Rules:
    - Two runs at different places with less time between them than the drive (`_one_run_at_a_time`): the
      first stays; the later one gives no block, is no stop, and raises `Issue(kind=run_off)`, due at once:
      the engine sends him one message naming the run left off and why (`_run_off_lines`), never the same one
-     twice. Taking the first off by hand gives him the later one.
+     twice, nor again for a later week's alike (`sync_plan.standing`: only the date differs). Taking the
+     first off by hand gives him the later one.
 5. **Drives** for his own in-person Personal events and for `attend` events:
    - "Busy (drive there)" and "Busy (drive back)".
    - Origin and return: home, or the neighbouring event's place when the gap is shorter than a
@@ -203,7 +204,8 @@ Rules:
    - With one drive home not known, a known one longer than the gap is `Issue(kind=impossible)`, unless
      he can go straight on: then that is the block.
    - An unresolved place gives no block and raises `Issue(kind=unplaced)`.
-6. **Trips:** days inside a trip (from family_copy's stays) get no school runs and no local drives.
+6. **Trips:** days inside a trip (from family_copy's stays) get no school runs, no local drives and no kids
+   or "maybe busy" block: he isn't there. A block for a Family event he goes to stays.
 7. **Unclassified:** a timed Family event in work hours with class `""` gives a provisional kids
    block, titled "Maybe busy (family)", and raises `Issue(kind=unclassified)`.
    An event he asked for on both calendars (0.28.3) is planned from each: nothing the App keeps says the two
@@ -323,8 +325,10 @@ Rules:
   - a write unconfirmed
   - an adoption conflict
 
-  Past its due time he gets one line, and one line when it clears, through the same notice path
-  `family_gmail._problem` uses. No cards.
+  Past its due time he gets one line, through the same notice path `family_gmail._problem` uses. No cards.
+  What else has been wrong for ten minutes by then goes in the same line, so a lost network is one line. One
+  line more says it works again, once nothing is wrong. Between 10 PM and 7 AM nothing is said: a line waits
+  for the morning, and what is over by then is never said.
 - **Status:** `status_line()` for the Ingress page, and a `/health` field.
 
 ## Options (`config.yaml`)

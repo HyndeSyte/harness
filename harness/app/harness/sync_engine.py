@@ -42,6 +42,9 @@ AHEAD = timedelta(days=family_copy.AHEAD_DAYS)
 READ_DUE = {FAMILY: timedelta(minutes=15), PERSONAL: timedelta(minutes=45)}
 WRITE_DUE = timedelta(hours=1)
 BLIND_DUE = timedelta(hours=2)        # a calendar with an event tied to no blocks, before a health item
+TOLD = ("read", "write")              # the health items he is told of, and told when they are over
+SAME_NEWS = timedelta(minutes=10)     # one open this long goes in the line of another that is due
+QUIET = (time(22, 0), time(7, 0))     # his night: a line about any of these waits for the morning
 # Guards.
 MAX_DELETES = 10                       # more removals than this in one cycle, and over a third of what it owns,
 DELETE_SHARE = 1 / 3                   # wait for a full read to agree (a bad read can't empty a calendar)
@@ -55,7 +58,7 @@ SHADOW_REPORT = "sync_shadow"          # what shadow mode would have done at its
 ROLLED_BUILD = "sync_rolled_build"     # the build that rolled back: a new build starts over in shadow
 NIGHTLY = "sync_full_day"              # the local day the nightly full read last ran
 FAILS = "sync_fails"                   # [iso times] of failed or conflicting writes in the first day
-RUN_OFF_SAID = "sync_run_off_said"     # {message: when}: the school runs left off he was told about
+RUN_OFF_SAID = "sync_run_off_said"     # {sync_plan.standing(message): when last left off}: the runs he was told of
 TOLD_ON = "sync_told_on"               # the build whose activation he was told about
 
 
@@ -551,10 +554,13 @@ class SyncEngine:
     # -- health ---------------------------------------------------------------------------------------
     def _raise_once(self, issue: Issue) -> None:
         """An engine problem: one still open keeps its first deadline, so a problem that goes on is told
-        when that passes (raising it again each cycle would move the deadline on for ever)."""
+        when that passes (raising it again each cycle would move the deadline on for ever). One that is back
+        before he was told it was over (_health_lines) is one he knows of."""
         h = self.store.health(issue.key)
         if h is None or h.cleared_at:
             self.store.raise_health(issue)
+            if h is not None and h.told_at and h.detail == issue.detail:
+                self.store.told(issue.key)
 
     def _issues(self, plan: Plan, now: datetime) -> None:
         kinds = {"unplaced", "impossible", "unclassified", RUN_OFF}
@@ -565,38 +571,52 @@ class SyncEngine:
             self.store.clear_health(key)
 
     def _health_lines(self, now: datetime) -> None:
-        """Past its deadline, one line; one more when it clears. Planner issues (a place not known yet)
-        aren't told here: Cain asks for places through the place book, and they clear on their own. The one
-        planner issue he is told of is a school run left off (_run_off_lines)."""
+        """Past its deadline, one line, with whatever else has been wrong for a while (SAME_NEWS): a lost network
+        is one line, not one for each calendar. One more when nothing is wrong any more, never while something
+        still is. None of it at night (QUIET): what is over by morning is never said. Planner issues (a place not
+        known yet) aren't told here: Cain asks for places through the place book, and they clear on their own.
+        The one planner issue he is told of is a school run left off (_run_off_lines)."""
+        at = now.astimezone(ZoneInfo(self.tz)).time()
+        if at >= QUIET[0] or at < QUIET[1]:
+            return
         self._run_off_lines(now)
-        for h in self.store.due_untold(now):
-            if h.kind == RUN_OFF:
-                continue
-            if h.kind in ("read", "write"):
-                self.notify(h.detail)
+        due = [h for h in self.store.due_untold(now) if h.kind != RUN_OFF]
+        if any(h.kind in TOLD for h in due):
+            due += [h for h in self.store.open_health() if h.kind in TOLD and h.told_at is None and h not in due
+                    and now - datetime.fromisoformat(h.first_at) >= SAME_NEWS]
+            self.notify("\n\n".join(h.detail for h in due if h.kind in TOLD))
+        for h in due:
             self.store.told(h.key)
-        for h in self.store.cleared_told():
-            if h.kind in ("read", "write"):
-                self.notify("Calendar sync is working again.")
+        over = self.store.cleared_told()
+        if any(h.kind in TOLD for h in self.store.open_health()):
+            over = [h for h in over if h.kind not in TOLD]      # said once the last of them is over
+        if any(h.kind in TOLD for h in over):
+            self.notify("Calendar sync is working again.")
+        for h in over:
             self.store.forget_health(h.key)
 
     def _run_off_lines(self, now: datetime) -> None:
         """School runs left off because he can't do both (sync_plan._one_run_at_a_time): one message for all that
         are new. Only while this keeps his calendar (in shadow nothing is on it yet). Each is said once in its
-        words, kept for 30 days, so one that clears and comes back (a drive time that failed to look up, a
-        restart) isn't said again, and one whose times changed is."""
+        words but for the date (sync_plan.standing), kept until 30 days after it was last left off, so the same
+        run a week later, or one that clears and comes back (a drive time that failed to look up, a restart),
+        isn't said again, and one whose times changed is."""
         if self.store.mode() != ACTIVE:
             return
         new = [h for h in self.store.due_untold(now) if h.kind == RUN_OFF]
         if not new:
             return
-        said = {text: at for text, at in self._meta(RUN_OFF_SAID).items()
+        said = {sync_plan.standing(text): at for text, at in self._meta(RUN_OFF_SAID).items()
                 if now - datetime.fromisoformat(at) < timedelta(days=30)}
-        texts = [h.detail for h in new if h.detail not in said]
+        texts = {}
+        for h in new:
+            if sync_plan.standing(h.detail) not in said:
+                texts.setdefault(sync_plan.standing(h.detail), h.detail)
         if texts:
             # Titles come from a shared calendar: made safe as everywhere else he sees one.
-            self.notify("\n\n".join(render.family_text(render.defang(render.no_dashes(t))) for t in texts))
-        said.update({t: iso(now) for t in texts})
+            self.notify("\n\n".join(render.family_text(render.defang(render.no_dashes(t))) for t in texts.values())
+                        + "\n\nIn later weeks I'll leave the same runs off, and only tell you if something changes.")
+        said.update({sync_plan.standing(h.detail): iso(now) for h in new})
         with self.ledger.tx() as db:
             self.ledger.set_meta(RUN_OFF_SAID, json.dumps(said), db)
             for h in new:

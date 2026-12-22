@@ -173,7 +173,7 @@ def plan(world: World, *, drive: Callable[[str, str], float | None],
     issues = _Issues(out, world.now, zone)
 
     trip_days = _copies(out, personal, cfg, zone, world.kept)
-    _family_blocks(out, issues, family, world.classes, cfg, zone)
+    _family_blocks(out, issues, family, world.classes, cfg, zone, trip_days)
     at_home: dict[date, list[tuple[datetime, datetime, Src]]] = {}
     stops = _stops(issues, personal, family, world, zone, trip_days, place, at_home)
     busy = _busy(personal, family, world.classes, stops)
@@ -234,7 +234,7 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
 # -- rules 2, 3 and 7: blocks for Family events --------------------------------------------------
 
 def _family_blocks(out: Plan, issues: "_Issues", family: list[Src], classes: dict[str, str], cfg: Cfg,
-                   zone: ZoneInfo) -> None:
+                   zone: ZoneInfo, trip_days: set[date]) -> None:
     for src in family:
         if not _timed(src):
             continue
@@ -246,7 +246,7 @@ def _family_blocks(out: Plan, issues: "_Issues", family: list[Src], classes: dic
                                   _utc(src.end, zone), False, src.key, day)
         elif cls in (CLS_KIDS, CLS_UNKNOWN):
             span = _work_overlap(src, cfg, zone)
-            if span is None:
+            if span is None or _local(src.start, zone).date() in trip_days:     # away: he can't be watching them
                 continue
             role, title = (KIDS, KIDS_TITLE) if cls == CLS_KIDS else (MAYBE, MAYBE_TITLE)
             key = want_key(role, src.key)
@@ -704,3 +704,9 @@ def _minutes_between(gap: float) -> str:
         return "is no time between"
     n = math.floor(gap)
     return f"{'is' if n == 1 else 'are'} {n} minute{'' if n == 1 else 's'} between"
+
+
+def standing(detail: str) -> str:
+    """A left-off run's words (_Issues.run_off) without the date, its weekday kept: the same for the same choice
+    in a later week, and other words once a time, a drive or a school in it changes."""
+    return re.sub(r" on ([A-Z][a-z]{2}) [A-Z][a-z]{2} \d{1,2} at ", r" on \1 at ", detail)

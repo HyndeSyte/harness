@@ -44,7 +44,7 @@ from zoneinfo import ZoneInfo
 
 from . import caldav, ical
 from .ledger import iso
-from .sync_model import COPY, FAMILY, KIDS, PERSONAL, Issue, Src
+from .sync_model import COPY, FAMILY, KIDS, PERSONAL, TRIP, Issue, Src
 from .sync_write import caldav_block
 
 log = logging.getLogger("harness.sync.proof")
@@ -152,7 +152,9 @@ class Proof:
         day = now.astimezone(zone).date() + timedelta(days=1)
         cfg = self.engine._cfg()
         work = day
-        while work.weekday() not in cfg.work_days:
+        plan = self.engine.last_plan
+        trips = [w for w in plan.wants.values() if w.role == TRIP] if plan is not None else []
+        while work.weekday() not in cfg.work_days or any(w.start <= work < w.end for w in trips):   # no kids block then
             work += timedelta(days=1)
         slot = datetime.combine(work, cfg.work_start, zone) + timedelta(hours=1)
         with self.ledger.tx() as db:

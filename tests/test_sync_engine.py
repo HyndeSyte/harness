@@ -524,6 +524,72 @@ def test_failing_family_read_deletes_nothing_tells_once_and_says_when_it_works_a
     assert len(w.told) == 3 and store(w).health("read|family") is None
 
 
+GMAIL_DOWN = "Calendar sync couldn't read your Gmail calendar: Google couldn't be read."
+FAMILY_DOWN = "Calendar sync couldn't read the Family calendar: Family couldn't be read."
+OVER = "Calendar sync is working again."
+
+
+def lose(w, monkeypatch):
+    """Calendars in `down` can't be read. Active, with nothing said yet but that it is on."""
+    down = set()
+    for cal, name, why in ((PERSONAL, "read_personal", "Google"), (FAMILY, "read_family", "Family")):
+        def read(*a, _real=getattr(sync_engine.sync_read, name), _cal=cal, _why=why, **k):
+            if _cal in down:
+                return sync_engine.sync_read.Read(_cal, False, False, why=f"{_why} couldn't be read")
+            return _real(*a, **k)
+        monkeypatch.setattr(sync_engine.sync_read, name, read)
+    classify(w, monkeypatch, {})
+    activate(w)
+    w.told.clear()
+    return down
+
+
+def test_a_lost_network_is_one_line_and_one_when_both_calendars_are_back(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    down |= {PERSONAL, FAMILY}
+    tick(w, 60, 120)
+    assert w.told == [FAMILY_DOWN + "\n\n" + GMAIL_DOWN]
+    down.clear()
+    tick(w, 60, 10)
+    assert w.told[1:] == [OVER]
+
+
+def test_working_again_is_not_said_while_one_calendar_is_still_down(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    down.add(FAMILY)
+    tick(w, 60, 20)
+    down.add(PERSONAL)                                  # a new problem, later: said on its own
+    tick(w, 60, 50)
+    assert w.told == [FAMILY_DOWN, GMAIL_DOWN]
+    down.remove(FAMILY)
+    tick(w, 60, 5)
+    down.add(FAMILY)                                    # back before he was told it was over: he knows
+    tick(w, 60, 30)
+    down.remove(FAMILY)
+    tick(w, 60, 5)
+    assert w.told == [FAMILY_DOWN, GMAIL_DOWN]
+    down.clear()
+    tick(w, 60, 5)
+    assert w.told[2:] == [OVER]
+
+
+def test_at_night_a_line_waits_for_the_morning_and_what_is_over_by_then_is_not_said(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    w.clock.t = at(TOMORROW, 22, 30)
+    down.add(FAMILY)
+    tick(w, 600, 12)
+    assert store(w).due_untold(w.clock())
+    down.clear()
+    tick(w, 600, 3)
+    assert w.told == [] and store(w).health("read|family") is None
+    down.add(FAMILY)
+    while w.clock() < at(TOMORROW + timedelta(days=1), 6, 50):
+        tick(w, 600)
+    assert w.told == []
+    tick(w, 600, 2)
+    assert w.told == [FAMILY_DOWN]
+
+
 # -- 6. many removals at once ---------------------------------------------------------------------------
 
 def test_many_sources_gone_in_one_delta_wait_for_a_full_read(w, monkeypatch):
@@ -786,6 +852,34 @@ def test_a_trip_over_a_day_with_no_copy_adds_none(w, monkeypatch):
     activate(w)
     assert copies(w.ic, "Dane - Dentist") == {}
     assert [v[0] for v in copies(w.ic).values()] == ["Dane - away"]
+
+
+def test_a_trip_added_later_takes_off_the_kids_block_already_there(w, monkeypatch):
+    classify(w, monkeypatch, {"Haircut": "kids"})
+    for d in (0, 3):
+        day = TOMORROW + timedelta(days=d)
+        w.ic.seed(FAMILY_PATH + f"cut{d}.ics", fam_ics(f"cut{d}", "Haircut", at(day, 13), at(day, 14)))
+    activate(w)
+
+    def kids():
+        return sorted(e["start"]["dateTime"][:10] for e in w.g.ours().values()
+                      if e["extendedProperties"]["private"]["sync_key"].startswith("kids|"))
+    assert kids() == ["2026-12-11", "2026-12-14"]
+    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW, TOMORROW + timedelta(days=2)))
+    settle(w)
+    assert kids() == ["2026-12-14"]
+    w.g.cancel("stay1")                                 # the trip is off: he has them again
+    settle(w)
+    assert kids() == ["2026-12-11", "2026-12-14"]
+
+
+def test_the_self_test_asks_for_its_kids_block_on_a_day_he_is_home(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW + timedelta(days=3), TOMORROW + timedelta(days=4)))
+    w.clock.t = at(TOMORROW, 12)                        # Friday: the next work days, Monday and Tuesday, are away
+    tick(w)
+    slot = json.loads(w.ledger.get_meta(sync_proof.STATE))["work"]
+    assert datetime.fromisoformat(slot) == at(TOMORROW + timedelta(days=5), 9)
 
 
 def test_take_over_keeps_an_old_copiers_copy_inside_a_trip(w, monkeypatch):

@@ -5,11 +5,13 @@ Google of test_sync_engine.py), the real classes (sync_classes.py, from judgment
 nothing here stands in for its answer), the real planner and the real writers. Family events are written exactly
 as the App writes them: an asked-for add by ics_edit.build under calendar_change's "hm-" uid, a copy by caldav's
 builders. No network. All names and addresses are invented."""
+import json
 from datetime import date, datetime, timedelta
 
 from harness import caldav, ical, ics_edit, meaning, sync_plan
 from harness import sync_store as ss
 from harness.sync_model import FAMILY, PERSONAL
+from harness.sync_engine import RUN_OFF_SAID
 from fake_caldav import FAMILY_PATH
 from test_sync_engine import START, TOMORROW, TZ, activate, at, settle, store, timed, w  # noqa: F401
 
@@ -190,6 +192,37 @@ def test_a_school_run_he_cant_do_both_of_is_said_once(w):
     settle(w, 20)
     assert [b[:2] for b in blocks(w) if b[0] == DROP] == [(DROP, at(day(15), 8, 20))]
     assert [t for t in w.told if "school run" in t] == notices
+
+
+def test_a_run_left_off_every_week_is_said_once_until_it_changes(w):
+    """Two schools too close together on Tuesdays and Thursdays. Said in the first week, and not at midnight when
+    a new week comes into view, nor that morning, nor for weeks. A new time is said, in the morning."""
+    wire(w)
+    other = "hm-" + "6d" * 16
+    for uid, title, start in ((SCHOOL_UID, "Maple Room", 30), (other, "Oak Room", 35)):
+        judged(w, asked(w, uid, title, at(day(1), 8, start), at(day(1), 15 + (uid == other)),
+                        SCHOOL if uid == SCHOOL_UID else CLINIC, rule="FREQ=WEEKLY;BYDAY=TU,TH"), "transport")
+    activate(w)
+    [first] = [t for t in w.told if "school run" in t]
+    assert first.count("I left one school run off") == 2
+    assert "on Tue Dec 15 at 8:35 AM" in first and "on Thu Dec 17 at 8:35 AM" in first
+    assert first.endswith("In later weeks I'll leave the same runs off, and only tell you if something changes.")
+    # What the version before kept, the whole message with its date, counts as said too.
+    w.ledger.set_meta(RUN_OFF_SAID, json.dumps({t: w.clock().isoformat() for t in first.split("\n\n")[:2]}))
+    for d in (14, 21, 28):
+        w.clock.t = at(day(d), 0, 5)
+        settle(w, 10)
+        w.clock.t = at(day(d), 7, 5)
+        settle(w, 10)
+    assert [t for t in w.told if "school run" in t] == [first]
+    judged(w, asked(w, "hm-" + "7e" * 16, "Elm Room", at(day(31), 8, 36), at(day(31), 17), CLINIC), "transport")
+    w.clock.t = at(day(28), 23)
+    settle(w, 10)
+    assert [t for t in w.told if "school run" in t] == [first]
+    w.clock.t = at(day(29), 7, 5)
+    settle(w, 10)
+    [_, new] = [t for t in w.told if "school run" in t]
+    assert new.count("I left one school run off") == 1 and "Elm Room on Thu Dec 31 at 8:36 AM" in new
 
 
 def test_a_drop_off_block_from_before_the_update_gets_the_drive_home_in_place(w, monkeypatch):

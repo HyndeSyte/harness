@@ -127,10 +127,19 @@ def test_trip_is_one_block_and_quiets_copies_school_runs_and_drives():
     assert trip.title.startswith("Dane - Denver (out Mon 7:00 AM UA 123")
     assert k(COPY, doctor) not in p.wants                        # quiet: the trip says he's away
     assert k(COPY, FLIGHT) not in p.wants
-    assert not [w for w in p.wants.values() if w.source in (doctor.key, school.key)]
-    assert k(KIDS, kids) in p.wants                              # she's still out
+    assert not [w for w in p.wants.values() if w.source in (doctor.key, school.key, kids.key)]
     assert k(DRIVE_THERE, after, "there") in p.wants
     assert not p.issues
+
+
+def test_a_day_away_gives_no_block_for_the_children_and_the_days_around_it_do():
+    out = [fam(f"k{d}", "Haircut", at(d, 13), at(d, 14)) for d in (11, 14, 16, 17)]     # the trip: the 14th to the 16th
+    for cls, role in (("kids", KIDS), ("", MAYBE)):
+        p = run([STAY], out, {e.key: cls for e in out}, now=at(10, 9))
+        assert {w.day for w in p.wants.values() if w.role == role} == {"2026-12-11", "2026-12-17"}
+        assert len(p.issues) == (2 if role == MAYBE else 0)       # and none waits to be sorted for the days away
+    show = fam("sh", "Recital", at(15, 13), at(15, 14))           # one he goes to: his answer stands
+    assert k(ATTEND, show) in run([STAY], [show], {show.key: "attend"}).wants
 
 
 def test_a_copy_inside_a_trip_already_on_family_is_followed_and_one_not_there_is_never_added():
