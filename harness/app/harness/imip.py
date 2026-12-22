@@ -301,16 +301,21 @@ def _done(inv: Invite, name: str, tz: str) -> str:
             "updated the invitation.")
 
 
+def _which(address: str, event: dict) -> dict:
+    return {"cal": address, "id": event.get("id"), "etag": event.get("etag")}
+
+
 def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: bool, *, sent: dict | None = None,
           mark: Callable[[dict], None] = lambda sent: None) -> tuple[str, str]:
     """(outcome, a line for him). Outcome: "done", "skipped" (the update doesn't qualify; nothing written), "shown"
     (below) or "unknown" (his calendar couldn't be read, or gave no clear yes: to be tried again). authenticated is
     sender()'s third value: an email Gmail doesn't vouch for is turned down before his calendar is even read.
 
-    mark saves {"etag", "name"} of the event just before the first write, which doesn't go if that raises. sent is
-    what it saved, for an update tried before; {} for one kept by a release that saved nothing. Such an update is
-    written again only while the event still has that etag: then nothing landed and nobody touched it. With any other
-    etag, or the event gone, what happened isn't known, so nothing is written and he is told what his calendar shows.
+    mark saves the event (_which: its calendar, id and etag) and its name just before the first write, which doesn't go
+    if that raises. sent is what it saved, for an update tried before; one with no etag (kept by a release that saved
+    nothing, or past its time) is never written. Any other is written again only to that very event at that etag: then
+    nothing landed and nobody touched it. Otherwise what happened isn't known, so nothing is written and he is told
+    what his calendar shows.
     A guest's reply changes the etag too: he is then told once of an update that could have gone."""
     why = _sender(inv, frm, authenticated)
     if why:
@@ -321,13 +326,16 @@ def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: b
         return "unknown", ""
     found = [e for e in found if e.get("status") != "cancelled"]
     event = found[0] if found else None
-    if sent is not None and not (len(found) == 1 and sent.get("etag") and event.get("etag") == sent["etag"]):
-        if not sent.get("etag") and event is not None and _organizer(event) != frm:
+    if sent is not None and not (sent.get("etag") and len(found) == 1
+                                 and all(sent.get(k) == v for k, v in _which(address, event).items())):
+        if not sent.get("etag") and found and not any(_organizer(e) == frm for e in found):
             return "skipped", ""                   # never checked by the release that kept it
         name = sent.get("name") or inv.summary or "an event"
         told = f"“{name}” was cancelled by its organizer." if inv.method == "CANCEL" else \
             f"Its organizer's update puts {_at(inv.summary or name, inv.start, inv.location, tz)}."
-        return "shown", f"{told} {shown(event, tz)}"
+        now = shown(event, tz) if len(found) < 2 else \
+            "Your Gmail calendar shows more than one event for it now. I'm leaving them as they are."
+        return "shown", f"{told} {now}"
     why = "more than one event has its id" if len(found) > 1 else check(inv, frm, event, authenticated)
     if why:
         log.info("invitation update for one event not applied: %s", why)
@@ -336,7 +344,7 @@ def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: b
         return "unknown", ""                       # nothing to guard the write with
     name = (event.get("summary") or inv.summary or "an event").strip()
     if sent is None:
-        mark({"etag": event["etag"], "name": name})
+        mark({**_which(address, event), "name": name})
     if inv.method == "CANCEL":
         out = google.drop(address, event["id"], event["etag"])
     else:

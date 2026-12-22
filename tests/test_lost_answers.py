@@ -100,6 +100,11 @@ NEW = {"summary": "Practice", "location": "Field 2", "start": {"dateTime": "2026
        "end": {"dateTime": "2026-11-20T17:00:00-06:00"}}
 
 
+def keep(rig, kept):
+    with rig.ledger.tx() as db:
+        rig.ledger.set_meta(mail_dates.INVITE_RETRY, json.dumps([kept]), db)
+
+
 def lost(rig, how):
     """The first try, with no clear yes: it landed and the answer was lost, or it never landed."""
     if how == "landed":
@@ -166,14 +171,66 @@ def test_one_kept_by_an_earlier_release_is_never_written(mail, raw, organizer):
     mail.client.by_ical_uid = monkey
     [kept] = json.loads(mail.ledger.get_meta(mail_dates.INVITE_RETRY))
     del kept["sent"]                                                     # it saved nothing about the try
-    with mail.ledger.tx() as db:
-        mail.ledger.set_meta(mail_dates.INVITE_RETRY, json.dumps([kept]), db)
+    keep(mail, kept)
     event(mail)["organizer"] = {"email": organizer}
     left = dict(event(mail))
     read(mail)
     read(mail)
     assert event(mail) == left and mail.google.wrote() == []
     assert ["shows “Practice” on Thu Nov 19" in x for x in replies(mail)] == [True] * (organizer == ORG)
+
+
+@pytest.mark.parametrize("raw", [invite(), invite("CANCEL")])
+@pytest.mark.parametrize("other", ["event", "calendar"])
+def test_another_event_or_calendar_at_the_same_version_is_never_written(mail, raw, other):
+    start(mail, {1: raw})
+    lost(mail, 500)
+    if other == "event":                                                 # taken off, and put in again
+        mail.google.events["practice9"] = {**mail.google.events.pop("practice1"), "id": "practice9"}
+    else:
+        [kept] = json.loads(mail.ledger.get_meta(mail_dates.INVITE_RETRY))
+        keep(mail, {**kept, "sent": {**kept["sent"], "cal": "other@example.com"}})
+    left = json.dumps(mail.google.events)
+    read(mail)
+    read(mail)
+    assert json.dumps(mail.google.events) == left and len(mail.google.wrote()) == 1
+    assert len(replies(mail)) == 1 and "shows “Practice” on Thu Nov 19" in replies(mail)[0]
+
+
+@pytest.mark.parametrize("raw", [invite(), invite("CANCEL")])
+def test_two_events_after_a_lost_answer_are_both_left_and_neither_is_named(mail, raw):
+    start(mail, {1: raw})
+    lost(mail, "drop")
+    practice(mail, "practice2")
+    read(mail)
+    read(mail)
+    assert len(mail.google.wrote()) == 1 and event(mail)["status"] == event(mail, "practice2")["status"] == "confirmed"
+    assert len(replies(mail)) == 1 and "shows more than one event for it now" in replies(mail)[0]
+
+
+@pytest.mark.parametrize("raw", [invite(), invite("CANCEL")])
+def test_one_past_its_day_of_tries_is_only_looked_at(mail, raw):
+    start(mail, {1: raw})
+    lost(mail, 500)
+    mail.advance(days=2)                                                 # Google down, or the App off, all that time
+    read(mail)
+    read(mail)
+    assert len(mail.google.wrote()) == 1 and event(mail)["status"] == "confirmed"
+    assert len(replies(mail)) == 1 and "shows “Practice” on Thu Nov 19" in replies(mail)[0]
+
+
+@pytest.mark.parametrize("earlier, words", [(True, "checked on"), (False, "applied to")])
+def test_one_never_known_to_be_sent_isnt_called_unconfirmed(mail, monkeypatch, earlier, words):
+    start(mail, {1: invite()})
+    monkeypatch.setattr(mail.client, "by_ical_uid", lambda *a: None)
+    read(mail)
+    if earlier:
+        [kept] = json.loads(mail.ledger.get_meta(mail_dates.INVITE_RETRY))
+        del kept["sent"]
+        keep(mail, kept)
+    mail.advance(days=1, minutes=5)
+    read(mail)
+    assert len(replies(mail)) == 1 and f"couldn't be {words}" in replies(mail)[0]
 
 
 def test_an_event_with_no_version_is_never_written(mail):
