@@ -28,6 +28,8 @@ from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scr
 from .config import Config
 from .engines import CallOutcome, Engine, call_with_retries
 from .ledger import Ledger, iso
+from .sync_model import COPY, FAMILY, PERSONAL
+from .sync_store import SyncStore
 
 log = logging.getLogger("harness.daily")
 
@@ -146,6 +148,23 @@ def _since(ledger: Ledger) -> datetime:
     return last or (ledger.now() - timedelta(days=1))
 
 
+def _with_source(ledger: Ledger, occurrences: list) -> list:
+    """Family's events come with no id: the one sync's copies of his own ("Sam - Dentist" for
+    "Dentist") get his event's, by the sync's record of their title and times."""
+    try:
+        sources: dict[tuple, set[str]] = {}
+        for row in SyncStore(ledger).owned_in(FAMILY, live_only=True).values():
+            cal, _, rest = row.source.partition("|")
+            if row.role == COPY and cal == PERSONAL and rest:
+                sources.setdefault((row.title, row.start, row.end), set()).add(rest.rpartition("|")[0])
+        found = [sources.get((o.summary, o.start, o.end), set()) for o in occurrences]
+        return [replace(o, uid=next(iter(uids))) if len(uids) == 1 and not o.uid else o
+                for o, uids in zip(occurrences, found)]
+    except Exception as e:                # never costs him the digest
+        log.warning("digest: couldn't match Family's copies: %s", type(e).__name__)
+        return occurrences
+
+
 def _order(o):
     """All-day first, then by start. Several calendars arrive unsorted."""
     if o.all_day:
@@ -216,7 +235,7 @@ def gather(ledger: Ledger, config: Config, *, paused: bool,
             notes.append(problem)
         else:
             read += 1
-            occ += view.occurrences
+            occ += _with_source(ledger, view.occurrences)
         if view.wrong_keys:
             # Loud even while good pushes keep arriving: someone else is trying.
             notes.append(f"Family calendar: {view.wrong_keys} push(es) with the wrong key")

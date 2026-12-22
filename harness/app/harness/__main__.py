@@ -222,7 +222,8 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         inputs.GOOGLE: google.configured,
         inputs.MEANING: lambda: meaning_live.live_on(data_dir),
         inputs.MAIL_JUDGE: lambda: mail_judge_on(data_dir),      # the mail trial, while he has it on
-    }, feeds=calendar.inputs, account=google.account)
+    }, feeds=calendar.inputs, account=google.account,
+        trouble={inputs.FAMILY: inputs.AppleStatus(MapTransport(inputs.APPLE_HOSTS))})
     google.mine = family_gmail._address         # what Google says about his calendar, not another's
     store = KeeperStore(os.path.join(data_dir, "discord.json"))
     keeper = DiscordKeeper(DiscordAPI(discord_token, DiscordTransport()), store.get, store.set)

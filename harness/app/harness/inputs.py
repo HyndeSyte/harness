@@ -12,6 +12,9 @@ unlogged, and the digest named only the calendar feeds. Now:
   told at once from its second in an outage, so a stray refusal with a success after it never makes
   him replace a working password. He's told once an outage, with the fix he can do from his phone;
   a new key starts that over, its clock and counts too.
+- iCloud also refuses good passwords while Apple is in trouble, which Apple may post an hour late (Nov
+  17), so Family's refusal is told once it has lasted APPLE_WAIT outside any trouble on Apple's page.
+  A page that can't be read holds nothing back longer.
 - Anything else is told once a failure is seen six hours or more after the first: a pause, a stop
   or a clock jump alone never does it. It's looked at on the quarter hour (:00, :15, :30, :45), and
   everything due then goes in one message, with whatever else has been unreachable for an hour or
@@ -32,14 +35,15 @@ through `Seen`, and the controller writes it down on its own thread (`Watch.drai
 """
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from . import render
+from . import net, render
 from .ledger import NEEDS_HIM, Ledger, iso, told
 
 log = logging.getLogger("harness.inputs")
@@ -50,6 +54,12 @@ OK, REFUSED, WEB, DENIED, UNREACHABLE = "ok", "refused", "web", "denied", "unrea
 AFTER = timedelta(hours=6)            # anything else: told once a failure is seen this long after the first
 NAMED_AFTER = timedelta(hours=1)      # the digest names one failing this long, or failed twice
 QUARTER = 15                          # anything else is looked at on the quarter hour, in minutes
+APPLE_HOSTS = frozenset({"www.apple.com"})
+APPLE_STATUS = "https://www.apple.com/support/systemstatus/data/system_status_en_US.js"
+APPLE_SERVICES = frozenset({"Apple Account", "Apple ID", "iCloud Account & Sign In", "iCloud Calendar"})
+APPLE_WAIT = timedelta(minutes=90)
+APPLE_LOOK = timedelta(minutes=10)    # between two looks at the page
+APPLE_REASON = "Apple has had trouble with iCloud, so the password is probably fine"
 KIND = "input"                        # its outbox kind: straight out, no buttons (discord_chat.py)
 # The vault's keys and the input each is for: a new one starts what he was told over.
 KEYS = {"gmail_app_password": MAIL, "family_apple_id": FAMILY, "family_app_password": FAMILY,
@@ -161,22 +171,57 @@ class Seen:
         return out
 
 
+class AppleStatus:
+    """Until when Apple is known to have had trouble with what Family signs in to (now, while it
+    lasts), or None. A page that can't be read adds nothing."""
+
+    def __init__(self, transport) -> None:
+        self.transport = transport
+        self._looked: datetime | None = None
+        self._until: datetime | None = None
+
+    def __call__(self, now: datetime) -> datetime | None:
+        if self._looked is None or not timedelta(0) <= now - self._looked < APPLE_LOOK:
+            self._looked = now
+            try:
+                self._until = max(filter(None, (self._until, self._read(now))), default=None)
+            except Exception as e:
+                log.warning("Apple's status page couldn't be read: %s", type(e).__name__)
+        return self._until
+
+    def _read(self, now: datetime) -> datetime | None:
+        with net.deadline(5):                  # the controller waits on it
+            r = self.transport.request("GET", APPLE_STATUS)
+        text = r.body.decode("utf-8")          # wrapped in a function call at times
+        text = text[text.index("{"):text.rindex("}") + 1]
+        services = [s for s in json.loads(text)["services"] if s["serviceName"] in APPLE_SERVICES]
+        if r.status != 200 or not services:
+            raise ValueError
+        ms = now.timestamp() * 1000
+        begun = [e for s in services for e in s["events"] if (e.get("epochStartDate") or ms + 1) <= ms]
+        ends = [min(e.get("epochEndDate") or ms, ms) for e in begun      # still on, or over at a known time
+                if e.get("epochEndDate") or e.get("eventStatus") == "ongoing"]
+        return datetime.fromtimestamp(max(ends) / 1000, timezone.utc) if ends else None
+
+
 class Watch:
     """The controller's side: writes down what was seen, tells him, and gives the digest its lines.
     `active`: {input: is it set up now}; `feeds`: [(input, label)] for each calendar address set up,
     "" for one not read under its own name yet; `account`: the Google service account's address.
-    An input that isn't set up any more is never told or named."""
+    An input that isn't set up any more is never told or named. `trouble`: {input: AppleStatus}."""
 
     def __init__(self, ledger: Ledger, seen: Seen | None = None, *, tz: str,
                  active: dict[str, Callable[[], bool]] | None = None,
                  feeds: Callable[[], list[tuple[str, str]]] = lambda: [],
-                 account: Callable[[], str] = lambda: ""):
+                 account: Callable[[], str] = lambda: "",
+                 trouble: dict[str, Callable[[datetime], datetime | None]] | None = None):
         self.ledger = ledger
         self.seen = seen
         self.tz = tz
         self.active = active or {}
         self.feeds = feeds
         self.account = account
+        self.trouble = trouble or {}
         self._quarter: datetime | None = None      # the quarter hour anything else was last looked at
 
     def drain(self) -> None:
@@ -236,6 +281,17 @@ class Watch:
                        (now, 1 if knew else 0, name))
         log.info("input %s: a new key, so its outage starts over", name)
 
+    def _theirs(self, row, now: datetime) -> bool:
+        """A refusal in its own service's trouble, or too soon after to tell."""
+        look = self.trouble.get(row["name"])
+        until = look(now) if look is not None and row["kind"] == REFUSED else None
+        return until is not None and datetime.fromisoformat(row["last_error_at"]) - until < APPLE_WAIT
+
+    def _hold(self, row, now: datetime) -> bool:
+        """Not told yet: it may be its service's trouble, posted or not."""
+        return (row["kind"] == REFUSED and row["name"] in self.trouble
+                and (seen_for(row) < APPLE_WAIT or self._theirs(row, now)))
+
     def tell(self, chat_id: int) -> int:
         """Each outage he hasn't heard about, once. What only he can fix: from its second in the
         outage, at once. Anything else: on the quarter hour, once a failure is seen six hours after
@@ -248,7 +304,7 @@ class Watch:
         for row, label in rows:
             kinds = self._told(row)
             if row["kind"] in NEEDS_HIM:
-                if row["refusals"] >= 2 and row["kind"] not in kinds:
+                if row["refusals"] >= 2 and row["kind"] not in kinds and not self._hold(row, now):
                     self._send(chat_id, [(row, label)], row["kind"], now)
                     sent += 1
             elif not kinds and seen_for(row) >= AFTER:
@@ -381,8 +437,10 @@ class Watch:
         for row, _ in self._down():
             if row["name"].startswith(FEED) or not worth_naming(row):
                 continue
-            lines.append(f"{self._spec(row['name']).name}: not working since {self._since(row, now)}; "
-                         f"{row['last_error'] or 'it stopped working'}")
+            why = row["last_error"] or "it stopped working"
+            if not told(row) and self._theirs(row, now):
+                why = APPLE_REASON
+            lines.append(f"{self._spec(row['name']).name}: not working since {self._since(row, now)}; {why}")
             names.append(row["name"])
         return lines, names
 
