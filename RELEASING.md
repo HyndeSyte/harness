@@ -304,6 +304,11 @@ file name order, and a blank line; the notes are deleted. Whatever it can't do e
 `check_pr.py`'s `stamp` and the link's copy must give the same bytes: both are tested against
 `tests/fixtures/stamp-vectors.json`.
 
+The link's copy (`cain/rootfs/opt/cain/link/release.ts`, Cain 0.35.2) is in and nothing calls it yet.
+`onlyMain` (`link/merge.ts`) judges a stamped head only for a caller that asks, never because of its commit
+message. A Ship tap refuses a head that still carries change notes, or that is a stamp commit. In this form
+a drill release is one `bump: patch` note for Cain and nothing else (`drillRelease`, the same file).
+
 The stamp never edits a Dockerfile, and refuses an App whose Dockerfile mentions `io.hass.version`
 at all. So before the switch goes on, each App's Dockerfile must take its version from the build (the
 build-supplied version argument) and drop its own label: a separate small piece, checked on the device.
