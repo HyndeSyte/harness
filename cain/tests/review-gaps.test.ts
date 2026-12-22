@@ -1,6 +1,6 @@
 // The review runner's gaps that made a review wrong or incomplete.
 import { expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SeatError, classifyHttp, estimate, fixFor, outbound, parseBrief, prompt, resultJson, sayLine, showsDiff, type Brief } from "../rootfs/opt/cain/review/core.ts";
@@ -26,36 +26,80 @@ function rig(say: (n: number) => string[] | Error = () => [], claude?: SeatFn) {
     return { verdict: "approve", findings: s.map((problem, k) => ({ rank: k + 1, problem, fix: "fix it" })), model: "m", cost_usd: 0.01 };
   };
   const runner = new Runner(cfg, { seats: { gemini, ...(claude ? { claude } : {}) }, now: () => new Date(clock), rand: () => 0.5, log: () => {} });
-  return { cfg, runner, calls, get: (id: string) => loadReview(cfg.queueDir, id)!,
+  return { cfg, runner, calls, later: (ms: number) => { clock += ms; }, get: (id: string) => loadReview(cfg.queueDir, id)!,
     go: async (b: Brief) => { const why = runner.admitAndQueue(b); await runner.tick(); clock += 60_000; return why; } };
 }
 
-test("a fix-only round gets the findings of the change it supersedes, through a chain, then its own; never a sibling's", async () => {
-  const t = rig((n) => [["the root's"], [], ["a sibling's"], ["its own"]][n - 1] ?? []);
+test("a fix-only round gets the newest findings of every round counted for the change, whichever linked key they are under", async () => {
+  const t = rig((n) => [["the first's"], [], ["the third's"]][n - 1] ?? []);
   t.cfg.roundCap = 9;
-  for (const b of [plan("c-1", "one"), plan("c-2", "two", { supersedes: "one" }), plan("c-3", "side", { supersedes: "one" }),
-    plan("c-4", "three", { supersedes: "two" }), plan("c-5", "three")]) expect(await t.go(b)).toBeNull();
-  expect(["c-2", "c-3", "c-4", "c-5"].map((id) => t.get(id).earlier)).toEqual([["Gemini: the root's"], ["Gemini: the root's"], ["Gemini: the root's"], [expect.stringContaining("its own")]]);
-  expect(t.get("c-4").status).toBe("done");
+  for (const b of [plan("c-1", "one"), plan("c-2", "two", { supersedes: "one" }), plan("c-3", "three", { supersedes: "two" }), plan("c-4", "one")]) expect(await t.go(b)).toBeNull();
+  expect(["c-2", "c-3", "c-4"].map((id) => t.get(id).earlier)).toEqual([["Gemini: the first's"], ["Gemini: the first's"], [expect.stringContaining("the third's")]]);
+  t.runner.admitAndQueue(plan("c-5", "one"));
+  writeFileSync(t.cfg.termsFile, "Acme Corp\nGlobex\n");   // the recheck before sending finds the same source
+  await t.runner.tick();
+  expect(t.get("c-5").status).toBe("done");
 });
 
-test("a fix-only round is refused while no earlier one has answered, and isn't counted; a clean answer lets it go", async () => {
-  const t = rig();
-  expect(t.runner.admitAndQueue(plan("n-1", "slow"))).toBeNull();
-  expect(t.runner.admitAndQueue(plan("n-2", "slow"))).toContain("no findings to check the fixes against");
+test("no round goes in while any earlier one is still running, one seat done or not; a clean answer lets it go", async () => {
+  let down = true;
+  const t = rig(undefined, async () => { if (down) throw new SeatError("timeout", "x"); return { verdict: "approve", findings: [], model: "c", cost_usd: 0.01 }; });
+  expect(await t.go(plan("n-1", "slow", { seats: ["gemini", "claude"] }))).toBeNull();
+  expect(t.get("n-1").seats.map((s) => s.state)).toEqual(["done", "queued"]);   // Claude is tried again in a minute
+  expect(t.runner.admitAndQueue(plan("n-2", "slow"))).toContain("(n-1) is still running");
   expect(countedRounds(readRounds(t.cfg.roundsFile!)!, "slow").length).toBe(1);
+  down = false;
+  t.later(3_600_000);
   await t.runner.tick();
   expect(await t.go(plan("n-3", "slow"))).toBeNull();
-  expect(prompt(t.calls[1].brief, "reviewer").user).toContain("(none: the earlier rounds answered with no findings)");
+  expect(prompt(t.calls[1].brief, "reviewer").user).toContain("(none: the last round that answered left no findings)");
+  t.runner.admitAndQueue(plan("n-4", "slow"));
+  t.runner.cfg.roundCap = 9;
+  expect(t.runner.admitAndQueue(plan("n-5", "slow"))).toContain("(n-4) is still running");   // though two before it answered
 });
 
-test("after only lost rounds the seats read the change whole, and an unmarked finding still counts as serious", async () => {
+test("after only lost rounds the whole change has to be sent, said by the brief, and the record says full", async () => {
   const t = rig((n) => (n === 1 ? new SeatError("refused", "x") : ["it loses a record"]));
   await t.go(plan("l-1", "lost"));
   expect(readRounds(t.cfg.roundsFile!)!.changes.lost.rounds[0].state).toBe("lost");
-  expect(await t.go(plan("l-2", "lost"))).toBeNull();
+  expect(t.runner.admitAndQueue(plan("l-2", "lost"))).toContain("send the whole change, not only the fixes, with round_kind full");
+  expect(await t.go(plan("l-2", "lost", { round_kind: "full" }))).toBeNull();
   expect(t.calls.at(-1)!.brief.round_kind).toBeUndefined();
-  expect(JSON.parse(resultJson(t.get("l-2")))).toMatchObject({ round: 2, serious_left: 1 });
+  expect(JSON.parse(resultJson(t.get("l-2")))).toMatchObject({ round: 2, round_kind: "full", serious_left: 1 });
+});
+
+test("a round whose file is damaged or gone never holds the change for good, nor passes for an answer", async () => {
+  for (const hurt of ["{", '{"id":"g-2","change":"hurt","status":"done"}', null]) for (const state of ["started", "answered"]) {
+    const t = rig(() => ["older"]);
+    await t.go(plan("g-1", "hurt"));
+    t.runner.admitAndQueue(plan("g-2", "hurt"));
+    if (state === "answered") await t.runner.tick();
+    const f = join(t.cfg.queueDir, "g-2.json");
+    if (hurt) writeFileSync(f, hurt); else rmSync(f);
+    expect(t.runner.admitAndQueue(plan("g-3", "hurt"))).toContain("no answer to hurt's last round can be read");
+    expect(t.runner.admitAndQueue(plan("g-3", "hurt", { round_kind: "full" }))).toBeNull();
+    expect([t.get("g-3").round, t.get("g-3").unread]).toEqual([3, true]);
+  }
+  const t = rig();
+  t.runner.admitAndQueue(plan("g-4", "start"));
+  writeFileSync(join(t.cfg.queueDir, "g-4.json"), "{");
+  await t.runner.tick();                                     // found lost at the runner's start
+  expect(readRounds(t.cfg.roundsFile!)!.changes.start.rounds[0].state).toBe("lost");
+});
+
+test("seats going side by side never pass the review's limit together: one waits, and goes at what the other cost", async () => {
+  let out = 0, most = 0;
+  const t = rig(undefined, async () => { most = Math.max(most, ++out); await Bun.sleep(5); out--; return { verdict: "approve", findings: [], model: "c", cost_usd: 0.01 }; });
+  const g = t.runner["deps"].seats.gemini!;
+  t.runner["deps"].seats.gemini = async (i) => { most = Math.max(most, ++out); await Bun.sleep(5); out--; return g(i); };
+  const b = plan("m-1", "money", { seats: ["gemini", "claude"] });
+  const [eg, ec] = [estimate("gemini", DEFAULTS.models.gemini, outbound(b), GEMINI_OUT, "2026-12-20"), estimate("claude", DEFAULTS.models.claude, outbound(b), DEFAULTS.maxOut.claude, "2026-12-20")];
+  expect(estimate("claude", DEFAULTS.models.claude, outbound(b, { earlier: ["x".repeat(9_000)] }), 1, "2026-12-20")).toBeGreaterThan(estimate("claude", DEFAULTS.models.claude, outbound(b), 1, "2026-12-20"));
+  for (const [limit, together] of [[eg + ec + 0.001, 2], [Math.max(eg, ec) + 0.02, 1]]) {
+    t.runner.cfg.reviewLimit = limit; most = 0;
+    await t.go({ ...b, id: `m-${together}`, change: `money-${together}` });
+    expect([most, t.get(`m-${together}`).seats.map((s) => s.state)]).toEqual([together, ["done", "done"]]);
+  }
 });
 
 test("a pull request's brief without a diff is refused; a change of only documents has one to give", () => {
@@ -63,7 +107,8 @@ test("a pull request's brief without a diff is refused; a change of only documen
   expect(pr("It moves a file.").error).toContain("no diff");
   const doc = diffBody("diff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n+The rule.\n", "Acme Corp\n");
   expect(pr(doc).brief?.body).toContain("+The rule.");
-  expect(["@@ -1,3 +1,3 @@ f()\n a\n\n-b", "diff --git a/x b/y\nsimilarity index 100%", "- a list\n+ of points", "@@ -1 +1 @@\n only context"].map(showsDiff)).toEqual([true, true, false, false]);
+  expect(["@@ -1,3 +1,3 @@ f()\n a\n\n-b", "diff --git a/x b/y\nsimilarity index 100%\nrename from x", "- a list\n+ of points", "@@ -1 +1 @@\n only context",
+    "diff --git a/x b/x\nindex 1..2 100644", "diff --git a/x b/x\nnew file mode 100644\nindex 0..2"].map(showsDiff)).toEqual([true, true, false, false, false, false]);
 });
 
 test("a usage limit is its own kind and says when it is back", async () => {

@@ -69,11 +69,11 @@ export function parseBrief(raw: string): { brief?: Brief; error?: string } {
   return c.brief?.pr && !showsDiff(c.brief.body) ? { error: NO_DIFF } : c;
 }
 // Asked of a pull request's brief as it is submitted, so one already queued still runs. A diff: a hunk with a changed line
-// (a blank context line may have lost its one space), or git's header for a file with none.
+// (a blank context line may have lost its one space), or git's words for a move, a mode or a binary file, which has none.
 export const NO_DIFF = "it is of a pull request and its body has no diff: put in the part review.sh diff prints";
 const HUNK = /^@@ [^\n]*\n(?:(?:[ \\\r][^\n]*)?\n)*[+-]/m;
-const FILE_HEAD = /^diff --git [^\n]*\n(?:index|old mode|new file mode|deleted file mode|similarity index) /m;
-export const showsDiff = (body: string): boolean => HUNK.test(body) || FILE_HEAD.test(body);
+const NO_LINES = /^diff --git [^\n]*\n(?:old mode \d+\nnew mode \d|similarity index 100%\nrename from )|^Binary files [^\n]* differ$/m;
+export const showsDiff = (body: string): boolean => HUNK.test(body) || NO_LINES.test(body);
 // Cain 0.32.0, the two-round rules only: what a last round's brief says a hold does next. The runner takes it off
 // before the brief's own check and keeps it with the round, never in the stored brief. Under today's rules nothing is
 // taken off. review.sh and the inbox don't carry the two fields yet: that is the follow-up piece's.
@@ -579,7 +579,7 @@ function promptToday(b: Outbound, role: Role): { system: string; user: string } 
   if (b.needs_facts && (role === "reviewer" || role === "stand-in")) sys.push("Some claims depend on current facts: use web search where it matters and cite what you relied on in the fix.");
   if (b.round_kind === "fixes") {
     sys.push(...FIX_RULE);
-    const earlier = (b.earlier ?? []).map((e, i) => `${i + 1}. ${e}`).join("\n") || "(none: the earlier rounds answered with no findings)";
+    const earlier = (b.earlier ?? []).map((e, i) => `${i + 1}. ${e}`).join("\n") || "(none: the last round that answered left no findings)";
     return { system: sys.join("\n"), user: `Topic: ${b.topic}\nQuestion: ${b.question}\n\n<earlier>\n${earlier}\n</earlier>\n\n<brief>\n${b.body}\n</brief>` };
   }
   sys.push(MARK_EVERY, SEVERITY_TEST);
@@ -676,7 +676,7 @@ export function tokenCost(model: string, day: string, input: number, output: num
 // Before a call: the most it could cost, from the brief's length and the output cap.
 export function estimate(seat: SeatName, model: string, b: Outbound, maxOut: number, day: string): number {
   if (seat === "openai") return 0;    // the ChatGPT plan; counted in runs, not dollars
-  const input = Math.ceil((b.topic.length + b.question.length + b.body.length + 2_000) / 3);
+  const input = Math.ceil((b.topic.length + b.question.length + b.body.length + (b.earlier ?? []).join("").length + 2_000) / 3);
   const searches = seat === "claude" && b.needs_facts ? 5 * CLAUDE_SEARCH_USD : seat === "perplexity" ? 5 * PERPLEXITY_SEARCH_USD : 0;
   return tokenCost(model, day, input, maxOut) + searches;
 }
@@ -700,7 +700,7 @@ export type Review = {
   // Cain 0.16.0: the change it's a round of, which round (1 for the first), of how many the cap allows,
   // its kind, and for a fix-only round the earlier findings it checks the fixes against.
   change?: string; round?: number; cap?: number; round_kind?: RoundKind; earlier?: string[]; rounded?: boolean;
-  // Every round before was lost: counted as fix-only, but its seats read the change whole.
+  // No round before left an answer that can be read (rounds.ts admit): counted as a later round, but sent and read whole.
   unread?: boolean;
   // Cain 0.30.4: for a fix-only round, how many number-like runs in its earlier findings were blanked to
   // "[number]" before they were checked and sent (blankEarlierNumbers): a count, never the digits.
@@ -864,7 +864,7 @@ export function resultJson(r: Review): string {
     id: shownId(r), topic: topicOf(r), digest: r.digest, status: r.status, consequential: r.consequential, needs_facts: r.needs_facts,
     created_at: r.created_at, finished_at: r.finished_at, cost_usd: Number(r.cost_usd.toFixed(4)),
     independent: independent(r),
-    ...(r.change ? { change: r.change, round: r.round, cap: r.cap, round_kind: r.round_kind ?? "full",
+    ...(r.change ? { change: r.change, round: r.round, cap: r.cap, round_kind: r.unread ? "full" : r.round_kind ?? "full",
       ...(r.round_kind === "fixes" ? { serious_left: seriousLeft(r).length } : {}) } : {}),
     ...(r.cut ? { cut_check: { change: r.cut.key, reviewed_head: r.cut.reviewed, cut_head: r.cut.head, last_round: r.cut.last_id,
       pass: r.status === "done" && cutResult(r)?.pass === true } } : {}),
@@ -933,7 +933,7 @@ export function roundLine(r: Review): string | null {
   if (!r.change || !r.round) return null;
   const g = grantedNote(r);
   const of = r.cap ? ` of ${r.cap}${g ? `, ${g},` : ""}` : "";
-  const kind = r.unread ? "read whole: every round before was lost" : r.round_kind === "fixes" ? "fix-only" : "full";
+  const kind = r.unread ? "full, as no round before left an answer that can be read" : r.round_kind === "fixes" ? "fix-only" : "full";
   // Round 2: a round that ended with no seat answering is lost, and still counts.
   if (r.status === "incomplete" && !r.seats.some((s) => s.state === "done"))
     return `Round ${r.round}${of} for ${r.change} (${kind}) was lost: no seat answered, so it has no result. It still counts.`;

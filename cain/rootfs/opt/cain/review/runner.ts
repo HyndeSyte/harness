@@ -16,7 +16,7 @@ import {
 } from "./core.ts";
 import type { SeatFn } from "./seats/common.ts";
 import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFailure } from "./seats/openai.ts";
-import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type CutRec, type DecisionRec, type Rounds } from "./rounds.ts";
+import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type Counted, type CutRec, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, emptyGrants, readGrants, type Grants } from "./grants.ts";
 import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
 import { CANT_CHECK, CUT_BASE, CUT_EARLIER_MAX, admitCut, answeredSince, checkCutBrief, cutBody, cutDiffPart, fetchCutDiff, isCutBrief, type Answers, type CutBrief } from "./cut.ts";
@@ -154,6 +154,30 @@ const BLOCKED = "blocked: privacy";
 export const RECHECK_NO_ROUNDS = "the review rounds file can't be read, so the earlier findings can't be checked again against the private-terms list as it is now";
 export const RECHECK_CHANGED = "the earlier findings changed since the round was taken, so they can't be checked again as they were";
 export const RECHECK_NO_SOURCE = "the round was taken before its earlier findings' source was kept, so they can't be checked again as they were";
+
+// The findings of the change's latest round that answered, for a fix-only round to check the fixes against.
+// Read only from the runner's own files: the rounds counted for the change (its own, and those of the changes it is
+// linked to by supersedes; each by its id) and the queue record each left, which must be that round of that change.
+// Nothing a brief or request carries reaches them. id: the source round's, null when none had findings to give, so a
+// recheck can tell it is the same. pending and whole: rounds.ts Look. A file that can't be read, or isn't a review, is no
+// answer and no running round: it never holds the change, and never counts as read.
+export function earlierOf(queueDir: string, done: Counted[]): { id: string | null; earlier: string[]; pending: string | null; whole: boolean } {
+  let id: string | null = null, earlier: string[] = [], pending: string | null = null, answered = false, gone = false;
+  for (const x of [...done].reverse()) {
+    try {
+      const prev = loadReview(queueDir, x.id);
+      if (prev && prev.change !== x.key) continue;       // another change's round: none of this one's
+      const seats = prev!.seats.filter((s) => s.state === "done");
+      const list = seats.flatMap((s) => (s.findings ?? []).map((f) => `${seatName(s)}${f.severity ? ` [${f.severity}]` : ""}: ${oneLine(f.problem, 400)}`));
+      if (!FINAL.includes(prev!.status)) pending ??= x.id;
+      else if (prev!.status !== BLOCKED && seats.length) {
+        answered = true;
+        if (!id && list.length) { id = x.id; earlier = list.slice(0, 30); }
+      }
+    } catch { gone ||= !answered && x.state !== "lost"; }
+  }
+  return { id, earlier, pending, whole: gone || !answered };
+}
 
 // Cain 0.30.6, round 2: null only when there is no list file at all; a list that is there but can't be read, or
 // isn't valid UTF-8 text, is a TermsUnreadable, and every check fails closed on it with its own reason.
@@ -335,7 +359,7 @@ export class Runner {
     if (this.capOff) return `the review cap's files aren't right (${this.capOff}), so no round can be counted: the App's alarm says so, and it's logged for a Build item. Nothing was queued.`;
     const rounds = readRounds(file);
     if (!rounds) return "the review rounds file (/data/review-rounds.json) can't be read, so no round can be counted: it's logged for a Build item. Nothing was queued.";
-    const a = admit(rounds, b, this.roundCap, this.grants(), this.cfg.tz);
+    const a = admit(rounds, b, this.roundCap, this.grants(), this.cfg.tz, (done) => earlierOf(this.cfg.queueDir, done));
     if (!a.ok) return a.why;
     // Cain 0.32.0, two-round: the last round's brief names what a hold does next, exactly one of the two.
     const last = this.cfg.rules === "two-round" && a.round >= a.cap;
@@ -344,9 +368,6 @@ export class Runner {
     // so no round's record can stand for two changes and a fix-only round never reads another's findings.
     const other = Object.entries(rounds.changes).find(([k, c]) => k !== a.key && c.rounds.some((x) => x.id === b.id));
     if (other) return `refused: the id ${b.id} is already a round of another change, so it can't be a round of ${a.key}: give this round a new id. Nothing was queued.`;
-    // A fix-only round with no earlier answer to check against would check nothing and could still pass.
-    const src = a.kind === "fixes" ? this.earlierFindings(rounds, a.key, undefined, a.links) : null;
-    if (src && !src.answered && !src.lost) return `refused: no earlier round of ${a.key}, or of a change it supersedes, has an answer on record, so there are no findings to check the fixes against. Submit this again once one has; if none is running, log it as a Build item. Nothing was queued.`;
     const label = labelOf(b.label)!;
     if (this.cfg.settingsFile && this.cfg.guardLog && this.cfg.spendFile) {
       const g = guard(label, `review ${b.id} (${a.key}, round ${a.round})`, { settingsFile: this.cfg.settingsFile, spendFile: this.cfg.spendFile,
@@ -368,9 +389,10 @@ export class Runner {
     // and the whole check runs over what will be sent (prepareEarlier), so what advance() checks is exactly what
     // runSeat sends. Held, the round keeps only the reasons, never the findings, and advance() blocks it as an
     // earlierCheck failure: counted now, then blocked, so it doesn't count.
-    if (src) {
-      if (src.lost) r.unread = true;
+    if (a.whole) r.unread = true;
+    else if (a.kind === "fixes") {
       const terms = this.terms();
+      const src = earlierOf(this.cfg.queueDir, a.done);
       const e = prepareEarlier(src.earlier, terms);
       if (e.ok) { r.earlier = e.earlier; r.earlier_blanked = e.blanked; r.earlier_terms = termsDigest(terms); r.earlier_src = earlierSource(src.id, src.earlier); }
       else r.earlier_held = e.why;
@@ -567,38 +589,6 @@ export class Runner {
     writeRounds(file, rounds);
   }
 
-  // The findings of the change's latest round that answered, for a fix-only round to check the fixes against.
-  // Read only from the runner's own files: the rounds recorded under this change's own key in the rounds file
-  // (each round by its id), then under the changes it supersedes, and the queue record that round left, which
-  // must be that round of that change. No findings a brief or request carries reach them.
-  // before (Cain 0.30.6): a round's own id, to read only the rounds kept before it, as when it was taken.
-  // Round 2: with the source round's id (null when none had findings to give), so a recheck can tell it is the same.
-  // answered: any of those rounds has an answer on record, with findings or without. lost: every one of them was lost.
-  private earlierFindings(rounds: Rounds, key: string, before?: string, links: string[] = []): { id: string | null; earlier: string[]; answered: boolean; lost: boolean } {
-    const of = (k: string) => (rounds.changes[k]?.rounds ?? []).map((x) => ({ ...x, key: k }));
-    const keys = new Set([key, ...links]);   // it grows as it is walked
-    for (const k of keys) for (const l of rounds.changes[k]?.links ?? []) keys.add(l);
-    keys.delete(key);
-    let kept = of(key), older = [...keys].flatMap(of);
-    if (before !== undefined) {
-      const i = kept.findIndex((x) => x.id === before);
-      older = older.filter((x) => i >= 0 && x.at <= kept[i].at);
-      kept = kept.slice(0, Math.max(i, 0));
-    }
-    const newest = (l: typeof kept) => l.filter((x) => !x.blocked).sort((a, b) => a.at.localeCompare(b.at)).reverse();
-    const all = [...newest(kept), ...newest(older)];
-    const lost = all.length > 0 && all.every((x) => x.state === "lost");
-    let answered = false;
-    for (const x of all) {
-      const prev = loadReview(this.cfg.queueDir, x.id);
-      if (!prev || prev.id !== x.id || prev.change !== x.key || prev.status === "blocked: privacy") continue;
-      answered ||= prev.seats.some((s) => s.state === "done");
-      const list = prev.seats.filter((s) => s.state === "done").flatMap((s) => (s.findings ?? []).map((f) =>
-        `${seatName(s)}${f.severity ? ` [${f.severity}]` : ""}: ${oneLine(f.problem, 400)}`));
-      if (list.length) return { id: x.id, earlier: list.slice(0, 30), answered, lost };
-    }
-    return { id: null, earlier: [], answered, lost };
-  }
   // Cain 0.30.6: at send time, a fix-only round whose private-terms list changed since its earlier findings were
   // prepared has them prepared again from the originals (the previous round's own record, read as at admission)
   // with the list as it is now: every non-account rule over the findings as they were, then the blanking, then the
@@ -615,7 +605,8 @@ export class Runner {
     if (!(r.earlier ?? []).length && !r.earlier_src) { r.earlier_terms = now; return null; }   // nothing to send, nothing to check
     const rounds = this.cfg.roundsFile ? readRounds(this.cfg.roundsFile) : null;
     if (!rounds || !r.change) return [RECHECK_NO_ROUNDS];
-    const src = this.earlierFindings(rounds, r.change, r.id);
+    const all = countedRounds(rounds, r.change);        // only those before it, as when it was taken
+    const src = earlierOf(this.cfg.queueDir, all.slice(0, Math.max(0, all.findIndex((x) => x.id === r.id))));
     if (!r.earlier_src) {
       const e = prepareEarlier(src.earlier, terms);
       return e.ok ? [RECHECK_NO_SOURCE] : e.why;
@@ -713,11 +704,11 @@ export class Runner {
     const lines: string[] = [];
     for (const [key, c] of Object.entries(rounds.changes)) {
       for (const x of c.rounds) {
-        if (x.done || x.blocked || x.state === "lost" || x.state === "answered" || existsReview(this.cfg.queueDir, x.id)) continue;
+        if (x.done || x.blocked || x.state === "lost" || x.state === "answered" || loadReview(this.cfg.queueDir, x.id)) continue;
         x.state = "lost"; x.done = true;
         this.holdRound = x.id;
         const n = countedRounds(rounds, key).findIndex((y) => y.id === x.id && y.key === key) + 1;
-        lines.push(`Round ${n} of ${this.capFor(rounds, key)} for ${key} was lost: the review runner stopped before its review was queued, so it never ran. It still counts.`);
+        lines.push(`Round ${n} of ${this.capFor(rounds, key)} for ${key} was lost: the review runner stopped before its review was queued, or its file can't be read, so it has no result. It still counts.`);
         this.owe(rounds, key, { topic: oneLine(c.topic ?? key, 120), item: null, pr: c.pr ?? null, serious: 0, finding: "", lost: true }, `round ${x.id}`);
       }
     }
@@ -807,7 +798,12 @@ export class Runner {
     if (this.cfg.rules === "two-round") out.rules = "two-round";
     const maxOut = maxOutFor(this.cfg, s.seat);
     const down = this.unavailable(s.seat) ?? this.capCheck(s.seat, out, r.cost_usd, false, maxOut);
+    // Seats go side by side: one that fits the review's limit only without what the calls out now may cost waits for them.
+    const held = this.out.get(r) ?? 0;
+    if (!down && held && this.capCheck(s.seat, out, r.cost_usd + held, false, maxOut)) return;
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
+    const est = estimate(s.seat, this.estModel(s.seat, out), out, maxOut, this.day());
+    this.out.set(r, held + est);
     s.started_at = this.now().toISOString();
     s.attempts++;
     const prev = s.state;
@@ -839,8 +835,9 @@ export class Runner {
       if (r.status === BLOCKED) { s.state = "blocked"; saveReview(this.cfg.queueDir, r); return; }
       s.state = prev;
       this.fail(r, s, err.kind, err.message, hourly, s.attempts, err.auth_version);
-    } finally { clearTimeout(timer); }
+    } finally { clearTimeout(timer); this.out.set(r, this.out.get(r)! - est); }
   }
+  private out = new WeakMap<Review, number>();   // what each review's calls out now may cost
 
   private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number, version?: string) {
     const now = this.now();

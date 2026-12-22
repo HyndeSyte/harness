@@ -106,12 +106,17 @@ export function decisionOf(r: Rounds, key: string): DecisionRec | null {
   return best;
 }
 
-export type Admit = { ok: true; key: string; round: number; kind: RoundKind; links: string[]; cap: number; granted: GrantRec[] } | { ok: false; why: string };
+export type Admit = { ok: true; key: string; round: number; kind: RoundKind; links: string[]; cap: number; granted: GrantRec[]; done: Counted[]; whole?: boolean } | { ok: false; why: string };
+
+// What the counted rounds before a new one left (runner.ts earlierOf reads it from their queue files). pending: one still
+// running. whole: none left an answer that can be read, or the newest can't be, so the change has to be read whole.
+export type Counted = RoundRec & { key: string };
+export type Look = (done: Counted[]) => { pending: string | null; whole: boolean };
 
 // Whether a brief may be a new round, and which: the rules A and C of the cap, before anything is
 // queued. The reason is plain, names the count and the rule, and is what review.sh prints.
 // grants (0.18.0): the owner's grants, read by the caller (null when they can't be read: none count).
-export function admit(r: Rounds, b: Brief, base: number, grants: Grants | null = null, tz?: string): Admit {
+export function admit(r: Rounds, b: Brief, base: number, grants: Grants | null = null, tz?: string, look?: Look): Admit {
   const key = changeKeyOf(b);
   if (!key) return { ok: false, why: "a brief names the change it reviews: pr for a pull request, or change (a stable key) for a plan or document. Nothing was queued." };
   const links: string[] = [];
@@ -133,11 +138,16 @@ export function admit(r: Rounds, b: Brief, base: number, grants: Grants | null =
     return { ok: false, why: `refused: ${key} has had ${n} outside review round${n === 1 ? "" : "s"}, and the owner's rule allows at most ${base}${g ? `, plus ${g}, so ${cap}` : ""}. No more rounds for it, under any id or a replacement pull request.${d ? " It's held at the cap." : " If the last one left something serious, it's held by his review rule."} Tell him in one line if it's held, and ask him nothing about rounds, risk or cuts. Nothing was queued.` };
   }
   const kind: RoundKind = b.round_kind ?? (n === 0 ? "full" : "fixes");
+  const e = n ? look?.(done) : undefined;
+  if (e?.pending) return { ok: false, why: `refused: the round before (${e.pending}) is still running, so its findings aren't all in: submit this once it's done. Nothing was queued.` };
+  if (e?.whole)
+    return kind === "full" ? { ok: true, key, round: n + 1, kind: "fixes", links, cap, granted, done, whole: true }
+      : { ok: false, why: `refused: no answer to ${key}'s last round can be read, so there are no findings to check fixes against: send the whole change, not only the fixes, with round_kind full. Nothing was queued.` };
   if (kind === "full" && n > 0)
     return { ok: false, why: `refused: ${key} has had ${n} round${n === 1 ? "" : "s"} already, so this one is a fix-only round: leave round_kind out or set it to fixes, and list only the fixes. Nothing was queued.` };
   if (kind === "fixes" && n === 0)
     return { ok: false, why: `refused: ${key} has had no round yet, so there's nothing to check fixes against: its first round is full. Nothing was queued.` };
-  return { ok: true, key, round: n + 1, kind, links, cap, granted };
+  return { ok: true, key, round: n + 1, kind, links, cap, granted, done };
 }
 
 // A new hold under the two-round rules keeps what the round that caused it (id) named, and only that round's; one

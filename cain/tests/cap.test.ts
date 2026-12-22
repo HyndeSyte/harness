@@ -70,7 +70,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
   test("three rounds go, the fourth is refused with the count and the rule, under a new id too", async () => {
     const t = runnerRig();
     expect(t.runner.admitAndQueue(brief({ id: "cap-r1" }))).toBeNull(); await t.runner.tick();
-    expect(t.runner.admitAndQueue(brief({ id: "cap-r2" }))).toBeNull();          // fixes by default now
+    expect(t.runner.admitAndQueue(brief({ id: "cap-r2" }))).toBeNull(); await t.runner.tick();          // fixes by default now
     expect(t.runner.admitAndQueue(brief({ id: "cap-r3", round_kind: "fixes" }))).toBeNull();
     expect(t.get("cap-r2")).toMatchObject({ change: "pr-40", round: 2, cap: 3, round_kind: "fixes" });
     const why = t.runner.admitAndQueue(brief({ id: "cap-r4-new-id" }))!;
@@ -83,7 +83,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
   test("a replacement pull request carries the count over, and so does going back to the old one", async () => {
     const t = runnerRig();
     t.runner.admitAndQueue(brief({ id: "rep-1" })); await t.runner.tick();
-    t.runner.admitAndQueue(brief({ id: "rep-2" }));
+    t.runner.admitAndQueue(brief({ id: "rep-2" })); await t.runner.tick();
     // The same scope moves to pull request 41: one round left between them.
     expect(t.runner.admitAndQueue(brief({ id: "rep-3", pr: PRN(41), supersedes: PRN(40) }))).toBeNull();
     expect(t.get("rep-3")).toMatchObject({ change: "pr-41", round: 3, round_kind: "fixes" });
@@ -101,11 +101,11 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(again.admitAndQueue(brief({ id: "gp-5", pr: undefined, change: "garden-plan-v2", supersedes: "garden-plan" }))).toContain("has had 3");
   });
 
-  test("a brief names its change; a full second round and a fix-only first round are refused", () => {
+  test("a brief names its change; a full second round and a fix-only first round are refused", async () => {
     const t = runnerRig();
     expect(t.runner.admitAndQueue(brief({ id: "nc-1", pr: undefined }))).toContain("names the change it reviews");
     expect(t.runner.admitAndQueue(brief({ id: "nc-2", round_kind: "fixes" }))).toContain("nothing to check fixes against");
-    t.runner.admitAndQueue(brief({ id: "nc-3" }));
+    t.runner.admitAndQueue(brief({ id: "nc-3" })); await t.runner.tick();
     expect(t.runner.admitAndQueue(brief({ id: "nc-4", round_kind: "full" }))).toContain("fix-only round");
   });
 
