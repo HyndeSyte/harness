@@ -10,6 +10,7 @@ from harness.google_cal import AWAY, DENIED, LIMIT, OFF, ORGANIZER, READ_ONLY
 from harness.net import HttpResponse
 from conftest import OWNER
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401
+from test_calendar_change import change, r as his  # noqa: F401
 from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import GMAIL, KEY, FakeGoogle, g, go, problem, sit  # noqa: F401
 from test_input_alerts import readable, sent, watch
@@ -80,6 +81,57 @@ def test_a_refusal_after_a_limit_is_over_takes_the_limits_place(clock):
     assert c.drop(GMAIL, "a", None).why == ORGANIZER and c.holding() == ""
 
 
+def test_words_for_a_limit_end_with_its_wait_though_no_write_cleared_it(clock):
+    c = client(clock, BUSY)
+    c.drop(GMAIL, "a", None)
+    clock.advance(hours=1)
+    c.fake.r = HttpResponse(503, {}, b"{}")
+    assert c.drop(GMAIL, "b", None).kind == "unknown" and c.holding() == ""
+
+
+@pytest.mark.parametrize("no", [GONE_OFF, BUSY])
+def test_a_change_he_asks_for_is_sent_though_the_sync_waits(his, no):
+    """He turned access back on: his change, and its Undo, go to Google at once."""
+    c = client(his.clock, None)
+    his.gmail = c
+    his.start()
+    his.cc.address = lambda: GMAIL
+
+    def insert(event):                                         # an event of his, not a block
+        c.fake.events[event["id"]] = {**event, "etag": c.fake._etag()}
+        return HttpResponse(200, {}, json.dumps(c.fake.events[event["id"]]).encode())
+    c.fake._insert = insert
+
+    def held():
+        c.fake.r = no
+        c.drop(GMAIL, "b", None)
+        c.list_ours(GMAIL, his.clock(), his.clock() + DAY)
+        n = c.fake.n
+        c.drop(GMAIL, "b", None)
+        assert c.fake.n == n and c.holding()                   # the sync waits
+    held()
+    c.fake.r = None
+    his.tell(change("gmail", "add", "Haircut", start="2026-11-12T10:00:00-05:00", end="2026-11-12T11:00:00-05:00"))
+    his.approve()
+    his.tick()
+    assert c.fake.titles() == ["Haircut"]
+    held()
+    c.fake.r = None
+    his.press(his.with_button("Undo"), "Undo")
+    his.tick()
+    assert c.fake.titles() == []
+
+
+def test_his_change_still_refused_is_sent_once_and_the_wait_goes_on(clock):
+    c = client(clock, BUSY)
+    for _ in range(3):
+        c.drop(GMAIL, "a", None)
+    c.ask_again()
+    for i in "abc":
+        assert c.drop(GMAIL, i, None).why == LIMIT
+    assert c.fake.n == 2
+
+
 @pytest.mark.parametrize("r", [SHARE, says("forbiddenForNonOrganizer")])
 def test_any_other_refusal_holds_only_that_request(clock, r):
     c = client(clock, r)
@@ -108,6 +160,7 @@ def test_the_blocks_line_says_share_it_only_for_that(g):
         g.google.request = lambda m, url, **kw: r if m == "POST" and "/events" in url else real(m, url, **kw)
         g.clock.advance(minutes=6)
         go(g)
+        assert "nothing changed" not in problem(g)                 # earlier writes in the pass may have landed
         assert words in problem(g) and ("shared" in problem(g)) == (r is SHARE)
 
 

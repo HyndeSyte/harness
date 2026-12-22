@@ -120,6 +120,17 @@ def _spots(answer: list, wanted) -> list[tuple[float, float]]:
     return out
 
 
+def _runs_on(text: str, answer: list) -> bool:
+    """The street he means also has a piece in another town. The map can file that town's end of it under his town,
+    so none of its points is sure."""
+    def street(r: dict) -> tuple:
+        return r["category"] == "highway" and tuple(w for w in _said(r["name"]) if w not in _SIDES)
+    his: set = set()
+    _spots(answer, lambda r: _is_area(text, r) and his.add(street(r)))
+    return bool(_spots(answer, lambda r: street(r) and street(r) in his and not _is_area(text, r)
+                       and any(r["address"].get(k) for k in _TOWNS)))
+
+
 def is_online(place: str) -> bool:
     return bool(_ONLINE.search(place or ""))
 
@@ -530,7 +541,7 @@ class Drives:
                 zips = _spots(answer, lambda r: r["address"]["postcode"] == code)
                 spots = [(a, o) for a, o in spots if zips and _meters(
                     f"{o},{a}", f"{zips[0][1]},{zips[0][0]}") <= ZIP_METERS]
-            elif len(answer) >= AREA_RESULTS:
+            elif len(answer) >= AREA_RESULTS or _runs_on(text, answer):
                 spots = []
             found = "none"
             if spots and all(abs(a - lat) <= AROUND_HOME and abs(o - lon) <= AROUND_HOME

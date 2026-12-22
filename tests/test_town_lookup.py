@@ -23,6 +23,7 @@ from test_sync_engine import FAMILY_PATH, TOMORROW, at, classify, fam_ics, tick,
 TOWN = {"addresstype": "town", "name": "Maple Hollow", "lat": "38.4", "lon": "-78.4",  # the rig's known point
         "address": {"town": "Maple Hollow", "ISO3166-2-lvl4": "US-VA", "state": "Virginia"}}
 STREET = {**TOWN, "addresstype": "road", "category": "highway", "name": "North Main Street"}
+NEXT_TOWN = {**STREET, "address": {**TOWN["address"], "town": "Birch Falls"}}  # the same street, past the town line
 HERE, SCHOOL = "38.4, -78.4", "9 School Rd, Town, VA 24999"
 
 
@@ -79,6 +80,10 @@ def test_another_place_is_never_taken_for_it(tmp_path, written, answer):
     ("Maple Hollow, VA", [TOWN, moved(TOWN, "38.6")], None),
     ("Maple Hollow, VA", [TOWN, moved(TOWN, "36.7", "-76.9")], None),  # the other one far off
     ("Main St, Maple Hollow, VA", [STREET, moved(STREET, "38.6")], None),
+    ("Main St, Maple Hollow, VA", [STREET, STREET, NEXT_TOWN], None),
+    ("Main St, Maple Hollow, VA 24999", [STREET, NEXT_TOWN], HERE),
+    ("Main St, Maple Hollow, VA", [STREET, {**NEXT_TOWN, "name": "Mill Lane"}], HERE),
+    ("Maple Hollow, VA", [TOWN, {**NEXT_TOWN, "name": "Maple Hollow"}], HERE),  # a street named as the town is
     ("Maple Hollow, VA", [TOWN, moved(TOWN, "38.41")], HERE)])  # one town, on the map twice
 def test_two_places_of_one_name_are_told_apart_by_the_zip_or_asked_about(tmp_path, written, answers, found):
     assert find(tmp_path, written, *answers)[0] == (found or drive.NO_ADDRESS)

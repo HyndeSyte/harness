@@ -519,9 +519,13 @@ class GoogleCalendar:
             self.seen(INPUT, "unreachable", "Google isn't answering right now")
         return r
 
+    def ask_again(self) -> None:
+        """He asked for something himself, so Google is asked, not its last answer. Refused again, the wait goes on."""
+        self._refused.clear()
+
     def holding(self) -> str:
-        """Why Google refuses every write now, in his words, or ""."""
-        r = self._refused.get(False)
+        """Why Google refuses every write now, in his words, or "". Once the wait is over, it isn't known to."""
+        r = None if self._waits.due(False, self.clock()) else self._refused.get(False)
         return refusal(r)[1] if r else ""
 
     def _his(self, url: str) -> bool:

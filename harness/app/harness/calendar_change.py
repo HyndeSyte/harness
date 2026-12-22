@@ -1698,6 +1698,7 @@ class CalendarChange:
         and None. When the read itself goes wrong here, no lines: the run reads again and says
         what it finds."""
         settle = self._settle_of(job["id"])
+        self._ask_google_again()
         try:
             parts, _ = self._plan_all(params, "preview", settle=settle)
         except Unclear as why:
@@ -4657,6 +4658,11 @@ class CalendarChange:
                           " ('proposed','superseded') LIMIT 1", (*ids, p["id"])).fetchone() is not None
 
     # -- the change --------------------------------------------------------------------------
+    def _ask_google_again(self) -> None:
+        """What he asks for is tried, never answered from what Google refused before (google_cal._call)."""
+        if self.google is not None:
+            self.google.ask_again()
+
     def _execute(self, p, paused: bool) -> None:
         params = json.loads(p["params_json"])
         if paused:
@@ -4738,6 +4744,7 @@ class CalendarChange:
             return
         if not took:
             return                                   # his tap or a newer card got there first
+        self._ask_google_again()
         self._smoke_now = self._smoke_tag(p)         # the run's adds are tagged as tests (_add_part)
         self._smoke_nonce = self._step_nonce(p) if self._smoke_now else ""
         try:
@@ -9589,6 +9596,7 @@ class CalendarChange:
                                            self._undo_words([row]), db)
                 self._say(db, self.chat_id, row["job_id"], STOPPED_UNDO)
             return
+        self._ask_google_again()
         with self.ledger.tx() as db:
             db.execute("UPDATE calendar_changes SET undo_state='undoing', updated_at=? WHERE proposal_id=?",
                        (iso(self.ledger.now()), row["proposal_id"]))
