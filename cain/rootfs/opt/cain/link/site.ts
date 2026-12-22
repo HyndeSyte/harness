@@ -529,7 +529,7 @@ export class SiteAnswers {
   private drops(): string | null { return this.d.talkIn ?? null; }
   private failWhy = "";                                 // why the last delivery of a message from his site didn't go
   private damaged = false;                              // the thread file couldn't be read: the alarm went, once
-  private stuckAlarmed = "";                            // what the alarm for a stuck message or answer says now (stuckAlarm)
+  private stuckAlarmed = "";                            // what is stuck now, a message or an answer, whose alarm went (stuckAlarm)
 
   // The thread as kept. Review round 1: a file that can't be read, or isn't a thread, raises the alarm through the App's
   // own path (once, until it reads again) and throws, before anything is written: the file stays as it is.
@@ -775,16 +775,16 @@ export class SiteAnswers {
     let long = Object.values(this.d.store.state().stuck ?? {}).some((s) => now - s.first >= ALARM_AFTER_MS);
     // And one his session hasn't taken: posted and dropped, but with no receipt from the broker.
     try { long ||= this.thread().entries.some((e) => !!e.drop && !e.got && now - (e.posted ?? now) >= ALARM_AFTER_MS); } catch { /* thread() raised its own */ }
-    // His messages and Cain's answers, each said while it is stuck: the alarm goes again when either starts, or recovers alone.
-    const why = [long && "a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again",
-      this.handoffs().some((h) => now - h.since >= ALARM_AFTER_MS) && "an answer from Cain couldn't be put on your site; look in Discord"].filter(Boolean).join("; ");
-    if (why && why !== this.stuckAlarmed) {
-      this.stuckAlarmed = why;
+    // His messages and Cain's answers apart: the alarm goes once as each gets stuck, saying all that is stuck then, never
+    // again because one of them recovered, and clears once neither is. Both together fit notice.sh's 160 characters.
+    const due = [long && "a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again",
+      this.handoffs().some((h) => now - h.since >= ALARM_AFTER_MS) && "an answer from Cain couldn't be put on your site; look in Discord"].filter((c): c is string => !!c);
+    const was = this.stuckAlarmed, why = this.stuckAlarmed = due.join("; ");
+    if (due.some((c) => !was.includes(c))) {
       this.log(`alarm raised: ${why}`);
       try { this.d.alarm?.(why); }
       catch (e) { this.log(`couldn't raise the alarm: ${String(e).slice(0, 80)}`); }
-    } else if (!why && this.stuckAlarmed) {
-      this.stuckAlarmed = "";
+    } else if (was && !why) {
       if (!this.alarmed && !this.damaged && !this.lateStands()) {
         try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); }
       }
@@ -807,17 +807,20 @@ export class SiteAnswers {
   // are then read from Discord (bringOwed), so his site shows exactly what went out, one entry per Discord message, and
   // nothing is cut or put together again. An edit of an entry of Cain's owes its words again.
   async captured(n: Reply): Promise<boolean> {
+    if (this.behind(n, this.handoffs())) { this.hold(n); return false; }
     try { return await this.join(n); }
     catch (e) {
       if (n.tool !== "edit" && !n.reply_to) return false;   // it could never join
       this.log(`couldn't note a reply of Cain's for his site (${String(e).slice(0, 80)}); tried again at every poll`);
-      this.keepHandoffs([...this.handoffs(), { ...n, since: this.d.now() }]);
+      this.hold(n);
       return false;
     }
   }
   // The replies still to be noted: in site-state.json for a restart, and here for when that can't be saved either. Noting
   // one twice changes nothing. One that can't be for ALARM_AFTER_MS raises the alarm (stuckAlarm). None is dropped to make
-  // room: each is a few ids, and one fails only when the thread's file does, so the rest wait behind it.
+  // room or given up on: each is a few ids, its words are in Discord, and the alarm says so. One that fails keeps its
+  // place, and only its own conversation waits behind it (`behind`): the replies to the same message, and the replies to
+  // it or edits of it, which would come out of order or find nothing to join. All the others go on.
   private held: Handoff[] | null = null;
   private handoffs(): Handoff[] { return (this.held ??= this.d.store.state().handoffs ?? []); }
   private keepHandoffs(list: Handoff[]): void {
@@ -825,10 +828,19 @@ export class SiteAnswers {
     try { this.d.store.saveState({ ...this.d.store.state(), handoffs: list }); }
     catch (e) { this.log(`couldn't save the replies still to be noted: ${String(e).slice(0, 80)}`); }
   }
+  private hold(n: Reply): void { this.keepHandoffs([...this.handoffs(), { ...n, since: this.d.now() }]); }
+  private behind(n: Reply, held: Reply[]): boolean {
+    return held.some((h) => [n.reply_to, ...n.ids].some((x) => !!x && (x === h.reply_to || h.ids.includes(x))));
+  }
   private async handOff(): Promise<void> {
+    if (!this.handoffs().length) return;
+    this.thread();                                       // a file that can't be read takes none of them
+    const failed: Reply[] = [];
     for (const h of this.handoffs()) {
-      try { await this.join(h); } catch { return; }
-      this.keepHandoffs(this.handoffs().filter((x) => x !== h));
+      let done = !this.behind(h, failed);
+      if (done) try { await this.join(h); } catch { done = false; }
+      if (done) this.keepHandoffs(this.handoffs().filter((x) => x !== h));
+      else failed.push(h);
     }
   }
   private async join(n: Reply): Promise<boolean> {

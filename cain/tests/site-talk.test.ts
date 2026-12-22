@@ -1337,6 +1337,7 @@ describe("0.30.0 review round 1: a message Cain's session has, with no answer th
     const rules = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md"), "utf8").replace(/\s+/g, " ");
     expect(rules).toContain("after a fresh start check if one with no reply of yours to it was already done, then answer it");
     expect(rules).not.toContain("never reached you, so answer it");
+    expect(rules).toContain("(a sent mail, a calendar change, a merge, an install) that a restart left uncertain is looked up first, never simply repeated.");
   });
 
   // Thread entries of his that Cain's session has, none answered.
@@ -1360,6 +1361,47 @@ describe("0.30.0 review round 1: a message Cain's session has, with no answer th
     const f = { v: 1 as const, entries: [...all, answer], said: {} };
     pruneTalk(f, now);
     expect(f.entries).toEqual([...all, answer]);
+  });
+
+  test("30 days after Cain took them, every open message is gone from the file; one he never took stays until 30 days after he does", async () => {
+    const t = await had(), DAY = 24 * 60 * MIN;
+    const [last, ...rest] = open(300, t.r.t.now, t.his.key), { got: _g, gotAt: _a, ...waiting } = last;
+    t.store.talk.save({ ...t.store.talk.read(), entries: [waiting, ...rest] });
+    t.r.later(30 * DAY);
+    await t.site.talkRefresh();
+    expect(t.thread().length).toBe(300);
+    t.r.later(1);
+    await t.site.talkRefresh();
+    expect(t.thread().map((e) => e.id)).toEqual([waiting.id]);
+    const f = t.store.talk.read();
+    t.store.talk.save({ ...f, entries: [{ ...f.entries[0], got: true, gotAt: t.r.t.now }] });
+    t.r.later(30 * DAY + 1);
+    await t.site.talkRefresh();
+    expect(t.thread()).toEqual([]);
+  });
+
+  test("one held reply that can't be noted stops only its own conversation, which keeps its order", async () => {
+    const t = await had(), save = t.store.talk.save.bind(t.store.talk);
+    t.q.push(await t.message(t.d, "Another."));
+    await t.site.tick();
+    const other = t.thread()[1].id;
+    let bad = "";
+    t.store.talk.save = (f) => { if (f.owed?.some((o) => o.id === bad)) throw new Error("can't"); save(f); };
+    bad = idAt(t.r.t.now, 1);
+    const first = await t.answer(1, { reply_to: t.his.id, text: "First." });
+    expect(first).toBe(bad);
+    await t.answer(2, { reply_to: t.his.id, text: "Second." });          // the same message: waits its turn
+    await t.answer(3, { reply_to: first, text: "Third." });              // to the held one: would find nothing to join
+    (t.site as any).hold({ tool: "reply", ids: [idAt(t.r.t.now, 4)], reply_to: other });   // held behind it, of another conversation
+    t.r.posted[idAt(t.r.t.now, 4)] = { id: idAt(t.r.t.now, 4), content: "Elsewhere.", components: [], author: { id: BOT } };
+    await t.site.talkTick();
+    const cain = async () => (await t.says()).filter((x) => x!.from === "cain").map((x) => x!.text);
+    expect(await cain()).toEqual(["Elsewhere."]);
+    expect(t.store.state().handoffs!.length).toBe(3);
+    bad = "";
+    await t.site.talkTick();
+    expect(await cain()).toEqual(["Elsewhere.", "First.", "Second.", "Third."]);
+    expect(t.store.state().handoffs).toEqual([]);
   });
 
   test("one Cain takes only after 36 days still gets its answer: its id stays as long as it does, and it stays 30 days from then", async () => {
@@ -1393,7 +1435,7 @@ describe("0.30.0 review round 1: a message Cain's session has, with no answer th
     expect(t.store.state().handoffs).toEqual([]);
   });
 
-  test("a stuck message that recovers doesn't hide a stuck answer: each is said while it lasts", async () => {
+  test("the stuck alarm goes once for each new cause, whole, never because one of two recovered, and clears after both", async () => {
     const t = await had(), save = t.store.talk.save;
     const MESSAGE = "a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again", ANSWER = "an answer from Cain couldn't be put on your site; look in Discord";
     t.q.push(await t.message(t.d, "Another."));
@@ -1408,16 +1450,17 @@ describe("0.30.0 review round 1: a message Cain's session has, with no answer th
     t.r.later(5 * MIN);
     await t.site.talkTick();
     expect(t.alarms.raised).toEqual([MESSAGE, `${MESSAGE}; ${ANSWER}`]);
-    expect(t.alarms.raised[1].length).toBeLessThanOrEqual(160);         // notice.sh cuts a cause there
+    const said = Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "text", "site-answers", t.alarms.raised[1]]).stdout.toString();
+    expect(said.toLowerCase()).toContain(`${MESSAGE}; ${ANSWER}.`.toLowerCase());   // notice.sh cuts a cause at 160: none of it goes
     t.store.talk.save = save;
     renameSync(join(t.talkIn, `${tag}.json`), join(t.talkIn, `${tag}.got`));
     await (t.site as any).receipts();
     const cleared = t.alarms.cleared;
     (t.site as any).stuckAlarm();
-    expect(t.alarms.raised.slice(2)).toEqual([ANSWER]);
-    expect(t.alarms.cleared).toBe(cleared);
+    expect([t.alarms.raised.length, t.alarms.cleared]).toEqual([2, cleared]);
     await t.site.talkTick();
-    expect(t.alarms.cleared).toBe(cleared + 1);
+    await t.site.talkTick();
+    expect([t.alarms.raised.length, t.alarms.cleared]).toEqual([2, cleared + 1]);
   });
 
   test("a reply whose ids couldn't be noted is tried again, across a restart, and told after 10 minutes", async () => {
