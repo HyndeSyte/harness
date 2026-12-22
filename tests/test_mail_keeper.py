@@ -80,7 +80,7 @@ class Rig:
         with self.ledger.tx() as db:
             db.execute("INSERT INTO mail_calls(key, outcome) VALUES(?,?)", (key, outcome))
             db.execute("INSERT INTO mail_pending(key, uid, validity, judged_at, kind, acted) VALUES(?,?,?,?,?,?)",
-                       (key, n, "7", "2026-10-20T12:00:00Z", kind, ""))
+                       (key, n, "7", self.clock().isoformat(), kind, ""))
         return key
 
     def run(self, paused=False):
@@ -1159,7 +1159,7 @@ def test_counts_are_stamped_with_the_day_mail_came_and_go_by_the_trials_own_call
                                         (key_of(f"<{n}@shop.example>"),)).fetchone()[0]
     assert r.row(1) == ("would", "Promotions", "") and day(1) == "2026-10-19"
     assert r.row(2) == r.row(3) == r.row(4) == ("stays", "", "trial")
-    assert day(4) == "2026-10-20"                  # trial-only: the day the trial judged it
+    assert day(4) == "2026-10-21"                  # trial-only: the day the trial judged it
 
 
 def test_a_rebuilt_mailbox_records_no_trial_only_rows(rig):
