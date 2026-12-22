@@ -733,8 +733,9 @@ def test_no_stop_is_silent(tmp_path):
     assert sorted(exits) == sorted(['fail_closed() { bashio::log.error "Cain couldn\'t be shown stopped, so the App stops itself"; exit 1; }', "  exit 3",
                                     "           exit 1 ;;", "           exit 1 ;;",
                                     '  trap \'[ -z "$link_pid" ] || { kill -TERM "$link_pid" 2>/dev/null || true; wait "$link_pid" 2>/dev/null || true; }; exit 0\' TERM',
-                                    # PR 320 round 1: a background service's loop (service_loop, in its own subshell) on TERM
-                                    '  trap \'[ -z "$child" ] || kill -TERM "$child" 2>/dev/null || true; exit 0\' TERM'])
+                                    # PR 320 round 1: a background service's loop (service_loop, in its own subshell) on TERM;
+                                    # round 2: its service waited for, at most 10 seconds
+                                    '  trap \'[ -z "$child" ] || { kill -TERM "$child" 2>/dev/null || true; bounded_wait 10 "$child"; }; exit 0\' TERM'])
     # Keeper 0.1.14: the helper runs only when a mark exists, with Cain's keeper token in its own environment (it asks Keeper
     # whether the mark's attempt is a drill still in its watch), and its log lines reach the App's log. Keeper 0.1.15: it retries
     # for 90 seconds inside a 120 second bound, and a helper killed or failed with a mark present is an abort (fail closed).

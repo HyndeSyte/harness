@@ -194,10 +194,12 @@ export const DRY_KEEP = 20;
 export const oldDry = (dry: Record<string, { at: number }>, keep: string[]): string[] =>
   Object.entries(dry).sort((a, b) => b[1].at - a[1].at).slice(DRY_KEEP).map(([k]) => k).filter((k) => !keep.includes(k));
 // Kept besides the newest: the new dry run, the one enabled, any still asked about (the surface-dryrun notice raised or
-// owed). null: the enabled file is there but unreadable, so nothing is pruned.
-export const dryKeeps = (id: string, enabled: Buffer | string, there: boolean, asked: (string | undefined)[]): string[] | null =>
-  typeof enabled === "string" && there ? null
-    : [id, typeof enabled === "string" ? "" : enabled.toString().trim(), ...asked.map((a) => /^[0-9a-f]{16}(?= |$)/.exec(a ?? "")?.[0] ?? "")].filter(Boolean);
+// owed). null: the enabled file is there but unreadable, empty or not a dry run id, so nothing is pruned.
+export const dryKeeps = (id: string, enabled: Buffer | string, there: boolean, asked: (string | undefined)[]): string[] | null => {
+  const on = typeof enabled === "string" ? "" : enabled.toString().trim();
+  return (typeof enabled === "string" ? there : !/^[0-9a-f]{16}$/.test(on)) ? null
+    : [id, on, ...asked.map((a) => /^[0-9a-f]{16}(?= |$)/.exec(a ?? "")?.[0] ?? "")].filter(Boolean);
+};
 // Cain 0.27.1: a failed run copy or upload (the network, the site) retries after 5, 10, 20, 40 minutes, then hourly.
 export const retryBackoff = (n: number) => Math.min(5 * MIN * 2 ** Math.max(0, n - 1), HOUR);
 // Cain 0.27.1: the exporter's own refusal of the check (surface/export EXIT_DRY_REFUSED), and only

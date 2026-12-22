@@ -611,7 +611,7 @@ export function makeFeed(e: Env) {
     let there = true;
     try { lstatSync(p("enabled")); } catch (err) { there = (err as NodeJS.ErrnoException).code !== "ENOENT"; }
     const keep = C.dryKeeps(c.id, on, there, [st.raised["surface-dryrun"], st.owed?.["surface-dryrun"]?.cause]);
-    if (keep === null) log("the enabled file can't be read: no old dry run is cleared this round");
+    if (keep === null) log("the enabled file can't be read or holds no dry run id: no old dry run is cleared this round");
     else for (const k of C.oldDry(st.dry, keep)) {
       rmSync(p("dry-run", `${k}.txt`), { force: true });
       delete st.dry[k];

@@ -77,6 +77,9 @@ test("PR 320 round 1: an enabled file there but unreadable prunes nothing; a dry
   expect(dryKeeps(id(29), "missing or a link", false, [])).toEqual([id(29)]);
   expect(dryKeeps(id(29), "missing or a link", true, [])).toBeNull();
   expect(dryKeeps(id(29), "too large", true, [])).toBeNull();
+  // PR 320 round 2: an enabled file that is empty, malformed or partly written prunes nothing either.
+  for (const bad of ["", "\n", "not an id", id(1).slice(0, 9), `${id(1)}x`, id(1).toUpperCase().replace(/A/g, "G")])
+    expect(dryKeeps(id(29), Buffer.from(bad), true, [])).toBeNull();
   // The surface-dryrun notice raised (or owed) names the one whose approval is asked; a failed one names none.
   const keep = dryKeeps(id(29), "missing or a link", false, [`${id(2)} 10 1 2 3 0 4`, `${id(3)} 9 1 2 3 0 4 again`, "failed exit 3", undefined])!;
   expect(keep).toEqual([id(29), id(2), id(3)]);
@@ -169,7 +172,16 @@ describe("backup_exclude", () => {
 
 test("the App runs it daily, and Claude Code's own 30-day clearing is set by the App", () => {
   const run = readFileSync(join(CAIN, "rootfs/etc/services.d/cain/run"), "utf8");
-  expect(run).toContain('(\n  sleep 900 || true\n  service_loop "data upkeep" 85500 env CAIN_AS="$CAIN_AS" nice -n 19 bun "$OPT/data-upkeep.ts"\n) &');
+  expect(run).toContain('(\n  sleep 900 || true\n  service_loop "data upkeep" 85500 env CAIN_AS="${CAIN_AS:-}" nice -n 19 bun "$OPT/data-upkeep.ts"\n) &');
   expect(run.indexOf('export CAIN_AS="$OPT/as-cain"')).toBeLessThan(run.indexOf("data-upkeep.ts"));
   expect(JSON.parse(readFileSync(join(CAIN, "rootfs/opt/cain/settings.json"), "utf8")).cleanupPeriodDays).toBe(30);
+});
+
+test("PR 320 round 2: its line, run under nounset with CAIN_AS unset, reaches data-upkeep.ts, which says it skipped his folder", () => {
+  const run = readFileSync(join(CAIN, "rootfs/etc/services.d/cain/run"), "utf8");
+  const cmd = /service_loop "data upkeep" 85500 (.*)$/m.exec(run)![1];
+  const p = Bun.spawnSync(["bash", "-c", `set -o errexit -o nounset; unset CAIN_AS; OPT="${join(CAIN, "rootfs/opt/cain")}"; ${cmd}`],
+    { env: { ...process.env, CAIN_DATA_DIR: fresh(), CAIN_AS: undefined }, stdout: "pipe", stderr: "pipe" });
+  expect([p.exitCode, p.stderr.toString()]).toEqual([0, ""]);
+  expect(p.stdout.toString()).toContain("[data] Cain's own folder isn't cleared: CAIN_AS is empty");
 });

@@ -1,5 +1,5 @@
-// The run script's service_loop (rootfs/etc/services.d/cain/run), PR 320 round 1: a service that fails at every start
-// backs off and is told once, a wait that can't be had never spins, a heartbeat service in a crash loop sends no outside
+// The run script's service_loop (rootfs/etc/services.d/cain/run), PR 320 rounds 1 and 2: a service that ends 5 times
+// within an hour backs off and is told once (a failed notice tried again), a wait that can't be had never spins, a heartbeat service in a crash loop sends no outside
 // ping, and a restart of the run script leaves one copy of each service. Each test runs the function as the script has
 // it, in bash under errexit, with stand-ins for bun and bashio.
 import { describe, expect, test } from "bun:test";
@@ -10,7 +10,7 @@ import { join } from "node:path";
 const CAIN = join(import.meta.dir, "..");
 const RUN = readFileSync(join(CAIN, "rootfs/etc/services.d/cain/run"), "utf8").replace(/\r\n/g, "\n");
 const FN = /^service_loop\(\) \{[\s\S]*?^\}$/m.exec(RUN)![0];
-const SVC_STOP = /^svc_pids=""\nsvc_stop\(\) \{.*\}$/m.exec(RUN)?.[0] ?? "svc_stop() { :; }";
+const SVC_STOP = /^svc_pids=""\n(?:.*\n)*?svc_stop\(\) \{.*\}$/m.exec(RUN)![0];
 const fresh = () => mkdtempSync(join(tmpdir(), "svcloop-")).replace(/\\/g, "/");
 const lines = (f: string) => (existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").filter(Boolean) : []);
 const head = (dir: string, more = "") => `#!/bin/bash
@@ -28,26 +28,48 @@ async function bash(script: string, ms = 20_000) {
 }
 
 describe("service_loop", () => {
-  test("a service that ends at once on every start backs off, doubling to 15 minutes, and Cain hears once per run of failures", async () => {
+  test("a service that ends 5 times within an hour backs off, doubling to 15 minutes, and Cain hears once until a run of over an hour", async () => {
     const dir = fresh();
-    // Its 7th start lasts over a minute (the stand-in wait adds 61 seconds to SECONDS); every other start fails at once.
+    // Its 7th start lasts over an hour (the stand-in wait adds 3601 seconds to SECONDS); every other start fails at once.
     writeFileSync(join(dir, "svc"), `#!/bin/bash\nn=$(( $(cat "${dir}/n" 2>/dev/null || echo 0) + 1 )); echo $n > "${dir}/n"\n[ $n -ne 7 ] || touch "${dir}/long"\nexit 3\n`, { mode: 0o755 });
     const { code, err } = await bash(head(dir, `
-wait() { local r=0; builtin wait "$@" || r=$?; if [ -e "${dir}/long" ]; then rm -f "${dir}/long"; SECONDS=$(( SECONDS + 61 )); fi; return $r; }
-sleep() { echo "$1" >> "${dir}/waits"; [ "$(wc -l < "${dir}/waits")" -lt 20 ] || exit 0; }`) + `service_loop "test service" 10 "${dir}/svc"\n`);
+wait() { local r=0; builtin wait "$@" || r=$?; if [ "$fin" = "$child" ] && [ -e "${dir}/long" ]; then rm -f "${dir}/long"; SECONDS=$(( SECONDS + 3601 )); fi; return $r; }
+sleep() { SECONDS=$(( SECONDS + $1 )); echo "$1" >> "${dir}/waits"; [ "$(wc -l < "${dir}/waits")" -lt 20 ] || exit 0; }`) + `service_loop "test service" 10 "${dir}/svc"\n`);
     expect([code, err]).toEqual([0, ""]);
-    // 1 to 4: its own pause; 5 and 6: doubled; 7 ran long: back to its pause; 8 to 11: its pause; then doubling to the cap.
-    expect(lines(join(dir, "waits")).map(Number)).toEqual([10, 10, 10, 10, 20, 40, 10, 10, 10, 10, 10, 20, 40, 80, 160, 320, 640, 900, 900, 900]);
+    // 1 to 4: its own pause; 5 and 6: doubled; 7 ran over an hour: a fresh count; 7 to 10: its pause; then doubling to the cap.
+    expect(lines(join(dir, "waits")).map(Number)).toEqual([10, 10, 10, 10, 20, 40, 10, 10, 10, 10, 20, 40, 80, 160, 320, 640, 900, 900, 900, 900]);
     const relays = lines(join(dir, "relays"));
-    expect(relays).toHaveLength(2);                                   // once at the 5th failure, again only after the long run
-    expect(relays[0]).toContain("The Cain App's test service fails at every start (5 times in a row, last exit 3)");
+    expect(relays).toHaveLength(2);                                   // once at the 5th end, again only after the long run
+    expect(relays[0]).toContain("The Cain App's test service keeps ending (5 times within an hour, last exit 3)");
     expect(relays.join("\n")).not.toContain(dir);
     expect(lines(join(dir, "log"))[4]).toBe("warn Cain's test service ended (exit 3): starting it again in 20 seconds");
   }, 30_000);
 
+  test("PR 320 round 2: a watch that crashes about 65 seconds after every start (past its first ping's wait) backs off, told once", async () => {
+    const dir = fresh();
+    const { code, err } = await bash(head(dir, `
+wait() { local r=0; builtin wait "$@" || r=$?; [ "$fin" != "$child" ] || SECONDS=$(( SECONDS + 65 )); return $r; }
+sleep() { SECONDS=$(( SECONDS + $1 )); echo "$1" >> "${dir}/waits"; [ "$(wc -l < "${dir}/waits")" -lt 14 ] || exit 0; }`) + `service_loop "security watch" 10 sh -c 'exit 1'\n`);
+    expect([code, err]).toEqual([0, ""]);
+    expect(lines(join(dir, "waits")).map(Number)).toEqual([10, 10, 10, 10, 20, 40, 80, 160, 320, 640, 900, 900, 900, 900]);
+    expect(lines(join(dir, "relays"))).toEqual(["The Cain App's security watch keeps ending (5 times within an hour, last exit 1), so it is started again less often, up to every 15 minutes. Log it as a Build item (necessary fix)."]);
+  }, 30_000);
+
+  test("PR 320 round 2: a notice the relay couldn't take is said in the log and sent at the next end: one delivered", async () => {
+    const dir = fresh();
+    const { code } = await bash(head(dir, `
+relay() { [ -e "${dir}/failed" ] || { touch "${dir}/failed"; return 1; }; echo "$1" >> "${dir}/relays"; }
+sleep() { SECONDS=$(( SECONDS + $1 )); echo "$1" >> "${dir}/waits"; [ "$(wc -l < "${dir}/waits")" -lt 9 ] || exit 0; }`) + `service_loop "test service" 10 false\n`);
+    expect(code).toBe(0);
+    expect(lines(join(dir, "relays"))).toHaveLength(1);
+    expect(lines(join(dir, "relays"))[0]).toContain("keeps ending (6 times within an hour, last exit 1)");
+    expect(lines(join(dir, "log")).filter((l) => l.includes("couldn't be sent"))).toEqual([
+      "warn Cain's test service: the notice that it keeps ending couldn't be sent; tried again at its next end"]);
+  }, 30_000);
+
   test("a daily job that ends cleanly at once is no crash loop: its own pause, never shorter, and nothing told", async () => {
     const dir = fresh();
-    const { code } = await bash(head(dir, `sleep() { echo "$1" >> "${dir}/waits"; [ "$(wc -l < "${dir}/waits")" -lt 7 ] || exit 0; }`)
+    const { code } = await bash(head(dir, `sleep() { SECONDS=$(( SECONDS + $1 )); echo "$1" >> "${dir}/waits"; [ "$(wc -l < "${dir}/waits")" -lt 7 ] || exit 0; }`)
       + `service_loop "daily" 85500 true\n`);
     expect(code).toBe(0);
     expect(lines(join(dir, "waits"))).toEqual(Array(7).fill("85500"));
@@ -75,6 +97,8 @@ sleep() { echo "$1" >> "${dir}/waits"; [ "$(wc -l < "${dir}/waits")" -lt 20 ] ||
     expect(lines(join(dir, "rc"))).toEqual(["1"]);
     expect(lines(join(dir, "log")).filter((l) => l.startsWith("error "))).toEqual([
       "error Cain's test service can't be started again: neither sleep nor read can wait between its starts, so its loop ends here"]);
+    // PR 320 round 2: and Cain is told it stopped.
+    expect(lines(join(dir, "relays"))).toEqual(["The Cain App's test service has stopped until the App restarts: its loop couldn't wait between starts. Log it as a Build item (necessary fix)."]);
   });
 
   test("the heartbeat services in a crash loop send no outside ping: the security watch waits past a minute, the probe two", async () => {
@@ -98,7 +122,8 @@ sleep() { echo "$1" >> "${dir}/waits"; [ "$(wc -l < "${dir}/waits")" -lt 20 ] ||
     expect(lines(join(dir, "pings"))).toEqual(["https://hc.example.com/ping/abc"]);
   }, 40_000);
 
-  test("a restart of the run script leaves one copy of each service: its traps end the loops and their services", async () => {
+  // PR 320 round 2: killed outright too (no trap runs), each loop sees the script gone within 5 seconds and ends its service.
+  test.each(["SIGTERM", "SIGKILL"] as const)("a restart of the run script after a %s leaves one copy of each service", async (sig) => {
     const dir = fresh();
     mkdirSync(join(dir, "bin"));
     writeFileSync(join(dir, "bin/bun"), `#!/bin/bash\necho $$ >> "${dir}/pids"\nexec /bin/sleep 300\n`, { mode: 0o755 });
@@ -115,8 +140,10 @@ sleep() { echo "$1" >> "${dir}/waits"; [ "$(wc -l < "${dir}/waits")" -lt 20 ] ||
     const first = Bun.spawn(["bash", join(dir, "t.sh")], { stdout: "ignore", stderr: "ignore" });
     await until(blocks.length);
     expect(alive()).toHaveLength(blocks.length);
-    first.kill("SIGTERM");
+    first.kill(sig);
     await first.exited;
+    for (let i = 0; i < 80 && alive().length; i++) await Bun.sleep(100);
+    expect(alive()).toEqual([]);                                      // within 8 seconds, before any restart
     const second = Bun.spawn(["bash", join(dir, "t.sh")], { stdout: "ignore", stderr: "ignore" });
     try {
       await until(blocks.length * 2);
@@ -129,4 +156,18 @@ sleep() { echo "$1" >> "${dir}/waits"; [ "$(wc -l < "${dir}/waits")" -lt 20 ] ||
       for (const p of alive()) try { process.kill(Number(p), "SIGKILL"); } catch { /* gone */ }
     }
   }, 30_000);
+
+  test("PR 320 round 2: a stop waits for a service slow to end on TERM, within its bound", async () => {
+    const dir = fresh();
+    writeFileSync(join(dir, "svc"), `#!/bin/bash\ntrap '/bin/sleep 2; touch "${dir}/done"; exit 0' TERM\ntouch "${dir}/up"\nwhile :; do /bin/sleep 0.1; done\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "t.sh"), head(dir, `${SVC_STOP}\ntrap 'rc=$?; svc_stop' EXIT\ntrap 'trap - TERM; kill -TERM $$' TERM`)
+      + `service_loop "slow" 10 "${dir}/svc" &\nsvc_pids="$svc_pids $!"\nwhile true; do /bin/sleep 1 & wait $! || true; done\n`);
+    const p = Bun.spawn(["bash", join(dir, "t.sh")], { stdout: "ignore", stderr: "ignore" });
+    for (let i = 0; i < 50 && !existsSync(join(dir, "up")); i++) await Bun.sleep(100);
+    const t = Date.now();
+    p.kill("SIGTERM");
+    await p.exited;
+    expect(existsSync(join(dir, "done"))).toBe(true);                // the script ended only once its service had
+    expect(Date.now() - t).toBeLessThan(10_000);
+  }, 20_000);
 });

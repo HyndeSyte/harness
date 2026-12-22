@@ -168,7 +168,7 @@ if (import.meta.main) {
         try { keepKeys(env, p, dayOf(new Date(), tz), log); } catch (e) { log(`couldn't keep the key record: ${(e as Error).name}`); }
         lastKeys = Date.now();
       };
-      // The first ping only after a minute up (service_loop's failed start), so a crash loop never pings.
+      // The first ping only after a minute up, so a service that fails as it starts never pings.
       await Bun.sleep(firstPingS(env) * 1000);
       await beatLoop(url, { fetch: fetch as unknown as Fetch, file: p.beat, log, sleep: (ms) => Bun.sleep(ms), version, between: keys });
       break;

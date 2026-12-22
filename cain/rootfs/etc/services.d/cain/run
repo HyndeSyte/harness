@@ -66,7 +66,9 @@ rm -f /run/cain/self-restart /run/cain-web/www/health-down 2>/dev/null || true
 term_caught=""
 # The background services' loops (service_loop): the EXIT trap (a TERM's too) ends them and their services.
 svc_pids=""
-svc_stop() { [ -z "${svc_pids:-}" ] || kill -TERM ${svc_pids} 2>/dev/null || true; }
+# bounded_wait <seconds> <pids...>: waits for these children, killed outright once the bound is out.
+bounded_wait() { local s="$1" k; shift; ( command sleep "$s"; kill -KILL "$@" ) &>/dev/null & k=$!; wait "$@" 2>/dev/null || true; kill "$k" 2>/dev/null || true; }
+svc_stop() { [ -z "${svc_pids:-}" ] || { kill -TERM ${svc_pids} 2>/dev/null || true; bounded_wait 15 ${svc_pids}; }; }
 trap 'rc=$?; svc_stop 2>/dev/null || true; if [ "$rc" -ne 0 ] && [ -z "$term_caught" ] && { [ "$rc" -ne 3 ] || ! grep -qw fallback /run/cain/self-restart 2>/dev/null; }; then rm -f /run/cain/self-restart 2>/dev/null || true; fi; if [ "$rc" -gt 0 ] && [ "$rc" -lt 128 ] && [ ! -e /run/cain/self-restart ]; then "$OPT/notice.sh" tell exited || true; fi' EXIT
 # The run of his session this script started, as it holds it in memory (probe/main.ts session-start
 # hands it back). A stop counts as asked only when root's mark, the run on file and this all name the
@@ -108,33 +110,39 @@ out_file() { : > "$1" 2>/dev/null || bashio::log.warning "Couldn't create a work
 
 # A background service that must stay up: run again <pause> seconds after each end, however it ended. Under bashio's
 # errexit a bare "while true; do bun x; sleep 10; done" ended for good, with no word, at the service's first crash. Each
-# end is said in the log, by name and exit code only, never the command or its output. A run under a minute is a failed
-# start (not a daily job's clean end): from the fifth in a row the pause doubles, to 15 minutes, and Cain hears once,
-# again only after a run of over a minute. The loop ends with the script that started it; a wait that can't be had
-# ends it too, said, rather than spin.
+# end is said in the log, by name and exit code only, never the command or its output. Five ends within an hour is a
+# crash loop: from then the pause doubles, to 15 minutes, and Cain hears once (told only once the relay took it), until
+# a run of over an hour. Every 5 seconds the loop looks for the script that started it: once that is gone, or on a TERM,
+# it ends its service (waited for, at most 10 seconds) and itself. A wait that can't be had ends it too, said.
 service_loop() {   # service_loop <name> <pause seconds> <command...>
-  local name="$1" pause="$2" rc t0 i short=0 wait told="" child="" owner="$$"; shift 2
-  trap '[ -z "$child" ] || kill -TERM "$child" 2>/dev/null || true; exit 0' TERM
+  local name="$1" pause="$2" rc t0 t i back=0 wait told="" child="" fin tick owner="$$" ends=(); shift 2
+  trap '[ -z "$child" ] || { kill -TERM "$child" 2>/dev/null || true; bounded_wait 10 "$child"; }; exit 0' TERM
   while kill -0 "$owner" 2>/dev/null; do
-    t0=$SECONDS; rc=0
+    t0=$SECONDS
     "$@" 2>&1 & child=$!
-    wait "$child" || rc=$?
-    child=""
-    if [ $(( SECONDS - t0 )) -ge 60 ] || { [ "$rc" -eq 0 ] && [ "$pause" -ge 900 ]; }; then short=0; told=""; else short=$(( short + 1 )); fi
+    while :; do
+      command sleep 5 &>/dev/null & tick=$!
+      rc=0; fin=""; wait -n -p fin "$child" "$tick" || rc=$?
+      [ "$fin" != "$child" ] || { kill "$tick" 2>/dev/null || true; break; }
+      kill -0 "$owner" 2>/dev/null || kill -TERM $BASHPID
+    done
+    child=""; t=$SECONDS
+    [ $(( t - t0 )) -le 3600 ] || { ends=(); back=0; told=""; }
+    ends=($(for i in "${ends[@]}" "$t"; do [ $(( t - i )) -ge 3600 ] || echo "$i"; done))
+    [ "$back" -eq 0 ] && [ "${#ends[@]}" -lt 5 ] || back=$(( back + 1 ))
     wait="$pause"
-    if [ "$short" -ge 5 ]; then
-      wait=$(( pause * 2 )); for ((i = 5; i < short && wait < 900; i++)); do wait=$(( wait * 2 )); done
+    if [ "$back" -gt 0 ]; then
+      for ((i = 0; i < back && wait < 900; i++)); do wait=$(( wait * 2 )); done
       [ "$wait" -le 900 ] || wait=900; [ "$wait" -ge "$pause" ] || wait="$pause"
-      if [ -z "$told" ]; then
-        told=1
-        relay "The Cain App's $name fails at every start ($short times in a row, last exit $rc), so it is started again less often, up to every 15 minutes. Log it as a Build item (necessary fix)." 2>/dev/null || true
-      fi
+      [ -n "$told" ] || if relay "The Cain App's $name keeps ending (${#ends[@]} times within an hour, last exit $rc), so it is started again less often, up to every 15 minutes. Log it as a Build item (necessary fix)." 2>/dev/null
+        then told=1; else bashio::log.warning "Cain's $name: the notice that it keeps ending couldn't be sent; tried again at its next end" || true; fi
     fi
     bashio::log.warning "Cain's $name ended (exit $rc): starting it again in $wait seconds" || true
     if ! sleep "$wait" 2>/dev/null; then
       rc=0; read -rt "$wait" <> <(:) || rc=$?
       if [ "$rc" -le 128 ]; then
         bashio::log.error "Cain's $name can't be started again: neither sleep nor read can wait between its starts, so its loop ends here" || true
+        relay "The Cain App's $name has stopped until the App restarts: its loop couldn't wait between starts. Log it as a Build item (necessary fix)." 2>/dev/null || true
         return 1
       fi
     fi
@@ -400,7 +408,7 @@ svc_pids="$svc_pids $!"
 # start and then daily, at the lowest priority.
 (
   sleep 900 || true
-  service_loop "data upkeep" 85500 env CAIN_AS="$CAIN_AS" nice -n 19 bun "$OPT/data-upkeep.ts"
+  service_loop "data upkeep" 85500 env CAIN_AS="${CAIN_AS:-}" nice -n 19 bun "$OPT/data-upkeep.ts"
 ) &
 svc_pids="$svc_pids $!"
 
