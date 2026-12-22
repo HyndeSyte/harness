@@ -11,6 +11,7 @@ import { AnsweringProvider } from "../answering";
 import { AlertTaps } from "../components/Alerts";
 import { TalkBar } from "../components/TalkBar";
 import { FontScale } from "../components/Text";
+import { Visits } from "../components/Visits";
 import { Clock, makeQueryClient, persistOptions, useNow, wireDevice } from "../data";
 import { useFontScale } from "../fontScale";
 import { keepOffline } from "../offline";
@@ -61,6 +62,7 @@ export default function Layout() {
                           />
                           <TalkBar />
                           <AlertTaps />
+                          <Visits />
                         </>
                       ) : (
                         <View style={{ flex: 1, backgroundColor: theme.bg }} />

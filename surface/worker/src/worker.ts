@@ -20,6 +20,7 @@ import { DOWNGRADE_V6 } from "../../shared/v6";
 import { BODY_MAX, envelopeProblem, type Envelope, type QueueEntry } from "../../shared/answer";
 import { DOWNGRADE_V7 } from "../../shared/v7";
 import { isPushAddress, lastAlert, noteQuestions, pushKey, questionsOf, sendAlerts, setDevice } from "./alerts";
+import { countVisit, isVisit, type Visit } from "./counts";
 import { countOutages, pickCheck, refuse, Refused, RULES, startOf, type Outages, type Rules } from "./outages";
 
 // --- the store: one Durable Object --------------------------------------------------------------
@@ -430,6 +431,7 @@ export class SnapshotStore {
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === "/alerts") return this.alerts(request);
+    if (path === "/counts") return Response.json(await countVisit(this.state, ((await request.json()) as { visit: Visit | null }).visit, this.deps.now()));
     if (path.startsWith("/answers/")) return request.method === "POST" ? queueFetch(this.state, path, request) : new Response(null, { status: 405 });
     if (request.method === "GET") {
       let held: unknown;
@@ -780,7 +782,7 @@ export function publisherSecrets(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_T
 // - any other hostname (a workers.dev host, a preview or alias host) is a plain 404, checked first of all.
 export type HostRole = "app" | "ingest";
 export const ROUTES: Readonly<Record<HostRole, Readonly<Record<string, readonly string[]>>>> = {
-  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/alerts": ["GET", "POST"] },
+  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/alerts": ["GET", "POST"], "/counts": ["GET", "POST"] },
   ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"] },
 };
 // The table's answer for one request on a served hostname: null when the pair is in the table, else the
@@ -944,6 +946,8 @@ export type DataRoute =
   | "GET /outages"
   | "GET /alerts"
   | "POST /alerts"
+  | "GET /counts"
+  | "POST /counts"
   | "GET /answers"
   | "POST /answers/ack";
 export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env, nowMs: number): boolean {
@@ -1170,26 +1174,41 @@ async function ackAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
 // or off, or with no `on` only says whether it is on; what failed is then that device's own.
 export const DEVICES_FULL = "too many devices have alerts on: turn one off first";
 async function alerts(request: Request, env: Env, deps: Deps): Promise<Response> {
-  let ask: { url?: string; on?: boolean } = {};
-  if (request.method === "POST") {
-    const refused = await ownerWriteRefusal("POST /alerts", request, env, deps);
-    if (refused) return refused;
-    if ((request.headers.get(RESET_HEADER) ?? "").trim() !== "alerts") return json(403, { error: `the ${RESET_HEADER} header must be "alerts" on this route` });
-    if (!JSON_TYPE.test(request.headers.get("content-type") ?? "")) return json(415, { error: "the body must be JSON (Content-Type application/json)" });
-    const bytes = await readCapped(request, 2048);
-    const v = bytes && (parseJson(bytes)?.value as { url?: unknown; on?: unknown } | null | undefined);
-    if (!v || !isPushAddress(v.url) || !(v.on === undefined || typeof v.on === "boolean")) return json(400, { error: "the body must be a push address, and on or off" });
-    ask = { url: v.url, on: v.on };
-  } else {
-    const who = await accessClaims(request, env, deps);
-    if (typeof who === "string") return json(403, { error: who });
-    if (!routeAllows("GET /alerts", request, who, env, deps.now())) return json(403, { error: "not the owner" });
-  }
+  const sent = await ownerAsk("alerts", request, env, deps);
+  if (sent instanceof Response) return sent;
+  const v = sent.body as { url?: unknown; on?: unknown } | null | undefined;
+  if (v !== null && (!isPushAddress(v?.url) || !(v.on === undefined || typeof v.on === "boolean"))) return json(400, { error: "the body must be a push address, and on or off" });
+  const ask = v ? { url: v.url as string, on: v.on as boolean | undefined } : {};
   const key = (await pushKey(env.PUSH_KEY))?.pub ?? null;
   if (ask.on && !key) return json(503, { error: "alerts aren't set up" });
   const r = await askQueue(env, "/alerts", ask);
   if (r?.on === "full") return json(507, { error: DEVICES_FULL });
   return json(200, { v: 1, key, on: r?.on === true, last: r?.last, failed: r?.failed });
+}
+
+// /counts (app hostname, the owner; ./counts.ts). POST {screen, device}: one more opening of that screen today. GET:
+// the last 7 days' total.
+async function counts(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const sent = await ownerAsk("counts", request, env, deps);
+  if (sent instanceof Response) return sent;
+  if (sent.body !== null && !isVisit(sent.body)) return json(400, { error: "the body must be a known screen and a known kind of device, and nothing else" });
+  const week = await askQueue(env, "/counts", { visit: sent.body });
+  return sent.body ? json(202, { counted: true }) : json(200, { v: 1, ...week });
+}
+
+// The owner's GET (body null) or his small guarded POST (its JSON, undefined when it isn't any) on a route.
+async function ownerAsk(name: "alerts" | "counts", request: Request, env: Env, deps: Deps): Promise<{ body: unknown } | Response> {
+  if (request.method !== "POST") {
+    const who = await accessClaims(request, env, deps);
+    if (typeof who === "string") return json(403, { error: who });
+    return routeAllows(`GET /${name}`, request, who, env, deps.now()) ? { body: null } : json(403, { error: "not the owner" });
+  }
+  const refused = await ownerWriteRefusal(`POST /${name}`, request, env, deps);
+  if (refused) return refused;
+  if ((request.headers.get(RESET_HEADER) ?? "").trim() !== name) return json(403, { error: `the ${RESET_HEADER} header must be "${name}" on this route` });
+  if (!JSON_TYPE.test(request.headers.get("content-type") ?? "")) return json(415, { error: "the body must be JSON (Content-Type application/json)" });
+  const bytes = await readCapped(request, 2048);
+  return { body: (bytes && parseJson(bytes)?.value) ?? undefined };
 }
 
 // GET /outages (app hostname, the owner): the outage count (./outages.ts). Off with no start time or no key.
@@ -1291,6 +1310,7 @@ function innerWorker(deps: Deps) {
         if (url.pathname === "/answers") return await getAnswers(request, env, deps);
         if (url.pathname === "/answers/ack") return await ackAnswers(request, env, deps);
         if (url.pathname === "/alerts") return await alerts(request, env, deps);
+        if (url.pathname === "/counts") return await counts(request, env, deps);
         if (url.pathname === "/outages") {
           const who = await accessClaims(request, env, deps);
           if (typeof who === "string") return json(403, { error: who });

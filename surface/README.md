@@ -1106,6 +1106,31 @@ set up yet."
 To stop all alerts: `"$W" secret delete PUSH_KEY`. A new key put in its place ends the old alerts too: each
 device turns itself back on the next time he opens the site there.
 
+### Listen
+
+The button at the top of Home reads the state line and then each thing that needs him, in Home's order
+(`app/src/speech.ts`). It stops at each decision, so he can answer it, and goes on when he taps Next; Next while it
+speaks moves on, and Stop ends it.
+
+- **It is the browser's own speech, with a voice that is on the device**: no service, no cost, and the words go
+  nowhere. A browser may also offer voices made by a service (Edge and Chrome do); those are never used. His language
+  comes first, then any English.
+- **It starts only from his tap** and stops when he opens another screen, leaves the site or closes it.
+- What is read is what the page held at his tap, so an update never changes it midway.
+- A device with no voice of its own shows no button. A voice that fails says so in a line.
+
+### Use counts
+
+Each screen he opens adds one to a count, so it can be seen whether the site is used
+(`app/src/counts.ts`, `worker/src/counts.ts`). A count is a screen's name, a kind of device ("iPhone") and a day, and
+nothing else: no area, item, words, address or time of day. The Worker takes only the names it knows, adds the day
+itself (home's day), and drops each day after 90. Coming back after 5 minutes away counts as opening the screen again.
+The page sends it a moment after the screen shows, waits for nothing, and drops one that fails.
+
+The last 7 days' total is GET `/counts`, for the owner only; the live check prints it ("12 screens opened in the
+last 7 days"). To go live it needs only the usual deploy, the Worker first (Deploy by hand, below). Counts are kept in the same
+Durable Object as the snapshot, never in a snapshot or a log.
+
 ### Areas
 
 Home's tiles are **Your life**, after Needs you, Next and In motion, so their places don't move: one
@@ -1320,8 +1345,8 @@ and each failing by name (another build id, a route served without Access or wit
 over both, a policy with another action, a wider or second include, any exclude, require or extra rule, or
 a second policy, a `pages.dev` host or alias answering without Access, a blank or mismatched Worker
 hostname setting, Pages answering the owner's digest, an answer route taking an anonymous POST without
-Access's refusal or without `no-store`); every request a GET but the four anonymous POSTs with the inert
-body (`/answers`, `/devices` and `/alerts` on the app hostname, `/answers/ack` on the ingest hostname), the read-only API token sent
+Access's refusal or without `no-store`); every request a GET but the five anonymous POSTs with the inert
+body (`/answers`, `/devices`, `/alerts` and `/counts` on the app hostname, `/answers/ack` on the ingest hostname), the read-only API token sent
 only to the API, the owner's Access token only to the build id and the owner's digest, and nothing of the
 exporter's credentials anywhere.
 
@@ -1428,13 +1453,13 @@ there is no question of which one takes precedence, and the owner can't be locke
 application on his own hostname.
 
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
-  served by Pages, and the Worker's six routes, exactly `<app hostname>/snapshot`, `<app
+  served by Pages, and the Worker's seven routes, exactly `<app hostname>/snapshot`, `<app
   hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
-  hostname>/outages` and `<app hostname>/alerts`, so the app reads
+  hostname>/outages`, `<app hostname>/alerts` and `<app hostname>/counts`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
   (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
-  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, and GET and POST `/alerts`: Alerts, above) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET and POST `/alerts`: Alerts, above, and GET and POST `/counts`: Use counts, above) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
@@ -1451,14 +1476,14 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/counts` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, and GET and POST `/alerts`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, and GET and POST `/alerts` and `/counts`; the ingest hostname takes PUT `/snapshot`, GET
 `/snapshot/digest`, GET `/answers` and POST `/answers/ack`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
@@ -1516,6 +1541,10 @@ status of 0 being no answer. POST `/alerts` `{"url":<push address>,"on":true|fal
 or off, and with no `on` says whether that address is on; `failed` is then its own. It has the reset's checks (exact `Origin`,
 `X-Surface-Reset: alerts`), takes JSON up to 2 KB and only the four push services' own addresses. 503 with no
 key, 507 with 10 devices already on.
+
+**The counts route.** POST `/counts` `{"screen":<a known screen>,"device":<a known kind>}` answers 202, with the same
+checks (`X-Surface-Reset: counts`); anything else in the body is 400. GET `/counts` answers `{"v":1,"days":7,
+"total":<n>,"screens":{...},"devices":{...}}`.
 
 **Which answers a data path on the app hostname: the Worker, not Pages.** Cloudflare's Workers docs
 (Routes, as of December 2026) say a route takes precedence over a Custom Domain configured on the same
@@ -1623,8 +1652,8 @@ preview deployment (Pages previews, below).
 
 ### After a deploy: the live check
 
-`surface/check-live.ts` is read-only: it makes only GET requests, apart from four anonymous POSTs whose
-body no route accepts (`/answers`, `/devices` and `/alerts` on the app hostname, `/answers/ack` on the ingest hostname,
+`surface/check-live.ts` is read-only: it makes only GET requests, apart from five anonymous POSTs whose
+body no route accepts (`/answers`, `/devices`, `/alerts` and `/counts` on the app hostname, `/answers/ack` on the ingest hostname,
 each of which must get Access's refusal with `no-store`), writes nothing, and never reads or sends the
 exporter's credentials. Run it after every deploy:
 
@@ -1643,10 +1672,11 @@ It prints one plain line per check:
 
 1. the app hostname serves the expected build id (`/build-id.txt`, read through Access with the owner's
    own short-lived Access token, from `cloudflared access login https://<app hostname>`; it goes to that
-   file, the digest, the outage count and alerts, nowhere else); and the owner's GET `/snapshot/digest` there is the
+   file, the digest, the outage count, alerts and the use count, nowhere else); and the owner's GET `/snapshot/digest` there is the
    Worker's answer (its JSON, `private, no-store`: the digest, or "no snapshot yet"), not Pages' and not
    the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4); and
-   GET `/outages` there is one of the Worker's three answers (the line prints which), and GET `/alerts` says whether alerts are set up and getting through;
+   GET `/outages` there is one of the Worker's three answers (the line prints which), GET `/alerts` says whether alerts
+   are set up and getting through, and GET `/counts` how many screens he opened in the last 7 days;
 2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
    hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
    Access and carries `Cache-Control` `no-store`; on the ingest hostname the refusal must be Access's own

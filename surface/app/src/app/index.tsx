@@ -3,6 +3,7 @@ import { useContext } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
 import { AlertOver, Alerts } from "../components/Alerts";
 import { AnswerBlock } from "../components/Answer";
+import { Listen } from "../components/Listen";
 import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile, WaitCard } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { FontScale } from "../components/Text";
@@ -133,6 +134,7 @@ export default function Home() {
         return (
           <>
             <AlertOver />
+            <Listen board={board} now={state.now} />
             {page}
           </>
         );
