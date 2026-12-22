@@ -73,9 +73,8 @@
 # "surfacestale" ("surface-stale", cleared once its copy of the record is GitHub's), "surfacesetup"
 # ("surface-setup", a prerequisite blocked past its grace; cleared once it isn't), "surfaceready"
 # ("surface-ready", for information) and "surfacedry" ("surface-dryrun": the dry run, counts only, a newer one
-# replacing the last). Round 2: "surfacewd" ("surface-stopped"; "surface-behind", it runs but his site is
-# left behind), this script's own watch of the feed, apart from the feed's failures so it never replaces one;
-# cleared here once the status is written again and the site has everything.
+# replacing the last). Round 2: "surfacewd" ("surface-stopped"), this script's own watch of the feed's status,
+# apart from the feed's failures so it never replaces one; cleared here once the status is written again.
 # Cain 0.24.0: "surfacelock" ("surface-lock", the feed's lock can't be taken; cleared with the failures at the
 # next good upload). Each clear name is its group's name (feed/core.ts GROUPS), "clear surface" the failures'.
 # "signinend" (kinds "signin-ends", his Claude sign-in ends in 30 days or fewer, then again at 7, and
@@ -116,7 +115,7 @@
 #   notice.sh clear surface          the site feed uploaded again: its failure groups (off, drop, empty, rot, lock)
 #   notice.sh clear surfacestale     the feed's copy of the record is GitHub's again
 #   notice.sh clear surfacesetup     the feed's blocked prerequisite is met
-#   notice.sh clear surfacewd        the feed runs and his site is up to date (tick does this itself)
+#   notice.sh clear surfacewd        the feed writes its status again (tick does this itself)
 #   notice.sh tells <alarm> <cause> [<alarm> <cause> ...]
 #                                    (0.27.2) the restart alarms of one moment (the probe's one start or pass):
 #                                    each raised as tell does, its group, state and Home Assistant push its own,
@@ -153,7 +152,6 @@ OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
-FEED_BEHIND_S=7200 # a change goes up within a minute or two; by now a failing upload was tried five times (feed/core.ts retryBackoff)
 GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock signinend"
 SIGNIN_STEPS="On the Cain page in Home Assistant, type /login in the box and send it, use the sign-in link it shows, and put the code it gives you in the same box."
 export TZ="${CHECKIN_TZ:-America/New_York}"
@@ -202,7 +200,6 @@ group_of() {
     surface-ready) echo surfaceready ;;
     surface-dryrun) echo surfacedry ;;
     surface-stopped) echo surfacewd ;;
-    surface-behind) echo surfacewd ;;
     site-answers) echo siteanswers ;;
     self-off) echo watchdog ;;
     self-refused|self-loops) echo selfrestart ;;
@@ -339,9 +336,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     site-answers) T="Answers from your site are waiting"
       M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS" ;;
     surface-stopped) T="Your site's feed stopped running"
-      M="Cain's App's site feed stopped running${c}. Your site keeps its last snapshot with its time showing. The App starts the feed again by itself, and this clears once your site is up to date again. $DETAILS" ;;
-    surface-behind) T="Your site isn't being updated"
-      M="Your site has been behind your list since ${2:-a while ago}: Cain's App's site feed is running, but nothing it tried went up. If it waits on an OK of yours, that came in a message of its own. The App keeps trying, and says so once your site is up to date. $DETAILS" ;;
+      M="Cain's App's site feed stopped running${c}. Your site keeps its last snapshot with its time showing. The App starts the feed again by itself, and this clears once it is running again. $DETAILS" ;;
     surface-ready) T="Your site's old key is checked"
       M="Cain's App checked the site's old signing key live with the new tokens${c}. Rotate now: Cain lands the key list change, then you deploy it from your laptop (the App's documentation, The surface feed)." ;;
     surface-dryrun) T="Your site is paused for a new filter"
@@ -382,7 +377,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     holds) CT="Cain's usage-guard holds are back under their limit"; CM="Cain's usage guard hold route stayed under its limit for an hour." ;;
     surfaceoff|surfacedrop|surfaceempty|surfacerot|surfacelock) CT="Your site is updating again"; CM="Cain's App uploaded a fresh snapshot to your site." ;;
     surfacestale) CT="Your site's record is fresh again"; CM="Cain's App read your record from GitHub again." ;;
-    surfacewd) CT="Your site is kept up to date again"; CM="Cain's App's site feed is running and keeps your site up to date again." ;;
+    surfacewd) CT="Your site's feed is running again"; CM="Cain's App's site feed is running again." ;;
     surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
     siteanswers) CT="Answers from your site reach home again"; CM="Cain's App fetches the answers you send from your site again." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
@@ -451,7 +446,7 @@ discord_send() {
 # and the documentation, not in his DM, and the title isn't said twice.
 # Quiet alarms are the ones the App heals by itself with nothing waiting on him: stops the Supervisor asked for
 # (asked-loop, update-asked), the App restarting itself, the fresh lock, the long turn, the review cap's holds
-# and the site feed's passing troubles (but surface-stopped and surface-behind push). Each goes to his DM without a push (Discord's silent message) and not
+# and the site feed's passing troubles (but surface-stopped pushes). Each goes to his DM without a push (Discord's silent message) and not
 # to Home Assistant's push at all; a restart count says only its count, not the whole rule. (Round 1, 1) The
 # restart counts that can mean Cain keeps crashing (restarts, self-loop, unseen-loop, boots, start-loop and
 # their update lines) push, as before 0.27.2. (The quiet heals' own alarm, heals-unsaid, isn't quiet: Home Assistant is its way round a bot
@@ -770,20 +765,14 @@ tick() {
   check_readback || rc=1
   # The site feed's catch-all (0.21.0): its status, written every minute and touched before each long step
   # (at most 6 minutes each), over FEED_STALE_S old; or none at all once the App has run that long (round 1).
-  # Its own kind and group (round 2). A feed that writes its status can still leave the site behind (it once did for
-  # 42 hours): "current", beside it, is when the site last had everything (feed/main.ts), none before the first
-  # upload; lost after one, it counts as behind. One alarm an outage, whichever comes first, none while "Your site stopped
-  # updating" stands, and none until the App has run FEED_STALE_S, the time it was off being no fault of the feed. Down
-  # only once "current" is fresh too (renewed every minute while nothing waits): a feed that runs again isn't enough.
-  local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}" now boot cur
+  # Its own kind and group (round 2), cleared here once the status is fresh again. One alarm an outage, and none until
+  # the App has run FEED_STALE_S, the time it was off being no fault of the feed.
+  local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}" now boot
   now="$(date +%s)"; boot="${NOTICE_BOOT:-$(stat -c %Y /proc/1 2>/dev/null || echo 0)}"
-  cur="$(stat -c %Y "${fs%/*}/current" 2>/dev/null || { grep -qs "last upload [0-9]" "$fs" && echo 0 || echo "$now"; })"
   if [ $((now - boot)) -le "$FEED_STALE_S" ]; then :
   elif [ ! -f "$fs" ]; then stands surfacewd || tell surface-stopped "the feed has written no status since the App started" || rc=1
   elif [ $((now - $(stat -c %Y "$fs"))) -gt "$FEED_STALE_S" ]; then stands surfacewd || tell surface-stopped "the feed stopped writing its status" || rc=1
-  elif [ $((now - cur)) -le "$FEED_STALE_S" ]; then clear_groups surfacewd || rc=1
-  elif [ $((now - cur)) -gt "$FEED_BEHIND_S" ] && ! stands surfacewd && ! stands surfaceoff; then
-    tell surface-behind "$([ "$cur" = 0 ] || date -d "@$cur" '+%A at %-I:%M %p')" || rc=1; fi
+  else clear_groups surfacewd || rc=1; fi
   for g in $GROUPS_ALL; do
     load "$g" || continue
     if [ "$clear" = 1 ]; then finish_clear || rc=1; else deliver || rc=1; fi

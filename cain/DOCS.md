@@ -405,10 +405,8 @@ none replaces another: "Your site stopped updating" (a failed check or upload, a
 terms file it can't read; a failed check says whether it retries soon or waits for the next change to your list, and
 is told again only when that changes: one notice per refusal, and one per outage however its failures alternate; a notice that couldn't be sent is tried again after 5, 10, 20, 40 minutes, then hourly; right after installing 0.27.1 one more notice may come for an outage already told), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
 "Your site's feed stopped running" (its
-status over 15 minutes old, or missing 15 minutes after the App started), "Your site isn't being updated" (the feed
-runs, but your site has been behind your list for 2 hours, whatever holds it, a dry run waiting on your OK included).
-Those two push, and only one comes for an outage, none in the App's first 15 minutes, and not the second while "Your
-site stopped updating" stands; one line says when your site is up to date again, not merely when the feed runs again. "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
+status over 15 minutes old, or missing 15 minutes after the App started; it pushes, once for an outage and never in the
+App's first 15 minutes, and it clears once the status is written again), "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
 matches GitHub), "Your site held an upload" or "...an empty list", "Your site's keys need you" (options
 unset or the old key unchecked a day after the first start, the rotation unproven a day, failing after
 uploads began, any probe answered 200, or the token 30 days from expiring), "Your site's feed is waiting on
@@ -1368,7 +1366,7 @@ back anything, it has no Supervisor access, and no switch.
   Assistant's text and here, and a title isn't said twice. Alarms the App heals by itself with nothing
   waiting on him are quiet: the stops the Supervisor asked for (asked-loop and update-asked),
   the App restarting itself, the fresh lock, a long turn, the review cap's holds, and the site feed's passing
-  troubles (dropped, empty, lock; one that leaves your site behind for 2 hours pushes). The restart counts that can mean Cain keeps crashing push, on his
+  troubles (dropped, empty, lock). The restart counts that can mean Cain keeps crashing push, on his
   bot and in Home Assistant (review round 1): restarts, self-loop, unseen-loop, boots, start-loop and their
   update lines (update-exits, update-unseen, update-boots, update-starts). A
   quiet alarm goes to his DM as Discord's silent message (no push) and not to Home Assistant's push, unless his bot
