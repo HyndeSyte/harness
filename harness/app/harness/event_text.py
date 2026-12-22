@@ -15,17 +15,24 @@ def asked(c: dict) -> dict:
     return {k: v for k, v in out.items() if v}
 
 
-def _lines(text: str) -> str:
-    """A text's lines, compared without spacing, case or the calendar's own markup for a line break."""
+def move_key(c: dict) -> tuple:
+    """What a move writes besides its times, so two that differ only in it aren't one change. A new event's isn't
+    part of what names it: it keeps its one id."""
+    return tuple(asked(c).items()) if c.get("op") == "move" else ()
+
+
+def _lines(text: str) -> list[str]:
+    """A text's lines, letter for letter, but for spacing and the calendar's own markup for a line break."""
     rows = re.split(r"\n|<br\s*/?>", html.unescape(text or ""))
-    return "\n" + "".join(" ".join(r.split()).casefold() + "\n" for r in rows if r.strip())
+    return [" ".join(r.split()) for r in rows if r.strip()]
 
 
 def missing(want: dict, place: str, notes: str) -> dict:
-    """What of `want` an event with this place and these notes doesn't hold."""
-    have = {"location": _lines(want.get("location", "")) == _lines(place),
-            "notes": _lines(want.get("notes", "")) in _lines(notes)}
-    return {k: v for k, v in want.items() if not have[k]}
+    """What of `want` an event with this place and these notes doesn't hold: of the notes, only the lines."""
+    have = set(_lines(notes))
+    left = {"location": want.get("location", "") if _lines(want.get("location", "")) != _lines(place) else "",
+            "notes": "\n".join(r for r in want.get("notes", "").split("\n") if not set(_lines(r)) <= have)}
+    return {k: v for k, v in left.items() if v}
 
 
 def joined(notes: str, more: str) -> str:

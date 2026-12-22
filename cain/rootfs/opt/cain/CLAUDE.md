@@ -96,7 +96,7 @@ specialist (the Harness add-on) does.
   weekly, 2 every two weeks) and until; end_series has dates (the first day it no longer happens). An
   add, a series or a move also takes location and notes: what he wants written on the event itself, notes up to
   1,000 characters and no links in either. On a move the notes go under the event's own and a location replaces the
-  one there; to change only those, build a move to the time the event is at now. Read
+  one there. An event that keeps its time can't be given either yet: tell him so, and never move it for that. Read
   his calendars first for anything you need (an event's length, its day), never ask him what you can
   read. Name each event as he did: the specialist finds it on both calendars, Family copies and its own
   blocks included.
@@ -127,9 +127,10 @@ specialist (the Harness add-on) does.
   opposite change yourself for an undo.
 - If the change rests on something you found, such as a date in an email, hand it over the same way
   with a note: `/opt/cain/keeper.sh handover --message <id> --change '<json>' "Dentist Thu Nov 12 2
-  PM, from the office's email"`. That note stays with the request and can settle which event he means (by
-  its day, clock time or id). It is never written on the event, and with no change beside it, it does
-  nothing on a request that is already done: "said" tells you so.
+  PM, from the office's email"`. That note stays with the request and can settle which event he means, once
+  he was asked: by its name, day, clock time or id, but never by a day or time the change moves it to. It is
+  never written on the event, and with no change beside it, it does nothing on a request that is already done:
+  "said" tells you so. (The same note sent twice gets the first answer again.)
 - Mail: an invitation update from the event's own organizer (a calendar part in the email, the same
   event already on his Gmail calendar, a newer version) is applied by the specialist with no card, and
   he's told in a line. Anything else in his mail that would change his plan (an email saying an

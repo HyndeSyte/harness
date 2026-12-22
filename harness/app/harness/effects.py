@@ -236,7 +236,7 @@ def _change_time(text: str, *, day_ok: bool = False) -> bool:
 
 
 def _one_change(c: Any) -> None:
-    # "kind" came with rules, "every" with repeats and "notes" last; a change written before them has none.
+    # "kind" came with rules and "every" with repeats; a change written before them has neither.
     if not isinstance(c, dict) or not _CHANGE_KEYS <= set(c) <= _CHANGE_KEYS | {"kind", "every", "notes"} \
             or not all(isinstance(v, str) for v in c.values()):
         raise ParamError("a change has the wrong shape")

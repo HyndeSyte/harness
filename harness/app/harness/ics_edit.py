@@ -368,7 +368,7 @@ def texts(ics: str, key: str, tz: str) -> tuple[str, str]:
     return _value(lines, at, "LOCATION"), _value(lines, at, "DESCRIPTION")
 
 
-def with_texts(ics: str, key: str, want: dict, tz: str) -> str:
+def with_texts(ics: str, key: str, want: dict, tz: str, now: datetime) -> str:
     """The event holding these too (event_text.asked). The map pin a phone kept for an old place goes with it."""
     lines, default = _check(ics), ZoneInfo(tz)
     left = event_text.missing(want, *texts(ics, key, tz))
@@ -386,6 +386,7 @@ def with_texts(ics: str, key: str, want: dict, tz: str) -> str:
             del lines[i]
         if text:
             lines.insert(at[0] + 1, f"{name}:{_esc(text)}")
+    _touch(lines, _block_of(lines, key, default), now)
     return _join(lines)
 
 
