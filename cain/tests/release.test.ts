@@ -36,6 +36,8 @@ describe("the stamp", () => {
     const t = treeOf({ ...VECTORS.base, "cain/Dockerfile": "FROM x\n", "changes/cain/fix.md": note });
     t.entries.set("cain/Dockerfile", "100755 blob x");
     expect((await stamp(t)).has("cain/config.yaml")).toBe(true);
+    t.entries.set("cain/Dockerfile", "120000 blob x");   // a link to a file whose label the stamp would never read
+    expect((await stamp(t).catch((e) => e)).message).toBe("cain/Dockerfile isn't a plain file");
   });
   test("only exactly its message reads back", () => {
     const r = "a".repeat(40), m = "b".repeat(40), said = stampMessage(r, m);

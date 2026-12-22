@@ -64,6 +64,7 @@ export async function stamp(t: Tree): Promise<Map<string, string | null>> {
   }
   for (const [app, paths] of notes) {
     const cfg = `${app}/config.yaml`, log = `${app}/CHANGELOG.md`, dock = `${app}/Dockerfile`;
+    if (t.entries.has(dock) && !/^100(644|755) blob /.test(t.entries.get(dock)!)) no(`${dock} isn't a plain file`);   // a link would hide a label
     if (t.entries.has(dock) && (await t.read(dock)).includes(LABEL)) no(`${app}'s Dockerfile carries its own version label: change notes need the build to supply the version first`);
     const read: { bump: Kind; text: string }[] = [];
     for (const p of paths) { read.push(await noteAt(t, p)); out.set(p, null); }
