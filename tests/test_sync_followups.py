@@ -65,7 +65,7 @@ def test_an_unreadable_family_event_keeps_its_personal_block_and_is_logged_once(
     w.ic.seed(path, fam_ics("doc1", "Doctor visit", at(TOMORROW, 10), at(TOMORROW, 11)))
     settle(w)
     [(bid, block)] = w.g.ours().items()
-    assert block["summary"] == "Busy (watching kids)"
+    assert block["summary"] == "Watching kids (Doctor visit)"
     row = store(w).owned_by_ext(bid)
     assert row.live and row.source == "family|doc1|"
     writes = len(w.g.writes)

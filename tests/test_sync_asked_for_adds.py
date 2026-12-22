@@ -7,7 +7,7 @@ as the App writes them: an asked-for add by ics_edit.build under calendar_change
 builders. No network. All names and addresses are invented."""
 from datetime import date, datetime, timedelta
 
-from harness import caldav, ical, ics_edit, meaning, sync_plan
+from harness import caldav, google_cal, ical, ics_edit, meaning, sync_plan
 from harness import sync_store as ss
 from harness.sync_model import FAMILY, PERSONAL
 from fake_caldav import FAMILY_PATH
@@ -62,9 +62,14 @@ def judged(w, path: str, *types: str) -> None:
                   examples_ver="test", model="test")
 
 
+def kind(b) -> str:
+    """What a block is for, in the old words: these tests are about when each is there, not its name."""
+    return sync_plan.PLAIN_TITLES[google_cal.sync_role(b)]
+
+
 def blocks(w) -> list[tuple[str, datetime, datetime]]:
-    """The blocks the sync keeps on Gmail: (title, start, end), in time order."""
-    return sorted(((b["summary"], datetime.fromisoformat(b["start"]["dateTime"]),
+    """The blocks the sync keeps on Gmail: (what it is for, start, end), in time order."""
+    return sorted(((kind(b), datetime.fromisoformat(b["start"]["dateTime"]),
                     datetime.fromisoformat(b["end"]["dateTime"])) for b in w.g.ours().values()),
                   key=lambda x: (x[1], x[0]))
 
@@ -91,7 +96,7 @@ def test_school_days_he_asked_for_give_both_runs_for_this_week_and_next(w):
     settle(w, 20)
     assert [m for m, i in w.g.writes if i.startswith("hs")] == made
     # A pickup he deletes by hand stays off; the rest stay.
-    [bid] = [i for i, b in w.g.ours().items() if b["summary"] == PICK
+    [bid] = [i for i, b in w.g.ours().items() if kind(b) == PICK
              and datetime.fromisoformat(b["start"]["dateTime"]) == at(day(15), 14, 45)]
     w.g.cancel(bid)
     settle(w, 5)
@@ -185,7 +190,7 @@ def test_a_school_run_he_cant_do_both_of_is_said_once(w):
     settle(w, 20)
     assert [t for t in w.told if "school run" in t] == notices
     # He takes the first one off by hand: the later one goes on, and nothing more is said.
-    [bid] = [i for i, b in w.g.ours().items() if b["summary"] == DROP]
+    [bid] = [i for i, b in w.g.ours().items() if kind(b) == DROP]
     w.g.cancel(bid)
     settle(w, 20)
     assert [b[:2] for b in blocks(w) if b[0] == DROP] == [(DROP, at(day(15), 8, 20))]
@@ -215,7 +220,7 @@ def test_a_drop_off_block_from_before_the_update_gets_the_drive_home_in_place(w,
     wire(w)
     settle(w, 20)
     assert blocks(w) == [(DROP, at(day(15), 8, 15), at(day(15), 8, 45)), pick] and set(w.g.ours()) == ids
-    [drop] = [i for i, b in w.g.ours().items() if b["summary"] == DROP]
+    [drop] = [i for i, b in w.g.ours().items() if kind(b) == DROP]
     wrote = [x for x in w.g.writes[before:] if x[1].startswith("hs")]
     assert [i for _, i in wrote] == [drop] and wrote[0][0] in ("PUT", "PATCH")
 
