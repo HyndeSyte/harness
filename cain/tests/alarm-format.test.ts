@@ -52,7 +52,7 @@ describe("what his bot says for an alarm (Cain 0.27.2)", () => {
   });
   test("what needs him, or means he can't answer, still pushes", () => {
     for (const k of ["restarts", "unseen-loop", "start-loop", "boots", "update-starts", "self-loop", "update-exits", "update-unseen", "update-boots",
-      "needs-signin", "signin", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
+      "needs-signin", "signin", "signin-ends", "signin-unread", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
       expect([k, dm(k).mode]).toEqual([k, "push"]);
   });
   test("the site's dry run: counts in plain words and the filter's id, no command", () => {
@@ -235,6 +235,18 @@ describe("round 1: one sign-in alarm, told once", () => {
     for (const f of ["ok 1799000000 signed in", "unread - the sign-in file couldn't be read", ""])
       expect(watch(world({ ha: false }).d, f)).toEqual(["tell stalled his screen has shown a sign-in for 0 minutes, though his sign-in file doesn't say he is signed out"]);
     expect(watch(world({ ha: false }).d, "", "Your login expires in 3 days · run /login to renew")).toEqual(["tell stalled his screen has shown something the App doesn't know for 0 minutes"]);
+  }, 30_000);
+  test("the sign-in's end: once to his bot and Home Assistant, again only when it says something new", () => {
+    const w = world(), first = "in 15 days, about Wednesday, January 6";
+    for (const c of [first, first, "in 7 days, about Wednesday, January 6"]) expect(w.run("tell", "signin-ends", c).exitCode).toBe(0);
+    // Two days on, nothing new to say: no daily repeat.
+    const f = join(w.d, "c1", "notice.d", "signinend");
+    writeFileSync(f, readFileSync(f, "utf8").replace(/^sent [0-9]+$/m, `sent ${Math.floor(Date.now() / 1000) - 2 * 86400}`));
+    w.run("tick");
+    expect(w.lines("ha")).toEqual(["on signin-ends", "on signin-ends"]);
+    expect(w.lines("bot").map((l) => l.split(". ")[0])).toEqual([first, "in 7 days, about Wednesday, January 6"].map((c) => `push|**Cain's sign-in ends soon** Cain's Claude sign-in ends ${c}`));
+    expect(w.run("clear", "signinend").exitCode).toBe(0);
+    expect(w.lines("ha").at(-1)).toBe("clear signin-ends");
   }, 30_000);
 });
 

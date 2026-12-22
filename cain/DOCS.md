@@ -1188,7 +1188,11 @@ back anything, it has no Supervisor access, and no switch.
 - **His sign-in.** "Cain needs sign-in" goes out only when his sign-in file says he is signed out (none
   there, none he can read, its tokens emptied by Claude Code, or past its end) and he also left a liveness
   check unanswered for 10 minutes. Words on his screen, such as Claude Code's "run /login to renew" notice
-  after a restart, raise nothing.
+  after a restart, raise nothing. Once a day, from 9 AM, the App looks at when the sign-in ends and tells you
+  once at 30 days or fewer and once more at 7, with the steps; signing in again clears it, and since a sign-in
+  lasts about 30 days, from then on you normally hear only the 7-day one. The date is the one Claude Code
+  keeps: its own 30-day count when Claude's service gives none, so it says "about". If the date can't be read
+  three times in a row, you are told that once instead.
 - **The liveness check of his session** (every 15 minutes since 0.21.0; it was hourly): the App
   hands his session one fixed line on his Discord channel and he must answer it with a fixed reply.
   It shows his session takes a turn. It never reaches Discord or you, and costs a few short turns of

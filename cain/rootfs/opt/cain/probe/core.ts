@@ -246,9 +246,41 @@ export function failedWords(p: Pass): string {
   return w.join("; ");
 }
 
-// -- his sign-in file -------------------------------------------------------------------------------
-// The sign-in file as c1/signin-facts.ts state prints it: whether it still works, and its end.
+// -- when his sign-in ends --------------------------------------------------------------------------
+// Looked at once a day, from SIGNIN_HOUR his time (c1/signin-facts.ts state, root's record signin.json): told
+// at SIGNIN_STAGES days or fewer, once each, and that it can't be known once SIGNIN_MISSES looks in a row gave
+// no end. A sign-in lasts about 30 days, so one just renewed is inside the first stage already: an end that
+// moved later is a renewal, and takes the stage it lands in as told (a service that moves the end at every use
+// never tells daily either). An end moved by under an hour is the same one.
 export interface SigninFile { state: "ok" | "out" | "unread"; end: number | null; why: string }
+export interface SigninKept { day?: string; end?: number; told?: number; misses?: number; unread?: true }
+export const SIGNIN_STAGES = [7, 30];
+export const SIGNIN_HOUR = 9;
+export const SIGNIN_MISSES = 3;
+export function signinDue(k: SigninKept, now: number, tz: string): boolean {
+  const day = dayIn(now, tz), [y, m, d] = day.split("-").map(Number);
+  return k.day !== day && now >= localTime(y, m, d, SIGNIN_HOUR, 0, tz);
+}
+export function signinEnds(end: number, now: number, tz: string): string {
+  const n = Math.round((Date.parse(dayIn(end, tz)) - Date.parse(dayIn(now, tz))) / 86400000);
+  const on = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "long", month: "long", day: "numeric" }).format(new Date(end * 1000));
+  return n <= 0 ? "today" : `${n === 1 ? "tomorrow" : `in ${n} days`}, about ${on}`;
+}
+export function signinJudge(k: SigninKept, f: SigninFile, now: number, tz: string): { k: SigninKept; tell?: [string, string]; clear?: true } {
+  const day = dayIn(now, tz);
+  if (f.state !== "ok" || f.end === null) {
+    const misses = (k.misses ?? 0) + 1;
+    if (misses < SIGNIN_MISSES) return { k: { ...k, misses } };       // no day kept: looked at again next pass
+    return { k: { ...k, day, misses, unread: true }, ...(k.unread ? {} : { tell: ["signin-unread", f.why] as [string, string] }) };
+  }
+  const stage = SIGNIN_STAGES.find((d) => f.end! - now <= d * 86400);
+  const renewed = k.end !== undefined && f.end > k.end + 3600;
+  const told = renewed ? stage : k.told;
+  const next: SigninKept = { day, end: f.end, ...(told !== undefined ? { told } : {}) };
+  if (stage !== undefined && (told === undefined || stage < told))
+    return { k: { ...next, told: stage }, tell: ["signin-ends", signinEnds(f.end, now, tz)] };
+  return { k: next, ...(k.unread || (renewed && k.told !== undefined) ? { clear: true as const } : {}) };
+}
 
 // -- the session stop signal (Cain 0.21.0) ---------------------------------------------------------
 // When his session stops on a Claude usage limit, the owner's phone and his chat hear it within

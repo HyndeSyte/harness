@@ -8,7 +8,7 @@ import { join } from "node:path";
 import {
   afterStart, ago, ASK_EVERY_S, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
   lastCode, lastSlot, layers, localTime, logLine, parseAsked, parseBoots, parseSelf, parseStarts, parseUnseen, pass, PROBE_CHAT, PROBE_LINE,
-  PROBE_REPLY, screenOf, shouldPing, type SigninFile, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
+  PROBE_REPLY, screenOf, shouldPing, signinDue, signinJudge, type SigninFile, type SigninKept, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
 } from "../rootfs/opt/cain/probe/core";
 import {
   classify, markAsked, markGone, paths, since, recordBoot, recordInstall, recordStart, runPass, sessionLogLine, sessionStart, stopAsked, stopFinish, takeStopMark,
@@ -280,7 +280,40 @@ describe("the sign-in alarm tells the truth", () => {
     const r = await passes(4, false, { screen: () => "ready", view: () => ({ capture: NOTICE_LINE, prompt: "ready" }), signin: at("ok", T + 40 * day) });
     expect(r.notices.map((n) => n[1])).toEqual(["frozen-nostart"]);
   });
-  test("the App reads the file as his user, and only while he hasn't answered", async () => {
+  test("told at 30 days or fewer and again at 7, once each; a new sign-in clears it and starts quiet", () => {
+    const told: string[][] = [];
+    let k: SigninKept = {};
+    const look = (i: number, end: number, f?: SigninFile) => { const now = T + i * day; if (!signinDue(k, now, TZ)) return; const j = signinJudge(k, f ?? { state: "ok", end, why: "" }, now, TZ); k = j.k; if (j.tell) told.push([String(i), ...j.tell]); if (j.clear) told.push([String(i), "clear"]); };
+    const end = T + 40 * day;
+    for (let i = 0; i < 39; i++) { look(i, end - i % 5); look(i, end); }
+    expect(told).toEqual([["10", "signin-ends", "in 30 days, about Wednesday, December 30"], ["33", "signin-ends", "in 7 days, about Wednesday, December 30"]]);
+    told.length = 0;
+    for (let i = 39; i < 69; i++) look(i, T + 69 * day);            // renewed for 30 days
+    expect(told).toEqual([["39", "clear"], ["62", "signin-ends", "in 7 days, about Thursday, January 28"]]);
+    k = {}; told.length = 0;
+    for (let i = 0; i < 60; i++) look(i, T + (i + 30) * day);       // an end that moves at every use
+    expect(told.filter((t) => t[1] !== "clear")).toEqual([["0", "signin-ends", "in 30 days, about Sunday, December 20"]]);
+    expect(signinDue({}, localTime(2026, 11, 20, 8, 59, TZ), TZ)).toBe(false);
+  });
+  test("an end already close is told at the first look, and kept over a restart; one notice.sh didn't take is told again", async () => {
+    let code = 75; const told: string[][] = [];
+    const over = { signin: at("ok", END), notice: (...a: string[]) => { told.push(a); return code; } };
+    const r = await passes(1, true, over);
+    code = 0;
+    await passes(8, true, over, r.dir, T + 300);
+    expect(told).toEqual([1, 2].map(() => ["tell", "signin-ends", "in 15 days, about Saturday, December 5"]));
+  });
+  test("a file that can't be read, or gives no end, is told once, after three looks; one bad look isn't", async () => {
+    for (const f of [at("unread", null, "the sign-in file couldn't be read"), at("ok", null, "the sign-in file gives no end date")]) {
+      const r = await passes(6, true, { signin: f });
+      expect(r.notices).toEqual([["tell", "signin-unread", f().why]]);
+      expect((await passes(4, true, { signin: f }, r.dir, T + day)).notices).toEqual([]);
+      expect((await passes(2, true, { signin: at("ok", T + 50 * day) }, r.dir, T + 2 * day)).notices).toEqual([["clear", "signinend"]]);
+    }
+    let n = 0;
+    expect((await passes(4, true, { signin: () => n++ ? at("ok", T + 40 * day)() : at("unread")() })).notices).toEqual([]);
+  }, 30_000);
+  test("the App reads the file as his user, and only while he hasn't answered or once a day", async () => {
     expect(src("rootfs/opt/cain/probe/main.ts")).toContain("/opt/cain/as-cain bun /opt/cain/c1/signin-facts.ts state");
     let looks = 0;
     await passes(10, true, { signin: () => { looks++; return at("ok", T + 40 * day)(); } });
@@ -811,7 +844,7 @@ describe("notice.sh", () => {
   const NOTICE = join(ROOT, "rootfs/opt/cain/notice.sh");
   const t = (k: string, c = "") => Bun.spawnSync(["bash", NOTICE, "text", k, c]).stdout.toString();
   test("each 0.14.0 alarm has a title and a text with no em dash, named by what it measures", () => {
-    for (const k of ["probe", "needs-signin", "api-down", "restarts", "self-loop", "boots", "update-exits", "update-boots"]) {
+    for (const k of ["probe", "needs-signin", "signin-ends", "signin-unread", "api-down", "restarts", "self-loop", "boots", "update-exits", "update-boots"]) {
       const r = Bun.spawnSync(["bash", NOTICE, "text", k, "a cause"]);
       expect(r.exitCode).toBe(0);
       const [title, msg] = r.stdout.toString().split("\n");
