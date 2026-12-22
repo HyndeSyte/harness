@@ -17,6 +17,7 @@ export interface Env {
   feed: string; policy: string; options: string; surface: string; exporter: string; side: string; askpass: string; remote: string;
   link: string; // the link's own records (Cain 0.27.0): read only, for what waits on his tap
   site?: string; // the link's site file (Cain 0.28.0): read only; beside the records (site.json) when not given
+  keeper?: string; // the record keeper's status, for the overdue promises: read only; /data/record-holds.json when not given
   oldKey: { path: string; id: string }; pending: string; probeNew?: (t: Tokens) => Promise<C.Answer>;
   asSurface: string[]; asCain: string[]; notice: string[]; rootUid: number; surfaceIds: [number, number];
   gitExtra: string[]; now: () => number; fetch: typeof fetch;
@@ -529,12 +530,18 @@ export function makeFeed(e: Env) {
     // Review round 3: version 6 only once the link has seen the Worker take answers (its site-live file). Before
     // that the Worker may be the one before it, which refuses version 6, and nothing of version 6 is stored, so
     // version 5 is safe. From then on, always version 6 (C.EMPTY_SITE when the site file is missing or malformed).
-    const live = existsSync(join(dirname(e.site ?? join(dirname(e.link), "site.json")), "site-live"));
+    const siteDir = dirname(e.site ?? join(dirname(e.link), "site.json"));
+    const live = existsSync(join(siteDir, "site-live"));
     if (sr.why !== (st.siteWhy ?? null)) { if (sr.why) log(`no answer offers on the site: ${sr.why}`); else log("the link's site file is read again"); }
     st.siteWhy = sr.why ?? undefined;
     // Fix round 2 of 0.27.6: the key holds what the exporter's reader will be given for these records. Fix round 1 of
     // 0.28.2: that is root's own projection of them (C.recordsProjection), so a kind that changes uploads again.
-    const key = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null, w ? JSON.stringify(C.recordsProjection(r.state, now)) : undefined);
+    const liveKey = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null, w ? JSON.stringify(C.recordsProjection(r.state, now)) : undefined);
+    // Snapshot version 8 only once the link has seen the Worker read it (its overdue-live file): the overdue promises
+    // go beside the rows, null included, and the exporter then adds them and what is put off. They join the key, so a
+    // promise that falls due, is kept or grows a day older uploads on the next tick.
+    const late = live && existsSync(join(siteDir, "overdue-live")) ? { overdue: C.lateOf(rd(e.keeper ?? "/data/record-holds.json"), now) } : {};
+    const key = w && "overdue" in late ? sha(`${liveKey}\0${JSON.stringify(late.overdue)}`) : liveKey;
     if (!w) return { key, file: null, held: [], ...(older ? { older } : {}) };
     if (st.live?.key !== key || st.live.dm !== w.dm) st.live = { key, n: C.nextLive(st.live?.n, now), dm: w.dm, gen: st.live?.gen };
     st.live.gen = Math.max(st.live.gen ?? 0, r.gen);
@@ -562,7 +569,7 @@ export function makeFeed(e: Env) {
     // very copy these rows came from. Fix round 1: both name one fresh run id, which the reader checks, so a copy left
     // from another run never speaks for these rows.
     const runId = randomBytes(16).toString("hex");
-    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, run: runId, rows, ...(live ? { site } : {}) }), records: C.recordsCopy(r.state, w.dm, now, runId),
+    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, run: runId, rows, ...late, ...(live ? { site } : {}) }), records: C.recordsCopy(r.state, w.dm, now, runId),
       held, offersHeld: live ? offersHeld : [], ...(older ? { older } : {}) };
   }
   // The exporter's rules for live text, on the policy root pinned for this run and the exporter run's own

@@ -116,7 +116,8 @@ const readJson = <T>(path: string, d: T): T => { try { return JSON.parse(readFil
 
 // The Worker's x-surface-reads header (surface/worker/src/worker.ts READS_HEADER): the snapshot versions it reads.
 export const READS_HEADER = "x-surface-reads";
-export const readsSeven = (h: string | null): boolean => typeof h === "string" && h.split(",").some((v) => v.trim() === "7");
+export const readsVersion = (h: string | null, n: number): boolean => typeof h === "string" && h.split(",").some((v) => v.trim() === String(n));
+export const readsSeven = (h: string | null): boolean => readsVersion(h, 7);
 
 export class SiteStore {
   constructor(readonly dir: string) {}
@@ -138,6 +139,10 @@ export class SiteStore {
   get talkLivePath() { return join(this.dir, "talk-live"); }
   talkLive(): boolean { return existsSync(this.talkLivePath); }
   markTalkLive(at: number): void { writeSecret(this.talkLivePath, new Date(at).toISOString()); }
+  // The same for snapshot version 8 (the overdue promises and what is put off): the feed adds them only from then on.
+  get overdueLivePath() { return join(this.dir, "overdue-live"); }
+  overdueLive(): boolean { return existsSync(this.overdueLivePath); }
+  markOverdueLive(at: number): void { writeSecret(this.overdueLivePath, new Date(at).toISOString()); }
   private keyCache: Uint8Array | null = null;
   // The Pi-only key of every rev, made once. Null when it can't be read or made (then no card offers anything).
   key(): Uint8Array | null {
@@ -998,6 +1003,10 @@ export class SiteAnswers {
         this.d.store.markTalkLive(this.d.now());
         this.log("the site's Worker reads the conversation; talking from his site is on");
         void this.talkRefresh();
+      }
+      if (!this.d.store.overdueLive() && readsVersion(r.headers.get(READS_HEADER), 8)) {
+        this.d.store.markOverdueLive(this.d.now());
+        this.log("the site's Worker reads the overdue promises and what is put off; they go up from now");
       }
       const j: any = await r.json();
       const list = Array.isArray(j) ? j : j?.entries;

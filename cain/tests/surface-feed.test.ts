@@ -2055,6 +2055,32 @@ describe("0.28.0: answering from the site", () => {
     expect(await r.tick()).toBe("up to date");
   });
 
+  test("the overdue promises go up only once the link has seen the server read version 8; a change uploads at the next tick, and no words of one leave", async () => {
+    const r = await enabled();
+    links(r);
+    writeSite(r);
+    r.e.keeper = join(r.e.link, "..", "record-holds.json");
+    const keeper = (list: { item: string; days: number }[], o = {}) => writeFileSync(r.e.keeper!, JSON.stringify({ holds: {}, waiting: [],
+      overdue: { count: list.length, at: new Date(r.e.now()).toISOString(), freeze: true, list: list.map((c, n) => ({ id: `K${n}`, due: "2026-11-20", class: "owner", text: "Call about Juniper", area: "home", ...c })), ...o } }));
+    keeper([{ item: "P8", days: 3 }]);
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r)).not.toHaveProperty("overdue");
+    writeFileSync(join(r.e.link, "..", "overdue-live"), "2026-12-01T00:00:00.000Z");
+    expect(await r.tick()).toBe("uploaded");
+    const first = handed(r);
+    expect(first.overdue).toEqual([{ item: "P8", days: 3 }]);
+    expect(JSON.stringify(first)).not.toContain("Juniper");
+    // The keeper works it out again every round: the same promises are nothing new, another day late is.
+    keeper([{ item: "P8", days: 3 }]);
+    expect(await r.tick()).toBe("up to date");
+    keeper([{ item: "P8", days: 4 }]);
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).live).toBeGreaterThan(first.live);
+    keeper([{ item: "P8", days: 4 }], { stale: { since: "2026-12-01T00:00:00.000Z", why: "the keeper's round stopped" } });
+    expect(await r.tick()).toBe("uploaded");
+    expect(handed(r).overdue).toBeNull();
+  });
+
   test("a missing or malformed site file is no site file: the rows go as version 6 with an empty site field (never version 5), never a crash, and its trouble is logged once", async () => {
     let r: R | undefined;
     // No site file from the first tick that reads the link (the dry run before enabling): logged then, once.

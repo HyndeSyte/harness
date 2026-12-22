@@ -313,7 +313,7 @@ describe("0.29.0: a device's box note", () => {
 
 describe("0.29.0: site.json's talk", () => {
   test("an App installed ahead of the site's Worker keeps version 6: the inbox key waits for a queue answer that names version 7", async () => {
-    for (const [reads, on] of [[null, false], ["3,4,5,6", false], ["3,4,5,6,7", true]] as const) {
+    for (const [reads, on] of [[null, false], ["3,4,5,6", false], ["3,4,5,6,7", true], ["3,4,5,6,7,8", true]] as const) {
       const r = rig();
       const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
       const store = new SiteStore(dir);
@@ -324,6 +324,8 @@ describe("0.29.0: site.json's talk", () => {
       await site.tick();
       await site.talkRefresh();
       expect([reads, store.live(), store.talkLive(), store.site().talk !== null, existsSync(join(dir, "talk-key"))]).toEqual([reads, true, on, on, on]);
+      // The overdue promises and what is put off wait for 8 the same way (the feed reads this file).
+      expect([reads, existsSync(join(dir, "overdue-live"))]).toEqual([reads, reads === "3,4,5,6,7,8"]);
     }
   });
 
