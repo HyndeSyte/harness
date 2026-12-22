@@ -210,6 +210,16 @@ def test_a_school_event_keeps_its_place_when_the_map_gave_more_than_one_match(sc
     assert [school.plan()[0], school.plan()[0]] == [place] * 2
 
 
+def test_a_town_point_kept_by_the_older_version_is_never_read_as_one_match(school, monkeypatch):
+    """The older version kept a point from a few matches with no "+": it's looked up again, not believed."""
+    school.set_up("Maple Hollow, VA", titles=("School trip",))
+    with monkeypatch.context() as m:
+        m.setattr(drive, "AREA_KEY", "drive_area:")                            # kept the old way, unmarked
+        assert school.plan()[0] == ""
+    school.map.area = [TOWN, moved(TOWN, "38.41")]                             # the map now gives two
+    assert [school.plan()[0], school.plan()[0]] == ["Maple Hollow, VA"] * 2
+
+
 def test_a_school_trip_to_a_place_the_map_doesnt_know_keeps_its_place(school):
     school.set_up(MUSEUM)
     assert [school.plan()[0], school.plan()[0]] == [MUSEUM] * 2

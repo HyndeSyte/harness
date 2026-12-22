@@ -49,6 +49,7 @@ AROUND_HOME = 1.0                 # degrees: a place found by name must be this 
 MAX_NAME_TEXT = 100               # a place's name as sent: longer is a note, not a name
 NAME_RESULTS = 5
 AREA_RESULTS = 40                 # the map's most: a list this long may leave a second place out
+AREA_KEY = "drive_area2:"         # kept town points; an older one has no "+" for a few matches
 AREA_METERS = 5000                # two map results for one town or street further apart are two places
 ZIP_METERS = 10000                # a town or street this close to the middle of his zip is the one he means
 MAX_LABEL = 60
@@ -539,7 +540,7 @@ class Drives:
         near = "" if home is None else home[1] or self._locate(home[2])
         if near in ("", NO_ADDRESS, FAILED):
             return FAILED if near else NO_ADDRESS
-        key = "drive_area:" + _hash("|".join((text.casefold(), code, near)))
+        key = AREA_KEY + _hash("|".join((text.casefold(), code, near)))
         found = self._kept(key)
         if found is None:
             fields = {"format": "jsonv2", "addressdetails": "1", "countrycodes": "us"}

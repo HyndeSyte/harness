@@ -201,8 +201,7 @@ class _Writer:
         if op.kind == EXCEPTION:
             return self._exception(op)
         if any(j.key == op.key for j in self.store.unresolved(self.cal)):
-            self.recover(key=op.key)
-            if any(j.key == op.key for j in self.store.unresolved(self.cal)):
+            if any(r.state == UNKNOWN for r in self.recover(key=op.key)):     # waiting counts: never sent twice
                 return Result(UNKNOWN, "an earlier write to this block isn't settled yet")
         if op.kind in (CREATE, RECREATE):
             return self._create(op, fence)
@@ -214,11 +213,16 @@ class _Writer:
 
     def recover(self, key: str | None = None) -> list[Result]:
         """Each planned, sent, unknown or confirmed row of this calendar settled by reading its exact id.
-        A confirmed one landed (its 2xx came) and only its read back is owed: it is read, never sent again."""
+        A confirmed one landed (its 2xx came) and only its read back is owed: it is read, never sent again.
+        One whose wait isn't over is not read, and says so (unknown): not yet is never settled."""
         out = []
         self.store.waits.prune(self.store.ledger.now())
         for j in self.store.unresolved(self.cal):
-            if (key is None or j.key == key) and self.store.waits.due(j.id, self.store.ledger.now()):
+            if key is not None and j.key != key:
+                continue
+            if not self.store.waits.due(j.id, self.store.ledger.now()):
+                out.append(Result(UNKNOWN, "an earlier write isn't read yet: its wait isn't over", j.id, j.ext_id))
+            else:
                 got = self._settle(j, landed=j.state == CONFIRMED)
                 if got.state == UNKNOWN:
                     self.store.waits.failed(j.id, self.store.ledger.now())      # not again at every tick
