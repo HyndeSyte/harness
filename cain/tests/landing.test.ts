@@ -71,24 +71,25 @@ test("a document on his tap: brought up to main, checked again, landed by the la
   expect(await g.tap()).toEqual(waits("it is in line behind another change"));
   await g.path.settled();
   expect(await g.tap()).toEqual(waits("its checks are running on the version that lands"));
-  expect([g.ref("main"), g.path.has({ repo, pr: 1, head: g.doc }), await g.path.landed({ repo, pr: 1, head: g.doc }, async () => false)]).toEqual([g.N, false, null]);
+  expect([g.ref("main"), await g.path.landed({ repo, pr: 1, head: g.doc }, async () => false)]).toEqual([g.N, null]);
   const C = g.ref("claude/doc"); expect(C).not.toBe(g.doc);
   g.S.checks = "success"; await g.look();
   expect(await g.tap()).toEqual({ ok: true, already: false, lane: true });
-  expect([g.ref("main"), g.S.mains, g.S.told.length, g.path.has({ repo, pr: 1, head: g.doc })]).toEqual([C, [C], 1, true]);
+  expect([g.ref("main"), g.S.mains, g.S.told.length]).toEqual([C, [C], 1]);
   expect(g.d.git.landings!.before(C)).toBe(g.N);
   expect(await g.path.landed({ repo, pr: 1, head: g.doc }, async () => false)).toBe("lane");
 }, 180_000);
 
-test("a tap and the lane at the same moment: one after the other, never two git calls at once, and the tap waits its turn", async () => {
+test("a tap and the lane at the same moment: one after the other, never two git calls at once; a Ship never waits for the lane", async () => {
   const g = rig(); g.S.checks = "running"; await g.tap(); await g.path.settled();
   g.S.checks = "success";
   const [, two] = await Promise.all([g.path.tick(), g.tap(2)]);
   expect([g.S.most, g.S.mains.length]).toEqual([1, 1]);
   expect(two.ok).toBe(false);                                         // main moved under it: judged on main as the lane left it
-  const h = rig(false); h.S.checks = "running"; await h.tap(); await h.path.settled();
+  const h = rig(false); h.S.checks = "running"; await h.tap(); await h.path.settled(); h.S.checks = "success";
   const [one] = await Promise.all([h.tap(2), h.path.tick()]);
-  expect([one, h.S.mains, h.S.most]).toEqual([waits("another change is landing"), [], 1]);
+  expect([one, h.S.mains, h.S.most]).toEqual([{ ok: true, already: false }, [h.app], 1]);
+  await h.look(); expect([(await h.tap() as any).ok, h.ref("claude/doc"), h.S.mains]).toEqual([false, h.doc, [h.app]]);
 }, 180_000);
 
 test("Stop in the middle halts it, and one undone since still voids his tap", async () => {
@@ -125,6 +126,23 @@ test("the lane's record lost and its switch off: his tap takes the lane's own co
   expect([g.ref("claude/doc"), await g.tap(1, g.doc, g.S.now), g.ref("main")]).toEqual([g.doc, { ok: true, already: false }, g.doc]);
 }, 180_000);
 
+test("main says what landed, not the lane's record: landed and its record lost, a tap finds it there; unreadable, a Ship lands as before", async () => {
+  for (const on of [true, false]) {
+    const g = rig(false); g.S.checks = "running"; await g.tap(); await g.path.settled(); g.S.checks = "success"; await g.look();
+    const C = g.ref("main"); expect(g.S.mains).toEqual([C]);
+    rmSync(g.d.file); g.sw.set(on); g.restart();
+    expect([await g.tap(1, g.doc, g.S.now), g.S.mains]).toEqual([{ ok: true, already: true }, [C]]);
+  }
+  const h = rig(false); writeFileSync(h.d.file, "x\n");
+  expect([await h.tap(2), h.S.mains]).toEqual([{ ok: true, already: false }, [h.app]]);
+}, 180_000);
+
+test("a Ship tap's 2 hours are looked at right before the push to main", async () => {
+  const g = rig(false, false), api = g.d.git.api; g.S.now += GO_MS - 1;
+  g.d.git.api = async (path) => { g.S.now++; return api(path); };
+  expect([await g.tap(2), g.S.mains]).toEqual([{ ok: false, why: "it couldn't land within 2 hours of the tap", again: false }, []]);
+}, 60_000);
+
 test("only a change that installs nothing, with its own review, goes through the lane; anything else lands as before", async () => {
   const g = rig(false);
   expect(await g.tap(2)).toEqual({ ok: true, already: false });      // an App's file: today's way, no lane record
@@ -156,29 +174,32 @@ test("the switch: off unless it says on for what this release does", async () =>
 
 test("his card and Cain's line: the lane's landing gives no Ship token, and a Stop never denies what landed", async () => {
   const HEAD = "a".repeat(40), pr = "https://github.com/HyndeSyte/harness/pull/7";
-  const go = async (answer: any, has = false, stop = false) => {
-    const r = linkRig({ extra: { laneHas: () => has } }); r.github.answers.push(answer);
+  const go = async (answer: any, on = false, stop = false) => {
+    const r = linkRig({ extra: { laneOn: () => on } }); r.github.answers.push(answer);
     const { message } = await r.link.ship({ text: "A page is clearer.", item: "none", pr, head: HEAD });
     if (stop) r.github.hold = true;
     const tap = r.tap(r.msg(message), r.ids(message)[0]);
     while (!r.github.landings.length) await Bun.sleep(1);
     if (stop) { r.t.now += 5; r.stop.stopped = true; r.stop.at = r.t.now; r.go(); }
     await tap; await r.link.whenLanded();
-    return { r, card: r.msg(message).content as string, said: r.relayed.join("\n") };
+    return { r, now: () => r.msg(message).content as string, card: r.msg(message).content as string, said: r.relayed.join("\n") };
   };
   const lane = await go({ ok: true, already: false, lane: true });
   expect(lane.card).toContain("Nothing installs from it."); expect(lane.said).not.toContain("Ship token:");
   expect((await go({ ok: true, already: false })).said).toContain("Ship token:");
   // Stopped once the lane had begun landing it: his card says it waits for that, not that it lands by itself.
   const held = await go(waits("it is landing now"), true, true);
-  expect(held.card).toContain("It waits because you stopped the lane."); expect(held.card + held.said).not.toContain("by itself");
-  const r = linkRig({ extra: { laneHas: () => true } }); r.github.answers.push(waits("it is landing now"), waits("its branch is being put back"));
+  expect(held.card).toContain("Waiting: you stopped the lane. Nothing more is sent to main for it"); expect(held.card + held.said).not.toContain("by itself");
+  const r = linkRig({ extra: { laneOn: () => true } }); r.github.answers.push(waits("it is landing now"), waits("its branch is being put back"));
   const { message } = await r.link.ship({ text: "A page is clearer.", item: "none", pr, head: HEAD });
   await r.tap(r.msg(message), r.ids(message)[0]); await r.link.whenLanded();
   expect(r.msg(message).content).toContain("Waiting: it is landing now. It lands by itself");
-  r.t.now += 5; await r.tap(r.msg(message), "k:stop"); expect(r.msg(message).content).toContain("because you stopped the lane");
-  r.stop.stopped = false; r.t.now += 16 * MIN; await r.link.sweep(); await r.link.whenLanded();
-  expect(r.msg(message).content).toContain("its branch is being put back. Nothing more is sent to main for it");
+  r.t.now += 5; await r.tap(r.msg(message), "k:stop"); expect(r.msg(message).content).toContain("Waiting: you stopped the lane");
+  // Then main is read, whatever became of the lane's record, before the card says how it ended.
+  r.github.readable = false; r.t.now += 16 * MIN; await r.link.sweep(); await r.link.whenLanded(); expect(r.msg(message).content).toContain("Waiting: you stopped the lane");
+  r.github.readable = true; r.github.main.push(HEAD); r.t.now += 16 * MIN; await r.link.sweep(); await r.link.whenLanded();
+  expect([r.msg(message).content.includes("Shipped: it's in main"), r.github.landings.length]).toEqual([true, 1]);
+  held.r.t.now += 16 * MIN; await held.r.link.sweep(); await held.r.link.whenLanded(); expect(held.now()).toContain("Stop came before it landed");
   expect((await go(waits("its checks are running"), false, true)).card).toContain("Stop came before it landed");
 });
 

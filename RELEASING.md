@@ -327,7 +327,8 @@ own branch, waits for its checks, reads everything again, moves `main` to exactl
 version tags. Only its record, `/data/link/lane.jsonl`, says what is its candidate. A change ends as landed,
 or handed back with the reason; one whose push to `main` finishes after that is recorded as landed after
 all. What can't end (GitHub unreadable, Stop on) is told once a day. If that record is lost or restored older, the next Ship
-tap on the reviewed head takes the lane's own commit off the branch, told by its content. It installs nothing.
+tap on the reviewed head takes the lane's own commit off the branch, told by its content. Whether a change landed is read
+from `main`, never from that record, and a Ship tap never waits for the lane. It installs nothing.
 
 Before it goes on, besides the two points above: the link must run it and put tapped changes in line, no
 change may land while an earlier one's install is open, and a scratch pull request must show that a push

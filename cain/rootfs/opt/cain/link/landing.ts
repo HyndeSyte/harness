@@ -1,5 +1,6 @@
 // The one way into main (RELEASING.md "The lane"): his Ship taps' landings (merge.ts land) and the lane (lane.ts) take
-// turns here, so two never run at once, and none starts while the other has a change under way.
+// turns here, so two never run at once. main itself, never the lane's record, says whether something landed; and git takes
+// a push to main only on top of the main it was made for, so of two that race one goes and the other is refused.
 //
 // The lane's switch is off, and nothing here turns it on yet: the card for his tap comes in the next piece, with the
 // hold while an install is open. While it has never been on, a tap lands exactly as before. While it is on:
@@ -65,8 +66,8 @@ export class LandingPath {
     this.lane = new Lane({ ...d.git, file: d.file, now: d.now, log: d.log, review: d.review, tell: d.tell, stopped: () => d.stop().stopped,
       voided: (since) => { const s = d.stop(); return s.stopped || (s.at !== null && s.at > since) ? STOP : !this.on() ? OFF : d.now() - since >= GO_MS ? OVER : false; } }, true);
   }
-  private on(): boolean { return this.d.cut && this.d.sw.on(); }
-  // Without the cut-off the lane never moves, so its record then holds back no tap.
+  on(): boolean { return this.d.cut && this.d.sw.on(); }
+  // null: the lane moves nothing (its record can't be read, or there is no cut-off), so a tap lands as before.
   private changes(): Change[] | null { return this.d.cut ? this.lane.changes() : null; }
   private alone<T>(f: () => Promise<T>): Promise<T> {
     const run = this.line.then(f);
@@ -83,15 +84,10 @@ export class LandingPath {
   // His Ship tap (made at tapped) on this very head: landed, on its way (again), or not.
   tap(l: Landing & { tapped: number }, stopped: () => boolean): Promise<Landed> {
     return this.alone(async () => {
-      const on = this.on(), all = this.changes();
-      const direct = () => land({ ...this.d.git, stopped }, { repo: l.repo, pr: l.pr, head: l.head, ...(l.reviewed ? { reviewed: l.reviewed } : {}) });
-      // Switched off, a damaged record keeps no tap from landing as before: the lane moves nothing on one either.
-      if (!all) return on ? no("the record of what is landing can't be read", true) : direct();
-      const open = all.filter((c) => c.state in WHERE), mine = open.find((c) => this.is(c, l)) ?? all.findLast((c) => this.is(c, l) && (c.state === "complete" || c.since === l.tapped));
+      const all = this.changes(), over = () => this.d.now() - l.tapped >= GO_MS;
+      const mine = all?.find((c) => c.state in WHERE && this.is(c, l)) ?? all?.findLast((c) => this.is(c, l) && (c.state === "complete" || c.since === l.tapped));
       if (mine) return this.outcome(mine);
-      if (stopped()) return { ok: false, why: "everything is stopped", again: false, stopped: true };
-      if (open.some((c) => c.pr === l.pr && c.repo === l.repo)) return no("an earlier version of it is still in line", true);
-      if (on && !l.reviewed && this.d.review(l.repo, l.pr, l.head) === true) {
+      if (all && this.on() && !stopped() && !l.reviewed && this.d.review(l.repo, l.pr, l.head) === true) {
         const paths = await changedIn(this.d.git, l);
         // One the lane handed back three times (parked) lands as before, on this tap, if it can.
         if (paths?.length && paths.every((p) => NOTHING_INSTALLED.test(p)) && this.lane.join({ repo: l.repo, pr: l.pr, head: l.head, since: l.tapped }).ok) {
@@ -99,7 +95,9 @@ export class LandingPath {
           return no(WHERE.waiting, true);
         }
       }
-      return open.some((c) => c.state !== "waiting") ? no("another change is landing", true) : direct();
+      // It never waits for the lane: land reads main first, and what the lane has under way is handed back once main moved.
+      const r = await land({ ...this.d.git, stopped: () => stopped() || over() }, { repo: l.repo, pr: l.pr, head: l.head, ...(l.reviewed ? { reviewed: l.reviewed } : {}) });
+      return !r.ok && r.stopped && !stopped() ? no("it couldn't land within 2 hours of the tap") : r;
     });
   }
   private is(c: Change, l: Landing): boolean { return c.repo === l.repo && c.pr === l.pr && c.head === l.head; }
@@ -112,12 +110,7 @@ export class LandingPath {
   // head is then still good, and his tap on it puts the branch back.
   made(l: Landing, tip: string): Promise<boolean> { return this.alone(async () => (await laneMade(this.d.git, l, tip)) === true); }
 
-  // Whether the lane may have moved main to that head: a Stop then can't say nothing of it landed.
-  has(l: Landing): boolean {
-    return !!this.changes()?.some((c) => this.is(c, l) && ["landing", "landed", "returning", "complete"].includes(c.state));
-  }
-
-  // Whether that head is in main now, for a tap whose time is up: "lane", it went through the lane; null: it can't be told
+  // Whether that head is in main now, for a tap that is over: "lane", it went through the lane; null: it can't be told
   // yet, as while the lane still has it.
   landed(l: Landing, inMain: () => Promise<boolean | null>): Promise<boolean | "lane" | null> {
     const c = this.changes()?.findLast((x) => this.is(x, l));

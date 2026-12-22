@@ -284,7 +284,7 @@ const link = new Link({
     if (!p) return { ok: false, why: "that isn't a pull request's address", again: false };
     return landing.tap({ repo: p.repo, pr: p.pr, head, ...(reviewed ? { reviewed } : {}), tapped }, stopped);
   } : undefined,
-  laneHas: deployKey ? ({ pr, head }) => { const p = pullOf(pr); return !!p && landing.has({ repo: p.repo, pr: p.pr, head }); } : undefined,
+  laneOn: () => landing.on(),
   laneMade: deployKey ? async ({ pr, head }, tip) => { const p = pullOf(pr); return !!p && landing.made({ repo: p.repo, pr: p.pr, head }, tip); } : undefined,
   // 0.19.6: a review of an earlier head stands for a head that only adds main to it, read with git over the deploy key
   // (merge.ts onlyMainAt); without the key nothing could land, so no such card either.
