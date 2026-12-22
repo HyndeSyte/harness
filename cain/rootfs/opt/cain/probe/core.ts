@@ -347,7 +347,7 @@ export interface UsageKept { resets: number; stage: number; over?: true }
 export const USAGE_STAGES = [100, 80];
 export function usageJudge(k: UsageKept | null, r: { used: number; resets: number } | null, now: number, tz: string): { k: UsageKept | null; tell?: [string, string]; clear?: true } {
   const same = k !== null && r !== null && Math.abs(r.resets - k.resets) <= 86400;
-  if (k && !k.over && (now >= k.resets || (r && !same))) return { k: { ...k, over: true }, clear: true };
+  if (k && !k.over && (now >= (same ? r!.resets : k.resets) || (r && !same))) return { k: { ...k, over: true }, clear: true };
   const stage = r ? USAGE_STAGES.find((s) => r.used >= s) : undefined;
   if (r && stage !== undefined && (!same || stage > k!.stage))
     return { k: { resets: r.resets, stage }, tell: [stage === 100 ? "usage-all" : "usage-most", resetsAt(r.resets, tz)] };
