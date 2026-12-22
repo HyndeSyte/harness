@@ -101,8 +101,35 @@ test("nothing open: every part stays with its own line, and Later never says the
   show(<Roadmap />, board([]));
   expect(text("sub")).toBe("Nothing in motion, next or later.");
   expect([text("empty-moving"), text("empty-next")]).toEqual(["Nothing has moved in the three days before this update.", "Nothing is waiting its turn."]);
-  expect(text("later-unshown")).toBe("Ideas saved for later that aren't on the open list can't be shown yet.");
+  expect(text("later-note")).toBe("Ideas saved for later that aren't on the open list can't be shown yet.");
   expect(screen.queryByTestId("not-listed")).toBeNull();
+});
+
+const idea = (title: string, area = "farm", over = {}) => ({ area, title, asked: null, since: "2026-11-30T00:00:00.000Z", ...over });
+test("ideas put off join Later by area after the parked ones, counted, with their age by its day, and nothing to open", () => {
+  const list = [idea("Second gate"), idea("First gate", "farm", { asked: "2026-11-15T00:00:00.000Z" }), idea("Sort the garage", "home", { since: null })];
+  show(<Roadmap />, toBoard({ ...makeFixture(now), later: { unwritten: 1, excluded: 2, list } }));
+  expect(text("sub")).toBe("2 in motion, 3 next, 4 later.");
+  expect(["fold-farm", "fold-home"].map((f) => screen.getByTestId(f).getAttribute("aria-label"))).toEqual(["Farm, 2 for later", "Home, 2 for later"]);
+  fireEvent.click(screen.getByTestId("fold-farm"));
+  fireEvent.click(screen.getByTestId("fold-home"));
+  expect(screen.getAllByTestId("idea").map((n) => n.textContent)).toEqual(["Second gateOn the list 3 days", "First gateYou asked 18 days ago", "Sort the garage"]);
+  expect(rows().pop()).toBe("F3");
+  expect(screen.getAllByTestId("later-note").map((n) => n.textContent)).toEqual(["1 more for later is being written up.", "2 more for later aren't shown here."]);
+  expect(screen.getAllByRole("button").map((n) => n.textContent)).not.toContain("Sort the garage");
+});
+
+test("Later says there is nothing only for a read, empty list; one that couldn't be read or isn't its shape can't be shown", () => {
+  const said = (later: unknown) => {
+    const { unmount } = show(<Roadmap />, toBoard({ ...makeFixture(now, { items: [], themes: [] }), later }));
+    const line = screen.getAllByTestId("later-note").map((n) => n.textContent);
+    unmount();
+    return line;
+  };
+  expect(said({ unwritten: 0, excluded: 0, list: [] })).toEqual(["Nothing is saved for later."]);
+  expect(said({ unwritten: 0, excluded: 3, list: [] })).toEqual(["3 more for later aren't shown here."]);
+  for (const bad of [null, [], { list: [] }, { unwritten: 0, excluded: 0, list: [{ ...idea("x"), id: "L001" }] }, { unwritten: 0, excluded: 0, list: [idea("x", "garden")] }])
+    expect([bad, said(bad)]).toEqual([bad, ["Ideas saved for later that aren't on the open list can't be shown right now."]]);
 });
 
 test("no snapshot at all draws no lists, only what went wrong", () => {

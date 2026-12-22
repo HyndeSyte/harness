@@ -2,7 +2,7 @@
 // items go where, each area tile's line, and Dry dock's themes. Plain functions, so the tests read the
 // words exactly as he will.
 import type { Area, Move, Theme } from "../../shared/v4";
-import type { Board, Item, Overdue, Reason } from "./snapshot";
+import type { Board, Item, LaterRow, Overdue, Reason } from "./snapshot";
 import { BIG_TEXT, WIDE_AT } from "./theme";
 import { asOf, daysAgo, elapsedAgo, instant, madeWhen, word } from "./time";
 
@@ -185,16 +185,19 @@ export function roadmap(b: Board): { moving: Item[]; next: Item[]; later: Item[]
     later: listed.filter((i) => i.move === "parked"),
   };
 }
-// Later by area, in the tiles' fixed order, only the areas with something in them.
+// Later by area, in the tiles' fixed order, only the areas with something in them: the parked items, then what is
+// put off and not on the open list (Board.later), in its file's order.
 export const laterByArea = (b: Board) => {
   const { later } = roadmap(b);
-  return AREA_LIST.map((a) => ({ ...a, items: later.filter((i) => i.area === a.id) })).filter((a) => a.items.length);
+  const off = b.later?.list ?? [];
+  return AREA_LIST.map((a) => ({ ...a, items: later.filter((i) => i.area === a.id), putOff: off.filter((r) => r.area === a.id) })).filter((a) => a.items.length + a.putOff.length);
 };
 // "2 in motion, 12 next, 18 later."; with an old snapshot, when that was true.
 export function roadmapLine(b: Board, now: Date): string {
-  const { moving, next, later } = roadmap(b);
+  const { moving, next, later: parked } = roadmap(b);
+  const later = parked.length + (b.later?.list.length ?? 0);
   const at = motionAsOf(b, now);
-  const line = moving.length + next.length + later.length ? `${moving.length} in motion, ${next.length} next, ${later.length} later` : "Nothing in motion, next or later";
+  const line = moving.length + next.length + later ? `${moving.length} in motion, ${next.length} next, ${later} later` : "Nothing in motion, next or later";
   return `${line}${at ? `, ${at}` : ""}.`;
 }
 // What the Roadmap counts but doesn't list: what needs him (Home's own cards) and Cain's own fixes (sent as counts).
@@ -206,9 +209,16 @@ export const fixesLine = (b: Board) => {
   const n = fixesTotal(b);
   return n ? `Cain also has ${n} of his own ${n === 1 ? "fix" : "fixes"} open, counted in Dry dock.` : null;
 };
-// The things for later that never reached the open list: no snapshot carries them yet, so the Roadmap says so,
-// never that there are none.
-export const LATER_UNSHOWN = "Ideas saved for later that aren't on the open list can't be shown yet.";
+// What Later has to say beside its lists: that the put-off ideas can't be shown (a snapshot from before version 8
+// carries none, and a null couldn't be read), never that there are none; else how many aren't listed; else, with
+// nothing for later at all, that.
+export function laterNotes(b: Board): string[] {
+  const l = b.later;
+  if (!l) return [`Ideas saved for later that aren't on the open list can't be shown ${l === null ? "right now" : "yet"}.`];
+  const n = (count: number, one: string, many: string) => (count ? [`${count} more for later ${count === 1 ? one : many}.`] : []);
+  const notes = [...n(l.unwritten, "is being written up", "are being written up"), ...n(l.excluded, "isn't shown here", "aren't shown here")];
+  return notes.length || laterByArea(b).length ? notes : ["Nothing is saved for later."];
+}
 export const inArea = (b: Board, area: Area) => b.items.filter((i) => i.area === area);
 
 // The state line, in Cain's voice, from the data alone. Many asks are not counted out loud: one is
@@ -415,12 +425,14 @@ export function whenLine(item: Item, now: Date, withMoved = true): string {
 }
 
 // How old an item is: "You asked 18 days ago", else "On the list 18 days"; null when neither time can be read.
-export function ageLine(item: Item, now: Date): string | null {
+export function ageLine(item: Pick<Item, "asked" | "since">, now: Date, asDay = false): string | null {
   if (item.asked) return `You asked ${daysAgo(item.asked, now, true)}`;
   if (!item.since) return null;
-  const since = daysAgo(item.since, now);
+  const since = daysAgo(item.since, now, asDay);
   return since === "today" || since === "yesterday" ? `Added ${since}` : `On the list ${since.replace(/ ago$/, "")}`;
 }
+// A put-off idea's: both its times are days, so its day is never shifted by the time zone.
+export const putOffAge = (r: LaterRow, now: Date) => ageLine({ asked: r.asked, since: r.since ?? "" }, now, true);
 
 // The Needs you card's small line: "Outdoors · you asked 18 days ago".
 export function askLine(item: Item, now: Date): string {

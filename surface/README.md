@@ -1007,18 +1007,20 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
 
 ### The Roadmap screen
 
-`/roadmap` (`app/src/app/roadmap.tsx`) draws what the snapshot already carries (version 4 on); no field was
-added for it. `roadmap` in `app/src/model.ts` puts every item that isn't his move in exactly one of three:
+`/roadmap` (`app/src/app/roadmap.tsx`) draws what the snapshot already carries (version 4 on), and version 8's
+`later`. `roadmap` in `app/src/model.ts` puts every item that isn't his move in exactly one of three:
 
 - **In motion**: what has its proof (`isMoving`), the same items In motion's own screen calls moving.
 - **Next**: the rest that aren't parked, each with what it waits on and its age. Longest on the list first
   (`since`, then the number in its code), which is the open list's own order: the snapshot sorts its items
   by move and last step, so the app sorts them back. Past eight, the rest fold under them with their count.
-- **Later**: what is parked, by area in the tiles' order, each area closed to its name and count until tapped.
+- **Later**: what is parked, then the ideas put off that never reached the open list (`later`), by area in the
+  tiles' order, each area closed to its name and count until tapped. An idea is a title and its age, with nothing
+  more to open.
 
 What is counted but not listed gets a line each: what needs him, rows still being written up, rows left out,
-and Cain's own fixes. Ideas for later that aren't on the open list have no source yet, so Later says they
-can't be shown, never that there are none.
+and Cain's own fixes, and under Later the ideas with no title yet and the ones held back. With no `later` in the
+snapshot, or a null one, Later says the ideas can't be shown, never that there are none.
 
 ### Areas
 

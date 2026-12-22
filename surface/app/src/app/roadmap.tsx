@@ -6,9 +6,9 @@ import { Press } from "../components/Press";
 import { Screen } from "../components/Screen";
 import { T } from "../components/Text";
 import { useBoard } from "../data";
-import { LATER_UNSHOWN, ageLine, fixesLine, hiddenLine, laterByArea, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
+import { ageLine, fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, putOffAge, roadmap, roadmapLine, unwrittenLine } from "../model";
 import { useSheet } from "../sheet";
-import type { Item } from "../snapshot";
+import type { Item, LaterRow } from "../snapshot";
 import { SPACE, useTheme } from "../theme";
 
 // How many Next rows stand open; the rest fold under them, so Later is never a long scroll away.
@@ -57,11 +57,18 @@ export default function Roadmap() {
             <Section title="Later" testID="sec-later" />
             <List>
               {laterByArea(board).map((a) => (
-                <Fold key={a.id} id={a.id} name={a.name} count={a.items.length} what="for later">
+                <Fold key={a.id} id={a.id} name={a.name} count={a.items.length + a.putOff.length} what="for later">
                   {a.items.map(row)}
+                  {a.putOff.map((r, i) => (
+                    <IdeaRow key={i} row={r} now={state.now} />
+                  ))}
                 </Fold>
               ))}
-              <Empty testID="later-unshown">{LATER_UNSHOWN}</Empty>
+              {laterNotes(board).map((l) => (
+                <Empty key={l} testID="later-note">
+                  {l}
+                </Empty>
+              ))}
             </List>
             {uncounted.length ? (
               <View style={styles.rest} testID="not-listed">
@@ -96,6 +103,24 @@ function PlanRow({ item, now, onOpen }: { item: Item; now: Date; onOpen: () => v
         ) : null}
       </View>
     </Press>
+  );
+}
+
+// An idea put off, with no work started: what it is and how old. There is no more to open, so it is no button.
+function IdeaRow({ row, now }: { row: LaterRow; now: Date }) {
+  const theme = useTheme();
+  const age = putOffAge(row, now);
+  return (
+    <View style={[parts.row, surface(theme, false)]} testID="idea">
+      <View style={parts.rowText}>
+        <T variant="bodyStrong">{row.title}</T>
+        {age ? (
+          <T variant="footnote" color={theme.muted}>
+            {age}
+          </T>
+        ) : null}
+      </View>
+    </View>
   );
 }
 
