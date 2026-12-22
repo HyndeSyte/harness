@@ -1,8 +1,6 @@
-"""Harness 0.30.0: the copy he asked for on Family follows a move or removal of its Gmail event, or he is told it stays.
+"""Harness 0.29.1: the copy he asked for on Family follows a move or removal of its Gmail event, or he is told it stays.
 
-Through Cain's handover, against fake calendars. One rule writes: a single event on Family, put there by this App at
-his ask, with the copy's title at exactly the Gmail event's times. What earlier changes recorded only holds a copy
-back and says so. All names invented.
+Through Cain's handover, against fake calendars. All names invented.
 """
 import json
 import re
@@ -31,9 +29,9 @@ def m(ledger, tmp_path, clock):
     return m
 
 
-def on_gmail(m, start=at(14), end=at(15), uid=EVENT, **extra):
+def on_gmail(m, start=at(14), end=at(15), uid=EVENT, title=TITLE, **extra):
     m.gmail.events[uid] = {"id": uid, "iCalUID": f"{uid}@google.com", "etag": '"1"', "status": "confirmed",
-                           "summary": TITLE, "organizer": {"email": GMAIL, "self": True},
+                           "summary": title, "organizer": {"email": GMAIL, "self": True},
                            "start": {"dateTime": start.isoformat(), "timeZone": TZ},
                            "end": {"dateTime": end.isoformat(), "timeZone": TZ}, **extra}
 
@@ -73,12 +71,12 @@ def hand(m, *changes):
     return out
 
 
-def move(m, start=at(16), end=at(17, 30), on="2026-11-11", calendar="gmail"):
-    return hand(m, change(calendar, "move", TITLE, on, start.isoformat(), end.isoformat()))
+def move(m, start=at(16), end=at(17, 30), on="2026-11-11", title=TITLE):
+    return hand(m, change("gmail", "move", title, on, start.isoformat(), end.isoformat()))
 
 
-def remove(m, on="2026-11-11"):
-    return hand(m, change("gmail", "remove", TITLE, on))
+def remove(m, on="2026-11-11", title=TITLE):
+    return hand(m, change("gmail", "remove", title, on))
 
 
 def stranded(m):
@@ -91,26 +89,16 @@ def stranded(m):
     m.icloud.force_status = None
 
 
-# -- the copy follows ------------------------------------------------------------------------------------------------
-
-@pytest.mark.parametrize("title", [COPY, TITLE])
-def test_a_move_takes_the_copy_along_and_undo_puts_both_back(m, title):
+@pytest.mark.parametrize("act, done", [(move, NEW), (remove, None)])
+@pytest.mark.parametrize("title, where", [(COPY, f"(Gmail, and \u201c{COPY}\u201d on Family)"), (TITLE, "(Gmail and Family)")])
+def test_the_copy_goes_along_and_undo_puts_both_back(m, act, done, title, where):
     on_gmail(m)
     on_family(m, title=title)
-    out = move(m)
-    assert out["status"] == "executed" and "(Gmail and Family)" in out["said"], out
-    assert gmail(m) == family(m) == NEW
+    out = act(m)
+    assert out["status"] == "executed" and where in out["said"] and gmail(m) == family(m) == done, out
     assert m.undo()["status"] == "undone" and gmail(m) == family(m) == OLD
-    move(m)                                                            # and what was recorded doesn't hold it back
-    assert gmail(m) == family(m) == NEW
-
-
-def test_a_removal_takes_the_copy_off_and_undo_puts_both_back(m):
-    both(m)
-    out = remove(m)
-    assert out["status"] == "executed" and "(Gmail and Family)" in out["said"], out
-    assert gmail(m) is None and family(m) is None
-    assert m.undo()["status"] == "undone" and gmail(m) == family(m) == OLD
+    act(m)                                                             # and what was recorded doesn't hold it back
+    assert gmail(m) == family(m) == done
 
 
 @pytest.mark.parametrize("first", ["gmail", "family"])
@@ -129,7 +117,47 @@ def test_a_copy_he_names_too_is_not_said_to_stay(m):
     assert gmail(m) == family(m, "made-by-hand-1") == NEW and "stays as it is" not in out["said"], out
 
 
-# -- nothing there, or no one answer ---------------------------------------------------------------------------------
+LONG, OWN = "Session with Dr. Reed (telehealth)", "Alex - Reed session"
+
+
+@pytest.mark.parametrize("act, done", [(move, NEW), (remove, None)])
+def test_a_copy_under_its_own_title_follows_and_is_named(m, act, done):
+    on_gmail(m, title=LONG)
+    on_family(m, title=OWN)
+    c = change("gmail", "remove", LONG)
+    seen = m.cc._preview_of(m.cc._plan_all({"changes": [dict(c, every="", kind="")]}, "preview")[0], [])
+    assert OWN in seen.lines[0] and OWN in seen.summary[0]
+    out = act(m, title=LONG)
+    assert out["status"] == "executed" and f"(Gmail, and \u201c{OWN}\u201d on Family)" in out["said"], out
+    assert gmail(m) == family(m) == done
+    assert m.undo()["status"] == "undone" and gmail(m) == family(m) == OLD
+
+
+@pytest.mark.parametrize("act", [move, remove])
+@pytest.mark.parametrize("why, own, other", [
+    ("more than one event could be the match", OWN, "Lunch"),
+    ("don't clearly match", "Alex - Dentist", ""),
+    ("don't clearly match", "Alex - Doctor session", ""),              # only words for the kind of event
+    ("don't clearly match", "Alex Reed session", ""),
+])
+def test_his_own_event_then_that_isnt_surely_the_copy_is_said_to_stay(m, act, why, own, other):
+    on_gmail(m, title=LONG)
+    on_family(m, title=own)
+    if other:
+        on_gmail(m, uid=OTHER, title=other)
+    out = act(m, title=LONG)
+    assert out["status"] == "executed" and gmail(m) != OLD and family(m) == OLD and not writes(m), out
+    assert f"\u201c{own}\u201d on Family stays as it is" in out["said"] and why in out["said"], out
+
+
+@pytest.mark.parametrize("act", [move, remove])
+@pytest.mark.parametrize("child", ["Robin - Reed session", "School day", "Alexa - Reed session"])
+def test_a_childs_event_then_is_untouched_and_not_mentioned(m, act, child):
+    on_gmail(m, title=LONG)
+    on_family(m, title=child)
+    out = act(m, title=LONG)
+    assert gmail(m) != OLD and family(m) == OLD and not writes(m) and "Family" not in out["said"], out
+
 
 def test_no_copy_is_no_word_about_family(m):
     on_gmail(m)
@@ -158,20 +186,6 @@ def test_any_doubt_leaves_family_alone_and_says_so(m, act, why, seed):
     assert "on Family stays as it is" in out["said"] and why in out["said"] and not writes(m), out
 
 
-def test_a_copy_that_fits_two_gmail_events_is_nobodys(m):
-    both(m)
-    on_gmail(m, uid=OTHER)
-    found = [f for c in ("gmail", "family") for f in m.cc._read(c, [at(14).date()])[0]]
-    g = next(f for f in found if f.series == EVENT)
-    assert "more than one event could be the match" in m.cc._asked_copy(g, found, False)[0] and not g.copies
-
-
-def test_another_persons_event_is_not_his_copy(m):
-    on_gmail(m)
-    on_family(m, title="Robin - Event A")
-    assert "Family" not in move(m)["said"] and family(m) == OLD
-
-
 def test_family_not_read_is_said(m, monkeypatch):
     both(m)
     monkeypatch.setattr(m.cc.client, "items_between", lambda *a, **k: None)
@@ -193,8 +207,6 @@ def test_ending_a_series_leaves_family_alone_and_says_so(m):
     hand(m, change("gmail", "end_series", TITLE))
     assert any("on Family stays as it is" in x for x in m.seen()) and not writes(m), m.seen()
 
-
-# -- a half-finished change ------------------------------------------------------------------------------------------
 
 def test_a_copy_changed_just_before_its_write_is_left_and_said(m, monkeypatch):
     both(m)

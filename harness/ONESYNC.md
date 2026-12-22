@@ -24,12 +24,6 @@ It keeps, unchanged:
 - **The request path:** `calendar_change`, `family_add`, cards and handover. Phase 2 changes that, and
   it is not in this release.
 
-An asked-for copy (0.30.0, `calendar_change._asked_copy`): an event he had the App add to Family (UID `hm-…`) goes
-with the Gmail event he moves or takes off, in that change, when one read gives one answer: its title (or "Name -
-Title"), the exact start and end, one candidate each way, nothing repeating. The changes' own records
-(`calendar_changes.settle_json`, kept before the first write and never deleted) only hold a copy back and say so;
-they never pick one to write. The sync still makes no such link of its own.
-
 ## Modules (all under `harness/app/harness/`)
 
 | Module | Owns |

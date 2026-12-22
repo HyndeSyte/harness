@@ -453,6 +453,8 @@ _FILLER = frozenset({"the", "a", "an", "my", "our", "his", "her", "their", "its"
                      "tomorrow", "tonight", "morning", "afternoon", "evening", "appointment", "event", "on",
                      "at", "in", "for", "with", "of", "to", "and", "from", "monday", "tuesday", "wednesday",
                      "thursday", "friday", "saturday", "sunday", "next", "session", "visit", "s"})
+# 0.29.1: words that say what kind of event it is, not which one: two titles sharing only these aren't one event (_kin).
+_KIND_WORDS = frozenset({"meeting", "call", "phone", "video", "virtual", "online", "telehealth", "doctor", "follow"})
 # A clock time in his words ("the 8:00 drop-off", "PT at 11:30am"): which one, not what it's called.
 _CLOCK = re.compile(r"(?i)(?<![\w:+-])(\d{1,2})(?::([0-5]\d))?\s*([ap])\.?\s*m\.?(?![\w])"
                     r"|(?<![\w:+-])(\d{1,2}):([0-5]\d)(?![\w:])|\bnoon\b")
@@ -1556,7 +1558,7 @@ class Part:
     found: Any = None
     # 0.25.0: a removal of school-run blocks by a rule (remove_runs): how many blocks in its days the rule keeps.
     kept: int = 0
-    left: tuple = ()     # 0.30.0: (why something on Family that may be its copy stays, the UIDs meant) (_asked_copy)
+    left: tuple = ()     # 0.29.1: (why something on Family that may be its copy stays, the UIDs meant) (_asked_copy)
 
 
 @dataclass
@@ -1591,7 +1593,7 @@ class CalendarChange:
                  address: Callable[[], str | None], tz: str, sleep: Callable[[float], None] = time.sleep,
                  name: Callable[[], str] = lambda: ""):
         self.ledger = ledger
-        self.name = name                   # 0.30.0: his first name, as a copy's title carries it ("Name - Title")
+        self.name = name                   # 0.29.1: his first name, as a copy's title carries it ("Name - Title")
         self.sleep = sleep                 # the pause before a read back is read once more
         self.client = client               # caldav.FamilyCalDav
         self.google = google               # google_cal.GoogleCalendar, or None
@@ -1752,7 +1754,7 @@ class CalendarChange:
             if p.loose:
                 lines.append(p.loose)
         summary, dated = self._summary(parts)
-        left = [_safe(p.left[0]) for p in parts if p.left]      # 0.30.0: what stays behind on Family, before his tap too
+        left = [_safe(p.left[0]) for p in parts if p.left]      # 0.29.1: what stays behind on Family, before his tap too
         lines, summary = lines + left, summary + left
         return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose],
                        summary, dated, self._runs_listed(parts), dict(settle or {}))
@@ -5723,7 +5725,7 @@ class CalendarChange:
                 if same is None:
                     parts.append(part)
                 elif same.key[1] == part.key[1] and (same.key[0] < part.key[0] or part.key[0] < same.key[0]):
-                    # 0.30.0: the event and its copy, each named for the same thing: once, as the pair.
+                    # 0.29.1: the event and its copy, each named for the same thing: once, as the pair.
                     if same.key[0] < part.key[0]:
                         parts[next(i for i, x in enumerate(parts) if x is same)] = part
                 elif same.key != part.key:
@@ -5743,7 +5745,7 @@ class CalendarChange:
         for part, key in zip(parts, sets):
             if part.exception in ("moved", "edited") and key is not None and sets.count(key) > 1:
                 self._keep_out(part)
-        # 0.30.0: a Family event he named himself in the same request is changed by its own part: no word that it stays.
+        # 0.29.1: a Family event he named himself in the same request is changed by its own part: no word that it stays.
         named = {x[1] for part in parts for x in (part.key[0] if part.key else ()) if x[0] == "family"}
         for part in parts:
             if part.left and part.left[1] and part.left[1] <= named:
@@ -6836,29 +6838,36 @@ class CalendarChange:
                 source.copies.append(f)
         return gmail, family
 
-    def _copy_titles(self, title: str) -> set[str]:
-        """0.30.0: what a copy of his Gmail event is called on Family: its title, or "<his name> - <its title>"."""
-        return {exact_title(title), exact_title(f"{self.name() or ''} {title}")} if exact_title(title) else set()
+    def _kin(self, title: str, f: Found) -> str:
+        """0.29.1: is a Family event, by title, a Gmail event's copy? "copy": the same title, his name first or not, or
+        one he asked for as "<his name> - ..." sharing a word that says which event ("Session with Dr. Reed", "Alex -
+        Reed session"). "his": one he asked for, his name first, no such word. "": not his, like a child's event."""
+        name, called, asked = (exact_title(x) for x in (self.name() or "", f.title, title))
+        if asked and called in (asked, f"{name} {asked}"):
+            return "copy"
+        if not name or not f.series.startswith("hm-") or not f"{called} ".startswith(f"{name} "):
+            return ""
+        a, b = ({w for w in title_words(_CLOCK.sub(" ", t)) - _FILLER - _KIND_WORDS - set(name.split())
+                 if w in ("pt", "ot") or len(w) > 2 and not w.isdigit()} for t in (title, f.title))
+        dashed = re.match(rf"\s*{re.escape(self.name().strip())}\s+[-\u2013]\s", f.title, re.I)
+        return "copy" if dashed and a & b else "his"
 
     def _asked_copy(self, g: Found, pool: list[Found], unread: bool) -> tuple:
-        """0.30.0: a copy he asked this App to put on Family (its "hm-" id) goes with the Gmail event he moves or
-        takes off, in the same part. It is taken (g.copies) only when this very read leaves one answer: one event on
-        Family with the copy's title at exactly the Gmail event's start and end, no other Gmail event it fits as well,
-        neither one repeating, and no earlier change that took it as another event's copy, or that left another copy
-        of this event on Family (_ties). Anything less is left alone, and the words returned say so (Part.left): ()
-        when nothing there could be its copy. What an earlier change recorded only ever holds a copy back, never picks one."""
-        def alike(a: Found, f: Found) -> bool:
-            return exact_title(f.title) in self._copy_titles(a.title)
-
+        """0.29.1: a copy he asked this App to put on Family ("hm-") goes with the Gmail event he moves or takes off,
+        in the same part (g.copies), only when this very read leaves one answer: one event there with a copy's title
+        (_kin) at exactly the Gmail event's start and end, no other Gmail event then, neither one repeating, and no
+        earlier change that tied it to another event or left another copy behind (_ties). Anything less is left alone
+        and said (Part.left); () when nothing there could be its copy. A record only holds a copy back, never picks."""
         def beside(a: Found, f: Found) -> bool:
             return a.end is not None and _same_start(a.start, f.start) and _same_start(a.end, f.end)
         gid = str(g.raw.get("id") or "")
         # The copies Harness's own sync makes ("hx-", "hs-", or with a record) follow by themselves.
         family = [f for f in pool if f.calendar == "family" and not f.copy_of
-                  and not f.series.startswith(("hx-", "hs-")) and alike(g, f)]
+                  and not f.series.startswith(("hx-", "hs-")) and self._kin(g.title, f)]
         others = [o for o in pool if o.calendar == "gmail" and o is not g and not o.block]
         here = [f for f in family if beside(g, f)]
-        away = [f for f in family if f not in here and not any(alike(o, f) and beside(o, f) for o in others)]
+        away = [f for f in family if f not in here and self._kin(g.title, f) == "copy"
+                and not any(beside(o, f) and self._kin(o.title, f) == "copy" for o in others)]
         if unread:                         # one more match could be in what wasn't read
             return f"I couldn't read all of Family, so any copy of \u201c{g.title}\u201d there stays as it is.", set()
         apart = {uid for gmail, uid, href in self._ties(gid) if gmail == gid and all(f.series != uid for f in here)
@@ -6873,22 +6882,26 @@ class CalendarChange:
             why = "I leave repeating events and their copies there alone"
         elif not here:
             why = "it isn't at the same time as your event, so I can't be sure it's the copy"
-        elif len(here) > 1 or any(alike(o, f) and beside(o, f) for o in others):
+        elif len(here) > 1 or any(beside(o, f) and (isinstance(o.start, datetime) or self._kin(o.title, f))
+                                  for o in others):
             why = "more than one event could be the match"
         elif any(uid == f.series and gmail != gid for gmail, uid, _ in self._ties(f.series)):
             why = "an earlier change took it as the copy of another event"
         elif not f.series.startswith("hm-"):
             why = "I didn't add it there, so I can't be sure it's the copy"
+        elif self._kin(g.title, f) != "copy":
+            why = "its title and your event's don't clearly match, so I can't be sure it's the copy"
         else:
             g.copies.append(f)
             return ()
-        return f"\u201c{f.title}\u201d on Family stays as it is: {why}.", {x.series for x in here or away}
+        names = list(dict.fromkeys(f"\u201c{x.title}\u201d" for x in here or [f]))
+        return (f"{' and '.join(names)} on Family {'stay as they are' if names[1:] else 'stays as it is'}: {why}.",
+                {x.series for x in here or away})
 
     def _ties(self, ident: str) -> set[tuple[str, str, str]]:
-        """0.30.0: (Gmail event id, Family UID, its address) for each copy he asked for that a change took with its
-        Gmail event, from the changes' own records naming `ident` (either id). A record is kept before the change's
-        first write (_execute) and never deleted; how the change ended, and whether it can still be undone, don't
-        matter, so a copy an unfinished change left behind is known for good."""
+        """0.29.1: (Gmail event id, Family UID, its address) for each asked-for copy a change took with its Gmail
+        event, from the changes' own records naming `ident` (either id): kept before the first write (_execute), never
+        deleted, whatever came of the change or its Undo."""
         out = set()
         for row in self.ledger.db.execute("SELECT settle_json FROM calendar_changes WHERE instr(settle_json, ?)",
                                           (ident,)).fetchall():
@@ -6903,22 +6916,20 @@ class CalendarChange:
         return out
 
     def _series_left(self, titles: list[str], days: list[date]) -> tuple:
-        """0.30.0: ending a Gmail series never touches Family; what may be its copy there is named as staying."""
+        """0.29.1: ending a Gmail series never touches Family; what may be its copy there is named as staying."""
         if not self._readable("family"):
             return ()
         try:
             there = self._read("family", days, END_AHEAD)[0]
         except Refuse:
             return "I couldn't read Family, so any copy of it there stays as it is.", set()
-        names = set().union(*(self._copy_titles(t) for t in titles))
-        like = [f for f in there if exact_title(f.title) in names and f.first >= days[0]
+        like = [f for f in there if any(self._kin(t, f) == "copy" for t in titles) and f.first >= days[0]
                 and not f.series.startswith(("hx-", "hs-"))]
         return (f"\u201c{like[0].title}\u201d on Family stays as it is: I leave repeating events and their copies there "
                 "alone.", {f.series for f in like}) if like else ()
 
     def _copies_apart(self, plan: dict) -> str:
-        """0.30.0: after an undo, a copy the change meant to take along and didn't, that Family no longer has where the
-        change found it (moved or taken off on its own since): said, never written."""
+        """0.29.1: after an undo, a copy the change never moved that isn't where it was found: said, never written."""
         out = ""
         for part in plan.get("parts") or []:
             for r in part.get("steps") or []:
@@ -7286,7 +7297,11 @@ class CalendarChange:
         if f.block:
             return ""
         if f.calendar == "gmail":
-            return " (Gmail and Family)" if copies else " (Gmail)"
+            # 0.29.1: a copy he asked for under a title of its own is named by it.
+            own = [f"\u201c{_safe(x.title)}\u201d" for x in f.copies if copies and not x.copy_of
+                   and exact_title(x.title) != exact_title(f.title)]
+            return f" (Gmail, and {' and '.join(own)} on Family)" if own else \
+                " (Gmail and Family)" if copies else " (Gmail)"
         return " (Family)"
 
     def _at_words(self, start, end) -> str:
@@ -7366,7 +7381,7 @@ class CalendarChange:
         except Unclear as why:
             _which(why, op)
             raise
-        # 0.30.0: a change he names on Gmail takes along the copy he asked for on Family; one named on Family doesn't.
+        # 0.29.1: a change he names on Gmail takes along the copy he asked for on Family; one named on Family doesn't.
         blind = "Family" in unread or bool(unreadable)
         if op == "remove":
             left = {id(f): self._asked_copy(f, first + rest, blind) for f in chosen
@@ -8707,7 +8722,7 @@ class CalendarChange:
         step = self._family_remove_one(f)
         step.what = "the Family copy"
         if not f.copy_of:
-            return step                    # 0.30.0: one he asked for (_asked_copy): his own event, no copier's record
+            return step                    # 0.29.1: one he asked for (_asked_copy): his own event, no copier's record
         step.removed = []
         step.rows = [{"table": "family_copies", "key": f.copy_of, "set": {"state": "asked_off"},
                       "was": {"state": "live", "missing": 0}, "undo_from": ["asked_off", "cancelled"],

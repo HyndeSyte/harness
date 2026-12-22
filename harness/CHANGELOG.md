@@ -1,9 +1,9 @@
 # Changelog
 
-## 0.30.0
+## 0.29.1
 
-- **The Family copy moves with your event.** When you ask to move or take off an event on your Gmail calendar, a copy you had asked Harness to put on Family now moves or comes off in the same change, and the undo puts both back. That holds only when there is one clear match on Family: the same title (or your name and the title), at exactly the same start and end.
-- **If a copy stays behind, you're told why.** When it could be more than one event, is at another time, repeats, or wasn't added by Harness, or when Family couldn't be read, nothing on Family changes and the answer says so.
+- **The Family copy moves with your event.** When you ask to move or take off an event on your Gmail calendar, a copy you had asked Harness to put on Family now moves or comes off in the same change, and the undo puts both back. It needs one clear match on Family: at exactly the same start and end, with the same title, or with your name first and a telling word in common ("Session with Dr. Reed" and "Alex - Reed session"). Words like session, call or doctor don't count. The answer names the copy when its title is its own.
+- **If a copy stays behind, you're told why.** When it could be more than one event, has your name but no clear match in its title, is at another time, repeats, or wasn't added by Harness, or when Family couldn't be read, nothing on Family changes and the answer says so.
 - **A copy left behind isn't forgotten.** If Gmail changed and Family didn't, you hear it right away. Later changes to that event keep saying its copy may still be at an earlier time, until it's back in step or gone. Harness never moves such a copy by itself: ask, and it moves.
 
 ## 0.29.0
