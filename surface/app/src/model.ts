@@ -2,7 +2,7 @@
 // items go where, each area tile's line, and Dry dock's themes. Plain functions, so the tests read the
 // words exactly as he will.
 import type { Area, Move, Theme } from "../../shared/v4";
-import type { Board, Item, Reason } from "./snapshot";
+import type { Board, Item, Overdue, Reason } from "./snapshot";
 import { BIG_TEXT, WIDE_AT } from "./theme";
 import { asOf, daysAgo, elapsedAgo, instant, madeWhen, word } from "./time";
 
@@ -269,6 +269,34 @@ export function motionSummary(b: Board, now?: Date): { title: string; line: stri
           : dated("More on the way");
   return { title, line: parts.join(" ") };
 }
+
+// The overdue promises (snapshot.ts, Board.overdue): the record's own count, or null when this update can't say:
+// none in it, one the record couldn't work out, or an update with no readable time. Only a real zero is a zero.
+export const overdueOf = (b: Board): Overdue | null => (Number.isFinite(instant(b.madeAt)) ? (b.overdue ?? null) : null);
+const daysLate = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
+// Home's one count, and the Overdue screen's line: "3 overdue promises"; with an old snapshot, when it was true.
+export function overdueLine(b: Board, now: Date): string {
+  const o = overdueOf(b);
+  if (!o) return "Can't tell what's overdue right now.";
+  const at = motionAsOf(b, now);
+  return `${o.count || "No"} overdue promise${o.count === 1 ? "" : "s"}${at ? ` ${at}` : ""}${o.count ? "" : "."}`;
+}
+const oldest = (days: number[]) => daysLate(Math.max(...days));
+export const overdueOldest = (o: Overdue) => (o.count === 1 ? `It is ${oldest([o.list[0].days])} late.` : `The oldest is ${oldest(o.list.map((e) => e.days))} late.`);
+// The items those promises are on, the latest first, each once with its own line ("5 days late", "2 promises
+// late, the oldest by 5 days"), and how many promises are on something this snapshot doesn't show.
+export function overdueRows(b: Board): { rows: { item: Item; note: string }[]; elsewhere: number } {
+  const days = new Map<string, number[]>();
+  const o = overdueOf(b);
+  for (const e of o?.list ?? []) if (e.item) days.set(e.item, [...(days.get(e.item) ?? []), e.days]);
+  const rows = b.items
+    .filter((i) => days.has(i.id))
+    .map((item) => ({ item, late: days.get(item.id)! }))
+    .sort((x, y) => Math.max(...y.late) - Math.max(...x.late))
+    .map(({ item, late }) => ({ item, note: late.length === 1 ? `${oldest(late)} late` : `${late.length} promises late, the oldest by ${oldest(late)}` }));
+  return { rows, elsewhere: (o?.list ?? []).filter((e) => !e.item).length };
+}
+export const elsewhereLine = (n: number, more: boolean) => `${cap(countWord(n))}${more ? " more" : ""} ${n === 1 ? "is on something" : "are on things"} not shown here.`;
 
 // Rows still being written up, counted in words; "more" whenever other items of the board are listed above
 // the line (every item that isn't his move is, on In motion and in the row's counts).

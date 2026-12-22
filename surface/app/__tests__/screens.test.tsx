@@ -37,6 +37,7 @@ import AreaScreen from "../src/app/area/[id]";
 import Home from "../src/app/index";
 import InMotion from "../src/app/in-motion";
 import NeedsYou from "../src/app/needs-you";
+import Overdue from "../src/app/overdue";
 import { ItemRow, QUESTION_LONG } from "../src/components/Parts";
 import { TalkBar } from "../src/components/TalkBar";
 import { OUT_MS, SheetProvider } from "../src/sheet";
@@ -190,6 +191,56 @@ describe("Home", () => {
     expect(text("motion-row")).toContain("Three more are being written up.");
     fireEvent.click(screen.getByTestId("motion-row"));
     expect(mockRouter.push).toHaveBeenCalledWith("/in-motion");
+  });
+});
+
+describe("the overdue count", () => {
+  const over = (overdue?: unknown): Board => toBoard({ ...makeFixture(now), overdue });
+  const five = { count: 5, list: [{ item: "F2", days: 9 }, { item: "F4", days: 12 }, { item: null, days: 3 }, { item: "F2", days: 1 }, { item: "GONE", days: 2 }] };
+
+  test("Home says it once, and one tap opens the things it counts, the latest first", () => {
+    set(over(five));
+    const home = show(<Home />);
+    expect(text("overdue-row")).toBe("5 overdue promisesThe oldest is 12 days late.");
+    expect(screen.getByTestId("overdue-row").getAttribute("aria-label")).toBe("5 overdue promises. The oldest is 12 days late.");
+    fireEvent.click(screen.getByTestId("overdue-row"));
+    expect(mockRouter.push).toHaveBeenCalledWith("/overdue");
+    home.unmount();
+    show(<Overdue />);
+    expect(text("sec-overdue")).toBe("5 overdue promises");
+    expect(screen.getAllByTestId(/^row-/).map((n) => n.getAttribute("data-testid"))).toEqual(["row-F4", "row-F2"]);
+    expect([text("moved-F4"), text("moved-F2")]).toEqual(["12 days late", "2 promises late, the oldest by 9 days"]);
+    expect(text("overdue-elsewhere")).toBe("Two more are on things not shown here.");
+    fireEvent.click(screen.getByTestId("row-F4"));
+    expect(text("item-sheet")).toContain("Renew library card");
+  });
+
+  test("none is said only for a counted zero; a missing, unknown or broken count can't be told, on both screens", () => {
+    const said = (b: Board) => [<Home />, <Overdue />].map((el) => {
+      set(b);
+      const { unmount } = show(el);
+      expect(screen.queryByTestId("overdue-row")).toBeNull();
+      const line = text("overdue-none");
+      unmount();
+      return line;
+    });
+    const none = "No overdue promises.", unknown = "Can't tell what's overdue right now.";
+    expect(said(over({ count: 0, list: [] }))).toEqual([none, none]);
+    for (const bad of [undefined, null, 0, { count: 0 }, { count: 0, list: [{ item: "F2", days: 1 }] }, { count: 1, list: [] }, { count: 1, list: [{ item: "F2", days: 0 }] }, { count: 0, list: [], stale: true }])
+      expect([bad, said(over(bad))]).toEqual([bad, [unknown, unknown]]);
+    expect(said({ ...over({ count: 0, list: [] }), madeAt: "x" })).toEqual([unknown, unknown]);
+  });
+
+  test("an old snapshot says when its count was true", () => {
+    const later = new Date(now.getTime() + 5 * 86_400_000);
+    const line = (n: number) => {
+      mockState = { ...mockState, board: over({ count: n, list: Array.from({ length: n }, () => ({ item: "F2", days: 1 })) }), now: later };
+      const { unmount } = show(<Home />);
+      const said = text(n ? "overdue-row" : "overdue-none");
+      unmount();
+      return said;
+    };
+    expect([line(0), line(1)]).toEqual(["No overdue promises as of Thursday.", "1 overdue promise as of ThursdayIt is 1 day late."]);
   });
 });
 

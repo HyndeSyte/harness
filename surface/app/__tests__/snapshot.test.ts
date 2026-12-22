@@ -324,6 +324,22 @@ describe("version 7: the sealed talk", () => {
     expect(check(noTalk, pub)).toEqual({ ok: false, reason: "unverified" });
   });
 
+  test("the overdue count is optional and signed: with it or without it a version 7 loads; added, changed or dropped after signing it doesn't", () => {
+    const overdue = { count: 2, list: [{ item: "F2", days: 4 }, { item: null, days: 1 }] };
+    const over = signed({ ...v6, version: 7, talk, overdue });
+    const board = (s: unknown) => {
+      const r = check(s, pub);
+      return r.ok ? r.board.overdue : r.reason;
+    };
+    expect([board(over), board(seven), board(signed({ ...v6, version: 7, talk, overdue: null }))]).toEqual([overdue, undefined, null]);
+    const { overdue: _o, ...dropped } = over;
+    for (const bad of [dropped, { ...seven, overdue }, { ...over, overdue: { count: 0, list: [] } }]) expect(board(bad)).toBe("unverified");
+    // Signed but not a count: the rest still loads, and the count can't be told.
+    expect(board(signed({ ...v6, version: 7, talk, overdue: { count: 0, list: overdue.list } }))).toBeNull();
+    // No other version carries it.
+    expect(board(signed({ ...v6, overdue }))).toBe("unverified");
+  });
+
   test("a talk outside its shape is refused, signed or not", () => {
     for (const bad of [
       { ...talk, inbox: "AAAA" },

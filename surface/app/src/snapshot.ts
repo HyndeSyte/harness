@@ -40,12 +40,13 @@ import {
 } from "../../shared/v4";
 import { dmLinkOf, isDiscordLink, SNAPSHOT_VERSION_5, WAITING_MAX, type Waiting } from "../../shared/v5";
 import { ANSWER_STATES, isDeviceId, isEnrollCode, isNonce, SNAPSHOT_VERSION_6, type AnswerResult, type DeviceRow, type Offer, type Pending as Enrolling } from "../../shared/v6";
+import { overdueProblem, type Overdue } from "../../shared/overdue";
 import { talkProblem, type Talk } from "../../shared/talk";
 import { SIGNED_FIELDS_V7, SNAPSHOT_VERSION_7 } from "../../shared/v7";
 
 ed.hashes.sha512 = sha512;
 
-export type { AnswerResult, Area, DeviceRow, Enrolling, Item, Move, Offer, Talk, ThemeCount, Waiting };
+export type { AnswerResult, Area, DeviceRow, Enrolling, Item, Move, Offer, Overdue, Talk, ThemeCount, Waiting };
 
 // A waiting row as the app keeps it: version 6 may add an offer, the buttons he can press from the site.
 // A row without one (version 5, or a version 6 row the Pi gave none) stays a link to Discord.
@@ -83,6 +84,9 @@ export interface Board {
   // inbox key his messages are sealed to, and the last entries, each opened only with this device's box key.
   // Versions 4 to 6 carry none (absent): the Talk sheet then copies and opens Discord as before.
   talk?: Talk;
+  // The overdue promises, as the record's own code counts them (shared/overdue.ts). Absent (no snapshot carries
+  // it yet) or null (it couldn't be counted) both read as can't tell, never as none.
+  overdue?: Overdue | null;
 }
 
 export interface Ask {
@@ -112,6 +116,11 @@ const hasExactly = (o: Record<string, unknown>, fields: readonly string[]) => {
   return keys.length === fields.length && keys.every((k) => fields.includes(k));
 };
 
+// A version 7 may also carry `overdue` (shared/overdue.ts), signed like the rest when it is there: a snapshot
+// signed without it, and one signed with it, both load.
+const overdueField = (s: object): readonly string[] =>
+  Reflect.get(s, "version") === SNAPSHOT_VERSION_7 && Object.hasOwn(s, "overdue") ? ["overdue"] : [];
+
 // A received version 4 snapshot's shape before its signature: exactly the signed fields and sig, a known
 // envelope, a 16-hex key id, an exact ISO made_at, a revision or null, items and themes each with exactly
 // their fields, and three counts.
@@ -124,7 +133,7 @@ export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
   // waiting_more may be absent from a version 5 (signed without it), and then reads as 0; present, it must
   // be a count (a signed null is refused: waitingMoreOf).
   const fields = v5Fields(s) ?? SIGNED_FIELDS_V4;
-  if (!hasExactly(s, [...fields, "sig"])) return false;
+  if (!hasExactly(s, [...fields, ...overdueField(s), "sig"])) return false;
   const v6 = s.version === SNAPSHOT_VERSION_6 || s.version === SNAPSHOT_VERSION_7;
   if (s.version === SNAPSHOT_VERSION_5 || v6) {
     const more = waitingMoreOf(s);
@@ -146,7 +155,7 @@ export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
 export function signedBytesV4(s: object): Uint8Array {
   const picked: Record<string, unknown> = {};
   const version = Reflect.get(s, "version");
-  for (const k of signedFieldsOf(version) ?? SIGNED_FIELDS_V4) picked[k] = Reflect.get(s, k);
+  for (const k of [...(signedFieldsOf(version) ?? SIGNED_FIELDS_V4), ...overdueField(s)]) picked[k] = Reflect.get(s, k);
   return new TextEncoder().encode(canonical(picked));
 }
 
@@ -191,6 +200,7 @@ export function toBoard(raw: {
   devices?: unknown;
   pending?: unknown;
   talk?: unknown;
+  overdue?: unknown;
 }): Board {
   const items: Item[] = [];
   let dropped = 0;
@@ -257,6 +267,9 @@ export function toBoard(raw: {
     ...("pending" in raw ? { enrolling } : {}),
     // The talk only whole (check verified its shape already); anything else reads as none.
     ...(raw.talk !== undefined && talkProblem(raw.talk) === null ? { talk: raw.talk as Talk } : {}),
+    // Only whole; anything else reads as can't tell. A promise on an item this board doesn't draw keeps its place
+    // in the count, with no item.
+    ...(raw.overdue !== undefined ? { overdue: overdueProblem(raw.overdue) === null ? overdueOn(raw.overdue as Overdue | null, ids) : null } : {}),
     waitingMore: isCount(raw.waiting_more) ? raw.waiting_more : 0,
     dmLink: waiting.length ? dmLinkOf(waiting[0].link) : null,
     madeAt: raw.made_at,
@@ -266,6 +279,9 @@ export function toBoard(raw: {
     hidden: n(raw.excluded_rows) + n(raw.skipped_rows) + dropped,
   };
 }
+
+const overdueOn = (o: Overdue | null, ids: ReadonlySet<string>): Overdue | null =>
+  o && { count: o.count, list: o.list.map((e) => ({ item: e.item !== null && ids.has(e.item) ? e.item : null, days: e.days })) };
 
 // The order the app shows items in: Your move, Cain's on it, Queued, Parked; within each, newest move
 // first, one whose last move can't be read after those; ties keep the snapshot's order.
