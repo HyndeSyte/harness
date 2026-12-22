@@ -88,7 +88,8 @@ if [ -n "$odd_since" ] && [ "$odd" = signin ] && [ $((now - odd_since)) -ge "$OD
   cause="for $(( (now - odd_since) / 60 )) minutes"
   # Looked at once a stretch, not at every tick once he is told.
   if [ -z "$(num told)" ]; then
-    case "$(timeout -k 2 10 ${CAIN_AS:-} bun "$OPT/c1/signin-facts.ts" state 2>/dev/null)" in
+    # Only ever as his user: with none named (the old way), nothing is read.
+    case "$([ -z "${CAIN_AS:-}" ] || timeout -k 2 10 $CAIN_AS bun "$OPT/c1/signin-facts.ts" state 2>/dev/null)" in
       "out "*) kind=signin ;;
       *) cause="his screen has shown a sign-in $cause, though his sign-in file doesn't say he is signed out" ;;
     esac

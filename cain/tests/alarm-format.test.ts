@@ -189,7 +189,7 @@ describe("round 1: one sign-in alarm, told once", () => {
     return Bun.spawnSync(["bash", "-c", `state=${state}\n${block}`]).exitCode;
   };
   // watch.sh once, with his screen at a login menu: the real screen readers, a stand-in tmux and notice.sh.
-  const watch = (d: string, file = "out - the sign-in ended", screen = "Welcome to Claude Code\n Select login method:") => {
+  const watch = (d: string, file = "out - the sign-in ended", screen = "Welcome to Claude Code\n Select login method:", as: string | null = "env") => {
     const opt = join(d, "wopt"), bin = join(d, "wbin");
     if (!existsSync(opt)) {
       mkdirSync(opt); mkdirSync(bin);
@@ -200,8 +200,8 @@ describe("round 1: one sign-in alarm, told once", () => {
     const env = { ...process.env, PATH: [bin, process.env.PATH ?? ""].join(process.platform === "win32" ? ";" : ":"), WATCH_OPT: opt, TYPING_SH: join(CAIN, "typing.sh"),
       PROMPT_STATE: join(CAIN, "prompt-state.sh"), WATCH_DIR: join(d, "watch"), RELAY_QUEUE: join(d, "queue"), CHECKIN_DIR: join(d, "done"),
       CHECKIN_DELIVERED: join(d, "delivered"), CHECKIN_TRY: join(d, "try"), WATCH_NOW: "9000000", WATCH_HM: "0300", WATCH_DAY: "2026-12-06",
-      WATCH_ODD_S: "0", WATCH_ALERTED: join(d, "alerted-login"), STUB_SCREEN: screen };
-    delete (env as Record<string, string | undefined>).CAIN_AS;
+      WATCH_ODD_S: "0", WATCH_ALERTED: join(d, "alerted-login"), STUB_SCREEN: screen, CAIN_AS: as ?? "" };
+    if (as === null) delete (env as Record<string, string | undefined>).CAIN_AS;
     expect(Bun.spawnSync(["bash", join(CAIN, "watch.sh")], { env }).exitCode).toBe(0);
     return existsSync(join(d, "watch-notice")) ? readFileSync(join(d, "watch-notice"), "utf8").split("\n").filter(Boolean) : [];
   };
@@ -232,10 +232,11 @@ describe("round 1: one sign-in alarm, told once", () => {
     expect(watch(w.d)).toEqual(["tell signin for 0 minutes"]);
   });
   test("watch.sh's fallback never calls it a sign-out unless the sign-in file does: it says what his screen shows", () => {
-    for (const f of ["ok 1799000000 signed in", "unread - the sign-in file couldn't be read", ""])
-      expect(watch(world({ ha: false }).d, f)).toEqual(["tell stalled his screen has shown a sign-in for 0 minutes, though his sign-in file doesn't say he is signed out"]);
+    // With no user of his named, unset or empty, the file is never read as the caller, root perhaps.
+    for (const [f, as] of [["ok 1799000000 signed in", "env"], ["", "env"], ["out - the sign-in ended", null], ["out - the sign-in ended", ""]] as const)
+      expect(watch(world({ ha: false }).d, f, undefined, as)).toEqual(["tell stalled his screen has shown a sign-in for 0 minutes, though his sign-in file doesn't say he is signed out"]);
     expect(watch(world({ ha: false }).d, "", "Your login expires in 3 days · run /login to renew")).toEqual(["tell stalled his screen has shown something the App doesn't know for 0 minutes"]);
-  }, 30_000);
+  }, 60_000);
   test("the sign-in's end: once to his bot and Home Assistant, again only when it says something new", () => {
     const w = world(), first = "in 15 days, about Wednesday, January 6";
     for (const c of [first, first, "in 7 days, about Wednesday, January 6"]) expect(w.run("tell", "signin-ends", c).exitCode).toBe(0);
@@ -466,9 +467,12 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
   test("the run script doesn't call the renewal notice a sign-out", () => {
     expect(runState("some earlier output\nYour login expires in 3 days · run /login to renew\n")).not.toBe("login_needed");
   });
-  test("the same screen with a good sign-in file raises no sign-in alarm", async () => {
-    const { notices } = await probeOnce(`${SCREENS[0]}\n`, { ha: false }, false);
-    expect(notices.filter((n) => /signin/.test(n[1]))).toEqual([]);
+  test("the same screen with a good sign-in file, unanswered: told as Claude refusing him, never as signed out", async () => {
+    const { notices, w } = await probeOnce(`${SCREENS[0]}\n`, { ha: false }, false);
+    expect(notices.filter((n) => /signin/.test(n[1]))).toEqual([["tell", "needs-signin", "refused"]]);
+    const bot = w.lines("bot").join("\n");
+    expect(bot).toContain("Claude may have refused it. Only you can sign him in.");
+    expect(bot).not.toContain("is signed out");
   });
   test("every screen the run script calls login_needed, his sign-in file signed out and a check unanswered: needs-signin, his bot has it, and the told mark is set", async () => {
     for (const s of SCREENS) {
@@ -498,8 +502,7 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
     const env = { ...process.env, PATH: [bin, process.env.PATH ?? ""].join(":"), WATCH_OPT: opt, TYPING_SH: join(CAIN, "typing.sh"),
       PROMPT_STATE: join(CAIN, "prompt-state.sh"), WATCH_DIR: join(d, "watch"), RELAY_QUEUE: join(d, "queue"), CHECKIN_DIR: join(d, "done"),
       CHECKIN_DELIVERED: join(d, "delivered"), CHECKIN_TRY: join(d, "try"), WATCH_NOW: "9000000", WATCH_HM: "0300", WATCH_DAY: "2026-12-06",
-      WATCH_ODD_S: "0", WATCH_ALERTED: join(d, "alerted-login"), STUB_SCREEN: screen };
-    delete (env as Record<string, string | undefined>).CAIN_AS;
+      WATCH_ODD_S: "0", WATCH_ALERTED: join(d, "alerted-login"), STUB_SCREEN: screen, CAIN_AS: "env" };
     expect(existsSync(join(d, "c1"))).toBe(false);                            // nothing of the probe's anywhere
     expect(Bun.spawnSync(["bash", join(CAIN, "watch.sh")], { env }).exitCode).toBe(0);
     expect(readFileSync(join(d, "watch-notice"), "utf8").split("\n").filter(Boolean)).toEqual(["tell signin for 0 minutes"]);

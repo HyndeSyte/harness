@@ -25,8 +25,8 @@
 # own user failed; he runs the old way), "screen" (a question keeps coming back on his screen,
 # where no one answers it: unstick.sh), "deliver" (what the App types into his session doesn't go
 # in, or his screen waits at a sign-in: watch.sh) and "phone" (its alarms to his phone failed their
-# test), and since 0.14.0 "probe" (the App's liveness checks of him failed, or he is signed out
-# of Claude or his screen waits on the model's API: probe/main.ts), "restarts" (repeated early exits of his session:
+# test), and since 0.14.0 "probe" (the App's liveness checks of him failed, or his screen waits at a
+# sign-in or on the model's API: probe/main.ts), "restarts" (repeated early exits of his session:
 # more than 3 in 30 minutes, each within 5 minutes of its start, counted from /data), "self" (repeated
 # late error exits of his session: more than 4 in 60 minutes), "unseen" (restarts of his session whose
 # end root never saw: more than 3 in 30 minutes, 6 in 60, or 8 in 24 hours, a cadence, not a confirmed
@@ -112,7 +112,6 @@
 #   notice.sh clear decisions        his decisions file's moved-aside copy is gone: the decisions group
 #   notice.sh clear holds            the guard's hold route stayed under its caps an hour: the holds group
 #   notice.sh clear stuck            he answered a liveness check asked after the stop signal: the stuck group
-#   notice.sh clear signinend        his sign-in was renewed, or its end can be read again
 #   notice.sh clear surface          the site feed uploaded again: its failure groups (off, drop, empty, rot, lock)
 #   notice.sh clear surfacestale     the feed's copy of the record is GitHub's again
 #   notice.sh clear surfacesetup     the feed's blocked prerequisite is met
@@ -154,6 +153,7 @@ URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
 GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock signinend"
+SIGNIN_STEPS="On the Cain page in Home Assistant, type /login in the box and send it, use the sign-in link it shows, and put the code it gives you in the same box."
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -161,7 +161,6 @@ export TZ="${CHECKIN_TZ:-America/New_York}"
 # (self-off), the one thing only he can turn on. His one-time Claude sign-in is his too: those alarms
 # say where the sign-in link is (cain/tests/stays-on.test.ts checks every text here).
 DETAILS="The Cain App's log has the details."
-SIGNIN_STEPS="On the Cain page in Home Assistant, type /login in the box and send it, use the sign-in link it shows, and put the code it gives you in the same box."
 SELFRESTART="If his Discord channel stays down, the App restarts itself."
 WAYBACK="The App keeps his link and the calendar App's cards running meanwhile, and the way back is in the App's documentation, under If Cain stops."
 # Who asked for a stop (eighth round), as a fact: never to switch the asker off.
@@ -260,7 +259,10 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     probe) T="Cain's liveness checks failed"
       M="Cain may not be answering: the App's liveness checks of him failed${c}. These checks show his parts are running, not that he answers you. The App keeps bringing him back by itself. $SELFRESTART $DETAILS" ;;
     needs-signin) T="Cain needs sign-in"
-      M="Cain is signed out of Claude, and he didn't answer the App's check, so nothing reaches him. Only you can sign him in. $SIGNIN_STEPS" ;;
+      M="Cain is signed out of Claude, and he didn't answer the App's check, so nothing reaches him."
+      # By his screen alone (probe/core.ts signedOut).
+      [ "${2:-}" != refused ] || M="Cain's screen asks for a Claude sign-in, so he can't answer you. The sign-in the App has saved doesn't show why: Claude may have refused it."
+      M="$M Only you can sign him in. $SIGNIN_STEPS" ;;
     signin-ends) T="Cain's sign-in ends soon"
       M="Cain's Claude sign-in ends ${2:-soon}. He works until then; after it he can't answer you until you sign him in again. Only you can renew it, and any time before then is fine. $SIGNIN_STEPS" ;;
     signin-unread) T="Cain's sign-in end date can't be read"
@@ -682,7 +684,7 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
     surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers|signinend) groups="$1" ;;
-    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd, siteanswers or signinend" >&2; return 2 ;; esac
+    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd or siteanswers" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
     if [ "$clear" != 1 ]; then

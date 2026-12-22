@@ -1185,10 +1185,12 @@ back anything, it has no Supervisor access, and no switch.
   the last check-in over an hour old. Two failed passes in a row alarm, once for the stretch, with
   its all-clear when a pass goes through. The model's API errors on his screen alarm "The model's API
   isn't answering" instead of a failure.
-- **His sign-in.** "Cain needs sign-in" goes out only when his sign-in file says he is signed out (none
+- **His sign-in.** "Cain needs sign-in" goes out when his sign-in file says he is signed out (none
   there, none he can read, its tokens emptied by Claude Code, or past its end) and he also left a liveness
-  check unanswered for 10 minutes. Words on his screen, such as Claude Code's "run /login to renew" notice
-  after a restart, raise nothing. Once a day, from 9 AM, the App looks at when the sign-in ends and tells you
+  check unanswered for 10 minutes, however often he restarts meanwhile. It also goes out, saying so, when
+  only his screen asks for a sign-in (Claude refused one that looks good) and he leaves the check
+  unanswered: 10 minutes, or 30 at a sign-in under way. Words on his screen, such as Claude Code's "run
+  /login to renew" notice after a restart, raise nothing by themselves. Once a day, from 9 AM, the App looks at when the sign-in ends and tells you
   once at 30 days or fewer and once more at 7, with the steps; signing in again clears it, and since a sign-in
   lasts about 30 days, from then on you normally hear only the 7-day one. The date is the one Claude Code
   keeps: its own 30-day count when Claude's service gives none, so it says "about". If the date can't be read

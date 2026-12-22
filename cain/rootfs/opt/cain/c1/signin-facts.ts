@@ -109,7 +109,7 @@ export function signinFacts(env: Record<string, string | undefined>, now = Date.
 //   ok      a sign-in is there: `end` is when it stops working without him, or null when the file gives none;
 //   out     signed out: no file, none his user can read, no sign-in in it, the tokens emptied (Claude Code does
 //           that when a renewal is refused, and leaves the old end date standing), or every time in it past;
-//   unread  the file couldn't be looked at, so nothing is known.
+//   unread  the file couldn't be looked at, or isn't whole, so nothing is known.
 // The end is the renewal's (or the access's, should that last longer). Claude Code 2.1.317 writes it at a
 // sign-in from what the service answers, or as 30 days on when it answers nothing, and using it doesn't move
 // it unless the service says so: a date to warn by, not a promise.
@@ -124,7 +124,8 @@ export function signinState(env: Record<string, string | undefined>, now = Date.
     return { state: "unread", end: null, why: got.why === "unreadable" ? "the sign-in file couldn't be read" : `the sign-in file is ${got.why === "link" ? "a link" : got.why}` };
   }
   let o: any;
-  try { o = JSON.parse(got.raw.toString("utf8"))?.claudeAiOauth; } catch { o = undefined; }
+  // Not whole JSON: perhaps only caught half written, so nothing is known.
+  try { o = JSON.parse(got.raw.toString("utf8"))?.claudeAiOauth; } catch { return { state: "unread", end: null, why: "the sign-in file isn't whole" }; }
   if (!o || typeof o !== "object" || !(o.accessToken || o.refreshToken)) return out("the sign-in file holds no sign-in");
   const access = o.accessToken ? ms(o.expiresAt) : null, renew = o.refreshToken ? ms(o.refreshTokenExpiresAt) : null;
   const end = Math.max(access ?? 0, renew ?? 0);

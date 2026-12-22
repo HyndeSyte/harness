@@ -454,13 +454,25 @@ describe("whether his sign-in works and when it ends, as the probe and watch.sh 
   });
   test("signed out: ended, emptied by Claude Code (its old end date still there), no sign-in, no file, not readable", () => {
     for (const o of [{ ...tok, expiresAt: NOW - 2 * D, refreshTokenExpiresAt: NOW - D }, { accessToken: "", refreshToken: "", expiresAt: 0, refreshTokenExpiresAt: NOW + 9 * D },
-      { accessToken: "madeupaccess", expiresAt: NOW - 1 }, undefined, "{cut"]) expect([o, at(o).state]).toEqual([o, "out"]);
+      { accessToken: "madeupaccess", expiresAt: NOW - 1 }, undefined, "{}"]) expect([o, at(o).state]).toEqual([o, "out"]);
     for (const why of ["missing", "denied"] as const) expect(signinState({ HOME: "/h" }, NOW, () => ({ ok: false, why })).state).toBe("out");
+  });
+  test("a file that isn't whole, perhaps half written, is unread, never signed out", () => {
+    for (const cut of ["", '{"claudeAiOauth":{"accessToken":"madeup']) expect(at(cut)).toEqual({ state: "unread", end: null, why: "the sign-in file isn't whole" });
   });
   test("an end that isn't given, or a file that can't be looked at, says so; never a guessed date", () => {
     expect(at({ ...tok, expiresAt: NOW + D })).toEqual({ state: "ok", end: null, why: "the sign-in file gives no end date" });
     for (const why of ["link", "not a plain file", "too big", "unreadable"] as const)
       expect(signinState({ HOME: "/h" }, NOW, () => ({ ok: false, why }))).toMatchObject({ state: "unread", end: null });
+  });
+  test("what it says is one of its own fixed lines, whatever the file holds: never a token or a word of it", () => {
+    const S = "madeupsecret", FIXED = ["signed in", "the sign-in ended", "the sign-in file holds no sign-in", "the sign-in file isn't whole", "the sign-in file gives no end date"];
+    for (const o of [S, `{"claudeAiOauth":"${S}`, { accessToken: S, refreshToken: S }, { accessToken: S, expiresAt: S, refreshToken: S, refreshTokenExpiresAt: S }, { [S]: S }, [S],
+      { accessToken: S, expiresAt: NOW + D }, { accessToken: S, expiresAt: 1 }, { accessToken: { [S]: S }, expiresAt: { [S]: 1 } }]) {
+      const r = at(o);
+      expect(FIXED).toContain(r.why);
+      expect(JSON.stringify(r)).not.toContain(S);
+    }
   });
   test.skipIf(!linux)("the script's state line is one the probe reads, with nothing else of the file", async () => {
     const { signinLook } = await import("../rootfs/opt/cain/probe/main.ts");
