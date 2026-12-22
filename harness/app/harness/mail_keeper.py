@@ -51,6 +51,7 @@ INBOX = "\\Inbox"
 CLASSES = {"order_shipping": "Orders", "receipt": "Receipts", "newsletter": "Newsletters",
            "promotion": "Promotions"}             # the trial's kind -> the label it would get; other kinds stay
 MAX_PER_PASS = 20
+AGAIN = 5                                         # of those, places kept for emails tried before
 WROTE_DAYS = 180
 RUN_EVERY = timedelta(minutes=15)
 PASS_S = 300                                      # the most one pass may hold the trial's worker
@@ -81,6 +82,10 @@ def mode(data_dir: str) -> str:
 
 class Unclear(Exception):
     """No whole answer about one email. The connection is fine."""
+
+
+class Rebuilt(Exception):
+    """A mailbox was numbered afresh since this session first opened it: its old numbers say nothing now."""
 
 
 def _records(data) -> list:
@@ -119,7 +124,8 @@ def _of(data, uid: int, need: bytes):
 
 def _shape(text: bytes, lits: list) -> list | None:
     """The words of a record's BODYSTRUCTURE, in capitals, or None unless it is whole and all understood: every
-    part is one of PARTS or a picture, with all its fields, and every bracket closes (none past 50 deep)."""
+    part has the whole shape a part has and is one of PARTS or a picture, and every bracket closes (none past 50
+    deep)."""
     after, given, stack = False, iter(lits), []
     for m in _WORD.finditer(text):
         word, bracket, atom = m.groups()
@@ -143,23 +149,44 @@ def _shape(text: bytes, lits: list) -> list | None:
         elif word is not None:
             stack[-1].append(word.upper())
         elif atom.upper() == b"NIL" or atom.isdigit():
-            stack[-1].append(None)
+            stack[-1].append(int(atom) if atom.isdigit() else None)
         else:
             return None
     return None
 
 
+# What each field of a part may be, by its letter in _fits.
+_FIELD = {"w": lambda x: isinstance(x, bytes) and x != b"",                    # a word
+          "n": lambda x: isinstance(x, int),
+          "s": lambda x: x is None or isinstance(x, bytes),
+          "p": lambda x: x is None or _strings(x) and len(x) % 2 == 0,         # names and values
+          "d": lambda x: x is None or isinstance(x, list) and len(x) == 2 and _fits(x, "wp"),      # disposition
+          "l": lambda x: x is None or isinstance(x, bytes) or _strings(x)}     # language
+
+
+def _strings(x) -> bool:
+    return isinstance(x, list) and x != [] and all(isinstance(w, bytes) for w in x)
+
+
+def _fits(p: list, need: str, more: str = "") -> bool:
+    """Whether these are the fields a part must have, in order, then any of those it may have, and no others."""
+    return len(need) <= len(p) <= len(need + more) and all(_FIELD[k](x) for k, x in zip(need + more, p))
+
+
 def _part(p) -> bool:
-    if not (isinstance(p, list) and p):
+    """The shape first (RFC 3501), then the type."""
+    if not isinstance(p, list):
         return False
-    if not isinstance(p[0], list):
-        return len(p) >= 7 and isinstance(p[5], bytes) and (p[0] == b"IMAGE" or (p[0], p[1]) in PARTS)
     n = next((i for i, x in enumerate(p) if not isinstance(x, list)), len(p))
-    return n < len(p) and bool(p[n]) and all(_part(x) for x in p[:n])
+    if n:                                          # parts, then how they go together
+        return _fits(p[n:], "w", "pdls") and all(_part(x) for x in p[:n])
+    # type, subtype, parameters, id, description, encoding, size and, for text, lines; then checksum and the rest
+    return (_fits(p, "wwpsswn" + "n" * (p[:1] == [b"TEXT"]), "sdls")
+            and (p[0] == b"IMAGE" or (p[0], p[1]) in PARTS))
 
 
 def _words(p: list) -> list:
-    return [w for x in p for w in (_words(x) if isinstance(x, list) else [x] if x else [])]
+    return [w for x in p for w in (_words(x) if isinstance(x, list) else [x] if isinstance(x, bytes) else [])]
 
 
 class Session:
@@ -167,7 +194,7 @@ class Session:
     With a limit, the line is cut after that many seconds, so whatever is being waited for then fails."""
 
     def __init__(self, imap, address: str, password: str, limit: float | None = None):
-        self.imap, self._timer = imap, None
+        self.imap, self._timer, self._validity = imap, None, {}
         try:
             if limit is not None:
                 self._timer = threading.Timer(limit, self._cut)
@@ -186,7 +213,7 @@ class Session:
 
     def select(self, box: str) -> tuple[str, int]:
         """(its UIDVALIDITY, the highest UID it has given out). Without both there is no answer: a mark made from
-        half of it could take in mail from before."""
+        half of it could take in mail from before. Rebuilt when it isn't the UIDVALIDITY of its first opening."""
         typ, _ = self.imap.select(box, readonly=True)
         if typ != "OK":
             raise OSError("select")
@@ -196,7 +223,10 @@ class Session:
             if not (got and got[0] and int(got[0]) > 0):
                 raise OSError("select")
             return int(got[0])
-        return str(num("UIDVALIDITY")), num("UIDNEXT") - 1
+        validity = str(num("UIDVALIDITY"))
+        if self._validity.setdefault(box, validity) != validity:
+            raise Rebuilt
+        return validity, num("UIDNEXT") - 1
 
     def all_mail(self) -> str:
         """The name of All Mail, found by its \\All mark, not its name: an email's labels are whole only there (an
@@ -306,12 +336,14 @@ def _why(s: Session, uid: int, info: dict, key: str | None, me: str, everything:
 def sift(s: Session, items: list, me: str) -> Iterator[tuple]:
     """The code rules over (key, inbox uid, tag) items, each given as (key, tag, why it stays or "", info) as it
     is settled. One Gmail gives no whole answer about is UNCLEAR, and the rest go on; when the connection is lost
-    at one, that one is UNCLEAR and the loss is raised."""
+    at one, that one is UNCLEAR and the loss is raised. Rebuilt is raised too: then none of them count."""
     everything = s.all_mail() if items else ""
     for key, uid, tag in items:
         info: dict = {}
         try:
             why = _why(s, uid, info, key, me, everything)
+        except Rebuilt:
+            raise
         except Exception as e:
             yield key, tag, UNCLEAR, info
             if isinstance(e, (OSError, EOFError, imaplib.IMAP4.abort)):
@@ -410,7 +442,10 @@ class MailKeeper:
             todo = [(r["key"], r["uid"], CLASSES[r["kind"]]) for r in new
                     if r["outcome"] == "file" and r["kind"] in CLASSES]
             asked, tries = {t[0] for t in todo}, self._tries()
-            todo = sorted(todo, key=lambda t: tries.get(t[0], 0))[:MAX_PER_PASS]   # those tried before go last
+            fresh = [t for t in todo if t[0] not in tries]
+            again = sorted((t for t in todo if t[0] in tries), key=lambda t: -tries[t[0]])
+            again = again[:max(AGAIN, MAX_PER_PASS - len(fresh))]
+            todo = fresh[:MAX_PER_PASS - len(again)] + again       # those tried before go last, but always go
             with self.ledger.tx() as tx:
                 self.ledger.set_meta(M_AT, iso(now), tx)
                 self._keep(tx, [(r["key"], "", "trial", "") for r in new if r["key"] not in asked])
@@ -438,6 +473,8 @@ class MailKeeper:
                 out.rows.append((key, "", why, "") if why else (key, cls, "", info["msgid"]))
                 if why == UNCLEAR:
                     out.error = UNCLEAR
+        except Rebuilt:
+            out = Out(turn=turn, error="rebuilt")  # nothing from this look: the next starts afresh
         except (OSError, imaplib.IMAP4.error, EOFError) as e:
             out.error = failure(e)
         except Exception as e:

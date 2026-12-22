@@ -238,6 +238,20 @@ TEXT = '("TEXT" "PLAIN" NIL NIL NIL "7BIT" 10 1)'
     (f'({TEXT}(("TEXT" "CALENDAR" NIL NIL NIL "7BIT" 10 1) "ALTERNATIVE") "MIXED")', "calendar"),
     (f'({TEXT}("application" "ics" NIL NIL NIL "BASE64" 10) "MIXED")', "calendar"),
     (TEXT, ""), (f'({TEXT}{TEXT} "ALTERNATIVE" ("BOUNDARY" "x)(") NIL NIL)', ""),
+    # Round 3: the whole shape of every part comes first, then its type
+    ('("IMAGE" ("PNG") NIL NIL NIL "BASE64" 10)', "calendar"), ('("IMAGE" NIL NIL NIL NIL "BASE64" 10)', "calendar"),
+    ('("IMAGE" "" NIL NIL NIL "BASE64" 10)', "calendar"), ('("IMAGE" "PNG" "x" NIL NIL "BASE64" 10)', "calendar"),
+    ('("IMAGE" "PNG" ("NAME") NIL NIL "BASE64" 10)', "calendar"),
+    ('("IMAGE" "PNG" ("NAME" ("x")) NIL NIL "BASE64" 10)', "calendar"),
+    ('("IMAGE" "PNG" NIL ("x") NIL "BASE64" 10)', "calendar"), ('("IMAGE" "PNG" NIL NIL 5 "BASE64" 10)', "calendar"),
+    ('("IMAGE" "PNG" NIL NIL NIL NIL 10)', "calendar"), ('("IMAGE" "PNG" NIL NIL NIL "BASE64" NIL)', "calendar"),
+    ('("IMAGE" "PNG" NIL NIL NIL "BASE64" "10")', "calendar"), ('("IMAGE" "PNG" NIL NIL NIL "BASE64")', "calendar"),
+    ('("IMAGE" "PNG" NIL NIL NIL "BASE64" 10 NIL "INLINE")', "calendar"),
+    ('("IMAGE" "PNG" NIL NIL NIL "BASE64" 10 NIL NIL NIL NIL NIL)', "calendar"),
+    ('("TEXT" "PLAIN" NIL NIL NIL "7BIT" 10)', "calendar"), ('("TEXT" "PLAIN" NIL NIL NIL "7BIT" 10 NIL)', "calendar"),
+    (f'({TEXT} 5)', "calendar"), (f'({TEXT} "MIXED" "x")', "calendar"), (f'({TEXT} "MIXED" NIL {TEXT})', "calendar"),
+    ('(("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" 10 1 NIL NIL NIL)("IMAGE" "PNG" ("NAME" "a.png") "<a@x>" '
+     '"a.png" "BASE64" 10 NIL ("INLINE" ("FILENAME" "a.png")) ("EN" "FR") "x") "MIXED" ("BOUNDARY" "x") NIL NIL)', ""),
 ])
 def test_a_structure_that_is_missing_or_odd_never_means_no_invitation(rig, shape, why):
     m = Mail(1)
@@ -291,6 +305,24 @@ def test_emails_that_never_get_a_whole_answer_hold_up_no_others_and_are_left_alo
     r.judged(26)
     r.run()
     assert r.row(26) == ("would", "Promotions", "")
+
+
+def test_an_email_tried_before_is_reached_however_many_new_ones_come(rig, monkeypatch):
+    """Round 3: with a full pass of new ones each time, one tried before was never looked at again."""
+    monkeypatch.setattr(mail_keeper, "MAX_PER_PASS", 7)
+    r = rig([Mail(i) for i in range(1, 30)])
+    r.st.odd = {1: "head"}
+    for i in range(1, 8):
+        r.judged(i)
+    r.run()
+    r.st.odd = {}
+    for i in range(8, 15):
+        r.judged(i)
+    assert r.row(1) is None and r.row(7)
+    r.st.commands.clear()
+    r.run()
+    assert r.row(1) == ("would", "Promotions", "") and r.row(13) and r.row(14) is None
+    assert sum(c.startswith("EXAMINE INBOX") for c in r.st.commands) == 1 + 7  # still no more than a pass holds
 
 
 def test_nothing_from_one_emails_failed_search_is_read_as_the_next_ones(rig, monkeypatch):
@@ -507,6 +539,23 @@ def test_a_rebuilt_mailbox_is_marked_again(rig):
     r.run(), r.run()
     assert r.row(1) is None and not r.st.stream("FETCH")
     assert json.loads(r.ledger.get_meta("mail_keeper_since")) == {"validity": "8", "uid": 1}
+
+
+@pytest.mark.parametrize("box, opening", [("INBOX", 2), ("INBOX", 3), (ALL, 2)])
+def test_a_mailbox_rebuilt_during_a_look_ends_it_with_nothing_kept(rig, box, opening):
+    """Round 3: opened again for each email, and an old number then read as gone. (Email 2 isn't there.)"""
+    r = rig([Mail(1), Mail(3)])
+    r.judged(1), r.judged(2), r.judged(3)
+    r.st.next, r.st.odd, r.st.rebuilt = 4, {1: "head"} if box == "INBOX" else {}, {box: opening}
+    mark = r.ledger.get_meta("mail_keeper_since")
+    r.run()
+    assert [r.row(i) for i in (1, 2, 3)] == [None] * 3 and not r.ledger.get_meta("mail_keeper_tries")
+    assert r.ledger.get_meta("mail_keeper_since") == mark
+    r.run()                                        # the next look starts from the mailbox as it now is
+    if box == "INBOX":
+        assert json.loads(r.ledger.get_meta("mail_keeper_since")) == {"validity": "8", "uid": 3} and r.row(2) is None
+    else:
+        assert r.row(1) == r.row(3) == ("would", "Promotions", "")
 
 
 # -- the daily line -------------------------------------------------------------------------------

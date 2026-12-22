@@ -45,6 +45,7 @@ class State:
         self.no_search = ""           # searches holding this text are answered OK with no SEARCH line at all
         self.odd = {}                 # inbox number -> "head": its header FETCH has no header text; "none": that FETCH
                                       # has no line at all; "all": every FETCH of it; "drop": the line ends at it
+        self.rebuilt = {}             # mailbox -> from which opening of it on (1 is the first) it says UIDVALIDITY 8
         self.no_next = False          # a mailbox opens without saying UIDNEXT
         self.no_login = False         # the password is turned down
         self.stall = None             # an Event: until it is set a search gets a line now and then, never its answer
@@ -102,7 +103,8 @@ class Handler(socketserver.StreamRequestHandler):
                 if box != "INBOX" and box not in st.all:
                     self.send(f"{tag} NO no such mailbox\r\n")
                     continue
-                self.send(f"* OK [UIDVALIDITY {st.validity}] ok\r\n"
+                new = box in st.rebuilt and st.commands.count(cmd) >= st.rebuilt[box]
+                self.send(f"* OK [UIDVALIDITY {8 if new else st.validity}] ok\r\n"
                           + ("" if st.no_next else f"* OK [UIDNEXT {st.next}] ok\r\n"))
             elif verb == "SEARCH":
                 if st.search_refused and "X-GM-RAW" in cmd:
