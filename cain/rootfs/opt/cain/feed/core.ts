@@ -188,6 +188,11 @@ export const touches = (names: string[]) => names.some((n) => WATCHED.some((r) =
 export const nextLook = (now: number, ok: boolean) => now + (ok ? MIN : 5 * MIN);
 // A failed dry run is tried again on the next relevant change, or after 1, 2, 4 ... hours (at most a day).
 export const dryBackoff = (n: number) => Math.min(HOUR * 2 ** Math.max(0, n - 1), DAY);
+// The dry runs to drop: all but the newest DRY_KEEP and those named in `keep`. One dropped that is turned on after all is
+// unknown, so the check runs again and asks again; nothing uploads on it.
+export const DRY_KEEP = 20;
+export const oldDry = (dry: Record<string, { at: number }>, keep: string[]): string[] =>
+  Object.entries(dry).sort((a, b) => b[1].at - a[1].at).slice(DRY_KEEP).map(([k]) => k).filter((k) => !keep.includes(k));
 // Cain 0.27.1: a failed run copy or upload (the network, the site) retries after 5, 10, 20, 40 minutes, then hourly.
 export const retryBackoff = (n: number) => Math.min(5 * MIN * 2 ** Math.max(0, n - 1), HOUR);
 // Cain 0.27.1: the exporter's own refusal of the check (surface/export EXIT_DRY_REFUSED), and only

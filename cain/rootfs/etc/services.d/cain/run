@@ -357,6 +357,10 @@ fi
 # inbox kept to 7 days and 200 MB.
 ( while true; do bun "$OPT/discord/upkeep.ts" 2>&1; sleep 60; done ) &
 
+# What /data holds (data-upkeep.ts): leftovers cleared and one line of folder sizes in the log, a quarter hour after the
+# start and then daily, at the lowest priority.
+( while true; do sleep 900; nice -n 19 bun "$OPT/data-upkeep.ts" 2>&1 || true; sleep 85500; done ) &
+
 # The broker (the new way only): the one way to the bot, the gate on every send.
 if [ "$mode" = own ]; then
   ( while true; do bun "$OPT/discord/broker-main.ts" 2>&1; sleep 2; done ) &

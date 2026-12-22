@@ -606,6 +606,12 @@ export function makeFeed(e: Env) {
     const pass = c.code === 0 && !!c.counts && !!c.approval && !!c.prints && c.counts.rowsIn > 0 && c.counts.up > 0;
     st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now };
     writeAtomic(p("dry-run", `${c.id}.txt`), c.text.toString("utf8"));
+    // Only the newest are kept, with the one the owner's enabled file names (C.oldDry).
+    const on = readNoFollow(p("enabled"), 64);
+    for (const k of C.oldDry(st.dry, [c.id, typeof on === "string" ? "" : on.toString().trim()])) {
+      rmSync(p("dry-run", `${k}.txt`), { force: true });
+      delete st.dry[k];
+    }
     const n = c.counts;
     raise("surface-dryrun", pass && n ? `${c.id} ${n.rowsIn} ${n.term} ${n.word + n.other} ${n.up} ${n.vocab} ${n.allow}${again ? " again" : ""}`
       : `failed ${c.code !== 0 ? `exit ${c.code}` : !n ? "no counts" : !c.prints && c.approval ? "no row digests" : "nothing to upload"}`);

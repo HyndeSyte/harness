@@ -101,6 +101,7 @@
   },
   "syncClaudeAiPlugins": false,
   "skillOverrides": { "auto-mode-setup": "off" },
+  "cleanupPeriodDays": 30,
   "promptSuggestionEnabled": false,
   "statusLine": { "type": "command", "command": "/usr/local/bin/bun /opt/cain/statusline.ts" },
   "hooks": {
