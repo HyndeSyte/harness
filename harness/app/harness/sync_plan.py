@@ -192,14 +192,16 @@ def plan(world: World, *, drive: Callable[[str, str], float | None],
     cfg = world.cfg
     zone = ZoneInfo(cfg.tz)
     out = Plan()
-    # One found in his mail that he has since put on his own calendar too is that event: once, drives and all.
-    personal = [s for s in sorted(world.personal, key=_src_order) if not _same_visit(
-        s, [x for x in world.personal if _timed(x) and not _noted(x) and _for_family(x)
-            and x.partstat.upper() not in _NOT_GOING], "", his=True)]
+    # One found in his mail that he has since put on his own calendar too is that event: once, drives and all. One
+    # Google made gets no drives (_goes), so beside it this App's own keeps its drives, and gives way on Family alone.
+    visits = [x for x in world.personal if _timed(x) and not _noted(x) and _for_family(x)
+              and x.partstat.upper() not in _NOT_GOING and not family_copy._is_flight(x.occurrence())]
+    own = [x for x in visits if not x.transparent]
+    personal = [s for s in sorted(world.personal, key=_src_order) if not _same_visit(s, own, "", his=True)]
     family = sorted(world.family, key=_src_order)
     issues = _Issues(out, world.now, zone)
 
-    trip_days = _copies(out, personal, family, world, zone)
+    trip_days = _copies(out, personal, family, world, zone, visits)
     _family_blocks(out, issues, family, world.classes, cfg, zone)
     at_home: dict[date, list[tuple[datetime, datetime, Src]]] = {}
     stops = _stops(issues, personal, family, world, zone, trip_days, place, at_home)
@@ -231,19 +233,20 @@ NOTE_NEAR = timedelta(minutes=15)      # as mail_dates.py tells a date from his 
 _OFF = frozenset({"outOfOffice", google_cal.DAY_OFF})      # what says an all-day event is a day he is off or away
 
 
-def _copies(out: Plan, personal: list[Src], family: list[Src], world: World, zone: ZoneInfo) -> set[date]:
+def _copies(out: Plan, personal: list[Src], family: list[Src], world: World, zone: ZoneInfo,
+            visits: list[Src]) -> set[date]:
     """Family copies (when his name is set) and the days he's away. Trips are worked out even with
     copies off: they still keep school runs and local drives off those days (rule 6). A copy inside a
     trip is planned only when it is already on Family (its want key or copy key in `kept`); so is one of an
     event over already."""
     cfg, kept = world.cfg, world.kept
-    sources = [s for s in personal if not s.ours and not s.cancelled and not s.transparent
+    sources = [s for s in personal if not s.ours and not s.cancelled and not s.free
                and s.partstat.upper() not in _NOT_GOING]
     by_copy = {family_copy._key(s.occurrence()): s for s in sources}
-    # A flight he marked private is left out of its trip's words. One Google found in his mail stays: Google marks
-    # every one of those private by itself, so that isn't his word, and the family needs the trip.
+    # A flight he marked private is left out of its trip's words. One Google made stays: that mark isn't his word
+    # (Src.found), and the family needs the trip.
     said = [o for s in sources for o in (s.occurrence(),) if not (
-        s.marked and not s.mail and family_copy._is_flight(o))]
+        s.marked and not s.found and family_copy._is_flight(o))]
     listed = family_copy.plan(said, cfg.name or "x", cfg.tz)
     trips = {k for k, fw in listed.items() if fw.word == family_copy.TRIP}
     away = {listed[k].start + timedelta(days=n) for k in trips for n in range((listed[k].end - listed[k].start).days)}
@@ -266,7 +269,8 @@ def _copies(out: Plan, personal: list[Src], family: list[Src], world: World, zon
             over = end <= (_local(world.now, zone).date() if all_day else _utc(world.now, zone))
             if not there and (over or _local_day(src.start, zone) in away):
                 continue
-            if not _for_family(src) or _has(theirs, src, cfg.name) or _same_visit(src, typed, cfg.name):
+            if not _for_family(src) or _has(theirs, src, cfg.name) or _same_visit(
+                    src, typed, cfg.name) or _same_visit(src, visits, "", his=True):
                 continue
         title, where, private = _copy_words(src, role, fw.title if fw else _fixed(src, cfg.name), cfg.name)
         if said_at.setdefault((title.casefold(), start, end), key) != key:
@@ -357,9 +361,8 @@ def _fixed(src: Src, name: str) -> str:
 def _copy_words(src: Src, role: str, fixed: str, name: str) -> tuple[str, str, bool]:
     """(title, place, shows no name) of his event's copy on Family (the owner's decision of Dec 2). One he marked
     private says only whose it is, and so does someone else's invitation. A trip keeps its own words, and so does one
-    found in his mail, whose title is the sender's: Google marks those private by itself, so a mark on a trip from
-    his mail isn't his."""
-    if src.marked and not (src.mail and role == TRIP) or _invited(src):
+    found in his mail, whose title is the sender's; the private mark on one Google made isn't his (Src.found)."""
+    if src.marked and not src.found or _invited(src):
         return f"{name} busy", "", True
     whole = src.title if len(src.title) < ical.MAX_SUMMARY else src.title.rsplit(" ", 1)[0]    # cut in a word
     said = "" if src.mail or role == TRIP else _shared(whole)
@@ -801,12 +804,13 @@ def _src_order(src: Src):
 
 def _timed(src: Src) -> bool:
     """A timed, busy event that is not one of ours and not cancelled."""
-    return (not src.ours and not src.cancelled and not src.transparent and not src.all_day
+    return (not src.ours and not src.cancelled and not src.free and not src.all_day
             and isinstance(src.start, datetime) and _after_utc(src.end, src.start))
 
 
 def _goes(src: Src) -> bool:
-    """His own in-person event: timed, busy, his or answered yes, with a place that isn't a call."""
+    """His own in-person event: timed, busy, his or answered yes, with a place that isn't a call. Never one shown as
+    free, a flight Google made included: no drives to airports."""
     return (not src.ours and not src.cancelled and not src.transparent and not src.all_day
             and isinstance(src.start, datetime) and _after_utc(src.end, src.start)
             and src.partstat.upper() in _GOING and bool(src.location.strip())

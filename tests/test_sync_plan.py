@@ -40,6 +40,13 @@ def mine(uid, title, start, end, location="", **kw) -> Src:
     return Src(PERSONAL, uid, "", start, end, all_day, title, location, calendar_name=ME, **kw)
 
 
+def found(uid, title, start, end, location="", **kw) -> Src:
+    """As Google puts one on his calendar from his mail: private, shown as free, he alone on it, as its organizer."""
+    return mine(uid, title, start, end, location, **{
+        "transparent": True, "private": True, "marked": True, "mail": True, "kind": "fromGmail", "organizer": ME,
+        "attendees": (ME,), "partstat": "ACCEPTED", **kw})
+
+
 def fam(uid, title, start, end, location="", **kw) -> Src:
     all_day = not isinstance(start, datetime)
     return Src(FAMILY, uid, "", start, end, all_day, title, location, calendar_name="Family", **kw)
@@ -111,8 +118,8 @@ def test_no_name_means_no_copies():
     assert k(DRIVE_THERE, PT, "there") in p.wants
 
 
-STAY = mine("stay", "Stay at Hilton", date(2026, 12, 14), date(2026, 12, 17))
-FLIGHT = mine("fl", "Flight to Denver (UA 123)", at(14, 7), at(14, 9))
+STAY = found("stay", "Stay at Harbor Inn", date(2026, 12, 14), date(2026, 12, 17), "1 Harbor Way, Elsewhere")
+FLIGHT = found("fl", "Flight to Denver (UA 123)", at(14, 7), at(14, 9), "Town Airport")
 
 
 def test_trip_is_one_block_and_quiets_copies_school_runs_and_drives():
@@ -604,7 +611,7 @@ def _busy_world():
     recital = fam("r", "Recital", at(15, 18), at(15, 19), GYM)
     kids = fam("k", "Alyssa haircut", at(14, 13), at(14, 14))
     unk = fam("u", "Lunch thing", at(17, 12), at(17, 13))
-    stay = mine("stay", "Stay at Inn", date(2026, 12, 21), date(2026, 12, 23))
+    stay = found("stay", "Stay at Inn", date(2026, 12, 21), date(2026, 12, 23))
     personal = [PT, mine("g", "Gym", at(14, 11, 10), at(14, 12), GYM), stay, mine("x", "Doctor", at(22, 9), at(22, 10)),
                 mine("m", "Massage", at(16, 14), at(16, 15), "Somewhere vague"),
                 mine("d", "Dentist", at(16, 10), at(16, 11), CLINIC)]

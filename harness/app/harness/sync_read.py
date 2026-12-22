@@ -201,13 +201,19 @@ def _marks(*events: dict) -> set[str]:
     return {str(p.get("harness") or "") for p in said if isinstance(p, dict)}
 
 
+def _smoke(*events: dict) -> bool:
+    said = ((e.get("extendedProperties") or {}).get("private") for e in events)
+    return any(isinstance(p, dict) and google_cal.SMOKE_PROP in p for p in said)
+
+
 def _ours_google(*events: dict) -> bool:
-    """Something this App derived (a block, a drive), so nothing is derived from it, by the mark on it or its series.
+    """Something this App derived (a block, a drive) or its check after installing put there (google_cal.SMOKE_PROP),
+    so nothing is derived from it, by the mark on it or its series.
     A date from his mail is his only by its own mark, with neither a derived one nor the sync's id: one of our ids
     with no mark left on it is taken for ours."""
     marks = _marks(*events)
     ids = {str(e.get(k) or "") for e in events for k in ("id", "recurringEventId")}
-    if marks & OURS_MARKS or any(_OUR_SYNC_ID.fullmatch(i) for i in ids):
+    if marks & OURS_MARKS or _smoke(*events) or any(_OUR_SYNC_ID.fullmatch(i) for i in ids):
         return True
     return google_cal.NOTE_MARK["harness"] not in marks and any(_OURS_GOOGLE_ID.fullmatch(i) for i in ids)
 

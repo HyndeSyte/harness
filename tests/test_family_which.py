@@ -5,18 +5,18 @@ from datetime import date, timedelta
 
 import pytest
 
-from harness import sync_engine
-from harness import caldav, effects, google_cal
+from harness import caldav, effects, google_cal, prompts, sync_engine, sync_plan
 from harness.ledger import iso
-from harness.sync_model import COPY, FAMILY, TRIP, Want
+from harness.sync_model import COPY, FAMILY, SCHOOL_DROP, SCHOOL_PICK, TRIP, Want
 from harness.sync_write import Op
 from fake_caldav import FAMILY_PATH, no_network, props  # noqa: F401
 from test_sync_engine import (TOMORROW, TZ, activate, at, classify, copies, fam_ics, proof_passed, settle,  # noqa: F401
                               store, tick, timed)
+from test_sync_engine import all_day, found as found_raw
 from test_calendar_requests_just_happen import gmail_titled, m, plain_prompt  # noqa: F401
 from test_discord_keeper import OWNER
 from test_family_names import run, w, world  # noqa: F401
-from test_sync_plan import CLINIC, FLIGHT, HOME, STAY, at as on, fam, k, mine
+from test_sync_plan import CLINIC, FLIGHT, HOME, STAY, at as on, fam, found, k, mine
 
 MON = date(2026, 12, 14)
 
@@ -27,9 +27,9 @@ def shared(src, *family, now=None, kept=()):
     return got and got.title
 
 
-def his(title, place="", minutes=30, hour=10, day=14, **kw):
+def his(title, place="", minutes=30, hour=10, day=14, make=mine, **kw):
     s = on(day, hour)
-    return replace(mine("a", title, s, s + timedelta(minutes=minutes), place), **kw)
+    return replace(make("a", title, s, s + timedelta(minutes=minutes), place), **kw)
 
 
 @pytest.mark.parametrize("src, want", [
@@ -48,8 +48,9 @@ def his(title, place="", minutes=30, hour=10, day=14, **kw):
       for p in ("TENTATIVE", "NEEDS-ACTION", "DECLINED", "")),
     (his("Lunch", CLINIC, organizer="kit@example.com", partstat="ACCEPTED", transparent=True), None),
     # Found in his mail: the sender's title isn't said, a flight's city and number are.
-    (his("Table for two at Alba", "Alba", mail=True, private=True), "Alex busy"),
-    (his("Flight to Denver (ZZ 101)", "Airport", mail=True, private=True), "Alex - Flight to Denver (ZZ 101)"),
+    (his("Table for two at Alba", "Alba", make=found), "Alex busy"),
+    (his("Reed Dental checkup", CLINIC, make=found), "Alex - Dentist"),
+    (his("Flight to Denver (ZZ 101)", "Airport", make=found), "Alex - Flight to Denver (ZZ 101)"),
 ])
 def test_which_timed_events_go_on_family(src, want):
     assert shared(src) == want
@@ -70,6 +71,13 @@ def test_an_all_day_event_goes_on_only_when_something_says_he_is_off():
     assert shared(day("Day off", kind=google_cal.DAY_OFF, transparent=True)) is None
     assert shared(day("Leave", kind=google_cal.DAY_OFF, private=True, marked=True)) == "Alex busy"
     assert shared(day("Retreat", kind="outOfOffice", organizer="kit@example.com", partstat="ACCEPTED")) is None
+
+
+def test_the_specialist_can_say_a_day_off():
+    [change] = [x for x in prompts.output_schema(lambda s: False, calendar_change=True)["properties"]["output"]["anyOf"]
+                if x["properties"].get("effect_type", {}).get("enum") == ["calendar_change"]]
+    kinds = change["properties"]["params"]["properties"]["changes"]["items"]["properties"]["kind"]["enum"]
+    assert "off" in kinds and "a day off work, a holiday or travel of his, kind is off" in prompts.PROPOSAL_CHANGE
 
 
 OFF = {"calendar": "gmail", "op": "add", "title": "Day off", "dates": "", "start": "2026-11-20", "end": "2026-11-20",
@@ -132,6 +140,24 @@ def test_someone_elses_at_the_same_hour_never_hides_his(title, minutes, there):
     assert (shared(off, all_day) is None) == (title in ("Dentist", "Alex dentist", "Robin and Alex dentist"))
     longer = replace(all_day, end=MON + timedelta(days=2))
     assert (shared(off, longer) is None) == ("Alex" in title)
+
+
+def test_what_google_made_from_his_mail_is_shown_free_by_google_not_by_him():
+    school = fam("s", "School", on(14, 8), on(14, 15))
+    runs = {k(SCHOOL_DROP, school, "drop"), k(SCHOOL_PICK, school, "pick")}
+
+    def blocks(*his_own):
+        return {key for key, x in run(his_own, [school], {school.key: "school"}, now=on(14, 0)).wants.items()
+                if x.cal != FAMILY}
+    assert blocks() == runs
+    assert blocks(STAY, FLIGHT) == set()                                    # away: no run, no drive to an airport
+    assert blocks(FLIGHT) == runs - {k(SCHOOL_DROP, school, "drop")}         # on no trip, he is still on the plane
+    table = his("Table at Alba", CLINIC, 60, 11, make=found)
+    assert blocks(table) == runs and shared(table) == "Alex busy"
+    for free in (replace(FLIGHT, kind=""), replace(FLIGHT, kind="mail_dates")):                 # he, or the App, said free
+        assert blocks(free) == runs and shared(free) is None
+    assert blocks(replace(STAY, kind="")) == runs
+    assert shared(found("c", "Conference", MON, MON + timedelta(days=2))) is None               # all day, on no trip
 
 
 def test_of_two_alike_the_one_an_old_copy_belongs_to_is_kept():
@@ -210,6 +236,23 @@ def shared_among(events):
     return [x.title for x in run(events).wants.values() if x.cal == FAMILY]
 
 
+def test_beside_the_one_google_made_ours_keeps_its_drives_and_is_not_said_twice():
+    ours, theirs = note(place=CLINIC), his("Reed Dental checkup", CLINIC, 60, make=found)
+    got = run([ours, theirs]).wants
+    assert [x.title for x in got.values() if x.cal == FAMILY] == ["Alex - Dentist"]
+    assert {x.role for x in got.values() if x.source == ours.key} == {"drive_there", "drive_back"}
+    flight = his("Flight to Denver (ZZ 101)", make=found)                   # another thing at the same hour
+    assert sorted(x.title for x in run([ours, flight]).wants.values() if x.cal == FAMILY) == [
+        "Alex - Flight to Denver (ZZ 101)", "Alex busy"]
+
+
+def test_a_long_calendar_is_gone_through_once(monkeypatch):
+    seen, real = [], sync_plan._for_family
+    monkeypatch.setattr(sync_plan, "_for_family", lambda src: seen.append(src) or real(src))
+    run([his(f"Lunch {i}", day=1 + i % 28, hour=i % 20, uid=f"l{i}") for i in range(200)])
+    assert len(seen) <= 400
+
+
 def put_note(w, n, day, hour=15, what="Dentist, Dr Reed"):
     eid = google_cal.event_id(f"mail:{n}")
     w.g.put(google_cal._note_body(eid, f"Appt: {what}", day, at(day, hour), busy=True))
@@ -284,6 +327,34 @@ def test_the_first_run_with_many_from_his_mail_is_paced_too(w, monkeypatch):
     assert max(seen) == sync_engine.NEW_COPIES and sum(seen) == sync_engine.NEW_A_DAY
 
 
+def test_a_trip_as_google_writes_it_goes_on_family(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    day = TOMORROW + timedelta(days=5)
+    w.g.put(found_raw(all_day("stay", "Stay at Harbor Inn", day, day + timedelta(days=2))))
+    w.g.put(found_raw(timed("fly", "Flight to Denver (ZZ 101)", at(day, 9), at(day, 11), location="Town Airport")))
+    w.g.put(timed("pt", "PT", at(day + timedelta(days=1), 9), at(day + timedelta(days=1), 10), location="Clinic"))
+    activate(w)
+    settle(w)
+    [(title, start, _)] = copies(w.ic).values()
+    assert title.startswith("Alex - Denver (out ") and title.endswith(" 9:00 AM ZZ 101)") and start == day
+    assert w.g.ours() == {}
+
+
+def test_a_test_event_of_the_check_after_installing_is_in_no_ones_way(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    day, mark = TOMORROW + timedelta(days=5), {"extendedProperties": {"private": {"harness_smoke": "run1"}}}
+    lunch = {"location": "2 Clinic Rd, Town, VA"}
+    w.g.put({**timed("cm1", "Smoke test: Lunch", at(day, 12), at(day, 13), **lunch), **mark})
+    w.g.put({**timed("cm2", "Smoke test: Weekly", at(day, 15), at(day, 16), **lunch), **mark,
+             "recurrence": ["RRULE:FREQ=WEEKLY;COUNT=2"]})
+    moved = {"dateTime": at(day, 15).isoformat(), "timeZone": TZ}
+    w.g.put({**timed("cm2_1", "Smoke test: Weekly", at(day, 17), at(day, 18), **lunch), "recurringEventId": "cm2",
+             "originalStartTime": moved})
+    activate(w)
+    settle(w)
+    assert names(w) == [] and w.g.ours() == {}
+
+
 def test_what_is_near_goes_first_whatever_failed_and_a_retry_that_landed_counts(w):
     now, day = w.clock(), w.clock().astimezone(at(TOMORROW, 0).tzinfo).date()
 
@@ -305,7 +376,7 @@ def test_what_is_near_goes_first_whatever_failed_and_a_retry_that_landed_counts(
     for i in range(11):
         wrote(f"done{i}", *(("failed", "readback") if i < 6 else ("readback",)))
     assert len(go(*week)) == 1 and go(*week, new("near", 1)) == {"near"}             # eleven went on; one is left
-    wrote("done11", "readback")
+    wrote("done10", "readback")                                     # taken off and put on again: that is one more
     assert go(*week) == set() and go(*week, new("near", 1)) == {"near"}
 
 

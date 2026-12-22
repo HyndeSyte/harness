@@ -209,7 +209,7 @@ TURN_OFF_TTL_S = 365 * 24 * 3600
 # the title, a private property), and any still on a calendar are listed with one tap to take them off.
 SMOKE_TTL_S = 24 * 3600
 SMOKE_PREFIX = "Smoke test: "
-SMOKE_PROP = "harness_smoke"           # Google's private extended property; on Family, X-HARNESS-SMOKE
+SMOKE_PROP = google_cal.SMOKE_PROP     # Google's private extended property; on Family, X-HARNESS-SMOKE
 INSTALLED = "calendar_installed"       # {"version", "build", "schema", "at"}: the install this ledger is on
 CARD_GATE = "calendar_card_gate"       # {"version", "build", "at", "verified", "seen", "blocked", "override"}
 HELD = "calendar_change_held:"          # + proposal: a card held for the check after installing (eighth round)

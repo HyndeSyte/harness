@@ -37,8 +37,8 @@ def occ(summary="PT at the clinic", start=None, hours=1, calendar=GMAIL, uid=Non
                            transparent, uid or summary, instance, (), location, organizer)
 
 
-def day_occ(summary, first, last, uid=None, organizer=GMAIL):
-    return ical.Occurrence(first, last + timedelta(days=1), True, summary, GMAIL, False,
+def day_occ(summary, first, last, uid=None, organizer=GMAIL, transparent=False):
+    return ical.Occurrence(first, last + timedelta(days=1), True, summary, GMAIL, transparent,
                            uid or summary, "", (), "", organizer)
 
 
@@ -557,9 +557,9 @@ def trip(rig):
     last = first + timedelta(days=3)
     out = datetime(first.year, first.month, first.day, 15, 15, tzinfo=NY)
     back = datetime(last.year, last.month, last.day, 13, 40, tzinfo=NY)
-    return first, last, [day_occ("Stay at the Grand Hotel", first, last, uid="s1"),
-                         occ("Flight to Springfield (ZZ 101)", start=out, hours=2),
-                         occ("Flight to Homeville (ZZ 102)", start=back, hours=2)]
+    return first, last, [day_occ("Stay at the Grand Hotel", first, last, uid="s1", transparent=True),
+                         occ("Flight to Springfield (ZZ 101)", start=out, hours=2, transparent=True),
+                         occ("Flight to Homeville (ZZ 102)", start=back, hours=2, transparent=True)]
 
 
 def test_a_trip_is_one_block_with_flight_times_and_numbers(copy):

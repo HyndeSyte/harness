@@ -42,6 +42,7 @@ MARK = {"harness": "family_gmail"}
 # them from a Family event's blocks and drives, which never carry it.
 KIND = "harness_kind"
 OWN_DRIVE = "own_drive"
+SMOKE_PROP = "harness_smoke"        # on a test event of the check after installing (calendar_change.py)
 DAY_OFF = "day_off"       # KIND on an all-day event he asked for as a day off, a holiday or travel (calendar_change.py)
 TIMEOUT_S = 20
 MAX_PAGES = 20

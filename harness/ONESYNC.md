@@ -94,7 +94,8 @@ class Issue:                    # a health item the planner raises
   - `status: cancelled` on an instance removes that instance. On a single event or a master, it
     removes the event or the whole series.
   - Blocks this App derived are marked `ours`: private extended property `harness` in
-    (`family_gmail`, `onesync`), or an id matching `hs…`, or one matching `hb…` without the mark `mail_dates`.
+    (`family_gmail`, `onesync`), or an id matching `hs…`, or one matching `hb…` without the mark `mail_dates`, or the mark of its own
+    test events (`harness_smoke`).
     Events he asked to add (`cm…`) and dates from his mail (`hb…` with that mark) are his own events and count as
     sources.
 - **Family (iCloud CalDAV, `caldav.FamilyCalDav` transport):**
@@ -157,8 +158,11 @@ Rules:
    a source like his own, and one he or the family has put there themselves is that event (`_same_visit`). `family_copy.plan` works out the trips, their words and
    their days; its list of words picks nothing here, and its title for a copy is how the old copier's is known.
    Each becomes a `Want(cal=FAMILY, role=copy or trip)`, with rule 12's name and place.
-   Its key is the copy key plus the source key. A Personal source that is transparent, cancelled,
-   declined or not answered (partstat `NEEDS-ACTION`) is dropped before plan().
+   Its key is the copy key plus the source key. A Personal source that is shown as free, cancelled,
+   declined or not answered (partstat `NEEDS-ACTION`) is dropped before plan(). Google shows every event it makes
+   from his mail (`eventType` `fromGmail`: flights, stays) as free and private by itself, so on those neither is his
+   word (`Src.found`, `Src.free`): they make trips and take his time, but give no drives (`_goes`). Free on
+   anything else is.
 2. **Kids blocks on Personal:** a timed, opaque, not-cancelled Family event classed `kids` that
    overlaps his work hours gives a block over the overlap, titled "Busy (watching kids)". All-day
    and multi-day events give none.
@@ -233,8 +237,8 @@ Rules:
    private. Free or busy is the block's own field (`Want.free`), never read from its title.
 12. **Copies' names** (`sync_plan._copy_words`; the same decision): a copy on Family is his name and the event's own
    title ("Name - Dentist"), with its place. One he marked private is "Name busy" with no place, and so is someone
-   else's invitation. A trip keeps the
-   words `family_copy.plan` gives it, less any flight he marked private, and so does an event Google found in his
+   else's invitation, and a date Harness found in his mail, which it marks private. A trip keeps the
+   words `family_copy.plan` gives it, less any flight he marked private, and so does an event Google made from his
    mail, whose title is the sender's ("Name busy" when `plan` has no words for it). No note, guest or alert is
    ever read for a copy, and `_KEPT_BACK` takes links, email addresses, phone numbers and codes out of a title or
    a place.

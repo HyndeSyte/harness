@@ -450,8 +450,8 @@ class SyncEngine:
         midnight = datetime.combine(now.astimezone(zone).date(), time(0), zone)
         today = self.ledger.db.execute("SELECT key, state FROM sync_journal WHERE cal=? AND op=? AND at>=?",
                                        (FAMILY, CREATE, iso(midnight))).fetchall()
-        done = {r["key"] for r in today if r["state"] != "failed"}         # tried again and landed: it counts
-        failed = {r["key"] for r in today} - done
+        done = [r["key"] for r in today if r["state"] != "failed"]    # each one put on, one taken off and put back too
+        failed = {r["key"] for r in today} - set(done)
 
         def begins(o: Op) -> datetime:
             s = o.want.start

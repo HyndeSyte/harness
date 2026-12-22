@@ -66,12 +66,23 @@ class Src:
                                      # or a date this App found in his mail (google_cal.NOTE_MARK)
 
     @property
+    def found(self) -> bool:
+        """Made by Google from his mail (a flight, a stay). Google shows every one of these as free and marks it
+        private by itself, so neither is his word."""
+        return self.kind == "fromGmail"
+
+    @property
+    def free(self) -> bool:
+        """Shown as free by him, or by this App."""
+        return self.transparent and not self.found
+
+    @property
     def key(self) -> str:
         return f"{self.cal}|{self.uid}|{self.inst}"
 
     def occurrence(self) -> ical.Occurrence:
         return ical.Occurrence(start=self.start, end=self.end, all_day=self.all_day, summary=self.title,
-                               calendar=self.calendar_name or self.cal, transparent=self.transparent,
+                               calendar=self.calendar_name or self.cal, transparent=self.free,
                                uid=self.uid, instance=self.inst, attendees=self.attendees,
                                location=self.location, organizer=self.organizer, partstat=self.partstat)
 

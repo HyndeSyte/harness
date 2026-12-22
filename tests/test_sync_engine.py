@@ -126,6 +126,13 @@ def timed(eid, title, start, end, **more):
             "end": {"dateTime": end.isoformat(), "timeZone": TZ}, **more}
 
 
+def found(event):
+    """As Google puts one on his calendar from his mail: private, shown as free, he alone on it, as its organizer."""
+    me = {"email": ADDRESS, "self": True}
+    return {**event, "eventType": "fromGmail", "transparency": "transparent", "visibility": "private",
+            "organizer": me, "attendees": [{**me, "responseStatus": "accepted"}]}
+
+
 def fam_ics(uid, title, start, end):
     def u(v):
         return v.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -767,7 +774,7 @@ def test_a_trip_over_a_day_whose_copy_is_there_keeps_and_follows_it(w, monkeypat
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
     activate(w)
     [path] = copies(w.ic, "Dane - Dentist")
-    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW, TOMORROW + timedelta(days=2)))
+    w.g.put(found(all_day("stay1", "Stay at Harbor Inn", TOMORROW, TOMORROW + timedelta(days=2))))
     settle(w)
     assert copies(w.ic, "Dane - Dentist") == {path: ("Dane - Dentist", at(TOMORROW, 15), at(TOMORROW, 16))}
     w.g.edit("dentist1", start={"dateTime": at(TOMORROW, 17).isoformat(), "timeZone": TZ},
@@ -783,7 +790,7 @@ def test_a_trip_over_a_day_whose_copy_is_there_keeps_and_follows_it(w, monkeypat
 
 def test_a_trip_over_a_day_with_no_copy_adds_none(w, monkeypatch):
     classify(w, monkeypatch, {})
-    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW, TOMORROW + timedelta(days=2)))
+    w.g.put(found(all_day("stay1", "Stay at Harbor Inn", TOMORROW, TOMORROW + timedelta(days=2))))
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
     activate(w)
     assert copies(w.ic, "Dane - Dentist") == {}
@@ -792,7 +799,7 @@ def test_a_trip_over_a_day_with_no_copy_adds_none(w, monkeypatch):
 
 def test_take_over_keeps_an_old_copiers_copy_inside_a_trip(w, monkeypatch):
     classify(w, monkeypatch, {})
-    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW, TOMORROW + timedelta(days=2)))
+    w.g.put(found(all_day("stay1", "Stay at Harbor Inn", TOMORROW, TOMORROW + timedelta(days=2))))
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
     proof_passed(w)
     tick(w)
