@@ -1,9 +1,9 @@
 // The Discord broker (rootfs/opt/cain/discord/broker.ts): an explicit list both ways, the gate
 // on every send, attachments as bytes only, and nothing passed when the gate can't decide.
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { BrokerSession, checkArgs, fileOutbox, type GateVerdict, MAX_BAD, MAX_PENDING, REINIT_MS, RESTARTING, UNKNOWN } from "../rootfs/opt/cain/discord/broker";
 
 const DM = "1569045703332855809";
@@ -170,6 +170,37 @@ describe("a reply's files", () => {
     expect("why" in checkArgs("reply", { chat_id: DM, text: "x", files_data: [{ ...one, path: "/etc/shadow" }] })).toBe(true);
     expect("why" in checkArgs("reply", { chat_id: "general", text: "x" })).toBe(true);
     expect("args" in checkArgs("reply", { chat_id: DM, text: "x", files_data: [one] })).toBe(true);
+  });
+});
+
+// The server runs as discord, in no group of his, so it can't pass through /run/cain (root:cain 0710):
+// with the outbox under it, every attachment failed with EACCES. The image test (image/in.sh
+// attach_file) opens a staged file as the real discord user; these hold the paths together.
+describe("the outbox is where the discord user can reach it", () => {
+  const src = (p: string) => readFileSync(join(import.meta.dir, "../rootfs/opt/cain", p), "utf8");
+  const lock = src("c1/lock.sh");
+  const made = [...lock.matchAll(/^ *install -d -m (\d+) -o (\S+) -g (\S+) (\/run\/[^\n|]*)/gm)]
+    .flatMap((m) => m[4].trim().split(/\s+/).map((path) => ({ path, mode: m[1], owner: m[2], group: m[3] })));
+
+  test("lock.sh makes the broker's own default, root:discord 0750, right under /run", () => {
+    const box = /CAIN_DISCORD_OUTBOX \?\? "([^"]+)"/.exec(src("discord/broker-main.ts"))![1];
+    expect(made.filter((d) => d.path === box)).toEqual([{ path: box, mode: "0750", owner: "root", group: "discord" }]);
+    expect(dirname(box)).toBe("/run");
+    // The start's check still covers it: anything there his user could read stops the start.
+    expect(lock).toContain(`readable "$tmp/verify-list" "$D" /run/cain ${box} ||`);
+  });
+
+  test("/run/cain stays closed, and nothing under it is made for a group that can't pass through it", () => {
+    expect(made.find((d) => d.path === "/run/cain")).toEqual({ path: "/run/cain", mode: "0710", owner: "root", group: "cain" });
+    const under = made.filter((d) => d.path.startsWith("/run/cain/"));
+    expect(under.length).toBeGreaterThan(0);
+    expect(under.filter((d) => d.group !== "cain" && d.group !== "root")).toEqual([]);
+  });
+
+  test.skipIf(process.platform === "win32")("a staged file is 0640 in a folder 0750: discord's group reads, nobody else", () => {
+    const { dir, paths } = fileOutbox(mkdtempSync(join(tmpdir(), "outbox-"))).make([{ name: "a.txt", data: Buffer.from("x") }]);
+    expect(statSync(dir).mode & 0o777).toBe(0o750);
+    expect(statSync(paths[0]).mode & 0o777).toBe(0o640);
   });
 });
 
