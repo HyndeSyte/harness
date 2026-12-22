@@ -65,7 +65,7 @@ from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his o
 from .canonical import canonical_hash
 from .family_add import GAVE_UP_WORDS, _looks_pasted, gave_up, read_due
 from .ledger import Ledger, iso
-from .sync_model import FOR_EVENT, RUNS
+from .sync_model import DRIVE_BACK, DRIVE_THERE, FOR_EVENT, RUNS
 
 log = logging.getLogger("harness.calendar_change")
 
@@ -459,6 +459,7 @@ _CLOCK = re.compile(r"(?i)(?<![\w:+-])(\d{1,2})(?::([0-5]\d))?\s*([ap])\.?\s*m\.
                     r"|(?<![\w:+-])(\d{1,2}):([0-5]\d)(?![\w:])|\bnoon\b")
 EXACT, HEAD, PART = 3, 2, 1            # his words are the whole name, all before its dash, or in it
 _RUN_WORDS = frozenset({"dropoff", "pickup", "drive", "busy", "run", "kids"})   # a block's own words
+_LEGS = {DRIVE_THERE: "Busy (drive there)", DRIVE_BACK: "Busy (drive back)"}   # a drive, whatever event it carries
 
 
 def _norm(text: str) -> str:
@@ -6872,7 +6873,12 @@ class CalendarChange:
         return row["key"] if row is not None else "ours"
 
     def _fits(self, asked: str, f: Found) -> int:
-        """His words against the event, and against its copies: "Alex - PT" is that PT too."""
+        """His words against the event, and against its copies: "Alex - PT" is that PT too. The sync's drive block
+        carries its event's name, so that name alone is the event; the drive is what he named as a drive."""
+        leg = _LEGS.get(google_cal.sync_role(f.raw))
+        if leg:
+            named = "drive" in said(asked)[0] and exact_title(f.title).split().count("drive") == 1
+            return fit(asked, leg) or (fit(asked, f.title) if named else 0)
         return max(fit(asked, t) for t in [f.title, *(c.title for c in f.copies + f.taken)])
 
     def _at(self, f: Found, times) -> bool:
@@ -6908,9 +6914,10 @@ class CalendarChange:
             if any(real):
                 pools = real
         elif any(not f.block for pool in pools for _, f in pool):
-            # A Family event's own block on Gmail carries its name: never a second one by that name.
-            pools = [[(n, f) for n, f in pool if google_cal.sync_role(f.raw) not in FOR_EVENT]
-                     for pool in pools]
+            # A block on Gmail carries its event's name: never a second one by that name. A run or a drive counts
+            # beside a real event only by its own words, as when it was named for nothing else.
+            pools = [[(n, f) for n, f in pool if (role := google_cal.sync_role(f.raw)) not in FOR_EVENT
+                      and (role not in _LEGS or fit(asked, _LEGS[role]))] for pool in pools]
         for n, found in enumerate(pools):
             if not found:
                 continue

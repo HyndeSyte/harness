@@ -193,6 +193,48 @@ def test_a_named_block_with_no_event_to_be_found_is_left(r):
     assert r.gmail.log == [] and "block for a Family event" in r.texts()[-1]
 
 
+def with_drives(r, title, legs=("drive_there", "drive_back")):
+    """Its event's name is on the drive there and the drive back too, as the sync writes them."""
+    for n, (role, name, at) in enumerate((("drive_there", "Drive to ", "2026-12-01T09:30:00-05:00"),
+                                          ("drive_back", "Drive back from ", "2026-12-01T11:00:00-05:00"))):
+        if role in legs:
+            uid = "hs" + "bc"[n] * 32
+            r.gmail.events[uid] = block(role, name + title, at, uid=uid)
+
+
+@pytest.mark.parametrize("title, asked", [
+    ("Grocery pickup order", "grocery pickup"), ("Run", "run"), ("Fun run club", "fun run"), ("Busy bees", "busy bees"),
+    ("Tuxedo drop-off", "tuxedo dropoff"), ("Test drive at the dealer", "test drive"), ("Kids dentist visit", "kids dentist"),
+    ("Oil change", "oil")])
+def test_part_of_an_events_name_is_the_event_not_its_drives(r, title, asked):
+    r.icloud.seed(PATH, ONE.replace("Oil change", title))
+    r.gmail.events[UID] = block("attend", title, AT_TEN)
+    with_drives(r, title)
+    r.tell(change(title=asked, dates="2026-12-01"))
+    assert PATH not in r.icloud.events and r.gmail.log == [], r.texts()[-1]
+
+
+@pytest.mark.parametrize("family", [True, False])
+@pytest.mark.parametrize("legs", [("drive_there",), ("drive_there", "drive_back")])
+def test_asked_of_gmail_by_the_events_name_its_drive_is_never_taken_for_it(r, legs, family):
+    if family:
+        r.icloud.seed(PATH, ONE.replace("Oil change", "Grocery pickup order"))
+    with_drives(r, "Grocery pickup order", legs)
+    r.tell(change(calendar="gmail", title="grocery pickup", dates="2026-12-01"))
+    assert r.gmail.log == [] and (PATH in r.icloud.events) == family
+    assert ("Grocery pickup order at 10:00 (Family) is. Did you mean that one?" if family else
+            "I can't find grocery pickup") in r.texts()[-1]
+
+
+@pytest.mark.parametrize("asked, off", [("drive there", 0), ("the drive back from grocery pickup", 1)])
+def test_a_drive_he_names_as_a_drive_is_that_drive(r, asked, off):
+    r.icloud.seed(PATH, ONE.replace("Oil change", "Grocery pickup order"))
+    with_drives(r, "Grocery pickup order")
+    r.tell(change(calendar="gmail", title=asked, dates="2026-12-01"))
+    assert PATH in r.icloud.events
+    assert [n for n in (0, 1) if r.gmail.events["hs" + "bc"[n] * 32]["status"] == "cancelled"] == [off]
+
+
 def test_an_event_he_asks_for_is_not_already_there_because_a_block_has_its_name(r):
     r.gmail.events[UID] = block("attend", "Oil change", AT_TEN)
     c = change(calendar="gmail", op="add", title="Oil change")
