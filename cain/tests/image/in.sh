@@ -189,6 +189,24 @@ app_start() {
 }
 # A command as his user, in his project folder, with only what his session gives it.
 as_cain() { setpriv --reuid=cain --regid=cain --init-groups env -i -C /data/work PATH=/usr/local/bin:/usr/bin:/bin HOME=/data/cain "$@"; }
+# not_his <r|w|rw> <path...>: root's files his user can't read (r), or can't write, remove or replace (w).
+# Each must be there; for w, neither the file nor any folder above it is his to write, links followed (a
+# sticky folder's entries stay their owner's).
+not_his() {
+  local how="$1" f p; shift
+  for f in "$@"; do
+    [ -e "$f" ] || fail "$f isn't there"
+    case "$how" in *r*) ! as_cain test -r "$f" || fail "his user can read $f" ;; esac
+    case "$how" in *w*) ;; *) continue ;; esac
+    for p in "$(realpath -s "$f")" "$(realpath "$f")"; do
+      while :; do
+        ! as_cain test -w "$p" || { [ -k "$p" ] && [ -d "$p" ]; } || fail "his user can write $p"
+        [ "$p" != / ] || break
+        p="$(dirname "$p")"
+      done
+    done
+  done
+}
 waitfor() {   # waitfor <seconds> <what failed> <command...>: on failure, the end of each process's log too
   local n="$1" what="$2" i f; shift 2
   for i in $(seq 1 "$n"); do "$@" && return 0; sleep 1; done
@@ -576,19 +594,21 @@ record-write)
   ;;
 build-hook)
   # 2. A Build run's authorization. The hook that guards RemoteTrigger, run as Claude Code runs it: the
-  # command the managed settings (lock.sh managed) give for it, through sh, as his user, the call on its
-  # standard input; the keeper's holds root:cain 0640 as lock.sh data leaves them, and the Stop state as
-  # the link writes it. A well-formed Build run is let through; a run without its branch, one on a branch
+  # program and arguments the managed settings (lock.sh managed) give for it, with no shell between, as his
+  # user in his project folder, the call on its standard input; the keeper's holds root:cain 0640 as lock.sh
+  # data leaves them, and the Stop state as the link writes it. A well-formed Build run is let through; a run without its branch, one on a branch
   # he doesn't hold, one with no label (so the link must decide it, and no link runs here), and a Ship
-  # run that carries no tap of his are refused, each with why.
+  # run that carries no tap of his are refused, each with why; a Ship run that carries his tap starts on the
+  # link's pass (a stand-in link here), once. What the hook starts with is read off the running process.
   umask 027
   install -d -m 0755 $D/trust
   printf '%s' '{"holds":{"P90":{"holder":"cain","for":"his chat","branches":["claude/made-up-branch"],"job":"A made-up job","taken":"2026-11-30T12:00:00.000Z","renewed":"2026-11-30T12:00:00.000Z"},"P91":{"holder":"laptop:img-session-1","for":"a made-up chat","branches":["claude/someone-elses"],"taken":"2026-11-30T12:00:00.000Z","renewed":"2026-11-30T12:00:00.000Z"}},"waiting":[],"downtime":[]}' > $D/record-holds.json
   app_start
   [ "$(modes $D/record-holds.json)" = "root:cain 640" ] || fail "the keeper's holds aren't root:cain 0640: $(modes $D/record-holds.json)"
   printf '{"stopped":false,"at":0}' > $D/trust/stop.json && chmod 0644 $D/trust/stop.json
-  cmd="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "RemoteTrigger") | .hooks[].command' /etc/claude-code/managed-settings.json)"
-  [ -n "$cmd" ] || fail "the managed settings have no RemoteTrigger hook"
+  mapfile -t entry < <(jq -r '.hooks.PreToolUse[] | select(.matcher == "RemoteTrigger") | .hooks[] | .command, .args[]' /etc/claude-code/managed-settings.json)
+  [ "${#entry[@]}" -gt 2 ] || fail "the managed settings have no RemoteTrigger hook with its arguments"
+  [ "$(jq '[.hooks[][].hooks[].onFailure == "block"] | all' /etc/claude-code/managed-settings.json)" = true ] || fail "a hook that fails wouldn't refuse"
   BUILD="$(sed -n 's/^export const BUILD = "\(.*\)";$/\1/p' "$OPT/hooks/remote-trigger.ts")"
   SHIP="$(sed -n 's/^export const SHIP = "\(.*\)";$/\1/p' "$OPT/hooks/remote-trigger.ts")"
   [ -n "$BUILD" ] && [ -n "$SHIP" ] || fail "the hook's routine ids weren't found"
@@ -596,9 +616,8 @@ build-hook)
     local call out rc
     call="$(jq -nc --arg t "$1" --arg x "$2" '{session_id: "made-up", transcript_path: "/data/cain/made-up.jsonl", cwd: "/data/work",
       hook_event_name: "PreToolUse", tool_name: "RemoteTrigger", tool_input: {action: "run", trigger_id: $t, body: {text: $x}}}')"
-    out="$(printf '%s' "$call" | as_cain sh -c "$cmd" 2>/fp/hook.err)"; rc=$?
-    if [ "$rc" = 2 ]; then echo "deny: the hook failed, so Claude Code blocks it: $(head -c 300 /fp/hook.err)"; return; fi
-    [ "$rc" = 0 ] || { echo "error: exit $rc $(head -c 300 /fp/hook.err)"; return; }
+    out="$(printf '%s' "$call" | as_cain MADE_UP=1 "${entry[@]}" 2>/fp/hook.err)"; rc=$?
+    [ "$rc" = 0 ] || { echo "deny: the hook failed (exit $rc), so Claude Code blocks it: $(head -c 300 /fp/hook.err)"; return; }
     [ -z "$out" ] && { echo allow; return; }
     printf 'deny: %s\n' "$(jq -r '.hookSpecificOutput | select(.hookEventName == "PreToolUse" and .permissionDecision == "deny") | .permissionDecisionReason' <<<"$out" 2>/dev/null)"
   }
@@ -615,7 +634,67 @@ build-hook)
   case "$a" in "deny: Held by the usage guard"*) ;; *) fail "a Build run with no label wasn't held for the link to decide: $a" ;; esac
   a="$(hook "$SHIP" "$(printf 'Install pull request https://github.com/HyndeSyte/harness/pull/9001, landed in main at %s.\nLabel: core' "$(printf '1%.0s' $(seq 40))")")"
   case "$a" in "deny: A Ship job carries the Ship token"*) ;; *) fail "a Ship run without his tap's token wasn't refused for it: $a" ;; esac
-  note "the RemoteTrigger hook, as his user, let a well-formed Build run through and refused the malformed ones and a Ship run"
+  # The Ship run his tap allows: a made-up Ship key and tap, and a stand-in link that lets its token through once.
+  (cd "$OPT" && exec bun -e 'import { generateKeyPairSync, sign } from "node:crypto"; import { claimFor, makeToken } from "./ship-token.ts";
+    const k = generateKeyPairSync("ed25519"); const head = "1".repeat(40), pr = "https://github.com/HyndeSyte/harness/pull/9001";
+    await Bun.write("/data/trust/ship.pub", k.publicKey.export({ type: "spki", format: "der" }).toString("base64"));
+    const token = makeToken(claimFor(pr, head, Date.now()), (d) => sign(null, d, k.privateKey));
+    await Bun.write("/fp/ship.txt", `Install pull request ${pr}, landed in main at ${head}. Ship token: ${token}\nLabel: core`);
+    const key = (await Bun.file("/run/cain/keys/cain.key").text()).trim(); let left = 1;
+    Bun.serve({ hostname: "127.0.0.1", port: 8097, async fetch(r) {
+      const good = new URL(r.url).pathname === "/ship-pass" && r.headers.get("x-harness-key") === key && (await r.json()).token === token;
+      return Response.json(good && left-- > 0 ? { status: "ok" } : { status: "refused", said: "this tap was used already" }); } });
+    console.log("up");') > /fp/passlink.log 2>&1 &
+  srv=$!
+  waitfor 20 "the stand-in link didn't start" grep -q up /fp/passlink.log
+  chmod 0644 $D/trust/ship.pub
+  a="$(hook "$SHIP" "$(cat /fp/ship.txt)")"
+  [ "$a" = allow ] || fail "a Ship run with his tap's token and the link's pass wasn't let through: $a"
+  a="$(hook "$SHIP" "$(cat /fp/ship.txt)")"
+  case "$a" in "deny: The link didn't let this Ship run start: this tap was used already"*) ;; *) fail "a second Ship run on one tap wasn't refused: $a" ;; esac
+  kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
+  # How it starts: the first program is whole in itself (static), nothing on the way to it is his to
+  # write, and the running hook has root's folder and a clean environment, whatever his has.
+  bun -e 'const b = require("fs").readFileSync(process.argv[1]); if (b.toString("latin1", 0, 4) !== "\x7fELF") process.exit(2);
+    const at = Number(b.readBigUInt64LE(32)), size = b.readUInt16LE(54), n = b.readUInt16LE(56);
+    for (let i = 0; i < n; i++) if (b.readUInt32LE(at + i * size) === 3) process.exit(1);' "$(readlink -f "${entry[0]}")" \
+    || fail "${entry[0]} isn't a static program"
+  not_his w "${entry[0]}" /usr/bin/env /usr/local/bin/bun "$OPT/hooks/remote-trigger.ts" "$OPT/stop.ts" /etc/claude-code/managed-settings.json $D/trust/ship.pub $D/trust/stop.json $D/record-holds.json
+  as_cain test ! -e /nonexistent || fail "/nonexistent is there"
+  mkfifo /run/hook.in && chmod 0644 /run/hook.in
+  setpriv --reuid=cain --regid=cain --init-groups env -i -C $D/work PATH=/usr/local/bin:/usr/bin:/bin HOME=$D/cain MADE_UP=1 "${entry[@]}" < /run/hook.in > /fp/hook.out 2>/fp/hook.err &
+  h=$!
+  exec 7> /run/hook.in
+  waitfor 20 "the hook didn't start" sh -c "setpriv --reuid=cain --regid=cain --init-groups readlink /proc/$h/exe | grep -qx /usr/local/bin/bun"
+  given="$(as_cain cat "/proc/$h/environ" | tr '\0' ' ')" at="$(as_cain readlink "/proc/$h/cwd")"
+  [ "$given" = "HOME=/nonexistent " ] || fail "the hook's environment isn't clean: $given"
+  [ "$at" = "$OPT" ] || fail "the hook runs in $at"
+  exec 7>&-; wait "$h"; rm -f /run/hook.in
+  jq -e '.hookSpecificOutput.permissionDecision == "deny"' /fp/hook.out >/dev/null || fail "an empty call wasn't refused: $(head -c 300 /fp/hook.out)"
+  # The pinned Claude Code itself starts it from the managed file. RemoteTrigger is offered only when signed
+  # in, so the entry is put on Read here, all else in the file as shipped: the hook has no say on Read, so the
+  # call goes through when the hook runs, and is refused when its script isn't there.
+  managed=/etc/claude-code/managed-settings.json
+  printf 'a made-up line\n' > $D/work/a.txt && chown cain:cain $D/work/a.txt
+  real() {   # real <jq filter on the managed settings>: what the one Read call came back with
+    jq "(.hooks.PreToolUse[] | select(.matcher == \"RemoteTrigger\")) |= (.matcher = \"Read\" | $1)" "$OPT/settings.json" > "$managed" || fail "couldn't write the settings"
+    rm -f /fp/results.json; : > /fp/model.log
+    bun /t/stub-model.ts 18124 /fp/results.json '[{"name":"Read","input":{"file_path":"/data/work/a.txt"}}]' > /fp/model.log 2>&1 &
+    srv=$!
+    waitfor 20 "the stand-in model didn't start" grep -q up /fp/model.log
+    "$OPT/as-cain" env -C $D/work CLAUDE_CODE_PLUGIN_SEED_DIR="$OPT/plugin-seed" DISABLE_AUTOUPDATER=1 ANTHROPIC_BASE_URL=http://127.0.0.1:18124 \
+      ANTHROPIC_API_KEY=sk-ant-api03-ci-only-not-a-real-key timeout 120 claude -p --max-turns 3 "ok" < /dev/null > /fp/real.log 2>&1 || true
+    kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
+    r="$(cat /fp/results.json 2>/dev/null)"
+  }
+  real .
+  jq -e 'length == 1 and (.[0] | .error == false and (.text | contains("a made-up line")))' <<<"$r" >/dev/null \
+    || fail "Claude Code didn't run the hook and go on: $(head -c 600 <<<"$r") $(tail -n 5 /fp/real.log | tr '\n' ' ')"
+  real '.hooks[0].args[-1] = "/opt/cain/hooks/not-there.ts"'
+  jq -e 'length == 1 and .[0].error == true and (.[0].text | contains("a made-up line") | not)' <<<"$r" >/dev/null \
+    || fail "Claude Code didn't refuse when the hook's script isn't there: $(head -c 600 <<<"$r") $(tail -n 5 /fp/real.log | tr '\n' ' ')"
+  "$OPT/c1/lock.sh" managed >/dev/null 2>&1 || fail "lock.sh managed"
+  note "the RemoteTrigger hook, as his user, let a well-formed Build run and a tapped Ship run through, refused the others, and starts clean"
   ;;
 ship-card)
   # 3. The Ship card. The link (link/main.ts, as the run script starts it: root, umask 027, his own mode)

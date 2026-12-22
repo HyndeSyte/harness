@@ -12,6 +12,7 @@ import { DEFAULTS, Runner, type RunnerConfig, saveReview } from "../rootfs/opt/c
 import { newReview } from "../rootfs/opt/cain/review/core.ts";
 import { claimFor, findToken, makeToken, publicKey, readToken, TTL_S } from "../rootfs/opt/cain/ship-token";
 import { ensureStop, readStop, writeStop } from "../rootfs/opt/cain/stop";
+import { dataFolder, runHook } from "./hook-entry";
 import { keeperHolds, MIN, PR, rig, SHA1, SHA2, SHIP_KEYS, SHIP_PUB } from "./link-rig";
 
 const snap = (m: any) => JSON.parse(JSON.stringify(m));
@@ -272,16 +273,11 @@ describe("the RemoteTrigger hook, with Stop and signed Ship", () => {
   });
 
   test("runs as Claude Code calls it, reading the key and the Stop state from their files", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "cain-hook-"));
-    writeFileSync(join(dir, "holds.json"), holds);
-    writeFileSync(join(dir, "ship.pub"), `${SHIP_PUB}\n`);
+    const data = dataFolder({ "record-holds.json": holds, "trust/ship.pub": `${SHIP_PUB}\n` });
     const hook = async (input: unknown, stopped: boolean | null) => {
-      if (stopped !== null) writeStop(stopped, Date.now() - MIN, join(dir, "stop.json"));   // changed a minute ago
-      const p = Bun.spawn(["bun", join(import.meta.dir, "../rootfs/opt/cain/hooks/remote-trigger.ts")],
-        { stdin: new TextEncoder().encode(JSON.stringify(input)), stdout: "pipe", stderr: "pipe",
-          env: { ...process.env, CAIN_HOLDS: join(dir, "holds.json"), CAIN_SHIP_PUB: join(dir, "ship.pub"), CAIN_STOP_FILE: join(dir, "stop.json") } });
-      const out = await new Response(p.stdout).text();
-      expect(await p.exited).toBe(0);
+      if (stopped !== null) writeStop(stopped, Date.now() - MIN, join(data, "trust/stop.json"));   // changed a minute ago
+      const { out, code } = await runHook(JSON.stringify(input), data);
+      expect(code).toBe(0);
       return out ? JSON.parse(out).hookSpecificOutput.permissionDecisionReason as string : "";
     };
     const good = run(job(tokenFor(PR, SHA1, Date.now())));
