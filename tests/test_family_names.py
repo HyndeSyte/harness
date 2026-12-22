@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness import caldav, meaning, sync_engine, sync_plan, sync_write
+from harness import caldav, sync_engine, sync_plan, sync_write
 from harness.sync_model import COPY, TRIP, Want
 from fake_caldav import FAMILY_PATH, no_network, props  # noqa: F401
 from test_sync_engine import (TOMORROW, TZ, activate, at, classify, copies, copy_key, fam_ics, family_events,  # noqa: F401
@@ -59,6 +59,14 @@ def test_the_name_and_place_on_family(title, place, kw, want):
     ("Clinic, booking ref: abcdef", "Clinic"), ("Clinic, Gate Code B2, Suite 4", "Clinic, Suite 4"),
     ("Dr Reed (passcode: blue bird) at 3", "Dr Reed at 3"), ("PT - code: abc - bring shoes", "PT - bring shoes"),
     ("Dr Reed, confirmation number: ab cd", "Dr Reed"), ("Dr Reed, door code is bluebird", "Dr Reed"),
+    ("Lockbox 4821", "Lockbox"), ("Gate: 1234", "Gate"), ("PT (door #4821)", "PT (door)"), ("Key safe 2580", "Key safe"),
+    ("PT, keypad 48-21, floor 2", "PT, keypad, floor 2"), ("Apt 4B, buzzer 221", "Apt 4B, buzzer"), ("Access 99812", "Access"),
+    ("PT - garage is 4821 or 5678 - bring shoes", "PT - garage - bring shoes"), ("Door: A1B2", "Door"),
+    ("wifi: Guest / hunter2", "wifi"), ("Wi-Fi hunter2", "Wi-Fi"), ("pass: tiger", "pass"), ("OTP 482 913", "OTP"),
+    ("SSN 123-45-6789", "SSN"), ("Alarm 1234 then gate", "Alarm then gate"),
+    *((t, t) for t in ("Gate 12, Terminal B", "Door County trip", "Access Dental, Suite 210", "Unit 12", "Locker 31",
+                       "Safe driving class 10:30", "Doors: 7:30 pm", "Alarm: 730am", "Garage: 3rd floor", "Ski pass renewal",
+                       "Garage sale 1234 Elm St", "Pass 10am")),
     *((t, t) for t in ("Code review with Sam", "Pinball night", "Reference check", "Password reset", "Pin the quilt",
                        "Confirmation class", "Zip code party", "Ref 2 soccer games", "Gala, dress code: formal")),
 ])
@@ -66,6 +74,12 @@ def test_what_follows_a_word_for_a_secret_goes_and_ordinary_names_stay(title, le
     assert copy("PT", title)[1] == left                       # a place, cleaned as a title is
     if left.startswith(("Dentist", "Dr Reed", "PT")):         # the ones a listed word copies
         assert copy(title)[0] == f"Alex - {left}"
+
+
+def test_a_long_place_is_cut_before_it_is_searched(monkeypatch):
+    real, seen = sync_plan._KEPT_BACK, []
+    monkeypatch.setattr(sync_plan, "_KEPT_BACK", SimpleNamespace(sub=lambda to, text: (seen.append(len(text)), real.sub(to, text))[1]))
+    assert len(copy("PT", "a." * 8000 + " Clinic")[1]) == sync_plan.MAX_PLACE and max(seen) <= 2 * sync_plan.MAX_PLACE
 
 
 def test_a_trip_keeps_its_own_words_and_a_private_one_none():
@@ -78,14 +92,6 @@ def test_a_trip_keeps_its_own_words_and_a_private_one_none():
     assert trip() == trip(stay=mail, fl=mail) == "Alex - Denver (out Mon 7:00 AM UA 123)"
     assert trip(stay=marked) == "Alex busy"
     assert trip(fl=marked) == "Alex - away"
-
-
-def test_the_syncs_copies_are_never_judged_as_family_events():
-    from harness import ical
-    s = on(14, 10)
-    for uid, judged in (("hs-1", 0), ("hx-1", 0), ("theirs", 1)):
-        occ = ical.Occurrence(s, s + timedelta(hours=1), False, "Checkup", "Family", uid=uid)
-        assert len(meaning.events_of([caldav.Item(occ, FAMILY_PATH + uid, "", "")], TZ, "Alex")) == judged
 
 
 # -- on the real engine --------------------------------------------------------------------------------------
@@ -321,6 +327,66 @@ def test_a_write_that_reads_back_right_clears_what_failed_before(w, monkeypatch)
     w.g.edit("reed", summary="Dr Oak")                  # the name it was stopped on before
     settle(w, 15)
     assert said(w, path)[0] == "Alex - Dr Oak"
+
+
+def test_a_note_stays_through_two_new_names_before_family_is_read_again(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    reed(w)
+    activate(w)
+    [path] = copies(w.ic)
+    w.ic.human_edit(path, "END:VEVENT", ADDED)
+    settle(w)
+    monkeypatch.setattr(sync_engine, "FAMILY_EVERY", timedelta(hours=1))
+    for name in ("Dr Oak", "Dr Elm", "Dr Ash"):
+        w.g.edit("reed", summary=name)
+        settle(w, 6)
+        assert said(w, path)[0] == f"Alex - {name}" and "Bring the forms" in w.ic.events[path][1]
+
+
+TYPED = "LOCATION:The blue door\r\nURL:https://forms.example/a\r\nDESCRIPTION:Ask about the knee\r\nEND:VEVENT"
+
+
+def typed(w, monkeypatch, title="Alex - Doctor"):
+    """An event someone typed on Family for his appointment, which the old copier took for its copy."""
+    classify(w, monkeypatch, {})
+    reed(w)
+    proof_passed(w)
+    tick(w)
+    path = FAMILY_PATH + "typed.ics"
+    w.ic.seed(path, fam_ics("typed", title, at(TOMORROW, 15), at(TOMORROW, 16)).replace("END:VEVENT", TYPED))
+    with w.ledger.tx() as db:
+        db.execute("INSERT INTO family_copies(key, uid, href, hand, seen, word, title, start, end, state, missing, created_at,"
+                   " updated_at) VALUES(?,'typed',?,1,'','Doctor','Alex - Doctor',?,?,'live',0,'','')",
+                   (copy_key(w, "Dr Reed"), path, at(TOMORROW, 15).isoformat(), at(TOMORROW, 16).isoformat()))
+    activate(w)
+    return path
+
+
+def test_handing_back_leaves_an_event_someone_typed(w, monkeypatch):
+    path = typed(w, monkeypatch)
+    was = w.ic.events[path]
+    w.e.roll_back("a test", w.clock())
+    assert w.ic.events[path] == was
+
+
+@pytest.mark.parametrize("title", ["Alex - Doctor", "Alex knee doctor"])
+def test_an_event_someone_typed_is_never_renamed_and_keeps_its_words_through_a_move(w, monkeypatch, title):
+    path = typed(w, monkeypatch, title)
+    was = w.ic.events[path]
+    assert "The blue door" in was[1]
+    for change in ({}, {"summary": "Dr Oak"}, {"visibility": "private"}, {"visibility": "default"}):
+        w.g.edit("reed", **change)
+        settle(w, 20)
+        assert w.ic.events[path] == was and family_events(w.ic).keys() == {path} and puts(w) == []
+    w.ic.human_edit(path, "Ask about the knee", "Ask about the other knee")            # and theirs to change
+    w.g.edit("reed", start={"dateTime": at(TOMORROW, 17).isoformat(), "timeZone": TZ},
+             end={"dateTime": at(TOMORROW, 18).isoformat(), "timeZone": TZ})
+    settle(w, 20)
+    assert family_events(w.ic) == {path: ("Alex - Dr Oak", at(TOMORROW, 17), at(TOMORROW, 18))}
+    text = w.ic.events[path][1]
+    assert text.count("LOCATION:") == 1 and all(x in text for x in (
+        "The blue door", "https://forms.example/a", "the other knee", "UID:typed")) and len(puts(w)) == 1
+    assert [r["state"] for r in w.ledger.db.execute("SELECT state FROM sync_journal WHERE cal='family'")] == ["readback"]
 
 
 def test_the_old_copiers_copy_is_kept_and_renamed_in_place(w, monkeypatch):

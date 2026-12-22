@@ -1578,7 +1578,7 @@ and `/status` says if the Gmail calendar isn't being read.
 - **Asked for by its name on Family:** "move Name - Dentist" changes the Gmail event, never the copy. When a change
   you ask for reaches another calendar by itself, the answer names what follows there.
 - **Yours by hand:** a matching event with your first name in it is taken over, not doubled. It's
-  replaced only when the event changes on Gmail. Events with other people, repeating ones and
+  replaced only when the event moves on Gmail, and keeps the place, link and note typed on it. Events with other people, repeating ones and
   anyone else's are never touched.
 - **Removed or edited on Family:** a copy someone edits is left alone. A copy someone removes
   isn't put back, and two removed of a kind stops that kind.

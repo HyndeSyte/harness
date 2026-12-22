@@ -830,7 +830,7 @@ class FamilyCopy:
 def _takeable(occ: ical.Occurrence) -> bool:
     """A plain one-off of his. Anything with people or a repeat stays his alone, and an
     add he asked for already has its own Undo."""
-    return not (occ.attendees or occ.organizer or occ.instance or occ.uid.startswith(caldav.COPY_UIDS))
+    return not (occ.attendees or occ.organizer or occ.instance or occ.uid.startswith("hx-"))
 
 
 def _seen(occ: ical.Occurrence) -> str:
