@@ -15,7 +15,7 @@ import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, 
 import { dirname, join } from "node:path";
 import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
   COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
-  type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
+  type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree, type WaitState } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
 import { SURFACE_FILE } from "../surface/export/lib.ts";
 
@@ -776,6 +776,9 @@ export async function keep(cfg: Config, o: {
   }
 }
 
+const waitText = (w: WaitState | undefined) => !w ? ""
+  : w.replied ? ` [${clean(w.name, 120)} replied ${clean(w.replied, 10)}${w.late ? ", late" : ""}: act on it]`
+  : ` [waits on ${clean(w.name, 120)} since ${clean(w.since, 10)}: no reply recorded]`;
 // record.sh overdue: the overdue count and each missed commitment, as the keeper last worked it out in
 // its status (never from the working copy, which a round may be in the middle of changing). With no
 // count in the status yet, it is worked out from the last pushed revision.
@@ -797,7 +800,7 @@ export function overdueLines(status: string, dir: string, ref: string, now: Date
   if ("error" in o) return { code: 1, text: `the overdue count can't be worked out: ${clean(o.error, 200)}` };
   const stale = o.stale ? ` (stale: ${clean(o.stale.why, 80)} at ${clean(o.stale.since, 30)}; this is the count from ${clean(o.at, 30)})` : "";
   return { code: 0, text: [`overdue: ${o.count}${stale}`,
-    ...o.list.map((c) => `${c.id} ${c.item} due ${c.due}, ${c.days} day${c.days === 1 ? "" : "s"} over (${c.class}): ${clean(c.text, 200)}`)]
+    ...o.list.map((c) => `${c.id} ${c.item} due ${c.due}, ${c.days} day${c.days === 1 ? "" : "s"} over (${c.class}): ${clean(c.text, 200)}${waitText(c.outside)}`)]
     .join("\n") + (from === "the keeper's status" ? "" : `\n(from ${from}: the keeper hasn't written a count yet)`) };
 }
 

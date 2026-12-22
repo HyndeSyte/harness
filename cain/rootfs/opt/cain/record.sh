@@ -22,7 +22,13 @@
 # Commitments (docs/design/nothing-stalls.md, part 1) change only through the keeper's ops, in a request:
 #   {"op": "commit", "item": "P33", "step": {"type": "gate-closed|owner-answer|outcome-recorded", "text": "...",
 #     "gate": "P12" (gate-closed: an open item), "question": "Q2" (owner-answer: required, never a K id)}, "due": "YYYY-MM-DD",
-#     "waits": "owner|assistant", "redates": "K3", "reason": "..." (a re-date only)}
+#     "waits": "owner|assistant", "redates": "K3", "reason": "..." (a re-date only),
+#     "outside": {"name": "...", "since": "YYYY-MM-DD", "senders": ["a@b.example", "@b.example"], "thread": "<mail thread id>"}}
+#     (outside: it waits on someone outside, asked on that day; waits assistant, outcome-recorded, due at most 14 days
+#     out in place of 7; a shared or free mail host only by exact address; thread optional)
+#   {"op": "reply", "item": "P33", "from": "a@b.example", "at": "<when it arrived, ISO with its zone>",
+#     "message": "<mail id>", "thread": "<mail thread id>"} (both optional): word from them, kept on the item's open
+#     waits and named by record.sh overdue. It keeps and releases nothing: his Done tap does.
 #   {"op": "keep", "item": "P33", "commitment": "K3", "evidence": {"type": "gate-closed"}
 #     | {"type": "owner-answer", "message": "<his answered ask's Discord id>"}
 #     | {"type": "owner-tap", "message": "<the ask, question K3, he tapped Done on>"}}
