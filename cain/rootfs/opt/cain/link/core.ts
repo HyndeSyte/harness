@@ -1129,9 +1129,8 @@ export const NO_REVIEW = "No outside review attached.";
 export function githubLine(f: Facts, checks: string): string {
   return `From GitHub: ${changes(f)}. ${checks}`;
 }
-// Under the review service's line on a Ship card: what the reviewers read. The service sends them the brief as Cain
-// wrote it. His rules put the change's diff in it, with what was left out named, but the service doesn't check that an
-// ordinary brief carries one, so the card claims only what is always true.
+// Under the review service's line on a Ship card: what the reviewers read. The service sends Cain's brief as it is and
+// doesn't check that it carries the diff (his rules say it does), so the card claims only what is always true.
 export const REVIEW_READ = "The reviewers read only the brief Cain sent them, not the whole code.";
 // Under it, when the review was of an earlier head and this one only adds main to it (0.19.6, merge.ts onlyMain).
 export const REVIEW_EARLIER = "The review was of an earlier head of this change, and this head only adds main to it.";
