@@ -51,3 +51,13 @@ def fields(want: dict, event: dict) -> dict:
 def said(want: dict) -> str:
     """"the place and the note"."""
     return " and ".join(w for k, w in (("location", "the place"), ("notes", "the note")) if k in want)
+
+
+def words(want: dict, copies: bool = False) -> str:
+    """", with the note", for a line that ends with its calendars, which stay last. A Family copy carries neither."""
+    return f", with {said(want)}{' on Gmail' if copies else ''}" if want else ""
+
+
+def unsaid(c: dict) -> dict:
+    """What a change gives that its line doesn't show yet: an add's place is on it."""
+    return {k: v for k, v in asked(c).items() if c.get("op") in OPS and (k == "notes" or c["op"] == "move")}

@@ -1877,6 +1877,7 @@ class CalendarChange:
                 if cal not in cals:
                     cals.append(cal)
         where = f", {' and '.join(cals)}" if cals else ""
+        where = event_text.words(event_text.unsaid(c), len(cals) > 1) + where
         name = first.name or _safe(str(c.get("title", "")))
         # Round 2: the length the events have now, when the set changes it, so the line shows both.
         was = next((part.length[0] for part in parts if part.length), None)
@@ -7371,11 +7372,10 @@ class CalendarChange:
         else:
             steps = [self._family_move(hit, start, end, want, still)]
         name = self._name(c["title"], hit)
-        will, done = self._move_words(name, hit, start, end, self._where(hit, bool(hit.copies)))
+        will, done = self._move_words(name, hit, start, end, event_text.words(want, bool(hit.copies))
+                                      + self._where(hit, bool(hit.copies)))
         if still:                            # only its notes or place: a Family copy carries neither
             will = done = f"Put {event_text.said(want)} on {name}, {self._at_words(start, end)}{self._where(hit)}"
-        elif want:
-            will, done = (f"{x}, with {event_text.said(want)}{' on Gmail' if hit.copies else ''}" for x in (will, done))
         targets = frozenset((f.calendar, f.series, f.instance) for f in [hit, *hit.copies])
         # Bound to the event the read found, by calendar and id, as a removal is (0.24.0, third
         # round), and read back at its new time before Done.
@@ -8097,9 +8097,7 @@ class CalendarChange:
                  "smoke_nonce": getattr(self, "_smoke_nonce", "")}
         step = (self._family_add if c["calendar"] == "family" else self._gmail_add)(c, key)
         text = f"{_safe(c['title'])}{self._new_words(c, start, end)}"
-        where = " (Family)" if c["calendar"] == "family" else " (Gmail)"
-        if event_text.asked(c).get("notes"):
-            where += ", with the note"
+        where = event_text.words(event_text.unsaid(c)) + (" (Family)" if c["calendar"] == "family" else " (Gmail)")
         c, written = orig, c
         expect = [{"kind": "there", "calendar": c["calendar"], "id": uid, "title": written["title"],
                    "start": _text(start), "end": _text(end), "repeats": bool(rule)}]
