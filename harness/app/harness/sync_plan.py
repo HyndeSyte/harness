@@ -90,12 +90,22 @@ MAX_PLACE = 300
 # word for a secret and a colon, all goes up to the next comma, dash or bracket, whatever it looks like; with no
 # colon, only when a number follows ("PIN 42", never "Code review"), or for a password whatever does.
 _SECRET = (r"(?:(?:gate|door|entry|access|alarm|garage|lockbox|security|booking|confirmation|wi-?fi)\s+){0,3}"
-           r"(?:(?P<key>pin|(?P<pass>pass(?:code|word|phrase))|pwd?|(?<!dress )code|combo|combination)|conf|confirmation|ref|reference)")
+           r"(?:(?P<key>pin|(?P<pass>pass(?:code|word|phrase))|pwd?|(?<!dress )codes?|combo|combination)|conf|confirmation|ref|reference)")
+# A lock, a way in or a login, whose word stays and whose number goes, whatever it turns out to be ("Gate: 1234"):
+# three digits or more, never a time or "Gate 12"; after a colon, anything with two digits. For a network, a pass or
+# a login, whatever word follows the colon goes, or one of letters and digits with no colon.
+_LOCK = (r"\b(?P<lock>(?P<net>wi-?fi|pass|log-?in)|(?:(?:lock|key|call)[ -]?box|key[ -]?(?:safe|pad|code)|(?:pad)?lock|gate|door"
+         r"|garage|entry|entrance|access|alarm|buzzer|buzz|intercom|locker|safe|key|otp|[2m]fa|ssn|social security)s?)"
+         r"(?:\s+(?:is|no|number|num)\b\.?)?")
 _KEPT_BACK = re.compile("|".join((
     rf"(?i:\b{_SECRET}(?:\b|(?=\d))(?:\s+(?:no|number|num|code)\b\.?)?"
     r"(?:\s*[:=#\uff1a][\s,:#]*|\s+is\s+|(?(key)[\s.\u2013\u2014-]*(?=[\w-]*\d)|(?!))"
     r"|(?(pass)\s+(?!(?:reset|change|manager|help)\b)(?=\w)|(?!)))"
     r"(?:(?!\s[-/]\s)[^,;|()\[\]\u2013\u2014])*)",
+    rf"(?i:{_LOCK}(?:[\s#*\u2013\u2014-]*\d(?:[.-]?\d){{2,9}}(?:\s(?:(?:and|or|&|/)\s)?\d{{2,6}})*[#*]?(?![\w:/]|[.-]\d|\s*[ap]\.?m\b)"
+    r"|\s*[:=\uff1a][\s#*]*(?!\d{1,2}(?::?\d\d)?\s*[ap]\.?m\b|\d+(?:st|nd|rd|th)\b)(?:(?(net)[^\s,;|()\[\]]+(?:\s*/\s*[^\s,;|()\[\]]+)*|(?!))"
+    r"|(?=[\w-]*\d[\w-]*\d)[\w-]{3,}(?:\s\d{2,4})*[#*]?(?![\w:]))"
+    r"|(?(net)\s+(?!\d+\s*[ap]m\b)(?=[\w-]*[a-z])(?=[\w-]*\d)[\w-]{4,}|(?!))))",
     r"(?i:\b[a-z][a-z0-9+.-]*://\S*|\bwww\.\S+|\btel:\S+|\S+@\S+|\b[\w.-]+\.(?:com|org|net|gov|edu|io|us|me|co)\b(?:/\S*)?)",
     r"(?<![\w-])\+?(?:1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?![\w-])|(?<![\w-])\d{3}[.-]\d{4}(?![\w-])",
     r"(?i:\b(?:pin|passcode|password|pw|code|conf|confirmation|booking|reservation|locator|ref|reference|acct|account"
@@ -255,7 +265,7 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
         title, place, private = _copy_words(src, role, fw.title, cfg.name)
         out.old_words[key] = fw.title
         out.wants[key] = Want(FAMILY, key, role, title, start, end, all_day, src.key, _day(fw.start, zone),
-                              location=place, private=private)
+                              location=place, private=private, free=False)
     return away
 
 
@@ -275,7 +285,11 @@ def _copy_words(src: Src, role: str, fixed: str, name: str) -> tuple[str, str, b
 
 def _shared(text: str) -> str:
     """Tidied, without what never goes to Family (_KEPT_BACK), nor the brackets, commas or dashes that held it."""
-    left = _EMPTIED.sub(" ", _KEPT_BACK.sub(" ", _tidy(text)))
+    text = _tidy(text)
+    if len(text) > 2 * MAX_PLACE:              # cut before it is searched: a long one took seconds
+        text = text[:2 * MAX_PLACE].rsplit(" ", 1)[0]
+    left = _EMPTIED.sub(" ", _KEPT_BACK.sub(lambda m: f"{m['lock'] or ''} ", text))
+    left = re.sub(r"\s+(?=[)\]])", "", left)
     left = re.sub(r"(\s[/|\u2013\u2014-])(?:\s+[/|\u2013\u2014-])+(?=\s)", r"\1", left)
     parts = (_ENDS.sub("", p).strip() for p in _tidy(left).split(","))
     return ", ".join(p for p in parts if p)

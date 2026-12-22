@@ -312,7 +312,9 @@ Rules:
   4. Then **adoption**: each old block (a `family_copies` or `family_gmail` row, verified against
      what's on the calendar) whose role, start, end and title equal a want becomes owned under that
      want's key. It is not rewritten. Old blocks that are not adopted and are in the old tables are
-     deleted by the new writer. Blocks in neither table are left alone and listed.
+     deleted by the new writer. Blocks in neither table are left alone and listed. An event someone typed on
+     Family (`hand=1`, a uid not ours) is matched by its Gmail event, not its title, and is never deleted here.
+     After that only a move of the Gmail event rewrites it, with its place, link and note kept.
   5. The fence moves on, mode `active`, and he gets one line.
 - **Automatic rollback, in the first 24 hours of active:** 3 or more failed or conflicting writes in
   an hour, or a write or switch-over health item past its due time. A read outage alone doesn't roll
