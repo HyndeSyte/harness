@@ -824,6 +824,21 @@ and each open change's round count.
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
 
+### What backups hold
+
+A backup carries all of `/data` except `config.yaml`'s `backup_exclude`. Left out, besides the Ship and
+deploy keys: what the App or a tool fetches or makes again by itself (the site feed's and the link's copies of
+the record and code, Codex's plugin downloads, Bun's and Claude Code's caches). The record, your answers, the
+sign-ins, Cain's memory, transcripts and work, and the site's and stall check's keys are all in it.
+
+Once a day `data-upkeep.ts` clears leftovers nothing else does: Bun's compiled copies and record request
+statuses over 30 days old (the record keeps every request), and Codex's half-made downloads over a day old.
+The feed keeps its newest 20 dry runs and the one you turned on. Claude Code clears its own transcripts
+after 30 days (`cleanupPeriodDays`).
+
+What is growing: the App log has one `[data]` line a day, about 15 minutes after a start and then daily, with
+the size of `/data`, its ten biggest folders and which grew most in about a week (folder names and sizes only).
+
 ### Your Claude sign-in across restarts (since 0.27.2)
 
 Cain's session keeps his sign-in in his own Claude Code folder, `/data/cain/.claude`
