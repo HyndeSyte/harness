@@ -549,7 +549,9 @@ class SyncEngine:
             if read_at is not None and row.written_at and datetime.fromisoformat(row.written_at) >= read_at:
                 # Written since this calendar was last read: the view can't show it yet, so it is as
                 # written (else a cycle before the next read would make it again, or "put back" a move).
-                out[rid] = Block(row.title, row.start, row.end, row.all_day, row.etag, wrote=row.written_hash)
+                seen = caldav_block(view[rid]) if cal == FAMILY and rid in view else None
+                out[rid] = Block(row.title, row.start, row.end, row.all_day, row.etag, wrote=row.written_hash,
+                                 typed=seen is not None and seen.typed)
                 continue
             raw = view.get(rid)
             if raw is None:
@@ -703,7 +705,8 @@ class SyncEngine:
     def _adoption(self, plan: Plan) -> tuple[list[OwnedRow], list[OwnedRow]]:
         """The old copiers' blocks, as their tables list them and a read still finds them: each that
         matches a want (same calendar, times and old words) becomes that want's, renamed in place later; each other
-        one comes off. Blocks in neither table (his own, a requested add) are never touched."""
+        one comes off. Blocks in neither table (his own, a requested add) are never touched. An event someone typed
+        that the old copier took over goes with its Gmail event whatever it is called, or is left alone."""
         views = self._views()
         etags = {cal: {rid: r.etag for rid, r in self.store.source(cal).items()} for cal in CALENDARS}
         owned = {r.ext_id for c in CALENDARS for r in self.store.owned_in(c, live_only=True).values()}
@@ -713,6 +716,12 @@ class SyncEngine:
             title = plan.old_words.get(k) or sync_plan.PLAIN_TITLES.get(w.role, w.title)
             by_shape.setdefault((w.cal, hash_of(title, w.start, w.end, w.all_day)), k)
         now = iso(self.ledger.now())
+        sources = self.last_sources
+        by_event = {family_copy._key(sources[w.source].occurrence()): k for k, w in free.items()
+                    if w.cal == FAMILY and w.source in sources}
+        typed = {caldav.href_path(r["href"]): by_event.get(r["key"]) for r in self.ledger.db.execute(
+            "SELECT key, href FROM family_copies WHERE state='live' AND hand=1")}
+        by_shape = {h: k for h, k in by_shape.items() if k not in typed.values()}
         adopted, legacy = [], []
         # The old copier records href "" for each copy it makes itself (hand=0): it put it at its uid's
         # href (put_copy). One it found on Family (hand=1) carries the href it was found at.
@@ -735,13 +744,13 @@ class SyncEngine:
             if block is None or block.cancelled:
                 continue
             h = block.words_hash()
-            key = by_shape.pop((cal, h), None)
+            key = typed[rid] if cal == FAMILY and rid in typed else by_shape.pop((cal, h), None)
             etag = block.etag or etags[cal].get(rid, "")
             if key is not None:
                 w = plan.wants[key]
                 adopted.append(OwnedRow(key, cal, rid, href if cal == FAMILY else "", etag, 0, w.role, block.title,
                                         w.start, w.end, w.all_day, w.source, w.day, LIVE, now, h))
-            else:
+            elif not block.typed:
                 legacy.append(OwnedRow(f"legacy|{cal}|{rid}", cal, rid, href if cal == FAMILY else "", etag, 0,
                                        "legacy", block.title, block.start, block.end, block.all_day, "", "",
                                        LIVE, now, h))
@@ -804,8 +813,8 @@ class SyncEngine:
                 block = actual.get(rid)
                 if writer is None:
                     continue
-                if block is None or not block.says(row.written_hash):
-                    self.store.mark_gone(row.key)       # gone already, or his edit: his now, never touched again
+                if block is None or block.typed or not block.says(row.written_hash):
+                    self.store.mark_gone(row.key)       # gone already, or typed or edited by hand: his, never touched again
                     continue
                 got = writer.apply(Op(DELETE, cal, row.key, None, row, block.etag or row.etag), fence)
                 if got.state == CONFLICT:

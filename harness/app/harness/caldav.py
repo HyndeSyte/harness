@@ -153,7 +153,7 @@ def build_copy_ics(uid: str, title: str, start, end, now: datetime) -> str:
 SYNC_KEY = "X-HARNESS-SYNC-KEY"
 
 
-def added_by_hand(ics: str) -> list[str]:
+def added_by_hand(ics: str, keep: tuple[str, ...] = ("DESCRIPTION", "COLOR", "VALARM")) -> list[str]:
     """The note, alerts and colour someone put on a copy (it is never written with one), as whole lines."""
     lines, names = _lines(ics)
     out, alarm, inside = [], False, False
@@ -161,7 +161,7 @@ def added_by_hand(ics: str) -> list[str]:
         upper = line.upper()
         inside = upper == "BEGIN:VEVENT" or inside and upper != "END:VEVENT"
         alarm = alarm or inside and upper == "BEGIN:VALARM"
-        if alarm or inside and name in ("DESCRIPTION", "COLOR"):
+        if (alarm and "VALARM" in keep) or (inside and not alarm and name in keep):
             out.append(line)
         alarm = alarm and upper != "END:VALARM"
     return out
@@ -179,7 +179,7 @@ def build_sync_ics(uid: str, key: str, title: str, start, end, now: datetime, pl
              "BEGIN:VEVENT", f"UID:{uid}",
              f"DTSTAMP:{now.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
              when("DTSTART", start), when("DTEND", end), f"SUMMARY:{_esc(title)}",
-             *([f"LOCATION:{_esc(place)}"] if place else []),
+             *([f"LOCATION:{_esc(place)}"] if place and "LOCATION" not in _lines("\n".join(kept))[1] else []),
              f"{MARKER}:1", f"{SYNC_KEY}:{_esc(key)}", *kept, "END:VEVENT", "END:VCALENDAR"]
     return "\r\n".join(_fold(x) for x in lines) + "\r\n"
 
