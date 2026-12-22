@@ -248,8 +248,8 @@ export function stateLine(b: Board, now?: Date): string {
   const unsure = unknown ? uncheckedLine(unknown) : null;
   // What stands still, and what can't be told beside it.
   const idle = still ? [stalledLine(still), unsure].filter(Boolean).join(" ") : null;
-  const known = (whole: string) =>
-    moving && !parked && !unwritten
+  const known = (whole: string | null) =>
+    moving && whole && !parked && !unwritten
       ? whole
       : moving
         ? `${cap(countWord(moving))} ${moving === 1 ? "is" : "are"} moving.`
@@ -261,10 +261,11 @@ export function stateLine(b: Board, now?: Date): string {
   // Nothing is in hand, and nothing is all clear, while a promise is past its date: that is said instead. With a
   // count this update couldn't make, the words don't vouch for more than they know.
   const broken = late ? `${cap(countWord(late))} ${late === 1 ? "promise is" : "promises are"} overdue.` : null;
-  const rest = (whole: string) => idle ?? unsure ?? known(broken ?? whole) ?? broken;
+  const cant = overdueKnown(b) && !overdueOf(b);
+  const rest = (whole: string) => idle ?? unsure ?? known(broken ?? (cant ? null : whole)) ?? broken;
   if (you === 0) {
     const tail = rest("Cain has it in hand.") ?? (fixes ? OWN_FIXES : null);
-    return dated(tail ? `Nothing needs you. ${tail}` : overdueKnown(b) && !overdueOf(b) ? "Nothing is open." : "All clear. Nothing is open.");
+    return dated(tail ? `Nothing needs you. ${tail}` : cant ? "Nothing is open." : "All clear. Nothing is open.");
   }
   // Many asks: the stalled count with the unknown one beside it, or the unknown one alone (Dec 20, second
   // review: it was dropped when nothing was known to stand still).
