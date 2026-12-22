@@ -94,8 +94,9 @@ specialist (the Harness add-on) does.
   or YYYY-MM-DD for all day); move has dates (the day it's on now) and its new start and end; remove has
   dates (YYYY-MM-DD, commas); add_series has start and end of its first day, days (MO,WE), every (1
   weekly, 2 every two weeks) and until; end_series has dates (the first day it no longer happens). An
-  add or a series also takes location and notes: what he wants written on the event itself, notes up to
-  1,000 characters and no links in either. Read
+  add, a series or a move also takes location and notes: what he wants written on the event itself, notes up to
+  1,000 characters and no links in either. On a move the notes go under the event's own and a location replaces the
+  one there; to change only those, build a move to the time the event is at now. Read
   his calendars first for anything you need (an event's length, its day), never ask him what you can
   read. Name each event as he did: the specialist finds it on both calendars, Family copies and its own
   blocks included.

@@ -14,7 +14,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import ical
+from . import event_text, ical
 from .scrub import OwnerRefusal
 
 _FOLD = 75
@@ -366,6 +366,27 @@ def texts(ics: str, key: str, tz: str) -> tuple[str, str]:
     lines = _unfold(ics)
     at = _block_of(lines, key, ZoneInfo(tz))
     return _value(lines, at, "LOCATION"), _value(lines, at, "DESCRIPTION")
+
+
+def with_texts(ics: str, key: str, want: dict, tz: str) -> str:
+    """The event holding these too (event_text.asked). The map pin a phone kept for an old place goes with it."""
+    lines, default = _check(ics), ZoneInfo(tz)
+    left = event_text.missing(want, *texts(ics, key, tz))
+    new = {"LOCATION": left.get("location"), "DESCRIPTION": left.get("notes")}
+    if new["LOCATION"]:
+        new["X-APPLE-STRUCTURED-LOCATION"] = ""
+    for name, text in new.items():
+        if text is None:
+            continue
+        at = _block_of(lines, key, default)
+        if name == "DESCRIPTION":
+            text = event_text.joined(_value(lines, at, name), text)
+        i = _find(lines, at, name)
+        if i is not None:
+            del lines[i]
+        if text:
+            lines.insert(at[0] + 1, f"{name}:{_esc(text)}")
+    return _join(lines)
 
 
 # -- something new ------------------------------------------------------------------------
