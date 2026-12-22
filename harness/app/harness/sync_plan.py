@@ -65,7 +65,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import family_copy
+from . import family_copy, ical
 from .family_gmail import SCHOOL_WEEKS, school_horizon
 from .drive import is_a_call, same_place
 from .sync_model import (ATTEND, CLS_ATTEND, CLS_KIDS, CLS_SCHOOL, CLS_UNKNOWN, COPY, DRIVE_BACK, DRIVE_THERE,
@@ -85,6 +85,25 @@ PLAIN_TITLES = {ATTEND: "Busy (family)", KIDS: "Busy (watching kids)", MAYBE: "M
                 SCHOOL_DROP: "Busy (school drop-off)", SCHOOL_PICK: "Busy (school pickup)"}
 _PT = re.compile(r"PT\b", re.ASCII)   # a title his work holds script widens by half an hour each side
 MAX_PLACE = 300
+# What a title or a place never takes to Family: a link, an address to write to, a phone number, a long number,
+# and a code, by the word before it or by its look (six or more capitals and digits, as a booking's has). After a
+# word for a secret and a colon, all goes up to the next comma, dash or bracket, whatever it looks like; with no
+# colon, only when a number follows ("PIN 42", never "Code review"), or for a password whatever does.
+_SECRET = (r"(?:(?:gate|door|entry|access|alarm|garage|lockbox|security|booking|confirmation|wi-?fi)\s+){0,3}"
+           r"(?:(?P<key>pin|(?P<pass>pass(?:code|word|phrase))|pwd?|(?<!dress )code|combo|combination)|conf|confirmation|ref|reference)")
+_KEPT_BACK = re.compile("|".join((
+    rf"(?i:\b{_SECRET}(?:\b|(?=\d))(?:\s+(?:no|number|num|code)\b\.?)?"
+    r"(?:\s*[:=#\uff1a][\s,:#]*|\s+is\s+|(?(key)[\s.\u2013\u2014-]*(?=[\w-]*\d)|(?!))"
+    r"|(?(pass)\s+(?!(?:reset|change|manager|help)\b)(?=\w)|(?!)))"
+    r"(?:(?!\s[-/]\s)[^,;|()\[\]\u2013\u2014])*)",
+    r"(?i:\b[a-z][a-z0-9+.-]*://\S*|\bwww\.\S+|\btel:\S+|\S+@\S+|\b[\w.-]+\.(?:com|org|net|gov|edu|io|us|me|co)\b(?:/\S*)?)",
+    r"(?<![\w-])\+?(?:1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?![\w-])|(?<![\w-])\d{3}[.-]\d{4}(?![\w-])",
+    r"(?i:\b(?:pin|passcode|password|pw|code|conf|confirmation|booking|reservation|locator|ref|reference|acct|account"
+    r"|order|ticket|(?:meeting|member|webinar|patient) id)\b)(?:[:#][\s,]*|[\s.]|(?i:no|number|num|code|ref|id|is)\b)*"
+    r"(?:(?=[\w-]*\d)[\w-]{3,}(?:[ .]\d{3,})*|[A-Z]{5,8}\b)",
+    r"(?<![\w-])#?(?:\d{7,}|\d(?:[\s.]?\d){9,}|(?=\w*\d)(?=\w*[A-Z])[A-Z0-9]{6,})(?![\w-])")))
+_EMPTIED = re.compile(r"[(\[][\s,;:.#-]*[)\]]")
+_ENDS = re.compile(r"^[\s:;|#/\u2013\u2014-]+(?!\d)|[\s:;|#/\u2013\u2014-]+$")
 
 _GOING = frozenset({"", "ACCEPTED", "TENTATIVE"})       # his answer, for a drive: his own, or he said yes
 _NOT_GOING = frozenset({"DECLINED", "NEEDS-ACTION"})    # never copied
@@ -211,7 +230,11 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
     sources = [s for s in personal if not s.ours and not s.cancelled and not s.transparent
                and s.partstat.upper() not in _NOT_GOING]
     by_copy = {family_copy._key(s.occurrence()): s for s in sources}
-    planned = family_copy.plan([s.occurrence() for s in sources], cfg.name or "x", cfg.tz)
+    # A flight he marked private is left out of its trip's words. One Google found in his mail stays: Google marks
+    # every one of those private by itself, so that isn't his word, and the family needs the trip.
+    said = [o for s in sources for o in (s.occurrence(),) if not (
+        s.marked and not s.mail and family_copy._is_flight(o))]
+    planned = family_copy.plan(said, cfg.name or "x", cfg.tz)
     away: set[date] = set()
     for copy_key in sorted(planned):
         fw = planned[copy_key]
@@ -229,9 +252,33 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
             continue                # inside a trip: followed if already there, never added
         all_day = not isinstance(fw.start, datetime)
         start, end = (fw.start, fw.end) if all_day else (_utc(fw.start, zone), _utc(fw.end, zone))
-        out.wants[key] = Want(FAMILY, key, role, fw.title, start, end, all_day, src.key,
-                              _day(fw.start, zone))
+        title, place, private = _copy_words(src, role, fw.title, cfg.name)
+        out.old_words[key] = fw.title
+        out.wants[key] = Want(FAMILY, key, role, title, start, end, all_day, src.key, _day(fw.start, zone),
+                              location=place, private=private)
     return away
+
+
+def _copy_words(src: Src, role: str, fixed: str, name: str) -> tuple[str, str, bool]:
+    """(title, place, shows no name) of his event's copy on Family (the owner's decision of Dec 2). One he marked
+    private says only whose it is. A trip keeps its own words, and so does one found in his mail, whose title is the
+    sender's: Google marks those private by itself, so a mark on a trip from his mail isn't his."""
+    if src.marked and not (src.mail and role == TRIP):
+        return f"{name} busy", "", True
+    whole = src.title if len(src.title) < ical.MAX_SUMMARY else src.title.rsplit(" ", 1)[0]    # cut in a word
+    said = "" if src.mail or role == TRIP else _shared(whole)
+    if said in ("", "(no title)"):
+        return fixed, "", True
+    known = set(re.findall(r"\w+", name.casefold())) <= set(re.findall(r"\w+", said.casefold()))
+    return said if known else f"{name} - {said}", _place(src, _shared), False
+
+
+def _shared(text: str) -> str:
+    """Tidied, without what never goes to Family (_KEPT_BACK), nor the brackets, commas or dashes that held it."""
+    left = _EMPTIED.sub(" ", _KEPT_BACK.sub(" ", _tidy(text)))
+    left = re.sub(r"(\s[/|\u2013\u2014-])(?:\s+[/|\u2013\u2014-])+(?=\s)", r"\1", left)
+    parts = (_ENDS.sub("", p).strip() for p in _tidy(left).split(","))
+    return ", ".join(p for p in parts if p)
 
 
 # -- rules 2, 3 and 7: blocks for Family events --------------------------------------------------
@@ -261,6 +308,12 @@ def _tidy(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", "".join(seen)).split())
 
 
+def _place(src: Src, clean: Callable[[str], str] = _tidy) -> str:
+    """Its place on one line."""
+    lines = (x.strip(" ,") for x in src.location.splitlines())
+    return clean(", ".join(x for x in lines if x))[:MAX_PLACE].strip()
+
+
 def _block(out: Plan, src: Src, role: str, leg: str, start: datetime, end: datetime, day: str) -> None:
     """A block on Gmail named for this event, with its place when it is over the event itself. A private event's
     says only what it always did, and is marked private."""
@@ -271,10 +324,8 @@ def _block(out: Plan, src: Src, role: str, leg: str, start: datetime, end: datet
     title = TITLES[role].format(name)
     if _PT.match(title):
         title = "Family: " + title         # its drives have blocks of their own: never widened on top of them
-    lines = [x.strip(" ,") for x in src.location.splitlines()] if role in FOR_EVENT else []
-    place = _tidy(", ".join(x for x in lines if x))[:MAX_PLACE].strip()
     out.wants[key] = Want(PERSONAL, key, role, title, start, end, False, src.key, day,
-                          location=place, private=False, free=free)
+                          location=_place(src) if role in FOR_EVENT else "", private=False, free=free)
 
 
 def _work_overlap(src: Src, cfg: Cfg, zone: ZoneInfo) -> tuple[datetime, datetime] | None:

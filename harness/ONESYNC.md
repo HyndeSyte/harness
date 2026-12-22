@@ -145,6 +145,7 @@ Classes for Family events: `kids` (her own appointment, or anything judged as hi
 Rules:
 1. **Copies to Family:** `family_copy.plan(personal occurrences, name, tz)` decides which events are
    copied, their titles, trips and quiet days. Each becomes a `Want(cal=FAMILY, role=copy or trip)`.
+   A copy's name and place are rule 12's; `plan`'s title for it is only how the old copier's is known.
    Its key is the copy key plus the source key. A Personal source that is transparent, cancelled,
    declined or not answered (partstat `NEEDS-ACTION`) is dropped before plan().
 2. **Kids blocks on Personal:** a timed, opaque, not-cancelled Family event classed `kids` that
@@ -219,6 +220,11 @@ Rules:
    (`TITLES`), and one over a Family event carries its place. The old words above (`PLAIN_TITLES`) are what an
    event marked private, one from his mail or one with no name still gives, with no place and visibility
    private. Free or busy is the block's own field (`Want.free`), never read from its title.
+12. **Copies' names** (`sync_plan._copy_words`; the same decision): a copy on Family is his name and the event's own
+   title ("Name - Dentist"), with its place. One he marked private is "Name busy" with no place. A trip keeps the
+   words `family_copy.plan` gives it, less any flight he marked private, and so does an event Google found in his
+   mail, whose title is the sender's. No note, guest or alert is ever read for a copy, and `_KEPT_BACK` takes links,
+   email addresses, phone numbers and codes out of a title or a place.
 
 ## Store (`sync_store.py`): tables added to `ledger.SCHEMA` with `CREATE TABLE IF NOT EXISTS`
 
@@ -244,7 +250,11 @@ Rules:
     read: update back to the want. The owner decided that derived blocks are owned.
     An update is a PATCH: his note, colour or alert on a block stays. A change of name or look alone goes
     ten a cycle, soonest first (`paced`); a move never waits, nor does one that hides a name.
-    An old-worded block he set a place, a privacy or a shown-as on is left until its event moves.
+    An old-worded block on Gmail he set a place, a privacy or a shown-as on is left until its event moves.
+    A copy on Family always follows its event; a new name keeps a note, an alert or a colour someone put on it.
+    A name or look the calendar keeps in words of its own is sent twice, then not again until the night's full read.
+    What hides a private event (`Op.hides`) goes before every other write, on Family first, and is never held by that
+    or by the ten a cycle.
     Adoption matches the old words, and the block is then renamed where it is.
   - An owned row with no want: delete, but only if its source is proven gone or its want has a
     rule reason (the source moved out of class, an exception, or past). The engine passes `proof`.
@@ -255,8 +265,7 @@ Rules:
   - Google: `"hs" + sha256(f"onesync:{key}:{gen}")[:32]`, a fixed id, so a create is idempotent.
     Extended property private `harness=onesync`, `sync_key=<key>`.
   - CalDAV: UID `"hs-" + sha256(f"onesync:{key}")[:32]`, href `<collection>/<uid>.ics`, with
-    `X-HARNESS-OWNED:1` and `X-HARNESS-SYNC-KEY:<key>`. The text is built by `caldav.build_copy_ics`
-    or a sibling.
+    `X-HARNESS-OWNED:1` and `X-HARNESS-SYNC-KEY:<key>`. The text is built by `caldav.build_sync_ics`.
 - **Every write goes through the journal:**
   - The row (planned, with the exact id and gen) is committed before the request.
   - Then sent, then confirmed (2xx), then readback (a GET shows what we sent).

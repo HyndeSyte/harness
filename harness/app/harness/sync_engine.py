@@ -24,8 +24,8 @@ from .drive import HOME, LATER, NO_ADDRESS, FAILED, is_online
 from .ledger import Ledger, iso
 from .sync_model import CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, Issue, Plan, Want
 from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, ROLLED_BACK, SHADOW, SyncStore
-from .sync_write import (CONFLICT, CREATE, DELETE, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter, Op,
-                         caldav_block, google_block, hash_of, paced, reconcile)
+from .sync_write import (CONFLICT, CREATE, DELETE, DIFFERS, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter,
+                         Op, caldav_block, google_block, hash_of, looks_only, paced, reconcile, want_hash)
 
 log = logging.getLogger("harness.sync")
 
@@ -35,7 +35,8 @@ FAMILY_EVERY = timedelta(minutes=2)
 FAMILY_EVERY_NIGHT = timedelta(minutes=10)
 NIGHT = (time(22, 0), time(6, 0))
 FULL_AT = time(3, 0)                   # the nightly full read of both
-RENAMES = 10                           # blocks given a new name or look alone in one cycle (sync_write.paced)
+RENAMES = 10                           # blocks on one calendar given a new name or look alone in one cycle (paced)
+RENAME_TRIES = 2                       # then one that doesn't read back as sent waits for the night's full read
 PLAN_EVERY = timedelta(minutes=15)     # a plan at least this often, even with nothing read changing
 BACK = timedelta(days=1)
 AHEAD = timedelta(days=family_copy.AHEAD_DAYS)
@@ -92,6 +93,7 @@ class SyncEngine:
         self.last_plan: Plan | None = None
         self.last_sources: dict[str, object] = {}
         self._read_at: dict[str, datetime] = {}     # when each calendar was last read whole and clean
+        self._odd: dict[str, tuple[str, int]] = {}  # block key -> (what was sent, times it read back different)
         self._failed: set[str] = set()              # calendars whose last read failed: nothing comes off there
         self._unread_said: frozenset = frozenset()  # (cal, resource, reason) last logged as unreadable
         self._blind_said: frozenset = frozenset()   # (cal, resource) unreadable and tied to no uid, last logged
@@ -236,6 +238,7 @@ class SyncEngine:
                 got = sync_read.read_family(self.client, cursor, full=full)
             changed = self._take(cal, got, now) or changed
         if nightly:
+            self._odd.clear()
             with self.ledger.tx() as db:
                 self.ledger.set_meta(NIGHTLY, now.astimezone(ZoneInfo(self.tz)).date().isoformat(), db)
         return changed
@@ -438,7 +441,7 @@ class SyncEngine:
         etags = {cal: {rid: r.etag for rid, r in self.store.source(cal).items()} for cal in CALENDARS}
         report: dict = {"at": iso(now), "ops": {}, "wants": len(plan.wants)}
         writers = self._writers()
-        failures = 0
+        failures, todo = 0, []
         for cal in CALENDARS:
             wants = {k: w for k, w in plan.wants.items() if w.cal == cal}
             owned = self.store.owned_in(cal)
@@ -461,18 +464,24 @@ class SyncEngine:
                 # old one it can't take off), as for an incomplete read.
                 ops = [o for o in ops if o.kind not in (CREATE, RECREATE, UPDATE, DELETE)]
             ops = self._guard_deletes(cal, ops, owned, now)
-            if cal == PERSONAL:
-                ops = paced(ops, RENAMES)
-            writer = writers.get(cal)
+            todo += paced([o for o in ops if not self._kept_odd(o)], RENAMES)
+        # What hides a private event goes before every other write, on Family first: writes can stall.
+        todo.sort(key=lambda o: (not o.hides, o.hides and o.cal != FAMILY))
+        for op in todo:
+            writer = writers.get(op.cal)
             if writer is None:
                 continue
-            for op in ops:
-                got = writer.apply(op, fence)
-                if got.state in ("failed", "conflict", "unknown"):
-                    failures += 1
-                    log.warning("sync: %s %s on %s: %s", op.kind, op.want.role if op.want else "", cal, got.why)
-                if op.kind in (CREATE, RECREATE, UPDATE, DELETE):
-                    self.ledger.event("sync_write", {"cal": cal, "op": op.kind, "state": got.state})
+            got = writer.apply(op, fence)
+            if got.why == DIFFERS:
+                said = want_hash(op.want)
+                self._odd[op.key] = (said, 1 + (self._odd[op.key][1] if self._odd.get(op.key, ("",))[0] == said else 0))
+            elif got.state == "readback":
+                self._odd.pop(op.key, None)         # it reads back right: an old failure stops nothing later
+            if got.state in ("failed", "conflict", "unknown"):
+                failures += 1
+                log.warning("sync: %s %s on %s: %s", op.kind, op.want.role if op.want else "", op.cal, got.why)
+            if op.kind in (CREATE, RECREATE, UPDATE, DELETE):
+                self.ledger.event("sync_write", {"cal": op.cal, "op": op.kind, "state": got.state})
         if failures:
             self._raise_once(Issue("write|any", "write", "Calendar sync couldn't make some changes; "
                                     "it keeps trying.", now + WRITE_DUE))
@@ -487,6 +496,12 @@ class SyncEngine:
             self.ledger.set_meta(LAST_PLAN, json.dumps({"at": iso(now), "hash": digest, "same": same}), db)
             if mode == SHADOW:
                 self.ledger.set_meta(SHADOW_REPORT, json.dumps(report, sort_keys=True), db)
+
+    def _kept_odd(self, op: Op) -> bool:
+        """A new name or look alone that the calendar keeps in words of its own: not sent every cycle for ever. One
+        that hides a private event is, until nothing of it shows."""
+        said, tries = self._odd.get(op.key, ("", 0))
+        return op.kind == UPDATE and not op.hides and tries >= RENAME_TRIES and looks_only(op.row, op.want) and said == want_hash(op.want)
 
     def _actual(self, cal: str, view: dict[str, str], etags: dict[str, str],
                 owned: dict[str, OwnedRow]) -> dict[str, Block]:
@@ -661,7 +676,7 @@ class SyncEngine:
         free = {k: w for k, w in plan.wants.items() if self.store.owned(k) is None or not self.store.owned(k).live}
         by_shape: dict[tuple, str] = {}
         for k, w in free.items():
-            title = sync_plan.PLAIN_TITLES.get(w.role, w.title)
+            title = plan.old_words.get(k) or sync_plan.PLAIN_TITLES.get(w.role, w.title)
             by_shape.setdefault((w.cal, hash_of(title, w.start, w.end, w.all_day)), k)
         now = iso(self.ledger.now())
         adopted, legacy = [], []

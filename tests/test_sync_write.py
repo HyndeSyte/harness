@@ -161,9 +161,9 @@ def test_reconcile_puts_a_hand_edited_block_back_guarded_by_the_version_read():
     row = owned_for(w, "hs1", '"1"')
     edited = Block("Lunch", w.start, w.end, False, '"7"')
     assert reconcile(PERSONAL, {w.key: w}, {w.key: row}, {"hs1": edited}, NO) == [
-        Op(UPDATE, PERSONAL, w.key, w, row, '"7"')]
+        Op(UPDATE, PERSONAL, w.key, w, row, '"7"', hides=True)]
     moved = want(start=T + timedelta(hours=1))           # the want moved on: back to it, with the version written
-    assert reconcile(PERSONAL, {w.key: moved}, {w.key: row}, {}, NO) == [Op(UPDATE, PERSONAL, w.key, moved, row, '"1"')]
+    assert reconcile(PERSONAL, {w.key: moved}, {w.key: row}, {}, NO) == [Op(UPDATE, PERSONAL, w.key, moved, row, '"1"', hides=True)]
 
 
 def test_reconcile_personal_block_deleted_by_hand_is_an_exception_not_a_write():
@@ -377,7 +377,7 @@ def test_caldav_create_is_if_none_match_and_marked(c):
     assert "DESCRIPTION" not in p and "LOCATION" not in p
     row = c.store.owned(w.key)
     assert row.ext_id == row.href == FAMILY_URL + caldav_uid(w.key) + ".ics" and row.etag == etag
-    assert caldav_block(ics, etag) == Block(w.title, w.start, w.end, False, etag)
+    assert caldav_block(ics, etag) == Block(w.title, w.start, w.end, False, etag, free=False)
 
 
 def test_caldav_trip_copy_is_whole_days(c):
