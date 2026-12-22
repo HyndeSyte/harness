@@ -2,10 +2,11 @@
 // diff (commit messages, ref names, tags, a pull request's text). Invented terms only.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { TermsUnreadable, privacyCheck } from "../rootfs/opt/cain/review/core.ts";
-import { PRIVATE_REMOTE_DEFAULT, checkPublicText, destinationReadable, isPrivateRemote, pushRecords, remoteId, shown, signatureHint, tagMessage } from "../tools/public-text-check.ts";
+import { CAPS, PRIVATE_REMOTE_DEFAULT, type PublicText, checkPublicText, destinationReadable, isPrivateRemote, pushRecords, remoteId, shown, signatureHint, tagMessage } from "../tools/public-text-check.ts";
 import { cleanEnv, sh } from "./rig.ts";
 
 const TOOLS = resolve(import.meta.dir, "../tools");
@@ -530,18 +531,100 @@ describe("golden: the review of 288, the decoder keeps what the old one read and
 
   test("5. the tag-again hint is only for a hit that is in the decoded block alone; a term in a Comment header gets none", () => {
     const real = pgpSig().replace("-----\n\n", "-----\nVersion: GnuPG v2\nComment: for Acme Corp\n\n");
-    const found = checkPublicText(tagMessage(`Rel\n${real}`, "tag 0a1b2c3") as { what: string; text: string }[], TERMS);
+    const parts = tagMessage(`Rel\n${real}`, "tag 0a1b2c3") as PublicText[], found = checkPublicText(parts, TERMS);
     expect(found).toContain("tag 0a1b2c3, its message: private term on line 2 of the list");
     expect(found.join()).not.toContain("its signature block as written");
     expect(signatureHint(found)).toBe(false);
+    expect(signatureHint(found, parts, TERMS)).toBe(false);
     expect(signatureHint(["tag 0a1b2c3, its signature block decoded: private term on line 2 of the list"])).toBe(true);
     expect(signatureHint(["tag 0a1b2c3, its message: a phone number", "tag 0a1b2c3, its signature block's fields (1): private term on line 2 of the list"])).toBe(true);
-    const h = hookRig();
-    const head = h.git("rev-parse", "HEAD");
-    h.git("update-ref", "refs/tags/v1", sh(["git", "mktag"], h.work, { input: `object ${head}\ntype commit\ntag v1\ntagger Builder <b@users.noreply.github.com> 1766000000 +0000\n\nRel\n${real}` }));
+    // Through the hook: the tag's block carries the Comment armor header; a term only in what a block decodes to gets the hint.
+    const h = hookRig(), tagged = (name: string, message: string) => h.git("tag", "-a", "--cleanup=verbatim", name, "-m", message);
+    tagged("v1", `Rel\n${pgpSig().replace("-----\n\n", "-----\nVersion: GnuPG v2\nComment: for Acme Corp\n\n")}`);
+    expect(h.git("cat-file", "tag", "v1")).toContain("\nComment: for Acme Corp\n");
     const p = h.push("origin", "refs/tags/v1");
     refused(p);
     expect(p.err).not.toContain("tag again");
+    tagged("v2", `Rel\n${sshSig("for Acme Corp", "")}`);
+    const q = h.push("origin", "refs/tags/v2");
+    refused(q, "its signature block decoded: private term on line 2 of the list");
+    expect(q.err).not.toContain("its message:");
+    expect(q.err).toContain("tag again");
     h.done();
   }, 60_000);
+});
+
+// The second outside review of pull request 288: 1, 2, 3 and 5 fail without their fix, 4 measures real signatures, and
+// the last documents a known limit.
+describe("golden: the second review of 288, each block is read on its own, a field with a control byte whole, real signatures fit", () => {
+  const notation = (name: string, value: string) => Buffer.concat([Buffer.from([0x80, 0, 0, 0, 0, name.length, value.length >> 8, value.length & 255]), Buffer.from(name + value)]);
+  // A subpacket in OpenPGP's own two-byte length, for one over 191 bytes.
+  const wideSub = (type: number, d: Buffer) => { const n = d.length + 1 - 192; return Buffer.concat([Buffer.from([192 + (n >> 8), n & 255, type]), d]); };
+  test("1. each block's lines are joined on their own: an unpadded A ending one block doesn't shift the next", () => {
+    expect(signedWith(`${armor("SSH", "QUJD\nA")}${armor("SSH", "WmFy\ndm8=")}`, "Zarvo\n")).toEqual([term(1)]);
+  });
+
+  test("2. each block is joined as written too: a line with an inner space doesn't shift the payload after it", () => {
+    expect(signedWith(armor("SSH", "A A\nWmFy\ndm8="), "Zarvo\n")).toEqual([term(1)]);
+  });
+
+  test("3. a field with a control byte is read whole at any length: a long SSH reserved field, a long notation value", () => {
+    const value = "Acme\tCorp".padEnd(1100);
+    const sigs = [sshSig("git", value), pgpSig([CREATED, wideSub(20, notation("note", value))])];
+    for (const list of ["re:\\bAcme\\sCorp\\b\n", "Acme Corp\n"]) for (const sig of sigs) expect(signedWith(sig, list)).toEqual([term(1)]);
+    // A shorter frame (the letter before the term, as a length) reaches the term too; the fix is the field read whole.
+    for (const sig of sigs) expect((tagMessage(`Rel\n${sig}`) as PublicText[]).some((p) => /fields/.test(p.what) && p.text.split("\n|\n").includes(value))).toBe(true);
+  });
+
+  test("4. real signatures fit: an RSA-4096 and an Ed25519 PGP tag signature and an Ed25519 SSH one, with half the work to spare", () => {
+    const root = mkdtempSync(join(tmpdir(), "real-sig-")), home = join(root, "gnupg"), env = cleanEnv({ GNUPGHOME: home });
+    const run = (cmd: string[], cwd = root) => spawnSync(cmd[0], cmd.slice(1), { cwd, env, encoding: "utf8", timeout: 300_000 });
+    sh(["git", "init", "--quiet", "-b", "main", join(root, "r")], root);
+    const r = join(root, "r"), git = (...a: string[]) => run(["git", "-c", "user.name=Builder", "-c", "user.email=b@users.noreply.github.com", ...a], r);
+    git("commit", "--quiet", "--allow-empty", "-m", "base");
+    const tags: [string, string[]][] = [];
+    if (run(["gpg", "--version"]).status !== 0) console.log("skipped the PGP signatures: gpg isn't installed");
+    else {
+      run(["mkdir", "-m", "700", home]);
+      for (const [algo, uid] of [["rsa4096", "Rsa Signer <rsa@users.noreply.github.com>"], ["ed25519", "Ed Signer <ed@users.noreply.github.com>"]]) {
+        expect(run(["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-gen-key", uid, algo, "sign", "never"]).status).toBe(0);
+        // By fingerprint: named by its email, gpg adds a Signer's UID subpacket, which is a known false positive (a frame
+        // cuts the address short, read as an email address) left for later.
+        const fpr = /^fpr:+([0-9A-F]+):/m.exec(run(["gpg", "--with-colons", "--list-keys", uid]).stdout)![1];
+        tags.push([`PGP ${algo}`, ["-c", "gpg.format=openpgp", "-c", `user.signingkey=${fpr}`]]);
+      }
+    }
+    if (run(["ssh-keygen", "-?"]).error) console.log("skipped the SSH signature: ssh-keygen isn't installed");
+    else {
+      expect(run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", join(root, "id")]).status).toBe(0);
+      tags.push(["SSH ed25519", ["-c", "gpg.format=ssh", "-c", `user.signingkey=${join(root, "id")}`]]);
+    }
+    for (const [n, [name, how]] of tags.entries()) {
+      expect(git(...how, "tag", "-s", "-m", "A plain release", `t${n}`).status).toBe(0);
+      const body = git("cat-file", "tag", `t${n}`).stdout.replace(/^[^]*?\n\n/, "");
+      expect(body).toContain(`-----BEGIN ${name.slice(0, 3)} SIGNATURE-----`);
+      const used = { work: 0, size: 0 }, parts = tagMessage(body, "tag 0a1b2c3", used);
+      expect(Array.isArray(parts)).toBe(true);
+      expect(used.work).toBeLessThan(CAPS.work / 2);
+      expect(used.size).toBeLessThan(CAPS.size);
+      expect(checkPublicText(parts as PublicText[], TERMS)).toEqual([]);
+      console.log(`${name}: work ${used.work} of ${CAPS.work}, size ${used.size} of ${CAPS.size}`);
+    }
+    rmSync(root, { recursive: true, force: true });
+  }, 600_000);
+
+  test("5. the hint's plain text is the message with its blocks' base64 lines blanked: a term only in the base64 gets it", () => {
+    const parts = tagMessage(`Rel\n${armor("SSH", "QUJD+Zarvo+QUJD")}`, "tag 0a1b2c3") as PublicText[], found = checkPublicText(parts, "Zarvo\n");
+    expect(found).toEqual(["tag 0a1b2c3, its message: private term on line 1 of the list"]);
+    expect(signatureHint(found, parts, "Zarvo\n")).toBe(true);
+    // The same term outside the block, or in an armor header, is plain text: no hint.
+    for (const m of [`Rel for Zarvo\n${armor("SSH", "QUJD+Zarvo+QUJD")}`, `Rel\n${armor("PGP", "Comment: Zarvo\n\nQUJD+Zarvo+QUJD")}`]) {
+      const p = tagMessage(m, "tag 0a1b2c3") as PublicText[];
+      expect(signatureHint(checkPublicText(p, "Zarvo\n"), p, "Zarvo\n")).toBe(false);
+    }
+  });
+
+  test("known limit: a stray base64 letter at the start of a payload line shifts its decoding, so the term isn't caught", () => {
+    expect(signedWith(armor("SSH", "AWmFydm8="), "Zarvo\n")).toEqual([]);
+  });
 });

@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { LIMITS, TermsUnreadable, loadTerms, normalizeText, privacyCheck, type TermsText } from "../rootfs/opt/cain/review/core.ts";
 
-export type PublicText = { what: string; text: string };
+export type PublicText = { what: string; text: string; plain?: string };   // plain: a signed tag's message, base64 lines out
 
 // A no-reply address ends where it ends: <name>@users.noreply.github.com.<more> isn't one.
 const NOREPLY = /(?<![A-Z0-9._%+-])(?:noreply@[A-Z0-9.-]+\.[A-Z]{2,}|[A-Z0-9._%+-]+@users\.noreply\.github\.com)(?![A-Z0-9-]|\.[A-Z0-9])/gi;
@@ -116,27 +116,33 @@ export function readTerms(file: string): TermsText {
 
 // A tag's message as it is checked: the whole message as plain text, always, so a block that looks like a signature is
 // never left off (its shape proves nothing: made-up bytes can fill every field of a well-formed one). Beside it, the
-// base64 in each such block is decoded three ways, with spaces and tabs inside a line taken out first: the base64-looking
-// lines joined into one stream, each line on its own, and each line's pieces between characters base64 doesn't use. Each
-// run of bytes is read as UTF-8 as it is, again with bytes that aren't text as line breaks, and again as every string a
-// length could frame (framed). That is all this reads; a block too big to read so within the caps is an error, never skipped.
+// base64 in each such block is decoded three ways: the block's base64 lines joined into one stream (once the lines as
+// written, once with spaces and tabs inside a line taken out), each line on its own, and each line's pieces between
+// characters base64 doesn't use. Known limit: a stray base64 letter at the start of a payload line shifts that line's
+// decoding, since only characters outside the alphabet are taken out. Each run of bytes is read as UTF-8 as it is, again
+// with bytes that aren't text as line breaks, and again as every string a length could frame (framed). That is all this reads; a block too big to read so within the caps is an error, never skipped.
 // A real signature's random bytes can match a short term by chance. Tagging again gives a new signature but the same
 // public key, so a match inside the key comes back every time: SIGNATURE_MATCH says what to do (signatureHint).
 const BLOCK = /^[ \t]*-----BEGIN [^]*?(?=[\r\n][ \t]*-----(?:BEGIN|END) |(?![^]))/gm;
 const readable = (b: Buffer) => b.toString("utf8").replace(/[\p{Cc}\uFFFD]+/gu, "\n");
-export const SIGNATURE_MATCH = "A match only in what a signature block decodes to can be chance in its random bytes: tag again. If the same line comes back, it is in the public key or in text the signer set: use another key, take that text out, or don't sign the tag.";
-export function tagMessage(message: string, id = "the tag"): PublicText[] | { error: string } {
+export const SIGNATURE_MATCH = "A match only in a signature block's base64 or what it decodes to can be chance in its random bytes: tag again. If the same line comes back, it is in the public key or in text the signer set: use another key, take that text out, or don't sign the tag.";
+const B64 = /^[A-Za-z0-9+\/=_-]+$/;   // the url-safe alphabet too
+export function tagMessage(message: string, id = "the tag", used?: { work: number; size: number }): PublicText[] | { error: string } {
   const blocks = [...message.matchAll(BLOCK)].map((m) => m[0]);
   const tooBig = { error: `${id}: its message holds a signature block too big to check; sign it with a plain signature, or not at all` };
   if (blocks.reduce((n, x) => n + x.length, 0) > LIMITS.body) return tooBig;
-  const lines = blocks.flatMap((x) => x.split(/[\r\n]+/).slice(1).map((l) => l.trim().replace(/[ \t]+/g, "")));
-  const pieces = new Set([...lines.filter((l) => /^[A-Za-z0-9+\/=_-]+$/.test(l)).join("").split(/=+/),   // the url-safe alphabet too
-    ...lines.flatMap((l) => [...l.split(/=+/).map((p) => p.replace(/[^A-Za-z0-9+\/_-]+/g, "")), ...(l.match(/[A-Za-z0-9+\/_-]+/g) ?? [])])]);
+  const pieces = new Set<string>();
+  for (const x of blocks) {   // each block joined on its own, its lines as written and without inner spaces and tabs
+    const written = x.split(/[\r\n]+/).slice(1).map((l) => l.trim()), lines = written.map((l) => l.replace(/[ \t]+/g, ""));
+    for (const ls of [written, lines]) for (const p of ls.filter((l) => B64.test(l)).join("").split(/=+/)) pieces.add(p);
+    for (const l of lines) for (const p of [...l.split(/=+/).map((p) => p.replace(/[^A-Za-z0-9+\/_-]+/g, "")), ...(l.match(/[A-Za-z0-9+\/_-]+/g) ?? [])]) pieces.add(p);
+  }
   const runs = [...pieces].filter(Boolean).map((r) => Buffer.from(r, "base64"));
-  const strings = framed(runs);
+  const strings = framed(runs, used);
   if (!strings) return tooBig;
   // Each text gets its own name (pushTexts takes a name once), in texts short enough to be checked.
   const texts = [message], names = ["its message"];
+  const plain = message.replace(BLOCK, (x) => x.replace(/^[ \t]*[A-Za-z0-9+\/=_-]+[ \t]*$/gm, ""));
   const pack = (all: string[], name: string, sep: string, numbered: boolean) => {
     for (let i = 0, n = 1; i < all.length; n++) {
       let t = "";
@@ -147,21 +153,27 @@ export function tagMessage(message: string, id = "the tag"): PublicText[] | { er
   pack(runs.map(readable), "its signature block decoded", "\n", false);
   pack(runs.map((r) => r.toString("utf8")), "its signature block decoded, control bytes kept", "\n", false);
   pack(strings, "its signature block's fields", "\n|\n", true);
-  return texts.map((text, i) => ({ what: `${id}, ${names[i]}`, text })).filter((p) => p.text);
+  return texts.map((text, i) => ({ what: `${id}, ${names[i]}`, text, ...(i || !blocks.length ? {} : { plain }) })).filter((p) => p.text);
 }
-// Whether a refusal gets SIGNATURE_MATCH: some list line or rule is hit in a tag's decoded block and not in that tag's
-// message as written (a plain-text hit, an armor header's included, is no chance).
-export function signatureHint(found: string[]): boolean {
+// Whether a refusal gets SIGNATURE_MATCH: some list line or rule is hit in a tag's message or decoded block and not in
+// that message with its blocks' base64 lines blanked out (a plain-text hit, an armor header's included, is no chance).
+// A message given without that blanked text (parts that don't hold it) counts as plain text whole.
+export function signatureHint(found: string[], parts: PublicText[] = [], terms: TermsText = ""): boolean {
   const at = (f: string) => /^(.*?), its (message|signature block[^:]*): (.*)$/.exec(f);
-  const plain = new Set(found.map(at).filter((m) => m?.[2] === "message").map((m) => `${m![1]}\0${m![3]}`));
-  return found.map(at).some((m) => m && m[2] !== "message" && !plain.has(`${m[1]}\0${m[3]}`));
+  const signed = parts.filter((p) => p.plain !== undefined), ids = new Set(signed.map((p) => at(`${p.what}: `)?.[1]));
+  const key = (m: RegExpExecArray | null) => (m ? `${m[1]}\0${m[3]}` : "");
+  const plain = new Set([...checkPublicText(signed.map((p) => ({ what: p.what, text: p.plain! })), terms).map(at),
+    ...found.map(at).filter((m) => m?.[2] === "message" && !ids.has(m[1]))].map(key));
+  return found.map(at).some((m) => m && !plain.has(key(m)));
 }
 // Every string the bytes could frame, whatever the format: at every offset, a length of 1, 2 or 4 bytes (big-endian),
 // OpenPGP's own two-byte length, or a notation's two lengths with its name then its value; and, as OpenPGP counts a
 // type byte in a length, each string less its first byte. Of each, the text at its start and at its end (what is between
-// has breaks on both sides in the whole decoded text), and a string of at most 1,024 bytes with a control byte in it also
-// whole, its control bytes kept, so a term split by a tab is read as it was. Null when that is too much to read.
-function framed(runs: Buffer[]): string[] | null {
+// has breaks on both sides in the whole decoded text), and a string with a control byte in it also whole, whatever its
+// length, its control bytes kept, so a term split by a tab is read as it was. Null when that is too much to read (the
+// caps: CAPS). used, when given, gets the work and size it took.
+export const CAPS = { work: 8_000_000, size: 1_000_000 };
+function framed(runs: Buffer[], used?: { work: number; size: number }): string[] | null {
   const out = new Set<string>();
   let work = 0, size = 0;
   for (const b of runs) {
@@ -172,7 +184,7 @@ function framed(runs: Buffer[]): string[] | null {
     const add = (at: number, n: number) => {
       const end = at + n;
       if (n < 2 || end > len) return;
-      if (n <= 1024 && to[at] < end) { const w = b.toString("utf8", at, end); work += n; if (!out.has(w)) { out.add(w); size += w.length; } }
+      if (to[at] < end) { const w = b.toString("utf8", at, end); work += n; if (!out.has(w)) { out.add(w); size += w.length; } }
       const first = b.subarray(at, Math.min(end, to[at])), last = b.subarray(Math.max(at, from[end]), end);
       work += first.length + last.length;
       for (const t of [readable(first).split("\n")[0], readable(last).split("\n").at(-1)!]) if (t.length > 1 && !out.has(t)) { out.add(t); size += t.length; }
@@ -197,7 +209,8 @@ function framed(runs: Buffer[]): string[] | null {
         const n = b.readUInt16BE(i), v = b.readUInt16BE(i + 2);
         if (i + 4 + n + v <= len) { add(i + 4, n); add(i + 4 + n, v); pair(i + 4, n, v); }
       }
-      if (work > 8_000_000 || size > 1_000_000) return null;
+      if (used) Object.assign(used, { work, size });
+      if (work > CAPS.work || size > CAPS.size) return null;
     }
   }
   return [...out];
