@@ -5,6 +5,7 @@ import json
 import pytest
 
 from fake_caldav import no_network  # noqa: F401
+from harness.calendar_change import Unclear
 from test_discord_keeper import OWNER
 from test_plain_commands import PT_ID, Morning, at, change, gmail_event
 
@@ -63,7 +64,8 @@ def asked(m):
 
 CASES = [(op, how, "names", "the stretch one") for op in ("remove", "move")
          for how in ("beside", "alone", "reply", "message")] + [
-    ("move", "beside", "days", "today"), ("move", "message", "days", "today"), ("move", "beside", "days", "ptone1111"),
+    ("move", "beside", "days", "ptone1111"), ("remove", "beside", "days", "today"),
+    ("remove", "message", "days", "today"),
     ("remove", "beside", "days", "ptone1111"), ("remove", "beside", "times", "the 8 AM one"),
     ("move", "beside", "times", "the 8:00 one"), ("move", "beside", "times", "ptone1111")]
 
@@ -131,13 +133,15 @@ def refused(m, pt, words, *more, **how):
     assert json.dumps(m.gmail.events, sort_keys=True) == before and len(asked(m)) == was
 
 
-@pytest.mark.parametrize("words,picks", [("the 8:00 one or the 4:00 one", None), ("the 8:00 one or 4:00", None),
-                                         ("the new time is 4:00", None), ("the 4:00 one", "pttwo1111"),
-                                         ("the 8:00 one, to 4:00", "ptone1111")])
-def test_a_time_a_move_goes_to_still_counts_when_it_may_name_an_event(m, words, picks):
+@pytest.mark.parametrize("hour,words,picks", [
+    (16, "the 8:00 one or the 4:00 one", None), (16, "the 8:00 one or 4:00", None), (16, "the new time is 4:00", None),
+    (16, "the 4:00 one", None), (15, "the 4:00 one", None), (14, "the 4:00 one", "pttwo1111"),
+    (16, "the 8:00 one", "ptone1111"), (14, "the 8:00 one, to 2:00", "ptone1111"), (14, "the 9:30 one", None),
+    (14, "the 25:00 one", None)])
+def test_a_time_a_move_goes_to_never_names_an_event(m, hour, words, picks):
+    """Whatever words are around it. One neither the move's nor the event's leaves it open too."""
     two(m, "times")
-    pt = item("gmail", "move", "PT", at(15), at(16)) if picks == "pttwo1111" else \
-        item("gmail", "move", "PT", at(16), at(17))
+    pt = item("gmail", "move", "PT", at(hour), at(hour + 1))
     hand(m, "PT moved", pt)
     if picks is None:
         return refused(m, pt, words)
@@ -146,25 +150,27 @@ def test_a_time_a_move_goes_to_still_counts_when_it_may_name_an_event(m, words, 
     assert m.gmail.events[picks]["start"]["dateTime"] == pt["start"]
 
 
-@pytest.mark.parametrize("words", ["move it to today", "I said move it today", "it goes to today"])
-def test_the_day_a_move_goes_to_is_not_the_day_it_is_on(m, words):
+@pytest.mark.parametrize("words", ["move it to today", "today is the new date", "today", "today, not next week",
+                                   "the one today, move it to 10:00",
+                                   "reschedule the PT scheduled for next Wednesday"])
+def test_the_day_a_move_goes_to_never_names_an_event(m, words):
     two(m, "days")                                # next week's PT may be the one that moves to today
     pt = item("gmail", "move", "PT", at(10), at(11))
     hand(m, "PT changed", pt)
     refused(m, pt, words)
 
 
-@pytest.mark.parametrize("words", ["today's PT", "the one today, move it to 10:00", "move the one from today"])
-def test_the_day_it_is_on_settles_it_beside_where_it_goes(m, words):
+def test_a_day_a_move_does_not_go_to_names_the_event(m):
     two(m, "days")
-    pt = item("gmail", "move", "PT", at(10), at(11))
+    pt = item("gmail", "move", "PT", at(10, day=13), at(11, day=13))
     hand(m, "PT changed", pt)
-    assert hand(m, words, pt)[1]["status"] == "executed"
-    assert "T10:00" in m.gmail.events["ptone1111"]["start"]["dateTime"]
+    assert hand(m, "today's PT, to Friday", pt)[1]["status"] == "executed"
+    assert m.gmail.events["ptone1111"]["start"]["dateTime"] == pt["start"]
 
 
 @pytest.mark.parametrize("op", ["move", "remove"])
-@pytest.mark.parametrize("words", ["the clinic one next Wednesday", "the clinic one on Nov 18"])
+@pytest.mark.parametrize("words", ["the clinic one next Wednesday", "the clinic one on Nov 18",
+                                   "reschedule the clinic appointment scheduled for next Wednesday"])
 def test_an_answer_naming_another_day_picks_nothing_on_this_one(m, op, words):
     two(m, "names")
     pt = item("gmail", op, "PT", *((at(10), at(11)) if op == "move" else ()))
@@ -193,3 +199,38 @@ def test_words_about_one_change_never_pick_another_ones_event(m, how):
         _, out = hand(m, "class and PT are off", lesson, pt, note="PT is the 8:00 one")
     assert out["status"] == "needs_clarification" and "Class" in asked(m)[-1]
     assert all(e["status"] == "confirmed" for e in m.gmail.events.values())
+
+
+def test_an_answer_is_only_for_the_change_it_was_asked_about(m):
+    """"The clinic one" answers PT, not the clinic move beside it, which could be the clinic visit."""
+    two(m, "names")
+    gmail_event(m, "visit11111", "Clinic visit", at(12), at(13))
+    pt, clinic = item("gmail", "move", "PT", at(10), at(11)), item("gmail", "move", "clinic", at(18), at(19))
+    hand(m, "PT to 10", pt)
+    before = json.dumps(m.gmail.events, sort_keys=True)
+    _, out = hand(m, "the PT clinic one, and the clinic is at 6", clinic, pt)
+    assert out["status"] == "needs_clarification" and "Clinic visit" in asked(m)[-1]
+    assert json.dumps(m.gmail.events, sort_keys=True) == before
+
+
+def test_two_events_on_the_day_are_both_in_the_question(m):
+    two(m, "days")
+    gmail_event(m, "ptthree111", "Reed PT session", at(12), at(13))
+    pt = item("gmail", "move", "PT", at(10, day=13), at(11, day=13))
+    hand(m, "PT moved", pt)
+    refused(m, pt, "today")                       # two of the three are today
+    assert hand(m, "the 12:00 one", pt)[1]["status"] == "executed"
+    assert m.gmail.events["ptthree111"]["start"]["dateTime"] == pt["start"]
+
+
+@pytest.mark.parametrize("sent", ["not a day", "", None])
+def test_a_text_with_no_good_sent_day_asks_instead_of_failing(m, sent):
+    two(m, "names")
+    c = item("gmail", "remove", "PT")
+    with pytest.raises(Unclear) as why:
+        m.cc._plan(c, "k", settle={"texts": []})
+    settle = {"asked": [why.value.which], "texts": [["reply", "the clinic one today", sent]]}
+    with pytest.raises(Unclear):
+        m.cc._plan(c, "k", settle=settle)
+    settle["texts"][0][1] = "the clinic one on 2026-11-11"
+    assert "clinic" in m.cc._plan(c, "k", settle=settle)[0][0].will
