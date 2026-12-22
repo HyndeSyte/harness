@@ -526,3 +526,150 @@ def test_a_request_that_ended_with_nothing_done_runs_again_in_place(m):
     ends(m, "executed", mid, move("PT", 9, 10))
     assert m.gmail_times(PT_ID) == ("09:00", "10:00")
     assert len(m.ledger.db.execute("SELECT 1 FROM jobs").fetchall()) == 2
+
+
+# Round 1 review fixes.
+
+def job_of(m, mid):
+    return m.ledger.db.execute("SELECT id FROM jobs WHERE message_id=?", (int(mid),)).fetchone()[0]
+
+
+def corrections_made(m):
+    return len(m.ledger.db.execute("SELECT 1 FROM jobs WHERE message_id<0").fetchall())
+
+
+def test_two_close_handovers_of_one_correction_run_it_once(m, monkeypatch):
+    from harness import corrections
+    mid = told(m, "PT is at 11", move("PT", 11, 12))
+    fix, real, inner = {"changes": [dict(move("PT", 15, 16), every="", kind="")]}, corrections.judge, []
+
+    def judging(*a, **kw):                                   # the second arrives while the first is judged
+        if not inner:
+            inner.append(m.c._change_again(job_of(m, mid), json.loads(json.dumps(fix))))
+        return real(*a, **kw)
+    monkeypatch.setattr(corrections, "judge", judging)
+    assert m.c._change_again(job_of(m, mid), fix) is None
+    assert inner[0] and inner[0][0] == "busy" and corrections_made(m) == 1
+
+
+@pytest.mark.parametrize("table, column, value", [("calendar_changes", "undo_state", "requested"),
+                                                  ("jobs", "state", "approved")])
+def test_an_undo_or_a_card_starting_mid_judge_makes_the_correction_busy(m, monkeypatch, table, column, value):
+    from harness import corrections
+    mid = told(m, "PT is at 11", move("PT", 11, 12))
+    real = corrections.judge
+
+    def judging(*a, **kw):
+        got = real(*a, **kw)
+        m.ledger.db.execute(f"UPDATE {table} SET {column}=?", (value,))
+        return got
+    monkeypatch.setattr(corrections, "judge", judging)
+    m.cc.run_pending = lambda **kw: None
+    ends(m, "busy", mid, move("PT", 15, 16), said="began while this was being judged")
+    assert corrections_made(m) == 0 and m.gmail_times(PT_ID) == ("11:00", "12:00")
+
+
+def test_a_late_retry_of_an_earlier_form_changes_nothing(m):
+    mid = m.he_says("move the lesson to 3")
+    assert hand(m, mid, move("Lesson", 15, 16))["status"] in ("needs_clarification", "no_action", "not a change")
+    ends(m, "executed", mid, move("PT", 15, 16))             # run in place: its first form isn't lost
+    ends(m, "executed", mid, move("PT", 9, 10))
+    now = written(m)
+    for late in (move("Lesson", 15, 16), move("PT", 15, 16)):
+        ends(m, "already", mid, late)
+    assert written(m) == now and corrections_made(m) == 1 and m.gmail_times(PT_ID) == ("09:00", "10:00")
+
+
+def test_undo_that_after_a_correction_undoes_the_correction(m, clock):
+    mid = told(m, "PT is at 11", move("PT", 11, 12))
+    clock.advance(minutes=1)
+    ends(m, "executed", mid, move("PT", 15, 16))
+    target = m.ledger.db.execute("SELECT id, created_at FROM jobs WHERE message_id<0").fetchone()
+    assert target["created_at"] > m.ledger.job(job_of(m, mid))["created_at"]          # its own time
+    assert m.undo(mid)["status"] == "undone" and m.gmail_times(PT_ID) == ("11:00", "12:00")
+
+
+@pytest.mark.parametrize("wrong", ["no end", "bad start"])
+def test_a_series_that_cannot_be_placed_is_answered(m, wrong):
+    """Beside a series the message ended: its days are counted, never a crash that leaves Cain unanswered."""
+    mid = told(m, "swim every Wednesday", swims("family"))
+    ends(m, "executed", mid, {**off("Swim", cal="family", dates="2026-11-25"), "op": "end_series"})
+    new = {k: v for k, v in swims("family", 19).items() if k != "until"}            # open-ended: to the horizon
+    if wrong == "bad start":
+        new = {**swims("family", 19), "start": "2026-11-1xT19:00:00-05:00"}
+    # Past the handover's own shape check (as a change that got by it would be): judged, never a crash.
+    got = m.c._change_again(job_of(m, mid), {"changes": [dict(new, every="", kind="")]})
+    assert got is not None and got[0] == "refused", got
+    assert corrections_made(m) == 1 and not m.ledger.get_meta(f"job_correcting:{job_of(m, mid)}")
+
+
+@pytest.mark.parametrize("by_hand", [(13, 14), (16, 18)])
+def test_an_add_moved_or_stretched_since_is_no_half_of_a_swap(m, by_hand):
+    mid = told(m, "dentist is at 4 not 9", add("Dentist", 16, 17))
+    e = next(e for e in m.gmail.events.values() if e.get("summary") == "Dentist")
+    e["start"]["dateTime"], e["end"]["dateTime"] = (at(h).isoformat() for h in by_hand)
+    put(m, "own", "Dentist", 9, 10)
+    ends(m, "already", mid, off("Dentist"), add("Dentist", 16, 17), said="Not done either: taking off")
+    assert gmail(m, "Dentist") == [("11 09", "11 10"), tuple(f"11 {h}" for h in by_hand)]
+
+
+def test_a_day_of_a_series_moved_onto_the_new_ones_day_counts(m):
+    mid = told(m, "swim every Wednesday", swims())
+    listed(m, "Swim", 11, 18, 25, 32)
+    real = m.gmail.change
+
+    def ended(address, uid, fields, etag=None):                          # Google drops the days past its end
+        for e in m.gmail.events.values():
+            if "recurrence" in fields and e.get("recurringEventId") == uid and e["start"]["dateTime"] > "2026-12":
+                e["status"] = "cancelled"
+        return real(address, uid, fields, etag)
+    m.gmail.change = ended
+    ends(m, "executed", mid, {**off("Swim", dates="2026-12-02"), "op": "end_series"})
+    day = next(e for e in m.gmail.events.values() if e.get("recurringEventId") and "20261118" in e["id"])
+    day["start"]["dateTime"], day["end"]["dateTime"] = at(17, day=19).isoformat(), at(18, day=19).isoformat()
+    thursdays = {**swims(h=19, day=12, until="2026-11-26"), "days": "TH"}
+    ends(m, "refused", mid, thursdays)                       # the 19th has the Wednesday moved there
+    assert on_day(m, "Swim", 19) == [17]
+    day["start"]["dateTime"], day["end"]["dateTime"] = at(17, day=18).isoformat(), at(18, day=18).isoformat()
+    ends(m, "executed", mid, thursdays)                       # put back: Thursdays are free
+
+
+def test_a_move_onto_the_day_of_an_add_beside_it_is_refused(m):
+    mid = told(m, "dentist this afternoon", add("Dentist", 14, 15))
+    ends(m, "refused", mid, {**move("Dentist", 14, 15, day=12), "dates": "2026-11-11"}, add("Dentist", 9, 10, day=12))
+    assert gmail(m, "Dentist") == [("11 14", "11 15")]
+
+
+def test_a_removal_not_known_to_have_landed_is_read_by_its_id(m):
+    mid = told(m, "dentist this afternoon", add("Dentist", 14, 15))
+    ends(m, "executed", mid, off("Dentist"))
+    row = m.ledger.db.execute("SELECT proposal_id, settle_json FROM calendar_changes ORDER BY rowid DESC").fetchone()
+    plan = json.loads(row["settle_json"])
+    for part in plan["parts"]:
+        for step in part.get("steps") or []:
+            step["status"] = "unsure"
+    m.ledger.db.execute("UPDATE calendar_changes SET settle_json=? WHERE proposal_id=?",
+                        (json.dumps(plan), row["proposal_id"]))
+    next(e for e in m.gmail.events.values() if e.get("summary") == "Dentist")["status"] = "confirmed"   # it stayed
+    ends(m, "refused", mid, add("Dentist", 15, 16), said="add a second one")
+    assert gmail(m, "Dentist") == [("11 14", "11 15")]
+
+
+def test_the_notes_and_the_fence_are_the_running_requests_own(m):
+    put(m, "c1", "Checkup", 15, 16)
+    put(m, "d1", "Drive there", 14, 15)
+    mid = told(m, "my checkup today is cancelled", off("Checkup"))
+    ends(m, "executed", mid, off("Checkup"), off("Drive there"), said="Already done from")
+    target = m.ledger.db.execute("SELECT id FROM jobs WHERE message_id<0").fetchone()[0]
+    assert "Already done from" in (m.ledger.get_meta(f"job_scope_note:{target}") or "")
+    assert m.ledger.get_meta(f"job_scope_note:{job_of(m, mid)}") is None
+    assert m.ledger.get_meta(f"job_rerun_after:{target}") is not None
+
+
+def test_a_swap_whose_removal_is_partly_done_is_refused_whole(m):
+    put(m, "s1", "Checkup", 9, 10)
+    put(m, "s3", "Checkup", 9, 10, day=12)
+    mid = told(m, "no checkup today", off("Checkup"))
+    ends(m, "refused", mid, off("Checkup", dates="2026-11-11,2026-11-12"), add("Checkup", 16, 17, day=12),
+         said="part of one swap")
+    assert gmail(m, "Checkup") == [("12 09", "12 10")]
