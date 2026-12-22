@@ -59,7 +59,7 @@ import { uptime } from "node:os";
 import { dlopen, FFIType } from "bun:ffi";
 import { dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
-import { across, HEAL_PASS_S, SLACK_S, usageJudge, type UsageKept, weekSpent } from "./core";
+import { across, HEAL_PASS_S, SLACK_S, usageJudge, type UsageKept } from "./core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
@@ -394,7 +394,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     j = judge();
   }
   const tellStop = (kind: string, cause: string, keep: Stuck): boolean => {
-    if (!(kind === "usage-limit" && weekSpent(json<UsageKept>(p.usage), now)) && d.notice("tell", kind, cause) !== 0) return false;
+    if (d.notice("tell", kind, cause) !== 0) return false;
     if (kind !== "frozen-unhealed") { drop(p.fresh, io); drop(p.freshTaken, io); }   // that fresh start goes on
     keepStuck(p, keep, io); log(`the session stop signal: ${kind}, ${cause}`);
     return true;
@@ -511,8 +511,8 @@ export async function restOf(p: Paths, quick: () => Promise<unknown>, sleep: (ms
 
 // The week's plan usage (core usageJudge), kept only once notice.sh took what there was to say, as for the sign-in.
 function usageLook(d: PassDeps, io: Io): void {
-  const kept = json<UsageKept>(d.p.usage), st = readStuck(d.p);
-  const j = usageJudge(kept, d.usage!(), d.now, d.tz, st.raised === "usage-limit" && stopTold(st));
+  const kept = json<UsageKept>(d.p.usage);
+  const j = usageJudge(kept, d.usage!(), d.now, d.tz);
   if (j.k === kept || (j.tell && d.notice("tell", ...j.tell) > 1) || (j.clear && d.notice("clear", "usage") > 1)) return;
   io.write(d.p.usage, JSON.stringify(j.k));
   log(j.clear ? "the week's plan usage told of is over" : `the week's plan usage reached ${j.k!.stage} percent`);

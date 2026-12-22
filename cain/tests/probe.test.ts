@@ -193,6 +193,12 @@ describe("the week's plan usage is told once at 80 percent and once when it is a
     // The window begun again early (another reset, over a day off): the same.
     expect((await hours([3], { dir, from: END + 9 * 3600, resets: END + WEEK + 2 * 86400 })).notices).toEqual([over]);
   });
+  test("the App off across the reset, and the new week already at 80 or 100: the old one taken down, then the new one told", async () => {
+    for (const [u, kind] of [[80, "usage-most"], [100, "usage-all"]] as const) {
+      const { dir } = await hours([100]);
+      expect((await hours([u, u, u], { dir, from: END + 86400, resets: END + WEEK })).notices).toEqual([over, ["tell", kind, "on Sunday, November 29 at 10:00 AM"]]);
+    }
+  });
   test("a clock set forward past the reset and back again tells nothing twice", async () => {
     const { dir } = await hours([85]);
     expect((await hours([null], { dir, from: END + 60 })).notices).toEqual([over]);

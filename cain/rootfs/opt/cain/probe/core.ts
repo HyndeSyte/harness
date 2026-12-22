@@ -340,20 +340,19 @@ export function signinJudge(k: SigninKept, f: SigninFile, now: number, tz: strin
 // -- the week's plan usage ---------------------------------------------------------------------------
 // Told once at 80 percent of the week's allowance and once when all of it is used, for each weekly window. Kept: the
 // window (its reset) and the highest stage told in it, and that the window is over. An unknown reading (none, too old,
-// past its reset; plan-usage.ts) is no alarm and changes nothing. heard: his session already stopped on a usage limit
-// and he was told, so the last stage is taken as told. A reset over a day from the kept one is another window.
+// past its reset; plan-usage.ts) is no alarm and changes nothing. A reset over a day from the kept one is another window.
+// A window that is over is taken down first, and the new one's stage told at the next pass. Apart from the stop signal
+// below: his session may stop on another allowance (the 5-hour one), so neither stands in for the other.
 export interface UsageKept { resets: number; stage: number; over?: true }
 export const USAGE_STAGES = [100, 80];
-export function usageJudge(k: UsageKept | null, r: { used: number; resets: number } | null, now: number, tz: string, heard = false): { k: UsageKept | null; tell?: [string, string]; clear?: true } {
+export function usageJudge(k: UsageKept | null, r: { used: number; resets: number } | null, now: number, tz: string): { k: UsageKept | null; tell?: [string, string]; clear?: true } {
   const same = k !== null && r !== null && Math.abs(r.resets - k.resets) <= 86400;
+  if (k && !k.over && (now >= k.resets || (r && !same))) return { k: { ...k, over: true }, clear: true };
   const stage = r ? USAGE_STAGES.find((s) => r.used >= s) : undefined;
   if (r && stage !== undefined && (!same || stage > k!.stage))
-    return { k: { resets: r.resets, stage }, ...(stage === 100 && heard ? {} : { tell: [stage === 100 ? "usage-all" : "usage-most", resetsAt(r.resets, tz)] as [string, string] }) };
-  if (k && !k.over && (now >= k.resets || (r && !same))) return { k: { ...k, over: true }, clear: true };
+    return { k: { resets: r.resets, stage }, tell: [stage === 100 ? "usage-all" : "usage-most", resetsAt(r.resets, tz)] };
   return { k };
 }
-// He was told that this week's allowance is all used: his session stopping on it then says nothing new.
-export const weekSpent = (k: UsageKept | null, now: number): boolean => k !== null && k.stage === 100 && !k.over && now < k.resets;
 function resetsAt(at: number, tz: string): string {
   const part = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { timeZone: tz, ...o }).format(new Date(at * 1000));
   return `on ${part({ weekday: "long", month: "long", day: "numeric" })} at ${part({ hour: "numeric", minute: "2-digit" })}`;

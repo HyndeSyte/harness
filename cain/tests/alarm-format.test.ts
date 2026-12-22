@@ -256,7 +256,7 @@ describe("round 1: one sign-in alarm, told once", () => {
 });
 
 describe("the week's plan usage in notice.sh", () => {
-  test("each stage once to his bot and Home Assistant, one Discord missed is retried, one the reset overtakes is never sent late", () => {
+  test("each stage once to his bot and Home Assistant, with no daily repeat, and down at the reset", () => {
     const w = world(), at = "on Sunday, November 22 at 10:00 AM";
     for (const k of ["usage-most", "usage-most", "usage-all"]) expect(w.run("tell", k, at).exitCode).toBe(0);
     const f = join(w.d, "c1", "notice.d", "usage");
@@ -267,6 +267,24 @@ describe("the week's plan usage in notice.sh", () => {
     expect(w.lines("bot").every((l) => l.includes(at))).toBe(true);
     expect(w.run("clear", "usage").exitCode).toBe(0);
     expect(w.lines("ha").at(-1)).toBe("clear usage-all");
+  }, 60_000);
+  test("one Discord missed is retried by the tick, and one the reset overtakes is never sent late", () => {
+    const w = world({ ha: false }), alert = join(w.d, "opt", "alert.sh"), ok = readFileSync(alert, "utf8");
+    const down = () => writeFileSync(alert, "#!/bin/bash\nexit 1\n"), up = () => writeFileSync(alert, ok);
+    down();
+    w.run("tell", "usage-most", "on Sunday");
+    w.run("tick");
+    expect(w.lines("bot")).toEqual([]);
+    up();
+    w.run("tick"); w.run("tick");
+    expect(w.lines("bot").length).toBe(1);
+    expect(w.lines("bot")[0]).toStartWith("push|**Cain has used most");
+    down();
+    w.run("tell", "usage-all", "on Sunday");
+    w.run("clear", "usage");
+    up();
+    w.run("tick");
+    expect(w.lines("bot").filter((l) => l.includes("all used"))).toEqual([]);
   }, 60_000);
 });
 

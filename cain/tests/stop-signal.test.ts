@@ -374,10 +374,10 @@ describe("restarts (point 5)", () => {
 });
 
 describe("while raised (point 6)", () => {
-  test("the week's allowance all used and his session stopping on it are one push, whichever is seen first", async () => {
+  test("the week's allowance all used and his session stopping on a limit are told each on its own, whichever is first", async () => {
     const pushes = (w: ReturnType<typeof world>) => w.notices.filter((n) => n[0] === "tell").map((n) => n[1]);
-    const stop = { capture: LIMIT_SCREEN, prompt: "ready", screen: "ready" } as View;
-    for (const [first, want] of [["usage", "usage-all"], ["stop", "usage-limit"]] as const) {
+    const stop = { capture: LIMIT_SCREEN, prompt: "ready", screen: "ready" } as View;   // the 5-hour limit's own line
+    for (const [first, want] of [["stop", ["usage-limit", "usage-all"]], ["usage", ["usage-all", "usage-limit"]]] as const) {
       const w = world(), spent = () => ({ used: 100, resets: T + 86400 });
       await w.pass(T);
       w.answers = false;
@@ -385,7 +385,9 @@ describe("while raised (point 6)", () => {
       await w.pass(T + 300);
       w.usage = spent; w.view = stop;
       await run(w, T + 600, T + 7200);
-      expect([first, pushes(w), w.raised()]).toEqual([first, [want], true]);
+      expect([first, pushes(w), w.raised()]).toEqual([first, [...want], true]);
+      await w.pass(T + 86400);                                         // the reset's quiet line, whichever came first
+      expect([first, w.notices.filter((n) => n[0] === "clear" && n[1] === "usage").length]).toEqual([first, 1]);
     }
     // Only 80 percent used: the stop is another limit (the 5-hour one), and is told.
     const w = world();

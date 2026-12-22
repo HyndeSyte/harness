@@ -1364,9 +1364,9 @@ back anything, it has no Supervisor access, and no switch.
   One install's start once sent four messages at once.
 - **The week's plan usage:** every 5 minutes the probe reads the week's figure Claude Code reports (the plan reading,
   above) and tells you once when 80 percent of the week's allowance is used and once when all of it is, naming when it
-  resets, for each weekly window. A figure that is missing, over 2 hours old or past its reset says nothing. When his
-  session stops on a usage limit after "all used", or the other way round, only the first is told. One quiet line comes
-  at the reset. What was told is in `/data/probe/usage.json`, so a restart of the App never repeats it.
+  resets, for each weekly window. A figure that is missing, over 2 hours old or past its reset says nothing. His
+  session stopping on a usage limit is an alarm of its own, whichever comes first: that limit may be the 5-hour one. One
+  quiet line comes at the reset. What was told is in `/data/probe/usage.json`, so a restart of the App never repeats it.
 - **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or
   two (`notice.sh dm <alarm> [cause]` shows it). The stock sentences (that the App's log has the details,
   who can ask for a stop, the documentation's way back, that nothing rolls back by itself) stay in Home
