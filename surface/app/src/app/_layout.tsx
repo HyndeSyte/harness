@@ -12,11 +12,13 @@ import { TalkBar } from "../components/TalkBar";
 import { FontScale } from "../components/Text";
 import { Clock, makeQueryClient, persistOptions, useNow, wireDevice } from "../data";
 import { useFontScale } from "../fontScale";
+import { keepOffline } from "../offline";
 import { SheetProvider } from "../sheet";
 import { SERIF, SERIF_ITALIC, useTheme } from "../theme";
 import { ToastProvider } from "../toast";
 
 wireDevice();
+if (!__DEV__) keepOffline();
 
 // The app: the data cache (persisted, so it opens on the last good snapshot), answering from the site
 // (this device's keys and the answers it sent: src/answering.tsx), the type scale, the toast,

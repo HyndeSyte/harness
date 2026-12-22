@@ -17,6 +17,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { BoardState } from "../data";
 import { notice } from "../model";
+import { askNetwork } from "../offline";
 import type { Board } from "../snapshot";
 import { bordered, columnFor, gutterFor, useTheme } from "../theme";
 import { updatedLabel } from "../time";
@@ -29,6 +30,7 @@ const PULL = 64;
 
 // Reloads the whole page, so Cloudflare Access can sign him in again.
 export function reloadPage() {
+  askNetwork();
   const loc = (globalThis as { location?: { reload(): void } }).location;
   if (loc && typeof loc.reload === "function") loc.reload();
 }
