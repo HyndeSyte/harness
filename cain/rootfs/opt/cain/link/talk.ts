@@ -144,17 +144,24 @@ export const talkTag = (device: string, purpose: TalkPurpose, nonce: string) =>
   createHash("sha256").update(`talk\0${purpose}\0${device}\0${nonce}`).digest("hex").slice(0, 32);
 
 export const KEPT_MAX = 200;
-// Takes the oldest entries off until at most `max` are left, one of his Cain hasn't taken or answered last of all.
+// Takes the oldest entries off until at most `max` are left. One of his Cain hasn't taken or answered (open) goes after
+// the others, or never with `keepOpen`; the newest half is never passed over for one, so a new answer always shows.
 const stillOpen = (e: Kept) => e.from === "you" && !!e.drop && !(e.got && e.answered);
-function trim(list: Kept[], max: number): void {
-  while (list.length > max) list.splice(Math.max(list.findIndex((e) => !stillOpen(e)), 0), 1);
+function trim(list: Kept[], max: number, keepOpen = false): void {
+  while (list.length > max) {
+    const i = list.findIndex((e, at) => at < list.length - Math.ceil(max / 2) && !stillOpen(e));
+    if (i < 0 && keepOpen) return;
+    list.splice(Math.max(i, 0), 1);
+  }
 }
-// The file kept to its bounds: KEPT_MAX, none older than THREAD_KEEP_MS but one Cain's session hasn't taken; his site's
-// ids SAID_KEEP_MS. What his site shows is trimmed apart (sealTalk), so a message's delivery is tracked past it.
+// The file kept to its bounds: none older than THREAD_KEEP_MS (from when Cain's session took it, so one it hasn't taken
+// stays), and KEPT_MAX, which no open one counts out: its receipt, answer and alarms always find it. His site's ids stay
+// SAID_KEEP_MS, and as long as their entry. What his site shows is trimmed apart (sealTalk).
 export function pruneTalk(f: TalkFile, now: number): void {
-  f.entries = f.entries.filter((e) => (stillOpen(e) && !e.got) || now - Date.parse(e.at) <= THREAD_KEEP_MS);
-  trim(f.entries, KEPT_MAX);
-  for (const [id, at] of Object.entries(f.said)) if (now - at > SAID_KEEP_MS) delete f.said[id];
+  f.entries = f.entries.filter((e) => (stillOpen(e) && !e.got) || now - (e.gotAt ?? Date.parse(e.at)) <= THREAD_KEEP_MS);
+  trim(f.entries, KEPT_MAX, true);
+  const kept = new Set(f.entries.map((e) => e.id));
+  for (const [id, at] of Object.entries(f.said)) if (now - at > SAID_KEEP_MS && !kept.has(id)) delete f.said[id];
 }
 
 // The thread's newest time, so a new entry never sits before one already in it (the site reads it oldest first).

@@ -49,7 +49,7 @@ export const POLL_IDLE_MS = 10_000;
 export const POLL_BACKOFF_MAX_MS = 5 * 60_000;      // while polls fail, the wait doubles from POLL_OPEN_MS up to this
 export const ALARM_AFTER_MS = 10 * 60_000;          // failing this long: one alarm through the App's own path, cleared once it works
 // Review round 1 (Cain 0.30.0): a message of his Cain's session has had this long with no answer threaded to it reminds Cain
-// once; none this long after the reminder raises the alarm once (answerWatch).
+// once; none after twice this long raises the alarm once (answerWatch).
 export const ANSWER_WAIT_MS = 10 * 60_000;
 // A site answer's id for the specialist's /press: 2^52 plus the first 13 hex digits of its nonce. Below 2^53, so
 // exact in JSON and Python; a Discord id of that size would date from January 2015, before any interaction, and the
@@ -529,7 +529,7 @@ export class SiteAnswers {
   private drops(): string | null { return this.d.talkIn ?? null; }
   private failWhy = "";                                 // why the last delivery of a message from his site didn't go
   private damaged = false;                              // the thread file couldn't be read: the alarm went, once
-  private stuckAlarmed = false;                         // a message from his site has failed to go ALARM_AFTER_MS
+  private stuckAlarmed = "";                            // what the alarm for a stuck message or answer says now (stuckAlarm)
 
   // The thread as kept. Review round 1: a file that can't be read, or isn't a thread, raises the alarm through the App's
   // own path (once, until it reads again) and throws, before anything is written: the file stays as it is.
@@ -775,15 +775,16 @@ export class SiteAnswers {
     let long = Object.values(this.d.store.state().stuck ?? {}).some((s) => now - s.first >= ALARM_AFTER_MS);
     // And one his session hasn't taken: posted and dropped, but with no receipt from the broker.
     try { long ||= this.thread().entries.some((e) => !!e.drop && !e.got && now - (e.posted ?? now) >= ALARM_AFTER_MS); } catch { /* thread() raised its own */ }
-    const lost = !long && this.handoffs().some((h) => now - h.since >= ALARM_AFTER_MS);
-    long ||= lost;
-    if (long && !this.stuckAlarmed) {
-      this.stuckAlarmed = true;
-      this.log(`${lost ? "an answer couldn't be noted for his site" : "a message from his site hasn't reached Cain's session"} for 10 minutes: alarm raised`);
-      try { this.d.alarm?.(lost ? "an answer from Cain couldn't be put on your site; look in Discord" : "a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again"); }
+    // His messages and Cain's answers, each said while it is stuck: the alarm goes again when either starts, or recovers alone.
+    const why = [long && "a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again",
+      this.handoffs().some((h) => now - h.since >= ALARM_AFTER_MS) && "an answer from Cain couldn't be put on your site; look in Discord"].filter(Boolean).join("; ");
+    if (why && why !== this.stuckAlarmed) {
+      this.stuckAlarmed = why;
+      this.log(`alarm raised: ${why}`);
+      try { this.d.alarm?.(why); }
       catch (e) { this.log(`couldn't raise the alarm: ${String(e).slice(0, 80)}`); }
-    } else if (!long && this.stuckAlarmed) {
-      this.stuckAlarmed = false;
+    } else if (!why && this.stuckAlarmed) {
+      this.stuckAlarmed = "";
       if (!this.alarmed && !this.damaged && !this.lateStands()) {
         try { this.d.clearAlarm?.(); } catch (e) { this.log(`couldn't clear the alarm: ${String(e).slice(0, 80)}`); }
       }
@@ -810,12 +811,13 @@ export class SiteAnswers {
     catch (e) {
       if (n.tool !== "edit" && !n.reply_to) return false;   // it could never join
       this.log(`couldn't note a reply of Cain's for his site (${String(e).slice(0, 80)}); tried again at every poll`);
-      this.keepHandoffs([...this.handoffs(), { ...n, since: this.d.now() }].slice(-100));
+      this.keepHandoffs([...this.handoffs(), { ...n, since: this.d.now() }]);
       return false;
     }
   }
   // The replies still to be noted: in site-state.json for a restart, and here for when that can't be saved either. Noting
-  // one twice changes nothing. One that can't be for ALARM_AFTER_MS raises the alarm (stuckAlarm).
+  // one twice changes nothing. One that can't be for ALARM_AFTER_MS raises the alarm (stuckAlarm). None is dropped to make
+  // room: each is a few ids, and one fails only when the thread's file does, so the rest wait behind it.
   private held: Handoff[] | null = null;
   private handoffs(): Handoff[] { return (this.held ??= this.d.store.state().handoffs ?? []); }
   private keepHandoffs(list: Handoff[]): void {
@@ -825,7 +827,7 @@ export class SiteAnswers {
   }
   private async handOff(): Promise<void> {
     for (const h of this.handoffs()) {
-      try { await this.join(h); } catch { continue; }
+      try { await this.join(h); } catch { return; }
       this.keepHandoffs(this.handoffs().filter((x) => x !== h));
     }
   }
@@ -908,8 +910,8 @@ export class SiteAnswers {
   }
   // Review round 1: a message of his Cain's session has (got) with no answer joined (one noted owed for it, or an entry of
   // Cain's answering it). ANSWER_WAIT_MS after its receipt, Cain is told once, by a relayed line naming the copy's id to
-  // reply to, and his site says no answer is here yet (late); ANSWER_WAIT_MS after that with still none, the App's alarm goes
-  // once. Each mark is saved in talk.json before its line or alarm goes, so a restart neither repeats one nor loses one; a
+  // reply to, and his site says no answer is here yet (late); twice ANSWER_WAIT_MS after it with still none, the App's alarm
+  // goes once. Each mark is saved in talk.json before its line or alarm goes, so a restart neither repeats one nor loses one; a
   // reminder whose line couldn't go is unmarked and tried again. An answer that joins clears late; the alarm clears once no
   // late one stands. A receipt from before this watch (no gotAt) is left alone.
   private lateWas = false;
@@ -949,7 +951,7 @@ export class SiteAnswers {
       }
     }
     for (const _ of alarm) {
-      this.log("a message from his site still has no answer 10 minutes after Cain was reminded: alarm raised");
+      this.log("a message from his site still has no answer 20 minutes after Cain had it: alarm raised");
       try { this.d.alarm?.("a message you sent from your site has no answer from Cain after 20 minutes; look in Discord"); }
       catch (x) { this.log(`couldn't raise the alarm: ${String(x).slice(0, 80)}`); }
     }

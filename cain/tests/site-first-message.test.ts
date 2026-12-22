@@ -52,7 +52,11 @@ async function home() {
   store.markTalkLive(r.t.now);
   await site.talkRefresh();
   const iso = () => new Date(r.t.now).toISOString();
-  const take = async (body: unknown) => { entries.push({ seq: ++seq, received: iso(), body }); await site.tick(); };
+  const take = async (...bodies: unknown[]) => { for (const body of bodies) entries.push({ seq: ++seq, received: iso(), body }); await site.tick(); };
+  const seal = async (d: Dev, text: string) => {
+    const m = await sealMessage(d.box, d.id, store.site().talk!.inbox, { about: null, text }, iso(), nonce());
+    return { kind: "message", message: m, sig: await signWithDevice(d.key, messageBytes(m)) };
+  };
   return {
     add: (d: Dev) => store.saveDevices([...store.devices(), { id: d.id, label: "Chrome on Windows", device_key: d.b64, passkey: { id: "cred", key: "spki" },
       count: 0, added: r.t.now, last_used: r.t.now }]),
@@ -63,10 +67,8 @@ async function home() {
       d.note = { at: b.at, nonce: b.nonce, key: b.key };
       await take({ kind: "box", box: b, sig: await signWithDevice(d.key, boxBytes(b)) });
     },
-    send: async (d: Dev, text: string) => {
-      const m = await sealMessage(d.box, d.id, store.site().talk!.inbox, { about: null, text }, iso(), nonce());
-      await take({ kind: "message", message: m, sig: await signWithDevice(d.key, messageBytes(m)) });
-    },
+    send: async (d: Dev, text: string) => take(await seal(d, text)),
+    seal, take,
     // What the site on this device makes of what home publishes now: the thread as it opens, and whether Send is on.
     sees: async (d: Dev) => {
       const { talk, answers } = store.site();
@@ -115,9 +117,7 @@ describe("the first message, home's code and the site's together", () => {
     h.add(pc);
     h.add(phone);
     expect((await h.sees(phone)).canSend).toBe(true);
-    await h.send(pc, "From the PC");
-    h.later(1_000);
-    await h.send(phone, "From the phone");
+    await h.take(await h.seal(pc, "From the PC"), await h.seal(phone, "From the phone"));   // both queued before home looks
     for (const d of [pc, phone]) expect(await h.sees(d)).toEqual({ texts: ["From the PC", "From the phone"], canSend: true });
   });
 });
