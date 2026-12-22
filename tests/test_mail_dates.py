@@ -1203,7 +1203,7 @@ def test_apply_after_the_note_changed_moves_nothing_picks_no_other_and_says_so(g
     assert g.google.events[second]["start"] == {"date": "2026-12-11"}
     assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE key=?", (key,)).fetchone()[0] == "skipped"
     g.c.outbox.flush()
-    assert len(g.bot.sent) == told + 1 and "Nothing moved" in g.bot.sent[-1][1]
-    assert "the event changed" in g.bot.sent[-1][1]
+    assert len(g.bot.sent) == told + 1 and "shows “Car service, moved by me” on" in g.bot.sent[-1][1]
+    assert "leaving it as it is" in g.bot.sent[-1][1]
     g.md.run(paused=False)
     assert g.google.events == before
