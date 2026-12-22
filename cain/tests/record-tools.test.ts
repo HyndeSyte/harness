@@ -251,7 +251,7 @@ describe("the pre-push hook", () => {
     const env2 = { ...guard, RECORD_GUARDED_REMOTE: "harness2\\.git$", CAIN_TOOLS: REPO };
     expect(push(copy.work, "claude/link-cards", [], env2).stderr.toString()).toContain("push refused: claude/link-cards");
     expect(push(copy.work, "claude/record-holds", [], env2).exitCode).toBe(0);
-  }, 90_000);
+  }, 180_000);   // where gitleaks is installed, two of these pushes are really scanned
 
   test("from a linked worktree it reads the record, not the repository it's pushed from", () => {
     const l = laptop();
