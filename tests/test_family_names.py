@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness import caldav, sync_engine, sync_plan, sync_write
+from harness import caldav, meaning, sync_engine, sync_plan, sync_write
 from harness.sync_model import COPY, TRIP, Want
 from fake_caldav import FAMILY_PATH, no_network, props  # noqa: F401
 from test_sync_engine import (TOMORROW, TZ, activate, at, classify, copies, copy_key, fam_ics, family_events,  # noqa: F401
@@ -92,6 +92,14 @@ def test_a_trip_keeps_its_own_words_and_a_private_one_none():
     assert trip() == trip(stay=mail, fl=mail) == "Alex - Denver (out Mon 7:00 AM UA 123)"
     assert trip(stay=marked) == "Alex busy"
     assert trip(fl=marked) == "Alex - away"
+
+
+def test_the_syncs_copies_are_never_judged_as_family_events():
+    from harness import ical
+    s = on(14, 10)
+    for uid, judged in (("hs-1", 0), ("hx-1", 0), ("theirs", 1)):
+        occ = ical.Occurrence(s, s + timedelta(hours=1), False, "Checkup", "Family", uid=uid)
+        assert len(meaning.events_of([caldav.Item(occ, FAMILY_PATH + uid, "", "")], TZ, "Alex")) == judged
 
 
 # -- on the real engine --------------------------------------------------------------------------------------

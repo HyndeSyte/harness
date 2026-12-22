@@ -8393,7 +8393,7 @@ class CalendarChange:
                 return None
             want = family_rules.words(said)
             return len({(i.occ.uid, i.occ.instance) for i in read.items if not i.occ.all_day
-                        and not i.occ.uid.startswith("hx-") and want <= family_rules.words(i.occ.summary)})
+                        and not i.occ.uid.startswith(caldav.COPY_UIDS) and want <= family_rules.words(i.occ.summary)})
         except Exception as e:                 # only the count is lost
             log.warning("rule count failed: %s", type(e).__name__)
             return None
