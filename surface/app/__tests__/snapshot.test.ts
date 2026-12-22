@@ -6,8 +6,8 @@ import { canonical, hex, toBase64 } from "../../shared/canonical";
 import { SIGNED_FIELDS_V4 } from "../../shared/v4";
 import { SIGNED_FIELDS_V7 } from "../../shared/v7";
 import { makeFixture } from "../src/dev/fixture";
-import { askLine, movedLine, NO_STEP, UNCHECKED, unchecked, whenLine } from "../src/model";
-import { check, loadSnapshot, signedBytesV4, sortItems, toBoard, verify, wellFormedV4 } from "../src/snapshot";
+import { askLine, movedLine, NO_STEP, UNCHECKED, unchecked, whenLine, stateLine, notice } from "../src/model";
+import { check, LOAD_LIMIT, loadSnapshot, signedBytesV4, sortItems, toBoard, verify, wellFormedV4 } from "../src/snapshot";
 
 // Version 4 is signed here with a throwaway key, in the canonical form the exporter uses
 // (surface/shared/canonical.ts). The version 3 fixture the exporter signed (fixtures/snapshot.json) is
@@ -96,9 +96,9 @@ describe("version 4: shape and signature", () => {
     expect(verify({ ...clone(), key_id: id2 }, list)).toBe(false);
   });
 
-  test("version 3, 1 or 8, another app or another purpose is unsupported, before the signature is read", () => {
+  test("version 3, 1 or 9, another app or another purpose is unsupported, before the signature is read", () => {
     expect(check(v3, v3pub)).toEqual({ ok: false, reason: "unsupported" });
-    for (const over of [{ version: 1 }, { version: 3 }, { version: 8 }, { app: "other" }, { purpose: "command" }]) {
+    for (const over of [{ version: 1 }, { version: 3 }, { version: 9 }, { app: "other" }, { purpose: "command" }]) {
       expect(check({ ...clone(), ...over }, pub)).toEqual({ ok: false, reason: "unsupported" });
     }
   });
@@ -133,6 +133,21 @@ describe("the board", () => {
     const his = { ...at("garbage").items[0], asked: null };
     expect(whenLine(his, new Date("2026-12-03T14:02:00.000Z"))).toMatch(/ · last move can't be checked$/);
     expect(askLine(his, new Date("2026-12-03T14:02:00.000Z"))).toBe("Outdoors · last move can't be checked");
+  });
+  test("an item whose asked or since time can't be read stays on the board: its other time says its age, or none does", () => {
+    const now = new Date("2026-12-03T14:02:00.000Z");
+    const line = (over: object) => {
+      const b = toBoard({ made_at: now.toISOString(), items: [{ ...base, ...over }], themes: [] });
+      expect([over, b.items.length, b.hidden, stateLine(b, now)]).toEqual([over, 1, 0, "One thing needs you."]);
+      return whenLine(b.items[0], now, false);
+    };
+    for (const bad of ["garbage", "", 7, undefined]) {
+      expect(line({ asked: bad })).toBe("Outdoors · On the list 18 days");
+      expect(line({ since: bad })).toBe("Outdoors · You asked 18 days ago");
+      expect(line({ asked: bad, since: bad })).toBe("Outdoors");
+    }
+    const none = toBoard({ made_at: now.toISOString(), items: [{ ...base, asked: null, since: "x", last_moved: "" }], themes: [] }).items[0];
+    expect([whenLine(none, now), askLine(none, now)]).toEqual(["Outdoors · last move can't be checked", "Outdoors · last move can't be checked"]);
   });
   test("a waiting row whose posted time has no offset is kept", () => {
     const link = "https://discord.com/channels/@me/100000000000000001/200000000000000001";
@@ -191,6 +206,27 @@ describe("the loader", () => {
     for (const err of [new TypeError("Failed to fetch"), new Error("getaddrinfo ENOTFOUND")]) {
       expect(await loadSnapshot("/s", pub, async () => { throw err; })).toEqual({ ok: false, reason: "offline" });
     }
+  });
+
+  test("no whole answer in time is slow, whether the answer or only its body stalls, and the request is dropped", async () => {
+    jest.useFakeTimers();
+    try {
+      const never = () => new Promise<never>(() => {});
+      for (const stalled of [never, fetchOf(raw, true, { json: never })]) {
+        let signal: AbortSignal | null | undefined;
+        let got: unknown = null;
+        void loadSnapshot("/s", pub, (_u, init) => ((signal = init?.signal), stalled())).then((r) => (got = r));
+        await jest.advanceTimersByTimeAsync(LOAD_LIMIT - 1);
+        expect([got, signal?.aborted]).toEqual([null, false]);
+        await jest.advanceTimersByTimeAsync(1);
+        expect([got, signal?.aborted]).toEqual([{ ok: false, reason: "slow" }, true]);
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+    const at = "2026-12-03T14:02:00.000Z";
+    expect(notice("problem", "slow", at, new Date("2026-12-03T14:30:00.000Z"))).toEqual({ text: expect.stringMatching(/^The site is taking too long to answer\. Showing what came in at \d+:02 [AP]M\.$/), action: "retry" });
+    expect(notice("failed", "slow", null, new Date(at))?.text).toBe("The site is taking too long to answer.");
   });
 
   test("a 403 from the Worker itself is not allowed; any other 403 is unreadable", async () => {
@@ -324,20 +360,22 @@ describe("version 7: the sealed talk", () => {
     expect(check(noTalk, pub)).toEqual({ ok: false, reason: "unverified" });
   });
 
-  test("the overdue count is optional and signed: with it or without it a version 7 loads; added, changed or dropped after signing it doesn't", () => {
+  test("version 8 carries the overdue count, signed: added, changed or dropped after signing it doesn't verify, and version 7 has none", () => {
     const overdue = { count: 2, list: [{ item: "F2", days: 4 }, { item: null, days: 1 }] };
-    const over = signed({ ...v6, version: 7, talk, overdue });
+    const eight = (over: unknown) => signed({ ...v6, version: 8, talk, overdue: over, later: null });
+    const over = eight(overdue);
     const board = (s: unknown) => {
       const r = check(s, pub);
       return r.ok ? r.board.overdue : r.reason;
     };
-    expect([board(over), board(seven), board(signed({ ...v6, version: 7, talk, overdue: null }))]).toEqual([overdue, undefined, null]);
+    expect([board(over), board(seven), board(eight(null))]).toEqual([overdue, undefined, null]);
     const { overdue: _o, ...dropped } = over;
     for (const bad of [dropped, { ...seven, overdue }, { ...over, overdue: { count: 0, list: [] } }]) expect(board(bad)).toBe("unverified");
-    // Signed but not a count: the rest still loads, and the count can't be told.
-    expect(board(signed({ ...v6, version: 7, talk, overdue: { count: 0, list: overdue.list } }))).toBeNull();
+    // Signed but not a count, or on a thing this snapshot doesn't have: the rest still loads, and the count can't be told.
+    for (const bad of [{ count: 0, list: overdue.list }, { count: 1, list: [{ item: "P999", days: 4 }] }, { count: 1, list: [{ item: "any words", days: 4 }] }])
+      expect(board(eight(bad))).toBeNull();
     // No other version carries it.
-    expect(board(signed({ ...v6, overdue }))).toBe("unverified");
+    for (const v of [v6, { ...v6, version: 7, talk }]) expect(board(signed({ ...v, overdue }))).toBe("unverified");
   });
 
   test("a talk outside its shape is refused, signed or not", () => {

@@ -71,6 +71,7 @@ export function snapshotFiles(dir) {
 // area, and dotted ones typed by hand, which the app shows as no area.
 export const SAMPLE_PATHS = [
   "/in-motion",
+  "/overdue",
   "/needs-you",
   "/area/farm",
   "/area/family",

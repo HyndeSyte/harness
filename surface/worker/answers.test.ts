@@ -447,7 +447,7 @@ describe("the Pi's side: GET /answers?after=<seq> and POST /answers/ack {through
     at(0);
     const e = env();
     const r = await list(e, 0);
-    expect([r.status, r.headers.get("x-surface-reads")]).toEqual([200, "3,4,5,6,7"]);
+    expect([r.status, r.headers.get("x-surface-reads")]).toEqual([200, "3,4,5,6,7,8"]);
   });
 });
 
@@ -719,6 +719,42 @@ describe("snapshot version 7 in the store's order", () => {
       const res = await put(e, bad);
       expect(res.status).toBe(403);
     }
+    expect(e.store.raw().get("latest")).toBeUndefined();
+  });
+
+  const later = { unwritten: 1, excluded: 0, list: [{ area: "farm", title: "Paint the gate", asked: null, since: new Date(START).toISOString() }] };
+  const v8 = (live: number, o: object = {}) => signAs({ ...v7(live), version: 8, overdue: null, later: null, ...o }, signedBytes);
+  test("a version 8 is taken and stored as signed, both ways beside version 7: the higher live wins, and an older version is still a downgrade", async () => {
+    at(0);
+    const e = env();
+    const overdue = { count: 2, list: [{ item: (v4().items as { id: string }[])[0].id, days: 3 }, { item: null, days: 1 }] };
+    expect((await put(e, v7(1))).status).toBe(200);
+    expect((await put(e, v8(2, { overdue, later }))).status).toBe(200);
+    expect(held(e)).toMatchObject({ version: 8, live: 2, overdue, later });
+    expect((await put(e, v7(1))).status).toBe(409);
+    expect((await bodyOf(await put(e, v6(9)))).error).toBe(DOWNGRADE_V7);
+    expect((await put(e, v7(3))).status).toBe(200);
+    expect(held(e)).toMatchObject({ version: 7, live: 3 });
+  });
+
+  test("a version 8 whose overdue or put-off list isn't its shape is refused", async () => {
+    at(0);
+    const e = env();
+    const row = later.list[0];
+    for (const bad of [
+      { overdue: { count: 1, list: [] } },
+      { overdue: { count: 1, list: [{ item: "P999", days: 1 }] } },
+      { overdue: { count: 1, list: [{ item: "Paint the gate", days: 1 }] } },
+      { overdue: { count: 1, list: [{ item: null, days: 0 }] } },
+      { overdue: { count: 1, list: [{ item: null, days: 1, words: "x" }] } },
+      { later: [] },
+      { later: { ...later, more: 1 } },
+      { later: { ...later, list: [{ ...row, id: "L001" }] } },
+      { later: { ...later, list: [{ ...row, area: "garden" }] } },
+      { later: { ...later, list: [{ ...row, title: "x".repeat(61) }] } },
+      { later: { ...later, list: [{ ...row, since: "2026-12-22" }] } },
+    ]) expect([bad, (await put(e, v8(1, bad))).status]).toEqual([bad, 403]);
+    for (const cut of ["overdue", "later"]) expect((await put(e, Object.fromEntries(Object.entries(v8(1)).filter(([k]) => k !== cut)))).status).toBe(403);
     expect(e.store.raw().get("latest")).toBeUndefined();
   });
 });

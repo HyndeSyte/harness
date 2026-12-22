@@ -3,7 +3,8 @@ import type { ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { BoardState, Condition } from "../src/data";
 import { FIXTURE_ASKS, makeFixture } from "../src/dev/fixture";
-import { toBoard, type Board, type Reason } from "../src/snapshot";
+import { stateLine } from "../src/model";
+import { toBoard, type Board, type Item, type Reason } from "../src/snapshot";
 
 // The screens with the router and the data hook stood in for: what he sees for each state of the data,
 // that every section header is always there, and that one tap reaches an item's sheet and from there a
@@ -196,7 +197,7 @@ describe("Home", () => {
 
 describe("the overdue count", () => {
   const over = (overdue?: unknown): Board => toBoard({ ...makeFixture(now), overdue });
-  const five = { count: 5, list: [{ item: "F2", days: 9 }, { item: "F4", days: 12 }, { item: null, days: 3 }, { item: "F2", days: 1 }, { item: "GONE", days: 2 }] };
+  const five = { count: 5, list: [{ item: "F2", days: 9 }, { item: "F4", days: 12 }, { item: null, days: 3 }, { item: "F2", days: 1 }, { item: null, days: 2 }] };
 
   test("Home says it once, and one tap opens the things it counts, the latest first", () => {
     set(over(five));
@@ -210,7 +211,7 @@ describe("the overdue count", () => {
     expect(text("sec-overdue")).toBe("5 overdue promises");
     expect(screen.getAllByTestId(/^row-/).map((n) => n.getAttribute("data-testid"))).toEqual(["row-F4", "row-F2"]);
     expect([text("moved-F4"), text("moved-F2")]).toEqual(["12 days late", "2 promises late, the oldest by 9 days"]);
-    expect(text("overdue-elsewhere")).toBe("Two more are on things not shown here.");
+    expect(text("overdue-elsewhere")).toBe("2 more are on things not shown here.");
     fireEvent.click(screen.getByTestId("row-F4"));
     expect(text("item-sheet")).toContain("Renew library card");
   });
@@ -226,9 +227,25 @@ describe("the overdue count", () => {
     });
     const none = "No overdue promises.", unknown = "Can't tell what's overdue right now.";
     expect(said(over({ count: 0, list: [] }))).toEqual([none, none]);
-    for (const bad of [undefined, null, 0, { count: 0 }, { count: 0, list: [{ item: "F2", days: 1 }] }, { count: 1, list: [] }, { count: 1, list: [{ item: "F2", days: 0 }] }, { count: 0, list: [], stale: true }])
+    for (const bad of [null, 0, { count: 0 }, { count: 0, list: [{ item: "F2", days: 1 }] }, { count: 1, list: [] }, { count: 1, list: [{ item: "F2", days: 0 }] }, { count: 1, list: [{ item: "GONE", days: 1 }] }, { count: 0, list: [], stale: true }])
       expect([bad, said(over(bad))]).toEqual([bad, [unknown, unknown]]);
     expect(said({ ...over({ count: 0, list: [] }), madeAt: "x" })).toEqual([unknown, unknown]);
+  });
+
+  test("until an update carries the count, Home shows no row for it", () => {
+    set(over());
+    show(<Home />);
+    expect([screen.queryByTestId("overdue-row"), screen.queryByTestId("overdue-none")]).toEqual([null, null]);
+  });
+
+  test("the line at the top never says all is clear or in hand above an overdue promise", () => {
+    const line = (items: Item[], overdue?: unknown) => stateLine({ ...over(overdue), items, themes: [], unwritten: 0, hidden: 0 }, now);
+    const moving = [{ ...fixture().items.find((i) => i.move === "cain")!, last_moved: now.toISOString() }];
+    const two = { count: 2, list: [{ item: null, days: 9 }, { item: null, days: 1 }] };
+    expect([line([]), line([], { count: 0, list: [] }), line([], two), line([], null)]).toEqual([
+      "All clear. Nothing is open.", "All clear. Nothing is open.", "Nothing needs you. Two promises are overdue.", "Nothing is open.",
+    ]);
+    expect([line(moving), line(moving, two)]).toEqual(["Nothing needs you. Cain has it in hand.", "Nothing needs you. Two promises are overdue."]);
   });
 
   test("an old snapshot says when its count was true", () => {
@@ -240,7 +257,9 @@ describe("the overdue count", () => {
       unmount();
       return said;
     };
-    expect([line(0), line(1)]).toEqual(["No overdue promises as of Thursday.", "1 overdue promise as of ThursdayIt is 1 day late."]);
+    expect([line(0), line(1)]).toEqual(["No overdue promises as of Thursday.", "1 overdue promise as of ThursdayIt was 1 day late as of Thursday."]);
+    show(<Overdue />);
+    expect(text("moved-F2")).toBe("1 day late as of Thursday");
   });
 });
 
@@ -775,12 +794,12 @@ describe("raised, flat and tinted", () => {
     }
   });
 
-  test("the Updated line keeps its full strength and says Updating while it updates, and its mark has a shape for fresh and one for stale", () => {
+  test("the Updated line keeps its full strength and says Updating beside the age while it updates, and its mark has a shape for fresh and one for stale", () => {
     mockState = { ...mockState, refreshing: true };
     const { unmount } = show(<Home />);
     expect(screen.getByTestId("refresh").getAttribute("aria-disabled")).toBe("true");
     expect(look("refresh").opacity).not.toBe("0.5");
-    expect([text("updated"), screen.getByTestId("refresh").getAttribute("aria-label")]).toEqual(["Updating…", "Updating…"]);
+    expect([text("updated"), screen.getByTestId("refresh").getAttribute("aria-label")]).toEqual(["Updated 2:02 PM · Updating…", "Updated 2:02 PM. Updating…"]);
     expect(screen.getByTestId("fresh-dot")).toBeTruthy();
     unmount();
     set(fixture(), "stale");
