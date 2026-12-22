@@ -18,7 +18,7 @@ import unicodedata
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import approvals
+from . import approvals, event_text
 from .effects import EffectDef
 
 MESSAGE_LIMIT = 4096
@@ -356,6 +356,8 @@ def change_line(c: dict, tz: str, now: datetime) -> str:
         return f"Take off {owner} {title}{where}" if owner else f"Take {title} off {named}{where}"
     if c["op"] == "end_series":
         return f"End {title} from {date_words(days[0], today)} on{where}"
+    if c["op"] == "move" and not c["start"]:
+        return f"Put {event_text.said(event_text.asked(c))} on {title} {named}{where}"
     start, end = when(c["start"]), when(c["end"])
     if isinstance(start, datetime):
         if start.date() == end.date():

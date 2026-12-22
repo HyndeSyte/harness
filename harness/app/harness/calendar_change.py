@@ -7341,33 +7341,40 @@ class CalendarChange:
         self._guard(hit)
         if hit.repeats and hit.first != days[0]:
             raise Refuse(f"that day of {hit.title} starts on {_day_words(hit.first)}. Name that day")
-        start, end, _ = self._new_times(c)
+        # With no new times, only its notes or place: the event stays at the time it's at now, whatever that is.
+        start, end = self._new_times(c)[:2] if c["start"] else (hit.start, hit.end)
+        if end is None:
+            raise Refuse(f"I couldn't read when {hit.title} ends")
         want = event_text.missing(event_text.asked(c), *self._texts_of(hit))
-        if _same_start(hit.start, start) and hit.end is not None and _same_start(hit.end, end) \
-                and all(_same_start(x.start, start) for x in hit.copies):
+        still = not c["start"] or (_same_start(hit.start, start) and hit.end is not None and _same_start(hit.end, end)
+                                   and all(_same_start(x.start, start) for x in hit.copies))
+        if still and not want:
             # Already at that time (0.24.0, fourth round): the current time is checked again at the
             # apply, so a move that landed already (late, or before a card offering it again was
             # tapped) is a no-op, never a second write.
             name = self._name(c["title"], hit)
-            words = (f"Already at that time, nothing moved: \u201c{_safe(hit.title)}\u201d, "
+            words = (f"{'Already at that time, nothing moved' if c['start'] else 'Nothing to add'}: "
+                     f"\u201c{_safe(hit.title)}\u201d, "
                      f"{self._when_words(start, end)}{self._where(hit, bool(hit.copies))}")
-            if want:                         # only a real move writes them
-                words += f". {event_text.said(want).capitalize()} you gave {'are' if len(want) > 1 else 'is'}n't on it"
-            elif event_text.asked(c):
+            if event_text.asked(c):
                 words += f", and it already has {event_text.said(event_text.asked(c))}"
             return [Part(words, words, [], name=name, already=words, bound=self._bound_of(hit, "move"))], []
         if hit.calendar == "gmail":
-            steps = [self._gmail_move(hit, start, end, want)] + [self._copy_move(x, start, end) for x in hit.copies]
-            if hit.block and hit.block != "ours":
+            steps = [self._gmail_move(hit, start, end, want, still)] \
+                + [self._copy_move(x, start, end) for x in hit.copies if not still]
+            if hit.block and hit.block != "ours" and not (still and "location" not in want):
                 # A block he moves is his now (family_gmail.py would say so a read later); Undo
                 # hands it back to its sync, so it follows school again.
+                # Notes alone leave it following school, and kept (google_cal.NOTED).
                 steps[0].rows = [{"table": "family_gmail", "key": hit.block, "set": {"state": "hands_off"},
                                   "was": {"state": "live", "missing": 0}}]
         else:
-            steps = [self._family_move(hit, start, end, want)]
+            steps = [self._family_move(hit, start, end, want, still)]
         name = self._name(c["title"], hit)
         will, done = self._move_words(name, hit, start, end, self._where(hit, bool(hit.copies)))
-        if want:                             # a Family copy carries neither
+        if still:                            # only its notes or place: a Family copy carries neither
+            will = done = f"Put {event_text.said(want)} on {name}, {self._at_words(start, end)}{self._where(hit)}"
+        elif want:
             will, done = (f"{x}, with {event_text.said(want)}{' on Gmail' if hit.copies else ''}" for x in (will, done))
         targets = frozenset((f.calendar, f.series, f.instance) for f in [hit, *hit.copies])
         # Bound to the event the read found, by calendar and id, as a removal is (0.24.0, third
@@ -7378,6 +7385,8 @@ class CalendarChange:
                   for b in bound]
         part = Part(will, done, steps, (targets, ("move", _moment(start), _moment(end), *want.items())), name=name,
                     bound=bound, expect=expect)
+        if still:                            # offered again on a fresh card, it still moves nothing
+            part.change = {**c, "start": "", "end": ""}
         part.exception = self._exception_of(hit)
         part.found = hit
         if isinstance(start, datetime) and isinstance(hit.start, datetime) and isinstance(hit.end, datetime) \
@@ -8644,24 +8653,30 @@ class CalendarChange:
                     [("family", f.series, "*", f.title, day)], what="Family",
                     spec={"fn": "family_end", "found": [_found_json(f)], "day": day.isoformat()})
 
-    def _family_move(self, f: Found, start, end, want: dict | None = None) -> Step:
+    def _family_move(self, f: Found, start, end, want: dict | None = None, still: bool = False) -> Step:
+        """`still`: only what `want` holds is written, to the event at the time it has."""
         href = f.raw.href
-        check = {"kind": "starts", "start": _text(start), "end": _text(end), "instance": f.instance,
-                 "uid": f.series, **({"holds": want} if want else {})}
+        at = {"kind": "starts", "start": _text(start), "end": _text(end), "instance": f.instance, "uid": f.series}
+        check = {**at, **({"holds": want} if want else {}), **({"kind": "noted"} if still else {})}
 
         def run() -> dict:
             read = self._family_fetch(href)
             now = self.ledger.now()
+            if still and f.instance and not self._family_shows(at, read.body):
+                raise Stopped("changed")               # that day moved since: never moved back
 
             def edit(body: str) -> str:
-                body = ics_edit.move_day(body, f.instance, start, end, self.tz, now) if f.instance \
-                    else ics_edit.move_one(body, start, end, self.tz, now)
+                if f.instance:                         # one day of a series, even kept at its time, is written apart
+                    body = ics_edit.move_day(body, f.instance, start, end, self.tz, now)
+                elif not still:
+                    body = ics_edit.move_one(body, start, end, self.tz, now)
                 return ics_edit.with_texts(body, f.instance, want, self.tz, now) if want else body
             return self._family_write(read, edit, check, f.title)
-        return Step(f"Family: {_safe(f.title)} on {_day_words(f.first)} moved to {self._when_words(start, end)}.",
+        return Step(f"Family: {_safe(f.title)} on {_day_words(f.first)} moved to {self._when_words(start, end)}."
+                    if not still else f"Family: {event_text.said(want)} put on {_safe(f.title)}.",
                     run, what="Family",
                     spec={"fn": "family_move", "found": [_found_json(f)], "start": _text(start), "end": _text(end),
-                          "want": want or {}})
+                          "want": want or {}, "still": still})
 
     def _copy_move(self, f: Found, start, end) -> Step:
         """Harness's copy of a Gmail event, moved with it in the same change (Nov 11: copies follow),
@@ -8982,12 +8997,13 @@ class CalendarChange:
             return {"dateTime": when.isoformat(), "timeZone": self.tz, "date": None}
         return {"date": when.isoformat(), "dateTime": None, "timeZone": None}
 
-    def _gmail_move(self, f: Found, start, end, want: dict | None = None) -> Step:
+    def _gmail_move(self, f: Found, start, end, want: dict | None = None, still: bool = False) -> Step:
+        """`still`: only what `want` holds is written, never a time."""
         e = f.raw
-        fields = {"start": self._gmail_side(start), "end": self._gmail_side(end)}
+        fields = {} if still else {"start": self._gmail_side(start), "end": self._gmail_side(end)}
         unset = {"date": None, "dateTime": None, "timeZone": None}    # a time and a date can't both stand
-        old = {"start": {**unset, **(e.get("start") or {})}, "end": {**unset, **(e.get("end") or {})}}
-        check = {"kind": "starts", "start": _text(start), "end": _text(end),
+        old = {k: {**unset, **(e.get(k) or {})} for k in fields}
+        check = {"kind": "noted" if still else "starts", "start": _text(start), "end": _text(end),
                  **({"holds": want} if want else {})}
 
         def run() -> dict:
@@ -8996,6 +9012,9 @@ class CalendarChange:
             self._instance_only(f, now)
             text = event_text.fields(want or {}, now)      # beside what the event holds as read just now
             before = {k: now.get(k) or "" for k in text}
+            if still and google_cal._ours(now) and "description" in text:
+                text["extendedProperties"] = google_cal.noted(now, text["description"])
+                before["extendedProperties"] = {"private": {google_cal.NOTED: "", **now["extendedProperties"]["private"]}}
             wrote = {**fields, **text}
             entry = {"cal": "gmail", "how": "change", "id": e["id"], "fields": {**old, **before}, "wrote": wrote,
                      "was": now.get("etag"), "check": check}
@@ -9010,10 +9029,11 @@ class CalendarChange:
                 self._fenced("gmail", e["id"], check, f.title, sent=guard or "")
             self._gmail_send(out, entry)
             return self._gmail_reread(address, e["id"], entry)
-        return Step(f"Gmail: {_safe(f.title)} on {_day_words(f.first)} moved to {self._when_words(start, end)}.",
+        return Step(f"Gmail: {_safe(f.title)} on {_day_words(f.first)} moved to {self._when_words(start, end)}."
+                    if not still else f"Gmail: {event_text.said(want)} put on {_safe(f.title)}.",
                     run, what="Gmail",
                     spec={"fn": "gmail_move", "found": [_found_json(f)], "start": _text(start), "end": _text(end),
-                          "want": want or {}})
+                          "want": want or {}, "still": still})
 
     def _gmail_add(self, c: dict, key: str) -> Step:
         start, end, rule = self._new_times(c)
@@ -9396,7 +9416,8 @@ class CalendarChange:
         elif fn == "family_end":
             step = self._family_end(found[0], date.fromisoformat(spec["day"]))
         elif fn == "family_move":
-            step = self._family_move(found[0], _when(spec["start"]), _when(spec["end"]), spec.get("want"))
+            step = self._family_move(found[0], _when(spec["start"]), _when(spec["end"]), spec.get("want"),
+                                     bool(spec.get("still")))
         elif fn == "family_add":
             step = self._family_add(spec["c"], spec["key"])
         elif fn == "gmail_remove":
@@ -9404,7 +9425,8 @@ class CalendarChange:
         elif fn == "gmail_end":
             step = self._gmail_end(found[0], date.fromisoformat(spec["day"]))
         elif fn == "gmail_move":
-            step = self._gmail_move(found[0], _when(spec["start"]), _when(spec["end"]), spec.get("want"))
+            step = self._gmail_move(found[0], _when(spec["start"]), _when(spec["end"]), spec.get("want"),
+                                     bool(spec.get("still")))
         elif fn == "gmail_add":
             step = self._gmail_add(spec["c"], spec["key"])
         elif fn == "rule":

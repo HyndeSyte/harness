@@ -1,6 +1,4 @@
 """Notes and a place given with a calendar change are written on the event, read back, and undone with it."""
-from datetime import datetime, timedelta
-
 import pytest
 
 from fake_caldav import no_network  # noqa: F401
@@ -8,6 +6,9 @@ from harness import effects, event_text, google_cal, ics_edit
 from harness.calendar_change import Stopped
 from harness.runner import _change_key
 from test_calendar_context_kept import hand, item, m  # noqa: F401
+from test_family_add import on, rig  # noqa: F401
+from test_family_copy import seed, when as on_day
+from test_family_gmail import g, go, local, school, school_day  # noqa: F401
 from test_plain_commands import PT_ID, at
 
 pytestmark = pytest.mark.cain_builds            # as shipped: Cain builds each change and hands it over
@@ -38,18 +39,18 @@ def test_an_add_reads_back_with_its_note(m, calendar):
 
 
 @pytest.mark.parametrize("calendar", ["gmail", "family"])
-def test_a_move_puts_a_note_and_place_beside_what_the_event_holds(m, calendar):
+def test_a_note_and_place_alone_go_on_an_event_beside_what_it_holds(m, calendar):
     hand(m, "add the dentist at 3", item(calendar, "add", "Dentist", at(15), at(16), notes="Bring the card"))
-    more = item(calendar, "move", "Dentist", at(16), at(17), notes="Ask about the crown", location="Suite 9")
-    _, out = hand(m, "dentist is at 4 now, suite 9, ask about the crown", more)
-    assert out["status"] == "executed" and "with the place and the note" in out["said"]
+    more = item(calendar, "move", "Dentist", at(15), at(16), notes="Ask about the crown", location="Suite 9")
+    _, out = hand(m, "note on it: ask about the crown, suite 9", more)
+    assert out["status"] == "executed" and "Put the place and the note on Dentist" in out["said"]
 
     def holds():
         if calendar == "gmail":
             return dentist(m).get("location", ""), dentist(m)["description"]
         return ics_edit.texts(dentist(m, calendar), "", TZ)
     assert holds() == ("Suite 9", "Bring the card\nAsk about the crown")
-    _, again = hand(m, "dentist at 4, with that note", more)       # it's there: not written twice, and said
+    _, again = hand(m, "put that note on it", more)       # it's there: not written twice, and said
     assert "already has the place and the note" in again["said"]
     assert holds()[1].count("crown") == 1
     m.undo()
@@ -101,12 +102,50 @@ def test_a_days_note_on_a_family_series_stays_on_that_day():
     assert out.count("X-APPLE-STRUCTURED-LOCATION") == 1          # the old pin left with the old place
 
 
-def test_notes_whose_event_stays_at_its_time_are_not_written_and_he_is_told(m):
-    _, out = hand(m, "note on PT: bring shoes", item("gmail", "move", "PT", at(12), at(13), notes="Bring shoes"))
-    assert "nothing moved" in out["said"] and "The note you gave isn't on it" in out["said"]
-    assert not m.gmail.events[PT_ID].get("description")
-    with pytest.raises(effects.ParamError):          # a move needs its times
-        effects.REGISTRY[effects.CALENDAR_CHANGE].validate({"changes": [item("gmail", "move", "PT", notes="x")]})
+# -- notes alone never move anything -------------------------------------------------------------
+def moved_by_someone(m, calendar, uid, start, end):
+    if calendar == "gmail":
+        m.gmail.events[uid].update(start={"dateTime": start.isoformat()}, end={"dateTime": end.isoformat()}, etag='"77"')
+    else:
+        body = ics_edit.move_one(m.icloud.events[uid][1], start, end, TZ, at(7))
+        m.icloud.events[uid] = ('"77"', body)
+
+
+@pytest.mark.parametrize("when", ["before it is read", "before it is written"])
+@pytest.mark.parametrize("calendar", ["gmail", "family"])
+def test_notes_alone_leave_the_event_where_someone_moved_it(m, monkeypatch, calendar, when):
+    hand(m, "add the dentist at 3", item(calendar, "add", "Dentist", at(15), at(16)))
+    uid = next(k for k, e in (m.gmail.events if calendar == "gmail" else m.icloud.events).items()
+               if "Dentist" in str(e))
+    if when == "before it is read":
+        moved_by_someone(m, calendar, uid, at(17), at(18))
+    else:
+        name = "_gmail_fresh" if calendar == "gmail" else "_family_fetch"
+        real, late = getattr(m.cc, name), [1]
+
+        def fetch(*a):
+            if late:
+                late.pop()
+                moved_by_someone(m, calendar, uid, at(17), at(18))
+            return real(*a)
+        monkeypatch.setattr(m.cc, name, fetch)
+    note = item(calendar, "move", "Dentist", notes="Bring the card")
+    _, out = hand(m, "note on it: bring the card", note)
+    if calendar == "gmail":
+        assert "T17:00" in dentist(m)["start"]["dateTime"]
+        held = dentist(m).get("description", "")
+    else:
+        assert "T220000Z" in dentist(m, calendar) or "T170000" in dentist(m, calendar)
+        held = ics_edit.texts(dentist(m, calendar), "", TZ)[1]
+    assert held == "Bring the card" and "5:00 to 6:00 today" in out["said"]
+
+
+def test_a_note_alone_on_one_day_of_a_series_goes_on_that_day_at_its_time(m):
+    hand(m, "class every Wednesday at 3", item("family", "add_series", "Class", at(15), at(16), dates="", days="WE"))
+    _, out = hand(m, "note on today's class: bring shoes", item("family", "move", "Class", notes="Bring shoes"))
+    body = next(b for _, b in m.icloud.events.values() if "SUMMARY:Class" in b)
+    assert out["status"] == "executed" and body.count("BEGIN:VEVENT") == 2
+    assert body.count("DESCRIPTION:Bring shoes") == 1 and ics_edit.texts(body, "", TZ)[1] == ""
 
 
 def test_a_refused_write_is_not_called_done_while_the_note_is_missing(m):
@@ -117,10 +156,16 @@ def test_a_refused_write_is_not_called_done_while_the_note_is_missing(m):
     assert refused.value.kind == "stale"
 
 
-def test_two_moves_with_different_notes_are_two_changes():
-    pt = item("gmail", "move", "PT", at(11, 30), at(12, 30), notes="Bring shoes")
-    assert _change_key(pt) != _change_key({**pt, "notes": "Bring the card"})
+def test_two_notes_for_one_event_are_two_changes(m):
+    pt = item("gmail", "move", "PT", notes="Bring shoes")
+    hand(m, "note on PT", pt)
+    assert effects.REGISTRY[effects.CALENDAR_CHANGE].validate({"changes": [pt]})
+    with pytest.raises(effects.ParamError):          # with nothing to put on it, a move needs its times
+        effects.REGISTRY[effects.CALENDAR_CHANGE].validate({"changes": [item("gmail", "move", "PT")]})
     assert event_text.move_key({**pt, "location": "x", "notes": ""}) != event_text.move_key({**pt, "notes": "x"})
+    assert _change_key(pt) != _change_key({**pt, "notes": "Bring the card"})
+    event = m.gmail.events[PT_ID]
+    assert event["description"] == "Bring shoes" and "T12:00" in event["start"]["dateTime"]
 
 
 # -- a block of Harness's own ----------------------------------------------------------------------
@@ -129,28 +174,37 @@ def drop(m):
     return m.gmail.events[uid], m.ledger.db.execute("SELECT state FROM family_gmail WHERE key=?", (key,)).fetchone()[0]
 
 
-def when_of(event):
-    return [datetime.fromisoformat(event[k]["dateTime"]) for k in ("start", "end")]
-
-
-def test_a_note_alone_on_a_school_block_is_not_written_and_he_is_told(m):
-    """Its sync would take the block for his, or write over the note: so none is put there."""
-    start, end = when_of(drop(m)[0])
-    _, out = hand(m, "note on the drop-off: bring the form",
-                  item("gmail", "move", "drop-off", start, end, notes="Bring the form"))
+def test_a_note_on_a_school_block_leaves_it_following_school(m):
+    _, out = hand(m, "note on the drop-off: bring the form", item("gmail", "move", "drop-off", notes="Bring the form"))
     event, state = drop(m)
-    assert "The note you gave isn't on it" in out["said"]
-    assert state == "live" and not event.get("description") and when_of(event) == [start, end]
-
-
-def test_a_school_block_moved_with_a_note_is_his_so_its_sync_leaves_both(m):
-    start, end = (x + timedelta(minutes=10) for x in when_of(drop(m)[0]))
-    _, out = hand(m, "drop-off is ten minutes later, bring the form",
-                  item("gmail", "move", "drop-off", start, end, notes="Bring the form"))
+    assert out["status"] == "executed" and state == "live" and event["description"] == "Bring the form"
+    assert google_cal._plain(event) and google_cal._ours(event)        # its sync still takes it for its own
+    assert not google_cal._plain({**event, "description": "Bring the form, and lunch"})     # written on by hand: his
+    m.undo()
     event, state = drop(m)
-    assert out["status"] == "executed" and state == "hands_off"
-    assert event["description"] == "Bring the form" and when_of(event) == [start, end]
-    assert not google_cal._plain(event)              # and its sync's own read says so too
+    assert state == "live" and not event["description"] and google_cal._plain(event)
+
+
+def test_a_place_on_a_school_block_makes_it_his(m):
+    hand(m, "drop-off is at the gym", item("gmail", "move", "drop-off", location="Gym"))
+    assert drop(m)[1] == "hands_off"
+
+
+@pytest.mark.parametrize("by", ["him, through Harness", "hand"])
+def test_a_block_with_his_note_follows_the_school_day_and_keeps_it(school, by):
+    path = school_day(school)
+    go(school)
+    row = school.ledger.db.execute("SELECT * FROM family_gmail WHERE title LIKE '%drop-off%'").fetchone()
+    mark = {} if by == "hand" else {
+        "extendedProperties": google_cal.noted(school.google.events[row["event_id"]], "Bring the form")}
+    school.google.hand_edit(row["event_id"], description="Bring the form", **mark)
+    del school.icloud.events[path]
+    seed(school, "School Day", on_day(school, days=3, hour=9, minute=30), hours=6.75)
+    go(school)
+    go(school)
+    at_ = "08:00" if by == "hand" else "09:00"        # one he wrote on by hand is his, as it always was
+    assert at_ in [start for title, start, _ in local(school) if "drop-off" in title]
+    assert school.google.events[row["event_id"]]["description"] == "Bring the form"
 
 
 # -- what's there already ----------------------------------------------------------------------------
