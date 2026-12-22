@@ -269,7 +269,7 @@ def test_a_rule_change_renders_on_the_card():
                       "location": "", "every": ""}]},
         tz="America/New_York", expires=datetime(2026, 11, 8, 18, tzinfo=timezone.utc),
         job_id="abcd-1", warnings=["it rests on something Cain suggested"])
-    assert "Turkey harvest" in card and "from now on" in card.lower() and "Busy on Gmail" in card
+    assert "Turkey harvest" in card and "from now on" in card.lower() and "on Gmail by name and Busy at work" in card
 
 
 def _cain_runner(ledger, config, script):
