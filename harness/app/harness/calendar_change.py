@@ -8458,7 +8458,8 @@ class CalendarChange:
         return self._send_guard("family", guard)
 
     def _occurrences(self, ics: str, start: datetime, end: datetime) -> list[ical.Occurrence]:
-        return ical.window(ics, start=start, end=end, tz=self.tz, fallback_name="Family").occurrences
+        return ical.window(ics, start=start, end=end, tz=self.tz, fallback_name="Family",
+                           start_month=True).occurrences
 
     def _family_shows(self, check: dict, body: str) -> bool:
         """What the write was for, as a read of the event shows it: the days gone, the series
