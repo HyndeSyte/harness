@@ -1013,10 +1013,13 @@ describe("round 2", () => {
     expect(sent(dir).length).toBe(1);
     says("uploaded"); n("tick"); n("tick");
     expect([sent(dir).length, state(dir, "surfacewd"), sent(dir)[1]]).toEqual([2, "", "Your site is up to date again."]);
-    // While "Your site stopped updating" stands, he knows.
-    n("tell", "surface-off", "the upload failed (exit 1)");
-    says("the last try failed; it retries soon"); seen("5 hours"); n("tick");
-    expect(sent(dir).length).toBe(3);
+    // While the feed's own stop, lock or setup alarm stands, he knows.
+    says("the last try failed; it retries soon"); seen("5 hours");
+    for (const [i, k] of ["surface-off", "surface-lock", "surface-setup"].entries()) {
+      n("tell", k, "x"); n("tick");
+      expect([k, sent(dir).length, state(dir, "surfacewd")]).toEqual([k, 3 + i, ""]);
+      Bun.spawnSync(["rm", "-r", join(dir, "c1", "notice.d")]);
+    }
   }, 120_000);
 
   test("3: a blocked feed keeps its grace clock through another stop and a new reason; the alarm goes once", async () => {

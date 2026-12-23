@@ -409,7 +409,7 @@ is told again only when that changes: one notice per refusal, and one per outage
 status over 15 minutes old, or missing 15 minutes after the App started; or a feed that
 runs while your site stays behind your list for 2 hours; when it waits on an OK of yours, a day, for you were asked).
 That one pushes, comes once an outage and only from 9 AM to 9 PM, not in the App's first 15 minutes nor for a site
-behind while "Your site stopped updating" stands; one line says when your site is up to date again, not merely when the feed runs. "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
+behind while the feed's own stop, lock or setup alarm stands; one line says when your site is up to date again, not merely when the feed runs. "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
 matches GitHub), "Your site held an upload" or "...an empty list", "Your site's keys need you" (options
 unset or the old key unchecked a day after the first start, the rotation unproven a day, failing after
 uploads began, any probe answered 200, or the token 30 days from expiring), "Your site's feed is waiting on

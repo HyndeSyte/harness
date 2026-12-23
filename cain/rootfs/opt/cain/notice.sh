@@ -780,7 +780,7 @@ check_readback() {
   esac
   return 0
 }
-stands() { load "$1" && [ "$clear" != 1 ]; }   # a group's alarm is up
+stands() { local g; for g; do if load "$g" && [ "$clear" != 1 ]; then return 0; fi; done; return 1; }   # one of these groups' alarms is up
 tick() {
   local rc=0 last fp="" fp_last g h
   last="$(head -n 1 "$PROBED" 2>/dev/null | cut -d' ' -f1 | tr -cd '0-9' || true)"
@@ -793,7 +793,7 @@ tick() {
   # (at most 6 minutes each), over FEED_STALE_S old; or none at all once the App has run that long (round 1).
   # Its own kind and group (round 2). A feed that runs can still leave the site behind (once for 42 hours, waiting on his
   # OK): "current", beside it, is when a tick last saw it up to date. That is told after 2 hours, one that waits on his OK
-  # after a day (he was asked), and not while "Your site stopped updating" stands. One alarm an outage, none in the App's
+  # after a day (he was asked), and not while the feed's own stop, lock or setup alarm stands. One alarm an outage, none in the App's
   # first FEED_STALE_S, down only once the site is up to date.
   local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}" now boot cur why="" by=7200
   now="$(date +%s)"; boot="${NOTICE_BOOT:-$(stat -c %Y /proc/1 2>/dev/null || echo 0)}"; cur="${fs%/*}/current"
@@ -803,7 +803,7 @@ tick() {
   elif [ ! -f "$cur" ]; then touch "$cur" || true   # not known yet: an alarm that stands stays
   else
     if grep -q "until the owner enables" "$fs"; then by="$DAY"; fi
-    if [ $((now - $(stat -c %Y "$cur"))) -gt "$by" ] && ! stands surfaceoff; then why="behind your list since $(date -d "@$(stat -c %Y "$cur")" '+%A at %-I:%M %p')"; fi
+    if [ $((now - $(stat -c %Y "$cur"))) -gt "$by" ] && ! stands surfaceoff surfacelock surfacesetup; then why="behind your list since $(date -d "@$(stat -c %Y "$cur")" '+%A at %-I:%M %p')"; fi
   fi
   if [ -n "$why" ] && [ $((now - boot)) -gt "$FEED_STALE_S" ] && ! stands surfacewd; then tell surface-stopped "$why" || [ $? = 4 ] || rc=1; fi
   for g in $GROUPS_ALL; do
