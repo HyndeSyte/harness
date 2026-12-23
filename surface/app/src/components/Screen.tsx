@@ -17,6 +17,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { BoardState } from "../data";
 import { notice } from "../model";
+import { signInAddress } from "../offline";
 import type { Board } from "../snapshot";
 import { bordered, columnFor, gutterFor, useTheme } from "../theme";
 import { updatedLabel } from "../time";
@@ -25,12 +26,13 @@ import { Press } from "./Press";
 import { T } from "./Text";
 
 export const BAR = 52;
+const UPDATING = "Updating…";
 const PULL = 64;
 
-// Reloads the whole page, so Cloudflare Access can sign him in again.
+// Opens the whole page again, so Cloudflare Access can sign him in again.
 export function reloadPage() {
-  const loc = (globalThis as { location?: { reload(): void } }).location;
-  if (loc && typeof loc.reload === "function") loc.reload();
+  const loc = (globalThis as { location?: { href: string; replace(to: string): void } }).location;
+  if (loc && typeof loc.replace === "function") loc.replace(signInAddress(loc.href));
 }
 
 export function Screen({
@@ -159,11 +161,12 @@ function Bar({
             {updated ? (
               // When it was updated is also the way to update it: one tap, on any device (a desktop has no pull).
               // Its mark is a filled green dot when the read is good and a grey ring when it isn't, so the two
-              // differ by shape; while it updates the line stays at full strength (it is still what he reads).
-              <Press onPress={() => void refresh()} label={`${updated}. Update now`} testID="refresh" disabled={busy} dim={false} style={styles.fresh} containerStyle={{ flexShrink: 1 }}>
+              // differ by shape. While it updates the line says so beside the age of what is on screen, never in its
+              // place, and at full strength, so a tap shows it was taken.
+              <Press onPress={() => void refresh()} label={busy ? `${updated}. ${UPDATING}` : `${updated}. Update now`} testID="refresh" disabled={busy} dim={false} style={styles.fresh} containerStyle={{ flexShrink: 1 }}>
                 <View style={[styles.freshDot, fresh ? { backgroundColor: theme.ok } : { borderWidth: 2, borderColor: theme.muted }]} testID={fresh ? "fresh-dot" : "stale-ring"} />
                 <T variant="footnote" color={theme.muted} testID="updated">
-                  {updated}
+                  {busy ? `${updated} · ${UPDATING}` : updated}
                 </T>
               </Press>
             ) : null}
@@ -202,7 +205,7 @@ function Notice({ text, action, onRetry, busy }: { text: string; action: "retry"
           label={action === "signin" ? "Sign in again" : "Retry"}
           testID={action === "signin" ? "sign-in" : "retry"}
           disabled={busy}
-          style={[styles.noticeBtn, { backgroundColor: theme.card, borderColor: theme.line }]}
+          style={[styles.noticeBtn, { backgroundColor: theme.card, borderColor: theme.edge }]}
         >
           <T variant="subheadStrong">{action === "signin" ? "Sign in again" : "Retry"}</T>
         </Press>

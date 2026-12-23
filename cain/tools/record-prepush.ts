@@ -6,6 +6,8 @@
 // privacy check below. See Cain's DOCS.md. It guards against accidents, not against someone set on pushing,
 // and only covers git push: pushes made through gh or the GitHub connector don't run
 // git's hooks.
+// Last, a push to the harness repository gets the secret scan the cloud's `secrets` check runs
+// (.github/scripts/secrets-scan.sh), so a key-like string stops here, before it is public.
 //
 //   args:  <remote name> <remote url>
 //   stdin: <local ref> <local sha> <remote ref> <remote sha>, one line per ref pushed
@@ -15,7 +17,7 @@
 //          PUBLIC_TEXT_PRIVATE_REMOTE (private remotes' whole URLs, not checked; default the record)
 //
 // Dane pushing by hand from a terminal has no session id: git push --no-verify skips it.
-import { checkPublicText, isPrivateRemote, pushRecords, pushTexts, readTerms } from "./public-text-check.ts";
+import { SIGNATURE_MATCH, checkPublicText, isPrivateRemote, pushRecords, pushTexts, readTerms, signatureHint } from "./public-text-check.ts";
 import { clone, fetch, holdsAt, sessionOf } from "./record-lib.ts";
 
 const refuse = (why: string): never => { console.error(`push refused: ${why}`); process.exit(1); };
@@ -40,8 +42,8 @@ if (termsFile === undefined) {
     if (!termsFile.trim())
       refuse("PUBLIC_TEXT_TERMS is set but empty, so it names no private-terms list and what this push makes public can't be checked. Set it to the list's path, or unset it to push without the check.");
     const texts = pushTexts(process.cwd(), url, records);
-    const found = Array.isArray(texts) ? checkPublicText(texts, readTerms(termsFile)) : [texts.error];
-    if (found.length) refuse(`what this push would make public didn't pass the privacy check: ${found.join("; ")}. Reword it with a stand-in (he, the owner, an invented name) and push again.`);
+    const terms = readTerms(termsFile), found = Array.isArray(texts) ? checkPublicText(texts, terms) : [texts.error];
+    if (found.length) refuse(`what this push would make public didn't pass the privacy check: ${found.join("; ")}. Reword it with a stand-in (he, the owner, an invented name) and push again.${signatureHint(found, Array.isArray(texts) ? texts : [], terms) ? ` ${SIGNATURE_MATCH}` : ""}`);
   }
 }
 
@@ -69,3 +71,22 @@ for (const { remoteRef } of records) {
 }
 if (problems.length)
   refuse(`${problems.join("; ")}. A session takes an item only when Dane asks it to, or when it made the item: then take it naming the branch (record-send.ts), and push once the take comes back done.`);
+
+// The secret scan, over each pushed commit's history that isn't on main. A finding refuses the push, and so does a scan
+// that started and couldn't finish: it never counts as a pass. With no gitleaks on this machine the push goes on and one
+// stderr line says the scan didn't run: the cloud's check still runs, and a missing tool shouldn't stop all laptop work.
+for (const sha of new Set(records.map((r) => r.localSha).filter((id) => !/^0+$/.test(id)))) {
+  let code: number | null = null, out = "", err = "";
+  try {
+    const p = Bun.spawnSync(["sh", `${import.meta.dir}/../../.github/scripts/secrets-scan.sh`, "--installed-only", sha], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 300_000 });
+    code = p.exitCode; out = p.stdout.toString().trim(); err = p.stderr.toString().trim();
+  } catch (e) { err = `sh couldn't be started: ${(e as Error).message}`; }
+  if (code === 3) {
+    console.error("SECRET SCAN DID NOT RUN: gitleaks isn't on this machine's PATH, so nothing looked for key-like strings before this push made it public. The cloud's secrets check still scans it after.");
+    break;
+  }
+  if (code === 1 && out)
+    refuse(`the secret scan found a key-like string (the value isn't shown):\n${out.split(/\r?\n/).map((l) => `  ${l}`).join("\n")}\nMade up for a test: take it from cain/tests/fake-secrets.ts or tests/fake_secrets.py and rewrite the commit that added it, since a later fix leaves it in the history; don't list it in .gitleaksignore. Real: take it out the same way, and replace it wherever it is used.`);
+  if (code !== 0) refuse(`the secret scan couldn't finish, so it isn't a pass: ${err || `it stopped (exit ${code})`}`);
+  if (err) console.error(err);
+}

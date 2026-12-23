@@ -1502,6 +1502,33 @@ def test_a_revive_that_fails_is_tried_again_at_the_next_read_not_every_pass(lv, 
     assert lv.ledger.get_meta("meaning_revived") == "2"
 
 
+def test_a_failure_on_every_pass_is_said_once_an_hour_and_a_new_kind_at_once(lv, caplog, monkeypatch):
+    revive_done(lv.ledger)
+    trouble = [RuntimeError]
+
+    def broken():
+        raise trouble[0]("a bug")
+
+    monkeypatch.setattr(lv.live, "_ask", broken)
+    caplog.set_level("INFO", logger="harness.meaning_live")
+
+    def passes(n=5):
+        for _ in range(n):
+            lv.live.tick(paused=False)
+            lv.clock.advance(seconds=3)
+        said = [r for r in caplog.records if r.getMessage().startswith("meaning questions failed")]
+        assert len(said) == count(lv, "meaning_live_failed")
+        return len(said)
+
+    assert passes() == 1
+    trouble[0] = KeyError
+    assert passes() == 2                                            # a new kind: at once
+    trouble[0] = RuntimeError
+    assert passes() == 2                                            # going back and forth adds nothing
+    lv.clock.advance(minutes=60)
+    assert passes() == 3                                            # and again after an hour
+
+
 # -- 9. idle passes are quiet (0.21.2) -------------------------------------------------------------------
 
 def test_idle_passes_are_quiet(live, caplog):

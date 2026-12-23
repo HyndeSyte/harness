@@ -45,13 +45,14 @@ import json
 import logging
 import os
 import re
+import threading
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Callable, Iterable
 from zoneinfo import ZoneInfo
 
-from . import caldav, family_rules, google_cal, ical, policy, render
+from . import caldav, family_rules, google_cal, ical, net, policy, render
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .engines import call_with_retries
 from .family_gmail import DROP_AFTER, DROP_BEFORE, DROP_TITLE, PICK_AFTER, PICK_BEFORE, PICK_TITLE, _is_real, _short, plan as old_plan, school_plan
@@ -67,6 +68,8 @@ BACK_DAYS = 60
 AHEAD_DAYS = 60
 MAX_PER_TICK = 10                       # model calls started in one tick
 MAX_PER_DAY = 60                        # and in one local day
+# A batch still running after this is given up on. Every call of a full batch may take its whole timeout first.
+GIVE_UP_AFTER = timedelta(seconds=MAX_PER_TICK * policy.HTTP_TIMEOUT_S) + timedelta(minutes=5)
 MAX_TRIES = 3                           # a key whose answers keep failing is left until it changes
 MAX_OBLIGATIONS = 8
 MAX_CITES = 8
@@ -123,6 +126,13 @@ def shown(title: str) -> str:
 
 
 # -- what the model may say ------------------------------------------------------------------
+
+def worst_usd(user: str) -> float:
+    """The most one call can cost: a token a byte sent, at a cache write's price; the answer at its limit."""
+    s = policy.MODELS[policy.engine_for(PURPOSE)]
+    sent = len((SYSTEM + user + json.dumps(output_schema())).encode()) + 1000
+    return (sent * s.usd_in_per_mtok * 1.25 + s.max_output_tokens * s.usd_out_per_mtok) / 1e6
+
 
 def output_schema() -> dict:
     s = {"type": "string"}
@@ -1012,6 +1022,10 @@ class MeaningShadow:
         self._seen: int | None = None
         self._items: list[caldav.Item] | None = None
         self._future: Future | None = None
+        self._started = 0.0                # when that batch went to the worker (monotonic)
+        self._late: list[list] = []        # batches given up on, [future, results so far, counted, worst of each]
+        self._held = 0.0                   # what their calls still out may cost, kept back from the month's money
+        self._dropped = threading.Event()  # set when the batch now out is given up on: it makes no further call
         self._batch: dict = {}
         self._backlog = False
         self.last: dict | None = None      # the latest score, for the add-on page
@@ -1083,7 +1097,7 @@ class MeaningShadow:
                                       - now).total_seconds()))
         day, used = self._calls_today()
         room = min(MAX_PER_TICK, MAX_PER_DAY - used)
-        allowance = policy.MEANING_MONTHLY_USD - self.spent_month()
+        allowance = policy.MEANING_MONTHLY_USD - self.spent_month() - self._held
         engine = self.engine_fn()
         spec = policy.MODELS[policy.engine_for(PURPOSE)]
         if not todo or room <= 0 or allowance <= 0 or engine is None or not self.budget_ok(spec.provider):
@@ -1109,19 +1123,24 @@ class MeaningShadow:
             jobs.append((ev.key, user))
             self._batch[ev.key] = (ev, item, [c.id for c in cands], ver, feats)
         self._evs = evs
-        self._future = self.executor.submit(self._judge, engine, jobs, allowance)
+        self._started = self.monotonic()
+        self._dropped = threading.Event()
+        self._jobs, self._out = jobs, []
+        self._future = self.executor.submit(self._judge, engine, jobs, allowance, self._dropped, self._out)
 
-    def _judge(self, engine, jobs: list[tuple[str, str]], allowance: float) -> list:
+    def _judge(self, engine, jobs: list[tuple[str, str]], allowance: float,
+               dropped: threading.Event, out: list) -> list:
         """In a worker: model calls only, no ledger. Stops at the money left this month, and at
         a key or billing problem."""
-        out, spent = [], 0.0
+        spent = 0.0
         schema = output_schema()
         for key, user in jobs:
-            if spent >= allowance:
+            if spent >= allowance or dropped.is_set():
                 break
             try:
-                got = call_with_retries(engine, system=SYSTEM, user=user, schema=schema, budget_s=60,
-                                        sleep=self.sleep, monotonic=self.monotonic)
+                with net.deadline(policy.HTTP_TIMEOUT_S):
+                    got = call_with_retries(engine, system=SYSTEM, user=user, schema=schema, budget_s=60,
+                                            sleep=self.sleep, monotonic=self.monotonic)
             except Exception as e:             # this one's trouble: the rest still go
                 out.append((key, None, type(e).__name__))
                 continue
@@ -1133,7 +1152,47 @@ class MeaningShadow:
                 break
         return out
 
+    def _give_up(self) -> None:
+        """Said to the input watch; judged again after the next read. Its calls count; its judgments don't."""
+        self._dropped.set()
+        fut, self._future = self._future, None
+        batch, self._batch = self._batch, {}
+        self._backlog = False              # tried again at the next read, not on every pass
+        if not fut.cancel():               # it had started: its calls were made, and may still be paid for
+            self._late.append([fut, self._out, 0, [worst_usd(user) for _, user in self._jobs]])
+            self._count_calls(len(batch))
+        log.warning("meaning: the sorting took too long, given up on")
+        self.ledger.input_failed("meaning", "sorting took too long", "error")
+
+    def _count_late(self) -> None:
+        """Each call of a batch given up on is paid as it ends; the one still out keeps back its worst."""
+        self._held = 0.0
+        for late in list(self._late):
+            fut, out, n, worst = late
+            done, late[2] = fut.done(), len(out)       # done first: then nothing more comes
+            for _, res, _ in out[n:late[2]]:
+                if res is not None:
+                    self._add_spend(res)
+            if done:
+                self._late.remove(late)
+            elif late[2] < len(worst):
+                self._held += worst[late[2]]
+
+    def _count_calls(self, n: int) -> None:
+        day, used = self._calls_today()
+        with self.ledger.tx() as db:
+            self.ledger.set_meta("meaning_calls", f"{day}:{used + n}", db)
+
+    def _add_spend(self, res) -> None:
+        self.ledger.add_spend(provider=policy.MODELS[policy.engine_for(PURPOSE)].provider, model=res.model,
+                              purpose=PURPOSE, input_tokens=res.input_tokens, output_tokens=res.output_tokens,
+                              usd=res.usd)
+
     def _collect(self) -> None:
+        if self._future is not None and not self._future.done() \
+                and self.monotonic() - self._started > GIVE_UP_AFTER.total_seconds():
+            self._give_up()
+        self._count_late()
         if self._future is None or not self._future.done():
             return
         fut, self._future = self._future, None
@@ -1144,17 +1203,12 @@ class MeaningShadow:
             log.warning("meaning: the sorting stopped: %s", type(e).__name__)
             self.ledger.input_failed("meaning", "sorting stopped on an unexpected problem", "error")
             return
-        spec = policy.MODELS[policy.engine_for(PURPOSE)]
-        day, used = self._calls_today()
-        with self.ledger.tx() as db:
-            self.ledger.set_meta("meaning_calls", f"{day}:{used + len(results)}", db)
+        self._count_calls(len(results))
         ok = bad = 0
         for key, res, err in results:
             ev, item, cand_ids, ver, feats = self._batch[key]
             if res is not None:
-                self.ledger.add_spend(provider=spec.provider, model=res.model, purpose=PURPOSE,
-                                      input_tokens=res.input_tokens, output_tokens=res.output_tokens,
-                                      usd=res.usd)
+                self._add_spend(res)
             j, why = None, err or "no answer"
             if res is not None and res.status == "ok":
                 try:

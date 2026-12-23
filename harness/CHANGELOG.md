@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.29.5
+
+- Answering an old card from your mail says what became of that date, or that a newer card for it is up. If the card had no Apply or Leave it button, it says so.
+- When Apple has trouble with iCloud, Harness no longer says your Family password was refused. A refusal is told after 90 minutes, once Apple's status page shows no trouble.
+- The morning list shows an event once when it is on several calendars, and names them. Times are bold, and all-day events share a line.
+- An overlap warning is left out only between copies of the same event.
+- If sorting Family events hangs, Harness gives up after 25 minutes, tries again, and tells you if it keeps failing. What it spent still counts toward the month's limit.
+- A date from your mail that is dropped and found again gets its full hour of checking before its card goes out unchecked.
+
+## 0.29.4
+
+- **Dates in mail from your kids' school or a teacher now go straight on Family**, with one line to you and an Undo. Only dates in a list of three or more go on this way, like a newsletter's table or bullets, each on a line of its own, with nothing but blank lines between them. A heading or a line of a paragraph between them means it asks. You get one message for the email. A date in a sentence still asks, and so does one that runs over several days, like an exhibit that opens one day and comes down later, or anything unclear.
+- **A school's dates go on by themselves once its address is in the list.** The new `school_senders` setting holds exact addresses, or a school's own whole domain. Mail services many people share need the exact address.
+- **Any other sender asks every time.** The card covers the whole email and shows the address it was sent from. Apply puts that card's dates on Family and never trusts the sender. Undo takes the dates off and changes nothing else.
+- **A later school email that moves or cancels a date changes nothing by itself.** You get a message saying what changed, with the new day, and the old one when the email gives it. Apply on a move puts the new day on Family; an old one that's there stays until you take it off.
+- **Two children's times on one day are both kept.** Each goes on, or a card asks. An event asks too when a day by it in the list isn't accounted for, like the last day of a book fair, or when its time has no AM or PM. In "4:00 to 7:00 PM" the end's PM counts for both, and a bare 12:00 to 3:59 counts as afternoon.
+- **One email adds at most ten dates and one day at most fifteen.** Past that, you get one card for the whole email.
+- **At night it keeps quiet.** From 10 PM to 7 AM the date still goes on Family and only the message to you waits until 7:00, unless it's about the next day.
+- **To turn it off,** switch off `school_dates` in Harness's settings (Configuration tab). Each date then asks first, as before.
+
+## 0.29.3
+
+- **An emailed invitation update needs plainer proof of who sent it.** Harness applies one only when Gmail's own check of the sender is there once, where Gmail puts it, plainly written, and says the mail really came from the sender's domain. Anything unusual changes nothing on your calendar, and if that keeps happening you get one line saying so instead of silence.
+- **With the mail dates option off, invitation updates in your mail change nothing either.** One already half done when you turn it off is only looked at: you get one line saying what your calendar shows.
+- **An invitation update still waiting from before this version isn't applied.** You get one line naming it, so it doesn't vanish unseen.
+
+## 0.29.2
+
+- **An emailed invitation update is applied once, and never over a change made since.** When an organizer's update or cancellation comes by email and Google's answer to it is lost, Harness tries again only if your calendar still shows the event exactly as it was. If anything changed on it since, by you, a guest or Google, Harness leaves it alone and tells you once what the organizer's mail said and what your calendar shows now.
+- **A clear no from Google is said at once.** If Google turns an update down, you get one line saying so, the same day, and it isn't tried again.
+- **An older update is dropped quietly.** If a newer update for the same event is already on your calendar, the older one changes nothing and isn't announced.
+- **A late update says how old it is.** An update that couldn't be applied the day its email came says so, like "from mail 2 days ago".
+
 ## 0.29.1
 
 - **Drive blocks fit your day better.** A drive block no longer covers something you have at home, or runs into your next stop. When there isn't time to go home between two stops, the whole time between them shows busy, not just the drive. If you have things at home too close together to make the drive, the driving time between them shows busy too. And when a school pickup falls during something you're at at the school, the drive home shows after that ends, not over it.

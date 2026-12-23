@@ -365,6 +365,71 @@ def test_a_missing_required_workflow_fails():
                                            "required check(s) pr."]
 
 
+# -- a newer push ends the older push's jobs, never the Windows job or the secret scan --
+
+GROUP = "tests-%s-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}"
+TESTS = ".github/workflows/tests.yml"
+
+
+def test_every_tests_job_but_two_ends_its_own_older_run():
+    doc = check_pr.load_yaml(_workflows()[TESTS])
+    assert "concurrency" not in doc
+    assert {j for j, job in doc["jobs"].items() if "concurrency" not in job} == {"pcjobs-windows", "secrets"}
+    for name, job in doc["jobs"].items():
+        if "concurrency" in job:
+            assert job["concurrency"] == {"group": GROUP % name, "cancel-in-progress": True}
+            assert "needs" not in job            # a job waiting on an ended one would be skipped, not run
+    # No other workflow uses these groups, and the pr check has none.
+    for p in (ROOT / ".github/workflows").glob("*.yml"):
+        assert p.name == "tests.yml" or "concurrency" not in check_pr.load_yaml(p.read_text(encoding="utf-8"))
+        assert p.name == "tests.yml" or "group: " not in p.read_text(encoding="utf-8")
+
+
+def _ended(starts):
+    """Which (run, job) pairs end when the runs start in this order, none finished yet. A start is
+    (run id, attempt, pull request or None); GROUP as GitHub works it out: `a && b || c` gives b's
+    value when a holds and b is set, else c's."""
+    jobs = check_pr.load_yaml(_workflows()[TESTS])["jobs"]
+    holds, ended = {}, set()
+    for run, attempt, pr in starts:
+        for name, job in jobs.items():
+            if "concurrency" not in job:
+                continue
+            assert job["concurrency"]["group"] == GROUP % name
+            key = (name, pr if attempt == 1 and pr else run)
+            if key in holds:
+                ended.add((holds[key], name))
+            holds[key] = (run, attempt)
+    return ended
+
+
+def test_what_a_new_run_ends():
+    a, b, again = (9001, 1, 7), (9002, 1, 7), (9003, 1, 7)
+    gone = _ended([a, b])
+    assert {r for r, _ in gone} == {(9001, 1)}
+    assert {n for _, n in gone} == {"pytest", "bun", "image", "image-arm64", "keeper-image",
+                                    "keeper-image-arm64", "audit"}
+    # Back to the first commit (A, B, A): its new run stands; neither of the others does.
+    assert {r for r, _ in _ended([a, b, again])} == {(9001, 1), (9002, 1)}
+    # Two pull requests (from one branch too), a re-run of an older push, the weekly run, manual runs: none ended.
+    for others in ([(9002, 1, 8)], [(9001, 2, 7)], [(9004, 1, None), (9005, 1, None)]):
+        assert _ended([b if others[0][1] == 2 else a, *others]) == set()
+
+
+def test_a_group_that_could_end_the_windows_job_or_the_secret_scan_fails():
+    for off in ("true", "false"):
+        block = f"concurrency:\n  group: x\n  cancel-in-progress: {off}\n"
+        w = _workflows()
+        w[TESTS] = w[TESTS].replace("\njobs:\n", f"\n{block}\njobs:\n")
+        assert check_pr.check_workflows(w) == [
+            f"{TESTS} has `concurrency` on the whole workflow; a newer push would end pcjobs-windows "
+            "and secrets, which must always finish."]
+    for job in ("pcjobs-windows", "secrets"):
+        w = _workflows()
+        w[TESTS] = w[TESTS].replace(f"\n  {job}:\n", f"\n  {job}:\n    concurrency: x\n")
+        assert check_pr.check_workflows(w) == [f"{TESTS}: job {job} has `concurrency`; it must always finish."]
+
+
 # -- the description, live ---------------------------------------------------------------
 
 class _Resp(io.BytesIO):

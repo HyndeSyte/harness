@@ -21,8 +21,8 @@ external watchdog notices, not him.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .render import escape, model_text, since_words
@@ -156,6 +156,38 @@ def _short(label: str) -> str:
     return name[:20]
 
 
+# Titles that don't say what an event is.
+_NO_TITLE = frozenset({"", "(no title)", "(work item, title not kept)", "busy"})
+
+
+def _in_utc(o):
+    """Two times of one zone compare by the clock on the wall, which says 1:15 twice when clocks go back."""
+    if o.all_day:
+        return o
+    return replace(o, start=o.start.astimezone(timezone.utc), end=o.end.astimezone(timezone.utc))
+
+
+def _copies(p, q) -> bool:
+    """One occurrence: the same id and times, and not two instances of its series."""
+    return bool(p.uid) and p.uid == q.uid and (p.all_day, p.start, p.end) == (q.all_day, q.start, q.end) \
+        and not (p.instance and q.instance and p.instance != q.instance)
+
+
+def _once(occurrences: list) -> list[list]:
+    """The day's events in order, each with its copies, first the one with a title, then one that takes his time.
+    Copies join only when each is a copy of every other (_copies), each on its own calendar: else none of them do."""
+    events: list[list] = []
+    for o in occurrences:
+        near = [e for e in events if any(_copies(o, c) for c in e)]
+        events = [e for e in events if e not in near] + [[c for e in near for c in e] + [o]]
+    events = [g for e in events for g in ([e] if len({c.calendar for c in e}) == len(e)
+                                           and all(_copies(p, q) for p in e for q in e) else [[c] for c in e])]
+    place = {id(o): i for i, o in enumerate(occurrences)}
+    events.sort(key=lambda copies: min(place[id(c)] for c in copies))
+    return [sorted(copies, key=lambda c: (c.summary.casefold().strip() in _NO_TITLE, c.transparent))
+            for copies in events]
+
+
 def agenda_lines(a: Agenda, *, now: datetime, local: ZoneInfo) -> list[str]:
     """Plain code, no model. Unknown is never rendered as an empty day."""
     head = "<b>Today</b>"
@@ -168,18 +200,23 @@ def agenda_lines(a: Agenda, *, now: datetime, local: ZoneInfo) -> list[str]:
                 else "Nothing on the calendars I could read."]
     day_start = datetime.combine(now.astimezone(local).date(), datetime.min.time(),
                                  tzinfo=local)
-    timed = [o for o in a.occurrences if not o.all_day]
+    events = _once([_in_utc(o) for o in a.occurrences])
+    names = {id(copies[0]): ", ".join(model_text(_short(c.calendar)) for c in copies) for copies in events}
+    timed = [copies[0] for copies in events if not copies[0].all_day]
     clash: set[int] = set()
-    busy = [(i, o) for i, o in enumerate(timed) if not o.transparent and o.end > o.start]
+    busy = [(i, copies) for i, copies in enumerate(c for c in events if not c[0].all_day)
+            if copies[0].end > copies[0].start and not all(o.transparent for o in copies)]
     for x in range(len(busy)):
         for y in range(x + 1, len(busy)):
-            (i, p), (j, q) = busy[x], busy[y]
-            if p.start < q.end and q.start < p.end:
+            (i, ps), (j, qs) = busy[x], busy[y]
+            if any(p.start < q.end and q.start < p.end for p in ps for q in qs) \
+                    and not any(_copies(p, q) for p in ps for q in qs):
                 clash.update((i, j))
     lines = []
-    for o in [o for o in a.occurrences if o.all_day]:
-        lines.append(f"All day · {model_text(o.summary)}" +
-                     (f" · {model_text(_short(o.calendar))}" if a.labels else ""))
+    whole = [copies[0] for copies in events if copies[0].all_day]
+    if whole:
+        lines.append(" · ".join(["All day"] + [model_text(o.summary) + (f" ({names[id(o)]})" if a.labels else "")
+                                                 for o in whole]))
     for i, o in enumerate(timed):
         if o.start < day_start:
             when = f"until {_t(o.end, local)}"
@@ -189,9 +226,9 @@ def agenda_lines(a: Agenda, *, now: datetime, local: ZoneInfo) -> list[str]:
             when = _t(o.start, local)
         else:
             when = f"{_t(o.start, local)}–{_t(o.end, local)}"
-        line = f"{when} {model_text(o.summary)}"
+        line = f"<b>{when}</b> {model_text(o.summary)}"
         if a.labels:
-            line += f" · {model_text(_short(o.calendar))}"
+            line += f" · {names[id(o)]}"
         if i in clash:
             line += " ⚠ overlaps"
         lines.append(line)
