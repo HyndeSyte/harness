@@ -126,7 +126,7 @@
 #   notice.sh hooked                 0 when notice_hook is set, well formed (no lock)
 #   notice.sh say <line> [quiet]     one line to his bot, as it is (no lock, no state): the keeper App's
 #                                    lines, and the probe's count of quiet heals (0.25.2); exits 0 only
-#                                    once his bot took it, 1 otherwise (its caller keeps it and tries again).
+#                                    once his bot took it, 28 when the send ran out of time and may have gone, 1 otherwise (its caller keeps it).
 #                                    It pushes to his phone unless "quiet" is given (0.27.2): the count of
 #                                    quiet heals passes it; the keeper's lines (Cain put back, or given up on) push
 #   notice.sh text <alarm> [cause]   an alarm's title and text, one line each (tests, docs)
@@ -776,12 +776,14 @@ case "${1:-}" in tell|tells|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "
   hooked) hook >/dev/null; exit ;;
   # (0.19.0) One line to his bot, as it is, once per call: the probe calls it once per line and keeps
   # which line it said (probe/keeper.ts; since 0.25.2 also the day's quiet heals, probe/main.ts runPass,
-  # kept until this exits 0). No group, no repeat, no Home Assistant push. Exit 0 only on delivery.
+  # kept until this exits 0). No group, no repeat, no Home Assistant push. Exit 0 only on delivery, 28 when it may have gone.
   say) l="$(printf '%s' "${2:-}" | tr '\r\n' '  ' | sed 's/ *\xe2\x80\x94 */, /g; s/add-on/App/g; s/  */ /g; s/ $//' | cut -c1-400)"
     [ -n "$l" ] || exit 2
     # (round 1, 4) It pushes unless its caller says the line is quiet: only the self-healing ones do.
     q=""; [ "${3:-}" = quiet ] && q=quiet
-    if discord_send "$l" "$q"; then echo "[cain] a line went to his bot"; exit 0; fi
+    rc=0; discord_send "$l" "$q" || rc=$?
+    if [ "$rc" = 0 ]; then echo "[cain] a line went to his bot"; exit 0; fi
+    if [ "$rc" = 28 ]; then echo "[cain] a line ran out of time and may have gone: its caller decides" >&2; exit 28; fi
     echo "[cain] a line didn't reach his bot: its caller keeps it and tries again" >&2; exit 1 ;;
   *) echo "usage: notice.sh tell <alarm> [cause] [ref] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | tick | probe | proven | hooked | say <line> [quiet] | text <alarm> [cause] | dm <alarm> [cause]" >&2; exit 2 ;; esac
 # One writer at a time: the start, the check and the ticks may all call it, and none goes on
