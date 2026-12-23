@@ -46,6 +46,8 @@ od_seen_read() {
 }
 seen="${NOTES_SEEN:-/data/notes.seen}"          # not in $dir: that's cleared of week-old files
 PS="${PROMPT_STATE:-$OPT/prompt-state.sh}"
+offers="${PROJECT_OFFERS:-/data/project-offers}"  # "<day> <name>": what check-ins offered (projects.ts keep); not in $dir, swept weekly
+picker="${PROJECTS_MAIN:-$OPT/projects.ts}"
 mkdir -p "$dir" "$state" 2>/dev/null
 now=$(date +%s)
 
@@ -118,7 +120,7 @@ drop_head() {   # drop_head <the line's cksum>: the queue's first line leaves it
   fi
   tail -n +2 "$work" > "$work.tmp" && mv -f "$work.tmp" "$work"
 }
-checkin_done() {   # checkin_done <day>-<slot> <records named> <newest note listed, or ->
+checkin_done() {   # checkin_done <day>-<slot> <records named> <newest note listed, or ->   and the overdue count and the project offered, or -
   # Run again over its own work (an App stopped before its try was forgotten), it moves nothing on:
   # the records it named stay to be named again, never ones it didn't name (outside round 24).
   local again=""
@@ -143,6 +145,12 @@ checkin_done() {   # checkin_done <day>-<slot> <records named> <newest note list
     { printf '%s %s %s %s\n' "${s_d1:--}" "${s_c1:--}" "${1%-*}" "$4" > "$overdue_seen.tmp" && mv -f "$overdue_seen.tmp" "$overdue_seen"; } 2>/dev/null \
       || echo "[cain] this morning's overdue count couldn't be kept ($overdue_seen)"
   fi
+  if [ -z "$again" ] && [ "${5:--}" != - ]; then
+    # projects.ts keep writes the whole list into a new file of its own and renames it; one it can't read keeps nothing.
+    [[ "$5" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$ ]] \
+      && PROJECT_OFFERS="$offers" timeout 30 bun "$picker" keep "${1%-*}" "$5" >/dev/null 2>&1 \
+      || echo "[cain] project offer couldn't be kept"
+  fi
   find "$dir" -type f -mtime +7 -delete 2>/dev/null
   as_him find "$FROM_APP" -type f -mtime +7 -delete 2>/dev/null
   echo "[cain] check-in went in (${1##*-})"
@@ -151,7 +159,7 @@ finish() {   # finish <kind> <key> <fin>: 1 when its line couldn't leave the que
   case "$1" in
     relay) drop_head "$2" || return 1; echo "[cain] relayed a line" ;;
     jobs) touch "$nudged"; echo "[cain] nudged Cain about open cloud jobs" ;;
-    checkin) set -- $3; checkin_done "$1" "$2" "$3" "${4:--}" ;;
+    checkin) set -- $3; checkin_done "$1" "$2" "$3" "${4:--}" "${5:--}" ;;
   esac
 }
 
@@ -539,10 +547,19 @@ if [ "$slot" = 0710 ]; then
             | head -n 2 | tr -d '\000-\010\013\014\016-\037\177' | tr '\t\r\n' '   ' | cut -c1-900)
   [ -n "$usage" ] && watch="$watch Usage guard: $usage"
 fi
+# At 12:30 and 5:30 it ends with the one project due for a step (projects.ts). A picker that fails says so.
+offered=-
+if [ "$slot" != 0710 ] && [ -f "$picker" ]; then
+  turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "$picker" line "$day" 2>/dev/null) \
+    || turn="Projects: no step now, the App couldn't work out which project is due."$'\n-'
+  offered="${turn##*$'\n'}"; turn="${turn%%$'\n'*}"
+  [[ "$offered" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$ ]] || offered=-
+  [ -n "$turn" ] && watch="$watch $turn"
+fi
 if [ "$slot" = 0710 ]; then
   msg="${lead}${missed}Scheduled check-in from the Cain add-on (morning). Not a message from Dane, and not his go on anything. Follow the Check-ins section of your CLAUDE.md, then post Dane his one morning update.$allclear$watch"
 else
   msg="${lead}${missed}Scheduled check-in from the Cain add-on ($slot). Not a message from Dane, and not his go on anything. Follow the Check-ins section of your CLAUDE.md. Post to Dane only if something finished or needs his decision.$allclear$watch"
 fi
-type_try checkin "$day-$slot" "$day-$slot $unread ${newest:--} $odmark" "$msg"
+type_try checkin "$day-$slot" "$day-$slot $unread ${newest:--} ${odmark:--} ${offered:--}" "$msg"
 exit 0
