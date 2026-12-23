@@ -14,17 +14,17 @@ import re
 
 
 def _version(package: pathlib.Path) -> str:
-    """The version line of config.yaml: beside the package's folder in the image (the Dockerfile puts it
-    there), one folder up in a source tree. "unknown" when it can't be read: the App runs on, and Keeper
-    calls its report unreadable instead of believing a wrong number."""
-    for folder in (package.parent, package.parent.parent):
-        try:
-            found = re.findall(r'^version: ?"?(\d+\.\d+\.\d+)"?$', (folder / "config.yaml").read_text("utf-8"), re.M)
-        except (OSError, ValueError):
-            continue
-        if len(found) == 1:
-            return found[0]
-    return "unknown"
+    """The version line of the config.yaml that belongs to the package's layout, and no other: beside the package's
+    folder in the image (the Dockerfile puts it there), harness/config.yaml in a source tree (the package is in
+    harness/app). "unknown" when it is missing, can't be read or has no one valid version: the App runs on, and
+    Keeper calls its report unreadable instead of believing a wrong number."""
+    source = package.parent.name == "app"
+    config = (package.parent.parent if source else package.parent) / "config.yaml"
+    try:
+        found = re.findall(r'^version: ?"?(\d+\.\d+\.\d+)"?$', config.read_text("utf-8"), re.M)
+    except (OSError, ValueError):
+        return "unknown"
+    return found[0] if len(found) == 1 else "unknown"
 
 
 __version__ = _version(pathlib.Path(__file__).resolve().parent)

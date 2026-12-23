@@ -1,4 +1,4 @@
-"""0.28.9: a seeded fuzz of the drive-block planner against main's (read from git, fetched if missing).
+"""0.28.9: a seeded fuzz of the drive-block planner against main's (fetched first, then read from git).
 
 Main is the installed release, found as the Family replay finds it (family_replay.release), so the two can't drift
 apart. If its planner can't be read the test fails: it never skips.
@@ -42,8 +42,12 @@ BLOCKS = (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK)
 
 
 def _main_planner():
-    got = subprocess.run(["git", "show", f"{family_replay.release()}:harness/app/harness/sync_plan.py"], cwd=ROOT,
-                         capture_output=True, text=True, encoding="utf-8", check=True)
+    commit = family_replay.release()
+    got = subprocess.run(["git", "show", f"{commit}:harness/app/harness/sync_plan.py"], cwd=ROOT,
+                         capture_output=True, text=True, encoding="utf-8")
+    if got.returncode:
+        raise RuntimeError(f"main's planner at {commit} (the installed release) can't be read from git: "
+                           f"{got.stderr.strip()}")
     mod = types.ModuleType("harness.sync_plan_main")
     mod.__package__ = "harness"                    # its own imports are relative
     sys.modules[mod.__name__] = mod
@@ -207,9 +211,19 @@ def test_the_overrun_excuse_never_holds_a_runs_drive_home():
     assert _overrun([run, block(DRIVE_BACK, "b", 10, 40)], stops) == {}          # another stop's
 
 
-def test_a_base_that_cant_be_read_fails_and_never_skips(monkeypatch):
-    monkeypatch.setattr(family_replay, "BRANCH", "no-such-branch")
+def test_a_base_that_cant_be_read_fails_and_never_skips(monkeypatch, tmp_path):
+    repo = tmp_path / "repo"                               # a checkout with no main, and nowhere to fetch it from
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "remote", "add", "origin", str(tmp_path / "gone")], cwd=repo, check=True)
+    monkeypatch.setattr(family_replay, "ROOT", repo)
+    monkeypatch.setattr(family_replay, "_resolved", {})
     with pytest.raises(RuntimeError, match="can't be read"):
+        _main_planner()
+
+
+def test_a_planner_that_cant_be_shown_names_the_commit_and_gits_words(monkeypatch):
+    monkeypatch.setattr(family_replay, "release", lambda: "0" * 40)
+    with pytest.raises(RuntimeError, match=f"main's planner at {'0' * 40} .*can't be read from git: .+"):
         _main_planner()
 
 
@@ -273,5 +287,6 @@ def test_the_planner_against_mains(seed, monkeypatch):
             freed |= bool(lost)
         counted["free at home"] += freed
     print(seed, counted)
-    assert counted["same"] and counted["rule applies"]
-    assert not wrong, f"{len(wrong)} days:\n" + "\n".join(wrong[:10])
+    against = f"against main's planner at {family_replay.release()} (the installed release)"
+    assert counted["same"] and counted["rule applies"], against
+    assert not wrong, f"{len(wrong)} days, {against}:\n" + "\n".join(wrong[:10])
