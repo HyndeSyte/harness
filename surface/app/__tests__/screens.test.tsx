@@ -39,7 +39,7 @@ import InMotion from "../src/app/in-motion";
 import NeedsYou from "../src/app/needs-you";
 import { ItemRow } from "../src/components/Parts";
 import { TalkBar } from "../src/components/TalkBar";
-import { SheetProvider } from "../src/sheet";
+import { OUT_MS, SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
 const metrics = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 47, left: 0, right: 0, bottom: 34 } };
@@ -423,8 +423,8 @@ describe("moving needs proof, on every screen", () => {
   // Third follow-ups, item 3: Home and In motion agree on a parked item whose step can't be read. Home counts
   // it as unknown; In motion lists it under Can't be checked, its chip still Parked.
   test("a parked item whose step can't be read is unknown on Home and under Can't be checked on In motion", () => {
-    const b = fixture();
-    set({ ...b, items: b.items.map((i) => (i.id === "F3" ? { ...i, last_moved: "garbage" } : i)) });
+    // Through toBoard, as a received snapshot comes in.
+    set(fixture({ items: makeFixture(now).items.map((i) => (i.id === "F3" ? { ...i, last_moved: "garbage" } : i)) }));
     const home = show(<Home />);
     expect(text("motion-row")).toBe("2 moving nowEach moved in the last three days. Three more haven't moved in three days. One more can't be checked.");
     expect(text("heading")).toBe("One thing needs you. Three haven't moved in three days. One can't be checked.");
@@ -451,82 +451,81 @@ describe("moving needs proof, on every screen", () => {
     expect(screen.queryByTestId("item-sheet")).toBeNull();
   });
 
-  // Dec 20: the sheet clears itself when its item leaves the board, without waiting on the modal's
-  // onDismiss (here a modal that never sends it), so the screen behind is usable again.
-  test("an open sheet whose item has gone closes, and the screen behind is usable again", () => {
-    const g = globalThis as { mockSheetSilent?: boolean };
-    g.mockSheetSilent = true;
-    try {
-      const tree = () => (
-        <SafeAreaProvider initialMetrics={metrics}>
-          <ToastProvider>
-            <SheetProvider>
-              <InMotion />
-              <TalkBar />
-            </SheetProvider>
-          </ToastProvider>
-        </SafeAreaProvider>
-      );
-      const presented = () => screen.getByTestId("bottom-sheet").getAttribute("data-presented");
-      const view = render(tree());
-      expect(presented()).toBe("false");
-      fireEvent.click(screen.getByTestId("row-F2"));
-      expect([presented(), screen.queryByTestId("talk-bar")]).toEqual(["true", null]);
-      set(fixture({ items: makeFixture(now).items.filter((i) => i.id !== "F2") }));
-      view.rerender(tree());
-      expect(screen.queryByTestId("item-sheet")).toBeNull();
-      expect(presented()).toBe("false");
-      expect(screen.getByTestId("talk-bar")).toBeTruthy();
-      // Another row opens its own sheet.
-      fireEvent.click(screen.getByTestId("row-F4"));
-      expect(presented()).toBe("true");
-      expect(text("item-sheet")).toContain(makeFixture(now).items.find((i) => i.id === "F4")!.title);
-    } finally {
-      g.mockSheetSilent = false;
-    }
-  });
+  // Each opening is its own sheet, and a close counts only for the opening it names.
+  describe("a close is for the sheet it names", () => {
+    const g = globalThis as { mockSheets?: (() => void)[]; mockSheetStuck?: boolean };
+    const tree = () => <SafeAreaProvider initialMetrics={metrics}><ToastProvider><SheetProvider><InMotion /><TalkBar /></SheetProvider></ToastProvider></SafeAreaProvider>;
+    const sheets = () => screen.queryAllByTestId("bottom-sheet").length;
+    const title = (id: string) => makeFixture(now).items.find((i) => i.id === id)!.title;
+    const without = (id: string) => set(fixture({ items: makeFixture(now).items.filter((i) => i.id !== id) }));
+    beforeEach(() => void (g.mockSheets = []));
 
-  // Third follow-ups, item 2: the modal's onDismiss for the sheet the gone-effect already cleared may come
-  // after he has opened another row (its close animation still running). That late call leaves the new sheet.
-  test("a late close of a sheet whose item has gone leaves the sheet he opened since", () => {
-    const g = globalThis as { mockSheetLate?: boolean; mockLateDismiss?: (() => void)[] };
-    g.mockSheetLate = true;
-    g.mockLateDismiss = [];
-    try {
-      const tree = () => (
-        <SafeAreaProvider initialMetrics={metrics}>
-          <ToastProvider>
-            <SheetProvider>
-              <InMotion />
-              <TalkBar />
-            </SheetProvider>
-          </ToastProvider>
-        </SafeAreaProvider>
-      );
-      const presented = () => screen.getByTestId("bottom-sheet").getAttribute("data-presented");
+    test("a sheet whose own close does nothing is taken away all the same, and the screen is his at once", () => {
+      jest.useFakeTimers();
+      g.mockSheetStuck = true;
+      try {
+        render(tree());
+        fireEvent.click(screen.getByTestId("row-F2"));
+        fireEvent.click(screen.getByTestId("sheet-close"));
+        expect([sheets(), !!screen.queryByTestId("talk-bar")]).toEqual([1, true]);
+        act(() => void jest.advanceTimersByTime(OUT_MS));
+        expect(sheets()).toBe(0);
+        // Reopened while the last one is still leaving: only the new one, and the old one's time doesn't end it.
+        fireEvent.click(screen.getByTestId("row-F2"));
+        fireEvent.click(screen.getByTestId("sheet-close"));
+        fireEvent.click(screen.getByTestId("row-F4"));
+        act(() => void jest.advanceTimersByTime(OUT_MS * 2));
+        expect([sheets(), text("item-sheet").includes(title("F4"))]).toEqual([1, true]);
+      } finally {
+        g.mockSheetStuck = false;
+        jest.useRealTimers();
+      }
+    });
+
+    test("its item gone, the sheet goes too, and the screen behind is usable", () => {
       const view = render(tree());
+      expect(sheets()).toBe(0);
       fireEvent.click(screen.getByTestId("row-F2"));
-      set(fixture({ items: makeFixture(now).items.filter((i) => i.id !== "F2") }));
+      expect([sheets(), screen.queryByTestId("talk-bar")]).toEqual([1, null]);
+      without("F2");
       view.rerender(tree());
-      expect(screen.queryByTestId("item-sheet")).toBeNull();
-      // He opens another row before the old close has finished.
-      fireEvent.click(screen.getByTestId("row-F4"));
-      const title = makeFixture(now).items.find((i) => i.id === "F4")!.title;
-      expect(text("item-sheet")).toContain(title);
-      const late = g.mockLateDismiss.splice(0);
-      expect(late.length).toBe(1);
-      act(() => late.forEach((f) => f()));
-      expect(text("item-sheet")).toContain(title);
-      expect(screen.queryByTestId("talk-bar")).toBeNull();
-      // His own close of the new sheet still clears it.
-      g.mockSheetLate = false;
-      fireEvent.click(screen.getByTestId("sheet-close"));
-      expect([presented(), screen.queryByTestId("item-sheet")]).toEqual(["false", null]);
+      expect(sheets()).toBe(0);
       expect(screen.getByTestId("talk-bar")).toBeTruthy();
-    } finally {
-      g.mockSheetLate = false;
-      g.mockLateDismiss = [];
-    }
+      // Another row opens its own sheet, and closing it at once counts, whether or not the old one ever said it closed.
+      fireEvent.click(screen.getByTestId("row-F4"));
+      expect(text("item-sheet")).toContain(title("F4"));
+      fireEvent.click(screen.getByTestId("sheet-close"));
+      expect(sheets()).toBe(0);
+      expect(screen.getByTestId("talk-bar")).toBeTruthy();
+    });
+
+    test("a late close of an earlier sheet, however late, leaves the one he opened since; its own closes it", () => {
+      render(tree());
+      fireEvent.click(screen.getByTestId("row-F2"));
+      fireEvent.click(screen.getByTestId("sheet-close"));
+      fireEvent.click(screen.getByTestId("row-F4"));
+      expect(g.mockSheets!.length).toBe(2);
+      act(() => g.mockSheets![0]());
+      expect(text("item-sheet")).toContain(title("F4"));
+      expect(screen.queryByTestId("talk-bar")).toBeNull();
+      // A swipe down on the new sheet.
+      act(() => g.mockSheets![1]());
+      expect(sheets()).toBe(0);
+      expect(screen.getByTestId("talk-bar")).toBeTruthy();
+    });
+
+    test("a message still being copied closes only its own sheet", async () => {
+      let done = (_: { copied: boolean; told: string }) => {};
+      mockSend.mockImplementationOnce(() => new Promise((r) => (done = r)));
+      render(tree());
+      fireEvent.click(screen.getByTestId("talk-bar"));
+      fireEvent.change(screen.getByTestId("talk-input"), { target: { value: "Hello" } });
+      fireEvent.click(screen.getByTestId("talk-send"));
+      fireEvent.click(screen.getByTestId("sheet-close"));
+      fireEvent.click(screen.getByTestId("row-F4"));
+      await act(async () => done({ copied: true, told: "Copied." }));
+      expect(text("item-sheet")).toContain(title("F4"));
+    });
   });
 
   test("with no board loaded, an open sheet shows its item as it was opened", () => {
