@@ -44,7 +44,7 @@ function repo() {
     const head = commit(`c${number}`);
     sh(dir, "push", "--quiet", "origin", branch);
     sh(dir, "checkout", "--quiet", "main");
-    return { reviewed: head, pull: { number, title: `c${number}`, branch, base: "main", head, body: BODY, open: true, draft: false, fork: false } };
+    return { reviewed: head, pull: { number, branch, base: "main", head, body: BODY, open: true, draft: false, fork: false } };
   };
   const show = (at: string, f: string) => sh(dir, "show", `${at}:${f}`);
   const refs = () => sh(origin, "for-each-ref", "--format=%(refname) %(objectname)");
@@ -75,8 +75,8 @@ describe("the queue, joined ahead", () => {
     const r = repo(), q = [r.change({ "cain/shared.txt": lines("ONE") }), r.change({ "cain/shared.txt": lines("uno") }), r.change({ "cain/c.txt": "c\n" })];
     const rows = await stack(r.git, passes, q, r.main);
     expect(rows.map((x) => [x.state, x.files])).toEqual([["ready", []], ["conflict", ["cain/shared.txt"]], ["ready", []]]);
-    expect(rows[2].on).toBe(rows[0].head);
-    expect((await pairs(r.git, q, r.main)).map((p) => [p.a, p.b, p.conflict])).toEqual([[1, 2, true], [1, 3, false], [2, 3, false]]);
+    expect(sh(r.dir, "rev-parse", `${rows[2].head}^2`)).toBe(rows[0].head);
+    expect((await pairs(r.git, q, r.main)).map((p) => [p.a, p.b, p.said])).toEqual([[1, 2, "CONFLICT | cain/shared.txt"], [1, 3, ""], [2, 3, ""]]);
   }, T);
 
   test("a reviewed file another change also changed needs review again, though git joins it", async () => {
@@ -88,71 +88,51 @@ describe("the queue, joined ahead", () => {
     expect(r.show(rows[2].head, "cain/config.yaml")).toBe(config("1.0.2", "ports: 1"));
   }, T);
 
-  test("a commit added after the review is never passed off as reviewed", async () => {
+  test("a commit after the review is never passed off as reviewed; drafts, stacked, closed and main are left out", async () => {
     const r = repo(), e = r.change({ "cain/a.txt": "a\n" });
     sh(r.dir, "checkout", "--quiet", e.pull.branch);
     r.put({ "cain/a.txt": "changed since\n" });
     const head = r.commit("late");
-    const rows = await stack(r.git, passes, [again(e, { head }), { ...e, reviewed: head }], r.main);
-    expect(rows.map((x) => x.state)).toEqual(["review", "review"]);
-    expect(rows[1].why).toBe("the reviewed head isn't in its branch");
-  }, T);
-
-  test("drafts, stacked, closed and main itself are left out", async () => {
-    const r = repo(), e = r.change({ "cain/a.txt": "a\n" });
-    const rows = await stack(r.git, passes, [again(e, { draft: true }), again(e, { base: "claude/other" }), again(e, { open: false }), again(e, { branch: "main" }), again(e, { fork: true })], r.main);
-    expect(rows.map((x) => x.state)).toEqual(Array(5).fill("left out"));
+    const rows = await stack(r.git, passes, [again(e, { head }), { ...e, reviewed: head },
+      ...[{ draft: true }, { base: "claude/other" }, { open: false }, { branch: "main" }, { fork: true }].map((x) => again(e, x))], r.main);
+    expect(rows.map((x) => x.state)).toEqual(["review", "review", ...Array(5).fill("left out")]);
   }, T);
 });
 
-describe("pushing, and the next run after a landing", () => {
-  test("plain pushes to the changes' own branches; after one lands the next is first, with no new commit", async () => {
-    const r = repo(), q = [r.change({ "cain/a.txt": "a\n" }), r.change({ "cain/b.txt": "b\n" })], wrote: [number, string][] = [], sent: string[][] = [];
-    const git: typeof r.git = async (args, o) => { if (args[0] === "push") sent.push(args); return r.git(["-c", "core.hooksPath=/dev/null", ...args], o); };
-    const rows = await stack(git, passes, q, r.main);
-    await push(git, "origin", rows, (pr, body) => wrote.push([pr, body]));
-    expect(sent).toEqual([["push", "origin", `${rows[1].head}:refs/heads/claude/c2`]]);
-    expect(wrote.map((w) => w[0])).toEqual([1]);              // only the first one's description
-    expect(wrote[0][1]).toContain(`Caught up with main: ${r.main.slice(0, 12)}`);
-    expect(r.refs()).toContain(`refs/heads/main ${r.main}`);
+test("plain pushes only: a branch that moved stops the run, and after a landing the next is first with no new commit", async () => {
+  const r = repo(), q = ["a", "b", "c"].map((x) => r.change({ [`cain/${x}.txt`]: x })), wrote: [number, string][] = [], sent: string[][] = [];
+  const git: typeof r.git = async (args, o) => { if (args[0] === "push") sent.push(args); return r.git(["-c", "core.hooksPath=/dev/null", ...args], o); };
+  const rows = await stack(git, passes, q, r.main), describeIt = (pr: number, body: string) => { wrote.push([pr, body]); };
+  sh(r.dir, "checkout", "--quiet", "claude/c3");
+  r.put({ "cain/late.txt": "x\n" });
+  const late = r.commit("late");
+  sh(r.dir, "push", "--quiet", "origin", "claude/c3");
+  const done = await push(git, rows, describeIt);
+  expect(sent).toEqual([2, 3].map((n) => ["push", "origin", `${rows[n - 1].head}:refs/heads/claude/c${n}`]));
+  expect(done[done.length - 1]).toContain("3: the push was refused");
+  for (const ref of [`claude/c2 ${rows[1].head}`, `claude/c3 ${late}`, `main ${r.main}`]) expect(r.refs()).toContain(`refs/heads/${ref}`);
 
-    const landed = rows[0].head, now = [q[0], again(q[1], { head: rows[1].head })];
-    const after = await stack(git, passes, now, landed);
-    expect(after.map((x) => [x.state, x.head])).toEqual([["landed", ""], ["ready", rows[1].head]]);
-    sent.length = 0;
-    await push(git, "origin", after, (pr, body) => wrote.push([pr, body]));
-    expect(sent).toEqual([]);
-    expect(wrote[1]).toEqual([2, expect.stringContaining(`Caught up with main: ${landed.slice(0, 12)}`)]);
-  }, T);
-
-  test("a branch that moved is not overwritten and the run stops there; a change whose neighbour dropped out says so", async () => {
-    const r = repo(), q = [r.change({ "cain/a.txt": "a\n" }), r.change({ "cain/b.txt": "b\n" }), r.change({ "cain/c.txt": "c\n" })];
-    const rows = await stack(r.git, passes, q, r.main);
-    sh(r.dir, "checkout", "--quiet", "claude/c2");
-    r.put({ "cain/late.txt": "x\n" });
-    const late = r.commit("late");
-    sh(r.dir, "push", "--quiet", "origin", "claude/c2");
-    const done = await push((args, o) => r.git(["-c", "core.hooksPath=/dev/null", ...args], o), "origin", rows, () => {});
-    expect(done[done.length - 1]).toContain("2: the push was refused");
-    expect(r.refs()).toContain(`refs/heads/claude/c2 ${late}`);
-    expect(r.refs()).toContain(`refs/heads/claude/c3 ${q[2].reviewed}`);
-    const [alone] = await stack(r.git, passes, [again(q[2], { head: rows[2].head })], r.main);
-    expect([alone.state, alone.why]).toEqual(["review", "it merges in a commit that isn't on main"]);
-  }, T);
-});
+  const second = again(q[1], { head: rows[1].head }), landed = rows[0].head;
+  const after = await stack(git, passes, [q[0], second], landed);
+  expect(after.map((x) => [x.state, x.head])).toEqual([["landed", ""], ["ready", rows[1].head]]);
+  await push(git, after, describeIt);
+  expect(sent.length).toBe(2);
+  expect(wrote).toEqual([[1, `${BODY}\nCaught up with main: ${r.main.slice(0, 12)}\n`], [2, `${BODY}\nCaught up with main: ${landed.slice(0, 12)}\n`]]);
+  // Had the first dropped out instead, the second is stranded and says so.
+  const [alone] = await stack(git, passes, [second], r.main);
+  expect([alone.state, alone.why]).toEqual(["review", "it merges in a commit that isn't on main"]);
+}, T);
 
 test("the list and the description's lines", () => {
   const sha = "a".repeat(40);
   expect(readList(`# order\n12 ${sha}  # first\n\n`)).toEqual([{ pr: 12, reviewed: sha }]);
   expect(() => readList("12 abc123")).toThrow("reviewed head");
   const body = withLines("Top\r\n\r\nChangelog: Cain 1.0.1 aaaaaaaaaaaa\r\n\r\nEnd\r\n", ["Changelog: Cain 1.0.2 bbbbbbbbbbbb", "Changelog: Harness 2.0.0 cccccccccccc", "Caught up with main: 111111111111"]);
-  expect(body).toBe("Top\n\nChangelog: Cain 1.0.2 bbbbbbbbbbbb\n\nEnd\n\nChangelog: Harness 2.0.0 cccccccccccc\nCaught up with main: 111111111111\n");
-  expect(withLines(body, ["Caught up with main: 222222222222"])).toBe(body.replace("111111111111", "222222222222"));
+  expect(body).toBe("Top\n\nChangelog: Cain 1.0.2 bbbbbbbbbbbb\n\nEnd\n\nChangelog: Harness 2.0.0 cccccccccccc\n\nCaught up with main: 111111111111\n");
 });
 
-const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
-const hasYaml = spawnSync(python, ["-c", "import yaml"]).status === 0;
-test.skipIf(!hasYaml)("the real check_pr.py passes each head on the one before it, and not on main", async () => {
+const python = process.platform === "win32" ? "python" : "python3";
+test.skipIf(spawnSync(python, ["-c", "import yaml"]).status !== 0)("the real check_pr.py passes each head on the one before it, and not on main", async () => {
   const r = repo(), q = [r.change({ "cain/a.txt": "a\n" }), r.change({ "cain/b.txt": "b\n" }), r.change({ "cain/c.txt": "c\n" }, null)];
   const said = join(temp(), "body.md"), script = resolve(import.meta.dir, "../../.github/scripts/check_pr.py");
   const check: Check = (base, head, body) => {

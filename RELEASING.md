@@ -420,18 +420,16 @@ above, which is off.
    change's own section, word for word, on top of `main`'s new ones with its heading renamed to
    that version. No other edit, not even a typo. Then refresh the description's round line
    (step 6: the heading is part of its hash) and wait for the checks.
-11. When several reviewed changes wait to land, a laptop session prepares them ahead with
-   `bun cain/tools/ship-queue.ts <list>`: one `<pull request> <reviewed head>` a line, in the order
-   they became clean. It does step 10 for each, on the change before it instead of on `main`, and says
-   which are ready, which conflict (by file) and which need review again. That run changes nothing;
-   `--push` pushes up to 8 ready heads (ordinary pushes, never forced) and sets the first one's
-   description. After each landing, run it with `--push` again: the next one's `pr` check runs then,
-   its other checks have passed already. Until its turn a stacked change's `pr` check is red and the
-   link refuses its card, by design.
-   - A change it says needs review again, or that conflicts, goes back to a builder and a review.
+11. When several reviewed changes wait to land, a laptop session prepares them ahead:
+   `bun cain/tools/ship-queue.ts <list>`, the list holding `<pull request> <reviewed head>` a line in the
+   order they became clean. It does step 10 for each, on the change before it instead of on `main`, and
+   says which are ready, which conflict (by file) and which need review again (those two go back to a
+   builder and a review). Only `--push` changes anything: ordinary pushes of up to 8 ready heads, and
+   the first one's description. Run that again after each landing: the next one's `pr` check then runs
+   again, its other checks done. Until its turn its `pr` check may be red and the link refuses its card.
    - Never send a stacked head for a fresh review: it holds the changes ahead of it.
-   - A change that drops out strands the pushed ones after it: a branch is never put back by force, so
-     each goes on from its reviewed head on a new branch and pull request. Stack only what is certain.
+   - A change that drops out strands the pushed ones after it. No branch is put back by force: each goes
+     on from its reviewed head on a new branch and pull request.
 
 ## Ship (only after Dane's go)
 
