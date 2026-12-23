@@ -204,9 +204,11 @@ group_of() {
     self-off) echo watchdog ;;
     self-refused|self-loops) echo selfrestart ;;
     nginx) echo panel ;;
+    signin-ends|signin-unread) echo signinend ;;
     *) return 1 ;;
   esac
 }
+GROUPS_ALL+=" signinend"   # probe/signin-ends.ts
 alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for no such alarm
   local c="${2:+ (${2})}"
   case "$1" in
@@ -298,7 +300,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     frozen) T="Cain is frozen"
       M="Cain's session didn't answer the App's liveness check in time${c}, and nothing on his screen was moving or waiting on you. The App keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
     frozen-unhealed) T="Cain is frozen"
-      M="Cain's session froze, and the App started it fresh without telling you, but the fresh start did not bring him back${c}. The App keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
+      M="Cain's session froze and he hasn't answered since${c}, though the App tried to start it fresh by itself first. The App keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
     frozen-again) T="Cain froze again"
       M="Cain's session froze again within the hour after a fresh start had brought him back${c}, so this time the App tells you instead of starting it fresh once more. It keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
     frozen-tried) T="Cain is frozen"
@@ -343,11 +345,16 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
         [ "${r[6]}" = 0 ] && [ "${r[7]}" = 0 ] || x=" Of those going up, ${r[6]} pass only because of the large word list and ${r[7]} only through your allow list."
         M="Your site is paused for a new filter: of ${r[2]} rows, ${r[5]} would go up and $(( 10#${r[3]} + 10#${r[4]} )) stay home (${r[3]} for a private term, ${r[4]} for an unknown or name-like word).${x} It stays paused until this filter (${r[1]}) is turned on.${a}"
       else M="Site dry run ${2:-failed}. Nothing is uploaded; the App runs it again when its filter changes."; fi ;;
+    signin-ends) T="Cain's sign-in ends soon"
+      M="Cain's Claude sign-in ends ${2:-soon}. After that he can't answer you until you sign him in again. Only you can, and any time before then is fine. On the Cain page in Home Assistant, type /login in the box and send it, use the sign-in link it shows, and put the code it gives you in the same box." ;;
+    signin-unread) T="Cain's sign-in end date can't be read"
+      M="The App can't tell when Cain's Claude sign-in ends${c}, so it can't warn you ahead of that day. If he gets signed out, you still hear it then. Nothing for you to do: the App looks again every day." ;;
     *) return 1 ;;
   esac
 }
 cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
   case "$1" in switch) CT="Cain moved to his own user"; CM="Cain now runs as his own user, the safer setup in his update." ;;
+    signinend) CT="Cain's sign-in warning is over"; CM="The warning about when Cain's sign-in ends is over: he is signed in anew, its date reads again, or it has passed." ;;
     screen) CT="Cain is back"; CM="Cain is answering again: nothing waits on his screen." ;;
     deliver) CT="Cain is getting messages again"; CM="Cain is getting messages again: what the App types goes in." ;;
     phone) CT="Cain's alarms reach your phone again"; CM="Cain's alarms to your phone through Home Assistant passed their test again." ;;
@@ -442,13 +449,14 @@ discord_send() {
 # and the documentation, not in his DM, and the title isn't said twice.
 # Quiet alarms are the ones the App heals by itself with nothing waiting on him: stops the Supervisor asked for
 # (asked-loop, update-asked), the App restarting itself, the fresh lock, the long turn, the review cap's holds
-# and the site feed's passing troubles. Each goes to his DM without a push (Discord's silent message) and not
+# and the site feed's passing troubles (but surface-stopped pushes). Each goes to his DM without a push (Discord's silent message) and not
 # to Home Assistant's push at all; a restart count says only its count, not the whole rule. (Round 1, 1) The
 # restart counts that can mean Cain keeps crashing (restarts, self-loop, unseen-loop, boots, start-loop and
 # their update lines) push, as before 0.27.2. (The quiet heals' own alarm, heals-unsaid, isn't quiet: Home Assistant is its way round a bot
 # that didn't take the count.) Every other alarm (Cain stopped or not answering, a sign-in, the Watchdog switch, the site
 # stopped or waiting on him, a safety check) pushes as before. Clears and the keeper's lines are quiet too.
-QUIET_KINDS=" asked-loop update-asked restart switch-restart self-restart fresh-lock turn-long review-holds surface-dropped surface-empty surface-lock surface-stopped "
+QUIET_KINDS=" asked-loop update-asked restart switch-restart self-restart fresh-lock turn-long review-holds surface-dropped surface-empty surface-lock "
+QUIET_KINDS+="signin-unread "   # nothing for him to do
 quiet() { case "$QUIET_KINDS" in *" $1 "*) return 0 ;; esac; return 1; }
 qarg() { [ "$1" = quiet ] && echo quiet || true; }   # a held mode as discord_send's second argument
 cap1() { local x="$1"; printf '%s' "${x^}"; }
@@ -477,7 +485,7 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop), the sign-in alarm and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|usage-limit|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-*|usage-limit|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi
@@ -676,6 +684,7 @@ tell_heals() {   # tell_heals <group> <cause> <ref>: 0 once delivered, 5 kept bu
 clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   local groups g rc=0
   case "$1" in running) groups="stop session" ;; switched) groups="stop session switch" ;; screen) groups="screen" ;;
+    signinend) groups="signinend" ;;
     delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; login) groups="login" ;; restarts) groups="restarts" ;;
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
@@ -766,6 +775,7 @@ check_readback() {
   esac
   return 0
 }
+stands() { load "$1" && [ "$clear" != 1 ]; }   # a group's alarm is up
 tick() {
   local rc=0 last fp="" fp_last g h
   last="$(head -n 1 "$PROBED" 2>/dev/null | cut -d' ' -f1 | tr -cd '0-9' || true)"
@@ -776,13 +786,14 @@ tick() {
   check_readback || rc=1
   # The site feed's catch-all (0.21.0): its status, written every minute and touched before each long step
   # (at most 6 minutes each), over FEED_STALE_S old; or none at all once the App has run that long (round 1).
-  # Its own kind and group (round 2), cleared here once the status is fresh again.
-  local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}" boot
-  boot="${NOTICE_BOOT:-$(stat -c %Y /proc/1 2>/dev/null || echo 0)}"
-  if [ -f "$fs" ]; then
-    if [ $(( $(date +%s) - $(stat -c %Y "$fs") )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed stopped writing its status" || rc=1
-    else clear_groups surfacewd || rc=1; fi
-  elif [ $(( $(date +%s) - boot )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed has written no status since the App started" || rc=1; fi
+  # Its own kind and group (round 2), cleared here once the status is fresh again. One alarm an outage, and none until
+  # the App has run FEED_STALE_S, the time it was off being no fault of the feed.
+  local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}" now boot
+  now="$(date +%s)"; boot="${NOTICE_BOOT:-$(stat -c %Y /proc/1 2>/dev/null || echo 0)}"
+  if [ $((now - boot)) -le "$FEED_STALE_S" ]; then :
+  elif [ ! -f "$fs" ]; then stands surfacewd || tell surface-stopped "the feed has written no status since the App started" || rc=1
+  elif [ $((now - $(stat -c %Y "$fs"))) -gt "$FEED_STALE_S" ]; then stands surfacewd || tell surface-stopped "the feed stopped writing its status" || rc=1
+  else clear_groups surfacewd || rc=1; fi
   for g in $GROUPS_ALL; do
     load "$g" || continue
     if [ "$clear" = 1 ]; then finish_clear || rc=1; else deliver || rc=1; fi

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.35.9
+
+- If Cain freezes, you hear it within 30 minutes of his last sign of life, even while the App is trying to restart him by itself. One line tells you when he is back.
+- If your site's feed stops running, your phone tells you, once per outage. One line tells you when it is running again.
+
+## 0.35.8
+
+- Cain tells you before his Claude sign-in ends: once at 30 days or fewer and once more at 7, each with the date and the steps.
+- Signing in again takes the warning back within minutes. You then normally hear nothing until 7 days before the new date.
+- If the App can't read the date, Cain's bot says so once, without a push.
+
 ## 0.35.7
 
 - Cain tells you once when Claude really refuses his sign-in, or the sign-in is gone, and once when he works again. Text on his screen or in his output can no longer set this off or hide it.

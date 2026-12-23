@@ -152,9 +152,10 @@ export class BrokerSession {
   constructor(private d: BrokerDeps) {}
 
   // The liveness check's line, handed to his session as a message of his channel. false when there
-  // is no session to hand it to yet.
-  probe(messageId: string): boolean {
-    if (this.closed || !this.ready) return false;
+  // is no session to hand it to yet, or none listening (siteMessage): dropped unseen, it would come again only 15
+  // minutes later, too late for a session just started fresh.
+  probe(messageId: string, now = Date.now()): boolean {
+    if (this.closed || !this.ready || this.listed === null || now - this.listed < LISTEN_MS) return false;
     this.d.toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/claude/channel", params: { content: PROBE_LINE,
       meta: { chat_id: PROBE_CHAT, message_id: messageId, user: "cain-app-probe", user_id: PROBE_CHAT, ts: new Date().toISOString() } } }));
     this.d.log("handed his session the liveness check");
@@ -165,7 +166,7 @@ export class BrokerSession {
   // ("About <item>: " in front when he sent it about an item), with the copy's ids and his own time, and via "site".
   // false when there is no session to hand it to yet. Claude Code drops a channel message without a word until it has
   // connected the server whole and then taken up its channel, which nothing here sees: so this waits for its first
-  // tools/list to be answered and LISTEN_MS after that. (The liveness check needs no such wait: it asks again.)
+  // tools/list to be answered and LISTEN_MS after that.
   siteMessage(d: { chat_id: string; message_id: string; user: string; user_id: string; ts: string; text: string; about: string | null }, now = Date.now()): boolean {
     if (this.closed || !this.ready || this.listed === null || now - this.listed < LISTEN_MS) return false;
     this.d.toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/claude/channel", params: {
