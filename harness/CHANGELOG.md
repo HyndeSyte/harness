@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.4
+
+- **A date from your mail that you tapped Apply on is never left hanging.** You're told it moved, that nothing moved, or that Harness can't tell and what your calendar shows now. If Google refuses the change, Harness tries again every 5 minutes for up to a day before it tells you.
+- **A move that landed counts as moved even when Google's answer was lost**, and Undo works on it.
+- **Moving something from a set time to a whole day now goes through.**
+- **A copy on Family that Harness had lost track of is followed again.** If its time no longer matches your Gmail calendar, it's left alone and named in the morning list.
+
 ## 0.29.3
 
 - **Nothing looks different.** Harness now reads its version number from the one place Home Assistant does, so finished updates to it can follow each other sooner.
