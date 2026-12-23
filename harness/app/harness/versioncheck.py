@@ -47,14 +47,12 @@ def version(text: str) -> str:
 
 def check(imported: str, config: str, dockerfile: str) -> int | str:
     """For the image build: 0 when config.yaml's version, the package's imported version and the Dockerfile's label
-    are one and the same, else why not (sys.exit prints it and fails the build). No assert: python -O drops those."""
-    try:
-        with open(config, encoding="utf-8") as f:
-            mine = version(f.read())
-        with open(dockerfile, encoding="utf-8") as f:
-            labels = _LABEL.findall(f.read())
-    except (OSError, ValueError) as e:
-        return f"the version can't be checked: {e}"
+    are one and the same, else why not (sys.exit prints it and fails the build). A file that can't be read, or a
+    config.yaml that doesn't read as one version, raises: that fails the build too. No assert: python -O drops those."""
+    with open(config, encoding="utf-8") as f:
+        mine = version(f.read())
+    with open(dockerfile, encoding="utf-8") as f:
+        labels = _LABEL.findall(f.read())
     if labels != [mine] or imported != mine:
         return f"the versions differ: config.yaml {mine}, imported {imported}, Dockerfile labels {labels}"
     return 0

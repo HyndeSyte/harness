@@ -73,23 +73,28 @@ def _files(tmp_path, config, label):
     return str(tmp_path / "config.yaml"), str(tmp_path / "Dockerfile")
 
 
-@pytest.mark.parametrize("config, imported, label, why", [
-    ('version: "1.2.3"\n', "1.2.3", "1.2.4", "differ"),
-    ('version: "1.2.3"\n', "unknown", "1.2.3", "differ"),
-    ('version: "1.2.3"\nversion: "1.2.4"\n', "1.2.3", "1.2.3", "twice"),
-    ("version:1.2.3\n", "1.2.3", "1.2.3", "not a top-level key"),
-])
-def test_the_image_build_fails_unless_the_three_agree(tmp_path, config, imported, label, why):
-    config, docker = _files(tmp_path, config, label)
-    assert why in versioncheck.check(imported, config, docker)
+@pytest.mark.parametrize("imported, label", [("1.2.3", "1.2.4"), ("unknown", "1.2.3"), ("1.2.4", "1.2.3")])
+def test_the_image_build_fails_unless_the_three_agree(tmp_path, imported, label):
+    assert "the versions differ" in versioncheck.check(imported, *_files(tmp_path, 'version: "1.2.3"\n', label))
     assert versioncheck.check("1.2.3", *_files(tmp_path, 'version: "1.2.3"\n', "1.2.3")) == 0
+
+
+@pytest.mark.parametrize("config, why", [('version: "1.2.3"\nversion: "1.2.4"\n', "twice"),
+                                         ("version:1.2.3\n", "not a top-level key")])
+def test_a_config_that_doesnt_read_as_one_version_fails_the_build(tmp_path, config, why):
+    with pytest.raises(versioncheck.Bad, match=why):
+        versioncheck.check("1.2.3", *_files(tmp_path, config, "1.2.3"))
+    with pytest.raises(OSError):
+        versioncheck.check("1.2.3", str(tmp_path / "none.yaml"), str(tmp_path / "Dockerfile"))
 
 
 def test_the_build_fails_as_the_dockerfile_runs_it_even_under_python_o(tmp_path):
     """The Dockerfile's own line: sys.exit with the reason, a non-zero exit, no assert for -O to drop."""
-    config, docker = _files(tmp_path, 'version: "1.2.3"\n', "1.2.4")
     for flags in ([], ["-O"]):
-        done = subprocess.run([sys.executable, *flags, "-c", "import sys; from harness import versioncheck as v; "
-                               f"sys.exit(v.check('1.2.3', {config!r}, {docker!r}))"],
-                              cwd=ADDON / "app", capture_output=True, text=True)
-        assert done.returncode == 1 and "the versions differ" in done.stderr, (flags, done)
+        for text, label, why in (('version: "1.2.3"\n', "1.2.4", "the versions differ"),
+                                 ('version: "1.2.3"\nversion: "1.2.3"\n', "1.2.3", "twice")):
+            config, docker = _files(tmp_path, text, label)
+            done = subprocess.run([sys.executable, *flags, "-c", "import sys; from harness import versioncheck as v; "
+                                   f"sys.exit(v.check('1.2.3', {config!r}, {docker!r}))"],
+                                  cwd=ADDON / "app", capture_output=True, text=True)
+            assert done.returncode == 1 and why in done.stderr, (flags, done)
