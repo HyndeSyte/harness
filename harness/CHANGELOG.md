@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.5
+
+- Answering an old card from your mail says what became of that date, or that a newer card for it is up. If the card had no Apply or Leave it button, it says so.
+- When Apple has trouble with iCloud, Harness no longer says your Family password was refused. A refusal is told after 90 minutes, once Apple's status page shows no trouble.
+- The morning list shows an event once when it is on several calendars, and names them. Times are bold, and all-day events share a line.
+- An overlap warning is left out only between copies of the same event.
+- If sorting Family events hangs, Harness gives up after 25 minutes, tries again, and tells you if it keeps failing. What it spent still counts toward the month's limit.
+- A date from your mail that is dropped and found again gets its full hour of checking before its card goes out unchecked.
+
 ## 0.29.4
 
 - **Dates in mail from your kids' school or a teacher now go straight on Family**, with one line to you and an Undo. Only dates in a list of three or more go on this way, like a newsletter's table or bullets, each on a line of its own, with nothing but blank lines between them. A heading or a line of a paragraph between them means it asks. You get one message for the email. A date in a sentence still asks, and so does one that runs over several days, like an exhibit that opens one day and comes down later, or anything unclear.
