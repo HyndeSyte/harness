@@ -46,7 +46,8 @@ od_seen_read() {
 }
 seen="${NOTES_SEEN:-/data/notes.seen}"          # not in $dir: that's cleared of week-old files
 PS="${PROMPT_STATE:-$OPT/prompt-state.sh}"
-offers="${PROJECT_OFFERS:-/data/project-offers}"  # "<day> <name or +start>": what check-ins offered (projects.ts); not in $dir, swept weekly
+offers="${PROJECT_OFFERS:-/data/project-offers}"  # "<day> <name>": what check-ins offered (projects.ts keep); not in $dir, swept weekly
+picker="${PROJECTS_MAIN:-$OPT/projects.ts}"
 mkdir -p "$dir" "$state" 2>/dev/null
 now=$(date +%s)
 
@@ -145,12 +146,10 @@ checkin_done() {   # checkin_done <day>-<slot> <records named> <newest note list
       || echo "[cain] this morning's overdue count couldn't be kept ($overdue_seen)"
   fi
   if [ -z "$again" ] && [ "${5:--}" != - ]; then
-    # Kept only once the whole new list is built: a first use has no list, one that can't be read keeps nothing.
-    if ! [[ "$5" =~ ^([A-Za-z0-9][A-Za-z0-9._-]{0,59}|\+start)$ ]] \
-       || ! { { [ ! -e "$offers" ] || tail -n 199 "$offers"; } && printf '%s %s\n' "${1%-*}" "$5"; } > "$offers.tmp" 2>/dev/null \
-       || ! mv -f "$offers.tmp" "$offers" 2>/dev/null; then
-      rm -f "$offers.tmp" 2>/dev/null; echo "[cain] project offer couldn't be kept"
-    fi
+    # projects.ts keep writes the whole list into a new file of its own and renames it; one it can't read keeps nothing.
+    [[ "$5" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$ ]] \
+      && PROJECT_OFFERS="$offers" timeout 30 bun "$picker" keep "${1%-*}" "$5" >/dev/null 2>&1 \
+      || echo "[cain] project offer couldn't be kept"
   fi
   find "$dir" -type f -mtime +7 -delete 2>/dev/null
   as_him find "$FROM_APP" -type f -mtime +7 -delete 2>/dev/null
@@ -549,12 +548,12 @@ if [ "$slot" = 0710 ]; then
   [ -n "$usage" ] && watch="$watch Usage guard: $usage"
 fi
 # At 12:30 and 5:30 it ends with the one project due for a step (projects.ts). A picker that fails says so.
-offered=-; picker="${PROJECTS_MAIN:-$OPT/projects.ts}"
+offered=-
 if [ "$slot" != 0710 ] && [ -f "$picker" ]; then
   turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "$picker" line "$day" 2>/dev/null) \
-    || turn="Projects: no step now, the App couldn't work out which project is due. Find out why (/opt/cain/projects.ts)."$'\n-'
+    || turn="Projects: no step now, the App couldn't work out which project is due."$'\n-'
   offered="${turn##*$'\n'}"; turn="${turn%%$'\n'*}"
-  [[ "$offered" =~ ^([A-Za-z0-9][A-Za-z0-9._-]{0,59}|\+start)$ ]] || offered=-
+  [[ "$offered" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$ ]] || offered=-
   [ -n "$turn" ] && watch="$watch $turn"
 fi
 if [ "$slot" = 0710 ]; then

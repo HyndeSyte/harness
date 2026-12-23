@@ -121,6 +121,23 @@ its own.
   meanwhile stays greyed and is named to you as a stuck card. A card whose buttons can't be put
   back within 30 minutes is named to you in one line and stays as it is. Link buttons, which only open a page, stay as they are.
 
+## Project turns (since 0.35.7)
+
+At 12:30 and 5:30 the check-in can name one of your projects for one real step, from its file in your record
+(`projects/<name>/project.md`). At most two steps a day, none while your weekly Claude allowance is low.
+
+- Only projects that already have a file take a turn. A turn never opens a new project file: Cain opens one when you
+  talk about a goal, or a laptop session does, as before.
+- A turn never asks you anything. When a step needs your decision, the question goes into the project's file and its
+  item's Next step, and comes to you with the morning's asks.
+- If any project file can't be read, is a link, or has no item row, no project takes a turn at that check-in, and
+  the check-in says why in one line. That line asks for nothing: nothing is repaired and no Status changes from it.
+- A Status (such as "Overdue since") changes only in the turn on that same project, after a last check that its
+  item is still open, on your site, not parked and not held by another session.
+
+**Not switched on for you yet.** It waits for its own change: a hook that refuses sending, buying, booking,
+searching and delegated work during a project turn. Project turns go on only once that hook is in.
+
 ## Words that reach you
 
 Rules in the App check what reaches you: no em dashes, Apps not add-ons, nothing hidden
