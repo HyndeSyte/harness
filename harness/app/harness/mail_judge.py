@@ -45,7 +45,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Callable
 
-from . import policy
+from . import net, policy
 from .engines import EngineError, call_with_retries
 from .ledger import Ledger, iso
 from .mail_dates import GUARD, KIND as MAIL_KIND, WORDS as MAIL_WORDS, Mailbox, Message, _quoted, failure
@@ -435,8 +435,10 @@ class MailJudge:
         call when no valid answer came back: the key, billing, the network or nothing left of what was set aside
         (False: about the model, not the email), or an answer refused, cut off or outside the three fields
         (True). Nothing is recorded as a call for it, and a billed answer's charge is kept like any other."""
-        out = call_with_retries(meter, system=SYSTEM, user=user_content(m, text, today), schema=output_schema(),
-                                budget_s=60, sleep=self.sleep, monotonic=self.monotonic)
+        with net.deadline(policy.HTTP_TIMEOUT_S):  # the whole loop, its waits and a byte at a time included
+            out = call_with_retries(meter, system=SYSTEM, user=user_content(m, text, today), schema=output_schema(),
+                                    budget_s=60, sleep=lambda s: self.sleep(min(s, max(0.0, net.remaining() or 0.0))),
+                                    monotonic=self.monotonic)
         if out.result is None:
             reason = out.error.reason if out.error is not None else ""
             if not (reason == "reserve" and out.attempts == 1):    # asked, and no answer

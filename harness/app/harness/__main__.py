@@ -35,6 +35,7 @@ from .family_gmail import (FamilyGmail, cleanup_from_options, his_calendar_from_
                            school_address_from_options, school_from_options)
 from .ledger import Ledger, TransactionAborted
 from .mail_dates import MailDates, option_on as mail_option_on
+from .mail_keeper import MailKeeper, mode as mail_keeper_mode
 from .mail_judge import MailJudge, option_on as mail_judge_on, spec as mail_judge_spec
 from .mirror_shadow import read_days
 from .net import CalDavTransport, GoogleTransport, MapTransport, UrllibTransport
@@ -210,7 +211,13 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                 address=family_gmail._address,
                                 password=lambda: "".join((vault.get("gmail_app_password") or "").split()),
                                 engine_fn=lambda: mail_engine, on_fn=lambda: mail_judge_on(data_dir),
-                                tz=base.timezone, budget_ok=lambda provider: controller._budget_ok(provider)))
+                                tz=base.timezone, budget_ok=lambda provider: controller._budget_ok(provider)),
+                            # On the trial's worker, so the two never run at once.
+                            mail_keeper=MailKeeper(
+                                ledger, mail_judge_executor, address=family_gmail._address,
+                                password=lambda: "".join((vault.get("gmail_app_password") or "").split()),
+                                mode_fn=lambda: mail_keeper_mode(data_dir), tz=base.timezone,
+                                judge_on=lambda: mail_judge_on(data_dir)))
     # An input that stops is told: what only he can fix at once, anything else after six hours,
     # and the digest names each one down. Only what's set up is watched: mail once its password is
     # in (whatever the feeds say today), and the sorting of Family events only when its judgments

@@ -3,7 +3,10 @@
 The tests marked "review 1" each fail without one fix from the first outside review of this trial; "review 3",
 from the third review of pull request 233, which this piece returns on a different design."""
 import json
-from concurrent.futures import Future
+import socket
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import pytest
@@ -11,6 +14,7 @@ import pytest
 from harness import inputs, mail_dates, policy
 from harness.engines import AnthropicEngine, EngineError, EngineResult
 from harness.mail_dates import Mailbox, Message
+from harness.net import UrllibTransport
 from harness.mail_judge import (CHECK_AFTER, EXCERPT, EXPIRE_AFTER, FRAME_TOKENS, INPUT, MAX_ANSWER_TRIES, MAX_ATTEMPTS,
                                 MAX_PER_READ, READ_EVERY, SENDER_MAX, STOPPED, SYSTEM, MailJudge, key_of, output_schema, parse, settle, spec,
                                 user_content, worst_usd)
@@ -797,3 +801,80 @@ def test_a_sign_in_gmail_turns_down_takes_mail_dates_path_and_is_not_told_twice(
     assert watch.tell(OWNER) == 0
     assert r.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind='mail_judge_failed'").fetchone()[0] == 0
     assert (st["spent_usd"], st["held_usd"]) == (0.0, 0.0)
+
+
+def test_a_call_answered_a_byte_at_a_time_gives_the_worker_back(rig, monkeypatch):
+    """The time limit was for each wait, so one such answer held the trial's only worker until a restart."""
+    srv, stop = socket.create_server(("127.0.0.1", 0)), threading.Event()
+
+    def drip():
+        try:
+            conn = srv.accept()[0]
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\n")
+            while not stop.wait(0.1):
+                conn.sendall(b"X")
+        except OSError:
+            pass
+    threading.Thread(target=drip, daemon=True).start()
+    r, work = rig([msg(1, "One")]), ThreadPoolExecutor(max_workers=1)
+    r.mj, good = r.judge(work), r.engine
+
+    def read():
+        r.clock.advance(seconds=READ_EVERY.total_seconds())
+        r.mj.run(paused=False)
+        r.mj._future.result(timeout=8)
+        r.mj.run(paused=False)
+    try:
+        with monkeypatch.context() as short:
+            short.setattr(policy, "HTTP_TIMEOUT_S", 0.5)
+            short.setattr(policy, "RETRY_BACKOFF_S", ())     # as shipped: 120 seconds leaves no room for a retry
+            r.engine = AnthropicEngine(spec(), lambda: "k", UrllibTransport(use_env_proxy=False),
+                                       base=f"http://127.0.0.1:{srv.getsockname()[1]}")
+            read()
+        assert r.calls() == {} and r.mj.held_month() == pytest.approx(EACH)    # it may have been charged
+        r.engine = good
+        read()                                     # the same worker, and the same email judged
+        assert r.call(1)[0] == "file"
+    finally:
+        stop.set()
+        srv.close()
+        work.shutdown(wait=False)
+
+
+def test_a_body_that_trickles_after_whole_headers_ends_the_whole_loop_near_the_limit(rig, monkeypatch):
+    """Round 1 of pull request 296: the limit must hold the whole retry loop, its back-off waits included."""
+    srv, stop = socket.create_server(("127.0.0.1", 0)), threading.Event()
+
+    def drip():
+        while not stop.is_set():
+            try:
+                conn = srv.accept()[0]
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{")
+                while not stop.wait(0.1):
+                    conn.sendall(b" ")
+            except OSError:
+                pass
+    threading.Thread(target=drip, daemon=True).start()
+    r, work = rig([msg(1, "One")]), ThreadPoolExecutor(max_workers=1)
+    r.mj = r.judge(work)
+    r.mj.sleep = time.sleep                        # real waits: 2 seconds each, three of them, unless held
+    try:
+        with monkeypatch.context() as short:
+            short.setattr(policy, "HTTP_TIMEOUT_S", 0.5)
+            short.setattr(policy, "RETRY_BACKOFF_S", (2, 2, 2))
+            r.engine = AnthropicEngine(spec(), lambda: "k", UrllibTransport(use_env_proxy=False),
+                                       base=f"http://127.0.0.1:{srv.getsockname()[1]}")
+            r.clock.advance(seconds=READ_EVERY.total_seconds())
+            began = time.monotonic()
+            r.mj.run(paused=False)
+            r.mj._future.result(timeout=15)
+            elapsed = time.monotonic() - began
+        assert 0.4 <= elapsed < 1.5, elapsed
+        r.mj.run(paused=False)
+        assert r.calls() == {}
+    finally:
+        stop.set()
+        srv.close()
+        work.shutdown(wait=False)

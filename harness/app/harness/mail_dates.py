@@ -586,9 +586,9 @@ def text_of(raw: bytes) -> str:
 
 # -- reading mail ---------------------------------------------------------------------
 
-def open_gmail():
+def open_gmail(timeout: float = 30):
     """Gmail over TLS with its certificate and name checked, which imaplib does not do by itself."""
-    return imaplib.IMAP4_SSL(HOST, PORT, ssl_context=ssl.create_default_context(), timeout=30)
+    return imaplib.IMAP4_SSL(HOST, PORT, ssl_context=ssl.create_default_context(), timeout=timeout)
 
 
 class Mailbox:
