@@ -44,7 +44,7 @@ async function both(o: { own?: boolean; old?: boolean } = {}) {
       return r.msg((await r.link.ship({ text: "Harness 0.1.1 is a small fix.", item: "none", pr: PR, head: SHA1 }) as any).message);
     },
     press: (id: string, cid = CID, over = {}) => r.tap(r.msg(id), cid, over),
-    on: () => { (k.st.hold!.taps ??= {}).alone = 1; },   // as his signed switch leaves it
+    on: () => { (k.st.hold!.taps ??= {}).alone = 1; },
     yes: async (c: any, i = 0) => { await r.tap(c, c.components[0].components[i].custom_id); await r.link.headTold; } };
 }
 async function bad(o = {}) { const b = await both(o); b.on(); await b.breaks("0.29.1"); await b.look(); return b; }
@@ -55,7 +55,14 @@ test("from empty: nothing shown or signed; only a Ship tap names its head", asyn
   await b.yes(await b.ship()); expect(b.f.signed.length).toBe(1); expect(b.k.st.hold!.named).toEqual([{ app: H, version: "0.29.9", head: SHA1 }]);
   expect(b.view()).toMatchObject({ auto: false, alone: false }); expect(Object.keys(HOLD_APPS)).toEqual([...REPORT_APPS.keys()]);
 });
-test("a pause while no-tap installs are off: a line, no card; switched on, the card comes; off, it goes", async () => {
+test("Keeper down at a Ship tap: the same word goes again, for 2 hours, then one line", async () => {
+  for (const back of [true, false]) {
+    const b = await both(); await b.look(); b.f.down = true; await b.yes(await b.ship()); await b.look(); b.r.restart(); const n = b.r.posts();
+    b.f.down = !back; if (!back) b.r.later(121 * MIN); await b.look(); await b.look(); expect(b.f.signed.length).toBe(1);
+    expect([b.k.st.hold!.named.length, b.r.posts() - n]).toEqual(back ? [1, 0] : [0, 1]);
+  }
+});
+test("a pause while no-tap installs are off: a line, no card; on, a card", async () => {
   const b = await both(); await b.breaks("0.29.1"); await b.look(); expect([b.cards(), b.r.posts()]).toEqual([[], 0]);
   expect((await b.ship()).content).toContain("Such installs are off anyway, so there is nothing to do.");
   b.on(); await b.look(); expect(b.cards().length).toBe(1); b.k.hold.tell({ do: "ask" }); await b.look(); expect(b.cards()).toEqual([]);

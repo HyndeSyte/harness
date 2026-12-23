@@ -1,6 +1,6 @@
 // What Keeper holds against an install with no tap (Keeper 0.4.0 hold.ts). Nothing here turns such installs on.
-// Only the owner's signed word loosens it: signed with the Ship key while core.ts handles his own Discord tap (no route, file
-// or line of Cain's reaches this), never unless Cain runs as his own user. Stricter needs no signature.
+// The owner's signed word loosens it: signed only while core.ts handles his own Discord tap, and only while Cain runs as his
+// own user. Stricter needs no signature.
 import { b64url } from "../ship-token";
 
 export const HOLD_APPS: Record<string, string> = { "0fcc2575_harness": "Harness" };   // Keeper's REPORT_APPS
@@ -14,11 +14,10 @@ type Reply = { status: number; body: any } | null;
 export interface KeeperTalk {
   call: (path: string, body: unknown, ms: number) => Promise<Reply>;   // body undefined: a GET
   sign?: (data: Buffer) => Buffer;
-  own: () => boolean;   // Cain runs as his own user, read anew each time
+  own: () => boolean;   // Cain runs as his own user
 }
-// paused, by App: why ("" when Keeper only has no tap on record, which is no news to him), or null.
-// alone: installs without a tap are switched on.
-export interface Held { alone: boolean; stopped: boolean; paused: Record<string, string | null> }
+// alone: no-tap installs are on. paused, by App: why ("" when Keeper only has no tap on record, which is no news to him), or null.
+export interface Held { enroll: string; alone: boolean; stopped: boolean; paused: Record<string, string | null> }
 export type Loosened = { ok: boolean; why: string; changed?: boolean };
 const no = (why: string, changed = false): Loosened => ({ ok: false, why, changed });
 export const failed = (e: unknown) => no(`the link hit an error (${String(e).slice(0, 80)})`);
@@ -26,14 +25,14 @@ export const cannot = (d: KeeperTalk): string => !d.sign ? "the link has no Ship
 const plain = (v: unknown) => String(v ?? "").replace(/[^\x20-\x7e]|[*_`~<>@\[\]\\|]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200).replace(/\.$/, "");
 const said = (r: Reply) => !r ? NO_ANSWER : plain(r.body?.why) || `Keeper answered ${r.status}`;
 
-// null: no usable answer. "none": a Keeper before 0.4.0.
+// "none": a Keeper before 0.4.0.
 export async function readHolds(d: KeeperTalk): Promise<Held | "none" | null> {
-  const out: Held = { alone: false, stopped: false, paused: {} };
+  const out: Held = { enroll: "", alone: false, stopped: false, paused: {} };
   for (const app of Object.keys(HOLD_APPS)) {
     const r = await d.call(`/installs?app=${app}`, undefined, CALL_MS), b = r?.body;
     if (r?.status === 404) return "none";
     if (r?.status !== 200 || typeof b?.paused !== "boolean" || typeof b.stop !== "string") return null;
-    out.stopped ||= b.stop === "stopped"; out.alone ||= b.alone === true;
+    out.stopped ||= b.stop === "stopped"; out.alone ||= b.alone === true; out.enroll = String(b.enroll_id ?? "");
     out.paused[app] = !b.paused ? null : b.paused_why === "no tap on record" ? "" : plain(b.paused_why);
   }
   return out;
@@ -76,14 +75,16 @@ export async function tellStop(d: KeeperTalk, tap: boolean): Promise<boolean> {
   return (await d.call("/installs", { do: "stop" }, CALL_MS))?.status === 200;
 }
 // The head of his Ship card, for each watched App its question (its first line, the link's own) names. "": told.
-export async function nameHead(d: KeeperTalk, card: string, head: string): Promise<string> {
+// enroll: as last read, to sign at the tap with Keeper down; later: send it again.
+export async function nameHead(d: KeeperTalk, card: string, head: string, enroll: string, later: (word: string) => void): Promise<string> {
   const asks = /^Ship .*\?/.exec(card)?.[0] ?? "";
   for (const [app, name] of Object.entries(HOLD_APPS)) {
     const version = new RegExp(`\\b${name} (\\d+\\.\\d+\\.\\d+)\\b`).exec(asks)?.[1];
     if (!version) continue;
-    const c = cannot(d) || await challenge(d, "running");   // for its enrollment
+    const c = cannot(d) || (enroll ? { enroll } : await challenge(d, "running"));
     if (typeof c === "string") return c;
-    const r = await d.call("/installs", word(d, { say: "head", enroll: c.enroll, app, version, head }), CALL_MS);
+    const w = word(d, { say: "head", enroll: c.enroll, app, version, head }), r = await d.call("/installs", w, CALL_MS);
+    if (!r) later(w.word);
     if (r?.status !== 200) return said(r);
   }
   return "";

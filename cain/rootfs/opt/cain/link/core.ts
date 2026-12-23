@@ -94,7 +94,7 @@ import { holdLine, labelOf, logLine, type Label, type Verdict } from "../guard";
 import { countedRounds, decisionOf, type DecisionRec, type Rounds } from "../review/rounds";
 import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
-import { cannot, CHANGED, failed, HOLD_ASK, HOLD_PREFIX, holdLabel, holdOnShip, type Held, type KeeperTalk, loosen, type Loosened, nameHead, pauseLine, readHolds, shows, tellStop } from "./installs";
+import { CALL_MS, cannot, CHANGED, failed, HOLD_ASK, HOLD_PREFIX, holdLabel, holdOnShip, type Held, type KeeperTalk, loosen, type Loosened, nameHead, pauseLine, readHolds, shows, tellStop } from "./installs";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
@@ -552,6 +552,7 @@ export interface State {
   cards: Record<string, Card>; messages: Record<string, Shown>;
   held?: Ask[];
   keeperHolds?: Record<string, { shown: string; at: number }>;   // what Keeper holds, since when seen
+  keeperWords?: { word: string; until: number }[];
   migrated?: boolean;                // the one-time look over cards posted before 0.7.0 is done
   toggle?: string;                   // a Stop or Turn back on the calendar specialist didn't take yet (0.8.0)
   // The daily check that GitHub still knows the deploy key (0.8.1): when, whether it was
@@ -2153,11 +2154,17 @@ export class Link {
   private loosen(slot: string, shown: string | null): Promise<Loosened> {
     return this.holdFlow(() => loosen(this.d.installs!, slot, shown, () => this.stopped().stopped ? "everything is stopped here" : "")).catch(failed);
   }
-  // Each minute (main.ts); signs nothing. A Stop Keeper hasn't got is told until it has it. A hold gets one card, closed once it changes, and
-  // only while installs without a tap are on: off, it changes nothing for him.
+  // Each minute (main.ts); signs nothing. What Keeper missed is sent again. A hold gets one card, closed once it changes, only
+  // while installs without a tap are on.
   async holdsLook(): Promise<void> {
     const d = this.d.installs, gen = this.holdGen;
     if (!d || this.holdTaps) return;
+    for (const x of this.d.load().keeperWords ?? []) {
+      const r = this.d.now() < x.until ? await d.call("/installs", { do: "word", word: x.word }, CALL_MS) : { status: 0 };
+      if (!r || r.status >= 500) break;
+      const s = this.d.load(); s.keeperWords = s.keeperWords?.filter((y) => y.word !== x.word); this.d.save(s);
+      if (r.status !== 200) await this.notice("Keeper never got which change one of your Ship taps was for. If that version fails, it remembers only its number.");
+    }
     const h = await readHolds(d);
     if (gen !== this.holdGen || !h) return;
     this.holds = h === "none" ? null : h;
@@ -2190,7 +2197,7 @@ export class Link {
   private async holdClose(id: string, line: string, done = false): Promise<void> {
     let content = "";
     try {
-      const { dm } = await this.identity(), path = `/channels/${dm}/messages/${id}`, words = withLine(String((await this.rest("GET", path))?.content ?? ""), line);
+      const path = `/channels/${(await this.identity()).dm}/messages/${id}`, words = withLine(String((await this.rest("GET", path))?.content ?? ""), line);
       await this.rest("PATCH", path, { content: words, components: [], allowed_mentions: { parse: [] } }); content = words;
     } catch (e) { this.log(`couldn't close Keeper's card: ${reason(e)}`); }
     const s = this.d.load(), m = s.messages[id];
@@ -2219,7 +2226,7 @@ export class Link {
     const r = stop ? { ok: await this.holdFlow(() => tellStop(d, !it.site)).catch(() => false), why: "told again each minute" } : await this.loosen("running", null);
     if (r.ok) return;
     this.log(`Keeper didn't take his ${stop ? "Stop" : "Turn back on"}: ${r.why}`);
-    if (!stop && this.holds?.alone) await this.ephemeral(it, `Things are back on here, but Keeper still keeps your Stop for installs without your tap: ${r.why}.`);
+    if (!stop && this.holds?.alone) await this.ephemeral(it, `Keeper still keeps your Stop for installs without your tap: ${r.why}.`);
   }
 
   // -- the drill switch (Keeper 0.1.13, drill.ts) --
@@ -4286,7 +4293,9 @@ export class Link {
     // 0.28.0: the landing runs once the tap's key is let go (onInteraction, siteTap), so a second tap on the card is
     // answered at once, as before.
     if (landing) this.landAfter.set(it, msgId);
-    if (landing && this.d.installs) this.headTold = nameHead(this.d.installs, words, m.ship!.head).catch((e) => failed(e).why)
+    if (landing && this.d.installs) this.headTold = nameHead(this.d.installs, words, m.ship!.head, this.holds?.enroll ?? "", (word) => {
+      const s = this.d.load(); (s.keeperWords ??= []).push({ word, until: this.d.now() + LANDING_TRY_MS }); this.d.save(s);
+    }).catch((e) => failed(e).why)
       .then((why) => { if (why) this.log(`Keeper wasn't told the head his Ship tap was for: ${why}`); });
     return "to Cain";
   }
