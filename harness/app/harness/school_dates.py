@@ -15,7 +15,7 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import caldav, ics_edit, imip, mail_dates, render
+from . import caldav, choices, ics_edit, imip, mail_dates, render
 from .ledger import iso
 
 log = logging.getLogger(__name__)
@@ -27,6 +27,7 @@ GROUP = "school:"                     # + a hash: one email from one sender
 NEW = ("fam_new", "fam_moved", "fam_cancel")
 DONE = {"fam_add": "fam_live", "fam_undo": "undone"}
 _WORKING = f"state IN {tuple(DONE)}"
+_ASK = (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip"))
 _PASSED_ON = re.compile(r"(?i)^\s*(re|fwd?|aw)\s*:")
 _QUOTED = re.compile(r"(?i)\bon .{4,120}? wrote:|\b(original|forwarded) message\b|"
                      r"\bfrom: .{3,120}? (sent|date|to|subject): ")
@@ -187,7 +188,7 @@ def _batch(row: dict) -> str:
 
 
 def _day(d: str) -> str:
-    return f"{date.fromisoformat(d):%a %b} {date.fromisoformat(d).day}"
+    return f"{date.fromisoformat(d):%a %b} {int(d[8:])}"
 
 
 def _title(row: dict) -> str:
@@ -213,7 +214,7 @@ class SchoolDates:
     def _trusted(self, sender: str) -> bool:
         """Let through on its school card, or listed; not since an Undo."""
         ok, unused = listed(self._option("school_senders"), sender)
-        if unused:                                     # never which
+        if unused:  # never which
             log.warning("school_senders: %d not used (list a school's own domain, or an exact address)", unused)
         mark = self.ledger.get_meta(SENDER + sender)
         return mark == "1" or (mark is None and ok)
@@ -261,7 +262,7 @@ class SchoolDates:
             elif row["state"] != "fam_new":
                 continue
             elif mail and _batch(row) != mail:
-                continue                               # next tick
+                continue  # next tick
             elif (seen := self._seen(row)) in ("clear", "close"):
                 (rows if seen == "clear" else close).append(row)
                 mail = _batch(row)
@@ -273,7 +274,7 @@ class SchoolDates:
             return
         midnight = iso(self.local.replace(hour=0, minute=0, second=0, microsecond=0))
         today = len(self._rows("batch LIKE ? AND wrote_at>=?", GROUP + "%", midnight))
-        sender = (rows + close)[0]["sender"]           # one for all of them: _batch
+        sender = (rows + close)[0]["sender"]  # one for all of them: _batch
         trusted = self._trusted(sender)
         go = trusted and len(rows) <= MAIL_CAP and today + len(rows) <= DAY_CAP
         told = "" if trusted else "trust"              # what Apply on this card may do: until an Undo
@@ -295,8 +296,7 @@ class SchoolDates:
             if ask:
                 self.md._post_card({"key": batch}, "<b>From school mail, for the Family calendar?</b>\n"
                                    + "\n".join(map(self._line, ask)) + f"\nSent from: {render.escape(sender)}\n{why}."
-                                   " Leave it puts it on no calendar.",
-                                   (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip")), db)
+                                   " Leave it puts it on no calendar.", _ASK, db)
 
     def _there(self, row: dict) -> tuple[str | None, list]:
         """On his calendars: "there"; "close" (that name, another time or number); "" or None (unread). And the day."""
@@ -352,8 +352,7 @@ class SchoolDates:
                         + "\n".join(lines) + f"\nThe email says it's from: {render.escape(mine[0]['sender'])}\n")
                 if moved:
                     self.md._post_card({"key": mail + "m"}, text + "Apply puts the new day on Family. If the old one "
-                                       "is there, it stays until you take it off.",
-                                       (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip")), db)
+                                       "is there, it stays until you take it off.", _ASK, db)
                 else:
                     self._say(text + "If it's on Family, it's still there.", db)
 
@@ -399,8 +398,8 @@ class SchoolDates:
                 client.remove_at(href, out.etag)
         return "unsure"
 
-    def _say(self, text: str, db) -> None:
-        self.ledger.enqueue(chat_id=self.md.chat_id, kind="reply", text=render.fit(text), db=db)
+    def _say(self, text: str, db, **kw) -> None:
+        self.ledger.enqueue(chat_id=self.md.chat_id, kind="reply", text=render.fit(text), db=db, **kw)
 
     def _line(self, row: dict) -> str:
         at = row["at"] if row["kind"] in mail_dates.TIMED else ""
@@ -423,14 +422,15 @@ class SchoolDates:
                 lines = [self._line(r) for r in rows if r["told"] == "school_" + told]
                 if lines:
                     parts.append(f"<b>{head}:</b>" + ("\n" if len(lines) > 1 else " ") + "\n".join(lines))
-            undo = [r for r in rows if r["state"] == "fam_live"]
+            undo, kw = sum(r["state"] == "fam_live" for r in rows), {}
             with self.ledger.tx() as db:
                 db.execute("UPDATE mail_dates SET told='' WHERE told_batch=?", (batch,))
                 if undo:
-                    self.md._post_card({"key": batch}, "\n".join(parts), (
-                        ("Undo these" if len(undo) > 1 else "Undo", "mail_dates_undo"),), db)
-                else:
-                    self._say("\n".join(parts), db)
+                    nonce = choices.mint(self.ledger, kind="mail_dates_undo", target=batch, chat_id=self.md.chat_id,
+                                         ttl_s=mail_dates.UNDO_TTL_S, db=db)
+                    kw = {"binds": [{"type": "choice", "nonce": nonce}], "buttons": [[
+                        ("Undo these" if undo > 1 else "Undo", choices.callback_data(nonce))]]}
+                self._say("\n".join(parts), db, **kw)
 
     def on_choice(self, kind: str, batch: str) -> str:
         """Undo, Apply or Leave it."""
