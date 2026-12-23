@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.7
+
+- The nightly check of stalled items now runs before your morning message. GitHub was starting it hours late, so Cain asks for it himself at about 3:20 AM. GitHub's own schedule stays as the backup.
+- If it still hasn't run by about 5 AM, Cain hears why in one line and looks into it. If GitHub refuses, he hears that once, not every night.
+
 ## 0.35.6
 
 - Smaller nightly backups. Copies and caches that Cain's tools build again when they need them are left out of the backup.
