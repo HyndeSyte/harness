@@ -1190,11 +1190,13 @@ back anything, it has no Supervisor access, and no switch.
   file holding no sign-in any more (`c1/signin-facts.ts state`). Two show that it works: a reply of the
   model's in that transcript, and a liveness check he answered. The newest one counts, and a tie counts as
   refused. Seen refused or gone, he is asked again at once and at the next 5-minute pass, and you are told
-  once it has stood for 10 minutes with no newer success, so within about 15 minutes of the refusal. If he
+  once it has stood for 10 minutes with no newer success, so within about 15 minutes of the refusal. A restart of
+  his session starts those 10 minutes again, but 35 minutes after the refusal you are told whatever restarts. If he
   is signed in again in the last few minutes of that wait, the alarm can still go out, with its all-clear
   after it. You hear it once, and once when he works again, on your phone and from his bot, never again daily and
   not again after a restart. A usage limit, a network error or an API error is none of this and keeps its own
-  alarm. Until it is settled no all-clear, no heartbeat ping and no quiet fresh start go out. At a sign-in menu
+  alarm. Until it is settled no all-clear and no quiet fresh start go out; the outside heartbeat goes on, for the
+  App is alive. In the old way of running him nothing shows this sign-in works, so no all-clear for it goes out there. At a sign-in menu
   with nothing refused and his file good, the only word is "Cain is waiting at a sign-in" after half an hour (above).
 - **The liveness check of his session** (every 15 minutes since 0.21.0; it was hourly): the App
   hands his session one fixed line on his Discord channel and he must answer it with a fixed reply.

@@ -6,8 +6,8 @@ setDefaultTimeout(30_000);
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Hourly, limitInTranscript, screenOf, signedOut, transcriptSays } from "../rootfs/opt/cain/probe/core";
-import { type Faults, paths, runPass, signinLook, type PassDeps } from "../rootfs/opt/cain/probe/main";
+import { type Hourly, limitInTranscript, pass, screenOf, shouldPing, signedOut, transcriptSays } from "../rootfs/opt/cain/probe/core";
+import { type Faults, paths, runPass, signinLook, TAIL_MAX, transcriptTail, type PassDeps } from "../rootfs/opt/cain/probe/main";
 import { signinState, type SigninState } from "../rootfs/opt/cain/c1/signin-facts";
 
 const NOTICE = join(import.meta.dir, "../rootfs/opt/cain/notice.sh");
@@ -88,7 +88,7 @@ describe("never while he works", () => {
     await w.pass(T);
     w.lines!.push(refusal(T + 4 * MIN)); w.pings = 0;
     const r = await w.pass(T + 5 * MIN);
-    expect([r.ok, r.status, w.pings, w.hourly().asked]).toEqual([false, "failed", 0, T + 5 * MIN]);
+    expect([r.ok, r.status, w.pings, w.hourly().asked]).toEqual([false, "failed", 1, T + 5 * MIN]);
     await w.run(T + 10 * MIN, T + 60 * MIN);
     expect([w.said, w.hourly().out]).toEqual([[], undefined]);
   });
@@ -148,15 +148,56 @@ describe("told once when it is refused or gone, and once when it is over", () =>
       await w.pass(T + 5 * MIN);
       const again = () => { const v = world(w.dir); v.claude = null; v.lines = lines; v.session(T + 6 * MIN); return v; };
       const b = again();
-      await b.run(T + 10 * MIN, T + 15 * MIN);
+      await b.run(T + 10 * MIN, T + 20 * MIN);                            // 10 minutes from the new run's first pass
       expect(b.said).toEqual([TOLD]);
       const c = again();
-      await c.run(T + 20 * MIN, T + 3 * 60 * MIN);
+      await c.run(T + 25 * MIN, T + 3 * 60 * MIN);
       expect(c.said).toEqual([]);
       c.claude = "works";                                                  // the check he answers is enough, with no transcript
       await c.run(T + 185 * MIN, T + 240 * MIN);
       expect(c.said).toEqual([OVER]);
     }
+  });
+  test("a restart inside the wait starts it again: the new run is asked before he is told", async () => {
+    const w = world();
+    await w.pass(T);
+    w.claude = null; w.lines!.push(refusal(T + 4 * MIN));
+    await w.pass(T + 5 * MIN); await w.pass(T + 10 * MIN);
+    w.session(T + 11 * MIN); w.claude = "works";
+    await w.run(T + 15 * MIN, T + 60 * MIN);
+    expect(w.said).toEqual([]);
+  });
+  test("restarted before every pass, he is told all the same 30 minutes after it was first seen", async () => {
+    const w = world();
+    await w.pass(T);
+    w.claude = null; w.lines!.push(refusal(T + 60));
+    for (let m = 5; m <= 30; m += 5) { w.session(T + (m - 1) * MIN); await w.pass(T + m * MIN); }
+    expect(w.said).toEqual([]);
+    w.session(T + 34 * MIN); await w.pass(T + 35 * MIN);
+    expect(w.said).toEqual([TOLD]);
+  });
+  test("told, then run the old way: no word that he is signed in again until it is shown", async () => {
+    const w = world();
+    await w.pass(T);
+    w.claude = "refused"; w.lines!.push(refusal(T + 60));
+    await w.run(T + 5 * MIN, T + 15 * MIN);
+    w.mode = "old";
+    await w.run(T + 20 * MIN, T + 60 * MIN);
+    expect(w.said).toEqual([TOLD]);
+    w.mode = "own"; w.claude = "works";
+    await w.run(T + 65 * MIN, T + 90 * MIN);
+    expect(w.said).toEqual([TOLD, OVER]);
+  });
+  test("the outside heartbeat goes on while he is only signed out, and stops for anything else", async () => {
+    const w = world();
+    await w.pass(T);
+    w.claude = null; w.lines!.push(refusal(T + 60));
+    await w.run(T + 5 * MIN, T + 90 * MIN);
+    expect([w.said, w.pings]).toEqual([[TOLD], 19]);
+    const f = { now: T, plugin: true, tmux: true, gateway: { state: "connected", ack: T }, delivered: null, slot: null } as any;
+    const ping = (facts: any, h: Hourly, out?: "open" | "proven") => shouldPing(pass(facts, h, { out }));
+    const late = { asked: T - 3600 };
+    expect([ping(f, {}, "open"), ping(f, late, "proven"), ping(f, late), ping({ ...f, tmux: false }, {}, "proven")]).toEqual([true, true, false, false]);
   });
   test("no transcript, or one that can't be read, says nothing by itself", async () => {
     const w = world(); w.lines = null;
@@ -260,7 +301,22 @@ describe("the rule: the newest proof counts, and a tie is a refusal", () => {
   test("only his main line counts: not a helper's, nor Claude Code's filler, nor an error under a model's name", () => {
     expect(transcriptSays(failed(T, "server_error", "x").replace("<synthetic>", "claude-opus-5-5"), T + 9)).toEqual(NONE);
     expect(transcriptSays([refusal(T), entry(T + 1, { ...text("claude-opus-5-5", "x"), isSidechain: true }), entry(T + 2, text("<synthetic>", "No response requested."))].join("\n"), T + 9)).toEqual({ refused: T * 1000, worked: 0 });
-    expect(transcriptSays(refusal(T, { error: "invalid_request", apiError: "stored_login_refused" }), T + 9)).toEqual({ refused: T * 1000, worked: 0 });
+    // Claude Code held the login back itself for an organization's settings: no refusal, and /login doesn't fix it.
+    expect(transcriptSays(refusal(T, { error: "invalid_request", apiError: "stored_login_refused" }), T + 9)).toEqual(NONE);
+  });
+});
+
+describe("the transcript's tail reaches back to what settles it", () => {
+  const read = (lines: string[]) => { const d = mkdtempSync(join(tmpdir(), "signin-tx-")); writeFileSync(join(d, "a.jsonl"), lines.join("\n") + "\n"); return transcriptTail(d)!.tail; };
+  test("a reply behind a large tool result, or behind that and another error, is seen", () => {
+    const big = result(T + 2, "y".repeat(300_000));
+    for (const after of [[big], [big, failed(T + 3, "server_error", "x")]]) {
+      expect(transcriptSays(read([refusal(T), reply(T + 1), ...after]), T + 9).worked).toBe((T + 1) * 1000);
+    }
+  });
+  test("bounded, and no further than needed", () => {
+    expect(read([reply(T), ...Array.from({ length: 6 }, () => result(T + 1, "y".repeat(1_000_000)))]).length).toBeLessThanOrEqual(TAIL_MAX);
+    expect(read([result(T, "y".repeat(300_000)), reply(T + 1)]).length).toBeLessThan(64 * 1024);
   });
 });
 

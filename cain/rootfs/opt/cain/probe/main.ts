@@ -243,7 +243,10 @@ function screenFrom(v: { capture: string; prompt: string } | null): Screen { ret
 // size and time as a signature (a change is progress) and its last TAIL_BYTES. His user writes those
 // files, so the walk is bounded (TX_ENTRIES names, TX_MS) and follows no link, and only a plain file with
 // one name, root's or his, is read, opened without following a link and checked after the open.
+// Where those hold neither a reply of the model nor a sign-in refused (one large tool result can fill them), up to
+// TAIL_MAX are read, so the last one is seen.
 export const TAIL_BYTES = 64 * 1024;
+export const TAIL_MAX = 64 * TAIL_BYTES;
 export const TX_ENTRIES = 2000;
 export const TX_MS = 1000;
 export function transcriptTail(dir: string): { sig: string; tail: string } | null {
@@ -264,11 +267,14 @@ export function transcriptTail(dir: string): { sig: string; tail: string } | nul
   try {
     const st = fstatSync(fd);
     if (!st.isFile() || st.nlink !== 1 || ![0, cain, me].includes(st.uid)) return null;
-    const n = Math.min(st.size, TAIL_BYTES);
-    const buf = Buffer.alloc(n);
-    readSync(fd, buf, 0, n, st.size - n);
-    const t = buf.toString("utf8");
-    return { sig: `${name} ${st.size} ${st.mtimeMs}`, tail: n < st.size ? t.slice(t.indexOf("\n") + 1) : t };   // a cut first line left out
+    for (let max = TAIL_BYTES; ; max *= 4) {
+      const n = Math.min(st.size, max);
+      const buf = Buffer.alloc(n);
+      readSync(fd, buf, 0, n, st.size - n);
+      const t = buf.toString("utf8"), tail = n < st.size ? t.slice(t.indexOf("\n") + 1) : t;   // a cut first line left out
+      const says = transcriptSays(tail, Infinity);
+      if (says.refused || says.worked || n === st.size || max >= TAIL_MAX) return { sig: `${name} ${st.size} ${st.mtimeMs}`, tail };
+    }
   } catch { return null; } finally { closeSync(fd); }
 }
 export function gatewayState(p: Paths): Facts["gateway"] {
@@ -319,7 +325,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const had = (text(p.alarmed) ?? "").trim().split(/\s+/)[1] ?? (exists(p.alarmed) ? "probe" : "");
   // His sign-in (core signedOut), the new way only: the old way has another one and no ask, and while the App itself
   // stopped him nothing could show it works. After either the wait starts anew.
-  if (!own) delete h.out;
+  if (!own) { delete h.out; delete h.first; }
   const out = own ? signedOut(h, now, transcriptSays(tx?.tail ?? "", now), d.signin?.() ?? "unread", had === "needs-signin", run?.at ?? null) : undefined;
   const result = pass(facts, hh, { screen, appStopped, out });
   // The session stop signal (core stopJudge), judged before this pass's ask, so an ask past its deadline
@@ -433,8 +439,9 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const old = (text(p.passes) ?? "").split("\n").filter(Boolean).slice(-299);
   io.write(p.passes, [...old, JSON.stringify(result)].join("\n") + "\n");
   io.write(p.alive, `${now}\n`);
-  if (shouldPing(result)) { if (!(await d.ping())) log("the probe passed, but its outside heartbeat wasn't pinged (unset, or no answer)"); }
-  else log(`${result.status === "stopped" ? "the App stopped his session itself, no alarm" : out ? "his Claude sign-in is refused or gone" : result.status === "api" ? "his screen shows the model's API not answering" : "failed"}${result.failed.length ? `: ${failedWords(result)}` : ""}`);
+  const pings = shouldPing(result);
+  if (pings && !(await d.ping())) log("the probe passed, but its outside heartbeat wasn't pinged (unset, or no answer)");
+  if (!pings || out) log(`${result.status === "stopped" ? "the App stopped his session itself, no alarm" : out ? "his Claude sign-in is refused or gone" : result.status === "api" ? "his screen shows the model's API not answering" : "failed"}${result.failed.length ? `: ${failedWords(result)}` : ""}`);
   // The alarm, once a stretch per kind, and its clearing.
   const recent: Pass[] = [...old.slice(-5).map((l) => { try { return JSON.parse(l) as Pass; } catch { return null; } }).filter((x): x is Pass => !!x), result];
   const kind = alarmFor(recent);
@@ -444,7 +451,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     // Signed out counts as told only on exit 0. Ended before the mark is written, it is told again with the same
     // words, and notice.sh sends nothing twice.
     if (d.notice("tell", kind, cause) <= (kind === "needs-signin" ? 0 : 1)) io.write(p.alarmed, `${now} ${kind}\n`, 0o600);
-  } else if (result.status === "ok" && had) {
+  } else if (result.status === "ok" && had && (own || had !== "needs-signin")) {   // the old way shows nothing of this sign-in
     if (d.notice("clear", "probe") <= 1) io.rm(p.alarmed);
   }
   return result;
