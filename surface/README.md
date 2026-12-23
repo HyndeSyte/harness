@@ -1137,7 +1137,9 @@ last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
   and are sent nothing; each device turns itself back on the next time he opens the site there.
 
 **Going live, in this order.** Nothing is sent before step 5, and before step 4 the site says "Alerts aren't
-set up yet." The live check (below) is Cain's to run after each step, never the owner's.
+set up yet." The live check (below) is Cain's to run, never the owner's: after step 3 and each step from there. Not
+between steps 2 and 3, when the Worker has no `/alerts` or `/counts` yet: it would fail there and name a rollback with
+nothing wrong.
 
 1. The change is on `main` and its checks passed.
 2. Deploy the app (Deploy by hand, below, steps 1, 2 and 4). Until the Worker follows, it says alerts aren't set up, and
@@ -1145,17 +1147,20 @@ set up yet." The live check (below) is Cain's to run after each step, never the 
 3. Deploy the Worker (step 3 there): it brings the `/alerts` and `/counts` routes. The alerts line reads `not set up`.
 4. Make the sending key and hand it straight to Cloudflare, once. It is never shown and never on disk:
    `bun surface/worker/push-key.ts | "$W" secret put PUSH_KEY --config surface/worker/wrangler.deploy.toml`.
-   The alerts line reads `set up, no device on`. Write down the id of the Worker version this made.
+   The alerts line reads `set up, no device on: nobody has turned them on, which is no fault`. Write down the id of the Worker version this made.
 5. **The owner**, on each device: open the site (on iPhone and iPad from the Home Screen), scroll to Alerts, tap
    Turn on, then Allow. The alerts line counts them: `set up, 3 devices on`.
 6. The next real question proves it: one alert, and a tap opens that question. The alerts line shows nothing failing, and
-   GET `/counts` a `question` screen opened on that kind of device that day.
+   GET `/counts`, which gives only the last 7 days' totals, one more `question` screen than before that tap.
 
-**The number of devices on is what says alerts are whole.** After a key is lost or changed it reads `no device on` though
-the key is there, and each device counts again only once the site has been opened on it.
+**The live check fails when alerts are broken**, and its last line says how: they aren't getting through, or no device is
+on though some were (a key lost or changed, or every push service said its address is no more). Each device counts again
+only once the site has been opened on it. No device on because nobody turned them on is no fault, and the line says that.
+Alerts that stopped on some devices only are named in the last line of a check that passes.
 
 To stop all alerts: `"$W" secret delete PUSH_KEY`. Cain's next upload then deletes every push address and what was
-kept about the questions, and keeps only how many devices were on. `worker/push-key.ts` can only make a new key, never bring one back.
+kept about the questions, and keeps only how many devices were on. `worker/push-key.ts` can only make a new key, never bring one back. The live check then goes on failing
+for alerts, since it can't tell this from a lost key: its last line says so.
 
 **Going back** to a Worker from before alerts: fix it forward where that can be done. If not, delete the key first, see the live
 check print alerts `not set up`, wait until the site shows a view newer than that, and only then roll anything back. The
@@ -1771,7 +1776,8 @@ It prints one plain line per check:
    policy, fails).
 
 Any failure exits 1, with a last line saying that Cloudflare's dashboard rollback restores the last good
-deployment.
+deployment; when only alerts are broken, with one saying what is wrong with them instead, since a rollback mends
+nothing there and can lose their key.
 
 ### One-time setup (the owner or Cain, once)
 

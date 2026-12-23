@@ -206,27 +206,60 @@ describe("the after-deploy check", () => {
     expect(sent).toBeLessThan(10);
   });
 
-  test("alerts: whether the Worker has its sending key, and how many devices they are on for; Pages' page fails", async () => {
-    // After a key is lost or changed no device is on, and the line says so rather than that all is well.
-    for (const [key, devices, state] of [[null, 0, "not set up"], ["BPub", 0, "set up, no device on"], ["BPub", 1, "set up, 1 device on"], ["BPub", 3, "set up, 3 devices on"]]) {
-      const lines = await checkLive(S, cloudflare({ [`owner ${ALERTS}`]: () => Response.json({ v: 1, key, on: false, last: [], devices }) }).f, noWait);
-      expect(lines.find((l) => l.text.startsWith(`GET ${ALERTS} as the owner`))).toEqual({ ok: true, text: `GET ${ALERTS} as the owner: ${state}` });
+  // The alerts line, the last line and the exit code, for what GET /alerts answers.
+  const alertsRun = async (more: object) => {
+    const lines = await checkLive(S, cloudflare({ [`owner ${ALERTS}`]: () => Response.json({ v: 1, key: "BPub", on: false, last: [], devices: 2, had: 0, failed: null, stopped: {}, ...more }) }).f, noWait);
+    const r = report(lines);
+    return [lines.find((l) => l.text.startsWith(`GET ${ALERTS} as the owner`))!.text.split("owner: ")[1], r.text.at(-1), r.code];
+  };
+  const PASSED = "ok   every check passed";
+  test("alerts: not set up, or that nobody turned them on yet, is said plainly and is no fault", async () => {
+    for (const [more, state] of [
+      [{ key: null, devices: 0 }, "not set up"],
+      [{ devices: 0 }, "set up, no device on: nobody has turned them on, which is no fault"],
+      [{ devices: 1 }, "set up, 1 device on"],
+      [{ devices: 3 }, "set up, 3 devices on"],
+    ] as const)
+      expect(await alertsRun(more)).toEqual([state, PASSED, 0]);
+  });
+
+  test("alerts that are broken exit 1 and are what the last line names, with no rollback", async () => {
+    const at = "2026-12-22T20:00:00.000Z";
+    for (const [more, state, named] of [
+      [{ failed: { status: 403, at } }, `set up, 2 devices on, but alerts aren't getting through: the push service answered 403 at ${at}`, "the push service answered 403"],
+      [{ failed: { status: 0, at } }, `set up, 2 devices on, but alerts aren't getting through: no answer from the push service at ${at}`, "no answer from the push service"],
+      [{ devices: 0, had: 3 }, "set up, no device on, though 3 devices had them on before the sending key was lost or changed", "the site has to be opened on each"],
+      [{ devices: 0, stopped: { "Safari on iPhone": at } }, `set up, no device on; stopped on Safari on iPhone at ${at}`, "no device has them on any more"],
+      [{ key: null, devices: 0, had: 1 }, "not set up, though 1 device had them on before the sending key was lost or changed", "only if it was deleted on purpose"],
+    ] as const) {
+      const [line, last, code] = await alertsRun(more);
+      expect([line, code]).toEqual([state, 1]);
+      expect(last).toStartWith("FAIL the site itself is as it should be. Alerts are broken: ");
+      expect(last).toContain(named);
+      expect(last).not.toContain(ROLLBACK);
     }
-    for (const [status, words] of [[403, "the push service answered 403"], [0, "no answer from the push service"]]) {
-      const lines = await checkLive(S, cloudflare({ [`owner ${ALERTS}`]: () => Response.json({ v: 1, key: "BPub", on: false, last: [], devices: 2, failed: { status, at: "2026-12-22T20:00:00.000Z" } }) }).f, noWait);
-      expect(lines.find((l) => l.text.startsWith(`GET ${ALERTS} as the owner`))!.text).toEndWith(`set up, 2 devices on, but alerts aren't getting through: ${words} at 2026-12-22T20:00:00.000Z`);
-    }
-    const stopped = { "Safari on iPhone": "2026-12-22T20:00:00.000Z", "private words": "2026-12-22T20:00:00.000Z", "Chrome on Mac": "private" };
-    const lines = await checkLive(S, cloudflare({ [`owner ${ALERTS}`]: () => Response.json({ v: 1, key: "BPub", on: false, last: [], devices: 2, failed: null, stopped }) }).f, noWait);
-    expect(lines.find((l) => l.text.startsWith(`GET ${ALERTS} as the owner`))!.text).toEndWith("owner: set up, 2 devices on; stopped on Safari on iPhone at 2026-12-22T20:00:00.000Z");
-    for (const body of [() => new Response("<html>"), () => Response.json({ v: 1, key: "BPub", on: false, last: [], devices: "3 private words" })])
+    // With the site at fault too, both are named.
+    const both = report([{ ok: false, text: "a" }, { ok: false, text: "b", alerts: "no device has them on" }]);
+    expect(both.text.at(-1)).toContain(`${ROLLBACK} Alerts are broken: no device has them on.`);
+  });
+
+  test("alerts that stopped on some devices only are named in the last line of a check that passes; fixed words alone are printed", async () => {
+    const at = "2026-12-22T20:00:00.000Z";
+    expect(await alertsRun({ stopped: { "Safari on iPhone": at, "private words": at, "Chrome on Mac": "private" } })).toEqual([
+      `set up, 2 devices on; stopped on Safari on iPhone at ${at}`, `${PASSED}, but alerts stopped on Safari on iPhone; opening the site there turns them on again`, 0,
+    ]);
+  });
+
+  test("alerts: Pages' page, or a count that is none, fails", async () => {
+    const said = (more: object) => () => Response.json({ v: 1, key: "BPub", on: false, last: [], devices: 2, ...more });
+    for (const body of [() => new Response("<html>"), said({ devices: "3 private words" }), said({ devices: -3 }), said({ had: -1 }), said({ devices: 1.5 })])
       expect((await failures({ [`owner ${ALERTS}`]: body }))[0]).toMatch(/not the Worker's answer/);
   });
 
   test("use counts: the last 7 days' total; Pages' page fails", async () => {
     const lines = await checkLive(S, cloudflare().f, noWait);
     expect(lines.find((l) => l.text.startsWith(`GET ${COUNTS} as the owner`))).toEqual({ ok: true, text: `GET ${COUNTS} as the owner: 12 screens opened in the last 7 days` });
-    expect((await failures({ [`owner ${COUNTS}`]: () => new Response("<html>") }))[0]).toMatch(/not the Worker's answer/);
+    for (const body of [() => new Response("<html>"), () => Response.json({ v: 1, days: 7, total: -1 })]) expect((await failures({ [`owner ${COUNTS}`]: body }))[0]).toMatch(/not the Worker's answer/);
   });
 
   test("workers.dev must answer, and never as the Worker", async () => {

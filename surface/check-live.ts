@@ -23,7 +23,8 @@
 //   on the whole hostname (no path), with exactly one policy holding exactly one include and nothing else:
 //   on the app hostname, allow the owner's email alone; on the ingest hostname, Service Auth for the
 //   exporter's service token alone (round 2, item 3: anything broader fails).
-// One plain line per check; on any failure it exits 1, with a line on how to roll back.
+// One plain line per check; on any failure it exits 1, with a line on how to roll back, or, when only alerts are
+// broken, on what is wrong with them.
 //
 // Run: bun surface/check-live.ts, with in the environment SURFACE_APP_HOST, SURFACE_INGEST_HOST,
 //   SURFACE_BUILD_ID, SURFACE_OWNER_ACCESS_TOKEN, SURFACE_OWNER_EMAIL, SURFACE_ACCESS_TEAM_DOMAIN,
@@ -55,7 +56,8 @@ export interface Settings {
   apiToken: string;
   account: string;
 }
-export type Line = { ok: boolean; text: string };
+// alerts: what is wrong with alerts, for the last line.
+export type Line = { ok: boolean; text: string; alerts?: string };
 
 // One GET, no redirect followed. Network errors and 5xx are tried again a few times: a deploy can take a
 // little while to reach every edge.
@@ -267,25 +269,33 @@ export async function outagesState(res: Response | null): Promise<{ state: strin
 // The owner's GET /alerts: whether the Worker has its sending key, how many devices alerts are on for (after a key is
 // lost or changed, none until he opens the site on each), whether its last sends went through and which
 // devices' alerts stopped, or what is wrong.
-export async function alertsState(res: Response | null): Promise<{ state: string } | { problem: string }> {
+const isCount = (v: unknown): v is number => Number.isInteger(v) && Number(v) >= 0;
+// `broken`: alerts were on and don't come, which no rollback of the site mends; `short`: it is so on some devices only.
+export async function alertsState(res: Response | null): Promise<{ state: string; broken?: string; short?: string } | { problem: string }> {
   const bytes = res && (await readCapped(res, 4096).catch(() => null));
-  const answer = bytes && (parseJson(bytes)?.value as { v?: unknown; key?: unknown; devices?: unknown; failed?: { status?: unknown; at?: unknown } | null; stopped?: Record<string, unknown> } | null | undefined);
-  if (res?.status === 200 && answer?.v === 1 && (answer.key === null || typeof answer.key === "string") && Number.isInteger(answer.devices)) {
-    const { status, at } = answer.failed ?? {};
-    const failing = Number.isInteger(status) && typeof at === "string" && isIsoTime(at) ? `, but alerts aren't getting through: ${status ? `the push service answered ${status}` : "no answer from the push service"} at ${at}` : "";
-    // Two of the site's own fixed words, and a time: nothing else of an answer is printed.
-    const ended = Object.entries(answer.stopped ?? {}).flatMap(([name, at]) => (deviceName(name) === name && isIsoTime(at) ? `; stopped on ${name} at ${at}` : []));
-    const n = answer.devices as number;
-    return { state: (answer.key ? `set up, ${n || "no"} device${n > 1 ? "s" : ""} on` : "not set up") + failing + ended.join("") };
-  }
-  return { problem: `${res ? res.status : "no answer"}, not the Worker's answer (does its route take /alerts?)` };
+  const answer = bytes && (parseJson(bytes)?.value as { v?: unknown; key?: unknown; devices?: unknown; had?: unknown; failed?: { status?: unknown; at?: unknown } | null; stopped?: Record<string, unknown> } | null | undefined);
+  const n = answer?.devices, had = answer?.had ?? 0;
+  if (res?.status !== 200 || answer?.v !== 1 || !(answer.key === null || typeof answer.key === "string") || !isCount(n) || !isCount(had))
+    return { problem: `${res ? res.status : "no answer"}, not the Worker's answer (does its route take /alerts?)` };
+  const { status, at } = answer.failed ?? {};
+  const failing = Number.isInteger(status) && typeof at === "string" && isIsoTime(at) ? `alerts aren't getting through: ${status ? `the push service answered ${status}` : "no answer from the push service"} at ${at}` : "";
+  // Two of the site's own fixed words, and a time: nothing else of an answer is printed.
+  const ended = Object.entries(answer.stopped ?? {}).filter(([name, at]) => deviceName(name) === name && isIsoTime(at));
+  const devices = (k: number) => `${k} device${k > 1 ? "s" : ""}`;
+  const state = [answer.key ? `set up, ${n ? devices(n) : "no device"} on` : "not set up", ...(failing ? [`but ${failing}`] : [])].join(", ") + ended.map(([name, at]) => `; stopped on ${name} at ${at}`).join("");
+  if (failing) return { state, broken: failing };
+  if (n) return ended.length ? { state, short: `alerts stopped on ${ended.map(([name]) => name).join(", ")}; opening the site there turns them on again` } : { state };
+  const were = had ? `${devices(had)} had them on before the sending key was lost or changed` : "";
+  if (!answer.key) return were ? { state: `${state}, though ${were}`, broken: `${were}, and there is none now (as it should be only if it was deleted on purpose)` } : { state };
+  if (were || ended.length) return { state: `${state}${were ? `, though ${were}` : ""}`, broken: `no device has them on${were ? `, though ${were}` : " any more"}: the site has to be opened on each` };
+  return { state: `${state}: nobody has turned them on, which is no fault` };
 }
 
 // The owner's GET /counts: how many screens he opened in the last 7 days, or what is wrong.
 export async function countsState(res: Response | null): Promise<{ state: string } | { problem: string }> {
   const bytes = res && (await readCapped(res, 4096).catch(() => null));
   const a = bytes && (parseJson(bytes)?.value as { v?: unknown; days?: unknown; total?: unknown } | null | undefined);
-  if (res?.status === 200 && a?.v === 1 && a.days === 7 && Number.isInteger(a.total)) return { state: `${a.total} screens opened in the last 7 days` };
+  if (res?.status === 200 && a?.v === 1 && a.days === 7 && isCount(a.total)) return { state: `${a.total} screens opened in the last 7 days` };
   return { problem: `${res ? res.status : "no answer"}, not the Worker's answer (does its route take /counts?)` };
 }
 
@@ -330,6 +340,7 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
 
   const al = await alertsState(await ask(fetchFn, `${app}/alerts`, { "cf-access-token": s.ownerAccessToken }, 4, wait));
   line("problem" in al ? `GET ${app}/alerts as the owner: ${al.problem}` : null, `GET ${app}/alerts as the owner: ${"state" in al ? al.state : ""}`);
+  if ("state" in al) Object.assign(lines.at(-1)!, al.broken ? { ok: false, alerts: al.broken } : al.short ? { alerts: al.short } : {});
 
   const uc = await countsState(await ask(fetchFn, `${app}/counts`, { "cf-access-token": s.ownerAccessToken }, 4, wait));
   line("problem" in uc ? `GET ${app}/counts as the owner: ${uc.problem}` : null, `GET ${app}/counts as the owner: ${"state" in uc ? uc.state : ""}`);
@@ -491,9 +502,13 @@ export function settingsFromEnv(env: Record<string, string | undefined>): Settin
 // The printed report: one line per check, then the verdict; exit code 1 on any failure.
 export function report(lines: Line[]): { text: string[]; code: number } {
   const text = lines.map((l) => `${l.ok ? "ok  " : "FAIL"} ${l.text}`);
-  const failed = lines.some((l) => !l.ok);
-  text.push(failed ? `FAIL the live surface is not as it should be. ${ROLLBACK}` : "ok   every check passed");
-  return { text, code: failed ? 1 : 0 };
+  const failed = lines.filter((l) => !l.ok);
+  const said = lines.find((l) => l.alerts);
+  // Alerts that are broken are named here, and never with a rollback, which can lose their key.
+  const alerts = !said ? "" : said.ok ? `, but ${said.alerts}` : ` Alerts are broken: ${said.alerts}. Don't roll back for that (surface/README.md, Alerts).`;
+  if (failed.some((l) => !l.alerts)) text.push(`FAIL the live surface is not as it should be. ${ROLLBACK}${alerts && !said!.ok ? alerts : ""}`);
+  else text.push(failed.length ? `FAIL the site itself is as it should be.${alerts}` : `ok   every check passed${alerts}`);
+  return { text, code: failed.length ? 1 : 0 };
 }
 
 if (import.meta.main) {

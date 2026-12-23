@@ -12,7 +12,6 @@ import { Miniflare } from "miniflare";
 import { buildSnapshot, buildSnapshotV3, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../../export/lib";
 import { canonical, signedBytes, toBase64 } from "../../shared/canonical";
 import { snapshotId } from "../../shared/snapshot";
-import { sendAt } from "../src/alerts";
 import { DOWNGRADE_V6, REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
 import { keysLine, keysOfFile } from "../../check-keys";
 import { verifyVerdict } from "../../shared/snapshot";
@@ -64,7 +63,7 @@ let jwk: JsonWebKey & { kid: string };
 const b64u = (b: Uint8Array | string) => Buffer.from(typeof b === "string" ? new TextEncoder().encode(b) : b).toString("base64url");
 async function jwt(claims: Record<string, unknown>, kid = "kid-1") {
   const head = b64u(JSON.stringify({ alg: "RS256", kid, typ: "JWT" }));
-  const body = b64u(JSON.stringify({ aud: ["common_name" in claims ? INGEST_AUD : AUD], iss: TEAM, exp: Date.now() / 1000 + 3600, iat: Date.now() / 1000, ...claims }));
+  const body = b64u(JSON.stringify({ aud: ["common_name" in claims ? INGEST_AUD : AUD], iss: TEAM, exp: (Date.now() + ahead) / 1000 + 3600, iat: (Date.now() + ahead) / 1000, ...claims }));
   const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", rsa.privateKey, new TextEncoder().encode(head + "." + body));
   return `${head}.${body}.${b64u(new Uint8Array(sig))}`;
 }
@@ -88,8 +87,11 @@ const bindings = (publicKeys: string) => ({
 });
 const PHONE = "https://web.push.apple.com/made-up";
 const pushed: Request[] = [];
+// How far the Worker's clock, and the tokens made for it, are from the real one; the runtime runs its alarms by the real one.
+let ahead = 0;
+const SHIFT = () => `const Real = Date; globalThis.Date = class extends Real { constructor(...a) { super(...(a.length ? a : [Real.now() + ${ahead}])); } static now() { return Real.now() + ${ahead}; } };\n`;
 const options = (publicKeys: string) => ({
-  modules: [{ type: "ESModule" as const, path: "index.js", contents: script }],
+  modules: [{ type: "ESModule" as const, path: "index.js", contents: (ahead ? SHIFT() : "") + script }],
   compatibilityDate: "2026-07-01",
   bindings: bindings(publicKeys),
   // The real binding: the SnapshotStore class, SQLite-backed, kept on disk across option changes.
@@ -627,31 +629,38 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect([res.status, res.headers.get("cache-control"), await bodyOf(res)]).toEqual([200, "private, no-store", { v: 1, state: "off" }]);
   });
 
-  test("alerts: a device turned on, a new question, and the object's own alarm sends one empty push", async () => {
-    const { kty, crv, x, y, d } = await crypto.subtle.exportKey("jwk", ((await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"])) as CryptoKeyPair).privateKey);
-    await mf.dispose();
-    mf = new Miniflare({ ...options(keys.publicEntry), bindings: { ...bindings(keys.publicEntry), STORE_NAME: "alerts", PUSH_KEY: JSON.stringify({ kty, crv, x, y, d }) } });
-    await mf.ready;
-    const on = await dispatch("https://surface.example.com/alerts", {
-      method: "POST",
-      body: JSON.stringify({ url: PHONE, on: true }),
-      headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin: "https://surface.example.com", "x-surface-reset": "alerts", "content-type": "application/json" },
-    });
-    expect([on.status, await bodyOf(on)]).toEqual([200, { v: 1, key: expect.any(String), on: true, last: [], devices: 1, failed: null, stopped: {} }]);
-    const { sig: _, ...v4 }: Record<string, unknown> = { ...signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(), { seq: 1, commit: "a".repeat(40), policy: POLICY }).snapshot, privateKey(keys.privatePem), policy) };
-    const signRaw = (seq: number, waiting: unknown[]) => {
-      const s = { ...v4, version: 5, revision: { seq, commit: String(seq).repeat(40), policy: POLICY }, waiting, waiting_more: 0, live: 1 };
-      return { ...s, sig: toBase64(new Uint8Array(sign(null, signedBytes(s), privateKey(keys.privatePem)))) };
-    };
-    expect((await put(signRaw(1, []))).status).toBe(200);
-    const row = { text: "A question waits in Discord", link: "https://discord.com/channels/@me/100000000000000001/100000000000000002", posted: new Date().toISOString(), item: null };
-    expect((await put(signRaw(2, [row]))).status).toBe(200);
-    // At night, home's time, the alarm is set for the morning instead.
-    const night = sendAt(Date.now()) > Date.now() + 1000;
-    for (let i = 0; i < 50 && !pushed.length; i++) await new Promise((r) => setTimeout(r, night ? 10 : 100));
-    expect(pushed.length).toBe(night ? 0 : 1);
-    const life = Number(pushed[0]?.headers.get("ttl")); // until 10 PM, home's time
-    if (!night) expect([await pushed[0].text(), life >= 60 && life <= 15 * 3600, /^vapid t=/.test(pushed[0].headers.get("authorization") ?? "")]).toEqual(["", true, true]);
+  // Noon at home, just gone, so the alarm is due at once; or 3 AM, next, when it is set for the morning, still to come.
+  test.each([["day", 12, -1], ["night", 3, 1]] as const)("alerts by %s: a device turned on, a new question, and the object's own alarm sends one empty push, or none at night", async (when, hour, way) => {
+    const home = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", hourCycle: "h23" });
+    while (Number(home.format(Date.now() + ahead)) !== hour) ahead += way * 60_000;
+    try {
+      const { kty, crv, x, y, d } = await crypto.subtle.exportKey("jwk", ((await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"])) as CryptoKeyPair).privateKey);
+      await mf.dispose();
+      mf = new Miniflare({ ...options(keys.publicEntry), bindings: { ...bindings(keys.publicEntry), STORE_NAME: `alerts-${when}`, PUSH_KEY: JSON.stringify({ kty, crv, x, y, d }) } });
+      await mf.ready;
+      const on = await dispatch("https://surface.example.com/alerts", {
+        method: "POST",
+        body: JSON.stringify({ url: PHONE, on: true }),
+        headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin: "https://surface.example.com", "x-surface-reset": "alerts", "content-type": "application/json" },
+      });
+      expect([on.status, await bodyOf(on)]).toEqual([200, { v: 1, key: expect.any(String), on: true, last: [], devices: 1, had: 0, failed: null, stopped: {} }]);
+      const { sig: _, ...v4 }: Record<string, unknown> = { ...signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(Date.now() + ahead), { seq: 1, commit: "a".repeat(40), policy: POLICY }).snapshot, privateKey(keys.privatePem), policy) };
+      const signRaw = (seq: number, waiting: unknown[]) => {
+        const s = { ...v4, version: 5, revision: { seq, commit: String(seq).repeat(40), policy: POLICY }, waiting, waiting_more: 0, live: 1 };
+        return { ...s, sig: toBase64(new Uint8Array(sign(null, signedBytes(s), privateKey(keys.privatePem)))) };
+      };
+      expect((await put(signRaw(1, []))).status).toBe(200);
+      const row = { text: "A question waits in Discord", link: "https://discord.com/channels/@me/100000000000000001/100000000000000002", posted: new Date(Date.now() + ahead).toISOString(), item: null };
+      expect((await put(signRaw(2, [row]))).status).toBe(200);
+      for (let i = 0; i < (when === "day" ? 50 : 10) && !pushed.length; i++) await new Promise((r) => setTimeout(r, 100));
+      expect(pushed).toHaveLength(when === "day" ? 1 : 0);
+      if (when === "night") return;
+      const [push] = pushed.splice(0);
+      const life = Number(push.headers.get("ttl")); // until 10 PM, home's time
+      expect([await push.text(), life > 9 * 3600 && life <= 10 * 3600, /^vapid t=/.test(push.headers.get("authorization") ?? "")]).toEqual(["", true, true]);
+    } finally {
+      ahead = 0;
+    }
   }, 30_000);
 
   test("use counts: one opening counted in the real store, and the week's total read back", async () => {
