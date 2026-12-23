@@ -568,11 +568,11 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
           return { ...base, state: "rejected", reason: clean(`couldn't write: ${(e as Error).message}`) };
         }
         if (p.holdsChanged) st.holds = p.holds;
-        told.set(base.id, lentLines({ ...base, state: "done" }, p.lent));
+        told.set(base.id, [...lentLines({ ...base, state: "done" }, p.lent), ...(p.note ? [`Request ${base.id}, from ${base.from}, is done, but ${p.note}.`] : [])]);
         // The store's seen marker is not raised here: only once this round's commit is on GitHub (finish,
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
-        return { ...base, state: "done", ...(p.owed ? { owed: p.owed } : {}) };
+        return { ...base, state: "done", ...(p.note ? { reason: p.note } : {}), ...(p.owed ? { owed: p.owed } : {}) };
       };
       // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">, keyed = false): Outcome => {

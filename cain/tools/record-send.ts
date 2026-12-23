@@ -9,6 +9,7 @@
 //   bun cain/tools/record-send.ts <request.json> [--record <clone>] [--session <id>] [--wait <seconds>]
 //   bun cain/tools/record-send.ts --row <item> [--record <clone>]
 //       prints an open row's base (the hash a row edit needs), then the row
+// For an item's line on his site use a line op, not a put of state/surface.md (cain/DOCS.md has every op).
 //
 // The clone of the record comes from RECORD_CLONE and the session from
 // CLAUDE_CODE_SESSION_ID (Claude Code sets it in every Bash command), unless given.
@@ -34,7 +35,7 @@ if (a.row) {
 const session = sessionOf(a.session);
 if (!session) stop("no session id: run this from a Claude Code session (CLAUDE_CODE_SESSION_ID), or pass --session <id>", 2);
 const file = a._[0];
-if (!file) stop("usage: record-send <request.json> [--record <clone>] [--session <id>] [--wait <seconds>] | --row <item>", 2);
+if (!file) stop("usage: record-send <request.json> [--record <clone>] [--session <id>] [--wait <seconds>] | --row <item>\nfor an item's line on his site use a line op, not a put of state/surface.md: cain/DOCS.md has every op", 2);
 let req: any;
 try { req = JSON.parse(readFileSync(file, "utf8")); } catch { stop("not sent: the request isn't JSON", 1); }
 if (!req || typeof req !== "object" || Array.isArray(req)) stop("not sent: the request isn't a JSON object", 1);

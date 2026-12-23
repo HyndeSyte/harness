@@ -104,7 +104,7 @@ export function check(raw: string, c: Clone, at = new Date()): Check {
   if (out.state !== "ok") return { state: out.state, line: `${out.state}: ${out.reason}`, req };
   const parts = [...out.writes.keys()];
   if (out.holdsChanged) parts.push(`${HOLDS_PATH} (the keeper's)`);
-  return { state: "ok", line: `ok: writes ${parts.join(", ")}${out.owed ? `. Still owed: ${owedText(out.owed)}` : ""}`, req };
+  return { state: "ok", line: `ok: writes ${parts.join(", ")}${out.owed ? `. Still owed: ${owedText(out.owed)}` : ""}${out.note ? `. Note: ${out.note}` : ""}`, req };
 }
 
 // One file into the record's inbox: a commit on top of the upstream, made in a

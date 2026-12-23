@@ -504,6 +504,28 @@ export function owedLines(pending: string | null, surface: string | null): strin
   return [...new Set(ids)].filter((id) => id && !good.get(id));
 }
 
+// The open items' ids in upper case, by either reading of the table (openRows wants it right under its heading, the site
+// takes it anywhere). sure: the site's reading worked, so an id not here really isn't open.
+function openIds(text: string | null): { ids: Set<string>; sure: boolean } {
+  const ids = new Set([...openRows(text).keys()].map((id) => id.toUpperCase()));
+  try { for (const r of openTable(text ?? "").rows) ids.add(r.cells.id.trim().toUpperCase()); return { ids, sure: true }; } catch { return { ids, sure: false }; }
+}
+
+// The lines of closed items, to take off: those of items this request took off the open list, and those it brought back
+// itself (whole-file puts), only where the item is in Done. More than it closed or brought back: something else happened
+// to the list, so none goes, and it says so.
+function closedLines(were: string | null, now: string | null, left: Iterable<string>, before: string | null, after: string | null): { text: string | null; note?: string } {
+  const lines = linesOf(now), open = openIds(after), had = new Set((linesOf(were) ?? []).map((l) => l.id.toUpperCase()));
+  const gone = new Set([...left].map((id) => id.toUpperCase())), back = (id: string) => now !== were && !had.has(id);
+  const drop = (lines ?? []).filter((l) => { const id = l.id.toUpperCase(); return !open.ids.has(id) && (gone.has(id) || back(id)) && inDone(after, id); });
+  if (!drop.length) return { text: null };
+  const was = doneCount(before), closed = [...doneCount(after)].filter(([id, n]) => n > (was.get(id) ?? 0)).map(([id]) => id);
+  const may = new Set([...closed, ...(open.sure ? drop.map((l) => l.id.toUpperCase()).filter(back) : [])]).size;
+  if (drop.length > may) return { text: null, note: `no line was taken off his site: ${drop.length} would have gone, and this request closed ${closed.length} items. Check that ${PENDING_PATH} still has its open table, and ${SURFACE_FILE} one line an item` };
+  const at = new Set(drop.map((l) => l.line - 1));
+  return { text: now!.split("\n").filter((_, i) => !at.has(i)).join("\n") };
+}
+
 // One item's line with these columns (lower case) set, or a new one at the end; every other row stays byte for byte.
 function setLine(text: string, id: string, set: Record<string, string>): Edit {
   const t = tables(text).find((x) => SURFACE_COLUMNS.every((c) => x.header.includes(c)))!;
@@ -512,7 +534,7 @@ function setLine(text: string, id: string, set: Record<string, string>): Edit {
   const lines = text.split("\n"), was: Record<string, string> = at[0]?.cells ?? { id };
   const n = at.length ? at[0].line - 1 : t.rows.length ? t.rows[t.rows.length - 1].line
     : lines.findIndex((l) => cells(l).join("|").toLowerCase() === t.header.join("|")) + 2;
-  lines.splice(n, at.length, renderRow(t.header.map((h) => (set[h] ?? was[h] ?? "").trim().replace(/\|/g, "\\|")), lines[n - 1].endsWith("\r")));
+  lines.splice(n, at.length, renderRow(t.header.map((h) => (set[h] ?? was[h] ?? "").trim().replace(/\|/g, "\\|")), lines[at.length ? n : n - 1].endsWith("\r")));
   return { text: lines.join("\n") };
 }
 
@@ -873,6 +895,13 @@ export function inDone(text: string | null, id: string): boolean {
   return false;
 }
 
+// How many rows in Done each id has: an item closed again after it was reopened has one more.
+function doneCount(text: string | null): Map<string, number> {
+  const out = new Map<string, number>(), d = text === null ? null : parsePending(text);
+  if (d?.done) for (let i = d.done.body; i < d.done.end; i++) { const id = doneId(d.lines[i]); if (id) out.set(id, (out.get(id) ?? 0) + 1); }
+  return out;
+}
+
 // Missed: outstanding once its day has ended in his time zone (weekends count). Only the keeper computes it.
 export const isOverdue = (c: Commitment, now: Date, tz = "America/New_York") => c.state === "outstanding" && dayOf(now, tz) > c.due;
 export function commitmentState(c: Commitment, now: Date, tz = "America/New_York"): "outstanding" | "missed" | "kept" | "released" {
@@ -1161,7 +1190,7 @@ function lendProblem(o: { item: string; base: string; set: Record<string, string
 
 // lent: held rows the stall check changed under the rule above, each with its holder (main.ts tells Cain of his).
 export type Plan =
-  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed }
+  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; note?: string }
   | { state: "conflict" | "rejected" | "refused" | "waiting"; reason: string };
 
 // Checks a change against the record and returns the files to write, or why not.
@@ -1508,13 +1537,12 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
       return rejected(`${o.path}: ${o.merged_into} must list it under replaces`);
   }
   // His site's lines, once the other ops are in. A file that can't be read, or has no room, stops nothing: the line op is
-  // set aside. An item that leaves the open list takes its line with it.
+  // set aside. An item that goes to Done takes its line with it.
   const safe = (read: (p: string) => string | null, p: string) => { try { return read(p); } catch { return null; } };
   const linesWere = safe(tree.read, SURFACE_FILE), openNow = openRows(current(PENDING_PATH)), setAside: string[] = [];
   let aside = NO_LINES;
-  const gone = new Set([...everOpen].filter((id) => !openNow.has(id)).map((id) => id.toUpperCase()));
-  const kept = safe(current, SURFACE_FILE), drop = (linesOf(kept) ?? []).filter((l) => gone.has(l.id.toUpperCase())).map((l) => l.line - 1);
-  if (drop.length) writes.set(SURFACE_FILE, kept!.split("\n").filter((_, i) => !drop.includes(i)).join("\n"));
+  const off = closedLines(linesWere, safe(current, SURFACE_FILE), [...everOpen, ...openIds(tree.read(PENDING_PATH)).ids], tree.read(PENDING_PATH), current(PENDING_PATH));
+  if (off.text !== null) writes.set(SURFACE_FILE, off.text);
   for (const o of req.ops ?? []) {
     if (o.op !== "line") continue;
     const id = o.item, asRead = openRow(tree.read(PENDING_PATH), id), text = safe(current, SURFACE_FILE);
@@ -1590,7 +1618,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     const left = new Set([...setAside, ...(owedLines(after, safe(current, SURFACE_FILE)) ?? []).filter((id) => row.has(id) || !was?.includes(id))]);
     if (left.size) owed = { ...owedOf([...left]), ...(setAside.length ? { why: aside } : {}) };
   }
-  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}) };
+  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(off.note ? { note: off.note } : {}) };
 }
 
 export function frontMatter(text: string): { id?: string; title?: string; sources: string[]; replaces: string[]; aliases: string[] } {

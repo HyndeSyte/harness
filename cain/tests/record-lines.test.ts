@@ -60,7 +60,7 @@ describe("a new item without its line", () => {
     expect(many.owed.items).toHaveLength(OWED_MAX);
   });
 
-  test("an item that leaves the open list takes its line with it, so opened again it owes one", () => {
+  test("an item that goes to Done takes its line with it, so opened again it owes one", () => {
     for (const nl of ["\n", "\r\n"]) {
       const out = run([{ op: "row-close", item: "P33", evidence: "done" }], { [P]: PENDING, [S]: LINES.replace(/\n/g, nl) });
       expect(out.writes.get(S)).toBe((HEAD + line("P11") + line("P44")).replace(/\n/g, nl));
@@ -71,6 +71,60 @@ describe("a new item without its line", () => {
   });
 });
 
+describe("a line leaves only with its item", () => {
+  const putList = (content: string, files: Record<string, string> = { [P]: PENDING, [S]: LINES }, more: unknown[] = []) =>
+    run([{ op: "put", path: P, content, base: blobSha(files[P]) }, ...more], files);
+  const SEP = "|---|---|---|---|---|---|---|\n", again = PENDING.replace("| P06 Turkey", "| P44 Again: done once | Nov 2 |\n| P06 Turkey");
+
+  test("an open list that can't be read takes none off", () => {
+    for (const broken of [PENDING.replace("## Open\n", "## Open\n\n### x\n"), PENDING.replace("## Open", "## Opened"), PENDING.replace(SEP, "")]) {
+      expect(broken).not.toBe(PENDING);
+      const out = putList(broken);
+      expect(out.state).toBe("ok");
+      expect([...out.writes.keys()]).toEqual([P]);
+      expect(out.note).toBeUndefined();
+      // Nor the line of an item opened again, which has an old row in Done.
+      const old = putList(broken.replace("| P06 Turkey", "| P44 Again: done once | Nov 2 |\n| P06 Turkey"), { [P]: again, [S]: LINES });
+      expect([...old.writes.keys()]).toEqual([P]);
+      expect(!!old.note).toBe(!broken.includes(SEP));
+    }
+    // Moved out of the list but not to Done: the line stays.
+    expect(putList(PENDING.replace(/\| P44 .*\n/, "")).writes.has(S)).toBe(false);
+  });
+
+  test("more lines than the items it closed: none goes, the request lands, and Cain is told", () => {
+    const r = rig({ [P]: again, [S]: LINES });
+    r.cain({ id: "cain-put-1", ops: [{ op: "put", path: P, content: again.replace(SEP, ""), base: blobSha(again) }] });
+    cycle(r.cfg);
+    const why = "no line was taken off his site: 1 would have gone, and this request closed 0 items";
+    expect(r.outcome("cain-put-1")).toMatchObject({ state: "done", reason: expect.stringContaining(why) });
+    expect(r.upstream(S)).toBe(LINES);
+    expect(r.relayed()).toContain(`Request cain-put-1, from cain, is done, but ${why}`);
+    // Closed again, it goes: its second row in Done counts.
+    expect(run([{ op: "row-close", item: "P44", evidence: "done" }], { [P]: again, [S]: LINES }).writes.get(S)).toBe(HEAD + line("P11") + line("P33"));
+  }, 60_000);
+
+  test("two rows whose ids differ only in case share the line until both are closed", () => {
+    const twin = PENDING.replace("| P44 |", "| p33 | Again | Cain | | | | Nov 9 |\n| P44 |");
+    const once = run([{ op: "put", path: P, content: PENDING.replace("| P06 Turkey", "| p33 Again: done | Nov 11 |\n| P06 Turkey"), base: blobSha(twin) }], { [P]: twin, [S]: LINES });
+    expect(once).toMatchObject({ state: "ok" });
+    expect(once.writes.has(S)).toBe(false);
+  });
+
+  test("a put that brings back a closed item's line has it taken off; any other line stays", () => {
+    const put = (content: string, files: Record<string, string> = { [P]: PENDING, [S]: LINES }) => run([{ op: "put", path: S, content, base: blobSha(files[S]) }], files);
+    const out = put(LINES.replace("Being built now.", "Nearly there.") + line("P06") + line("P99"));
+    expect(out.writes.get(S)).toBe(LINES.replace("Being built now.", "Nearly there.") + line("P99"));
+    expect(out.note).toBeUndefined();
+    const twice = put(LINES + line("P06") + line("P06", "Again."));
+    expect(twice.writes.get(S)).toContain("| P06 |");
+    expect(twice.note).toContain("2 would have gone, and this request closed 0 items");
+    // One there before the request isn't this request's.
+    const had = LINES + line("P06");
+    expect(put(had + line("P99"), { [P]: PENDING, [S]: had }).writes.get(S)).toBe(had + line("P99"));
+  });
+});
+
 describe("the line op", () => {
   test("changes only the cells set and the time; an empty set only the time; the row must be as it was read", () => {
     const out = run([{ op: "line", item: "p33", base: base("P33"), set: { Status: "Waiting for the part." } }]).writes.get(S);
@@ -78,6 +132,10 @@ describe("the line op", () => {
     expect(run([{ op: "line", item: "P33", base: base("P33"), set: {} }]).writes.get(S)).toContain(`| Being built now. | | It works. | cain | | ${T0.toISOString()} |`);
     expect(run([{ op: "line", item: "P33", set: {} }])).toMatchObject({ state: "rejected", reason: "line P33: needs base, its row's hash as read" });
     expect(run([{ op: "line", item: "P33", base: base("P11"), set: {} }])).toMatchObject({ state: "conflict" });
+    // A line keeps its own line end, whatever the one above has.
+    const mixed = HEAD.replace(/\n/g, "\r\n") + line("P11") + line("P33").replace("\n", "\r\n") + line("P44");
+    const one = (id: string) => run([{ op: "line", item: id, base: base(id), set: {} }], { [P]: PENDING, [S]: mixed }).writes.get(S).split("\n").map((l: string) => l.endsWith("\r"));
+    for (const id of ["P11", "P33", "P44"]) expect(one(id)).toEqual(mixed.split("\n").map((l) => l.endsWith("\r")));
     // The first line of an empty table, Windows line ends kept.
     const crlf = run([add("P50"), { op: "line", item: "P50", set: GOOD }], { [P]: PENDING, [S]: HEAD.replace(/\n/g, "\r\n") }).writes.get(S);
     expect(crlf).toMatch(/\|---\|\r\n\| P50 \| home .*Z \|\r\n$/);
@@ -162,6 +220,8 @@ test("the laptop's tool works with the keeper before and after the install", asy
   r.g("add", "-A"); r.g("commit", "--quiet", "-m", "log"); r.g("push", "--quiet", "origin", "HEAD:main");
   expect(judged(both)).toMatchObject({ state: "rejected", line: expect.stringContaining("doesn't take a line op yet. Send the rest without it") });
   expect(judged([add("P50")])).toMatchObject({ state: "ok", line: `ok: writes ${P}. Still owed: a line on his site for P50` });
+  const help = Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../tools/record-send.ts")], { cwd: r.root, env: cleanEnv({ RECORD_CLONE: dir, CLAUDE_CODE_SESSION_ID: SA }) });
+  expect(help.stdout.toString()).toContain("for an item's line on his site use a line op, not a put of state/surface.md");
   // After: any request the new keeper has answered shows that it takes one.
   writeFileSync(join(r.root, "req.json"), JSON.stringify({ kind: "change", summary: "Porch light", ops: [add("P50")] }));
   const p = Bun.spawn([process.execPath, resolve(import.meta.dir, "../tools/record-send.ts"), join(r.root, "req.json"), "--wait", "60"],
