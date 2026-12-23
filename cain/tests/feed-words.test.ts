@@ -10,6 +10,8 @@ const line = (id: string, title: string, status = "open", written = "") => `| ${
 const P = (id: string) => rowIdPrint({ id, raw: "" });
 const R = P("P7"), S = P("P8"), U = P("P9");
 const words = (...l: string[]) => rowTexts(HEAD + l.join(""));
+// Review round 1, point 1: a digest kept at his approval, or at a later check that held the row.
+const ap = (d: string): C.Said => ({ d, how: "approval" }), hd = (d: string): C.Said => ({ d, how: "held" });
 
 describe("a row's words, as root reads them from the record", () => {
   test("the digest moves with the title, status, waits or done, and with nothing else of the line", () => {
@@ -31,7 +33,7 @@ describe("a row's words, as root reads them from the record", () => {
 
 describe("the baseline under a carried approval", () => {
   const rows = (held: string[], up: string[]) => ({ held, up });
-  const base = (texts?: Record<string, string[]>): C.Base => ({ id: "e", held: [R, S], noId: false, ...(texts ? { texts } : {}) });
+  const base = (texts?: Record<string, string[]>): C.Base => ({ id: "e", held: [R, S], noId: false, ...(texts ? { texts: Object.fromEntries(Object.entries(texts).map(([k, v]) => [k, v.map(ap)])) } : {}) });
   const REFUSED = "1 row the last approved upload held back would go up";
   const w0 = words(line("P7", "Juniper visit")), w1 = words(line("P7", "A visit")), w2 = words(line("P7", "Juniper again"));
   test("a held row let up with the words it was held with is refused: the code let it up, not the record", () => {
@@ -78,7 +80,7 @@ describe("the baseline under a carried approval", () => {
     const b = base({ [R]: [w0[R]] });
     // Reworded, still private, still held: those words join the baseline.
     C.noteHeld(b, rows([R, S], [U]), w2);
-    expect(b.texts![R]).toEqual([w0[R], w2[R]]);
+    expect(b.texts![R]).toEqual([ap(w0[R]), hd(w2[R])]);
     C.noteHeld(b, rows([R, S], [U]), w2);
     expect(b.texts![R]).toHaveLength(2);
     expect(C.baseRefuses(b, rows([S], [R]), w2, true)).toBe(REFUSED);
@@ -88,11 +90,13 @@ describe("the baseline under a carried approval", () => {
     // A row up, a row outside the baseline, or a row with no words adds nothing.
     C.noteHeld(b, rows([U], [R]), { ...w1, [U]: "f".repeat(16) });
     C.noteHeld(b, rows([S], []), w1);
-    expect(b.texts).toEqual({ [R]: [w0[R], w2[R]] });
-    // A baseline from before 0.35.7 learns a row's words only from a check that held it.
+    expect(b.texts).toEqual({ [R]: [ap(w0[R]), hd(w2[R])] });
+    // Review round 1, point 1: a baseline from before 0.35.7 learns a row's words only from a check that held it, and
+    // those were never the words it was held with at his approval: no rewording lets it up.
     const old = base();
     C.noteHeld(old, rows([R, S], []), w0);
-    expect([C.baseRefuses(old, rows([S], [R]), w0, true), C.baseRefuses(old, rows([S], [R]), w1, true)]).toEqual([REFUSED, null]);
+    expect(old.texts![R]).toEqual([hd(w0[R])]);
+    expect([C.baseRefuses(old, rows([S], [R]), w0, true), C.baseRefuses(old, rows([S], [R]), w1, true)]).toEqual([REFUSED, REFUSED]);
     C.noteHeld(undefined, rows([R], []), w0);
     C.noteHeld({ id: "e", noId: false }, rows([R], []), w0);
   });
@@ -128,7 +132,7 @@ describe("0.35.7: rows with no line yet and the jump rule", () => {
   // The exporter's own two lines, as surface/export/index.ts prints them.
   const err = (rowsIn: number, term: number, other: number, noLine: number) => `Dry run: 3 items (0 stale), ${rowsIn - term - other - 3} counted by theme, ${term} rows left out, 0 skipped, ${noLine} with no line in state/surface.md yet. Nothing written.\n`
     + `unattended: ${rowsIn} in, ${term} term, 0 word, ${other} other, ${rowsIn - term - other} up, 0 by the vocabulary, 0 by the allow list.\n`;
-  const of = (e: string) => C.lineRows(C.countsOf(e), e)!;
+  const of = (e: string, lost: number | null = 0) => C.lineRows(C.countsOf(e), e, lost)!;
   test("161 rows with 8 out, then 174 with 8 for terms and 19 with no line: no jump; 8 to 27 by private terms: a jump", () => {
     const first = of(err(161, 8, 0, 0)), work = of(err(174, 8, 19, 19)), terms = of(err(174, 27, 0, 0));
     expect([C.leftOf(first), work.rowsIn, C.leftOf(work), work.up, C.leftOf(terms)]).toEqual([8, 155, 8, 147, 27]);
@@ -141,5 +145,69 @@ describe("0.35.7: rows with no line yet and the jump rule", () => {
     expect(C.leftOf(of(err(174, 8, 19, 20)))).toBe(27);
     expect(C.leftOf(of(err(174, 8, 19, 19).split("\n")[1] + "\n"))).toBe(27);
     expect(C.lineRows(null, err(174, 8, 19, 19))).toBeNull();
+  });
+});
+
+describe("review round 1", () => {
+  const rows = (held: string[], up: string[]) => ({ held, up });
+  const REFUSED = "1 row the last approved upload held back would go up";
+  const A = words(line("P7", "Juniper visit")), B = words(line("P7", "Juniper again")), W = words(line("P7", "A visit"));
+  test("point 1: originally held A, reworded to B and still held, then a carry: A stays held, and so does any other words", () => {
+    // An existing install: its baseline kept no words at his approval, so B is the first it ever read.
+    const old: C.Base = { id: "e", held: [R, S], noId: false };
+    C.noteHeld(old, rows([R, S], []), B);
+    for (const now of [A, B, W]) expect(C.baseRefuses(old, rows([S], [R]), now, true)).toBe(REFUSED);
+    // Kept at his approval as A, then B held: A and B stay held, only words never held go up.
+    const fresh: C.Base = { id: "e", held: [R, S], noId: false };
+    C.noteHeld(fresh, rows([R, S], []), A, "approval");
+    C.noteHeld(fresh, rows([R, S], []), B);
+    expect(fresh.texts![R]).toEqual([ap(A[R]), hd(B[R])]);
+    expect([C.baseRefuses(fresh, rows([S], [R]), A, true), C.baseRefuses(fresh, rows([S], [R]), B, true), C.baseRefuses(fresh, rows([S], [R]), W, true)]).toEqual([REFUSED, REFUSED, null]);
+    // A digest kept in an unmarked shape never counts as one kept at his approval.
+    const bare = { id: "e", held: [R, S], noId: false, texts: { [R]: [A[R]] } } as unknown as C.Base;
+    expect(C.baseRefuses(bare, rows([S], [R]), W, true)).toBe(REFUSED);
+  });
+  test("point 8: at most 32 digests a row, the newest; rows no longer open lose theirs; a row past the cap loses its exception", () => {
+    const b: C.Base = { id: "e", held: [R, S], noId: false };
+    C.noteHeld(b, rows([R, S], []), { ...A, [S]: "5".repeat(16) }, "approval");
+    for (let i = 0; i < 40; i++) C.noteHeld(b, rows([R], []), { [R]: i.toString(16).padStart(16, "0") });
+    expect(b.texts![R]).toHaveLength(C.SAID_MAX);
+    expect(b.texts![R][0]).toEqual(hd((40 - C.SAID_MAX).toString(16).padStart(16, "0")));
+    expect(C.baseRefuses(b, rows([S], [R]), W, true)).toBe(REFUSED);
+    expect(b.texts![S]).toEqual([ap("5".repeat(16))]);
+    // P8 closed: its words go; an unreadable open table (null) drops nothing.
+    C.noteHeld(b, rows([R], []), A, "held", null);
+    expect(Object.keys(b.texts!).sort()).toEqual([R, S].sort());
+    C.noteHeld(b, rows([R], []), A, "held", new Set([R]));
+    expect(Object.keys(b.texts!)).toEqual([R]);
+  });
+  test("point 3: only a row never on his site leaves the count; one that was on it and lost its line counts as left out", () => {
+    const onSite = new Set([R, S, U]);
+    // P8 lost its line and is still open; P9 closed; P7 still up.
+    expect(C.lostRows(onSite, rows([], [R]), new Set([R, S]))).toBe(1);
+    // The open table unread: every row gone from the check counts, closed or not.
+    expect(C.lostRows(onSite, rows([], [R]), null)).toBe(2);
+    expect(C.lostRows(null, rows([], [R]), null)).toBeNull();
+    expect(C.lostRows(onSite, null, null)).toBeNull();
+    const e = "Dry run: 0 items (0 stale), 0 counted by theme, 0 rows left out, 0 skipped, 22 with no line in state/surface.md yet. Nothing written.\nunattended: 50 in, 5 term, 0 word, 22 other, 23 up, 0 by the vocabulary, 0 by the allow list.\n";
+    const at = (lost: number | null) => C.leftOf(C.lineRows(C.countsOf(e), e, lost)!);
+    expect([at(0), at(10), at(22), at(30), at(null)]).toEqual([5, 15, 27, 27, 27]);
+  });
+  test("point 2: a count from before this version is worked out again from its held rows, never larger; none: null", () => {
+    expect(C.leftBase({ left: 35, basis: C.BASIS }, ["x"])).toBe(35);
+    expect(C.leftBase({ left: 35 }, ["a", "b", "b", "c", "d", "e"])).toBe(5);
+    expect(C.leftBase({ left: 35 }, undefined)).toBeNull();
+    expect(C.leftBase({ left: 35, basis: 1 }, null)).toBeNull();
+  });
+  test("point 6: a setup wait or the failed dry run's backoff is no pause: it neither starts one nor ends one told", () => {
+    const t0 = 1_000_000;
+    expect([C.tickKind("uploaded", false), C.tickKind("up to date", false), C.tickKind("the dry run failed; it runs again later", false), C.tickKind("no record yet", true),
+      C.tickKind("uploads are off until the owner enables the dry run", false), C.tickKind("the upload failed", false)]).toEqual(["ok", "ok", "benign", "benign", "paused", "paused"]);
+    const a = C.pauseStep(undefined, "paused", t0);
+    expect(C.pauseStep(a.pause, "benign", t0 + C.PAUSE_TELL)).toEqual({});
+    expect(C.pauseStep(undefined, "benign", t0)).toEqual({});
+    const told = { since: t0, told: true };
+    expect(C.pauseStep(told, "benign", t0 + C.DAY)).toEqual({ pause: told });
+    expect(C.pauseStep(told, "ok", t0 + C.DAY)).toEqual({ pause: told, say: "back" });
   });
 });

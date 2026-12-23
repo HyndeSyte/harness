@@ -5,16 +5,17 @@ import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CAIN_ROUTES, ROOT_ROUTES, routeAllowed, SPECIALIST_ROUTES } from "../rootfs/opt/cain/link/auth";
-import { FEED_LABEL, FEED_STALE } from "../rootfs/opt/cain/link/core";
+import { FEED_BACK, FEED_LABEL, FEED_REPLACED, FEED_STALE, FEED_STALE_TAP } from "../rootfs/opt/cain/link/core";
 import { feedEnable } from "../rootfs/opt/cain/link/feedtap";
 import { linkRoutes } from "../rootfs/opt/cain/link/http";
 import { rig, BOT, DM, OWNER } from "./link-rig";
 
 const A = "a1b2c3d4e5f60718", B = "0f1e2d3c4b5a6978", N = [212, 9, 5, 198, 3, 2];
+const ME = { uid: process.getuid!(), gid: process.getgid!() };
 // A rig whose link keeps taps in a feed folder of its own, as main.ts wires it.
 function feedRig() {
   const dir = mkdtempSync(join(tmpdir(), "feed-card-"));
-  const r = rig({ extra: { enableFeed: (id: string) => feedEnable(dir, id) } });
+  const r = rig({ extra: { enableFeed: (id: string) => feedEnable(dir, id, ME) } });
   const pending = (id: string) => writeFileSync(join(dir, "pending"), `${id}\n`);
   const enabled = () => (existsSync(join(dir, "enabled")) ? readFileSync(join(dir, "enabled"), "utf8") : null);
   return { r, dir, pending, enabled };
@@ -64,7 +65,7 @@ describe("the site feed's dry run card", () => {
     }
     const d = mkdtempSync(join(tmpdir(), "feed-card-"));
     writeFileSync(join(d, "pending"), "not-an-id\n");
-    expect(feedEnable(d, "not-an-id")).toEqual({ ok: false, why: FEED_STALE });
+    expect(feedEnable(d, "not-an-id", ME)).toEqual({ ok: false, why: FEED_STALE });
     expect(existsSync(join(d, "enabled"))).toBe(false);
   });
   test("a newer dry run replaces the card, and the site updating again retires it: the old button is off and dead", async () => {
@@ -121,5 +122,50 @@ describe("the site feed's dry run card", () => {
     const out = await bare.link.feedCard(A, N);
     expect(await bare.tap(bare.msg(out.message!), `k:feed-on:${A}`)).toBe("refused");
     expect(bare.buttons(out.message!)).toEqual([FEED_LABEL]);
+  });
+  // Review round 1, point 4.
+  test("a card the feed retires as replaced says so; one retired as the site updates says that; a tap on either writes nothing and says why", async () => {
+    for (const [why, words] of [["replaced", FEED_REPLACED], [undefined, FEED_BACK]] as const) {
+      const { r, pending, enabled } = feedRig();
+      const out = await r.link.feedCard(A, N);
+      pending(A);
+      expect((await r.link.feedCard(undefined, undefined, why)).status).toBe("retired");
+      expect(r.buttons(out.message!)).toEqual([]);
+      expect(r.msg(out.message!).content).toContain(words);
+      expect(await r.tap(r.msg(out.message!), `k:feed-on:${A}`)).toMatch(/^dead/);
+      expect(enabled()).toBeNull();
+      expect(JSON.stringify(r.ephemerals().at(-1))).toContain(why ? FEED_STALE_TAP : "");
+    }
+    // Replaced by a newer card, the old one's words say so too.
+    const { r } = feedRig();
+    const a = await r.link.feedCard(A, N);
+    await r.link.feedCard(B, N);
+    expect(r.msg(a.message!).content).toContain(FEED_REPLACED);
+  });
+  test("a tap on a card whose run is no longer the one waiting is told so, in words, and nothing is written", async () => {
+    const { r, pending, enabled } = feedRig();
+    const out = await r.link.feedCard(A, N);
+    pending(B);
+    expect(await r.tap(r.msg(out.message!), `k:feed-on:${A}`)).toBe(`dead: ${FEED_STALE}`);
+    expect(JSON.stringify(r.ephemerals().at(-1))).toContain(FEED_STALE_TAP);
+    expect(r.msg(out.message!).content ?? "").not.toContain("Turned on");
+    expect(enabled()).toBeNull();
+  });
+  // Review round 1, point 5.
+  test("root's feed queues its line for Cain through the link's relay: taken, it says ok; a failed append says so", async () => {
+    expect(ROOT_ROUTES.has("/relay")).toBe(true);
+    expect(CAIN_ROUTES.has("/relay")).toBe(false);
+    const { r } = feedRig();
+    const routes = linkRoutes({ link: r.link, toHarness: async () => true });
+    const post = async (caller: "cain" | "root", text: string) => {
+      const raw = JSON.stringify({ text });
+      return routes(new Request("http://link/relay", { method: "POST", body: raw }), new URL("http://link/relay"), caller, raw);
+    };
+    expect((await post("cain", "a line")).status).toBe(403);
+    expect(await (await post("root", "His site has not updated")).json()).toEqual({ status: "ok" });
+    expect(r.relayed).toEqual(["His site has not updated"]);
+    r.relayFail.n = 1;
+    expect(await (await post("root", "again")).json()).toMatchObject({ status: "error" });
+    expect(r.relayed).toEqual(["His site has not updated"]);
   });
 });

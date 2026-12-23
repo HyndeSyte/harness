@@ -126,6 +126,11 @@ export const DRILL_CLEAR = "k:drill-clear";
 export const FEED_LABEL = "Turn it on";
 export const FEED_PREFIX = "k:feed-on:";
 export const FEED_STALE = "that filter run is no longer the one waiting";
+// Review round 1, point 4: what a retired card says, and what a tap on one is told.
+export const FEED_REPLACED = "Replaced by a newer filter run. Nothing was turned on.";
+export const FEED_BACK = "Your site is updating again. Nothing to tap.";
+export const FEED_STALE_TAP = "That filter run is no longer the newest one, so nothing was turned on.";
+const FEED_BACK_WHY = "the site is updating again";
 const FEED_ID = /^[0-9a-f]{16}$/;
 // Keeper 0.1.15 item 21: quiet hours for the owner's keeper cards (the drill, rotation, retry and free-space cards): none goes out
 // from 22:00 to 07:00 local; they wait and go at 07:00. Pages (the drill pages: a drill that installed nothing) and rollbacks
@@ -910,6 +915,8 @@ export function retiredCard(m: Shown): "decision" | "grant" | null {
 }
 function outcomeLine(m: Shown | undefined): string {
   if (!m) return EXPIRED;
+  // Review round 1, point 4: a retired site dry run card says why, though it is a notice.
+  if (m.feedDry && m.outcome === "replaced") return m.why === FEED_BACK_WHY ? FEED_BACK : FEED_REPLACED;
   if (m.kind === "morning" || m.kind === "notice" || m.kind === "plain" || m.why === MOVED || m.why === REPOSTED) return "";
   if (m.outcome === "answered") return m.label ? `You answered: ${m.label}` : m.words ? "You answered in a message" : "Answered";
   // An older Stop notice, once a newer one carries the button that counts.
@@ -2149,7 +2156,9 @@ export class Link {
   // Root's feed asks, on root's socket only (/feed-dry): one card for the dry run it names, in the link's own words and
   // six whole numbers, with one button. A card for another dry run is replaced and loses its button; with no id every
   // open one is retired (the site is updating again). It turns nothing on: only his tap does (feedTap).
-  async feedCard(id?: unknown, n?: unknown): Promise<{ status: "posted" | "open" | "stopped" | "retired"; message?: string }> {
+  // Review round 1, point 4: retire, why an open card comes off with no id ("replaced": a newer filter run, or a newer
+  // dry run that failed; otherwise the site is updating again); its words say which.
+  async feedCard(id?: unknown, n?: unknown, retire?: unknown): Promise<{ status: "posted" | "open" | "stopped" | "retired"; message?: string }> {
     const ask = id !== undefined && id !== null;
     if (ask && (typeof id !== "string" || !FEED_ID.test(id))) throw new Refusal("a dry run's id is 16 hex digits");
     const c = Array.isArray(n) && n.length === 6 && n.every((x) => Number.isSafeInteger(x) && x >= 0) ? n as number[] : null;
@@ -2167,7 +2176,7 @@ export class Link {
       msg = await this.post(text, rows([[[FEED_LABEL, `${FEED_PREFIX}${id}`]]], "k:"), { nonce: stableNonce("feed-dry", String(id)) });
     }
     const s = this.d.load();
-    for (const [old] of open) { const m = s.messages[old]; if (m && !m.outcome) { m.outcome = "replaced"; m.why = ask ? "replaced by a newer filter run" : "the site is updating again"; } }
+    for (const [old] of open) { const m = s.messages[old]; if (m && !m.outcome) { m.outcome = "replaced"; m.why = ask || retire === "replaced" ? "replaced by a newer filter run" : FEED_BACK_WHY; } }
     if (msg) this.remember(s, msg, { kind: "notice", item: "none", question: `feed-dry:${id}`, posted: this.d.now(), expires: null, buttons: true,
       labels: [FEED_LABEL], feedDry: { id: String(id) } });
     this.d.save(s);
@@ -2180,7 +2189,7 @@ export class Link {
   // the feed is waiting on now (root's pending file, read by enableFeed). Anything else is a dead tap: nothing written.
   private async feedTap(it: any, msgId: string): Promise<string> {
     const rec = this.d.load().messages[msgId];
-    if (!rec?.feedDry || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered");
+    if (!rec?.feedDry || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered", rec?.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : EXPIRED_TAP);
     const id = rec.feedDry.id;
     let who = "";
     try { who = await this.who(it); } catch { who = "check failed"; }
@@ -2192,7 +2201,7 @@ export class Link {
     if (!r.ok && r.why === FEED_STALE) {
       const s = this.d.load(), m = s.messages[msgId];
       if (m) { m.outcome = "replaced"; m.why = FEED_STALE; this.d.save(s); }
-      return this.deadTap(it, msgId, FEED_STALE);
+      return this.deadTap(it, msgId, FEED_STALE, FEED_STALE_TAP);
     }
     await this.answer(it, ACK);
     if (!r.ok) {
@@ -3593,7 +3602,7 @@ export class Link {
     // Component taps only ever come for the app's own messages, so one the link doesn't
     // know is an old card of ours: take its buttons off.
     if (!rec) return this.deadTap(it, msgId, "not a card the link knows");
-    if (rec.outcome) return this.deadTap(it, msgId, rec.why ?? rec.outcome);
+    if (rec.outcome) return this.deadTap(it, msgId, rec.why ?? rec.outcome, rec.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : EXPIRED_TAP);
     if (digest(it.message.content ?? "", it.message.components) !== rec.digest) {
       await this.answer(it, ACK);
       this.log("tap refused: card was changed after it was posted");
@@ -4118,7 +4127,7 @@ export class Link {
 
   // A tap on a card that stopped mattering: the card shows what happened, loses its
   // buttons in place, and he's told, to him alone, that nothing was done.
-  private async deadTap(it: any, msgId: string, why: string): Promise<string> {
+  private async deadTap(it: any, msgId: string, why: string, say: string = EXPIRED_TAP): Promise<string> {
     const rec = this.d.load().messages[msgId];
     const line = outcomeLine(rec);
     const content = String(it.message?.content ?? "");
@@ -4133,7 +4142,7 @@ export class Link {
     if (ok) { r.digest = digest(shown, []); r.off = this.d.now(); }
     if (!r.labels) r.labels = labelsOf(it.message?.components);
     this.d.save(s);
-    await this.ephemeral(it, EXPIRED_TAP);
+    await this.ephemeral(it, say);
     this.log(`tap on a card that stopped mattering (${why}): answered in place`);
     return `dead: ${why}`;
   }

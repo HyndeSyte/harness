@@ -374,8 +374,18 @@ done), read by root from the record itself, and adds the words of every later ch
 carry such a row goes up only with words never held, as it would under your own approval, and the App log says
 so; with the same words, words held before, no single line or none kept, it is refused and the dry run ask goes
 out, as before. A new exporter's first upload lets up no such row at all, reworded or not, unless it is on your site already with those very words.
+Only a row whose first words were kept at your approval may go up reworded: each kept digest says whether it was
+taken at your approval or at a later check, and at most the newest 32 are kept a row (a row that loses its first
+one that way is refused from then on); a row closed in the record loses its words. **An install from before 0.35.7
+kept no words at your approval, so until your next approval of a dry run every rewording of a held row under a
+carry is refused and asks for a dry run, as before 0.35.7.** Your next Turn it on starts a baseline that keeps them.
 Since 0.35.7 too, an open row with no line in `state/surface.md` yet (the exporter's dry run line counts them) no longer
-counts toward the jump in rows left out: it can't be on your site, and new rows are added all day.
+counts toward the jump in rows left out, when it was never on your site: new rows are added all day. A row that was
+on your site at the last upload and has lost its line (a truncated or badly merged `state/surface.md`) still counts,
+so that upload stops. When the App can't tell which rows were on your site (an upload from before 0.35.7 whose
+report doesn't match it), every row with no line counts, as before. Counts of rows left out saved before 0.35.7
+(the last upload's, a dry run's) counted those rows too: they are worked out again from that upload's or dry run's
+held rows (never higher than a count made now), and where they can't be, the next upload waits on a fresh dry run.
 A failed check runs again at the next change of the record or the
 filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5, given only when the bytes themselves are refused: the same record fails the same
 way); any other failed check (one that crashed, even after its counts, timed out, left no result or gave no approval),
@@ -411,10 +421,15 @@ variables that script reads.
    Since 0.35.7 the ask comes as a card in your DM with one button, Turn it on, and the command above is only the
    way back. The feed names the dry run it waits on in `/data/surface-feed/pending` (root's) and asks the link for the
    card on root's socket, which Cain can't open. Only your own tap in your DM counts, never while everything is
-   stopped, and only for the dry run named there: a card for an older one is dead and writes nothing. The feed still
+   stopped, and only for the dry run named there: a card for an older one is dead and writes nothing. Only the
+   newest filter run can be turned on: when the filter changes, or a newer dry run fails, the feed takes the pending
+   id away and the old card loses its button, saying it was replaced; a tap on it writes nothing and says so. His
+   tap writes the enabled file as the command above leaves it (root's, 0644). The feed still
    checks the id against the filter in force before any upload. If the link doesn't take the card, the plain message
    goes as before and the card follows once it does. When a site that has uploaded before stays behind for half an
-   hour, for any reason, the App tells Cain once to open an item in his record, and once more when it clears.
+   hour (a setup wait, or the backoff after a failed dry run, doesn't count), the App tells Cain once, through the
+   link's own relay, to open an item in his record, and once more when it clears; it counts as told only once the
+   link takes the line.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
