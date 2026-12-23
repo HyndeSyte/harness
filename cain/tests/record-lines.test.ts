@@ -106,9 +106,11 @@ describe("a line leaves only with its item", () => {
 
   test("two rows whose ids differ only in case share the line until both are closed", () => {
     const twin = PENDING.replace("| P44 |", "| p33 | Again | Cain | | | | Nov 9 |\n| P44 |");
-    const once = run([{ op: "put", path: P, content: PENDING.replace("| P06 Turkey", "| p33 Again: done | Nov 11 |\n| P06 Turkey"), base: blobSha(twin) }], { [P]: twin, [S]: LINES });
-    expect(once).toMatchObject({ state: "ok" });
-    expect(once.writes.has(S)).toBe(false);
+    for (const [id, open] of [["p33", /\| p33 .*\n/], ["P33", /\| P33 .*\n/]] as const) {
+      const once = run([{ op: "put", path: P, content: twin.replace(open, "").replace("| P06 Turkey", `| ${id} Again: done | Nov 11 |\n| P06 Turkey`), base: blobSha(twin) }], { [P]: twin, [S]: LINES });
+      expect(once).toMatchObject({ state: "ok" });
+      expect(once.writes.has(S)).toBe(false);
+    }
   });
 
   test("a put that brings back a closed item's line has it taken off; any other line stays", () => {
