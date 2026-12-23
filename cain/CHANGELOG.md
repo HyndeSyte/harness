@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.8
+## 0.35.9
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,15 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.8
+
+- While the App itself holds or stops Cain's session, it no longer tells you his Claude sign-in is refused or gone. Its wait starts again once he is back, and a message you already had stays until he works again.
+- "Cain is signed in again" comes once, even when the App couldn't save that it was said.
+- Claude's note that a sign-in renewal is due ("Your login expires in 3 days, run /login to renew") is no longer taken for a sign-out, however it wraps on his screen. A real sign-out error beside it still counts, and an old one scrolled out of view stays out.
+- A check mark the App left behind no longer silences the sign-in alarm once his session runs again.
+- When his bot can't take "Cain is signed in again", the App keeps trying until it does. If the App stopped while sending it, it isn't sent twice: the App log says so as a warning.
+- While his bot hasn't said he is signed in again, or may not have, the Home Assistant notification says so in plain words instead of still saying his sign-in is refused. One that may never have been said is let go after a day.
 
 ## 0.35.7
 
