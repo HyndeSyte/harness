@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.6
+
+- A finished change that was checked before it had its version number can now go straight to your Ship card, instead of waiting for another review.
+- When that happens, the card says the version number and its notes were added after the review, and shows you those notes word for word.
+
 ## 0.35.5
 
 - A message you send from your site reaches Cain in about 10 seconds instead of up to a minute, and his answer shows there sooner too.

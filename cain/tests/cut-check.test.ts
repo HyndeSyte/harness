@@ -793,7 +793,10 @@ describe("0.28.9: a cut caught up with main", () => {
     const none = cardRig();
     none.github.onlyMain = null;
     await expect(card(none)).rejects.toThrow("whether this head only adds main to it can't be read right now");
-    for (const x of [more, err, none]) { expect(x.posts()).toBe(0); expect(x.github.landings).toEqual([]); }
+    const step = cardRig();
+    step.github.onlyMain = { result: "yes", added: { app: "Harness", version: "0.27.3", notes: "- a" } };
+    await expect(card(step)).rejects.toThrow("this head adds a version step no review saw: only a clean review may be followed by one");
+    for (const x of [more, err, none, step]) { expect(x.posts()).toBe(0); expect(x.github.landings).toEqual([]); }
   });
 
   test("a failed cut check, another pull request's, or an answered decision refuse before git is asked", async () => {

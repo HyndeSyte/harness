@@ -9,7 +9,7 @@
 //   - over SSH with the deploy key: the pull request's head is that commit, and main
 //     is an ancestor of it (so nothing on main is lost, and nothing is merged in);
 //   - when its review was of an earlier head (0.19.6): that this head only adds main to it, with the
-//     version step and CHANGELOG order that needs (onlyMain);
+//     version step and CHANGELOG order that needs, or a first patch step it was reviewed without (onlyMain);
 //   - right before the push: nothing is stopped, and the main it lands on is kept in the link's own
 //     landing record (landingLog), durably, before main is changed (Cain 0.20.2).
 // The push itself is a plain fast-forward, never forced: if main moved meanwhile, git
@@ -408,7 +408,7 @@ export async function inMain(d: MergeDeps, repo: string, head: string): Promise<
 //   - the copy first: it isn't shallow, it has no info/attributes of its own, and R, H and main
 //     are all commits in it (cat-file -e); R is an ancestor of H;
 //   - the walk: R is on H's first-parent chain within WALK_MAX commits; each commit from H back to
-//     R along it has one parent or two, at least one has two, and each merge's second parent is a
+//     R along it has one parent or two, and each merge's second parent is a
 //     commit of main (an ancestor of the main read here) that the newest main merged also has;
 //   - one merge base: every three-way merge (each one on the chain, and R with the newest main N)
 //     and the test of which versions R changed use the one base merge-base --all gives; two or
@@ -432,6 +432,14 @@ export async function inMain(d: MergeDeps, repo: string, head: string): Promise<
 //     same invocation on the card and at the landing (PINNED);
 //   - fail closed: every git call's exit code and the shape of its output are checked. Anything
 //     unexpected is an error, and only an explicit "yes" lets the review stand.
+// A step added after the review: R may have been reviewed with no version step for an App (Cain
+// or Harness, no other) whose shipped files it changes. H may then carry one, for one App only, made in a commit of
+// its own or in a merge of main, and that App's three files join the exempt ones only when H's version there isn't N's:
+//   - config.yaml and the Dockerfile's label at exactly one patch step above N's, as above;
+//   - CHANGELOG.md is N's, byte for byte, with exactly one new section on top, "## <that version>". No review
+//     read its words, so they must fit addedNotes, and "yes" hands them back (added) for the Ship card to show;
+//   - no merge need be on the chain, since R may hold main already: N is then the main R came from.
+// A later main asks for a new number the same way: the step is always counted from the newest main merged.
 // Nothing else (another file or line, a CHANGELOG whose text differs, a version that isn't one
 // step above main's, a merge of another branch, a hand-resolved conflict elsewhere) passes: that
 // head needs a review of its own, as before. Its checks are judged on H itself, as for any head,
@@ -453,7 +461,8 @@ export async function inMain(d: MergeDeps, repo: string, head: string): Promise<
 //   - C's message is exactly the stamp's, naming R and N;
 //   - the unstamped change follows the note rule by itself: R against the main it came from, P against N;
 //   - C's tree is P's with exactly the stamp computed here from P, and no other path different.
-export type OnlyMain = { result: "yes" } | { result: "no"; why: string } | { result: "error"; why: string };
+export interface AddedStep { app: string; version: string; notes: string }
+export type OnlyMain = { result: "yes"; added?: AddedStep } | { result: "no"; why: string } | { result: "error"; why: string };
 export const WALK_MAX = 50;
 const NOT_MAIN = "it has a commit since the reviewed head that isn't a merge of main or its version step";
 export const NO_LANDING = "it is already in main, and the link kept no record of the main it landed on (it landed before Cain 0.20.2), so only a fresh review of this head can card it again";
@@ -490,8 +499,8 @@ export async function drillRelease(d: G, head: string, main: string): Promise<On
     await drillRule(await treeOf(d, await oneBase(d, head, main)), await treeOf(d, head), onMain);
   });
 }
-async function verdict(judge: () => Promise<void>): Promise<OnlyMain> {
-  try { await judge(); return { result: "yes" }; }
+async function verdict(judge: () => Promise<void | AddedStep>): Promise<OnlyMain> {
+  try { const added = await judge(); return added ? { result: "yes", added } : { result: "yes" }; }
   catch (e) {
     if (e instanceof StampRefusal) return { result: "no", why: e.message };
     if (e instanceof Verdict) return e.kind === "no" ? { result: "no", why: e.message } : { result: "error", why: e.message };
@@ -499,7 +508,7 @@ async function verdict(judge: () => Promise<void>): Promise<OnlyMain> {
   }
 }
 
-async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: string, landings: Landings | undefined, stamped: boolean): Promise<void> {
+async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: string, landings: Landings | undefined, stamped: boolean): Promise<void | AddedStep> {
   const r = reviewed.toLowerCase(), h = head.toLowerCase();
   if (!SHA.test(r) || !SHA.test(h)) refuse("the reviewed head or this head isn't a full commit sha");
   // The copy: whole, with no attributes of its own.
@@ -536,8 +545,7 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
     void p2;
   }
   const merges = chain.filter((x) => x.length === 3);
-  if (!merges.length) refuse(NOT_MAIN);
-  const newest = merges[0][2];
+  const newest = merges.length ? merges[0][2] : await oneBase(d, r, m);
   for (const [, , p2] of merges) {
     if (!(await isAncestor(d, p2, m))) refuse("it merges in a commit that isn't on main");
     if (!(await isAncestor(d, p2, newest))) refuse("it merges in a main newer than the newest it merged");
@@ -551,7 +559,8 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
 
   // The bookkeeping the newest main asks of R: the exempt paths, and what H must hold at each.
   const base = await oneBase(d, r, newest);
-  const book = await releaseBook(d, base, r, newest);
+  const final = await entries(d, h);
+  const book = await releaseBook(d, base, r, newest, final);
   const plainAt = (e: Map<string, string>) => {
     for (const p of book.exempt) if (!e.get(p)?.startsWith("100644 blob ")) refuse(`${p} isn't a plain file in it`);
   };
@@ -572,10 +581,10 @@ async function judgeOnlyMain(d: G, reviewed: string, head: string, mainRef: stri
   // what releaseBook gives.
   const whole = await mergeTree(d, base, r, newest);
   if ([...whole.conflicted].some((p) => !book.exempt.has(p))) refuse("merging main into the reviewed head has conflicts");
-  const final = await entries(d, h);
   sameOutside(await entries(d, whole.tree), final, book.exempt, "its files aren't what merging main into the reviewed head gives");
   for (const [p, want] of book.want) if (final.get(p) !== `100644 blob ${want.oid}`) refuse(want.why);
   if ([...final.keys()].some((p) => p.startsWith(NOTES))) refuse(UNSTAMPED);
+  return book.added;
 }
 
 const UNSTAMPED = "it carries change notes, which only the lane stamps and lands";
@@ -736,9 +745,11 @@ async function hashText(d: G, text: string): Promise<string> {
 //   - <app>/CHANGELOG.md: R's must be B's with one section inserted on top, headed with R's
 //     version, and nothing else changed; the new one is N's with that section, word for word, on
 //     top of N's first, its heading the new version's.
-type Book = { exempt: Set<string>; want: Map<string, { oid: string; why: string }> };
-async function releaseBook(d: G, base: string, r: string, n: string): Promise<Book> {
+// eh, H's own entries, is read only for a step R was reviewed without: whether H has one, and its notes.
+type Book = { exempt: Set<string>; want: Map<string, { oid: string; why: string }>; added?: AddedStep };
+async function releaseBook(d: G, base: string, r: string, n: string, eh: Map<string, string>): Promise<Book> {
   const exempt = new Set<string>();
+  let added: AddedStep | undefined;
   const want = new Map<string, { oid: string; why: string }>();
   const [eb, er, en] = [await entries(d, base), await entries(d, r), await entries(d, n)];
   const apps = [...er.keys()].filter((p) => /^[^/]+\/config\.yaml$/.test(p)).map((p) => p.slice(0, -"/config.yaml".length));
@@ -748,6 +759,13 @@ async function releaseBook(d: G, base: string, r: string, n: string): Promise<Bo
     const out: string[] = [];
     for (const e of es) out.push(await blobText(d, e!.slice(-40), path));
     return out as [string, string, string];
+  };
+  // The App's two version lines at next, everything else in both files the three-way merge.
+  const numbers = async (app: string, next: string, why: string) => {
+    for (const kind of ["config.yaml", "Dockerfile"] as const) {
+      const path = `${app}/${kind}`;
+      want.set(path, { oid: await hashText(d, await bumped(d, await plain(path), kind, next, path)), why });
+    }
   };
   for (const app of apps) {
     const cfg = `${app}/config.yaml`;
@@ -762,10 +780,7 @@ async function releaseBook(d: G, base: string, r: string, n: string): Promise<Bo
     const kind = stepOf(vb, vr);
     if (kind === null) refuse(`${app}'s version on the reviewed head isn't one step above the main it came from`);
     const next = stepUp(vn, kind!);
-    const stepped = `${app}'s version isn't ${next}, one step above main's ${vn} as the reviewed head stepped, on its version line alone`;
-    want.set(cfg, { oid: await hashText(d, await bumped(d, texts, "config.yaml", next, cfg)), why: stepped });
-    const dock = `${app}/Dockerfile`;
-    want.set(dock, { oid: await hashText(d, await bumped(d, await plain(dock), "Dockerfile", next, dock)), why: stepped });
+    await numbers(app, next, `${app}'s version isn't ${next}, one step above main's ${vn} as the reviewed head stepped, on its version line alone`);
     const log = `${app}/CHANGELOG.md`;
     const [lb, lr, lm] = await plain(log);
     const mine = ownSection(lb, lr, vr);
@@ -775,7 +790,38 @@ async function releaseBook(d: G, base: string, r: string, n: string): Promise<Bo
     want.set(log, { oid: await hashText(d, top.head + `## ${next}${mine!.eol}` + mine!.body + top.rest),
       why: `${log} isn't the reviewed head's own section, word for word, on top of main's, headed ${next}` });
   }
-  return { exempt, want };
+  // The step R was reviewed without, for the Apps a Ship card names.
+  for (const [name, cfg] of APP_CONFIGS) {
+    const app = cfg.slice(0, cfg.indexOf("/")), log = `${app}/CHANGELOG.md`;
+    const ships = [...new Set([...eb.keys(), ...er.keys()])].some((p) => p.startsWith(`${app}/`) && !/^(tests|tools)\//.test(p.slice(app.length + 1)) && eb.get(p) !== er.get(p));
+    if (exempt.has(cfg) || !ships) continue;
+    const [vb, vr, vn, vh] = await Promise.all([eb, er, en, eh].map(async (e) =>
+      e.get(cfg)?.startsWith("100644 blob ") ? versionLine(await blobText(d, e.get(cfg)!.slice(-40), cfg), "config.yaml")?.version : undefined));
+    if (!vb || !vn || vr !== vb || vh === vn) continue;                 // R stepped it, or H doesn't: nothing is exempt
+    if (added) refuse("it adds more than one version step after the review");
+    for (const f of ["config.yaml", "Dockerfile", "CHANGELOG.md"]) exempt.add(`${app}/${f}`);
+    const next = stepUp(vn, "patch");
+    await numbers(app, next, `${app}'s version, added after the review, isn't ${next}, one patch step above main's ${vn}, on its version line alone`);
+    if (er.get(log) !== eb.get(log)) refuse(`the reviewed head changed ${log} but not ${app}'s version, so a step can't be added after its review`);
+    const [, , lm] = await plain(log), at = eh.get(log);
+    const own = at?.startsWith("100644 blob ") && sections(lm).rest ? ownSection(lm, await blobText(d, at.slice(-40), log), next) : null;
+    if (!own) return refuse(`${log} isn't main's with exactly one new section on top, headed ${next}`);
+    const notes = addedNotes(own.body);
+    if (notes === null) return refuse(`${log}'s section for ${next} was added after the review, so it must be plain: ${ADDED_RULE}`);
+    added = { app: name, version: next, notes };
+  }
+  return { exempt, want, added };
+}
+// The words of a section no review read (its body, after the heading's line): a blank line, one to 8 list items
+// of one line each, a blank line. Stricter than a change note's rules (release.ts parseNote): only the characters
+// below, so no look-alike letter, hidden character, heading, mark-up, mention or HTML, and no address or link.
+const ADDED_MAX = 700;                                    // fits a Ship card (core.ts refuses one that can't show it whole)
+export const ADDED_RULE = `one to 8 lines, each "- " and plain words (unaccented letters, digits and simple punctuation), no mark-up, no links or file names, ${ADDED_MAX} characters at most`;
+export function addedNotes(body: string): string | null {
+  const m = /^\n((?:- [A-Za-z0-9"'(][A-Za-z0-9 .,;:!?'"()\/%+$-]*\n){1,8})\n$/.exec(body);
+  if (!m) return null;
+  const notes = m[1].slice(0, -1);
+  return notes.length > ADDED_MAX || / ( |\n|$)|:\/\/|www\.|[a-z0-9]\.[a-z]{2}/i.test(notes) ? null : notes;
 }
 
 // One version line of an App's file. Exactly one line may mention it (LOOSE), and that line must

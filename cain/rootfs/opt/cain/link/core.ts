@@ -96,7 +96,7 @@ import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
-import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
+import { judgeChecks, WINDOWS_CHECK, type AddedStep, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
 import { asksChoice, listedInNeedsYou } from "../feed/core";
 import { isLine } from "../surface/shared/canonical";
 import { answerable, greyedComponents, greyedState, greyIds, PAUSE_BOUND_MS, PAUSE_PENDING_GRACE_MS, PAUSE_STUCK_MS, pauseDue, type Paused, type PausedCard,
@@ -1134,6 +1134,13 @@ export function githubLine(f: Facts, checks: string): string {
 export const REVIEW_READ = "The reviewers read Cain's summary of the change, not the code.";
 // Under it, when the review was of an earlier head and this one only adds main to it (0.19.6, merge.ts onlyMain).
 export const REVIEW_EARLIER = "The review was of an earlier head of this change, and this head only adds main to it.";
+// Instead of it, when this head also carries the one version step a clean review may be followed by (merge.ts, a step
+// added after the review): no review saw it, so its release notes follow, whole and word for word.
+export const addedLines = (a: AddedStep): string[] => ["The review was of an earlier head of this change, and this head only adds main and a version step to it.",
+  `Added after the review, ${a.app} ${a.version}'s release notes, word for word:`, a.notes];
+// A Reviewed line (review/core.ts reviewedLine) in which every reviewer approved, with changes or without. Whether
+// what they asked for is serious stays Cain's to sort, as for every card.
+const approved = (line: string) => /^Reviewed: [A-Za-z ]+, approve(?: with changes)?(?: \(not independent\))?(?:; [A-Za-z ]+, approve(?: with changes)?(?: \(not independent\))?)*\.$/.test(line);
 // Cain 0.26.0: on the Ship card of a held change's cut head whose one cut check passed (review/cut.ts), above the last
 // round's Reviewed line and the cut check's own line: the cut named in one line.
 export const CUT_NAMED = "After the last review round, the parts its serious finding was about were cut from this change, and one outside check of the cut passed.";
@@ -3009,6 +3016,7 @@ export class Link {
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
     let rev: Reviewed | null = null;
     let earlier: string | undefined;
+    let added: AddedStep | undefined;
     let cutLines: string[] | null = null;
     if (review !== null) {
       const list = this.published();
@@ -3037,6 +3045,8 @@ export class Link {
             throw new Refusal(`cut check ${review} was of the cut head, and this head doesn't only add main to it (${only.why}): a cut check stands only for its own cut head, or a head that only adds main to it`);
           if (only?.result !== "yes")
             throw new Refusal(`cut check ${review} was of the cut head, and whether this head only adds main to it can't be read right now: try again in a minute`);
+          if (only.added)
+            throw new Refusal(`cut check ${review} was of the cut head, and this head adds a version step no review saw: only a clean review may be followed by one`);
           earlier = rev.head;
         }
         cutLines = [CUT_NAMED, `${rev.cut.last} ${REVIEW_READ}`, rev.line, ...(earlier ? [CUT_EARLIER] : [])];
@@ -3055,7 +3065,10 @@ export class Link {
           throw new Refusal(`review ${review} was of an earlier head, and this head doesn't only add main to it (${only.why}): get a review of this head as it is now`);
         if (only?.result !== "yes")
           throw new Refusal(`review ${review} was of an earlier head, and whether this head only adds main to it can't be read right now: try again in a minute`);
+        if (only.added && !approved(rev.line))
+          throw new Refusal(`review ${review} wasn't clean (a reviewer didn't approve), and this head adds a version step no review saw: get a review of this head as it is now`);
         earlier = rev.head;
+        added = only.added;
       }
     }
     // A ship_gate watch of this pull request accepted another head (twentieth round: a watch binds to
@@ -3129,11 +3142,15 @@ export class Link {
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
-      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])])]), own, ...(earlier ? { reviewed: earlier } : {}) };
+      const text = shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(added ? addedLines(added) : earlier ? [REVIEW_EARLIER] : [])])]);
+      // Discord's limit would cut the end off, and with it words no review saw.
+      if (added && text.length > LIMIT) throw new Refusal("the release notes added after its review don't fit on the Ship card whole: shorten them, or get a review of this head");
+      return { text, own, ...(earlier ? { reviewed: earlier } : {}) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       // A held change's cut head never goes out on the plain card: without its lines and its checks it would be held.
       if (cutLines) throw new Refusal(`the cut head's Ship card couldn't be built (${reason(e)}): show it again in a minute`);
+      if (added) throw new Refusal(`the Ship card couldn't be built with the release notes added after its review (${reason(e)}): show it again in a minute`);
       this.log(`couldn't build a Ship card's new lines, so it goes as it was: ${reason(e)}`);
       let line: string;
       try { line = factsLine(f); } catch { line = factsLine(null); }
