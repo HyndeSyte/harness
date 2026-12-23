@@ -35,7 +35,7 @@ def h(s):  # noqa: F811
 
 def news(h, text, it, **kw):
     """A mail's one message to him, and its buttons."""
-    get(h, f"News {len(h.inbox.mail)}", text, it, running=True, **kw)
+    get(h, "News", text, it, running=True, **kw)
     [out] = told(h)
     return out
 
@@ -48,7 +48,7 @@ def edit(h):
     (MOVED, "Move it", ["20261215T233000Z On: Winter concert"],
      "Now: Thu Dec 10 at 6:30 PM: On: Winter concert\nNew: Tue Dec 15, same time: On: Winter concert\n"),
     (OFF, "Take it off", [], "calls this off. Take it off Family?</b>\nThu Dec 10 at 6:30 PM: On: Winter concert\n"),
-    (("The winter concert is postponed.", concert("2026-10-21", cancelled=True, sure=False)), "Take it off", [], "no new day")])
+    (("The winter concert on December 10 is postponed.", concert("2026-10-21", cancelled=True, sure=False)), "Take it off", [], "no new day")])
 def test_one_card_one_tap_and_one_undo_with_someones_edit_kept(h, mail, label, after, says_):
     edit(h)
     card, labels = news(h, *mail, frm=TEACHER)
@@ -148,3 +148,55 @@ def test_a_listed_schools_mail_is_read_whatever_its_subject(h):
     (0, "The # is cancelled. Update: the # is on.")])
 def test_the_words_that_tell_a_change_of_this_very_thing(ok, text):
     assert bool(says(text.replace("#", "winter concert"), "Winter concert")) == ok
+
+
+@pytest.mark.parametrize("ok, text", [
+    (1, "Dear families,\n\nUnfortunately, the # on Dec 10 has been cancelled due to snow. Sorry for any inconvenience."),
+    (1, "Update\n\nThe # is now cancelled.\nA new date will be shared soon."), (1, "# on hold until the new year"),
+    # taken back or read on
+    (0, "The # is cancelled. We will hold it on Dec 17 instead."), (0, "The # is cancelled. See you Dec 10 at 6:30 PM!"),
+    (0, "The # is cancelled.\n\nJust kidding, see you Dec 10!"), (0, "The # is cancelled. It will be held."),
+    (0, "The # is cancelled.\n# Dec 10"), (0, "The # is cancelled. This is for the new school."),
+    # above it: a condition or a heading
+    (0, "If it snows on Dec 10:\nThe # is cancelled."), (0, "In case of snow\n\n#: cancelled"),
+    (0, "Kindergarten update\n\nThe # is cancelled."), (0, "Dear Room 4 families,\nThe # is cancelled."), (0, "Snow:\n# cancelled"),
+    # what is off is not it, or not now
+    (0, "The cancelled # will now be held on Dec 10."), (0, "The # we announced was cancelled is on Dec 10"),
+    (0, "The postponed # is Dec 10."), (0, "The # is on hold until Dec 10."), (0, "The # is cancelled in snow."),
+    (0, "Is the # cancelled"), (0, "The # reminder is cancelled."), (0, "The update about the # is cancelled.")])
+def test_a_cancellation_stands_alone_or_is_only_said(ok, text):
+    assert bool(says(text.replace("#", "winter concert"), "Winter concert", True)) == ok
+
+
+def put(h, frm, *more):
+    get(h, "Dates", "The farm trip is Nov 20.", item("Farm trip", "2026-11-20"), frm=frm)
+    if more:
+        tap(h, "Apply") if told(h)[-1][1] == ["Apply", "Leave it"] else None
+    told(h)
+
+
+@pytest.mark.parametrize("ok, first, frm, when", [
+    (0, TEACHER, "k.moss@maple.example", ""), (1, TEACHER, "k.moss@maple.example", " on Nov 20"), (1, TEACHER, TEACHER, ""),
+    (0, "r.lane@gmail.com", "k.moss@gmail.com", " on Nov 20"), (1, "r.lane@gmail.com", "r.lane@gmail.com", "")])
+def test_another_address_needs_the_schools_own_domain_and_the_day_written(h, ok, first, frm, when):
+    put(h, first, "tapped")
+    assert (KEPT not in news(h, f"Our farm trip{when} is cancelled.", item("Farm trip", "2026-11-20", cancelled=True), frm=frm)[0]) == ok
+
+
+def test_a_time_doesnt_cancel_an_all_day_event_nor_go_on_a_card_unwritten(h):
+    put(h, TEACHER)
+    assert KEPT in news(h, "The 2 PM farm trip on Nov 20 is cancelled.", item("Farm trip", "2026-11-20", "14:00", cancelled=True),
+                        frm=TEACHER)[0]
+    later = {**MOVED[1], "time": "19:00"}
+    assert "New: Tue Dec 15, same time" in news(h, MOVED[0], later)[0]
+    assert KEPT in news(h, MOVED[0] + "\n\nDoors open at 7 PM.", later)[0]
+
+
+def test_a_move_back_and_forth_asks_each_time(h):
+    for old, new in ((10, 15), (15, 10), (10, 15)):
+        card, _ = news(h, f"Hello all,\nThe winter concert has moved from Dec {old} to Dec {new}. Thank you.",
+                       concert(f"2026-12-{new}", moved=True, was=f"2026-12-{old}"))
+        assert ".." not in card
+        tap(h, "Move it")
+        told(h)
+    assert family(h) == ["20261215T233000Z On: Winter concert"]
