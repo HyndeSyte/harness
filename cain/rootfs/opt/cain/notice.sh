@@ -321,7 +321,9 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     surface-setup) T="Your site's feed is waiting on its setup"
       M="Cain's App can't start uploading to your site yet${c}. Nothing is uploaded until that is in place; the App checks every minute and this clears by itself once it is. The App's documentation, under The surface feed, has the setup steps. $DETAILS" ;;
     site-answers) T="Answers from your site are waiting"
-      M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS" ;;
+      M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS"
+      # link/site.ts's other causes are said as they are.
+      case "${2:-}" in "a message you"*|"an answer from"*|"the conversation"*) T="A message on your site may be stuck"; M="${2^}." ;; esac ;;
     surface-stopped) T="Your site's feed stopped running"
       M="Cain's App's site feed stopped running${c}. Your site keeps its last snapshot with its time showing. The App starts the feed again by itself, and this clears once it is running again. $DETAILS" ;;
     surface-ready) T="Your site's old key is checked"
