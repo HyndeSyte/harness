@@ -6,8 +6,8 @@ import { canonical, hex, toBase64 } from "../../shared/canonical";
 import { SIGNED_FIELDS_V4 } from "../../shared/v4";
 import { SIGNED_FIELDS_V7 } from "../../shared/v7";
 import { makeFixture } from "../src/dev/fixture";
-import { askLine, movedLine, NO_STEP, UNCHECKED, unchecked, whenLine, stateLine } from "../src/model";
-import { check, loadSnapshot, signedBytesV4, sortItems, toBoard, verify, wellFormedV4 } from "../src/snapshot";
+import { askLine, movedLine, NO_STEP, UNCHECKED, unchecked, whenLine, stateLine, notice } from "../src/model";
+import { check, LOAD_LIMIT, loadSnapshot, signedBytesV4, sortItems, toBoard, verify, wellFormedV4 } from "../src/snapshot";
 
 // Version 4 is signed here with a throwaway key, in the canonical form the exporter uses
 // (surface/shared/canonical.ts). The version 3 fixture the exporter signed (fixtures/snapshot.json) is
@@ -206,6 +206,27 @@ describe("the loader", () => {
     for (const err of [new TypeError("Failed to fetch"), new Error("getaddrinfo ENOTFOUND")]) {
       expect(await loadSnapshot("/s", pub, async () => { throw err; })).toEqual({ ok: false, reason: "offline" });
     }
+  });
+
+  test("no whole answer in time is slow, whether the answer or only its body stalls, and the request is dropped", async () => {
+    jest.useFakeTimers();
+    try {
+      const never = () => new Promise<never>(() => {});
+      for (const stalled of [never, fetchOf(raw, true, { json: never })]) {
+        let signal: AbortSignal | null | undefined;
+        let got: unknown = null;
+        void loadSnapshot("/s", pub, (_u, init) => ((signal = init?.signal), stalled())).then((r) => (got = r));
+        await jest.advanceTimersByTimeAsync(LOAD_LIMIT - 1);
+        expect([got, signal?.aborted]).toEqual([null, false]);
+        await jest.advanceTimersByTimeAsync(1);
+        expect([got, signal?.aborted]).toEqual([{ ok: false, reason: "slow" }, true]);
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+    const at = "2026-12-03T14:02:00.000Z";
+    expect(notice("problem", "slow", at, new Date("2026-12-03T14:30:00.000Z"))).toEqual({ text: expect.stringMatching(/^The site is taking too long to answer\. Showing what came in at \d+:02 [AP]M\.$/), action: "retry" });
+    expect(notice("failed", "slow", null, new Date(at))?.text).toBe("The site is taking too long to answer.");
   });
 
   test("a 403 from the Worker itself is not allowed; any other 403 is unreadable", async () => {
