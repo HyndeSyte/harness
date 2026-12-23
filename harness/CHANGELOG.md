@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.5
+
+- **When your kids' school moves or cancels a date that's on Family, one tap does it.** You get one card with the event as Family shows it, both days for a move, and the school's own words. *Move it* or *Take it off* does the whole thing, and one *Undo* puts it back. Nothing changes without your tap.
+- **It's offered only when one event can be meant.** The event must be one Harness put there from that school's mail. If two could fit, or none, you get the message as before and Family stays as it is.
+- **If someone changed the event since, the card says so.** If it changes after the card, your tap leaves it alone and tells you.
+- **A school on your `school_senders` list always has its mail read**, even with a plain subject.
+- **A cancelled date is no longer dropped when the email isn't clearly from the school.** You get a message, and nothing changes.
+
 ## 0.29.4
 
 - **Dates in mail from your kids' school or a teacher now go straight on Family**, with one line to you and an Undo. Only dates in a list of three or more go on this way, like a newsletter's table or bullets, each on a line of its own. You get one message for the email. A date in a sentence still asks, and so does anything unclear.

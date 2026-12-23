@@ -1569,6 +1569,13 @@ there stays until you take it off. A cancellation has no button: if the event is
 there. A day with no school still isn't an event. If Family doesn't confirm a date within a day of tries,
 the line says not to count on it.
 
+One card does more. When the school's own new mail (proven as above) says in plain words that a date is moved or
+called off, and that can only mean one event, which Harness put on Family from that school's mail, the card shows
+the event as Family has it, both days of a move, and those words. *Move it* changes the day in one write, read
+back, so it's never off both days; *Take it off* removes it; one *Undo* puts it back. The card says so when someone
+has changed the event since. If it changes after the card, the tap leaves it alone and says that. Mail from a
+listed address is always read, whatever its subject.
+
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and
 the digest never mentions it. The first kind is Amazon's Subscribe & Save delivery management: the mail

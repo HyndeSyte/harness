@@ -4,9 +4,6 @@ His words, Dec 22: "Yes, no tap". DOCS.md (Dates from your mail) has the whole r
 asks for a proven sender (proof) he trusts (_trusted), a day and time the email writes out (stated), nothing like it
 already (_seen), and the caps. States: NEW (just read), fam_ask (on a card), DONE's (being done, then done), fam_theirs
 (changed by someone), fam_done (over).
-
-0.29.5: a later mail that moves or calls one off (says) gets one card when it can only mean one event (_meant); his tap
-(fam_tap) hands it to calendar_change.py, with its receipt and Undo.
 """
 from __future__ import annotations
 
@@ -59,20 +56,6 @@ _SPAN = re.compile(rf"(?i)\b(?:daily|nightly|ongoing|onwards?|and beyond|continu
 _WEEK = re.compile(r"(?i)\b(?:week(?!ly (?:news|update|note|e-?mail))|month|(?:season|semester|break|vacation)\b)")
 _OPEN = re.compile(r"(?i)\b(?:from|since|as of|starting|beginning|after|before|around|about|not|now|(?:moved|changed|"
                    r"rescheduled|postponed|switched|pushed|shifted)\b.{0,40} (?:to|until|for))(?: on)?(?: the)? $")
-# A change told of one name: only plain words may stand between the two, so "concert rehearsal" isn't the concert.
-_CHANGE = (r"(?:moved?|moving|changed|rescheduled?|postponed?|switched|pushed|shifted|bumped|cancell?(?:ed|ing|ation)?|"
-           r"called off|now|instead|won't|can't|cannot|not|no longer|on hold|put off)\b")
-_LINK = r"(?:the|a|our|this|to|for|of|on|by|from|at|in)\b"
-_PLAIN = (r"(?:qq|is|are|was|were|will|be|been|has|have|had|must|we|it|its|originally|previously|scheduled|planned|set|due|"
-          r"snow|weather|illness|unfortunately|sorry|please|note|reminder|update|correction|date|day|time|new|until|till|back|"
-          rf"up|take|place|held|happen\w*|{_WEEKDAY[:-2]})\b")
-_GAP = r"[\s,:|()*\u2013-]+"
-_MAYBE = re.compile(r"(?i)\b(?:not|\w+n't|still|if|unless|may|might|could|would|should|in case|maybe|possibl[ey]|"
-                    r"tentative\w*|considering|likely|back on|by mistake|in error|rain date)\b")
-_WILL_NOT = re.compile(r"(?i)\b(?:(?:will|can) ?not|won't|can't)\b(?! be (?:cancel|mov|resch|postp|chang))")
-_GOES_ON = re.compile(r"(?i)(?:it|this|that|we|(?:the |its |our )?new (?:date|day|time)|instead)\b")
-_NEARBY = re.compile(rf"(?i)\b(?:today|tonight|tomorrow|week|month|{_WEEKDAY})")
-_PUT_OFF = re.compile(r"(?i)\b(?:postpon\w+|put off|on hold)\b")
 # Mail many share: list only an exact address there.
 _SHARED = frozenset((
     "gmail googlemail google googlegroups groups icloud me mac aol ymail mail proton protonmail pm fastmail "
@@ -199,6 +182,22 @@ def shown(m, what: str, day: date, at: str, today: date, others) -> bool:
                 and stated(f"{m.subject}\n{m.lines}", day, at, today, what, others))
 
 
+# A change told of one name: only plain words may stand between the two, so "concert rehearsal" isn't the concert.
+_CHANGE = (r"(?:moved?|moving|changed|rescheduled?|postponed?|switched|pushed|shifted|bumped|cancell?(?:ed|ing|ation)?|"
+           r"called off|now|instead|won't|can't|cannot|not|no longer|on hold|put off)\b")
+_LINK = r"(?:the|a|our|this|to|for|of|on|by|from|at|in)\b"
+_PLAIN = (r"(?:qq|is|are|was|were|will|be|been|has|have|had|must|we|it|its|originally|previously|scheduled|planned|set|due|"
+          r"snow|weather|illness|unfortunately|sorry|please|note|reminder|update|correction|date|day|time|new|until|till|back|"
+          rf"up|take|place|held|happen\w*|{_WEEKDAY[:-2]})\b")
+_GAP = r"[\s,:|()*\u2013-]+"
+_MAYBE = re.compile(r"(?i)\b(?:not|\w+n't|still|if|unless|may|might|could|would|should|in case|maybe|possibl[ey]|"
+                    r"tentative\w*|considering|likely|back on|by mistake|in error|rain date)\b")
+_WILL_NOT = re.compile(r"(?i)\b(?:(?:will|can) ?not|won't|can't)\b(?! be (?:cancel|mov|resch|postp|chang))")
+_GOES_ON = re.compile(r"(?i)(?:it|this|that|we|(?:the |its |our )?new (?:date|day|time)|instead)\b")
+_NEARBY = re.compile(rf"(?i)\b(?:today|tonight|tomorrow|week|month|{_WEEKDAY})")
+_PUT_OFF = re.compile(r"(?i)\b(?:postpon\w+|put off|on hold)\b")
+
+
 def _on(m, day: date) -> bool:
     """A date as written is this day, its weekday too."""
     return _is(m, day) and (not m[1] or m[1].lower()[:3] == f"{day:%a}".lower())
@@ -237,8 +236,8 @@ def says(text: str, what: str) -> str:
 def change(m, what: str, day: date, was: str, it: dict) -> str:
     """What the email itself says of a move or a cancellation, kept with its row."""
     off, sure = it.get("cancelled") is True, it.get("sure") is True
-    own = m.proven and m.proven == mail_dates.sender_of(m.sender) and not (_PASSED_ON.match(m.subject) or _QUOTED.search(m.text))
-    told = says(f"{m.subject}\n{m.lines}", what) if own and it.get("school") is True else ""
+    own = it.get("school") is True and m.proven and m.proven == mail_dates.sender_of(m.sender)
+    told = "" if not own or _PASSED_ON.match(m.subject) or _QUOTED.search(m.text) else says(f"{m.subject}\n{m.lines}", what)
     if not off and not (sure and any(_on(d, day) for d in _DATE.finditer(told))):
         told = ""                              # a new day the email doesn't write
     return json.dumps({"was": written(m.text, was) if was != str(day) else "", "says": told, "moved": not off,
@@ -265,8 +264,6 @@ def _title(row: dict) -> str:
 
 
 class SchoolDates:
-    change = None                                 # controller._mail_change: whether it took this change to Family
-
     def __init__(self, md):
         self.md, self.ledger = md, md.ledger      # mail_dates.MailDates
         self.tried: dict[str, datetime] = {}      # each row's last try
@@ -281,6 +278,8 @@ class SchoolDates:
     def option_on(self) -> bool:
         """On unless he turned it off."""
         return self._option("school_dates") is not False
+
+    change = None          # controller._mail_change: whether it took this change to Family
 
     def reads(self, header: str) -> bool:
         """A listed school's mail is read whatever its subject says (in the mail worker: no ledger)."""
@@ -305,7 +304,7 @@ class SchoolDates:
         db.execute(f"UPDATE mail_dates SET {', '.join(c + '=?' for c in cols)} WHERE key=?", (*cols.values(), key))
 
     def keep(self, key: str, f, db) -> None:
-        """A date just read that may go on, or a change to one (_changed). `shown` keeps what the email says of it."""
+        """A date just read that may go on, or a change to one (_changed). `shown` keeps a move's old day."""
         if self.option_on() and self.md.family_on():
             db.execute("UPDATE mail_dates SET state=?, shown=? WHERE key=? AND state='found'",
                        ("fam_cancel" if f.cancelled else "fam_moved" if f.moved else "fam_new", f.was, key))
@@ -410,8 +409,8 @@ class SchoolDates:
         return out
 
     def _changed(self) -> None:
-        """A later mail's moves and cancellations change nothing. What has no card of its own (_cards) is said: one message
-        for each kind says what they are, and Apply puts a move's new day on."""
+        """A later mail's moves and cancellations change nothing: one message for each kind says what they are, and Apply
+        puts a move's new day on."""
         rows = self._rows("state IN ('fam_moved','fam_cancel') AND day>=?", self.today)
         rows = self._cards([{**r, "shown": json.loads(r["shown"] or "{}")} for r in rows])
         for mail, state in {(_batch(r), r["state"]): 1 for r in rows}:
@@ -474,10 +473,13 @@ class SchoolDates:
                 "same": moved and day == new and row["at"] in (None, "", at)}
 
     def _cards(self, rows: list[dict]) -> list[dict]:
-        """One card for each change that can only mean one event. The rest, to be said."""
+        """0.29.5: one card for each change that can only mean one event; his tap (fam_tap) hands it to calendar_change.py,
+        with its receipt and Undo. The rest, to be said."""
         family = self._family() if any(r["shown"].get("says") for r in rows) else []
-        left, done = [], set()
-        for row in sorted(rows, key=lambda r: r["state"] != "fam_moved") if family is not None else []:
+        left, done, now = [], set(), self.ledger.now()
+        if family is None:                     # the next tick, or said if it can't be read for long
+            return [r for r in rows if now - datetime.fromisoformat(r["created_at"]) >= mail_dates.CHECK_WAIT]
+        for row in sorted(rows, key=lambda r: r["state"] != "fam_moved"):
             got = self._meant(row, family)
             if got is None or got["same"] and _PUT_OFF.search(row["shown"]["says"]):
                 left.append(row)
@@ -485,7 +487,7 @@ class SchoolDates:
             href, slot = got["item"].href, f"{row['day']}{row['at']}" if row["shown"]["moved"] else got["day"]
             sign = GROUP + hashlib.sha256(f"{href}|{slot}".encode()).hexdigest()[:20]
             if got["same"] or (_batch(row), href) in done or self._rows("told_batch=? AND created_at>?", sign, iso(
-                    self.ledger.now() - timedelta(seconds=mail_dates.ASK_TTL_S))):
+                    now - timedelta(seconds=mail_dates.ASK_TTL_S))):
                 self._set(row["key"], state="known")      # so already, or asked already
             elif not self._quiet([row, got]):
                 done.add((_batch(row), href))
@@ -493,7 +495,7 @@ class SchoolDates:
         return left
 
     def _card(self, row: dict, got: dict, sign: str) -> None:
-        """The card, and with it the change as calendar_change.py takes it: a move is one write, never off both days."""
+        """The card, with the change as calendar_change.py takes it: a move is one write, never off both days."""
         e, item, at, old = row["shown"], got["item"], row["at"] or got["at"], got["row"]
         title, quote, moved = render.escape(item.occ.summary), render.escape(e["says"][:300]), e["moved"]
         now = f"{_day(got['day'])}{mail_dates._clock(got['at'])}: {title}\n"
