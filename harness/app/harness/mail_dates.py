@@ -71,7 +71,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import choices, drive, google_cal, imip, policy, render, school_dates
+from . import caldav, choices, drive, google_cal, imip, policy, render, school_dates
 from .engines import CallOutcome, call_with_retries
 from .ledger import Ledger, iso
 
@@ -1366,13 +1366,20 @@ class MailDates:
             # land a second time.
             live = {row["message_id"] for row in db.execute(
                 "SELECT DISTINCT message_id FROM mail_dates WHERE state='live'")}
+            olds = [_key(k or f"uid:{m.uid}", replace(f, school="")) for k, m, f in r.found if f.school]
+            used: list[str] = []
             for key_src, m, f in r.found:
                 key = _key(key_src or f"uid:{m.uid}", f)
                 mid = m.message_id or f"uid:{m.uid}"
                 old = _key(key_src or f"uid:{m.uid}", replace(f, school=""))       # read before 0.29.4: that row
-                if f.school and any(r["what"].casefold() == f.what.casefold() for r in db.execute(
-                        "SELECT what FROM mail_dates WHERE key=? AND message_id=? AND day=?", (old, mid, f.day.isoformat()))):
-                    key = old
+                prior = db.execute("SELECT what, at FROM mail_dates WHERE key=? AND message_id=? AND day=?",
+                                 (old, mid, f.day.isoformat())).fetchone() if f.school else None
+                if prior is not None and prior["what"].casefold() == f.what.casefold() and old not in used:
+                    if prior["at"] == f.at if prior["at"] else olds.count(old) == 1:  # one to one, by its time
+                        key = old
+                        used.append(old)
+                    elif not prior["at"]:                    # which one it was can't be said: a card
+                        f = replace(f, direct=False)
                 if mid in live:
                     db.execute("UPDATE mail_dates SET sender=? WHERE message_id=? AND sender=''",
                                (sender_of(m.sender), mid))
@@ -1567,7 +1574,7 @@ class MailDates:
         if landed or moved:
             self._read_back(now=True)
 
-    def _on_day(self, address: str, day: date) -> list[tuple[str, datetime | None]] | None:
+    def _on_day(self, address: str, day: date, skip=frozenset()) -> list[tuple[str, datetime | None]] | None:
         """(title, start) of everything that day on Gmail and Family: ours too, since a note he
         moved there by hand counts. None when Gmail can't be read; Family is a help, so a Family
         that can't be read is just left out."""
@@ -1581,6 +1588,8 @@ class MailDates:
             read = self.family.items_between(start, end, self.tz) if self.family is not None else None
             for item in (read.items if read is not None else []):
                 o = item.occ
+                if skip & caldav._uids(item.data):          # school_dates: its email's other writes
+                    continue
                 out.append((o.summary, o.start if isinstance(o.start, datetime) else None))
         except Exception as e:                     # never a stop
             log.warning("mail dates: Family read failed: %s", type(e).__name__)
@@ -2032,7 +2041,7 @@ class MailDates:
         from . import family_copy
         return family_copy.name_from_options(self.data_dir)
 
-    def _on_calendars(self, row):
+    def _on_calendars(self, row, skip=frozenset()):
         """Whether this date is already on his Gmail calendar or Family, in three answers: (its title, "your Gmail
         calendar" or "Family") when an event matches; False when both calendars were read and nothing matches; None
         (unknown) when either read failed; NO_COMPARE (falsy) when Gmail isn't set up, there's no address or no Family
@@ -2082,6 +2091,8 @@ class MailDates:
             return None
         for item in read.items:
             occ = item.occ
+            if skip & caldav._uids(item.data):
+                continue
             when, until = occ.start, occ.end if occ.all_day else None
             if occ.all_day:                        # an all-day item given as datetimes: its dates
                 when = when.date() if isinstance(when, datetime) else when

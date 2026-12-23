@@ -1536,24 +1536,25 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
 - Gmail proves who sent it, read as strictly as for an emailed invitation update, and it's a new message of
   theirs: not a reply, a forward, a quote, from a list others can post to, from a group or mailing list (a `List-Id`
   header), or sent by someone else on its sender's behalf (a `Sender` header with another address).
-- The address is one you trust for school dates: it's on the `school_senders` option, or you tapped *Apply* on
-  its first card. That option holds exact addresses, or a school's own whole domain (`school.example` means
-  addresses ending in exactly `@school.example`, never a subdomain or a longer name), with commas between. A
-  mail service or a sending platform many people share is refused as a domain, so list the exact address there;
-  the log says how many entries aren't used, never which. The first card covers the whole email, shows the
-  address it was sent from and says what *Apply* allows. An address on a mail service or platform many senders
-  share (Gmail, Outlook, ParentSquare, Remind and the like) never gets trust from a tap: *Apply* adds only that card's
-  dates, and the card says its later ones keep asking unless you list the exact address in `school_senders`. A tap
-  on any other card, a name, or a domain nobody listed never counts. *Undo* on
-  a line takes the trust back from that one address, listed or not: it asks first until you tap *Apply* on a
-  card that says so and came after that *Undo*.
+- The address is on the `school_senders` option: only that trusts a sender (0.29.4, round 2). A school's dates
+  go on by themselves once its address is in the list; any other sender asks every time. The option holds exact
+  addresses, or a school's own whole domain (`school.example` means addresses ending in exactly
+  `@school.example`, never a subdomain or a longer name), with commas between. A mail service or a sending
+  platform many people share (Gmail, Outlook, ParentSquare, Remind and the like) is refused as a domain, so list
+  the exact address there; the log says how many entries aren't used, never which. The card for an address
+  that isn't listed covers the whole email and shows the address it was sent from. *Apply* adds only that
+  card's dates and never trusts anyone, and neither does a tap on any other card, a name, or a domain nobody
+  listed. *Undo* takes the events off and changes no trust.
 - The email writes the day out as a date ("Nov 9", "11/9") on a line of a list: a row, a bullet or a plain line
-  with no sentence end (. ! ?) in it, one of at least three dated lines of the same list (lines next to each other,
-  or one table, with no running text between; the subject line doesn't count). A date in a sentence always asks,
-  even when the list has it too. So does a line that reads on: one ending in a comma, "and", "the" or a word like
-  "in", or with a word that spans days ("opens", "closes", "runs", "ends", "begins", "starts", "kicks off", "on
-  display", "comes down", "last day", "through", "until"); it's read with the line after it as running text,
-  however long it is. Exactly one line of the list has the event's own words, its day and its time: when that line
+  with no sentence end (. ! ?) in it, one of at least three dated lines of the same list, side by side in one list
+  or one table (blank lines between them are fine; any other line between them ends the list, a heading or a
+  line of a paragraph included; the subject line doesn't count). A date in a sentence always asks, even when the
+  list has it too. So does a line that reads on: one ending in a comma, "and", "the" or a word like "in", or with
+  a word that spans days ("open", "close", "run", "end", "begin" and "start", with or without an "s", "kicks off",
+  "on display", "comes down", "last day", "through", "until"); it's read with the line after it as running text,
+  however long it is. A dated line is running text too when the line before it has no date and reads on into it
+  ("The art show opens" above "Nov 9 in the gym"), and so are the lines of a paragraph wrapped by hand: a line
+  with no sentence end that runs on to one with a sentence end, with no blank line between. Exactly one line of the list has the event's own words, its day and its time: when that line
   gives a time, the event has one of its times; when it gives none, the event has none. The line writes that one day and no other. Every day from the list's line
   before it to the one after, and wherever the email names it again, is its own or that of another event read from the same email and
   named there. A day nobody accounts for, a weekday, month or number that isn't that day's, or a range or count of
@@ -1579,10 +1580,15 @@ there. When the email's sender isn't proven, the message says so. A day with no 
 Family doesn't confirm a date within a day of tries, the line says not to count on it.
 
 Right before each date that no tap of yours approved goes on, Harness checks again that `school_dates` is on, that
-the address is still trusted (an *Undo* since takes that back) and that nothing like it has turned up on your
-calendars; if any of that fails, the date gets its card instead. A date you approved with a tap goes on as you
+the address is still in `school_senders` and that nothing like it has turned up on your calendars (only the
+events Harness itself wrote from the same email's other dates, known by their own id, are left out of that);
+if any of that fails, the date gets its card instead. When an email read before 0.29.4 is read again, each date
+takes back its old record only one to one, by its time; when an old record has no time and two dates by that
+name match it, they ask. A date you approved with a tap goes on as you
 said. If a date's day goes by while Family isn't answering, nothing is written late: Harness looks for it, and
-tells you it's on (with *Undo*) or that it never saw it there; at night that waits for the morning message. An
+tells you it's on (with *Undo*) or that it never saw it there, only once Family answers plainly. While Family
+can't be read it keeps trying, and after a day of that it says Family couldn't be read, with *Undo*. At night
+that waits for the morning message. An
 *Undo* that Family doesn't confirm within a day of tries says "Couldn't take this off Family; it may still be
 there", with an *Undo* to try again. An email too long to read whole always asks.
 
