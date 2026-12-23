@@ -214,13 +214,13 @@ def test_one_kept_by_an_earlier_version_is_never_written(ledger):
     md._apply_invites(read(md, invite_mail()))
     md._apply_invites(read(md, invite_mail(mid="<m2@club.example.org>").replace(b"SEQUENCE:3", b"SEQUENCE:4")))
     kept = md._invite_retries()
-    for p in kept:                                               # as that version kept them: its own flag, no proof
-        p["authenticated"] = p.pop("proof")
+    for p in kept:                                               # as that version kept them
+        del p["proof"]
     kept[1]["sent"] = {"cal": GMAIL, "id": "ev1", "etag": '"e1"', "name": "Practice"}   # this one it had sent
     ledger.set_meta(INVITE_RETRY, json.dumps(kept))
     g.silent = False
     md._apply_invites([])
     assert g.writes == [] and md._invite_retries() == []
-    assert why(ledger) == ["kept unchecked by an earlier version"]
+    assert why(ledger) == ["kept by an earlier version"]
     [line] = said(ledger)                                        # the one it had sent: looked at, and said
     assert "Your Gmail calendar shows" in line

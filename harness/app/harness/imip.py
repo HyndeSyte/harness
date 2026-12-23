@@ -10,9 +10,8 @@ that event, its organizer. So it is applied with no card, but only when every on
 - an event with that UID is already on his Gmail calendar, not repeating;
 - the email's From address is exactly the ORGANIZER the update names, and exactly the organizer of the event already on
   his calendar (the addresses compared whole, ignoring case; never by domain);
-- the email is authentic: Gmail's own verdict (the one Authentication-Results header from mx.google.com, where Gmail
-  puts it, in the plain form Gmail writes) shows dmarc=pass for exactly the From address's domain or, with no dmarc
-  result at all, dkim=pass signed by that domain or a parent of it. Anything unusual is not proof. Both From and
+- the email is authentic: Gmail's own verdict (the topmost Authentication-Results header from mx.google.com) shows
+  dmarc=pass for the From address's domain, or dkim=pass signed by that domain or a parent of it. Both From and
   ORGANIZER are written by the sender, and Gmail lets a forged From reach the inbox when the domain doesn't enforce
   DMARC, so without this anyone could move his events;
 - its SEQUENCE is higher than the event's own;
@@ -42,7 +41,7 @@ log = logging.getLogger(__name__)
 METHODS = ("REQUEST", "CANCEL")
 MAX_PARTS = 4
 MAX_ICS = 100_000
-AUTHSERV = "mx.google.com"         # whose Authentication-Results are believed: Gmail's own
+AUTHSERV = "mx.google.com"         # whose Authentication-Results are believed: Gmail's own, the topmost
 SEEN = "imip_seen:"                    # + a hash of the email's Message-ID: applied (or turned down) once
 
 
@@ -65,16 +64,15 @@ def _address(value: str) -> str:
     return v.strip().lower()
 
 
-# What Gmail itself writes above its verdict when it takes an email in. Any other header there is not its own.
-_ABOVE = ("delivered-to", "received", "x-received", "return-path", "received-spf")
-_ABOVE_START = ("arc-", "x-google-", "x-gm-")
-_COMMENT = re.compile(r'\([^()";\\]*\)')                # one plain (comment): nothing nested, quoted or split in it
+# How the headers Gmail itself writes above its verdict start. Any other there is not its own.
+_ABOVE = ("delivered-to", "received", "x-received", "return-path", "arc-", "x-google-", "x-gm-")
+_COMMENT = re.compile(r'\([^()";\\]*\)')
 _RESULT = re.compile(r"([a-z0-9-]+)=([a-z]+)")
-_LOCAL = "a-z0-9.!#$%&'*+/=?^_`{|}~-"                    # what an address holds before its @, with no quoting
+_LOCAL = "a-z0-9.!#$%&'*+/=?^_`{|}~-"   # an address before its @
 _PROP = re.compile(r'([a-z0-9]+\.[a-z0-9._-]+)=(?:([^\s;"()\\]*)|"([@' + _LOCAL + ']*)")')
 _DOMAIN = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
 _ADDRESS = re.compile("[" + _LOCAL + "]+@" + _DOMAIN.pattern)
-_BREAK = re.compile(rb"[\x00-\x08\x0a-\x1f\x7f]")       # any control character but a tab
+_BREAK = re.compile(rb"[\x00-\x08\x0a-\x1f\x7f]")
 ODD = "Gmail's check isn't where or how expected"
 UNPROVEN = "Gmail says it isn't proven"
 _FROM = re.compile(r"(?:[^<>]*<([^<>\s]+)>|([^<>\s]+))")
@@ -86,13 +84,12 @@ def _flat(value) -> str:
 
 def _verdict(msg) -> str | None:
     """Gmail's own Authentication-Results value, lower case on one line, or None: the first header that isn't one of
-    Gmail's delivery lines, naming mx.google.com, with no second one naming it beside it. No other is ever read."""
+    Gmail's delivery lines, naming mx.google.com, with no second one naming it beside it. No other is read."""
     items = msg.items()
     for n, (name, value) in enumerate(items):
-        name = name.lower()
-        if name in _ABOVE or name.startswith(_ABOVE_START):
+        if name.lower().startswith(_ABOVE):
             continue
-        if name != "authentication-results":
+        if name.lower() != "authentication-results":
             return None
         for other, more in items[n + 1:]:
             if other.lower() != "authentication-results":
@@ -105,9 +102,8 @@ def _verdict(msg) -> str | None:
 
 def _results(text: str) -> list[tuple[str, str, dict[str, str]]] | None:
     """Each result of Gmail's verdict as (method, result, {property: value}), or None when it isn't in the plain form
-    Gmail writes: "mx.google.com", then method=result with property=value pairs, a ";" between results. A (comment)
-    holds no bracket, quote, backslash or ";"; a value is one bare word, or a quoted one of letters, digits and
-    + / = . _ @ - only. So it reads one way only."""
+    Gmail writes: "mx.google.com", then method=result property=value..., a ";" between results. A (comment) holds no
+    bracket, quote, backslash or ";"; a value is a bare word, or a quoted one of _LOCAL and @. It reads one way only."""
     if "\\" in text or not (text.isascii() and text.isprintable()):
         return None
     text = _COMMENT.sub(" ", text)
@@ -116,8 +112,6 @@ def _results(text: str) -> list[tuple[str, str, dict[str, str]]] | None:
     head, *pieces = [" ".join(p.split()) for p in text.split(";")]
     if head != AUTHSERV:
         return None
-    if pieces and not pieces[-1]:
-        pieces.pop()
     out = []
     for piece in pieces:
         first, *rest = piece.split(" ")
@@ -134,17 +128,16 @@ def _results(text: str) -> list[tuple[str, str, dict[str, str]]] | None:
 
 
 def _read(raw: bytes):
-    """The email as its one reading, or None when its headers hold a line break that isn't CR LF, or any other control
-    character but a tab: Gmail's fetch gives CR LF throughout, and such a header might read in more than one way."""
+    """The email, or None when its headers hold a line break that isn't CR LF (all Gmail's fetch gives) or another
+    control character but a tab: they might read two ways."""
     head = raw.partition(b"\r\n\r\n")[0].replace(b"\r\n", b"")
     return None if _BREAK.search(head) else email.message_from_bytes(raw, policy=email.policy.compat32)
 
 
 def _authentic(msg, addr: str) -> bool | None:
     """Whether Gmail vouches for the From address's domain: its verdict holds exactly one dmarc result, a pass whose
-    only property is header.from, that very domain. With no dmarc result at all (no policy published), a dkim=pass
-    signed by that domain or a parent of it (header.d, or the domain of header.i) counts. Anything else is not proof:
-    False when the verdict reads plainly and doesn't say so, None when it isn't where or how Gmail writes it (ODD)."""
+    only property is header.from, that very domain. With no dmarc result at all, a dkim=pass signed by that domain or
+    a parent of it counts. Else False (UNPROVEN), or None when the verdict isn't where or how Gmail writes it (ODD)."""
     domain = addr.rpartition("@")[2]
     verdict = _verdict(msg)
     results = _results(verdict) if verdict else None
@@ -162,8 +155,8 @@ def _authentic(msg, addr: str) -> bool | None:
 
 
 def sender(raw: bytes) -> tuple[str, str, bool | None]:
-    """(the From address, lower case, or "" unless the one From line is plainly `address` or `name <address>` and
-    reads as one ordinary address; the Message-ID; whether the email is authentic for that address's domain)."""
+    """(the From address, lower case, or "" unless the one From line is plainly `address` or `name <address>`, one
+    ordinary address; the Message-ID; whether the email is authentic for that address's domain: _authentic)."""
     msg = _read(raw)
     if msg is None:
         return "", "", None
@@ -239,8 +232,8 @@ def _side(when) -> dict:
     return {"date": when.isoformat(), "dateTime": None, "timeZone": None}
 
 
-def unproven(inv: Invite, frm: str, authenticated: bool | None) -> str:
-    """Why this email can't speak for the event's organizer, or "". authenticated is sender()'s third value."""
+def _sender(inv: Invite, frm: str, authenticated: bool) -> str:
+    """Why this email can't speak for the event's organizer, or ""."""
     if not frm or not inv.organizer or frm != inv.organizer:
         return "it isn't from the event's organizer"
     return "" if authenticated is True else ODD if authenticated is None else UNPROVEN
@@ -253,7 +246,7 @@ def _organizer(event: dict) -> str:
 def check(inv: Invite, frm: str, event: dict | None, authenticated: bool) -> str:
     """Why this update can't be applied, or "" when it can (see the module's list). authenticated is sender()'s third
     value."""
-    why = unproven(inv, frm, authenticated)
+    why = _sender(inv, frm, authenticated)
     if why:
         return why
     if event is None or event.get("status") == "cancelled":
@@ -327,7 +320,7 @@ def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: b
     nothing landed and nobody touched it. Otherwise what happened isn't known, so nothing is written and he is told
     what his calendar shows.
     A guest's reply changes the etag too: he is then told once of an update that could have gone."""
-    why = unproven(inv, frm, authenticated)
+    why = _sender(inv, frm, authenticated)
     if why:
         log.info("invitation update for one event not applied: %s", why)
         return "skipped", ""
