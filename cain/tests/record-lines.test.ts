@@ -86,23 +86,27 @@ describe("a line leaves only with its item", () => {
       // Nor the line of an item opened again, which has an old row in Done.
       const old = putList(broken.replace("| P06 Turkey", "| P44 Again: done once | Nov 2 |\n| P06 Turkey"), { [P]: again, [S]: LINES });
       expect([...old.writes.keys()]).toEqual([P]);
-      expect(!!old.note).toBe(!broken.includes(SEP));
+      expect(old.note).toBeUndefined();
     }
     // Moved out of the list but not to Done: the line stays.
     expect(putList(PENDING.replace(/\| P44 .*\n/, "")).writes.has(S)).toBe(false);
   });
 
-  test("more lines than the items it closed: none goes, the request lands, and Cain is told", () => {
-    const r = rig({ [P]: again, [S]: LINES });
-    r.cain({ id: "cain-put-1", ops: [{ op: "put", path: P, content: again.replace(SEP, ""), base: blobSha(again) }] });
-    cycle(r.cfg);
-    const why = "no line was taken off his site: 1 would have gone, and this request closed 0 items";
-    expect(r.outcome("cain-put-1")).toMatchObject({ state: "done", reason: expect.stringContaining(why) });
-    expect(r.upstream(S)).toBe(LINES);
-    expect(r.relayed()).toContain(`Request cain-put-1, from cain, is done, but ${why}`);
+  test("a put that damages the list and closes one item takes that item's line only", () => {
+    const shut = (t: string) => t.replace(/\| P33 .*\n/, "").replace("| P06 Turkey", "| P33 Org: done | Nov 11 |\n| P06 Turkey");
+    // P44 was opened again, so it has an old row in Done; its row in the list can't be read, or was cut away.
+    for (const broken of [shut(again).replace(SEP, ""), shut(again).replace("| P44 | Calendar", "\n| P44 | Calendar")]) {
+      const out = putList(broken, { [P]: again, [S]: LINES });
+      expect(out).toMatchObject({ state: "ok" });
+      expect(out.writes.get(S)).toBe(HEAD + line("P11") + line("P44"));
+      expect(out.note).toBeUndefined();
+    }
+    // Nor does a line for P44 put in with the damaged list come off.
+    const less = HEAD + line("P11") + line("P33");
+    expect(putList(again.replace(SEP, ""), { [P]: again, [S]: less }, [{ op: "put", path: S, content: LINES, base: blobSha(less) }]).writes.get(S)).toBe(LINES);
     // Closed again, it goes: its second row in Done counts.
     expect(run([{ op: "row-close", item: "P44", evidence: "done" }], { [P]: again, [S]: LINES }).writes.get(S)).toBe(HEAD + line("P11") + line("P33"));
-  }, 60_000);
+  });
 
   test("two rows whose ids differ only in case share the line until both are closed", () => {
     const twin = PENDING.replace("| P44 |", "| p33 | Again | Cain | | | | Nov 9 |\n| P44 |");
@@ -117,14 +121,19 @@ describe("a line leaves only with its item", () => {
     const put = (content: string, files: Record<string, string> = { [P]: PENDING, [S]: LINES }) => run([{ op: "put", path: S, content, base: blobSha(files[S]) }], files);
     const out = put(LINES.replace("Being built now.", "Nearly there.") + line("P06") + line("P99"));
     expect(out.writes.get(S)).toBe(LINES.replace("Being built now.", "Nearly there.") + line("P99"));
-    expect(out.note).toBeUndefined();
-    const twice = put(LINES + line("P06") + line("P06", "Again."));
-    expect(twice.writes.get(S)).toContain("| P06 |");
-    expect(twice.note).toContain("2 would have gone, and this request closed 0 items");
+    const why = "the line put back for P06 was taken off his site: in Done, not open";
+    expect(out.note).toBe(why);
+    // Nothing else in it: the refusal names the item too. Two lines for it both go.
+    expect(put(LINES + line("P06") + line("P06", "Again."))).toMatchObject({ state: "rejected", reason: why });
+    const r = rig({ [P]: PENDING, [S]: LINES });
+    r.cain({ id: "cain-put-1", ops: [{ op: "put", path: S, content: LINES.replace("Being built now.", "Nearly there.") + line("P06"), base: blobSha(LINES) }] });
+    cycle(r.cfg);
+    expect(r.outcome("cain-put-1")).toMatchObject({ state: "done", reason: why });
+    expect(r.relayed()).toContain(`Request cain-put-1, from cain, is done, but ${why}.`);
     // One there before the request isn't this request's.
     const had = LINES + line("P06");
     expect(put(had + line("P99"), { [P]: PENDING, [S]: had }).writes.get(S)).toBe(had + line("P99"));
-  });
+  }, 60_000);
 });
 
 describe("the line op", () => {

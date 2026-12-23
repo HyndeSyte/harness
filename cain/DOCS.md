@@ -1663,9 +1663,9 @@ and `remove`:
   ids and the count) and at each check-in until it is written. Owed means an open row, not marked private, with no line,
   two lines, or a line whose Written is empty. An item that goes to Done takes its line with it, so one opened
   again owes a new line, and a whole-file put that brings back the line of an item in Done has it taken off. An item
-  that can't be found in the open list, but isn't in Done, keeps its line. When a request would take off more lines than
-  the items it closes (or lines it brought back), it takes off none: the rest lands, and the outcome's `reason` and a
-  line to Cain say so. When `state/surface.md` can't be read as one table, or a line would take it over 200 KB, nothing
+  that can't be found in the open list, but isn't in Done, keeps its line. The line of an
+  item opened again stays however damaged a put leaves the list, since its old row in Done isn't a new one. The outcome's
+  `reason` and a line to Cain name an item whose brought-back line was taken off. When `state/surface.md` can't be read as one table, or a line would take it over 200 KB, nothing
   else stops: the `line` op is set aside, the rest lands, and the outcome says why (the check-in too, for a file that
   can't be read).
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is

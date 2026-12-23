@@ -511,19 +511,16 @@ function openIds(text: string | null): { ids: Set<string>; sure: boolean } {
   try { for (const r of openTable(text ?? "").rows) ids.add(r.cells.id.trim().toUpperCase()); return { ids, sure: true }; } catch { return { ids, sure: false }; }
 }
 
-// The lines of closed items, to take off: those of items this request took off the open list, and those it brought back
-// itself (whole-file puts), only where the item is in Done. More than it closed or brought back: something else happened
-// to the list, so none goes, and it says so.
-function closedLines(were: string | null, now: string | null, left: Iterable<string>, before: string | null, after: string | null): { text: string | null; note?: string } {
-  const lines = linesOf(now), open = openIds(after), had = new Set((linesOf(were) ?? []).map((l) => l.id.toUpperCase()));
-  const gone = new Set([...left].map((id) => id.toUpperCase())), back = (id: string) => now !== were && !had.has(id);
-  const drop = (lines ?? []).filter((l) => { const id = l.id.toUpperCase(); return !open.ids.has(id) && (gone.has(id) || back(id)) && inDone(after, id); });
+// The lines of closed items, to take off: only those of items this request itself closed (one more row in Done than
+// before), and those a put in it brought back for an item in Done, which the note names. Never one whose row merely
+// can't be found: an item opened again has an old row in Done too, and a damaged list doesn't close it.
+function closedLines(were: string | null, now: string | null, before: string | null, after: string | null): { text: string | null; note?: string } {
+  const open = openIds(after), was = doneCount(before), done = doneCount(after), had = new Set((linesOf(were) ?? []).map((l) => l.id.toUpperCase()));
+  const closed = (id: string) => (done.get(id) ?? 0) > (was.get(id) ?? 0), back = (id: string) => open.sure && done.has(id) && now !== were && !had.has(id);
+  const drop = (linesOf(now) ?? []).map((l) => ({ id: l.id.toUpperCase(), at: l.line - 1 })).filter(({ id }) => !open.ids.has(id) && (closed(id) || back(id)));
   if (!drop.length) return { text: null };
-  const was = doneCount(before), closed = [...doneCount(after)].filter(([id, n]) => n > (was.get(id) ?? 0)).map(([id]) => id);
-  const may = new Set([...closed, ...(open.sure ? drop.map((l) => l.id.toUpperCase()).filter(back) : [])]).size;
-  if (drop.length > may) return { text: null, note: `no line was taken off his site: ${drop.length} would have gone, and this request closed ${closed.length} items. Check that ${PENDING_PATH} still has its open table, and ${SURFACE_FILE} one line an item` };
-  const at = new Set(drop.map((l) => l.line - 1));
-  return { text: now!.split("\n").filter((_, i) => !at.has(i)).join("\n") };
+  const at = new Set(drop.map((d) => d.at)), put = [...new Set(drop.map((d) => d.id))].filter((id) => !closed(id)).join(", ");
+  return { text: now!.split("\n").filter((_, i) => !at.has(i)).join("\n"), ...(put ? { note: `the line put back for ${put} was taken off his site: in Done, not open` } : {}) };
 }
 
 // One item's line with these columns (lower case) set, or a new one at the end; every other row stays byte for byte.
@@ -1541,7 +1538,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   const safe = (read: (p: string) => string | null, p: string) => { try { return read(p); } catch { return null; } };
   const linesWere = safe(tree.read, SURFACE_FILE), openNow = openRows(current(PENDING_PATH)), setAside: string[] = [];
   let aside = NO_LINES;
-  const off = closedLines(linesWere, safe(current, SURFACE_FILE), [...everOpen, ...openIds(tree.read(PENDING_PATH)).ids], tree.read(PENDING_PATH), current(PENDING_PATH));
+  const off = closedLines(linesWere, safe(current, SURFACE_FILE), tree.read(PENDING_PATH), current(PENDING_PATH));
   if (off.text !== null) writes.set(SURFACE_FILE, off.text);
   for (const o of req.ops ?? []) {
     if (o.op !== "line") continue;
@@ -1607,7 +1604,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   if (typeof stored === "string" && !parseCommitments(stored, ctx.storeSeen))
     return rejected(`this change would leave ${COMMITMENTS_PATH} unreadable, so nothing is written`);
   // A change that changes nothing would be logged as done for nothing.
-  if (!explicit && ![...writes].some(([p, c]) => c !== tree.read(p))) return rejected(setAside.length ? `${aside}, so no line was written` : "changes nothing");
+  if (!explicit && ![...writes].some(([p, c]) => c !== tree.read(p))) return rejected(setAside.length ? `${aside}, so no line was written` : off.note ?? "changes nothing");
   if (wait) return { state: "waiting", reason: wait };
   // The holder's word on its own row renews its hold.
   for (const id of touched) if (holds[id]?.holder === sender) holds[id].renewed = iso;

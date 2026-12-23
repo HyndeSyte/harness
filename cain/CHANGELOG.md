@@ -3,7 +3,7 @@
 ## 0.35.10
 
 - Every open item now gets its line on your site as it is written down. Cain and the laptop write the line in the same step as the item, one line at a time, and the time is stamped for them.
-- An item without a line is never held up. It is saved as before, and the missing line is named to whoever added it, and at each of Cain's check-ins, until it is written. When an item closes, its line goes with it. If a change would take off more lines than the items it closes, none goes and Cain is told, so a damaged list can't empty your site.
+- An item without a line is never held up. It is saved as before, and the missing line is named to whoever added it, and at each of Cain's check-ins, until it is written. When an item closes, its line goes with it. Only a line whose item really went to Done leaves, so a damaged list can't empty your site.
 - A line that wouldn't fit your site, or that names an item number, a file, a pull request or a commit, is refused with the reason.
 
 ## 0.35.9
