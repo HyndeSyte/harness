@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.10
+
+- Your training log can come straight from your training app, copied into your record once a week. A session you delete there is marked deleted, never removed. If the copy is a week late, your morning message says so in one small line.
+- The quarterly look at your training plan (next on January 25) can start by itself from that log. You get one card at most, and none when nothing should change.
+- Both stay off until the training app's export address and read-only key are in the App's options (`train_export_url`, `train_export_key`).
+
 ## 0.35.9
 
 - Rewording a line of your list no longer pauses your site. When a row that was held back gets new words in the record, it is judged by your filter like any new row. A row still goes nowhere with the words it was held back with, also after an update of the site's code.

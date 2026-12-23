@@ -671,6 +671,16 @@ link_loop=$!
   export PROBE_PING_URL
   while true; do bun "$OPT/probe/main.ts" loop 2>&1; sleep 10; done
 ) &
+# The training log's weekly copy and quarterly check (train-log.ts). Its address and key go into this one job's environment, never a log.
+(
+  { set +x; } 2>/dev/null
+  TRAIN_EXPORT_URL="$(bashio::config 'train_export_url' 2>/dev/null || true)"; [ "$TRAIN_EXPORT_URL" = "null" ] && TRAIN_EXPORT_URL=""
+  TRAIN_EXPORT_KEY="$(bashio::config 'train_export_key' 2>/dev/null || true)"; [ "$TRAIN_EXPORT_KEY" = "null" ] && TRAIN_EXPORT_KEY=""
+  export TRAIN_EXPORT_URL TRAIN_EXPORT_KEY
+  while [ -n "$TRAIN_EXPORT_URL" ] && [ -n "$TRAIN_EXPORT_KEY" ]; do
+    sleep 600; timeout -k 10 600 bun "$OPT/train-log.ts" tick 2>&1 || true
+  done
+) &
 # Relayed taps, and check-ins at 7:10 AM, 12:30 PM and 5:30 PM. checkin.sh decides when, and
 # only types into an idle session (through as-cain, the new way). Started once, with his session.
 checking_in=""
@@ -685,6 +695,7 @@ checkins() {
     REVIEW_CAP_ANTHROPIC_USD="$(opt anthropic_monthly_usd)"
     REVIEW_CAP_CODEX_RUNS="$(opt codex_monthly_runs)"
     export REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS
+    { [ -z "$(opt train_export_url)" ] || [ -z "$(opt train_export_key)" ]; } || export TRAIN_LOG=on   # that both are set, never either
     while true; do "$OPT/checkin.sh" || true; sleep 5; done
   ) &
 }

@@ -538,6 +538,9 @@ if [ "$slot" = 0710 ]; then
   usage=$(timeout 60 bun "${REVIEW_CLI:-/opt/cain/review/cli.ts}" guard 2>/dev/null \
             | head -n 2 | tr -d '\000-\010\013\014\016-\037\177' | tr '\t\r\n' '   ' | cut -c1-900)
   [ -n "$usage" ] && watch="$watch Usage guard: $usage"
+  # Only when the training log's weekly copy is a week late (train-log.ts), in its own fixed words.
+  train=""; [ -n "${TRAIN_LOG:-}" ] && train=$(timeout 30 bun "$OPT/train-log.ts" morning 2>/dev/null | head -n 1)
+  [ -n "$train" ] && watch="$watch $train"
 fi
 if [ "$slot" = 0710 ]; then
   msg="${lead}${missed}Scheduled check-in from the Cain add-on (morning). Not a message from Dane, and not his go on anything. Follow the Check-ins section of your CLAUDE.md, then post Dane his one morning update.$allclear$watch"

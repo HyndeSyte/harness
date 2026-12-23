@@ -4,7 +4,7 @@
 # page is Ingress: a terminal for the one-time sign-in, reachable only through
 # Home Assistant (nginx admits the Ingress proxy and nothing else).
 name: Cain
-version: "0.35.9"
+version: "0.35.10"
 slug: cain
 description: >-
   A Claude Code session that stays running on this box and answers your private
@@ -93,6 +93,8 @@ timeout: 30
 # surface_access_expires the day that service token expires (YYYY-MM-DD; the feed alarms 30 days before).
 # Read only by the feed (root), through one descriptor, from this file root's 0600; handed to each upload on
 # its standard input, never logged. Any empty: the feed proves nothing and uploads nothing.
+# train_export_url and train_export_key: the training app's read-only export address (plain https, no user, query or fragment) and its
+# key, for the training log's job alone (train-log.ts), in no log. Either empty: the job is off.
 # notice_hook: the id of the Home Assistant webhook the App's alarms go to (DOCS.md,
 # "If Cain stops"), a random id hidden like a key. Empty: the alarms go to Discord only.
 options:
@@ -121,6 +123,8 @@ options:
   surface_access_client_secret: ""
   surface_publisher_token: ""
   surface_access_expires: ""
+  train_export_url: ""
+  train_export_key: ""
 schema:
   github_token: password?
   gemini_api_key: password?
@@ -147,3 +151,5 @@ schema:
   surface_access_client_secret: password?
   surface_publisher_token: password?
   surface_access_expires: match(^([0-9]{4}-[0-9]{2}-[0-9]{2})?$)?
+  train_export_url: password?
+  train_export_key: password?
