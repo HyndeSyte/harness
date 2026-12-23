@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.35.10
+
+- An outside review of a change that is costly to undo no longer hangs for up to a day without a word. The larger Gemini model gets up to 10 minutes for a long change instead of 4.
+- A reviewer that doesn't answer in time is tried at most 4 times, then the review ends with the answers it has. Cain can read when each try was, how long it took and why it failed.
+- Cain is told once, after an hour and a half, when a review still waits: on which reviewer, why, how many tries, and what he can do. Reviews already waiting when this installs are picked up the same way.
+- A review that ends with only one of its two outside answers uses up its round and counts as lost, never as a round that found nothing.
+- Nothing about what a review needs changed: a costly change still needs both outside reviewers, and a stand-in doesn't count.
+
 ## 0.35.9
 
 - Rewording a line of your list no longer pauses your site. When a row that was held back gets new words in the record, it is judged by your filter like any new row. A row still goes nowhere with the words it was held back with, also after an update of the site's code.
