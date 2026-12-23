@@ -94,9 +94,9 @@ export interface Ask {
 
 // signin: the read was redirected or refused as unauthenticated (an expired Access session).
 // notallowed: the Worker itself refused it (a 403 with its JSON message). offline: no HTTP answer at all
-// (no network, DNS, a timeout). unsupported: a version, app or purpose this app doesn't know, refused
-// before its signature is even read. unverified: the signature or the shape is wrong.
-export type Reason = "unreadable" | "unverified" | "unsupported" | "signin" | "notallowed" | "offline";
+// (no network, DNS). slow: no whole answer in time (LOAD_LIMIT). unsupported: a version, app or purpose this app
+// doesn't know, refused before its signature is even read. unverified: the signature or the shape is wrong.
+export type Reason = "unreadable" | "unverified" | "unsupported" | "signin" | "notallowed" | "offline" | "slow";
 export type Loaded = { ok: true; board: Board } | { ok: false; reason: Reason };
 
 // The version, app and purpose this app knows.
@@ -168,11 +168,12 @@ export function verify(raw: unknown, publicKeys: string): boolean {
 }
 
 const str = (v: unknown): v is string => typeof v === "string";
-// A time a row needs to be drawn: any text Date.parse reads, the rule rows have always been kept by. The
-// stricter check (time.ts, instant: an offset, a real date and clock) is the In motion proof's, not this
-// one's: an item whose last move has no offset or an impossible date stays on the board as can't be checked
-// (model.ts, proofOf), never dropped and counted as hidden. The same holds for a waiting row's posted time:
-// dropping it would hide an ask he used to see.
+// A time that can be drawn: any text Date.parse reads, the rule rows have always been kept by. The stricter
+// check (shared/instant.ts: an offset, a real date and clock) is the In motion proof's, not this one's. None of
+// an item's times is needed to draw it, so none ever drops it: a last move that can't be read is can't be checked
+// (model.ts, proofOf); an asked day that can't be read is none, so the item's time on the list says its age; and
+// with that unreadable too it shows with no age. A waiting row's posted time is held to this looser rule too: the
+// stricter one would hide an ask he used to see.
 const isTime = (v: unknown): v is string => str(v) && !Number.isNaN(Date.parse(v));
 const MOVE_ORDER: Record<Move, number> = { you: 0, cain: 1, queued: 2, parked: 3 };
 
@@ -198,8 +199,7 @@ export function toBoard(raw: {
     const r = (it && typeof it === "object" ? it : {}) as Record<string, unknown>;
     if (
       !str(r.id) || !str(r.title) || !r.title.trim() || !str(r.status) || !str(r.done) ||
-      (r.waits !== null && !str(r.waits)) || (r.asked !== null && !isTime(r.asked)) ||
-      !isTime(r.since) || !isTime(r.last_moved)
+      (r.waits !== null && !str(r.waits))
     ) {
       dropped++;
       continue;
@@ -212,9 +212,9 @@ export function toBoard(raw: {
       waits: (r.waits as string | null) || null,
       done: r.done,
       move: (MOVES as readonly unknown[]).includes(r.move) ? (r.move as Move) : "queued",
-      asked: (r.asked as string | null) ?? null,
-      since: r.since,
-      last_moved: r.last_moved,
+      asked: isTime(r.asked) ? r.asked : null,
+      since: isTime(r.since) ? r.since : "",
+      last_moved: str(r.last_moved) ? r.last_moved : "",
       fresh: r.fresh !== false,
     });
   }
@@ -268,10 +268,11 @@ export function toBoard(raw: {
 }
 
 // The order the app shows items in: Your move, Cain's on it, Queued, Parked; within each, newest move
-// first; ties keep the snapshot's order.
+// first, one whose last move can't be read after those; ties keep the snapshot's order.
 export function sortItems(items: Item[]): Item[] {
+  const at = (iso: string) => (isTime(iso) ? Date.parse(iso) : -Infinity);
   return items
-    .map((t, i) => ({ t, i, at: Date.parse(t.last_moved) }))
+    .map((t, i) => ({ t, i, at: at(t.last_moved) }))
     .sort((a, b) => MOVE_ORDER[a.t.move] - MOVE_ORDER[b.t.move] || b.at - a.at || a.i - b.i)
     .map((x) => x.t);
 }
@@ -290,11 +291,29 @@ type FetchLike = (
 // The snapshot is read from the app's own origin. A redirect (Access sending an expired session to sign
 // in) is never followed. Only an opaque redirect, a 3xx, a 401 or a redirect flag means he should sign in
 // again; a 403 carrying the Worker's own JSON message is "not allowed"; a fetch that throws without any
-// HTTP answer is "offline". Anything else that fails is unreadable.
+// HTTP answer is "offline". One with no whole answer inside LOAD_LIMIT is "slow": the clock covers the body
+// too, since a stalled connection often gives its headers first. Anything else that fails is unreadable.
+export const LOAD_LIMIT = 20_000;
 export async function loadSnapshot(url: string, publicKeys: string, fetchImpl: FetchLike = (u, init) => fetch(u, init)): Promise<Loaded> {
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<Loaded>((done) => {
+    timer = setTimeout(() => {
+      done({ ok: false, reason: "slow" });
+      stop.abort();
+    }, LOAD_LIMIT);
+  });
+  try {
+    return await Promise.race([readSnapshot(url, publicKeys, fetchImpl, stop.signal), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readSnapshot(url: string, publicKeys: string, fetchImpl: FetchLike, signal: AbortSignal): Promise<Loaded> {
   let res: Awaited<ReturnType<FetchLike>>;
   try {
-    res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual" });
+    res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual", signal });
   } catch {
     return { ok: false, reason: "offline" };
   }

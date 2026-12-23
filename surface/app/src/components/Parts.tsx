@@ -1,17 +1,17 @@
 // The pieces every screen is built from: section headers (always present), the quiet one-line empty
 // state, the state mark, item rows, the Needs you card and the area tiles. One rule orders every one of
 // them: what it is first, where it stands next, its state and proof on the last line.
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { Linking, StyleSheet, View, useWindowDimensions } from "react-native";
 import type { Area } from "../../../shared/v4";
 import { useNow } from "../data";
 import { MOVE_LABEL, NOT_MOVING, UNKNOWN, areaName, isMoving, isUnchecked, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, Move, Row } from "../snapshot";
-import { RADII, READ_AT, SPACE, TAP_MAIN, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
+import { BIG_TEXT, RADII, READ_AT, SPACE, TAP_MAIN, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
-import { T } from "./Text";
+import { FontScale, T } from "./Text";
 
 // A section's name, in the serif, with a hairline running on from it to the edge: the page reads as a
 // few named bands, not a stack of boxes. Needs you's is in the accent, behind its mark.
@@ -187,8 +187,9 @@ export function NeedCard({
   // snapshot doesn't carry.
   const question = item.waits?.trim() || null;
   // On a phone the answers stack, the answer first, each the card's width; from the reading width up they
-  // share a row.
-  const stack = useWindowDimensions().width < READ_AT;
+  // share a row, unless his text is large: then the two no longer fit beside each other on every width.
+  const big = useContext(FontScale) >= BIG_TEXT;
+  const stack = useWindowDimensions().width < READ_AT || big;
   return (
     <View
       role="group"
@@ -350,7 +351,7 @@ export const styles = StyleSheet.create({
   // accent at full strength (a control's boundary reads at 3:1 or better against the card's tint).
   acts: { flexDirection: "row", flexWrap: "wrap", gap: SPACE.sm },
   stack: { flexDirection: "column", flexWrap: "nowrap" },
-  first: { flexGrow: 1, flexBasis: 240 },
+  first: { flexGrow: 1, flexBasis: 240, maxWidth: "100%" },
   other: { flexGrow: 1, flexBasis: 140 },
   btn: { borderRadius: RADII.row, paddingVertical: 10, paddingHorizontal: SPACE.lg, alignItems: "center", justifyContent: "center", width: "100%", minHeight: TAP_MAIN },
   second: { borderWidth: 1.5, backgroundColor: "transparent" },

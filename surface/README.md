@@ -901,13 +901,13 @@ rows, never motion.
   sheet clears itself when its item leaves the board. `instant()` checks every part of the clock and the
   offset itself.
 - **Third follow-ups (Dec 20).** With more than five asks the state line still says the unknown count when
-  nothing is known to stand still. A late close from the modal, for a sheet already cleared because its item
-  left, leaves a sheet opened since. A parked item whose step can't be told is listed under "Can't be
+  nothing is known to stand still. A close counts only for the opening it names (`sheet.tsx`), so a late one
+  leaves a sheet opened since, and a closed one is always taken off the screen, whatever the library does. A parked item whose step can't be told is listed under "Can't be
   checked" on In motion (its chip still Parked), as Home counts it with the unknown ones. A row reads only
-  the shared clock (`useNow`), never `useBoard`, so a list of rows opens no board query each. `toBoard` keeps
-  every row it used to (any time `Date.parse` reads): an item whose last move has no offset or an impossible
-  date stays on the board as can't be checked, never dropped and counted as hidden, and a waiting row whose
-  posted time has no offset still shows. Only the proof reads times with `instant()`. `instant()` refuses years 0000 to 0099 on
+  the shared clock (`useNow`), never `useBoard`, so a list of rows opens no board query each. `toBoard` never
+  drops an item for its last move: one with no offset, an impossible date or no time at all stays on the board as
+  can't be checked, and a waiting row whose posted time has no offset still shows. Only the proof reads times with
+  `instant()` (`shared/instant.ts`, which the exporter's tests hold its signed times to). `instant()` refuses years 0000 to 0099 on
   purpose: nothing written is that old, so such a time reads as can't be checked.
 - **The line agrees with the section.** The day count is whole elapsed days, floored ("within the hour",
   "5 hours ago", "a day ago", "2 days ago", "3 days ago" at exactly three days), and anything past exactly
@@ -983,12 +983,17 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   the word beside the mark says it too. What is his move or moving sits raised; what is not lies flat
   on the page.
 - **Home** reads top to bottom as what needs him, what Cain is doing (Next from Cain, In motion) and his
-  life. On a desktop the first two run down the left column and his life down the right.
+  life. On a desktop the first two run down the left column and his life down the right; with more cards than
+  Home shows on a phone (3), what Cain is doing goes under his life instead, so the columns stay even.
 - **One order in every piece**: what it is, where it stands, then its state and proof on the last line.
   The text always has the full width.
 - When it was updated, at the top of Home, is also the control that updates it (a desktop has no pull).
   Its mark is a filled green dot when the read is good and a grey ring when it isn't, and the line keeps
-  its full strength while it updates.
+  its full strength. While it updates it adds "Updating…" beside the age of what is on screen; with no whole
+  answer in 20 seconds it stops, and one line says the site is taking too long to answer, with Retry.
+- **Control edges** (`edge`): the message box, the talk bar and a notice's button are set off by their outline
+  alone, so it is 3:1 or better on every surface. Hairlines round rows and cards are decoration and fainter.
+- **Large text** (`BIG_TEXT`, from 1.2 times): a card's two answers stack at every width.
 
 ### Opening with no signal
 
