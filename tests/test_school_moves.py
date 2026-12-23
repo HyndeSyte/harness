@@ -74,9 +74,23 @@ def test_leave_it_changes_nothing_and_the_same_news_doesnt_ask_again(h):
     ("The winter concert on December 10 at 7:30 PM is cancelled.", concert(cancelled=True), {}),
     ("The winter concert has moved to the gym.", concert(cancelled=True), {}),
     (MOVED[0], concert("2026-12-15", moved=True, was="2026-12-09"), {}),
+    ("The winter concert is cancelled\non December 10 for Room 4 only.", concert(cancelled=True), {}),
     (*MOVED, {"frm": "x@other.example"}), (*OFF, {"proven": False})])
 def test_what_may_be_another_event_day_or_sender_is_only_said(h, text, it, kw):
     assert KEPT in news(h, text, it, **kw)[0]
+
+
+def test_a_mail_too_long_to_read_whole_is_only_said(h, monkeypatch):
+    monkeypatch.setattr("harness.mail_dates.MAX_BYTES", 600)
+    assert KEPT in news(h, OFF[0] + "\n\n" + "Picture day is Nov 20. " * 30, OFF[1])[0]
+
+
+def test_a_move_0_29_4_read_in_the_night_is_said_after_the_update(h):
+    h.clock.advance(hours=13, minutes=30)                           # 10:30 PM
+    get(h, "Moved", *MOVED, running=True)
+    h.ledger.db.execute("UPDATE mail_dates SET shown='2026-12-10' WHERE state='fam_moved'")
+    tick(h, hours=9)
+    assert "Tue Dec 15: On: Winter concert (it was Thu Dec 10)" in told(h)[0][0] and family(h) == PUT
 
 
 @pytest.mark.parametrize("title, day", [("Winter concert, Gran too", 10), ("Winter concert", 15)])

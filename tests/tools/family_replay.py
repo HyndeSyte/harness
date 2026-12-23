@@ -42,7 +42,7 @@ FIXTURE = HERE / "family_replay_main.json"
 # commit on main that changed harness/ (its config.yaml says 0.29.4). Once the tag exists it's used.
 RELEASE = "Harness 0.29.4"
 RELEASE_TAG = "harness-0.29.4"
-RELEASE_COMMIT = "fbd5383e8318ecbe20e8278bc80aa6a36e8d85e7"
+RELEASE_COMMIT = "d087fa73165c239f580a2a61c48eac8043853fb1"
 OUT_ENV = "FAMILY_REPLAY_OUT"
 FEED_URL = "https://calendar.google.com/calendar/ical/parent%40gmail.com/private-0123456789abcdef/basic.ics"
 

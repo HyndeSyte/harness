@@ -65,13 +65,13 @@ import os
 import re
 import ssl
 from concurrent.futures import Executor, Future
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import choices, drive, google_cal, imip, policy, render, school_dates
+from . import caldav, choices, drive, google_cal, imip, policy, render, school_dates
 from .engines import CallOutcome, call_with_retries
 from .ledger import Ledger, iso
 
@@ -359,6 +359,7 @@ class Message:
     text: str = ""
     proven: str = ""                      # school_dates.proof
     lines: str = ""                       # all its text, on its lines
+    cut: bool = False                     # longer than was fetched
 
 
 @dataclass(frozen=True)
@@ -374,6 +375,7 @@ class Found:
     cancelled: bool = False
     change: bool = False                  # to a school date: he's told, or asked
     was: str = ""                         # the old day the email gives
+    proven: bool = False                  # Gmail proves its sender (school_dates.proof)
 
 
 def whose(sender: str, subject: str, what: str) -> str:
@@ -562,7 +564,8 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
             continue
         out.append(Found(what, day, it["kind"], moved, at,
                          street(str(it.get("address") or "")) if it["kind"] == "appointment" else "",
-                         school, direct, off, change, school_dates.change(m, what, day, was, it) if change else ""))
+                         school, direct, off, change, school_dates.change(m, what, day, was, it) if change else "",
+                         bool(m and m.proven and m.proven == sender_of(m.sender))))
     first = [f for f in out if f.direct or f.change][:school_dates.MAX_ITEMS]
     return first + [f for f in out if not (f.direct or f.change)][:MAX_ITEMS]
 
@@ -695,8 +698,7 @@ class Mailbox:
         if typ != "OK":
             raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
-        # A day that is nobody's stands for what was cut off.
-        m.proven, m.lines = school_dates.proof(raw), text_of(raw, True) + "\n1/1/00" * (len(raw) >= MAX_BYTES)
+        m.proven, m.lines, m.cut = school_dates.proof(raw), text_of(raw, True), len(raw) >= MAX_BYTES
         return text_of(raw)
 
     def calendar_raw(self, m: Message) -> bytes | None:
@@ -1365,9 +1367,20 @@ class MailDates:
             # land a second time.
             live = {row["message_id"] for row in db.execute(
                 "SELECT DISTINCT message_id FROM mail_dates WHERE state='live'")}
+            olds = [_key(k or f"uid:{m.uid}", replace(f, school="")) for k, m, f in r.found if f.school]
+            used: list[str] = []
             for key_src, m, f in r.found:
                 key = _key(key_src or f"uid:{m.uid}", f)
                 mid = m.message_id or f"uid:{m.uid}"
+                old = _key(key_src or f"uid:{m.uid}", replace(f, school=""))       # read before 0.29.4: that row
+                prior = db.execute("SELECT what, at FROM mail_dates WHERE key=? AND message_id=? AND day=?",
+                                 (old, mid, f.day.isoformat())).fetchone() if f.school else None
+                if prior is not None and prior["what"].casefold() == f.what.casefold() and old not in used:
+                    if prior["at"] == f.at if prior["at"] else olds.count(old) == 1:  # one to one, by its time
+                        key = old
+                        used.append(old)
+                    elif not prior["at"]:                    # which one it was can't be said: a card
+                        f = replace(f, direct=False)
                 if mid in live:
                     db.execute("UPDATE mail_dates SET sender=? WHERE message_id=? AND sender=''",
                                (sender_of(m.sender), mid))
@@ -1379,7 +1392,7 @@ class MailDates:
                            " event_id, batch, created_at, sender, place, cal) VALUES(?,?,?,?,?,'found',?,?,?,?,?,?)",
                            (key, m.message_id or f"uid:{m.uid}", f.what, f.day.isoformat(), f.kind,
                             note_id(key), MOVED if f.moved else None, now, sender_of(m.sender), f.place,
-                            FAMILY_CAL if f.school else whose(m.sender, m.subject, f.what)))
+                            FAMILY_CAL if f.direct and f.proven else whose(m.sender, m.subject, f.what)))
                 if f.at:
                     db.execute("UPDATE mail_dates SET at=? WHERE key=? AND at IS NULL", (f.at, key))
                 if f.direct or f.change:
@@ -1562,7 +1575,7 @@ class MailDates:
         if landed or moved:
             self._read_back(now=True)
 
-    def _on_day(self, address: str, day: date) -> list[tuple[str, datetime | None]] | None:
+    def _on_day(self, address: str, day: date, skip=frozenset()) -> list[tuple[str, datetime | None]] | None:
         """(title, start) of everything that day on Gmail and Family: ours too, since a note he
         moved there by hand counts. None when Gmail can't be read; Family is a help, so a Family
         that can't be read is just left out."""
@@ -1576,6 +1589,8 @@ class MailDates:
             read = self.family.items_between(start, end, self.tz) if self.family is not None else None
             for item in (read.items if read is not None else []):
                 o = item.occ
+                if skip & caldav._uids(item.data):          # school_dates: its email's other writes
+                    continue
                 out.append((o.summary, o.start if isinstance(o.start, datetime) else None))
         except Exception as e:                     # never a stop
             log.warning("mail dates: Family read failed: %s", type(e).__name__)
@@ -2027,7 +2042,7 @@ class MailDates:
         from . import family_copy
         return family_copy.name_from_options(self.data_dir)
 
-    def _on_calendars(self, row):
+    def _on_calendars(self, row, skip=frozenset()):
         """Whether this date is already on his Gmail calendar or Family, in three answers: (its title, "your Gmail
         calendar" or "Family") when an event matches; False when both calendars were read and nothing matches; None
         (unknown) when either read failed; NO_COMPARE (falsy) when Gmail isn't set up, there's no address or no Family
@@ -2077,6 +2092,8 @@ class MailDates:
             return None
         for item in read.items:
             occ = item.occ
+            if skip & caldav._uids(item.data):
+                continue
             when, until = occ.start, occ.end if occ.all_day else None
             if occ.all_day:                        # an all-day item given as datetimes: its dates
                 when = when.date() if isinstance(when, datetime) else when
