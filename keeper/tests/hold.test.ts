@@ -1,7 +1,7 @@
 // Keeper 0.4.0: hold.ts, with its service, state and watch.
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, type KeyObject, sign } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { excludedName, Keeper, keyFp, POLL_MS, REWIND_MS } from "../rootfs/opt/keeper/core.ts";
 import { CHALLENGE_MS, DRILL_WHY, FRESH_MS, NAMED_MAX, NAMED_MS, parseHold } from "../rootfs/opt/keeper/hold.ts";
@@ -54,12 +54,13 @@ function rig() {
 }
 const TAPS = ["running", "alone", H];
 async function fine() { const r = rig(); await r.poll(); await r.install("0.29.1"); for (const say of TAPS) await r.tap(say); return r; }
+const NONE = ["that head: not named (none is named for 0.29.9)", DRILL_WHY];
 const HELD = { auto: false, stop: "not known", alone: false, paused: true };
 
 test("from empty all is held; all right, it never says yes; asking saves nothing", async () => {
-  expect(await rig().view()).toMatchObject({ ...HELD, http: 200, state: "not known", version: null, offered: "not failed", mark_ok: true, mark_error: null, journal_ok: true, journal_error: null, heads_ok: true, heads_error: null });
+  expect(await rig().view()).toMatchObject({ ...HELD, http: 200, state: "not known", version: null, offered: "not named", mark_ok: true, mark_error: null, journal_ok: true, journal_error: null, heads_ok: true, heads_error: null });
   const r = await fine(), n = r.f.writes;
-  expect(await r.view()).toMatchObject({ auto: false, why: [DRILL_WHY], stop: "running", alone: true, paused: false, state: "well", version: "0.29.1" });
+  expect(await r.view()).toMatchObject({ auto: false, why: NONE, stop: "running", alone: true, paused: false, state: "well", version: "0.29.1" });
   expect((await r.view("0.29.9", "x")).offered).toBe("not known"); expect(r.f.writes).toBe(n);
   expect((await r.call(`?app=${CAIN}`)).http).toBe(400); expect((await r.call(`?app=${H}`, undefined, TOK_H)).http).toBe(404);
   for (const what of [...TAPS, "head"]) expect(await r.tell(what, { app: H, version: "0.29.2", head: head(7) })).toBe(400);
@@ -106,7 +107,7 @@ test("a bad install pauses until his tap; what failed stays known", async () => 
   expect(await r.view("0.29.5")).toMatchObject({ paused: true, offered: "failed", state: "failed" });
 });
 test("a power cut costs no tap, but after one of over 10 minutes his next counts only once the key is confirmed again; a crash between the writes keeps the Stop", async () => {
-  const r = await fine(), all = { why: [DRILL_WHY], state: "well" };
+  const r = await fine(), all = { why: NONE, state: "well" };
   for (let i = 0; i < 2; i++) { r.f.now += 100 * REWIND_MS; r.boot(); await r.poll(); expect(await r.view()).toMatchObject(all); }
   expect(r.k.st.pinnedKey!.confirmed).toBeUndefined();   // as before
   // round 2, 3: the rewind cleared the confirmation, so the mark's key signs nothing looser until it is confirmed again
@@ -120,7 +121,7 @@ test("a restored Keeper is held until his taps, its mark removed or left", async
     const r = await fine(), backup = r.f.disk; for (const s of ["stop", "running", "stop"]) await r.tap(s);
     if (gone) rmSync(`${r.dir}/hold-mark`); r.f.disk = backup; r.boot(); await r.poll(); expect(await r.view()).toMatchObject({ ...HELD, state: "well" });
     if (gone) { expect(await r.tell("challenge", { say: "running" })).toBe(409); r.confirm(); }   // the key only as the mark names it
-    for (const say of TAPS) await r.tap(say); r.boot(); await r.poll(); expect((await r.view()).why).toEqual([DRILL_WHY]);
+    for (const say of TAPS) await r.tap(say); r.boot(); await r.poll(); expect((await r.view()).why).toEqual(NONE);
   }
 });
 test("a state half written, not whole or an older Keeper's is held", async () => {
@@ -213,7 +214,7 @@ test("the enrollment is nested: it can't override the answer", async () => {
     expect(Object.keys(a)).not.toEqual(expect.arrayContaining(["key_fp"])); for (const k of Object.keys(r.k.enrollment())) expect(a).not.toHaveProperty(k);
     expect(Object.keys(a.enrollment).sort()).toEqual(Object.keys(r.k.enrollment()).sort());
   }
-  const v = await r.view(); expect(v.status).toBeUndefined(); expect(v).toMatchObject({ auto: false, why: [DRILL_WHY] });
+  const v = await r.view(); expect(v.status).toBeUndefined(); expect(v).toMatchObject({ auto: false, why: NONE });
   expect((await r.call("", { do: "nothing" })).status).toBe("refused");
 });
 test("a second bad version while the trouble is open is saved at once", async () => {
@@ -303,4 +304,83 @@ test("a line torn by a crash doesn't swallow the next one, in either list", () =
   const dir = mkdtempSync(`${tmpdir()}/keeper-hold-`), m = holdMark(dir), f = { app: H, version: "0.29.2", head: head(1) };
   m.init(); writeFileSync(`${dir}/hold-failed`, '{"app":'); writeFileSync(`${dir}/hold-heads`, '{"app":');
   m.fail(f); m.bind(f); expect(m.failed()).toEqual([null, f]); expect(m.heads()).toEqual([null, f]);
+});
+
+// Round 4 of its review.
+type R = Awaited<ReturnType<typeof fine>>;
+const nameIt = async (r: R, v: string, n: number) => r.send(await r.make("head", { app: H, version: v, head: head(n) }));
+const paged = (r: R, kind: string) => r.k.st.queue.filter((q) => q.kind === kind).length;
+const ENOSPC = () => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); };
+test("1: the bindings are read again when their file changes; after setup a missing file is never made again", async () => {
+  for (const how of ["missing", "emptied"]) {
+    const r = await fine(), file = `${r.dir}/hold-heads`; expect(await nameIt(r, "0.30.0", 100)).toBe(200);
+    if (how === "missing") rmSync(file); else writeFileSync(file, "");
+    expect(await nameIt(r, "0.30.1", 101)).toBe(503); expect(existsSync(file)).toBe(how === "emptied");
+    expect(await r.view()).toMatchObject({ heads_ok: false }); expect(paged(r, "hold heads")).toBe(1);
+  }  const dir = mkdtempSync(`${tmpdir()}/keeper-hold-`), m = holdMark(dir); m.init(); rmSync(`${dir}/hold-heads`);
+  expect(() => m.bind({ app: H, version: "0.29.2", head: head(1) })).toThrow(); expect(existsSync(`${dir}/hold-heads`)).toBe(false);
+});
+test("2: every byte is written, however short each write; a failed append refuses names until a start", async () => {
+  const dir = mkdtempSync(`${tmpdir()}/keeper-hold-`), f = { app: H, version: "0.29.2", head: head(1) }; let calls = 0;
+  const m = holdMark(dir, (fd, b, o) => { calls++; return writeSync(fd, b, o, Math.min(3, b.length - o)); });
+  m.init(); m.bind(f); m.fail(f); expect(m.heads()).toEqual([f]); expect(m.failed()).toEqual([f]); expect(calls).toBeGreaterThan(20);
+  expect(() => holdMark(dir, () => 0).bind(f)).toThrow("nothing written");
+  for (const list of ["bind", "fail"] as const) {
+    const r = await fine(), file = r.k.hold.file!, was = file[list]!; file[list] = ENOSPC;
+    if (list === "bind") expect(await nameIt(r, "0.30.0", 100)).toBe(503); else await r.install("0.29.2", null);
+    file[list] = was; expect(await nameIt(r, "0.30.1", 101)).toBe(503); expect(paged(r, `hold ${list === "bind" ? "heads" : "journal"}`)).toBe(1);
+    r.boot(); expect(await nameIt(r, "0.30.1", 101)).toBe(200);
+  }
+});
+test("3: a rotation attested keeps the hold's enrollment: one not trusted at the start stays so until his key-confirm", async () => {
+  const r = await fine(); rmSync(`${r.dir}/hold-mark`); r.boot(); r.k.st.oldKey = { id: "0123456789abcdef", seenAt: T0 };
+  const v: any = r.k.rotationView(CAIN).body, pl = Buffer.from(JSON.stringify({ v: 2, kind: "hc-key-rotated", id: v.old_key_id, enroll: v.enroll_id, challenge: v.challenge, exp: Math.floor(r.f.now / 1000) + 600 })).toString("base64url");
+  expect((await r.k.attestRotation(CAIN, { attestation: `rot1.${pl}.${sign(null, Buffer.from(`rot1.${pl}`), LINK.privateKey).toString("base64url")}` })).status).toBe(200);
+  expect(await r.tell("challenge", { say: "running" })).toBe(409); r.confirm(); expect(await r.tell("challenge", { say: "running" })).toBe(200);
+});
+test("4: a bindings fault holds until a start has read them whole and added their failed heads", async () => {
+  const r = await fine(), file = `${r.dir}/hold-heads`; expect(await nameIt(r, "0.30.0", 100)).toBe(200);
+  const whole = readFileSync(file, "utf8"); writeFileSync(file, `{"app":\n${whole}`); r.boot(); expect((await r.view()).heads_ok).toBe(false);
+  writeFileSync(file, whole); expect((await r.view()).heads_ok).toBe(false); expect(await nameIt(r, "0.30.1", 101)).toBe(503);
+  r.boot(); expect((await r.view()).heads_ok).toBe(true); expect(await nameIt(r, "0.30.1", 101)).toBe(200);
+});
+test("5: Cain's cancellations and the day's notice outlast a restart", async () => {
+  const r = await fine(), pages = () => paged(r, "hold taps cancelled"), cancel = async (n: number) => { for (let i = 0; i < n; i++) { await r.make("running"); await r.tell("stop"); r.f.now += 60_000; } };
+  await cancel(2); r.boot(); await cancel(1); expect(pages()).toBe(1); r.boot(); await cancel(3); expect(pages()).toBe(1);
+  r.f.now += 86_400_000; r.boot(); r.confirm(); expect(r.k.st.hold!.voids).toEqual({}); await cancel(3); expect(pages()).toBe(2);
+  expect(parseHold({ ...r.k.st.hold, voids: { running: [1, 2, 3, 4] } }).voids).toBeUndefined();
+});
+test("6: a hold with its first-start marker gone is a fault, never a first start; a first start not recorded pages", async () => {
+  for (const gone of [["hold-init"], ["hold-init", "hold-heads"]]) {
+    const r = await fine(); for (const g of gone) rmSync(`${r.dir}/${g}`); r.boot();
+    expect(await r.view()).toMatchObject({ heads_ok: false, heads_error: "hold-init is missing" }); expect(existsSync(`${r.dir}/hold-init`)).toBe(false);
+    expect(await nameIt(r, "0.30.0", 100)).toBe(503); r.boot(); expect(paged(r, "hold heads")).toBe(1);
+  }
+  const r = rig(), disk = JSON.parse(r.f.disk); delete disk.hold; r.f.disk = JSON.stringify(disk);
+  for (const g of ["hold-init", "hold-heads", "hold-mark"]) rmSync(`${r.dir}/${g}`); symlinkSync(`${r.dir}/nowhere/x`, `${r.dir}/hold-init`); r.boot();
+  expect((await r.view()).heads_error).toStartWith("its first start isn't recorded"); expect(paged(r as any, "hold heads")).toBe(1);
+});
+test("7: an App's record that isn't an object is held, and the watch and a pause still work", async () => {
+  for (const bad of [5, "x", []]) {
+    const r = await fine(), disk = JSON.parse(r.f.disk); expect(parseHold({ ...disk.hold, apps: { [H]: bad } })).toEqual({ apps: {}, failed: disk.hold.failed, named: [] });
+    disk.hold.apps[H] = bad; r.f.disk = JSON.stringify(disk); r.boot(); await r.install("0.29.2", null);
+    expect(await r.view()).toMatchObject({ paused: true, state: "failed" }); expect(await r.tell("pause", { app: H })).toBe(200);
+  }
+});
+test("8: one torn last line of the bindings is cut at the start; a torn line before others stays a fault", async () => {
+  for (const mid of [false, true]) {
+    const r = await fine(), file = `${r.dir}/hold-heads`; expect(await nameIt(r, "0.30.0", 100)).toBe(200); const whole = readFileSync(file, "utf8");
+    writeFileSync(file, mid ? `{"app":\n${whole}` : `${whole}{"app":"0fc`); r.boot();
+    expect((await r.view()).heads_ok).toBe(!mid); if (!mid) { expect(readFileSync(file, "utf8")).toBe(whole); expect(await nameIt(r, "0.30.1", 101)).toBe(200); }
+  }
+});
+test("9: a head is not named unless it is the one bound to that version", async () => {
+  const r = await fine(); expect(await nameIt(r, "0.30.0", 100)).toBe(200);
+  const v = await r.view("0.30.0", head(101)); expect(v.offered).toBe("not named"); expect(v.why).toContain("that head: not named (another head is named for 0.30.0)");
+  expect((await r.view("0.30.0", head(100))).offered).toBe("not failed");
+});
+test("10: a fault's page is saved at once: a restart neither loses nor repeats it", async () => {
+  let r = await fine(); const file = r.k.hold.file!, bind = file.bind!; file.bind = ENOSPC;
+  expect(await nameIt(r, "0.30.0", 100)).toBe(503); file.bind = bind; r.boot(); r.boot(); expect(paged(r, "hold heads")).toBe(1);
+  r = await fine(); r.k.hold.file!.write = ENOSPC; r.k.hold.keyed(); r.boot(); r.boot(); expect(paged(r, "hold mark")).toBe(1);
 });

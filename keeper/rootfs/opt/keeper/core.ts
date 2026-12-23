@@ -1632,7 +1632,7 @@ export class Keeper {
       }
       if (!f.live()) return no("the attestation's step ran out of time");
       this.st.rotation = { id: o.id, attestedAt: now, tried, tok: tid, proof: old ? ROTATION_PROOF_TRIED : ROTATION_PROOF_TAP };
-      this.hold.keyed();   // (0.4.0)
+      this.hold.keyed(true);   // (0.4.0)
       this.d.log(`the old Healthchecks key ${o.id} is attested as rotated by the owner's tap (the link's signed attestation, enrollment ${pin!.enrollId}; ${old ? `the old key ${tried}` : "no old key was kept: attested by your tap only"})`);
       this.arm();
       this.save();
