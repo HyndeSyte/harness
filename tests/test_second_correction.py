@@ -813,3 +813,91 @@ def test_a_late_retry_of_a_form_that_partly_ran_says_part_was_done(m):
     now = written(m)
     ends(m, "already", mid, *first, said="Part of that change was done before a later change")
     assert written(m) == now and gmail(m, "Haircut") == [("11 12", "11 13")]
+
+
+# Pull request 389, round 1 review fixes.
+
+def test_a_move_against_a_new_series_checks_every_day_of_it(m):
+    """Monday the 16th: a weekly series from there, and the lesson moved over its second day."""
+    mid = told(m, "lesson every Monday at 10", add("Lesson", 10, 11, day=16))
+    mondays = {**add("Lesson", 10, 11, day=16), "op": "add_series", "days": "MO", "until": "2026-12-14"}
+    ends(m, "refused", mid, {**half("Lesson", (10, 30), (11, 30), day=23, op="move"), "dates": "2026-11-16"},
+         mondays, said="add a second one")
+    assert gmail(m, "Lesson") == [("16 10", "16 11")]
+
+
+def test_asking_for_both_never_skips_the_overlap_check(m):
+    mid = told(m, "dentist at 9", add("Dentist", 9, 10))
+    ends(m, "refused", mid, add("Dentist", 9, 10), half("Dentist", (10, 30), (11, 30), day=11, op="move"),
+         add("Dentist", 10, 11), said="add a second one")
+    assert gmail(m, "Dentist") == [("11 09", "11 10")]
+
+
+def test_an_add_moved_since_by_the_message_is_never_called_done(m):
+    mid = told(m, "dentist on Monday", add("Dentist", 9, 10, day=16))
+    ends(m, "executed", mid, {**move("Dentist", 9, 10, day=17), "dates": "2026-11-16"})
+    out = ends(m, "executed", mid, add("Dentist", 9, 10, day=16), add("Vet", 17, 18), said="moved since")
+    assert "Already done" not in out["said"], out
+    assert gmail(m, "Dentist") == [("17 09", "17 10")] and gmail(m, "Vet") == [("11 17", "11 18")]
+    ends(m, "already", mid, add("Dentist", 9, 10, day=16))                 # alone, a late retry of its first form
+
+
+def test_a_move_without_dates_is_judged_not_a_crash(m):
+    from harness import corrections
+    mid = told(m, "dentist this afternoon", add("Dentist", 14, 15))
+    bare = {k: v for k, v in half("Dentist", (9, 0), (10, 0), day=17, op="move").items() if k != "dates"}
+    changes = [dict(bare, every="", kind=""),
+               dict(add("Dentist", 15, 16, day=17), every="", kind="")]
+    got = corrections.judge(m.ledger, m.cc, job_of(m, mid), {"changes": changes})
+    assert got.status in ("", "refused") and "isn't one I can place" not in got.words, got
+
+
+@pytest.mark.parametrize("first, to, new", [
+    (change("gmail", "add", "Trip", dates="", start="2026-11-12", end="2026-11-12"), at(9, day=13).isoformat(),
+     add("Trip", 9, 10, day=13)),                                       # all day, moved to a time with no end
+    (add("Trip", 14, 15), "2026-11-13", change("gmail", "add", "Trip", dates="", start="2026-11-13",
+                                                end="2026-11-13")),      # timed, moved to all day
+])
+def test_a_move_between_all_day_and_timed_without_an_end_is_refused_in_words(m, first, to, new):
+    from harness import corrections
+    mid = told(m, "the trip", first)
+    day = first["start"][:10]
+    changes = [dict(change("gmail", "move", "Trip", dates=day, start=to, end=""), every="", kind=""),
+               dict(new, every="", kind="")]
+    got = corrections.judge(m.ledger, m.cc, job_of(m, mid), {"changes": changes})
+    assert got.status == "refused" and "all day" in got.words, got
+
+
+class _Said:
+    def __init__(self, undo):
+        self.undo, self.result = undo, None
+
+    def finish(self, status, said):
+        self.result = (status, said)
+
+
+def test_an_undo_waits_for_a_correction_taken_but_not_yet_run(m):
+    mid = told(m, "PT is at 11", move("PT", 11, 12))
+    assert m.c._change_again(job_of(m, mid), {"changes": [dict(move("PT", 15, 16), every="", kind="")]}) is None
+    h = _Said("last")
+    m.c._undo_handover(h, m.he_says("undo that"))
+    assert h.result[0] == "busy" and h.result[1].startswith("Nothing was undone"), h.result
+    assert m.gmail_times(PT_ID) == ("11:00", "12:00")
+
+
+@pytest.mark.parametrize("value", ["not a time", "2026-11-11T12:00:00+00:00"])
+def test_a_reservation_unreadable_or_past_its_window_is_cleared(m, value):
+    mid = told(m, "PT is at 11", move("PT", 11, 12))
+    key = f"job_correcting:{job_of(m, mid)}"
+    m.ledger.set_meta(key, value)
+    assert m.c._correcting_now(job_of(m, mid)) is False and m.ledger.get_meta(key) is None
+    m.ledger.set_meta(key, value)
+    ends(m, "executed", mid, move("PT", 15, 16))
+    assert m.ledger.get_meta(key) is None and m.gmail_times(PT_ID) == ("15:00", "16:00")
+
+
+def test_the_lock_for_a_message_is_dropped_after_its_correction(m):
+    mid = told(m, "PT is at 11", move("PT", 11, 12))
+    ends(m, "executed", mid, move("PT", 15, 16))
+    ends(m, "already", mid, move("PT", 15, 16))
+    assert m.c._correcting == {}

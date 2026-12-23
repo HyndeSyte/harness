@@ -195,6 +195,7 @@ class Controller:
         self._reconciled = False
         self._handover_jobs: dict[str, list] = {}
         self._correcting: dict[str, threading.Lock] = {}     # a message's correction being judged, by its root
+        self._correcting_guard = threading.Lock()              # over that map: an entry goes once it's let go
         # 0.28.0: undos he asked Cain for in words: (the change's proposal, its request, the outbox row before it, h).
         self._handover_undos: list[tuple] = []
         # The mutual watch on Cain's add-on (watch.py, set by __main__), and the last
@@ -3448,9 +3449,10 @@ class Controller:
         different. Judging and taking are one step: the message is reserved (a lock, and job_correcting in the ledger)
         while it is judged, and what was judged is read again inside the write. Always answered, whatever fails."""
         root = corrections.family(self.ledger, job_id)[0]
-        lock = self._correcting.setdefault(root, threading.Lock())
-        if not lock.acquire(blocking=False):
-            return BUSY_JUDGING
+        with self._correcting_guard:              # never waited on: taken at once, or busy
+            lock = self._correcting.setdefault(root, threading.Lock())
+            if not lock.acquire(blocking=False):
+                return BUSY_JUDGING
         try:
             if self._correcting_now(root):
                 return BUSY_JUDGING
@@ -3474,15 +3476,31 @@ class Controller:
             log.exception("handover: a correction for job %s couldn't be judged", render.short(job_id))
             return "error", "That change couldn't be judged just now, so nothing of it was done. Nothing changed."
         finally:
-            lock.release()
+            with self._correcting_guard:
+                lock.release()
+                if self._correcting.get(root) is lock:
+                    del self._correcting[root]
 
     def _correcting_now(self, root: str | None) -> bool:
-        """A correction of that message is being judged: reserved under 5 minutes ago."""
-        rows = self.ledger.db.execute("SELECT value FROM meta WHERE key=?", (f"job_correcting:{root}",)).fetchall()
-        try:
-            return any((self.ledger.now() - datetime.fromisoformat(r[0])).total_seconds() < 300 for r in rows)
-        except ValueError:
-            return True
+        """A correction of that message is being judged: reserved under 5 minutes ago. One older, or that can't be
+        read, is stale: logged and cleared, never busy for ever."""
+        key = f"job_correcting:{root}"
+        for (value,) in self.ledger.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchall():
+            try:
+                age = (self.ledger.now() - datetime.fromisoformat(value)).total_seconds()
+            except (TypeError, ValueError):
+                age = None
+            if age is not None and age < 300:
+                return True
+            log.warning("handover: job %s's correction reservation is stale; cleared", render.short(root or ""))
+            with self.ledger.tx() as db:
+                db.execute("DELETE FROM meta WHERE key=? AND value=?", (key, value))
+        return False
+
+    def _family_busy(self, root: str | None) -> bool:
+        """A request of that message is taken and not yet done: a correction committed, waiting or running."""
+        ids = corrections.family(self.ledger, root) if root else []
+        return any((self.ledger.job(j) or {"state": ""})["state"] in ("received", "running") for j in ids)
 
     def _undo_root(self, ref: str) -> str | None:
         """The message a spoken undo reaches (cc.undo_by_words): its first request, None when there is none."""
@@ -3565,7 +3583,8 @@ class Controller:
                 h.finish("undo " + state, "That message's undo was already taken (" + (done.get("words") or "")
                          + "). Nothing more was undone.")
             return
-        if self._correcting_now(self._undo_root(h.undo)):
+        root = self._undo_root(h.undo)
+        if self._correcting_now(root) or self._family_busy(root):
             h.finish(*BUSY_UNDO)
             return
         status, words, pid = cc.undo_by_words(h.undo, self.config.owner_user_id)
