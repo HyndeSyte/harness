@@ -345,7 +345,9 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const c1Mark = own ? p.c1Marks.flatMap((dir) => ["check-held", "check-failed"].map((f) => join(dir, f))).find((f) => exists(f)) : undefined;
   const down = !run || run.ended !== undefined || (text(p.asked) ?? "").trim() === run.id;
   const ownStopped = c1Mark !== undefined && down;
-  if (ownStopped) log(`his session is stopped by the App (${c1Mark}): his sign-in isn't judged, told or cleared this pass`);
+  // (Round 2, 6) Said once when the hold starts and once when it ends (heldAt, in the hourly state), not every pass.
+  if (ownStopped && h.heldAt === undefined) { h.heldAt = now; log(`his session is stopped by the App (${c1Mark}): his sign-in isn't judged, told or cleared while it is`); }
+  else if (!ownStopped && h.heldAt !== undefined) { delete h.heldAt; log("his session is no longer stopped by the App: his sign-in is judged again, its waits started anew"); }
   let had = (text(p.alarmed) ?? "").trim().split(/\s+/)[1] ?? (exists(p.alarmed) ? "probe" : "");
   // (Round 2, 2) A sign-in alarm told by 0.35.3 stands in alarmed and notice.sh's probe group, where the next probe or
   // API alarm would replace it. Before any can, notice.sh moves its state whole to the login group (one rename), then its
@@ -498,6 +500,8 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     const cause = kind === "api-down" ? "" : failedWords(result);
     if (d.notice("tell", kind, cause) <= 1) io.write(p.alarmed, `${now} ${kind}\n`, 0o600);
   } else if (result.status === "ok" && had && !moving) {
+    // (0.35.8, round 2, 5) Only 0 or 1 is done: 5 (a 0.35.3 sign-in alarm's end his bot hasn't taken) keeps the mark,
+    // as 6 and 7 would.
     if (d.notice("clear", "probe") <= 1) io.rm(p.alarmed);
   }
   // His sign-in, its own incident (notice.sh group login), told and cleared apart from the alarms above, so neither
