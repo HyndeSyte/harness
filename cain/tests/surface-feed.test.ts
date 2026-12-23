@@ -957,7 +957,7 @@ describe("round 2", () => {
     expect(env).not.toContain("root-x");
   });
 
-  test("2: the watchdog has its own kind and group: it never replaces a feed failure, and clears once the status is fresh", () => {
+  test("2: the watchdog has its own kind and group: it never replaces a feed failure, and clears once the site is up to date", () => {
     const dir = mkdtempSync(join(tmpdir(), "feed-wd-"));
     const env = { ...process.env, ...home(dir) };
     const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
@@ -970,7 +970,12 @@ describe("round 2", () => {
     expect(state(dir, "surfaceoff")).toContain("the upload failed (exit 1)");
     expect(state(dir, "surfacewd")).toContain("kind surface-stopped");
     expect(sent(dir).at(-1)).toContain("the feed stopped writing its status");
-    Bun.spawnSync(["touch", fs]);
+    // Running again, with no word yet of the site (the first tick after an install): the alarm stands, nothing is said.
+    const before = sent(dir).length;
+    writeFileSync(fs, "surface feed: held: rows left out jumped; last upload 2026-11-20 15:00 (3 up, 1 left out)\n");
+    n("tick"); n("tick");
+    expect([sent(dir).length, state(dir, "surfacewd").includes("kind surface-stopped")]).toEqual([before, true]);
+    writeFileSync(fs, "surface feed: up to date\n");
     n("tick");
     expect(state(dir, "surfacewd")).toBe("");
     expect(sent(dir).at(-1)).toContain("Your site is up to date again");

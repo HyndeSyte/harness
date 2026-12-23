@@ -799,7 +799,8 @@ tick() {
   now="$(date +%s)"; boot="${NOTICE_BOOT:-$(stat -c %Y /proc/1 2>/dev/null || echo 0)}"; cur="${fs%/*}/current"
   if [ ! -f "$fs" ]; then why="the feed has written no status since the App started"
   elif [ $((now - $(stat -c %Y "$fs"))) -gt "$FEED_STALE_S" ]; then why="the feed stopped writing its status"
-  elif [ ! -f "$cur" ] || grep -qE '^surface feed: (up to date|uploaded)|last upload never' "$fs"; then touch "$cur" || true; clear_groups surfacewd || rc=1
+  elif grep -qE '^surface feed: (up to date|uploaded)|last upload never' "$fs"; then touch "$cur" || true; clear_groups surfacewd || rc=1
+  elif [ ! -f "$cur" ]; then touch "$cur" || true   # not known yet: an alarm that stands stays
   else
     if grep -q "until the owner enables" "$fs"; then by="$DAY"; fi
     if [ $((now - $(stat -c %Y "$cur"))) -gt "$by" ] && ! stands surfaceoff; then why="behind your list since $(date -d "@$(stat -c %Y "$cur")" '+%A at %-I:%M %p')"; fi
