@@ -107,7 +107,8 @@ export function signinFacts(env: Record<string, string | undefined>, now = Date.
 // Whether the file holds a sign-in that can still work (probe/core.ts signedOut): "ok" it does; "out" it doesn't: no file,
 // no tokens in it, or every time in it past; "unread" it couldn't be read, or isn't whole JSON (perhaps caught half
 // written): nothing is known. A renewal with no limit given renews itself.
-// end, epoch seconds: the renewal's limit while ahead, else the access's; null: not known or not given.
+// end, epoch seconds: the renewal's limit, past or not (Claude may accept him a while longer, and the access's end moves on
+// at each use), or the access's when no renewal is saved; null: not known or not given.
 export interface SigninState { state: "ok" | "out" | "unread"; end: number | null }
 export function signinState(dir: string, now = Date.now(), read: (f: string) => Got = (f) => readSignin(f)): SigninState {
   const got = read(join(dir, SIGNIN_FILE)), none = (state: "out" | "unread") => ({ state, end: null });
@@ -115,8 +116,8 @@ export function signinState(dir: string, now = Date.now(), read: (f: string) => 
   let o: any;
   try { o = JSON.parse(got.raw.toString("utf8"))?.claudeAiOauth; } catch { return none("unread"); }
   const until = (token: unknown, end: unknown) => token ? ms(end) ?? Infinity : 0;
-  const end = [until(o?.refreshToken, o?.refreshTokenExpiresAt), until(o?.accessToken, o?.expiresAt)].find((t) => t > now);
-  return end ? { state: "ok", end: end < Infinity ? Math.floor(end / 1000) : null } : none("out");
+  const renewal = until(o?.refreshToken, o?.refreshTokenExpiresAt), access = until(o?.accessToken, o?.expiresAt), end = renewal || access;
+  return Math.max(renewal, access) > now ? { state: "ok", end: end < Infinity ? Math.floor(end / 1000) : null } : none("out");
 }
 
 // The line for anything that went wrong outside those (a fixed line: no error text, which could carry the file).

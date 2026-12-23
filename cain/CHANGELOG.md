@@ -9,7 +9,7 @@
 
 - Cain tells you before his Claude sign-in ends: once at 30 days or fewer and once more at 7, each with the date and the steps.
 - Signing in again takes the warning back within minutes. You then normally hear nothing until 7 days before the new date.
-- If the App can't read the date, it tells you that once.
+- If the App can't read the date, Cain's bot says so once, without a push.
 
 ## 0.35.4
 

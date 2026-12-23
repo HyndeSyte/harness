@@ -2,13 +2,13 @@
 // told once when Claude refuses his sign-in or it is gone, never while he works, whatever his screen or his output says.
 // The entries have the shape Claude Code 2.1.317 writes (seen in real transcripts); their text and ids are made up.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-setDefaultTimeout(30_000);
+setDefaultTimeout(120_000);
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { alarmFor, type Hourly, limitInTranscript, localTime, type Pass, pass, screenOf, shouldPing, signedOut, transcriptSays } from "../rootfs/opt/cain/probe/core";
 import { type Faults, paths, restOf, runPass, signinLook, TAIL_MAX, transcriptTail, watchedTail, type PassDeps } from "../rootfs/opt/cain/probe/main";
-import { signinDue, signinJudge, type SigninKept } from "../rootfs/opt/cain/probe/signin-ends";
+import { signinDue, signinJudge, type SigninKept, signinWarn } from "../rootfs/opt/cain/probe/signin-ends";
 import { signinState, type SigninState } from "../rootfs/opt/cain/c1/signin-facts";
 
 const NOTICE = join(import.meta.dir, "../rootfs/opt/cain/notice.sh");
@@ -400,7 +400,8 @@ describe("his sign-in file, as the probe asks for it", () => {
     const both = { accessToken: "a", refreshToken: "r" };
     expect(st({ ...both, expiresAt: now + 1, refreshTokenExpiresAt: now + day })).toEqual({ state: "ok", end: T + 86400 });
     expect(st({ ...both, expiresAt: now + 2 * day, refreshTokenExpiresAt: now + day }).end).toBe(T + 86400);   // the renewal's, though the access outlasts it
-    expect(st({ ...both, expiresAt: now + day, refreshTokenExpiresAt: now - 1 })).toEqual({ state: "ok", end: T + 86400 });
+    expect(st({ ...both, expiresAt: now + day, refreshTokenExpiresAt: now - 1000 })).toEqual({ state: "ok", end: T - 1 });   // past, and still accepted
+    expect(st({ accessToken: "a", expiresAt: now + day })).toEqual({ state: "ok", end: T + 86400 });                // no renewal saved
     expect(st({ ...both, expiresAt: now - 1 })).toEqual({ state: "ok", end: null });                            // no limit given: it renews itself
     for (const o of [{ ...both, expiresAt: now - 1, refreshTokenExpiresAt: now }, { accessToken: "", refreshToken: "", refreshTokenExpiresAt: now + day }, undefined]) expect(st(o)).toEqual({ state: "out", end: null });
     expect(st('{"claudeAi')).toEqual({ state: "unread", end: null });
@@ -437,15 +438,17 @@ describe("before it ends: a warning at 30 days or fewer and one at 7", () => {
     expect(hears(a.k, 39, 69, () => ok(T + 69 * day)).said).toEqual(["39 clear", `62 signin-ends on or about Thursday, January 28${LAST}`]);
     expect(hears({}, 0, 60, (i) => ok(T + (i + 30) * day)).said.filter((s) => s.includes("signin-ends")).length).toBe(1);   // an end that moves at every use
   });
-  test("looked at from 9 AM, once a day", () => {
+  test("looked at from 9 AM to 9 PM, once a day", () => {
     const at = (h: number, m: number) => localTime(2026, 11, 20, h, m, TZ);
-    expect([signinDue({}, at(8, 59), TZ), signinDue({}, at(9, 0), TZ), signinDue({ day: "2026-11-20" }, at(23, 0), TZ)]).toEqual([false, true, false]);
+    expect([signinDue({}, at(8, 59), TZ), signinDue({}, at(9, 0), TZ), signinDue({}, at(20, 59), TZ), signinDue({}, at(21, 0), TZ), signinDue({ day: "2026-11-20" }, at(12, 0), TZ)]).toEqual([false, true, true, false, false]);
   });
   test("an end that moves by a few days is no new sign-in, but one moved on by little steps is in the end", () => {
-    for (const left of [2, 6]) for (const later of [3700, 2 * day]) {
-      const k = { day: "2026-11-19", end: T + left * day, told: 7, at: T + left * day };
-      expect(signinJudge(k, ok(k.end + later), T, TZ)).toEqual({ k: { day: "2026-11-20", end: k.end + later, told: 7, at: k.at } });
+    for (const [told, left] of [[7, 2], [7, 6], [30, 9], [30, 14], [30, 25]]) for (const later of [3700, 2 * day, 3 * day]) {
+      const k = { day: "2026-11-19", end: T + left * day, told, at: T + left * day };
+      expect(signinJudge(k, ok(k.end + later), T, TZ)).toEqual({ k: { day: "2026-11-20", end: k.end + later, told, at: k.at } });
     }
+    // Signed in anew two days after the 30-day warning: the end moves by 2 days, its whole term ahead.
+    expect(signinJudge({ day: "2026-11-19", end: T + 28 * day, told: 30, at: T + 28 * day }, ok(T + 30 * day), T, TZ).clear).toBe(true);
     const k = { day: "2026-11-19", end: T + 6 * day, told: 7, at: T + 6 * day };
     const moved = hears(k, 0, 14, (i) => ok(T + Math.min(6 + 2 * i, 20) * day)).said.map((s) => s.split(" ").slice(0, 2).join(" "));
     expect([moved[0], ...moved.filter((s) => !s.includes("clear"))]).toEqual(["4 clear", "13 signin-ends"]);   // a clear with nothing up says nothing
@@ -504,6 +507,70 @@ describe("before it ends: a warning at 30 days or fewer and one at 7", () => {
     w.code = 0;
     await w.run(T + 5 * MIN, T + 30 * MIN);
     expect(w.said).toEqual(["tell signin-ends", "tell signin-ends"]);
+  });
+});
+
+// The file, the judge and the hours together, from an invented file: L, the renewal's limit in it; X, the access's.
+describe("the warning through more than a month, a look every half hour", () => {
+  const TZ = "America/New_York", H = 3600, day = 24 * H, NINE = T - H;
+  type File = { L?: number; X?: number } | null;
+  function month(file: (t: number) => File, o: { from?: number; days?: number; step?: number; k?: SigninKept; clock?: (t: number) => number } = {}) {
+    const said: string[] = [], from = o.from ?? T;
+    let k = o.k ?? {};
+    for (let real = from; real < from + (o.days ?? 45) * day; real += o.step ?? H / 2) {
+      const t = o.clock?.(real) ?? real, f = file(t);
+      const s = signinState("/x", t * 1000, () => f ? { ok: true, raw: Buffer.from(JSON.stringify({ claudeAiOauth: { accessToken: "made-up-a", refreshToken: "made-up-r", expiresAt: (f.X ?? 0) * 1000, ...(f.L ? { refreshTokenExpiresAt: f.L * 1000 } : {}) } })) } : { ok: false, why: "missing" });
+      k = signinWarn(k, signinLook(`${s.state} ${s.end ?? "-"}`), t, TZ, (...a) => {
+        const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", hourCycle: "h23" }).format(t * 1000));
+        said.push(`${((t - T) / day).toFixed(1)} ${a.slice(0, 2).join(" ")}${a[0] === "tell" && (h < 9 || h >= 21) ? " AT NIGHT" : ""}`); return 0;
+      }) ?? k;
+    }
+    return { said, k };
+  }
+  const rolling = (t: number) => (Math.floor(t / (8 * H)) + 1) * 8 * H, L = T + 29.5 * day;   // the access, renewed every 8 hours
+  const TWO = ["0.0 tell signin-ends", "23.0 tell signin-ends"];
+  test("nothing done: two pushes, by day, and dropped at the end", () => {
+    expect(month((t) => ({ L, X: Math.min(rolling(t), L) })).said).toEqual([...TWO, "29.5 clear signinend"]);
+  });
+  test("the date passed and Claude still accepts him: the same, and nothing more for as long as that lasts", () => {
+    expect(month((t) => ({ L, X: rolling(t) })).said).toEqual([...TWO, "29.5 clear signinend"]);
+  });
+  test("signed in early, at 10 PM: taken back at once, then one push 7 days before the new end", () => {
+    const s = T + 25.5 * day;
+    expect(month((t) => ({ L: t < s ? L : s + 30 * day, X: rolling(t) }), { days: 60 }).said).toEqual([...TWO, "25.5 clear signinend", "49.0 tell signin-ends", "55.5 clear signinend"]);
+  });
+  test("signed in late, 2 days after it ended: nothing at that sign-in, then one push 7 days before the new end", () => {
+    const s = T + 31.5 * day;
+    expect(month((t) => t < s ? { L, X: Math.min(rolling(t), L) } : { L: s + 30 * day, X: rolling(t) }, { days: 60 }).said).toEqual([...TWO, "29.5 clear signinend", "55.0 tell signin-ends"]);
+  });
+  test("the App first started with no sign-in, then signed in: only the push 7 days before the end", () => {
+    const s = T + 2.5 * day;
+    expect(month((t) => t < s ? null : { L: s + 30 * day, X: rolling(t) }, { days: 32 }).said).toEqual(["26.0 tell signin-ends"]);
+  });
+  test("no date in the file: one word, which is no push", () => {
+    expect(month((t) => ({ X: rolling(t) })).said).toEqual(["0.0 tell signin-unread"]);
+  });
+  test("the date moves on at every renewal: one push, taken back", () => {
+    const said = month((t) => ({ L: rolling(t) - 8 * H + 30 * day, X: rolling(t) })).said;
+    expect(said.filter((x) => x.includes("tell"))).toEqual(["0.0 tell signin-ends"]);
+  });
+  test("the file out before its date: the warning is taken back at that very look, not at 9 AM", () => {
+    const out = T + 12 * day + 5 * H;                                      // 3 PM
+    expect(month((t) => t < out ? { L, X: rolling(t) } : null, { days: 14 }).said).toEqual(["0.0 tell signin-ends", "12.2 clear signinend"]);
+  });
+  test("a first look late in the evening waits for the morning", () => {
+    expect(month((t) => ({ L, X: rolling(t) }), { from: T + 13.5 * H, days: 2 }).said).toEqual(["1.0 tell signin-ends"]);
+  });
+  test("one look that read it out at 9 AM, or a clock far ahead for a moment: neither warning comes again", () => {
+    const seven = { day: "2026-11-19", end: T + 5 * day, told: 7, at: T + 5 * day }, f = (t: number) => ({ L: T + 5 * day, X: rolling(t) });
+    expect(month((t) => t === NINE ? null : f(t), { from: T - 2 * H, days: 4, k: seven }).said).toEqual(["-0.0 clear signinend"]);
+    expect(month(f, { from: T, days: 4, k: seven, clock: (t) => t === T + H ? t + 40 * day : t }).said).toEqual(["40.0 clear signinend"]);
+    const thirty = { ...seven, end: T + 20 * day, told: 30, at: T + 20 * day };   // and the 7-day one still does
+    expect(month((t) => t === NINE ? null : { L: T + 20 * day, X: rolling(t) }, { from: T - 2 * H, days: 19, k: thirty }).said).toEqual(["-0.0 clear signinend", "14.0 tell signin-ends"]);
+    // Taken back at 8 AM, the day's own look still comes at 9.
+    expect(month((t) => t === NINE - H ? null : { L: T + 6 * day, X: rolling(t) }, { from: T - 2 * H, days: 2, k: { ...thirty, end: T + 6 * day, at: T + 6 * day } }).said).toEqual(["-0.1 clear signinend", "-0.0 tell signin-ends"]);
+    // Not told yet, and one such look: the first warning isn't lost.
+    expect(month((t) => t === NINE ? null : { L: T + 32 * day, X: rolling(t) }, { from: T - 2 * H, days: 4, k: { day: "2026-11-19", end: T + 32 * day } }).said).toEqual(["-0.0 clear signinend", "3.0 tell signin-ends"]);
   });
 });
 
