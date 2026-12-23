@@ -9,7 +9,7 @@ import { toBoard, type Board, type Item, type Reason } from "../src/snapshot";
 // The screens with the router and the data hook stood in for: what he sees for each state of the data,
 // that every section header is always there, and that one tap reaches an item's sheet and from there a
 // message to Cain.
-const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: jest.fn(() => true) };
+const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), dismissTo: jest.fn(), canGoBack: jest.fn(() => true) };
 let mockParams: Record<string, unknown> = {};
 jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => mockParams, usePathname: () => "/", Redirect: () => null }));
 
@@ -35,6 +35,7 @@ const mockSend = jest.fn(async () => ({ copied: true, told: "Copied. Paste it to
 jest.mock("../src/talk", () => ({ send: (...a: unknown[]) => mockSend(...(a as [])) }));
 
 import AreaScreen from "../src/app/area/[id]";
+import NotFound from "../src/app/+not-found";
 import Home from "../src/app/index";
 import InMotion from "../src/app/in-motion";
 import NeedsYou from "../src/app/needs-you";
@@ -301,6 +302,26 @@ describe("loading, stale, offline and failing, calmly", () => {
     set(null, "failed", "signin");
     show(<Home />);
     expect(text("sign-in")).toBe("Sign in again");
+  });
+
+  test("a page that is out of date offers Reload, which opens the whole page again", () => {
+    set(fixture(), "problem", "unsupported");
+    show(<Home />);
+    expect([text("reload"), screen.queryByTestId("retry"), screen.queryByTestId("sign-in")]).toEqual(["Reload", null, null]);
+    fireEvent.click(screen.getByTestId("reload"));
+    expect(refresh).not.toHaveBeenCalled(); // reading again would bring the same view
+  });
+
+  test("an address with no page says so, whatever became of the update, and its one way on is Home", () => {
+    for (const [board, condition, reason] of [[fixture(), "ready", null], [null, "loading", null], [null, "failed", "offline"]] as const) {
+      set(board, condition, reason);
+      const { unmount } = show(<NotFound />);
+      expect([text("heading"), screen.queryByTestId("notice"), screen.queryByTestId("skeleton")]).toEqual(["There's no page at this address.", null, null]);
+      fireEvent.click(screen.getByTestId("back"));
+      unmount();
+    }
+    expect(mockRouter.dismissTo.mock.calls).toEqual([["/"], ["/"], ["/"]]);
+    expect(mockRouter.back).not.toHaveBeenCalled();
   });
 
   test("no red or amber anywhere in either theme", () => {

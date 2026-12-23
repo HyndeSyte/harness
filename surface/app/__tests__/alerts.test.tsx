@@ -84,6 +84,7 @@ beforeEach(async () => {
   }
   Object.assign(window, { PushManager: class {}, MessageChannel: Channel, Notification: { get permission() { return permission; }, requestPermission: request } });
 });
+const g = globalThis as { __DEV__?: boolean };
 const q = (n: number) => `10000000000000000${n}`;
 const words = () => screen.getByTestId("alerts-line").textContent;
 const button = () => screen.queryByTestId("alerts-change");
@@ -475,6 +476,33 @@ test("the question an alert was about opens alone, from a fresh view", async () 
   expect(screen.queryAllByTestId(/^wait-\d+$/).map((n) => n.getAttribute("data-testid"))).toEqual([`wait-${q(2)}`]);
   expect(screen.getByTestId("question-all")).toBeTruthy();
   expect([mockRouter.replace.mock.calls, mockRouter.dismissTo.mock.calls]).toEqual([[], []]);
+});
+
+test("Back from an alert's question goes Home, as it says, whichever page the alert was tapped over", async () => {
+  last = [q(2)];
+  await open();
+  fireEvent.click(screen.getByLabelText("Back to Home"));
+  expect([mockRouter.dismissTo.mock.calls, mockRouter.back.mock.calls]).toEqual([[["/"]], []]);
+});
+
+test("a Worker from before alerts is asked once and never posted to, by a question seen or a screen counted", async () => {
+  g.__DEV__ = false;
+  try {
+    for (const [where, posts] of [["old", []], ["up", ["/alerts", "/counts"]]] as const) {
+      jest.resetModules();
+      site = where;
+      asked = [];
+      const [{ sawQuestions }, { count }] = [require("../src/alerts"), require("../src/counts")] as [typeof import("../src/alerts"), typeof import("../src/counts")];
+      expect(await sawQuestions([q(1)])).toBe(true);
+      jest.useFakeTimers();
+      count("home");
+      await jest.advanceTimersByTimeAsync(2000);
+      jest.useRealTimers();
+      expect([where, asked.filter(([, body]) => body).map(([path]) => path), asked[0]]).toEqual([where, posts, ["/alerts", undefined]]);
+    }
+  } finally {
+    g.__DEV__ = true;
+  }
 });
 
 test("one already answered goes to Home, which says so until he leaves", async () => {

@@ -572,9 +572,10 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   version it reads. The Worker keeps what the last one said (`page:reads`) and names 8 to the link only after a page that
   reads 8; the feed hands `overdue` on, and so the exporter makes version 8, only while the link's last poll saw 8 named
   (`overdue-live`). At one record revision versions 7 and 8 stand side by side in the Worker's order.
-- **A page that can't read version 8** (one left open on an older build, or an older app put back) gets a 401 for a
-  stored one. Every build answers that with "Sign in again", which reloads the page onto today's build. The refusal also
-  stops the Worker naming 8, so Cain's next upload, a minute or so later, is a version 7 that page reads. The next page
+- **A page that can't read version 8** (one left open on an older build, or an older app put back) is sent
+  a stored one all the same, and says it can't read it: "This page is out of date" with Reload, or on a build from before
+  that wording "The newest update is in a format this app doesn't know yet" with Retry. Never a 401, which every build
+  words as a sign-in that ran out. That read also stops the Worker naming 8, so Cain's next upload, a minute or so later, is a version 7 that page reads. The next page
   that reads 8 turns it on again. So with an old page left open and visible beside a new one the two take turns, and the
   overdue row and the saved ideas come and go on the new one **until the old page is reloaded**. Reload every open page
   after the upload (Deploy by hand, step 6).
@@ -985,7 +986,8 @@ What it shows when the read fails, each as one line: an opaque redirect, a 3xx, 
 redirect flag (an expired Access session) is "Sign in again", whose control reloads the whole page
 so Access can sign the owner in; a fetch that throws with no HTTP answer (offline, DNS, a timeout)
 is "Offline." with a Retry control that fetches again; a 403 from the Worker itself (its JSON
-message) is "This account is not allowed to read the snapshot.", with no reload; any other failure
+message) is "This account is not allowed to read the snapshot.", with no reload; a view in a newer format than this
+build reads is "This page is out of date", whose Reload opens the whole page again; any other failure
 is "No snapshot could be read". A snapshot dated ahead of the device's
 clock says so, never a negative age. A who or state the app doesn't know is a plain "other"
 label, never dropped.
@@ -1165,13 +1167,15 @@ kept about the questions, and keeps only how many devices were on. `worker/push-
 The live check can't tell this from a lost key and fails for alerts: until a key is set again, run it with `SURFACE_ALERTS_STOPPED=1`, which passes this alone, says so, and fails if a key is there after all.
 
 **Going back** to a Worker from before alerts: fix it forward where that can be done. If not, delete the key first, see the live
-check print alerts `not set up`, wait until the site shows a view newer than that, and only then roll anything back. The
+check print alerts `not set up`, wait until the site shows a view newer than that, and only then roll anything back, the
+older app before the Worker (Going back to a Worker from before version 8, above). The
 older Worker knows nothing of the addresses and would leave them stored. Never go back past the version that brought the key with the key still set: assume that
 loses the key.
 
 **Going back on the site:** fix it forward too. If not, delete the key first, then deploy the off switch (`make-sw.mjs --off`, above). **Never put back
 a build from before alerts while the key is set.** Its service worker shows nothing for a push that still comes, and a
-browser ends the alerts of a site that does that a few times.
+browser ends the alerts of a site that does that a few times. Then open the site once: a build from before version 8 may say
+the newest update is in a format it doesn't know yet. It is done once a newer view shows, after Cain's next upload.
 
 ### Listen
 

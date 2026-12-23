@@ -43,7 +43,7 @@ export default function Question() {
     return () => clearTimeout(t);
   }, [ids, open.length, known, found]);
   return (
-    <Screen state={state} barTitle="Cain's question" heading={() => (open.length > 1 ? "Cain's questions" : "Cain's question")} testID="question">
+    <Screen state={state} toHome barTitle="Cain's question" heading={() => (open.length > 1 ? "Cain's questions" : "Cain's question")} testID="question">
       {(b) =>
         open.length || found ? (
           <View style={styles.cards}>

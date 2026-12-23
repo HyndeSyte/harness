@@ -339,15 +339,16 @@ describe("use counts", () => {
     jest.useRealTimers();
   });
 
-  test("each screen opened is sent once, a moment later: its name and the kind of device, never which area", () => {
-    const sent = (globalThis.fetch = jest.fn(async () => ({ ok: true }) as Response));
+  test("each screen opened is sent once, a moment later: its name and the kind of device, never which area", async () => {
+    const says: object = { ok: true, headers: { get: () => "application/json" }, json: async () => ({ v: 1 }) };
+    const sent = (globalThis.fetch = jest.fn(async () => says as Response));
     const { rerender } = render(<Visits />);
     expect(sent).not.toHaveBeenCalled();
-    jest.advanceTimersByTime(2000);
+    await jest.advanceTimersByTimeAsync(2000);
     mockPath = "/area/farm";
     rerender(<Visits />);
-    jest.advanceTimersByTime(2000);
-    const bodies = () => (sent.mock.calls as unknown[][]).map((c) => [c[0], JSON.parse(String((c[1] as RequestInit).body))]);
+    await jest.advanceTimersByTimeAsync(2000);
+    const bodies = () => (sent.mock.calls as unknown[][]).filter((c) => (c[1] as RequestInit).body).map((c) => [c[0], JSON.parse(String((c[1] as RequestInit).body))]);
     expect(bodies()).toEqual([["/counts", { device: expect.any(String), screen: "home" }], ["/counts", { device: expect.any(String), screen: "area" }]]);
     // Back after a while counts as opening it again; a glance away doesn't.
     const shown = jest.spyOn(document, "visibilityState", "get");
@@ -357,7 +358,7 @@ describe("use counts", () => {
       jest.advanceTimersByTime(away);
       shown.mockReturnValue("visible");
       document.dispatchEvent(new Event("visibilitychange"));
-      jest.advanceTimersByTime(2000);
+      await jest.advanceTimersByTimeAsync(2000);
     }
     shown.mockRestore();
     expect(bodies()).toHaveLength(3);

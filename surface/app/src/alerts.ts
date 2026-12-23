@@ -31,14 +31,23 @@ interface Answer {
 
 // Null: no answer from the Worker. "none": something else answered there (a Worker from before alerts). "full": as many
 // devices have alerts on as it keeps.
+// Whether the site's Worker has this route, once it has said. A post waits for that, so the Worker from before alerts,
+// or no Worker, is never posted to.
+let has: boolean | undefined;
+export const hasRoute = async () => has ?? (await ask(), has);
 async function ask(body?: { url: string; on?: boolean; name?: string } | { opened: true | string[] }): Promise<Answer | "none" | "full" | null> {
+  if (body && !has) {
+    const a = await ask();
+    if (!a || a === "none") return a;
+  }
   try {
     const post: RequestInit = body ? { method: "POST", headers: { "content-type": "application/json", [WRITE_HEADER]: "alerts" }, body: JSON.stringify(body) } : {};
     const res = await fetch(PATH, { ...post, cache: "no-store", credentials: "same-origin", redirect: "manual", signal: AbortSignal.timeout(15_000) });
-    if (res.status === 404 || (res.ok && !/json/.test(res.headers.get("content-type") ?? ""))) return "none";
+    if (res.status === 404 || (res.ok && !/json/.test(res.headers.get("content-type") ?? ""))) return (has = false), "none";
     if (res.status === 507) return "full";
     const a = res.ok ? ((await res.json()) as { v?: unknown; key?: unknown; on?: unknown; last?: unknown; failed?: unknown; stopped?: Record<string, string> }) : null;
     if (a?.v !== 1) return null;
+    has = true;
     return { key: typeof a.key === "string" ? a.key : null, on: a.on === true, last: Array.isArray(a.last) ? a.last.map(String) : [], failing: !!a.failed, stopped: a.stopped ?? {} };
   } catch {
     return null;
@@ -198,6 +207,7 @@ export async function sawQuestions(ids: string[]): Promise<boolean> {
 // The questions the last alert was about, or null when it can't be asked. Asking says he opened them, so the Worker
 // doesn't tell them again in the morning.
 export async function alerted(): Promise<string[] | null> {
+  has = true; // an alert came, so there is no need to ask first
   const a = real(await ask({ opened: true }));
   if (!a) return null;
   await clearAlert(a.last, a.last);

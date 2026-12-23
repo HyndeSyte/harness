@@ -16,7 +16,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { BoardState } from "../data";
-import { notice } from "../model";
+import { notice, type NoticeAction } from "../model";
 import { signInAddress } from "../offline";
 import type { Board } from "../snapshot";
 import { bordered, columnFor, gutterFor, useTheme } from "../theme";
@@ -29,7 +29,7 @@ export const BAR = 52;
 const UPDATING = "Updating…";
 const PULL = 64;
 
-// Opens the whole page again, so Cloudflare Access can sign him in again.
+// Opens the whole page again: Cloudflare Access can sign him in again, and a page that is out of date is replaced.
 export function reloadPage() {
   const loc = (globalThis as { location?: { href: string; replace(to: string): void } }).location;
   if (loc && typeof loc.replace === "function") loc.replace(signInAddress(loc.href));
@@ -38,6 +38,7 @@ export function reloadPage() {
 export function Screen({
   state,
   home,
+  toHome,
   barTitle,
   heading,
   sub,
@@ -48,6 +49,8 @@ export function Screen({
   state: BoardState;
   // Home's bar: the wordmark and when it was updated. Every other screen: Back, and its own title.
   home?: boolean;
+  // Back goes to Home itself, not to the page before this one.
+  toHome?: boolean;
   barTitle?: string;
   heading: (board: Board) => string;
   sub?: (board: Board) => string;
@@ -102,7 +105,7 @@ export function Screen({
             </View>
           )}
         </Animated.ScrollView>
-        <Bar home={home} title={barTitle} scrollY={scrollY} height={barH} board={board} now={now} fresh={condition === "ready"} refresh={refresh} busy={refreshing} />
+        <Bar home={home} toHome={toHome} title={barTitle} scrollY={scrollY} height={barH} board={board} now={now} fresh={condition === "ready"} refresh={refresh} busy={refreshing} />
       </View>
     </View>
   );
@@ -110,6 +113,7 @@ export function Screen({
 
 function Bar({
   home,
+  toHome,
   title,
   scrollY,
   height,
@@ -120,6 +124,7 @@ function Bar({
   busy,
 }: {
   home?: boolean;
+  toHome?: boolean;
   title?: string;
   scrollY: { value: number };
   height: number;
@@ -135,7 +140,7 @@ function Bar({
   const router = useRouter();
   const edge = useAnimatedStyle(() => ({ opacity: interpolate(scrollY.value, [20, 44], [0, 1], "clamp") }));
   const mid = useAnimatedStyle(() => ({ opacity: interpolate(scrollY.value, [24, 52], [0, 1], "clamp") }));
-  const back = () => (router.canGoBack() ? router.back() : router.replace("/"));
+  const back = () => (toHome ? router.dismissTo("/") : router.canGoBack() ? router.back() : router.replace("/"));
   const fill: ViewStyle =
     Platform.OS === "web"
       ? ({ backgroundColor: theme.barFill, backdropFilter: "saturate(1.6) blur(18px)", WebkitBackdropFilter: "saturate(1.6) blur(18px)" } as ViewStyle)
@@ -192,7 +197,8 @@ function Bar({
   );
 }
 
-function Notice({ text, action, onRetry, busy }: { text: string; action: "retry" | "signin" | null; onRetry: () => void; busy: boolean }) {
+const ACTIONS = { retry: ["Retry", "retry"], signin: ["Sign in again", "sign-in"], reload: ["Reload", "reload"] } as const;
+function Notice({ text, action, onRetry, busy }: { text: string; action: NoticeAction; onRetry: () => void; busy: boolean }) {
   const theme = useTheme();
   return (
     <View style={[styles.notice, { backgroundColor: theme.soft }]} testID="notice">
@@ -201,13 +207,13 @@ function Notice({ text, action, onRetry, busy }: { text: string; action: "retry"
       </T>
       {action ? (
         <Press
-          onPress={action === "signin" ? reloadPage : onRetry}
-          label={action === "signin" ? "Sign in again" : "Retry"}
-          testID={action === "signin" ? "sign-in" : "retry"}
+          onPress={action === "retry" ? onRetry : reloadPage}
+          label={ACTIONS[action][0]}
+          testID={ACTIONS[action][1]}
           disabled={busy}
           style={[styles.noticeBtn, { backgroundColor: theme.card, borderColor: theme.edge }]}
         >
-          <T variant="subheadStrong">{action === "signin" ? "Sign in again" : "Retry"}</T>
+          <T variant="subheadStrong">{ACTIONS[action][0]}</T>
         </Press>
       ) : null}
     </View>

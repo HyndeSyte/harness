@@ -338,6 +338,9 @@ describe("the calm notice", () => {
     expect(notice("failed", "signin", null, now)).toEqual({ text: "Your sign-in ran out.", action: "signin" });
     expect(notice("problem", "notallowed", at, now)?.action).toBeNull();
   });
+  test("a page too old for the newest update says that, and offers Reload, never a sign-in", () => {
+    expect(notice("problem", "unsupported", at, now)).toEqual({ text: "This page is out of date, so it can't read the newest update. Showing what came in at 2:02 PM.", action: "reload" });
+  });
   test("no word of the notices is an apology or an alarm", () => {
     const all = (["stale", "offline", "problem", "failed"] as const).flatMap((c) =>
       (["unreadable", "unverified", "unsupported", "signin", "notallowed", "offline"] as const).map((r) => notice(c, r, at, now)?.text ?? ""),

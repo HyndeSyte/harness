@@ -984,8 +984,8 @@ async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const reads = Math.max(7, Math.trunc(Number(request.headers.get(READS_HEADER))) || 0);
   const current = await readStored(env, reads);
   if (!current) return json(404, { error: "no snapshot yet" });
-  // Every build answers a 401 with "Sign in again", which reloads the page; Retry would not help it.
-  if (Number(versionOf(current)) > reads) return json(401, { error: "this page can't read the stored snapshot: reload it" });
+  // A page that can't read this version is sent it all the same: every build then says the newest update is one it
+  // can't read, where a 401 made each say his sign-in ran out. The store has noted it, so the next upload is one it reads.
   // The Worker's status for the app (pull request 109's follow-up, item 2): the held snapshot's time and
   // when the Worker received it, in headers beside the signed body (which may carry no other field), so
   // the app can tell its age and say when it is stale from the Worker's answer alone, whatever became of
