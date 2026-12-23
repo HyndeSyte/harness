@@ -10,7 +10,8 @@ that event, its organizer. So it is applied with no card, but only when every on
 - an event with that UID is already on his Gmail calendar, not repeating;
 - the email's From address is exactly the ORGANIZER the update names, and exactly the organizer of the event already on
   his calendar (the addresses compared whole, ignoring case; never by domain);
-- the email is authentic: Gmail's own verdict (the topmost Authentication-Results header from mx.google.com) shows
+- the email is authentic: Gmail's own verdict (its Authentication-Results header from mx.google.com, right under its
+  delivery lines and the only one naming it in this delivery's headers) shows
   dmarc=pass for the From address's domain, or dkim=pass signed by that domain or a parent of it. Both From and
   ORGANIZER are written by the sender, and Gmail lets a forged From reach the inbox when the domain doesn't enforce
   DMARC, so without this anyone could move his events;
@@ -64,8 +65,11 @@ def _address(value: str) -> str:
     return v.strip().lower()
 
 
-# How the headers Gmail itself writes above its verdict start. Any other there is not its own.
-_ABOVE = ("delivered-to", "received", "x-received", "return-path", "arc-", "x-google-", "x-gm-")
+# The headers Gmail itself writes above its verdict, by their exact names. Any other there is not its own.
+_ABOVE = frozenset(("delivered-to", "received", "x-received", "return-path", "received-spf", "arc-seal",
+                    "arc-message-signature", "arc-authentication-results", "x-google-smtp-source",
+                    "x-gm-message-state", "x-gm-gg", "x-gm-features"))
+_HOP = "received"                      # below the verdict, the first of these starts an earlier hop's lines
 _COMMENT = re.compile(r'\([^()";\\]*\)')
 _RESULT = re.compile(r"([a-z0-9-]+)=([a-z]+)")
 _LOCAL = "a-z0-9.!#$%&'*+/=?^_`{|}~-"   # an address before its @
@@ -75,6 +79,7 @@ _ADDRESS = re.compile("[" + _LOCAL + "]+@" + _DOMAIN.pattern)
 _BREAK = re.compile(rb"[\x00-\x08\x0a-\x1f\x7f]")
 ODD = "Gmail's check isn't where or how expected"
 UNPROVEN = "Gmail says it isn't proven"
+UNREAD = "its sender or headers can't be read plainly"   # counted with ODD: no way to tell who sent it
 _FROM = re.compile(r"(?:[^<>]*<([^<>\s]+)>|([^<>\s]+))")
 
 
@@ -84,17 +89,19 @@ def _flat(value) -> str:
 
 def _verdict(msg) -> str | None:
     """Gmail's own Authentication-Results value, lower case on one line, or None: the first header that isn't one of
-    Gmail's delivery lines, naming mx.google.com, with no second one naming it beside it. No other is read."""
+    Gmail's delivery lines (_ABOVE, names matched whole), naming mx.google.com. Every header after it up to the first
+    Received (an earlier hop's lines start there) is this delivery's too: another Authentication-Results naming
+    mx.google.com anywhere in it, after any other headers, makes it None. Nothing below that boundary is read."""
     items = msg.items()
     for n, (name, value) in enumerate(items):
-        if name.lower().startswith(_ABOVE):
+        if name.lower() in _ABOVE:
             continue
         if name.lower() != "authentication-results":
             return None
         for other, more in items[n + 1:]:
-            if other.lower() != "authentication-results":
+            if other.lower() == _HOP:
                 break
-            if _flat(more).startswith(AUTHSERV):
+            if other.lower() == "authentication-results" and AUTHSERV in _flat(more):
                 return None
         return _flat(value)
     return None
@@ -156,7 +163,8 @@ def _authentic(msg, addr: str) -> bool | None:
 
 def sender(raw: bytes) -> tuple[str, str, bool | None]:
     """(the From address, lower case, or "" unless the one From line is plainly `address` or `name <address>`, one
-    ordinary address; the Message-ID; whether the email is authentic for that address's domain: _authentic)."""
+    ordinary address; the Message-ID; whether the email is authentic for that address's domain: _authentic). With no
+    such address it is never True: None, so the refusal is UNREAD (refusal), counted as odd like an unreadable header."""
     msg = _read(raw)
     if msg is None:
         return "", "", None
@@ -165,8 +173,14 @@ def sender(raw: bytes) -> tuple[str, str, bool | None]:
     plain = _FROM.fullmatch(" ".join(str(lines[0]).split())) if len(lines) == 1 else None
     addr = (plain[1] or plain[2]).lower() if plain else ""
     if len(froms) != 1 or froms[0][1].lower() != addr or not _ADDRESS.fullmatch(addr):
-        addr = ""
+        return "", str(msg.get("Message-ID", "") or "").strip(), None
     return addr, str(msg.get("Message-ID", "") or "").strip(), _authentic(msg, addr)
+
+
+def unreadable(raw: bytes) -> bool:
+    """Whether an email's headers can't be read one way only (_read): its calendar parts aren't read at all then, so
+    the caller refuses it on its own path (UNREAD)."""
+    return _read(raw) is None
 
 
 def parts(raw: bytes) -> list[str]:
@@ -232,8 +246,10 @@ def _side(when) -> dict:
     return {"date": when.isoformat(), "dateTime": None, "timeZone": None}
 
 
-def _sender(inv: Invite, frm: str, authenticated: bool) -> str:
-    """Why this email can't speak for the event's organizer, or ""."""
+def refusal(inv: Invite, frm: str, authenticated: bool | None) -> str:
+    """Why this email can't speak for the event's organizer, or "". frm and authenticated: sender()'s."""
+    if not frm and authenticated is None:
+        return UNREAD
     if not frm or not inv.organizer or frm != inv.organizer:
         return "it isn't from the event's organizer"
     return "" if authenticated is True else ODD if authenticated is None else UNPROVEN
@@ -246,7 +262,7 @@ def _organizer(event: dict) -> str:
 def check(inv: Invite, frm: str, event: dict | None, authenticated: bool) -> str:
     """Why this update can't be applied, or "" when it can (see the module's list). authenticated is sender()'s third
     value."""
-    why = _sender(inv, frm, authenticated)
+    why = refusal(inv, frm, authenticated)
     if why:
         return why
     if event is None or event.get("status") == "cancelled":
@@ -320,7 +336,7 @@ def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: b
     nothing landed and nobody touched it. Otherwise what happened isn't known, so nothing is written and he is told
     what his calendar shows.
     A guest's reply changes the etag too: he is then told once of an update that could have gone."""
-    why = _sender(inv, frm, authenticated)
+    why = refusal(inv, frm, authenticated)
     if why:
         log.info("invitation update for one event not applied: %s", why)
         return "skipped", ""
