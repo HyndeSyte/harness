@@ -1,13 +1,14 @@
 // Cain 0.35.7: the card that turns a site dry run on. Root's feed asks for it on root's socket; only the owner's own tap
 // on the card for the dry run the feed is waiting on writes the feed's enabled file. Invented values only.
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CAIN_ROUTES, ROOT_ROUTES, routeAllowed, SPECIALIST_ROUTES } from "../rootfs/opt/cain/link/auth";
 import { FEED_BACK, FEED_LABEL, FEED_REPLACED, FEED_STALE, FEED_STALE_TAP } from "../rootfs/opt/cain/link/core";
 import { feedEnable } from "../rootfs/opt/cain/link/feedtap";
-import { linkRoutes, rootFetch } from "../rootfs/opt/cain/link/http";
+import { linkRoutes, ROOT_SOCK_MODE, rootFetch, serveRoot } from "../rootfs/opt/cain/link/http";
+import { ROOT_SOCK, rootSock } from "../rootfs/opt/cain/link/sock";
 import { rig, BOT, DM, OWNER } from "./link-rig";
 
 const A = "a1b2c3d4e5f60718", B = "0f1e2d3c4b5a6978", N = [212, 9, 5, 198, 3, 2];
@@ -215,6 +216,29 @@ describe("the site feed's dry run card", () => {
       expect(r.relayed).toEqual(["His site has not updated"]);
       r.relayFail.n = 1;
       expect(await relay()).toBe("false");
+    } finally { srv.stop(true); }
+  });
+  // Cain 0.35.10, point 5: the link serves root's socket through serveRoot, at the path the feed's linkRelay and linkCard post
+  // to, both worked out from the environment by sock.ts rootSock, closed to all but root; a line the feed relays through
+  // that very wiring is queued. Review round 1, point 7: the real socket, not the source text, and the path the link
+  // serves for a given environment is rootSock of it.
+  test("serveRoot binds rootFetch to root's real socket, at rootSock(env), the path and mode the feed's linkRelay calls", async () => {
+    const OPT = join(import.meta.dir, "..", "rootfs", "opt", "cain");
+    expect([ROOT_SOCK, rootSock({}), rootSock({ CAIN_LINK_SOCK: "/x/y.sock" }), ROOT_SOCK_MODE]).toEqual(["/run/cain/link.sock", "/run/cain/link.sock", "/x/y.sock", 0o600]);
+    if (process.platform === "win32") return;
+    const { r, dir } = feedRig();
+    const sock = join(dir, "run", "link.sock"), env = { CAIN_LINK_SOCK: sock };
+    mkdirSync(join(dir, "run"));
+    writeFileSync(sock, "left from an earlier start");
+    const { srv, sock: served } = serveRoot({ link: r.link, toHarness: async () => true }, 16_384, env);
+    try {
+      expect(served).toBe(rootSock(env));
+      const f = statSync(served);
+      expect([f.isSocket(), f.mode & 0o777]).toEqual([true, 0o600]);
+      const p = Bun.spawn(["bun", "-e", `import { linkRelay } from ${JSON.stringify(join(OPT, "feed", "main.ts"))}; console.log(linkRelay("His site has not updated"))`],
+        { env: { ...process.env, ...env }, stdout: "pipe" });
+      await p.exited;
+      expect([(await new Response(p.stdout).text()).trim(), r.relayed]).toEqual(["true", ["His site has not updated"]]);
     } finally { srv.stop(true); }
   });
   test("point 7: a link not running as root keeps his tap: the enabled file is its own user's, 0644", () => {

@@ -63,7 +63,7 @@
 // the link lands his Ship tap in main (merge.ts), over SSH to GitHub, whose host keys
 // are pinned (github_known_hosts). Its public half is in the log, to add on GitHub.
 import { sign as edSign } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { appendSynced, type Caller, checkRequest, RequestLog, RERUN_SAFE, sameKey, SIG_CONTEXT, SIG_HEADER, SignedOps, signResponse, writeSynced, boundedText } from "./auth";
 import { type LinkMode, linkDecides } from "../c1/contract";
 import { readReviewed } from "../reviewed";
@@ -82,7 +82,7 @@ import { loadShipKey } from "./shipkey";
 import { attestFlow, rotationNeeded } from "./rotation";
 import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "./drill";
 import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
-import { linkRoutes, rootFetch } from "./http";
+import { linkRoutes, serveRoot } from "./http";
 import { SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
 import { SITE_TALK_IN } from "./talk";
 import { readNoFollow } from "../feed/side";
@@ -484,7 +484,6 @@ setTimeout(seed, 10_000);
 // can open. A caller that proves nothing gets only /health's "ok".
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 const KEYS = process.env.CAIN_KEYS ?? "/run/cain/keys";
-const LINK_SOCK = process.env.CAIN_LINK_SOCK ?? "/run/cain/link.sock";
 function cainKey(): string { try { return readFileSync(`${KEYS}/cain.key`, "utf8").trim(); } catch { return ""; } }
 const loopback = (ip: string) => ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
 
@@ -644,11 +643,9 @@ Bun.serve({
 });
 // Root's own: the broker reads the cards and says what Cain sent, and the PC job keeper checks
 // his taps and tells him what it can't do (/reuse, /pc-notice). The folder is root's.
-try { rmSync(LINK_SOCK, { force: true }); } catch { /* none */ }
-Bun.serve({ unix: LINK_SOCK, idleTimeout: 30, maxRequestBodySize: MAX_BODY, fetch: rootFetch(routeDeps, MAX_BODY) });
-try { chmodSync(LINK_SOCK, 0o600); } catch (e) { console.log(`[cain] link: couldn't close its root socket to others: ${String(e).slice(0, 80)}`); }
+const ROOT_SOCK = serveRoot(routeDeps, MAX_BODY).sock;
 
-console.log(`[cain] link listening on ${PORT} and ${LINK_SOCK}`);
+console.log(`[cain] link listening on ${PORT} and ${ROOT_SOCK}`);
 if (stateStore.lostNow())
   link.relayLine("The link's record of cards and messages was damaged on disk (both copies) and started over, the damaged copies kept aside: buttons on cards from before now won't work, and the calendar specialist's cards from just before may need sending again (they go out as an explicit unknown, never twice). Tell Dane in one line that the Pi's storage needs a look, and keep it in PENDING until it's fixed.");
 if (requests.damagedNow)

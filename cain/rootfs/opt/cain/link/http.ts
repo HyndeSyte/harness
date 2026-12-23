@@ -2,11 +2,13 @@
 // serves exactly what main.ts serves). Since C1 the caller is decided in front of them (main.ts: the
 // specialist signs, Cain shows his own key from this machine, root uses its own unix socket), and each
 // caller may use only its own routes (auth.ts routeAllowed). The routes are described at the top of main.ts.
+import { chmodSync, rmSync } from "node:fs";
 import { since } from "../stop";
 import { boundedText, type Caller, routeAllowed } from "./auth";
 import { noteKey } from "../security/main";
 import { type Link, Refusal, SAID_MAX } from "./core";
 import type { PassAnswer } from "./ship-pass";
+import { rootSock } from "./sock";
 
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 const list = (v: unknown): string[] => (Array.isArray(v) ? v : []).map(String);
@@ -106,4 +108,15 @@ export function rootFetch(d: RouteDeps, maxBody = 16_384) {
     if (raw === null) return json({ status: "too large" }, 413);
     return routes(req, url, "root", raw);
   };
+}
+// Cain 0.35.10: root's socket as main.ts serves it, exported so a test serves exactly that: at the path root's callers
+// post to, worked out from the same environment (sock.ts rootSock), rootFetch behind it, and closed to everyone but its
+// owner (ROOT_SOCK_MODE). Review round 1, point 7: it takes the environment, never a path, and says the path it serves.
+export const ROOT_SOCK_MODE = 0o600;
+export function serveRoot(d: RouteDeps, maxBody: number, env: Record<string, string | undefined> = process.env, log = (m: string) => console.log(`[cain] link: ${m}`)) {
+  const sock = rootSock(env);
+  try { rmSync(sock, { force: true }); } catch { /* none */ }
+  const srv = Bun.serve({ unix: sock, idleTimeout: 30, maxRequestBodySize: maxBody, fetch: rootFetch(d, maxBody) });
+  try { chmodSync(sock, ROOT_SOCK_MODE); } catch (e) { log(`couldn't close its root socket to others: ${String(e).slice(0, 80)}`); }
+  return { srv, sock };
 }

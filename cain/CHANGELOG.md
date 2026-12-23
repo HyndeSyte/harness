@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.35.10
+
+- A Turn it on typed at the Pi is no longer lost when the App can't read its files for a moment: it counts once they read again, with nothing to type twice.
+- When the command at the Pi can't count for the filter run waiting, the App's log says so once, so you know to type it again.
+- A waiting file swapped for a link is removed (never the file it points to), said once in the App's log, and a Turn it on card up for it loses its button at once, the same as a tap on it would say.
+- A waiting file that stays unreadable is logged again every fifth time the App checks (it checks about once a minute, sooner when a card changes, so about every five minutes), and from the fifth check on it shows once in the feed's status, instead of waiting quietly.
+- If the waiting file can't be read when a newer filter run needs your Turn it on, an older run's card loses its button (a tap on it couldn't work) and the App's log says once that the newer run couldn't be asked for.
+- The log line about an older exporter's report comes once, and only when its rows with no line change the count.
+- The command typed at the Pi under 0.35.7 for a filter run that has not uploaded yet still counts after this update. One typed under 0.35.9 for the filter run waiting doesn't count if 0.35.9 wrote its waiting file again after you typed it: the App's log says so once, so you type it again or tap Turn it on.
+
 ## 0.35.9
 
 - Rewording a line of your list no longer pauses your site. When a row that was held back gets new words in the record, it is judged by your filter like any new row. A row still goes nowhere with the words it was held back with, also after an update of the site's code.

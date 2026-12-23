@@ -6,7 +6,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 // Room for a busy CI runner: these tests run real processes, and the image test builds beside them, so one that
 // takes 3 to 4.6 s alone can pass bun's 5 s default (one took 5.2 s). 30 seconds is room, not a wait.
 setDefaultTimeout(30_000);
-import { appendFileSync, chmodSync, cpSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, writeFileSync, lstatSync } from "node:fs";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -3009,16 +3009,242 @@ describe("0.35.7 review round 1: the stop check, only the newest filter run, the
     expect(await r.tick()).toBe("uploaded");
     expect(st(r).last.left).toBe(40);
   });
+  // Cain 0.35.10, point 6: an isolated record of one open row, so the counts are exact. The row first goes up; then its
+  // line and its cells take a private term and an unknown word together, and both exporter versions leave it out once,
+  // for the term, never for the word as well.
   test("0.35.8 round 2, point 5: the exporter counts a row once, for a private term or for a word, never both", () => {
     const FIX = join(import.meta.dir, "..", "..", "surface", "export", "fixtures"), rec = mkdtempSync(join(tmpdir(), "once-"));
-    cpSync(join(FIX, "plain"), rec, { recursive: true });
     const pol = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
-    const sf = join(rec, "state", "surface.md"), pf = join(rec, "state", "PENDING.md");
-    // A row with a private term and an unknown word, in its line (version 4) and its cells (version 3).
-    writeFileSync(sf, readFileSync(sf, "utf8").replace("| Tidy the shed |", "| Tidy the shed for Juniper zorblatqux |"));
-    writeFileSync(pf, readFileSync(pf, "utf8").replace("| Gate latch, projects/home.", "| Gate latch, projects/home. Juniper zorblatqux."));
-    const b = buildSnapshot(rec, pol), v3 = buildSnapshotV3(rec, pol, new Date(), null, undefined, { dropWords: true });
-    expect([b.leftOut.term >= 1, b.leftOut.term + b.leftOut.word <= b.snapshot.excluded_rows]).toEqual([true, true]);
-    expect([v3.leftOut.term >= 1, v3.leftOut.term + v3.leftOut.word <= v3.snapshot.excluded_rows]).toEqual([true, true]);
+    const sf = join(rec, "state", "surface.md"), pf = join(rec, "state", "PENDING.md"), me = rowIdPrint({ id: "P204", raw: "" });
+    mkdirSync(join(rec, "state"));
+    const write = (title: string, item: string) => {
+      writeFileSync(pf, `| ID | Item | Who | Next step | Waits for | Done when | Since |\n|----|------|-----|-----------|-----------|-----------|-------|\n| P204 | ${item} | Cain | Draft the layout. | | Shelves up. | 2026-12-02 |\n`);
+      writeFileSync(sf, `| Id | Area | Theme | Title | Status | Waits | Done | Move | Asked | Written |\n|----|------|-------|-------|--------|-------|------|------|-------|---------|\n| P204 | home | | ${title} | The shelf layout is drafted. | | Shelves are up. | queued | | 2026-12-01T10:00:00Z |\n`);
+    };
+    const both = () => {
+      const b = buildSnapshot(rec, pol), v3 = buildSnapshotV3(rec, pol, new Date(), null, undefined, { dropWords: true });
+      return { v4: [b.leftOut.term, b.leftOut.word, b.snapshot.excluded_rows, b.snapshot.items.length], held4: b.heldPrints, v3: [v3.leftOut.term, v3.leftOut.word, v3.snapshot.excluded_rows, v3.snapshot.threads.length] };
+    };
+    write("Tidy the shed", "Tidy the shed shelves.");
+    expect(both()).toEqual({ v4: [0, 0, 0, 1], held4: [], v3: [0, 0, 0, 1] });
+    // The intended row changed: the same row (its stable digest), now holding both triggers in its line and its cells.
+    write("Tidy the shed for Juniper zorblatqux", "Tidy the shed shelves for Juniper zorblatqux.");
+    expect([readFileSync(sf, "utf8").includes("| P204 | home | | Tidy the shed for Juniper zorblatqux |"), readFileSync(pf, "utf8").includes("| P204 | Tidy the shed shelves for Juniper zorblatqux. |")]).toEqual([true, true]);
+    expect(both()).toEqual({ v4: [1, 0, 1, 0], held4: [me], v3: [1, 0, 1, 0] });
+    // Each trigger alone holds the row too: the unknown word is one (version 3 counts it as a word), so the row above held both.
+    write("Tidy the shed for zorblatqux", "Tidy the shed shelves for zorblatqux.");
+    expect(both().v3).toEqual([0, 1, 1, 0]);
+    write("Tidy the shed for Juniper", "Tidy the shed shelves for Juniper.");
+    expect(both()).toEqual({ v4: [1, 0, 1, 0], held4: [me], v3: [1, 0, 1, 0] });
+  });
+});
+
+// Cain 0.35.10: follow-ups from the review of 0.35.9: a typed approval survives a read error, the way back by hand reads
+// the pending file as everything else here does, a pending file that is a link or stays unreadable, and the older
+// exporter's line said once.
+describe("0.35.10: the pending file, the command at the Pi, and the older exporter's line", () => {
+  const st = (r: ReturnType<typeof rig>) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+  const WAITS = "uploads are off until the owner enables the dry run";
+  const logged = async <T>(f: () => Promise<T>): Promise<{ out: T; logs: string[] }> => {
+    const logs: string[] = [], was = console.log;
+    console.log = (m: unknown) => { logs.push(String(m)); };
+    try { return { out: await f(), logs }; } finally { console.log = was; }
+  };
+  // A minute ago, and a second after: the pending file first, then his command.
+  const past = (f: string, s: number) => { const t = new Date(Date.now() - 60_000 + s * 1000); utimesSync(f, t, t); return t.getTime(); };
+  async function waiting() {
+    const r = await rotated();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    r.card.answer = "open";
+    const [g, id] = pendOf(r.e.feed);
+    return { r, g, id, pf: join(r.e.feed, "pending"), ef: join(r.e.feed, "enabled") };
+  }
+  test("point 1: an id typed at the Pi, one failed read, then a good one: bound, with no second command; pending kept its time", async () => {
+    const { r, id, pf, ef } = await waiting();
+    const t = past(pf, 0);
+    writeFileSync(ef, `${id}\n`);
+    past(ef, 1);
+    // One tick the enabled file can't be read: moved aside (its time kept), a folder in its place.
+    renameSync(ef, `${ef}.aside`);
+    mkdirSync(ef);
+    expect(await r.tick()).toBe(WAITS);
+    expect(statSync(pf).mtimeMs).toBe(t);
+    rmSync(ef, { recursive: true });
+    renameSync(`${ef}.aside`, ef);
+    expect(await r.tick()).toBe("uploaded");
+    expect(r.puts().length).toBe(1);
+  });
+  // Review round 1, point 3: byHand called directly, so the feed's own ask (askCard) never rewrites the pending file under it.
+  const direct = (r: ReturnType<typeof rig>) => { const f = makeFeed(r.e); f.load(); return f; };
+  const CANT = (id: string, why: string) => `[surface] the dry run ${id} written at the Pi can't be bound (${why}): type the command again for the run waiting`;
+  test("point 2: the command binds only to a pending file that is exactly a token and an id; one it can't bind is logged once, and typed again it binds", async () => {
+    const { r, g, id, pf, ef } = await waiting();
+    expect([Main.pendingPair(Buffer.from(`${g} ${id} 0\n`)), Main.pendingPair(Buffer.from(`${g} ${id}\n`))]).toEqual([null, [g, id]]);
+    writeFileSync(pf, `${g} ${id} 0\n`);
+    past(pf, 0);
+    writeFileSync(ef, `${id}\n`);
+    past(ef, 1);
+    const f = direct(r);
+    const { logs } = await logged(async () => { for (let i = 0; i < 3; i++) f.byHand(); });
+    expect([readFileSync(ef, "utf8"), readFileSync(pf, "utf8")]).toEqual([`${id}\n`, `${g} ${id} 0\n`]);
+    expect(logs).toEqual([CANT(id, "the pending file isn't a run's token and its id")]);
+    // A well-formed pending file naming another run: logged once, with the run waiting.
+    const other = "0123456789abcdef";
+    writeFileSync(pf, `${g} ${other}\n`);
+    past(pf, 0);
+    writeFileSync(ef, `${id}\n`);
+    past(ef, 2);
+    const b = await logged(async () => { for (let i = 0; i < 3; i++) f.byHand(); });
+    expect([readFileSync(ef, "utf8"), b.logs]).toEqual([`${id}\n`, [CANT(id, `the run waiting is ${other}`)]]);
+    // The approval in force at the last upload (an id alone from before 0.35.8) is no such id: nothing logged.
+    f.state().last = { ...(f.state().last ?? {}), enabled: id } as never;
+    writeFileSync(ef, `${id}\n`);
+    past(ef, 3);
+    expect((await logged(async () => { for (let i = 0; i < 3; i++) f.byHand(); })).logs).toEqual([]);
+    // Typed again after a pending file naming this run, through the feed's ticks: bound, and it uploads.
+    writeFileSync(pf, `${g} ${id}\n`);
+    past(pf, 0);
+    writeFileSync(ef, `${id}\n`);
+    expect(await r.tick()).toBe("uploaded");
+    expect(readFileSync(ef, "utf8")).toBe(`${id} ${g}\n`);
+  });
+  // Review round 1, point 6: the two states an update can find a command typed at the Pi in, seeded as they were left.
+  test("round 1, point 6: typed under 0.35.7 (no token, pending the id alone) it counts with nothing logged; typed under 0.35.9 before pending was written again, it is logged once to type again", async () => {
+    {
+      const { r, id, pf, ef } = await waiting();
+      // As 0.35.7 left it: pending named the run by its id alone, its run had no token, the command wrote the id after it.
+      writeFileSync(pf, `${id}\n`);
+      past(pf, 0);
+      const s = st(r);
+      delete s.dry[id].g;
+      writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(s));
+      writeFileSync(ef, `${id}\n`);
+      past(ef, 1);
+      const { logs } = await logged(async () => { expect(await r.tick()).toBe("uploaded"); });
+      expect([r.puts().length, logs.filter((l) => l.includes("can't be bound"))]).toEqual([1, []]);
+    }
+    {
+      const { r, g, id, pf, ef } = await waiting();
+      // As 0.35.9 left it: the id typed, then 0.35.9 wrote pending (the same token and id) again at its next tick.
+      writeFileSync(ef, `${id}\n`);
+      past(ef, 0);
+      writeFileSync(pf, `${g} ${id}\n`);
+      past(pf, 1);
+      const { logs } = await logged(async () => { for (let i = 0; i < 3; i++) expect(await r.tick()).toBe(WAITS); });
+      expect([readFileSync(ef, "utf8"), r.puts().length]).toEqual([`${id}\n`, 0]);
+      expect(logs.filter((l) => l.includes("can't be bound"))).toEqual([CANT(id, "it was written before the run waiting was asked for")]);
+    }
+  });
+  test("round 1, point 2: with no run waiting, a pending file that is a link is removed (never what it points to), logged once, no card retired", async () => {
+    if (process.platform === "win32") return;
+    const r = await enabled();
+    const pf = join(r.e.feed, "pending"), elsewhere = join(r.R, "elsewhere");
+    const isLink = () => { try { return lstatSync(pf).isSymbolicLink(); } catch { return false; } };
+    writeFileSync(elsewhere, "kept\n");
+    symlinkSync(elsewhere, pf);
+    const asked = r.card.asked.length;
+    const { logs } = await logged(async () => {
+      await r.tick();
+      expect([isLink(), existsSync(pf), readFileSync(elsewhere, "utf8")]).toEqual([false, false, "kept\n"]);
+      for (let i = 0; i < 3; i++) await r.tick();
+    });
+    expect(logs.filter((l) => l.includes("the pending file was a link")).length).toBe(1);
+    expect(r.card.asked.slice(asked).filter((x: any) => x.retire)).toEqual([]);
+  });
+  test("round 1, point 4: an unreadable pending file while a newer run waits: not rewritten, no new card, the older card retired, logged once", async () => {
+    const { r, g, id, pf } = await waiting();
+    // The card up is an older run's (its tap can't work for this one).
+    const s = st(r), older = "fe".repeat(8);
+    expect(older).not.toBe(g);
+    s.card = older;
+    writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(s));
+    rmSync(pf);
+    mkdirSync(pf);
+    const asked = r.card.asked.length;
+    const { logs } = await logged(async () => { for (let i = 0; i < 3; i++) expect(await r.tick()).toBe(WAITS); });
+    const now = r.card.asked.slice(asked) as any[];
+    expect([statSync(pf).isDirectory(), readdirSync(pf)]).toEqual([true, []]);
+    expect([now.filter((x) => "id" in x), now.filter((x) => x.retire)]).toEqual([[], [{ retire: "replaced" }]]);
+    expect(st(r).card).toBeUndefined();
+    expect(logs.filter((l) => l.includes("couldn't be asked for"))).toEqual([`[surface] the dry run ${id} couldn't be asked for: the pending file can't be read; an older card comes off`]);
+  });
+  test("round 1, point 1: the count saved falls back to the check's counts, and an older report with no rows lacking a line logs nothing", async () => {
+    const r = await rotated(), f = direct(r);
+    const X: C.Counts = { rowsIn: 10, term: 1, word: 1, other: 0, up: 8, vocab: 0, allow: 0 };
+    const ALL = "unattended: 10 in, 1 term, 1 word, 0 other, 8 up, 0 by the vocabulary, 0 by the allow list.";
+    const OLD = "the exporter's report gives no digests of its rows with no line";
+    const { logs } = await logged(async () => {
+      // A noLine list, and counts lineRows can't split: the check's counts stored.
+      expect(f.saved({ counts: X, err: "no counts line here", rows: { noLine: ["ab".repeat(8)] } })).toBe(X);
+      // An older report (no noLine list) with no rows lacking a line: its counts, unchanged, said nothing.
+      expect(f.saved({ counts: X, err: ALL, rows: {} })).toEqual(X);
+      expect(f.saved({ counts: X, err: ALL, rows: null })).toEqual(X);
+      // Through the feed's ticks: an older exporter's report, no rows with no line, dry run and upload.
+      r.ctl({ noLine: null });
+      expect(await r.tick()).toBe("dry run sent");
+      writeFileSync(join(r.e.feed, "enabled"), r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2] + "\n");
+      expect(await r.tick()).toBe("uploaded");
+    });
+    expect([logs.filter((l) => l.includes(OLD)), f.state().oldExp, st(r).oldExp]).toEqual([[], undefined, undefined]);
+  });
+  test("point 3: a pending file that is a link is stale, as the link takes it: it goes, and the card comes off", async () => {
+    if (process.platform === "win32") return;
+    const { r, g, id, pf } = await waiting();
+    const elsewhere = join(r.R, "elsewhere");
+    writeFileSync(elsewhere, `${g} ${id}\n`);
+    rmSync(pf);
+    symlinkSync(elsewhere, pf);
+    const { logs } = await logged(() => r.tick());
+    expect(r.card.asked).toContainEqual({ retire: "replaced" });
+    expect(logs.filter((l) => l.includes("the pending file was a link")).length).toBe(1);
+    // The run still waits: root writes its own pending file again, a plain one, and the link's tap reads it.
+    expect([statSync(pf).isFile(), readFileSync(elsewhere, "utf8")]).toEqual([true, `${g} ${id}\n`]);
+    expect(feedEnable(r.e.feed, g, ME).ok).toBe(true);
+  });
+  test("point 3: a pending file that stays unreadable is logged again and said in the status, never held quietly", async () => {
+    expect(C.PEND_RELOG).toBe(5);
+    const { r, g, pf } = await waiting();
+    rmSync(pf);
+    mkdirSync(pf);
+    const { logs } = await logged(async () => {
+      for (let i = 0; i < 10; i++) expect(await r.tick()).toBe(WAITS);
+    });
+    expect(logs.filter((l) => l.includes("pending file couldn't be read") || l.includes("pending file still can't be read")).length).toBe(3);
+    expect(logs.filter((l) => l.includes("still can't be read after 10 ticks")).length).toBe(1);
+    expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain("the pending file can't be read (not a regular file) for 10 ticks");
+    // Review round 1, point 5: said once in the tick's status (said is reset each tick), never once per pass.
+    expect(readFileSync(join(r.e.feed, "status.txt"), "utf8").split("the pending file can't be read").length - 1).toBe(1);
+    expect([st(r).card, r.card.asked.some((x: any) => x.retire)]).toEqual([g, false]);
+    rmSync(pf, { recursive: true });
+    expect(await r.tick()).toBe(WAITS);
+    expect(st(r).pendErr).toBeUndefined();
+  });
+  test("point 4: an older exporter's report is said once, however many uploads; a report with the digests resets it", async () => {
+    const pendingOf = (n: number, note = "") => "| ID | Item | Who | Next step | Waits for | Done when | Since |\n|--|--|--|--|--|--|--|\n"
+      + Array.from({ length: n }, (_, i) => `| P${i + 1} | thing${note} | Cain | next | | done | 2026-12-01 |\n`).join("");
+    const pr = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => rowIdPrint({ id: `P${from + i}`, raw: "" }));
+    const OLD = "the exporter's report gives no digests of its rows with no line";
+    const logs: string[] = [], was = console.log;
+    console.log = (m: unknown) => { logs.push(String(m)); };
+    try {
+      const r = await rotated();
+      r.ctl({ counts: [80, 5, 0, 30, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 30, noLine: null });
+      r.commit("state/PENDING.md", pendingOf(80));
+      expect(await r.tick()).toBe("dry run sent");
+      writeFileSync(join(r.e.feed, "enabled"), r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2] + "\n");
+      expect(await r.tick()).toBe("uploaded");
+      for (const n of [85, 86]) {
+        r.ctl({ counts: [n, 5, 0, n - 50, 45], held: pr(1, 5), up: pr(6, 50), unwritten: n - 50, noLine: null });
+        r.commit("state/PENDING.md", pendingOf(n));
+        expect(await r.tick()).toBe("uploaded");
+      }
+      expect([logs.filter((l) => l.includes(OLD)).length, st(r).oldExp]).toEqual([1, true]);
+      r.ctl({ counts: [87, 5, 0, 37, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 37, noLine: pr(51, 87) });
+      r.commit("state/PENDING.md", pendingOf(87));
+      expect(await r.tick()).toBe("uploaded");
+      expect(st(r).oldExp).toBeUndefined();
+    } finally { console.log = was; }
+    expect(logs.filter((l) => l.includes(OLD)).length).toBe(1);
   });
 });
