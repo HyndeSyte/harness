@@ -86,22 +86,21 @@ export default function Roadmap() {
 }
 
 // A part of a list, closed to its name and how many until tapped.
-function Fold({ one: [now, setNow], id, name, count, what, children }: { one: [string, (id: string) => void]; id: string; name: string; count: number; what: string; children: ReactNode }) {
+function Fold({ one: [at, to], id, name, count, what, children }: { one: [string, (id: string) => void]; id: string; name: string; count: number; what: string; children: ReactNode }) {
   const theme = useTheme();
-  const open = now === id;
+  const open = at === id;
   const insets = useSafeAreaInsets();
   const ref = useRef<HostInstance>(null);
-  // One above it may have closed as it opened, which would carry its name off the top. Clear of the bars, as Read is.
+  // One closing above it could carry its name off the top. Kept clear of the bars, as Listen's cards are.
   useLayoutEffect(() => {
     const el: unknown = ref.current;
     if (!open || Platform.OS !== "web" || !(el instanceof HTMLElement)) return;
-    el.style.scrollMarginTop = `${insets.top + BAR + SPACE.sm}px`;
-    el.style.scrollMarginBottom = `${insets.bottom + 110}px`;
+    el.style.scrollMargin = `${insets.top + BAR + SPACE.sm}px 0 ${insets.bottom + 110}px`;
     el.scrollIntoView?.({ block: "nearest" });
   }, [open]);
   return (
     <View style={parts.list}>
-      <Press pressRef={ref} onPress={() => setNow(open ? "" : id)} expanded={open} label={`${name}, ${count} ${what}`} testID={`fold-${id}`} style={[parts.row, surface(theme, true)]}>
+      <Press pressRef={ref} onPress={() => to(open ? "" : id)} expanded={open} label={`${name}, ${count} ${what}`} testID={`fold-${id}`} style={[parts.row, surface(theme, true)]}>
         <T variant="lede" style={{ flex: 1 }}>
           {name}
         </T>

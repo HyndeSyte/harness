@@ -103,13 +103,13 @@ test("a long Next shows its first eight and folds the rest, counted, so Later st
 test("one fold is open at a time, and the one he opened is kept in view once those above it have closed, clear of the bars", () => {
   const into: unknown[] = [];
   const open = () => screen.getAllByTestId(/^fold-/).filter((n) => n.getAttribute("aria-expanded") === "true").map((n) => n.getAttribute("data-testid"));
-  HTMLElement.prototype.scrollIntoView = function (this: HTMLElement, how) { into.push([this.getAttribute("data-testid"), how, open(), rows().length, this.style.scrollMarginTop, this.style.scrollMarginBottom]); };
+  HTMLElement.prototype.scrollIntoView = function (this: HTMLElement, how) { into.push([this.getAttribute("data-testid"), how, open(), rows().length, this.style.scrollMargin]); };
   const next = Array.from({ length: 11 }, (_, n) => item(`N${n}`, "queued", 40 - n, 5));
   show(<Roadmap />, board([...next, item("L1", "parked", 9, 5, { area: "farm" }), item("L2", "parked", 9, 5, { area: "home" })]));
   expect([open(), into]).toEqual([[], []]);
   for (const [id, n] of [["fold-next", 11], ["fold-home", 9], ["fold-farm", 9], ["fold-next", 11]] as const) {
     fireEvent.click(screen.getByTestId(id));
-    expect(into.pop()).toEqual([id, { block: "nearest" }, [id], n, "60px", "110px"]);
+    expect(into.pop()).toEqual([id, { block: "nearest" }, [id], n, "60px 0 110px"]);
   }
   fireEvent.click(screen.getByTestId("fold-next"));
   expect([open(), into]).toEqual([[], []]); // closing one moves nothing

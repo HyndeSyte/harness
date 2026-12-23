@@ -15,6 +15,8 @@ globalThis.ResizeObserver ??= class {
 const now = new Date("2026-12-03T14:02:00.000Z");
 const mockState: BoardState = { board: toBoard(makeFixture(now)), condition: "ready", reason: null, refreshing: false, now, refresh: async () => {} };
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
+// The package itself is one function that Jest can't load as it ships; this is all that it does.
+jest.mock("standard-navigation", () => ({ createStandardNavigator: (NavigatorContent: unknown) => ({ type: "standard", version: 1, NavigatorContent }) }));
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
