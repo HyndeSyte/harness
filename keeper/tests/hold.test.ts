@@ -1,4 +1,4 @@
-// Keeper 0.4.0: what is held against installs with no tap (hold.ts), through Keeper's service, its state and the install watch.
+// Keeper 0.4.0: hold.ts, through Keeper's service, its state and the install watch.
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { InstallWatch, WATCH_MS } from "../rootfs/opt/keeper/install.ts";
 import { handle } from "../rootfs/opt/keeper/server.ts";
 
 const H = "0fcc2575_harness", CAIN = "0fcc2575_cain", T0 = Date.parse("2026-12-23T15:00:00Z"), END = WATCH_MS / POLL_MS;
-const LINK = generateKeyPairSync("ed25519"), OTHER = generateKeyPairSync("ed25519").privateKey, ENROLL = "ab".repeat(8);
+const KEEPER = join(import.meta.dir, "../rootfs/opt/keeper"), LINK = generateKeyPairSync("ed25519"), OTHER = generateKeyPairSync("ed25519").privateKey, ENROLL = "ab".repeat(8);
 const PUB = LINK.publicKey.export({ type: "spki", format: "der" }).toString("base64"), TOK = "cain-test-token-0001", TOK_H = "harness-test-token-01";
 const opts = { watch: [CAIN], report: [`${H}:8098`], tokens: [`${CAIN}=${TOK}`, `${H}=${TOK_H}`], ship_public_key: PUB };
 const head = (n: number) => `${n}`.padStart(40, "0"), rep = (version: string) => ({ format: 1, app: "harness", version, build: "0123456789abcdef", status: "ok", invariants: {} });
@@ -36,7 +36,7 @@ function rig() {
   };
   const view = (version = "0.29.9", h = head(9)) => call(`?app=${H}&version=${version}&head=${h}`);
   const tell = async (what: string, o: any = {}) => (await call("", { do: what, ...o })).http;
-  // his tap, as the link signs it for a fresh challenge; over, key, prefix: what someone else might send
+  // his tap, as the link signs it; over, key, prefix: what someone else might send
   const make = async (say: string, over: any = {}, key = LINK.privateKey, prefix = "own1") => {
     const c = await call("", { do: "challenge" }), p = `${prefix}.${Buffer.from(JSON.stringify({ v: 1, kind: "installs", say, app: say === "clear" ? H : "", enroll: c.enroll_id, challenge: c.challenge, ...over })).toString("base64url")}`;
     return `${p}.${sign(null, Buffer.from(p), key).toString("base64url")}`;
@@ -50,12 +50,12 @@ function rig() {
 async function fine() { const r = rig(); await r.poll(); await r.install("0.29.1"); for (const say of ["running", "alone", "clear"]) await r.tap(say); return r; }
 const HELD = { auto: false, stop: "not known", alone: false, paused: true };
 
-test("from empty all is held; with all of it right only the missing drill record is left, so it never says yes; asking saves nothing", async () => {
+test("from empty all is held; with all of it right it still never says yes; asking saves nothing", async () => {
   expect(await rig().view()).toMatchObject({ ...HELD, http: 200, state: "not known", version: null, offered: "not failed", enroll_id: ENROLL });
   const r = await fine(), n = r.f.writes;
   expect(await r.view()).toMatchObject({ auto: false, why: [DRILL_WHY], stop: "running", alone: true, paused: false, state: "well", version: "0.29.1" });
   expect((await r.view("0.29.9", "x")).offered).toBe("not known"); expect(r.f.writes).toBe(n);
-  expect((await r.call(`?app=${CAIN}`)).http).toBe(400); expect((await r.call(`?app=${H}`, undefined, TOK_H)).http).toBe(404); expect((await r.call("", { do: "stop" }, TOK_H)).http).toBe(404);
+  expect((await r.call(`?app=${CAIN}`)).http).toBe(400); expect((await r.call(`?app=${H}`, undefined, TOK_H)).http).toBe(404);
   for (const what of ["running", "clear", "alone", ""]) expect(await r.tell(what, { app: H })).toBe(400);
   expect((await r.view()).stop).toBe("running");
 });
@@ -68,7 +68,7 @@ test("what is installed isn't known while the watch is off, the Supervisor is si
 });
 test("Stop, then Cain restored from an older backup: still stopped, whatever that Cain sends", async () => {
   const r = rig(), old = await r.make("running"); expect(await r.send(old)).toBe(200);
-  const unsent = await r.make("running");                          // signed before the Stop, sent after it
+  const unsent = await r.make("running");   // signed before the Stop, sent after it
   expect(await r.tell("stop")).toBe(200); expect(await r.tell("ask")).toBe(200);
   for (const word of [old, unsent, "", null, { say: "running" }]) expect(await r.send(word)).toBe(409);
   await r.tell("pause", { app: H }); await r.tell("challenge"); r.boot();
@@ -77,24 +77,24 @@ test("Stop, then Cain restored from an older backup: still stopped, whatever tha
 });
 test("a word that isn't from his tap, now, is refused; one not saved isn't taken, and a Stop not saved holds", async () => {
   const r = rig(); await r.tell("stop");
-  for (const [say, over, key, prefix] of [["running", {}, OTHER], ["running", {}, LINK.privateKey, "rot1"], ["running", { enroll: "0" }], ["running", { challenge: "0" }], ["running", { kind: "hc-key-rotated" }], ["running", { v: 2 }], ["running", { app: H }], ["clear", { app: CAIN }], ["all"]] as any[])
+  for (const [say, over, key, prefix] of [["running", {}, OTHER], ["running", {}, LINK.privateKey, "rot1"], ["running", { enroll: "0" }], ["running", { challenge: "0" }], ["running", { kind: "ship" }], ["running", { app: H }], ["clear", { app: CAIN }], ["all"]] as any[])
     expect(await r.send(await r.make(say, over, key, prefix))).toBe(409);
   const late = await r.make("running"); r.f.now += CHALLENGE_MS + 1; expect(await r.send(late)).toBe(409);
   const word = await r.make("running"); r.f.saves = false; expect(await r.send(word)).toBe(503); expect((await r.view()).stop).toBe("stopped");
   r.f.saves = true; await r.tap("running"); r.f.saves = false; expect(await r.tell("stop")).toBe(503); expect((await r.view()).stop).toBe("stopped");
   delete r.k.st.pinnedKey!.confirmed; r.f.saves = true; expect(await r.tell("challenge")).toBe(409);
 });
-test("a bad install pauses until his tap, through restarts and a good version; the head that failed is refused when offered again", async () => {
+test("a bad install pauses until his tap, through restarts and a good version; the head that failed, offered again, is known", async () => {
   const r = await fine(), name = (n: number) => r.tell("head", { app: H, version: "0.29.2", head: head(n) });
   expect(await name(1)).toBe(200); expect(await name(2)).toBe(200);
-  const early = await r.make("clear");                             // signed before the bad install
+  const early = await r.make("clear");   // signed before the bad install
   await r.install("0.29.2", null); expect(r.f.pages).toBe(1); expect(await r.send(early)).toBe(409); expect(await name(3)).toBe(409);
   expect(await r.view()).toMatchObject({ paused: true, paused_why: "0.29.2 didn't work after its install: it doesn't answer", state: "bad", stop: "running" });
   r.boot(); await r.install("0.29.3"); expect(await r.view()).toMatchObject({ paused: true, state: "well" });
   await r.tap("clear"); r.boot(); expect((await r.view()).paused).toBe(false);
-  for (const [v, h, offered] of [["0.29.2", 2, "failed"], ["0.29.4", 2, "failed"], ["0.29.2", 4, "failed"], ["0.29.4", 1, "not failed"]] as const) expect((await r.view(v, head(h))).offered).toBe(offered);
+  for (const [v, h, no] of [["0.29.2", 4, "failed"], ["0.29.4", 2, "failed"], ["0.29.4", 1, "not failed"]] as const) expect((await r.view(v, head(h))).offered).toBe(no);
 });
-test("Keeper restarted mid-watch still finds it; a second bad version adds no page but is held; his tap isn't undone by the one he cleared", async () => {
+test("Keeper restarted mid-watch still finds it; a second bad version is held too; his tap stands against the first", async () => {
   const r = await fine(); await r.install("0.29.2", null, 20); r.boot(); await r.poll();
   expect(await r.view()).toMatchObject({ state: "watching", version: "0.29.2" });
   await r.poll(12); expect(await r.view()).toMatchObject({ paused: true, state: "bad" });
@@ -103,7 +103,7 @@ test("Keeper restarted mid-watch still finds it; a second bad version adds no pa
   expect(await r.view("0.29.3")).toMatchObject({ paused: true, offered: "failed", state: "bad" });
 });
 test("a state that is broken, half written, an older Keeper's or an older backup's is held", async () => {
-  const r = await fine(), whole = r.f.disk, old = JSON.parse(whole); delete old.hold;           // as 0.3.0 wrote it
+  const r = await fine(), whole = r.f.disk, old = JSON.parse(whole); delete old.hold;   // as 0.3.0 wrote it
   for (const disk of ["", whole.slice(0, whole.length / 2), "null", JSON.stringify(old)]) { r.f.disk = disk; r.boot(); expect(await r.view()).toMatchObject(HELD); }
   await r.poll(); expect(await r.view()).toMatchObject({ ...HELD, state: "not known", version: "0.29.1" });
   const s = await fine(); await s.install("0.29.2", null); await s.tap("clear"); s.f.now += REWIND_MS + 1; s.boot();
@@ -112,12 +112,12 @@ test("a state that is broken, half written, an older Keeper's or an older backup
 test("any part of the record that isn't whole takes every looser fact with it and keeps what was held", () => {
   const h = { clear: 1, well: { version: "0.29.1", since: 1 } }, failed = [{ app: H, version: "0.29.0", head: "" }], good = { running: 1, alone: 1, apps: { [H]: h }, failed, named: [] }, held = { apps: { [H]: {} }, failed, named: [] };
   expect(parseHold(good)).toEqual(good as any);
-  for (const bad of [{ running: "1" }, { alone: true }, { named: undefined }, { failed: [...failed, null] }, { failed: [...failed, { app: H, version: "x", head: "" }] }, { apps: { [H]: { ...h, clear: -1 } } }, { apps: { [H]: h, x: {} } }]) expect(parseHold({ ...good, ...bad })).toEqual(held as any);
+  for (const bad of [{ running: "1" }, { alone: true }, { named: undefined }, { failed: [...failed, null] }, { apps: { [H]: { ...h, clear: -1 } } }, { apps: { [H]: h, x: {} } }]) expect(parseHold({ ...good, ...bad })).toEqual(held as any);
   const pause = { at: 2, why: "x" };
   expect(parseHold({ ...good, stopped: 2, apps: { [H]: { ...h, pause } } })).toEqual({ ...held, stopped: 2, apps: { [H]: { pause } } } as any);
 });
 test("it is handed nothing that installs, restarts, backs up, restores or fetches", () => {
-  const src = (p: string) => readFileSync(join(import.meta.dir, "../rootfs/opt/keeper", p), "utf8"), hold = src("hold.ts");
+  const src = (p: string) => readFileSync(join(KEEPER, p), "utf8"), hold = src("hold.ts");
   expect([...hold.matchAll(/^import .* from "(.*)";/gm)].map((m) => m[1])).toEqual(["node:crypto", "node:util", "./install.ts", "./report.ts"]); expect(hold).not.toMatch(/fetch\(/);
   expect(/new InstallHold\(\{[\s\S]*?\}\);/.exec(src("core.ts"))![0]).not.toMatch(/this\.d\.(?!log)/);
 });

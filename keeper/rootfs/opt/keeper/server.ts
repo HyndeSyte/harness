@@ -21,8 +21,7 @@
 //   GET  /last      the last owner line about the caller's App
 //   GET  /rotation  (0.1.9) Cain's App only: whether the old Healthchecks key's rotation needs the owner's tap, and its id
 //   POST /rotation/attest  (0.1.9) Cain's link only: {attestation}, the owner's tap signed by the link's Ship key
-//   GET  /installs  (0.4.0) ?app=&version=&head=, Cain's App only: what is held against installs with no tap (hold.ts); read only
-//   POST /installs  (0.4.0) Cain's App only: {do: stop|ask|pause|head|challenge}, or {do: "word", word}, the owner's signed tap
+//   GET, POST /installs  (0.4.0) Cain's App only: what is held against installs with no tap (hold.ts view, read only, and tell)
 // Every request carries an App's own token (Authorization: Bearer <token>, the keeper's option tokens maps App
 // slug to token). Anything else is refused and logged.
 //
