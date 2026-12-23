@@ -1122,7 +1122,8 @@ last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
   sent to that device, when, and the site's address, which the standard asks for as the sender's contact.
 - **A tap** opens `/question`: the question alone, from a fresh view. Already answered, it is Home, saying so.
   With no signal to check with, it is everything that needs him. A page already open is asked to go there, so
-  nothing typed in it is lost; one that doesn't answer in two seconds is sent there, or a new one opens.
+  nothing typed in it is lost; one that doesn't answer in two seconds is sent there, or a new one opens. One that holds
+  words he hasn't sent is never sent elsewhere (`app/src/unsent.ts`): it opens the question itself once it hears.
 - **An alert still showing goes** once he has seen, opened or answered on that device everything it was about.
 - **What is stored:** at most 10 push addresses, each with its device's name, and the ids of the questions seen, in the same Durable Object,
   never in a snapshot, an answer or a log. A 404 or 410 from the push service drops that device, and its name is given as

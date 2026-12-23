@@ -62,6 +62,7 @@ const caches = {
 let pages = "https://surface.example.com/roadmap";
 let controlled = true;
 // What that page does with a tapped alert: whether it answers, and whether this worker may bring it up or move it.
+let locks: { name: string; clientId: string }[] | null = [];
 let page: { answers: boolean; focus: () => Promise<void>; navigate?: () => Promise<void> } = { answers: true, focus: async () => {}, navigate: async () => {} };
 // One worker, as a browser runs dist/sw.js.
 function workerOf(dist: string) {
@@ -69,13 +70,14 @@ function workerOf(dist: string) {
   const told: unknown[] = [];
   const self = {
     location: { origin: ORIGIN },
+    navigator: { locks: { query: async () => (locks ? { held: locks } : Promise.reject(new Error("no locks"))) } },
     skipWaiting() {},
     addEventListener: (k: string, f: (e: unknown) => void) => void (on[k] = f),
     clients: {
       claim: async () => {},
       // The page open, when there is one: a worker is told of one it doesn't control only when it asks.
       matchAll: async (o: { includeUncontrolled?: boolean }) =>
-        pages && (controlled || o.includeUncontrolled) ? [{ url: pages, postMessage: (m: unknown, [port]: MessagePort[] = []) => (told.push(m), page.answers && port?.postMessage(true)), focus: async () => (told.push("focus"), page.focus()), ...(page.navigate && { navigate: async (to: string) => (told.push(`navigate ${to}`), page.navigate?.()) }) }] : [],
+        pages && (controlled || o.includeUncontrolled) ? [{ id: "open", url: pages, postMessage: (m: unknown, [port]: MessagePort[] = []) => (told.push(m), page.answers && port?.postMessage(true)), focus: async () => (told.push("focus"), page.focus()), ...(page.navigate && { navigate: async (to: string) => (told.push(`navigate ${to}`), page.navigate?.()) }) }] : [],
       openWindow: async (to: string) => void told.push(to),
     },
     registration: {
@@ -306,6 +308,13 @@ describe("the service worker", () => {
     page.answers = false;
     await tap();
     expect(w.told.splice(0)).toEqual(["closed", { question: true }, "focus", "navigate /question"]);
+    // Never one that holds words he hasn't sent, nor one that can't be asked about.
+    for (const [held, then] of [[[{ name: "unsent", clientId: "open" }], []], [[{ name: "unsent", clientId: "another" }], ["navigate /question"]], [null, ["/question"]]] as const) {
+      locks = held && [...held];
+      await tap();
+      expect(w.told.splice(0)).toEqual(["closed", { question: true }, "focus", ...then]);
+    }
+    locks = [];
     // Nor can a browser that has no way to send a page elsewhere.
     delete page.navigate;
     await tap();

@@ -128,9 +128,13 @@ async function toQuestion() {
   const taken = new Promise((done) => (port1.onmessage = () => done(true)));
   page.postMessage({ question: true }, [port2]);
   await page.focus().catch(() => {});
-  // A page that is still loading, or stuck, doesn't answer: it is sent there, or a new one opens when it can't be (a
-  // browser may have no navigate at all).
-  if (!(await within(STUCK_MS, taken))) await Promise.resolve().then(() => page.navigate("/question")).catch(() => self.clients.openWindow("/question"));
+  if (await within(STUCK_MS, taken)) return;
+  // It is still loading, or stuck. One holding words he hasn't sent (src/unsent.ts) is left as it is: it opens the
+  // question itself once it hears. Any other is sent there, or a new one opens when it can't be, or can't be asked about
+  // (a browser may have no navigate or no locks at all).
+  const locks = await within(STUCK_MS, Promise.resolve().then(() => self.navigator.locks.query()).catch(() => null));
+  if (locks?.held.some((l) => l.name === "unsent" && l.clientId === page.id)) return;
+  await Promise.resolve().then(() => (locks ? page.navigate("/question") : Promise.reject())).catch(() => self.clients.openWindow("/question"));
 }
 // The page asks before it turns alerts on: the off switch and a worker from before alerts don't answer.
 self.addEventListener("message", (e) => {
