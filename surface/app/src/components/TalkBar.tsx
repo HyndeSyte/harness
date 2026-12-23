@@ -26,7 +26,7 @@ export function TalkBar() {
       aria-label="Talk to Cain"
       style={[styles.wrap, fade, { left: side, right: side, paddingBottom: 12 + insets.bottom, paddingLeft: Math.max(14, insets.left), paddingRight: Math.max(14, insets.right) }]}
     >
-      <Press onPress={() => openTalk(null)} label="Talk to Cain" hint="Opens a message to Cain" testID="talk-bar" containerStyle={{ borderRadius: 24 }} style={[styles.pill, elevate(theme, 2)]}>
+      <Press onPress={() => openTalk(null)} label="Talk to Cain" hint="Opens a message to Cain" testID="talk-bar" containerStyle={{ borderRadius: 24 }} style={[styles.pill, elevate(theme, 2), { borderColor: theme.edge }]}>
         <T variant="callout" color={theme.muted} style={{ flex: 1 }}>
           Talk to Cain
         </T>
