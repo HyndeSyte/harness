@@ -167,7 +167,7 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
         maxFontSizeMultiplier={1.4}
         style={[
           styles.input,
-          { color: theme.ink, backgroundColor: theme.raised, borderColor: theme.lineRaised, fontSize: 17 * (Platform.OS === "web" ? scale : 1) },
+          { color: theme.ink, backgroundColor: theme.raised, borderColor: theme.edge, fontSize: 17 * (Platform.OS === "web" ? scale : 1) },
         ]}
       />
       {mode !== "copy" && problem === "long" ? (
