@@ -74,6 +74,14 @@ branch is up to date with `main` and these checks passed on it:
     once); `.github/workflows/secrets-main.yml` (job `main-history`, not required) runs the same
     pinned, hash-checked scan over `main`'s whole history on each push to `main`, or by hand.
 
+A push to a pull request ends the `tests` and `surface` runs of the commit it replaces, and no
+other run: never one of the newer commit, of `main`, the weekly run or a manual run. A base
+change makes GitHub start a second run of the same commit; the two wait for each other when the
+base branch is the same, and neither is ended, since a cancelled `pcjobs-windows` refuses that head
+for good (below). So never cancel a run of a pull request's current head by hand. The `pr` check
+runs again for each edit and is left alone. Editing the title or text starts only the `pr` check;
+marking ready starts nothing.
+
 `pcjobs-windows` is not a required check in the rulesets (making it one needs the
 repository's rulesets, which take admin rights no session has). The link enforces it
 instead: when the head's `tests.yml` names it, or a run of it exists on the head, a Ship

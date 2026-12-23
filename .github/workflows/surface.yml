@@ -14,12 +14,24 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A run sits in a group named for its own commit; only a push that replaces that commit ends it (the
+# surface-bun job below). Never one group for the whole pull request: a base change starts a second run
+# of the same commit, and a cancelled Windows run refuses a head for good (RELEASING.md). Manual
+# runs, the weekly run and main's have a group each. tests/test_check_pr.py plays the cases.
+concurrency:
+  group: surface-${{ github.event.pull_request.number || 'run' }}-${{ github.base_ref }}-${{ github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
 jobs:
   surface-bun:
     runs-on: ubuntu-latest
+    # Joining the replaced commit's group ends that commit's run, before a runner is needed here.
+    concurrency:
+      group: surface-${{ github.event.pull_request.number || 'none' }}-${{ github.base_ref }}-${{ github.event.action == 'synchronize' && github.event.before != github.event.pull_request.head.sha && github.event.before || format('none-{0}', github.run_id) }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
