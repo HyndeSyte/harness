@@ -1,8 +1,7 @@
 // (0.4.0) What Keeper holds against an install with no tap (DOCS.md, "What Keeper holds about installs"). Handed nothing that acts.
 //   Only good news is a fact (running, alone, clear, well): one that is missing, damaged or from a rewound state is held.
-//   Cain's token may make it stricter. Only the owner's tap makes it looser: a word the link signs with its Ship key once it
-//   checked the tap is his (as core.ts attestRotation), bound to the enrollment and a single-use challenge, which every Stop,
-//   ask, pause and bad install voids, so a word from before one never undoes it.
+//   Cain's token may make it stricter. Only the owner's tap makes it looser: a word the link signs with its Ship key for his
+//   tap (as core.ts attestRotation), bound to the enrollment and a single-use challenge, which every hold and bad install voids.
 import { type KeyObject, randomBytes, verify as edVerify } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { InstallRec } from "./install.ts";
@@ -15,10 +14,10 @@ const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/, HEAD = /^[0-9a-f]{40}$/;
 interface Install { version: string; since: number }
 interface AppHold { clear?: number; pause?: { at: number; why: string }; bad?: Install; well?: Install }
 interface Head { app: string; version: string; head: string }   // head "": none was named for that version
-// failed: never dropped. named: the last 20 heads named before an install.
+// failed: never dropped. named: the last 20.
 export interface Hold { running?: number; stopped?: number; alone?: number; apps: Record<string, AppHold>; failed: Head[]; named: Head[]; challenge?: { value: string; at: number } }
 export const emptyHold = (): Hold => ({ apps: {}, failed: [], named: [] });
-// Every looser fact gone: after a rewind, and when any part of the record isn't whole.
+// Every looser fact gone: after a rewind, or when a part of the record isn't whole.
 export function strict(h: Hold): Hold {
   delete h.running; delete h.alone; delete h.challenge;
   for (const a of Object.values(h.apps)) { delete a.clear; delete a.well; }
@@ -37,14 +36,14 @@ export function parseHold(raw: any): Hold {
 
 interface HoldDeps {
   now: () => number; get: () => Hold; set: (h: Hold) => void; save: () => boolean; log: (line: string) => void;
-  key: () => { key: KeyObject; enroll: string } | null;      // the pinned, confirmed Ship key and its enrollment
-  installs: () => Record<string, InstallRec>; open: () => string[];   // the watch's records; Keeper's own open attempts
+  key: () => { key: KeyObject; enroll: string } | null;   // pinned and confirmed
+  installs: () => Record<string, InstallRec>; open: () => string[];   // Keeper's own open attempts
 }
 interface HoldAnswer { status: number; body: Record<string, unknown> }
 const same = (a: Install | undefined, b: Install) => a?.version === b.version && a.since === b.since;
 
 export class InstallHold {
-  private seen: Record<string, number> = {};                 // when the watch last read each installed version; not kept
+  private seen: Record<string, number> = {};   // when the watch last read each installed version
   constructor(private d: HoldDeps, public mono = () => performance.now()) {}
   private no(why: string, status = 409): HoldAnswer { this.d.log(`installs: refused: ${why}`); return { status, body: { status: "refused", why } }; }
 
@@ -61,13 +60,13 @@ export class InstallHold {
   }
   well(app: string, r: Install): void { (this.d.get().apps[app] ??= {}).well = { version: r.version, since: r.since }; }
 
-  // GET /installs: nothing is saved. why: every reason Keeper knows against that head going in with no tap.
+  // GET /installs: nothing is saved. why: every reason against that head going in with no tap.
   view(app: string, version: string, head: string): HoldAnswer {
-    if (!REPORT_APPS.has(app)) return { status: 400, body: { status: "refused", why: "Keeper watches no install of that App" } };
+    if (!REPORT_APPS.has(app)) return this.no("Keeper watches no install of that App", 400);
     const h = this.d.get(), a = h.apps[app] ?? {}, r = this.d.installs()[app], known = !!r && this.mono() - this.seen[app] <= FRESH_MS, open = this.d.open();
     const state = !known ? "not known" : same(a.well, r) ? "well" : same(a.bad, r) ? "bad" : r.watching ? "watching" : "not known";
     const stop = h.stopped ? "stopped" : h.running ? "running" : "not known", paused = !a.clear;
-    const paused_why = a.clear ? "" : a.pause?.why ?? "no tap of the owner's that ends the pause is on record";
+    const paused_why = a.clear ? "" : a.pause?.why ?? "no tap of the owner's on record";
     const offered = !VERSION.test(version) || !HEAD.test(head) ? "not known" : h.failed.some((f) => f.app === app && (f.version === version || f.head === head)) ? "failed" : "not failed";
     const why = [stop === "running" ? "" : `the owner's Stop: ${stop}`, h.alone ? "" : "his switch is off, or not known", paused ? `paused: ${paused_why}` : "",
       state === "well" ? "" : `the installed version: ${state}`, open.length ? `an install is open: ${open.join(", ")}` : "",
@@ -75,9 +74,9 @@ export class InstallHold {
     return { status: 200, body: { app, auto: !why.length, why, stop, alone: !!h.alone, paused, paused_why, state, version: known ? r.version : null, offered } };
   }
 
-  // On disk before it is answered. One that couldn't be saved still holds in memory if stricter, and is taken back if looser.
+  // On disk before it is answered. Not saved: a stricter one still holds in memory, a looser one is taken back.
   private commit(body: Record<string, unknown>, before?: Hold): HoldAnswer {
-    if (this.d.save()) return { status: 200, body };
+    if (this.d.save()) { this.d.log(`installs: ${body.status} ${body.say ?? ""}`); return { status: 200, body }; }
     if (before) this.d.set(before);
     return this.no("Keeper couldn't save its state", 503);
   }
@@ -89,23 +88,21 @@ export class InstallHold {
       const k = this.d.key();
       if (!k) return this.no("the Ship key isn't enrolled");
       h.challenge = { value: randomBytes(12).toString("hex"), at: now };
-      return this.commit({ challenge: h.challenge.value });
+      return this.commit({ status: "challenge", challenge: h.challenge.value });
     }
     if (what === "stop") { h.stopped ??= now; delete h.running; }
     else if (what === "ask") delete h.alone;
-    else if (!REPORT_APPS.has(app)) return this.no("not a hold Keeper keeps, or not for that App", 400);
-    else if (what === "pause") { const a = (h.apps[app] ??= {}); a.pause ??= { at: now, why: "Cain asked for it" }; delete a.clear; }
+    else if (what === "pause" && REPORT_APPS.has(app)) { const a = (h.apps[app] ??= {}); a.pause ??= { at: now, why: "Cain asked for it" }; delete a.clear; }
     else if (what === "head" && b.head !== "" && isHead(b)) {   // of a coming install; not changed after it
       if (this.d.installs()[app]?.version === b.version || h.failed.some((f) => f.app === app && f.version === b.version)) return this.no(`${b.version} was installed already`);
       h.named = [...h.named.filter((n) => n.app !== app || n.version !== b.version), { app, version: b.version, head: b.head }].slice(-20);
       return this.commit({ status: "named" });
     } else return this.no("not a hold Keeper keeps", 400);
     delete h.challenge;
-    this.d.log(`installs: ${what}${what === "pause" ? ` ${app}` : ""}: held until the owner's tap`);
-    return this.commit({ status: "held" });
+    return this.commit({ status: "held", say: what });
   }
   // Looser: "own1.<payload>.<signature>", payload {v: 1, kind: "installs", say, app, enroll, challenge}. say: running, alone (his
-  // switch on), or clear (that App's pause; app is "" for the other two).
+  // switch on), or clear (app's pause; app is "" for the others).
   private word(word: unknown): HoldAnswer {
     const k = this.d.key(), p = typeof word === "string" && word.length <= 1000 ? word.split(".") : [];
     let c: any = null;
@@ -113,14 +110,13 @@ export class InstallHold {
     if (!c) return this.no("it isn't signed by the link's enrolled Ship key");
     if (c.v !== 1 || c.kind !== "installs" || !(c.say === "clear" ? REPORT_APPS.has(c.app) : (c.say === "running" || c.say === "alone") && c.app === "")) return this.no("it isn't a word of the owner's about installs");
     const h = this.d.get(), ch = h.challenge, now = this.d.now();
-    if (!ch || c.challenge !== ch.value || c.enroll !== k!.enroll) return this.no("its challenge isn't the open one: it needs a new tap");
+    if (!ch || c.challenge !== ch.value || c.enroll !== k!.enroll) return this.no("its challenge isn't the open one");
     delete h.challenge;   // spent, whatever comes next
-    if (now < ch.at || now - ch.at > CHALLENGE_MS) return this.no("its challenge is over 10 minutes old: it needs a new tap");
+    if (now < ch.at || now - ch.at > CHALLENGE_MS) return this.no("its challenge is over 10 minutes old");
     const before = structuredClone(h);
     if (c.say === "running") { h.running = now; delete h.stopped; }
     else if (c.say === "alone") h.alone = now;
     else { const a = (h.apps[c.app] ??= {}); a.clear = now; delete a.pause; }
-    this.d.log(`installs: the owner's tap: ${c.say} ${c.app}`);
-    return this.commit({ status: "taken" }, before);
+    return this.commit({ status: "taken", say: c.say }, before);
   }
 }

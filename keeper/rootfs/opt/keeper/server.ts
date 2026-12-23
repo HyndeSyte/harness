@@ -21,7 +21,6 @@
 //   GET  /last      the last owner line about the caller's App
 //   GET  /rotation  (0.1.9) Cain's App only: whether the old Healthchecks key's rotation needs the owner's tap, and its id
 //   POST /rotation/attest  (0.1.9) Cain's link only: {attestation}, the owner's tap signed by the link's Ship key
-//   GET, POST /installs  (0.4.0) Cain's App only: what is held against installs with no tap (hold.ts view, read only, and tell)
 // Every request carries an App's own token (Authorization: Bearer <token>, the keeper's option tokens maps App
 // slug to token). Anything else is refused and logged.
 //
@@ -41,6 +40,7 @@
 // The confirm commands' real gate is the container's network mode (host_network: false, config.yaml): only a
 // process inside Keeper's own container reaches its loopback. The codes in the log aren't secret from anyone
 // who can read Keeper's log; they show the confirmer read the log for that very challenge.
+// (0.4.0) GET, POST /installs: Cain's App only, what is held against installs with no tap (hold.ts view, read only, and tell).
 import { REGISTRAR, SLUG, type Keeper } from "./core.ts";
 
 export const MAX_BODY = 4096;
