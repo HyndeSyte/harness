@@ -420,6 +420,31 @@ above, which is off.
    change's own section, word for word, on top of `main`'s new ones with its heading renamed to
    that version. No other edit, not even a typo. Then refresh the description's round line
    (step 6: the heading is part of its hash) and wait for the checks.
+11. When several reviewed changes wait to land, a laptop session prepares them ahead:
+   `bun cain/tools/ship-queue.ts <list>`, the list holding `<pull request> <reviewed head>` a line in the
+   order they became clean. It does step 10 for each, on the change before it instead of on `main`, and
+   says which are ready, which conflict (by file) and which need review again (those two go back to a
+   builder and a review). Only `--push` changes anything: pushes of up to 8 ready heads, each only
+   forward. Run that again after each landing: the next one's `pr` check then runs again, its other
+   checks done. Until its turn its `pr` check may be red and the link refuses its card.
+   - It never edits a description. For each ready head it prints the lines the builder puts in that
+     pull request's description (step 6, with the public text check): any `Changelog:` line main's check
+     asks for, and `Caught up with main: <12 hex>` for the first, `Stacked on: #<n>` (the one ahead of
+     it) for the rest. A row whose `Changelog:` line isn't of that shape is refused on its own.
+   - The list holds reviewed heads only: an entry that carries the tool's own catch-up merges or a
+     `Stacked on:` marker beyond `main` is refused. Never send a stacked head for a fresh review: it
+     holds the changes ahead of it.
+   - A change that drops out strands the pushed ones after it. No branch is put back: each goes on from
+     its reviewed head on a new branch and pull request.
+   - The landing it needs: each pull request's own head lands in `main` as it is, by fast-forward (the
+     link's way) or a merge commit, since the next head stands on that exact commit. `--push` refuses
+     while the repository allows squash or rebase merging; main's recent landings are only reported.
+   - github.com only: gh's repository and origin's one push URL must be the same github.com repository,
+     `GH_HOST` must be unset, and every gh api call names github.com. A push must descend from the head
+     the tool judged, leases it and publishes no tag, so a branch moved either way stops the run. A head
+     with any commit since its review but the tool's own merges (by parents and tree) is refused.
+   - Its first real use is a dry run (no `--push`), its output checked by hand against the pull requests
+     before anything is pushed.
 
 ## Ship (only after Dane's go)
 
