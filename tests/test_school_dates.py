@@ -182,6 +182,8 @@ def test_a_newsletter_with_ten_dates_is_one_message(s):
      [item("Field trip", "2026-11-09")], TEACHER, {}, None),
     ("a reply by its header", "Field trip", "The trip is Nov 9.", [item("Field trip", "2026-11-09")], TEACHER,
      {"extra": "In-Reply-To: <a@b.example>\r\n"}, None),
+    ("a forward by its subject alone", "Fwd: Field trip", "The trip is Nov 9.", [item("Field trip", "2026-11-09")], OFFICE, {},
+     None),
     ("a forward in the text", "Field trip", "FYI ---------- Forwarded message --------- From: A Parent The trip is Nov 9.",
      [item("Field trip", "2026-11-09")], TEACHER, {}, None),
     ("a list others post to", "Field trip", "The trip is Nov 9.", [item("Field trip", "2026-11-09")], TEACHER,
@@ -261,6 +263,8 @@ def test_only_a_day_and_its_own_time_as_the_email_writes_them(text, day, at, ok)
     ("The book fair moved from Dec 7 to Dec 11.", "2026-12-11", False), ("The book fair is now Dec 7.", "2026-12-07", False),
     ("The book fair has moved to Dec 7.", "2026-12-07", False), ("We moved the book fair to Dec 7.", "2026-12-07", False),
     ("Not Dec 7 but Dec 11 is the book fair.", "2026-12-07", False),
+    ("The book fair runs from Dec 7 on.", "2026-12-07", False), ("Book fair help is needed starting Dec 7.", "2026-12-07", False),
+    ("The book fair is Monday to Dec 11.", "2026-12-11", False),
     # plain ones, with a moving word or another thing's day beside them
     ("The book fair has moved to the library and opens Dec 7.", "2026-12-07", True),
     ("Postponed from last month, the book fair is Dec 7.", "2026-12-07", True),
@@ -597,6 +601,17 @@ def test_a_write_never_confirmed_is_not_told_as_there(s):
     tick(s, hours=25)
     [(text, _)] = told(s)
     assert "Not confirmed" in text and "now on Family" not in text
+
+
+def test_something_else_found_at_its_address_is_not_told_as_there(s):
+    real = s.md.family.fetch
+
+    def fetch(href):
+        out, body = real(href)
+        return out, body.replace("UID:hm-", "UID:other-")
+    s.md.family.fetch = fetch
+    get(s, "Winter concert", CONCERT_TEXT, CONCERT)
+    assert told(s) == []
 
 
 def test_a_lost_answer_never_makes_a_second_event(s):
