@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
@@ -64,10 +64,6 @@ def _instant(text: str) -> str:
         return datetime.fromisoformat(text).astimezone(timezone.utc).isoformat()
     except ValueError:
         return text
-
-
-def _slot(c: dict) -> tuple[str, str]:
-    return _instant(c["start"]), _instant(c.get("end") or c["start"])
 
 
 def _by_day(c: dict) -> list[dict]:
@@ -371,14 +367,37 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
             raise _Unread from e
         return any(f.series == w.ident and f.first.isoformat() <= x <= f.last.isoformat() for f in got for x in moved)
 
+    def instant(x: date | datetime | str, *, after: bool = False) -> datetime:
+        """A time as an instant in his zone. A day is its midnight, or with `after` the next one."""
+        if isinstance(x, str):
+            x = datetime.fromisoformat(x) if "T" in x else date.fromisoformat(x)
+        if not isinstance(x, datetime):
+            return datetime.combine(x + timedelta(days=int(after)), time(), ZoneInfo(cc.tz))
+        return x if x.tzinfo else x.replace(tzinfo=ZoneInfo(cc.tz))
+
+    def span(x: dict) -> tuple[datetime, datetime]:
+        """The time a change asks for, from its start to its end; an all-day end is its last day."""
+        return instant(x["start"]), instant(x.get("end") or x["start"], after="T" not in x["start"])
+
+    def moved(d: dict, now: _Now) -> tuple[datetime, datetime]:
+        """Where a move puts the event: its new start and end, or with no end its new start and the length it has."""
+        if d.get("end"):
+            return span(d)
+        start = instant(d["start"])
+        return start, start + (instant(now.end) - instant(now.start))
+
+    def overlaps(a: tuple[datetime, datetime], b: tuple[datetime, datetime]) -> bool:
+        """Some of one is in the other: one that ends as the other starts is beside it, not over it."""
+        return a[0] < b[1] and a[1] > b[0]
+
     def deals(d: dict, w: _Wrote, now: _Now, c: dict) -> bool:
         """Another part of the same request moves or takes off the event as it stands. Not one taken off at the start
         the new one has: the add would find it still there and add nothing, and he'd have neither. A series is dealt
         with by its end, up to which it stays, or for a single new event by one day of it."""
         if d["calendar"] != w.key[0] or not fit(d["title"], c["title"]) or d["op"] not in (*_TAKES_OFF, "move"):
             return False
-        if d["op"] == "move" and d.get("start") and _slot(d) == _slot(c):
-            return False                       # moved onto the add's own slot: two there
+        if d["op"] == "move" and d.get("start") and c.get("start") and overlaps(moved(d, now), span(c)):
+            return False                       # moved onto the add's time, or over part of it: two there
         if d["op"] == "end_series":
             its = set(asked[w.row][w.change]["days"].split(","))
             return now.series and (not d["days"] or bool(its & set(d["days"].split(",")))) and not shared(

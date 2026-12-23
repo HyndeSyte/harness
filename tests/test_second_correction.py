@@ -661,6 +661,45 @@ def test_a_move_to_the_morning_beside_an_add_that_afternoon_goes_through(m):
     assert gmail(m, "Dentist") == [("17 09", "17 10"), ("17 15", "17 16")]
 
 
+def half(title, start, end, day=12, op="add"):
+    """A change at times on the half hour: (hour, minute) each."""
+    return change("gmail", op, title, dates="" if op == "add" else "2026-11-11",
+                  start=at(*start, day=day).isoformat(), end=at(*end, day=day).isoformat() if end else "")
+
+
+@pytest.mark.parametrize("to, new", [
+    (((9, 0), (10, 0)), ((9, 30), (10, 30))),     # over part of it
+    (((9, 0), (10, 0)), ((9, 0), (10, 30))),      # the same start, a later end
+    (((9, 30), (10, 30)), ((9, 0), (10, 0))),     # over its end
+])
+def test_a_move_over_part_of_an_add_beside_it_is_refused(m, to, new):
+    mid = told(m, "dentist this afternoon", add("Dentist", 14, 15))
+    ends(m, "refused", mid, half("Dentist", *to, op="move"), half("Dentist", *new), said="add a second one")
+    assert gmail(m, "Dentist") == [("11 14", "11 15")]
+
+
+def test_a_move_that_ends_as_the_add_starts_goes_through(m):
+    mid = told(m, "dentist this afternoon", add("Dentist", 14, 15))
+    ends(m, "executed", mid, half("Dentist", (9, 0), (10, 0), day=17, op="move"),
+         half("Dentist", (10, 0), (11, 0), day=17))
+    assert gmail(m, "Dentist") == [("17 09", "17 10"), ("17 10", "17 11")]
+
+
+@pytest.mark.parametrize("start, new, left", [
+    ((9, 0), ((9, 30), (10, 30)), False),         # its hour from 9 runs over the new one
+    ((9, 0), ((10, 0), (11, 0)), True),           # its hour ends as the new one starts
+    ((9, 0), ((15, 0), (16, 0)), True),           # the morning, beside one that afternoon
+])
+def test_a_move_with_only_a_new_start_keeps_its_length_against_the_add(m, start, new, left):
+    """A move the checks let through with no end is judged by the length the event has now (an hour)."""
+    from harness import corrections
+    mid = told(m, "dentist this afternoon", add("Dentist", 14, 15))
+    changes = [dict(half("Dentist", start, None, op="move"), every="", kind=""),
+               dict(half("Dentist", *new), every="", kind="")]
+    got = corrections.judge(m.ledger, m.cc, job_of(m, mid), {"changes": changes})
+    assert (got.status, len(got.left)) == (("", 2) if left else ("refused", 0)), got
+
+
 def test_a_removal_not_known_to_have_landed_is_read_by_its_id(m):
     mid = told(m, "dentist this afternoon", add("Dentist", 14, 15))
     ends(m, "executed", mid, off("Dentist"))
