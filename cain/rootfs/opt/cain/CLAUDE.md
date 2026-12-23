@@ -1128,6 +1128,12 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    - `{"op": "expect", "item": "P33", "hash": "<row sha>"}`, or `"state": "open"` or
      `"state": "done"` in place of the hash: changes nothing, and the whole request is a
      conflict unless it holds when the keeper applies it.
+   When an item waits on someone outside (a clinic, a county office), record it the day they are asked, as a
+   `commit` with `outside` (who, since when, the senders that count as them) and a by-date at most 14 days from then
+   (or 7 from today, if that is later); past it, it is an overdue promise like any other. When their mail comes,
+   record it with a `reply`, from a sender the wait lists, with the mail's id: the overdue list then says they
+   answered, and the promise still ends only on his Done tap. Both shapes
+   are at the top of /opt/cain/record.sh. Nothing here writes to them: a reminder is a send, and needs his go.
    The nightly stall check can reopen a row you hold, only with its key's good mark and only its one
    edit: a dated or item wait that has come due emptied, and its reason put in front of the Next step.
    The keeper tells you at once and leaves a note on the item: read the row again before your next

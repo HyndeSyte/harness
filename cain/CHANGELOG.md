@@ -1,11 +1,18 @@
 # Changelog
 
-## 0.35.4
+## 0.35.5
 
 - Outside reviews run more reliably. A follow-up round on a change that replaced an earlier one checks the fixes against the earlier one's findings, and waits until the round before has answered. A review can no longer go out without the change itself, and a change to only documents or tests can now be reviewed.
 - When a review provider hits its monthly usage limit, Cain stops retrying it and his health report says when it is back. The review line says when Claude stood in because of a cost limit, a usage limit or an empty balance.
 - Two reviews running at once can no longer pass a provider's monthly cap together.
 - The check on Cain's Build and Ship runs starts more directly and more safely. What it allows and refuses is unchanged, and if it can't start or runs too long, the run is still refused.
+
+## 0.35.4
+
+- An item can now say who outside it waits on, since when and by when (at most 14 days from the day they were asked, or 7 from today if that is later). Past its date it counts as an overdue promise, and the list says whether they have answered.
+- A reply from them can be recorded on the item. It never ends the wait by itself: your Done tap does. Nothing is sent to anyone.
+- A reply names the promise it answers when two could match, and the overdue list shows the day it was recorded.
+- The record keeper checks that it can read its promises file back before it accepts any change to it.
 
 ## 0.35.3
 
