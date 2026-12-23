@@ -33,7 +33,7 @@ def h(s):  # noqa: F811
 
 
 def put(s, text, *items):  # noqa: F811
-    get(s, f"School {text}", text, *items)
+    get(s, f"School news {text[:12]}", text, *items)
     told(s)
 
 
