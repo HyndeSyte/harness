@@ -1091,24 +1091,31 @@ Cain update).
   reboot or shutdown job (and no job on Harness) is running in Home Assistant, and 1 GB is free. The backup is read
   back: that App alone, that version, protected, not empty. An ask repeated within 10 minutes makes no second backup.
   Keeper keeps its newest two and deletes only older ones it made, found again by the name it gave them and the slug
-  Home Assistant answered. A refusal or no answer never holds an install: that install just has no undo.
+  Home Assistant answered. A refusal or no answer from Keeper holds no install: that install just has no undo. An
+  install asked for while the backup is still being made can be refused or held by Home Assistant itself, which
+  runs one such job at a time; the link's wait for the backup (a Cain update) is what keeps the two apart.
 - **The restore.** At the watch's bad verdict Keeper asks Home Assistant once to restore that backup (Harness alone)
   when all of this holds, and otherwise only tells you, with the reason in the message: the backup was made in this run
-  of Keeper, at most 30 minutes before the watch first saw the next install; no version other than the backed up one
-  answered `ok` on any read since, and none is answering `ok` now; the watch missed no time (no restart of Keeper, no
+  of Keeper, at most 30 minutes before the watch first saw the next install, and is at most 60 minutes old now; no
+  version other than the backed up one gave any readable answer since, whatever it said (`starting` may be a long
+  start-up), also while Home Assistant gave none; the backed up version isn't still answering `ok`; no version was
+  judged working since the backup; the watch missed no time (no restart of Keeper, no
   gap over 5 minutes between polls Home Assistant answered); the backup still reads whole and its key is there; none
   of the jobs above is running; 1 GB is free; no restore was asked for that bad version before; and the message and
   Keeper's record of the ask are on disk first. Times are measured on a steady clock, so a change of the device's
   clock moves nothing.
-- **What a restore means.** Home Assistant replaces the App's image and its whole data folder with the backup's. What
-  Harness wrote after the backup is lost; a message or calendar change it made in between may be made again. The
-  message says this and how old the backup was.
+- **What a restore means.** Home Assistant replaces the App's image, its options and its whole data folder with the
+  backup's. What Harness wrote after the backup is lost, an option changed since goes back, and a message or calendar
+  change made in between may be made again. The message says what is lost and how old the backup is. Home Assistant
+  itself restores only on a healthy system, and rebuilding an image it no longer holds needs the internet; when it
+  refuses, the message says so.
 - **After it.** The version put back is watched like any install and must report the build id kept with the backup.
   Working for 15 minutes: "working again", saying Keeper put it back. Not working, another build, or the bad version
-  still installed 15 minutes after the ask: one line, "The undo didn't work", on the Harness check, and nothing more. That
+  still installed 15 minutes after the ask: one line, "The undo didn't work", on the Harness check, and nothing more;
+  another install after the ask gets one line saying so. That
   check is already down, so Healthchecks sends no second alert for it: no "working again" means it still isn't. A
   refusal by Home Assistant is said in the first message. Keeper restarted at any point never asks again.
-- **Not covered:** a version that came up and then failed (told only); Cain and Keeper themselves; a fault the watch
+- **Not covered:** a version that answered at all, then failed or stayed `starting` (told only); Cain and Keeper themselves; a fault the watch
   can't see. A new version you stop by hand in its first 15 minutes counts as not working, as it did for the message
   before, and is now put back if a backup was asked for.
 

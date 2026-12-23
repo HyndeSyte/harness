@@ -2412,6 +2412,8 @@ export class Keeper {
     if (!list) { this.d.log("the backup key store wasn't swept: the backups list couldn't be read (tried again at the next start)"); return; }
     const listed = new Set(list.map((b) => b.name));
     const held = new Set(Object.values(this.st.attempts).filter((x) => x.backupName && (OPEN.includes(x.status) || this.backups.has(x.id) || (x.lateBackup && !x.backup))).map((x) => x.backupName!));
+    // (0.4.0) nor the key of an undo backup not complete yet (undo.ts: no slug): it may be being made right now
+    for (const u of Object.values(this.st.undo ?? {})) for (const s of (u as any)?.snaps ?? []) if (s && !s.slug) held.add(s.name);
     for (const n of names) if (!listed.has(n) && !held.has(n)) this.dropKey(n, "its backup is gone from the backups list");
   }
   // A registration left verifying by a restart (its backup's outcome unknown) is unprotected.

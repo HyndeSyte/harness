@@ -138,7 +138,12 @@ export class InstallWatch {
     const d = this.d, who = d.name(slug), recs = d.recs();
     const info = await this.within((s) => d.info(slug, s), null);
     // The Supervisor doesn't answer: what is installed isn't known. Nothing is judged, and the reads from before don't count.
-    if (!info || !VERSION.test(info.version)) { this.reads.delete(slug); return; }
+    if (!info || !VERSION.test(info.version)) {
+      this.reads.delete(slug);
+      // (0.4.0) an answer from the App counts for the undo even so
+      this.undo?.read(slug, "", await this.within((s) => d.read(reportUrl(slug, port), s), null));
+      return;
+    }
     const mono = d.mono();
     let r = recs[slug];
     this.undo?.seen(slug, r?.version !== info.version);
@@ -157,12 +162,13 @@ export class InstallWatch {
     this.last.set(slug, mono);
     d.save();                                                 // the checkpoint: a restart keeps the time watched so far
     const raw = await this.within((s) => d.read(reportUrl(slug, port), s), null);
-    const why = notWorking(r.version, raw, info.state) || (this.undo?.read(slug, r.version, raw) ?? "");
+    const odd = this.undo?.read(slug, r.version, raw) ?? "", why = notWorking(r.version, raw, info.state) || odd;
     const reads = [...(this.reads.get(slug) ?? []), !why].slice(-GOOD_READS), row = reads.slice(-BAD_READS), failed = reads.filter((ok) => !ok).length;
     this.reads.set(slug, reads);
     if (!failed && reads.length === GOOD_READS) {
       if (r.open) (r.out ??= []).push({ to: r.to!, ok: true, line: `${who} ${r.version} is working again: it has answered and said it is well for 15 minutes.` });
-      if (r.open && this.undo) r.out!.at(-1)!.line += this.undo.well(slug, r.version);
+      const put = this.undo?.well(slug, r.version);          // (0.4.0) every "works" verdict disarms the undo's backup
+      if (r.open && put) r.out!.at(-1)!.line += put;
       delete r.watching; delete r.open; delete r.to; delete r.watched;
       this.reads.delete(slug); this.last.delete(slug);
       d.save();

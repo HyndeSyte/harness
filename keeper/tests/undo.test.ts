@@ -3,10 +3,11 @@ import { expect, test } from "bun:test";
 import { loadState, POLL_MS } from "../rootfs/opt/keeper/core.ts";
 import { InstallWatch, parseInstalls, WATCH_MS } from "../rootfs/opt/keeper/install.ts";
 import { handle } from "../rootfs/opt/keeper/server.ts";
+import { Keeper } from "../rootfs/opt/keeper/core.ts";
 import { ASK_AGAIN_MS, GIVE_UP, parseUndo, Undo } from "../rootfs/opt/keeper/undo.ts";
 
 const H = "0fcc2575_harness", CAIN = "0fcc2575_cain", END = WATCH_MS / POLL_MS, MIN = 60_000;
-const rep = (version: string, build = "a".repeat(16)) => ({ format: 1, app: "harness", version, build, status: "ok", invariants: {} });
+const rep = (version: string, build = "a".repeat(16), status = "ok") => ({ format: 1, app: "harness", version, build, status, invariants: {} });
 const tick = () => new Promise((r) => setTimeout(r, 0));
 type B = { slug: string; name: string; version: string; protected: boolean; size: number };
 
@@ -45,9 +46,9 @@ async function bad(before: (r: ReturnType<typeof rig>) => unknown = () => {}, as
 test("a version that never worked is put back once, with the data loss said, and 'working again' names what was done", async () => {
   const r = await bad(), { f } = r;
   expect(f.restores).toEqual(["s0 0fcc2575_harness true"]);
-  expect(f.pings).toEqual([expect.stringMatching(/^fail: Harness 1\.0\.1 isn't working after 15 minutes .* It never answered as working, so Keeper is putting 1\.0\.0 back from the backup it made 1 minute\(s\) before it saw the install: what Harness wrote since that backup is lost, .* may be made again\. It will say once/)]);
+  expect(f.pings).toEqual([expect.stringMatching(/^fail: Harness 1\.0\.1 isn't working after 15 minutes .* It never answered, so Keeper is putting 1\.0\.0 back from the backup it made 15 minutes ago: what Harness wrote since that backup is lost, .* may be made again\. It will say once/)]);
   r.install("1.0.0", rep("1.0.0")); await r.poll(END + 2);
-  expect(f.pings[1]).toBe("ok: Harness 1.0.0 is working again: it has answered and said it is well for 15 minutes. Keeper put it back from its backup after 1.0.1 never answered as working.");
+  expect(f.pings[1]).toBe("ok: Harness 1.0.0 is working again: it has answered and said it is well for 15 minutes. Keeper put it back from its backup after 1.0.1 never answered.");
   // the same bad version again, with a new backup: told, never put back twice
   await r.poll(ASK_AGAIN_MS / POLL_MS + 1); expect(await r.ask()).toEqual({ status: "ok" });
   r.install("1.0.1"); await r.poll(END + 2);
@@ -58,8 +59,11 @@ test("a version that never worked is put back once, with the data loss said, and
 test("anything in doubt means one plain page and no restore", async () => {
   const cases: [string, (r: ReturnType<typeof rig>) => unknown, boolean?][] = [
     ["it has no backup made for this install (none was asked for", () => {}, false],
-    ["version 1.0.1 did answer as working", async (r) => { r.f.answer = rep("1.0.1"); await r.poll(); r.f.answer = null; }],
-    ["version 1.0.2 did answer as working", async (r) => { r.install("1.0.2", rep("1.0.2")); await r.poll(); r.install("1.0.3"); }],
+    ["version 1.0.1 did answer (ok)", async (r) => { r.f.answer = rep("1.0.1"); await r.poll(); r.f.answer = null; }],
+    ["version 1.0.2 did answer (ok)", async (r) => { r.install("1.0.2", rep("1.0.2")); await r.poll(); r.install("1.0.3"); }],
+    // a long start-up is never cut, and an answer counts also while the Supervisor gives none
+    ["version 1.0.1 did answer (starting)", (r) => { r.f.answer = rep("1.0.1", undefined, "starting"); r.f.info.state = "started"; }],
+    ["version 1.0.1 did answer (ok)", async (r) => { const info = r.f.info; r.f.info = null as any; r.f.answer = rep("1.0.1"); await r.poll(); r.f.info = info; r.f.answer = null; }],
     ["Keeper or Home Assistant was away for a while since the backup", (r) => { r.f.mono += 6 * MIN; }],
     ["version 1.0.0 is still running and says it is well", (r) => { r.f.answer = rep("1.0.0"); }],
     ["its backup of 1.0.0 is gone or isn't whole", (r) => { r.f.backups = []; }],
@@ -84,6 +88,16 @@ test("anything in doubt means one plain page and no restore", async () => {
   expect(b.f.pings).toEqual([expect.stringContaining("or Keeper was restarted since")]); expect(old.f.restores.concat(b.f.restores)).toEqual([]);
 });
 
+test("a backup from before a version was judged working is never put back, nor one over an hour old", async () => {
+  // 1.0.1 never answers; 1.0.0 is put back by hand and judged working; later 1.0.2 comes with no new backup
+  const a = await bad(async (r) => { await r.poll(3); r.install("1.0.0", rep("1.0.0")); await r.poll(END + 2); r.install("1.0.2"); });
+  expect(a.f.pings).toEqual([expect.stringContaining("Harness 1.0.2 isn't working")]); expect(a.f.pings[0]).toContain("back: a version was judged working since the backup. It changed nothing."); expect(a.f.restores).toEqual([]);
+  // installs stacked until the backup, made 29 minutes before the first, is 74 minutes old at the verdict
+  const b = rig(); await b.poll(); await b.ask(); await b.poll(57);
+  for (const v of ["1.0.1", "1.0.2", "1.0.3"]) { b.install(v); await b.poll(END); }
+  await b.poll(9); expect(b.f.pings).toEqual([expect.stringContaining("back: its backup is over an hour old. It changed nothing.")]); expect(b.f.restores).toEqual([]);
+});
+
 test("two installs stacked go back to the last one seen working", async () => {
   const { f } = await bad((r) => r.install("1.0.2"));
   expect(f.restores.length).toBe(1); expect(f.pings[0]).toContain("Harness 1.0.2 isn't working"); expect(f.pings[0]).toContain("putting 1.0.0 back");
@@ -97,11 +111,16 @@ test("Keeper restarted during or after the one call never calls again, and an un
     expect(b.f.pings.at(-1)).toBe("fail: The undo didn't work: Harness 1.0.1 is still the one installed 15 minutes after Keeper asked Home Assistant to put 1.0.0 back. Keeper does nothing more about it.");
     await b.poll(GIVE_UP); expect(b.f.pings.filter((p) => p.includes("undo didn't work")).length).toBe(1);
   }
-  // the version put back doesn't work, or isn't the build that was backed up: never "working again"
+  // the version put back doesn't work, or isn't the build that was backed up: the undo didn't work
   for (const answer of [null, rep("1.0.0", "b".repeat(16))]) {
-    const r = await bad(); r.install("1.0.0", answer); r.f.info.state = "started"; await r.poll(3 * END);
+    const r = await bad(); r.install("1.0.0", answer); r.f.info.state = "started"; await r.poll(END + 2);
     expect(r.f.pings.slice(1)).toEqual(["fail: The undo didn't work: Harness 1.0.0 was put back from Keeper's backup and isn't working either. Keeper does nothing more about it."]);
+    // once that is said the build is no longer held against it: answering well is "working again", with no claim it was put back
+    await r.poll(2 * END); expect(r.f.pings.slice(2)).toEqual(answer ? ["ok: Harness 1.0.0 is working again: it has answered and said it is well for 15 minutes."] : []);
   }
+  // another install after the ask: said, not left silent
+  const late = await bad(); late.install("1.0.2"); await late.poll(2);
+  expect(late.f.pings.slice(1)).toEqual(["fail: Harness 1.0.2 was installed after Keeper asked Home Assistant to put 1.0.0 back, so that is no longer followed. Keeper does nothing more about it."]);
   const no = await bad((r) => { r.f.result = { kind: "refused", status: 400, retry: true, why: "400 x" }; });
   expect(no.f.pings).toEqual([expect.stringContaining("was refused (HTTP 400). It will not ask again.")]);
   const lost = await bad((r) => { r.f.result = { kind: "unknown", why: "TimeoutError" }; });
@@ -136,5 +155,8 @@ test("only Cain's link may ask, and the state is read whole or not at all", asyn
   expect([(await post("c")).status, (await post("h")).status, (await post("x")).status, (await post("c", "10.0.0.9")).status]).toEqual([202, 409, 401, 403]);
   const snap = { name: "keeper-undo-1.0.0-0a1b2c3d", slug: "s1", version: "1.0.0", build: "a".repeat(16) }, tried = { bad: "1.0.1", to: "1.0.0", build: snap.build, n: 2, state: "sent" };
   expect(parseUndo(loadState({ format: 1, undo: { [H]: { snaps: [snap, { ...snap, name: 5 }, 7], tried, bad: ["1.0.1", 5] }, other: { snaps: [snap] } } }).undo)).toEqual({ [H]: { snaps: [snap], tried, bad: ["1.0.1"] } } as any);
+  // the start-up sweep of key files leaves the key of a backup still being made
+  const dropped: string[] = [], kk = new Keeper({ now: () => 1, version: "0.4.0", self: "0fcc2575_keeper", log: () => {}, save: () => true, backups: async () => [], backupKeys: { list: () => ["keeper-undo-1.0.0-00000001", "gone"], drop: (n: string) => dropped.push(n) } } as any, { format: 1, undo: { [H]: { snaps: [{ ...snap, name: "keeper-undo-1.0.0-00000001", slug: undefined }] } } });
+  await kk.sweepBackupKeys({ live: () => true } as any); expect(dropped).toEqual(["gone"]);
   expect(parseUndo({ [H]: { snaps: [], tried: { ...tried, to: 1 } } })).toEqual({ [H]: { snaps: [], bad: [] } }); expect(parseUndo(undefined)).toEqual({});
 });
