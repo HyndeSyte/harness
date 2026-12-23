@@ -123,7 +123,8 @@ CAPPED = ("Copies from Gmail: today's limit of changes is reached, so some wait 
           "may be wrong until then.")
 _WHY = {"edited": "changed on Family", "changed": "changed on Family",
         "not listed": "Family's list leaves it out", "gone": "no longer on Family",
-        "off": "its time doesn't match Gmail", "earlier": "stopped following earlier"}
+        "off": "its time doesn't match Gmail", "earlier": "stopped following earlier",
+        "stopped": "its kind isn't copied any more", "trip": "found during a trip"}
 
 # The word on Family, by what the title says. Checked in order.
 _WORDS = (("PT", r"pt|physical therapy|physio"),
@@ -655,10 +656,14 @@ class FamilyCopy:
         else:
             etag, data = item.etag, item.data
         uid = _uid(row["key"]) if row["hand"] else row["uid"]
-        if row["hand"]:
-            self._insert(row["key"], want, uid, "", hand=0, state="lost")   # a new copy of ours from here on
+        if row["hand"] and not self._insert(row["key"], want, uid, "", hand=0, state="lost"):
+            return ""                      # a calendar change holds its record right now: nothing is written
         out = self.client.put_copy(uid, want.title, want.start, want.end, now, etag=etag, data=data)
         if out.kind == "changed":
+            if row["hand"]:                # review fix: the record goes back to his copy, as it was read
+                self._update(row, uid=row["uid"], href=row["href"], hand=row["hand"], seen=row["seen"],
+                             title=row["title"], start=row["start"], end=row["end"], state=row["state"],
+                             missing=row["missing"])
             self._leave(row, "changed")
             return ""
         if out.kind != "ok":
@@ -692,6 +697,12 @@ class FamilyCopy:
             uid = _uid(f"{key}:{_text(want.start)}") if again else \
                 row["uid"] if row is not None and row["state"] == "lost" and not row["hand"] else _uid(key)
             ours = next((i for i in free if i.occ.uid == uid), None)
+            if ours is not None and (want.word in stopped or want.quiet):
+                # Review fix: a kind no longer copied, or a trip: never followed again, only named.
+                if self._insert(key, replace(want, start=ours.occ.start, end=ours.occ.end), uid, "", hand=0):
+                    self._leave(self.ledger.db.execute("SELECT * FROM family_copies WHERE key=?", (key,)).fetchone(),
+                                "stopped" if want.word in stopped else "trip")
+                continue
             if ours is not None:
                 # Its id, with no row to say what was written. With our mark and at Gmail's times it is followed again
                 # (one that is over is finished). Without the mark it is someone's now. At any other time, either Gmail
@@ -721,7 +732,8 @@ class FamilyCopy:
                 continue
             if not self._room():
                 return CAPPED
-            self._insert(key, want, uid, "", hand=0, state="lost")   # saved first: nothing goes that isn't tracked
+            if not self._insert(key, want, uid, "", hand=0, state="lost"):   # saved first: nothing goes untracked
+                continue
             out = self.client.put_copy(uid, want.title, want.start, want.end, now)
             if out.kind != "ok":
                 return self._write_problem(out)
@@ -737,9 +749,10 @@ class FamilyCopy:
 
     # -- the record ----------------------------------------------------------------------
     def _insert(self, key: str, want: Want, uid: str, href: str, *, hand: int,
-                seen: str = "", state: str = "live") -> None:
+                seen: str = "", state: str = "live") -> bool:
+        """Whether it was written."""
         if in_flight(self.ledger, key):
-            return                         # 0.26.3: a calendar change holds its record right now (mark_inflight)
+            return False                   # 0.26.3: a calendar change holds its record right now (mark_inflight)
         now = iso(self.ledger.now())
         with self.ledger.tx() as db:
             db.execute(
@@ -752,6 +765,7 @@ class FamilyCopy:
                 (key, uid, href, hand, seen, want.word, want.title, _text(want.start),
                  _text(want.end), state,
                  now, now))
+        return True
 
     def _set(self, row, state: str) -> None:
         self._update(row, state=state)

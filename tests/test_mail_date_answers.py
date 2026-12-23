@@ -129,9 +129,10 @@ def test_a_move_that_landed_and_reads_otherwise_now_is_left_and_what_shows_is_sa
 
 
 @pytest.mark.parametrize("answer", ["drop", 401, 500])
-@pytest.mark.parametrize("since, says", [({"description": "Ask for Sam"}, "About moving"),
-                                         ({"start": {"date": NEW}, "end": {"date": "2026-11-21"}}, "moved there")])
-def test_a_note_changed_between_tries_is_never_written(g, answer, since, says):
+@pytest.mark.parametrize("since", [{"description": "Ask for Sam"}, {"start": {"date": NEW}, "end": {"date": "2026-11-21"}}])
+def test_a_note_changed_between_tries_is_never_written(g, answer, since):
+    """Review fix: a refused move and then his own, to the very day and title, is his: never told as moved, and Undo
+    never puts it back."""
     uid = ask_move(g)
     g.google.fail["PATCH"] = answer
     apply_move(g)
@@ -139,8 +140,12 @@ def test_a_note_changed_between_tries_is_never_written(g, answer, since, says):
     g.google.hand_edit(uid, **since)
     left = dict(g.google.events[uid])
     ticks(g)
-    assert g.google.events[uid] == left and len(replies(g, says)) == 1 and replies(g, "Nothing moved") == []
-    assert rows(g)[0] == ((NEW, "live") if says == "moved there" else (OLD, "live"))
+    assert g.google.events[uid] == left and len(replies(g, "About moving")) == 1 and replies(g, "Nothing moved") == []
+    assert replies(g, "moved there") == [] and rows(g)[0] == (OLD, "live")
+    batch = g.ledger.db.execute("SELECT batch FROM mail_dates WHERE state='live'").fetchone()[0]
+    g.md.on_choice("mail_dates_undo", batch)
+    g.md.run(paused=False)
+    assert g.google.events[uid] == left
 
 
 def test_a_clock_set_back_never_stalls_a_move(g):
@@ -276,4 +281,70 @@ def test_a_move_whose_day_passes_is_said_only_as_far_as_it_is_known(g, monkeypat
     ticks(g)
     assert patches(g) == 1
     assert ["its new day passed" in x for x in replies(g, "Nothing moved")] == [True] * read
-    assert len(replies(g, "I couldn't check whether")) == (not read)
+    assert len(replies(g, "so Undo can't take it off there")) == (not read)
+
+
+def test_a_move_that_landed_with_its_answer_and_first_look_lost_is_told_once_after_its_day(g, monkeypatch):
+    """Review fix: found again only after its new day has passed, it is still told, once, with its Undo."""
+    uid = ask_move(g)
+    with monkeypatch.context() as mp:
+        mp.setattr(g.client, "look", lambda *a: ("unknown", None))
+        lose(g, monkeypatch)
+    g.advance(days=31)                                                   # Nov 20 has passed
+    ticks(g)
+    assert patches(g) == 1 and g.google.events[uid]["start"] == {"date": NEW}
+    assert rows(g) == [(NEW, "live"), (NEW, "skipped")] and len(replies(g, "moved there")) == 1
+    assert replies(g, "About moving") == replies(g, "Nothing moved") == replies(g, "couldn't check") == []
+
+
+def test_an_add_that_cant_be_checked_holds_up_nothing_and_is_said_when_its_time_ends(g, monkeypatch):
+    """Review fix: an add whose answer was lost, and whose look keeps failing, is looked at again for a day while the
+    rest go on (here his Apply), then said as unresolved, once."""
+    uid = ask_move(g)
+    g.box.messages.append(msg(3, "Bill due"))
+    g.engine.answers["Bill due"] = [{"what": "Pay water bill", "date": "2026-11-15", "kind": "deadline"}]
+    g.google.lose_answer = True
+    read(g)
+    bill = g.ledger.db.execute("SELECT event_id FROM mail_dates WHERE what='Pay water bill'").fetchone()[0]
+    assert bill in g.google.live()
+    real = g.client.look
+    monkeypatch.setattr(g.client, "look", lambda address, eid: ("unknown", None) if eid == bill else real(address, eid))
+    apply_move(g)
+    assert g.google.events[uid]["start"] == {"date": NEW} and replies(g, "is the one I added") == []
+    g.advance(days=1, minutes=1)
+    ticks(g)
+    assert len(replies(g, "is the one I added")) == 1
+    assert sum(m == "POST" for m, _ in g.google.calls) == 2                  # each written once, never again
+    assert g.ledger.db.execute("SELECT state FROM mail_dates WHERE event_id=?", (bill,)).fetchone()[0] == "skipped"
+
+
+def test_a_date_he_already_put_on_his_calendar_himself_is_never_looked_up(g):
+    """Review fix: only a row whose add was sent can be our own on his calendar."""
+    rig_mail(g, [msg(1, "Your service appointment")], {"Your service appointment": APPT})
+    g.google.events["his1"] = {"id": "his1", "summary": "Valley Motors service", "status": "confirmed",
+                               "etag": g.google._etag(), "start": {"date": OLD}, "end": {"date": "2026-11-14"}}
+    read(g)
+    [row] = g.ledger.db.execute("SELECT event_id, state FROM mail_dates").fetchall()
+    assert row["state"] == "skipped" and not any(row["event_id"] in path for _, path in g.google.calls)
+
+
+def test_a_move_is_sent_a_bounded_number_of_times_whatever_the_clock_says(g, monkeypatch):
+    monkeypatch.setattr(mail_dates, "MOVE_TRIES", 3)
+    ask_move(g)
+    g.google.fail["PATCH"] = 500
+    apply_move(g)
+    for _ in range(6):
+        g.advance(days=-1)
+        g.md.run(paused=False)
+    assert patches(g) == 3 and len(replies(g, "Nothing moved")) == 1
+    assert replies(g, "Nothing moved")[0].endswith("Google didn't take the change.")
+
+
+def test_retries_of_a_move_back_off(g):
+    ask_move(g)
+    g.google.fail["PATCH"] = 500
+    apply_move(g)
+    for _ in range(12 * 6):                                              # six hours, a tick every 5 minutes: not 72 tries
+        g.advance(minutes=5)
+        g.md.run(paused=False)
+    assert 3 < patches(g) <= 12 and replies(g, "Nothing moved") == []

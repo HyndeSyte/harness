@@ -630,3 +630,36 @@ def test_a_lost_copy_a_calendar_change_holds_is_neither_changed_nor_logged(copy,
     gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
     assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == ("live" if marked else "hands_off")
     assert copy.ledger.db.execute(logged).fetchone()[0] == 1
+
+
+def test_his_copy_stays_on_record_when_ours_cant_take_its_place(copy, monkeypatch):  # noqa: F811
+    """Review fix: his copy taken over as Gmail moves, and the write of ours answered "changed": the record is his
+    copy again, as it was read, and it is left alone and named."""
+    from test_family_copy import seed
+    seed(copy, "Sam - PT", when(copy, 5))
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    cols = "uid, href, hand, seen, start, end"
+    before = tuple(copy.ledger.db.execute(f"SELECT {cols} FROM family_copies").fetchone())
+    assert before[2] == 1
+    monkeypatch.setattr(copy.fa.client, "put_copy", lambda *a, **k: caldav.Outcome("changed", 412))
+    gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    assert tuple(copy.ledger.db.execute(f"SELECT {cols} FROM family_copies").fetchone()) == before
+    assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == "hands_off"
+
+
+def test_a_copy_found_by_its_id_of_a_kind_no_longer_copied_is_only_named(copy):  # noqa: F811
+    """Review fix: a kind that stopped is checked before a copy found by its own id is followed again."""
+    copy.icloud.drop_response_next = True
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    before = starts(copy)
+    with copy.ledger.tx() as db:
+        db.execute("DELETE FROM family_copies")
+        for n in range(family_copy.STOP_AFTER_REMOVED):
+            db.execute("INSERT INTO family_copies(key, uid, href, hand, seen, word, title, start, end, state, missing,"
+                       " created_at, updated_at) VALUES(?, ?, '', 0, '', 'PT', 'Sam - PT', '2026-10-01T09:00:00',"
+                       " '2026-10-01T10:00:00', 'removed', 0, '2026-10-01', '2026-10-01')", (f"gone{n}", f"g{n}"))
+    for _ in range(3):
+        gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    assert starts(copy) == before and copy.icloud.methods().count("PUT") == 1
+    assert copy.ledger.db.execute("SELECT state FROM family_copies WHERE state<>'removed'").fetchone()[0] == "hands_off"
+    assert "its kind isn't copied any more" in copy.copy.digest_line()
