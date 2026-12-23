@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BRIEF_FIELDS, HIDDEN_ID, ID_PRIVATE, STORED_BAD, SeatError, UNKNOWN_FIELD, classifyHttp, independent, markBlocked, newReview, outbound, parseBrief,
-  privacyCheck, recordRequest, relayLine, resultJson, reviewedLine, safeId, seatRun, seatsFor, shownId, validateAnswer, type Brief, type SeatName,
+  privacyCheck, recordRequest, relayLine, resultJson, reviewedLine, safeId, seatRun, seatsFor, shownId, validateAnswer, waitLine, type Brief, type SeatName,
 } from "../rootfs/opt/cain/review/core.ts";
 import { keptReviewed, readReviewed, writeReviewed } from "../rootfs/opt/cain/reviewed.ts";
 import { DEFAULTS, Runner, WAIT_TELL_MS, loadReview, saveReview, seatTimeoutS, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
@@ -420,7 +420,10 @@ describe("runner", () => {
     expect(s(20_000)).toBeGreaterThan(s(100));
     expect(s(60_000)).toBe(600);
     expect(s(60_000, false)).toBe(240);
-    expect(seatTimeoutS({ timeoutS: { ...DEFAULTS.timeoutS, openai: 9_000 } }, "openai", out(1))).toBe(600);
+    // Round 1 of its review: the 600 s ceiling is the big Gemini model's only; other seats keep their own limits.
+    expect(seatTimeoutS({ timeoutS: { ...DEFAULTS.timeoutS, openai: 9_000 } }, "openai", out(1))).toBe(9_000);
+    expect(seatTimeoutS({ timeoutS: { ...DEFAULTS.timeoutS, gemini: 900 } }, "gemini", out(1, false))).toBe(900);
+    expect(seatTimeoutS({ timeoutS: { ...DEFAULTS.timeoutS, gemini: 900 } }, "gemini", out(60_000))).toBe(600);
     const real = globalThis.setTimeout, set: number[] = [];
     globalThis.setTimeout = ((f: any, ms: number, ...a: any[]) => { set.push(ms); return real(f, ms, ...a); }) as any;
     try {
@@ -510,6 +513,76 @@ describe("runner", () => {
     await run(t, 180, 30);
     expect(t.relays()).toHaveLength(1);
     expect(t.relays()[0]).toContain("It waits on OpenAI (Codex) (not tried yet, 0 tries); Gemini (");
+  });
+
+  // Round 1 of its review: the waiting notice can never stop the tick.
+  const waiting = () => {
+    const gemini = spy(async () => { throw new SeatError("credit", "HTTP 402"); });
+    const t = rig({ openai: spy(), gemini, claude: spy() });
+    t.submit(brief({ consequential: true }));
+    return { t, gemini };
+  };
+  test("a waiting notice that can't be written stops nothing: the next review goes on in the same tick, and it isn't tried again", async () => {
+    const { t } = waiting();
+    await t.runner.tick();
+    t.advance(2 * WAIT_TELL_MS);
+    t.submit(brief({ id: "zz-next-one" }));
+    const real = t.runner.relay.bind(t.runner);
+    let tried = 0;
+    t.runner.relay = (text: string) => { if (text.includes("no full answer")) { tried++; throw new Error("disk full"); } real(text); };
+    await t.runner.tick();
+    expect(t.get("zz-next-one").status).toBe("done");
+    expect(t.get("2026-11-08-desk-plan").wait_told).toBe(t.get("zz-next-one").updated_at);
+    expect(tried).toBe(1);
+    t.advance(60 * 60_000); await t.runner.tick();
+    expect(tried).toBe(1);
+  });
+
+  test("a time zone that can't be read: the notice says UTC, the next review is still looked at in the same tick, and it isn't sent twice", async () => {
+    const { t } = waiting();
+    await t.runner.tick();
+    t.advance(2 * WAIT_TELL_MS);
+    t.submit(brief({ id: "zz-next-one" }));
+    t.cfg.tz = "Not/A_Zone";
+    const looked: string[] = [];
+    const real = t.runner.advance.bind(t.runner);
+    t.runner.advance = async (r) => { looked.push(r.id); return real(r); };
+    await t.runner.tick();
+    expect(looked).toEqual(["2026-11-08-desk-plan", "zz-next-one"]);
+    expect(t.relays()).toHaveLength(1);
+    expect(t.relays()[0]).toMatch(/It waits on Gemini \(credit, \d+ tr(?:y|ies), next \d+:\d\d [AP]M UTC\)/);
+    t.advance(60 * 60_000); await t.runner.tick();
+    expect(t.relays()).toHaveLength(1);
+  });
+
+  test("a review held behind a cost limit is told as held, and one waiting while everything is stopped isn't told", async () => {
+    const t = rig({ openai: spy(), gemini: spy(), claude: spy() }, { caps: { ...DEFAULTS.caps, gemini: 0.5 } });
+    writeFileSync(t.cfg.spendFile, JSON.stringify({ "2026-11": { gemini: { usd: 0.49, runs: 9, findings: 3, searches: 0 } } }));
+    t.submit(brief({ consequential: true }));
+    await run(t, 120, 30);
+    expect(t.relays()).toHaveLength(1);
+    expect(t.relays()[0]).toContain("is held by a cost limit, as set: Gemini (cap, 0 tries, next ");
+    expect(t.relays()[0]).toContain("gemini_monthly_usd");
+    expect(t.relays()[0]).not.toContain("still has no full answer");
+
+    let stopped = false;
+    const gemini = spy(async () => { stopped = true; throw new SeatError("credit", "HTTP 402"); });
+    const t2 = rig({ openai: spy(), gemini, claude: spy() });
+    (t2.runner as any).deps.stopped = () => stopped;
+    t2.submit(brief({ consequential: true }));
+    t2.advance(2 * WAIT_TELL_MS);
+    await t2.runner.tick();
+    expect(gemini.calls).toHaveLength(1);
+    expect(t2.relays()).toEqual([]);
+    expect(t2.get("2026-11-08-desk-plan").wait_told).toBeUndefined();
+  });
+
+  test("a waiting notice with no seat to name says so in fixed words", () => {
+    const r = newReview(brief(), new Date("2026-11-08T15:00:00Z"));
+    for (const s of r.seats) Object.assign(s, { state: "failed", attempts: 1 });
+    const line = waitLine(r, "Not/A_Zone");
+    expect(line).toContain("No seat can be named as the one it waits on; the App's log says why.");
+    expect(line).not.toContain("It waits on .");
   });
 
   test("a call cut by a restart counts as one of the four", async () => {

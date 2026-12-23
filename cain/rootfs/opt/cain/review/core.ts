@@ -897,11 +897,23 @@ export function recordRequest(r: Review): { id: string; from: "cain"; kind: "cha
 
 const CHOICES = "Your choices, by his review rule: act on the answers there are and send the next round if one is left (it counts), or leave the change held. A stand-in never makes up the missing seat.";
 // Cain 0.35.9: the one line he hears when a review still has no full answer (runner.ts WAIT_TELL_MS). Fixed words only.
+// Round 1 of its review: a time zone that can't be read gives UTC, named, instead of throwing (RangeError).
+export function clockTime(at: string, tz: string): string {
+  const d = new Date(at), o = { hour: "numeric", minute: "2-digit" } as const;
+  try { return d.toLocaleTimeString("en-US", { ...o, timeZone: tz }); } catch { return `${d.toLocaleTimeString("en-US", { ...o, timeZone: "UTC" })} UTC`; }
+}
 export function waitLine(r: Review, tz = "America/New_York"): string {
-  const time = (at: string) => new Date(at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz });
-  const on = r.seats.filter((s) => s.state === "queued" || (r.consequential && s.state !== "done" && JUDGES.includes(s.seat) && !s.stands_in_for))
-    .map((s) => `${seatName(s)} (${s.error?.kind ?? "not tried yet"}, ${s.attempts} ${s.attempts === 1 ? "try" : "tries"}${s.next_at ? `, next ${time(s.next_at)}` : ""})${s.error ? `: ${s.error.fix}` : ""}`);
-  return `Review ${shownId(r)} still has no full answer. It waits on ${on.join("; ")}. Your choices: get that fixed, or let it wait: it is tried again by itself${r.wait_until ? ` until ${time(r.wait_until)} at the latest, then ends with the answers it has` : ""}. Don't send it again under a new id: that spends a round.${r.consequential ? " It needs OpenAI and Gemini both, and a stand-in doesn't count." : ""} Nothing to tell him unless the fix is his.`;
+  const time = (at: string) => clockTime(at, tz);
+  const waits = r.seats.filter((s) => s.state === "queued" || (r.consequential && s.state !== "done" && JUDGES.includes(s.seat) && !s.stands_in_for));
+  const on = waits.map((s) => `${seatName(s)} (${s.error?.kind ?? "not tried yet"}, ${s.attempts} ${s.attempts === 1 ? "try" : "tries"}${s.next_at ? `, next ${time(s.next_at)}` : ""})${s.error ? `: ${s.error.fix}` : ""}`);
+  const until = r.wait_until ? ` until ${time(r.wait_until)} at the latest, then ends with the answers it has` : "";
+  const again = "Don't send it again under a new id: that spends a round.";
+  const both = r.consequential ? " It needs OpenAI and Gemini both, and a stand-in doesn't count." : "";
+  // Round 1 of its review: held behind a cost limit on purpose is said as held, not as stuck.
+  if (waits.length && waits.every((s) => s.error?.kind === "cap"))
+    return `Review ${shownId(r)} is held by a cost limit, as set: ${on.join("; ")}. It goes on by itself once the limit allows${until}. ${again}${both} Nothing to tell him unless he wants the limit raised.`;
+  const which = on.length ? `It waits on ${on.join("; ")}.` : "No seat can be named as the one it waits on; the App's log says why.";
+  return `Review ${shownId(r)} still has no full answer. ${which} Your choices: get that fixed, or let it wait: it is tried again by itself${until}. ${again}${both} Nothing to tell him unless the fix is his.`;
 }
 
 // The line Cain hears. Built from a template: ids, counts, seat names, states and

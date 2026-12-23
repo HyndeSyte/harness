@@ -75,10 +75,10 @@ export function maxOutFor(cfg: Pick<RunnerConfig, "maxOut">, seat: SeatName): nu
 
 // Cain 0.35.9: how long a call may take. The big Gemini model wrote 23,067 tokens in under 239 s, so its whole budget
 // (GEMINI_OUT) can take about 340 s: it gets 360 s and a second per 200 characters sent, never over 600 s, the most
-// Google allows a call that isn't streamed (aistudio.google.com/docs/long-decode, read 2026-12-23). Others: timeoutS.
+// Google allows a call that isn't streamed (aistudio.google.com/docs/long-decode, read 2026-12-23). Others: timeoutS, as set.
 export const BIG_BASE_S = 360, SEAT_MAX_S = 600;
 export function seatTimeoutS(cfg: Pick<RunnerConfig, "timeoutS">, seat: SeatName, b: Outbound): number {
-  if (seat !== "gemini" || !b.consequential) return Math.min(SEAT_MAX_S, cfg.timeoutS[seat]);
+  if (seat !== "gemini" || !b.consequential) return cfg.timeoutS[seat];        // their own limits (round 1 of its review)
   const chars = [b.topic, b.question, b.body, ...(b.earlier ?? [])].join("").length;
   return Math.min(SEAT_MAX_S, BIG_BASE_S + Math.ceil(chars / 200));
 }
@@ -759,10 +759,15 @@ export class Runner {
         if (r.seats.some((s) => s.state === "failed" && s.error?.detail === "interrupted by a restart")) this.substitute(r);
         await this.advance(r);
       } catch (e) { this.log(`review ${shownId(r)}: ${(e as Error).message}`); }
-      // Outside the try: a review that fails at every tick is told too.
-      if (!FINAL.includes(r.status) && !r.wait_told && this.now().getTime() - Date.parse(r.created_at) >= WAIT_TELL_MS) {
-        this.relay(waitLine(r, this.cfg.tz));
-        r.wait_told = this.now().toISOString();
+      // Outside the try: a review that fails at every tick is told too. In its own try (round 1 of its review), so the
+      // notice never stops the tick: it's marked told and kept first, so one that fails is lost, never repeated.
+      // Not while everything is stopped: that wait is his, on purpose.
+      if (!FINAL.includes(r.status) && !r.wait_told && !this.isStopped() && this.now().getTime() - Date.parse(r.created_at) >= WAIT_TELL_MS) {
+        try {
+          r.wait_told = this.now().toISOString();
+          saveReview(this.cfg.queueDir, r);
+          this.relay(waitLine(r, this.cfg.tz));
+        } catch (e) { this.log(`review ${shownId(r)}: its waiting notice wasn't sent: ${(e as Error).message}`); }
       }
       r.updated_at = this.now().toISOString();
       saveReview(this.cfg.queueDir, r);
