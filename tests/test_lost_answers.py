@@ -317,11 +317,11 @@ def test_two_events_in_one_email_are_both_updated(mail):
     more = second[second.index("BEGIN:VEVENT"):second.index("END:VCALENDAR")]
     start(mail, {1: first.replace("END:VCALENDAR", more + "END:VCALENDAR").encode()})
     read(mail)
-    assert event(mail)["sequence"] == event(mail, "practice2")["sequence"] == 2 and len(replies(mail)) == 1
+    assert event(mail)["sequence"] == event(mail, "practice2")["sequence"] == 2 and len(replies(mail)) == 2
 
 
 @pytest.mark.parametrize("raw", [invite(), invite("CANCEL")])
-@pytest.mark.parametrize("how", [400, 403, 404])
+@pytest.mark.parametrize("how", [400, 403, 404, 410])
 def test_a_clear_refusal_is_settled_at_once_and_said_once(mail, raw, how):              # point 3
     start(mail, {1: raw})
     mail.google.fail.update(PATCH=how, DELETE=how)
@@ -331,7 +331,10 @@ def test_a_clear_refusal_is_settled_at_once_and_said_once(mail, raw, how):      
     read(mail)
     assert len(mail.google.wrote()) == 1 and event(mail)["status"] == "confirmed" and event(mail)["location"] == "Field 1"
     [line] = replies(mail)
-    assert "Google refused the update to “Practice”" in line and "couldn't be" not in line
+    if b"CANCEL" in raw and how in (404, 410):                          # already gone: done, not a refusal
+        assert line.endswith("“Practice” was cancelled by its organizer. Your Gmail calendar doesn't show it now.")
+    else:
+        assert "Google refused the update to “Practice”" in line and "couldn't be" not in line
     assert json.loads(mail.ledger.get_meta(mail_dates.INVITE_RETRY)) == []
 
 
@@ -352,8 +355,8 @@ def test_a_damaged_since_affects_only_its_own_record(mail, since):              
         mail.ledger.set_meta(mail_dates.INVITE_RETRY, json.dumps([first, second]), db)
     read(mail)
     assert event(mail)["sequence"] == event(mail, "practice2")["sequence"] == 2
-    [line] = replies(mail)
-    assert line.count("Moved") == 2 and "from older mail" in line
+    lines_ = replies(mail)
+    assert len(lines_) == 2 and all("Moved" in x for x in lines_) and sum("from older mail" in x for x in lines_) == 1
 
 
 def test_the_give_up_line_follows_what_the_record_says_after_the_try(mail, monkeypatch):    # point 5
@@ -398,13 +401,16 @@ def test_a_first_write_that_comes_late_says_how_old_the_mail_is(mail):          
     assert "Moved" in line and "from mail 2 days ago." in line
 
 
-def test_a_stop_after_one_settled_never_brings_it_back(mail, monkeypatch):            # point 6
+@pytest.mark.parametrize("at", ["before", "after"])
+def test_a_stop_after_one_settled_never_brings_it_back(mail, monkeypatch, at):        # point 6, round 2: 1
     practice(mail, "practice2", "evt-2@club.example")
     start(mail, {1: invite(), 2: invite(uid="evt-2@club.example", mid="m2")})
     real = mail.client.change
 
     def stop(address, uid, *a):
         if uid == "practice2":
+            if at == "after":                                            # its write lands, then the stop
+                real(address, uid, *a)
             raise SystemExit
         return real(address, uid, *a)
     with monkeypatch.context() as mp:
@@ -416,7 +422,48 @@ def test_a_stop_after_one_settled_never_brings_it_back(mail, monkeypatch):      
     read(mail)
     assert event(mail)["location"] == event(mail, "practice2")["location"] == "Field 2"
     assert mail.google.wrote() == ["PATCH", "PATCH"]
-    assert not any("shows" in x for x in replies(mail))
+    first, second = replies(mail)                                       # one each, in order: none lost, none twice
+    assert first.endswith("Moved “Practice” on your Gmail calendar to Fri Nov 20 at 5:00 PM: its organizer updated "
+                          "the invitation.")
+    assert ("Moved" in second and "shows" not in second) if at == "before" else \
+        ("Moved" not in second and "shows “Practice” on Fri Nov 20 at 5:00 PM, Field 2 now" in second)
+    outcomes = [r["kind"] for r in mail.ledger.db.execute("SELECT kind FROM events WHERE kind LIKE 'imip_%'")]
+    assert outcomes == ["imip_done", "imip_done" if at == "before" else "imip_shown"]
+    assert json.loads(mail.ledger.get_meta(mail_dates.INVITE_RETRY)) == []
+
+
+@pytest.mark.parametrize("older", [invite(), invite("CANCEL")])
+def test_an_older_one_waits_while_a_newer_write_is_unsettled(mail, monkeypatch, older):   # round 2: 2
+    newer = invite(seq=3, place="Field 3", mid="m2")
+    start(mail, {1: older, 2: newer})
+    real = mail.google._one
+
+    def once(method, *a):                                                # only the newer one's first PATCH: a 500
+        if method == "PATCH" and mail.google.wrote() == ["PATCH"]:
+            return HttpResponse(500, {}, b"{}")
+        return real(method, *a)
+    with monkeypatch.context() as mp:
+        mp.setattr(mail.google, "_one", once)
+        read(mail)
+    assert mail.google.wrote() == ["PATCH"] and event(mail)["status"] == "confirmed" and replies(mail) == []
+    read(mail)
+    read(mail)
+    assert mail.google.wrote() == ["PATCH", "PATCH"]
+    assert (event(mail)["location"], event(mail)["sequence"], event(mail)["status"]) == ("Field 3", 3, "confirmed")
+    [line] = replies(mail)
+    assert "Moved" in line and "shows" not in line
+
+
+def test_a_newer_cancel_that_went_silences_an_older_pending_update(mail):              # round 2: 2
+    start(mail, {1: invite()})
+    lost(mail, "drop")                                                   # SEQUENCE 2 sent, never landed
+    start(mail, {1: invite(), 2: invite("CANCEL", seq=3, mid="m2")})
+    read(mail)
+    read(mail)
+    assert mail.google.wrote() == ["PATCH", "DELETE"] and event(mail)["status"] == "cancelled"
+    [line] = replies(mail)
+    assert line.endswith("Took off “Practice” from your Gmail calendar: its organizer cancelled it.")
+    assert json.loads(mail.ledger.get_meta(mail_dates.INVITE_RETRY)) == []
 
 
 # -- the general note --
@@ -427,9 +474,47 @@ def test_a_time_out_or_a_server_error_is_noted_as_unknown(tmp_path, kind, status
     path = str(tmp_path / outward.NAME)
     rec = outward.Record(path)
     assert outward.recorded(rec, kind, "PATCH", "https://cal.example/x", b"{}", lambda: Answer(status)).status == status
-    assert [(x["state"], x.get("ref")) for x in lines(path)] == [("pending", None), (state, status)]
+    assert [(x["state"], x.get("ref"), x.get("status")) for x in lines(path)] == [
+        ("pending", None, None), (state, None, status) if state == "unknown" else (state, status, None)]
     again = outward.Record(path)
     assert again.unsettled() == (state == "unknown") and again.malformed == 0      # and it reads back whole
+    assert all(old_whole(x) for x in lines(path))                                  # and by 0.29.0 and 0.29.1
+
+
+def old_whole(line):
+    """The rule 0.29.0 and 0.29.1 read a line by (outward._whole there), word for word."""
+    if type(line) is not dict or type(line.get("f")) is not int or line["f"] != outward.FORMAT:
+        return False
+    at, ref, state = line.get("at"), line.get("ref"), line.get("state")
+    if type(at) not in (int, float) or not 0 <= at <= outward.MAX_AT or type(line.get("key")) is not str \
+            or not line["key"]:
+        return False
+    if line.get("kind") not in outward.KINDS or state not in outward.STATES:
+        return False
+    if line["kind"] == "message":
+        return outward.message_id(ref) if state == "done" else ref is None
+    return (type(ref) is int and 100 <= ref <= 599) if state in ("done", "refused") else ref is None
+
+
+@pytest.mark.parametrize("status", [408, 500])
+def test_only_a_write_method_is_noted_unknown(tmp_path, status):                       # round 2: 4
+    path = str(tmp_path / outward.NAME)
+    rec = outward.Record(path)
+    outward.recorded(rec, "google", "GET", "https://cal.example/x", b"", lambda: Answer(status))
+    assert not (tmp_path / outward.NAME).exists()                                  # a read is never noted
+    outward.recorded(rec, "caldav", "MKCALENDAR", "https://cal.example/x", b"", lambda: Answer(status))
+    assert [x["state"] for x in lines(path)] == ["pending", "refused"]
+
+
+@pytest.mark.parametrize("line, whole", [
+    ({"state": "unknown", "status": 503}, True), ({"state": "unknown"}, True),
+    ({"state": "unknown", "ref": 503}, False), ({"state": "unknown", "status": 99}, False),
+    ({"state": "refused", "ref": 404, "status": 503}, False), ({"state": "unknown", "status": True}, False)])
+def test_an_unknown_line_keeps_its_status_where_older_versions_dont_look(tmp_path, line, whole):  # round 2: 5
+    line = {"f": 1, "at": 1, "key": "google-patch-x", "kind": "google", **line}
+    assert outward._whole(line) is whole
+    if line.get("status") == 503 and "ref" not in line:
+        assert old_whole(line)
 
 
 @pytest.mark.parametrize("status", [408, 500])

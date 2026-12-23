@@ -7,7 +7,8 @@ is not sent again (Outbox._deliver asks here first). Earlier versions don't read
 
 A line: {"f": 1, "at": <seconds>, "key": ..., "kind": "message"|"google"|"caldav", "state": ..., "ref": ...}.
 States: pending, done, refused (answered no), unknown (no answer, or a calendar write's 408 or 5xx: it may have
-gone); a key's newest line is its state, except that a done line is never replaced by a later non-done one for the same key (in memory and when
+gone; 0.29.2 keeps that status in "status", with no ref, a field 0.29.0 and 0.29.1 ignore, so they read the line
+whole); a key's newest line is its state, except that a done line is never replaced by a later non-done one for the same key (in memory and when
 the file is read again), so an overlapping attempt that timed out can't undo a confirmed send. No text, address or
 URL is written: a message's key is "outbox-" and the random token minted with its outbox row when the row was
 queued (Outbox._mark), so a rewound ledger queuing that same row again matches it and a new row never does; a
@@ -38,6 +39,7 @@ NAME = "outward.jsonl"
 KEEP_S = 400 * 86400         # a settled (done or refused) line older than this is dropped at the next start
 RECENT_S = 86400             # unsettled() counts only what was noted this recently
 READS = frozenset({"GET", "HEAD", "PROPFIND", "REPORT"})
+WRITES = frozenset({"PATCH", "PUT", "POST", "DELETE"})   # only these are unknown on a 408 or 5xx
 OPEN = ("pending", "unknown")
 SETTLED = ("done", "refused")
 STATES = ("pending", "done", "refused", "unknown")
@@ -56,8 +58,8 @@ MAX_AT = 10 ** 11                       # seconds: past any real clock; compared
 def _whole(line: Any) -> bool:
     """A whole record of this format, checked before anything is indexed: the exact format id (a bool is not 1),
     a finite time, a key, a known kind and state, and the reference its state allows: a message's id on done
-    and nothing otherwise; a calendar answer's HTTP status on done or refused, and on unknown when there was one
-    (0.29.2: a 408 or 5xx), and nothing otherwise."""
+    and nothing otherwise; a calendar answer's HTTP status on done or refused and nothing otherwise. A "status"
+    (0.29.2: a calendar write's 408 or 5xx, on unknown) must be one; older versions don't look at it."""
     if type(line) is not dict or type(line.get("f")) is not int or line["f"] != FORMAT:
         return False
     at, ref, state = line.get("at"), line.get("ref"), line.get("state")
@@ -67,8 +69,13 @@ def _whole(line: Any) -> bool:
         return False
     if line["kind"] == "message":
         return message_id(ref) if state == "done" else ref is None
-    status = type(ref) is int and 100 <= ref <= 599
-    return status if state in ("done", "refused") else status or ref is None if state == "unknown" else ref is None
+    if "status" in line and not (state == "unknown" and _status(line["status"])):
+        return False
+    return _status(ref) if state in ("done", "refused") else ref is None
+
+
+def _status(v: Any) -> bool:
+    return type(v) is int and 100 <= v <= 599
 
 
 class _Duplicate(ValueError):
@@ -176,10 +183,12 @@ class Record:
         if self.errors == 1:
             log.error("the outward record couldn't be %s (%s): sends go on, unrecorded", what, type(e).__name__)
 
-    def note(self, key: str, state: str, kind: str, ref: Any = None) -> None:
+    def note(self, key: str, state: str, kind: str, ref: Any = None, status: int | None = None) -> None:
         line = {"f": FORMAT, "at": int(self.now()), "key": key, "kind": kind, "state": state}
         if ref is not None:
             line["ref"] = ref
+        if status is not None:
+            line["status"] = status
         if not _whole(line):                 # never written or indexed: it wouldn't be read back
             self.errors += 1
             return
@@ -239,8 +248,8 @@ def recorded(rec: Record | None, kind: str, method: str, url: str, body: bytes |
     except BaseException:
         rec.note(key, "unknown", kind)
         raise
-    if kind in ("google", "caldav") and (answer.status == 408 or answer.status >= 500):
-        rec.note(key, "unknown", kind, answer.status)   # a calendar write with no clear no: it may have landed
+    if kind in ("google", "caldav") and method in WRITES and (answer.status == 408 or answer.status >= 500):
+        rec.note(key, "unknown", kind, status=answer.status)   # a calendar write with no clear no: it may have landed
     else:
         rec.note(key, "done" if answer.status < 400 else "refused", kind, answer.status)
     return answer

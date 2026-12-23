@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.29.3
+
+- **Nothing looks different.** Harness now reads its version number from the one place Home Assistant does, so finished updates to it can follow each other sooner.
+
 ## 0.29.2
 
 - **An emailed invitation update is applied once, and never over a change made since.** When an organizer's update or cancellation comes by email and Google's answer to it is lost, Harness tries again only if your calendar still shows the event exactly as it was. If anything changed on it since, by you, a guest or Google, Harness leaves it alone and tells you once what the organizer's mail said and what your calendar shows now.
