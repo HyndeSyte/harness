@@ -847,7 +847,7 @@ def _minutes(spans):
 
 
 def _main_and_this(personal, family, classes, drive, now=DEC_14):
-    """The run and drive blocks (every calendar) of main's planner (the installed release, read from git) and this one."""
+    """The run and drive blocks (every calendar) of main's planner (the installed release's, from its fixture) and this one."""
     from test_sync_plan_fuzz import _main_planner
     from harness import sync_plan as this
     got = []
