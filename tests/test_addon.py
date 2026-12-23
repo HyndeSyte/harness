@@ -2967,7 +2967,7 @@ def test_the_switch_waits_until_the_alarm_channel_is_shown_to_work():
     assert gate < loop.index("bashio::addon.restart || bashio::log.warning")
     assert '"$OPT/notice.sh" hooked' in loop and "File it as a note on P33 for the laptop session" in loop
     assert "find /data/c1/hook-told -mmin -1440" in loop
-    assert '( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; sleep 600; done ) &' in run
+    assert '( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; data_upkeep; sleep 600; done ) &' in run
     assert 'timeout -k 5 60 "$OPT/watch.sh" || true' in loop
     assert loop.index('"$OPT/unstick.sh"') < loop.index('"$OPT/watch.sh"')
     # Cain 0.34.1 (PR 284 review round 1): each long step of the main loop runs as "& wait" (bg_wait, as nap), so a TERM
@@ -2994,7 +2994,10 @@ def test_nothing_is_typed_into_a_session_before_its_check_passes():
     (at once the old way, which has none, as 0.11.0 ran)."""
     run = (CAIN / "rootfs/etc/services.d/cain/run").read_text(encoding="utf-8").replace("\r\n", "\n")
     session = (CAIN / "rootfs/opt/cain/session.sh").read_text(encoding="utf-8")
-    assert "while true" not in session and session.count("claude --permission-mode") == 1
+    assert "while true" not in session and session.count('claude "${sid[@]}" --permission-mode') == 1
+    assert session.count("--permission-mode") == 1
+    starts = [l for l in session.splitlines() if re.match(r"\s*(exec\s+)?claude\b", l)]
+    assert starts == ['claude "${sid[@]}" --permission-mode auto --channels plugin:discord@claude-plugins-official']
     assert "export SESSION_CHECKED=/run/cain/session-checked" in run
     for fn in ("start_his_session() {\n", "end_his_session() {\n"):
         assert run.split(fn, 1)[1].lstrip().startswith("unchecked\n"), fn
