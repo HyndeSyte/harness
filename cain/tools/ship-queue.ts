@@ -57,7 +57,7 @@ const changed = async (git: GitRun, a: string, b: string) =>
 
 const LINE = { "config.yaml": /^(version: ?"?)(\d+\.\d+\.\d+)("?\r?)$/m, Dockerfile: /^([ \t]*io\.hass\.version=")(\d+\.\d+\.\d+)("[ \t]*\\?\r?)$/m };
 const versionOf = (config: string) => LINE["config.yaml"].exec(config)?.[2] ?? null;
-const at = (text: string, file: keyof typeof LINE, version: string) => text.replace(LINE[file], `$1${version}$3`);
+const at = (text: string, file: keyof typeof LINE, version: string) => text.replace(LINE[file], (_, a, _v, b) => a + version + b);
 const cut = (log: string) => { const i = log.startsWith("## ") ? 0 : log.indexOf("\n## ") + 1; return i || log.startsWith("## ") ? [log.slice(0, i), log.slice(i)] : [log, ""]; };
 
 export type Joined = { head: string; shared: string[]; steps: string[] } | { conflicts: string[] } | { why: string };
@@ -188,7 +188,7 @@ export async function stack(git: GitRun, check: Check, queue: Entry[], main: str
     if (pull.draft) { say("left out", "it is a draft"); continue; }
     if (pull.base !== "main") { say("left out", `it stands on ${pull.base}, not on main`); continue; }
     if (!(await isIn(git, reviewed, pull.head))) { say("review", "the reviewed head isn't in its branch"); continue; }
-    const j = await joinOn(git, reviewed, pull.head, on, `Catch up with ${before}, the change ahead of it in the queue`.replace("main, the change ahead of it in the queue", "main"));
+    const j = await joinOn(git, reviewed, pull.head, on, on === main ? "Catch up with main" : `Catch up with main and pull request ${before}, ahead of it in the queue`);
     if ("why" in j) { say("conflict", j.why); continue; }
     if ("conflicts" in j) { say("conflict", `it conflicts with ${before === "main" ? "main" : "main or a change ahead of it"}`, j.conflicts); continue; }
     row.head = j.head; row.steps = j.steps;
