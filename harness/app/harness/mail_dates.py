@@ -373,7 +373,7 @@ class Found:
     direct: bool = False                  # no tap
     cancelled: bool = False
     change: bool = False                  # to a school date: he's told, or asked
-    was: str = ""                         # what the email says of a change (school_dates.change)
+    was: str = ""                         # the old day the email gives
 
 
 def whose(sender: str, subject: str, what: str) -> str:
@@ -554,7 +554,7 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
         at = str(it.get("time") or "")
         at = at if re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", at) else ""
         school = (sender_of(m.sender) if m else "") or "-" if it.get("school") is True else ""
-        moved = it.get("rescheduled") is True
+        moved, was = it.get("rescheduled") is True, str(it.get("was") or "")
         change = bool(m) and (off or bool(school) and moved)     # one the reader calls off is said, whoever wrote it
         direct = bool(m and school) and not change and it.get("sure") is True and school_dates.shown(
             m, what, day, at, today, output["items"])
@@ -562,7 +562,7 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
             continue
         out.append(Found(what, day, it["kind"], moved, at,
                          street(str(it.get("address") or "")) if it["kind"] == "appointment" else "",
-                         school, direct, off, change, school_dates.change(m, what, day, it) if change else ""))
+                         school, direct, off, change, school_dates.change(m, what, day, was, it) if change else ""))
     first = [f for f in out if f.direct or f.change][:school_dates.MAX_ITEMS]
     return first + [f for f in out if not (f.direct or f.change)][:MAX_ITEMS]
 

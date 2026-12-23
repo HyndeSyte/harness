@@ -9385,8 +9385,8 @@ class CalendarChange:
                           (proposal_id,)).fetchone()
         if self.taps_off and label == "Undo" and not mail:
             # 0.28.0: with Cain in front, a receipt has no Undo: he asks Cain, who hands the undo over. "Undo both"
-            # stays: it is a choice only he can make (undo the later change too, or leave both). So does a school
-            # mail's move or cancellation (0.29.5): it began with a tap on its card, not with words to Cain.
+            # stays: it is a choice only he can make (undo the later change too, or leave both). So does a mail_change
+            # (0.29.5): it began with a tap on a card, not with words to Cain.
             return None, None
         nonce = choices.mint(self.ledger, kind="calendar_change_undo", target=proposal_id,
                              chat_id=self.chat_id, ttl_s=ttl_s, db=db)
