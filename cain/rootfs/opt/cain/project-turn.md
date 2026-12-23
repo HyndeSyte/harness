@@ -1,6 +1,6 @@
 # A project turn
 
-One real step on the project the check-in named, written down, with its next date. Never his go on anything.
+One real step on the project the check-in named, written down. Never his go on anything.
 
 ## The file: `projects/<name>/project.md` in the record
 
@@ -29,7 +29,7 @@ last_turn: 2026-01-06
 
 ## The turn
 1. Read the file, the row, its notes, state/decisions.md and his words since `last_turn`. If it waits on someone,
-   look for their answer. After a turn cut short, look first for what it left (an ask, a request), so nothing is done twice.
+   look for their answer. Look for what a turn cut short left (an ask, a request), so nothing is done twice.
 2. Check the step against today. If it is done, overtaken or wrong, putting that right is this turn's step. Look in
    his mail, calendar and Notion before you write that something doesn't exist.
 3. Do one step you can finish now: research with sources, a comparison, a draft, a split into parts, or one question.
