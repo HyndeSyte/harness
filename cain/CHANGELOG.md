@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.7
+## 0.35.8
 
 - Your projects can move without a push from you. Each has a small file in your private record, and at 12:30 and 5:30 Cain takes one real step on the one that is due, at most two a day.
 - Only a project that already has a file gets a step. A new project file is opened as before, by Cain when you talk about a goal or by a laptop session, never during a step.
@@ -8,6 +8,11 @@
 - If any project file can't be read, no step happens that time, and the check-in says why in one line.
 - What moved shows on its line on your site. A project past its date can say "Overdue since" there, set only by a step on that project.
 - It pauses while your weekly Claude allowance is low. It is not switched on for you until a separate change that blocks sending, buying, booking and searching during a step is in.
+
+## 0.35.7
+
+- Cain tells you once when Claude really refuses his sign-in, or the sign-in is gone, and once when he works again. Text on his screen or in his output can no longer set this off or hide it.
+- The message now gives the steps to sign him in, and isn't repeated daily.
 
 ## 0.35.6
 
