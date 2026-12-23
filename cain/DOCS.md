@@ -1553,6 +1553,7 @@ and `remove`:
 | `row` | `item`, `base`, `set` | Changes cells of one open row. `base` is the row's hash as read: sha1 of the row's line, without the line ending (`record.sh rowsha <item>` on the Pi, `record-send.ts --row <item>` on a laptop). A changed row is a conflict; changes to other rows don't matter. `set` covers `Item`, `Who`, `Next step`, `Waits for`, `Done when`. |
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
 | `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
+| `line` | `item`, `set`, `base?` | Writes the item's line in `state/surface.md`, what he reads on his site, and stamps its Written with the keeper's time. `set` covers `Area`, `Theme`, `Title`, `Status`, `Waits`, `Done`, `Move`, `Asked`; the columns it leaves out stay, and an item with no line gets one. An empty `set` says the line was read again and is still true. `base` is the row's hash as read, needed when the row was open before the request. Every other line stays as it is, so two requests on different lines both land. Refused, with the reason: a line the site's own check won't take, one naming an item id, a file or a pull request, or one for an item that isn't open. |
 | `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 
@@ -1605,6 +1606,12 @@ and `remove`:
   one line that it did not run last night when `state/stall-check.md` is missing, or its "Last run" is
   the one he already told (kept in `/data/work/markers/stall-check-told.txt`), or is more than 30 hours
   old. A night's other lines are told once and never repeated on a later morning.
+- A new item with no line lands all the same, whole, and its line is **owed**: named in the outcome (`owed`, up to 20
+  ids and the count), to Cain for his own requests and for anyone's item that waits on Dane, at each check-in, and in the
+  nightly check once the item has been open a full day. Owed means an open row, not marked private, with no line, two
+  lines, or a line whose Written is empty. An item opened again finds its old line's Written emptied, so it is owed again.
+  When `state/surface.md` can't be read as one table nothing else stops: a `line` op is set aside, the rest lands, and the
+  outcome, the check-in and the nightly check say so.
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is
   changed only with a `put` of the whole file.
 - Every change to `state/PENDING.md`, `put` included, is checked row by row: a row
@@ -1701,7 +1708,9 @@ nothing is installed by this release.
   its outcome in `log/requests` and prints it. Exit 0 done, 1 refused, conflict or
   rejected, 3 still waiting. `--row <item>` prints a row's base. A session acts on a
   hold only once its take prints `done`. New notes on its items are shown first and
-  the request held back once.
+  the request held back once. The tools come from `main`, so after a merge and before the App is updated they are
+  newer than the keeper: a `line` op is sent only once the newest outcome in `log/requests` shows a keeper that takes
+  it (`knows`). Until then the request isn't sent, and says to send the rest without the line, which works on both.
 - `record-holds.ts`: prints what the session holds, new notes on those items (each
   once), its takes still waiting, and tells it once when a hold has ended. `--hook`
   for Claude Code hooks (prints only when there is something to say, never blocks),

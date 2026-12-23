@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { parseRequest, plan, parseHolds, changedRows, noteRows, notesPath, HOLDS_PATH, PENDING_PATH,
+import { parseRequest, plan, parseHolds, changedRows, noteRows, notesPath, owedText, HOLDS_PATH, PENDING_PATH,
   type Holds, type Note, type Outcome, type Request, type Tree } from "../rootfs/opt/cain/record/core.ts";
 
 export type Clone = { dir: string; remote: string; branch: string; ref: string };
@@ -97,11 +97,14 @@ export function check(raw: string, c: Clone, at = new Date()): Check {
   if (req.kind === "note" && req.from !== "page") return { state: "rejected", line: "rejected: notes come only from Dane's page", req };
   if (logLines(c).some((o) => o.id === req.id)) return { state: "rejected", line: "rejected: an id that was already used", req };
   if (req.kind === "note") return { state: "ok", line: "ok: a note for Cain", req };
+  // An older keeper would refuse the whole request for an op it doesn't know; its last outcome says what it takes.
+  if (req.ops?.some((o) => o.op === "line") && !logLines(c, 2).at(-1)?.knows?.includes("line"))
+    return { state: "rejected", line: "rejected: the keeper running now doesn't take a line op yet. Send the rest without it: that lands, and the line is written once Cain is updated", req };
   const out = plan(req, treeAt(c), { at, holds: holdsAt(c) });
   if (out.state !== "ok") return { state: out.state, line: `${out.state}: ${out.reason}`, req };
   const parts = [...out.writes.keys()];
   if (out.holdsChanged) parts.push(`${HOLDS_PATH} (the keeper's)`);
-  return { state: "ok", line: `ok: writes ${parts.join(", ")}`, req };
+  return { state: "ok", line: `ok: writes ${parts.join(", ")}${out.owed ? `. Still owed: ${owedText(out.owed)}` : ""}`, req };
 }
 
 // One file into the record's inbox: a commit on top of the upstream, made in a

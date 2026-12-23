@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.8
+
+- Every open item now gets its line on your site as it is written down. Cain and the laptop write the line in the same step as the item, one line at a time, and the time is stamped for them.
+- An item without a line is never held up. It is saved as before, and the missing line is named to whoever added it, at each of Cain's check-ins and in the nightly check, until it is written.
+- A line that wouldn't fit your site, or that names an item number, a file or a pull request, is refused with the reason.
+
 ## 0.35.7
 
 - Cain tells you once when Claude really refuses his sign-in, or the sign-in is gone, and once when he works again. Text on his screen or in his output can no longer set this off or hide it.

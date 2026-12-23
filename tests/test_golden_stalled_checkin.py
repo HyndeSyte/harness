@@ -45,3 +45,24 @@ def test_the_morning_check_in_names_the_overdue_item(tmp_path):
     # It names the overdue item, how far over it is, and that the count is fresh.
     assert "Overdue promises: 1" in typed[0] and "K1 on P60, 7 days over" in typed[0], typed[0]
     assert "stale" not in typed[0], typed[0]
+
+
+def test_a_check_in_names_the_open_items_without_a_line_on_his_site(tmp_path):
+    if not shutil.which("jq"):
+        pytest.skip("no jq")
+    holds = tmp_path / "record-holds.json"
+    os.environ["HOLDS_FILE"] = str(holds)
+    said = {}
+    try:
+        for name, owed in {"two": {"count": 2, "items": ["P60", "P61"]}, "none": {"count": 0, "items": []},
+                           "unread": {"count": 0, "items": [], "why": "x"}, "older keeper": None}.items():
+            holds.write_text(json.dumps({**STATUS, **({"owed": owed} if owed else {})}), encoding="utf-8")
+            (tmp_path / name).mkdir()
+            out = _checkin(tmp_path / name, "0712", IDLE, day="2026-12-19")
+            said[name] = " ".join(_said(tmp_path / name, l) for l in out.splitlines() if " -l " in l)
+    finally:
+        del os.environ["HOLDS_FILE"]
+    assert "Open items with no line on his site: 2 (P60, P61). Write each with a line op" in said["two"], said
+    assert "can't be read as one table (state/surface.md)" in said["unread"], said
+    for name in ("none", "older keeper"):
+        assert "Scheduled check-in" in said[name] and "his site" not in said[name], said

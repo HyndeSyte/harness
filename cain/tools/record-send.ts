@@ -15,7 +15,7 @@
 // Exit: 0 done; 1 refused, conflict or rejected, or not sent; 2 usage; 3 still waiting.
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { clean, openRow, rowHash, PENDING_PATH, type Outcome } from "../rootfs/opt/cain/record/core.ts";
+import { clean, openRow, owedText, rowHash, PENDING_PATH, type Outcome } from "../rootfs/opt/cain/record/core.ts";
 import { args, check, clone, fetch, freshNotes, holdsAt, itemsOf, memo, noteLines, send, sessionOf, treeAt, waitFor } from "./record-lib.ts";
 
 const a = args(process.argv.slice(2), ["record", "session", "wait", "row"]);
@@ -63,7 +63,7 @@ const s = send(rec, name, raw, `Inbox: ${clean(req.summary, 120)} (${req.id})`);
 if ("error" in s) stop(`not sent: ${s.error}`, 1);
 console.log(`sent ${req.id} as inbox/${name}`);
 
-const said = (o: Outcome) => `${o.state}${o.reason ? `: ${o.reason}` : ""}`;
+const said = (o: Outcome) => `${o.state}${o.reason ? `: ${o.reason}` : ""}${o.owed ? `. Still owed: ${owedText(o.owed)} (a line op)` : ""}`;
 const waitS = Number(a.wait ?? 180);
 const seen = await waitFor(rec, req.id, waitS * 1000, (o) => console.log(`${said(o)}. Don't act on it until it says done.`));
 const last = seen[seen.length - 1];
