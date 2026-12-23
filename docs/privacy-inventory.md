@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.35.7 and Harness 0.29.3 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.35.7 and Harness 0.29.4 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -21,11 +21,11 @@ This change leaves `harness/` alone (another change holds that code). Each line,
 | File and line | Log line | What it carries |
 |---|---|---|
 | `calendar_change.py:6519` | `read back of %s (%s): %s` | The first 40 characters of the title of every event on the days read back after a change or undo, twice per change |
-| `mail_dates.py:1389` | `mail date: %s %s (from %s), already found` | The day, the mail date's title (up to 60 characters taken from the mail) and the mail's subject |
-| `mail_dates.py:1392` | `mail date: %s %s (from %s)` | The same |
-| `mail_dates.py:1453` | `mail date waiting: %s %s` | The day and the mail date's title |
-| `mail_dates.py:1982` | `mail date for %s: %s %s, asked` | The calendar, the day and the mail date's title |
-| `mail_dates.py:1956` | `mail date for Family: %s %s, already on %s, no card` (since Harness 0.28.10) | The day, the mail date's title and the calendar it is already on |
+| `mail_dates.py:1438` | `mail date: %s %s (from %s), already found` | The day, the mail date's title (up to 60 characters taken from the mail) and the mail's subject |
+| `mail_dates.py:1441` | `mail date: %s %s (from %s)` | The same |
+| `mail_dates.py:1502` | `mail date waiting: %s %s` | The day and the mail date's title |
+| `mail_dates.py:2036` | `mail date for %s: %s %s, asked` | The calendar, the day and the mail date's title |
+| `mail_dates.py:2010` | `mail date for Family: %s %s, already on %s, no card` (since Harness 0.28.10) | The day, the mail date's title and the calendar it is already on |
 | `meaning.py:1206` | `%s` (built at `meaning.py:945`, `meaning shadow diff: ... for <event>`) | A Family event's title (up to 40 characters), only while `meaning_shadow` is on, at most 20 lines a score |
 | `meaning_live.py:545` | `no block for %s on %s: %s` | A Family event's title, its day and time |
 | `family_gmail.py:2537` | `family to gmail: no drive blocks for %s on %s (%s)` | The title of his own Gmail appointment or of a Family event |
@@ -135,7 +135,7 @@ findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:36-460`)
 | Family push: today's and tomorrow's titles | `/data/family.json` | Overwritten each push; stale after 2 hours | Digest |
 | Tap journal | `harness.sqlite.taps.jsonl` | Compacted once settled | Crash-safe taps |
 | Ledger copies | `harness-before-s*.sqlite` (newest 3 plus one per schema), `harness-replaced-*.sqlite` (latest kept), set-aside folders (unknown) | As listed | Rollback |
-| Options: his first name, home and school addresses, block titles | `/data/options.json` | Until changed | Configuration |
+| Options: his first name, home and school addresses, block titles, and since Harness 0.29.4 `school_senders` (the email addresses of the schools and teachers whose dates go on Family with no tap) | `/data/options.json` | Until changed | Configuration |
 | Secrets: bot token, model keys, calendar feed URLs, Family account, Google key, Gmail password, work mirror | `/data/secrets.json` (0600, `vault.py`) | Until replaced or reset | Calendar access |
 
 Sent outside: his messages and calendar context, mail bodies (up to 60 KB) and Family details to
