@@ -2,12 +2,12 @@
 
 ## 0.35.7
 
-- When a Build, an install, work on your laptop or the nightly check doesn't finish on time, Cain's bot tells you once, by name. Several late ones come as one message, and one job covering two items is one line.
-- A job is named as it is on your site, or as "A Build job" or "An install" when your site has no line for it.
-- A job isn't called late once its item is done, or once Cain has dealt with the end of its Build or install, even if he forgot to put the item down. Your laptop counts as at work as long as it sent a word about anything in the last 23 hours, and is one line however many things it was on.
-- If Cain can't read your list, its history or his own running jobs for an hour, he says so once instead of staying quiet about late jobs. While its history can't be read, no Build or install is judged.
-- A Build is judged only once its start is on record, so one held back to save your plan's usage, or one whose start can't be matched for sure, is never reported as late. A PC job is left to the PC job keeper's own messages.
-- A Build can't start unless it is recorded as a job, so none can disappear unseen.
+- When work on your laptop or the nightly check doesn't finish on time, Cain's bot tells you once, by name. Several late ones come as one message.
+- A job is named as it is on your site, or in general words when your site has no line for it.
+- A job isn't called late once its item is done. Your laptop counts as at work as long as it sent a word about anything in the last 23 hours, and is one line however many things it was on.
+- If Cain can't read your list or its history for an hour, he says so once instead of staying quiet about late jobs.
+- A PC job is left to the PC job keeper's own messages.
+- Builds and installs are not judged yet: a late one isn't reported.
 
 ## 0.35.6
 

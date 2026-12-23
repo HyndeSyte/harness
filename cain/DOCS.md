@@ -768,7 +768,7 @@ send theirs to the link, which checks the guard again itself and writes only a r
 link can't be reached the run is still refused, and the refusal says the hold wasn't logged. Since
 the third round of fixes that route is bounded: at most 6 holds a minute from each caller, an
 identical hold logged once in 10 minutes, its description checked like a card (one that fails is
-cut at its first colon, or logged as "a build labelled" and its label), and the log rotated at 256 KB keeping one previous file
+logged as "a build labelled" and its label), and the log rotated at 256 KB keeping one previous file
 (`/data/review-guard.log.1`), with one alarm when a limit is hit. The
 guard's, the cap's and the plan reader's paths are fixed in the code; the environment can move them
 only in the tests' own mode (`CAIN_TEST_MODE`), which the App never sets, and the Build hook refuses
@@ -1366,24 +1366,14 @@ back anything, it has no Supervisor access, and no switch.
   One install's start once sent four messages at once.
 - **Jobs that didn't finish** (`probe/late.ts`): every 5 minutes the probe looks for a job past its due time, and
   his bot says it once, with a push, all the late ones in one message. No list is kept: a job is read from what its own
-  work leaves behind. A Build is late 4 hours, and an install 3 hours, after the newest word on any item of its run (his
-  hold, marked "job", which a Build can't start without) or the Build's start; one run is one line, however many items
-  it covers. A Build is judged only once its start is on record in the link's start counts, naming one of its hold's
-  branches whole (the hook puts every branch first and cuts only the title; a start the link cut at 160 characters is
-  never matched): one the usage guard refused, or with no such start, is never judged. It is over once its items are
-  off the open list, or once its own file in `/data/jobs` was seen and is gone (whose a file is: the title in it, or else
-  the newest start at or before it was first written; a file belongs to that one run, never to a later Build under the
-  same hold; when that can't be told, neither job counts as over), or for an install once a newer Cain started after it.
-  An install's holds taken within 10 minutes of each other are one run, which keeps its first key while any of them
-  stands. A run whose file was never seen stays open. A job is named only by
-  its item's line on his site (its Title in the record's `state/surface.md`, when the site would show that line), or as
-  "A Build job" or "An install": never by the open list's own text. A send that ran out of time may have gone, so it is
+  work leaves behind. Builds and installs are not judged yet. A job is named only by
+  its item's line on his site (its Title in the record's `state/surface.md`, when the site would show that line), or in
+  general words: never by the open list's own text. A send that ran out of time may have gone, so it is
   sent once more, 5 minutes later, and then counts as told. Work on the laptop is late 23 hours after a session's last
   word on anything, one line a session; the nightly check of the open list 30 hours after its last run. PC jobs aren't
   judged here: the PC job keeper's own notices cover them. A file that is there but can't be read is never taken as
-  empty: while the open list, the holds, his job files, the start counts (any entry that isn't a start counts as
-  unreadable), the record's history (a hold it says it ended that it can't give back counts as unreadable, and no Build
-  or install is judged meanwhile) or the nightly check's file can't be read, nothing resting on it is judged or
+  empty: while the open list, the holds, the record's history (a hold it says it ended that it can't give back counts
+  as unreadable) or the nightly check's file can't be read, nothing resting on it is judged or
   forgotten, and after an hour that is said once. The probe's note of what it told, `/data/probe/late-jobs.json`, is
   never written over once it can't be read or any field of it isn't as the probe writes it: nothing is sent while it
   stands, and that is said once. Removing it on the Pi
