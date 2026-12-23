@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.5
+## 0.29.4
 
 - **Dates in mail from your kids' school or a teacher now go straight on Family**, with one line to you and an Undo. An email with several dates is one line for each, in one message. Anything unclear still asks.
 - **Your schools can be listed, so nothing asks first.** The new `school_senders` setting holds exact addresses, or a school's own whole domain. Mail services many people share need the exact address.
@@ -12,15 +12,11 @@
 - **At night it keeps quiet.** From 10 PM to 7 AM the line waits, unless it's about the next day.
 - **To turn it off,** switch off `school_dates` in Harness's settings (Configuration tab). Each date then asks first, as before.
 
-## 0.29.4
+## 0.29.3
 
 - **An emailed invitation update needs plainer proof of who sent it.** Harness applies one only when Gmail's own check of the sender is there once, where Gmail puts it, plainly written, and says the mail really came from the sender's domain. Anything unusual changes nothing on your calendar, and if that keeps happening you get one line saying so instead of silence.
 - **With the mail dates option off, invitation updates in your mail change nothing either.** One already half done when you turn it off is only looked at: you get one line saying what your calendar shows.
 - **An invitation update still waiting from before this version isn't applied.** You get one line naming it, so it doesn't vanish unseen.
-
-## 0.29.3
-
-- **Nothing looks different.** Harness now reads its version number from the one place Home Assistant does, so finished updates to it can follow each other sooner.
 
 ## 0.29.2
 

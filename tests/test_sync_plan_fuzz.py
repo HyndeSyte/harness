@@ -1,7 +1,7 @@
-"""0.28.9: a seeded fuzz of the drive-block planner against main's (fetched first, then read from git).
+"""0.28.9: a seeded fuzz of the drive-block planner against main's (read from git at BASE, fetched if missing).
 
-Main is the installed release, found as the Family replay finds it (family_replay.release), so the two can't drift
-apart. If its planner can't be read the test fails: it never skips.
+BASE is the installed release's commit, the one the Family replay is recorded from (family_replay.RELEASE_COMMIT),
+so the two can't drift apart. If its planner can't be read the test fails: it never skips.
 
 A day none of the rules changed since then applies to is planned exactly as main plans it. On any day: no block is
 empty, or overlaps another (on any calendar) or an event, and every minute busy under main is busy still, but those he
@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
 
 import family_replay  # noqa: E402
 
+BASE = family_replay.RELEASE_COMMIT
 ROOT = Path(__file__).resolve().parents[1]
 TZ, UTC = "America/New_York", timezone.utc
 Z = ZoneInfo(TZ)
@@ -42,12 +43,17 @@ BLOCKS = (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK)
 
 
 def _main_planner():
-    commit = family_replay.release()
-    got = subprocess.run(["git", "show", f"{commit}:harness/app/harness/sync_plan.py"], cwd=ROOT,
-                         capture_output=True, text=True, encoding="utf-8")
+    def show():
+        return subprocess.run(["git", "show", f"{BASE}:harness/app/harness/sync_plan.py"], cwd=ROOT,
+                              capture_output=True, text=True, encoding="utf-8")
+    got = show()
     if got.returncode:
-        raise RuntimeError(f"main's planner at {commit} (the installed release) can't be read from git: "
-                           f"{got.stderr.strip()}")
+        subprocess.run(["git", "fetch", "--quiet", "--depth=1", "--no-tags", "origin", BASE], cwd=ROOT,
+                       capture_output=True)
+        got = show()
+    if got.returncode:
+        pytest.fail(f"main's planner at {BASE} (the installed release) can't be read from git, nor fetched: "
+                    f"{got.stderr.strip()}")
     mod = types.ModuleType("harness.sync_plan_main")
     mod.__package__ = "harness"                    # its own imports are relative
     sys.modules[mod.__name__] = mod
@@ -211,19 +217,17 @@ def test_the_overrun_excuse_never_holds_a_runs_drive_home():
     assert _overrun([run, block(DRIVE_BACK, "b", 10, 40)], stops) == {}          # another stop's
 
 
-def test_a_base_that_cant_be_read_fails_and_never_skips(monkeypatch, tmp_path):
-    repo = tmp_path / "repo"                               # a checkout with no main, and nowhere to fetch it from
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    subprocess.run(["git", "remote", "add", "origin", str(tmp_path / "gone")], cwd=repo, check=True)
-    monkeypatch.setattr(family_replay, "ROOT", repo)
-    monkeypatch.setattr(family_replay, "_resolved", {})
-    with pytest.raises(RuntimeError, match="can't be read"):
-        _main_planner()
+def test_the_base_is_the_installed_release():
+    """Review round 1, 6: the planner compared against is the installed release's, the replay fixture's commit."""
+    import json
+    assert BASE == family_replay.RELEASE_COMMIT
+    assert json.loads(family_replay.FIXTURE.read_text(encoding="utf-8"))["recorded_from"]["commit"] == BASE
+    assert _main_planner().__name__ == "harness.sync_plan_main"
 
 
-def test_a_planner_that_cant_be_shown_names_the_commit_and_gits_words(monkeypatch):
-    monkeypatch.setattr(family_replay, "release", lambda: "0" * 40)
-    with pytest.raises(RuntimeError, match=f"main's planner at {'0' * 40} .*can't be read from git: .+"):
+def test_a_base_that_cant_be_read_fails_and_never_skips(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "BASE", "0" * 40)
+    with pytest.raises(pytest.fail.Exception, match="can't be read"):
         _main_planner()
 
 
@@ -287,6 +291,5 @@ def test_the_planner_against_mains(seed, monkeypatch):
             freed |= bool(lost)
         counted["free at home"] += freed
     print(seed, counted)
-    against = f"against main's planner at {family_replay.release()} (the installed release)"
-    assert counted["same"] and counted["rule applies"], against
-    assert not wrong, f"{len(wrong)} days, {against}:\n" + "\n".join(wrong[:10])
+    assert counted["same"] and counted["rule applies"]
+    assert not wrong, f"{len(wrong)} days:\n" + "\n".join(wrong[:10])

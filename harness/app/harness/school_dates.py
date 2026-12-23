@@ -1,9 +1,9 @@
-"""Dates from the kids' school or a teacher go from his mail straight onto Family, with no tap (0.29.5).
+"""Dates from the kids' school or a teacher go from his mail straight onto Family, with no tap (0.29.4).
 
-His words, Dec 22, asked just that: "Yes, no tap". DOCS.md (Dates from your mail) has the whole rule. The model reads
-whose it is (mail_dates.SYSTEM); code asks for a proven sender (proof) he trusts (_trusted), a day and time the email
-writes out (stated), nothing like it already (_seen), and the caps. Anything else keeps its card. States: NEW (just
-read), fam_ask (on a card), DONE's (being done, then done), fam_theirs (changed by someone), fam_done (over).
+His words, Dec 22: "Yes, no tap". DOCS.md (Dates from your mail) has the whole rule. The model reads whose it is; code
+asks for a proven sender (proof) he trusts (_trusted), a day and time the email writes out (stated), nothing like it
+already (_seen), and the caps. Anything else keeps its card. States: NEW (just read), fam_ask (on a card), DONE's (being
+done, then done), fam_theirs (changed by someone), fam_done (over).
 """
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ from .ledger import iso
 
 log = logging.getLogger(__name__)
 
-MAX_ITEMS, MAIL_CAP, DAY_CAP = 15, 10, 15      # read from one email, added from it, added in a day
-FAR = timedelta(days=180)             # how near a date with no year must be
-SENDER = "mail_school_sender:"        # + an address: "1" let through on its card, "ask" since he undid one
+MAX_ITEMS, MAIL_CAP, DAY_CAP = 15, 10, 15      # read from an email, added from it, added in a day
+FAR = timedelta(days=180)             # for a date with no year
+SENDER = "mail_school_sender:"        # + an address: "1" let through, "ask" since an Undo
 GROUP = "school:"                     # + a hash: one email from one sender
 NEW = ("fam_new", "fam_moved", "fam_cancel")
 DONE = {"fam_add": "fam_live", "fam_off": "fam_gone", "fam_undo": "undone"}
@@ -32,7 +32,7 @@ _QUOTED = re.compile(r"(?i)\bon .{4,120}? wrote:|\b(original|forwarded) message\
                      r"\bfrom: .{3,120}? (sent|date|to|subject): ")
 _REPEATS = re.compile(r"(?i)\b(every|each|daily|(mon|tues|wednes|thurs|fri)days|"
                       r"weekly(?! (news|update|note|e-?mail)))\b")
-_ODD_TITLE = re.compile(r"\d[\d\s().-]{5,}\d|@|www\.")  # a phone number, an address
+_ODD_TITLE = re.compile(r"\d[\d\s().-]{5,}\d|@|www\.")
 _WEAK = frozenset({"school", "class", "clas", "grade", "student", "kid"})
 _MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
 _MONTH = f"({'|'.join(_MONTHS)})" + r"(?:r?uary|ch|il|(?<=ju[nl])[ey]|ust|t(?:ember)?|(?:o|em)ber)?\b"
@@ -43,16 +43,16 @@ _DATE = re.compile(rf"(?<![\w/:-])(?:({_WEEKDAY}),? (?:the )?)?(?:{_MONTH} ?(\d{
 _TO = r"(?:-|\u2013|\u2014|to|through|thru|until|till)"
 _HOUR = r"(?:(noon|midnight)\b|(\d{1,2})(?::(\d\d))?(?:\s*([ap])m\b)?)"
 _CLOCK = re.compile(rf"(?<![\w:/.$#]){_HOUR}(?:\s*{_TO}\s*{_HOUR})?(?![\d:/])", re.I)
-_END = re.compile(r"[.!?;]\s|\s[\u2022\u00b7|*]\s")                # ends a sentence or list item
+_END = re.compile(r"[.!?;]\s|\s[\u2022\u00b7|*]\s")   # of a sentence or list item
 _EVENING = re.compile(r"(?i)\b(evening|night|tonight|dinner)\b")
 _MOVED = re.compile(r"(?i)\b(moved|moving|changed|rescheduled|postponed|switched|pushed|shifted)\b")
-# More days than one: "Dec 7-11", "Dec 7 and 8" after a day; "from", "Monday to", "week of" before one.
+# More days than one: "Dec 7-11", "Dec 7 and 8"; "from", "Monday to" before one.
 _MORE = re.compile(rf"\s*(?:{_TO}|and|&|,|or|/|\+)\s*(?:the\s+)?(\d{{1,2}})(?:st|nd|rd|th)?(?!\w|:\d)"
                    r"(?!\s*(?:grade|period))", re.I)
 _BEFORE = re.compile(rf"(?:\b(?:from|between|through|thru|until|till|since|starting|beginning)(?: on)?(?: the)?|"
                      rf"(?:\b{_WEEKDAY}|\d)\s*{_TO})\s*$", re.I)
 _JOIN = re.compile(rf"\s*(?:(?:,|at)?\s*{_CLOCK.pattern})?\s*{_TO}\s*", re.I)
-# Mail many share: only an exact address there can be listed.
+# Mail many share: list only an exact address there.
 _SHARED = frozenset((
     "gmail googlemail google googlegroups groups icloud me mac aol ymail mail proton protonmail pm fastmail "
     "hey zoho tutanota yandex gmx yahoo hotmail outlook live msn comcast xfinity verizon att sbcglobal bellsouth "
@@ -122,8 +122,8 @@ def _several(hits: list, gaps: list[str], i: int) -> bool:
 
 
 def stated(text: str, day: date, at: str, today: date) -> bool:
-    """Whether the email writes out this one day, and this time as that day's own: a weekday or year beside it fits
-    (with no year it's near), and it's no range and not "every" anything."""
+    """Whether the email writes out this one day, and this time as its own: a weekday or year beside it fits (with no
+    year it's near), and it's no range or "every"."""
     text = re.sub(r"(?i)\b([ap])\.\s?m\b\.?", r"\1m", text)            # dots that end no sentence
     text, found = re.sub(rf"(?i)\b({_MONTH}|{_WEEKDAY})\.", r"\1", text), False
     for part in _END.split(text):
@@ -139,7 +139,7 @@ def stated(text: str, day: date, at: str, today: date) -> bool:
                 return False
             if (not year and day - today > FAR) or _REPEATS.search(gaps[i][-60:] + " " + gaps[i + 1][:60]):
                 continue
-            # Its own time: of several days in a sentence, all have theirs before them, or all after.
+            # Of several days in a sentence, all have their times before them, or all after.
             own = lead | tail if len(hits) == 1 else set() if lead and tail else (
                 _starts(gaps[i], len(gaps[i])) if lead else _starts(gaps[i + 1], 0))
             found = found or not at or at in own
@@ -147,8 +147,7 @@ def stated(text: str, day: date, at: str, today: date) -> bool:
 
 
 def listed(option, sender: str) -> tuple[bool, int]:
-    """Whether school_senders names this address, or exactly its domain; and how many entries can't count: not an
-    address, nor a school's own domain."""
+    """Whether school_senders names this address, or exactly its domain; and how many entries can't count."""
     entries = [e.removeprefix("@") for e in re.split(r"[\s,;]+", str(option or "").lower()) if e]
     fit = [e for e in entries if imip._ADDRESS.fullmatch(e) or (
         imip._DOMAIN.fullmatch(e) and _SHARED.isdisjoint(e.split(".")[:-1]))]
@@ -191,9 +190,9 @@ class SchoolDates:
         return self._option("school_dates") is not False
 
     def _trusted(self, sender: str) -> bool:
-        """Let through on its school card, or listed; not since he undid one of its. No other card's tap counts."""
+        """Let through on its school card, or listed; not since an Undo. No other card's tap counts."""
         ok, unused = listed(self._option("school_senders"), sender)
-        if unused:                                     # how many, never which
+        if unused:                                     # never which
             log.warning("school_senders: %d not used (list a school's own domain, or an exact address)", unused)
         mark = self.ledger.get_meta(SENDER + sender)
         return mark == "1" or (mark is None and ok)
@@ -277,8 +276,8 @@ class SchoolDates:
                                    (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip")), db)
 
     def _there(self, row: dict) -> tuple[str | None, list]:
-        """This date on his calendars: "there"; "close", that name at another time or with another number (two
-        children's conferences), so asked about; "" or None (unread). And the day."""
+        """This date on his calendars: "there"; "close" (that name, another time or number), so asked about; "" or
+        None (unread). And the day."""
         on = self.md._on_calendars(row)
         day = self.md._on_day(self.md.address(), date.fromisoformat(row["day"])) if on is not None else None
         if day is None:
@@ -313,8 +312,8 @@ class SchoolDates:
         return out
 
     def _change(self, row: dict, moved: bool) -> None:
-        """A trusted address's move or cancellation of the one event written here from its mail, by exactly its name,
-        day and time, is done. Short of that, a card asks."""
+        """A trusted address's move or cancellation of the one event written here from its mail, by its exact name, day
+        and time, is done; else a card asks."""
         mine, words = self._names(row["what"]), mail_dates._words(row["what"])
         day = row["shown"] if moved else row["day"]
         same = [r for r in self._rows("sender=? AND day>=? AND rowid<(SELECT rowid FROM mail_dates WHERE key=?) AND "
@@ -346,7 +345,7 @@ class SchoolDates:
                     self._say(f"A school mail calls off {what}, {_day(row['day'])}. I left Family as it is.", db)
 
     def _swap(self, row: dict, old: dict, moved: bool, db) -> None:
-        """The old day comes off, and a move's new day goes on once it's off (_work)."""
+        """The old day comes off, then a move's new day goes on (_work)."""
         at = row["at"] or old["at"]
         self._set(row["key"], db, state="fam_done", shown="")
         if moved and (row["day"], at) == (old["day"], old["at"]):
@@ -375,8 +374,8 @@ class SchoolDates:
         self._set(key, state=after, told=row["told"] if got == "done" else "school_" + got if got in _HEAD else "")
 
     def _step(self, row: dict) -> str:
-        """The event put on or taken off, read before and after: "done", "there" (already), "theirs" (edited), "removed"
-        (by someone: nothing to say) or "unsure"."""
+        """The event put on or taken off, read before and after: "done", "there" (already), "theirs" (edited),
+        "removed" (by someone) or "unsure"."""
         # One address for each date, so a lost answer never makes a second event.
         uid, day = "hm-" + row["key"], date.fromisoformat(row["day"])
         start = self.md._start_at(row, day)
@@ -436,7 +435,7 @@ class SchoolDates:
                     self._say("\n".join(parts), db)
 
     def on_choice(self, kind: str, batch: str) -> str:
-        """Undo (what the email added comes off, what it moved or took off goes back), Apply or Leave it."""
+        """Undo (added comes off, moved or taken off goes back), Apply or Leave it."""
         now = iso(self.ledger.now())
         with self.ledger.tx() as db:
             if kind == "mail_dates_undo":

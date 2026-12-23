@@ -1,4 +1,4 @@
-"""0.29.5: a date in mail from the kids' school or a teacher goes on Family with no tap; anything unclear keeps its card.
+"""0.29.4: a date in mail from the kids' school or a teacher goes on Family with no tap; anything unclear keeps its card.
 
 The whole road runs here: raw emails over a fake IMAP, Gmail's verdict read by the real code, a fake iCloud and a fake
 Google. The model's reading is a table (ANSWERS by subject): what it would say of each made-up email, so these tests
