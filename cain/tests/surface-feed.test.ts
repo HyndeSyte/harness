@@ -2068,7 +2068,7 @@ describe("0.28.0: answering from the site", () => {
     links(r);
     writeSite(r);
     r.e.keeper = join(r.e.link, "..", "record-holds.json");
-    const keeper = (list: { item: string; days: number }[], o = {}) => writeFileSync(r.e.keeper!, JSON.stringify({ holds: {}, waiting: [],
+    const keeper = (list: { item: string; days: number }[], o = {}) => writeFileSync(r.e.keeper!, JSON.stringify({ holds: {}, waiting: [], commitments: { next: 9, count: 8 },
       overdue: { count: list.length, at: new Date(r.e.now()).toISOString(), freeze: true, list: list.map((c, n) => ({ id: `K${n}`, due: "2026-11-20", class: "owner", text: "Call about Juniper", area: "home", ...c })), ...o } }));
     keeper([{ item: "P8", days: 3 }]);
     expect(await r.tick()).toBe("uploaded");
