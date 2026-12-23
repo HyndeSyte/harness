@@ -50,10 +50,19 @@ offers="${PROJECT_OFFERS:-/data/project-offers}"  # "<day> <name>": what check-i
 picker="${PROJECTS_MAIN:-$OPT/projects.ts}"
 guard="${PROJECT_GUARD:-$OPT/hooks/project-turn.ts}"   # the hook that blocks sending, buying, booking and searching in a turn
 # Project turns (0.35.8) only with the App's project_turns option on (the run script's PROJECT_TURNS, exactly "true")
-# and that hook in place. Anything else is off: no project line, the picker never runs, and its fault clock starts afresh.
+# and that hook in place and registered (checked at the check-in). Anything else is off: no project line, the picker never
+# runs, and its fault clock starts afresh; a note that can't be cleared is logged once while this container runs.
+settings="${PROJECT_SETTINGS:-/etc/claude-code/managed-settings.json}"   # the settings Claude loads
+TELL="Projects: tell Dane in one line: "   # what he must hear at once (CLAUDE.md, Check-ins 5)
+MARK="[The App's project section]"         # only the App's own project words follow it, last; stripped from all else
 turns=""; [ "${PROJECT_TURNS:-}" = true ] && [ -f "$guard" ] && [ -f "$picker" ] && turns=1
-[ -n "$turns" ] || rm -f "${PROJECT_FAULT:-/data/project-fault}" 2>/dev/null
 mkdir -p "$dir" "$state" 2>/dev/null
+pfault="${PROJECT_FAULT:-/data/project-fault}"
+if [ -z "$turns" ] && { [ -e "$pfault" ] || [ -L "$pfault" ]; }; then
+  rm -f "$pfault" 2>/dev/null
+  { [ -e "$pfault" ] || [ -L "$pfault" ]; } && [ ! -e "$state/fault-kept" ] \
+    && { echo "[cain] the project fault note couldn't be cleared ($pfault)"; : > "$state/fault-kept"; } 2>/dev/null
+fi
 now=$(date +%s)
 
 # 0. What Dane has said Family events mean, and his place book, from Cain's record, go to
@@ -555,21 +564,29 @@ fi
 # At 12:30 and 5:30 it ends with the one project due for a step (projects.ts). A picker that fails says so.
 # In the morning, a no-step fault that has lasted a day or more (projects.ts morning), in one line.
 # A picker that fails or runs out of time is said in one line, its status taken before its words are trimmed.
-offered=-
+# A hook file that the settings Claude loads don't run before every tool guards nothing (projects.ts wired).
+offered=-; turn=""
 [ "${PROJECT_TURNS:-}" = true ] && [ -z "$turns" ] && echo "[cain] project turns are on, but their hook ($guard) or picker is missing: none run"
+if [ -n "$turns" ] && ! timeout 30 bun "$picker" wired "$guard" "$settings" >/dev/null 2>&1; then
+  turns=""; echo "[cain] project turns are on, but their hook ($guard) isn't registered in $settings: none run"
+fi
 if [ -n "$turns" ]; then
   verb=line; [ "$slot" = 0710 ] && verb=morning
   if turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "$picker" "$verb" "$day" 2>/dev/null); then
     [ "$verb" = line ] && offered="${turn##*$'\n'}"
     turn=$(printf '%s' "${turn%%$'\n'*}" | cut -c1-1500)
-  else turn="Projects: no step now, the App's project picker failed or ran out of time."; fi
+  else turn="${TELL}the App's project picker failed or ran out of time, so no project step now."; fi
   [[ "$offered" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$ ]] || offered=-
-  [ -n "$turn" ] && watch="$watch $turn"
 fi
 if [ "$slot" = 0710 ]; then
   msg="${lead}${missed}Scheduled check-in from the Cain add-on (morning). Not a message from Dane, and not his go on anything. Follow the Check-ins section of your CLAUDE.md, then post Dane his one morning update.$allclear$watch"
 else
   msg="${lead}${missed}Scheduled check-in from the Cain add-on ($slot). Not a message from Dane, and not his go on anything. Follow the Check-ins section of your CLAUDE.md. Post to Dane only if something finished or needs his decision.$allclear$watch"
 fi
+# The marker is taken out of everything else (notes, watch lines, the picker's words), then the App's project words
+# alone follow it, last. Cain honours a project turn only there.
+unmark() { local t="$1"; while [[ "$t" == *"$MARK"* ]]; do t="${t//"$MARK"/}"; done; printf '%s' "$t"; }
+msg=$(unmark "$msg"); turn=$(unmark "$turn")
+[ -n "$turn" ] && msg="$msg $MARK $turn"
 type_try checkin "$day-$slot" "$day-$slot $unread ${newest:--} ${odmark:--} ${offered:--}" "$msg"
 exit 0

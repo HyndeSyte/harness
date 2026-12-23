@@ -1,9 +1,9 @@
 // The project picker. All names are invented.
 import { expect, test } from "bun:test";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { check, fault, keep, line, parse, read, type World } from "../rootfs/opt/cain/projects.ts";
+import { check, fault, keep, line, parse, read, replace, wired, type World } from "../rootfs/opt/cain/projects.ts";
 
 const OPT = join(import.meta.dir, "../rootfs/opt/cain"), DAY = "2026-03-10";
 const file = (o: Record<string, string> = {}) => `---\n${Object.entries({ row: "P70", goal: '"build a kite: a big one"',
@@ -143,11 +143,11 @@ test("overdue projects other than the one offered are listed as facts, with no S
 
 // 5, 6, 7: real files.
 function rig() {
-  const dir = mkdtempSync(join(tmpdir(), "projects-")), rec = join(dir, "record");
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "projects-"))), rec = join(dir, "record");
   const put = (p: string, t: string) => { mkdirSync(dirname(join(dir, p)), { recursive: true }); writeFileSync(join(dir, p), t); };
   const now = new Date(`${DAY}T17:00:00Z`);
   const env: Record<string, string> = { RECORD_DIR: rec, HOLDS_FILE: join(dir, "holds.json"), PROJECT_OFFERS: join(dir, "kept/offers"),
-    CHECKIN_TZ: "America/New_York" };
+    CHECKIN_TZ: "America/New_York", CAIN_DATA: dir };
   put("record/state/PENDING.md", "| P00 | an example |\n\n## Open\n\n| ID | Item |\n|---|---|\n| P70 | Kite |\n| P71 | The App |\n| P72 | Boat |\n\n## Done\n\n| P60 | Old |\n");
   put("record/state/surface.md", "| Id | Area | Status | Move |\n|---|---|---|---|\n| P70 | home | x | cain |\n| P71 | dock | y | cain |\n| P72 | home | z | cain |\n");
   put("holds.json", '{"holds":{}}');
@@ -303,7 +303,7 @@ test("fault: a no-step fault still there on a later day is named that morning, i
   const r = rig();
   try {
     const env = { ...r.env, PROJECT_FAULT: join(r.dir, "kept/fault") }, t0 = Date.parse("2026-03-10T16:30:00Z");   // 12:30 in New York
-    const day = (h: number) => new Date(t0 + h * 3_600_000 - 4 * 3_600_000).toISOString().slice(0, 10);
+    const day = (h: number) => new Date(t0 + h * 3_600_000).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
     const at = (h: number, o: Partial<World> = {}) => fault({ ...read(day(h), env, new Date(t0), false), ...o }, env, new Date(t0 + h * 3_600_000));
     r.put("record/projects/kite/project.md", file({ goal: "-" }));
     expect(at(0)).toBe("");
@@ -320,13 +320,13 @@ test("fault: a no-step fault still there on a later day is named that morning, i
     expect(at(67)).toBe(""); expect(at(70)).toBe(""); expect(at(90)).not.toBe("");
     // An old note it can't read is left untouched, and said, never a silent pass.
     rmSync(env.PROJECT_FAULT); writeFileSync(env.PROJECT_FAULT, "x".repeat(200_001));
-    expect(at(92)).toBe("Projects: the App can't keep its note of project faults.");
+    expect(at(92)).toBe("Projects: tell Dane in one line: the App can't keep its note of project faults.");
     expect(readFileSync(env.PROJECT_FAULT, "utf8")).toBe("x".repeat(200_001));
     rmSync(env.PROJECT_FAULT); mkdirSync(env.PROJECT_FAULT);
-    expect(at(93)).toBe("Projects: the App can't keep its note of project faults.");
+    expect(at(93)).toBe("Projects: tell Dane in one line: the App can't keep its note of project faults.");
     // Fix 2: line says it too, beside its own words, and still ends with the offer.
     const run = Bun.spawnSync([process.execPath, join(OPT, "projects.ts"), "line", DAY], { env: { ...process.env, ...env } });
-    expect(run.stdout.toString()).toMatch(/^Projects paused: .*\. Projects: the App can't keep its note of project faults\.\n-\n$/);
+    expect(run.stdout.toString()).toMatch(/^Projects paused: .*\. Projects: tell Dane in one line: the App can't keep its note of project faults\.\n-\n$/);
   } finally { r.done(); }
 });
 
@@ -349,4 +349,65 @@ test("the example in Cain's instructions is a good file, and the turn has no sta
   expect(text).toContain("Never ask him yourself from a turn.");
   const src = readFileSync(join(OPT, "projects.ts"), "utf8");
   expect(src).not.toMatch(/\+start|START_EVERY|PROJECT_ASKS|export function ask/);
+});
+
+// Round 2 fix 4: a due project with nothing waited on and a far-past last turn is ok; eligibility is its next_by alone.
+test("check: due, nothing waited on, last turn long ago: ok; the week's rule never makes one due early", () => {
+  expect(check(world({ kite: file({ waits_on: "nothing", last_turn: "2025-01-01", next_by: DAY }) }), "kite")).toBe("ok P70");
+  const early = world({ kite: file({ waits_on: "nothing", last_turn: "2025-01-01", next_by: "2026-03-11" }) });
+  expect(parse("kite", early.files[0].text, DAY).order).toBe("2025-01-08");   // ordered as if due, yet not due
+  expect(check(early, "kite")).toBe("no: kite is not due for a step now");
+});
+
+// Round 2 fix 6: two turns land the same day after the check-in offered a third: the last check refuses it.
+test("check: two turns in a day, then a third is refused by the files it reads", () => {
+  const r = rig();
+  try {
+    r.put("record/projects/kite/project.md", file({ next_by: "2026-03-01" }));
+    r.put("record/projects/a/project.md", file({ row: "P71", next_by: "2026-03-01" }));
+    r.put("record/projects/b/project.md", file({ row: "P72", next_by: "2026-03-01" }));
+    const now = () => check(read(DAY, r.env, r.now, false), "kite");
+    expect(now()).toBe("ok P70");
+    r.put("record/projects/a/project.md", file({ row: "P71", last_turn: DAY, next_by: "2026-03-15" }));
+    expect(now()).toBe("ok P70");
+    r.put("record/projects/b/project.md", file({ row: "P72", last_turn: DAY, next_by: "2026-03-15" }));
+    expect(now()).toBe("no: 2 projects moved today already");
+  } finally { r.done(); }
+});
+test("replace: a path whose real folder is outside the App's data is never written", () => {
+  const r = rig();
+  try {
+    const data = join(r.dir, "data"), out = join(r.dir, "out");
+    mkdirSync(data); mkdirSync(out);
+    expect(replace(join(out, "offers"), () => "x\n", undefined, data)).toBe("no: its folder is outside the App's data");
+    expect(replace(join(data, "../out/offers"), () => "x\n", undefined, data)).toBe("no: its folder is outside the App's data");
+    symlinkSync(out, join(data, "away"));
+    expect(replace(join(data, "away/offers"), () => "x\n", undefined, data)).toBe("no: its folder is a link or can't be used");
+    expect(readdirSync(out)).toEqual([]);
+    expect(keep(DAY, "kite", { ...r.env, CAIN_DATA: data })).toBe("no: its folder is outside the App's data");
+    expect(replace(join(data, "offers"), () => "x\n", undefined, data)).toBe("ok");
+    expect(readFileSync(join(data, "offers"), "utf8")).toBe("x\n");
+  } finally { r.done(); }
+});
+
+// Round 2 fix 2: the hook counts only when the settings Claude loads run it, by its path, before every tool, blocking.
+test("wired: a hook file that isn't registered guards nothing", () => {
+  const HOOK = "/opt/cain/hooks/project-turn.ts";
+  const set = (matcher: unknown, command: string, more: object = {}) =>
+    JSON.stringify({ hooks: { PreToolUse: [{ matcher, hooks: [{ type: "command", command, timeout: 15, ...more }] }] } });
+  expect(wired(HOOK, set("*", `bun ${HOOK} || exit 2`))).toBe(true);
+  expect(wired(HOOK, set(undefined, `bun ${HOOK}`, { onFailure: "block" }))).toBe(true);
+  for (const s of [null, "", "{", "{}", '{"hooks":{}}', set("RemoteTrigger", `bun ${HOOK} || exit 2`), set("*", `bun ${HOOK} || true`),
+    set("*", `bun ${HOOK}.bak || exit 2`), set("*", "bun /opt/cain/hooks/remote-trigger.ts || exit 2"),
+    JSON.stringify({ hooks: { PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `bun ${HOOK} || exit 2` }] }] } })]) {
+    expect(wired(HOOK, s)).toBe(false);
+  }
+  expect(wired(HOOK, readFileSync(join(OPT, "settings.json"), "utf8"))).toBe(false);   // not registered today
+  const run = (settings: string) => Bun.spawnSync([process.execPath, join(OPT, "projects.ts"), "wired", HOOK, settings]).exitCode;
+  const r = rig();
+  try {
+    r.put("s.json", set("*", `bun ${HOOK} || exit 2`));
+    expect(run(join(r.dir, "s.json"))).toBe(0);
+    expect(run(join(OPT, "settings.json"))).toBe(1); expect(run(join(r.dir, "none.json"))).toBe(1);
+  } finally { r.done(); }
 });

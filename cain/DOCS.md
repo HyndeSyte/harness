@@ -138,13 +138,17 @@ When switched on, at 12:30 and 5:30 the check-in can name one of your projects f
   and no turn for a week goes first.
 - When the same fault has kept every step back since an earlier day, the next morning check-in names it in one line:
   one first seen at 12:30 is named at 7:10 the next morning. A fault is counted by his calendar days, not hours.
-- A picker that fails or runs out of time, or a fault note the App can't save, is said in one line in that check-in.
+- A picker that fails or runs out of time, or a fault note the App can't save, is marked for you: Cain tells you in one
+  line at that check-in, even at 12:30 and 5:30.
+- The App's project words come last in a check-in, after a marker it takes out of everything else there (notes, the
+  security watch); Cain takes a project turn only from after that marker.
 
 **Off, and stays off until a later change lands:** the hook `/opt/cain/hooks/project-turn.ts`, which refuses
 sending, buying, booking, searching and delegated work during a project turn. Turns run only while that file is
-in the App and the switch is on; with the switch on and the hook missing, each check-in logs one line and runs
-nothing. Off means no project line in any check-in, no offer kept, and the picker never runs; turning it off also
-clears the fault note, so a fault is counted afresh when it is on again. Once that hook is in, the switch is the
+in the App, the settings Claude loads (`/etc/claude-code/managed-settings.json`) run it before every tool, blocking on
+failure, and the switch is on; with the switch on and the hook missing or not registered, each check-in logs one line
+and runs nothing. Off means no project line in any check-in, no offer kept, and the picker never runs; turning it off also
+clears the fault note, so a fault is counted afresh when it is on again (a note that can't be cleared is logged once). Once that hook is in, the switch is the
 App's `project_turns` option (Settings, Apps, Cain, Configuration): set it to on, save, and restart the App. Any
 other value, or none, is off.
 

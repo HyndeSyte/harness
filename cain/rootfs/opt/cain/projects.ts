@@ -8,6 +8,7 @@
 //                                   unheld and readable
 //   projects.ts keep <day> <name>   once the check-in is in: adds "<day> <name>" to the offers file
 //   projects.ts morning <day>       the morning's line when the same no-step fault was first seen on an earlier day
+//   projects.ts wired <hook> <settings>  exit 0 only when the settings Claude loads run that hook before every tool
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync,
   unlinkSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -19,6 +20,7 @@ const WEEK = 7;          // among the due, one with nothing waited on and no tur
 const ROOM = 600;        // the most a diagnostic line holds, so the turn and its offer always fit
 const LATE = 3;          // days due and unpicked before it is called overdue
 const DAY = 86_400_000;
+export const TELL = "Projects: tell Dane in one line: ";   // a fault of the App's own that he must hear (CLAUDE.md, Check-ins 5)
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/, ITEM = /^[A-Z][A-Z0-9._-]*\d[A-Z0-9._-]*$/;
 
 type Row = { area: string; move: string; status: string };
@@ -201,13 +203,14 @@ export function check(w: World, name: string): string {
 // fails), synced, then renamed over the old one. One that can't be read is left as it is.
 type Write = (fd: number, buf: Uint8Array, off: number, len: number) => number;
 const writeAll: Write = (fd, buf, off, len) => writeSync(fd, buf, off, len);
-function replace(file: string, next: (old: string) => string, write: Write = writeAll): string {
+export function replace(file: string, next: (old: string) => string, write: Write = writeAll, root = "/data"): string {
   const dir = dirname(file);
+  if (dir !== root && !dir.startsWith(root + sep)) return "no: its folder is outside the App's data";
   if (kind(dir) === "none") try { mkdirSync(dir, { mode: 0o700 }); } catch { return "no: its folder couldn't be made"; }
   const d = kind(dir);
   let real = "";
   try { real = realpathSync(dir); } catch { /* said below */ }
-  if (!d || d === "none" || d.isSymbolicLink() || !d.isDirectory() || real !== dir) return "no: its folder is a link or can't be used";
+  if (!d || d === "none" || d.isSymbolicLink() || !d.isDirectory() || real !== dir || !(real === root || real.startsWith(root + sep))) return "no: its folder is a link or can't be used";
   const old = plain(file);
   if (old === null) return `no: the ${basename(file)} file can't be read`;
   const buf = Buffer.from(next(old === "none" ? "" : old));
@@ -231,11 +234,13 @@ function replace(file: string, next: (old: string) => string, write: Write = wri
   return "ok";
 }
 
+const dataRoot = (env: Record<string, string | undefined>) => resolve(env.CAIN_DATA ?? "/data");   // the tests' own folder
+
 // Once a check-in is in: the offers file (the picker's record of what it offered) gets "<day> <name>", the newest 200 kept.
 export function keep(day: string, name: string, env: Record<string, string | undefined> = process.env, write?: Write): string {
   if (!dateOf(day) || day !== day.trim() || !NAME.test(name)) return "no: that is no day and project name";
   return replace(resolve(env.PROJECT_OFFERS ?? "/data/project-offers"),
-    (old) => [...old.split("\n").filter(Boolean).slice(-199), `${day} ${name}`].join("\n") + "\n", write);
+    (old) => [...old.split("\n").filter(Boolean).slice(-199), `${day} ${name}`].join("\n") + "\n", write, dataRoot(env));
 }
 
 // The no-step fault (0.35.8): what stops every step, kept with when it was first seen ("<ms> <why>"), so that one still
@@ -248,9 +253,21 @@ export function fault(w: World, env: Record<string, string | undefined> = proces
   const file = resolve(env.PROJECT_FAULT ?? "/data/project-fault"), old = plain(file);
   const m = typeof old === "string" ? /^(\d+) (.*)\n?$/.exec(old) : null, since = m && m[2] === why ? Number(m[1]) : t;
   if (since === t && (why || (old !== "none" && old !== ""))
-    && replace(file, () => (why ? `${t} ${why}\n` : ""), write) !== "ok") return "Projects: the App can't keep its note of project faults.";
+    && replace(file, () => (why ? `${t} ${why}\n` : ""), write, dataRoot(env)) !== "ok") return `${TELL}the App can't keep its note of project faults.`;
   const seen = new Date(since).toLocaleDateString("en-CA", { timeZone: paths(env).tz });
   return why && seen < w.day ? `Projects stuck since ${seen}: no project step since then, ${why}.` : "";
+}
+
+// The safeguard is wired only when the settings Claude loads (/etc/claude-code/managed-settings.json) run its hook, by
+// that exact path, before every tool (a PreToolUse entry matching all of them) and block when it fails. A file that is
+// there but not registered runs nothing.
+export function wired(hook: string, settings: string | null): boolean {
+  try {
+    const pre = JSON.parse(settings ?? "")?.hooks?.PreToolUse;
+    return Array.isArray(pre) && pre.some((e: any) => [undefined, "", "*"].includes(e?.matcher) && Array.isArray(e?.hooks)
+      && e.hooks.some((h: any) => h?.type === "command" && typeof h.command === "string" && h.command.split(/\s+/).includes(hook)
+        && (h.onFailure === "block" || /\|\|\s*exit 2\s*$/.test(h.command))));
+  } catch { return false; }
 }
 
 if (import.meta.main) {
@@ -260,10 +277,11 @@ if (import.meta.main) {
     const w = read(arg), r = line(w), f = fault(w, env);
     console.log(`${[r.words, f.startsWith(NOSTUCK) ? "" : f].filter(Boolean).join(" ")}\n${r.offer}`);
   }
+  else if (cmd === "wired") process.exit(!!arg && wired(arg, known(plain(more ?? ""))) ? 0 : 1);
   else if (cmd === "morning") console.log(fault(read(arg, env, new Date(), false), env));
   else if (cmd === "check" || cmd === "keep") {
     const r = cmd === "keep" ? keep(arg ?? "", more ?? "", env)
       : NAME.test(arg ?? "") ? check(read(ownDay(), env, new Date(), false), arg) : "no: that is no project name";
     console.log(r); process.exit(r.startsWith("ok") ? 0 : 1);
-  } else { console.error("projects.ts line <day> | morning <day> | check <name> | keep <day> <name>"); process.exit(2); }
+  } else { console.error("projects.ts line <day> | morning <day> | check <name> | keep <day> <name> | wired <hook> <settings>"); process.exit(2); }
 }
