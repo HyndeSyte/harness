@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.5
+## 0.35.6
 
 - Smaller nightly backups. Copies and caches that Cain or his tools make again by themselves are left out, and come back on their own after a restore.
 - Once a day Cain clears old leftovers from his storage and logs how much it holds. If that daily upkeep fails 3 days in a row, Cain hears about it, and again after every 30 more days it keeps failing.
