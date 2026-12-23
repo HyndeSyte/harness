@@ -1,16 +1,20 @@
 // Prepares the next landings ahead (RELEASING.md, Build step 10): each reviewed change caught up on the one
 // before it, with its version step, so all their checks run side by side.
 //   bun cain/tools/ship-queue.ts <list> [--pairs]    say what would happen; nothing leaves this copy
-//   bun cain/tools/ship-queue.ts <list> --push       push the ready heads, and set the first one's description
+//   bun cain/tools/ship-queue.ts <list> --push       push the ready heads, each only forward
 // <list>: "<pull request> <reviewed head, 40 characters>" a line, in landing order; # starts a comment.
-// It never merges into main, forces a push, deletes a branch or touches a checkout (it writes git objects
-// only). The landing's own rule (onlyMain) and main's check_pr.py judge every head against the one before it.
-// It is stricter in one way: a file the review saw that another change also changed goes back to review.
-// One repository only: origin's one push URL and gh's repository must be the same GitHub repository, and every
-// gh call names it. A head it takes is its reviewed head plus this tool's own catch-up merges, nothing else.
+// It never edits a description: for each ready head it prints the lines the builder puts in its description.
+// It never merges into main, deletes a branch or touches a checkout (it writes git objects only), and a push
+// only moves a branch forward from the head it judged. The landing's own rule (onlyMain) and main's
+// check_pr.py judge every head against the one before it. It is stricter in one way: a file the review saw
+// that another change also changed goes back to review.
+// github.com only: gh's repository and origin's one push URL must be the same github.com repository, GH_HOST
+// is refused, and every gh api call names github.com and the repository. A list entry is a reviewed head:
+// one that carries this tool's own merges or a Stacked on marker beyond main is refused. A head it takes
+// is its reviewed head plus this tool's own catch-up merges (by parents and tree), nothing else.
 // The landing it needs: each pull request's own head lands in main as it is, by fast-forward (the link's
-// way) or a merge commit, never squashed or rebased, since the next head stands on that exact commit.
-// --push first checks that main's recent landings were of that kind, and refuses otherwise.
+// way) or a merge commit, since the next head stands on that exact commit. --push refuses while the
+// repository allows squash or rebase merging; main's recent landings are reported, not judged.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,7 +33,8 @@ export type GitRun = (args: string[], o?: Extra) => Promise<Git>;
 // What main's check_pr.py finds wrong; [] when it passes.
 export type Check = (base: string, head: string, body: string) => string[];
 type State = "ready" | "landed" | "conflict" | "review" | "refused" | "left out";
-export interface Row { pull: Pull; state: State; why: string; files: string[]; head: string; body: string; steps: string[] }
+// lines: what the builder puts in the description of a ready head, each on a line of its own.
+export interface Row { pull: Pull; state: State; why: string; files: string[]; head: string; lines: string[]; steps: string[] }
 
 export function gitIn(dir: string, base: NodeJS.ProcessEnv = process.env): GitRun {
   return async (args, o) => {
@@ -53,14 +58,30 @@ async function must(git: GitRun, args: string[], o?: Extra): Promise<string> {
 }
 const isIn = async (git: GitRun, a: string, b: string) => (await pinned(git, ["merge-base", "--is-ancestor", a, b])).code === 0;
 const WALK_MAX = 50;
-const OWN = /^Catch up with (main|pull request \d+, ahead of it in the queue)$/;
-// "" when head is reviewed plus only this tool's own catch-up merges (each on the first-parent line), else why not.
-async function onlyOwn(git: GitRun, reviewed: string, head: string): Promise<string> {
+const OWN = /^Catch up with (main|pull request (\d+), ahead of it in the queue)$/;
+const MARK = /^Stacked on: #\d+$/;
+// "" when head is reviewed plus only this tool's own catch-up merges (each on the first-parent line), else why
+// not. A merge is the tool's own when its message names its second parent (main, or a change ahead in this
+// run: `ahead`, a pull request's heads) and its tree is exactly the one the tool makes from its two parents.
+export async function onlyOwn(git: GitRun, reviewed: string, head: string, main: string, ahead: Map<number, string[]> = new Map()): Promise<string> {
   for (let c = head, n = 0; c !== reviewed; n++) {
-    const [parents, ...message] = (await must(git, ["log", "-1", "--format=%P%n%B", c])).split("\n");
-    const p = parents.split(" ").filter(Boolean);
-    if (n >= WALK_MAX || p.length !== 2 || !OWN.test(message.join("\n").trim())) return `its head has ${c.slice(0, 12)} since the reviewed head, not one of this tool's own merges`;
+    const [parents, tree, ...message] = (await must(git, ["log", "-1", "--format=%P%n%T%n%B", c])).split("\n");
+    const p = parents.split(" ").filter(Boolean), m = OWN.exec(message.join("\n").trim()), not = `its head has ${c.slice(0, 12)} since the reviewed head, not one of this tool's own merges`;
+    if (n >= WALK_MAX || p.length !== 2 || !m) return not;
+    if (!(await isIn(git, p[1], main)) && !(m[2] && ahead.get(Number(m[2]))?.includes(p[1]))) return `${not} (its second parent isn't the one it names)`;
+    const j = await joinOn(git, reviewed, p[0], p[1], m[0]);
+    if (!("head" in j) || j.head === p[0] || (await must(git, ["rev-parse", `${j.head}^{tree}`])).trim() !== tree) return `${not} (its files aren't the merge of its parents)`;
     c = p[0];
+  }
+  return "";
+}
+// "" when the reviewed head has no commit beyond main that carries this tool's own merge titles or a Stacked on
+// marker (a stacked head sent back as reviewed), else why not.
+async function plainReviewed(git: GitRun, reviewed: string, main: string): Promise<string> {
+  const log = (await must(git, ["log", "-z", "--format=%H%n%B", reviewed, "--not", main])).split("\0").filter(Boolean);
+  for (const entry of log) {
+    const [sha, ...message] = entry.replace(/^\n/, "").split("\n");
+    if (message.some((l) => OWN.test(l.trim()) || MARK.test(l.trim()))) return `the reviewed head carries ${sha.slice(0, 12)}, one of this tool's own merges or a stacked marker: send the change's own reviewed head`;
   }
   return "";
 }
@@ -160,45 +181,26 @@ async function sharedFiles(git: GitRun, r: string, head: string, on: string): Pr
 }
 
 const FRONT = "Caught up with main: ", STACKED = "Stacked on: #";
-// The kind of a whole line of one of the exact shapes this tool writes, or null.
-const kindOf = (line: string) => /^(Changelog: \S+) \d+\.\d+\.\d+ [0-9a-f]{12}$/.exec(line)?.[1]
-  ?? (/^Caught up with main: [0-9a-f]{12}$/.test(line) ? FRONT : /^Stacked on: #[1-9]\d*$/.test(line) ? STACKED : null);
-// The description with these lines, each in place of the last whole line of its kind, or at the end; and
-// without any whole line of the kinds in drop.
-export function withLines(body: string, lines: string[], drop: string[] = []): string {
-  const out = body.replace(/\r\n/g, "\n").trimEnd().split("\n");
-  for (const l of lines) {
-    const kind = kindOf(l);
-    if (!kind) throw new Error(`not a line this tool writes: ${l}`);
-    const i = out.findLastIndex((x) => kindOf(x) === kind);
-    if (i >= 0) out[i] = l; else out.push("", l);
-  }
-  for (let i = out.length - 1; i >= 0; i--) {
-    const k = kindOf(out[i]);
-    if (!k || !drop.includes(k)) continue;
-    // With the blank line before it, when that leaves no two blank lines together.
-    const blank = i > 0 && out[i - 1] === "" && (i + 1 === out.length || out[i + 1] === "");
-    out.splice(blank ? i - 1 : i, blank ? 2 : 1);
-    if (blank) i--;
-  }
-  return out.join("\n");
-}
+const CHANGELOG = /^Changelog: \S+ \d+\.\d+\.\d+ [0-9a-f]{12}$/;
 
 export async function stack(git: GitRun, check: Check, queue: Entry[], main: string): Promise<Row[]> {
   const [top, own] = (await must(git, ["rev-parse", "--show-toplevel", "--git-path", "info/attributes"])).split("\n");
   if (existsSync(resolve(top, own))) throw new Error("this copy has an attributes file of its own (info/attributes)");
   const rows: Row[] = [];
   let on = main, before = "main";
+  const ahead = new Map<number, string[]>();
   for (const { pull, reviewed } of queue) {
-    const row: Row = { pull, state: "left out", why: "", files: [], head: "", body: pull.body, steps: [] };
+    const row: Row = { pull, state: "left out", why: "", files: [], head: "", lines: [], steps: [] };
     rows.push(row);
     const say = (state: State, why: string, files: string[] = []) => { row.state = state; row.why = why; row.files = files; };
     if (await isIn(git, pull.head, main)) { say("landed", "it is in main already"); continue; }
     const out = pull.fork || pull.branch === "main" ? "its branch isn't one this tool may push to" : !pull.open ? "it is closed"
       : pull.draft ? "it is a draft" : pull.base !== "main" ? `it stands on ${pull.base}, not on main` : "";
     if (out) { say("left out", out); continue; }
+    const stackedIn = await plainReviewed(git, reviewed, main);
+    if (stackedIn) { say("refused", stackedIn); continue; }
     if (!(await isIn(git, reviewed, pull.head))) { say("review", "the reviewed head isn't in its branch"); continue; }
-    const extra = await onlyOwn(git, reviewed, pull.head);
+    const extra = await onlyOwn(git, reviewed, pull.head, main, ahead);
     if (extra) { say("refused", extra); continue; }
     const j = await joinOn(git, reviewed, pull.head, on, on === main ? "Catch up with main" : `Catch up with pull request ${before}, ahead of it in the queue`);
     if ("conflicts" in j) { say("conflict", on === main ? "with main" : "with main or a change ahead of it", j.conflicts); continue; }
@@ -206,35 +208,32 @@ export async function stack(git: GitRun, check: Check, queue: Entry[], main: str
     const said = await onlyMain({ git }, reviewed, j.head, on);
     if (said.result !== "yes") { say(said.result === "no" ? "review" : "refused", said.why); continue; }
     if (j.shared.length) { say("review", "main or a change ahead of it changed files its review saw", j.shared); continue; }
-    let problems = check(on, j.head, row.body);
-    const lines = problems.map((p) => /add the line "(Changelog: [^"]+)"/.exec(p)?.[1]).filter((x): x is string => !!x);
-    if (lines.length) { row.body = withLines(row.body, lines); problems = check(on, j.head, row.body); }
+    // The lines main's check asks for: each of the one shape, or this row alone is refused.
+    let problems = check(on, j.head, pull.body);
+    const asked = problems.map((p) => /add the line "([^"]*)"/.exec(p)?.[1]).filter((x): x is string => x !== undefined);
+    const odd = asked.find((l) => !CHANGELOG.test(l));
+    if (odd !== undefined) { say("refused", `main's check asks for a line not of the shape "Changelog: <App> <version> <12 hex>": ${JSON.stringify(odd)}`); continue; }
+    if (asked.length) problems = check(on, j.head, `${pull.body.replace(/\s+$/, "")}\n\n${asked.join("\n")}\n`);
     if (problems.length) { say("refused", problems.join(" ")); continue; }
-    row.body = on === main ? withLines(row.body, [FRONT + main.slice(0, 12)], [STACKED]) : withLines(row.body, [STACKED + before], [FRONT]);
+    row.lines = [...asked, on === main ? FRONT + main.slice(0, 12) : STACKED + before];
     say("ready", on === main ? "next to land" : `lands after pull request ${before}`);
+    ahead.set(pull.number, [pull.head, j.head]);
     on = j.head; before = String(pull.number);
   }
   return rows;
 }
 
-// Each push publishes only the branch (no tags), and only over the head this tool judged (its lease), so a
-// branch that moved either way stops the run; first to last. Each description is written only when it is
-// still the one read at the start (read again just before), with only this tool's lines changed: the first
-// one's edit runs its pr check again, against main as it is now.
-export interface Describe { read: (pr: number) => string; write: (pr: number, body: string) => void }
-export async function push(git: GitRun, rows: Row[], d: Describe): Promise<string[]> {
+// Each push only moves its branch forward: the new head must descend from the branch head the tool judged,
+// and the push leases that head (a branch moved either way stops the run) and publishes no tag. First to last.
+export async function push(git: GitRun, rows: Row[]): Promise<string[]> {
   const done: string[] = [], ready = rows.filter((r) => r.state === "ready");
   for (const r of ready.slice(0, DEPTH)) {
     const { number, branch, head } = r.pull;
-    if (r.head !== head) {
-      const p = await git(["push", "--no-follow-tags", `--force-with-lease=refs/heads/${branch}:${head}`, "origin", `${r.head}:refs/heads/${branch}`]);
-      if (p.code !== 0) return [...done, `${number}: the push was refused, so the run stops (${p.err.trim().split("\n").slice(-3).join(" ")})`];
-      done.push(`${number}: pushed ${r.head}`);
-    } else done.push(`${number}: already there`);
-    if (r.body === r.pull.body.replace(/\r\n/g, "\n")) continue;
-    if (d.read(number) !== r.pull.body) return [...done, `${number}: description changed during the run, rerun`];
-    d.write(number, r.body);
-    done.push(`${number}: description set`);
+    if (r.head === head) { done.push(`${number}: already there`); continue; }
+    if (!SHA.test(r.head) || !(await isIn(git, head, r.head))) return [...done, `${number}: refused, ${r.head} doesn't descend from the branch head judged (${head}), so the run stops`];
+    const p = await git(["push", "--no-follow-tags", `--force-with-lease=refs/heads/${branch}:${head}`, "origin", `${r.head}:refs/heads/${branch}`]);
+    if (p.code !== 0) return [...done, `${number}: the push was refused, so the run stops (${p.err.trim().split("\n").slice(-3).join(" ")})`];
+    done.push(`${number}: pushed ${r.head}`);
   }
   return ready.length > DEPTH ? [...done, `${ready.length - DEPTH} more are ready, for the next run`] : done;
 }
@@ -277,9 +276,10 @@ export function repoOf(url: string): string | null {
     ?? /^ssh:\/\/git@github\.com(?::22)?\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url) ?? /^git@github\.com:([\w.-]+)\/([\w.-]+?)(?:\.git)?$/.exec(url);
   return m ? `${m[1]}/${m[2]}` : null;
 }
-// The one repository this run may touch: gh's, when it is where every effective URL of origin points and
-// origin has exactly one push URL. Otherwise it throws, naming no URL (one may carry a token).
-export async function oneRepo(git: GitRun, ghRepo: string): Promise<string> {
+// The one repository this run may touch, as "owner/name": gh's (its full URL, which must be on github.com),
+// when every effective URL of origin is that same github.com repository and origin has exactly one push URL.
+// Otherwise it throws, naming no URL (one may carry a token).
+export async function oneRepo(git: GitRun, ghUrl: string): Promise<string> {
   const urls = async (push: boolean) => {
     const r = await git(["remote", "get-url", ...(push ? ["--push"] : []), "--all", "origin"]);
     if (r.code !== 0) throw new Error("this copy has no origin to read");
@@ -287,21 +287,23 @@ export async function oneRepo(git: GitRun, ghRepo: string): Promise<string> {
   };
   const pushes = await urls(true), fetches = await urls(false);
   if (pushes.length !== 1) throw new Error(`origin has ${pushes.length} push URLs; this tool pushes to exactly one`);
-  const want = ghRepo.trim().toLowerCase();
-  if (!/^[\w.-]+\/[\w.-]+$/.test(want)) throw new Error("gh named no repository");
+  const mine = /^https:\/\/github\.com\//.test(ghUrl.trim()) ? repoOf(ghUrl.trim()) : null;
+  if (!mine) throw new Error("gh's repository isn't on github.com");
+  const want = mine.toLowerCase();
   for (const u of [...pushes, ...fetches]) {
     const r = repoOf(u)?.toLowerCase();
     if (r !== want) throw new Error(r ? `origin is ${r}, but gh's repository is ${want}` : "origin isn't a github.com repository");
   }
-  return ghRepo.trim();
+  return mine;
 }
 
-// "" when each of main's recent landings put the pull request's own head in main, else why not.
+// A report, not a gate: whether main's recent landings each put the pull request's own head in main.
 export async function landsWhole(git: GitRun, landed: { number: number; head: string }[], main: string): Promise<string> {
-  if (!landed.length) return "no landing on main can be seen, so how they land can't be told";
   const not = [];
   for (const l of landed) if (!SHA.test(l.head) || !(await isIn(git, l.head, main))) not.push(l.number);
-  return not.length ? `main's recent landings ${not.join(", ")} aren't their own heads (squashed or rebased?): this queue needs each head to land as it is` : "";
+  const few = landed.length < 5 ? `only ${landed.length} merged pull request${landed.length === 1 ? "" : "s"} seen, not enough evidence of how they land` : "";
+  const odd = not.length ? `landings ${not.join(", ")} aren't their own heads (squashed or rebased?)` : "";
+  return [few, odd].filter(Boolean).join("; ") || `each of the ${landed.length} most recent landings is its pull request's own head`;
 }
 
 export interface Io { dir?: string; env?: NodeJS.ProcessEnv; print?: (s: string) => void }
@@ -317,9 +319,10 @@ export async function cli(argv: string[], io: Io = {}): Promise<number> {
     if (r.status !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: ${(r.stderr ?? "").trim().split("\n")[0]}`);
     return r.stdout;
   };
+  if (env.GH_HOST) throw new Error("GH_HOST is set: this tool works on github.com only, so unset it");
   const list = readList(readFileSync(files[0], "utf8"));
-  const repo = await oneRepo(git, gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]));
-  const api = (path: string) => JSON.parse(gh(["api", `repos/${repo}/${path}`]));
+  const repo = await oneRepo(git, gh(["repo", "view", "--json", "url", "--jq", ".url"]));
+  const api = (path: string) => JSON.parse(gh(["api", "--hostname", "github.com", `repos/${repo}${path && `/${path}`}`]));
   const queue: Entry[] = list.map(({ pr, reviewed }) => {
     const p = api(`pulls/${pr}`);
     return { reviewed, pull: { number: pr, branch: p.head.ref, base: p.base.ref, head: p.head.sha, body: p.body ?? "", open: p.state === "open",
@@ -342,21 +345,29 @@ export async function cli(argv: string[], io: Io = {}): Promise<number> {
     };
     const rows = await stack(git, check, queue, main);
     print([`${repo} main ${main}`, ...rows.map(line)].join("\n"));
+    for (const r of rows) for (const l of r.lines) print(`${r.pull.number} description line: ${l}`);
     if (flags.includes("--pairs")) {
       const { apart, pairs: all } = await pairs(git, check, queue, main), clean = all.filter((x) => !x[2]);
       for (const r of apart) print(`left apart, not ready on main alone: ${line(r)}`);
       for (const [x, y, why] of all) if (why) print(`${x} then ${y}: ${why}`);
       print(`${clean.length} of ${all.length} pairs are ready in list order, by the queue's own checks: ${clean.map(([x, y]) => `${x}+${y}`).join(" ")}`);
     }
-    if (!flags.includes("--push")) { print("Dry run: nothing was pushed or edited."); return 0; }
-    const merged = (api("pulls?state=closed&base=main&sort=updated&direction=desc&per_page=50") as any[]).filter((p) => p.merged_at)
-      .sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at))).slice(0, 5).map((p) => ({ number: p.number, head: p.head.sha }));
-    const how = await landsWhole(git, merged, main);
-    if (how) { print(`Nothing pushed: ${how}.`); return 1; }
-    const done = await push(git, rows, { read: (pr) => api(`pulls/${pr}`).body ?? "",
-      write: (pr, body) => { gh(["api", "-X", "PATCH", `repos/${repo}/pulls/${pr}`, "--input", "-"], JSON.stringify({ body })); } });
+    if (!flags.includes("--push")) { print("Dry run: nothing was pushed."); return 0; }
+    const how = api("");
+    if (how.allow_squash_merge !== false || how.allow_rebase_merge !== false) {
+      print(`Nothing pushed: ${repo} ${how.allow_squash_merge === undefined || how.allow_rebase_merge === undefined ? "doesn't show its merge settings" : "allows squash or rebase merging"}, and this queue needs each head to land as it is.`);
+      return 1;
+    }
+    const merged: { number: number; head: string; at: string }[] = [];
+    for (let page = 1; merged.length < 5 && page <= 10; page++) {
+      const got = api(`pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=${page}`) as any[];
+      merged.push(...got.filter((p) => p.merged_at).map((p) => ({ number: p.number, head: p.head.sha, at: String(p.merged_at) })));
+      if (got.length < 100) break;
+    }
+    print(`Recent landings (a report): ${await landsWhole(git, merged.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5), main)}.`);
+    const done = await push(git, rows);
     for (const l of done) print(l);
-    return done.some((l) => l.includes("refused") || l.includes("rerun")) ? 1 : 0;
+    return done.some((l) => l.includes("refused")) ? 1 : 0;
   });
 }
 
