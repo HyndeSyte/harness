@@ -36,6 +36,9 @@
    hold for it (its name stays, no `if` or `continue-on-error`, no other job or
    workflow reports under its name). It may be removed. Neither it nor secrets sits in
    a concurrency group, on the job or its whole workflow: a newer push would end it.
+7. The branch is its own few commits on main: at most MAX_COMMITS that main doesn't have
+   (a stacked change's are counted from the parent it stands on), and it starts from main,
+   not from a first commit of its own. A shallow copy can't tell, so it fails.
 
 A pull request that adds a change note (changes/<app>/<name>.md, RELEASING.md "Change
 notes") is refused while NOTE_FORM_ON is False. Once it is on, such a head is judged in
@@ -102,6 +105,7 @@ GATED_JOBS = {".github/workflows/tests.yml": ("pcjobs-windows",)}
 NEVER_ENDED = {".github/workflows/tests.yml": ("pcjobs-windows", "secrets")}
 FILTER_KEYS = ("branches", "branches-ignore", "paths", "paths-ignore", "tags", "tags-ignore")
 STALE = "The branch is not up to date with main, update it."
+MAX_COMMITS = 80        # a branch's own commits; the last 60 landings brought 1 to 30
 
 Version = tuple[int, int, int]
 
@@ -645,6 +649,22 @@ def is_up_to_date(base: str, head: str) -> bool:
     return r.returncode == 0
 
 
+def check_commits(main: str, head: str, stands: str | None = None) -> list[str]:
+    """head is its own few commits on main; a stacked one's count from `stands`, the commit it stands on."""
+    if git("rev-parse", "--is-shallow-repository").strip() != "false":
+        return ["This copy of the repository is shallow, so the branch's commits can't be read. "
+                "Run `git fetch --unshallow origin`, then check again."]
+    problems = []
+    if git("rev-list", "--max-parents=0", f"{main}..{head}", "--").strip():
+        problems.append("The branch has a first commit of its own, so it doesn't start from main. "
+                        "Put its change on a new branch from main.")
+    count = int(git("rev-list", "--count", f"{main}..{head}", *([f"^{stands}"] if stands else []), "--"))
+    if count > MAX_COMMITS:
+        problems.append(f"The branch brings {count} commits that aren't in main, over the {MAX_COMMITS} allowed. "
+                        "Put its change on a new branch from main in fewer commits.")
+    return problems
+
+
 def file_at(ref: str, path: str) -> str | None:
     """The file's text at ref, or None when the file isn't there."""
     r = subprocess.run(["git", "cat-file", "-e", f"{ref}:{path}"], capture_output=True)
@@ -1046,6 +1066,7 @@ def main(argv: list[str] | None = None) -> int:
         problems += check_workflows(workflows_at(head))
 
     if not (a.expect_head and head != a.expect_head):
+        problems += check_commits(a.base, head, measured)
         problems += stacked + check_size(head, base, measured, trailers, a.pr)
 
     for p in problems:

@@ -24,6 +24,10 @@ branch is up to date with `main` and these checks passed on it:
   so a pull request can't change the check it is judged by; it only reads the pull
   request with git and never runs its files):
   - the branch is up to date with `main` as it is when the check runs;
+  - the branch is its own few commits on `main`: it starts from `main`, and brings at most 80 that
+    `main` doesn't have (the last 60 landings brought 1 to 30; a stacked change's are counted from
+    the parent it stands on). One over that puts its change on a new branch from `main`. A shallow
+    copy can't tell, so by hand run `git fetch --unshallow origin` first;
   - the description, read live from GitHub, follows `.github/pull_request_template.md`,
     and is for this round: for each App that goes up a version it carries the line
     `Changelog: <App> <version> <hash>` (the first 12 hex digits of the SHA-256 of that

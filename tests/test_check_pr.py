@@ -510,6 +510,59 @@ def test_end_to_end_on_git(repo, tmp_path, capsys):
     assert '"## Not verified"' in capsys.readouterr().out
 
 
+# -- the branch's own commits ----------------------------------------------------------
+
+def _pile(repo, branch, n):
+    """n empty commits on top of a branch, in one go."""
+    when = _git(repo, "log", "-1", "--format=%ct", branch).strip()        # git's walk goes by the dates
+    commit = f"commit refs/heads/{branch}\ncommitter t <t@example.com> {when} +0000\ndata 1\nx\n"
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=repo, check=True,
+                   input=(commit + f"from refs/heads/{branch}^0\n\n" + (commit + "\n") * (n - 1)).encode())
+
+
+def _judged(capsys):
+    code = check_pr.main(["--base", "main", "--head", "pr"])
+    return code, capsys.readouterr().out
+
+
+def test_over_80_commits_is_refused_and_mains_own_are_not_counted(repo, capsys):
+    _pile(repo, "pr", check_pr.MAX_COMMITS)
+    assert _judged(capsys)[0] == 0
+    _pile(repo, "pr", 1)
+    code, out = _judged(capsys)
+    assert code == 1 and "brings 81 commits that aren't in main, over the 80 allowed" in out and out.count("\n") == 1
+    _git(repo, "checkout", "-q", "-B", "pr", "main")
+    _commit(repo, {"README.md": "mine\n"})
+    _pile(repo, "main", 90)
+    _git(repo, "merge", "-q", "-m", "main", "main")
+    assert _judged(capsys)[1].startswith("ok:")
+
+
+def test_a_branch_that_doesnt_start_from_main_is_refused(repo, capsys):
+    _git(repo, "checkout", "-q", "--orphan", "other")
+    _commit(repo, {"README.md": "from elsewhere\n"})
+    _git(repo, "checkout", "-q", "pr")
+    _git(repo, "merge", "-q", "--allow-unrelated-histories", "-m", "both", "other")
+    code, out = _judged(capsys)
+    assert code == 1 and "a first commit of its own" in out and out.count("\n") == 1
+    _git(repo, "checkout", "-q", "-B", "pr", "other")               # and with nothing of main's in it
+    code, out = _judged(capsys)
+    assert code == 1 and "a first commit of its own" in out and check_pr.STALE in out
+
+
+def test_a_shallow_copy_is_refused_and_the_workflow_takes_all_of_main(repo, tmp_path, monkeypatch, capsys):
+    import yaml
+    _commit(repo, {"README.md": "mine\n"})
+    _git(tmp_path, "clone", "-q", "--depth", "1", "--no-single-branch", repo.as_uri(), "thin")
+    monkeypatch.chdir(tmp_path / "thin")
+    assert check_pr.main(["--base", "origin/main", "--head", "origin/pr"]) == 1
+    assert "This copy of the repository is shallow" in capsys.readouterr().out
+    _git(tmp_path / "thin", "fetch", "-q", "--unshallow", "origin")
+    assert check_pr.main(["--base", "origin/main", "--head", "origin/pr"]) == 0
+    steps = yaml.safe_load((ROOT / ".github/workflows/pr.yml").read_text(encoding="utf-8"))["jobs"]["pr"]["steps"]
+    assert [s["with"]["fetch-depth"] for s in steps if "actions/checkout@" in s.get("uses", "")] == [0]
+
+
 # -- the round: the description matches the newest CHANGELOG section ----------------
 
 def test_the_marker_is_the_newest_sections_hash():
@@ -1059,6 +1112,28 @@ def test_a_stacked_head_is_judged_from_the_parent_commit_it_stands_on(repo, body
     monkeypatch.setattr(check_pr, "fetch_parent", lambda n: "parent")
     _git(repo, "branch", "-f", "main", "parent")
     assert _check(body) == 0
+
+
+def test_a_stacked_heads_commits_are_counted_from_the_parent_commit_it_stands_on(repo, body, capsys, monkeypatch):
+    monkeypatch.setattr(check_pr, "fetch_parent", lambda n: "parent")
+    _note_pr(repo)
+    _pile(repo, "pr", 60)
+    _git(repo, "branch", "parent")
+    _pile(repo, "pr", 60)
+    assert _check(body) == 1 and "brings 121 commits" in capsys.readouterr().out
+    body.write_text(STACKED)
+    assert _check(body) == 0
+    _pile(repo, "pr", 21)                         # its own, over the limit
+    assert _check(body) == 1 and "brings 81 commits" in capsys.readouterr().out
+    # The parent's start is still looked at: standing on it excuses the count, nothing else.
+    _git(repo, "checkout", "-q", "--orphan", "other", "main")
+    _commit(repo)
+    _git(repo, "checkout", "-q", "-B", "parent", "main")
+    _git(repo, "merge", "-q", "--allow-unrelated-histories", "-m", "both", "other")
+    _git(repo, "checkout", "-q", "-B", "pr", "parent")
+    _commit(repo, {"cain/part2.sh": "echo two\n", "changes/cain/part2.md": NOTE})
+    capsys.readouterr()
+    assert _check(body) == 1 and "a first commit of its own" in capsys.readouterr().out
 
 
 def test_a_stacked_candidate_lands_only_after_the_parent_commit(repo, body, capsys, monkeypatch):
