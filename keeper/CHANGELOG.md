@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- **Keeper now notices by itself when a new Harness version doesn't come up working**, and tells you once on your phone, without Cain or Discord. It says once more when Harness has worked again for 15 minutes.
+- It waits 15 minutes before it says anything, so a slow start is quiet, and restarting Harness is not taken for an install.
+- It only watches: it never restarts, installs or restores anything.
+- **Off until Harness has its own alert check in Keeper's settings** (`harness_alert`; the steps are in Keeper's documentation). Adding it leaves the phone test and Cain's own alert as they are.
+- Keeper's description no longer says it puts a bad install back by itself. It doesn't today.
+
 ## 0.2.0
 
 - Keeper now reads what the calendar App (Harness, from 0.29.0) reports about itself: the version and build it runs, and a few counts, such as messages not sent yet and messages given up on.

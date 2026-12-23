@@ -27,6 +27,7 @@ import { appName, BACKUP_CHECK_BUSY, BACKUP_KEY_SENTINEL, inWords, BACKUP_KEY_TM
 import { handle, handleLocal } from "./server.ts";
 import { supervisor } from "./supervisor.ts";
 import { readReport, ReportWatch } from "./report.ts";
+import { InstallWatch } from "./install.ts";
 import { type ArchiveFile, budgetWhy, type Needle, OVER_LIMIT_EXIT, type ScanResult } from "./scan.ts";
 
 export const PORT = Number(process.env.KEEPER_PORT ?? 8097);
@@ -491,6 +492,11 @@ async function serve(): Promise<void> {
   const readReports = () => { void reports.poll(k.opts.report).catch(() => {}); };
   readReports();
   setInterval(readReports, POLL_MS);
+  // (0.3.0) The install watch (install.ts): handed nothing that restarts, installs, backs up or restores. Off until harness_alert is set.
+  const installs = new InstallWatch({ now: Date.now, alert: () => k.installAlert(), info: sup.appInfo, read: readReport, ping: (url, body) => k.ping(url, body), recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log, name: appName });
+  const watchInstalls = () => { void installs.poll(k.opts.report).catch(() => {}); };
+  watchInstalls();
+  setInterval(watchInstalls, POLL_MS);
   // The dead-man check (0.1.3): its own timer, apart from the poll, so it stops only with the process.
   let deadmanSaid = false;
   // 0.1.4: only while the poll loop completed within 3 minutes; otherwise its /fail ping, logged loudly.
