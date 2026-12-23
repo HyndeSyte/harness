@@ -2597,7 +2597,8 @@ describe("0.35.7: his card for a dry run, and the pause told to Cain", () => {
     r.card.answer = "posted";
     expect(await r.tick()).toBe(WAITS);
     const g = st(r).dry[id].g;
-    expect(r.card.asked.at(-1)).toEqual({ id: g, n: [10, 1, 1, 8, 0, 0] });
+    // 0.35.8 round 1, point 5: the notice gives word and other together, so they go in as other.
+    expect(r.card.asked.at(-1)).toEqual({ id: g, n: [10, 1, 0, 8, 0, 0] });
     expect(readFileSync(join(r.e.feed, "pending"), "utf8")).toBe(`${g} ${id}\n`);
     expect(st(r).card).toBe(g);
     expect(r.notices().filter((x) => x.startsWith("tell surface-dryrun")).length).toBe(1);
