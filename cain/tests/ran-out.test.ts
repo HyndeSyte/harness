@@ -59,6 +59,7 @@ test("the list can't be read: nothing is said or dropped", () => {
 test("only laptop holds on open items; what isn't an entry is left out when read back", () => {
   expect(noteRanOut(undefined, [["P33", hold("cain", 0)], ["P06", hold(A, 0)]], PENDING)).toEqual({});
   const one = noteRanOut(undefined, [["P33", hold(A, 0)]], PENDING);
+  expect(Object.keys(noteRanOut(one, [["P44", hold(B, 1)]], PENDING))).toEqual(["P33", "P44"]);
   expect(reviveRanOut({ ...one, P11: { row: 1 }, P44: null, P45: { ...one.P33, given: "x" } })).toEqual(one);
   for (const j of ["x", [one.P33], null]) expect(reviveRanOut(j)).toEqual({});
 });
