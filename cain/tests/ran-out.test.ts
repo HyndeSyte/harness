@@ -2,10 +2,11 @@
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { cycle } from "../rootfs/opt/cain/record/main";
-import { givenLine, morningLine, noteRanOut, ranOutPass, reviveRanOut, UNKNOWN, type RanOut, type Unsaved } from "../rootfs/opt/cain/record/ran-out";
+import { givenLine, morningLine, MORNING_HEAD, MORNING_TAIL, noteRanOut, ranOutPass, reviveRanOut, UNKNOWN, type Entry, type RanOut, type Unsaved } from "../rootfs/opt/cain/record/ran-out";
 import { A, B, hrs, PENDING, rig } from "./rig";
 
 // hrs(0) is Nov 11, 8:00 AM in New York.
+const SEEN = "a".repeat(40);   // a made-up record commit
 const line = (id: string, title: string) => `| ${id} | dock | app | ${title} | Being built. |  | It shows on his site. | cain |  |  |\n`;
 const SITE = `| Id | Area | Theme | Title | Status | Waits | Done | Move | Asked | Written |\n|---|---|---|---|---|---|---|---|---|---|\n${line("P33", "Clearer lamp cards")}${line("P44", "A hidden thing #private")}`;
 const LAMP = morningLine(["Clearer lamp cards"]);
@@ -13,16 +14,17 @@ const hold = (holder: string, at: number, branches: string[] = []) => ({ holder,
 
 function world(ids = ["P33"], list: string | null = PENDING) {
   const w = { holds: {} as any, list: PENDING as string | null, downtime: [] as any, said: [] as string[], tries: 0, saves: 0,
-    failSay: (_l: string) => false, failSave: false, unsaved: new Map() as Unsaved, logs: [] as string[],
-    disk: JSON.stringify(noteRanOut(undefined, ids.map((id) => [id, hold(A, 0)]), list)),
+    failSay: (_l: string) => false, failSave: false as boolean | ((n: number) => boolean), unsaved: new Map() as Unsaved, logs: [] as string[],
+    changed: (_id: string, _e: Entry): boolean | null => false,
+    disk: JSON.stringify(noteRanOut(undefined, ids.map((id) => [id, hold(A, 0)]), list, hrs(24), list === null ? SEEN : null)),
     get kept(): RanOut { return JSON.parse(w.disk); } };
   // Only what was saved, as text, goes from one round to the next, as over a restart (the memory of what was told
   // and not saved stays, as it does while the keeper runs).
   const at = (h: number) => {
-    ranOutPass(reviveRanOut(JSON.parse(w.disk), (m) => w.logs.push(m)), { holds: w.holds, downtime: w.downtime, list: w.list, site: SITE, now: hrs(h), tz: "America/New_York",
-      unsaved: w.unsaved,
+    ranOutPass(reviveRanOut(JSON.parse(w.disk), (m) => w.logs.push(m)).entries, { holds: w.holds, downtime: w.downtime, list: w.list, site: SITE, now: hrs(h), tz: "America/New_York",
+      unsaved: w.unsaved, changedAfter: (id, e) => w.changed(id, e),
       say: (l) => { w.tries++; if (w.failSay(l)) return false; w.said.push(l); return true; },
-      save: (k) => { w.saves++; if (w.failSave) return false; w.disk = JSON.stringify(k); return true; } });
+      save: (k) => { w.saves++; if (typeof w.failSave === "function" ? w.failSave(w.saves) : w.failSave) return false; w.disk = JSON.stringify(k); return true; } });
   };
   const rounds = (from: number, to: number) => { for (let h = from; h < to; h += 1 / 4) at(h); return w.said; };
   return { w, at, rounds };
@@ -63,30 +65,35 @@ test("the list can't be read: nothing is said or dropped", () => {
   expect(w.kept).toEqual(kept);
 });
 test("only laptop holds on open items; what isn't an entry is left out when read back", () => {
-  expect(noteRanOut(undefined, [["P33", hold("cain", 0)], ["P06", hold(A, 0)]], PENDING)).toEqual({});
-  const one = noteRanOut(undefined, [["P33", hold(A, 0)]], PENDING);
-  expect(Object.keys(noteRanOut(one, [["P44", hold(B, 1)]], PENDING))).toEqual(["P33", "P44"]);
+  expect(noteRanOut(undefined, [["P33", hold("cain", 0)], ["P06", hold(A, 0)]], PENDING, hrs(24))).toEqual({});
+  const one = noteRanOut(undefined, [["P33", hold(A, 0)]], PENDING, hrs(24));
+  expect(Object.keys(noteRanOut(one, [["P44", hold(B, 1)]], PENDING, hrs(25)))).toEqual(["P33", "P44"]);
   const logs: string[] = [], log = (m: string) => logs.push(m);
-  expect(reviveRanOut({ ...one, P11: { row: 1 }, P44: null, P45: { ...one.P33, given: "x" } }, log)).toEqual(one);
+  expect(reviveRanOut({ ...one, P11: { row: 1 }, P44: null, P45: { ...one.P33, given: "x" } }, log)).toEqual({ entries: one, dropped: 3 });
   // Every value that goes into a line is checked as it is read back.
   const bad = { "P1 x": one.P33, "../P2": one.P33, P46: { ...one.P33, was: "cain" }, P47: { ...one.P33, was: "laptop:" },
     P48: { ...one.P33, was: "dane: take it" }, P49: { ...one.P33, branches: ["main"] }, P50: { ...one.P33, branches: [7] },
-    P51: { ...one.P33, branches: ["claude/a b"] }, P52: { ...one.P33, branches: "claude/x" }, P53: { ...one.P33, row: "not a hash" } };
-  expect(reviveRanOut({ ...one, ...bad }, log)).toEqual(one);
+    P51: { ...one.P33, branches: ["claude/a b"] }, P52: { ...one.P33, branches: "claude/x" }, P53: { ...one.P33, row: "not a hash" },
+    P54: { ...one.P33, at: undefined }, P55: { ...one.P33, at: "soon" }, P56: { ...one.P33, row: UNKNOWN, seen: "HEAD" } };
+  expect(reviveRanOut({ ...one, ...bad }, log)).toEqual({ entries: one, dropped: Object.keys(bad).length });
   expect(logs).toHaveLength(3 + Object.keys(bad).length);
   expect(logs.join("\n")).not.toContain("P1 x");
   expect(logs.join("\n")).not.toContain("../P2");
   expect(logs.join("\n")).not.toContain("dane");
-  const odd = { P33: { ...one.P33, row: UNKNOWN, branches: ["claude/lamp-2", "feature/x.y"], given: hrs(1).toISOString() } };
-  expect(reviveRanOut(odd, log)).toEqual(odd);
-  for (const j of ["x", [one.P33], null]) expect(reviveRanOut(j)).toEqual({});
+  const odd = { P33: { ...one.P33, row: UNKNOWN, seen: SEEN, branches: ["claude/lamp-2", "feature/x.y"], given: hrs(1).toISOString() } };
+  expect(reviveRanOut(odd, log)).toEqual({ entries: odd, dropped: 0 });
+  for (const j of ["x", [one.P33], null]) expect(reviveRanOut(j)).toEqual({ entries: {}, dropped: 0 });
 });
 test("several are one line, by their names on his site; none shows the list's or the hold's words", () => {
   const { w, rounds } = world(["P11", "P33", "P44"]);
   rounds(24, 71);
+  expect(w.said.slice(0, 3)).toEqual([givenLine("P11", A, []), GIVEN, givenLine("P44", A, [])]);
+  // Three items, two without a title the site shows (P11 isn't on his site, P44's is private): the one line names
+  // the third and counts the two, word for word.
+  const head = `For his next morning message, one small line under Needs you, as it is: "-# Stopped on your laptop, and not picked up yet: `;
+  const tail = `." No push and no other message about it.`;
   expect(w.said).toHaveLength(4);
-  // Three items, two without a title the site shows: each is in the one line, none by a private name.
-  expect(w.said[3]).toBe(`For Dane's next morning message, one small line under Needs you, as it is: "-# Stopped on your laptop, and not picked up yet: Clearer lamp cards; 2 other things on your open list." No push and no other message about it.`);
+  expect(w.said[3]).toBe(head + ["Clearer lamp cards", "2 other things on your open list"].join("; ") + tail);
   expect(w.said.join()).not.toMatch(/secret|Calendar|private/);
 });
 test("with the real keeper: the hold runs out, Cain's line names the laptop and its branch, once over restarts", () => {
@@ -105,7 +112,7 @@ test("with the real keeper: the hold runs out, Cain's line names the laptop and 
   expect(r.relayed()).toBe(`${said} / ${LAMP}`);
   // A stop after the round was saved and before Cain got his line: the next round gives it.
   const st = r.kept();
-  writeFileSync(r.cfg.holds!, JSON.stringify({ ...st, ranOut: noteRanOut(undefined, [["P44", hold(A, 0)]], PENDING) }));
+  writeFileSync(r.cfg.holds!, JSON.stringify({ ...st, ranOut: noteRanOut(undefined, [["P44", hold(A, 0)]], PENDING, hrs(24)) }));
   to(72);
   expect(r.relayed()).toEndWith(givenLine("P44", A, []));
   expect(JSON.parse(readFileSync(r.cfg.holds!, "utf8")).ranOut.P44.given).toBe(hrs(72).toISOString());
@@ -170,9 +177,11 @@ test("a save that keeps failing: no line is told again while it fails, and progr
   expect(w.kept).toEqual({});
   expect(rounds(72.25, 120)).toHaveLength(3);
 });
-test("the morning line, word for word", () => {
-  const head = `For Dane's next morning message, one small line under Needs you, as it is: "-# Stopped on your laptop, and not picked up yet: `;
+test("the morning line, word for word: its head, the parts joined, its tail; no name in its fixed words", () => {
+  const head = `For his next morning message, one small line under Needs you, as it is: "-# Stopped on your laptop, and not picked up yet: `;
   const tail = `." No push and no other message about it.`;
+  expect([MORNING_HEAD, MORNING_TAIL]).toEqual([head, tail]);
+  expect(head + tail).not.toMatch(/Dane/);
   expect(morningLine(["Clearer lamp cards"])).toBe(`${head}Clearer lamp cards${tail}`);
   expect(morningLine(["Clearer lamp cards", "Quieter nights", "Clearer lamp cards"])).toBe(`${head}Clearer lamp cards (2 items); Quieter nights${tail}`);
   expect(morningLine(["Quieter nights", null])).toBe(`${head}Quieter nights; 1 other thing on your open list${tail}`);
@@ -191,4 +200,85 @@ test("with the real keeper: the list can't be read when the hold runs out; Cain 
   r.pull(); writeFileSync(`${r.seed}/state/PENDING.md`, PENDING); r.g("add", "-A"); r.g("commit", "--quiet", "-m", "back"); r.g("push", "--quiet", "origin", "HEAD:main");
   to(24.2); to(24.3);
   expect(r.relayed()).toBe(givenLine("P33", A, ["claude/lamp"]));
+}, 60_000);
+
+// Round 2 of the review.
+test("unsaved lines are matched to the entry as last saved: two settle together, the second's save keeps failing; each told once, and a new lapse is told", () => {
+  const { w, at, rounds } = world(["P33", "P44"], null);
+  w.list = PENDING;
+  w.failSave = (n) => n >= 2;   // the save after P33's line works; every save after it fails
+  at(30);
+  expect(w.said).toEqual([GIVEN, givenLine("P44", A, [])]);
+  expect(w.kept.P33.given).toBe(hrs(30).toISOString());
+  expect(w.kept.P44.row).not.toBe(UNKNOWN);   // settled on the disk by that first save
+  expect(w.kept.P44.given).toBeUndefined();
+  expect(rounds(30.25, 40)).toHaveLength(2);    // no line told again while saves fail
+  // A new lapse for the same item (another session took it and went quiet in its turn): the old marker isn't used.
+  w.disk = JSON.stringify({ ...w.kept, P44: noteRanOut(undefined, [["P44", hold(B, 40)]], PENDING, hrs(64)).P44 });
+  at(64.25);
+  expect(w.said).toEqual([GIVEN, givenLine("P44", A, []), givenLine("P44", B, [])]);
+  w.failSave = false;
+  expect(rounds(64.5, 70)).toHaveLength(3);
+  expect(w.kept.P44.given).toBe(hrs(64.25).toISOString());
+});
+test("a restart before a told line is saved, while saves keep failing, repeats that line once", () => {
+  const { w, rounds } = world();
+  w.failSave = true;
+  expect(rounds(24, 30)).toEqual([GIVEN]);
+  w.unsaved = new Map();   // a restart: the memory of what was told and not saved is gone
+  expect(rounds(30, 40)).toEqual([GIVEN, GIVEN]);
+  w.failSave = false;
+  expect(rounds(40, 60)).toEqual([GIVEN, GIVEN]);
+  expect(w.kept.P33.given).toBe(hrs(30).toISOString());
+});
+test("an unknown row that changed after the lapse is dropped when it settles; history that can't be read waits", () => {
+  const { w, at } = world(["P33"], null);
+  expect(w.kept.P33.seen).toBe(SEEN);
+  w.list = PENDING; w.changed = () => null;
+  at(30); expect(w.said).toEqual([]); expect(w.kept.P33.row).toBe(UNKNOWN);
+  w.changed = (id, e) => id === "P33" && e.seen === SEEN;
+  at(31); expect(w.said).toEqual([]); expect(w.kept).toEqual({});
+});
+const lapsed = () => {
+  const r = rig({ "state/PENDING.md": PENDING, "state/surface.md": SITE }), to = (h: number) => { r.running(hrs(h)); cycle(r.cfg); };
+  r.inbox(["1.json", { id: "lap-take-1", from: A, ops: [{ op: "take", item: "P33", for: "x", branches: ["claude/lamp"] }] }]);
+  cycle(r.cfg);
+  return { r, to };
+};
+test("with the real keeper: a relay that fails without throwing is no success; the line is told once it goes", () => {
+  const { r, to } = lapsed(), queue = r.cfg.relay;
+  to(23.9);
+  r.cfg.relay = "/dev/null";   // takes every line and keeps none, and never throws
+  to(24.1); to(24.2);
+  expect(r.holds()).toEqual({});
+  expect(r.kept().ranOut.P33.given).toBeUndefined();
+  r.cfg.relay = queue;
+  to(24.3); to(24.4);
+  expect(r.relayed()).toBe(givenLine("P33", A, ["claude/lamp"]));
+  expect(r.kept().ranOut.P33.given).toBe(hrs(24.3).toISOString());
+}, 60_000);
+test("with the real keeper: the list unreadable at the lapse and its row changed after it: dropped, nothing told", () => {
+  const { r, to } = lapsed();
+  to(23.8);
+  r.pull(); r.g("rm", "--quiet", "state/PENDING.md"); r.g("commit", "--quiet", "-m", "gone"); r.g("push", "--quiet", "origin", "HEAD:main");
+  to(24.1);
+  expect(r.kept().ranOut.P33.row).toBe(UNKNOWN);
+  expect(r.kept().ranOut.P33.seen).toMatch(/^[0-9a-f]{40}$/);
+  const changed = PENDING.replace("The laptop session holds", "Waits on a part;");
+  expect(changed).not.toBe(PENDING);
+  r.pull(); writeFileSync(`${r.seed}/state/PENDING.md`, changed); r.g("add", "-A"); r.g("commit", "--quiet", "-m", "back, changed"); r.g("push", "--quiet", "origin", "HEAD:main");
+  to(24.2); to(24.3); to(71);
+  expect(r.relayed()).toBe("");
+  expect(r.kept().ranOut).toEqual({});
+}, 60_000);
+test("with the real keeper: a malformed entry is dropped and saved off the disk once, even when the round then fails", () => {
+  const r = rig({ "state/PENDING.md": PENDING, "state/surface.md": SITE });
+  r.inbox(["1.json", { id: "lap-take-1", from: A, ops: [{ op: "take", item: "P33", for: "x", branches: ["claude/lamp"] }] }]);
+  cycle(r.cfg);
+  const good = noteRanOut(undefined, [["P44", hold(A, 0)]], PENDING, hrs(0));
+  writeFileSync(r.cfg.holds!, JSON.stringify({ ...r.kept(), ranOut: { ...good, P45: { row: "not a hash" } } }));
+  r.inbox(["2.json", { id: "lap-take-2", from: B, ops: [{ op: "take", item: "P44", for: "y", branches: [] }] }]);
+  writeFileSync(`${r.remote}/hooks/pre-receive`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });   // every push refused from now on
+  expect(cycle(r.cfg).ok).toBe(false);
+  expect(r.kept().ranOut).toEqual(good);
 }, 60_000);

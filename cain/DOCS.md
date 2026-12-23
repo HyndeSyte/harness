@@ -1523,7 +1523,9 @@ or `git show origin/main:state/holds.json` in a clone.
   work: one line typed into his session, as for a passed item, which says it was held on the laptop, with its
   branches, since unpushed work there can't be seen. You hear nothing. If nobody holds it and its row is unchanged 24
   hours after that, Cain gets one line for your next morning message (between 6:30 and 7:05 AM), without a push. The
-  keeper's code decides both, from its own state.
+  keeper's code decides both, from its own state. A hold that runs out while the open list can't be read waits for
+  the list; if the record's history shows its row changed after the hold ran out, it is dropped, and otherwise it goes
+  to Cain as above. A restart before a told line is saved, including while saves keep failing, can repeat that line once.
 
 ### Requests
 
