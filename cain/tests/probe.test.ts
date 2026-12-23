@@ -1624,7 +1624,7 @@ describe("one window over every start, asked restarts over a day, alarm texts th
   test("the run script never execs: his session is started as a child (under tmux), never in the run script's place", () => {
     const run = src("rootfs/etc/services.d/cain/run");
     const code = run.split("\n").filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/\s#.*$/, ""));
-    // Cain 0.35.5: one exec, in serve, only ever the last line of a part's own background subshell (serve.test.ts).
+    // One exec, in serve, only ever the last line of a part's own background subshell (serve.test.ts).
     expect(code.filter((l) => /(^|[;&|({]\s*|\s)exec(\s|$)/.test(l))).toEqual(['serve() { SERVE_PARENT=$$ exec setpriv --pdeathsig TERM "$OPT/serve.sh" "$@"; }']);
     const start = run.slice(run.indexOf("start_session() {"), run.indexOf("\n}\n", run.indexOf("start_session() {")));
     expect(start).toContain("new-session -d -s cain");

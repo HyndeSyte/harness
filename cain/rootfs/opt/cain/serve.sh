@@ -1,5 +1,5 @@
 #!/bin/bash
-# One supervisor for one long-running part of the App (Cain 0.35.5): it starts the part, starts it again each
+# One supervisor for one long-running part of the App: it starts the part, starts it again each
 # time it ends, and nothing else ever starts it.
 #   serve.sh <name> <what it is, in plain words> <seconds before a restart> <command...>
 # One copy only, by two things:
