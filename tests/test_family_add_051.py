@@ -290,11 +290,23 @@ def test_the_version_is_read_only_from_the_layouts_own_config(tmp_path):
     assert _version(image) == "unknown"
     source = tmp_path / "src" / "harness" / "app" / "harness"            # a source tree: harness/app/harness
     source.mkdir(parents=True)
-    (source.parent / "config.yaml").write_text('version: "1.2.3"\n', encoding="utf-8")      # beside it: not its own
-    (tmp_path / "src" / "config.yaml").write_text('version: "1.2.4"\n', encoding="utf-8")   # two up: not its own
-    assert _version(source) == "unknown"
+    (source.parents[1] / "Dockerfile").write_text("FROM x\n", encoding="utf-8")
     (source.parents[1] / "config.yaml").write_text('version: "1.2.5"\n', encoding="utf-8")
+    (source.parent / "config.yaml").write_text('version: "1.2.3"\n', encoding="utf-8")      # beside it: not its own
+    (tmp_path / "src" / "config.yaml").write_text('version: "1.2.4"\n', encoding="utf-8")   # three up: not its own
     assert _version(source) == "1.2.5"
+
+
+def test_an_image_whose_package_sits_in_a_folder_named_app_reads_the_config_beside_it(tmp_path):
+    """Review round 2, 4: the source tree is known by what it holds, never by a folder's name alone."""
+    from harness import _version
+    image = tmp_path / "x" / "app" / "harness"                           # an image laid out at /x/app/harness
+    image.mkdir(parents=True)
+    (image.parent / "config.yaml").write_text('version: "1.3.0"\n', encoding="utf-8")
+    (tmp_path / "x" / "config.yaml").write_text('version: "2.0.0"\n', encoding="utf-8")    # no Dockerfile beside it
+    assert _version(image) == "1.3.0"
+    (tmp_path / "x" / "Dockerfile").write_text("FROM x\n", encoding="utf-8")              # now it is a source tree
+    assert _version(image) == "2.0.0"
 
 
 # -- 5. a new rule needs his tap ------------------------------------------------------------------

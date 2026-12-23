@@ -14,12 +14,14 @@ import re
 
 
 def _version(package: pathlib.Path) -> str:
-    """The version line of the config.yaml that belongs to the package's layout, and no other: beside the package's
-    folder in the image (the Dockerfile puts it there), harness/config.yaml in a source tree (the package is in
-    harness/app). "unknown" when it is missing, can't be read or has no one valid version: the App runs on, and
-    Keeper calls its report unreadable instead of believing a wrong number."""
-    source = package.parent.name == "app"
-    config = (package.parent.parent if source else package.parent) / "config.yaml"
+    """The version line of the config.yaml that belongs to the package's layout, and no other: harness/config.yaml in
+    a source tree, known by what it holds (the package's grandparent holds app/ and a config.yaml beside a
+    Dockerfile), else beside the package's folder, as the image lays it out (the Dockerfile puts it there), whatever
+    that folder is named. "unknown" when it is missing, can't be read or has no one valid version: the App runs on,
+    and Keeper calls its report unreadable instead of believing a wrong number."""
+    grand = package.parent.parent
+    source = (grand / "app").is_dir() and (grand / "config.yaml").is_file() and (grand / "Dockerfile").is_file()
+    config = (grand if source else package.parent) / "config.yaml"
     try:
         found = re.findall(r'^version: ?"?(\d+\.\d+\.\d+)"?$', config.read_text("utf-8"), re.M)
     except (OSError, ValueError):

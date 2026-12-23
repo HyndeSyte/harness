@@ -42,11 +42,11 @@ BLOCKS = (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK)
 
 
 def _main_planner():
-    commit = family_replay.release()
-    got = subprocess.run(["git", "show", f"{commit}:harness/app/harness/sync_plan.py"], cwd=ROOT,
+    found = family_replay.release()
+    got = subprocess.run(["git", "show", f"{found.commit}:harness/app/harness/sync_plan.py"], cwd=ROOT,
                          capture_output=True, text=True, encoding="utf-8")
     if got.returncode:
-        raise RuntimeError(f"main's planner at {commit} (the installed release) can't be read from git: "
+        raise RuntimeError(f"main's planner at {found} (the installed release) can't be read from git: "
                            f"{got.stderr.strip()}")
     mod = types.ModuleType("harness.sync_plan_main")
     mod.__package__ = "harness"                    # its own imports are relative
@@ -222,8 +222,8 @@ def test_a_base_that_cant_be_read_fails_and_never_skips(monkeypatch, tmp_path):
 
 
 def test_a_planner_that_cant_be_shown_names_the_commit_and_gits_words(monkeypatch):
-    monkeypatch.setattr(family_replay, "release", lambda: "0" * 40)
-    with pytest.raises(RuntimeError, match=f"main's planner at {'0' * 40} .*can't be read from git: .+"):
+    monkeypatch.setattr(family_replay, "release", lambda: family_replay.Release("0" * 40, "0.0.0"))
+    with pytest.raises(RuntimeError, match=f"main's planner at Harness 0.0.0 \\({'0' * 40}\\) .*can't be read from git: .+"):
         _main_planner()
 
 

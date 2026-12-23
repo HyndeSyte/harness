@@ -8,8 +8,9 @@ title, start, end), read by read, and how many map lookups were made.
 Run on the installed release's code it is what that release writes for Family. Run on this head with
 the drive dry run on, it must be exactly the same: his own appointments' drives are only logged.
 
-The installed release is main, which is what Home Assistant installs: no release is named here, so a
-release step has nothing to edit. release() fetches main and never takes this head's own build (see resolve). The test (tests/test_family_replay.py) takes main's harness and tests
+The installed release is main's, which is what Home Assistant installs: no release is named here, so a
+release step has nothing to edit. release() fetches main and takes its newest release whose version isn't this head's
+(see resolve). The test (tests/test_family_replay.py) takes main's harness and tests
 from git (fetched where the checkout has only the pull request's commit, as in CI) into a temporary
 folder, puts this file beside them and runs it there with pytest, so the release's code runs with its own
 test doubles. If main can't be read or its run fails, the test fails: it never skips. Nothing the
@@ -22,11 +23,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 BRANCH = "main"                       # the installed release, as origin has it
@@ -163,48 +167,97 @@ def _run_in(tree: Path, out: Path) -> dict:
 
 
 FETCH_TIMEOUT_S = 20
-_resolved: dict[Path, str] = {}
+DEEPEN_STEPS = 3                      # a shallow checkout deepens by 200 at most this often to find the release
+_resolved: dict[Path, "Release"] = {}
+_VERSION = re.compile(r'^version:\s*"?([^"\s]+)"?\s*$', re.M)
 
 
-def _git(root: Path, *args: str, timeout: float | None = None) -> subprocess.CompletedProcess:
+class Release(NamedTuple):
+    commit: str
+    version: str
+
+    def __str__(self) -> str:
+        return f"Harness {self.version} ({self.commit})"
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
+                          env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+
+
+def _fetch(root: Path, *args: str, timeout: float) -> None:
+    """git fetch from origin that can't hang or ask: its own process group, killed whole on timeout, no prompts and
+    no credential helper. Raises with git's own words when it fails."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never",
+           "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=10"}
+    proc = subprocess.Popen(["git", "-c", "credential.helper=", "fetch", "--quiet", "--no-tags", *args], cwd=root,
+                            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, start_new_session=True)
     try:
-        return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=timeout,
-                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        _, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(args, 124, "", f"git {args[0]} took over {timeout}s")
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.stdout.close()                     # a straggler holding the pipes can't keep us waiting
+        proc.stderr.close()
+        proc.wait()
+        raise RuntimeError(f"the installed release can't be read: fetching main from origin took over {timeout}s")
+    if proc.returncode:
+        raise RuntimeError(f"the installed release can't be read: fetching main from origin failed: {err.strip()}")
 
 
-def resolve(root: Path) -> str:
-    """The installed release's commit, as main has it on origin now; never this head's own build.
+def _version_at(root: Path, commit: str) -> str | None:
+    shown = _git(root, "show", f"{commit}:harness/config.yaml")
+    found = _VERSION.findall(shown.stdout) if not shown.returncode else []
+    return found[0] if len(found) == 1 else None
 
-    main is fetched first, so a stale copy is never the release; the copy the checkout has is used only when the
-    fetch fails. (--depth=1 only in a shallow checkout, as CI's: in a full clone it would cut the clone's history.)
-    If that commit's harness/ is this head's own (head is main, or main plus nothing in harness/), the release
-    before it is: the newest commit on main's first-parent chain whose harness/ differs from head's."""
+
+def _boundaries(root: Path, main: str):
+    """Release boundaries on main's first-parent chain, newest first: (commit, version) where harness/config.yaml's
+    version line differs from its first parent's. A commit whose parent a shallow checkout lacks is unknown: None."""
+    cut = root / _git(root, "rev-parse", "--git-path", "shallow").stdout.strip()
+    shallow = set(cut.read_text().split()) if cut.is_file() else set()
+    for commit in _git(root, "rev-list", "--first-parent", main, "--", "harness/config.yaml").stdout.split():
+        if commit in shallow:
+            yield None
+            return
+        version = _version_at(root, commit)
+        if version and version != _version_at(root, commit + "^1"):
+            yield commit, version
+
+
+def resolve(root: Path) -> Release:
+    """The installed release: the newest release on main, as origin has it now, whose version isn't this head's.
+
+    A release boundary is a commit on main's first-parent chain where harness/config.yaml's version line changed;
+    anything else (a harness/ change that kept the version, a change to another line, or to the Dockerfile) is not a
+    release. On a branch the release found is main's current one; on main itself, the one before it. main is
+    fetched first, and only the fetched main counts: if the fetch fails or takes too long, resolution fails, never
+    falling back to a copy the checkout has. (--depth=1 only in a shallow checkout, as CI's, which then deepens to
+    find the release: in a full clone it would cut the clone's history.)"""
     ref = f"refs/remotes/origin/{BRANCH}"
     shallow = _git(root, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
-    fetch = _git(root, "fetch", "--quiet", "--no-tags", *(["--depth=1"] if shallow else []), "origin",
-                 f"+refs/heads/{BRANCH}:{ref}", timeout=FETCH_TIMEOUT_S)
-    got = _git(root, "rev-parse", "-q", "--verify", ref + "^{commit}")
-    if got.returncode:
-        raise RuntimeError(f"the installed release ({ref}) can't be read from git, nor fetched: {fetch.stderr.strip()}")
-    main = got.stdout.strip()
-    own = _git(root, "rev-parse", "-q", "--verify", "HEAD:harness").stdout.strip()
-    if _git(root, "rev-parse", "-q", "--verify", f"{main}:harness").stdout.strip() != own:
-        return main
-    for attempt in range(2):
-        for commit in _git(root, "rev-list", "--first-parent", main, "--", "harness").stdout.split():
-            if _git(root, "rev-parse", "-q", "--verify", f"{commit}:harness").stdout.strip() != own:
-                return commit
-        if attempt or not shallow:
+    _fetch(root, *(["--depth=1"] if shallow else []), "origin", f"+refs/heads/{BRANCH}:{ref}", timeout=FETCH_TIMEOUT_S)
+    main = _git(root, "rev-parse", "-q", "--verify", ref + "^{commit}").stdout.strip()
+    own = _version_at(root, "HEAD")
+    for deepen in range(DEEPEN_STEPS + 1):
+        for found in _boundaries(root, main):
+            if found is None:
+                break
+            if found[1] != own:
+                return Release(*found)
+        else:
             break
-        _git(root, "fetch", "--quiet", "--no-tags", "--deepen=200", "origin", f"+refs/heads/{BRANCH}:{ref}",
-             timeout=FETCH_TIMEOUT_S * 3)
-    raise RuntimeError(f"the installed release can't be read: main ({main}) is this head's own build, and no earlier "
-                       f"commit on main's first-parent chain has a different harness/ to compare with")
+        if deepen == DEEPEN_STEPS:
+            break
+        _fetch(root, "--deepen=200", "origin", f"+refs/heads/{BRANCH}:{ref}", timeout=FETCH_TIMEOUT_S * 3)
+    raise RuntimeError(f"the installed release can't be read: main ({main}) has no release whose version differs "
+                       f"from this head's ({own})")
 
 
-def release() -> str:
+def release() -> Release:
     """resolve() for this checkout, once per test run: the Family replay and the planner fuzz share it."""
     if ROOT not in _resolved:
         _resolved[ROOT] = resolve(ROOT)
@@ -213,13 +266,14 @@ def release() -> str:
 
 def installed(tmp: Path) -> dict:
     """What the installed release's own code does with the scenario, run now."""
-    tree, commit = tmp / "release", release()
+    tree, found = tmp / "release", release()
+    commit = found.commit
     tree.mkdir()
     archive = subprocess.run(["git", "archive", commit, "harness", "tests"], cwd=ROOT, capture_output=True)
     if archive.returncode:
-        raise RuntimeError(f"the installed release ({commit}) can't be read: {archive.stderr.decode(errors='replace').strip()}")
+        raise RuntimeError(f"the installed release, {found}, can't be read: {archive.stderr.decode(errors='replace').strip()}")
     subprocess.run(["tar", "-x", "-C", str(tree)], input=archive.stdout, check=True)
     try:
         return _run_in(tree, tmp / "release.json")
     except RuntimeError as failed:
-        raise RuntimeError(f"{failed}, the installed release's code ({commit})") from None
+        raise RuntimeError(f"{failed}, the installed release's code, {found}") from None
