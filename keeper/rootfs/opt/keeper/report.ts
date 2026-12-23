@@ -72,7 +72,7 @@ export function parseReport(raw: unknown): AppReport | null {
   }
   return { version: j.version, build: j.build, status: j.status, invariants };
 }
-// null: no answer. UNREADABLE: an answer that is over the cap or not JSON. The cap is counted in bytes as the body arrives, and
+// null: no answer. UNREADABLE: an answer that isn't a 200 (0.4.0: it is still an answer), is over the cap or not JSON. The cap is counted in bytes as the body arrives, and
 // the read is cancelled the moment it is passed, so a large or endless body is never held. The whole read, headers and body,
 // has REPORT_READ_MS: a body that drips in under the cap is cancelled then and is no answer.
 // (0.3.0) signal: the caller's own, aborting the read as the time limit does.
@@ -85,7 +85,7 @@ export async function readReport(url: string | null, ms = REPORT_READ_MS, signal
   try {
     const r = await Promise.race([fetch(url, { signal: ctl.signal, redirect: "manual" }), late]);
     if (r === "late") return null;
-    if (r.status !== 200) { void r.body?.cancel().catch(() => {}); return null; }
+    if (r.status !== 200) { void r.body?.cancel().catch(() => {}); return UNREADABLE; }
     if (Number(r.headers.get("content-length") ?? 0) > REPORT_MAX_BYTES || !r.body) { void r.body?.cancel().catch(() => {}); return UNREADABLE; }
     const reader = r.body.getReader(), parts: Uint8Array[] = [];
     let size = 0;

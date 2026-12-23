@@ -1,7 +1,7 @@
 // (0.4.0) The undo (DOCS.md, "The undo"): a backup of Harness alone when Cain's link asks as a Ship run starts, and one
 // restore of it, code and data, at the install watch's bad verdict. A restore needs a backup armed in this run of Keeper
 // (memory only), disarmed with the reason the page gives: made over MAX_AGE_MS before the install was seen or over
-// MAX_OLD_MS before the restore (a steady clock), the new version answered at all, a version was judged working, the watch
+// MAX_OLD_MS before the restore (a steady clock), anything but the backed up version answered at all (readably or not), a version was judged working, the watch
 // missed time, or it was used.
 import { randomBytes } from "node:crypto";
 import { type BackupInfo, REGISTRAR } from "./core.ts";
@@ -13,9 +13,9 @@ export const MAX_AGE_MS = 30 * 60_000, MAX_OLD_MS = 60 * 60_000, ASK_AGAIN_MS = 
 export const GIVE_UP = 30;                       // polls: 15 minutes
 
 // snaps: Keeper's backups; slug: set once one is complete and read back whole; build: that version's build id. tried: the
-// restore asked, of version to over version bad; n: polls bad stayed installed since. bad: every version tried for.
+// restore asked, of version to over version bad (failed: said not to have worked; over: closed); n: polls bad stayed since. bad: every version tried for.
 type Snap = { name: string; slug?: string; version: string; build: string };
-export interface UndoRec { snaps: Snap[]; tried?: { bad: string; to: string; build: string; n: number; state: "sent" | "over" }; bad: string[] }
+export interface UndoRec { snaps: Snap[]; tried?: { bad: string; to: string; build: string; n: number; state: "sent" | "failed" | "over" }; bad: string[] }
 // From Keeper's state, carried by core.ts as saved. Nothing read here can cause a restore.
 export function parseUndo(raw: any): Record<string, UndoRec> {
   const out: Record<string, UndoRec> = {}, str = (v: unknown) => typeof v === "string";
@@ -50,6 +50,7 @@ export class Undo {
   private making = new Set<string>();
   private said = new Map<string, [string, number]>();
   private beat = new Map<string, number>();
+  private odd = false;
   constructor(private d: UndoDeps) {}
   private rec(slug: string): UndoRec { return (this.d.recs()[slug] ??= { snaps: [], bad: [] }); }
   private off(slug: string, why: string): void {
@@ -117,22 +118,24 @@ export class Undo {
     if (away) this.off(slug, "Keeper or Home Assistant was away for a while since the backup");
     else if (fresh && a.seen! - a.mono > MAX_AGE_MS) this.off(slug, "it was made over 30 minutes before the install");
   }
-  // Each read while a version is under watch. A version other than the backed up one that answers at all, whatever it
-  // says ("starting" may be a long migration), is never replaced. Answers why an ok read of version doesn't count: while
-  // the restore's outcome is open, the version put back must run the build backed up.
+  // Each read while a version is under watch. Any answer that isn't clearly the backed up version's, whatever it says
+  // ("starting" may be a long migration) and readable here or not (a newer report), means nothing is replaced. Answers
+  // why an ok read of version doesn't count: until a "works" verdict closes the restore, the version put back must run
+  // the build backed up.
   read(slug: string, version: string, raw: unknown): string {
     const a = this.armed.get(slug), t = this.d.recs()[slug]?.tried, rep = parseReport(raw);
-    if (typeof a === "object" && rep && rep.version !== a.version) this.off(slug, `version ${rep.version} did answer (${rep.status})`);
-    return t?.state === "sent" && version === t.to && rep?.version === version && rep.build !== t.build ? "it isn't the build that was backed up" : "";
+    if (typeof a === "object" && raw != null && rep?.version !== a.version) this.off(slug, rep ? `version ${rep.version} did answer (${rep.status})` : `${this.d.name(slug)} answers, but Keeper can't read its answer, so it may be working`);
+    this.odd = !!t && t.state !== "over" && version === t.to && rep?.version === version && rep.build !== t.build;
+    return this.odd ? "it isn't the build that was backed up" : "";
   }
   // The watch's bad verdict, once per trouble. raw: its last read. say: sets what the queued page says Keeper did.
   async bad(slug: string, bad: string, raw: unknown, say: (did: string) => void): Promise<void> {
     const d = this.d, who = d.name(slug), u = this.rec(slug), a = this.armed.get(slug), rep = parseReport(raw);
     const no = (why: string) => say(`Keeper did not put the version before it back: ${why}. It changed nothing.`);
     this.armed.delete(slug);
-    if (u.tried?.state === "sent" || u.bad.includes(bad)) return no("it already tried once for this version");
+    if ((u.tried && u.tried.state !== "over") || u.bad.includes(bad)) return no("it already tried once for this version");
     if (typeof a !== "object") return no(a ?? "it has no backup made for this install (none was asked for, or Keeper was restarted since)");
-    if (rep?.status === "ok") return no(`version ${rep.version} is still running and says it is well`);
+    if (raw != null) return no(`version ${rep?.version} is still the one answering (${rep?.status})`);
     const s = u.snaps.find((x) => x.name === a.name && x.slug), key = d.keys.load(a.name);
     if (!s || !key || s.version === bad || a.seen === undefined) return no("its backup, or the backup's key, is missing");
     if (!whole(await d.sup.backupInfo(s.slug!), slug, s.version)) return no(`its backup of ${s.version} is gone or isn't whole`);
@@ -140,9 +143,10 @@ export class Undo {
     if (stop) return no(stop);
     const old = d.mono() - a.mono;
     if (old > MAX_OLD_MS) return no("its backup is over an hour old");
+    if ((await d.read(reportUrl(slug, d.ports()[slug]))) != null) return no(`${who} answered at the last moment`);
     const t = u.tried = { bad, to: s.version, build: s.build, n: 0, state: "sent" } as NonNullable<UndoRec["tried"]>;
     u.bad = [...u.bad, bad].slice(-10);
-    say(`It never answered, so Keeper is putting ${s.version} back from the backup it made ${Math.round(old / 60_000)} minutes ago: what ${who} wrote since that backup is lost, and messages or calendar changes it made since may be made again.`);
+    say(`Keeper got no answer from it at any read, so it is asking Home Assistant to put ${s.version} back from the backup Keeper made ${Math.round(old / 60_000)} minutes ago: what ${who} wrote since that backup is lost, and messages or calendar changes it made since may be made again.`);
     if (!d.save()) { t.state = "over"; return no("it couldn't write its own record first (a full disk?)"); }
     const res = await d.sup.restore(s.slug!, slug, key);
     d.log(`undo: asked to restore ${a.name} over ${bad}: ${res.kind} ${res.kind === "started" ? res.job : res.why}`);
@@ -152,10 +156,10 @@ export class Undo {
   over(slug: string, version: string, bad: boolean): string {
     const t = this.d.recs()[slug]?.tried, who = this.d.name(slug);
     if (t?.state !== "sent") return "";
-    const why = version === t.to ? (bad ? `${who} ${t.to} was put back from Keeper's backup and isn't working either` : "")
+    const why = version === t.to ? (bad ? `${who} ${t.to} is installed again, but ${this.odd ? "it isn't the build Keeper backed up" : "it isn't working either"}` : "")
       : version === t.bad && ++t.n >= GIVE_UP ? `${who} ${t.bad} is still the one installed 15 minutes after Keeper asked Home Assistant to put ${t.to} back` : "";
     const other = version !== t.to && version !== t.bad;
-    if (why || other) t.state = "over";
+    if (why || other) t.state = other ? "over" : "failed";
     return other ? `${who} ${version} was installed after Keeper asked Home Assistant to put ${t.to} back, so that is no longer followed. Keeper does nothing more about it.`
       : why && `The undo didn't work: ${why}. Keeper does nothing more about it.`;
   }
@@ -163,8 +167,9 @@ export class Undo {
   well(slug: string, version: string): string {
     const t = this.d.recs()[slug]?.tried;
     this.off(slug, "a version was judged working since the backup");
-    if (t?.state !== "sent") return "";
+    if (!t || t.state === "over") return "";
+    const sent = t.state === "sent";
     t.state = "over";
-    return version === t.to ? ` Keeper put it back from its backup after ${t.bad} never answered.` : "";
+    return sent && version === t.to ? ` Keeper asked Home Assistant to put it back from its backup after ${t.bad} gave Keeper no answer.` : "";
   }
 }

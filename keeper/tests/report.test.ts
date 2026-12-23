@@ -35,7 +35,7 @@ describe("0.2.0: an App's report is parsed whole or not at all", () => {
     const answer = (status: number, body: string) => { globalThis.fetch = (async () => new Response(body, { status })) as any; };
     try {
       answer(200, JSON.stringify(rep())); expect(parseReport(await readReport("http://h/report"))?.version).toBe("0.30.0");
-      answer(403, JSON.stringify(rep())); expect(await readReport("http://h/report")).toBeNull();
+      answer(403, JSON.stringify(rep())); expect(await readReport("http://h/report")).toBe(UNREADABLE);   // 0.4.0: an answer, not silence
       answer(200, "not json"); expect(await readReport("http://h/report")).toBe(UNREADABLE);
       answer(200, JSON.stringify({ pad: "x".repeat(REPORT_MAX_BYTES) })); expect(await readReport("http://h/report")).toBe(UNREADABLE);
       globalThis.fetch = (async () => { throw new Error("down"); }) as any; expect(await readReport("http://h/report")).toBeNull();

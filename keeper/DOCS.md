@@ -2,7 +2,7 @@
 
 **No install is put back by itself today:** the rollback runs only for an install registered with Keeper beforehand, and
 no Ship run registers one (RELEASING.md, step 4). For Harness Keeper watches and tells (0.3.0, "A new Harness
-version that doesn't work", below), once you set it up, and from 0.4.0 puts back a version that never worked, once
+version that doesn't work", below), once you set it up, and from 0.4.0 puts back a version that never answered, once
 Cain's link asks for the backup ("The undo", below).
 
 Keeper checks every registered install of a watched App for 15 minutes, and if the install is bad it puts the
@@ -1096,9 +1096,10 @@ Cain update).
   runs one such job at a time; the link's wait for the backup (a Cain update) is what keeps the two apart.
 - **The restore.** At the watch's bad verdict Keeper asks Home Assistant once to restore that backup (Harness alone)
   when all of this holds, and otherwise only tells you, with the reason in the message: the backup was made in this run
-  of Keeper, at most 30 minutes before the watch first saw the next install, and is at most 60 minutes old now; no
-  version other than the backed up one gave any readable answer since, whatever it said (`starting` may be a long
-  start-up), also while Home Assistant gave none; the backed up version isn't still answering `ok`; no version was
+  of Keeper, at most 30 minutes before the watch first saw the next install, and is at most 60 minutes old now; nothing
+  but the backed up version gave any answer since, whatever it said (`starting` may be a long start-up) and whether
+  Keeper could read it or not (a newer report, an HTTP error), also while Home Assistant gave none; nothing answers
+  at the verdict, the backed up version included, nor at a last read before the ask; no version was
   judged working since the backup; the watch missed no time (no restart of Keeper, no
   gap over 5 minutes between polls Home Assistant answered); the backup still reads whole and its key is there; none
   of the jobs above is running; 1 GB is free; no restore was asked for that bad version before; and the message and
@@ -1110,12 +1111,14 @@ Cain update).
   itself restores only on a healthy system, and rebuilding an image it no longer holds needs the internet; when it
   refuses, the message says so.
 - **After it.** The version put back is watched like any install and must report the build id kept with the backup.
-  Working for 15 minutes: "working again", saying Keeper put it back. Not working, another build, or the bad version
+  Working for 15 minutes: "working again", saying Keeper asked for it. Not working, another build, or the bad version
   still installed 15 minutes after the ask: one line, "The undo didn't work", on the Harness check, and nothing more;
+  that version on another build is then not called working until some version is judged working (the next install);
   another install after the ask gets one line saying so. That
   check is already down, so Healthchecks sends no second alert for it: no "working again" means it still isn't. A
   refusal by Home Assistant is said in the first message. Keeper restarted at any point never asks again.
-- **Not covered:** a version that answered at all, then failed or stayed `starting` (told only); Cain and Keeper themselves; a fault the watch
+- **Not covered:** a version that answered at all, then failed or stayed `starting` (told only); a working version
+  that takes over 5 seconds to answer every read, or moved its report to another port (it looks silent); Cain and Keeper themselves; a fault the watch
   can't see. A new version you stop by hand in its first 15 minutes counts as not working, as it did for the message
   before, and is now put back if a backup was asked for.
 

@@ -251,7 +251,7 @@ describe("0.3.0: Harness's alert check stands apart from Cain's", () => {
     const dir = join(import.meta.dir, ".."), text = (p: string) => readFileSync(join(dir, p), "utf8").replace(/\r/g, "");
     const cfg = text("config.yaml"), src = text("rootfs/opt/keeper/install.ts"), made = /new InstallWatch\(\{.*\}\);/.exec(text("rootfs/opt/keeper/main.ts"))![0];
     expect(cfg).toContain('\n  harness_alert: ""\n'); expect(cfg).toContain("\n  harness_alert: password?\n");
-    expect(/^description:[\s\S]*?(?=^arch:)/m.exec(cfg)![0]).not.toMatch(/roll|restore|(?<!It\n  puts )back(?! a new Harness version that never worked, once, from a backup made before it)(?!up made before it)/);
+    expect(/^description:[\s\S]*?(?=^arch:)/m.exec(cfg)![0]).not.toMatch(/roll|restore|(?<!It\n  puts )back(?! a new Harness version that never answered, once, from a backup made before it)(?!up made before it)/);
     expect([...src.matchAll(/^import .* from "(.*)";$/gm)].map((m) => m[1])).toEqual(["node:crypto", "./report.ts"]); expect(src).not.toMatch(/fetch\(/);
     expect([...made.matchAll(/\b(?:sup|k)\.(\w+)/g)].map((m) => m[1]).sort()).toEqual(["appInfo", "installAlert", "save", "st"]);
   });
