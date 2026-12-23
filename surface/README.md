@@ -555,8 +555,8 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
 
 - **`overdue`**: the record's own count of promises past their date, with the item each is on (one of this
   snapshot's, or null) and how many days late. The App's feed reads it from the record keeper's status
-  (`feed/core.ts`, `lateOf`) and hands it on in the waiting file's `overdue`: item and days only, null when the
-  keeper marked it stale or it is over an hour old.
+  (`feed/core.ts`, `lateOf`) and hands it on in the waiting file's `overdue`: item and days only, null when no
+  promise was ever recorded, when the keeper marked it stale or when it is over an hour old.
 - **`later`**: what is put off, titles only, with the rows that have no title yet and the ones held back counted.
 - **Deploying.** In any order: the feed hands `overdue` on only while the Worker's `x-surface-reads` names 8 at the
   link's last poll (`overdue-live`), and **this Worker never does**, since no app reads version 8 yet. The exporter

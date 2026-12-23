@@ -473,13 +473,15 @@ export const liveKey = (w: Waiting | null, s: SiteFile | null, records?: string)
 // worked out by record/core.ts and never again here): the item each is on and its days late. Its words, party and
 // area stay on the Pi. Null when it isn't a current count: an unreadable status, an error in place of a count, one
 // the keeper marked stale, one older than LATE_MAX_AGE (the keeper works it out every round), or an item that isn't
-// a code as the keeper takes one. Never a zero.
+// a code as the keeper takes one. Never a zero. Null too when the keeper has never seen a promise recorded (its
+// `commitments`: missing, or none held): nothing written down is not nothing late, and the site says it can't tell.
 export const LATE_MAX_AGE = HOUR;
 // record/core.ts's ITEM, held the same by a test; not imported, since the signer (side.ts) loads this file.
 export const LATE_ITEM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 export function lateOf(status: string | null, now: number): { item: string; days: number }[] | null {
-  let o: any;
-  try { o = JSON.parse(status ?? "").overdue; } catch { return null; }
+  let o: any, held: unknown;
+  try { const j = JSON.parse(status ?? ""); o = j.overdue; held = j.commitments?.count; } catch { return null; }
+  if (!isCount(held) || held < 1) return null;
   if (!o || typeof o !== "object" || o.error || o.stale || !isIsoTime(o.at) || Math.abs(now - Date.parse(o.at)) > LATE_MAX_AGE) return null;
   if (!Array.isArray(o.list) || o.list.length !== o.count) return null;
   const list = o.list.map((c: any) => ({ item: c?.item, days: c?.days }));
