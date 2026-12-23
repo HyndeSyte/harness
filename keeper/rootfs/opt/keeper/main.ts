@@ -91,12 +91,6 @@ export function drillSpent(dir = DRILL_SPENT_PATH) {
     },
   };
 }
-// (0.4.0) hold.ts's mark, in the folder of the spent list, which Keeper's backups leave out already (so the exclusion, and the
-// backup check bound to it, stay as they are). Whole and fsynced (writeWhole); its temporary file is in there too.
-export function holdMark(dir = DRILL_SPENT_PATH) {
-  const path = join(dir, "hold-mark"), tmp = `${path}.tmp`;
-  return { read: (): any => readJson(path), write: (v: unknown): void => { mkdirSync(dir, { recursive: true, mode: 0o700 }); rmSync(tmp, { force: true }); writeWhole(path, JSON.stringify(v), undefined, tmp); } };
-}
 // (0.1.9) The old hc_api_key, kept only to try it once at the rotation's attestation, then dropped.
 export const OLD_KEY_PATH = `${DATA}/${OLD_KEY_FILE}`;
 // 0.1.10: name, the file's name in the data folder, which core.ts checks inside the backup exclusion before it stores a key.
@@ -437,6 +431,11 @@ export function localFetch(k: Keeper, log: (l: string) => void) {
   };
 }
 
+// (0.4.0) hold.ts's mark, in a folder Keeper's backups leave out already, so the exclusion and the backup check stay as they are.
+export function holdMark(dir = DRILL_SPENT_PATH) {
+  const path = join(dir, "hold-mark"), tmp = `${path}.tmp`;
+  return { read: (): any => readJson(path), write: (v: unknown): void => { mkdirSync(dir, { recursive: true, mode: 0o700 }); rmSync(tmp, { force: true }); writeWhole(path, JSON.stringify(v), undefined, tmp); } };
+}
 async function serve(): Promise<void> {
   const token = process.env.SUPERVISOR_TOKEN ?? "";
   delete process.env.SUPERVISOR_TOKEN;
@@ -457,7 +456,7 @@ async function serve(): Promise<void> {
     now: Date.now, version, self,
     appInfo: sup.appInfo, backupInfo: sup.backupInfo, makeBackup: sup.makeBackup, restore: sup.restore, deleteBackup: sup.deleteBackup, job: sup.job, hcChecks: (key) => hcChecks(key),
     backups: sup.backups, activeJobs: sup.activeJobs, backupJobs: sup.backupJobs, installStartedAt: sup.installStartedAt, hcKeyStore: hcKeyStore(),
-    installJobs: sup.installJobs, holdMark: holdMark(), drillSpent: drillSpent(),   // (0.1.15) items 2 and 10
+    installJobs: sup.installJobs, drillSpent: drillSpent(),   // (0.1.15) items 2 and 10
     diskFree: sup.diskFree, download: (slug, o) => archives().through(slug, (path) => sup.downloadTo(slug, path, o)), archives: archives(),
     // (0.1.17) in a child process; fix round: given what the check's deadline leaves, and stopped by its abort
     scan: (file, names, needles, control, o) => scanChild(file, names, needles, control, { log, ...(o ? { timeoutMs: o.timeoutMs, signal: o.signal } : {}) }),
@@ -478,6 +477,7 @@ async function serve(): Promise<void> {
   const held = await sup.selfOptions().catch(() => null);
   if (held) k.useOptions(held);
   else k.optionsUnreadable();                     // (0.1.9) counts as the old option present until a read answers
+  k.hold.file = holdMark();
   k.start();
   const o = k.opts;
   log(`Keeper ${version} watching ${o.watch.join(", ") || "nothing"}; Healthchecks ${k.armable() ? "set" : "not all set, so the keeper is not armable"}`);

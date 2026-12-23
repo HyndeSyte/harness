@@ -1086,13 +1086,13 @@ use it yet.
 - **What failed** is kept for good: the version, and its head if the link named it before the install.
 - **Your Stop and your switch** (whether clean changes may go in alone): Keeper's own copy, out of reach of a restore of Cain.
 - **Stricter or looser.** Cain's App token can stop, switch off or pause. Looser takes a word signed by the link's Ship key
-  for your tap, as for the old key's rotation, with a challenge from Keeper that works once, for 10 minutes, and that any
-  Stop, pause or bad install voids.
-- **Not known is held.** A state that is damaged, from an older Keeper, or over 10 minutes old at start (a backup of Keeper, a
-  long power cut) reads as not known, off and paused until you tap again.
+  for your tap, as for the old key's rotation, with a challenge from Keeper that works once, for 10 minutes, and that a
+  later Stop, pause or bad install voids.
+- **Not known is held.** A state that is damaged, from an older Keeper, or from a backup of Keeper reads as not known, off and
+  paused until you tap again. A mark kept out of Keeper's backups (`drill-spent/hold-mark`) tells a restore from a power cut,
+  which costs no tap however long it is.
 - **It never says yes in this version:** Keeper keeps no record yet that its watch was drilled.
-- **What it can't do.** A Stop counts here only once the link told Keeper. A backup of Keeper under 10 minutes old isn't
-  noticed. A lost state file loses the list of what failed.
+- **What it can't do.** A Stop counts here only once the link told Keeper. A lost state file loses the list of what failed.
 
 ## Its service
 

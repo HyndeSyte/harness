@@ -808,7 +808,6 @@ export interface Deps {
   // (0.1.15) item 10: the drill flags' spent list, root's, one file per nonce in the data folder's drill-spent, outside Keeper's
   // backups: authoritative over the state, re-read at every start; add is exclusive and durable (false: not recorded)
   drillSpent?: { list: () => string[]; add: (nonce: string) => boolean };
-  holdMark?: { read: () => any; write: (v: unknown) => void };   // (0.4.0) main.ts holdMark
 }
 export type Answer = { status: number; body: Record<string, unknown> };
 // (0.1.9) A step's generation under the claim record's lock: live() is checked right before every commit (in the same
@@ -877,7 +876,6 @@ export class Keeper {
 
   // (0.4.0) hold.ts: handed nothing that installs, backs up, restores or restarts
   readonly hold = new InstallHold({ now: () => this.now(), get: () => (this.st.hold ??= emptyHold()), set: (h) => { this.st.hold = h; }, save: () => this.save(), log: (l) => this.d.log(l),
-    mark: () => this.d.holdMark,
     key: () => { const p = this.st.pinnedKey, key = p?.enrollId && p.key === this.opts.ship_public_key && (p.confirmed || p.enrollId === this.st.hold?.enroll) ? shipKey(p.key) : null; return key && { key, enroll: p!.enrollId! }; },
     installs: () => this.st.installs ?? {}, open: () => this.open().map((a) => a.id) });
   // (0.1.7) Every state write moves the enrollment counter on.
@@ -1641,7 +1639,7 @@ export class Keeper {
 
   start(): void {
     const now = this.now();
-    this.hold.start();                              // (0.4.0) before the rule below, which it doesn't change
+    this.hold.start();   // (0.4.0) before the rule below, which it doesn't change
     // (0.1.11) an operation left pending by a restart: its write's outcome is unknown, so it is late (reconciled by name or id)
     for (const [k, o] of Object.entries(this.st.ops ?? {})) if (o.state === "pending" && this.opPut(k, { ...o, state: "late" }, { gen: o.gen ?? 0, id: o.id })) this.d.log(`${o.op} (operation ${o.id}): left pending by a restart: marked late, reconciled by its name or id`);
     if (this.st.heartbeat && now - this.st.heartbeat > REWIND_MS) {
