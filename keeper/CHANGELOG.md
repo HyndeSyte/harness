@@ -6,9 +6,10 @@
 - After a Harness version that didn't come up working, installs without a tap are paused until you end the pause yourself. The version that failed never counts as fine again.
 - Keeper keeps its own copy of your Stop and of the switch that lets clean changes go in alone. An older backup of Cain can't undo them, or the pause; only your own tap can.
 - Whatever Keeper can't read counts as stopped, off or paused. Cain doesn't use this yet. Your Stop and your Ship cards work as before.
-- A Stop, a switch off or a pause cancels any tap still on its way for that hold, and a restored backup can't bring back a used tap or a replaced Ship key. After a restore, confirm the Ship key again before a tap counts here.
-- If Keeper can't write its own record of this, it tells you once.
-- What failed is also kept in a list your backups leave out. If you ever go back to an older Keeper, what fails while it runs isn't remembered here.
+- A Stop, a switch off or a pause cancels any tap still on its way for that hold, and a restored backup can't bring back a used tap or a replaced Ship key. After this update, after a restore and after Keeper was off over 10 minutes, confirm the Ship key again before a tap counts here.
+- If Cain's App cancels your taps for one hold three times in a day, Keeper tells you once.
+- If Keeper can't write its own record of this, or its list of what failed, it tells you once.
+- What failed, and the code each version was named with, are also kept in lists your backups leave out. If you ever go back to an older Keeper, what fails while it runs isn't remembered here.
 - Nothing for you to do. As after every Keeper update, any rollback drills recorded for Cain have to be run again, once, after the Keeper updates now being built are all in.
 
 ## 0.3.0

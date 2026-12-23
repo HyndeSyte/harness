@@ -876,8 +876,8 @@ export class Keeper {
 
   readonly hold = new InstallHold({ now: () => this.now(), st: () => this.st, save: () => this.save(), log: (l) => this.d.log(l),
     pin: () => { const p = this.st.pinnedKey, key = p?.enrollId && p.key === this.opts.ship_public_key ? shipKey(p.key) : null; return key && { key, enroll: p!.enrollId!, fp: keyFp(p!.key), confirmed: !!p!.confirmed }; },
-    open: () => this.open().map((a) => a.id), fault: (l) => this.holdFault(l) });
-  private holdFault(line: string): void { this.owner(this.d.self, "hold mark", line, true); }
+    open: () => this.open().map((a) => a.id), fault: (l, kind) => this.holdFault(l, kind) });
+  private holdFault(line: string, kind: string): void { this.owner(this.d.self, kind, line, true); }
   // (0.1.7) Every state write moves the enrollment counter on.
   save(): boolean { this.st.counter++; return this.d.save(this.st) !== false; }
   // (0.1.7) The claim record's lock: claim, cancel and consume (and expiry) run one at a time, in order.

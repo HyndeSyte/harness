@@ -1,10 +1,10 @@
 // Keeper 0.4.0: hold.ts, with its service, state and watch.
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, type KeyObject, sign } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { excludedName, Keeper, keyFp, POLL_MS, REWIND_MS } from "../rootfs/opt/keeper/core.ts";
-import { CHALLENGE_MS, DRILL_WHY, FRESH_MS, NAMED_MAX, parseHold } from "../rootfs/opt/keeper/hold.ts";
+import { CHALLENGE_MS, DRILL_WHY, FRESH_MS, NAMED_MAX, NAMED_MS, parseHold } from "../rootfs/opt/keeper/hold.ts";
 import { InstallWatch, WATCH_MS } from "../rootfs/opt/keeper/install.ts";
 import { holdMark } from "../rootfs/opt/keeper/main.ts";
 import { handle } from "../rootfs/opt/keeper/server.ts";
@@ -49,6 +49,7 @@ function rig() {
   const install = async (version: string, answer: unknown = rep(version), polls = END + 2) => { f.info = { version, state: "started" }; f.answer = answer; await poll(polls); };
   // the owner's key-confirm at the device, for the options' key
   const confirm = () => { k.keyCode(); const code = /^one-time code for key-confirm: ([0-9a-f]+) /.exec(logs.findLast((l) => l.startsWith("one-time code for key-confirm")) ?? "")![1]; expect(k.keyConfirm(keyFp(o.ship_public_key), code).ok).toBe(true); };
+  confirm();   // 0.4.0's first start trusts no key: no mark file yet (round 2)
   return { f, o, dir, logs, boot, poll, call, view, tell, make, send, tap, install, confirm, get k() { return k; } };
 }
 const TAPS = ["running", "alone", H];
@@ -56,7 +57,7 @@ async function fine() { const r = rig(); await r.poll(); await r.install("0.29.1
 const HELD = { auto: false, stop: "not known", alone: false, paused: true };
 
 test("from empty all is held; all right, it never says yes; asking saves nothing", async () => {
-  expect(await rig().view()).toMatchObject({ ...HELD, http: 200, state: "not known", version: null, offered: "not failed", mark_ok: true, mark_error: null, enrollment: { enroll_id: ENROLL } });
+  expect(await rig().view()).toMatchObject({ ...HELD, http: 200, state: "not known", version: null, offered: "not failed", mark_ok: true, mark_error: null, journal_ok: true, journal_error: null });
   const r = await fine(), n = r.f.writes;
   expect(await r.view()).toMatchObject({ auto: false, why: [DRILL_WHY], stop: "running", alone: true, paused: false, state: "well", version: "0.29.1" });
   expect((await r.view("0.29.9", "x")).offered).toBe("not known"); expect(r.f.writes).toBe(n);
@@ -104,11 +105,13 @@ test("a bad install pauses until his tap; what failed stays known", async () => 
   expect((await r.view()).paused).toBe(false); await r.install("0.29.5", null, END + 1); r.boot(); await r.poll();
   expect(await r.view("0.29.5")).toMatchObject({ paused: true, offered: "failed", state: "failed" });
 });
-test("a power cut of any length costs no tap, and his next one counts; a crash between the writes keeps the Stop", async () => {
+test("a power cut of any length costs no tap, and his next one counts once the key is confirmed again; a crash between the writes keeps the Stop", async () => {
   const r = await fine(), all = { why: [DRILL_WHY], state: "well" };
   for (let i = 0; i < 2; i++) { r.f.now += 100 * REWIND_MS; r.boot(); await r.poll(); expect(await r.view()).toMatchObject(all); }
   expect(r.k.st.pinnedKey!.confirmed).toBeUndefined();   // as before
-  await r.tap("stop"); await r.tap("running"); expect(await r.view()).toMatchObject(all);
+  // round 2, 3: the rewind cleared the confirmation, so the mark's key signs nothing looser until it is confirmed again
+  expect(await r.tell("challenge", { say: "running" })).toBe(409); expect(await r.send(await r.make("alone"))).toBe(409);
+  r.confirm(); await r.tap("stop"); await r.tap("running"); expect(await r.view()).toMatchObject(all);
   r.f.saves = false; await r.tell("stop"); r.f.saves = true; r.boot(); expect(await r.view()).toMatchObject({ stop: "stopped", alone: true, paused: false });
 });
 test("a restored Keeper is held until his taps, its mark removed or left", async () => {
@@ -152,10 +155,10 @@ test("a restore can't bring back what a later mark ended, the mark file kept: on
   r = await fine(); r.k.st.hold!.gen = 0; r.k.save(); r.boot(); expect(await r.view()).toMatchObject(HELD);
 });
 test("after a rotation, a restore of the old key and its options can't loosen", async () => {
-  const r = await fine(), backup = r.f.disk, old = await r.make("running");
+  const r = await fine(), backup = r.f.disk, old = await r.make("running"), enroll = r.k.st.pinnedKey!.enrollId;
   r.o.ship_public_key = NEW_PUB; r.k.useOptions(r.o); r.confirm(); await r.tap("running");
   r.o.ship_public_key = PUB; r.f.disk = backup; r.boot();
-  expect(r.k.st.pinnedKey).toMatchObject({ key: PUB, enrollId: ENROLL }); expect(r.k.st.pinnedKey!.confirmed! > 0).toBe(true);
+  expect(r.k.st.pinnedKey).toMatchObject({ key: PUB, enrollId: enroll }); expect(r.k.st.pinnedKey!.confirmed! > 0).toBe(true);
   expect(await r.send(old)).toBe(409); expect(await r.tell("challenge", { say: "running" })).toBe(409);
   expect(await r.send(await r.make("running", { challenge: "00" }))).toBe(409); expect((await r.view()).stop).toBe("not known");
 });
@@ -217,4 +220,54 @@ test("a second bad version while the trouble is open is saved at once", async ()
   r.f.info = { version: "0.29.3", state: "started" }; r.f.answer = null;
   for (let i = 0; i < 3 * END && !r.k.st.hold!.failed.some((f) => f.version === "0.29.3"); i++) await r.poll(1);
   expect(JSON.parse(r.f.disk).hold.failed).toContainEqual({ app: H, version: "0.29.3", head: "" });
+});
+
+// Round 2 of its review: no trust is bootstrapped from a state that could be a restore.
+test("a pre-0.4.0 backup with a confirmed, since-replaced key, restored with the mark gone, can't sign a loosening word", async () => {
+  const r = rig(), backup = JSON.parse(r.f.disk); delete backup.hold;   // as 0.3.0 wrote it, its key confirmed
+  expect(readFileSync(`${r.dir}/hold-init`, "utf8")).not.toBe("");   // the marker of this disk's first start
+  r.o.ship_public_key = NEW_PUB; r.k.useOptions(r.o); r.confirm(); await r.tap("running");
+  backup.heartbeat = r.f.now; r.o.ship_public_key = PUB; r.f.disk = JSON.stringify(backup); rmSync(`${r.dir}/hold-mark`); r.boot();
+  expect(r.k.st.pinnedKey!.confirmed! > 0).toBe(true); expect(r.logs).toContain("installs: this disk was set up and its mark is gone: a restore");
+  expect(await r.tell("challenge", { say: "running" })).toBe(409);
+  for (const say of TAPS) expect(await r.send(await r.make(say, {}, LINK.privateKey))).toBe(409);
+  expect(await r.view()).toMatchObject(HELD);
+  r.confirm(); await r.tap("running"); expect((await r.view()).stop).toBe("running");   // his confirm at the device is the way back
+});
+test("head bindings are kept for good beside the mark; the list of names is work only", async () => {
+  const H_ = (version: string, n: number, r: Awaited<ReturnType<typeof fine>>) => r.make("head", { app: H, version, head: head(n) });
+  // twenty names for versions never installed expire after 14 days, and a replayed word doesn't bring one back
+  let r = await fine(); const first = await H_("0.30.0", 100, r);
+  expect(await r.send(first)).toBe(200); for (let i = 1; i < NAMED_MAX; i++) expect(await r.send(await H_(`0.30.${i}`, 100 + i, r))).toBe(200);
+  expect(await r.send(await H_("0.31.0", 99, r))).toBe(409);
+  r.f.now += NAMED_MS + 1; expect(await r.send(await H_("0.31.0", 99, r))).toBe(200); expect(r.k.st.hold!.named.map((n) => n.version)).toEqual(["0.31.0"]);
+  expect(await r.send(first)).toBe(200); expect(r.k.st.hold!.named).toHaveLength(1);
+  expect(await r.send(await H_("0.30.0", 98, r))).toBe(409);   // its binding outlives its name
+  // a well version's name made room for, then a failure of that version: its real head
+  r = await fine(); expect(await r.send(await H_("0.30.0", 100, r))).toBe(200); await r.install("0.30.0");
+  for (let i = 1; i < NAMED_MAX; i++) expect(await r.send(await H_(`0.31.${i}`, 100 + i, r))).toBe(200);
+  expect(await r.send(await H_("0.31.0", 99, r))).toBe(200); expect(r.k.st.hold!.named.map((n) => n.version)).not.toContain("0.30.0");
+  await r.install("0.29.9"); await r.install("0.30.0", null); expect(r.k.st.hold!.failed).toContainEqual({ app: H, version: "0.30.0", head: head(100) });
+  // a failed head named under another version: that version, installed and working, counts as failed
+  r = await fine(); for (const v of ["0.29.6", "0.29.2"]) expect(await r.send(await H_(v, 1, r))).toBe(200);
+  await r.install("0.29.6"); for (let i = 0; i < NAMED_MAX - 1; i++) expect(await r.send(await H_(`0.31.${i}`, 100 + i, r))).toBe(200);
+  expect(r.k.st.hold!.named.map((n) => n.version)).not.toContain("0.29.6");
+  await r.install("0.29.2", null); await r.install("0.29.6"); expect((await r.view("0.29.6", head(1))).state).toBe("failed");
+});
+test("Cain's token cancelling his open tap three times in a day is told once", async () => {
+  const r = await fine(), pages = () => r.k.st.queue.filter((q) => q.kind === "hold taps cancelled").length;
+  for (let i = 0; i < 3; i++) expect(await r.tell("stop")).toBe(200);   // no tap on its way: nothing cancelled
+  for (let i = 0; i < 4; i++) { await r.make("running"); expect(pages()).toBe(i < 3 ? 0 : 1); expect(await r.tell("stop")).toBe(200); r.f.now += 60_000; }
+  expect(pages()).toBe(1);
+  const stop = await r.make("stop"); expect(await r.send(stop)).toBe(200); expect(pages()).toBe(1);   // his own signed Stop isn't counted
+});
+test("the failed list's health is its own: a line not whole or a failed append is paged once; every failed one is read back", async () => {
+  let r = await fine(); const pages = (k = r.k) => k.st.queue.filter((q) => q.kind === "hold journal").length;
+  for (let i = 0; i < 60; i++) for (let j = 0; j < 2; j++) r.k.hold.file!.fail!({ app: H, version: `0.40.${i}`, head: "" });
+  r.boot(); expect(r.k.st.hold!.failed.filter((f) => f.version.startsWith("0.40.")).length).toBe(60);   // the oldest too, once each
+  expect(await r.view()).toMatchObject({ journal_ok: true, mark_ok: true }); expect(pages()).toBe(0);
+  appendFileSync(`${r.dir}/hold-failed`, "{not whole\n"); r.boot(); r.boot();
+  expect(await r.view()).toMatchObject({ journal_ok: false, journal_error: "1 line(s) not whole", mark_ok: true }); expect(pages()).toBe(1);
+  r = await fine(); r.k.hold.file!.fail = () => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); };
+  await r.install("0.29.2", null); expect(await r.view()).toMatchObject({ journal_ok: false, journal_error: `${H} 0.29.2 not appended: ENOSPC` }); expect(pages()).toBe(1);
 });
