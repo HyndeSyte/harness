@@ -5,8 +5,8 @@ Cain starts. Three Home Assistant Apps live here:
 
 - `harness/` is the calendar specialist (Python). Slug `0fcc2575_harness`.
 - `cain/` is Cain, Dane's chief of staff (bash and Bun/TypeScript). Slug `0fcc2575_cain`.
-- `keeper/` is the keeper of installs (Bun/TypeScript, Keeper 0.1.16): a check after every install of a
-  watched App, with automatic rollback (`keeper/DOCS.md`). Slug `0fcc2575_keeper`. Its tests:
+- `keeper/` is the keeper of installs (Bun/TypeScript): it tells Dane when a new Harness version doesn't come
+  up working, and can roll back a watched App's registered install (none today; `keeper/DOCS.md`). Slug `0fcc2575_keeper`. Its tests:
   `bun test keeper/tests`.
 
 Home Assistant offers an update when `version` in an App's `config.yaml` changes on
@@ -73,6 +73,15 @@ branch is up to date with `main` and these checks passed on it:
     replaced, never listed). `tests.yml` has no push trigger (each pull request push runs it
     once); `.github/workflows/secrets-main.yml` (job `main-history`, not required) runs the same
     pinned, hash-checked scan over `main`'s whole history on each push to `main`, or by hand.
+
+A newer push to a pull request ends the older push's `tests` jobs, all but two: `pcjobs-windows`
+(a cancelled one refuses its commit for good, below) and `secrets` (a commit a force push replaced
+is scanned only by its own run) always finish. The groups are on the jobs, one per job and pull
+request, never on the workflow; `check_pr.py` refuses one that could end those two. An ended check
+never counts as passed. When a branch goes back to an earlier commit, that commit's checks run
+again and the newest run of `pytest` and `bun` counts. If the newest one on the head was itself
+ended (two runs started at once), re-run that job. Never cancel a `tests` run by hand: that ends
+its Windows job too.
 
 `pcjobs-windows` is not a required check in the rulesets (making it one needs the
 repository's rulesets, which take admin rights no session has). The link enforces it

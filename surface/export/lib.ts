@@ -1743,6 +1743,9 @@ export function lineProblem(l: SurfaceLine, madeAt: number): string | null {
 // gate an open item's does, or a row with no fixed Area, is only counted (`held`: its line, for the dry run); so is one
 // with no Title yet. No file, or not exactly one such table, is null, never an empty list, and never stops the rest.
 export const LATER_FILE = "state/later.md";
+// Past these, the rest of the ideas are only counted and the overdue count is not known, so neither list can grow an
+// upload past what the Worker takes.
+export const LATER_MAX = 300, LATE_MAX = 500;
 export const LATER_COLUMNS = ["id", "area", "title", "asked", "written"] as const;
 export interface ExportLater extends Later {
   list: (LaterRow & { area: GatedText; title: GatedText; asked: GatedText | null; since: GatedText | null })[];
@@ -1756,10 +1759,10 @@ export function laterOf(text: string | undefined, policy: Policy, madeAt: number
     const c = (k: string) => normalise(r.cells[k] ?? "").trim();
     const day = (k: string) => {
       const t = askedDay(c(k), madeAt);
-      return t === null ? null : gateTime(t);
+      return t === null || t > madeAt ? null : gateTime(t); // a day still to come has no age
     };
     const area = c("area").toLowerCase(), title = c("title");
-    if (Object.values(r.cells).some(oversize) || linePrivate(r) || (!empty(title) && (!(AREAS as readonly string[]).includes(area) || !isLine(title, PLAIN_TITLE_MAX) || normalise(title) !== title || isPlainExcluded(policy, title) || namesConfigured(policy, title)))) {
+    if (Object.values(r.cells).some(oversize) || linePrivate(r) || (!empty(title) && (later.list.length >= LATER_MAX || !(AREAS as readonly string[]).includes(area) || !isLine(title, PLAIN_TITLE_MAX) || normalise(title) !== title || isPlainExcluded(policy, title) || namesConfigured(policy, title)))) {
       later.excluded++;
       held.push(r.line);
     } else if (empty(title)) later.unwritten++;
@@ -2107,7 +2110,7 @@ export function parseWaiting(text: string): WaitingInput {
   let late: Pick<WaitingInput, "overdue"> = {};
   if (v.overdue !== undefined) {
     // Unreadable is null: it never holds up his cards.
-    const ok = Array.isArray(v.overdue) && v.overdue.every((e) => isPlainObject(e) && typeof e.item === "string" && isCount(e.days) && e.days > 0);
+    const ok = Array.isArray(v.overdue) && v.overdue.length <= LATE_MAX && v.overdue.every((e) => isPlainObject(e) && typeof e.item === "string" && isCount(e.days) && e.days > 0);
     late = { overdue: ok ? (v.overdue as LateIn[]).map((e) => ({ item: e.item, days: e.days })) : null };
   }
   if (v.site === undefined) return { live, dm, rows: out, ...run, ...late };

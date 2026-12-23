@@ -96,6 +96,10 @@
 #   notice.sh clear delivered        what the App types goes in again (watch.sh): the deliver group
 #   notice.sh clear phone            the probe was read back moved: the phone group clears
 #   notice.sh clear probe            the App's probe of him passed again: the probe group
+#   notice.sh clear login            his Claude sign-in works again: the login group; exits 6, not 1, when its
+#                                    state couldn't be saved as over, so its caller keeps its told mark (0.35.7)
+#   notice.sh login-move             (0.35.7) a sign-in alarm 0.35.3 kept in the probe group moves to the login
+#                                    group whole, in one rename; nothing to move exits 0 too
 #   notice.sh clear restarts         his session's early exits are back under the limit: the restarts group
 #   notice.sh clear self             his session's late error exits are back under the limit: the self group
 #   notice.sh clear boots            the App's container starts are back under the limit: the boots group
@@ -132,8 +136,8 @@
 #   notice.sh text <alarm> [cause]   an alarm's title and text, one line each (tests, docs)
 #   notice.sh dm <alarm> [cause]     what his bot says for it, then quiet or push (0.27.2; tests, docs)
 # Exits 0 when done, 1 when something stays to be kept or sent (said on stderr), 2 on a wrong
-# use, 5 when a heals-unsaid raise is kept but reached neither his bot nor Home Assistant yet, 75 when it
-# couldn't have the lock.
+# use, 5 when a heals-unsaid raise is kept but reached neither his bot nor Home Assistant yet (or the sign-in alarm's
+# end didn't reach his bot), 6 when the sign-in alarm couldn't be saved as over, 75 when it couldn't have the lock.
 set -uo pipefail
 umask 077
 HOLD=""; HELD_G=(); HELD_M=(); HELD_Q=(); HELD_OK=(); HELD_RC=0   # tells: each alarm's text held for this moment, its group, its mode (quiet or push), and what went through
@@ -149,7 +153,7 @@ OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock"
+GROUPS_ALL="stop session switch screen deliver phone probe login restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -169,7 +173,8 @@ group_of() {
     waiting) echo screen ;;
     stalled|signin) echo deliver ;;
     phone) echo phone ;;
-    probe|needs-signin|api-down) echo probe ;;
+    probe|api-down) echo probe ;;
+    needs-signin) echo login ;;
     restarts) echo restarts ;;
     self-loop) echo self ;;
     boots) echo boots ;;
@@ -254,7 +259,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     probe) T="Cain's liveness checks failed"
       M="Cain may not be answering: the App's liveness checks of him failed${c}. These checks show his parts are running, not that he answers you. The App keeps bringing him back by itself. $SELFRESTART $DETAILS" ;;
     needs-signin) T="Cain needs sign-in"
-      M="Cain needs his Claude sign-in: his screen waits at it, so he can't answer. Only you can sign him in: the sign-in link is on the Cain page in Home Assistant, and the code it gives you goes in the box there." ;;
+      M="Claude doesn't accept Cain's sign-in, so he can't answer. Only you can sign him in. On the Cain page in Home Assistant, type /login in the box and send it, use the sign-in link it shows, and put the code it gives you in the same box. If he is refused again after that, his screen there says why." ;;
     api-down) T="The model's API isn't answering"
       M="The model's API isn't answering Cain: his screen shows its errors, so he can't answer for now. Nothing for you to do: it usually comes back by itself, and the App keeps checking." ;;
     restarts) T="Cain's session keeps exiting early"
@@ -346,7 +351,9 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     screen) CT="Cain is back"; CM="Cain is answering again: nothing waits on his screen." ;;
     deliver) CT="Cain is getting messages again"; CM="Cain is getting messages again: what the App types goes in." ;;
     phone) CT="Cain's alarms reach your phone again"; CM="Cain's alarms to your phone through Home Assistant passed their test again." ;;
-    probe) CT="Cain's checks pass again"; CM="Cain's liveness checks pass again." ;;
+    probe) CT="Cain's checks pass again"; CM="Cain's liveness checks pass again."
+      [ "$kind" != needs-signin ] || { CT="Cain is signed in again"; CM="Cain's Claude sign-in works again, and his liveness checks pass."; } ;;
+    login) CT="Cain is signed in again"; CM="Cain's Claude sign-in works again." ;;
     restarts) CT="Cain's session stays up"; CM="Cain's session has stopped exiting early." ;;
     self) CT="Cain's session stays up"; CM="Cain's session has stopped ending on its own." ;;
     boots) CT="Cain's App stopped restarting"; CM="Cain's App container has stopped starting again and again." ;;
@@ -390,7 +397,8 @@ load() {   # load <group>
   [[ "$fp" =~ ^[0-9a-f]{16}$ ]] || fp=""
   [[ "$ref" =~ ^[0-9a-f]{1,32}(,[0-9a-f]{1,32})*$ ]] || ref=""
   [ "$shown" = 1 ] || shown=0
-  [ "$(group_of "$kind" 2>/dev/null)" = "$G" ] && alarm "$kind" "$cause"
+  # (0.35.4) The sign-in alarm has its own group, login; one 0.35.3 kept in probe is still read there.
+  { [ "$(group_of "$kind" 2>/dev/null)" = "$G" ] || [ "$G:$kind" = probe:needs-signin ]; } && alarm "$kind" "$cause"
 }
 save() {
   if mkdir -p "$DIR" 2>/dev/null \
@@ -468,8 +476,8 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
   local now="$1" h
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
-    # stop) and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|usage-limit|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    # stop), the sign-in alarm and each site feed alarm (0.21.0): again only when the hook changes.
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|usage-limit|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi
@@ -668,7 +676,7 @@ tell_heals() {   # tell_heals <group> <cause> <ref>: 0 once delivered, 5 kept bu
 clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   local groups g rc=0
   case "$1" in running) groups="stop session" ;; switched) groups="stop session switch" ;; screen) groups="screen" ;;
-    delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; restarts) groups="restarts" ;;
+    delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; login) groups="login" ;; restarts) groups="restarts" ;;
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
@@ -677,13 +685,29 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   for g in $groups; do
     load "$g" || continue
     if [ "$clear" != 1 ]; then
-      clear=1; cleared_text "$G"
-      save || { rc=1; continue; }
+      cleared_text "$G"
+      # The sign-in alarm's end is said before it is kept as over: his bot not taking it, with no push of it to come
+      # down instead, leaves it raised, and its caller clears it again (exit 5).
+      if [ "$kind" = needs-signin ] && [ "$discord" = 1 ]; then
+        if discord_send "$CM" quiet; then discord=0; elif [ "$shown" != 1 ]; then rc=5; continue; fi
+      fi
+      clear=1
+      # (0.35.7) The sign-in alarm not saved as over says so apart (6): its caller keeps its told mark and clears again.
+      save || { if [ "$G" = login ]; then rc=6; else rc=1; fi; continue; }
       if [ "$discord" = 1 ]; then discord_send "$CM" quiet || echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2; fi
     fi
     finish_clear || rc=1
   done
   return "$rc"
+}
+# (0.35.7) A sign-in alarm 0.35.3 kept in the probe group, moved whole to its own group (login) by one rename, so a
+# cut leaves it in one group or the other, never both and never lost; the probe then keeps its told mark.
+login_move() {
+  load probe || return 0
+  [ "$kind" = needs-signin ] || return 0
+  if mv -fT "$DIR/probe" "$DIR/login" 2>/dev/null; then echo "[cain] alarm 'needs-signin' moved to its own group"; return 0; fi
+  echo "[cain] alarm 'needs-signin' couldn't be moved to its own group: its caller tries again" >&2
+  return 1
 }
 # A line for Cain, typed into his session by checkin.sh once his prompt is free.
 relay() { local l; l="$(jq -cn --arg t "$1" '{text: $t}')" && printf '%s\n' "$l" >> "$QUEUE"; }
@@ -766,7 +790,7 @@ tick() {
   return "$rc"
 }
 
-case "${1:-}" in tell|tells|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "${3:-}")" || exit 2; printf '%s\n%s\n' "$T" "$M"; exit 0 ;;
+case "${1:-}" in tell|tells|clear|tick|probe|login-move) ;; text) alarm "${2:-}" "$(plain "${3:-}")" || exit 2; printf '%s\n%s\n' "$T" "$M"; exit 0 ;;
   # (0.27.2) What his bot says for an alarm, then "quiet" or "push" on its own last line (tests, docs).
   dm) c="$(plain "${3:-}")"; alarm "${2:-}" "$c" || exit 2; dm_text "$2" "$T" "$M" "$c"; printf '\n%s\n' "$(quiet "$2" && echo quiet || echo push)"; exit 0 ;;
   # A proof within two days, made with the hook set now (none set, or another, proves nothing).
@@ -783,7 +807,7 @@ case "${1:-}" in tell|tells|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "
     q=""; [ "${3:-}" = quiet ] && q=quiet
     if discord_send "$l" "$q"; then echo "[cain] a line went to his bot"; exit 0; fi
     echo "[cain] a line didn't reach his bot: its caller keeps it and tries again" >&2; exit 1 ;;
-  *) echo "usage: notice.sh tell <alarm> [cause] [ref] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | tick | probe | proven | hooked | say <line> [quiet] | text <alarm> [cause] | dm <alarm> [cause]" >&2; exit 2 ;; esac
+  *) echo "usage: notice.sh tell <alarm> [cause] [ref] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | login-move | tick | probe | proven | hooked | say <line> [quiet] | text <alarm> [cause] | dm <alarm> [cause]" >&2; exit 2 ;; esac
 # One writer at a time: the start, the check and the ticks may all call it, and none goes on
 # without the lock.
 mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \
@@ -793,6 +817,7 @@ case "$1" in
   tell) tell "${2:-}" "${3:-}" "${4:-}" ;;
   tells) shift; tells "$@" ;;
   clear) clear_groups "${2:-}" ;;
+  login-move) login_move ;;
   tick) tick ;;
   probe) probe ;;
 esac
