@@ -25,6 +25,22 @@ const site = (o: Partial<SiteFile> = {}): SiteFile => ({
 // The policy as root makes it (feed/main.ts livePolicy), from the same kind of files the rig pins.
 const policy = livePolicy({ terms: Buffer.from("Juniper\n"), config: Buffer.from('{"owner_names": ["Robin"], "names": []}\n'), added: Buffer.from("") }, {})!;
 
+describe("the overdue promises for his site, from the record keeper's status", () => {
+  const now = Date.parse("2026-12-19T12:00:00.000Z");
+  const row = (item: string, days: number) => ({ id: "K3", item, due: "2026-12-10", class: "assistant", days, area: "home", text: "Call the school about Juniper" });
+  const status = (overdue: unknown) => JSON.stringify({ holds: {}, waiting: [], overdue });
+  const good = { count: 2, at: "2026-12-19T11:59:00.000Z", freeze: true, list: [row("P12", 9), row("P7", 4)] };
+  test("only each one's item and days leave; none is a real empty list", () => {
+    expect(C.lateOf(status(good), now)).toEqual([{ item: "P12", days: 9 }, { item: "P7", days: 4 }]);
+    expect(C.lateOf(status({ ...good, count: 0, list: [] }), now)).toEqual([]);
+  });
+  test("anything but a current count is null, never none: unreadable, an error, marked stale, over an hour old, or not adding up", () => {
+    for (const bad of [null, "", "{broken", "[]", status(undefined), status({ error: "the store went missing", at: good.at }), status({ ...good, stale: { since: good.at, why: "x" } }),
+      status({ ...good, at: "2026-12-19T10:59:00.000Z" }), status({ ...good, at: "noon" }), status({ ...good, count: 0 }), status({ ...good, list: [row("P12", 0), row("P7", 4)] }), status({ ...good, list: "none" })])
+      expect([bad, C.lateOf(bad, now)]).toEqual([bad, null]);
+  });
+});
+
 describe("0.28.0: the link's site file", () => {
   test("read strictly and whole: missing, a link, not JSON or the wrong shape is no site file, with why", () => {
     const d = mkdtempSync(join(tmpdir(), "feed-site-"));

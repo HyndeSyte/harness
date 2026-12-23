@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.6
+
+- Groundwork for two things on your site: how many promises are past their date, and your ideas saved for later. Cain now has the count ready, but nothing goes up until his next update and the site's own update are both in, so you won't notice a change.
+
 ## 0.35.5
 
 - A message you send from your site reaches Cain in about 10 seconds instead of up to a minute, and his answer shows there sooner too.

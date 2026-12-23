@@ -549,6 +549,25 @@ without one of those devices' box keys, so no word filter runs on it.
 - **Deploying.** The site first, then the Worker, from `main`: an older site can't read version 7. The App may go before or
   after: its link makes the inbox key, and so the feed sends version 7, only once the Worker's `x-surface-reads` names 7.
 
+### Overdue and put off (version 8)
+
+Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when it can't be told.
+
+- **`overdue`**: the record's own count of promises past their date, with the item each is on (one of this
+  snapshot's, or null) and how many days late. The App's feed reads it from the record keeper's status
+  (`feed/core.ts`, `lateOf`) and hands it on in the waiting file's `overdue`: item and days only, null when the
+  keeper marked it stale or it is over an hour old.
+- **`later`**: what is put off, titles only, with the rows that have no title yet and the ones held back counted.
+- **Deploying.** As version 7: the site first, then the Worker, then the App. The feed hands `overdue` on only once
+  its link has seen the Worker's `x-surface-reads` name 8 (`overdue-live`), so an App installed early changes nothing.
+  **The exporter doesn't make version 8 yet**: it reads past `overdue`, and the snapshot stays version 7. At one
+  record revision versions 7 and 8 stand side by side in the Worker's order, so an App put back to version 7 still
+  uploads.
+- **A page left open on an older build** can't read version 8. A page that can says so on every read, in the same
+  `x-surface-reads` header, with the newest version it reads, and the Worker answers a page that can't read the stored
+  one (8 or later) with a 401. Every build answers that with "Sign in again", which reloads the page onto today's
+  build: one tap, no sign-in.
+
 ### Privacy: it fails closed
 
 - **Version 4: the plain cells skip the rewrite and the topic gate, never a gate on what the text says**

@@ -127,7 +127,8 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
     // 3, 4 or 5 at the same revision and policy, and none of those replaces a version 6 there
     // (DOWNGRADE_V6). Between two version 6 snapshots `live` decides as between two version 5 ones. Version 7
     // (the sealed talk, Cain 0.29.0) sits above version 6 the same way (DOWNGRADE_V7), and `live` decides
-    // between two version 7 snapshots.
+    // between two version 7 snapshots. Version 8 (the overdue promises and what is put off) sits beside 7: `live`
+    // decides there too, so an App put back to one that sends version 7 is not refused.
     if (c.policy === h.policy) {
       const hr = rankOf(versionOf(held)), cr = rankOf(versionOf(candidate));
       if (hr !== null && cr !== null && cr > hr) return null;
@@ -158,20 +159,20 @@ export { DOWNGRADE_V6 };
 // And at a stored version 7 snapshot's own revision (./v7.ts until shared/v7.ts holds it).
 export { DOWNGRADE_V7 };
 // A version's place in the upgrade order at one revision: 3 and 4 together (neither replaces the other
-// there), then 5, then 6, then 7. Null for any other version, which the order leaves to the rules below it.
+// there), then 5, then 6, then 7 and 8 together. Null for any other version, which the order leaves to the rules below it.
 const RANK_V6 = 2;
 const RANK_V7 = 3;
 function rankOf(v: unknown): number | null {
   if (v === 3 || v === 4) return 0;
   if (v === 5) return 1;
   if (v === 6) return RANK_V6;
-  if (v === 7) return RANK_V7;
+  if (v === 7 || v === 8) return RANK_V7;
   return null;
 }
-// A stored snapshot's `live` (version 5, 6 or 7), or null when it carries none.
+// A stored snapshot's `live` (version 5 to 8), or null when it carries none.
 function liveOf(x: Stored): number | null {
   const version = (x.snapshot as { version?: unknown }).version;
-  const v = version === 5 || version === 6 || version === 7 ? (x.snapshot as { live?: unknown }).live : undefined;
+  const v = version === 5 || version === 6 || version === 7 || version === 8 ? (x.snapshot as { live?: unknown }).live : undefined;
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
 }
 
@@ -923,6 +924,10 @@ async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   if (!routeAllows("GET /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
+  // Version 8 on goes only to a page that says it reads it. One left open on an older build can't, and its Retry
+  // can't help; every build answers a 401 with "Sign in again", which reloads it.
+  if (Number(versionOf(current)) > Math.max(7, Number(request.headers.get(READS_HEADER)) || 0))
+    return json(401, { error: "this page can't read the stored snapshot: reload it" });
   // The Worker's status for the app (pull request 109's follow-up, item 2): the held snapshot's time and
   // when the Worker received it, in headers beside the signed body (which may carry no other field), so
   // the app can tell its age and say when it is stale from the Worker's answer alone, whatever became of
