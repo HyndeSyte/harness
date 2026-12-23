@@ -3,7 +3,7 @@
 ## 0.29.5
 
 - **When your kids' school moves or cancels a date that's on Family, one tap does it.** A card shows the event as Family has it, both days for a move, and the school's own words. One *Undo* puts it back. Nothing changes without your tap.
-- **It's offered only when it can mean just one event, put there from that school's mail.** Otherwise you get the message as before.
+- **It's offered only when it can mean just one event, put there from that sender's mail.** A cancellation also has to stand alone in the email, with no other date, heading or condition. Otherwise you get the message as before.
 - **If someone changed the event since, the card says so.** If that happens after the card, your tap leaves it alone.
 - **Mail from a school on your `school_senders` list is always read**, and a cancelled date is no longer dropped when the email isn't clearly from the school.
 
