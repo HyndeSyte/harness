@@ -430,6 +430,18 @@ above, which is off.
    - Never send a stacked head for a fresh review: it holds the changes ahead of it.
    - A change that drops out strands the pushed ones after it. No branch is put back by force: each goes
      on from its reviewed head on a new branch and pull request.
+   - The landing it needs: each pull request's own head lands in `main` as it is, by fast-forward (the
+     link's way) or a merge commit, never squashed or rebased, since the next head stands on that exact
+     commit. `--push` first checks that `main`'s five most recent landings were of that kind, and refuses
+     otherwise.
+   - One repository: origin must have exactly one push URL, the same GitHub repository as gh's, and every
+     gh call names it. A push publishes only the branch (no tags) and leases the head the tool judged, so
+     a branch moved either way stops the run. A stacked head's description gets `Stacked on: #<n>` (the one
+     ahead of it); the first one's gets `Caught up with main: <12 hex>` instead. A description edited
+     during the run is left alone: run again. A head with any commit since its review but the tool's own
+     merges is refused.
+   - Its first real use is a dry run (no `--push`), its output checked by hand against the pull requests
+     before anything is pushed.
 
 ## Ship (only after Dane's go)
 
