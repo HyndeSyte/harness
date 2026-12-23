@@ -273,8 +273,9 @@ test.skipIf(process.platform === "win32")("cli: one repository, a dry run that m
   const pushed = await go("--push");
   expect(pushed.code).toBe(0);
   expect(pushed.out).toContain("1: description set\n2: pushed ");
-  const s = seen(), [, second] = await stack(r.git, passes, q, r.main);
-  expect(r.refs()).toContain(`refs/heads/claude/c2 ${second.head}`);
+  const s = seen(), c2 = sh(r.origin, "rev-parse", "claude/c2");
+  expect(pushed.out).toContain(`2: pushed ${c2}`);
+  expect(sh(r.origin, "log", "-1", "--format=%P %s", c2)).toBe(`${q[1].reviewed} ${q[0].reviewed} Catch up with pull request 1, ahead of it in the queue`);
   expect([s.pulls[1].body, s.pulls[2].body]).toEqual([`${BODY}\nCaught up with main: ${r.main.slice(0, 12)}`, `${BODY}\nStacked on: #1`]);
   const calls: string[][] = s.calls;
   expect(calls[0]).toEqual(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]);
