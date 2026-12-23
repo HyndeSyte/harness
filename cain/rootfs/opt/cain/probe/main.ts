@@ -1098,24 +1098,21 @@ function readOr(p: string): string | null | typeof UNREADABLE {
 }
 // Jobs that didn't finish (late.ts), with the files it reads.
 export function lateJobs(p: Paths, tz: string, now = Date.now(), notice: Notice = noticeCall(p)): void {
-  const files = capPaths(), kept = join(p.dir, "late-jobs.json"), bad = join(p.dir, "late-jobs.bad-told"), record = env.RECORD_DIR ?? "/data/record", queue = join(env.PC_JOBS_DIR ?? "/data/pc-jobs", "jobs");
+  const files = capPaths(), kept = join(p.dir, "late-jobs.json"), bad = join(p.dir, "late-jobs.bad-told"), record = env.RECORD_DIR ?? "/data/record";
   const git = (...a: string[]) => { const r = Bun.spawnSync(["git", "-C", record, ...a], { stderr: "ignore", timeout: 20_000, env: { PATH: env.PATH } }); return r.exitCode === 0 ? r.stdout.toString() : UNREADABLE; };
   const guarded = (f: string) => { const t = text(f); return t !== null ? t : existsSync(f) ? UNREADABLE : null; };
   latePass({ now, tz, kept: () => guarded(kept), keep: (t) => writeWhole(kept, t), say: (t) => notice("say", t),
     badTold: () => existsSync(bad), tellBad: (on) => { if (on) writeWhole(bad, `${new Date(now).toISOString()}\n`); else rmSync(bad, { force: true }); },
-    read: (f) => {
-      if (f !== "guard") return readOr(f === "holds" ? env.RECORD_HOLDS ?? "/data/record-holds.json" : f === "starts" ? files.otherStarts : join(record, f));
-      const [old, cur] = [readOr(`${files.guardLog}.1`), readOr(files.guardLog)];
-      return old === UNREADABLE || cur === UNREADABLE ? UNREADABLE : `${old ?? ""}\n${cur ?? ""}`;
-    },
+    read: (f) => readOr(f === "holds" ? env.RECORD_HOLDS ?? "/data/record-holds.json" : f === "starts" ? files.otherStarts : join(record, f)),
     ended: () => {
       const log = git("log", `--since=${new Date(now - ENDED_H * 3_600_000).toISOString()}`, "--grep=^Holds: .* ended after a day", "--format=%H %s");
       if (log === UNREADABLE) return UNREADABLE;
       const out: [string, Hold][] = [];
       for (const l of log.split("\n").filter(Boolean)) {
-        const [commit, ...said] = l.split(" "), was = git("show", `${commit}^:state/holds.json`);
-        if (was === UNREADABLE) return UNREADABLE;
-        out.push(...Object.entries(parseHolds(was) ?? {}).filter(([id]) => said.includes(id)));
+        // Each hold it says it ended, as it stood: one missing or malformed makes the history unreadable.
+        const said = [...l.matchAll(/ (\S+) \(/g)].map((m) => m[1]), was = git("show", `${l.split(" ")[0]}^:state/holds.json`), hs = was === UNREADABLE ? null : parseHolds(was);
+        if (!hs || said.some((id) => !hs[id])) return UNREADABLE;
+        out.push(...said.map((id): [string, Hold] => [id, hs[id]]));
       }
       return out;
     },
@@ -1132,7 +1129,7 @@ export function lateJobs(p: Paths, tz: string, now = Date.now(), notice: Notice 
       for (const n of names) { const f = jobFile(join(dir, n)); if (f === null) return null; if (f) out.push([n, ...f]); }
       return out;
     },
-    jobs: () => { try { return readdirSync(queue).filter((n) => n.endsWith(".json")).map((n) => text(join(queue, n))); } catch (e: any) { return e?.code === "ENOENT" ? "missing" : [null]; } } });
+  });
 }
 const parse = (t: string): any => { try { return JSON.parse(t); } catch { return null; } };
 
