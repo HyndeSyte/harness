@@ -1539,8 +1539,8 @@ next day. All of this has to hold, or the date keeps its card:
   its first card. That option holds exact addresses, or a school's own whole domain (`school.example` means
   addresses ending in exactly `@school.example`, never a subdomain or a longer name), with commas between. A
   mail service or a sending platform many people share is refused as a domain, so list the exact address there;
-  the log says how many entries aren't used, never which. The first card covers the whole email, shows the address it was sent from and
-  says what *Apply* allows. A tap on any other card, a name, or a domain nobody listed never counts. *Undo* on
+  the log says how many entries aren't used, never which. The first card covers the whole email, shows the
+  address it was sent from and says what *Apply* allows. A tap on any other card, a name, or a domain nobody listed never counts. *Undo* on
   a line takes the trust back from that one address, listed or not: it asks first until you tap *Apply* again.
 - The email writes the day out as a date ("Nov 9", "11/9"), with any weekday and year beside it that fit, and
   the time as that day's own, in its own sentence: with AM or PM, as noon or midnight, or with neither when
@@ -1558,7 +1558,7 @@ The title is the one the card would show, never with a link or a phone number, a
 else from the email. A later email from the same address, while it's trusted, that moves or cancels a date it
 added, by exactly the same name, day and time, takes the old one off and puts the new day on, only while the event is
 exactly as Harness wrote it; the line says so, and *Undo* puts it back. When the name, day or time isn't
-exact, or two events fit, one card asks which one is meant and changes nothing until you tap. An event anyone has changed is left alone, and the
+exact, or two events fit, a card for each (at most three) asks if that's the one, and nothing changes until you tap. An event anyone has changed is left alone, and the
 line says that. A day with no school still isn't an event. If Family doesn't confirm a date within a day of
 tries, the line says not to count on it.
 

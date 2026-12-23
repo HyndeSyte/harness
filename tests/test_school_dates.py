@@ -271,7 +271,7 @@ def test_a_new_senders_first_email_is_one_card_and_apply_lets_the_next_go_on(s):
     ("yahoo.co.uk", "a@yahoo.co.uk", False), ("maple2.example", "a@mail.maple2.example", False),
     ("maple2.example", "a@xmaple2.example", False), ("maple2.example", "a@maple2.example.net", False), ("", OFFICE, False)])
 def test_only_an_exact_address_or_a_schools_own_exact_domain_counts_as_listed(option, frm, on):
-    assert listed(option, frm) is on
+    assert listed(option, frm)[0] is on
 
 
 def test_a_listed_school_needs_no_first_tap_and_undo_puts_that_address_back_to_asking(s, caplog):
@@ -283,7 +283,7 @@ def test_a_listed_school_needs_no_first_tap_and_undo_puts_that_address_back_to_a
     told(s)
     assert tap(s, "Undo") == f"Undoing that on Family now. School dates from {new} ask you first again."
     get(s, "Pine School play", "Play Nov 10.", item("Play", "2026-11-10"), frm=new)
-    assert "You undid one from this address" in only_a_card(s)
+    assert "You undid one from this address." in only_a_card(s)
     get(s, "Pine School hats", "Hat day Nov 12.", item("Hat day", "2026-11-12"), frm=other)
     assert family(s) == ["20261112 On: Hat day"]
     told(s)
@@ -443,8 +443,12 @@ def test_a_change_that_could_mean_two_events_asks_which(s):
     told(s)
     get(s, "Concert cancelled", "The concert on December 10 is cancelled.", item("Concert", "2026-12-10", cancelled=True))
     assert len(family(s)) == 2
-    assert [b for _, b in told(s)] == [["Take off: Band concert", "Take off: Choir concert", "Leave it"]]
-    tap(s, "Take off: Choir concert")
+    [(first, buttons), (second, _)] = told(s)
+    assert "Band concert" in first and "Choir concert" in second and buttons == ["Take it off", "Leave it"]
+    assert tap(s, "Leave it") == "Left Family as it is." and len(family(s)) == 2       # the second card's
+    s.md.on_choice("mail_dates_family", s.ledger.db.execute(
+        "SELECT target FROM choices WHERE kind='mail_dates_family' ORDER BY rowid DESC").fetchone()["target"])
+    tick(s, minutes=2)
     assert family(s) == ["20261210 On: Band concert"]
 
 
