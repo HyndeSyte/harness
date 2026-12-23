@@ -252,12 +252,40 @@ _GOES_ON = re.compile(r"(?i)(?:it|they|this|that|these|those|only|instead|(?:the
 _TAKEN_BACK = re.compile(r"(?i)\b(?:ignore|disregard|accident\w*|mistake\w*|error|wrong\w*|correct\w*|apolog\w+|oops|not true|"
                          r"(?:back|still|go(?:es)?|is|are) on|after all|ahead|as planned)\b(?! (?:\w+day|\w+\.? \d))")
 _PUT_OFF = re.compile(r"(?i)\b(?:postpon\w+|put off|on hold)\b")
+_HELLO = re.compile(r"(?i)\W*(?:dear|hi|hello|good (?:morning|afternoon|evening))(?: (?:all|our|school|famil(?:y|ies)|parents?|and|"
+                    r"guardians|caregivers|students|friends|everyone|community))*\W*$")
+# Words that say something else may be off, or it may be on after all: in the sentence that calls it off, and in any other.
+_THING = r"(?:news|reminder|update|date|day|time|place|note)\b"
+_ELSE = r"(?:is|are|was|were|will|has|have|had|held|now|instead|same|set|planned|scheduled|moved?|moving|changed|rescheduled?|" \
+        r"switched|pushed|shifted|bumped)\b"
+_OFF_UNSURE = re.compile(
+    rf"(?i)^\W*(?:is|are|was|were|has|have|had|will|must)\b|\b(?:the|an?|our|this|that|its|of|same|new) {_OFF}|"
+    rf"\b{_OFF}.*\b(?:{_ELSE}|and (?:on|at|in)\b|(?:until|till|to) +(?:the +)?qq)|\bqn +{_THING}|"
+    rf"\b(?:in|on|by|at|for) (?:the )?(?:snow|storm|ice|weather)\b|\b{_THING}[^:,]*\b(?:of|for|about|on|at)\b.*\bqn\b")
+_NEAR_UNSURE = re.compile(
+    rf"(?i)\bqq\b|\b(?:held|now|instead|on|in|at|until|till|(?<!due )to|same|set|planned|scheduled|moved?|moving|changed|"
+    rf"switched|pushed|shifted|bumped)\b|\b{_NEARBY}|\bfor (?!(?:(?:any|the|your|our) )?(?:inconvenience|understanding|patience)\b)")
 
 
 def _sentences(text: str) -> list[str]:
     """Each sentence, with a stop, or list line, without."""
     lines = [" ".join(line.split()) for line in _undotted(text).splitlines()]
-    return [p for s in lines for p in re.split("(?<=[.!?]) ", s + "." * bool(re.search("[.!?] ", s)))]
+    return [p for s in lines for p in re.split("(?<=[.!?]) ", s + "." * bool(re.search("[.!?] .*[^.!?]$", s)))]
+
+
+def _alone(parts: list[str]) -> bool:
+    """Whether a mail that calls the thing (qn) off says nothing else that could change that: no date or time but in that
+    sentence, no line above it but the subject, a greeting or a whole plain sentence, and only known words."""
+    told = False
+    for i, t in enumerate(parts):
+        named = re.search(r"\bqn\b", t)
+        off = named and re.search(rf"(?i)\b{_OFF}", t)
+        told = told or bool(off)
+        heads = t and not named and not told and t[-1] not in ".!" and (i or parts[1:2] != [""])
+        if not _HELLO.match(t) and (heads or (_OFF_UNSURE if off else _NEAR_UNSURE).search(t) or re.search(
+                r"[\w?]", re.sub(rf"(?i)\b(?:{_KNOWN}{'' if named else '|' + _THANKS})", "", t))):
+            return False
+    return told
 
 
 def _on(m, day: str) -> bool:
@@ -342,9 +370,13 @@ def says(text: str, what: str, off: bool = False) -> str:
     """The sentences and list lines that say this very thing is moved or called off; "" when any may say something else."""
     text, what = (re.sub(r"['\u2019]s\b", "", x) for x in (text, what))
     name = r"\W+".join(re.escape(mail_dates._stem(w)) + r"(?:e?s|e|y|ies|ing|ed)?" for w in re.findall(r"\w+", what.casefold()))
-    out, last = [], False                      # last: the line before told it
-    for part in _sentences(text):
-        t = re.sub(rf"(?i)\b{name}\b", "qn", _CLOCK.sub(" qq ", _DATE.sub(" qq ", part)))
+    out, last, parts = [], False, _sentences(text)      # last: the line before told it
+    plain = [re.sub(rf"(?i)\b{name}\b", "qn", _CLOCK.sub(" qq ", _DATE.sub(" qq ", part))) for part in parts]
+    if off and not _alone(plain):
+        return ""
+    for part, t in zip(parts, plain):
+        if _HELLO.match(part):
+            continue
         named = re.search(r"\bqn\b", t)
         wraps = last and out[-1][-1:] not in ".!?" and (re.search("^[a-z]|[.!?]$", part) or _LEADS.search(out[-1]))
         if not named and not (last and (wraps or "qq" not in t or _GOES_ON.match(part))):    # what follows may undo it
@@ -364,9 +396,11 @@ def change(m, what: str, day: date, was: str, it: dict) -> str:
     own = it.get("school") is True and m.proven and m.proven == mail_dates.sender_of(m.sender)
     told = "" if not own or m.cut or _PASSED_ON.match(m.subject) or _QUOTED.search(m.text) else says(
         f"{m.subject}\n\n{m.lines}", what, off)
-    if not off and not (sure and any(_on(d, str(day)) for d in _DATE.finditer(told))):
-        told = ""                              # a new day the email doesn't write
-    return json.dumps({"was": written(m.text, was) if was != str(day) else "", "says": told, "moved": not off,
+    at, times = str(it.get("time") or ""), _times(told)
+    if not off and (not (sure and any(_on(d, str(day)) for d in _DATE.finditer(told)))
+                    or at and at not in times and {at, "?"} & (times | _times(m.lines))):
+        told = ""                              # a new day the email doesn't write, or a time it gives elsewhere
+    return json.dumps({"timed": at in times, "was": written(m.text, was) if was != str(day) else "", "says": told, "moved": not off,
                        "old": was if not off else str(day) if sure else ""})
 
 
@@ -577,7 +611,8 @@ class SchoolDates:
         return out if read else None
 
     def _meant(self, row: dict, family: list) -> dict | None:
-        """The one event this change can only mean, put on by this code from the same school's mail, or None."""
+        """The one event this change can only mean, put on by this code from the same address's mail, or from another at the
+        school's own domain when the email writes the event's day; or None."""
         e, new, text = row["shown"], row["day"], row["shown"].get("says") or ""
         near = re.search(rf"(?i)\b{_NEARBY}", _DATE.sub(" ", text))      # which day, only the reader says
         if not text or near and not e["old"]:
@@ -594,10 +629,12 @@ class SchoolDates:
             return None
         [(day, at, item)] = could
         title, uids = item.occ.summary, caldav._uids(item.data)
-        put = [r for r in self._rows("state IN ('fam_live','family')") if listed(
-            f"{r['sender']},{r['sender'].rpartition('@')[2]}", row["sender"])[0] and (       # one address, or one school's domain
+        dated = any(_on(m, day) for m in _DATE.finditer(text))
+        put = [r for r in self._rows("state IN ('fam_live','family')") if (
+            r["sender"] == row["sender"] or dated and listed(r["sender"].rpartition("@")[2], row["sender"])[0]) and (
             "hm-" + r["key"] in uids or (r["state"], r["day"], _title(r)) == ("family", day, title))]
-        if not put or self._names(title) != mine or times and at and at not in times:
+        if not put or self._names(title) != mine or times and at and at not in times or (
+                not moved and not at and _CLOCK.search(text)):       # a time, for one with none
             return None
         r, first = put[-1], date.fromisoformat(put[-1]["day"])
         start = self.md._start_at(r, first)
@@ -613,15 +650,17 @@ class SchoolDates:
         left, done, now = [], set(), self.ledger.now()
         if family is None:                     # the next tick, or said if it can't be read for long
             return [r for r in rows if now - datetime.fromisoformat(r["created_at"]) >= mail_dates.CHECK_WAIT]
-        for row in sorted(rows, key=lambda r: r["state"] != "fam_moved"):
+        for read in sorted(rows, key=lambda r: r["state"] != "fam_moved"):
+            row = read if read["shown"].get("timed") else {**read, "at": None}      # no time the email doesn't write
             got = self._meant(row, family)
             if got is None or got["same"] and _PUT_OFF.search(row["shown"]["says"]):
-                left.append(row)
+                left.append(read)
                 continue
             href = got["item"].href
-            sign = f"{GROUP}{href}|" + (f"{row['day']}{row['at']}" if row["shown"]["moved"] else "off " + got["day"])
-            if got["same"] or (_batch(row), href) in done or self._rows("told_batch=? AND created_at>?", sign, iso(
-                    now - timedelta(seconds=mail_dates.ASK_TTL_S))):
+            sign = f"{GROUP}{href}|" + (f"{row['day']}{row['at'] or ''}" if row["shown"]["moved"] else "off " + got["day"])
+            if got["same"] or (_batch(row), href) in done or self._rows(
+                    "told_batch=? AND created_at>? AND state IN ('fam_ask','fam_tap','skipped')", sign, iso(
+                        now - timedelta(seconds=mail_dates.ASK_TTL_S))):
                 self._set(row["key"], state="known")      # so already, or asked already
             elif not self._quiet([row, got]):
                 done.add((_batch(row), href))
