@@ -168,6 +168,7 @@ import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as ed
 import { type ArchiveFile, budgetWhy, type Needle, SCAN_VERSION, type ScanResult, scanFile } from "./scan.ts";
 import { NOT_KNOWN, parseReportEntry } from "./report.ts";
 import { type InstallRec, parseInstalls } from "./install.ts";
+import { emptyHold, type Hold, InstallHold, parseHold } from "./hold.ts";
 
 export const PROTOCOL = 1;                       // the verdict protocol version, bound into the armed state
 export const BACKUP_SCOPE = "app-only";          // the backup scope bound into the armed state
@@ -676,6 +677,7 @@ export interface State {
   mhbRec?: MhbRec;                               // (0.1.6) the missed-heartbeat drill, confirmed
   hcRwSaid?: string;                             // (0.1.6) the read-write key already paged (its hash)
   installs?: Record<string, InstallRec>;         // (0.3.0) the install watch's records (install.ts); absent until it is on
+  hold?: Hold;                                   // (0.4.0) what is held against installs with no tap (hold.ts); absent: nothing is known, so all is held
   queue: QueueItem[];
   hcPinged: number;
   hcDelivered: number;                           // the last heartbeat ping Healthchecks answered 2xx
@@ -718,7 +720,7 @@ export function loadState(raw: unknown): State {
     ...(Array.isArray(r.drillNonces) ? { drillNonces: r.drillNonces.filter((x: any) => x && NONCE.test(String(x.nonce))).map((x: any) => ({ nonce: String(x.nonce), attempt: s(x.attempt), at: Number(x.at) || 0 })).slice(-NONCES_MAX) } : {}),
     spent: Array.isArray(r.spent) ? r.spent.filter((x: any) => x && typeof x.id === "string").map((x: any) => ({ id: x.id, auth: s(x.auth), app: s(x.app), at: Number(x.at) || 0 })).slice(-500) : [],
     hcDelivered: Number(r.hcDelivered) || 0, deadmanDelivered: Number(r.deadmanDelivered) || 0,
-    ...(r.installs ? { installs: parseInstalls(r.installs) } : {}),
+    ...(r.installs ? { installs: parseInstalls(r.installs) } : {}), ...(r.hold !== undefined ? { hold: parseHold(r.hold) } : {}),
     logPinged: obj(r.logPinged) as any, logDelivered: obj(r.logDelivered) as any };
 }
 
@@ -865,6 +867,10 @@ export class Keeper {
   private jobReads = new Map<string, InstallJob[] | null>();   // (0.1.15) this poll's jobs list read for each claimed attempt with no job bound
   private checking = false;                            // (0.1.10) a backup check runs
   private spentUnreadable = false;                     // (0.1.15) the drill flags' spent list couldn't be read at start
+  // (0.4.0) hold.ts: handed no way to install, back up, restore or restart
+  readonly hold = new InstallHold({ now: () => this.now(), get: () => (this.st.hold ??= emptyHold()), set: (h) => { this.st.hold = h; }, save: () => this.save(), log: (l) => this.d.log(l),
+    key: () => { const p = this.st.pinnedKey, key = p?.enrollId && this.enrolled() ? shipKey(p.key) : null; return key ? { key, enroll: p!.enrollId! } : null; },
+    installs: () => this.st.installs ?? {}, open: () => this.open().map((a) => a.id) });
   constructor(private d: Deps, saved: unknown) {
     this.st = loadState(saved);
     if (!this.st.createdAt) { this.st.createdAt = d.now(); d.log(`state created at ${new Date(this.st.createdAt).toISOString()}: Ship tokens issued before it are refused`); }
@@ -1643,6 +1649,7 @@ export class Keeper {
       this.st.createdAt = now;
       // (0.1.5) and the Ship key must be confirmed again at the device before any registration counts.
       if (this.st.pinnedKey?.confirmed) { delete this.st.pinnedKey.confirmed; this.d.log("the pinned Ship key needs the owner's key-confirm again (a rewound state)"); }
+      this.hold.rewound();                       // (0.4.0)
     }
     // (0.1.7) a drill that ran when Keeper stopped is interrupted: its code no longer counts
     const running = this.drillRunning(now);

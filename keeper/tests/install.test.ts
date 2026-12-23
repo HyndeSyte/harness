@@ -253,6 +253,6 @@ describe("0.3.0: Harness's alert check stands apart from Cain's", () => {
     expect(cfg).toContain('\n  harness_alert: ""\n'); expect(cfg).toContain("\n  harness_alert: password?\n");
     expect(/^description:[\s\S]*?(?=^arch:)/m.exec(cfg)![0]).not.toMatch(/roll|restore|(?<!puts no install )back/);
     expect([...src.matchAll(/^import .* from "(.*)";$/gm)].map((m) => m[1])).toEqual(["node:crypto", "./report.ts"]); expect(src).not.toMatch(/fetch\(/);
-    expect([...made.matchAll(/\b(?:sup|k)\.(\w+)/g)].map((m) => m[1]).sort()).toEqual(["appInfo", "installAlert", "save", "st"]);
+    expect([...made.matchAll(/\b(?:sup|k)\.(\w+)/g)].map((m) => m[1]).sort()).toEqual(["appInfo", "hold", "installAlert", "save", "st"]);
   });
 });
