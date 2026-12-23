@@ -2207,7 +2207,7 @@ export class Link {
     if (content) m.digest = digest(content, []);
     this.d.save(s);
   }
-  // His tap on that card, in Discord only.
+  // His tap on that card.
   private async holdTap(it: any, id: string, hold: NonNullable<Shown["hold"]>): Promise<string> {
     const who = it.site ? "not in Discord" : await this.who(it).catch(() => "check failed");
     await this.answer(it, ACK);
