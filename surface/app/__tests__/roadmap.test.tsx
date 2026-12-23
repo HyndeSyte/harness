@@ -100,6 +100,21 @@ test("a long Next shows its first eight and folds the rest, counted, so Later st
   expect(rows()).toEqual(many.map((i) => i.id));
 });
 
+test("one fold is open at a time, and the one he opened is kept in view once those above it have closed, clear of the bars", () => {
+  const into: unknown[] = [];
+  const open = () => screen.getAllByTestId(/^fold-/).filter((n) => n.getAttribute("aria-expanded") === "true").map((n) => n.getAttribute("data-testid"));
+  HTMLElement.prototype.scrollIntoView = function (this: HTMLElement, how) { into.push([this.getAttribute("data-testid"), how, open(), rows().length, this.style.scrollMarginTop, this.style.scrollMarginBottom]); };
+  const next = Array.from({ length: 11 }, (_, n) => item(`N${n}`, "queued", 40 - n, 5));
+  show(<Roadmap />, board([...next, item("L1", "parked", 9, 5, { area: "farm" }), item("L2", "parked", 9, 5, { area: "home" })]));
+  expect([open(), into]).toEqual([[], []]);
+  for (const [id, n] of [["fold-next", 11], ["fold-home", 9], ["fold-farm", 9], ["fold-next", 11]] as const) {
+    fireEvent.click(screen.getByTestId(id));
+    expect(into.pop()).toEqual([id, { block: "nearest" }, [id], n, "60px", "110px"]);
+  }
+  fireEvent.click(screen.getByTestId("fold-next"));
+  expect([open(), into]).toEqual([[], []]); // closing one moves nothing
+});
+
 test("what isn't listed is counted, and no code is ever on the screen", () => {
   show(<Roadmap />, toBoard(makeFixture(now, { unwritten_rows: 2, excluded_rows: 3, skipped_rows: 1 })));
   fireEvent.click(screen.getByTestId("fold-home"));
@@ -124,8 +139,9 @@ test("ideas put off join Later by area after the parked ones, counted, with the 
   expect(text("sub")).toBe("2 in motion, 3 next, 7 later.");
   expect(["fold-farm", "fold-home"].map((f) => screen.getByTestId(f).getAttribute("aria-label"))).toEqual(["Farm, 2 for later", "Home, 2 for later"]);
   fireEvent.click(screen.getByTestId("fold-farm"));
+  expect(screen.getAllByTestId("idea").map((n) => n.textContent)).toEqual(["Second gate", "First gateYou asked 18 days ago"]);
   fireEvent.click(screen.getByTestId("fold-home"));
-  expect(screen.getAllByTestId("idea").map((n) => n.textContent)).toEqual(["Second gate", "First gateYou asked 18 days ago", "Sort the garage"]);
+  expect(screen.getAllByTestId("idea").map((n) => n.textContent)).toEqual(["Sort the garage"]);
   expect(rows().pop()).toBe("F3");
   expect(screen.getAllByTestId("later-note").map((n) => n.textContent)).toEqual(["1 more for later is being written up.", "2 more for later aren't shown here."]);
   expect(screen.getAllByRole("button").map((n) => n.textContent)).not.toContain("Sort the garage");

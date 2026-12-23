@@ -1042,6 +1042,7 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
 - **Later**: what is parked, then the ideas put off that never reached the open list (`later`), by area in the
   tiles' order, each area closed to its name and count until tapped. An idea is a title, and when he asked if that day is
   known, with nothing more to open. The day the file was written is not its age, so it is not shown.
+- One fold is open at a time. The one he opens stays in view as the one above it closes.
 
 What is counted but not listed gets a line each: what needs him, rows still being written up, rows left out,
 and Cain's own fixes, and under Later the ideas with no title yet and the ones held back. With no `later` in the

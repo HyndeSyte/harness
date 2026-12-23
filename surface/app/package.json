@@ -54,7 +54,7 @@
       "<rootDir>/__tests__/**/*.test.ts?(x)"
     ],
     "transformIgnorePatterns": [
-      "node_modules/(?!((jest-)?react-native|@react-native(-community)?)|expo(nent)?|@expo(nent)?/.*|expo-router|react-native-web|@noble/.*)"
+      "node_modules/(?!((jest-)?react-native|@react-native(-community)?)|expo(nent)?|@expo(nent)?/.*|expo-router|standard-navigation|react-native-web|@noble/.*)"
     ],
     "setupFiles": [
       "<rootDir>/__tests__/setup.ts"
